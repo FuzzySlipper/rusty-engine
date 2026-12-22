@@ -29,6 +29,7 @@ mod common;
 use animation_parts_rig::{BlendMode, Play, Player, Pose, Rig};
 use common::*;
 use render_host_contracts::RendererCameraProjection;
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::{decode_png_rgba, OffscreenTarget, RendererOptions};
 
@@ -2003,7 +2004,10 @@ fn each_camera_draws_the_rig_view_nearest_its_bearing_and_mirrored_views_flip() 
 fn squash_shadow(sun: [f32; 3], shadow: SpriteShadowPolicy) -> Vec<u8> {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut ops = coloured_mesh("floor", floor(12.0), [0.7, 0.7, 0.7, 1.0]);

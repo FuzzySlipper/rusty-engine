@@ -17,8 +17,9 @@ use glam::camera::rh::{proj::directx, view::look_to_mat4};
 use glam::{DMat4, Mat4, Vec3};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::{
-    AtmosphereDescriptor, ColorGradingDescriptor, FogDescriptor, LightDescriptor, RenderHandle,
-    RenderLayer, SceneBackground, ToneMappingDescriptor, ToneMappingOperator, WindDescriptor,
+    AmbientOcclusionMode, AtmosphereDescriptor, ColorGradingDescriptor, FogDescriptor,
+    LightDescriptor, RenderHandle, RenderLayer, SceneBackground, ToneMappingDescriptor,
+    ToneMappingOperator, WindDescriptor,
 };
 
 use crate::apply::light_row;
@@ -1197,8 +1198,8 @@ impl Renderer {
                 row
             })
             .collect();
-        if self.options.shadows
-            && self.options.backdrop_shadows
+        if self.options.settings.shadows
+            && self.options.settings.backdrop_shadows
             && !self.tables.environment.backdrops.is_empty()
         {
             let brightness = |candidate: &shadows::ShadowCandidate| {
@@ -1368,7 +1369,7 @@ impl Renderer {
         // The atlas's pages are one texture array's layers.
         let chosen = shadows::choose(
             &self.shadow_candidates,
-            self.options.shadow_budget,
+            self.options.settings.shadow_budget,
             self.gpu.device.limits().max_texture_array_layers,
             self.shadow_eye,
             &self.casting,
@@ -1501,7 +1502,7 @@ impl Renderer {
                 {
                     if let Some(row) = light_row(light, &node.world) {
                         if let (true, Some(candidates)) =
-                            (self.options.shadows, candidates.as_mut())
+                            (self.options.settings.shadows, candidates.as_mut())
                         {
                             let index = (rows.len() / LIGHT_ROW_FLOATS) as u32;
                             let layers = shadows::light_layers(light, &node.world, index);
@@ -1716,7 +1717,7 @@ impl Renderer {
             parts.grown = false;
             self.rebind_frame();
         }
-        let bounds_on_gpu = self.options.gpu_culling || self.occludes_parts();
+        let bounds_on_gpu = self.options.settings.gpu_culling || self.occludes_parts();
         let parts = &mut self.tables.parts;
         parts.grown = false;
         let mut dirty: Vec<u32> = parts.dirty.drain().collect();
@@ -1800,7 +1801,9 @@ impl Renderer {
     /// The world layer's opaque parts are GPU-cull candidates tested against
     /// the occlusion pyramid (`occlusion.rs`).
     fn occludes_parts(&self) -> bool {
-        self.options.occlusion_culling && self.occlusion.available() && self.culling.available()
+        self.options.settings.occlusion_culling
+            && self.occlusion.available()
+            && self.culling.available()
     }
 
     /// The layer's draw list for this camera, rebuilt when the camera or any
@@ -1837,9 +1840,9 @@ impl Renderer {
         let gpu_culled = match layer {
             ViewLayer::Backdrop => false,
             ViewLayer::World if self.occludes_parts() => true,
-            _ => self.options.gpu_culling && self.culling.available(),
+            _ => self.options.settings.gpu_culling && self.culling.available(),
         };
-        let from_frustum = gpu_culled && !self.options.gpu_culling;
+        let from_frustum = gpu_culled && !self.options.settings.gpu_culling;
         if self.views[slot].as_ref().is_some_and(|view| {
             view.view_proj == *view_proj
                 && !view.stale
@@ -2954,7 +2957,7 @@ impl Renderer {
     /// some.
     fn volumetric_fog_reach(&self) -> Option<f32> {
         self.volumetric_fog
-            .would_draw(self.options.volumetric_fog, &self.fog_scene())
+            .would_draw(self.options.settings.volumetric_fog, &self.fog_scene())
             .then_some(self.tables.environment.volumetric_fog.distance)
     }
 
@@ -3322,7 +3325,7 @@ impl Renderer {
                     rays: self.ray_gi.as_ref().and_then(crate::ray_gi::RayGi::guides),
                     output: &resolved.color,
                     output_size: output,
-                    render_scale: self.options.render_scale,
+                    render_scale: self.options.settings.render_scale,
                 },
             ),
             None => Err(encoder),
@@ -3559,7 +3562,7 @@ impl Renderer {
                     view.camera_id,
                     view.viewport,
                     &view.camera,
-                    self.options.volumetric_clouds,
+                    self.options.settings.volumetric_clouds,
                     self.presentation_time,
                     self.reading,
                 )
@@ -3657,7 +3660,7 @@ impl Renderer {
             self.tables.environment.tone_mapping,
             self.tables.environment.fog,
             self.tables.environment.color_grading.is_some(),
-            self.options.specular_antialiasing,
+            self.options.settings.specular_antialiasing,
         ));
         // The presentation time (`set_presentation_time`): it holds while
         // the simulation does, so a held frame draws the same. Then the
@@ -3705,7 +3708,7 @@ impl Renderer {
         // The cloud layer shades the directional lights (`clouds.wgsl`), and
         // its regions (binding 13).
         let steps = if self.volumetric_clouds_drawn() {
-            match self.options.volumetric_clouds {
+            match self.options.settings.volumetric_clouds {
                 render_model::VolumetricCloudsQuality::High => VOLUMETRIC_CLOUD_STEPS[1],
                 _ => VOLUMETRIC_CLOUD_STEPS[0],
             }
@@ -3823,7 +3826,7 @@ impl Renderer {
         // chooses casting lights near the first world view of each frame,
         // before its backdrop's shadows draw with them.
         if world_layer
-            && (self.options.shadow_budget.is_some() || self.shadows_limited)
+            && (self.options.settings.shadow_budget.is_some() || self.shadows_limited)
             && !self.shadows_chosen
         {
             self.shadows_chosen = true;
@@ -4005,17 +4008,17 @@ impl Renderer {
         let occlusion = if world_layer {
             // Rays occlude once a TLAS is built; the raster path until then
             // and on a device that refuses them.
-            let mut options = self.options.ambient_occlusion;
+            let mut options = self.options;
             let traceable = self
                 .ray_shadows
                 .as_ref()
                 .is_some_and(crate::ray_shadows::RayShadows::traceable);
-            if options.path == AmbientOcclusionPath::RayTraced && !traceable {
-                options.path = AmbientOcclusionPath::Raster;
+            if !traceable && options.ambient_occlusion_path() == AmbientOcclusionPath::RayTraced {
+                options.settings.ambient_occlusion = AmbientOcclusionMode::ScreenSpace;
             }
             self.ambient_occlusion.begin_view(
                 &self.gpu,
-                options,
+                &options,
                 (view.target.width, view.target.height),
                 view.viewport,
                 &view.camera,
@@ -4041,7 +4044,7 @@ impl Renderer {
         let occluding = !occluding_parts
             && selected
             && world_layer
-            && self.options.occlusion_culling
+            && self.options.settings.occlusion_culling
             && self.occlusion.available();
         let prepass_batches: Vec<batch::Batch> = if occlusion.is_some() || occluding || ray_mask {
             pipelines_created += self.layouts.start_prepass(&self.gpu.device);
@@ -4254,7 +4257,7 @@ impl Renderer {
                 &view_proj,
                 eye,
                 // Copies cast only where a world shadow layer reaches.
-                if self.options.shadows {
+                if self.options.settings.shadows {
                     self.shadows
                         .layers
                         .iter()
@@ -4329,7 +4332,7 @@ impl Renderer {
                 self.prepare_ray_occlusion(
                     &view_proj,
                     eye,
-                    self.options.ambient_occlusion.radius,
+                    self.options.settings.ambient_occlusion_radius,
                     occlusion.region(),
                     &depth,
                     &raw,
@@ -4466,7 +4469,7 @@ impl Renderer {
         // and the device can; the viewmodel's few lights loop. So does a
         // world pass with no ranged light to bin: every fragment sees every
         // light anyway, and the loop reads no cluster.
-        let clusters = if world_layer && self.options.clustered_lighting {
+        let clusters = if world_layer && self.options.settings.clustered_lighting {
             if self.global_lights > CLUSTER_CAPACITY {
                 self.light_clusters.looped(self.global_lights);
                 ClusterUniform::LOOP
@@ -4889,10 +4892,11 @@ impl Renderer {
                             }),
                             occlusion: self
                                 .options
+                                .settings
                                 .occlusion_culling
                                 .then(|| self.occlusion.pipelines())
                                 .flatten(),
-                            card_level_bias: self.options.splat_card_level_bias,
+                            card_level_bias: self.options.settings.splat_card_level_bias,
                         },
                     );
                     self.splats
@@ -5045,7 +5049,7 @@ impl Renderer {
                     matrices: &view.camera,
                     reading: self.reading,
                 },
-                self.options.volumetric_fog,
+                self.options.settings.volumetric_fog,
                 crate::volumetric_fog::FogScene {
                     medium: &self.tables.environment.volumetric_fog,
                     volumes: &self.tables.environment.fog_volumes,

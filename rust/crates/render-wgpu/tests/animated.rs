@@ -677,7 +677,10 @@ fn shadowed_pixels(lit: &[u8], unshadowed: &[u8]) -> Vec<usize> {
 fn a_skinned_character_and_its_held_weapon_cast_shadows_that_follow_the_pose() {
     let mut shadowed = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut plain = Harness::new(RendererOptions {

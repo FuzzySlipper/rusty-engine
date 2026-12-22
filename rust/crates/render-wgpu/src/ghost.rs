@@ -20,7 +20,10 @@ use std::collections::HashMap;
 
 use glam::{Mat3, Mat4, Quat, Vec3};
 use render_host_contracts::RendererCameraProjection;
-use render_model::{LightDescriptor, LightShadowIntent, RenderDiff, RenderFrameDiff, RenderHandle};
+use render_model::{
+    Antialiasing, LightDescriptor, LightShadowIntent, RenderDiff, RenderFrameDiff, RenderHandle,
+    RendererSettingsDescriptor, ScreenReflectionsQuality,
+};
 use render_presentation::{
     GhostPlateAnchorPolicy, GhostPlateCaptureLightingMode, GhostPlateCaptureSettings,
     GhostPlateDescriptor, GhostPlateHandle, GhostPlateMapping, GhostPlateProjectionOp,
@@ -322,27 +325,19 @@ impl Renderer {
             RendererOptions {
                 default_world_lights: self.options.default_world_lights && !isolated_lighting,
                 default_viewmodel_lights: false,
-                shadows: false,
-                backdrop_shadows: false,
-                shadow_budget: None,
-                // A capture is isolated geometry: no screen-space occlusion.
-                ambient_occlusion: Default::default(),
-                clustered_lighting: false,
-                gpu_culling: false,
-                occlusion_culling: false,
-                samples: 1,
-                temporal: false,
-                dlss: false,
-                vsync: false,
-                window_mode: render_model::WindowMode::Windowed,
-                render_scale: 1.0,
-                volumetric_fog: render_model::VolumetricFogQuality::Off,
-                volumetric_clouds: render_model::VolumetricCloudsQuality::Off,
-                screen_reflections: render_model::ScreenReflectionsQuality::Off,
-                ray_traced_shadows: false,
-                global_illumination: render_model::GlobalIllumination::Off,
-                specular_antialiasing: self.options.specular_antialiasing,
-                splat_card_level_bias: self.options.splat_card_level_bias,
+                // A capture is isolated geometry, drawn once into its own
+                // target: one sample, no backdrop, nothing around it to
+                // reflect and few lights.
+                settings: RendererSettingsDescriptor {
+                    backdrop_shadows: false,
+                    antialiasing: Antialiasing::Off,
+                    clustered_lighting: false,
+                    screen_reflections: ScreenReflectionsQuality::Off,
+                    specular_antialiasing: self.options.settings.specular_antialiasing,
+                    splat_card_level_bias: self.options.settings.splat_card_level_bias,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                compute_occlusion: false,
                 // Skinned as the scene it was captured from is.
                 cpu_skinning: self.options.cpu_skinning,
             },

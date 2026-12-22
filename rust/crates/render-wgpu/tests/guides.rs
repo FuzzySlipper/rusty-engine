@@ -163,8 +163,10 @@ fn guides_show_albedo_reflectance_normals_and_roughness_of_the_opaque_world() {
 #[test]
 fn guides_draw_under_a_temporal_stage() {
     let mut harness = Harness::new(RendererOptions {
-        samples: 1,
-        temporal: true,
+        settings: RendererSettingsDescriptor {
+            antialiasing: Antialiasing::Temporal,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     scene(&mut harness);

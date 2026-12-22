@@ -8,9 +8,10 @@ mod support;
 use std::collections::BTreeMap;
 
 use engine_spatial::{MaterialVoxel, VoxelCollisionScene};
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_projection::{voxel_material_id, VoxelProjectionInstance, VoxelRenderProjector};
-use render_wgpu::{AmbientOcclusion, AmbientOcclusionPath, OffscreenTarget, RendererOptions};
+use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
 
 const CHUNK_CELLS: u32 = 8;
@@ -143,7 +144,10 @@ fn differing_pixels(a: &[u8], b: &[u8]) -> usize {
 
 fn changes_redraw_as_the_whole_scene(gpu_culling: bool) {
     let mut harness = Harness::new(RendererOptions {
-        gpu_culling,
+        settings: RendererSettingsDescriptor {
+            gpu_culling,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut ops = room_without_pillar_material();
@@ -273,7 +277,10 @@ fn a_new_target_shadows_and_occlusion_draw_the_variants_already_in_use() {
     // Shadows turned on: the casters' pipelines are made as they start.
     let unshadowed = harness.render(&view()).1;
     harness.renderer.set_options(RendererOptions {
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..harness.renderer.options().settings
+        },
         ..harness.renderer.options()
     });
     let shadowed = assert_fresh(&mut harness, "shadows on");
@@ -284,10 +291,9 @@ fn a_new_target_shadows_and_occlusion_draw_the_variants_already_in_use() {
 
     // Ambient occlusion turned on: the pre-pass pipelines likewise.
     harness.renderer.set_options(RendererOptions {
-        ambient_occlusion: AmbientOcclusion {
-            path: AmbientOcclusionPath::Raster,
-            strength: 1.0,
-            radius: AmbientOcclusion::default().radius,
+        settings: RendererSettingsDescriptor {
+            ambient_occlusion: AmbientOcclusionMode::ScreenSpace,
+            ..harness.renderer.options().settings
         },
         ..harness.renderer.options()
     });

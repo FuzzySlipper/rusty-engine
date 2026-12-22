@@ -8,6 +8,7 @@
 mod common;
 
 use common::*;
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::{Gpu, RendererOptions, SettingRefusal};
 
@@ -17,7 +18,10 @@ fn scene(gpu: &Gpu, reflections: ScreenReflectionsQuality) -> Harness {
         gpu.clone(),
         RendererOptions {
             default_world_lights: false,
-            screen_reflections: reflections,
+            settings: RendererSettingsDescriptor {
+                screen_reflections: reflections,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         },
     );

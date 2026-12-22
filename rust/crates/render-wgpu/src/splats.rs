@@ -741,12 +741,12 @@ pub(crate) struct SplatTarget<'a> {
     pub render_scale: f32,
     /// While the view draws motion: its previous projection.
     pub motion: Option<SplatMotion>,
-    /// With occlusion culling (`RendererOptions::occlusion_culling`): the
+    /// With occlusion culling (`RendererSettingsDescriptor::occlusion_culling`): the
     /// pyramid's pipelines, with which splats hidden behind the view's
     /// opaque depth are dropped before the sort.
     pub occlusion: Option<&'a crate::occlusion::Pipelines>,
     /// Levels a minified card's level of detail moves by
-    /// (`RendererOptions::splat_card_level_bias`).
+    /// (`RendererSettingsDescriptor::splat_card_level_bias`).
     pub card_level_bias: f32,
 }
 

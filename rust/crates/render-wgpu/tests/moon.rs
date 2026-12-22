@@ -6,6 +6,7 @@
 
 mod support;
 
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -386,7 +387,10 @@ fn its_light_lights_the_clouds_at_night_toward_it_and_none_leaves_them_as_they_w
     let render = |quality, light: f32, side: f32| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            volumetric_clouds: quality,
+            settings: RendererSettingsDescriptor {
+                volumetric_clouds: quality,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         let (width, height) = (64, 32);

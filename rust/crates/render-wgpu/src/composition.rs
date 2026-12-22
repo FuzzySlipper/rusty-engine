@@ -441,7 +441,7 @@ impl Renderer {
         if !reading && !stage.is_some_and(UpscaleMethod::temporal) {
             self.upscale.forget_history();
         }
-        let scale = stage.map_or(1.0, |_| self.options.render_scale);
+        let scale = stage.map_or(1.0, |_| self.options.settings.render_scale);
         let mut resolution = FrameResolution::scaled((output.width, output.height), scale);
         // Ray Reconstruction takes a frame of one whole view with its guides
         // where it can; otherwise DLSS draws on.
@@ -451,7 +451,7 @@ impl Renderer {
             if let Some(render) = self.upscale.ray_reconstruction_size(
                 &self.gpu,
                 resolution,
-                self.options.render_scale,
+                self.options.settings.render_scale,
             ) {
                 resolution.render = render;
                 stage = Some(UpscaleMethod::DlssRr);
@@ -462,10 +462,11 @@ impl Renderer {
         // DLSS draws from the input sizes its mode takes; refused as it
         // starts, TAAU draws.
         if stage == Some(UpscaleMethod::Dlss) {
-            match self
-                .upscale
-                .dlss_render_size(&self.gpu, resolution, self.options.render_scale)
-            {
+            match self.upscale.dlss_render_size(
+                &self.gpu,
+                resolution,
+                self.options.settings.render_scale,
+            ) {
                 Some(render) => resolution.render = render,
                 None => stage = Some(UpscaleMethod::Taau),
             }
@@ -608,7 +609,7 @@ impl Renderer {
                 stage,
                 &picture,
                 self.temporal.inputs(),
-                self.options.render_scale,
+                self.options.settings.render_scale,
                 &target,
             );
             // A frame whose Ray Reconstruction was refused as it ran drew

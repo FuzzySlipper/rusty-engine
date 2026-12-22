@@ -9,6 +9,7 @@ mod support;
 
 use std::path::PathBuf;
 
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::{Gpu, OverlayShown, RendererOptions};
 use support::*;
@@ -271,7 +272,10 @@ fn shadows_cast_by_a_character_skinned_on_the_gpu_fall_as_the_cpus_do() {
         &gpu,
         RendererOptions {
             default_world_lights: false,
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         },
     );
@@ -290,8 +294,11 @@ fn traced_shadows_of_a_character_skinned_on_the_gpu_fall_as_the_cpus_do() {
         &gpu,
         RendererOptions {
             default_world_lights: false,
-            shadows: true,
-            ray_traced_shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ray_traced_shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         },
     );

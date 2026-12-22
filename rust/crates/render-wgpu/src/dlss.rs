@@ -1135,7 +1135,13 @@ mod tests {
     /// The scene a Ray Reconstruction frame is compared on: a sky-coloured
     /// background behind a box.
     fn renderer(gpu: &Gpu, settings: RendererSettingsDescriptor) -> Renderer {
-        let mut renderer = Renderer::new(gpu, RendererOptions::default().with_settings(&settings));
+        let mut renderer = Renderer::new(
+            gpu,
+            RendererOptions {
+                settings,
+                ..RendererOptions::default()
+            },
+        );
         let mut world = render_presentation::PresentationWorld::default();
         let delta = world
             .apply(render_model::RenderFrameDiff {
@@ -1256,11 +1262,14 @@ mod tests {
         }
         let mut renderer = Renderer::new(
             &gpu,
-            RendererOptions::default().with_settings(&RendererSettingsDescriptor {
-                antialiasing: Antialiasing::Dlss,
-                render_scale: 0.67,
-                ..RendererSettingsDescriptor::DEFAULT
-            }),
+            RendererOptions {
+                settings: RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Dlss,
+                    render_scale: 0.67,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            },
         );
         let refused = Refused {
             refusal: SettingRefusal::InitializationFailed,

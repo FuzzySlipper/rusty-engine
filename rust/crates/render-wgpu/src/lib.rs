@@ -124,7 +124,7 @@ pub mod cpu {
     pub use crate::tables::Builtin;
 }
 
-pub use ambient_occlusion::{AmbientOcclusion, AmbientOcclusionPath, AmbientOcclusionReadout};
+pub use ambient_occlusion::{AmbientOcclusionPath, AmbientOcclusionReadout};
 pub use animated::AnimationFact;
 pub use apply::ApplyIssue;
 pub use camera::CameraSampleReadout;
@@ -311,7 +311,8 @@ pub struct BackdropReadout {
     pub far: f32,
 }
 
-/// Host choices that are not part of the retained model.
+/// What a host makes a renderer with: the settings a product selects, and
+/// the choices that are not among them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RendererOptions {
     /// `RustyEngineProductDefaultWorldLights`: the neutral rig lights the world
@@ -320,90 +321,11 @@ pub struct RendererOptions {
     /// `RustyEngineProductDefaultViewmodelLights`: the neutral rig lights the
     /// viewmodel layer unless the product disables it.
     pub default_viewmodel_lights: bool,
-    /// Render shadow maps for world lights whose `shadow_intent` requests
-    /// them. Off by default; C# products enable it in their manifest.
-    pub shadows: bool,
-    /// The brightest casting sun also casts in the backdrop, through
-    /// cascades fitted to each backdrop camera (`SetBackdrop`). On by
-    /// default; it needs `shadows`.
-    pub backdrop_shadows: bool,
-    /// `RustyEngineProductShadowBudget`: at most this many shadow layers
-    /// at once, the requesting lights chosen by priority then distance from
-    /// the camera (`shadows::choose`); unlimited without one, but for the
-    /// atlas's pages, which the device's texture array layers bound.
-    pub shadow_budget: Option<u32>,
-    /// Screen-space ambient occlusion on world views
-    /// (`renderer.lighting.ambientOcclusion` in a product's manifest). Off by
-    /// default.
-    pub ambient_occlusion: AmbientOcclusion,
-    /// Bin a world view's lights into a cluster grid before its pass and
-    /// shade each fragment from its cluster (`light_clusters.rs`), instead of
-    /// looping over every light. On by default; a device without compute
-    /// shaders loops regardless.
-    pub clustered_lighting: bool,
-    /// Test each view's opaque parts against its frustum on the GPU and
-    /// draw them indirectly (`culling.rs`), instead of building the draw
-    /// list on the CPU each time the camera moves. Off by default; a device
-    /// without indirect draws keeps the CPU list regardless.
-    pub gpu_culling: bool,
-    /// Drop a world view's opaque parts and selected scatter copies hidden
-    /// behind its opaque depth (`occlusion.rs`): the world layer's opaque
-    /// parts are then GPU-culled (`culling.rs`), those in the frustum unless
-    /// `gpu_culling` makes every one a candidate.
-    /// Off by default. A device without indirect draws tests only the
-    /// copies, and one without compute, or without either, draws them all.
-    pub occlusion_culling: bool,
-    /// Samples per pixel of the primary destination (the offscreen primary
-    /// target and the window surface): 1, 2 or 4. Offscreen render targets
-    /// and captures stay single-sample.
-    pub samples: u32,
-    /// The temporal upscale stage (`upscale.rs`) brings the primary picture
-    /// to the output, at any render scale; its primary destination is
-    /// single-sample. A software adapter draws without it.
-    pub temporal: bool,
-    /// With `temporal`, NVIDIA DLSS draws the stage in TAAU's place
-    /// (`dlss.rs`); where it is refused, TAAU draws.
-    pub dlss: bool,
-    /// Window output waits for the display's refresh before presenting;
-    /// off presents as soon as a frame is drawn. Streamed output has no
-    /// display.
-    pub vsync: bool,
-    /// How the desktop window shows; the window applies it
-    /// (`Renderer::window_mode`). Streamed output has no window.
-    pub window_mode: render_model::WindowMode,
-    /// The fraction of the primary destination's size the primary views
-    /// draw at, the render resolution (`upscale.rs`): 0.33 to 1.
-    pub render_scale: f32,
-    /// Light the volumetric fog's medium and volumes in a froxel grid
-    /// (`volumetric_fog.rs`). Off by default; a device without compute
-    /// shaders, or a software one, draws without it.
-    pub volumetric_fog: render_model::VolumetricFogQuality,
-    /// Draw the sky's cloud layer raymarched, with thickness (`sky.wgsl`
-    /// `fs_clouds_volumetric`). Off by default; a software adapter draws the
-    /// flat layer.
-    pub volumetric_clouds: render_model::VolumetricCloudsQuality,
-    /// Water and reflecting materials reflect what the view shows
-    /// (`rusty::scene_reflection`), from the opaque scene's colour copy
-    /// (`water.rs`). Low by default; a software adapter, or a device that
-    /// cannot bind the copy, reflects the sky's light and the probes alone.
-    pub screen_reflections: render_model::ScreenReflectionsQuality,
-    /// Trace the brightest shadowing sun's shadows as rays against the ray
-    /// scene in place of its cascades (`ray_scene.rs`, `rusty::ray`). Off
-    /// by default; a device without ray queries, or a software one, draws
-    /// the cascades.
-    pub ray_traced_shadows: bool,
-    /// `RustyEngineProductGlobalIllumination`: trace the world's indirect
-    /// light (`ray_gi.rs`).
-    pub global_illumination: render_model::GlobalIllumination,
-    /// The standard shade stage widens a surface's specular roughness by
-    /// how fast its shading normal turns across the pixel
-    /// (`rusty::lighting::filtered_roughness`), so glossy highlights do not
-    /// pop between pixels. On by default.
-    pub specular_antialiasing: bool,
-    /// How many levels sharper (negative) or softer than its footprint a
-    /// minified splat card reads its atlas (`splat_cards.wgsl`
-    /// `card_colour`), within `RendererSettingsDescriptor::SPLAT_CARD_LEVEL_BIAS`.
-    pub splat_card_level_bias: f32,
+    pub settings: RendererSettingsDescriptor,
+    /// Screen-space occlusion takes the compute path in place of the raster
+    /// path, which draws the same image and costs less on the GPUs measured
+    /// (Den `compute-ao-9510`): for comparing the two. Not a product setting.
+    pub compute_occlusion: bool,
     /// Skin animated meshes on the CPU, as a device without compute shaders
     /// does, instead of on the GPU (`skin.rs`): for comparing the two. Not
     /// a product setting.
@@ -415,119 +337,30 @@ impl Default for RendererOptions {
         Self {
             default_world_lights: true,
             default_viewmodel_lights: true,
-            shadows: false,
-            backdrop_shadows: true,
-            shadow_budget: None,
-            ambient_occlusion: AmbientOcclusion::default(),
-            clustered_lighting: true,
-            gpu_culling: false,
-            occlusion_culling: false,
-            samples: RendererSettingsDescriptor::DEFAULT.antialiasing.samples(),
-            temporal: false,
-            dlss: false,
-            vsync: RendererSettingsDescriptor::DEFAULT.vsync,
-            window_mode: RendererSettingsDescriptor::DEFAULT.window_mode,
-            render_scale: RendererSettingsDescriptor::DEFAULT.render_scale,
-            volumetric_fog: render_model::VolumetricFogQuality::Off,
-            volumetric_clouds: render_model::VolumetricCloudsQuality::Off,
-            screen_reflections: render_model::ScreenReflectionsQuality::Low,
-            ray_traced_shadows: false,
-            global_illumination: render_model::GlobalIllumination::Off,
-            specular_antialiasing: true,
-            splat_card_level_bias: RendererSettingsDescriptor::DEFAULT.splat_card_level_bias,
+            settings: RendererSettingsDescriptor::DEFAULT,
+            compute_occlusion: false,
             cpu_skinning: false,
         }
     }
 }
 
 impl RendererOptions {
-    /// These options with a product's settings realized. The Engine's own
-    /// choices stay here: which occlusion path draws a mode (kept while the
-    /// mode is unchanged, so a host's choice of the compute path survives),
-    /// and the default light rigs.
-    pub fn with_settings(mut self, settings: &RendererSettingsDescriptor) -> Self {
-        self.shadows = settings.shadows;
-        self.backdrop_shadows = settings.backdrop_shadows;
-        self.shadow_budget = settings.shadow_budget;
-        let mode = settings.ambient_occlusion.mode;
-        self.ambient_occlusion = AmbientOcclusion {
-            path: if self.settings().ambient_occlusion.mode == mode {
-                self.ambient_occlusion.path
-            } else {
-                match mode {
-                    AmbientOcclusionMode::Disabled => AmbientOcclusionPath::Off,
-                    // The raster path draws the compute path's image and
-                    // costs less on the GPUs measured (Den `compute-ao-9510`).
-                    AmbientOcclusionMode::ScreenSpace => AmbientOcclusionPath::Raster,
-                    AmbientOcclusionMode::DistanceField => AmbientOcclusionPath::DistanceField,
-                    AmbientOcclusionMode::RayTraced => AmbientOcclusionPath::RayTraced,
-                }
-            },
-            strength: settings.ambient_occlusion.strength,
-            radius: settings.ambient_occlusion.radius,
-        };
-        self.samples = settings.antialiasing.samples();
-        self.temporal = settings.antialiasing.temporal();
-        self.dlss = settings.antialiasing == Antialiasing::Dlss;
-        self.vsync = settings.vsync;
-        self.window_mode = settings.window_mode;
-        // Drawn within its range: past 1 the render target could outgrow the
-        // device's texture size, which wgpu refuses.
-        self.render_scale = settings
-            .render_scale
-            .clamp(RendererSettingsDescriptor::MIN_RENDER_SCALE, 1.0);
-        self.clustered_lighting = settings.clustered_lighting;
-        self.gpu_culling = settings.gpu_culling;
-        self.occlusion_culling = settings.occlusion_culling;
-        self.volumetric_fog = settings.volumetric_fog;
-        self.volumetric_clouds = settings.volumetric_clouds;
-        self.screen_reflections = settings.screen_reflections;
-        self.ray_traced_shadows = settings.ray_traced_shadows;
-        self.global_illumination = settings.global_illumination;
-        self.specular_antialiasing = settings.specular_antialiasing;
-        self.splat_card_level_bias = drawn_card_level_bias(settings.splat_card_level_bias);
-        self
+    /// The pass that draws the settings' ambient occlusion.
+    fn ambient_occlusion_path(&self) -> AmbientOcclusionPath {
+        match self.settings.ambient_occlusion {
+            AmbientOcclusionMode::Disabled => AmbientOcclusionPath::Off,
+            AmbientOcclusionMode::ScreenSpace if self.compute_occlusion => {
+                AmbientOcclusionPath::Compute
+            }
+            AmbientOcclusionMode::ScreenSpace => AmbientOcclusionPath::Raster,
+            AmbientOcclusionMode::DistanceField => AmbientOcclusionPath::DistanceField,
+            AmbientOcclusionMode::RayTraced => AmbientOcclusionPath::RayTraced,
+        }
     }
 
-    /// The settings these options realize, as a product reads them back.
-    pub fn settings(&self) -> RendererSettingsDescriptor {
-        RendererSettingsDescriptor {
-            shadows: self.shadows,
-            backdrop_shadows: self.backdrop_shadows,
-            shadow_budget: self.shadow_budget,
-            ambient_occlusion: render_model::AmbientOcclusionSettings {
-                mode: match self.ambient_occlusion.path {
-                    AmbientOcclusionPath::Off => AmbientOcclusionMode::Disabled,
-                    AmbientOcclusionPath::Compute | AmbientOcclusionPath::Raster => {
-                        AmbientOcclusionMode::ScreenSpace
-                    }
-                    AmbientOcclusionPath::DistanceField => AmbientOcclusionMode::DistanceField,
-                    AmbientOcclusionPath::RayTraced => AmbientOcclusionMode::RayTraced,
-                },
-                strength: self.ambient_occlusion.strength,
-                radius: self.ambient_occlusion.radius,
-            },
-            antialiasing: if self.temporal && self.dlss {
-                Antialiasing::Dlss
-            } else if self.temporal {
-                Antialiasing::Temporal
-            } else {
-                Antialiasing::from_samples(self.samples).unwrap_or_default()
-            },
-            render_scale: self.render_scale,
-            vsync: self.vsync,
-            window_mode: self.window_mode,
-            clustered_lighting: self.clustered_lighting,
-            gpu_culling: self.gpu_culling,
-            occlusion_culling: self.occlusion_culling,
-            volumetric_fog: self.volumetric_fog,
-            volumetric_clouds: self.volumetric_clouds,
-            screen_reflections: self.screen_reflections,
-            ray_traced_shadows: self.ray_traced_shadows,
-            global_illumination: self.global_illumination,
-            specular_antialiasing: self.specular_antialiasing,
-            splat_card_level_bias: self.splat_card_level_bias,
-        }
+    /// Whether DLSS is asked for, which draws TAAU where it is refused.
+    fn dlss(&self) -> bool {
+        self.settings.antialiasing == Antialiasing::Dlss
     }
 }
 
@@ -815,22 +648,10 @@ const INITIAL_PARTS_BYTES: u64 = 64 * 1024;
 const INITIAL_LIGHTS_BYTES: u64 = 4 * 1024;
 const INITIAL_INSTANCES_BYTES: u64 = 16 * 1024;
 
-/// A splat card level bias as the renderer draws it: within
-/// `RendererSettingsDescriptor::SPLAT_CARD_LEVEL_BIAS`, the default for one
-/// not finite.
-fn drawn_card_level_bias(bias: f32) -> f32 {
-    let range = RendererSettingsDescriptor::SPLAT_CARD_LEVEL_BIAS;
-    if bias.is_finite() {
-        bias.clamp(*range.start(), *range.end())
-    } else {
-        RendererSettingsDescriptor::DEFAULT.splat_card_level_bias
-    }
-}
-
 impl Renderer {
     pub fn new(gpu: &Gpu, options: RendererOptions) -> Self {
         let options = RendererOptions {
-            splat_card_level_bias: drawn_card_level_bias(options.splat_card_level_bias),
+            settings: options.settings.drawn(),
             ..options
         };
         let gpu = &gpu.for_renderer();
@@ -1018,7 +839,7 @@ impl Renderer {
         );
         let mut renderer = Self {
             gpu: gpu.clone(),
-            product_settings: options.settings(),
+            product_settings: options.settings,
             player_settings: RendererSettingsOverrides::default(),
             options,
             pending_options: None,
@@ -1161,7 +982,7 @@ impl Renderer {
             renderer.builtins.insert(kind, mesh);
         }
         renderer.tables.parts.selecting = renderer.scatter_select.available();
-        if renderer.options.dlss {
+        if renderer.options.dlss() {
             renderer.upscale.prepare_dlss(&renderer.gpu);
         }
         renderer
@@ -1191,9 +1012,11 @@ impl Renderer {
     /// Replace the options. Their settings are the product's: the player's
     /// choices (`set_player_settings`) still apply over them.
     pub fn set_options(&mut self, options: RendererOptions) {
-        self.product_settings = options.settings();
-        let layered = options.with_settings(&self.player_settings.apply(self.product_settings));
-        self.realize_options(layered);
+        self.product_settings = options.settings.drawn();
+        self.realize_options(RendererOptions {
+            settings: self.player_settings.apply(self.product_settings).drawn(),
+            ..options
+        });
     }
 
     /// The player's choices: the video options', and a window mode the
@@ -1206,7 +1029,8 @@ impl Renderer {
     /// request from now on, and over the current one at once.
     pub fn set_player_settings(&mut self, player: RendererSettingsOverrides) {
         self.player_settings = player;
-        self.set_options(self.options.with_settings(&self.product_settings));
+        let product = self.product_settings;
+        self.set_settings(&product);
     }
 
     /// On an output that names its targets and draws a level, options that
@@ -1228,7 +1052,7 @@ impl Renderer {
     /// Name the targets `options` draw into beside those named, and ask the
     /// workers for what they lack. Whether nothing is lacking.
     fn prepare_options(&mut self, options: RendererOptions) -> bool {
-        if options.dlss {
+        if options.dlss() {
             self.upscale.prepare_dlss(&self.gpu);
         }
         // Named and asked for as under them: `request_variant` reads their
@@ -1254,10 +1078,10 @@ impl Renderer {
 
     fn apply_options(&mut self, options: RendererOptions) {
         let traced = |options: &RendererOptions| {
-            options.ambient_occlusion.path == AmbientOcclusionPath::DistanceField
+            options.ambient_occlusion_path() == AmbientOcclusionPath::DistanceField
         };
         let (was, now) = (traced(&self.options), traced(&options));
-        if options.dlss {
+        if options.dlss() {
             self.upscale.prepare_dlss(&self.gpu);
         }
         let reskin = options.cpu_skinning != self.options.cpu_skinning;
@@ -1285,15 +1109,21 @@ impl Renderer {
 
     /// Realize a product's settings (`EnvironmentOp::SetRendererSettings`).
     pub(crate) fn set_settings(&mut self, settings: &RendererSettingsDescriptor) {
-        self.set_options(self.options.with_settings(settings));
+        self.set_options(RendererOptions {
+            settings: *settings,
+            ..self.options
+        });
     }
 
     /// Samples per pixel the primary destination should have: the option,
     /// or 4 where this device cannot multisample at it. Hosts size their
     /// targets by it.
     pub fn samples(&self) -> u32 {
-        if self.gpu.samples_supported(self.options.samples) {
-            self.options.samples
+        if self
+            .gpu
+            .samples_supported(self.options.settings.antialiasing.samples())
+        {
+            self.options.settings.antialiasing.samples()
         } else {
             RendererSettingsDescriptor::DEFAULT.antialiasing.samples()
         }
@@ -1513,12 +1343,12 @@ impl Renderer {
 
     /// Whether window output should wait for the display's refresh.
     pub fn vsync(&self) -> bool {
-        self.options.vsync
+        self.options.settings.vsync
     }
 
     /// How the desktop window should show.
     pub fn window_mode(&self) -> render_model::WindowMode {
-        self.options.window_mode
+        self.options.settings.window_mode
     }
 
     /// The window shows `mode` other than by the request: it reopened in
@@ -1537,9 +1367,9 @@ impl Renderer {
         {
             self.player_settings.window_mode = Some(mode);
         }
-        self.options.window_mode = mode;
+        self.options.settings.window_mode = mode;
         if let Some(waiting) = &mut self.pending_options {
-            waiting.window_mode = mode;
+            waiting.settings.window_mode = mode;
         }
     }
 
@@ -1553,16 +1383,16 @@ impl Renderer {
 
     /// The settings in effect and what the device refused.
     pub fn settings_readout(&self) -> RendererSettingsReadout {
-        let requested = self.options.settings();
+        let requested = self.options.settings;
         let mut effective = requested;
-        let antialiasing = if self.options.temporal {
+        let antialiasing = if self.options.settings.antialiasing.temporal() {
             self.temporal_refusal()
                 .inspect(|_| {
                     effective.antialiasing = Antialiasing::Off;
                 })
                 .or_else(|| {
                     self.options
-                        .dlss
+                        .dlss()
                         .then(|| self.dlss_refusal())
                         .flatten()
                         .map(|refused| {
@@ -1571,13 +1401,15 @@ impl Renderer {
                         })
                 })
         } else {
-            (!self.gpu.samples_supported(self.options.samples)).then(|| {
-                effective.antialiasing =
-                    Antialiasing::from_samples(self.samples()).unwrap_or_default();
+            (!self
+                .gpu
+                .samples_supported(self.options.settings.antialiasing.samples()))
+            .then(|| {
+                effective.antialiasing = RendererSettingsDescriptor::DEFAULT.antialiasing;
                 SettingRefusal::UnsupportedSampleCount
             })
         };
-        let ambient_occlusion = match requested.ambient_occlusion.mode {
+        let ambient_occlusion = match requested.ambient_occlusion {
             AmbientOcclusionMode::DistanceField if !self.distance_fields.available() => {
                 Some(SettingRefusal::NoComputeShaders)
             }
@@ -1587,7 +1419,7 @@ impl Renderer {
             _ => None,
         };
         if ambient_occlusion.is_some() {
-            effective.ambient_occlusion.mode = AmbientOcclusionMode::ScreenSpace;
+            effective.ambient_occlusion = AmbientOcclusionMode::ScreenSpace;
         }
         let clustered_lighting = (requested.clustered_lighting
             && self.light_clusters.readout().refused.is_some())
@@ -1658,7 +1490,7 @@ impl Renderer {
             // drawing are in effect (`realize_options`).
             requested: self
                 .pending_options
-                .map_or(requested, |pending| pending.settings()),
+                .map_or(requested, |pending| pending.settings),
             product: self.product_settings,
             player: self.player_settings,
             effective,
@@ -1685,16 +1517,16 @@ impl Renderer {
     /// Whether ambient occlusion draws as rays (`ray_shadows.rs`): asked
     /// for, on a device that traces rays.
     pub(crate) fn ray_occlusion_drawn(&self) -> bool {
-        self.options.ambient_occlusion.path == AmbientOcclusionPath::RayTraced
-            && self.options.ambient_occlusion.strength > 0.0
+        self.options.ambient_occlusion_path() == AmbientOcclusionPath::RayTraced
+            && self.options.settings.ambient_occlusion_strength > 0.0
             && ray_scene::refusal(&self.gpu).is_none()
     }
 
     /// Whether the sun's shadows draw as rays (`ray_scene.rs`): asked for,
     /// with shadows on, on a device that traces rays.
     pub(crate) fn ray_shadows_drawn(&self) -> bool {
-        self.options.ray_traced_shadows
-            && self.options.shadows
+        self.options.settings.ray_traced_shadows
+            && self.options.settings.shadows
             && ray_scene::refusal(&self.gpu).is_none()
     }
 
@@ -1715,7 +1547,7 @@ impl Renderer {
     /// The screen reflection's march, steps and reach in metres, as it
     /// draws: none when off or refused.
     pub(crate) fn screen_reflection_march(&self) -> Option<(u32, f32)> {
-        match self.options.screen_reflections {
+        match self.options.settings.screen_reflections {
             render_model::ScreenReflectionsQuality::Off => None,
             _ if self.screen_reflections_refusal().is_some() => None,
             render_model::ScreenReflectionsQuality::Low => Some(SCREEN_REFLECTION_MARCH[0]),
@@ -1808,8 +1640,8 @@ impl Renderer {
             parts_rig_grid: self.effects.grid_readout(),
             splats: self.splats.readout(),
             upscale: self.upscaled,
-            dlss: self.options.dlss.then(|| self.dlss_refusal()).flatten(),
-            ray_reconstruction: (self.options.global_illumination
+            dlss: self.options.dlss().then(|| self.dlss_refusal()).flatten(),
+            ray_reconstruction: (self.options.settings.global_illumination
                 != render_model::GlobalIllumination::Off)
                 .then(|| self.upscale.ray_reconstruction_refusal())
                 .flatten(),
@@ -1839,7 +1671,7 @@ impl Renderer {
     /// Whether the sky's clouds draw raymarched: asked for, and not on a
     /// software adapter.
     pub(crate) fn volumetric_clouds_drawn(&self) -> bool {
-        self.options.volumetric_clouds != render_model::VolumetricCloudsQuality::Off
+        self.options.settings.volumetric_clouds != render_model::VolumetricCloudsQuality::Off
             && !self.gpu.is_software()
     }
 
@@ -1932,7 +1764,7 @@ impl Renderer {
         ShadowReport {
             layers: self.shadows.layers.len(),
             pages: self.shadows.pages(),
-            budget: self.options.shadow_budget,
+            budget: self.options.settings.shadow_budget,
             casting: self.casting.len(),
             skipped: self
                 .shadow_candidates

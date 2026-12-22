@@ -3,8 +3,10 @@
 //! `lifecycle` and `input`) and the `renderer` block, which a renderer's
 //! initial settings and default light rigs come from wherever it runs.
 
+use std::collections::BTreeMap;
+
 use csharp_engine_abi::NativeInputCursorMode;
-use render_model::{AmbientOcclusionMode, AmbientOcclusionSettings, RendererSettingsDescriptor};
+use render_model::{RendererSettingsDescriptor, RendererSettingsOverrides};
 use runtime_input::{DirectInputIntentDescriptor, RuntimeInputMapping};
 use runtime_lifecycle::{RuntimeInstanceId, RuntimeLifecycleConfig};
 use serde::Deserialize;
@@ -168,75 +170,16 @@ pub struct ManifestRenderer {
     pub output: Option<String>,
     #[serde(default)]
     pub window_ui: Option<String>,
-    /// `windowed`, `maximized` or `fullscreen`; absent is maximized.
-    #[serde(default)]
-    pub window_mode: Option<String>,
     /// `WIDTHxHEIGHT`; absent follows the monitor.
     #[serde(default)]
     pub window_size: Option<String>,
+    /// The renderer settings the product's project sets, each the text of
+    /// its MSBuild property (`RendererSettingsOverrides::from_properties`);
+    /// one that is absent has the Engine's default.
     #[serde(default)]
-    pub lighting: ManifestRendererLighting,
-    #[serde(default)]
-    pub gpu_culling: Option<String>,
-    #[serde(default)]
-    pub occlusion_culling: Option<String>,
-    #[serde(default)]
-    pub antialiasing: Option<String>,
-    #[serde(default)]
-    pub vsync: Option<String>,
-    #[serde(default)]
-    pub render_scale: Option<f32>,
-    /// Drawn clamped to −2 to 1; absent is −0.5.
-    #[serde(default)]
-    pub splat_card_level_bias: Option<f32>,
-}
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ManifestRendererLighting {
-    #[serde(default)]
-    pub shadows: Option<String>,
-    /// `enabled` or `disabled`; absent is enabled.
-    #[serde(default)]
-    pub backdrop_shadows: Option<String>,
-    /// Shadow layers at once; 0 or absent for no limit.
-    #[serde(default)]
-    pub shadow_budget: Option<u32>,
-    #[serde(default)]
-    pub ambient_occlusion: Option<ManifestAmbientOcclusion>,
-    #[serde(default)]
-    pub clustered_lighting: Option<String>,
-    /// `off`, `low` or `high`; absent is off.
-    #[serde(default)]
-    pub volumetric_fog: Option<String>,
-    /// `off`, `low` or `high`; absent is off.
-    #[serde(default)]
-    pub volumetric_clouds: Option<String>,
-    /// `off`, `low` or `high`; absent is low.
-    #[serde(default)]
-    pub screen_reflections: Option<String>,
-    /// `enabled` or `disabled`; absent is disabled.
-    #[serde(default)]
-    pub ray_traced_shadows: Option<String>,
-    pub global_illumination: Option<String>,
-    /// `enabled` or `disabled`; absent is enabled.
-    #[serde(default)]
-    pub specular_antialiasing: Option<String>,
+    pub settings: BTreeMap<String, String>,
     #[serde(default)]
     pub default_lights: ManifestDefaultLights,
-}
-#[derive(Debug, Deserialize)]
-pub struct ManifestAmbientOcclusion {
-    pub mode: String,
-    #[serde(default = "full_strength")]
-    pub strength: f32,
-    #[serde(default = "default_radius")]
-    pub radius: f32,
-}
-fn full_strength() -> f32 {
-    AmbientOcclusionSettings::DEFAULT.strength
-}
-fn default_radius() -> f32 {
-    AmbientOcclusionSettings::DEFAULT.radius
 }
 #[derive(Debug, Deserialize)]
 pub struct ManifestDefaultLights {
@@ -287,188 +230,17 @@ impl ProductRendererSettings {
     }
 
     pub fn from_manifest(value: ManifestRenderer) -> Result<Self, String> {
-        let switch = |value: Option<&str>, field: &str| match value {
-            None | Some("disabled") => Ok(false),
-            Some("enabled") => Ok(true),
-            Some(_) => Err(field_error(field, "must be enabled or disabled")),
-        };
-        let shadows = switch(
-            value.lighting.shadows.as_deref(),
-            "renderer.lighting.shadows",
-        )?;
-        let backdrop_shadows = match value.lighting.backdrop_shadows.as_deref() {
-            None | Some("enabled") => true,
-            Some("disabled") => false,
-            Some(_) => {
-                return Err(field_error(
-                    "renderer.lighting.backdropShadows",
-                    "must be enabled or disabled",
-                ))
-            }
-        };
-        let ambient_occlusion = match value.lighting.ambient_occlusion {
-            None => AmbientOcclusionSettings::DEFAULT,
-            Some(ambient_occlusion) => {
-                let mode = match ambient_occlusion.mode.as_str() {
-                    "disabled" => AmbientOcclusionMode::Disabled,
-                    "enabled" => AmbientOcclusionMode::ScreenSpace,
-                    "distanceField" => AmbientOcclusionMode::DistanceField,
-                    "rayTraced" => AmbientOcclusionMode::RayTraced,
-                    _ => {
-                        return Err(field_error(
-                            "renderer.lighting.ambientOcclusion.mode",
-                            "must be enabled, distanceField, rayTraced or disabled",
-                        ))
-                    }
-                };
-                if !ambient_occlusion.strength.is_finite() || ambient_occlusion.strength < 0.0 {
-                    return Err(field_error(
-                        "renderer.lighting.ambientOcclusion.strength",
-                        "must be a finite non-negative number",
-                    ));
-                }
-                if !ambient_occlusion.radius.is_finite() || ambient_occlusion.radius <= 0.0 {
-                    return Err(field_error(
-                        "renderer.lighting.ambientOcclusion.radius",
-                        "must be a finite positive number of world units",
-                    ));
-                }
-                AmbientOcclusionSettings {
-                    mode,
-                    strength: ambient_occlusion.strength,
-                    radius: ambient_occlusion.radius,
-                }
-            }
-        };
-        let antialiasing = match value.antialiasing.as_deref() {
-            None => render_model::Antialiasing::Msaa4,
-            Some(name) => render_model::Antialiasing::from_name(name).ok_or_else(|| {
-                field_error(
-                    "renderer.antialiasing",
-                    "must be off, 2x, 4x, temporal or dlss",
-                )
-            })?,
-        };
-        let vsync = match value.vsync.as_deref() {
-            None | Some("enabled") => true,
-            Some("disabled") => false,
-            Some(_) => return Err(field_error("renderer.vsync", "must be enabled or disabled")),
-        };
-        let window_mode = match value.window_mode.as_deref() {
-            None => render_model::WindowMode::Maximized,
-            Some(name) => render_model::WindowMode::from_name(name).ok_or_else(|| {
-                field_error(
-                    "renderer.windowMode",
-                    "must be windowed, maximized or fullscreen",
-                )
-            })?,
-        };
-        let volumetric_fog = match value.lighting.volumetric_fog.as_deref() {
-            None | Some("off") => render_model::VolumetricFogQuality::Off,
-            Some("low") => render_model::VolumetricFogQuality::Low,
-            Some("high") => render_model::VolumetricFogQuality::High,
-            Some(_) => {
-                return Err(field_error(
-                    "renderer.lighting.volumetricFog",
-                    "must be off, low or high",
-                ))
-            }
-        };
-        let volumetric_clouds = match value.lighting.volumetric_clouds.as_deref() {
-            None | Some("off") => render_model::VolumetricCloudsQuality::Off,
-            Some("low") => render_model::VolumetricCloudsQuality::Low,
-            Some("high") => render_model::VolumetricCloudsQuality::High,
-            Some(_) => {
-                return Err(field_error(
-                    "renderer.lighting.volumetricClouds",
-                    "must be off, low or high",
-                ))
-            }
-        };
-        let screen_reflections = match value.lighting.screen_reflections.as_deref() {
-            Some("off") => render_model::ScreenReflectionsQuality::Off,
-            None | Some("low") => render_model::ScreenReflectionsQuality::Low,
-            Some("high") => render_model::ScreenReflectionsQuality::High,
-            Some(_) => {
-                return Err(field_error(
-                    "renderer.lighting.screenReflections",
-                    "must be off, low or high",
-                ))
-            }
-        };
-        let global_illumination = match value.lighting.global_illumination.as_deref() {
-            None | Some("off") => render_model::GlobalIllumination::Off,
-            Some("rayTraced") => render_model::GlobalIllumination::RayTraced,
-            Some(_) => {
-                return Err(field_error(
-                    "renderer.lighting.globalIllumination",
-                    "must be off or rayTraced",
-                ))
-            }
-        };
-        let render_scale = value.render_scale.unwrap_or(1.0);
-        if !render_scale.is_finite()
-            || !(RendererSettingsDescriptor::MIN_RENDER_SCALE..=1.0).contains(&render_scale)
-        {
-            return Err(field_error(
-                "renderer.renderScale",
-                "must be a number from 0.33 to 1",
-            ));
-        }
         Ok(Self {
-            settings: RendererSettingsDescriptor {
-                shadows,
-                backdrop_shadows,
-                shadow_budget: value.lighting.shadow_budget.filter(|&budget| budget > 0),
-                ambient_occlusion,
-                antialiasing,
-                render_scale,
-                vsync,
-                window_mode,
-                clustered_lighting: match value.lighting.clustered_lighting.as_deref() {
-                    None | Some("enabled") => true,
-                    Some("disabled") => false,
-                    Some(_) => {
-                        return Err(field_error(
-                            "renderer.lighting.clusteredLighting",
-                            "must be enabled or disabled",
-                        ))
-                    }
-                },
-                gpu_culling: switch(value.gpu_culling.as_deref(), "renderer.gpuCulling")?,
-                occlusion_culling: switch(
-                    value.occlusion_culling.as_deref(),
-                    "renderer.occlusionCulling",
-                )?,
-                volumetric_fog,
-                volumetric_clouds,
-                screen_reflections,
-                global_illumination,
-                ray_traced_shadows: switch(
-                    value.lighting.ray_traced_shadows.as_deref(),
-                    "renderer.lighting.rayTracedShadows",
-                )?,
-                specular_antialiasing: match value.lighting.specular_antialiasing.as_deref() {
-                    None | Some("enabled") => true,
-                    Some("disabled") => false,
-                    Some(_) => {
-                        return Err(field_error(
-                            "renderer.lighting.specularAntialiasing",
-                            "must be enabled or disabled",
-                        ))
-                    }
-                },
-                splat_card_level_bias: value
-                    .splat_card_level_bias
-                    .unwrap_or(RendererSettingsDescriptor::DEFAULT.splat_card_level_bias),
-            },
+            settings: RendererSettingsOverrides::from_properties(&value.settings)
+                .map_err(|error| field_error("renderer.settings", error))?
+                .apply(RendererSettingsDescriptor::DEFAULT),
             world: ProductDefaultLights::parse(
-                value.lighting.default_lights.world,
-                "renderer.lighting.defaultLights.world",
+                value.default_lights.world,
+                "renderer.defaultLights.world",
             )?,
             viewmodel: ProductDefaultLights::parse(
-                value.lighting.default_lights.viewmodel,
-                "renderer.lighting.defaultLights.viewmodel",
+                value.default_lights.viewmodel,
+                "renderer.defaultLights.viewmodel",
             )?,
         })
     }

@@ -391,9 +391,12 @@ fn main() {
     for &count in &arguments.counts {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: !arguments.lights,
-            shadows: arguments.lights,
-            occlusion_culling: arguments.occlusion,
             cpu_skinning: arguments.cpu_skinning,
+            settings: RendererSettingsDescriptor {
+                shadows: arguments.lights,
+                occlusion_culling: arguments.occlusion,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         harness.target = OffscreenTarget::new(&harness.gpu, width, height, arguments.samples);

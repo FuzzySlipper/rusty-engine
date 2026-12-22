@@ -75,101 +75,14 @@ impl SceneSnapshotHost {
     }
 }
 
-/// The renderer options the product's manifest selected.
+/// What the live renderer was made with: the default light rigs and the
+/// renderer settings the product's manifest selected.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneSnapshotOptions {
     pub default_world_lights: bool,
     pub default_viewmodel_lights: bool,
-    pub shadows: bool,
-    pub backdrop_shadows: bool,
-    #[serde(deserialize_with = "written")]
-    pub shadow_budget: Option<u32>,
-    pub ambient_occlusion: SceneSnapshotAmbientOcclusion,
-    pub clustered_lighting: bool,
-    pub gpu_culling: bool,
-    pub occlusion_culling: bool,
-    pub samples: u32,
-    /// The temporal upscale stage.
-    pub temporal: bool,
-    /// With `temporal`, DLSS draws the stage; otherwise TAAU does.
-    pub dlss: bool,
-    pub vsync: bool,
-    pub render_scale: f32,
-    pub volumetric_fog: render_model::VolumetricFogQuality,
-    pub volumetric_clouds: render_model::VolumetricCloudsQuality,
-    pub screen_reflections: render_model::ScreenReflectionsQuality,
-    pub ray_traced_shadows: bool,
-    pub global_illumination: render_model::GlobalIllumination,
-    pub specular_antialiasing: bool,
-    pub splat_card_level_bias: f32,
-}
-
-/// `RendererOptions::ambient_occlusion` as a snapshot keeps it.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SceneSnapshotAmbientOcclusion {
-    pub path: SceneSnapshotAmbientOcclusionPath,
-    pub strength: f32,
-    pub radius: f32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SceneSnapshotAmbientOcclusionPath {
-    Off,
-    Compute,
-    Raster,
-    DistanceField,
-    RayTraced,
-}
-
-impl From<SceneSnapshotAmbientOcclusion> for render_wgpu::AmbientOcclusion {
-    fn from(options: SceneSnapshotAmbientOcclusion) -> Self {
-        Self {
-            path: match options.path {
-                SceneSnapshotAmbientOcclusionPath::Off => render_wgpu::AmbientOcclusionPath::Off,
-                SceneSnapshotAmbientOcclusionPath::Compute => {
-                    render_wgpu::AmbientOcclusionPath::Compute
-                }
-                SceneSnapshotAmbientOcclusionPath::Raster => {
-                    render_wgpu::AmbientOcclusionPath::Raster
-                }
-                SceneSnapshotAmbientOcclusionPath::DistanceField => {
-                    render_wgpu::AmbientOcclusionPath::DistanceField
-                }
-                SceneSnapshotAmbientOcclusionPath::RayTraced => {
-                    render_wgpu::AmbientOcclusionPath::RayTraced
-                }
-            },
-            strength: options.strength,
-            radius: options.radius,
-        }
-    }
-}
-
-impl From<render_wgpu::AmbientOcclusion> for SceneSnapshotAmbientOcclusion {
-    fn from(options: render_wgpu::AmbientOcclusion) -> Self {
-        Self {
-            path: match options.path {
-                render_wgpu::AmbientOcclusionPath::Off => SceneSnapshotAmbientOcclusionPath::Off,
-                render_wgpu::AmbientOcclusionPath::Compute => {
-                    SceneSnapshotAmbientOcclusionPath::Compute
-                }
-                render_wgpu::AmbientOcclusionPath::Raster => {
-                    SceneSnapshotAmbientOcclusionPath::Raster
-                }
-                render_wgpu::AmbientOcclusionPath::DistanceField => {
-                    SceneSnapshotAmbientOcclusionPath::DistanceField
-                }
-                render_wgpu::AmbientOcclusionPath::RayTraced => {
-                    SceneSnapshotAmbientOcclusionPath::RayTraced
-                }
-            },
-            strength: options.strength,
-            radius: options.radius,
-        }
-    }
+    pub settings: render_model::RendererSettingsDescriptor,
 }
 
 impl From<SceneSnapshotOptions> for render_wgpu::RendererOptions {
@@ -177,29 +90,8 @@ impl From<SceneSnapshotOptions> for render_wgpu::RendererOptions {
         Self {
             default_world_lights: options.default_world_lights,
             default_viewmodel_lights: options.default_viewmodel_lights,
-            shadows: options.shadows,
-            backdrop_shadows: options.backdrop_shadows,
-            shadow_budget: options.shadow_budget,
-            ambient_occlusion: options.ambient_occlusion.into(),
-            clustered_lighting: options.clustered_lighting,
-            gpu_culling: options.gpu_culling,
-            occlusion_culling: options.occlusion_culling,
-            samples: options.samples,
-            temporal: options.temporal,
-            dlss: options.dlss,
-            vsync: options.vsync,
-            // An offline render has no window.
-            window_mode: render_model::WindowMode::default(),
-            render_scale: options.render_scale,
-            volumetric_fog: options.volumetric_fog,
-            volumetric_clouds: options.volumetric_clouds,
-            screen_reflections: options.screen_reflections,
-            ray_traced_shadows: options.ray_traced_shadows,
-            global_illumination: options.global_illumination,
-            specular_antialiasing: options.specular_antialiasing,
-            splat_card_level_bias: options.splat_card_level_bias,
-            // Skinned as the live frame is (`skin.rs`).
-            cpu_skinning: false,
+            settings: options.settings,
+            ..Self::default()
         }
     }
 }
@@ -209,25 +101,7 @@ impl From<render_wgpu::RendererOptions> for SceneSnapshotOptions {
         Self {
             default_world_lights: options.default_world_lights,
             default_viewmodel_lights: options.default_viewmodel_lights,
-            shadows: options.shadows,
-            backdrop_shadows: options.backdrop_shadows,
-            shadow_budget: options.shadow_budget,
-            ambient_occlusion: options.ambient_occlusion.into(),
-            clustered_lighting: options.clustered_lighting,
-            gpu_culling: options.gpu_culling,
-            occlusion_culling: options.occlusion_culling,
-            samples: options.samples,
-            temporal: options.temporal,
-            dlss: options.dlss,
-            vsync: options.vsync,
-            render_scale: options.render_scale,
-            volumetric_fog: options.volumetric_fog,
-            volumetric_clouds: options.volumetric_clouds,
-            screen_reflections: options.screen_reflections,
-            ray_traced_shadows: options.ray_traced_shadows,
-            global_illumination: options.global_illumination,
-            specular_antialiasing: options.specular_antialiasing,
-            splat_card_level_bias: options.splat_card_level_bias,
+            settings: options.settings,
         }
     }
 }

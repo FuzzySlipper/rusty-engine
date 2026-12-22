@@ -19,7 +19,10 @@ const NOON: [f32; 3] = [0.3, 1.0, -0.4];
 fn scene(clouds: VolumetricCloudsQuality) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        volumetric_clouds: clouds,
+        settings: RendererSettingsDescriptor {
+            volumetric_clouds: clouds,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let (width, height) = (64, 32);

@@ -357,48 +357,16 @@ export type ProductHostPresentedFrame = { atUnixMs: number, step: number, presen
  */
 export type ProductHostRenderOutput = "stream" | "window";
 
-export type ProductHostRendererSettingValues = { shadows: boolean, backdropShadows: boolean, shadowBudget: number | null, 
-/**
- * `disabled`, `screenSpace` or `distanceField`.
- */
-ambientOcclusion: string, ambientOcclusionStrength: number, ambientOcclusionRadius: number, 
-/**
- * `off`, `2x`, `4x` (samples per pixel of the primary destination),
- * `temporal` (the Engine's temporal upscale stage) or `dlss` (NVIDIA
- * DLSS as that stage).
- */
-antialiasing: string, 
-/**
- * The fraction of the primary destination's size the world draws at.
- */
-renderScale: number, vsync: boolean, 
-/**
- * `windowed`, `maximized` or `fullscreen`.
- */
-windowMode: string, clusteredLighting: boolean, gpuCulling: boolean, occlusionCulling: boolean, 
-/**
- * `off`, `low` or `high`.
- */
-volumetricFog: string, 
-/**
- * `off`, `low` or `high`.
- */
-volumetricClouds: string, 
-/**
- * `off`, `low` or `high`.
- */
-screenReflections: string, rayTracedShadows: boolean, globalIllumination: string, specularAntialiasing: boolean, 
-/**
- * Levels sharper (negative) than its footprint a minified splat card
- * reads its atlas.
- */
-splatCardLevelBias: number, };
-
 /**
  * The renderer settings (`RendererSettings`): what the product or its
  * manifest asked for, what draws, and why each refused setting differs.
  */
-export type ProductHostRendererSettings = { requested: ProductHostRendererSettingValues, effective: ProductHostRendererSettingValues, 
+export type ProductHostRendererSettings = { 
+/**
+ * Every setting by its option's id, as the renderer declares it
+ * (`RendererSettingsDescriptor::values`).
+ */
+requested: Record<string, boolean | number | string | null>, effective: Record<string, boolean | number | string | null>, 
 /**
  * By setting name, why the device draws it differently.
  */

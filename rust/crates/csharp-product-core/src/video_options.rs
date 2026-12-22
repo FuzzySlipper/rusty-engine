@@ -434,12 +434,6 @@ mod tests {
         let read = read_store(&path).unwrap().unwrap();
         assert_eq!(read.render_scale, Some(0.25));
         assert_eq!(read.vsync, Some(false));
-        // A sample count antialiasing does not name is refused as it reads.
-        fs::write(&path, "{\"version\":1,\"choices\":{\"antialiasing\":3}}").unwrap();
-        assert!(read_store(&path).unwrap_err().contains("antialiasing 3"));
-        assert!(VideoOptions::open(Some(&root), Display::Window)
-            .choices()
-            .is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 

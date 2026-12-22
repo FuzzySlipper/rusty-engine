@@ -5,6 +5,7 @@
 
 mod support;
 
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -211,7 +212,10 @@ fn an_ambient_lights_sky_layer_shades_the_sky_light_under_a_roof() {
     let render = |roofed: bool| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         harness.apply(vec![RenderDiff::Environment(

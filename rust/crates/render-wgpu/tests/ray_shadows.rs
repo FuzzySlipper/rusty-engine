@@ -1,4 +1,4 @@
-//! The sun's shadows traced as rays (`RendererOptions::ray_traced_shadows`,
+//! The sun's shadows traced as rays (`RendererSettingsDescriptor::ray_traced_shadows`,
 //! `ray_shadows.rs`): a box's shadow on the ground falls where its cascades
 //! put it, a masked card's transparent texels let the sun through, and the
 //! sun's cascades are not drawn meanwhile. A device made without ray
@@ -121,8 +121,11 @@ fn scene(harness: &mut Harness, card: Option<[u8; 2]>) {
 fn options(ray_traced_shadows: bool) -> RendererOptions {
     RendererOptions {
         default_world_lights: false,
-        shadows: true,
-        ray_traced_shadows,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ray_traced_shadows,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     }
 }

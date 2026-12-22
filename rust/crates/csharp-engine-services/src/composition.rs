@@ -943,8 +943,8 @@ impl EngineServiceSet {
         // A selection this call builds or drops the sessions' fields now; the
         // device's answer arrives with the next report.
         if let Some(settings) = self.renderer_settings.selected {
-            let traced = settings.ambient_occlusion.mode
-                == render_model::AmbientOcclusionMode::DistanceField;
+            let traced =
+                settings.ambient_occlusion == render_model::AmbientOcclusionMode::DistanceField;
             self.fields_changed |= self.spatial.set_distance_fields(traced);
         }
         if std::mem::take(&mut self.fields_changed) {
@@ -2897,11 +2897,9 @@ mod tests {
                     shadows: true,
                     backdrop_shadows: false,
                     shadow_budget: Some(3),
-                    ambient_occlusion: render_model::AmbientOcclusionSettings {
-                        mode: render_model::AmbientOcclusionMode::DistanceField,
-                        strength: 0.8,
-                        radius: 1.5,
-                    },
+                    ambient_occlusion: render_model::AmbientOcclusionMode::DistanceField,
+                    ambient_occlusion_strength: 0.8,
+                    ambient_occlusion_radius: 1.5,
                     antialiasing: render_model::Antialiasing::Msaa2,
                     render_scale: 0.75,
                     vsync: false,
@@ -3027,7 +3025,7 @@ mod tests {
         else {
             panic!("renderer settings");
         };
-        assert_eq!(settings.ambient_occlusion.strength, -1.0);
+        assert_eq!(settings.ambient_occlusion_strength, -1.0);
         assert_eq!(settings.render_scale, 0.1);
     }
 

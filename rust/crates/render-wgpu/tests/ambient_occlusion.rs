@@ -9,7 +9,7 @@ mod support;
 
 use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
-use render_wgpu::{AmbientOcclusion, AmbientOcclusionPath, RendererOptions};
+use render_wgpu::{AmbientOcclusionPath, RendererOptions};
 use support::*;
 
 const FLOOR: &str = "static-mesh/ao-floor";
@@ -19,11 +19,19 @@ const MATERIAL: &str = "material/ao-plaster";
 
 fn options(path: AmbientOcclusionPath, strength: f32) -> RendererOptions {
     RendererOptions {
-        ambient_occlusion: AmbientOcclusion {
-            path,
-            strength,
-            radius: AmbientOcclusion::default().radius,
+        settings: RendererSettingsDescriptor {
+            ambient_occlusion: match path {
+                AmbientOcclusionPath::Off => AmbientOcclusionMode::Disabled,
+                AmbientOcclusionPath::Compute | AmbientOcclusionPath::Raster => {
+                    AmbientOcclusionMode::ScreenSpace
+                }
+                AmbientOcclusionPath::DistanceField => AmbientOcclusionMode::DistanceField,
+                AmbientOcclusionPath::RayTraced => AmbientOcclusionMode::RayTraced,
+            },
+            ambient_occlusion_strength: strength,
+            ..RendererSettingsDescriptor::DEFAULT
         },
+        compute_occlusion: path == AmbientOcclusionPath::Compute,
         ..RendererOptions::default()
     }
 }

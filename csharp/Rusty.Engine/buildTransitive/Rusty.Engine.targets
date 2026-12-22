@@ -57,25 +57,33 @@
                       Condition="'$(RustyEngineProductEntryType)' != ''" />
   </ItemGroup>
 
+  <!-- The runtime pack this SDK is a pair with: the installed pair's, or the
+       source override's. -->
+  <PropertyGroup>
+    <_RustyEngineCache>$(RustyEngineCache)</_RustyEngineCache>
+    <_RustyEngineCache Condition="'$(_RustyEngineCache)' == '' and '$(XDG_CACHE_HOME)' != ''">$(XDG_CACHE_HOME)/rusty-engine</_RustyEngineCache>
+    <_RustyEngineCache Condition="'$(_RustyEngineCache)' == '' and '$(HOME)' != ''">$(HOME)/.cache/rusty-engine</_RustyEngineCache>
+    <_RustyEngineCache Condition="'$(_RustyEngineCache)' == ''">$(USERPROFILE)/.cache/rusty-engine</_RustyEngineCache>
+    <_RustyEngineTarget>linux-x64</_RustyEngineTarget>
+    <_RustyEngineTarget Condition="$([MSBuild]::IsOSPlatform('Windows'))">win-x64</_RustyEngineTarget>
+    <_RustyEngineTarget Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx-arm64</_RustyEngineTarget>
+    <_RustyEngineRuntimePack Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">$(RustyEngineSourceDevelopmentPath)/target/runtime-pack/$(_RustyEngineTarget)</_RustyEngineRuntimePack>
+    <_RustyEngineRuntimePack Condition="'$(RustyEngineUseSourceDevelopment)' != 'true'">$(_RustyEngineCache)/pairs/$(RustyEngineSdkPackageVersion)/runtime-pack</_RustyEngineRuntimePack>
+    <_RustyEngineCli>$(_RustyEngineRuntimePack)/bin/rusty</_RustyEngineCli>
+    <_RustyEngineCli Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_RustyEngineCli).exe</_RustyEngineCli>
+  </PropertyGroup>
+
   <!-- A test project (IsTestProject) or a tool executable (RustyEngineToolHost)
        runs the Engine's services in process through
-       Rusty.Engine.Testing.EngineTestHost. The library comes from the pinned
-       pair's runtime pack, or the source override's pack. A test records its
-       path in the runtimeconfig; a tool copies it beside its build and publish
-       output and records the file name, so the published tool carries it. -->
+       Rusty.Engine.Testing.EngineTestHost, whose library is the runtime
+       pack's. A test records its path in the runtimeconfig; a tool copies it
+       beside its build and publish output and records the file name, so the
+       published tool carries it. -->
   <PropertyGroup Condition="('$(IsTestProject)' == 'true' or '$(RustyEngineToolHost)' == 'true') and '$(RustyEngineTestHostLibrary)' == ''">
-    <_RustyEngineTestHostCache>$(RustyEngineCache)</_RustyEngineTestHostCache>
-    <_RustyEngineTestHostCache Condition="'$(_RustyEngineTestHostCache)' == '' and '$(XDG_CACHE_HOME)' != ''">$(XDG_CACHE_HOME)/rusty-engine</_RustyEngineTestHostCache>
-    <_RustyEngineTestHostCache Condition="'$(_RustyEngineTestHostCache)' == '' and '$(HOME)' != ''">$(HOME)/.cache/rusty-engine</_RustyEngineTestHostCache>
-    <_RustyEngineTestHostCache Condition="'$(_RustyEngineTestHostCache)' == ''">$(USERPROFILE)/.cache/rusty-engine</_RustyEngineTestHostCache>
-    <_RustyEngineTestHostTarget>linux-x64</_RustyEngineTestHostTarget>
-    <_RustyEngineTestHostTarget Condition="$([MSBuild]::IsOSPlatform('Windows'))">win-x64</_RustyEngineTestHostTarget>
-    <_RustyEngineTestHostTarget Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx-arm64</_RustyEngineTestHostTarget>
     <_RustyEngineTestHostFile>librusty_engine_test_host.so</_RustyEngineTestHostFile>
     <_RustyEngineTestHostFile Condition="$([MSBuild]::IsOSPlatform('Windows'))">rusty_engine_test_host.dll</_RustyEngineTestHostFile>
     <_RustyEngineTestHostFile Condition="$([MSBuild]::IsOSPlatform('OSX'))">librusty_engine_test_host.dylib</_RustyEngineTestHostFile>
-    <RustyEngineTestHostLibrary Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">$(RustyEngineSourceDevelopmentPath)/target/runtime-pack/$(_RustyEngineTestHostTarget)/lib/$(_RustyEngineTestHostFile)</RustyEngineTestHostLibrary>
-    <RustyEngineTestHostLibrary Condition="'$(RustyEngineUseSourceDevelopment)' != 'true'">$(_RustyEngineTestHostCache)/pairs/$(RustyEngineSdkPackageVersion)/runtime-pack/lib/$(_RustyEngineTestHostFile)</RustyEngineTestHostLibrary>
+    <RustyEngineTestHostLibrary>$(_RustyEngineRuntimePack)/lib/$(_RustyEngineTestHostFile)</RustyEngineTestHostLibrary>
   </PropertyGroup>
   <ItemGroup Condition="'$(RustyEngineTestHostLibrary)' != '' and '$(RustyEngineToolHost)' != 'true'">
     <RuntimeHostConfigurationOption Include="Rusty.Engine.TestHostLibrary" Value="$(RustyEngineTestHostLibrary)" />
@@ -110,49 +118,8 @@
     <_RustyEngineManifestWindowSize Condition="'$(RustyEngineProductWindowSize)' != ''">,&quot;windowSize&quot;:&quot;$(RustyEngineProductWindowSize)&quot;</_RustyEngineManifestWindowSize>
     <_RustyEngineManifestPresentationAspect Condition="'$(RustyEngineProductPresentationAspectMinimum)' != ''">,&quot;presentationAspect&quot;:{&quot;minimum&quot;:$(RustyEngineProductPresentationAspectMinimum),&quot;maximum&quot;:$(RustyEngineProductPresentationAspectMaximum)}</_RustyEngineManifestPresentationAspect>
     <_RustyEngineManifestUiProjection Condition="'$(RustyEngineProductUiProjectionStream)' != ''">,&quot;uiProjection&quot;:{&quot;expectedStream&quot;:&quot;$(RustyEngineProductUiProjectionStream)&quot;,&quot;expectedContract&quot;:&quot;$(RustyEngineProductUiProjectionContract)&quot;}</_RustyEngineManifestUiProjection>
-    <!-- Keep the browser's existing neutral rig unless a product deliberately
-         selects the independently configurable world or viewmodel setting. -->
-    <RustyEngineProductSceneShadows Condition="'$(RustyEngineProductSceneShadows)' == ''">disabled</RustyEngineProductSceneShadows>
-    <RustyEngineProductShadowBudget Condition="'$(RustyEngineProductShadowBudget)' == ''">0</RustyEngineProductShadowBudget>
-    <RustyEngineProductBackdropShadows Condition="'$(RustyEngineProductBackdropShadows)' == ''">enabled</RustyEngineProductBackdropShadows>
-    <!-- Ambient occlusion on world views: enabled (screen-space),
-         distanceField or disabled, its strength (1 is the full occlusion)
-         and its radius in world units. -->
-    <RustyEngineProductAmbientOcclusion Condition="'$(RustyEngineProductAmbientOcclusion)' == ''">disabled</RustyEngineProductAmbientOcclusion>
-    <RustyEngineProductAmbientOcclusionStrength Condition="'$(RustyEngineProductAmbientOcclusionStrength)' == ''">1</RustyEngineProductAmbientOcclusionStrength>
-    <RustyEngineProductAmbientOcclusionRadius Condition="'$(RustyEngineProductAmbientOcclusionRadius)' == ''">0.75</RustyEngineProductAmbientOcclusionRadius>
-    <RustyEngineProductVolumetricFog Condition="'$(RustyEngineProductVolumetricFog)' == ''">off</RustyEngineProductVolumetricFog>
-    <RustyEngineProductVolumetricClouds Condition="'$(RustyEngineProductVolumetricClouds)' == ''">off</RustyEngineProductVolumetricClouds>
-    <RustyEngineProductScreenReflections Condition="'$(RustyEngineProductScreenReflections)' == ''">low</RustyEngineProductScreenReflections>
-    <RustyEngineProductSpecularAntialiasing Condition="'$(RustyEngineProductSpecularAntialiasing)' == ''">enabled</RustyEngineProductSpecularAntialiasing>
-    <RustyEngineProductRayTracedShadows Condition="'$(RustyEngineProductRayTracedShadows)' == ''">disabled</RustyEngineProductRayTracedShadows>
-    <RustyEngineProductGlobalIllumination Condition="'$(RustyEngineProductGlobalIllumination)' == ''">off</RustyEngineProductGlobalIllumination>
-    <!-- How the streamed frame or the window smooths its edges: off, 2x or
-         4x samples per pixel, or temporal (TAA, upscaling from a render
-         scale below 1), or dlss (NVIDIA DLSS on RTX GPUs in an Engine built
-         with it; temporal draws where it is refused). Offscreen camera
-         targets and image captures are single-sample. -->
-    <RustyEngineProductAntialiasing Condition="'$(RustyEngineProductAntialiasing)' == ''">4x</RustyEngineProductAntialiasing>
-    <!-- Window output waits for the display's refresh before presenting. -->
-    <RustyEngineProductVsync Condition="'$(RustyEngineProductVsync)' == ''">enabled</RustyEngineProductVsync>
-    <!-- The fraction of the frame's size the world draws at before being
-         upscaled: 0.33 to 1. Under temporal anti-aliasing or DLSS 0.67, 0.58,
-         0.5 and 0.33 are the quality, balanced, performance and ultra
-         performance modes. -->
-    <RustyEngineProductRenderScale Condition="'$(RustyEngineProductRenderScale)' == ''">1</RustyEngineProductRenderScale>
-    <!-- How many levels sharper (negative) or softer than its footprint a
-         minified splat card reads its atlas: -2 to 1. 0 is the smoothest
-         and shimmers least; -0.5 keeps a far figure's eyes and ink. -->
-    <RustyEngineProductSplatCardLevelBias Condition="'$(RustyEngineProductSplatCardLevelBias)' == ''">-0.5</RustyEngineProductSplatCardLevelBias>
-    <!-- Clustered forward shading: world views bin their
-         lights into a view-frustum grid and each fragment shades from its
-         cluster instead of looping over every light. On unless the product
-         sets disabled. -->
-    <RustyEngineProductClusteredLighting Condition="'$(RustyEngineProductClusteredLighting)' == ''">enabled</RustyEngineProductClusteredLighting>
-    <!-- GPU visibility: each view tests its opaque parts
-         against the frustum in a compute pass and draws them indirectly. -->
-    <RustyEngineProductGpuCulling Condition="'$(RustyEngineProductGpuCulling)' == ''">disabled</RustyEngineProductGpuCulling>
-    <RustyEngineProductOcclusionCulling Condition="'$(RustyEngineProductOcclusionCulling)' == ''">disabled</RustyEngineProductOcclusionCulling>
+    <!-- Keep the neutral rig unless a product deliberately selects the
+         independently configurable world or viewmodel setting. -->
     <RustyEngineProductDefaultWorldLights Condition="'$(RustyEngineProductDefaultWorldLights)' == ''">neutral</RustyEngineProductDefaultWorldLights>
     <RustyEngineProductDefaultViewmodelLights Condition="'$(RustyEngineProductDefaultViewmodelLights)' == ''">neutral</RustyEngineProductDefaultViewmodelLights>
     <!-- Where the runtime draws: streamed to the browser shell, or presented
@@ -162,7 +129,6 @@
     <!-- The web engine drawing the UI page in the window: servo, or
          chromium. The rusty dev window-ui option sets it for one launch. -->
     <RustyEngineProductWindowUi Condition="'$(RustyEngineProductWindowUi)' == ''">servo</RustyEngineProductWindowUi>
-    <RustyEngineProductWindowMode Condition="'$(RustyEngineProductWindowMode)' == ''">maximized</RustyEngineProductWindowMode>
     <!-- Where the sound plays: streamed to the pages watching the frames, or
          on the runtime's output device, optional or required. It follows the
          render output unless set. The rusty dev audio-output option sets it
@@ -180,31 +146,13 @@
   </ItemGroup>
 
   <!-- Product configuration checks that need no build output. The UI and
-       content roots are checked where they are staged. -->
+       content roots are checked where they are staged, and the renderer
+       settings where the manifest is written. -->
   <Target Name="ValidateRustyEngineProduct">
     <Error Condition="'$(RustyEngineProductEntryType)' == ''"
            Text="RustyEngineProductEntryType is required. Set it to the fully-qualified IEngineProduct implementation in the ordinary product project." />
     <Error Condition="('$(RustyEngineProductUiProjectionStream)' == '' and '$(RustyEngineProductUiProjectionContract)' != '') or ('$(RustyEngineProductUiProjectionStream)' != '' and '$(RustyEngineProductUiProjectionContract)' == '')"
            Text="RustyEngineProductUiProjectionStream and RustyEngineProductUiProjectionContract must be declared together." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductSceneShadows)', '\A(enabled|disabled)\z'))" Text="RustyEngineProductSceneShadows must be enabled or disabled." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductBackdropShadows)', '\A(enabled|disabled)\z'))" Text="RustyEngineProductBackdropShadows must be enabled or disabled." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductShadowBudget)', '\A[0-9]{1,6}\z'))" Text="RustyEngineProductShadowBudget must be a whole number of shadow layers (0 for no limit)." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductAmbientOcclusion)', '\A(disabled|enabled|distanceField|rayTraced)\z'))" Text="RustyEngineProductAmbientOcclusion must be enabled, distanceField, rayTraced or disabled." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductAmbientOcclusionStrength)', '\A[0-9]+(\.[0-9]+)?\z'))" Text="RustyEngineProductAmbientOcclusionStrength must be a non-negative number." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductAmbientOcclusionRadius)', '\A[0-9]+(\.[0-9]+)?\z'))" Text="RustyEngineProductAmbientOcclusionRadius must be a positive number of world units." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductVolumetricFog)', '\A(off|low|high)\z'))" Text="RustyEngineProductVolumetricFog must be off, low or high." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductVolumetricClouds)', '\A(off|low|high)\z'))" Text="RustyEngineProductVolumetricClouds must be off, low or high." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductScreenReflections)', '\A(off|low|high)\z'))" Text="RustyEngineProductScreenReflections must be off, low or high." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductSpecularAntialiasing)', '\A(enabled|disabled)\z'))" Text="RustyEngineProductSpecularAntialiasing must be enabled or disabled." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductRayTracedShadows)', '\A(enabled|disabled)\z'))" Text="RustyEngineProductRayTracedShadows must be enabled or disabled." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductGlobalIllumination)', '\A(off|rayTraced)\z'))" Text="RustyEngineProductGlobalIllumination must be off or rayTraced." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductAntialiasing)', '\A(off|2x|4x|temporal|dlss)\z'))" Text="RustyEngineProductAntialiasing must be off, 2x, 4x, temporal or dlss." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductVsync)', '\A(enabled|disabled)\z'))" Text="RustyEngineProductVsync must be enabled or disabled." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductRenderScale)', '\A(0\.(3[3-9]|[4-9])[0-9]*|1(\.0+)?)\z'))" Text="RustyEngineProductRenderScale must be a number from 0.33 to 1." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductSplatCardLevelBias)', '\A(-?0(\.[0-9]+)?|-1(\.[0-9]+)?|1(\.0+)?|-2(\.0+)?)\z'))" Text="RustyEngineProductSplatCardLevelBias must be a number from -2 to 1, written as JSON writes it (-0.5, not -.5 or -1.)." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductClusteredLighting)', '\A(enabled|disabled)\z'))" Text="RustyEngineProductClusteredLighting must be enabled or disabled." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductGpuCulling)', '\A(enabled|disabled)\z'))" Text="RustyEngineProductGpuCulling must be enabled or disabled." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductOcclusionCulling)', '\A(enabled|disabled)\z'))" Text="RustyEngineProductOcclusionCulling must be enabled or disabled." />
     <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductDefaultWorldLights)', '\A(neutral|disabled)\z'))"
            Text="RustyEngineProductDefaultWorldLights must be neutral or disabled." />
     <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductDefaultViewmodelLights)', '\A(neutral|disabled)\z'))"
@@ -215,8 +163,6 @@
            Text="RustyEngineProductRenderOutput must be stream or window." />
     <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductWindowUi)', '\A(chromium|servo)\z'))"
            Text="RustyEngineProductWindowUi must be chromium or servo." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductWindowMode)', '\A(windowed|maximized|fullscreen)\z'))"
-           Text="RustyEngineProductWindowMode must be windowed, maximized or fullscreen." />
     <Error Condition="'$(RustyEngineProductWindowSize)' != '' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductWindowSize)', '\A[1-9][0-9]*x[1-9][0-9]*\z'))"
            Text="RustyEngineProductWindowSize must be WIDTHxHEIGHT, such as 1920x1080." />
     <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductAudioOutput)', '\A(stream|device-optional|device-required)\z'))"
@@ -410,8 +356,66 @@
                Directories="$(RustyEngineStagedProductDirectory)/coreclr" />
     <RemoveDir Condition="'$(_RustyEngineManifestNativeAot)' == ''"
                Directories="$(RustyEngineStagedProductDirectory)/native" />
+    <!-- The renderer settings the project sets, in its own words: the
+         option's id in RendererSettingsDescriptor and the property that sets
+         it. One the project leaves empty is not written, and the renderer
+         has the default. -->
+    <ItemGroup>
+      <_RustyEngineRendererSetting Include="shadows" Value="$(RustyEngineProductSceneShadows)" />
+      <_RustyEngineRendererSetting Include="backdropShadows" Value="$(RustyEngineProductBackdropShadows)" />
+      <_RustyEngineRendererSetting Include="shadowBudget" Value="$(RustyEngineProductShadowBudget)" />
+      <_RustyEngineRendererSetting Include="ambientOcclusion" Value="$(RustyEngineProductAmbientOcclusion)" />
+      <_RustyEngineRendererSetting Include="ambientOcclusionStrength" Value="$(RustyEngineProductAmbientOcclusionStrength)" />
+      <_RustyEngineRendererSetting Include="ambientOcclusionRadius" Value="$(RustyEngineProductAmbientOcclusionRadius)" />
+      <_RustyEngineRendererSetting Include="antialiasing" Value="$(RustyEngineProductAntialiasing)" />
+      <_RustyEngineRendererSetting Include="renderScale" Value="$(RustyEngineProductRenderScale)" />
+      <_RustyEngineRendererSetting Include="vsync" Value="$(RustyEngineProductVsync)" />
+      <_RustyEngineRendererSetting Include="windowMode" Value="$(RustyEngineProductWindowMode)" />
+      <_RustyEngineRendererSetting Include="clusteredLighting" Value="$(RustyEngineProductClusteredLighting)" />
+      <_RustyEngineRendererSetting Include="gpuCulling" Value="$(RustyEngineProductGpuCulling)" />
+      <_RustyEngineRendererSetting Include="occlusionCulling" Value="$(RustyEngineProductOcclusionCulling)" />
+      <_RustyEngineRendererSetting Include="volumetricFog" Value="$(RustyEngineProductVolumetricFog)" />
+      <_RustyEngineRendererSetting Include="volumetricClouds" Value="$(RustyEngineProductVolumetricClouds)" />
+      <_RustyEngineRendererSetting Include="screenReflections" Value="$(RustyEngineProductScreenReflections)" />
+      <_RustyEngineRendererSetting Include="rayTracedShadows" Value="$(RustyEngineProductRayTracedShadows)" />
+      <_RustyEngineRendererSetting Include="globalIllumination" Value="$(RustyEngineProductGlobalIllumination)" />
+      <_RustyEngineRendererSetting Include="specularAntialiasing" Value="$(RustyEngineProductSpecularAntialiasing)" />
+      <_RustyEngineRendererSetting Include="splatCardLevelBias" Value="$(RustyEngineProductSplatCardLevelBias)" />
+      <_RustyEngineRendererSetting Remove="@(_RustyEngineRendererSetting)" Condition="'%(_RustyEngineRendererSetting.Value)' == ''" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_RustyEngineManifestRendererSettings>@(_RustyEngineRendererSetting-&gt;'"%(Identity)":"%(Value)"', ',')</_RustyEngineManifestRendererSettings>
+      <_RustyEngineProductManifest>{
+"artifact":"rusty.product.bundle",
+"schemaVersion":1,
+"product":{"id":"$(RustyEngineProductId)","title":"$(RustyEngineProductTitle)"}$(_RustyEngineManifestNativeAot)$(_RustyEngineManifestCoreClr),
+"ui":{"root":"ui","entry":"$(RustyEngineProductUiEntry)"},
+"content":{"root":"content","ui":[$(_RustyEngineManifestUiContent)],"live":[$(_RustyEngineManifestLiveContent)]},
+"lifecycle":{"fixedStep":{"hz":$(RustyEngineProductFixedStepHz),"maxCatchUpSteps":$(RustyEngineProductFixedStepMaxCatchUpSteps)}},
+"input":{"cursorMode":"$(RustyEngineProductInputCursorMode)","intents":[$(_RustyEngineManifestIntents)],"mappings":[$(_RustyEngineManifestMappings)]}$(_RustyEngineManifestUiProjection),
+"renderer":{"output":"$(RustyEngineProductRenderOutput)","windowUi":"$(RustyEngineProductWindowUi)"$(_RustyEngineManifestWindowSize)$(_RustyEngineManifestPresentationAspect),"settings":{$(_RustyEngineManifestRendererSettings)},"defaultLights":{"world":"$(RustyEngineProductDefaultWorldLights)","viewmodel":"$(RustyEngineProductDefaultViewmodelLights)"}},
+"audio":{"output":"$(RustyEngineProductAudioOutput)"},
+"server":{"bindHost":"$(RustyEngineProductBindHost)","port":$(RustyEngineProductPort),"liveDebug":$(RustyEngineProductLiveDebug)},
+"tools":[$(_RustyEngineManifestTools)]$(_RustyEngineManifestDevelopment)
+}</_RustyEngineProductManifest>
+    </PropertyGroup>
     <WriteLinesToFile File="$(RustyEngineStagedProductDirectory)/product.json" Overwrite="true"
-                      Lines="{&quot;artifact&quot;:&quot;rusty.product.bundle&quot;,&quot;schemaVersion&quot;:1,&quot;product&quot;:{&quot;id&quot;:&quot;$(RustyEngineProductId)&quot;,&quot;title&quot;:&quot;$(RustyEngineProductTitle)&quot;}$(_RustyEngineManifestNativeAot)$(_RustyEngineManifestCoreClr),&quot;ui&quot;:{&quot;root&quot;:&quot;ui&quot;,&quot;entry&quot;:&quot;$(RustyEngineProductUiEntry)&quot;},&quot;content&quot;:{&quot;root&quot;:&quot;content&quot;,&quot;ui&quot;:[$(_RustyEngineManifestUiContent)],&quot;live&quot;:[$(_RustyEngineManifestLiveContent)]},&quot;lifecycle&quot;:{&quot;fixedStep&quot;:{&quot;hz&quot;:$(RustyEngineProductFixedStepHz),&quot;maxCatchUpSteps&quot;:$(RustyEngineProductFixedStepMaxCatchUpSteps)}},&quot;input&quot;:{&quot;cursorMode&quot;:&quot;$(RustyEngineProductInputCursorMode)&quot;,&quot;intents&quot;:[$(_RustyEngineManifestIntents)],&quot;mappings&quot;:[$(_RustyEngineManifestMappings)]}$(_RustyEngineManifestUiProjection),&quot;renderer&quot;:{&quot;output&quot;:&quot;$(RustyEngineProductRenderOutput)&quot;,&quot;windowUi&quot;:&quot;$(RustyEngineProductWindowUi)&quot;,&quot;windowMode&quot;:&quot;$(RustyEngineProductWindowMode)&quot;$(_RustyEngineManifestWindowSize)$(_RustyEngineManifestPresentationAspect),&quot;gpuCulling&quot;:&quot;$(RustyEngineProductGpuCulling)&quot;,&quot;occlusionCulling&quot;:&quot;$(RustyEngineProductOcclusionCulling)&quot;,&quot;antialiasing&quot;:&quot;$(RustyEngineProductAntialiasing)&quot;,&quot;vsync&quot;:&quot;$(RustyEngineProductVsync)&quot;,&quot;renderScale&quot;:$(RustyEngineProductRenderScale),&quot;splatCardLevelBias&quot;:$(RustyEngineProductSplatCardLevelBias),&quot;lighting&quot;:{&quot;shadows&quot;:&quot;$(RustyEngineProductSceneShadows)&quot;,&quot;backdropShadows&quot;:&quot;$(RustyEngineProductBackdropShadows)&quot;,&quot;shadowBudget&quot;:$(RustyEngineProductShadowBudget),&quot;ambientOcclusion&quot;:{&quot;mode&quot;:&quot;$(RustyEngineProductAmbientOcclusion)&quot;,&quot;strength&quot;:$(RustyEngineProductAmbientOcclusionStrength),&quot;radius&quot;:$(RustyEngineProductAmbientOcclusionRadius)},&quot;clusteredLighting&quot;:&quot;$(RustyEngineProductClusteredLighting)&quot;,&quot;volumetricFog&quot;:&quot;$(RustyEngineProductVolumetricFog)&quot;,&quot;volumetricClouds&quot;:&quot;$(RustyEngineProductVolumetricClouds)&quot;,&quot;screenReflections&quot;:&quot;$(RustyEngineProductScreenReflections)&quot;,&quot;specularAntialiasing&quot;:&quot;$(RustyEngineProductSpecularAntialiasing)&quot;,&quot;rayTracedShadows&quot;:&quot;$(RustyEngineProductRayTracedShadows)&quot;,&quot;globalIllumination&quot;:&quot;$(RustyEngineProductGlobalIllumination)&quot;,&quot;defaultLights&quot;:{&quot;world&quot;:&quot;$(RustyEngineProductDefaultWorldLights)&quot;,&quot;viewmodel&quot;:&quot;$(RustyEngineProductDefaultViewmodelLights)&quot;}}},&quot;audio&quot;:{&quot;output&quot;:&quot;$(RustyEngineProductAudioOutput)&quot;},&quot;server&quot;:{&quot;bindHost&quot;:&quot;$(RustyEngineProductBindHost)&quot;,&quot;port&quot;:$(RustyEngineProductPort),&quot;liveDebug&quot;:$(RustyEngineProductLiveDebug)},&quot;tools&quot;:[$(_RustyEngineManifestTools)]$(_RustyEngineManifestDevelopment)}" />
+                      Lines="$(_RustyEngineProductManifest)" />
+    <!-- Only the Engine knows its settings' names and values, so the pair's
+         own `rusty` reads the manifest's as the product's host will and names
+         the property it cannot. Without the pair's runtime pack there is no
+         `rusty` to ask and none of its hosts to run the product. -->
+    <Exec Condition="Exists('$(_RustyEngineCli)')"
+          Command="&quot;$(_RustyEngineCli)&quot; check-product &quot;$(RustyEngineStagedProductDirectory)/product.json&quot;"
+          ConsoleToMSBuild="true" StandardOutputImportance="low" StandardErrorImportance="low"
+          IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true">
+      <Output TaskParameter="ExitCode" PropertyName="_RustyEngineProductCheck" />
+      <Output TaskParameter="ConsoleOutput" PropertyName="_RustyEngineProductCheckReport" />
+    </Exec>
+    <Delete Condition="'$(_RustyEngineProductCheck)' != '' and '$(_RustyEngineProductCheck)' != '0'"
+            Files="$(RustyEngineStagedProductDirectory)/product.json" />
+    <Error Condition="'$(_RustyEngineProductCheck)' != '' and '$(_RustyEngineProductCheck)' != '0'"
+           File="$(MSBuildProjectFullPath)" Text="$(_RustyEngineProductCheckReport)" />
   </Target>
 
   <!-- The directories of the projects the product references, directly or

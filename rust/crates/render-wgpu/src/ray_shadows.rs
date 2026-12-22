@@ -1,4 +1,4 @@
-//! The sun's shadows traced as rays (`RendererOptions::ray_traced_shadows`,
+//! The sun's shadows traced as rays (`RendererSettingsDescriptor::ray_traced_shadows`,
 //! `rusty::ray`): the mask a world view traces, and what the rays bind as
 //! group 4 beside the ray scene's TLAS (`ray_scene.rs`). Ambient occlusion's
 //! `RayTraced` path (`ambient_occlusion.rs`) binds the same group for its

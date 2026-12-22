@@ -60,10 +60,7 @@ fn view() -> RendererCompositionCamera {
 fn settings(render_scale: f32) -> RendererSettingsDescriptor {
     RendererSettingsDescriptor {
         render_scale,
-        ambient_occlusion: AmbientOcclusionSettings {
-            mode: AmbientOcclusionMode::ScreenSpace,
-            ..AmbientOcclusionSettings::DEFAULT
-        },
+        ambient_occlusion: AmbientOcclusionMode::ScreenSpace,
         ..RendererSettingsDescriptor::DEFAULT
     }
 }

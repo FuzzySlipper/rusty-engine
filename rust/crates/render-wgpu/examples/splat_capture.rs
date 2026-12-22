@@ -298,10 +298,13 @@ fn main() {
 
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: !arguments.lit_scene,
-        shadows: arguments.floor,
-        splat_card_level_bias: arguments
-            .card_level_bias
-            .unwrap_or(RendererSettingsDescriptor::DEFAULT.splat_card_level_bias),
+        settings: RendererSettingsDescriptor {
+            shadows: arguments.floor,
+            splat_card_level_bias: arguments
+                .card_level_bias
+                .unwrap_or(RendererSettingsDescriptor::DEFAULT.splat_card_level_bias),
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let (width, height) = arguments.size;
@@ -503,7 +506,7 @@ fn main() {
             RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
                 settings: RendererSettingsDescriptor {
                     shadows: true,
-                    ..harness.renderer.options().settings()
+                    ..harness.renderer.options().settings
                 },
             }),
             RenderDiff::DefineMaterial {

@@ -7,6 +7,7 @@
 mod common;
 
 use common::*;
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 
@@ -117,7 +118,10 @@ fn stage(shadow: bool) -> Vec<RenderDiff> {
 fn harness(shadows: bool) -> Harness {
     Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows,
+        settings: RendererSettingsDescriptor {
+            shadows,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     })
 }
@@ -386,7 +390,10 @@ fn gpu_culling_draws_the_cpu_picture_of_a_patch() {
     let (_, cpu) = render(&mut harness);
     harness.renderer.set_options(RendererOptions {
         default_world_lights: false,
-        gpu_culling: true,
+        settings: RendererSettingsDescriptor {
+            gpu_culling: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let (_, gpu) = render(&mut harness);
@@ -990,15 +997,17 @@ fn occluded_scene(
     render_wgpu::ScatterSelectionReadout,
     render_wgpu::OcclusionReadout,
 ) {
-    let mut ambient = render_wgpu::AmbientOcclusion::default();
-    if ambient_occlusion {
-        ambient.path = render_wgpu::AmbientOcclusionPath::Raster;
-        ambient.strength = 1.0;
-    }
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        occlusion_culling,
-        ambient_occlusion: ambient,
+        settings: RendererSettingsDescriptor {
+            occlusion_culling,
+            ambient_occlusion: if ambient_occlusion {
+                AmbientOcclusionMode::ScreenSpace
+            } else {
+                AmbientOcclusionMode::Disabled
+            },
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut ops = stage(false);
@@ -1524,15 +1533,17 @@ fn copies_seen_through_an_opening_narrower_than_a_pixel_stay() {
         .map(|step| camera("eye", [f64::from(step) * 0.004, 0.0, 0.0], 0.0, 0.0))
         .collect();
     let frames = |culling: bool, ambient_occlusion: bool| {
-        let mut ambient = render_wgpu::AmbientOcclusion::default();
-        if ambient_occlusion {
-            ambient.path = render_wgpu::AmbientOcclusionPath::Raster;
-            ambient.strength = 1.0;
-        }
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            occlusion_culling: culling,
-            ambient_occlusion: ambient,
+            settings: RendererSettingsDescriptor {
+                occlusion_culling: culling,
+                ambient_occlusion: if ambient_occlusion {
+                    AmbientOcclusionMode::ScreenSpace
+                } else {
+                    AmbientOcclusionMode::Disabled
+                },
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         let mut ops = stage(false);

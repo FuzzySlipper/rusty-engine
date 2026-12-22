@@ -5,6 +5,7 @@
 
 mod support;
 
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -14,7 +15,10 @@ use support::*;
 fn scene() -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     harness.apply(vec![

@@ -1425,7 +1425,10 @@ fn a_lit_colour_set_draws_its_albedo_or_its_colour() {
 fn a_lit_splat_receives_a_cascaded_shadow() {
     let options = RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     };
     // The sun from above and in front; the box half way along its light.
@@ -1466,7 +1469,10 @@ fn a_still_figures_shadow_follows_its_colour_set() {
     };
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let bytes = with_color_sets(&splat_glb(&sheet, [0.0; 3]), &[clear]);
@@ -1531,7 +1537,10 @@ fn a_still_figures_shadow_follows_its_colour_set() {
 fn a_splat_figure_casts_as_its_gaussians_or_as_ellipsoids() {
     let options = RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     };
     // A sheet a metre square, flat in x and z.
@@ -1625,7 +1634,10 @@ fn a_splat_figure_casts_as_its_gaussians_or_as_ellipsoids() {
 fn gaussian_casters_cover_their_shadow_under_a_narrow_spot() {
     let options = RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     };
     // Flat Gaussians 0.1 m apart at σ 0.05: they overlap, cut at alpha 0.3.
@@ -2987,7 +2999,10 @@ fn a_gridded_base_mesh_outlasts_the_splats_fade() {
 fn a_gridded_base_mesh_casts() {
     let options = RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     };
     // A faint, tiny Gaussian: the shadow is the base mesh's.
@@ -3093,7 +3108,10 @@ fn a_gridded_figure_draws_as_without_its_core() {
 fn a_core_casts_only_as_the_cores_caster() {
     let options = RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     };
     // A faint, tiny Gaussian: the shadow is the core's.
@@ -3548,7 +3566,7 @@ fn card_frame_at(
         EnvironmentOp::SetRendererSettings {
             settings: RendererSettingsDescriptor {
                 splat_card_level_bias: bias,
-                ..harness.renderer.options().settings()
+                ..harness.renderer.options().settings
             },
         },
     )]);
@@ -3879,17 +3897,19 @@ fn the_card_level_bias_setting_moves_the_level_a_card_reads() {
             },
         },
     )]);
-    assert_eq!(harness.renderer.options().splat_card_level_bias, 1.0);
-    // And as a renderer is made with it (`splat_capture --card-level-bias`).
-    let made = Harness::new(RendererOptions {
-        splat_card_level_bias: 3.0,
-        ..RendererOptions::default()
-    });
-    assert_eq!(made.renderer.options().splat_card_level_bias, 1.0);
     assert_eq!(
-        made.renderer.options().settings().splat_card_level_bias,
+        harness.renderer.options().settings.splat_card_level_bias,
         1.0
     );
+    // And as a renderer is made with it (`splat_capture --card-level-bias`).
+    let made = Harness::new(RendererOptions {
+        settings: RendererSettingsDescriptor {
+            splat_card_level_bias: 3.0,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        ..RendererOptions::default()
+    });
+    assert_eq!(made.renderer.options().settings.splat_card_level_bias, 1.0);
 }
 
 /// A card's colour changes continuously as its level of detail rises
@@ -4032,7 +4052,10 @@ fn a_card_without_normals_lights_by_its_outward_guess() {
 #[test]
 fn surviving_gaussians_and_cards_are_counted_apart() {
     let mut harness = Harness::new(RendererOptions {
-        occlusion_culling: true,
+        settings: RendererSettingsDescriptor {
+            occlusion_culling: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     // Gaussians behind the wall on the left, cards in the open on the right.
@@ -4096,7 +4119,10 @@ fn the_kept_counts_clear_when_no_splats_draw() {
 #[test]
 fn splats_and_the_water_copy_are_timed_within_the_world_pass() {
     let mut harness = Harness::new(RendererOptions {
-        occlusion_culling: true,
+        settings: RendererSettingsDescriptor {
+            occlusion_culling: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut water = material("material/water", [1.0, 1.0, 1.0, 0.3], None);

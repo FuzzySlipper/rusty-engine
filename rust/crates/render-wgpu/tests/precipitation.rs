@@ -16,7 +16,10 @@ use support::*;
 fn scene() -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     harness.apply(vec![
@@ -303,7 +306,10 @@ fn pixel_drops_are_whole_blocks_where_smooth_ones_are_not() {
     for shape in [PrecipitationShape::Streak, PrecipitationShape::Flake] {
         let velocity = [3.0, -9.0, 0.5];
         let mut harness = block_scene(RendererOptions {
-            samples: 1,
+            settings: RendererSettingsDescriptor {
+                antialiasing: render_model::Antialiasing::Off,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         harness.apply(vec![blocks(6_000, shape, velocity, BLOCK as f32)]);
@@ -428,7 +434,10 @@ fn pixel_drops_move_in_whole_blocks() {
 /// The output at `render_scale`, showing `composition` of blocks 4 pixels wide.
 fn scaled_frame(render_scale: f32, composition: &RendererViewComposition) -> Vec<u8> {
     let mut harness = block_scene(RendererOptions {
-        samples: 1,
+        settings: RendererSettingsDescriptor {
+            antialiasing: render_model::Antialiasing::Off,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     harness.apply(vec![
@@ -575,7 +584,10 @@ fn a_scaled_primary_view_keeps_its_blocks_in_output_pixels() {
 /// eye as the primary, at `render_scale`.
 fn anchored_frame(render_scale: f32) -> Vec<[u8; 4]> {
     let mut harness = block_scene(RendererOptions {
-        samples: 1,
+        settings: RendererSettingsDescriptor {
+            antialiasing: render_model::Antialiasing::Off,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     harness.apply(vec![
@@ -646,7 +658,10 @@ fn an_anchored_inspection_view_keeps_its_blocks_in_output_pixels() {
 #[test]
 fn pixel_drops_are_whole_blocks_when_multisampled() {
     let mut harness = block_scene(RendererOptions {
-        samples: 4,
+        settings: RendererSettingsDescriptor {
+            antialiasing: render_model::Antialiasing::Msaa4,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     harness.apply(vec![blocks(

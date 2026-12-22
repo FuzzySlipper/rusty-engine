@@ -518,7 +518,6 @@ mod tests {
 
     use super::*;
     use product_host::ProductHostPresentationAspect;
-    use render_model::{AmbientOcclusionMode, AmbientOcclusionSettings};
 
     fn fixture_root(label: &str) -> PathBuf {
         let nonce = SystemTime::now()
@@ -974,12 +973,12 @@ mod tests {
         let manifest_path = root.join(PRODUCT_MANIFEST_NAME);
         let manifest = fs::read_to_string(&manifest_path).unwrap().replace(
             "\"uiProjection\":{\"expectedStream\":\"fixture.terrain\",\"expectedContract\":\"fixture.terrain.v1\"}",
-            "\"renderer\":{\"lighting\":{\"defaultLights\":{\"world\":\"lantern\",\"viewmodel\":\"disabled\"}}}",
+            "\"renderer\":{\"defaultLights\":{\"world\":\"lantern\",\"viewmodel\":\"disabled\"}}",
         );
         fs::write(&manifest_path, manifest).unwrap();
 
         let error = read(&root).expect_err("invalid world lights reject admission");
-        assert!(error.contains("product.json:renderer.lighting.defaultLights.world"));
+        assert!(error.contains("product.json:renderer.defaultLights.world"));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -990,7 +989,7 @@ mod tests {
         let manifest_path = root.join(PRODUCT_MANIFEST_NAME);
         let manifest = fs::read_to_string(&manifest_path).unwrap().replace(
             "\"uiProjection\":{\"expectedStream\":\"fixture.terrain\",\"expectedContract\":\"fixture.terrain.v1\"}",
-            "\"renderer\":{\"lighting\":{\"defaultLights\":{\"world\":\"disabled\",\"viewmodel\":\"neutral\"}}}",
+            "\"renderer\":{\"defaultLights\":{\"world\":\"disabled\",\"viewmodel\":\"neutral\"}}",
         );
         fs::write(&manifest_path, manifest).unwrap();
 
@@ -999,309 +998,61 @@ mod tests {
         assert!(!product.renderer_settings().shadows);
         fs::remove_dir_all(root).unwrap();
     }
+
+    /// The settings are the text of the project's properties; which words
+    /// each takes is `RendererSettingsOverrides::from_properties`'s.
     #[test]
-    fn reads_and_validates_ambient_occlusion_selection() {
-        let root = fixture_root("ambient-occlusion");
-        write_manifest(&root, "native/product.so");
-        let path = root.join(PRODUCT_MANIFEST_NAME);
-        let original = fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            read(&root).unwrap().renderer_settings().ambient_occlusion,
-            AmbientOcclusionSettings::DEFAULT,
-            "absent: off"
-        );
-        let marker = "\"uiProjection\":{\"expectedStream\":\"fixture.terrain\",\"expectedContract\":\"fixture.terrain.v1\"}";
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"lighting\":{\"ambientOcclusion\":{\"mode\":\"enabled\",\"strength\":0.5}}}",
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            read(&root).unwrap().renderer_settings().ambient_occlusion,
-            AmbientOcclusionSettings {
-                mode: AmbientOcclusionMode::ScreenSpace,
-                strength: 0.5,
-                radius: AmbientOcclusionSettings::DEFAULT.radius,
-            }
-        );
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"lighting\":{\"ambientOcclusion\":{\"mode\":\"distanceField\",\"strength\":1}}}",
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            read(&root)
-                .unwrap()
-                .renderer_settings()
-                .ambient_occlusion
-                .mode,
-            AmbientOcclusionMode::DistanceField
-        );
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"lighting\":{\"ambientOcclusion\":{\"mode\":\"always\"}}}",
-            ),
-        )
-        .unwrap();
-        assert!(read(&root)
-            .unwrap_err()
-            .contains("renderer.lighting.ambientOcclusion.mode"));
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"lighting\":{\"ambientOcclusion\":{\"mode\":\"enabled\",\"radius\":2}}}",
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            read(&root)
-                .unwrap()
-                .renderer_settings()
-                .ambient_occlusion
-                .radius,
-            2.0
-        );
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"lighting\":{\"ambientOcclusion\":{\"mode\":\"enabled\",\"radius\":0}}}",
-            ),
-        )
-        .unwrap();
-        assert!(read(&root)
-            .unwrap_err()
-            .contains("renderer.lighting.ambientOcclusion.radius"));
-        fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn reads_and_validates_the_window_mode_and_size() {
-        let root = fixture_root("window-mode");
+    fn reads_the_renderer_settings_the_project_sets_over_the_defaults() {
+        let root = fixture_root("renderer-settings");
         write_manifest(&root, "native/product.so");
         let path = root.join(PRODUCT_MANIFEST_NAME);
         let original = fs::read_to_string(&path).unwrap();
         let defaults = read(&root).unwrap();
         assert_eq!(
-            (
-                defaults.renderer_settings().window_mode,
-                defaults.window_size
-            ),
-            (render_model::WindowMode::Maximized, None),
-            "absent: maximized, sized by the monitor"
+            (defaults.renderer_settings(), defaults.window_size),
+            (RendererSettingsDescriptor::DEFAULT, None)
         );
         let marker = "\"uiProjection\":{\"expectedStream\":\"fixture.terrain\",\"expectedContract\":\"fixture.terrain.v1\"}";
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"windowMode\":\"windowed\",\"windowSize\":\"1920x1080\"}",
-            ),
-        )
-        .unwrap();
-        let bundle = read(&root).unwrap();
-        assert_eq!(
-            (bundle.renderer_settings().window_mode, bundle.window_size),
-            (render_model::WindowMode::Windowed, Some((1920, 1080)))
-        );
-        for (renderer, field) in [
-            ("{\"windowMode\":\"exclusive\"}", "renderer.windowMode"),
-            ("{\"windowSize\":\"1920\"}", "renderer.windowSize"),
-            ("{\"windowSize\":\"0x1080\"}", "renderer.windowSize"),
-        ] {
+        let write = |renderer: &str| {
             fs::write(
                 &path,
                 original.replace(marker, &format!("\"renderer\":{renderer}")),
             )
             .unwrap();
-            assert!(read(&root).unwrap_err().contains(field), "{renderer}");
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn reads_and_validates_antialiasing_and_vsync() {
-        let root = fixture_root("antialiasing-vsync");
-        write_manifest(&root, "native/product.so");
-        let path = root.join(PRODUCT_MANIFEST_NAME);
-        let original = fs::read_to_string(&path).unwrap();
-        let defaults = read(&root).unwrap().renderer_settings();
-        assert_eq!(
-            (defaults.antialiasing, defaults.vsync),
-            (render_model::Antialiasing::Msaa4, true),
-            "absent: 4x, vsync"
+        };
+        write(
+            r#"{"windowSize":"1920x1080","settings":{"windowMode":"windowed","shadows":"enabled","shadowBudget":"24","antialiasing":"temporal","renderScale":"0.33"}}"#,
         );
-        let marker = "\"uiProjection\":{\"expectedStream\":\"fixture.terrain\",\"expectedContract\":\"fixture.terrain.v1\"}";
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"antialiasing\":\"2x\",\"vsync\":\"disabled\"}",
-            ),
-        )
-        .unwrap();
-        let settings = read(&root).unwrap().renderer_settings();
-        assert_eq!(
-            (settings.antialiasing, settings.vsync),
-            (render_model::Antialiasing::Msaa2, false)
-        );
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"antialiasing\":\"temporal\",\"renderScale\":0.33}",
-            ),
-        )
-        .unwrap();
-        let settings = read(&root).unwrap().renderer_settings();
-        assert_eq!(
-            (settings.antialiasing, settings.render_scale),
-            (render_model::Antialiasing::Temporal, 0.33)
-        );
-        fs::write(
-            &path,
-            original.replace(marker, "\"renderer\":{\"antialiasing\":\"8x\"}"),
-        )
-        .unwrap();
-        assert!(read(&root).unwrap_err().contains("renderer.antialiasing"));
-        fs::write(
-            &path,
-            original.replace(marker, "\"renderer\":{\"vsync\":\"maybe\"}"),
-        )
-        .unwrap();
-        assert!(read(&root).unwrap_err().contains("renderer.vsync"));
-        fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn reads_and_validates_gpu_culling_selection() {
-        let root = fixture_root("gpu-culling");
-        write_manifest(&root, "native/product.so");
-        let path = root.join(PRODUCT_MANIFEST_NAME);
-        let original = fs::read_to_string(&path).unwrap();
-        assert!(
-            !read(&root).unwrap().renderer_settings().gpu_culling,
-            "absent: CPU"
-        );
-        let marker = "\"uiProjection\":{\"expectedStream\":\"fixture.terrain\",\"expectedContract\":\"fixture.terrain.v1\"}";
-        fs::write(
-            &path,
-            original.replace(marker, "\"renderer\":{\"gpuCulling\":\"enabled\"}"),
-        )
-        .unwrap();
-        assert!(read(&root).unwrap().renderer_settings().gpu_culling);
-        fs::write(
-            &path,
-            original.replace(marker, "\"renderer\":{\"gpuCulling\":\"maybe\"}"),
-        )
-        .unwrap();
-        assert!(read(&root).unwrap_err().contains("renderer.gpuCulling"));
-        fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn reads_and_validates_occlusion_culling_selection() {
-        let root = fixture_root("occlusion-culling");
-        write_manifest(&root, "native/product.so");
-        let path = root.join(PRODUCT_MANIFEST_NAME);
-        let original = fs::read_to_string(&path).unwrap();
-        assert!(
-            !read(&root).unwrap().renderer_settings().occlusion_culling,
-            "absent: off"
-        );
-        let marker = "\"uiProjection\":{\"expectedStream\":\"fixture.terrain\",\"expectedContract\":\"fixture.terrain.v1\"}";
-        fs::write(
-            &path,
-            original.replace(marker, "\"renderer\":{\"occlusionCulling\":\"enabled\"}"),
-        )
-        .unwrap();
-        assert!(read(&root).unwrap().renderer_settings().occlusion_culling);
-        fs::write(
-            &path,
-            original.replace(marker, "\"renderer\":{\"occlusionCulling\":\"maybe\"}"),
-        )
-        .unwrap();
-        assert!(read(&root)
-            .unwrap_err()
-            .contains("renderer.occlusionCulling"));
-        fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn reads_and_validates_clustered_lighting_selection() {
-        let root = fixture_root("clustered-lighting");
-        write_manifest(&root, "native/product.so");
-        let path = root.join(PRODUCT_MANIFEST_NAME);
-        let original = fs::read_to_string(&path).unwrap();
-        assert!(
-            read(&root).unwrap().renderer_settings().clustered_lighting,
-            "absent: clustered"
-        );
-        let marker = "\"uiProjection\":{\"expectedStream\":\"fixture.terrain\",\"expectedContract\":\"fixture.terrain.v1\"}";
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"lighting\":{\"clusteredLighting\":\"disabled\"}}",
-            ),
-        )
-        .unwrap();
-        assert!(!read(&root).unwrap().renderer_settings().clustered_lighting);
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"lighting\":{\"clusteredLighting\":\"sometimes\"}}",
-            ),
-        )
-        .unwrap();
-        assert!(read(&root)
-            .unwrap_err()
-            .contains("renderer.lighting.clusteredLighting"));
-        fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn reads_and_validates_scene_shadow_selection() {
-        let root = fixture_root("scene-shadows");
-        write_manifest(&root, "native/product.so");
-        let path = root.join(PRODUCT_MANIFEST_NAME);
-        let original = fs::read_to_string(&path).unwrap();
-        let marker = "\"uiProjection\":{\"expectedStream\":\"fixture.terrain\",\"expectedContract\":\"fixture.terrain.v1\"}";
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"lighting\":{\"shadows\":\"enabled\"}}",
-            ),
-        )
-        .unwrap();
         let product = read(&root).unwrap();
-        assert!(product.renderer_settings().shadows);
-        assert_eq!(product.renderer_settings().shadow_budget, None);
-        fs::write(
-            &path,
-            original.replace(
-                marker,
-                "\"renderer\":{\"lighting\":{\"shadows\":\"enabled\",\"shadowBudget\":24}}",
-            ),
-        )
-        .unwrap();
         assert_eq!(
-            read(&root).unwrap().renderer_settings().shadow_budget,
-            Some(24)
+            (product.renderer_settings(), product.window_size),
+            (
+                RendererSettingsDescriptor {
+                    window_mode: render_model::WindowMode::Windowed,
+                    shadows: true,
+                    shadow_budget: Some(24),
+                    antialiasing: render_model::Antialiasing::Temporal,
+                    render_scale: 0.33,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                Some((1920, 1080))
+            )
         );
-        fs::write(
-            &path,
-            original.replace(marker, "\"renderer\":{\"lighting\":{\"shadows\":\"auto\"}}"),
-        )
-        .unwrap();
-        assert!(read(&root)
-            .unwrap_err()
-            .contains("renderer.lighting.shadows"));
+        for (renderer, named) in [
+            (r#"{"windowSize":"1920"}"#, "renderer.windowSize"),
+            (r#"{"windowSize":"0x1080"}"#, "renderer.windowSize"),
+            (
+                r#"{"settings":{"windowMode":"exclusive"}}"#,
+                "RustyEngineProductWindowMode",
+            ),
+            (
+                r#"{"settings":{"renderScale":"0.2"}}"#,
+                "RustyEngineProductRenderScale",
+            ),
+        ] {
+            write(renderer);
+            assert!(read(&root).unwrap_err().contains(named), "{renderer}");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

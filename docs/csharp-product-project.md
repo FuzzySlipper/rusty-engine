@@ -1331,7 +1331,12 @@ The properties below select the renderer's pipeline features and quality.
 They are the renderer's initial values, written into the staged manifest; a
 product reads and changes the same settings at runtime through
 `RendererSettings` ([renderer settings](renderer-settings.md#renderer-settings)),
-so a graphics menu starts from them. Invalid values reject staging.
+so a graphics menu starts from them. The manifest's `renderer.settings`
+holds each property a project sets, as its text; one left out has the
+Engine's default. Staging has the pair's own `rusty check-product` read
+them, so a value the renderer does not know fails `rusty dev`, `rusty build`
+and `dotnet msbuild -t:StageRustyEngineCoreClrProduct` with a message naming
+the property. Plain `dotnet build` stages nothing and checks nothing.
 
 `RustyEngineProductAntialiasing` sets how the streamed frame or the window
 smooths its edges: `off`, `2x` or `4x` (the default) samples per pixel, or
@@ -1344,45 +1349,42 @@ fraction of the frame's size the world, viewmodel, labels and effects draw at
 before being upscaled into it.
 `RustyEngineProductVsync`, `enabled` (the default) or `disabled`, says
 whether window output waits for the display's refresh before presenting;
-streamed output has no display. These write `renderer.antialiasing`,
-`renderer.renderScale` and `renderer.vsync`.
+streamed output has no display.
 
 `RustyEngineProductWindowMode` sets how the desktop window first shows:
 `windowed`, `maximized` (the default) or `fullscreen` (borderless, at the
 desktop's resolution). `RustyEngineProductWindowSize`, such as `1920x1080`,
 is the windowed size in physical pixels, kept within the monitor; unset, a
-windowed window opens at three quarters of the monitor. They write
-`renderer.windowMode` and `renderer.windowSize`. A remembered placement wins
-over both ([window placement](desktop-shell.md#shape)).
+windowed window opens at three quarters of the monitor. A remembered
+placement wins over both ([window placement](desktop-shell.md#shape)).
 
 ### Requested scene shadows
 
 Set `RustyEngineProductSceneShadows` to `enabled` to render scene shadow maps
 for lights with `LightShadowIntent.Requested`. The default is `disabled`.
-This writes `renderer.lighting.shadows` in the staged product manifest and
-applies to streamed and native-window output, including skinned meshes and
+It applies to streamed and native-window output, including skinned meshes and
 joint-attached meshes. Only requesting lights allocate maps: four cascades for
 a directional light, one map for a spot light, six for a point light and one
 sky layer for an ambient light. A directional light's cascades follow the
 camera out to its `Range` (100 m by default). Set
 `RustyEngineProductShadowBudget` to a number of shadow layers to have the
 Engine choose which requesting lights cast, by `ShadowPriority` then distance
-(`renderer.lighting.shadowBudget`; 0, the default, for no limit).
-`RustyEngineProductBackdropShadows`, `enabled` (the default) or `disabled`
-(`renderer.lighting.backdropShadows`), lets the brightest casting sun shadow
+(0, the default, for no limit).
+`RustyEngineProductBackdropShadows`, `enabled` (the default) or `disabled`,
+lets the brightest casting sun shadow
 [the backdrop](skies.md#the-backdrop) too. See
 [shadows](lighting.md#shadows) for resolution, softness and the
 budget.
 
-`RustyEngineProductRayTracedShadows`, `disabled` (the default) or `enabled`
-(`renderer.lighting.rayTracedShadows`), traces the brightest casting sun's
+`RustyEngineProductRayTracedShadows`, `disabled` (the default) or `enabled`,
+traces the brightest casting sun's
 shadows as rays in place of its cascades, on a Vulkan GPU with ray queries
 ([ray-traced sun shadows](lighting.md#ray-traced-sun-shadows)).
 The device asks for ray queries only when the setting is selected at
 start, so a player choosing it later takes effect after a restart.
 
-`RustyEngineProductGlobalIllumination`, `off` (the default) or `rayTraced`
-(`renderer.lighting.globalIllumination`), traces the world's indirect light in
+`RustyEngineProductGlobalIllumination`, `off` (the default) or `rayTraced`,
+traces the world's indirect light in
 place of the probe volume and the sky's light, under `Dlss` antialiasing on a
 GPU with DLSS Ray Reconstruction
 ([ray-traced global illumination](lighting.md#indirect-light-ray-traced-global-illumination)).
@@ -1390,8 +1392,8 @@ It needs a restart as ray-traced shadows do.
 
 ### Volumetric fog
 
-`RustyEngineProductVolumetricFog` is `off` (the default), `low` or `high`
-(`renderer.lighting.volumetricFog`): the resolution of the froxel grid that
+`RustyEngineProductVolumetricFog` is `off` (the default), `low` or `high`:
+the resolution of the froxel grid that
 lights the scene's fog medium and fog volumes
 ([volumetric fog](weather.md#volumetric-fog)). A software adapter or
 one without compute shaders draws without it and says so in the
@@ -1399,16 +1401,16 @@ one without compute shaders draws without it and says so in the
 
 ### Volumetric clouds
 
-`RustyEngineProductVolumetricClouds` is `off` (the default), `low` or `high`
-(`renderer.lighting.volumetricClouds`): the cloud layer drawn raymarched
+`RustyEngineProductVolumetricClouds` is `off` (the default), `low` or `high`:
+the cloud layer drawn raymarched
 with thickness instead of as a sheet
 ([volumetric clouds](skies.md#volumetric-clouds)). A software
 adapter draws the flat layer and says so in the `RendererSettings` readout.
 
 ### Screen reflections
 
-`RustyEngineProductScreenReflections` is `off`, `low` (the default) or `high`
-(`renderer.lighting.screenReflections`): water materials, and materials
+`RustyEngineProductScreenReflections` is `off`, `low` (the default) or `high`:
+water materials, and materials
 with `MaterialRequest.ScreenReflection`, reflect what the view shows,
 marched in screen space
 ([screen reflections](materials-and-shaders.md#screen-reflections)). A software
@@ -1418,8 +1420,8 @@ material's pass, reflects the sky and probes alone and says so in the
 
 ### Specular antialiasing
 
-`RustyEngineProductSpecularAntialiasing` (default `enabled`,
-`renderer.lighting.specularAntialiasing`) widens the standard shade stage's
+`RustyEngineProductSpecularAntialiasing` (default `enabled`)
+widens the standard shade stage's
 specular roughness where the shading normal turns faster than a pixel, so
 glossy highlights on ripples, beads and curves stop popping between pixels
 ([glossy highlights](materials-and-shaders.md#glossy-highlights-specular-antialiasing)).
@@ -1427,8 +1429,8 @@ glossy highlights on ripples, beads and curves stop popping between pixels
 
 ### Splat card level bias
 
-`RustyEngineProductSplatCardLevelBias` (default `-0.5`,
-`renderer.splatCardLevelBias`) is how many levels sharper (negative) or
+`RustyEngineProductSplatCardLevelBias` (default `-0.5`)
+is how many levels sharper (negative) or
 softer than its footprint a minified splat card reads its atlas, for
 every card asset: −2 to 1
 ([cards](splat-characters.md)). 0 is the smoothest and shimmers least;
@@ -1445,8 +1447,7 @@ ambient and hemisphere light: `0` draws without it, `1` (the default) is the
 full occlusion. `RustyEngineProductAmbientOcclusionRadius` is how far a
 surface darkens its neighbours, in world units (`0.75` by default). Direct
 light, unlit materials, blended parts and the viewmodel layer are not
-darkened. These write `renderer.lighting.ambientOcclusion` in the staged
-manifest; `engine.renderer` reports each of its passes' GPU time.
+darkened. `engine.renderer` reports each of its passes' GPU time.
 
 `distanceField` traces cones through coarse signed distance fields the voxel
 chunks build with their meshes (8³ cells over each chunk, for chunk sizes
@@ -1470,7 +1471,6 @@ shaders loops regardless, a world view with no ranged light loops (there is
 nothing to bin), and so does a world view with more than 63
 unbounded lights (ambient, hemisphere, directional, and point or spot
 lights without a range), since the global list names at most that many.
-This writes `renderer.lighting.clusteredLighting` in the staged manifest.
 `engine.renderer` reports the clusters' light counts, the binning pass's
 GPU time, and why a view looped (`lightClusters.fallback`).
 
@@ -1484,8 +1484,7 @@ are selected by their own GPU pass whatever this setting
 ([levels of detail and thinning](vegetation-fields.md#levels-of-detail-and-thinning)).
 The default is
 `disabled`; a device without indirect draws keeps the CPU list regardless.
-This writes `renderer.gpuCulling` in the staged manifest. `engine.renderer`
-reports the candidates, visible instances, batches and the cull's GPU time.
+`engine.renderer` reports the candidates, visible instances, batches and the cull's GPU time.
 
 ### Occlusion culling
 
@@ -1495,5 +1494,4 @@ opaque parts, scatter copies and splats hidden behind nearer opaque
 geometry ([performance](performance.md#occlusion-culling),
 [splat characters](splat-characters.md#devices-and-cost)). The default is
 `disabled`. The player's video option and `RendererSettings.Set` apply over
-it, so it stays the switch to turn the culling off. This writes
-`renderer.occlusionCulling` in the staged manifest.
+it, so it stays the switch to turn the culling off.

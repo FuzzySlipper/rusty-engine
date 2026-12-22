@@ -712,7 +712,7 @@ impl Temporal {
         }
         self.last = Some((time, resolution, *options, observer));
         let phase = jittering.then(|| {
-            let phases = jitter_phases(options.render_scale);
+            let phases = jitter_phases(options.settings.render_scale);
             let phase = self.jittered_frames % phases;
             self.jittered_frames = self.jittered_frames.wrapping_add(1);
             phase
@@ -840,6 +840,7 @@ impl Temporal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use render_model::RendererSettingsDescriptor;
 
     #[test]
     fn the_jitter_stays_within_half_a_pixel_and_covers_the_pixel() {
@@ -912,7 +913,10 @@ mod tests {
             "a cut"
         );
         let scaled = RendererOptions {
-            render_scale: 0.5,
+            settings: RendererSettingsDescriptor {
+                render_scale: 0.5,
+                ..options.settings
+            },
             ..options
         };
         assert!(

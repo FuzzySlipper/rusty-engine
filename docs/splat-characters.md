@@ -129,8 +129,7 @@ which a lit figure draws.
   its uv, as before, kept within its tile's texel centres.
 - **Level bias.** The renderer setting `SplatCardLevelBias` moves that
   level for every card asset: −2 to 1, drawn clamped there
-  (`RustyEngineProductSplatCardLevelBias`, `renderer.splatCardLevelBias`,
-  `RendererSettings.Set`, and the player's "Far character sharpness").
+  (`RustyEngineProductSplatCardLevelBias`, `RendererSettings.Set`, and the player's "Far character sharpness").
   0 is the smoothest and shimmers least; the default, −0.5, reads half a
   level sharper, keeping a far figure's eyes and ink, for less of the
   gain (see the costs below).

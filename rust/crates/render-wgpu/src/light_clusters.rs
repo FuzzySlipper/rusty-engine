@@ -4,7 +4,7 @@
 //! `rusty::lighting` reads a fragment's cluster list (and the global list of
 //! unbounded lights) instead of looping over every light of the pass.
 //!
-//! The host turns it on (`RendererOptions::clustered_lighting`); a device
+//! The host turns it on (`RendererSettingsDescriptor::clustered_lighting`); a device
 //! without compute shaders keeps the loop, and so does the viewmodel pass,
 //! whose lights are few and camera-local. The grid is 16×9 tiles by 24 depth
 //! slices; a cluster past its capacity keeps the first lights and the readout

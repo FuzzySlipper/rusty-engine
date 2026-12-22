@@ -1,4 +1,4 @@
-//! Ray-traced global illumination (`RendererOptions::global_illumination`):
+//! Ray-traced global illumination (`RendererSettingsDescriptor::global_illumination`):
 //! a port of Bevy's Solari (`bevy_solari`, read at 84e2d2cc5; see
 //! `ray_gi.wgsl`) without its ReSTIR, for a forward renderer.
 //!
@@ -774,7 +774,7 @@ impl Renderer {
         if self.ray_gi_without_denoiser {
             return None;
         }
-        if !self.options.dlss {
+        if !self.options.dlss() {
             return Some(SettingRefusal::NeedsDlss);
         }
         self.upscale
@@ -785,7 +785,7 @@ impl Renderer {
 
     /// Whether the setting is on and nothing refuses it.
     pub(crate) fn ray_gi_wanted(&self) -> bool {
-        self.options.global_illumination == render_model::GlobalIllumination::RayTraced
+        self.options.settings.global_illumination == render_model::GlobalIllumination::RayTraced
             && self.ray_gi_refusal().is_none()
     }
 

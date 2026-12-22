@@ -1,5 +1,5 @@
 //! Shadow maps for lights that request them, when the host enables shadows
-//! (`RendererOptions::shadows`; products opt in through their manifest).
+//! (`RendererSettingsDescriptor::shadows`; products opt in through their manifest).
 //!
 //! Each shadowed light takes layers of the shadow atlas: four cascades for a
 //! directional light, one layer for a spot light, six for a point light. A
@@ -9,7 +9,7 @@
 //! Every shown scene part casts and every lit part receives, so a new object
 //! needs no shadow setup. Each layer draws only the casters inside its view
 //! and, for a point or spot light with a range, inside that range. With a
-//! budget (`RendererOptions::shadow_budget`), only the lights `choose` keeps
+//! budget (`RendererSettingsDescriptor::shadow_budget`), only the lights `choose` keeps
 //! cast; the rest light without a shadow. So do the lights whose layers
 //! would take more pages than the device's texture arrays have layers.
 //!

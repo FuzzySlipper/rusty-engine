@@ -44,7 +44,7 @@ use product_host::{
     ProductHostImpostorStatistics, ProductHostIndirectLightStatistics,
     ProductHostLightClusterStatistics, ProductHostOcclusionStatistics,
     ProductHostPartsRigGridStatistics, ProductHostPresentedFrame, ProductHostRendererInspection,
-    ProductHostRendererSettingValues, ProductHostRendererSettings, ProductHostRendererStatistics,
+    ProductHostRendererSettings, ProductHostRendererStatistics,
     ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
     ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
     ProductHostStreamStatistics, ProductHostTimedStep, ProductHostUiRepaints,
@@ -894,54 +894,6 @@ fn settings_statistics(
     readout: RendererSettingsReadout,
     streamed: bool,
 ) -> ProductHostRendererSettings {
-    let values =
-        |settings: &render_model::RendererSettingsDescriptor| ProductHostRendererSettingValues {
-            shadows: settings.shadows,
-            backdrop_shadows: settings.backdrop_shadows,
-            shadow_budget: settings.shadow_budget,
-            ambient_occlusion: match settings.ambient_occlusion.mode {
-                render_model::AmbientOcclusionMode::Disabled => "disabled",
-                render_model::AmbientOcclusionMode::ScreenSpace => "screenSpace",
-                render_model::AmbientOcclusionMode::DistanceField => "distanceField",
-                render_model::AmbientOcclusionMode::RayTraced => "rayTraced",
-            }
-            .to_owned(),
-            ambient_occlusion_strength: settings.ambient_occlusion.strength,
-            ambient_occlusion_radius: settings.ambient_occlusion.radius,
-            antialiasing: settings.antialiasing.name().to_owned(),
-            render_scale: settings.render_scale,
-            vsync: settings.vsync,
-            window_mode: settings.window_mode.name().to_owned(),
-            clustered_lighting: settings.clustered_lighting,
-            gpu_culling: settings.gpu_culling,
-            occlusion_culling: settings.occlusion_culling,
-            volumetric_fog: match settings.volumetric_fog {
-                render_model::VolumetricFogQuality::Off => "off",
-                render_model::VolumetricFogQuality::Low => "low",
-                render_model::VolumetricFogQuality::High => "high",
-            }
-            .to_owned(),
-            volumetric_clouds: match settings.volumetric_clouds {
-                render_model::VolumetricCloudsQuality::Off => "off",
-                render_model::VolumetricCloudsQuality::Low => "low",
-                render_model::VolumetricCloudsQuality::High => "high",
-            }
-            .to_owned(),
-            screen_reflections: match settings.screen_reflections {
-                render_model::ScreenReflectionsQuality::Off => "off",
-                render_model::ScreenReflectionsQuality::Low => "low",
-                render_model::ScreenReflectionsQuality::High => "high",
-            }
-            .to_owned(),
-            ray_traced_shadows: settings.ray_traced_shadows,
-            global_illumination: match settings.global_illumination {
-                render_model::GlobalIllumination::Off => "off",
-                render_model::GlobalIllumination::RayTraced => "rayTraced",
-            }
-            .to_owned(),
-            specular_antialiasing: settings.specular_antialiasing,
-            splat_card_level_bias: settings.splat_card_level_bias,
-        };
     let reason = |refusal: SettingRefusal| match refusal {
         SettingRefusal::NoComputeShaders => "the adapter has no compute shaders",
         SettingRefusal::NoIndirectDraws => {
@@ -996,8 +948,8 @@ fn settings_statistics(
         );
     }
     ProductHostRendererSettings {
-        requested: values(&readout.requested),
-        effective: values(&effective),
+        requested: readout.requested.values(),
+        effective: effective.values(),
         refused,
     }
 }

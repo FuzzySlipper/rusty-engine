@@ -17,6 +17,7 @@ use render_host_contracts::{
     RendererCameraProjection, RendererCompositionView, RendererViewComposition, RendererViewTarget,
     RendererViewport,
 };
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -644,7 +645,10 @@ fn overlook(harness: &mut Harness, far: f64) -> Vec<u8> {
 fn a_backdrop_ridge_shades_the_ground_behind_it_as_the_world_scale_ridge_would() {
     let shadowed = RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     };
     let world = overlook(&mut ridge(1000.0, RenderLayer::Scene, shadowed), FAR_FIELD);
@@ -655,7 +659,10 @@ fn a_backdrop_ridge_shades_the_ground_behind_it_as_the_world_scale_ridge_would()
             1000.0,
             RenderLayer::Backdrop,
             RendererOptions {
-                backdrop_shadows: false,
+                settings: RendererSettingsDescriptor {
+                    backdrop_shadows: false,
+                    ..shadowed.settings
+                },
                 ..shadowed
             },
         ),
@@ -708,8 +715,11 @@ fn backdrop_shadows_off_draws_as_without_shadows() {
         1000.0,
         RenderLayer::Backdrop,
         RendererOptions {
-            shadows: true,
-            backdrop_shadows: false,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                backdrop_shadows: false,
+                ..plain.settings
+            },
             ..plain
         },
     );
@@ -728,7 +738,10 @@ fn the_sun_casts_in_the_backdrop_only_while_one_is_linked() {
         RenderLayer::Backdrop,
         RendererOptions {
             default_world_lights: false,
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         },
     );

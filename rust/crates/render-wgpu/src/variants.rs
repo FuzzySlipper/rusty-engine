@@ -647,8 +647,13 @@ mod tests {
                 screen_reflections,
                 ..RendererSettingsDescriptor::DEFAULT
             };
-            let mut renderer =
-                Renderer::new(&gpu, RendererOptions::default().with_settings(&settings));
+            let mut renderer = Renderer::new(
+                &gpu,
+                RendererOptions {
+                    settings,
+                    ..RendererOptions::default()
+                },
+            );
             // As `SceneDriver` applies a call: the sky light the level
             // turns on names its capture's target after the level's parts
             // asked for their pipelines.
@@ -725,7 +730,13 @@ mod tests {
                 .map(|set| set.world.len())
                 .sum::<usize>()
         };
-        let mut renderer = Renderer::new(&gpu, RendererOptions::default().with_settings(&settings));
+        let mut renderer = Renderer::new(
+            &gpu,
+            RendererOptions {
+                settings,
+                ..RendererOptions::default()
+            },
+        );
         renderer.name_world_targets();
         renderer.set_preparation_batch(1);
         let mut dark = level();
@@ -787,8 +798,7 @@ mod tests {
     #[test]
     fn a_levels_pipelines_are_made_in_its_batch_under_ray_traced_settings() {
         use render_model::{
-            AmbientOcclusionMode, AmbientOcclusionSettings, GlobalIllumination, LightDescriptor,
-            LightShadowIntent,
+            AmbientOcclusionMode, GlobalIllumination, LightDescriptor, LightShadowIntent,
         };
         let (_turn, gpu) = crate::gpu::test_device::alone();
         if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
@@ -813,10 +823,7 @@ mod tests {
             (
                 "traced occlusion",
                 RendererSettingsDescriptor {
-                    ambient_occlusion: AmbientOcclusionSettings {
-                        mode: AmbientOcclusionMode::RayTraced,
-                        ..AmbientOcclusionSettings::DEFAULT
-                    },
+                    ambient_occlusion: AmbientOcclusionMode::RayTraced,
                     ..RendererSettingsDescriptor::DEFAULT
                 },
                 false,
@@ -852,8 +859,13 @@ mod tests {
                 .sum::<usize>()
         };
         for (case, settings, without_denoiser) in cases {
-            let mut renderer =
-                Renderer::new(&gpu, RendererOptions::default().with_settings(&settings));
+            let mut renderer = Renderer::new(
+                &gpu,
+                RendererOptions {
+                    settings,
+                    ..RendererOptions::default()
+                },
+            );
             renderer.set_ray_gi_without_denoiser(without_denoiser);
             let mut level = level();
             level.ops.push(sun.clone());
@@ -944,7 +956,13 @@ mod tests {
             (world, renderer.layouts.shadow.pipelines.len())
         };
         for (case, from, to) in cases {
-            let mut renderer = Renderer::new(&gpu, RendererOptions::default().with_settings(&from));
+            let mut renderer = Renderer::new(
+                &gpu,
+                RendererOptions {
+                    settings: from,
+                    ..RendererOptions::default()
+                },
+            );
             let mut level = level();
             level.ops.push(sun());
             renderer.name_world_targets();
@@ -985,9 +1003,15 @@ mod tests {
                 // As a renderer made under `to` draws on this adapter.
                 RendererSettingsDescriptor {
                     window_mode: WindowMode::Fullscreen,
-                    ..Renderer::new(&gpu, RendererOptions::default().with_settings(&to))
-                        .settings_readout()
-                        .effective
+                    ..Renderer::new(
+                        &gpu,
+                        RendererOptions {
+                            settings: to,
+                            ..RendererOptions::default()
+                        }
+                    )
+                    .settings_readout()
+                    .effective
                 },
                 "{case}"
             );
@@ -1033,7 +1057,13 @@ mod tests {
                 .map(|set| set.world.len())
                 .sum::<usize>()
         };
-        let mut renderer = Renderer::new(&gpu, RendererOptions::default().with_settings(&settings));
+        let mut renderer = Renderer::new(
+            &gpu,
+            RendererOptions {
+                settings,
+                ..RendererOptions::default()
+            },
+        );
         renderer.name_world_targets();
         renderer.set_preparation_batch(1);
         assert!(renderer.apply(&level(), &NoResources).is_empty());
@@ -1091,7 +1121,13 @@ mod tests {
                 .sum::<usize>()
         };
         let group = RenderHandle::new(99);
-        let mut renderer = Renderer::new(&gpu, RendererOptions::default().with_settings(&settings));
+        let mut renderer = Renderer::new(
+            &gpu,
+            RendererOptions {
+                settings,
+                ..RendererOptions::default()
+            },
+        );
         renderer.name_world_targets();
         let mut hidden = RenderNode::new(Geometry::Group);
         hidden.visible = false;
@@ -1385,7 +1421,10 @@ mod tests {
 
             // Shadows on: a level's casters are made with its pipelines.
             let options = RendererOptions {
-                shadows: true,
+                settings: RendererSettingsDescriptor {
+                    shadows: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
                 ..RendererOptions::default()
             };
             let mut renderer = Renderer::new(&gpu, options);

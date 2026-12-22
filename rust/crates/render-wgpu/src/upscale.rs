@@ -142,14 +142,14 @@ impl UpscaleMethod {
     /// a render scale below 1 selects bilinear. One setting holds MSAA and
     /// the temporal stages, so they exclude each other by its shape.
     pub(crate) fn selected(options: &RendererOptions, temporal: bool, dlss: bool) -> Option<Self> {
-        if options.temporal && temporal {
-            Some(if options.dlss && dlss {
+        if options.settings.antialiasing.temporal() && temporal {
+            Some(if options.dlss() && dlss {
                 Self::Dlss
             } else {
                 Self::Taau
             })
         } else {
-            (options.render_scale < 1.0).then_some(Self::Bilinear)
+            (options.settings.render_scale < 1.0).then_some(Self::Bilinear)
         }
     }
 

@@ -3,16 +3,19 @@
 //! the renderer has, presets over it, and the player's choices, which apply
 //! over whatever the product asks for.
 //!
-//! A new renderer setting adds its catalogue entry, its override field and
-//! its value mapping here in the commit that adds it, so the video options
-//! panel and the feature gallery offer it with no product change.
+//! A new renderer setting adds its catalogue entry here, so the video options
+//! panel and the feature gallery offer it with no product change. The entry
+//! says how a menu shows it; its type, default and stored form are its
+//! declaration's (`settings.rs`).
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+use serde_json::{Map, Value};
 
 use crate::{
-    AmbientOcclusionMode, Antialiasing, GlobalIllumination, RendererSettingsDescriptor,
-    ScreenReflectionsQuality, VolumetricCloudsQuality, VolumetricFogQuality, WindowMode,
+    AmbientOcclusionMode, Antialiasing, RendererSettingsDescriptor, RendererSettingsOverrides,
+    ScreenReflectionsQuality, VolumetricCloudsQuality, VolumetricFogQuality,
 };
 
 /// One choice of a [`RendererSettingKind::Choice`] option.
@@ -46,7 +49,8 @@ pub enum RendererSettingKind {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RendererSettingOption {
-    /// Stable identity, also the key of the player's stored choice.
+    /// Stable identity: the setting's field in [`RendererSettingsDescriptor`]
+    /// as serde writes it, and so the key of the player's stored choice.
     pub id: &'static str,
     pub label: &'static str,
     /// Display, Quality, Lighting or Advanced.
@@ -529,173 +533,70 @@ pub const RENDERER_SETTING_PRESETS: &[RendererSettingPreset] = &[
     },
 ];
 
-/// The player's choices: each set field replaces the product's request for
-/// that setting. Stored per install, so they hold across sessions and over
-/// every `RendererSettings.Set` the product makes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct RendererSettingsOverrides {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub render_scale: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub antialiasing: Option<Antialiasing>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vsync: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub window_mode: Option<WindowMode>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shadows: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub backdrop_shadows: Option<bool>,
-    /// `Some(None)` is a chosen "no limit".
-    #[serde(skip_serializing_if = "Option::is_none", with = "double_option")]
-    pub shadow_budget: Option<Option<u32>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ambient_occlusion: Option<AmbientOcclusionMode>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ambient_occlusion_strength: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ambient_occlusion_radius: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub volumetric_fog: Option<VolumetricFogQuality>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub volumetric_clouds: Option<VolumetricCloudsQuality>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub screen_reflections: Option<ScreenReflectionsQuality>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ray_traced_shadows: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub global_illumination: Option<GlobalIllumination>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clustered_lighting: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gpu_culling: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub occlusion_culling: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub specular_antialiasing: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub splat_card_level_bias: Option<f32>,
-}
-
-/// `Option<Option<T>>` as absent / `null` / a value.
-mod double_option {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S: Serializer, T: Serialize>(
-        value: &Option<Option<T>>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match value {
-            Some(inner) => inner.serialize(serializer),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-        deserializer: D,
-    ) -> Result<Option<Option<T>>, D::Error> {
-        Option::<T>::deserialize(deserializer).map(Some)
-    }
-}
-
 impl RendererSettingsOverrides {
     /// Whether the player has chosen nothing.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
 
-    /// The product's request with the player's choices over it.
-    pub fn apply(&self, base: RendererSettingsDescriptor) -> RendererSettingsDescriptor {
-        let mut settings = base;
-        if let Some(value) = self.render_scale {
-            settings.render_scale = value;
+    /// The settings a product's project sets: `product.json`'s
+    /// `renderer.settings`, the text of each MSBuild property under its
+    /// option's id. An error names the property.
+    pub fn from_properties(properties: &BTreeMap<String, String>) -> Result<Self, String> {
+        let mut settings = Self::default();
+        for (id, text) in properties {
+            let option = setting_option(id)?;
+            let refused =
+                |takes: String| format!("{} must be {takes}, not `{text}`.", property(id));
+            let value = match option.kind {
+                // Any count, where a menu names a few.
+                _ if id == SHADOW_BUDGET => match text.parse::<u32>() {
+                    Ok(0) => Value::Null,
+                    Ok(layers) => Value::from(layers),
+                    Err(_) => {
+                        return Err(refused(
+                            "a whole number of shadow layers (0 for no limit)".to_owned(),
+                        ))
+                    }
+                },
+                RendererSettingKind::Toggle => match text.as_str() {
+                    "enabled" => Value::from(true),
+                    "disabled" => Value::from(false),
+                    _ => return Err(refused("enabled or disabled".to_owned())),
+                },
+                RendererSettingKind::Choice { choices } => choices
+                    .iter()
+                    .find(|choice| property_text(choice.value) == text)
+                    .map(|choice| Value::from(choice.value))
+                    .ok_or_else(|| {
+                        let names: Vec<&str> = choices
+                            .iter()
+                            .map(|choice| property_text(choice.value))
+                            .collect();
+                        refused(format!("one of {}", names.join(", ")))
+                    })?,
+                RendererSettingKind::Range { min, max, .. } => {
+                    let refused = || refused(format!("a number from {min} to {max}"));
+                    // Beyond a menu's range only where the renderer draws it
+                    // as asked: an occlusion radius of 3 m.
+                    let number = text.parse::<f32>().map_err(|_| refused())?;
+                    let mut alone = Self::default();
+                    alone.replace(id, Some(Value::from(number)))?;
+                    let asked = alone.apply(RendererSettingsDescriptor::DEFAULT);
+                    if !asked.valid() || asked.drawn() != asked {
+                        return Err(refused());
+                    }
+                    Value::from(number)
+                }
+            };
+            settings.replace(id, Some(value))?;
         }
-        if let Some(value) = self.antialiasing {
-            settings.antialiasing = value;
-        }
-        if let Some(value) = self.vsync {
-            settings.vsync = value;
-        }
-        if let Some(value) = self.window_mode {
-            settings.window_mode = value;
-        }
-        if let Some(value) = self.shadows {
-            settings.shadows = value;
-        }
-        if let Some(value) = self.backdrop_shadows {
-            settings.backdrop_shadows = value;
-        }
-        if let Some(value) = self.shadow_budget {
-            settings.shadow_budget = value;
-        }
-        if let Some(value) = self.ambient_occlusion {
-            settings.ambient_occlusion.mode = value;
-        }
-        if let Some(value) = self.ambient_occlusion_strength {
-            settings.ambient_occlusion.strength = value;
-        }
-        if let Some(value) = self.ambient_occlusion_radius {
-            settings.ambient_occlusion.radius = value;
-        }
-        if let Some(value) = self.volumetric_fog {
-            settings.volumetric_fog = value;
-        }
-        if let Some(value) = self.volumetric_clouds {
-            settings.volumetric_clouds = value;
-        }
-        if let Some(value) = self.screen_reflections {
-            settings.screen_reflections = value;
-        }
-        if let Some(value) = self.global_illumination {
-            settings.global_illumination = value;
-        }
-        if let Some(value) = self.ray_traced_shadows {
-            settings.ray_traced_shadows = value;
-        }
-        if let Some(value) = self.clustered_lighting {
-            settings.clustered_lighting = value;
-        }
-        if let Some(value) = self.gpu_culling {
-            settings.gpu_culling = value;
-        }
-        if let Some(value) = self.occlusion_culling {
-            settings.occlusion_culling = value;
-        }
-        if let Some(value) = self.specular_antialiasing {
-            settings.specular_antialiasing = value;
-        }
-        if let Some(value) = self.splat_card_level_bias {
-            settings.splat_card_level_bias = value;
-        }
-        settings
+        Ok(settings)
     }
 
     /// Whether the player has chosen the option `id`.
     pub fn chosen(&self, id: &str) -> bool {
-        match id {
-            "renderScale" => self.render_scale.is_some(),
-            "antialiasing" => self.antialiasing.is_some(),
-            "vsync" => self.vsync.is_some(),
-            "windowMode" => self.window_mode.is_some(),
-            "shadows" => self.shadows.is_some(),
-            "backdropShadows" => self.backdrop_shadows.is_some(),
-            "shadowBudget" => self.shadow_budget.is_some(),
-            "ambientOcclusion" => self.ambient_occlusion.is_some(),
-            "ambientOcclusionStrength" => self.ambient_occlusion_strength.is_some(),
-            "ambientOcclusionRadius" => self.ambient_occlusion_radius.is_some(),
-            "volumetricFog" => self.volumetric_fog.is_some(),
-            "volumetricClouds" => self.volumetric_clouds.is_some(),
-            "screenReflections" => self.screen_reflections.is_some(),
-            "rayTracedShadows" => self.ray_traced_shadows.is_some(),
-            "globalIllumination" => self.global_illumination.is_some(),
-            "clusteredLighting" => self.clustered_lighting.is_some(),
-            "gpuCulling" => self.gpu_culling.is_some(),
-            "occlusionCulling" => self.occlusion_culling.is_some(),
-            "specularAntialiasing" => self.specular_antialiasing.is_some(),
-            "splatCardLevelBias" => self.splat_card_level_bias.is_some(),
-            _ => false,
-        }
+        fields(self).contains_key(id)
     }
 
     /// Chooses `value` for the option `id`, or says why not: an option this
@@ -705,123 +606,51 @@ impl RendererSettingsOverrides {
     /// the render scale and the splat card level bias clamped to their
     /// ranges.
     pub fn choose(&mut self, id: &str, value: &Value) -> Result<(), String> {
-        let option = RENDERER_SETTING_OPTIONS
-            .iter()
-            .find(|option| option.id == id)
-            .ok_or_else(|| format!("no renderer setting {id}"))?;
-        let toggle = || {
-            value
-                .as_bool()
-                .ok_or_else(|| format!("{id} takes true or false"))
-        };
-        let number = || -> Result<f32, String> {
-            let RendererSettingKind::Range { min, max, .. } = option.kind else {
-                return Err(format!("{id} is not a range"));
-            };
-            value
+        let value = match setting_option(id)?.kind {
+            RendererSettingKind::Toggle => value
+                .is_boolean()
+                .then(|| value.clone())
+                .ok_or_else(|| format!("{id} takes true or false"))?,
+            RendererSettingKind::Range { min, max, .. } => value
                 .as_f64()
                 .map(|number| number as f32)
                 .filter(|number| number.is_finite())
-                .ok_or_else(|| format!("{id} takes a number from {min} to {max}"))
+                .map(Value::from)
+                .ok_or_else(|| format!("{id} takes a number from {min} to {max}"))?,
+            RendererSettingKind::Choice { choices } => {
+                let text = value
+                    .as_str()
+                    .filter(|text| choices.iter().any(|choice| choice.value == *text))
+                    .ok_or_else(|| {
+                        let names: Vec<&str> = choices.iter().map(|choice| choice.value).collect();
+                        format!("{id} takes one of {}", names.join(", "))
+                    })?;
+                if id == SHADOW_BUDGET {
+                    text.parse::<u32>().map_or(Value::Null, Value::from)
+                } else {
+                    Value::from(text)
+                }
+            }
         };
-        let choice = || -> Result<&str, String> {
-            let RendererSettingKind::Choice { choices } = option.kind else {
-                return Err(format!("{id} is not a choice"));
-            };
-            value
-                .as_str()
-                .filter(|text| choices.iter().any(|choice| choice.value == *text))
-                .ok_or_else(|| {
-                    let names: Vec<&str> = choices.iter().map(|choice| choice.value).collect();
-                    format!("{id} takes one of {}", names.join(", "))
-                })
-        };
-        match id {
-            "renderScale" => self.render_scale = Some(number()?),
-            "antialiasing" => {
-                self.antialiasing = Antialiasing::from_name(choice()?);
-            }
-            "vsync" => self.vsync = Some(toggle()?),
-            "windowMode" => self.window_mode = WindowMode::from_name(choice()?),
-            "shadows" => self.shadows = Some(toggle()?),
-            "backdropShadows" => self.backdrop_shadows = Some(toggle()?),
-            "shadowBudget" => {
-                let text = choice()?;
-                self.shadow_budget = Some(text.parse::<u32>().ok());
-            }
-            "ambientOcclusion" => {
-                self.ambient_occlusion = Some(match choice()? {
-                    "screenSpace" => AmbientOcclusionMode::ScreenSpace,
-                    "distanceField" => AmbientOcclusionMode::DistanceField,
-                    "rayTraced" => AmbientOcclusionMode::RayTraced,
-                    _ => AmbientOcclusionMode::Disabled,
-                })
-            }
-            "ambientOcclusionStrength" => self.ambient_occlusion_strength = Some(number()?),
-            "ambientOcclusionRadius" => self.ambient_occlusion_radius = Some(number()?),
-            "volumetricClouds" => {
-                self.volumetric_clouds = Some(match choice()? {
-                    "low" => VolumetricCloudsQuality::Low,
-                    "high" => VolumetricCloudsQuality::High,
-                    _ => VolumetricCloudsQuality::Off,
-                })
-            }
-            "screenReflections" => {
-                self.screen_reflections = Some(match choice()? {
-                    "low" => ScreenReflectionsQuality::Low,
-                    "high" => ScreenReflectionsQuality::High,
-                    _ => ScreenReflectionsQuality::Off,
-                })
-            }
-            "volumetricFog" => {
-                self.volumetric_fog = Some(match choice()? {
-                    "low" => VolumetricFogQuality::Low,
-                    "high" => VolumetricFogQuality::High,
-                    _ => VolumetricFogQuality::Off,
-                })
-            }
-            "clusteredLighting" => self.clustered_lighting = Some(toggle()?),
-            "rayTracedShadows" => self.ray_traced_shadows = Some(toggle()?),
-            "globalIllumination" => {
-                self.global_illumination = Some(match choice()? {
-                    "rayTraced" => GlobalIllumination::RayTraced,
-                    _ => GlobalIllumination::Off,
-                });
-            }
-            "gpuCulling" => self.gpu_culling = Some(toggle()?),
-            "occlusionCulling" => self.occlusion_culling = Some(toggle()?),
-            "specularAntialiasing" => self.specular_antialiasing = Some(toggle()?),
-            "splatCardLevelBias" => self.splat_card_level_bias = Some(number()?),
-            _ => return Err(format!("no renderer setting {id}")),
-        }
-        Ok(())
+        self.replace(id, Some(value))
     }
 
     /// Forgets the player's choice for `id`, so the product's request holds.
     pub fn forget(&mut self, id: &str) -> Result<(), String> {
-        match id {
-            "renderScale" => self.render_scale = None,
-            "antialiasing" => self.antialiasing = None,
-            "vsync" => self.vsync = None,
-            "windowMode" => self.window_mode = None,
-            "shadows" => self.shadows = None,
-            "backdropShadows" => self.backdrop_shadows = None,
-            "shadowBudget" => self.shadow_budget = None,
-            "ambientOcclusion" => self.ambient_occlusion = None,
-            "ambientOcclusionStrength" => self.ambient_occlusion_strength = None,
-            "ambientOcclusionRadius" => self.ambient_occlusion_radius = None,
-            "volumetricFog" => self.volumetric_fog = None,
-            "volumetricClouds" => self.volumetric_clouds = None,
-            "screenReflections" => self.screen_reflections = None,
-            "rayTracedShadows" => self.ray_traced_shadows = None,
-            "globalIllumination" => self.global_illumination = None,
-            "clusteredLighting" => self.clustered_lighting = None,
-            "gpuCulling" => self.gpu_culling = None,
-            "occlusionCulling" => self.occlusion_culling = None,
-            "specularAntialiasing" => self.specular_antialiasing = None,
-            "splatCardLevelBias" => self.splat_card_level_bias = None,
-            _ => return Err(format!("no renderer setting {id}")),
-        }
+        setting_option(id)?;
+        self.replace(id, None)
+    }
+
+    /// Puts `value`, as serde writes the field, in the field `id`, or
+    /// empties it.
+    fn replace(&mut self, id: &str, value: Option<Value>) -> Result<(), String> {
+        let mut fields = fields(self);
+        match value {
+            Some(value) => fields.insert(id.to_owned(), value),
+            None => fields.remove(id),
+        };
+        *self = serde_json::from_value(Value::Object(fields))
+            .map_err(|error| format!("{id}: {error}"))?;
         Ok(())
     }
 
@@ -878,95 +707,68 @@ impl RendererSettingsOverrides {
             ..Self::default()
         })
     }
+}
 
-    /// `preset`'s choices laid over these.
-    pub fn with(&self, preset: &Self) -> Self {
-        Self {
-            render_scale: preset.render_scale.or(self.render_scale),
-            antialiasing: preset.antialiasing.or(self.antialiasing),
-            vsync: preset.vsync.or(self.vsync),
-            window_mode: preset.window_mode.or(self.window_mode),
-            shadows: preset.shadows.or(self.shadows),
-            backdrop_shadows: preset.backdrop_shadows.or(self.backdrop_shadows),
-            shadow_budget: preset.shadow_budget.or(self.shadow_budget),
-            ambient_occlusion: preset.ambient_occlusion.or(self.ambient_occlusion),
-            ambient_occlusion_strength: preset
-                .ambient_occlusion_strength
-                .or(self.ambient_occlusion_strength),
-            ambient_occlusion_radius: preset
-                .ambient_occlusion_radius
-                .or(self.ambient_occlusion_radius),
-            volumetric_fog: preset.volumetric_fog.or(self.volumetric_fog),
-            volumetric_clouds: preset.volumetric_clouds.or(self.volumetric_clouds),
-            screen_reflections: preset.screen_reflections.or(self.screen_reflections),
-            ray_traced_shadows: preset.ray_traced_shadows.or(self.ray_traced_shadows),
-            global_illumination: preset.global_illumination.or(self.global_illumination),
-            clustered_lighting: preset.clustered_lighting.or(self.clustered_lighting),
-            gpu_culling: preset.gpu_culling.or(self.gpu_culling),
-            occlusion_culling: preset.occlusion_culling.or(self.occlusion_culling),
-            specular_antialiasing: preset.specular_antialiasing.or(self.specular_antialiasing),
-            splat_card_level_bias: preset.splat_card_level_bias.or(self.splat_card_level_bias),
+impl RendererSettingsDescriptor {
+    /// Every setting by its option's id, as serde writes it: a shadow budget
+    /// of no limit is `null`. A number has the decimals that name it.
+    pub fn values(&self) -> Map<String, Value> {
+        let mut values = fields(self);
+        for value in values.values_mut() {
+            // serde_json widens an f32's binary digits: 0.33 as 0.3300000131.
+            if let Some(number) = value.as_f64().filter(|_| value.is_f64()) {
+                *value = (number as f32)
+                    .to_string()
+                    .parse::<f64>()
+                    .map_or(Value::Null, Value::from);
+            }
         }
+        values
+    }
+}
+
+/// The option whose product and menu forms are its own: a count, or none.
+const SHADOW_BUDGET: &str = "shadowBudget";
+
+fn setting_option(id: &str) -> Result<&'static RendererSettingOption, String> {
+    RENDERER_SETTING_OPTIONS
+        .iter()
+        .find(|option| option.id == id)
+        .ok_or_else(|| format!("no renderer setting {id}"))
+}
+
+/// The MSBuild property a project sets option `id` with.
+fn property(id: &str) -> String {
+    let name = if id == "shadows" { "sceneShadows" } else { id };
+    let (first, rest) = name.split_at(1);
+    format!("RustyEngineProduct{}{rest}", first.to_uppercase())
+}
+
+/// A choice as its MSBuild property writes it: `enabled` ambient occlusion
+/// is the screen-space pass.
+fn property_text(choice: &'static str) -> &'static str {
+    match choice {
+        "screenSpace" => "enabled",
+        choice => choice,
+    }
+}
+
+/// The settings as serde writes them.
+fn fields(settings: &impl Serialize) -> Map<String, Value> {
+    match serde_json::to_value(settings) {
+        Ok(Value::Object(fields)) => fields,
+        _ => Map::new(),
     }
 }
 
 /// The value of option `id` in `settings`, as the catalogue writes it.
 pub fn renderer_setting_value(settings: &RendererSettingsDescriptor, id: &str) -> Option<Value> {
-    Some(match id {
-        "renderScale" => Value::from(round_to(settings.render_scale as f64, 0.01)),
-        "antialiasing" => Value::from(settings.antialiasing.name()),
-        "vsync" => Value::from(settings.vsync),
-        "windowMode" => Value::from(settings.window_mode.name()),
-        "shadows" => Value::from(settings.shadows),
-        "backdropShadows" => Value::from(settings.backdrop_shadows),
-        "shadowBudget" => Value::from(
-            settings
-                .shadow_budget
-                .map_or_else(|| "none".to_owned(), |budget| budget.to_string()),
-        ),
-        "ambientOcclusion" => Value::from(match settings.ambient_occlusion.mode {
-            AmbientOcclusionMode::Disabled => "disabled",
-            AmbientOcclusionMode::ScreenSpace => "screenSpace",
-            AmbientOcclusionMode::DistanceField => "distanceField",
-            AmbientOcclusionMode::RayTraced => "rayTraced",
-        }),
-        "ambientOcclusionStrength" => {
-            Value::from(round_to(settings.ambient_occlusion.strength as f64, 0.01))
-        }
-        "ambientOcclusionRadius" => {
-            Value::from(round_to(settings.ambient_occlusion.radius as f64, 0.01))
-        }
-        "volumetricClouds" => Value::from(match settings.volumetric_clouds {
-            VolumetricCloudsQuality::Off => "off",
-            VolumetricCloudsQuality::Low => "low",
-            VolumetricCloudsQuality::High => "high",
-        }),
-        "screenReflections" => Value::from(match settings.screen_reflections {
-            ScreenReflectionsQuality::Off => "off",
-            ScreenReflectionsQuality::Low => "low",
-            ScreenReflectionsQuality::High => "high",
-        }),
-        "volumetricFog" => Value::from(match settings.volumetric_fog {
-            VolumetricFogQuality::Off => "off",
-            VolumetricFogQuality::Low => "low",
-            VolumetricFogQuality::High => "high",
-        }),
-        "clusteredLighting" => Value::from(settings.clustered_lighting),
-        "rayTracedShadows" => Value::from(settings.ray_traced_shadows),
-        "globalIllumination" => Value::from(match settings.global_illumination {
-            GlobalIllumination::Off => "off",
-            GlobalIllumination::RayTraced => "rayTraced",
-        }),
-        "gpuCulling" => Value::from(settings.gpu_culling),
-        "occlusionCulling" => Value::from(settings.occlusion_culling),
-        "specularAntialiasing" => Value::from(settings.specular_antialiasing),
-        "splatCardLevelBias" => Value::from(round_to(settings.splat_card_level_bias as f64, 0.01)),
-        _ => return None,
+    let value = settings.values().remove(id)?;
+    Some(match (id, value) {
+        (SHADOW_BUDGET, Value::Null) => Value::from("none"),
+        (SHADOW_BUDGET, layers) => Value::from(layers.to_string()),
+        (_, value) => value,
     })
-}
-
-fn round_to(value: f64, step: f64) -> f64 {
-    (value / step).round() * step
 }
 
 #[cfg(test)]
@@ -1006,10 +808,7 @@ mod tests {
         };
         let applied = overrides.apply(base);
         assert_eq!(applied.antialiasing, Antialiasing::Off);
-        assert_eq!(
-            applied.ambient_occlusion.mode,
-            AmbientOcclusionMode::ScreenSpace
-        );
+        assert_eq!(applied.ambient_occlusion, AmbientOcclusionMode::ScreenSpace);
         assert_eq!(applied.shadow_budget, None);
         assert_eq!(applied.render_scale, 0.75);
         assert_eq!(applied.vsync, base.vsync);
@@ -1035,25 +834,128 @@ mod tests {
     }
 
     #[test]
-    fn antialiasing_is_stored_by_name_and_reads_a_stored_sample_count() {
-        let mut overrides = RendererSettingsOverrides::default();
-        overrides
-            .choose("antialiasing", &json!("temporal"))
-            .unwrap();
-        overrides.choose("renderScale", &json!(0.33)).unwrap();
-        let text = serde_json::to_string(&overrides).unwrap();
-        assert_eq!(text, r#"{"renderScale":0.33,"antialiasing":"temporal"}"#);
+    fn the_catalogue_names_every_setting_and_the_sdk_a_property_for_each() {
+        let mut ids: Vec<&str> = RENDERER_SETTING_OPTIONS
+            .iter()
+            .map(|option| option.id)
+            .collect();
+        ids.sort_unstable();
+        let mut settings: Vec<String> = RendererSettingsDescriptor::DEFAULT
+            .values()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        settings.sort_unstable();
+        assert_eq!(ids, settings);
+        let targets =
+            include_str!("../../../../csharp/Rusty.Engine/buildTransitive/Rusty.Engine.targets");
+        for id in ids {
+            let line = format!("Include=\"{id}\" Value=\"$({})\"", property(id));
+            assert!(targets.contains(&line), "Rusty.Engine.targets lacks {line}");
+        }
+    }
+
+    #[test]
+    fn a_project_sets_settings_in_its_properties_words() {
+        let read = |id: &str, text: &str| {
+            RendererSettingsOverrides::from_properties(&BTreeMap::from([(
+                id.to_owned(),
+                text.to_owned(),
+            )]))
+            .map(|chosen| chosen.apply(RendererSettingsDescriptor::DEFAULT))
+        };
+        let defaults = RendererSettingsDescriptor::DEFAULT;
         assert_eq!(
-            serde_json::from_str::<RendererSettingsOverrides>(&text).unwrap(),
-            overrides
+            RendererSettingsOverrides::from_properties(&BTreeMap::new()),
+            Ok(RendererSettingsOverrides::default())
         );
-        let stored: RendererSettingsOverrides =
-            serde_json::from_str(r#"{"antialiasing":2}"#).unwrap();
-        assert_eq!(stored.antialiasing, Some(Antialiasing::Msaa2));
-        assert!(
-            serde_json::from_str::<RendererSettingsOverrides>(r#"{"antialiasing":3}"#).is_err()
-        );
-        assert!(overrides.apply(RendererSettingsDescriptor::DEFAULT).valid());
+        for (id, text, settings) in [
+            (
+                "shadows",
+                "enabled",
+                RendererSettingsDescriptor {
+                    shadows: true,
+                    ..defaults
+                },
+            ),
+            (
+                "shadowBudget",
+                "24",
+                RendererSettingsDescriptor {
+                    shadow_budget: Some(24),
+                    ..defaults
+                },
+            ),
+            ("shadowBudget", "0", defaults),
+            (
+                "ambientOcclusion",
+                "enabled",
+                RendererSettingsDescriptor {
+                    ambient_occlusion: AmbientOcclusionMode::ScreenSpace,
+                    ..defaults
+                },
+            ),
+            (
+                "ambientOcclusionRadius",
+                "3",
+                RendererSettingsDescriptor {
+                    ambient_occlusion_radius: 3.0,
+                    ..defaults
+                },
+            ),
+            (
+                "renderScale",
+                "0.33",
+                RendererSettingsDescriptor {
+                    render_scale: 0.33,
+                    ..defaults
+                },
+            ),
+            (
+                "antialiasing",
+                "2x",
+                RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Msaa2,
+                    ..defaults
+                },
+            ),
+        ] {
+            assert_eq!(read(id, text), Ok(settings), "{id}={text}");
+        }
+        for (id, text, error) in [
+            (
+                "shadows",
+                "true",
+                "RustyEngineProductSceneShadows must be enabled or disabled, not `true`.",
+            ),
+            (
+                "shadowBudget",
+                "many",
+                "RustyEngineProductShadowBudget must be a whole number of shadow layers (0 for no limit), not `many`.",
+            ),
+            (
+                "ambientOcclusion",
+                "always",
+                "RustyEngineProductAmbientOcclusion must be one of disabled, enabled, distanceField, rayTraced, not `always`.",
+            ),
+            (
+                "ambientOcclusionRadius",
+                "0",
+                "RustyEngineProductAmbientOcclusionRadius must be a number from 0.25 to 2, not `0`.",
+            ),
+            (
+                "renderScale",
+                "1.5",
+                "RustyEngineProductRenderScale must be a number from 0.33 to 1, not `1.5`.",
+            ),
+            (
+                "splatCardLevelBias",
+                "-4",
+                "RustyEngineProductSplatCardLevelBias must be a number from -2 to 1, not `-4`.",
+            ),
+        ] {
+            assert_eq!(read(id, text), Err(error.to_owned()), "{id}={text}");
+        }
     }
 
     #[test]
@@ -1062,7 +964,7 @@ mod tests {
         overrides.choose("shadowBudget", &json!("none")).unwrap();
         overrides.choose("vsync", &json!(false)).unwrap();
         let text = serde_json::to_string(&overrides).unwrap();
-        assert_eq!(text, r#"{"vsync":false,"shadowBudget":null}"#);
+        assert_eq!(text, r#"{"shadowBudget":null,"vsync":false}"#);
         let read: RendererSettingsOverrides = serde_json::from_str(&text).unwrap();
         assert_eq!(read, overrides);
         assert_eq!(

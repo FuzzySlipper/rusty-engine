@@ -9,6 +9,7 @@
 
 mod support;
 
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::{
     FogField, NoResources, OffscreenTarget, Renderer, RendererOptions, SceneCall, SceneChange,
@@ -23,8 +24,11 @@ const SETTLE_SECONDS: f32 = 2.0;
 fn options() -> RendererOptions {
     RendererOptions {
         default_world_lights: false,
-        shadows: true,
-        volumetric_fog: VolumetricFogQuality::Low,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            volumetric_fog: VolumetricFogQuality::Low,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     }
 }

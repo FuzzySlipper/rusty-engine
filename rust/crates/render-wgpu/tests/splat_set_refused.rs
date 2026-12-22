@@ -5,6 +5,7 @@
 
 mod support;
 
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::{Gpu, RendererOptions};
 use support::splat_glb::{splat_glb, Gaussian};
@@ -132,7 +133,10 @@ fn a_run_past_the_devices_binding_limit_is_left_out_of_views_and_shadows() {
     let mut harness = Harness::on(
         gpu,
         RendererOptions {
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         },
     );

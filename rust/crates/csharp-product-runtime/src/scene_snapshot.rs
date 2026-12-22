@@ -391,7 +391,7 @@ mod tests {
         // read back as written: a reading never refuses what it drew.
         let mut scaled = metadata.clone();
         scaled.player_settings.render_scale = Some(0.25);
-        scaled.options.ambient_occlusion.radius = 0.0;
+        scaled.options.settings.ambient_occlusion_radius = 0.0;
         write_scene_snapshot(
             &path,
             &scaled,
@@ -402,7 +402,7 @@ mod tests {
         .unwrap();
         let read = SceneSnapshot::open(&path).expect("read as written");
         assert_eq!(read.metadata.player_settings.render_scale, Some(0.25));
-        assert_eq!(read.metadata.options.ambient_occlusion.radius, 0.0);
+        assert_eq!(read.metadata.options.settings.ambient_occlusion_radius, 0.0);
     }
 
     #[test]
@@ -423,7 +423,7 @@ mod tests {
             SceneSnapshotMetadata::read(&serde_json::to_vec(json).unwrap())
         };
         // The nulls this Engine writes read back.
-        assert!(written["options"]["shadowBudget"].is_null());
+        assert!(written["options"]["settings"]["shadowBudget"].is_null());
         read(&written).unwrap();
 
         let refuses = |without: serde_json::Value, key: &str| {
@@ -442,10 +442,12 @@ mod tests {
                 refuses(json, key);
             }
         }
-        for section in ["options"] {
-            for key in written[section].as_object().unwrap().keys() {
+        for section in ["/options", "/options/settings"] {
+            let fields = written.pointer(section).unwrap().as_object().unwrap();
+            for key in fields.keys() {
                 let mut json = written.clone();
-                json[section].as_object_mut().unwrap().remove(key);
+                let without = json.pointer_mut(section).unwrap();
+                without.as_object_mut().unwrap().remove(key);
                 refuses(json, key);
             }
         }

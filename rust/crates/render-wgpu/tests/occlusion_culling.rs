@@ -7,6 +7,7 @@
 mod support;
 
 use render_host_contracts::RendererCompositionCamera;
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -48,8 +49,11 @@ const FRONT: u64 = 3;
 fn options(occlusion: bool) -> RendererOptions {
     RendererOptions {
         default_world_lights: false,
-        gpu_culling: true,
-        occlusion_culling: occlusion,
+        settings: RendererSettingsDescriptor {
+            gpu_culling: true,
+            occlusion_culling: occlusion,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     }
 }

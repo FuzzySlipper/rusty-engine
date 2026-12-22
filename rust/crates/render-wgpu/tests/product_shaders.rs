@@ -10,6 +10,7 @@
 
 mod support;
 
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -128,7 +129,10 @@ fn a_product_shader_shades_its_material_beside_standard_ones_and_casts_as_they_d
     let render = |right: RenderMaterialDescriptor| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         scene(&mut harness, right);
@@ -413,7 +417,10 @@ fn a_keyword_variant_dissolves_a_material_and_its_caster_stage_cuts_the_shadow_a
     let render = |keywords: &[&str]| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         let mut dissolving = material("material/right", [0.8, 0.8, 0.8, 1.0], None);
@@ -489,7 +496,10 @@ fn cast_shadow(caster: Caster) {
 fn a_caster_stage_reads_presentation_time_and_the_shadow_follows_it() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut fading = material("material/right", [0.8, 0.8, 0.8, 1.0], None);
@@ -557,7 +567,10 @@ fn top_of_right_box(rgba: &[u8]) -> u32 {
 fn a_displace_stage_moves_the_vertices_with_time_and_the_shadow_follows() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut rising = material("material/right", [0.8, 0.8, 0.8, 1.0], None);
@@ -861,7 +874,10 @@ fn a_displacement_bound_keeps_a_carried_part_drawn_and_shadowed() {
     };
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     harness.apply(vec![
@@ -907,8 +923,11 @@ fn a_displacement_bound_keeps_a_carried_part_drawn_and_shadowed() {
     for gpu_culling in [false, true] {
         harness.renderer.set_options(RendererOptions {
             default_world_lights: false,
-            shadows: true,
-            gpu_culling,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                gpu_culling,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         harness.apply(vec![carried(0.0)]);
@@ -991,7 +1010,10 @@ fn a_product_shader_and_its_keyword_variant_are_made_off_the_call_and_draw_once_
 fn keyword_variant(data: bool) {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     harness.settle = false;
@@ -1069,7 +1091,10 @@ fn keyword_variant(data: bool) {
 fn a_material_defined_ahead_of_what_draws_it_makes_its_variant_so_a_part_draws_at_once() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     harness.settle = false;
@@ -1177,7 +1202,10 @@ fn a_shader_redefined_while_a_material_waits_to_leave_it_leaves_that_wait_alone(
 fn a_part_waiting_for_its_variant_draws_with_the_definition_it_drew_with() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: true,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let view = camera(VIEW.0, VIEW.1, VIEW.2);
@@ -1272,7 +1300,10 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
     ] {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: true,
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         let view = camera(VIEW.0, VIEW.1, VIEW.2);
@@ -1450,7 +1481,10 @@ fn a_part_kept_while_another_slots_texture_is_made_draws_with_the_definition_it_
     for rerouted in [None, Some("in"), Some("made")] {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: true,
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         let view = camera(VIEW.0, VIEW.1, VIEW.2);
@@ -1618,7 +1652,10 @@ fn a_material_waiting_with_a_box_made_again_draws_once_the_box_names_it_no_more(
     const ENTITY: u64 = 78;
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: true,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let view = camera(VIEW.0, VIEW.1, VIEW.2);

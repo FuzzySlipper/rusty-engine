@@ -4,6 +4,7 @@
 
 mod support;
 
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -1555,7 +1556,10 @@ fn an_option_change_marks_only_the_rig_lights_it_changes() {
     bake(&mut harness);
     // Another setting rebuilds the light rows, but no light changed.
     harness.renderer.set_options(RendererOptions {
-        clustered_lighting: !harness.renderer.options().clustered_lighting,
+        settings: RendererSettingsDescriptor {
+            clustered_lighting: !harness.renderer.options().settings.clustered_lighting,
+            ..harness.renderer.options().settings
+        },
         ..harness.renderer.options()
     });
     harness.render(&over_the_ground());

@@ -1,7 +1,7 @@
 //! Occlusion of a world view's opaque parts and selected scatter copies
 //! behind its opaque scene (#10020, #10698, `hiz.wgsl`).
 //!
-//! With `RendererOptions::occlusion_culling`, a world view first draws its
+//! With `RendererSettingsDescriptor::occlusion_culling`, a world view first draws its
 //! occluders depth-only at its world pass's size and samples per pixel:
 //! opaque parts other than scatter copies whose materials keep every sample
 //! they cover (none masked, none with a product caster stage that may

@@ -124,9 +124,9 @@ impl OutputConfig {
     /// values, which `RendererSettings` changes at runtime.
     pub fn with_renderer_settings(
         mut self,
-        settings: &render_model::RendererSettingsDescriptor,
+        settings: render_model::RendererSettingsDescriptor,
     ) -> Self {
-        self.renderer_options = self.renderer_options.with_settings(settings);
+        self.renderer_options.settings = settings;
         self
     }
 }
@@ -426,7 +426,7 @@ impl NativeOutputs {
         // A stream's device asks for ray queries only when the settings it
         // starts with trace rays; the window's was made so (`main.rs`).
         let ray_queries =
-            startup_settings(&config.renderer_options.settings(), persistence_root).ray_traced();
+            startup_settings(&config.renderer_options.settings, persistence_root).ray_traced();
         let frame_output = config
             .render_output
             .map(|output| {

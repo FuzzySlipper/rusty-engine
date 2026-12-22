@@ -308,13 +308,20 @@ note with the toggle still offered. The panel's route,
 over them. A game in a browser has the same panel, choices and route
 ([browser host](../web/README.md#a-products-page)).
 
-A new renderer setting joins the catalogue in the commit that adds it:
-its entry in `RENDERER_SETTING_OPTIONS`, its field and value mapping in
-`RendererSettingsOverrides` and `renderer_setting_value`
-(`render-model/src/settings_options.rs`), its `restart`, its measured
-`cost` and its `gallery` experiment there too, and its refusal, if it has
-one, in `csharp-product-core/src/video_options.rs`. The panel and the
-feature gallery then offer it to every game on that pair.
+A new renderer setting is declared once, with its type and Engine default,
+in `renderer_settings!` (`render-model/src/settings.rs`): the renderer's
+options, the player's stored choices, the product manifest, scene snapshots
+and the readouts take it from there. The commit that adds it also adds:
+- its entry in `RENDERER_SETTING_OPTIONS`
+  (`render-model/src/settings_options.rs`): how a menu shows it, its
+  `restart`, its measured `cost` and its `gallery` experiment, so the panel
+  and the feature gallery offer it to every game on that pair;
+- its ABI field, mapped in `csharp-engine-services/src/renderer_settings.rs`,
+  for `RendererSettings`;
+- its MSBuild property's line in `_RustyEngineRendererSetting`
+  (`Rusty.Engine.targets`), which a test holds to the catalogue;
+- the code that draws it, and its refusal, if it has one, in
+  `csharp-product-core/src/video_options.rs`.
 
 ## Exposure, tone mapping and fog
 

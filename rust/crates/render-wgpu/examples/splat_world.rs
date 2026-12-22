@@ -467,7 +467,10 @@ fn main() {
     std::fs::create_dir_all(&arguments.out).expect("create the output directory");
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: !arguments.lights,
-        shadows: arguments.lights,
+        settings: RendererSettingsDescriptor {
+            shadows: arguments.lights,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let bytes = read(&arguments.glb);

@@ -14,10 +14,10 @@
 //! opaque parts. Blended parts are not in the pre-pass, so they draw without
 //! it.
 //!
-//! The product turns it on and sets its strength; the host chooses the path
-//! (`RendererOptions::ambient_occlusion`). Products take the raster path, which
-//! computes the same image and measured slightly faster on RADV; the compute
-//! path stays selectable to compare them (`rusty-scene-render
+//! The product turns it on and sets its strength. Products take the raster
+//! path, which computes the same image and measured slightly faster on RADV;
+//! the compute path stays selectable to compare them
+//! (`RendererOptions::compute_occlusion`, `rusty-scene-render
 //! --ambient-occlusion`). An adapter without compute shaders or with workgroup
 //! limits below the kernel's takes the raster path and the readout says why.
 //! Each pass is timed through `timing.rs`.
@@ -34,7 +34,7 @@ use crate::distance_fields::DistanceFields;
 use crate::frame::PixelRect;
 use crate::target::{extent, DEPTH_FORMAT};
 use crate::timing::{untimed, GpuPassTiming, PassTimer};
-use crate::Gpu;
+use crate::{Gpu, RendererOptions};
 
 /// The occlusion textures: filterable and a storage texture, so both paths
 /// write it and the world pass samples it bilinearly.
@@ -76,27 +76,6 @@ pub enum AmbientOcclusionPath {
     /// `cs_occlusion` in `ray_mask.wgsl`: short rays against the ray scene
     /// (`ray_shadows.rs`); the raster path where the device cannot.
     RayTraced,
-}
-
-/// The host's ambient occlusion choice: the path, and the product's
-/// strength (0 draws without it, 1 the full occlusion) and radius (how far
-/// a surface darkens its neighbours, in world units).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AmbientOcclusion {
-    pub path: AmbientOcclusionPath,
-    pub strength: f32,
-    pub radius: f32,
-}
-
-impl Default for AmbientOcclusion {
-    fn default() -> Self {
-        let settings = render_model::AmbientOcclusionSettings::DEFAULT;
-        Self {
-            path: AmbientOcclusionPath::Off,
-            strength: settings.strength,
-            radius: settings.radius,
-        }
-    }
 }
 
 /// The ambient occlusion of the last world view, for diagnostics and
@@ -430,14 +409,15 @@ impl AmbientOcclusionPass {
     pub fn begin_view(
         &mut self,
         gpu: &Gpu,
-        options: AmbientOcclusion,
+        options: &RendererOptions,
         size: (u32, u32),
         area: PixelRect,
         camera: &CameraMatrices,
         fields: &DistanceFields,
     ) -> Option<ViewOcclusion> {
-        let path = match options.path {
-            _ if options.strength <= 0.0 => AmbientOcclusionPath::Off,
+        let settings = &options.settings;
+        let path = match options.ambient_occlusion_path() {
+            _ if settings.ambient_occlusion_strength <= 0.0 => AmbientOcclusionPath::Off,
             AmbientOcclusionPath::Compute if self.compute.is_err() => AmbientOcclusionPath::Raster,
             AmbientOcclusionPath::DistanceField if !fields.available() => {
                 AmbientOcclusionPath::Raster
@@ -478,14 +458,19 @@ impl AmbientOcclusionPass {
         for value in [region.x, region.y, region.width, region.height] {
             params.extend_from_slice(&value.to_le_bytes());
         }
-        for value in [options.radius, BIAS, INTENSITY, TILE_APRON] {
+        for value in [
+            settings.ambient_occlusion_radius,
+            BIAS,
+            INTENSITY,
+            TILE_APRON,
+        ] {
             params.extend_from_slice(&value.to_le_bytes());
         }
         let entry = &self.targets[target];
         gpu.queue.write_buffer(&entry.params, 0, &params);
         let mut apply = Vec::with_capacity(APPLY_BYTES as usize);
         for value in [
-            options.strength.min(1.0),
+            settings.ambient_occlusion_strength.min(1.0),
             1.0 / size.0 as f32,
             1.0 / size.1 as f32,
             0.0,

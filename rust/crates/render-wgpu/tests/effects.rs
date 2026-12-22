@@ -2059,7 +2059,10 @@ fn windy_sprite(bend: f32, whole_texels: bool) -> SpriteInstanceDescriptor {
 fn windy(ops: Vec<RenderDiff>, strength: f32, time: f64) -> Vec<u8> {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        samples: 1,
+        settings: RendererSettingsDescriptor {
+            antialiasing: render_model::Antialiasing::Off,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut all = vec![
@@ -2203,7 +2206,10 @@ fn neighbouring_sprites_lean_apart() {
     let gusty = |one: SpriteInstanceDescriptor| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            samples: 1,
+            settings: RendererSettingsDescriptor {
+                antialiasing: render_model::Antialiasing::Off,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         let mut ops = vec![
@@ -2379,7 +2385,10 @@ fn look_in(
 ) -> Vec<u8> {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        samples: 1,
+        settings: RendererSettingsDescriptor {
+            antialiasing: render_model::Antialiasing::Off,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut ops = vec![
@@ -2411,10 +2420,7 @@ fn look_in(
         ops.push(RenderDiff::Environment(
             EnvironmentOp::SetRendererSettings {
                 settings: RendererSettingsDescriptor {
-                    ambient_occlusion: AmbientOcclusionSettings {
-                        mode: AmbientOcclusionMode::ScreenSpace,
-                        ..AmbientOcclusionSettings::DEFAULT
-                    },
+                    ambient_occlusion: AmbientOcclusionMode::ScreenSpace,
                     ..RendererSettingsDescriptor::DEFAULT
                 },
             },
@@ -2715,7 +2721,10 @@ fn upright(
 ) -> Vec<u8> {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        samples: 1,
+        settings: RendererSettingsDescriptor {
+            antialiasing: render_model::Antialiasing::Off,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut material = masked(SpriteLightingMode::Unlit);
@@ -2907,7 +2916,10 @@ enum Standing {
 fn standing_harness(standing: Standing, shadow: SpriteShadowPolicy) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut ops = scene();

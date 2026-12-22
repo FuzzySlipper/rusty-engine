@@ -318,7 +318,10 @@ fn main() {
 
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     harness.target = OffscreenTarget::new(&harness.gpu, a.tile, a.tile, 1);

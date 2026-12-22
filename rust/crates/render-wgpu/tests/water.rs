@@ -9,6 +9,7 @@ mod common;
 
 use common::*;
 use render_host_contracts::RendererCompositionCamera;
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 
@@ -222,7 +223,10 @@ fn blended_parts_cast_no_shadow_unless_they_ask() {
     let render = |translucent_shadow: bool| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
@@ -546,7 +550,10 @@ fn refracting_water_shifts_the_bed_by_its_ripples() {
 fn wall_over_water(reflections: ScreenReflectionsQuality) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        screen_reflections: reflections,
+        settings: RendererSettingsDescriptor {
+            screen_reflections: reflections,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
@@ -651,7 +658,10 @@ fn reflections_never_find_what_lies_under_the_surface() {
     let render = |reflections: ScreenReflectionsQuality| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            screen_reflections: reflections,
+            settings: RendererSettingsDescriptor {
+                screen_reflections: reflections,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {

@@ -36,11 +36,12 @@ use std::{path::PathBuf, time::Instant};
 use csharp_product_runtime::scene_snapshot::{SceneSnapshot, SharedSnapshot};
 use render_host_contracts::RendererCameraPose;
 use render_model::{
-    IndirectLightDescriptor, RendererSettingsDescriptor, RendererSettingsOverrides,
+    AmbientOcclusionMode, IndirectLightDescriptor, RendererSettingsDescriptor,
+    RendererSettingsOverrides,
 };
 use render_wgpu::{
-    encode_png, AmbientOcclusion, AmbientOcclusionPath, Gpu, OffscreenTarget, RendererOptions,
-    SceneChange, SceneDriver,
+    encode_png, AmbientOcclusionPath, Gpu, OffscreenTarget, RendererOptions, SceneChange,
+    SceneDriver,
 };
 use serde_json::json;
 
@@ -413,15 +414,36 @@ fn run() -> Result<(), String> {
     let snapshot = std::sync::Arc::new(SceneSnapshot::open(&snapshot_path)?);
     let open_ms = ms(opened);
 
-    // A device for ray tracing when asked for, or when the snapshot's
-    // settings or the choices trace rays.
-    let mut starting = snapshot.metadata.player_settings;
+    let options = RendererOptions {
+        compute_occlusion: ambient_occlusion == Some(AmbientOcclusionPath::Compute),
+        ..snapshot.metadata.options.into()
+    };
+    // The snapshot's player choices, and the flags as choices over them, so
+    // the flags hold over a product's own settings in the scene.
+    let mut player = snapshot
+        .metadata
+        .player_settings
+        .with(&RendererSettingsOverrides {
+            ambient_occlusion: ambient_occlusion.map(|path| match path {
+                AmbientOcclusionPath::Off => AmbientOcclusionMode::Disabled,
+                AmbientOcclusionPath::Compute | AmbientOcclusionPath::Raster => {
+                    AmbientOcclusionMode::ScreenSpace
+                }
+                AmbientOcclusionPath::DistanceField => AmbientOcclusionMode::DistanceField,
+                AmbientOcclusionPath::RayTraced => AmbientOcclusionMode::RayTraced,
+            }),
+            ambient_occlusion_strength,
+            ambient_occlusion_radius,
+            clustered_lighting,
+            gpu_culling,
+            render_scale,
+            ..RendererSettingsOverrides::default()
+        });
     for (id, value) in &choices {
-        starting.choose(id, value)?;
+        player.choose(id, value)?;
     }
-    let traced = starting
-        .apply(render_wgpu::RendererOptions::from(snapshot.metadata.options).settings())
-        .ray_traced();
+    // A device for ray tracing when asked for, or when these trace rays.
+    let traced = player.apply(options.settings).ray_traced();
     let gpu = Gpu::headless_for(ray_scene || traced).map_err(|error| format!("{error:?}"))?;
     let adapter = gpu.adapter_summary();
     let software_adapter = gpu.is_software();
@@ -430,58 +452,6 @@ fn run() -> Result<(), String> {
             "rusty-scene-render: {} is a software adapter; its timings and any feature it refuses are not evidence for a GPU",
             adapter.name
         );
-    }
-    let mut options: RendererOptions = snapshot.metadata.options.into();
-    if let Some(path) = ambient_occlusion {
-        let strength = match options.ambient_occlusion.path {
-            AmbientOcclusionPath::Off => 1.0,
-            _ => options.ambient_occlusion.strength,
-        };
-        options.ambient_occlusion = AmbientOcclusion {
-            path,
-            strength,
-            radius: options.ambient_occlusion.radius,
-        };
-    }
-    if let Some(strength) = ambient_occlusion_strength {
-        options.ambient_occlusion.strength = strength;
-    }
-    if let Some(radius) = ambient_occlusion_radius {
-        options.ambient_occlusion.radius = radius;
-    }
-    if let Some(clustered) = clustered_lighting {
-        options.clustered_lighting = clustered;
-    }
-    if let Some(culling) = gpu_culling {
-        options.gpu_culling = culling;
-    }
-    if let Some(scale) = render_scale {
-        options.render_scale = scale;
-    }
-    // The snapshot's player choices, and the flags as choices over them, so
-    // the flags hold over a product's own settings in the scene.
-    let mut player = snapshot.metadata.player_settings;
-    let flagged = options.settings();
-    if ambient_occlusion.is_some() {
-        player.ambient_occlusion = Some(flagged.ambient_occlusion.mode);
-    }
-    if ambient_occlusion_strength.is_some() {
-        player.ambient_occlusion_strength = Some(flagged.ambient_occlusion.strength);
-    }
-    if ambient_occlusion_radius.is_some() {
-        player.ambient_occlusion_radius = Some(flagged.ambient_occlusion.radius);
-    }
-    if clustered_lighting.is_some() {
-        player.clustered_lighting = Some(flagged.clustered_lighting);
-    }
-    if gpu_culling.is_some() {
-        player.gpu_culling = Some(flagged.gpu_culling);
-    }
-    if render_scale.is_some() {
-        player.render_scale = Some(flagged.render_scale);
-    }
-    for (id, value) in &choices {
-        player.choose(id, value)?;
     }
     let driver = SceneDriver::new(gpu, options);
     if !player.is_empty() {

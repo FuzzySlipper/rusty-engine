@@ -37,12 +37,13 @@ fn ray_gpu() -> (std::sync::MutexGuard<'static, ()>, Gpu) {
 fn options(global_illumination: GlobalIllumination) -> RendererOptions {
     RendererOptions {
         default_world_lights: false,
-        ..RendererOptions::default().with_settings(&RendererSettingsDescriptor {
+        settings: RendererSettingsDescriptor {
             antialiasing: Antialiasing::Temporal,
             shadows: true,
             global_illumination,
             ..RendererSettingsDescriptor::DEFAULT
-        })
+        },
+        ..RendererOptions::default()
     }
 }
 
@@ -603,11 +604,12 @@ fn reconstructed_mirrors(gpu: &Gpu, x: f32, step: f32, name: &str) -> Vec<u8> {
         gpu.clone(),
         RendererOptions {
             default_world_lights: false,
-            ..RendererOptions::default().with_settings(&RendererSettingsDescriptor {
+            settings: RendererSettingsDescriptor {
                 antialiasing: Antialiasing::Dlss,
                 global_illumination: GlobalIllumination::RayTraced,
                 ..RendererSettingsDescriptor::DEFAULT
-            })
+            },
+            ..RendererOptions::default()
         },
     );
     let mut ops = vec![mirror_material(), red(), sun()];

@@ -59,7 +59,7 @@ impl OutputExecutor {
                             .get_or_insert_with(|| {
                                 gpu.take()
                                     .map_or_else(
-                                        || Gpu::headless_for(options.settings().ray_traced()),
+                                        || Gpu::headless_for(options.settings.ray_traced()),
                                         Ok,
                                     )
                                     .map(|gpu| Renderer::new(&gpu, options))

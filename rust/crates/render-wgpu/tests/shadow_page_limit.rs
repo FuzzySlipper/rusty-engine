@@ -8,6 +8,7 @@
 mod support;
 
 use render_host_contracts::RendererCameraProjection;
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::{Gpu, RendererOptions};
 use support::*;
@@ -29,7 +30,10 @@ fn limited() -> Gpu {
 fn shadowed() -> RendererOptions {
     RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     }
 }

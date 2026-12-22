@@ -608,7 +608,7 @@ jq -e '.lifecycle == {"fixedStep":{"hz":60,"maxCatchUpSteps":4}} and .input.inte
     echo "test-csharp-sdk-package: SDK staging did not emit the declared lifecycle/input metadata." >&2
     exit 1
 }
-jq -e '.renderer.lighting.defaultLights == {"world":"disabled","viewmodel":"neutral"}' \
+jq -e '.renderer.defaultLights == {"world":"disabled","viewmodel":"neutral"}' \
     "$staged_product_directory/product.json" >/dev/null || {
     echo "test-csharp-sdk-package: SDK staging did not emit independent default-light configuration." >&2
     exit 1

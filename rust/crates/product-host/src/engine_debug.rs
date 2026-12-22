@@ -92,47 +92,15 @@ pub struct ProductHostScatterStatistics {
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostRendererSettings {
-    pub requested: ProductHostRendererSettingValues,
-    pub effective: ProductHostRendererSettingValues,
+    /// Every setting by its option's id, as the renderer declares it
+    /// (`RendererSettingsDescriptor::values`).
+    #[ts(type = "Record<string, boolean | number | string | null>")]
+    pub requested: serde_json::Map<String, serde_json::Value>,
+    #[ts(type = "Record<string, boolean | number | string | null>")]
+    pub effective: serde_json::Map<String, serde_json::Value>,
     /// By setting name, why the device draws it differently.
     #[ts(type = "Record<string, string>")]
     pub refused: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ProductHostRendererSettingValues {
-    pub shadows: bool,
-    pub backdrop_shadows: bool,
-    pub shadow_budget: Option<u32>,
-    /// `disabled`, `screenSpace` or `distanceField`.
-    pub ambient_occlusion: String,
-    pub ambient_occlusion_strength: f32,
-    pub ambient_occlusion_radius: f32,
-    /// `off`, `2x`, `4x` (samples per pixel of the primary destination),
-    /// `temporal` (the Engine's temporal upscale stage) or `dlss` (NVIDIA
-    /// DLSS as that stage).
-    pub antialiasing: String,
-    /// The fraction of the primary destination's size the world draws at.
-    pub render_scale: f32,
-    pub vsync: bool,
-    /// `windowed`, `maximized` or `fullscreen`.
-    pub window_mode: String,
-    pub clustered_lighting: bool,
-    pub gpu_culling: bool,
-    pub occlusion_culling: bool,
-    /// `off`, `low` or `high`.
-    pub volumetric_fog: String,
-    /// `off`, `low` or `high`.
-    pub volumetric_clouds: String,
-    /// `off`, `low` or `high`.
-    pub screen_reflections: String,
-    pub ray_traced_shadows: bool,
-    pub global_illumination: String,
-    pub specular_antialiasing: bool,
-    /// Levels sharper (negative) than its footprint a minified splat card
-    /// reads its atlas.
-    pub splat_card_level_bias: f32,
 }
 
 /// The scene's shadow layers and which requesting lights cast.

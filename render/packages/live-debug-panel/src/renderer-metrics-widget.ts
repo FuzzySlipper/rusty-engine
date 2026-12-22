@@ -151,26 +151,26 @@ function renderSummary(root: HTMLElement, summary: ProductHostRendererStatus): v
     `GPU passes: ${gpu.timestamps ? passes.join(' | ') : 'untimed (no timestamp queries)'}`,
     `Resolution: render ${gpu.upscale.render.join('×')} to output ${gpu.upscale.output.join('×')} | upscale ${gpu.upscale.method ?? 'none'}${gpu.upscale.dlssRefused === undefined ? '' : ` (DLSS refused: ${gpu.upscale.dlssRefused})`}`,
   );
-  const settings = renderer.settings.effective;
+  const settings = Object.entries(renderer.settings.effective).map(([setting, value]) => `${setting} ${settingText(value)}`);
   const refused = Object.entries(renderer.settings.refused).map(([setting, reason]) => `${setting}: ${reason}`);
   lines.push(
-    `Settings: shadows ${settings.shadows ? `on${settings.shadowBudget === null ? '' : ` (budget ${String(settings.shadowBudget)})`}` : 'off'} | occlusion ${settings.ambientOcclusion} ×${settings.ambientOcclusionStrength.toFixed(2)} within ${settings.ambientOcclusionRadius.toFixed(2)} m | ${antialiasingText(settings.antialiasing)} | scale ${settings.renderScale.toFixed(2)} | vsync ${settings.vsync ? 'on' : 'off'} | clustered lighting ${settings.clusteredLighting ? 'on' : 'off'} | GPU culling ${settings.gpuCulling ? 'on' : 'off'}${refused.length === 0 ? '' : ` | refused ${refused.join('; ')}`}`,
+    `Settings: ${settings.join(' | ')}${refused.length === 0 ? '' : ` | refused ${refused.join('; ')}`}`,
   );
   const skipped = Object.entries(renderer.skippedOps).map(([op, count]) => `${op} ×${String(count)}`);
   lines.push(`Skipped ops: ${skipped.length === 0 ? 'none' : skipped.join(', ')}${renderer.lastSkip === null ? '' : ` | last: ${renderer.lastSkip}`}`);
   root.replaceChildren(...heading, document.createTextNode(`\n${lines.join('\n')}`));
 }
 
-function antialiasingText(antialiasing: string): string {
-  switch (antialiasing) {
-    case 'off':
-      return 'no antialiasing';
-    case 'temporal':
-      return 'temporal antialiasing';
-    case 'dlss':
-      return 'DLSS';
+function settingText(value: boolean | number | string | null): string {
+  switch (value) {
+    case true:
+      return 'on';
+    case false:
+      return 'off';
+    case null:
+      return 'none';
     default:
-      return `MSAA ${antialiasing}`;
+      return String(value);
   }
 }
 

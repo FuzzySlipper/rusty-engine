@@ -7,6 +7,7 @@
 mod support;
 
 use render_host_contracts::RendererCompositionCamera;
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -19,7 +20,10 @@ const POINT_LIGHTS: u64 = 60;
 
 fn options(clustered: bool) -> RendererOptions {
     RendererOptions {
-        clustered_lighting: clustered,
+        settings: RendererSettingsDescriptor {
+            clustered_lighting: clustered,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     }
 }

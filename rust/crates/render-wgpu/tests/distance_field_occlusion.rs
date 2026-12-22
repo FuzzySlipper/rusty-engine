@@ -16,17 +16,16 @@ use engine_spatial::{
 };
 use render_model::*;
 use render_projection::{VoxelProjectionInstance, VoxelRenderProjector};
-use render_wgpu::{AmbientOcclusion, AmbientOcclusionPath, RendererOptions};
+use render_wgpu::{AmbientOcclusionPath, RendererOptions};
 use support::*;
 
 const CHUNK_CELLS: u32 = 8;
 
-fn options(path: AmbientOcclusionPath) -> RendererOptions {
+fn options(ambient_occlusion: AmbientOcclusionMode) -> RendererOptions {
     RendererOptions {
-        ambient_occlusion: AmbientOcclusion {
-            path,
-            strength: 1.0,
-            radius: AmbientOcclusion::default().radius,
+        settings: RendererSettingsDescriptor {
+            ambient_occlusion,
+            ..RendererSettingsDescriptor::DEFAULT
         },
         ..RendererOptions::default()
     }
@@ -137,14 +136,14 @@ fn differences(without: &[u8], with: &[u8]) -> Vec<i32> {
         .collect()
 }
 
-fn render_with(harness: &mut Harness, path: AmbientOcclusionPath) -> Vec<u8> {
-    harness.renderer.set_options(options(path));
+fn render_with(harness: &mut Harness, mode: AmbientOcclusionMode) -> Vec<u8> {
+    harness.renderer.set_options(options(mode));
     harness.render(&view()).1
 }
 
 #[test]
 fn chunk_fields_darken_the_corners_and_follow_edits() {
-    let mut harness = Harness::new(options(AmbientOcclusionPath::Off));
+    let mut harness = Harness::new(options(AmbientOcclusionMode::Disabled));
     let materials = materials();
     let mut scene = voxel_room();
     let mut projector = VoxelRenderProjector::new();
@@ -168,14 +167,14 @@ fn chunk_fields_darken_the_corners_and_follow_edits() {
     assert!(chunks > 2, "the room spans several chunks ({chunks})");
     harness.apply(ops);
 
-    let off = render_with(&mut harness, AmbientOcclusionPath::Off);
+    let off = render_with(&mut harness, AmbientOcclusionMode::Disabled);
     let readout = harness.renderer.gpu_readout();
     assert_eq!(
         readout.distance_fields.resident_fields, 0,
         "a chunk's field holds no brick while the renderer does not trace fields"
     );
 
-    let with = render_with(&mut harness, AmbientOcclusionPath::DistanceField);
+    let with = render_with(&mut harness, AmbientOcclusionMode::DistanceField);
     let readout = harness.renderer.gpu_readout();
     assert_eq!(
         readout.distance_fields.resident_fields as usize, chunks,
@@ -259,7 +258,7 @@ fn chunk_fields_darken_the_corners_and_follow_edits() {
         fields >= 1,
         "the neighbours within the field's reach republish only their fields ({fields})"
     );
-    let edited = render_with(&mut harness, AmbientOcclusionPath::DistanceField);
+    let edited = render_with(&mut harness, AmbientOcclusionMode::DistanceField);
     assert_eq!(
         harness
             .renderer
@@ -273,7 +272,7 @@ fn chunk_fields_darken_the_corners_and_follow_edits() {
 
 #[test]
 fn fields_follow_the_scene_setting_through_the_projector() {
-    let mut harness = Harness::new(options(AmbientOcclusionPath::DistanceField));
+    let mut harness = Harness::new(options(AmbientOcclusionMode::DistanceField));
     let materials = materials();
     let mut scene = scene_with_fields(room_voxels(), false);
     let mut projector = VoxelRenderProjector::new();
@@ -353,7 +352,7 @@ fn fields_follow_the_scene_setting_through_the_projector() {
 
 #[test]
 fn the_atlas_grows_past_its_first_bricks() {
-    let mut harness = Harness::new(options(AmbientOcclusionPath::DistanceField));
+    let mut harness = Harness::new(options(AmbientOcclusionMode::DistanceField));
     let materials = materials();
     // One voxel per chunk over a 25×25 chunk field: 625 fields, more than
     // the first 8³ bricks.
@@ -393,7 +392,7 @@ fn the_atlas_grows_past_its_first_bricks() {
 
 #[test]
 fn field_boxes_follow_a_moved_room_and_the_path_turned_off_and_on_again() {
-    let mut harness = Harness::new(options(AmbientOcclusionPath::DistanceField));
+    let mut harness = Harness::new(options(AmbientOcclusionMode::DistanceField));
     let materials = materials();
     let scene = voxel_room();
     let mut projector = VoxelRenderProjector::new();
@@ -432,10 +431,10 @@ fn field_boxes_follow_a_moved_room_and_the_path_turned_off_and_on_again() {
     assert_ne!(moved, before);
 
     // Off and on again, the fields take their bricks anew, in another order.
-    render_with(&mut harness, AmbientOcclusionPath::Off);
+    render_with(&mut harness, AmbientOcclusionMode::Disabled);
     harness
         .renderer
-        .set_options(options(AmbientOcclusionPath::DistanceField));
+        .set_options(options(AmbientOcclusionMode::DistanceField));
     let again = as_fresh(&mut harness, "off and on again");
     assert_eq!(again, moved);
 }

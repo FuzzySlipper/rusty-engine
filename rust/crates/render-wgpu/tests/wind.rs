@@ -5,6 +5,7 @@
 mod common;
 
 use common::*;
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 
@@ -168,7 +169,10 @@ fn a_bending_material_leans_with_the_wind_by_its_height() {
 fn a_gusting_lean_moves_with_time_and_its_shadow_follows() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut ops = scene(
@@ -244,7 +248,10 @@ fn time_redraws_only_the_swaying_caster_over_the_cascades_static_depth() {
     };
     let options = || RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     };
     let view = camera("eye", [0.0, 2.0, 0.0], 0.0, -30.0);

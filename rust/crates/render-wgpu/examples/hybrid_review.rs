@@ -337,7 +337,10 @@ fn main() {
     std::fs::create_dir_all(&a.out).expect("create the output directory");
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let (width, height) = a.size;

@@ -89,7 +89,7 @@ impl Renderer {
     /// A payload's distance field as the renderer keeps it: its bytes, and a
     /// brick in the atlas while the renderer traces fields.
     fn mesh_field(&mut self, field: &render_model::MeshDistanceField) -> crate::tables::MeshField {
-        let slot = (self.options.ambient_occlusion.path
+        let slot = (self.options.ambient_occlusion_path()
             == crate::AmbientOcclusionPath::DistanceField)
             .then(|| self.distance_fields.allocate(&self.gpu, &field.data))
             .flatten();
@@ -2484,7 +2484,7 @@ impl Renderer {
             passes,
             wanted,
             casts,
-            self.options.shadows,
+            self.options.settings.shadows,
         ) else {
             return true;
         };

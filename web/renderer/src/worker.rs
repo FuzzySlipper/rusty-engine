@@ -144,9 +144,12 @@ impl Scene {
         console_error_panic_hook::set_once();
         crate::bake::install();
         let options: wire::Options = wire::decode(options).map_err(|error| JsError::new(&error))?;
-        let mut renderer = RendererOptions::default().with_settings(&options.settings);
-        renderer.default_world_lights = options.default_world_lights;
-        renderer.default_viewmodel_lights = options.default_viewmodel_lights;
+        let renderer = RendererOptions {
+            default_world_lights: options.default_world_lights,
+            default_viewmodel_lights: options.default_viewmodel_lights,
+            settings: options.settings,
+            ..RendererOptions::default()
+        };
         let (width, height) = (canvas.width(), canvas.height());
         let started = now_ms();
         let (gpu, surface) = Gpu::for_canvas(canvas, width, height)

@@ -15,8 +15,8 @@ use csharp_engine_abi::{
     NativeVolumetricCloudsQuality, NativeVolumetricFogQuality, NativeWindowMode,
 };
 use render_model::{
-    renderer_setting_value, AmbientOcclusionMode, AmbientOcclusionSettings, Antialiasing,
-    GlobalIllumination, RendererSettingKind, RendererSettingsDescriptor, ScreenReflectionsQuality,
+    renderer_setting_value, AmbientOcclusionMode, Antialiasing, GlobalIllumination,
+    RendererSettingKind, RendererSettingsDescriptor, ScreenReflectionsQuality,
     VolumetricCloudsQuality, VolumetricFogQuality, WindowMode, RENDERER_SETTING_OPTIONS,
 };
 
@@ -196,10 +196,9 @@ impl RuntimeRendererSettingsBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let settings = renderer_settings_descriptor(&request);
         // The retained description keeps them.
-        let occlusion = settings.ambient_occlusion;
         if ![
-            occlusion.strength,
-            occlusion.radius,
+            settings.ambient_occlusion_strength,
+            settings.ambient_occlusion_radius,
             settings.render_scale,
             settings.splat_card_level_bias,
         ]
@@ -218,7 +217,7 @@ impl RuntimeRendererSettingsBridge {
             self.warnings.warn("CSHARP_RENDERER_SETTINGS", || {
                 format!(
                     "the ambient occlusion radius {} is not above 0, or the render scale {} is outside 0.33 to 1 and is drawn clamped to it",
-                    settings.ambient_occlusion.radius, settings.render_scale
+                    settings.ambient_occlusion_radius, settings.render_scale
                 )
             });
         }
@@ -234,16 +233,14 @@ pub fn renderer_settings_descriptor(
         shadows: request.shadows,
         backdrop_shadows: request.backdrop_shadows,
         shadow_budget: (request.shadow_budget > 0).then_some(request.shadow_budget),
-        ambient_occlusion: AmbientOcclusionSettings {
-            mode: match request.ambient_occlusion {
-                NativeAmbientOcclusionMode::Disabled => AmbientOcclusionMode::Disabled,
-                NativeAmbientOcclusionMode::ScreenSpace => AmbientOcclusionMode::ScreenSpace,
-                NativeAmbientOcclusionMode::DistanceField => AmbientOcclusionMode::DistanceField,
-                NativeAmbientOcclusionMode::RayTraced => AmbientOcclusionMode::RayTraced,
-            },
-            strength: request.ambient_occlusion_strength,
-            radius: request.ambient_occlusion_radius,
+        ambient_occlusion: match request.ambient_occlusion {
+            NativeAmbientOcclusionMode::Disabled => AmbientOcclusionMode::Disabled,
+            NativeAmbientOcclusionMode::ScreenSpace => AmbientOcclusionMode::ScreenSpace,
+            NativeAmbientOcclusionMode::DistanceField => AmbientOcclusionMode::DistanceField,
+            NativeAmbientOcclusionMode::RayTraced => AmbientOcclusionMode::RayTraced,
         },
+        ambient_occlusion_strength: request.ambient_occlusion_strength,
+        ambient_occlusion_radius: request.ambient_occlusion_radius,
         antialiasing: match request.antialiasing {
             NativeAntialiasing::Off => Antialiasing::Off,
             NativeAntialiasing::Msaa2 => Antialiasing::Msaa2,
@@ -294,14 +291,14 @@ pub fn renderer_settings_request(
         shadows: settings.shadows,
         backdrop_shadows: settings.backdrop_shadows,
         shadow_budget: settings.shadow_budget.unwrap_or(0),
-        ambient_occlusion: match settings.ambient_occlusion.mode {
+        ambient_occlusion: match settings.ambient_occlusion {
             AmbientOcclusionMode::Disabled => NativeAmbientOcclusionMode::Disabled,
             AmbientOcclusionMode::ScreenSpace => NativeAmbientOcclusionMode::ScreenSpace,
             AmbientOcclusionMode::DistanceField => NativeAmbientOcclusionMode::DistanceField,
             AmbientOcclusionMode::RayTraced => NativeAmbientOcclusionMode::RayTraced,
         },
-        ambient_occlusion_strength: settings.ambient_occlusion.strength,
-        ambient_occlusion_radius: settings.ambient_occlusion.radius,
+        ambient_occlusion_strength: settings.ambient_occlusion_strength,
+        ambient_occlusion_radius: settings.ambient_occlusion_radius,
         antialiasing: match settings.antialiasing {
             Antialiasing::Off => NativeAntialiasing::Off,
             Antialiasing::Msaa2 => NativeAntialiasing::Msaa2,

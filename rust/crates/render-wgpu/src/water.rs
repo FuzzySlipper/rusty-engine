@@ -9,7 +9,7 @@
 //! The copy can take the opaque pass's colour too (`SCENE_COLOR`): a view
 //! copies it when one of its water materials reads the scene
 //! (`Features::WATER_SCENE`: absorption, refraction) or it reflects in its
-//! water (`RendererOptions::screen_reflections`). Otherwise group 2 binds a
+//! water (`RendererSettingsDescriptor::screen_reflections`). Otherwise group 2 binds a
 //! 1×1 stand-in that nothing reads.
 //!
 //! The same copy serves opaque materials that reflect the scene

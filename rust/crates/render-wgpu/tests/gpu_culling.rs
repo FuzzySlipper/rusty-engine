@@ -8,6 +8,7 @@
 mod support;
 
 use render_host_contracts::RendererCompositionCamera;
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -22,7 +23,10 @@ const CRATES: u64 = 400;
 
 fn options(gpu: bool) -> RendererOptions {
     RendererOptions {
-        gpu_culling: gpu,
+        settings: RendererSettingsDescriptor {
+            gpu_culling: gpu,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     }
 }

@@ -997,7 +997,7 @@ impl Arguments {
         let (world_lights, viewmodel_lights) = product.default_lights();
         config
             .with_default_lights(world_lights, viewmodel_lights)
-            .with_renderer_settings(&product.renderer_settings())
+            .with_renderer_settings(product.renderer_settings())
             .with_audio_output(product.audio_output)
             .with_product(
                 &product.bootstrap.product.id,

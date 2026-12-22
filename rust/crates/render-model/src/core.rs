@@ -1254,10 +1254,9 @@ impl ColorGradingDescriptor {
 }
 
 /// Which pass darkens where surfaces meet (`RendererSettingsDescriptor`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AmbientOcclusionMode {
-    #[default]
     Disabled,
     /// From the view's depth: what the view shows occludes.
     ScreenSpace,
@@ -1273,10 +1272,9 @@ pub enum AmbientOcclusionMode {
 /// How finely volumetric fog is computed (`RendererSettingsDescriptor`):
 /// off (only the analytic distance fog), or a froxel grid lit by the scene's
 /// lights and shadows at low or high resolution.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum VolumetricFogQuality {
-    #[default]
     Off,
     Low,
     High,
@@ -1284,10 +1282,9 @@ pub enum VolumetricFogQuality {
 
 /// How the sky's clouds are drawn (`RendererSettingsDescriptor`): the flat
 /// layer, or raymarched clouds with thickness at low or high quality.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum VolumetricCloudsQuality {
-    #[default]
     Off,
     Low,
     High,
@@ -1296,14 +1293,13 @@ pub enum VolumetricCloudsQuality {
 /// How water and reflecting materials (`RenderMaterialDescriptor::
 /// screen_reflection`) reflect the scene (`RendererSettingsDescriptor`):
 /// the sky's light and the probes alone, or also what the view shows, found
-/// by marching the reflected ray across the view's depth at low (the
-/// default) or high quality, the sky and probes taking over where the ray
+/// by marching the reflected ray across the view's depth at low or high
+/// quality, the sky and probes taking over where the ray
 /// leaves the view.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScreenReflectionsQuality {
     Off,
-    #[default]
     Low,
     High,
 }
@@ -1311,10 +1307,9 @@ pub enum ScreenReflectionsQuality {
 /// Where indirect light comes from (`RendererSettingsDescriptor`): the
 /// probe volume and the sky's light, or rays traced from each pixel and
 /// denoised by DLSS Ray Reconstruction, in `Antialiasing::Dlss` frames.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GlobalIllumination {
-    #[default]
     Off,
     RayTraced,
 }
@@ -1323,30 +1318,12 @@ pub enum GlobalIllumination {
 /// of its own size, maximized within the monitor's work area, or covering
 /// the monitor at the desktop's resolution with no frame (borderless
 /// fullscreen). Streamed output has no window.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WindowMode {
     Windowed,
-    #[default]
     Maximized,
     Fullscreen,
-}
-
-impl WindowMode {
-    pub const ALL: [Self; 3] = [Self::Windowed, Self::Maximized, Self::Fullscreen];
-
-    /// Its text form: `windowed`, `maximized` or `fullscreen`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Windowed => "windowed",
-            Self::Maximized => "maximized",
-            Self::Fullscreen => "fullscreen",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|mode| mode.name() == name)
-    }
 }
 
 /// How the primary destination smooths its edges
@@ -1356,28 +1333,20 @@ impl WindowMode {
 /// TAAU (`temporal`) on every GPU, or NVIDIA DLSS (`dlss`) on RTX cards in
 /// builds with it, which draws TAAU where refused. One setting holds them
 /// all, so a temporal stage and MSAA exclude each other. Written as its
-/// text form (`off`, `2x`, `4x`, `temporal`, `dlss`); settings written when
-/// it was a sample count read as that count.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+/// text form (`off`, `2x`, `4x`, `temporal`, `dlss`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Antialiasing {
     Off,
+    #[serde(rename = "2x")]
     Msaa2,
-    #[default]
+    #[serde(rename = "4x")]
     Msaa4,
     Temporal,
     Dlss,
 }
 
 impl Antialiasing {
-    /// Every value, in a menu's order.
-    pub const ALL: [Self; 5] = [
-        Self::Off,
-        Self::Msaa2,
-        Self::Msaa4,
-        Self::Temporal,
-        Self::Dlss,
-    ];
-
     /// Samples per pixel of the primary destination: one under a temporal
     /// stage.
     pub const fn samples(self) -> u32 {
@@ -1393,58 +1362,6 @@ impl Antialiasing {
     pub const fn temporal(self) -> bool {
         matches!(self, Self::Temporal | Self::Dlss)
     }
-
-    /// The text form: `off`, `2x`, `4x`, `temporal` or `dlss`.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Msaa2 => "2x",
-            Self::Msaa4 => "4x",
-            Self::Temporal => "temporal",
-            Self::Dlss => "dlss",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|value| value.name() == name)
-    }
-
-    /// The MSAA value drawing `samples` a pixel.
-    pub fn from_samples(samples: u32) -> Option<Self> {
-        match samples {
-            1 => Some(Self::Off),
-            2 => Some(Self::Msaa2),
-            4 => Some(Self::Msaa4),
-            _ => None,
-        }
-    }
-}
-
-impl Serialize for Antialiasing {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.name())
-    }
-}
-
-impl<'de> Deserialize<'de> for Antialiasing {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Written {
-            Name(String),
-            Samples(u32),
-        }
-        match Written::deserialize(deserializer)? {
-            Written::Name(name) => Self::from_name(&name).ok_or_else(|| {
-                serde::de::Error::custom(format!(
-                    "antialiasing {name}: expected off, 2x, 4x, temporal or dlss"
-                ))
-            }),
-            Written::Samples(samples) => Self::from_samples(samples).ok_or_else(|| {
-                serde::de::Error::custom(format!("antialiasing {samples}: expected 1, 2 or 4"))
-            }),
-        }
-    }
 }
 
 /// The temporal stages' named render scales
@@ -1459,183 +1376,6 @@ pub const TEMPORAL_MODES: [(&str, f32); 5] = [
     ("performance", 0.5),
     ("ultraPerformance", 0.33),
 ];
-
-/// Ambient occlusion as a product selects it.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AmbientOcclusionSettings {
-    pub mode: AmbientOcclusionMode,
-    /// 0 draws without occlusion; 1 is the full occlusion.
-    pub strength: f32,
-    /// How far a surface darkens its neighbours, in world units.
-    pub radius: f32,
-}
-
-impl AmbientOcclusionSettings {
-    pub const DEFAULT: Self = Self {
-        mode: AmbientOcclusionMode::Disabled,
-        strength: 1.0,
-        radius: 0.75,
-    };
-
-    /// A finite strength and a finite positive radius. A strength at or
-    /// below 0 is no occlusion, and the passes take at most 1.
-    pub fn valid(&self) -> bool {
-        self.strength.is_finite() && self.radius.is_finite() && self.radius > 0.0
-    }
-}
-
-impl Default for AmbientOcclusionSettings {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// Renderer-wide settings a product selects: which pipeline features draw
-/// and at what quality. The product manifest supplies the initial values
-/// and the `RendererSettings` service changes them at runtime; the renderer
-/// realizes each where the device can and reports what it refused.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RendererSettingsDescriptor {
-    /// Render shadow maps for lights whose shadow intent requests them.
-    pub shadows: bool,
-    /// With `shadows`, the brightest casting sun also shadows the backdrop
-    /// (`SetBackdrop`) through cascades of its own. Settings written before
-    /// it existed have it on.
-    #[serde(default = "enabled")]
-    pub backdrop_shadows: bool,
-    /// At most this many shadow layers at once, the requesting lights
-    /// chosen by priority then distance from the camera; `None` for no
-    /// limit.
-    pub shadow_budget: Option<u32>,
-    pub ambient_occlusion: AmbientOcclusionSettings,
-    /// How the primary destination smooths its edges: 1, 2 or 4 samples a
-    /// pixel, or a temporal stage (TAAU or DLSS).
-    pub antialiasing: Antialiasing,
-    /// The fraction of the primary destination's size the world, viewmodel,
-    /// labels and effects draw at before being upscaled into it: 0.33 to 1
-    /// (`TEMPORAL_MODES` names the temporal stages').
-    pub render_scale: f32,
-    /// Window output waits for the display's refresh before presenting.
-    pub vsync: bool,
-    /// How the desktop window shows. Settings written before it existed
-    /// open maximized.
-    #[serde(default)]
-    pub window_mode: WindowMode,
-    /// Bin each world view's lights into view-frustum clusters before
-    /// shading, instead of shading every light per fragment. On by default.
-    pub clustered_lighting: bool,
-    /// Test each view's opaque parts against its frustum on the GPU and
-    /// draw them indirectly, instead of building the draw list on the CPU.
-    pub gpu_culling: bool,
-    /// Drop opaque parts and scattered copies (grass, plants, trees) hidden
-    /// behind a world view's opaque depth before they draw. Settings
-    /// written before it existed have it off.
-    #[serde(default)]
-    pub occlusion_culling: bool,
-    /// Light the fog medium and fog volumes in a froxel grid: shafts,
-    /// glows and banks the analytic fog cannot draw. Settings written
-    /// before it existed have it off.
-    #[serde(default)]
-    pub volumetric_fog: VolumetricFogQuality,
-    /// Draw the cloud layer as raymarched clouds with thickness, lit
-    /// through themselves, instead of a flat sheet. Settings written before
-    /// it existed have it off.
-    #[serde(default)]
-    pub volumetric_clouds: VolumetricCloudsQuality,
-    /// Water materials reflect what the view shows, in screen space.
-    /// Settings written before it existed have it off.
-    #[serde(default)]
-    pub screen_reflections: ScreenReflectionsQuality,
-    /// The sun's shadows traced as rays against the scene in place of its
-    /// shadow cascades. Takes effect on a device made while it is on (a
-    /// GPU with ray queries); settings written before it existed have it
-    /// off.
-    #[serde(default)]
-    pub ray_traced_shadows: bool,
-    /// Trace the world's indirect light in place of the probe volume and
-    /// the sky's light. Takes effect on a device made while it is on, in
-    /// frames DLSS Ray Reconstruction can denoise; settings written before
-    /// it existed have it off.
-    #[serde(default)]
-    pub global_illumination: GlobalIllumination,
-    /// Widen the standard shade stage's specular roughness by how fast the
-    /// shading normal turns across the pixel, so glossy highlights on
-    /// ripples and curves stay put instead of popping between pixels. On by
-    /// default; settings written before it existed have it on.
-    #[serde(default = "enabled")]
-    pub specular_antialiasing: bool,
-    /// How many levels sharper (negative) or softer (positive) than its
-    /// footprint a minified splat card reads its atlas: −2 to 1, drawn
-    /// clamped there. 0 is the smoothest and shimmers least; the default,
-    /// −0.5, keeps a far figure's eyes and ink. Settings written before it
-    /// existed have the default.
-    #[serde(default = "default_splat_card_level_bias")]
-    pub splat_card_level_bias: f32,
-}
-
-fn enabled() -> bool {
-    true
-}
-
-fn default_splat_card_level_bias() -> f32 {
-    RendererSettingsDescriptor::DEFAULT.splat_card_level_bias
-}
-
-impl RendererSettingsDescriptor {
-    /// The smallest render scale: the temporal stage's ultra-performance
-    /// mode.
-    pub const MIN_RENDER_SCALE: f32 = 0.33;
-
-    /// The range `splat_card_level_bias` draws within.
-    pub const SPLAT_CARD_LEVEL_BIAS: std::ops::RangeInclusive<f32> = -2.0..=1.0;
-
-    pub const DEFAULT: Self = Self {
-        shadows: false,
-        backdrop_shadows: true,
-        shadow_budget: None,
-        ambient_occlusion: AmbientOcclusionSettings::DEFAULT,
-        antialiasing: Antialiasing::Msaa4,
-        render_scale: 1.0,
-        vsync: true,
-        window_mode: WindowMode::Maximized,
-        clustered_lighting: true,
-        gpu_culling: false,
-        occlusion_culling: false,
-        volumetric_fog: VolumetricFogQuality::Off,
-        volumetric_clouds: VolumetricCloudsQuality::Off,
-        screen_reflections: ScreenReflectionsQuality::Low,
-        ray_traced_shadows: false,
-        global_illumination: GlobalIllumination::Off,
-        specular_antialiasing: true,
-        splat_card_level_bias: -0.5,
-    };
-
-    /// Whether a ray-traced setting is on: a device made for these settings
-    /// asks for ray queries, which some GPUs charge startup time and memory
-    /// for, so a device made without them refuses these settings.
-    pub fn ray_traced(&self) -> bool {
-        self.ray_traced_shadows
-            || self.ambient_occlusion.mode == AmbientOcclusionMode::RayTraced
-            || self.global_illumination != GlobalIllumination::Off
-    }
-
-    /// Valid occlusion values, a render scale within range and a finite
-    /// splat card level bias (drawn clamped to its range).
-    pub fn valid(&self) -> bool {
-        self.ambient_occlusion.valid()
-            && self.render_scale.is_finite()
-            && (Self::MIN_RENDER_SCALE..=1.0).contains(&self.render_scale)
-            && self.splat_card_level_bias.is_finite()
-    }
-}
-
-impl Default for RendererSettingsDescriptor {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

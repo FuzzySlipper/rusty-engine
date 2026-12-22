@@ -7,6 +7,7 @@
 
 mod support;
 
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -14,8 +15,11 @@ use support::*;
 fn options(quality: VolumetricFogQuality) -> RendererOptions {
     RendererOptions {
         default_world_lights: false,
-        shadows: true,
-        volumetric_fog: quality,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            volumetric_fog: quality,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     }
 }

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use engine_spatial::{
     MaterialVoxel, SurfaceMeshOptions, VoxelCollisionScene, VoxelEdit, VoxelEditService,
 };
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_projection::{VoxelProjectionInstance, VoxelRenderProjector};
 use render_wgpu::RendererOptions;
@@ -418,7 +419,10 @@ fn shadow_scene(harness: &mut Harness) {
 fn requested_shadows_render_per_light_layers_only_when_the_scene_changes() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     shadow_scene(&mut harness);
@@ -457,7 +461,10 @@ fn requested_shadows_render_per_light_layers_only_when_the_scene_changes() {
     );
     let mut fresh = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     shadow_scene(&mut fresh);
@@ -476,7 +483,10 @@ fn requested_shadows_render_per_light_layers_only_when_the_scene_changes() {
     assert_eq!(left.shadow_layers, added.shadow_layers, "{left:?}");
     let mut fresh = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     shadow_scene(&mut fresh);
@@ -488,7 +498,10 @@ fn requested_shadows_render_per_light_layers_only_when_the_scene_changes() {
 fn a_light_changing_intensity_renders_no_shadow_layer() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     shadow_scene(&mut harness);
@@ -541,7 +554,10 @@ fn a_light_changing_intensity_renders_no_shadow_layer() {
 fn a_light_with_a_range_draws_only_the_casters_it_reaches() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut ops = vec![
@@ -1840,7 +1856,10 @@ fn an_ambient_light_requesting_shadows_leaves_a_cave_darker_than_open_ground() {
     let render = |shadow_intent| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         let materials = BTreeMap::from([(1, voxel_material(1, [0.6, 0.55, 0.5, 1.0], None, None))]);
@@ -3120,7 +3139,10 @@ fn a_sun_shadows_the_view_from_near_to_its_range_wherever_its_node_is() {
     let posts = [15.0, 35.0, 70.0, 170.0];
     let options = |shadows| RendererOptions {
         default_world_lights: false,
-        shadows,
+        settings: RendererSettingsDescriptor {
+            shadows,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     };
     let (mut shadowed, mut plain) = (Harness::new(options(true)), Harness::new(options(false)));
@@ -3233,8 +3255,11 @@ fn lamp_row(harness: &mut Harness, count: u64, resolution: u32) {
 fn a_shadow_budget_casts_the_nearest_lamps_and_reports_the_rest() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
-        shadow_budget: Some(12),
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            shadow_budget: Some(12),
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     lamp_row(&mut harness, 4, 0);
@@ -3252,7 +3277,10 @@ fn a_shadow_budget_casts_the_nearest_lamps_and_reports_the_rest() {
     // Without a budget every lamp casts.
     let mut unlimited = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     lamp_row(&mut unlimited, 4, 0);
@@ -3265,7 +3293,10 @@ fn a_shadow_budget_casts_the_nearest_lamps_and_reports_the_rest() {
 fn shadow_layers_report_their_gpu_time_and_atlas_bytes() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     lamp_row(&mut harness, 2, 0);
@@ -3318,7 +3349,10 @@ const READOUT_FRAMES: usize = 120;
 fn a_pass_that_stops_running_drops_out_of_the_readout_window() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     lamp_row(&mut harness, 2, 0);
@@ -3420,7 +3454,10 @@ fn crowded_lamp(harness: &mut Harness, x: f32) {
 fn a_moving_caster_redraws_only_itself_over_its_layers_cached_static_casters() {
     let options = || RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     };
     let eye = camera([0.0, 4.0, 5.0], 0.0, -40.0);
@@ -3465,7 +3502,10 @@ fn a_moving_caster_redraws_only_itself_over_its_layers_cached_static_casters() {
 fn many_shadowed_lamps_share_atlas_pages_by_resolution() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     // Forty-four lamps' 264 faces: more layers than one array could hold
@@ -3496,7 +3536,10 @@ fn many_shadowed_lamps_share_atlas_pages_by_resolution() {
     // A 2048 lamp takes a page of its own; a 256 one a sixty-fourth.
     let mut sized = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     lamp_row(&mut sized, 1, 2048);
@@ -3504,7 +3547,10 @@ fn many_shadowed_lamps_share_atlas_pages_by_resolution() {
     assert_eq!(sized.renderer.shadow_report().pages, 6);
     let mut small = Harness::new(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     lamp_row(&mut small, 1, 200);
@@ -3517,7 +3563,10 @@ fn a_soft_light_filters_its_shadow_edges_differently() {
     let render = |soft| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            shadows: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         lamp_row(&mut harness, 1, 0);
@@ -3578,7 +3627,10 @@ fn a_part_that_does_not_cast_throws_no_shadow_and_still_receives_them() {
     let frame = |casting: ShadowCasting, shadows: bool| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            shadows,
+            settings: RendererSettingsDescriptor {
+                shadows,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         shadow_scene(&mut harness);

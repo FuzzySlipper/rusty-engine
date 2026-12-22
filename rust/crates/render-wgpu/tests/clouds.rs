@@ -9,6 +9,7 @@
 
 mod support;
 
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -46,7 +47,10 @@ const DUSK_SKY: [u8; 4] = [60, 70, 120, 255];
 fn panorama(clouds: VolumetricCloudsQuality, color: [u8; 4]) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        volumetric_clouds: clouds,
+        settings: RendererSettingsDescriptor {
+            volumetric_clouds: clouds,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let (width, height) = (64, 32);

@@ -11,6 +11,7 @@ mod support;
 use std::time::Instant;
 
 use render_host_contracts::{RendererCameraProjection, RendererCompositionCamera};
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
@@ -173,7 +174,10 @@ fn city_draw_cost() {
             "shadows",
             RendererOptions {
                 default_world_lights: false,
-                shadows: true,
+                settings: RendererSettingsDescriptor {
+                    shadows: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
                 ..RendererOptions::default()
             },
         ),
@@ -248,7 +252,10 @@ fn differing(a: &[u8], b: &[u8]) -> usize {
 fn a_city_draws_as_a_fresh_renderer_does_after_its_pool_is_laid_out_anew() {
     let mut harness = city(RendererOptions {
         default_world_lights: false,
-        shadows: true,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let view = view(40);

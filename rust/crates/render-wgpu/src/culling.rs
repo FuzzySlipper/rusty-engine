@@ -1,7 +1,7 @@
 //! GPU visibility and indirect drawing (`cull.wgsl`), a compute candidate
 //! (#5912) on the compute pass foundation.
 //!
-//! With the host's `RendererOptions::gpu_culling`, a view layer's opaque
+//! With the host's `RendererSettingsDescriptor::gpu_culling`, a view layer's opaque
 //! batches are built once per regroup without a frustum test (the candidate
 //! list, in `batch.rs`), and each view pass dispatches one thread per
 //! candidate to test the part's world bounds against its frustum, then one
@@ -14,7 +14,7 @@
 //! front on the CPU, so they keep the CPU list. The CPU keeps every part's
 //! world bounds in a storage buffer beside its row.
 //!
-//! With `RendererOptions::occlusion_culling`, the world layer's opaque parts
+//! With `RendererSettingsDescriptor::occlusion_culling`, the world layer's opaque parts
 //! are candidates too: without GPU culling, those of the CPU's frustum list
 //! (rebuilt as it is, when the drawn set changes), so a pass encodes only
 //! what is in view. Its cull also drops parts wholly behind the view's

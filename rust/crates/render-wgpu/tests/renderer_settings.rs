@@ -5,8 +5,8 @@
 mod support;
 
 use render_model::{
-    AmbientOcclusionMode, AmbientOcclusionSettings, Antialiasing, EnvironmentOp,
-    GlobalIllumination, RenderDiff, RendererSettingsDescriptor, RendererSettingsOverrides,
+    AmbientOcclusionMode, Antialiasing, EnvironmentOp, GlobalIllumination, RenderDiff,
+    RendererSettingsDescriptor, RendererSettingsOverrides,
 };
 use render_wgpu::{OffscreenTarget, RendererOptions, SettingRefusal};
 use support::{camera, Harness, HEIGHT, WIDTH};
@@ -16,11 +16,9 @@ fn settings() -> RendererSettingsDescriptor {
         shadows: true,
         backdrop_shadows: true,
         shadow_budget: Some(2),
-        ambient_occlusion: AmbientOcclusionSettings {
-            mode: AmbientOcclusionMode::ScreenSpace,
-            strength: 0.5,
-            radius: 2.0,
-        },
+        ambient_occlusion: AmbientOcclusionMode::ScreenSpace,
+        ambient_occlusion_strength: 0.5,
+        ambient_occlusion_radius: 2.0,
         antialiasing: Antialiasing::Off,
         render_scale: 1.0,
         vsync: false,
@@ -54,10 +52,10 @@ fn settings_change_the_options_the_renderer_draws_with() {
         },
     )]);
     let options = harness.renderer.options();
-    assert!(options.shadows);
-    assert_eq!(options.shadow_budget, Some(2));
-    assert_eq!(options.ambient_occlusion.strength, 0.5);
-    assert_eq!(options.ambient_occlusion.radius, 2.0);
+    assert!(options.settings.shadows);
+    assert_eq!(options.settings.shadow_budget, Some(2));
+    assert_eq!(options.settings.ambient_occlusion_strength, 0.5);
+    assert_eq!(options.settings.ambient_occlusion_radius, 2.0);
     assert_eq!(harness.renderer.samples(), 1);
     assert!(!harness.renderer.vsync());
     assert_eq!(harness.renderer.shadow_report().budget, Some(2));
@@ -111,7 +109,7 @@ fn the_players_choices_hold_over_every_product_request() {
     assert_eq!(readout.product.antialiasing, Antialiasing::Msaa4);
     assert_eq!(readout.requested.antialiasing, Antialiasing::Off);
     assert_eq!(
-        readout.requested.ambient_occlusion.mode,
+        readout.requested.ambient_occlusion,
         AmbientOcclusionMode::Disabled
     );
     assert_eq!(

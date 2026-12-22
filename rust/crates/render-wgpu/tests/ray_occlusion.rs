@@ -7,7 +7,7 @@
 mod support;
 
 use render_model::*;
-use render_wgpu::{AmbientOcclusion, AmbientOcclusionPath, Gpu, RendererOptions, SettingRefusal};
+use render_wgpu::{AmbientOcclusionPath, Gpu, RendererOptions, SettingRefusal};
 use support::*;
 
 const GROUND: u64 = 1;
@@ -17,13 +17,12 @@ const SKY: u64 = 90;
 /// Rows at the image's bottom: the ground beside the occluder below the view.
 const BOTTOM_ROWS: u32 = 16;
 
-fn options(path: AmbientOcclusionPath) -> RendererOptions {
+fn options(ambient_occlusion: AmbientOcclusionMode) -> RendererOptions {
     RendererOptions {
         default_world_lights: false,
-        ambient_occlusion: AmbientOcclusion {
-            path,
-            strength: 1.0,
-            ..AmbientOcclusion::default()
+        settings: RendererSettingsDescriptor {
+            ambient_occlusion,
+            ..RendererSettingsDescriptor::DEFAULT
         },
         ..RendererOptions::default()
     }
@@ -126,7 +125,7 @@ fn rays_darken_what_meets_on_screen_or_off_and_pass_clear_texels() {
         (harness, picture)
     };
     let (harness, _) = draw(
-        AmbientOcclusionPath::RayTraced,
+        AmbientOcclusionMode::RayTraced,
         &|_| ground(),
         &camera([0.0, 2.0, 0.0], 0.0, -45.0),
     );
@@ -139,7 +138,7 @@ fn rays_darken_what_meets_on_screen_or_off_and_pass_clear_texels() {
             Some(SettingRefusal::SoftwareAdapter)
         );
         assert_eq!(
-            readout.effective.ambient_occlusion.mode,
+            readout.effective.ambient_occlusion,
             AmbientOcclusionMode::ScreenSpace
         );
         assert_eq!(path, AmbientOcclusionPath::Raster);
@@ -154,23 +153,23 @@ fn rays_darken_what_meets_on_screen_or_off_and_pass_clear_texels() {
 
     // Open ground takes nothing.
     let down = camera([0.0, 2.0, 0.0], 0.0, -45.0);
-    let (_, open) = draw(AmbientOcclusionPath::Off, &|_| ground(), &down);
-    let (_, plain) = draw(AmbientOcclusionPath::RayTraced, &|_| ground(), &down);
+    let (_, open) = draw(AmbientOcclusionMode::Disabled, &|_| ground(), &down);
+    let (_, plain) = draw(AmbientOcclusionMode::RayTraced, &|_| ground(), &down);
     let flat = darkening(&open, &plain, 0..HEIGHT);
     assert!(flat.abs() < 0.5, "open ground darkens by {flat}");
 
     // A wall's face, far from the ground, sees open air.
     let tall = |_: &mut Harness| [ground(), solid([-8.0, 0.0, -4.1], [8.0, 7.0, -4.0])].concat();
     let facing = camera([0.0, 4.0, 0.0], 0.0, 0.0);
-    let (_, without) = draw(AmbientOcclusionPath::Off, &tall, &facing);
-    let (_, with) = draw(AmbientOcclusionPath::RayTraced, &tall, &facing);
+    let (_, without) = draw(AmbientOcclusionMode::Disabled, &tall, &facing);
+    let (_, with) = draw(AmbientOcclusionMode::RayTraced, &tall, &facing);
     let face = darkening(&without, &with, 0..HEIGHT / 2);
     assert!(face.abs() < 0.5, "an open wall darkens by {face}");
 
     // A box's foot darkens.
     let foot = |_: &mut Harness| [ground(), solid([-1.0, 0.0, -3.5], [1.0, 1.5, -2.5])].concat();
-    let (_, without) = draw(AmbientOcclusionPath::Off, &foot, &down);
-    let (_, with) = draw(AmbientOcclusionPath::RayTraced, &foot, &down);
+    let (_, without) = draw(AmbientOcclusionMode::Disabled, &foot, &down);
+    let (_, with) = draw(AmbientOcclusionMode::RayTraced, &foot, &down);
     let contact = darkening(&without, &with, 0..HEIGHT);
     assert!(contact > 0.3, "the foot darkens by {contact}");
 
@@ -178,9 +177,9 @@ fn rays_darken_what_meets_on_screen_or_off_and_pass_clear_texels() {
     // under rays; the screen-space pass cannot see it.
     let below = |_: &mut Harness| [ground(), solid([-4.0, 0.0, -0.2], [4.0, 0.5, 1.0])].concat();
     let rows = HEIGHT - BOTTOM_ROWS..HEIGHT;
-    let (_, without) = draw(AmbientOcclusionPath::Off, &below, &down);
-    let (_, rays) = draw(AmbientOcclusionPath::RayTraced, &below, &down);
-    let (_, screen) = draw(AmbientOcclusionPath::Raster, &below, &down);
+    let (_, without) = draw(AmbientOcclusionMode::Disabled, &below, &down);
+    let (_, rays) = draw(AmbientOcclusionMode::RayTraced, &below, &down);
+    let (_, screen) = draw(AmbientOcclusionMode::ScreenSpace, &below, &down);
     let (traced, seen) = (
         darkening(&without, &rays, rows.clone()),
         darkening(&without, &screen, rows),
@@ -193,10 +192,10 @@ fn rays_darken_what_meets_on_screen_or_off_and_pass_clear_texels() {
     // A clear masked wall occludes nothing; an opaque one does.
     let wall = |alpha| move |harness: &mut Harness| [ground(), card(harness, alpha)].concat();
     let ahead = camera([0.0, 2.0, 0.0], 0.0, -30.0);
-    let (_, open) = draw(AmbientOcclusionPath::RayTraced, &|_| ground(), &ahead);
-    let (_, clear) = draw(AmbientOcclusionPath::RayTraced, &wall(0), &ahead);
-    let (_, solid_wall) = draw(AmbientOcclusionPath::Off, &wall(255), &ahead);
-    let (_, shaded_wall) = draw(AmbientOcclusionPath::RayTraced, &wall(255), &ahead);
+    let (_, open) = draw(AmbientOcclusionMode::RayTraced, &|_| ground(), &ahead);
+    let (_, clear) = draw(AmbientOcclusionMode::RayTraced, &wall(0), &ahead);
+    let (_, solid_wall) = draw(AmbientOcclusionMode::Disabled, &wall(255), &ahead);
+    let (_, shaded_wall) = draw(AmbientOcclusionMode::RayTraced, &wall(255), &ahead);
     let through = darkening(&open, &clear, 0..HEIGHT);
     let cast = darkening(&solid_wall, &shaded_wall, 0..HEIGHT);
     assert!(through.abs() < 0.5, "a clear wall darkens by {through}");
@@ -208,7 +207,7 @@ fn rays_darken_what_meets_on_screen_or_off_and_pass_clear_texels() {
 /// why. In the test above, so the binary's devices are made one at a time.
 fn refused_without_ray_queries() {
     let gpu = Gpu::headless().expect("a device");
-    let mut harness = Harness::on(gpu, options(AmbientOcclusionPath::RayTraced));
+    let mut harness = Harness::on(gpu, options(AmbientOcclusionMode::RayTraced));
     harness.apply(ground());
     harness.render(&camera([0.0, 2.0, 0.0], 0.0, -45.0));
     let readout = harness.renderer.settings_readout();
@@ -221,7 +220,7 @@ fn refused_without_ray_queries() {
         "the GPU traced them above: they draw after a restart"
     );
     assert_eq!(
-        readout.effective.ambient_occlusion.mode,
+        readout.effective.ambient_occlusion,
         AmbientOcclusionMode::ScreenSpace
     );
     assert_eq!(

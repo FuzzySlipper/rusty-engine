@@ -6,6 +6,7 @@
 mod common;
 
 use common::*;
+use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
 
@@ -20,8 +21,11 @@ fn wall_over_floor(
 ) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        screen_reflections: reflections,
-        gpu_culling,
+        settings: RendererSettingsDescriptor {
+            screen_reflections: reflections,
+            gpu_culling,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
@@ -154,7 +158,10 @@ fn a_reflecting_surface_never_finds_itself() {
     let render = |reflections: ScreenReflectionsQuality| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            screen_reflections: reflections,
+            settings: RendererSettingsDescriptor {
+                screen_reflections: reflections,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         });
         let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {

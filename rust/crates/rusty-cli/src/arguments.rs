@@ -44,6 +44,7 @@ pub enum CommandName {
         output: PathBuf,
     },
     AssetCheck(PathBuf),
+    CheckProduct(PathBuf),
 }
 
 #[derive(Debug)]
@@ -269,6 +270,20 @@ impl Arguments {
             "unpack-content" => match help(unpack_content_usage) {
                 Some(help) => return Ok(help),
                 None => parse_unpack_content(rest)?,
+            },
+            "check-product" => match help(check_product_usage) {
+                Some(help) => return Ok(help),
+                None => match rest.as_slice() {
+                    [path] if !path.starts_with('-') => {
+                        CommandName::CheckProduct(PathBuf::from(path))
+                    }
+                    _ => {
+                        return Err(format!(
+                            "RUSTY_ARGUMENT: rusty check-product needs one product.json\n\n{}",
+                            check_product_usage()
+                        ))
+                    }
+                },
             },
             other => {
                 return Err(format!(
@@ -741,6 +756,7 @@ commands:
                 write a container's files, uncompressed, into a new directory
   asset check   check a GLB before a product ships it, as JSON, without changing it
                 (exit 0 admitted, 1 refused, 2 unreadable)
+  check-product check the renderer settings in a staged product.json, as staging does
 
 Run `rusty <command> --help` for a command's options.
 
@@ -995,6 +1011,18 @@ whose path is not relative and normalized. Run the pinned pair's `rusty`, as for
 
 Example:
   rusty unpack-content library/srd-ruleset.rpak --output build/modules/srd-ruleset"
+        .to_owned()
+}
+
+fn check_product_usage() -> String {
+    "usage: rusty check-product <product.json>
+
+Reads the renderer settings a project's properties staged, as this pair's runtime will, and names
+the property of one it cannot read (exit 1). Staging runs the pinned pair's `rusty` for this, so a
+misspelt value fails the build.
+
+Example:
+  rusty check-product .runtime/coreclr/product.json"
         .to_owned()
 }
 

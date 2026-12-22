@@ -106,6 +106,7 @@ fn run() -> Result<ExitCode, String> {
         CommandName::InspectContent(path) => inspect_content(&path),
         CommandName::UnpackContent { container, output } => unpack_content(&container, &output),
         CommandName::AssetCheck(path) => asset_check(&path),
+        CommandName::CheckProduct(path) => check_product(&path),
     }
 }
 
@@ -634,6 +635,25 @@ fn inspect_content(path: &Path) -> Result<ExitCode, String> {
         .map_err(|error| format!("RUSTY_INSPECT_CONTENT: {error}"))?;
     println!("{report}");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Prints what is wrong as the build shows it: the message alone.
+fn check_product(path: &Path) -> Result<ExitCode, String> {
+    let manifest = fs::read(path)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    check_renderer_settings(&manifest)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn check_renderer_settings(manifest: &Value) -> Result<(), String> {
+    let Some(settings) = manifest.pointer("/renderer/settings") else {
+        return Ok(());
+    };
+    let settings = serde_json::from_value(settings.clone())
+        .map_err(|error| format!("renderer.settings: {error}"))?;
+    render_model::RendererSettingsOverrides::from_properties(&settings).map(drop)
 }
 
 fn content_inventory(
@@ -1799,6 +1819,25 @@ fn idle_limit(options: &DevOptions, window: bool) -> Result<Duration, &'static s
 mod tests {
     use super::*;
     use crate::arguments::{dev_options, parse_dev, parse_unpack_content};
+
+    #[test]
+    fn a_staged_setting_the_renderer_cannot_read_names_its_property() {
+        let check = |settings: Value| {
+            check_renderer_settings(&serde_json::json!({"renderer": {"settings": settings}}))
+        };
+        assert_eq!(
+            check(serde_json::json!({"shadows": "enabled", "renderScale": "0.67"})),
+            Ok(())
+        );
+        assert_eq!(check_renderer_settings(&serde_json::json!({})), Ok(()));
+        assert_eq!(
+            check(serde_json::json!({"shadows": "enabld"})),
+            Err(
+                "RustyEngineProductSceneShadows must be enabled or disabled, not `enabld`."
+                    .to_owned()
+            )
+        );
+    }
 
     #[test]
     fn path_lookup_finds_the_platform_executable() {

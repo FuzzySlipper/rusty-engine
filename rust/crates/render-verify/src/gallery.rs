@@ -619,7 +619,7 @@ mod tests {
                 global_illumination: render_model::GlobalIllumination::RayTraced,
                 ..RendererSettingsDescriptor::DEFAULT
             };
-            settings.ambient_occlusion.mode = mode;
+            settings.ambient_occlusion = mode;
             let variants = plan(&settings, None, true, true);
             assert_eq!(variants.len(), 2, "{mode:?}");
             for (variant, other) in variants.iter().zip(others) {
