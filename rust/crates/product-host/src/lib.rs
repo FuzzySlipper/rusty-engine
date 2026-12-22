@@ -48,7 +48,6 @@ mod presentation;
 mod publication;
 mod scheduler;
 mod session;
-mod timeline;
 #[cfg(test)]
 mod typescript;
 mod video_options;
@@ -108,7 +107,6 @@ pub use model::{
     ProductHostQueuedInput, ProductHostRuntime, ProductHostRuntimeBinding, ProductHostRuntimeFault,
     ProductHostRuntimeOutput, ProductHostRuntimeReadout, ProductHostRuntimeReceipt,
     ProductHostRuntimeScheduleState, ProductHostRuntimeState, ProductHostTelemetrySnapshot,
-    ProductHostTimelineCompletion, ProductHostTimelineCompletionResult,
     ProductHostUpdateAttribution, ProductHostUpdateAttributionSnapshot, PRODUCT_HOST_ARTIFACT,
     PRODUCT_HOST_RUNTIME_BASE_PATH,
 };
@@ -122,7 +120,6 @@ pub use scheduler::{
     execute_debug_with_input_and_publish, ProductHostDebugAfterInput,
 };
 pub use session::{ProductHostOperationOwner, RuntimeSession};
-pub use timeline::TimelineCompletionOutcome;
 pub use video_options::{
     ProductHostVideoOptions, ProductHostVideoOptionsRequest, PRODUCT_HOST_VIDEO_OPTIONS_PATH,
 };

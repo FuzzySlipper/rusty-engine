@@ -199,8 +199,7 @@ mod tests {
     use crate::publication::RuntimePublication;
     use crate::{
         ProductHostLifecycleOperation, ProductHostOperationKind, ProductHostRuntimeBinding,
-        ProductHostRuntimeReadout, ProductHostRuntimeState, ProductHostTimelineCompletion,
-        ProductHostTimelineCompletionResult,
+        ProductHostRuntimeReadout, ProductHostRuntimeState,
     };
     use runtime_input::RuntimeInputBinding;
     use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
@@ -279,22 +278,6 @@ mod tests {
         ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
         {
             Ok(Self::operation(ProductHostOperationKind::AdvanceRealtime))
-        }
-
-        fn complete_timeline(
-            &mut self,
-            completion: ProductHostTimelineCompletion,
-        ) -> Result<
-            ProductHostRuntimeReceipt<ProductHostTimelineCompletionResult>,
-            ProductHostRuntimeError,
-        > {
-            Ok(ProductHostRuntimeReceipt::new(
-                ProductHostTimelineCompletionResult::rejected(
-                    CanonicalU64::new(completion.envelope().ticket().value()),
-                    "fixture",
-                ),
-                Self::publications(),
-            ))
         }
     }
 

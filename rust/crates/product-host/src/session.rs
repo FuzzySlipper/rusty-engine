@@ -4,8 +4,7 @@ use crate::{
     CanonicalU64, ProductHostDebugResult, ProductHostError, ProductHostInputBatch,
     ProductHostLifecycleOperation, ProductHostOperationResult, ProductHostRuntime,
     ProductHostRuntimeBinding, ProductHostRuntimeError, ProductHostRuntimeReceipt,
-    ProductHostRuntimeScheduleState, ProductHostTimelineCompletion,
-    ProductHostTimelineCompletionResult, ProductHostUpdateAttribution,
+    ProductHostRuntimeScheduleState, ProductHostUpdateAttribution,
 };
 
 /// One serialized owner for a concrete runtime instance.
@@ -292,32 +291,6 @@ impl<R: ProductHostRuntime> ProductHostOperationOwner<R> {
         self.advance_realtime(observed_time_ns)
     }
 
-    /// Admits one already validated timeline completion through the runtime
-    /// owner.
-    pub fn complete_timeline(
-        &self,
-        completion: ProductHostTimelineCompletion,
-    ) -> Result<
-        ProductHostRuntimeReceipt<ProductHostTimelineCompletionResult>,
-        ProductHostRuntimeError,
-    > {
-        self.with_runtime(|runtime| runtime.complete_timeline(completion))
-    }
-
-    /// Strictly admits a timeline completion wire object and forwards it
-    /// through the same direct owner path as [`Self::complete_timeline`].
-    pub fn complete_timeline_json(
-        &self,
-        bytes: &[u8],
-    ) -> Result<
-        ProductHostRuntimeReceipt<ProductHostTimelineCompletionResult>,
-        ProductHostRuntimeError,
-    > {
-        let completion =
-            ProductHostTimelineCompletion::decode_json(bytes).map_err(host_error_to_runtime)?;
-        self.complete_timeline(completion)
-    }
-
     pub(crate) fn with_runtime<T, F>(
         &self,
         call: F,
@@ -437,22 +410,6 @@ mod tests {
         {
             Ok(Self::operation(ProductHostOperationKind::AdvanceRealtime))
         }
-
-        fn complete_timeline(
-            &mut self,
-            completion: ProductHostTimelineCompletion,
-        ) -> Result<
-            ProductHostRuntimeReceipt<ProductHostTimelineCompletionResult>,
-            ProductHostRuntimeError,
-        > {
-            Ok(ProductHostRuntimeReceipt::new(
-                ProductHostTimelineCompletionResult::rejected(
-                    CanonicalU64::new(completion.envelope().ticket().value()),
-                    "fixture",
-                ),
-                publications(),
-            ))
-        }
     }
 
     #[test]
@@ -498,22 +455,6 @@ mod tests {
                 .len(),
             1
         );
-        let completion = br#"{
-            "ticket":"4",
-            "runtime":{"instanceId":"1","generation":"1","controlRevision":"1"},
-            "correlation":"fixture",
-            "outcome":{"kind":"success"},
-            "provenance":{}
-        }"#;
-        assert_eq!(
-            session
-                .complete_timeline_json(completion)
-                .unwrap()
-                .into_parts()
-                .1
-                .len(),
-            1
-        );
     }
 
     #[test]
@@ -523,8 +464,6 @@ mod tests {
         assert_eq!(input.code(), "PRODUCT_HOST_INPUT_DECODE");
         let time = session.advance_realtime_json(br#"01"#).unwrap_err();
         assert_eq!(time.code(), "PRODUCT_HOST_CANONICAL_U64");
-        let timeline = session.complete_timeline_json(br#"{}"#).unwrap_err();
-        assert_eq!(timeline.code(), "PRODUCT_HOST_TIMELINE_DECODE");
     }
 }
 

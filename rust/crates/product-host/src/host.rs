@@ -21,10 +21,9 @@ use crate::{
     ProductHostLifecycleOperation, ProductHostLog, ProductHostLogDisposition, ProductHostLogEvent,
     ProductHostLogSeverity, ProductHostOperationKind, ProductHostOperationResult,
     ProductHostQueuedInput, ProductHostRuntime, ProductHostRuntimeError, ProductHostRuntimeOutput,
-    ProductHostRuntimeReceipt, ProductHostTelemetrySnapshot, ProductHostTimelineCompletion,
-    ProductHostUpdateAttribution, ProductHostUpdateAttributionSnapshot, MAX_CONNECTIONS,
-    MAX_REQUEST_BODY_BYTES, MAX_REQUEST_HEADER_BYTES, MAX_SSE_SUBSCRIBERS,
-    MAX_SUBSCRIBER_QUEUE_EVENTS,
+    ProductHostRuntimeReceipt, ProductHostTelemetrySnapshot, ProductHostUpdateAttribution,
+    ProductHostUpdateAttributionSnapshot, MAX_CONNECTIONS, MAX_REQUEST_BODY_BYTES,
+    MAX_REQUEST_HEADER_BYTES, MAX_SSE_SUBSCRIBERS, MAX_SUBSCRIBER_QUEUE_EVENTS,
 };
 
 use crate::audio::ProductHostAudioStream;
@@ -1584,7 +1583,6 @@ fn dispatch_request<R: ProductHostRuntime>(
         "/__rusty/product/runtime/control/claim" => invoke_claim(state, &request.body),
         "/__rusty/product/runtime/input" => invoke_input(state, &request.body),
         "/__rusty/product/runtime/advance-realtime" => invoke_realtime(state, &request.body),
-        "/__rusty/product/runtime/timeline-completion" => invoke_timeline(state, &request.body),
         "/__rusty/product/runtime/diagnostics/read" => {
             invoke_diagnostics_read(state, &request.body)
         }
@@ -1899,25 +1897,6 @@ fn invoke_realtime<R: ProductHostRuntime>(state: &HostState<R>, body: &[u8]) -> 
         |error| {
             ProductHostOperationResult::rejected_runtime(
                 ProductHostOperationKind::AdvanceRealtime,
-                error,
-            )
-        },
-    )
-}
-
-fn invoke_timeline<R: ProductHostRuntime>(state: &HostState<R>, body: &[u8]) -> HttpResponse {
-    let request = match ProductHostTimelineCompletion::decode_json(body) {
-        Ok(value) => value,
-        Err(error) => return HttpResponse::error(400, error.code(), error.detail()),
-    };
-    let ticket = request.envelope().ticket().value();
-    call_runtime(
-        state,
-        ProductHostOperationKind::CompleteTimeline,
-        |runtime| runtime.complete_timeline(request),
-        |error| {
-            crate::ProductHostTimelineCompletionResult::rejected_runtime(
-                CanonicalU64::new(ticket),
                 error,
             )
         },
@@ -2245,8 +2224,6 @@ impl RouteResultReadout for ProductHostOperationResult {
 
 impl RouteResultReadout for crate::ProductHostInputResult {}
 
-impl RouteResultReadout for crate::ProductHostTimelineCompletionResult {}
-
 fn call_runtime<R, T, F, E>(
     state: &HostState<R>,
     operation: ProductHostOperationKind,
@@ -2298,7 +2275,7 @@ where
             Ok(output_through) => output_through,
             Err(error) => {
                 // The typed route result names the exact consumed binding,
-                // input sequence/readout, or timeline ticket. Preserve it with
+                // or input sequence/readout. Preserve it with
                 // the closed resync disposition so callers never blindly
                 // replay a request after the runtime has already mutated.
                 publish_host_diagnostic(
@@ -2893,7 +2870,6 @@ mod tests {
         "lifecycle/start",
         "outputs/fresh",
         "presentation",
-        "timeline-completion",
         "ui-images/",
         "ui-fonts/",
     ];
@@ -3069,16 +3045,6 @@ mod tests {
             _observed_time_ns: CanonicalU64,
         ) -> Result<
             crate::ProductHostRuntimeReceipt<crate::ProductHostOperationResult>,
-            crate::ProductHostRuntimeError,
-        > {
-            Err(blocking_runtime_error())
-        }
-
-        fn complete_timeline(
-            &mut self,
-            _completion: crate::ProductHostTimelineCompletion,
-        ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostTimelineCompletionResult>,
             crate::ProductHostRuntimeError,
         > {
             Err(blocking_runtime_error())
@@ -3559,16 +3525,6 @@ mod tests {
         > {
             Err(blocking_runtime_error())
         }
-
-        fn complete_timeline(
-            &mut self,
-            _completion: crate::ProductHostTimelineCompletion,
-        ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostTimelineCompletionResult>,
-            crate::ProductHostRuntimeError,
-        > {
-            Err(blocking_runtime_error())
-        }
     }
 
     /// A running 60 ms realtime runtime that asks for presentation every
@@ -3630,16 +3586,6 @@ mod tests {
             crate::ProductHostRuntimeError,
         > {
             self.calls.lock().unwrap().push("observe");
-            Err(blocking_runtime_error())
-        }
-
-        fn complete_timeline(
-            &mut self,
-            _completion: crate::ProductHostTimelineCompletion,
-        ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostTimelineCompletionResult>,
-            crate::ProductHostRuntimeError,
-        > {
             Err(blocking_runtime_error())
         }
     }

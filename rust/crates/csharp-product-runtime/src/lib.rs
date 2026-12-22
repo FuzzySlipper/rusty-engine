@@ -907,16 +907,6 @@ mod tests {
 
     unsafe extern "C" fn destroy(_handle: *mut c_void) {}
 
-    unsafe extern "C" fn complete_timeline(
-        _handle: *mut c_void,
-        _completion: *const NativeProductTimelineCompletion,
-        accepted: *mut u8,
-    ) -> i32 {
-        // SAFETY: the host passes writable storage for the answer.
-        unsafe { *accepted = 0 };
-        ABI_OK
-    }
-
     unsafe extern "C" fn paused_intents(
         _handle: *mut c_void,
         _events: *const NativeInputEvent,
@@ -1012,7 +1002,6 @@ mod tests {
                         restart: Some(action),
                         shutdown: Some(action),
                         destroy: Some(destroy),
-                        complete_timeline: Some(complete_timeline),
                         paused_intents: Some(paused_intents),
                         execute_debug: Some(execute_debug),
                         describe_debug: Some(describe_debug),

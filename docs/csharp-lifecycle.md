@@ -6,8 +6,6 @@ The product lifecycle and the Engine services a product calls during it, plus va
 
 The generated `IEngineProduct` contract has lifecycle callbacks for `Start`,
 `Update`, `Pause`, `Resume`, `Restart`, `Shutdown`, and `Dispose`. Its optional
-`CompleteTimeline` callback receives copied completion data and lets product
-code accept or reject the product-owned ticket meaning. Its optional
 `HandlePausedIntents` callback receives the product UI's claims while the
 runtime is paused ([actions while paused](#actions-while-paused)).
 
@@ -32,10 +30,6 @@ runtime is paused ([actions while paused](#actions-while-paused)).
 - The runtime, not the product, drives lifecycle transitions and owns host
   integration. Do not create another central game loop or advance Engine time
   yourself.
-- The runtime delivers a timeline completion only when it names the current
-  running product binding. The correlation the product issued with the ticket,
-  the outcome and the optional provenance detail arrive as copied managed data. A product that does not own timeline tickets may
-  leave the default rejecting implementation in place.
 
 ### Actions while paused
 

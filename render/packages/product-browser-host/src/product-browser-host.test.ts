@@ -594,7 +594,6 @@ test('host recovers an unknown input batch from a fresh binding after a lost con
     const baselines: unknown[] = [];
     const boundRuntimes: unknown[] = [];
     let controlAttempts = 0;
-    let timelineCalls = 0;
     let inputAvailable = true;
     let cadence: PageCadence | undefined;
     const unknown = (): ProductBrowserLocalTransportError => new ProductBrowserLocalTransportError(
@@ -611,10 +610,6 @@ test('host recovers an unknown input batch from a fresh binding after a lost con
           throw unknown();
         },
         input: async () => { throw unknown(); },
-        completeTimeline: async () => {
-          timelineCalls += 1;
-          return { accepted: true as const, ...ACCEPTED_FAULT, ticket: '1' };
-        },
         subscribeOutputBatches: (listener) => {
           emitOutputs = listener;
           return () => { emitOutputs = null; };
@@ -646,14 +641,10 @@ test('host recovers an unknown input batch from a fresh binding after a lost con
       nextSequence: '4',
     }]);
     assert.ok(cadence !== undefined);
-    // The cadence's input send owns the serialized lane; the timeline waits behind it.
     cadence(1);
-    const queuedTimeline = host.completeTimeline({} as never);
-    await assert.rejects(queuedTimeline);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(host.readout().state, 'degraded');
     assert.equal(controlAttempts, 1, 'the lost control response remains in the one recovery episode');
-    assert.equal(timelineCalls, 0, 'a queued mutation is cancelled at execution after recovery begins');
     publishOutputs([{ kind: 'binding', runtime: freshRuntime, nextInputSequence: '1' }], {
       epoch: 1, baseline: false, recovery: 'none',
     });

@@ -169,9 +169,6 @@ test('same-origin local transport uses fixed typed operation routes and SSE outp
         case `${RUNTIME_BASE_PATH}advance-realtime`:
           assert.equal(body?.['observedTimeNs'], '100');
           return response(result('advance-realtime'));
-        case `${RUNTIME_BASE_PATH}timeline-completion`:
-          assert.equal(body?.['ticket'], '1');
-          return response({ accepted: true, ...ACCEPTED_FAULT, ticket: '1', binding: RUNTIME, readout: READOUT });
         default:
           return response({ error: 'missing route' }, 404);
       }
@@ -216,18 +213,10 @@ test('same-origin local transport uses fixed typed operation routes and SSE outp
   assert.equal(lifecycle.nextInputSequence, '1');
   assert.equal((await adapter.input([])).count, 0);
   assert.equal((await adapter.advanceRealtime('100')).operation, 'advance-realtime');
-  assert.equal((await adapter.completeTimeline?.({
-    ticket: '1',
-    runtime: RUNTIME,
-    correlation: 'request-1',
-    outcome: { kind: 'success' },
-    provenance: {},
-  }))?.ticket, '1');
   assert.deepEqual(routes, [
     'POST /__rusty/product/runtime/lifecycle/start',
     'POST /__rusty/product/runtime/input',
     'POST /__rusty/product/runtime/advance-realtime',
-    'POST /__rusty/product/runtime/timeline-completion',
   ]);
   assert.equal(batches.length, 1);
   unsubscribe();
@@ -283,8 +272,6 @@ test('rejected runtime results remain decoded result facts rather than transport
           return response({ ...rejected, operation: 'advance-realtime' }, 200, { 'x-rusty-commit-disposition': 'not-applied' });
         case `${RUNTIME_BASE_PATH}input`:
           return response({ ...rejected, count: 0, acceptedCount: 0, droppedCount: 0 }, 200, { 'x-rusty-commit-disposition': 'not-applied' });
-        case `${RUNTIME_BASE_PATH}timeline-completion`:
-          return response({ ...rejected, ticket: '1' }, 200, { 'x-rusty-commit-disposition': 'not-applied' });
         default:
           throw new Error(`unexpected route ${pathname}`);
       }
@@ -294,10 +281,6 @@ test('rejected runtime results remain decoded result facts rather than transport
 
   assert.equal((await adapter.advanceRealtime('1')).disposition, 'rejected-recoverable');
   assert.equal((await adapter.input([])).disposition, 'rejected-recoverable');
-  assert.equal((await adapter.completeTimeline?.({
-    ticket: '1', runtime: RUNTIME, correlation: 'request-1', outcome: { kind: 'success' },
-    provenance: {},
-  }))?.disposition, 'rejected-recoverable');
   adapter.dispose();
 });
 

@@ -2371,29 +2371,6 @@ pub struct NativeProductCreateArgs {
     pub engine: NativeEngineApi,
 }
 
-/// Product-owned meaning of one externally completed timeline ticket.
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeProductTimelineOutcome {
-    Success = 1,
-    Failure = 2,
-}
-
-/// Borrowed completion data copied by the generated C# product bootstrap.
-/// Empty outcome/provenance data slices represent absent optional values.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct NativeProductTimelineCompletion {
-    pub ticket: u64,
-    pub instance_id: u64,
-    pub generation: u64,
-    pub control_revision: u64,
-    pub correlation: NativeUtf8Slice,
-    pub outcome: NativeProductTimelineOutcome,
-    pub outcome_data: NativeByteSlice,
-    pub provenance_detail: NativeByteSlice,
-}
-
 /// Creates the product. On failure the product fills `NativeProductCallError`,
 /// which Rust copies and releases with `NativeProductReleaseCallError`.
 pub type NativeProductCreate = unsafe extern "C" fn(
@@ -2407,8 +2384,6 @@ pub type NativeProductUpdate = unsafe extern "C" fn(
     *const NativeProductUpdateArgs,
     *mut NativeProductUpdateResult,
 ) -> i32;
-pub type NativeProductCompleteTimeline =
-    unsafe extern "C" fn(*mut c_void, *const NativeProductTimelineCompletion, *mut u8) -> i32;
 /// Delivers the direct product UI claims admitted while the runtime is paused,
 /// once and in sequence order. The events borrow Rust storage for this call
 /// only; the product copies anything it keeps.
@@ -2505,9 +2480,6 @@ pub struct NativeProductApi {
     pub restart: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     pub shutdown: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     pub destroy: Option<unsafe extern "C" fn(*mut c_void)>,
-    pub complete_timeline: Option<
-        unsafe extern "C" fn(*mut c_void, *const NativeProductTimelineCompletion, *mut u8) -> i32,
-    >,
     pub paused_intents:
         Option<unsafe extern "C" fn(*mut c_void, *const NativeInputEvent, usize) -> i32>,
     pub execute_debug: Option<

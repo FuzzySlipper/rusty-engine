@@ -22,13 +22,13 @@ use crate::host::{
     ProductHostErrorResponse, ProductHostInputRequest, ProductHostLifecycleRequest,
     ProductHostRealtimeRequest,
 };
-use crate::model::{ProductHostRuntimeOutputWire, ProductHostTimelineCompletionWire};
+use crate::model::ProductHostRuntimeOutputWire;
 use crate::{
     ProductHostBrowserBootstrap, ProductHostBrowserDiagnosticsReport,
     ProductHostBrowserDiagnosticsResult, ProductHostCursorMode, ProductHostDebugCatalog,
     ProductHostFrameFormat, ProductHostInputResult, ProductHostOperationResult,
-    ProductHostRenderOutput, ProductHostTimelineCompletionResult, PRODUCT_HOST_BOOTSTRAP_PATH,
-    PRODUCT_HOST_FRAMES_PATH, PRODUCT_HOST_RUNTIME_BASE_PATH,
+    ProductHostRenderOutput, PRODUCT_HOST_BOOTSTRAP_PATH, PRODUCT_HOST_FRAMES_PATH,
+    PRODUCT_HOST_RUNTIME_BASE_PATH,
 };
 
 const HEADER: &str = "\
@@ -154,8 +154,6 @@ fn packages() -> Vec<(&'static str, String)> {
                 .with::<ProductHostConnectionBaseline>()
                 .with::<ProductHostOperationResult>()
                 .with::<ProductHostInputResult>()
-                .with::<ProductHostTimelineCompletionWire>()
-                .with::<ProductHostTimelineCompletionResult>()
                 .with::<ProductHostBrowserDiagnosticsReport>()
                 .with::<ProductHostBrowserDiagnosticsResult>()
                 .with::<ProductHostLifecycleRequest>()

@@ -740,7 +740,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
     /**
      * Closed operation identities returned by direct runtime calls.
      */
-    export type ProductHostOperationKind = "connect" | "start" | "pause" | "resume" | "restart" | "shutdown" | "report-fault" | "replace-control" | "release-control" | "claim-control" | "input" | "advance-realtime" | "complete-timeline" | "execute-debug";
+    export type ProductHostOperationKind = "connect" | "start" | "pause" | "resume" | "restart" | "shutdown" | "report-fault" | "replace-control" | "release-control" | "claim-control" | "input" | "advance-realtime" | "execute-debug";
     /**
      * Parts rigs drawn on a screen-pixel grid over the last frame
      * (`PartsRigAppearanceRequest.PixelGrid`). Drawing them smooth into their

@@ -16,7 +16,6 @@ use product_host::{
     ProductHostLifecycleOperation, ProductHostLog, ProductHostOperationKind,
     ProductHostOperationResult, ProductHostRuntime, ProductHostRuntimeBinding,
     ProductHostRuntimeReadout, ProductHostRuntimeReceipt, ProductHostRuntimeState,
-    ProductHostTimelineCompletion, ProductHostTimelineCompletionResult,
 };
 use runtime_input::RuntimeInputBinding;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
@@ -172,22 +171,6 @@ impl ProductHostRuntime for ReconnectRuntime {
     > {
         Ok(self.operation(ProductHostOperationKind::AdvanceRealtime, false))
     }
-
-    fn complete_timeline(
-        &mut self,
-        completion: ProductHostTimelineCompletion,
-    ) -> Result<
-        ProductHostRuntimeReceipt<ProductHostTimelineCompletionResult>,
-        product_host::ProductHostRuntimeError,
-    > {
-        Ok(ProductHostRuntimeReceipt::new(
-            ProductHostTimelineCompletionResult::accepted(
-                CanonicalU64::new(completion.envelope().ticket().value()),
-                FixtureRuntime::readout(),
-            ),
-            Vec::new(),
-        ))
-    }
 }
 
 impl ProductHostRuntime for FixtureRuntime {
@@ -280,22 +263,6 @@ impl ProductHostRuntime for FixtureRuntime {
     > {
         Ok(Self::operation(ProductHostOperationKind::AdvanceRealtime))
     }
-
-    fn complete_timeline(
-        &mut self,
-        completion: ProductHostTimelineCompletion,
-    ) -> Result<
-        ProductHostRuntimeReceipt<ProductHostTimelineCompletionResult>,
-        product_host::ProductHostRuntimeError,
-    > {
-        Ok(ProductHostRuntimeReceipt::new(
-            ProductHostTimelineCompletionResult::accepted(
-                CanonicalU64::new(completion.envelope().ticket().value()),
-                Self::readout(),
-            ),
-            Vec::new(),
-        ))
-    }
 }
 
 impl ProductHostRuntime for OutputFailureRuntime {
@@ -354,22 +321,6 @@ impl ProductHostRuntime for OutputFailureRuntime {
             ProductHostOperationKind::AdvanceRealtime,
         ))
     }
-
-    fn complete_timeline(
-        &mut self,
-        completion: ProductHostTimelineCompletion,
-    ) -> Result<
-        ProductHostRuntimeReceipt<ProductHostTimelineCompletionResult>,
-        product_host::ProductHostRuntimeError,
-    > {
-        Ok(ProductHostRuntimeReceipt::new(
-            ProductHostTimelineCompletionResult::accepted(
-                CanonicalU64::new(completion.envelope().ticket().value()),
-                FixtureRuntime::readout(),
-            ),
-            Vec::new(),
-        ))
-    }
 }
 
 impl ProductHostRuntime for GatedLifecycleRuntime {
@@ -421,22 +372,6 @@ impl ProductHostRuntime for GatedLifecycleRuntime {
     > {
         Ok(FixtureRuntime::operation(
             ProductHostOperationKind::AdvanceRealtime,
-        ))
-    }
-
-    fn complete_timeline(
-        &mut self,
-        completion: ProductHostTimelineCompletion,
-    ) -> Result<
-        ProductHostRuntimeReceipt<ProductHostTimelineCompletionResult>,
-        product_host::ProductHostRuntimeError,
-    > {
-        Ok(ProductHostRuntimeReceipt::new(
-            ProductHostTimelineCompletionResult::accepted(
-                CanonicalU64::new(completion.envelope().ticket().value()),
-                FixtureRuntime::readout(),
-            ),
-            Vec::new(),
         ))
     }
 }

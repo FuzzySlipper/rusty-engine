@@ -202,7 +202,7 @@ export type ProductHostLifecycleRequest = { runtime?: ProductHostRuntimeBinding,
 /**
  * Closed operation identities returned by direct runtime calls.
  */
-export type ProductHostOperationKind = "connect" | "start" | "pause" | "resume" | "restart" | "shutdown" | "report-fault" | "replace-control" | "release-control" | "claim-control" | "input" | "advance-realtime" | "complete-timeline" | "execute-debug";
+export type ProductHostOperationKind = "connect" | "start" | "pause" | "resume" | "restart" | "shutdown" | "report-fault" | "replace-control" | "release-control" | "claim-control" | "input" | "advance-realtime" | "execute-debug";
 
 /**
  * Direct operation result supplied by the generated runtime.
@@ -299,17 +299,6 @@ worldHeld: boolean, };
  * Who advances simulation time. Inspection time moves only forward.
  */
 export type ProductHostTimeMode = "realtime" | "manual" | "action-driven";
-
-export type ProductHostTimelineCompletion = { ticket: CanonicalU64, runtime: ProductHostRuntimeBinding, correlation: string, outcome: ProductHostTimelineOutcome, provenance: ProductHostTimelineProvenance, };
-
-/**
- * Completion result supplied by the generated runtime.
- */
-export type ProductHostTimelineCompletionResult = { accepted: boolean, code: string, disposition: ProductHostFaultDisposition, ticket: CanonicalU64, binding?: ProductHostRuntimeBinding, readout?: ProductHostRuntimeReadout, diagnostic?: string, };
-
-export type ProductHostTimelineOutcome = { "kind": "success", data?: JsonValue, } | { "kind": "failure", data?: JsonValue, };
-
-export type ProductHostTimelineProvenance = { detail?: JsonValue, };
 
 /**
  * The runtime binding an envelope belongs to, as canonical decimal text.

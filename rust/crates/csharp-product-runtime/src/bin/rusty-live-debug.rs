@@ -448,7 +448,6 @@ enum DiagnosticsOperationWire {
     ReleaseControl,
     Input,
     AdvanceRealtime,
-    CompleteTimeline,
     ExecuteDebug,
 }
 enum Arguments {

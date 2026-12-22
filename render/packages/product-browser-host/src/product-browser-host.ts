@@ -22,8 +22,6 @@ import type {
   ProductHostRenderOutput,
   ProductHostRuntimeOutput,
   ProductHostRuntimeReadout,
-  ProductHostTimelineCompletion,
-  ProductHostTimelineCompletionResult,
   RuntimeInputWireEvent,
   RuntimeUiProjectionEnvelope,
 } from './generated/contracts.js';
@@ -120,9 +118,6 @@ export interface ProductBrowserRuntimeAdapter {
   readonly advanceRealtime: (
     observedTimeNs: string,
   ) => Promise<ProductHostOperationResult>;
-  readonly completeTimeline?: (
-    completion: ProductHostTimelineCompletion,
-  ) => Promise<ProductHostTimelineCompletionResult>;
   readonly subscribeTerminalFailures?: (
     listener: ProductBrowserRuntimeTerminalFailureListener,
   ) => () => void;
@@ -190,9 +185,6 @@ export interface ProductBrowserHost {
   readonly application: RustyApplicationHost;
   readonly transport: ProductBrowserRuntimeAdapter;
   readonly readout: () => ProductBrowserHostReadout;
-  readonly completeTimeline: (
-    completion: ProductHostTimelineCompletion,
-  ) => Promise<ProductHostTimelineCompletionResult>;
   readonly dispose: () => Promise<void>;
 }
 
@@ -202,7 +194,6 @@ export class ProductBrowserHostError extends Error {
     | 'startup_failed'
     | 'output_failed'
     | 'transport_failed'
-    | 'timeline_unavailable'
     | 'disposed';
 
   constructor(
@@ -1078,41 +1069,6 @@ export async function mountProductBrowserHostWithApplication(
     lastFailure: (failure ?? recoveryFailure)?.message ?? null,
   });
 
-  const completeTimeline = (
-    completion: ProductHostTimelineCompletion,
-  ): Promise<ProductHostTimelineCompletionResult> => {
-    try { requireReady(); } catch (cause) { return Promise.reject(cause); }
-    if (transport.completeTimeline === undefined) {
-      return Promise.reject(new ProductBrowserHostError(
-        'timeline_unavailable',
-        'this native product did not provide a timeline completion lane',
-      ));
-    }
-    return queue.enqueue(async () => {
-      requireReady();
-      const result = await transport.completeTimeline!(completion);
-      if (result.readout !== undefined) applyOutputBatch([{ kind: 'runtime-readout', readout: result.readout }]);
-      if (!result.accepted) {
-        if (result.disposition === 'rejected-recoverable' || result.disposition === 'resync-required') {
-          // Callback-entry failures carry the current ticket/binding/readout;
-          // they are completed receipts, never permission to replay the
-          // product callback from the browser.
-          restoreReadyAfterHealthyTransport();
-          return result;
-        }
-        throw new ProductBrowserHostError(
-          'transport_failed',
-          result.diagnostic ?? 'timeline completion was rejected by the runtime',
-        );
-      }
-      restoreReadyAfterHealthyTransport();
-      return result;
-    }).catch((cause: unknown) => {
-      if (isRecoveryGateError(cause)) throw cause;
-      throw recoverOrClose(cause, 'transport_failed');
-    });
-  };
-
   const dispose = (): Promise<void> => {
     if (disposal !== null) return disposal;
     disposal = (async () => {
@@ -1154,7 +1110,6 @@ export async function mountProductBrowserHostWithApplication(
     application: host,
     transport,
     readout,
-    completeTimeline,
     dispose,
   });
 }

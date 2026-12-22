@@ -263,7 +263,6 @@ public sealed class Product : IEngineProduct
         PublishUi();
     }
     public void Shutdown() { }
-    public bool CompleteTimeline(ProductTimelineCompletion completion) => completion.Ticket == 7;
     public void Dispose()
     {
         _mixedBundleChecks.Dispose();

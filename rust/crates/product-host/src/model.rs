@@ -1,13 +1,11 @@
 use crate::publication::RuntimePublication;
-use crate::timeline::{
-    RuntimeOpaqueData, RuntimeTimelineBinding, TimelineCompletionEnvelope,
-    TimelineCompletionOutcome, TimelineCompletionTicketId,
-};
 pub use runtime_diagnostics::CanonicalU64;
 use runtime_diagnostics::{RuntimeDiagnosticRuntimeBinding, RuntimeUpdateAttribution};
 use runtime_input::{RuntimeInputBinding, RuntimeInputEvent, RuntimeInputFact};
+#[cfg(test)]
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 use ts_rs::TS;
 
@@ -123,7 +121,6 @@ pub enum ProductHostOperationKind {
     ClaimControl,
     Input,
     AdvanceRealtime,
-    CompleteTimeline,
     ExecuteDebug,
 }
 
@@ -1194,180 +1191,6 @@ impl ProductHostInputResult {
     }
 }
 
-/// One exact completion forwarded to the runtime timeline owner.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProductHostTimelineCompletion {
-    envelope: TimelineCompletionEnvelope,
-}
-
-impl ProductHostTimelineCompletion {
-    /// Strictly decodes the timeline completion wire object accepted by the
-    /// host. The private wire DTO remains private; a packaged adapter receives
-    /// only this transport-neutral completion value.
-    pub fn decode_json(bytes: &[u8]) -> Result<Self, ProductHostError> {
-        let value: ProductHostTimelineCompletionWire = decode_strict_json(
-            bytes,
-            "PRODUCT_HOST_TIMELINE_DECODE",
-            "timeline completion JSON is malformed or has unknown fields",
-        )?;
-        Ok(Self::from_wire(value))
-    }
-
-    pub(crate) fn from_wire(value: ProductHostTimelineCompletionWire) -> Self {
-        let outcome_data = match value.outcome {
-            ProductHostTimelineOutcomeWire::Success { data } => {
-                TimelineCompletionOutcome::Success(data.map(RuntimeOpaqueData::new))
-            }
-            ProductHostTimelineOutcomeWire::Failure { data } => {
-                TimelineCompletionOutcome::Failure(data.map(RuntimeOpaqueData::new))
-            }
-        };
-        let binding = RuntimeTimelineBinding::new(
-            RuntimeInstanceId::new(value.runtime.instance_id.get()),
-            RuntimeGeneration::new(value.runtime.generation.get()),
-            RuntimeControlRevision::new(value.runtime.control_revision.get()),
-        );
-        Self {
-            envelope: TimelineCompletionEnvelope::new(
-                TimelineCompletionTicketId::new(value.ticket.get()),
-                binding,
-                value.correlation,
-                outcome_data,
-                value.provenance.detail.map(RuntimeOpaqueData::new),
-            ),
-        }
-    }
-
-    pub fn envelope(&self) -> &TimelineCompletionEnvelope {
-        &self.envelope
-    }
-
-    pub fn into_envelope(self) -> TimelineCompletionEnvelope {
-        self.envelope
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(rename = "ProductHostTimelineCompletion")]
-pub(crate) struct ProductHostTimelineCompletionWire {
-    pub ticket: CanonicalU64,
-    pub runtime: ProductHostRuntimeBinding,
-    pub correlation: String,
-    pub outcome: ProductHostTimelineOutcomeWire,
-    pub provenance: ProductHostTimelineProvenanceWire,
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Deserialize, TS)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-#[ts(rename = "ProductHostTimelineOutcome")]
-pub(crate) enum ProductHostTimelineOutcomeWire {
-    Success {
-        #[serde(default)]
-        #[ts(optional)]
-        data: Option<Value>,
-    },
-    Failure {
-        #[serde(default)]
-        #[ts(optional)]
-        data: Option<Value>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(rename = "ProductHostTimelineProvenance")]
-pub(crate) struct ProductHostTimelineProvenanceWire {
-    #[serde(default)]
-    #[ts(optional)]
-    pub detail: Option<Value>,
-}
-
-/// Completion result supplied by the generated runtime.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ProductHostTimelineCompletionResult {
-    accepted: bool,
-    code: String,
-    disposition: ProductHostFaultDisposition,
-    ticket: CanonicalU64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    binding: Option<ProductHostRuntimeBinding>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    readout: Option<ProductHostRuntimeReadout>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    diagnostic: Option<String>,
-}
-
-impl ProductHostTimelineCompletionResult {
-    pub const fn is_accepted(&self) -> bool {
-        self.accepted
-    }
-
-    pub const fn ticket(&self) -> CanonicalU64 {
-        self.ticket
-    }
-
-    pub fn accepted(ticket: CanonicalU64, readout: ProductHostRuntimeReadout) -> Self {
-        Self {
-            accepted: true,
-            code: ACCEPTED_FAULT_CODE.to_owned(),
-            disposition: ProductHostFaultDisposition::Accepted,
-            ticket,
-            binding: Some(readout.runtime()),
-            readout: Some(readout),
-            diagnostic: None,
-        }
-    }
-    pub fn rejected(ticket: CanonicalU64, diagnostic: impl Into<String>) -> Self {
-        Self {
-            accepted: false,
-            code: "PRODUCT_HOST_TIMELINE_REJECTED".to_owned(),
-            disposition: ProductHostFaultDisposition::RejectedRecoverable,
-            ticket,
-            binding: None,
-            readout: None,
-            diagnostic: Some(diagnostic.into()),
-        }
-    }
-
-    /// A completion rejected before product callback entry still names the
-    /// current runtime so a browser can retain its exact binding rather than
-    /// treating the result as a stale-output failure.
-    pub fn rejected_with_current(
-        ticket: CanonicalU64,
-        readout: ProductHostRuntimeReadout,
-        code: impl Into<String>,
-        diagnostic: impl Into<String>,
-    ) -> Self {
-        Self {
-            accepted: false,
-            code: code.into(),
-            disposition: ProductHostFaultDisposition::RejectedRecoverable,
-            ticket,
-            binding: Some(readout.runtime()),
-            readout: Some(readout),
-            diagnostic: Some(diagnostic.into()),
-        }
-    }
-
-    pub fn rejected_runtime(ticket: CanonicalU64, error: ProductHostRuntimeError) -> Self {
-        let (code, disposition, diagnostic) = runtime_fault_fields(error);
-        Self {
-            accepted: false,
-            code,
-            disposition,
-            ticket,
-            binding: None,
-            readout: None,
-            diagnostic: Some(diagnostic),
-        }
-    }
-}
-
 /// One Rust-authoritative output pushed to the browser shell. The world is
 /// rendered in the runtime, so the shell receives only its binding, the
 /// product UI projection, readouts and input results.
@@ -1557,22 +1380,6 @@ pub struct ProductHostRuntimeReceipt<T> {
     receipt: crate::publication::RuntimeReceipt<T>,
 }
 
-fn decode_strict_json<T>(
-    bytes: &[u8],
-    code: &'static str,
-    detail: &'static str,
-) -> Result<T, ProductHostError>
-where
-    T: for<'de> Deserialize<'de>,
-{
-    let mut decoder = serde_json::Deserializer::from_slice(bytes);
-    let value = T::deserialize(&mut decoder).map_err(|_| ProductHostError::new(code, detail))?;
-    decoder
-        .end()
-        .map_err(|_| ProductHostError::new(code, detail))?;
-    Ok(value)
-}
-
 impl<T> ProductHostRuntimeReceipt<T> {
     pub fn new(result: T, outputs: Vec<RuntimePublication>) -> Self {
         Self {
@@ -1608,7 +1415,7 @@ pub(crate) fn wire_outputs(publications: Vec<RuntimePublication>) -> Vec<Product
 /// Concrete runtime owner implemented by the native product.
 ///
 /// The server serializes calls with one mutex. Implementors own lifecycle,
-/// input, schedule, timeline, mutation, and projection authority. They return
+/// input, schedule, mutation, and projection authority. They return
 /// exact output receipts, so this trait has no subscription/callback method.
 pub trait ProductHostRuntime: Send + 'static {
     /// Re-reads the runtime's staged content after a development content edit
@@ -1805,14 +1612,6 @@ pub trait ProductHostRuntime: Send + 'static {
         &mut self,
         observed_time_ns: CanonicalU64,
     ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>;
-
-    fn complete_timeline(
-        &mut self,
-        completion: ProductHostTimelineCompletion,
-    ) -> Result<
-        ProductHostRuntimeReceipt<ProductHostTimelineCompletionResult>,
-        ProductHostRuntimeError,
-    >;
 }
 
 #[cfg(test)]
@@ -1884,43 +1683,6 @@ mod tests {
             assert_eq!(result.accepted_count, 0);
             assert_eq!(result.dropped_count, count);
         }
-    }
-
-    #[test]
-    fn timeline_completion_carries_one_product_correlation() {
-        let completion = ProductHostTimelineCompletion::decode_json(
-            br#"{
-                "ticket":"4",
-                "runtime":{"instanceId":"1","generation":"2","controlRevision":"3"},
-                "correlation":"Quest/Step 3",
-                "outcome":{"kind":"failure","data":{"reason":"timeout"}},
-                "provenance":{"detail":{"source":"loader"}}
-            }"#,
-        )
-        .unwrap()
-        .into_envelope();
-        assert_eq!(completion.ticket().value(), 4);
-        assert_eq!(completion.correlation(), "Quest/Step 3");
-        assert!(completion.outcome().is_failure());
-        assert_eq!(
-            completion.provenance().map(RuntimeOpaqueData::value),
-            Some(&serde_json::json!({"source":"loader"}))
-        );
-        // The correlation is carried once; a second copy is an unknown field.
-        assert_eq!(
-            ProductHostTimelineCompletion::decode_json(
-                br#"{
-                    "ticket":"4",
-                    "runtime":{"instanceId":"1","generation":"2","controlRevision":"3"},
-                    "correlation":"quest",
-                    "outcome":{"kind":"success"},
-                    "provenance":{"correlation":"quest"}
-                }"#,
-            )
-            .unwrap_err()
-            .code(),
-            "PRODUCT_HOST_TIMELINE_DECODE"
-        );
     }
 
     #[test]

@@ -535,9 +535,7 @@ internal static class Emit
         output.AppendLine("public readonly record struct InputBinding(ulong InstanceId, ulong Generation, ulong ControlRevision);");
         output.AppendLine("public readonly record struct InputContext(ReadOnlyMemory<byte> Value);");
         output.AppendLine("public readonly record struct InputSequence(ulong Value);");
-        output.AppendLine("public readonly record struct ProductTimelineBinding(ulong InstanceId, ulong Generation, ulong ControlRevision);");
         output.AppendLine("public readonly record struct ProductRuntimeBinding(ulong InstanceId, ulong Generation, ulong ControlRevision);");
-        output.AppendLine("public readonly record struct ProductTimelineCompletion(ulong Ticket, ProductTimelineBinding Binding, ReadOnlyMemory<byte> Correlation, ProductTimelineOutcome Outcome, ReadOnlyMemory<byte>? OutcomeData, ReadOnlyMemory<byte>? ProvenanceDetail);");
         output.AppendLine("public readonly record struct ProductInputDescriptor(ReadOnlyMemory<byte> Id, InputValueKind ValueKind, ReadOnlyMemory<byte> PayloadContract);");
         output.AppendLine("public readonly record struct ProductInputMapping(ReadOnlyMemory<byte> Id, ReadOnlyMemory<byte> Intent, InputTriggerKind TriggerKind, InputEdge Edge, InputAxis Axis, KeyboardControl Keyboard, PointerButton PointerButton, ControllerButton ControllerButton, ControllerAxis ControllerAxis, ReadOnlyMemory<KeyboardControl> Chord, InputContext Context);");
         output.AppendLine("public sealed class ProductInputConfiguration").AppendLine("{");
@@ -556,7 +554,6 @@ internal static class Emit
         output.AppendLine("    void Resume();");
         output.AppendLine("    void Restart();");
         output.AppendLine("    void Shutdown();");
-        output.AppendLine("    bool CompleteTimeline(ProductTimelineCompletion completion) => false;");
         output.AppendLine("    void HandlePausedIntents(ReadOnlySpan<ProductInputEvent> intents) { }");
         output.AppendLine("}");
         return output.ToString();
@@ -1401,7 +1398,7 @@ internal static class Emit
     private static string NativeTableParameter(Service service) => char.ToLowerInvariant(service.Name[0]) + service.Name[1..];
     private static string NativeTableField(Service emittedService, Service owner) => emittedService.Name == owner.Name ? "_native" : $"_{NativeTableParameter(owner)}";
 
-    private static bool IsSafeValue(Struct value, BindingModel model) => value.Name is not "NativeEngineApi" and not "NativeProductApi" and not "NativeEngineTestHostRequest" and not "NativeProductAbiHandshakeV1" and not "NativeProductCreateArgs" and not "NativeProductTimelineCompletion" and not "NativeProductUpdateArgs" and not "NativeProductCallError" and not "NativeContentFile" and not "NativeInputBinding" and not "NativeInputSequence" and not "NativeInputDescriptor" and not "NativeInputMapping" and not "NativeInputConfiguration" and not "NativeInputEvent" and not "NativeUtf8Slice" and not "NativeByteSlice" and not "NativeWritableByteSlice" and not "NativeStructuredValue" and not "NativeOperationErrorReceipt" and not "NativeVec2" and not "NativeVec3" and not "NativeVec4" and not "NativeQuat" and not "NativeAnimationFeedbackText" && !value.Name.EndsWith("Api", StringComparison.Ordinal) && !BindingModel.IsBorrowedResult(value.Name, model.Structs);
+    private static bool IsSafeValue(Struct value, BindingModel model) => value.Name is not "NativeEngineApi" and not "NativeProductApi" and not "NativeEngineTestHostRequest" and not "NativeProductAbiHandshakeV1" and not "NativeProductCreateArgs" and not "NativeProductUpdateArgs" and not "NativeProductCallError" and not "NativeContentFile" and not "NativeInputBinding" and not "NativeInputSequence" and not "NativeInputDescriptor" and not "NativeInputMapping" and not "NativeInputConfiguration" and not "NativeInputEvent" and not "NativeUtf8Slice" and not "NativeByteSlice" and not "NativeWritableByteSlice" and not "NativeStructuredValue" and not "NativeOperationErrorReceipt" and not "NativeVec2" and not "NativeVec3" and not "NativeVec4" and not "NativeQuat" and not "NativeAnimationFeedbackText" && !value.Name.EndsWith("Api", StringComparison.Ordinal) && !BindingModel.IsBorrowedResult(value.Name, model.Structs);
     private static IReadOnlyList<(Field Field, string Type)> SafeFields(Struct value, BindingModel model)
     {
         List<(Field, string)> fields = [];

@@ -31,8 +31,7 @@ use product_host::{
     ProductHostRendererStatus, ProductHostRendererWidget, ProductHostRuntime,
     ProductHostRuntimeBinding, ProductHostRuntimeError, ProductHostRuntimeFault,
     ProductHostRuntimeReadout, ProductHostRuntimeReceipt, ProductHostRuntimeScheduleState,
-    ProductHostRuntimeState, ProductHostTimelineCompletion, ProductHostTimelineCompletionResult,
-    ProductHostUpdateAttribution,
+    ProductHostRuntimeState, ProductHostUpdateAttribution,
 };
 use runtime_input::{
     self as runtime_input_model, AxisValue, CompiledInputMappings, DirectInputIntentDescriptor,
@@ -325,7 +324,6 @@ pub struct LoadedProductApi {
     create: NativeProductCreate,
     start: NativeProductAction,
     update: NativeProductUpdate,
-    complete_timeline: NativeProductCompleteTimeline,
     paused_intents: NativeProductPausedIntents,
     pause: NativeProductAction,
     resume: NativeProductAction,
@@ -360,7 +358,6 @@ impl LoadedProductApi {
             create: required_function(product.create, "create")?,
             start: required_function(product.start, "start")?,
             update: required_function(product.update, "update")?,
-            complete_timeline: required_function(product.complete_timeline, "complete_timeline")?,
             paused_intents: required_function(product.paused_intents, "paused_intents")?,
             pause: required_function(product.pause, "pause")?,
             resume: required_function(product.resume, "resume")?,
@@ -873,7 +870,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     }
 
     /// Runs provider-fixture assertions, not a general product health check.
-    /// Requires fixture UI, voxel, input, timeline and fault/restart behavior;
+    /// Requires fixture UI, voxel, input and fault/restart behavior;
     /// see docs/csharp-product-project.md#host-exercise-contract.
     /// Exercises the selected lifecycle mode plus its rejected neighbouring
     /// operation. Rejection happens before the NativeAOT product update, so its
@@ -969,7 +966,6 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         self.exercise_physical_mapping(released_binding)?;
         self.exercise_direct_intent(released_binding)?;
         self.exercise_realtime_admission()?;
-        self.exercise_timeline_completion()?;
         self.exercise_pause_resume()?;
         Ok(())
     }
@@ -1027,50 +1023,6 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
             return Err(CsharpProductRuntimeError::new(
                 "CSHARP_EXERCISE_ATTACH",
                 "repeated browser attachment changed active runtime state or voxel baseline identity",
-            ));
-        }
-        Ok(())
-    }
-
-    fn exercise_timeline_completion(&mut self) -> Result<(), CsharpProductRuntimeError> {
-        let binding = self.binding();
-        let completion = ProductHostTimelineCompletion::decode_json(
-            &serde_json::to_vec(&serde_json::json!({
-                "ticket": "7",
-                "runtime": {
-                    "instanceId": binding.instance_id.get().to_string(),
-                    "generation": binding.generation.get().to_string(),
-                    "controlRevision": binding.control_revision.get().to_string(),
-                },
-                "correlation": "runtime.exercise.timeline",
-                "outcome": {
-                    "kind": "success",
-                    "data": { "accepted": true },
-                },
-                "provenance": {
-                    "detail": { "source": "fixture" },
-                },
-            }))
-            .map_err(|error| {
-                CsharpProductRuntimeError::new(
-                    "CSHARP_EXERCISE_TIMELINE",
-                    format!("timeline fixture encoding failed: {error}"),
-                )
-            })?,
-        )
-        .map_err(|error| {
-            CsharpProductRuntimeError::new(
-                "CSHARP_EXERCISE_TIMELINE",
-                format!("timeline fixture admission failed: {error}"),
-            )
-        })?;
-        let receipt = self
-            .complete_timeline(completion)
-            .map_err(exercise_runtime_error)?;
-        if !receipt.result().is_accepted() || receipt.result().ticket().get() != 7 {
-            return Err(CsharpProductRuntimeError::new(
-                "CSHARP_EXERCISE_TIMELINE",
-                "C# product did not accept the copied timeline completion",
             ));
         }
         Ok(())
@@ -3313,89 +3265,6 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
                 .resync_operation_runtime_error(ProductHostOperationKind::AdvanceRealtime, error),
         }
     }
-
-    fn complete_timeline(
-        &mut self,
-        completion: ProductHostTimelineCompletion,
-    ) -> Result<
-        ProductHostRuntimeReceipt<ProductHostTimelineCompletionResult>,
-        ProductHostRuntimeError,
-    > {
-        let envelope = completion.envelope();
-        let ticket = CanonicalU64::new(envelope.ticket().value());
-        let binding = envelope.binding();
-        let current = self.binding();
-        if self.lifecycle.state() != RuntimeState::Running
-            || binding.instance_id().value() != current.instance_id.get()
-            || binding.generation().value() != current.generation.get()
-            || binding.control_revision().value() != current.control_revision.get()
-        {
-            let result = ProductHostTimelineCompletionResult::rejected_with_current(
-                ticket,
-                self.readout(),
-                "CSHARP_TIMELINE_BINDING",
-                "timeline completion does not name the current running product binding",
-            );
-            return Ok(ProductHostRuntimeReceipt::new(result, Vec::new()));
-        }
-
-        let outcome_data = match envelope.outcome() {
-            product_host::TimelineCompletionOutcome::Success(data)
-            | product_host::TimelineCompletionOutcome::Failure(data) => data
-                .as_ref()
-                .map(|value| value.value().to_string().into_bytes()),
-        };
-        let provenance_detail = envelope
-            .provenance()
-            .map(|value| value.value().to_string().into_bytes());
-        let native = NativeProductTimelineCompletion {
-            ticket: ticket.get(),
-            instance_id: current.instance_id.get(),
-            generation: current.generation.get(),
-            control_revision: current.control_revision.get(),
-            correlation: native_utf8(envelope.correlation()),
-            outcome: match envelope.outcome() {
-                product_host::TimelineCompletionOutcome::Success(_) => {
-                    NativeProductTimelineOutcome::Success
-                }
-                product_host::TimelineCompletionOutcome::Failure(_) => {
-                    NativeProductTimelineOutcome::Failure
-                }
-            },
-            outcome_data: native_optional_bytes(outcome_data.as_deref()),
-            provenance_detail: native_optional_bytes(provenance_detail.as_deref()),
-        };
-
-        self.services.begin_call(ui_binding(&self.lifecycle));
-        let callback_result = call_complete_timeline(&self.api, self.handle, &native);
-        let finished = self.finish_product_call(callback_result.as_ref().err().cloned());
-        let mut outputs = finished.outputs;
-        let result = if let Some(failure) = finished.failure {
-            self.fault_after_call(
-                "complete_timeline",
-                Some(&failure),
-                finished.input_mapping_replacement,
-                &mut outputs,
-            )
-            .map_err(|error| self.runtime_error(error))?;
-            ProductHostTimelineCompletionResult::rejected_with_current(
-                ticket,
-                self.readout(),
-                failure.code(),
-                failure.detail(),
-            )
-        } else if matches!(callback_result, Ok(true)) {
-            ProductHostTimelineCompletionResult::accepted(ticket, self.readout())
-        } else {
-            ProductHostTimelineCompletionResult::rejected_with_current(
-                ticket,
-                self.readout(),
-                "CSHARP_TIMELINE_PRODUCT_REJECTED",
-                "the C# product did not accept the timeline completion",
-            )
-        };
-        Ok(ProductHostRuntimeReceipt::new(result, outputs))
-    }
 }
 
 impl<O: RuntimeOutputs> Drop for CsharpProductRuntime<O> {
@@ -3993,21 +3862,6 @@ fn copy_debug_result(
     Ok(ProductHostDebugResult::new(succeeded, message.to_owned()))
 }
 
-fn call_complete_timeline(
-    api: &LoadedProductApi,
-    handle: *mut c_void,
-    completion: &NativeProductTimelineCompletion,
-) -> Result<bool, CsharpProductRuntimeError> {
-    let mut accepted = 0u8;
-    // SAFETY: all pointers in `completion` borrow local UTF-8/JSON buffers that
-    // remain alive for this call; the generated C# bootstrap copies them.
-    let status = unsafe { (api.complete_timeline)(handle, completion, &mut accepted) };
-    if let Err(fallback) = checked_status(status, "complete_timeline") {
-        return Err(read_product_call_error(api, handle).unwrap_or(fallback));
-    }
-    Ok(accepted != 0)
-}
-
 fn call_paused_intents(
     api: &LoadedProductApi,
     handle: *mut c_void,
@@ -4043,19 +3897,6 @@ fn native_utf8(value: &str) -> NativeUtf8Slice {
         bytes: value.as_bytes().as_ptr(),
         len: value.len(),
     }
-}
-
-fn native_optional_bytes(value: Option<&[u8]>) -> NativeByteSlice {
-    value.map_or(
-        NativeByteSlice {
-            bytes: ptr::null(),
-            len: 0,
-        },
-        |bytes| NativeByteSlice {
-            bytes: bytes.as_ptr(),
-            len: bytes.len(),
-        },
-    )
 }
 
 fn checked_status(status: i32, operation: &str) -> Result<(), CsharpProductRuntimeError> {
@@ -5718,16 +5559,6 @@ mod tests {
         UPDATE_CALLBACK_STATUS.load(Ordering::SeqCst)
     }
 
-    unsafe extern "C" fn drop_fixture_timeline(
-        _handle: *mut c_void,
-        _completion: *const NativeProductTimelineCompletion,
-        accepted: *mut u8,
-    ) -> i32 {
-        // SAFETY: the fixture owns the provided writable acceptance pointer.
-        unsafe { *accepted = 0 };
-        ABI_OK
-    }
-
     unsafe extern "C" fn drop_fixture_destroy(_handle: *mut c_void) {
         if AUDIO_DISPOSE_FIXTURE_ACTIVE.swap(false, Ordering::SeqCst) {
             let destroy: NativeDestroyAudioClip =
@@ -5855,7 +5686,6 @@ mod tests {
             create: drop_fixture_create,
             start: drop_fixture_action,
             update: drop_fixture_update,
-            complete_timeline: drop_fixture_timeline,
             paused_intents: paused_intent_fixture,
             pause: drop_fixture_action,
             resume: drop_fixture_action,
@@ -6821,59 +6651,6 @@ mod tests {
             .expect("a failed debug command does not stop the product");
         drop(runtime);
         fs::remove_dir_all(root).unwrap();
-    }
-
-    unsafe extern "C" fn timeline_error_fixture(
-        _handle: *mut c_void,
-        _completion: *const NativeProductTimelineCompletion,
-        _accepted: *mut u8,
-    ) -> i32 {
-        99
-    }
-
-    unsafe extern "C" fn timeline_error_read(
-        _handle: *mut c_void,
-        result: *mut NativeProductCallError,
-    ) -> i32 {
-        let mut ignored = ptr::null_mut();
-        // SAFETY: reuse the fixture's static named diagnostic, with local outputs.
-        unsafe {
-            product_error_fixture_create(ptr::null(), &mut ignored, result);
-        }
-        ABI_OK
-    }
-
-    #[test]
-    fn timeline_failure_preserves_named_call_error_and_false_is_not_failure() {
-        let _guard = DROP_FIXTURE_GATE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut api = drop_fixture_api();
-        let completion = NativeProductTimelineCompletion {
-            ticket: 1,
-            instance_id: 1,
-            generation: 1,
-            control_revision: 1,
-            correlation: NativeUtf8Slice::default(),
-            outcome: NativeProductTimelineOutcome::Success,
-            outcome_data: NativeByteSlice {
-                bytes: ptr::null(),
-                len: 0,
-            },
-            provenance_detail: NativeByteSlice {
-                bytes: ptr::null(),
-                len: 0,
-            },
-        };
-        assert!(!call_complete_timeline(&api, ptr::null_mut(), &completion).unwrap());
-        api.complete_timeline = timeline_error_fixture;
-        api.read_call_error = timeline_error_read;
-        api.release_call_error = product_error_fixture_release;
-        let error = call_complete_timeline(&api, ptr::null_mut(), &completion).unwrap_err();
-        assert!(error
-            .detail()
-            .contains("Animation.OpenAnimatedMesh returned status 0"));
-        assert!(error.detail().contains("CSHARP_ANIMATION_RESOURCE_UNKNOWN"));
     }
 
     #[test]

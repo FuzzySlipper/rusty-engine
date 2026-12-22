@@ -13,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use csharp_product_core::{
     LoadedProductApi, LoadedProductHost, NativeInputEvent, NativeProductApi,
     NativeProductCallError, NativeProductCreateArgs, NativeProductDebugResult,
-    NativeProductRuntimeFacts, NativeProductTimelineCompletion, NativeProductUpdateArgs,
+    NativeProductRuntimeFacts, NativeProductUpdateArgs,
     NativeProductUpdateResult, NativeUtf8Slice,
 };
 use product_host::{ProductHostInputBatch, ProductHostLifecycleOperation};
@@ -62,16 +62,6 @@ unsafe extern "C" fn update(
 }
 
 unsafe extern "C" fn destroy(_handle: *mut c_void) {}
-
-unsafe extern "C" fn complete_timeline(
-    _handle: *mut c_void,
-    _completion: *const NativeProductTimelineCompletion,
-    accepted: *mut u8,
-) -> i32 {
-    // SAFETY: the runtime's writable answer.
-    unsafe { *accepted = 0 };
-    ABI_OK
-}
 
 unsafe extern "C" fn paused_intents(
     _handle: *mut c_void,
@@ -172,7 +162,6 @@ fn fixture_api() -> LoadedProductApi {
         restart: Some(action),
         shutdown: Some(action),
         destroy: Some(destroy),
-        complete_timeline: Some(complete_timeline),
         paused_intents: Some(paused_intents),
         execute_debug: Some(debug),
         describe_debug: Some(describe_debug),
