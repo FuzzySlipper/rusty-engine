@@ -1097,6 +1097,7 @@ mod tests {
     /// it and the composite shows it the right way up, byte for byte.
     #[cfg(feature = "servo-overlay")]
     #[test]
+    #[ignore = "needs a GPU: software Vulkan cannot import the page's buffer"]
     fn a_servo_page_reaches_the_device_and_composites_the_right_way_up() {
         use std::time::Duration;
 

@@ -16,7 +16,7 @@ esac
 OUTPUT="$REPO_ROOT/target/runtime-pack/$TARGET"
 
 usage() {
-  echo "usage: scripts/build-runtime-pack.sh [--output <new-directory>] [--symbols <new-directory>] [--desktop [--chromium <new-directory>]] [--dlss <dlss-sdk>]" >&2
+  echo "usage: scripts/build-runtime-pack.sh [--output <new-directory>] [--symbols <new-directory>] [--desktop [--runtime-pack <pack>] [--chromium <new-directory>]] [--dlss <dlss-sdk>]" >&2
 }
 
 timed() {
@@ -31,6 +31,10 @@ timed() {
 # (renderer.windowUi = servo). CEF's build downloads Chromium into CEF_PATH
 # (default target/cef) and needs cmake and ninja; Servo's needs Python 3.
 DESKTOP=0
+# --runtime-pack builds only the desktop host and takes everything a desktop
+# pack shares with the runtime pack (the other binaries, the browser shell)
+# from that one, built from this revision.
+RUNTIME_PACK=
 # --dlss builds the renderer with NVIDIA DLSS from the DLSS SDK checkout
 # given, and ships its library beside the host with NVIDIA's licence text
 # (docs/renderer-settings.md#dlss). The build also needs clang and the Vulkan
@@ -66,6 +70,11 @@ while (($#)); do
       DESKTOP=1
       shift
       ;;
+    --runtime-pack)
+      (($# >= 2)) || { usage; exit 2; }
+      RUNTIME_PACK="$(cd "$2" && pwd)"
+      shift 2
+      ;;
     --dlss)
       (($# >= 2)) || { usage; exit 2; }
       DLSS_SDK_DIR="$(cd "$2" && pwd)"
@@ -81,6 +90,8 @@ while (($#)); do
       ;;
   esac
 done
+
+[[ -z $RUNTIME_PACK ]] || ((DESKTOP)) || { usage; exit 2; }
 
 case "$OUTPUT" in
   /*) ;;
@@ -100,9 +111,19 @@ cleanup() { rm -rf -- "$STAGE"; }
 trap cleanup EXIT
 
 cd "$REPO_ROOT"
-# The browser shell and live-debug bundles, from the packages' fresh dist
-# outputs so a clean checkout does not depend on stale local artifacts.
-timed browser-build pnpm --dir render run build
+# The binaries this build stages, at their paths in the pack.
+case $TARGET in
+  win-x64) TEST_HOST=rusty_engine_test_host.dll ;;
+  osx-*) TEST_HOST=librusty_engine_test_host.dylib ;;
+  *) TEST_HOST=librusty_engine_test_host.so ;;
+esac
+BINARIES=("bin/rusty-product-host$EXE")
+if [[ -z $RUNTIME_PACK ]]; then
+  BINARIES+=("bin/rusty-live-debug$EXE" "bin/rusty-scene-render$EXE" "bin/rusty$EXE" "bin/rusty-launcher$EXE" "lib/$TEST_HOST")
+  # The browser shell and live-debug bundles, from the packages' fresh dist
+  # outputs so a clean checkout does not depend on stale local artifacts.
+  timed browser-build pnpm --dir render run build
+fi
 HOST_FEATURES=()
 SCENE_FEATURES=()
 if ((DESKTOP)); then
@@ -143,71 +164,84 @@ if ((${#SCENE_FEATURES[@]})); then
   SCENE_FEATURES=(--features "$(IFS=,; echo "${SCENE_FEATURES[*]}")")
 fi
 timed host-build cargo build --locked --release -p csharp-product-runtime "${HOST_FEATURES[@]}" \
-  --bin rusty-product-host --bin rusty-live-debug
-# The offline renderer opens no window: built without the desktop shell and
-# its UI engines (cargo features apply to the whole package), it is about
-# 380 MB smaller.
-timed offline-renderer-build cargo build --locked --release -p csharp-product-runtime "${SCENE_FEATURES[@]}" \
-  --bin rusty-scene-render
+  --bin rusty-product-host
 # rusty compares this commit time with a pair's `sourceTime` to say when it
 # is older than the pair it runs.
 SOURCE_TIME="$(git log -1 --format=%ct)"
-timed cli-build env RUSTY_SOURCE_TIME="$SOURCE_TIME" cargo build --locked --release -p rusty-cli --bin rusty
-# A release's product-named launcher (rusty build --release).
-timed launcher-build cargo build --locked --release -p product-launcher --bin rusty-launcher
-# The Engine services, headless and in process, for products' unit tests
-# (Rusty.Engine.Testing.EngineTestHost).
-timed test-host-build cargo build --locked --release -p csharp-engine-test-host --lib
+if [[ -z $RUNTIME_PACK ]]; then
+  # The offline renderer and the live-debug client open no window: built
+  # without the desktop shell and its UI engines (cargo features apply to the
+  # whole package), the renderer is about 380 MB smaller.
+  timed offline-tools-build cargo build --locked --release -p csharp-product-runtime "${SCENE_FEATURES[@]}" \
+    --bin rusty-scene-render --bin rusty-live-debug
+  timed cli-build env RUSTY_SOURCE_TIME="$SOURCE_TIME" cargo build --locked --release -p rusty-cli --bin rusty
+  # A release's product-named launcher (rusty build --release).
+  timed launcher-build cargo build --locked --release -p product-launcher --bin rusty-launcher
+  # The Engine services, headless and in process, for products' unit tests
+  # (Rusty.Engine.Testing.EngineTestHost).
+  timed test-host-build cargo build --locked --release -p csharp-engine-test-host --lib
+fi
 
 stage_started=$SECONDS
-install -d "$STAGE/bin" "$STAGE/share/browser/engine/live-debug-panel" "$STAGE/share/browser/engine/video-options" \
-  "$STAGE/share/live-debug-client" "$STAGE/share/live-debug-panel" "$STAGE/symbols"
+[[ -z $RUNTIME_PACK ]] || cp -a "$RUNTIME_PACK/." "$STAGE/"
+install -d "$STAGE/symbols"
 release="${CARGO_TARGET_DIR:-target}/release"
-for binary in rusty-product-host rusty-live-debug rusty-scene-render rusty rusty-launcher; do
-  install -m 755 "$release/$binary$EXE" "$STAGE/bin/$binary$EXE"
+for binary in "${BINARIES[@]}"; do
+  install -D -m 755 "$release/${binary##*/}" "$STAGE/$binary"
+  case $TARGET in
+    win-x64)
+      # MSVC writes each binary's symbols as a .pdb, whose file name the
+      # binary records: Rust backtraces and debuggers find it beside the
+      # binary by that name alone.
+      pdb=${binary##*/}
+      pdb=${pdb%.*}
+      pdb=${pdb//-/_}.pdb
+      install -m 644 "$release/$pdb" "$STAGE/${binary%/*}/$pdb"
+      ;;
+    osx-*)
+      # The debug information stays in the build's object files until dsymutil
+      # gathers it into a .dSYM beside each binary, where backtraces and lldb
+      # look. Stripping invalidates the linker's ad-hoc signature, which arm64
+      # macOS requires to run a binary, so each one is signed again.
+      xcrun dsymutil "$STAGE/$binary" -o "$STAGE/$binary.dSYM"
+      xcrun strip -S "$STAGE/$binary"
+      codesign --force --sign - "$STAGE/$binary"
+      ;;
+    *)
+      # A release copies these binaries, so they carry no debug information.
+      # .debug/ beside each one is where perf, gdb and Rust backtraces find it
+      # through the binary's debuglink.
+      debug="$STAGE/${binary%/*}/.debug/${binary##*/}.debug"
+      install -d "${debug%/*}"
+      objcopy --only-keep-debug "$STAGE/$binary" "$debug"
+      strip "$STAGE/$binary"
+      objcopy --add-gnu-debuglink="$debug" "$STAGE/$binary"
+      ;;
+  esac
 done
-if [[ $TARGET == win-x64 ]]; then
-  install -D -m 755 "$release/rusty_engine_test_host.dll" "$STAGE/lib/rusty_engine_test_host.dll"
-elif [[ $TARGET == osx-* ]]; then
-  install -D -m 755 "$release/librusty_engine_test_host.dylib" "$STAGE/lib/librusty_engine_test_host.dylib"
-  # The debug information stays in the build's object files until dsymutil
-  # gathers it into a .dSYM beside each binary, where backtraces and lldb
-  # look. Stripping invalidates the linker's ad-hoc signature, which arm64
-  # macOS requires to run a binary, so each one is signed again.
-  for binary in bin/rusty-product-host bin/rusty-live-debug bin/rusty-scene-render bin/rusty bin/rusty-launcher \
-    lib/librusty_engine_test_host.dylib; do
-    xcrun dsymutil "$STAGE/$binary" -o "$STAGE/$binary.dSYM"
-    xcrun strip -S "$STAGE/$binary"
-    codesign --force --sign - "$STAGE/$binary"
-  done
-else
-  install -D -m 755 "$release/librusty_engine_test_host.so" "$STAGE/lib/librusty_engine_test_host.so"
-  # A release copies these binaries, so they carry no debug information.
-  # .debug/ beside each one is where perf, gdb and Rust backtraces find it
-  # through the binary's debuglink.
-  for binary in bin/rusty-product-host bin/rusty-live-debug bin/rusty-scene-render bin/rusty bin/rusty-launcher \
-    lib/librusty_engine_test_host.so; do
-    debug="$(dirname "$STAGE/$binary")/.debug/$(basename "$binary").debug"
-    install -d "$(dirname "$debug")"
-    objcopy --only-keep-debug "$STAGE/$binary" "$debug"
-    strip "$STAGE/$binary"
-    objcopy --add-gnu-debuglink="$debug" "$STAGE/$binary"
-  done
+if [[ -z $RUNTIME_PACK ]]; then
+  install -d "$STAGE/share/browser/engine/live-debug-panel" "$STAGE/share/browser/engine/video-options" \
+    "$STAGE/share/live-debug-client" "$STAGE/share/live-debug-panel"
+  install -m 644 render/artifacts/product-browser-host/product-browser-host.js \
+    "$STAGE/share/browser/engine/product-browser-host.js"
+  install -m 644 render/artifacts/live-debug-panel/index.js \
+    "$STAGE/share/browser/engine/live-debug-panel/index.js"
+  install -m 644 render/artifacts/video-options/index.js \
+    "$STAGE/share/browser/engine/video-options/index.js"
+  install -m 644 render/packages/product-browser-host/runtime-pack-shell/index.html \
+    "$STAGE/share/browser/index.html"
+  install -m 644 render/packages/product-browser-host/runtime-pack-shell/main.js \
+    "$STAGE/share/browser/main.js"
+  find render/packages/live-debug-client/dist -maxdepth 1 -type f \
+    ! -name '*.test.*' ! -name '*.tsbuildinfo' \
+    -exec install -m 644 {} "$STAGE/share/live-debug-client/" \;
+  cp -a render/artifacts/live-debug-panel/. "$STAGE/share/live-debug-panel/"
+  # The source and license of our modified MPL component.
+  install -d "$STAGE/share/third-party"
+  cp -a rust/vendor/fidget-mesh "$STAGE/share/third-party/fidget-mesh"
+  # render-wgpu embeds DejaVu Sans; its license travels with the binaries.
+  install -D -m 0644 rust/crates/render-wgpu/fonts/LICENSE "$STAGE/share/third-party/dejavu-sans/LICENSE"
 fi
-install -m 644 render/artifacts/product-browser-host/product-browser-host.js \
-  "$STAGE/share/browser/engine/product-browser-host.js"
-install -m 644 render/artifacts/live-debug-panel/index.js \
-  "$STAGE/share/browser/engine/live-debug-panel/index.js"
-install -m 644 render/artifacts/video-options/index.js \
-  "$STAGE/share/browser/engine/video-options/index.js"
-install -m 644 render/packages/product-browser-host/runtime-pack-shell/index.html \
-  "$STAGE/share/browser/index.html"
-install -m 644 render/packages/product-browser-host/runtime-pack-shell/main.js \
-  "$STAGE/share/browser/main.js"
-find render/packages/live-debug-client/dist -maxdepth 1 -type f \
-  ! -name '*.test.*' ! -name '*.tsbuildinfo' \
-  -exec install -m 644 {} "$STAGE/share/live-debug-client/" \;
-cp -a render/artifacts/live-debug-panel/. "$STAGE/share/live-debug-panel/"
 printf 'runtime-pack native/browser staging: %ss\n' "$((SECONDS - stage_started))" >&2
 
 stage_started=$SECONDS
@@ -347,25 +381,11 @@ if [[ -n $DLSS_SDK_DIR ]]; then
   install -D -m 644 rust/crates/render-wgpu/dlss/NOTICES.txt "$STAGE/share/third-party/nvidia-dlss/NOTICES.txt"
 fi
 
-# Include the corresponding source and license for our modified MPL component.
 printf 'runtime-pack desktop/vendor staging (includes CEF strip): %ss\n' "$((SECONDS - stage_started))" >&2
 install -d "$STAGE/share/third-party"
 # The licence and notice texts of the third-party crates the host links and
 # the native libraries they build in (Brotli, SpiderMonkey, ANGLE, ...).
 timed third-party-notices "${PYTHON3:-python3}" scripts/third-party-notices.py "${HOST_FEATURES[@]}" > "$STAGE/share/third-party/NOTICES.txt"
-cp -a rust/vendor/fidget-mesh "$STAGE/share/third-party/fidget-mesh"
-# render-wgpu embeds DejaVu Sans; its license travels with the binaries.
-install -D -m 0644 rust/crates/render-wgpu/fonts/LICENSE "$STAGE/share/third-party/dejavu-sans/LICENSE"
-
-if [[ $TARGET == win-x64 ]]; then
-  # MSVC writes each binary's symbols as a .pdb, whose file name the binary
-  # records: Rust backtraces and debuggers find it beside the binary by that
-  # name alone.
-  for binary in rusty-product-host rusty-live-debug rusty-scene-render rusty rusty-launcher; do
-    install -m 644 "$release/${binary//-/_}.pdb" "$STAGE/bin/${binary//-/_}.pdb"
-  done
-  install -m 644 "$release/rusty_engine_test_host.pdb" "$STAGE/lib/rusty_engine_test_host.pdb"
-fi
 
 if [[ -n $CHROMIUM ]]; then
   install -d "$CHROMIUM/lib"

@@ -240,8 +240,8 @@ rusty dev --project <product.csproj> --output window
   `rusty dev` stop rather than restart it as after a crash.
 - **Fetching.** The first window run downloads the pinned pair's desktop
   runtime pack into the cache beside the pair (`desktop-pack/`). It is the
-  pair's host built with both UI engines (the `desktop` and `servo`
-  features), without Chromium's runtime.
+  pair's runtime pack with its host built with both UI engines (the `desktop`
+  and `servo` features), without Chromium's runtime.
   - `rusty` checks the pack's checksum, and that its ABI is the pair's.
   - `rusty status` shows whether it is installed.
   - Chromium's runtime is a download of its own, about 110 MB on Linux and
@@ -251,8 +251,9 @@ rusty dev --project <product.csproj> --output window
     failed download stops the command with `RUSTY_CHROMIUM_MISSING`.
   - A pair published without a desktop pack fails the window run with
     `RUSTY_DESKTOP_NOT_PUBLISHED`; `rusty update` moves to a pair that has one.
-- **Publication.** The pair workflow builds the pack from the pair's revision
-  (`scripts/build-desktop-runtime-pack-archive.sh`) and publishes
+- **Publication.** The pair workflow builds the pack from the pair and its
+  revision (`scripts/build-desktop-runtime-pack-archive.sh`), runs the window
+  code's lints and tests (`scripts/verify-desktop.sh`) and publishes
   `rusty-engine-desktop-pack-<version>-linux-x64.tar.xz` with the pair.
   `pair-release.json` names it under `desktopPack`, and Chromium's runtime
   (`rusty-engine-chromium-<version>-linux-x64.tar.xz`) under `chromium`. The default
@@ -270,7 +271,8 @@ rusty dev --project <product.csproj> --output window
     The pack takes the distribution of the CEF version cef-dll-sys builds
     against and refuses to build when that one is missing.
   - Default workspace builds and the verify workflow never enable either
-    engine.
+    engine. `scripts/verify-desktop.sh` lints and tests the code that needs
+    one; run it after a change there.
 - **What `lib/cef` holds.** The host loads libcef only when Chromium draws
   the UI (on Linux through welding's loader, on Windows by delay-loading).
   `rusty-product-host --cef-dir <directory>` overrides the location for the

@@ -24,13 +24,13 @@ name="rusty-engine-symbols-$version-$pair_target.tar.xz"
 packs=(runtime-pack)
 if [[ -d "$symbols/desktop-pack" ]]; then
     packs+=(desktop-pack)
-    # Binaries built without the desktop shell are the same in both packs;
-    # the archive holds one copy and a hard link.
+    # The desktop pack takes every binary but its host from the runtime pack:
+    # the archive holds one copy of their debug information and a hard link.
     while IFS= read -r file; do
-        if cmp -s "$symbols/runtime-pack/$file" "$symbols/desktop-pack/$file"; then
-            ln -f "$symbols/runtime-pack/$file" "$symbols/desktop-pack/$file"
-        fi
-    done < <(cd "$symbols/desktop-pack" && find . -type f)
+        [[ ! -e "$symbols/desktop-pack/$file" ]] || continue
+        install -d "$symbols/desktop-pack/$(dirname "$file")"
+        ln "$symbols/runtime-pack/$file" "$symbols/desktop-pack/$file"
+    done < <(cd "$symbols/runtime-pack" && find . -type f)
 fi
 mkdir "$output"
 tar --mtime="@$(git -C "$script_dir" show -s --format=%ct HEAD)" --owner=0 --group=0 --numeric-owner --sort=name \

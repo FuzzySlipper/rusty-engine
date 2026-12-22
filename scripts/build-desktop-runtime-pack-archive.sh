@@ -3,9 +3,10 @@ set -euo pipefail
 
 # Build the desktop runtime pack for this exact revision and archive it beside
 # the C# release pair: rusty-engine-desktop-pack-<version>-<target>.tar.xz and
-# its .sha256. It is the pair's runtime pack built with the desktop shell and
-# both UI engines (Chromium and Servo; Chromium alone on macOS), so its ABI
-# fingerprint equals the pair's; the default pack stays free of either. Servo's build needs Python 3.
+# its .sha256. It is the runtime pack of --pair, this revision's own, with its
+# host built with the desktop shell and both UI engines (Chromium and Servo;
+# Chromium alone on macOS), so its ABI fingerprint equals the pair's; the
+# default pack stays free of either. Servo's build needs Python 3.
 # `rusty dev` fetches it on the first window-output run of a pinned product
 # (#8860).
 #
@@ -14,9 +15,9 @@ set -euo pipefail
 # is where an installed pair has it. `rusty` fetches it for a product whose
 # window UI is chromium.
 #
-# usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--symbols <directory>] [--dlss <dlss-sdk>]
+# usage: scripts/build-desktop-runtime-pack-archive.sh --pair <pair.tar.gz> --output <new-directory> [--symbols <directory>] [--dlss <dlss-sdk>]
 #
-# --symbols writes the pack's debug information to <directory>/desktop-pack
+# --symbols writes the host's debug information to <directory>/desktop-pack
 # instead of into the pack, for scripts/build-symbols-archive.sh.
 # --dlss builds it with NVIDIA DLSS from that SDK checkout
 # (scripts/build-runtime-pack.sh --dlss).
@@ -24,11 +25,17 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 source "$script_dir/pair-platform.sh"
 
+pair=""
 output=""
 symbols=""
 dlss=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --pair)
+            [[ $# -ge 2 ]] || { echo "--pair needs the pair's archive" >&2; exit 2; }
+            pair=$(realpath "$2")
+            shift 2
+            ;;
         --output)
             [[ $# -ge 2 ]] || { echo "--output needs a directory" >&2; exit 2; }
             output=$2
@@ -45,12 +52,12 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         *)
-            echo "usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--symbols <directory>] [--dlss <dlss-sdk>]" >&2
+            echo "usage: scripts/build-desktop-runtime-pack-archive.sh --pair <pair.tar.gz> --output <new-directory> [--symbols <directory>] [--dlss <dlss-sdk>]" >&2
             exit 2
             ;;
     esac
 done
-[[ -n "$output" ]] || { echo "usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--symbols <directory>] [--dlss <dlss-sdk>]" >&2; exit 2; }
+[[ -n "$pair" && -n "$output" ]] || { echo "usage: scripts/build-desktop-runtime-pack-archive.sh --pair <pair.tar.gz> --output <new-directory> [--symbols <directory>] [--dlss <dlss-sdk>]" >&2; exit 2; }
 [[ "$output" == /* ]] || output="$repo_root/$output"
 [[ -z "$symbols" || "$symbols" == /* ]] || symbols="$repo_root/$symbols"
 
@@ -78,7 +85,10 @@ mkdir -p "$(dirname "$output")"
 stage=$(mktemp -d "$(dirname "$output")/.desktop-pack.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
-"$script_dir/build-runtime-pack.sh" --desktop "${dlss[@]}" ${symbols:+--symbols "$symbols/desktop-pack"} \
+# Another revision's pair has no such directory.
+pair_name="rusty-engine-csharp-pair-$version-$pair_target"
+tar -xzf "$pair" -C "$stage" "$pair_name/runtime-pack"
+"$script_dir/build-runtime-pack.sh" --desktop --runtime-pack "$stage/$pair_name/runtime-pack" "${dlss[@]}" ${symbols:+--symbols "$symbols/desktop-pack"} \
     --chromium "$stage/chromium/desktop-pack" --output "$stage/$name" >/dev/null
 manifest="$stage/$name/runtime-manifest.json"
 if [[ "$(jq -r '.sourceRevision' "$manifest")" != "$revision" ]] || [[ ! -f "$stage/chromium/desktop-pack/lib/cef/$libcef" ]]; then

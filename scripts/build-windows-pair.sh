@@ -49,5 +49,5 @@ verify=$(mktemp -d "$output/.verify.XXXXXX")
 tar -xzf "$output/pair/$pair.tar.gz" -C "$verify"
 "$verify/$pair/verify-pair.sh" --directory "$verify/$pair"
 rm -rf -- "$verify"
-scripts/build-desktop-runtime-pack-archive.sh "${dlss[@]}" --symbols "$output/debug" --output "$output/desktop"
+scripts/build-desktop-runtime-pack-archive.sh --pair "$output/pair/$pair.tar.gz" "${dlss[@]}" --symbols "$output/debug" --output "$output/desktop"
 scripts/build-symbols-archive.sh --symbols "$output/debug" --output "$output/symbols"

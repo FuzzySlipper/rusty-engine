@@ -30,6 +30,7 @@ on:
       - 'scripts/build-csharp-release-info.sh'
       - 'scripts/build-desktop-runtime-pack-archive.sh'
       - 'scripts/build-web-pack-archive.sh'
+      - 'scripts/verify-desktop.sh'
       - 'scripts/test-web-pack.sh'
       - 'scripts/verify-web.sh'
       - 'web/**'
@@ -85,6 +86,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
+          components: clippy
 
       - name: Install .NET SDK
         if: steps.published.outputs.skip != 'true'
@@ -141,10 +143,11 @@ jobs:
         if: steps.published.outputs.skip != 'true'
         run: |
           # A measured release target, CEF and staged desktop pack occupy
-          # about 22 GiB. Leave 25 GiB of headroom after cache restoration
-          # for compilation, linking and both packs' temporary outputs.
+          # about 22 GiB, and the desktop lints and tests about 4 more. Leave
+          # 30 GiB of headroom after cache restoration for compilation,
+          # linking and both packs' temporary outputs.
           available_kib=$(df --output=avail -k / | tail -n 1)
-          if ((available_kib < 25 * 1024 * 1024)); then
+          if ((available_kib < 30 * 1024 * 1024)); then
             sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift
           fi
           df -h /
@@ -183,13 +186,20 @@ jobs:
         env:
           CEF_PATH: ${{ runner.temp }}/cef
         run: |
-          ./scripts/build-desktop-runtime-pack-archive.sh --symbols "$RUNNER_TEMP/debug" --output "$RUNNER_TEMP/desktop"
+          ./scripts/build-desktop-runtime-pack-archive.sh --pair "$RUNNER_TEMP"/pair/*.tar.gz --symbols "$RUNNER_TEMP/debug" --output "$RUNNER_TEMP/desktop"
           pair_abi=$(jq -cS .runtime.abi "$RUNNER_TEMP/pair/pair-manifest.json")
           desktop_abi=$(jq -cS .runtime.abi "$RUNNER_TEMP/desktop/runtime-manifest.json")
           if [[ "$pair_abi" != "$desktop_abi" ]]; then
             echo "the desktop pack's ABI $desktop_abi is not the pair's $pair_abi" >&2
             exit 1
           fi
+
+      # verify.sh builds without the UI engines, which are compiled here.
+      - name: Lint and test the desktop window's UI code
+        if: steps.published.outputs.skip != 'true'
+        env:
+          CEF_PATH: ${{ runner.temp }}/cef
+        run: ./scripts/verify-desktop.sh
 
       - name: Archive both packs' debug information
         if: steps.published.outputs.skip != 'true'
