@@ -7,6 +7,8 @@
 
 mod arguments;
 mod asset;
+mod files;
+mod handover;
 mod host;
 mod pair;
 mod release;
@@ -78,24 +80,16 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode, String> {
     session::prune_quietly();
-    match Arguments::parse(env::args().skip(1))?.command {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    handover::to_pinned_pair(&arguments)?;
+    match Arguments::parse(arguments)?.command {
         CommandName::Help(text) => {
             println!("{text}");
-            Ok(ExitCode::SUCCESS)
-        }
-        CommandName::DevHelp(project) => {
-            if let Some(pair_cli) = pinned_pair_cli(project.as_deref()) {
-                delegate_help_to_pair_cli(&pair_cli)?;
-            }
-            println!("{}", arguments::dev_usage());
             Ok(ExitCode::SUCCESS)
         }
         CommandName::Dev(options) => dev(options).map(|()| ExitCode::SUCCESS),
         CommandName::DevStart(options, arguments) => {
             check_port(&options)?;
-            if let Ok(Some((_, pair))) = pinned_pair_if_installed(&options.project) {
-                hint_newer_pair_cli(&pair);
-            }
             session::start(&options.project, options.instance.as_deref(), &arguments)
         }
         CommandName::DevStop(project, instance) => session::stop(&project, instance.as_deref()),
@@ -134,14 +128,8 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
     use_dotnet_root_for_host();
     let pinned_selection = pinned_selection(&options);
     if options.engine_source.is_none() {
-        let pinned = if options.runtime.is_none() {
-            pinned_pair(&options.project)?
-        } else {
-            pinned_pair_if_installed(&options.project)?
-        };
-        if let Some((pin, pair)) = pinned {
+        if let Some((pin, pair)) = pinned_pair_if_installed(&options.project)? {
             warn_shape(&pin, &absolute(&options.project)?);
-            hint_newer_pair_cli(&pair);
             if options.runtime.is_none() {
                 // Window output switches to the pair's desktop pack once the
                 // staged manifest says so (see `window_runtime`).
@@ -154,7 +142,6 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
                         "runtimePack": runtime,
                     }),
                 );
-                delegate_to_pair_cli(&runtime, &options)?;
                 options.runtime = Some(runtime);
             }
         }
@@ -781,15 +768,14 @@ fn warn_shape(pin: &Pin, project: &Path) {
     }
 }
 
-/// An older `rusty` still runs a newer pair (`rusty dev` hands over to the
-/// pair's own copy), but it refuses options the pair documents, so say how to
-/// refresh it.
+/// An older `rusty` hands `dev` and `build` over to a newer pair's own, but
+/// its other commands are its own, so say how to refresh it.
 fn hint_newer_pair_cli(pair: &InstalledPair) {
     if pair.is_newer_than_this_cli() {
         let this =
             env::current_exe().map_or_else(|_| "rusty".to_owned(), |exe| exe.display().to_string());
         eprintln!(
-            "rusty: {this} is older than Engine pair {}, so options that pair documents may be missing. Refresh it with:\n  {BOOTSTRAP}",
+            "rusty: {this} is older than Engine pair {}. `rusty dev` and `rusty build` run that pair's own rusty, but the other commands may lack what the pair documents. Refresh it with:\n  {BOOTSTRAP}",
             pair.version
         );
     }
@@ -894,9 +880,7 @@ fn window_output(staged: &Path) -> Result<bool, String> {
 }
 
 /// Whether `rusty dev` selects the pinned pair's pack itself: neither
-/// --runtime nor --engine-source was given. Delegation to the pair's own
-/// `rusty` passes no --runtime either, so every --runtime is the caller's
-/// explicit choice.
+/// --runtime nor --engine-source was given.
 fn pinned_selection(options: &DevOptions) -> bool {
     options.runtime.is_none() && options.engine_source.is_none()
 }
@@ -1010,161 +994,6 @@ fn desktop_pair_for(
                 root.display()
             )
         })
-}
-
-/// Runs the pinned pair's own `rusty dev`, whose supervisor protocol and
-/// staging expectations match that pair's host. Returns when this process is
-/// already that command.
-#[cfg(unix)]
-fn delegate_to_pair_cli(runtime: &Path, options: &DevOptions) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
-
-    let pair_cli = runtime.join(format!("bin/rusty{}", env::consts::EXE_SUFFIX));
-    if is_current_exe(&pair_cli) {
-        return Ok(());
-    }
-    let error = Command::new(&pair_cli)
-        .args(delegated_arguments(options))
-        .exec();
-    Err(format!(
-        "RUSTY_DEV_RUNTIME: could not run the pinned pair's `{}`: {error}; run `rusty install` again if the cache was edited",
-        pair_cli.display()
-    ))
-}
-
-/// The pinned pair's own `rusty`, when the product at `project` (or the
-/// current directory) pins an installed pair. Help that cannot find one is
-/// this command's own.
-fn pinned_pair_cli(project: Option<&Path>) -> Option<PathBuf> {
-    let pin = Pin::find(&product_start(project).ok()?).ok()??;
-    let pair = pair::installed(&pin.version).ok()??;
-    Some(
-        pair.runtime_pack()
-            .join(format!("bin/rusty{}", env::consts::EXE_SUFFIX)),
-    )
-}
-
-/// Shows the pinned pair's `rusty dev --help`: that copy runs `rusty dev`, so
-/// an older pair's options, not this command's, are the ones that apply.
-/// Returns when this process is already that command.
-#[cfg(unix)]
-fn delegate_help_to_pair_cli(pair_cli: &Path) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
-
-    if is_current_exe(pair_cli) {
-        return Ok(());
-    }
-    let error = Command::new(pair_cli).args(["dev", "--help"]).exec();
-    Err(format!(
-        "RUSTY_DEV_RUNTIME: could not run the pinned pair's `{}`: {error}; run `rusty install` again if the cache was edited",
-        pair_cli.display()
-    ))
-}
-
-#[cfg(not(unix))]
-fn delegate_help_to_pair_cli(pair_cli: &Path) -> Result<(), String> {
-    if is_current_exe(pair_cli) {
-        return Ok(());
-    }
-    let status = Command::new(pair_cli)
-        .args(["dev", "--help"])
-        .status()
-        .map_err(|error| {
-            format!(
-                "RUSTY_DEV_RUNTIME: could not run the pinned pair's `{}`: {error}; run `rusty install` again if the cache was edited",
-                pair_cli.display()
-            )
-        })?;
-    std::process::exit(status.code().unwrap_or(1));
-}
-
-fn is_current_exe(path: &Path) -> bool {
-    let current = env::current_exe().and_then(fs::canonicalize).ok();
-    current.is_some() && current == fs::canonicalize(path).ok()
-}
-
-/// The pinned pair's own `rusty dev` arguments: the caller's options without
-/// --runtime, so that run resolves the pin itself (a pack's own `rusty` uses
-/// its pack) and still counts as the pinned selection.
-fn delegated_arguments(options: &DevOptions) -> Vec<std::ffi::OsString> {
-    let mut arguments: Vec<std::ffi::OsString> = vec![
-        "dev".into(),
-        "--project".into(),
-        options.project.clone().into(),
-    ];
-    let mut push = |flag: &str, value: std::ffi::OsString| {
-        arguments.push(flag.into());
-        arguments.push(value);
-    };
-    if let Some(bind_host) = &options.bind_host {
-        push("--bind-host", bind_host.into());
-    }
-    if let Some(port) = options.port {
-        push("--port", port.to_string().into());
-    }
-    if let Some(output) = &options.output {
-        push("--output", output.into());
-    }
-    if let Some(audio_output) = &options.audio_output {
-        push("--audio-output", audio_output.into());
-    }
-    if let Some(window_ui) = &options.window_ui {
-        push("--window-ui", window_ui.into());
-    }
-    for switch in &options.cef_switches {
-        push("--cef-switch", switch.into());
-    }
-    for preference in &options.servo_preferences {
-        push("--servo-pref", preference.into());
-    }
-    if let Some(chromium) = &options.chromium {
-        push("--chromium", chromium.clone().into());
-    }
-    if let Some(log) = &options.diagnostics_log {
-        push("--diagnostics-log", log.clone().into());
-    }
-    // The session's identity and lifetime belong to the pair's own session.
-    if let Some(instance) = &options.instance {
-        push("--instance", instance.into());
-    }
-    if let Some(label) = &options.label {
-        push("--label", label.into());
-    }
-    if let Some(minutes) = options.idle_timeout {
-        push("--idle-timeout", minutes.to_string().into());
-    }
-    for (enabled, flag) in [
-        (options.live_debug, "--live-debug"),
-        (options.headless, "--headless"),
-        (options.session, "--session"),
-        (options.keep, "--keep"),
-        (options.allow_ephemeral_port, "--allow-ephemeral-port"),
-    ] {
-        if enabled {
-            arguments.push(flag.into());
-        }
-    }
-    arguments
-}
-
-/// Windows has no exec: run the pinned pair's `rusty dev` in this console,
-/// which delivers Ctrl+C to both, and exit with its code.
-#[cfg(not(unix))]
-fn delegate_to_pair_cli(runtime: &Path, options: &DevOptions) -> Result<(), String> {
-    let pair_cli = runtime.join(format!("bin/rusty{}", env::consts::EXE_SUFFIX));
-    if is_current_exe(&pair_cli) {
-        return Ok(());
-    }
-    let status = Command::new(&pair_cli)
-        .args(delegated_arguments(options))
-        .status()
-        .map_err(|error| {
-            format!(
-                "RUSTY_DEV_RUNTIME: could not run the pinned pair's `{}`: {error}; run `rusty install` again if the cache was edited",
-                pair_cli.display()
-            )
-        })?;
-    std::process::exit(status.code().unwrap_or(1));
 }
 
 fn build(options: &BuildOptions) -> Result<ExitCode, String> {
@@ -1291,9 +1120,7 @@ fn build(options: &BuildOptions) -> Result<ExitCode, String> {
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
                     .map(PathBuf::from)
-                    .ok_or_else(|| {
-                        format!("RUSTY_BUILD_WEB: property {name} produced no value; the pinned SDK predates --web")
-                    })
+                    .ok_or_else(|| format!("RUSTY_BUILD_WEB: property {name} produced no value"))
             };
             web::assemble(
                 &web::Inputs {
@@ -2180,7 +2007,7 @@ mod tests {
     }
 
     #[test]
-    fn every_runtime_argument_is_explicit_and_delegation_passes_none() {
+    fn a_runtime_or_source_argument_is_not_the_pinned_selection() {
         assert!(pinned_selection(&dev_options(&[])));
         for explicit in [
             &[
@@ -2191,53 +2018,6 @@ mod tests {
         ] {
             assert!(!pinned_selection(&dev_options(explicit)), "{explicit:?}");
         }
-        let delegated = delegated_arguments(&dev_options(&[
-            "--output",
-            "window",
-            "--live-debug",
-            "--cef-switch",
-            "remote-debugging-port=9333",
-            "--window-ui",
-            "servo",
-            "--servo-pref",
-            "dom_webgl2_enabled=false",
-            "--instance",
-            "playtest-2",
-            "--label",
-            "crew-playtest:abc",
-            "--keep",
-            "--idle-timeout",
-            "45",
-            "--port",
-            "40000",
-            "--allow-ephemeral-port",
-        ]));
-        assert!(!delegated.iter().any(|argument| argument == "--runtime"));
-        let delegated = Arguments::parse(
-            delegated
-                .iter()
-                .map(|argument| argument.to_str().unwrap().to_owned()),
-        )
-        .expect("the pair's rusty accepts the delegated arguments");
-        let CommandName::Dev(delegated) = delegated.command else {
-            panic!("dev command");
-        };
-        assert!(
-            pinned_selection(&delegated),
-            "the delegated run is the pinned selection"
-        );
-        assert_eq!(delegated.output.as_deref(), Some("window"));
-        assert!(delegated.live_debug);
-        assert_eq!(delegated.cef_switches, ["remote-debugging-port=9333"]);
-        assert_eq!(delegated.window_ui.as_deref(), Some("servo"));
-        assert_eq!(delegated.servo_preferences, ["dom_webgl2_enabled=false"]);
-        // Session options survive delegation, so the pair's session has them.
-        assert_eq!(delegated.instance.as_deref(), Some("playtest-2"));
-        assert_eq!(delegated.label.as_deref(), Some("crew-playtest:abc"));
-        assert!(delegated.keep);
-        assert_eq!(delegated.idle_timeout, Some(45));
-        assert_eq!(delegated.port, Some(40000));
-        assert!(delegated.allow_ephemeral_port);
     }
 
     #[test]

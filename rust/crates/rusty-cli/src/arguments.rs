@@ -1,6 +1,10 @@
 //! The command line: what `rusty` accepts and its help.
 
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use crate::{pair, BOOTSTRAP, DEFAULT_IDLE_MINUTES};
 
@@ -12,11 +16,9 @@ pub struct Arguments {
 #[derive(Debug)]
 pub enum CommandName {
     Help(String),
-    /// `rusty dev --help`, with the `--project` it names, if any.
-    DevHelp(Option<PathBuf>),
     Dev(DevOptions),
     /// `rusty dev start`: the options, checked, and the arguments that name them.
-    DevStart(DevOptions, Vec<std::ffi::OsString>),
+    DevStart(DevOptions, Vec<OsString>),
     /// `rusty dev stop --project <p> [--instance <name>]`.
     DevStop(PathBuf, Option<String>),
     /// `rusty dev stop <id|port>`: a session in the machine registry.
@@ -145,31 +147,13 @@ impl Arguments {
         let command = match command.as_str() {
             "help" | "--help" | "-h" => return Ok(Self::help(usage())),
             "dev" => match help(dev_usage) {
-                Some(_) => CommandName::DevHelp(
-                    rest.iter()
-                        .position(|value| value == "--project")
-                        .and_then(|index| rest.get(index + 1))
-                        .map(PathBuf::from)
-                        .or_else(|| configured_project().ok().flatten()),
-                ),
+                Some(help) => return Ok(help),
                 None => match rest.first().map(String::as_str) {
                     Some("start") => {
-                        let mut arguments: Vec<String> = rest[1..].to_vec();
-                        let options = parse_dev(arguments.clone())?;
+                        let options = parse_dev(rest[1..].to_vec())?;
                         // The session runs the project chosen here.
-                        if !arguments.iter().any(|value| value == "--project") {
-                            arguments.splice(
-                                0..0,
-                                [
-                                    "--project".to_owned(),
-                                    options.project.display().to_string(),
-                                ],
-                            );
-                        }
-                        CommandName::DevStart(
-                            options,
-                            arguments.into_iter().map(Into::into).collect(),
-                        )
+                        let arguments = naming_project(&rest[1..], Some(&options.project));
+                        CommandName::DevStart(options, arguments)
                     }
                     Some("stop") => match &rest[1..] {
                         [target] if !target.starts_with('-') => {
@@ -463,7 +447,25 @@ fn selected_project(project: Option<PathBuf>, command: &str) -> Result<PathBuf, 
     })
 }
 
-fn configured_project() -> Result<Option<PathBuf>, String> {
+/// The value `flag` has in options not parsed yet.
+pub fn given_value<'a>(options: &'a [String], flag: &str) -> Option<&'a String> {
+    let at = options.iter().position(|value| value == flag)?;
+    options.get(at + 1)
+}
+
+/// The options as given, naming `project` when they name none: the `rusty`
+/// that gets them need not look for the repository's default.
+pub fn naming_project(options: &[String], project: Option<&Path>) -> Vec<OsString> {
+    let named = options.iter().any(|value| value == "--project");
+    project
+        .filter(|_| !named)
+        .into_iter()
+        .flat_map(|project| [OsString::from("--project"), project.into()])
+        .chain(options.iter().map(OsString::from))
+        .collect()
+}
+
+pub fn configured_project() -> Result<Option<PathBuf>, String> {
     let directory =
         env::current_dir().map_err(|error| format!("RUSTY_PATH: no current directory: {error}"))?;
     pair::default_project(&directory)
@@ -850,8 +852,9 @@ restage or clean may delete or invalidate, and nothing migrates it. Copy a save 
 to a place the product owns and load it from there.
 
 The runtime is the pair pinned in the product's Directory.Build.props, installed by `rusty install`.
-`rusty dev` runs that pair's own copy of this command, so the supervisor always matches its host;
-in a pinned product, `rusty dev --help` shows that copy's help, whose options are the ones that apply.
+In a pinned product that pair's own `rusty` runs `rusty dev`, `rusty dev start` and `rusty build`
+with the arguments as given, so its supervisor matches its host; `--help` there shows that copy's
+help, whose options are the ones that apply.
 A product whose project sets RustyEngineProductRenderOutput=window (or a run with --output window)
 opens in a native window; the first such run downloads the pair's desktop runtime pack (Chromium's
 runtime for the UI) into the cache beside the pair.
@@ -896,6 +899,8 @@ Restores against the pinned SDK in the shared cache, builds, and stages the Core
 (the SDK target StageRustyEngineCoreClrProduct). --aot runs VerifyRustyEngineAot, which also
 publishes the NativeAOT product. Compiler output and dotnet's exit code are passed through.
 Without --project, it builds the repository's <RustyEngineProject> default, as `rusty dev` does.
+In a pinned product the pair's own `rusty` does all of this with the arguments as given, unless
+--runtime or --engine-source chooses something else; `rusty build --help` there shows its help.
 
 --pack then writes the staged Product as a release: <release-dir>/product.rpak holds product.json,
 the UI and the content; the CoreCLR assemblies or NativeAOT module are copied loose beside it.
@@ -1208,30 +1213,5 @@ mod tests {
         ])
         .expect_err("ambiguous runtime source is rejected");
         assert!(error.contains("mutually exclusive"));
-    }
-
-    #[test]
-    fn dev_help_carries_the_project_whose_pin_answers_it() {
-        let help = |arguments: &[&str]| match Arguments::parse(
-            arguments.iter().map(|value| (*value).to_owned()),
-        )
-        .expect("help parses")
-        .command
-        {
-            CommandName::DevHelp(project) => project,
-            _ => panic!("dev --help is dev help"),
-        };
-        assert_eq!(help(&["dev", "--help"]), None);
-        assert_eq!(
-            help(&[
-                "dev",
-                "--project",
-                "src/P.csproj",
-                "--output",
-                "window",
-                "-h"
-            ]),
-            Some(PathBuf::from("src/P.csproj"))
-        );
     }
 }

@@ -86,8 +86,10 @@ and prints `{id, url, port, pid, runtimeInstanceId, persistenceRoot, log}` as
 JSON, or exits nonzero with the log's tail. `rusty dev stop` disposes the
 product as Ctrl+C would, and `rusty dev status` reports the
 session. Both find it through `.runtime/dev/`, which has one directory per
-project path in the repository and holds its log. `start` needs a pinned pair
-that has it.
+project path in the repository and holds its log. In a pinned product the
+pair's own `rusty` runs `rusty dev`, `rusty dev start` and `rusty build`
+([distribution](csharp-distribution.md)), so an option needs a pair that has
+it.
 
 #### Dev sessions on a shared machine
 
@@ -204,7 +206,7 @@ stay in the checkout and edits from either machine reload as usual. A plain
 `dotnet build` there needs `--artifacts-path` with that directory. A UI build
 command writes its output where the product points `RustyEngineProductUiRoot`;
 pointing it under `$(BaseIntermediateOutputPath)` keeps that output per machine
-too. `rusty dev` runs the pinned pair's own CLI, so the pair must have this.
+too. The pinned pair's own CLI runs the product, so the pair must have this.
 
 The share and the product's packages must also serve both machines:
 

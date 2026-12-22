@@ -39,10 +39,10 @@ own `PATH` may not include `~/.local/bin`; launch configurations use
 `PATH="$HOME/.local/bin:$PATH" exec rusty dev --project …`.
 
 A pair's `rusty` is newer than the one on `PATH` once `rusty update` moves the
-pin past it. The older command still installs and runs the pair (`rusty dev`
-hands over to the pair's own copy), but refuses options the pair documents;
-`rusty update`, `install`, `status` and `dev` say so and print the bootstrap
-command above to refresh it.
+pin past it. The older command still installs the pair and hands `rusty dev`
+and `rusty build` over to the pair's own copy (below); its other commands are
+its own, so `rusty update`, `install` and `status` print the bootstrap command
+above to refresh it.
 
 A product pins exactly one pair with one element in its `Directory.Build.props`.
 The same file declares that pair's feed in the shared cache, and every project
@@ -89,9 +89,15 @@ rusty update
   `.sha256` beside it.
 - Every restore, `rusty build` and plain `dotnet build`/`test`/`run` alike,
   resolves exactly the pin from the cached pair's `sdk-feed`; an uninstalled pin
-  fails with "run `rusty install`". `rusty dev` runs the
-  pinned pair's own `runtime-pack/bin/rusty`, whose supervisor matches its
-  host, and sets `DOTNET_ROOT` from `dotnet` on `PATH` when it is unset.
+  fails with "run `rusty install`".
+- `rusty dev`, `rusty dev start` and `rusty build` are run by the pinned
+  pair's own `runtime-pack/bin/rusty`, whichever `rusty` is on `PATH`: its
+  supervisor matches its host, and its release and page assembly match its
+  SDK and packs. It gets the arguments as given, and `--help` there is its
+  own. An option an older pair does not have is refused by that pair's
+  `rusty`, under a line naming the pair. `--runtime` and
+  `--engine-source` keep the command with the `rusty` that was called.
+- `rusty dev` sets `DOTNET_ROOT` from `dotnet` on `PATH` when it is unset.
   When the staged manifest's `renderer.output` is `window`
   (`RustyEngineProductRenderOutput`, or `rusty dev --output window`), the
   first run downloads the pair's desktop pack into `pairs/<version>/desktop-pack` and checks its SHA-256 and

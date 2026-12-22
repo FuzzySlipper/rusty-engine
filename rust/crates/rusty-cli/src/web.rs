@@ -18,6 +18,8 @@ use product_host::{
 };
 use serde_json::Value;
 
+use crate::files::{copy_file, copy_tree, io};
+
 /// What the page folder is built from.
 pub struct Inputs<'a> {
     pub staged: &'a Path,
@@ -190,34 +192,6 @@ fn commit(directory: &Path, wrote: &[PathBuf]) -> Option<String> {
     status.extend(excluded.iter().map(String::as_str));
     let dirty = !git(&status)?.is_empty();
     Some(if dirty { format!("{head}-dirty") } else { head })
-}
-
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    fs::create_dir_all(to).map_err(|error| io(to, error))?;
-    for entry in fs::read_dir(from).map_err(|error| io(from, error))? {
-        let entry = entry.map_err(|error| io(from, error))?;
-        let (source, target) = (entry.path(), to.join(entry.file_name()));
-        if source.is_dir() {
-            copy_tree(&source, &target)?;
-        } else {
-            copy_file(&source, &target)?;
-        }
-    }
-    Ok(())
-}
-
-fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
-    fs::copy(from, to).map(drop).map_err(|error| {
-        format!(
-            "RUSTY_BUILD_WEB: could not copy `{}` to `{}`: {error}",
-            from.display(),
-            to.display()
-        )
-    })
-}
-
-fn io(path: &Path, error: std::io::Error) -> String {
-    format!("RUSTY_BUILD_WEB: `{}`: {error}", path.display())
 }
 
 #[cfg(test)]

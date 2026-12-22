@@ -597,40 +597,78 @@ pub fn install_chromium(pair: &InstalledPair) -> Result<bool, String> {
 }
 
 fn install_chromium_from(pair: &InstalledPair, releases: &str) -> Result<bool, String> {
-    let chromium = pair.desktop_pack().join(CHROMIUM_DIRECTORY);
-    if chromium.is_dir() {
-        return Ok(false);
-    }
-    let name = chromium_archive_name(&pair.version);
-    let url = format!("{releases}/download/csharp-sdk-v{}/{name}", pair.version);
-    let incoming = IncomingDirectory::create(&pair.root, "chromium")?;
-    eprintln!(
-        "rusty: downloading Chromium's runtime for Engine pair {}",
-        pair.version
-    );
-    let missing = |error: String| {
+    let pack = Pack {
+        name: "Chromium's runtime",
+        archive: chromium_archive_name(&pair.version),
+        // The archive holds the files where an installed pair has them.
+        archived: Path::new("desktop-pack").join(CHROMIUM_DIRECTORY),
+        installed: pair.desktop_pack().join(CHROMIUM_DIRECTORY),
+        marker: "",
+        unpublished: |pair, _, url| format!("pair {} has none at {url}", pair.version),
+    };
+    pack.install(pair, releases, |_| Ok(())).map_err(|error| {
         format!(
             "RUSTY_CHROMIUM_MISSING: Chromium draws this product's window UI, and its runtime could not be fetched: {error}"
         )
-    };
-    let archive = download_archive(&url, &name, &incoming.path)
-        .map_err(&missing)?
-        .ok_or_else(|| missing(format!("pair {} has none at {url}", pair.version)))?;
-    extract_xz(&archive, &incoming.path).map_err(&missing)?;
-    // The archive holds the files where an installed pair has them.
-    let extracted = incoming.path.join("desktop-pack").join(CHROMIUM_DIRECTORY);
-    fs::create_dir_all(chromium.parent().expect("lib/cef has a parent"))
-        .and_then(|()| fs::rename(&extracted, &chromium))
-        .or_else(|error| {
-            // Another install of the same files finished first.
-            chromium.is_dir().then_some(()).ok_or_else(|| {
-                format!(
-                    "RUSTY_CACHE: could not move Chromium's runtime into `{}`: {error}",
-                    chromium.display()
-                )
-            })
-        })?;
-    Ok(true)
+    })
+}
+
+/// A part of a pair published in an archive beside it and installed into the
+/// pair when a product first needs it.
+struct Pack {
+    /// What messages call it.
+    name: &'static str,
+    archive: String,
+    /// The directory in the archive that is installed, and where.
+    archived: PathBuf,
+    installed: PathBuf,
+    /// What an installed one has, within `installed`.
+    marker: &'static str,
+    /// The error for a release without the archive, given its name and URL.
+    unpublished: fn(&InstalledPair, &str, &str) -> String,
+}
+
+impl Pack {
+    /// Whether it was downloaded; false when it is already installed.
+    /// `check` may refuse the extracted directory before it is installed.
+    fn install(
+        &self,
+        pair: &InstalledPair,
+        releases: &str,
+        check: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let present = || self.installed.join(self.marker).exists();
+        if present() {
+            return Ok(false);
+        }
+        let url = format!(
+            "{releases}/download/csharp-sdk-v{}/{}",
+            pair.version, self.archive
+        );
+        let incoming = IncomingDirectory::create(&pair.root, "pack")?;
+        eprintln!(
+            "rusty: downloading {} for Engine pair {}",
+            self.name, pair.version
+        );
+        let archive = download_archive(&url, &self.archive, &incoming.path)?
+            .ok_or_else(|| (self.unpublished)(pair, &self.archive, &url))?;
+        extract_xz(&archive, &incoming.path)?;
+        let extracted = incoming.path.join(&self.archived);
+        check(&extracted)?;
+        fs::create_dir_all(self.installed.parent().unwrap_or(&pair.root))
+            .and_then(|()| fs::rename(&extracted, &self.installed))
+            .or_else(|error| {
+                // Another install of the same files finished first.
+                present().then_some(()).ok_or_else(|| {
+                    format!(
+                        "RUSTY_CACHE: could not move {} into `{}`: {error}",
+                        self.name,
+                        self.installed.display()
+                    )
+                })
+            })?;
+        Ok(true)
+    }
 }
 
 /// Downloads a release archive and its `.sha256` into `directory` and checks
@@ -660,7 +698,7 @@ fn extract_xz(archive: &Path, directory: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "tar could not extract `{}` ({status}); tar needs xz",
+            "RUSTY_PACK_ARCHIVE: tar could not extract `{}` ({status}); tar needs xz",
             archive.file_name().unwrap_or_default().to_string_lossy()
         ))
     }
@@ -677,58 +715,46 @@ fn install_desktop_pack_from(
     pair: &InstalledPair,
     releases: &str,
 ) -> Result<(PathBuf, bool), String> {
-    let pack = pair.desktop_pack();
-    if pack.join("runtime-manifest.json").is_file() {
-        return Ok((pack, false));
-    }
-    let name = desktop_archive_name(&pair.version);
-    let url = format!("{releases}/download/csharp-sdk-v{}/{name}", pair.version);
-    let download = IncomingDirectory::create(&pair.root, "desktop-download")?;
-    eprintln!(
-        "rusty: downloading the desktop runtime pack for Engine pair {}",
-        pair.version
-    );
-    let archive = download_archive(&url, &name, &download.path)?.ok_or_else(|| {
-        if TARGET.starts_with("osx-") {
-            format!(
-                "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no {TARGET} desktop runtime pack: its macOS build, which runs after publication, has not finished or failed, or the pair predates macOS desktop packs. Try again later, or use a pair whose release has {name}.",
-                pair.version
-            )
-        } else {
-            format!(
-                "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no desktop runtime pack at {url}. Pairs published before the desktop pack have none; move to a newer pair with `rusty update`.",
-                pair.version
-            )
-        }
-    })?;
-    let incoming = IncomingDirectory::create(&pair.root, "desktop-extract")?;
-    extract_xz(&archive, &incoming.path)
-        .map_err(|error| format!("RUSTY_DESKTOP_ARCHIVE: {error}"))?;
-    let extracted = incoming.path.join(name.trim_end_matches(".tar.xz"));
-    let abi = |pack: &Path| -> Result<Value, String> {
-        let path = pack.join("runtime-manifest.json");
-        let manifest: Value = fs::read(&path)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
-            .map_err(|error| format!("RUSTY_DESKTOP_ARCHIVE: `{}`: {error}", path.display()))?;
-        Ok(manifest["runtime"]["abi"].clone())
+    let archive = desktop_archive_name(&pair.version);
+    let pack = Pack {
+        name: "the desktop runtime pack",
+        archived: archive.trim_end_matches(".tar.xz").into(),
+        archive,
+        installed: pair.desktop_pack(),
+        marker: "runtime-manifest.json",
+        unpublished: |pair, name, url| {
+            if TARGET.starts_with("osx-") {
+                format!(
+                    "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no {TARGET} desktop runtime pack: its macOS build, which runs after publication, has not finished or failed, or the pair predates macOS desktop packs. Try again later, or use a pair whose release has {name}.",
+                    pair.version
+                )
+            } else {
+                format!(
+                    "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no desktop runtime pack at {url}. Pairs published before the desktop pack have none; move to a newer pair with `rusty update`.",
+                    pair.version
+                )
+            }
+        },
     };
-    if abi(&extracted)? != abi(&pair.runtime_pack())? {
-        return Err(format!(
-            "RUSTY_DESKTOP_IDENTITY: the desktop pack `{name}` does not have pair {}'s ABI; replace it with the unmodified release archive",
-            pair.version
-        ));
-    }
-    if let Err(error) = fs::rename(&extracted, &pack) {
-        // Another install of the same pack finished first.
-        if !pack.join("runtime-manifest.json").is_file() {
-            return Err(format!(
-                "RUSTY_CACHE: could not move the desktop pack into `{}`: {error}",
-                pack.display()
-            ));
+    let downloaded = pack.install(pair, releases, |extracted| {
+        if runtime_abi(extracted)? == runtime_abi(&pair.runtime_pack())? {
+            return Ok(());
         }
-    }
-    Ok((pack, true))
+        Err(format!(
+            "RUSTY_DESKTOP_IDENTITY: the desktop pack `{}` does not have pair {}'s ABI; replace it with the unmodified release archive",
+            pack.archive, pair.version
+        ))
+    })?;
+    Ok((pack.installed, downloaded))
+}
+
+fn runtime_abi(pack: &Path) -> Result<Value, String> {
+    let path = pack.join("runtime-manifest.json");
+    let manifest: Value = fs::read(&path)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
+        .map_err(|error| format!("RUSTY_PACK_ARCHIVE: `{}`: {error}", path.display()))?;
+    Ok(manifest["runtime"]["abi"].clone())
 }
 
 /// Installs the pair's web pack for `rusty build --web`, or reports the one
@@ -738,36 +764,22 @@ pub fn install_web_pack(pair: &InstalledPair) -> Result<(PathBuf, bool), String>
 }
 
 fn install_web_pack_from(pair: &InstalledPair, releases: &str) -> Result<(PathBuf, bool), String> {
-    let pack = pair.web_pack();
-    if pack.join(WEB_PACK_MANIFEST).is_file() {
-        return Ok((pack, false));
-    }
-    let name = web_archive_name(&pair.version);
-    let url = format!("{releases}/download/csharp-sdk-v{}/{name}", pair.version);
-    let download = IncomingDirectory::create(&pair.root, "web-download")?;
-    eprintln!(
-        "rusty: downloading the web pack for Engine pair {}",
-        pair.version
-    );
-    let archive = download_archive(&url, &name, &download.path)?.ok_or_else(|| {
-        format!(
-            "RUSTY_WEB_NOT_PUBLISHED: pair {} has no web pack at {url}. Pairs published before the web pack have none; move to a newer pair with `rusty update`.",
-            pair.version
-        )
-    })?;
-    let incoming = IncomingDirectory::create(&pair.root, "web-extract")?;
-    extract_xz(&archive, &incoming.path).map_err(|error| format!("RUSTY_WEB_ARCHIVE: {error}"))?;
-    let extracted = incoming.path.join(name.trim_end_matches(".tar.xz"));
-    if let Err(error) = fs::rename(&extracted, &pack) {
-        // Another install of the same pack finished first.
-        if !pack.join(WEB_PACK_MANIFEST).is_file() {
-            return Err(format!(
-                "RUSTY_CACHE: could not move the web pack into `{}`: {error}",
-                pack.display()
-            ));
-        }
-    }
-    Ok((pack, true))
+    let archive = web_archive_name(&pair.version);
+    let pack = Pack {
+        name: "the web pack",
+        archived: archive.trim_end_matches(".tar.xz").into(),
+        archive,
+        installed: pair.web_pack(),
+        marker: WEB_PACK_MANIFEST,
+        unpublished: |pair, _, url| {
+            format!(
+                "RUSTY_WEB_NOT_PUBLISHED: pair {} has no web pack at {url}. Pairs published before the web pack have none; move to a newer pair with `rusty update`.",
+                pair.version
+            )
+        },
+    };
+    let downloaded = pack.install(pair, releases, |_| Ok(()))?;
+    Ok((pack.installed, downloaded))
 }
 
 /// What an installed web pack has at its root (`scripts/build-web-pack-archive.sh`).
