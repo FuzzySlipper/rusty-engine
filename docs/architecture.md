@@ -122,11 +122,12 @@ Add runtime verification only for a concrete identified requirement.
    input events into C# values and forwards `ProductUpdate` to the product.
 4. The product uses named services to read or publish facts. Disposable C#
    handles own retained native resources. Every transient result is borrowed:
-   a `Native*Result` with pointer/`_len` collections, and the diagnostics of a
-   refused call's `NativeOperationErrorReceipt`, point into bridge storage that
-   stays valid until the next call on the same service context. The generated
-   wrapper copies them before returning or throwing; there is no result handle
-   or destroy call.
+   a `Native*Result` with pointer/`_len` collections points into bridge storage
+   that stays valid until the next call on the same service context. The
+   diagnostics of a refused call's `NativeOperationErrorReceipt` lie in one
+   receipt per thread that every service shares, so a native caller copies them
+   before its next call on any service. The generated wrapper copies both
+   before returning or throwing; there is no result handle or destroy call.
    A request's text and any stream whose C# layout differs from the native one
    are written into memory the calling thread keeps and the next call reuses;
    the rest are pinned where the product holds them. A call therefore allocates

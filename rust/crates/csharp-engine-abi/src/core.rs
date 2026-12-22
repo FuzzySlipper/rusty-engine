@@ -69,8 +69,9 @@ pub struct NativeEngineDiagnostic {
 }
 
 /// The trailing out receipt of a refused operation. `diagnostics` points into
-/// the service bridge's storage and stays valid until the next call on the
-/// same service context; the generated caller copies it before throwing.
+/// one receipt the calling thread keeps for every service, and stays valid
+/// until the next refusal of any service on that thread: copy it before
+/// another service call, as the generated caller does before throwing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeOperationErrorReceipt {

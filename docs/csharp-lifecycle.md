@@ -1706,8 +1706,9 @@ values, and disposable handles:
 
 - Returned values and exception diagnostics are managed copies; keep them as
   long as needed. The native results they were copied from are valid only
-  until the next call on the same service, and the generated wrapper copies
-  them before returning.
+  until the next call on the same service, and a refusal's diagnostics only
+  until the next call on any service from that thread; the generated wrapper
+  copies them before returning.
 - `ProductUpdate.Input` is a span valid for that `Update` call only.
 - Do not retain request spans, native pointers, or callback data beyond
   their call.
