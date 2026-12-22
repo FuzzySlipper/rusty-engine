@@ -32,6 +32,7 @@
     <Compile Include="$(RustyEngineGeneratedBindingsDir)/EngineValues.g.cs" Visible="false" />
     <Compile Include="$(RustyEngineGeneratedInputsDir)/Interop.g.cs" Visible="false" />
     <Compile Include="$(RustyEngineGeneratedInputsDir)/EngineServiceImplementations.g.cs" Visible="false" />
+    <Compile Include="$(RustyEngineGeneratedInputsDir)/EngineFake.g.cs" Visible="false" />
     <Compile Include="$(RustyEngineGeneratedInputsDir)/AbiIdentity.g.cs" Visible="false" />
     <None Include="PACKAGE_README.md" Pack="true" PackagePath="PACKAGE_README.md" />
     <None Include="$(RustyEngineProductGeneratorPath)" Pack="true" PackagePath="buildTransitive/analyzers" Visible="false" />

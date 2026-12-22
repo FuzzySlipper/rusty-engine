@@ -88,7 +88,7 @@ public static class HeldTimelines
     /// the Engine eases the timeline, and back to <paramref name="idle"/> by the end of recovery on
     /// <paramref name="settleEase"/>; idle once the action is over.
     /// </summary>
-    public static HandKeying Keyed(IEngineContext engine, IReadOnlyList<MotionKey> keys, PhaseTiming timing, float time,
+    public static HandKeying Keyed(ITweenService tween, IReadOnlyList<MotionKey> keys, PhaseTiming timing, float time,
         Func<MotionKey, HandKeying> read, HandKeying idle, TweenEasingKind settleEase)
     {
         HandKeying from = idle;
@@ -98,7 +98,7 @@ public static class HeldTimelines
         {
             if (time <= at)
             {
-                float t = at - start <= 0 ? 1 : engine.Tween.Evaluate(curve, Math.Clamp((time - start) / (at - start), 0, 1));
+                float t = at - start <= 0 ? 1 : tween.Evaluate(curve, Math.Clamp((time - start) / (at - start), 0, 1));
                 return new(from.Closure + (to.Closure - from.Closure) * t, Vector3.Lerp(from.Lean, to.Lean, t), Vector3.Lerp(from.Elbow, to.Elbow, t));
             }
             (from, start) = (to, at);

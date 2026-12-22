@@ -17,7 +17,7 @@ VegetationField field = engine.Vegetation.Create(new VegetationFieldCreateReques
     default, TileSize: 32, TileCells: 16, VegetationFocus.Following(camera)));
 engine.Vegetation.SetLayer(new VegetationLayerRequest(field, Layer: 1, grassLook, grassMaterial,
     Density: 2.5f, Reach: 256) with { Grounds = VegetationLayerRequest.Ground(0), Seed = 100 });
-var streamer = new VegetationStreamer(engine, field, new MyGround(), beforeCommit: MaskEdits);
+var streamer = new VegetationStreamer(engine.Vegetation, field, new MyGround(), beforeCommit: MaskEdits);
 // Each update:
 streamer.Update();
 ```

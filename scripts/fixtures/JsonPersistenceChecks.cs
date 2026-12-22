@@ -15,7 +15,7 @@ internal static class JsonPersistenceChecks
         var expected = new SavedJourney("North", [new SavedStop("Harbor", true), new SavedStop("Hill", false)],
             new Dictionary<string, int> { ["rations"] = 6, ["rope"] = 2 });
         ulong revision;
-        using (var first = new ProductStateStore<SavedJourney>(engine, scope, codec))
+        using (var first = new ProductStateStore<SavedJourney>(engine.Persistence, scope, codec))
         {
             if (first.Load("absent").Present) throw new InvalidOperationException("Missing save was present.");
             revision = first.Save("journey", expected).Revision;
@@ -27,7 +27,7 @@ internal static class JsonPersistenceChecks
             if (deleted.Outcome != PersistenceDeleteOutcome.Deleted || deleted.Revision != disposableRevision)
                 throw new InvalidOperationException("Deletion did not report the removed revision.");
         }
-        using (var reopened = new ProductStateStore<SavedJourney>(engine, scope, codec))
+        using (var reopened = new ProductStateStore<SavedJourney>(engine.Persistence, scope, codec))
         {
             if (reopened.Load("discarded").Present || reopened.Delete("discarded").Outcome != PersistenceDeleteOutcome.Missing)
                 throw new InvalidOperationException("Deletion did not survive reopening.");
@@ -50,7 +50,7 @@ internal static class JsonPersistenceChecks
             catch (JsonException) { }
         }
         // test-csharp-release-pair.sh seeds these files; each refusal leaves them unchanged.
-        using var refusals = new ProductStateStore<SavedJourney>(engine, "storage-refusals", codec);
+        using var refusals = new ProductStateStore<SavedJourney>(engine.Persistence, "storage-refusals", codec);
         ExpectRefusal(() => refusals.Load("retired"), PersistenceStorageFailure.MalformedContainer);
         ExpectRefusal(() => refusals.Save("retired", expected), PersistenceStorageFailure.MalformedContainer);
         ExpectRefusal(() => refusals.Delete("retired"), PersistenceStorageFailure.MalformedContainer);

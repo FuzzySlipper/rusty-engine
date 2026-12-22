@@ -30,6 +30,7 @@ outputs=(
     "$values"
     "$inputs_dir/Interop.g.cs"
     "$inputs_dir/EngineServiceImplementations.g.cs"
+    "$inputs_dir/EngineFake.g.cs"
     "$inputs_dir/AbiIdentity.g.cs"
     "$identity_rust"
 )

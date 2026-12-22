@@ -17,6 +17,7 @@ WriteIfChanged(args[1], Emit.Contracts(model));
 WriteIfChanged(args[2], Emit.Values(model));
 WriteIfChanged(Path.Combine(args[3], "Interop.g.cs"), Emit.Interop(model));
 WriteIfChanged(Path.Combine(args[3], "EngineServiceImplementations.g.cs"), Emit.Implementations(model));
+WriteIfChanged(Path.Combine(args[3], "EngineFake.g.cs"), Emit.Fake(model));
 AbiIdentity identity = AbiIdentity.From(model);
 WriteIfChanged(Path.Combine(args[3], "AbiIdentity.g.cs"), Emit.AbiIdentity(identity));
 WriteIfChanged(args[5], Emit.RustAbiIdentity(identity));
@@ -36,7 +37,8 @@ internal sealed record Struct(string Name, IReadOnlyList<Field> Fields, long Siz
 internal sealed record EnumMember(string Name, long Value, string? Doc = null);
 internal sealed record Enum(string Name, IReadOnlyList<EnumMember> Members, string UnderlyingType, string? Doc = null);
 internal sealed record Callback(string Name, string ReturnType, IReadOnlyList<string> Parameters);
-internal sealed record Service(string Name, IReadOnlyList<(string Name, string Callback)> Operations);
+// Field is the service's table in NativeEngineApi.
+internal sealed record Service(string Name, string Field, IReadOnlyList<(string Name, string Callback)> Operations);
 internal sealed record DestroyOperation(Service Owner, string Name);
 internal sealed record AbiIdentity(byte[] Hash)
 {
@@ -105,7 +107,7 @@ internal sealed class BindingModel
                 Validate(table, operation.Name, callback, structs, enums);
                 return (operation.Name, callback.Name);
             }).ToArray();
-            return new Service(table["Native".Length..^"Api".Length], operations);
+            return new Service(table["Native".Length..^"Api".Length], field.Name, operations);
         }).ToArray();
         return new BindingModel { Structs = structs, Enums = enums, Callbacks = callbacks, Services = services };
     }
@@ -680,6 +682,47 @@ internal static class Emit
             }
             output.AppendLine("}").AppendLine();
         }
+        output.AppendLine("internal sealed class EngineContext : IEngineContext").AppendLine("{");
+        output.AppendLine("    internal EngineContext(NativeEngineApi native)").AppendLine("    {");
+        foreach (Service service in model.Services)
+        {
+            string tables = string.Join(", ", ForeignNativeTableOwners(model, service).Prepend(service).Select(owner => $"native.{RawIdentifier(owner.Field)}"));
+            output.AppendLine($"        {SafeServiceName(service.Name)} = new {service.Name}ServiceImplementation({tables});");
+        }
+        output.AppendLine("    }").AppendLine();
+        foreach (Service service in model.Services) output.AppendLine($"    public I{SafeServiceName(service.Name)}Service {SafeServiceName(service.Name)} {{ get; }}");
+        output.AppendLine("}");
+        return output.ToString();
+    }
+
+    /// <summary>The base a test's hand-written service is built on, so it states only the calls it answers.</summary>
+    public static string Fake(BindingModel model)
+    {
+        StringBuilder output = Header("service fake base");
+        output.AppendLine("namespace Rusty.Engine.Testing;").AppendLine();
+        output.AppendLine("/// <summary>");
+        output.AppendLine("/// Every Engine service, each call refusing with <see cref=\"NotSupportedException\"/>, and a context whose");
+        output.AppendLine("/// services are this same object. A test's own service derives from it, names the interface it answers again");
+        output.AppendLine("/// and declares only the calls it expects; a service call added to the Engine changes nothing in it:");
+        output.AppendLine("/// <code>sealed class FixedRolls : EngineFake, IRandomService { public RngValue NextU64(Rng rng) => new(4); }</code>");
+        output.AppendLine("/// Prefer <see cref=\"EngineTestHost\"/>, which answers with the Engine's own services.");
+        output.AppendLine("/// </summary>");
+        output.AppendLine($"public abstract class EngineFake : IEngineContext, {string.Join(", ", model.Services.Select(service => $"I{SafeServiceName(service.Name)}Service"))}").AppendLine("{");
+        foreach (Service service in model.Services) output.AppendLine($"    I{SafeServiceName(service.Name)}Service IEngineContext.{SafeServiceName(service.Name)} => this;");
+        foreach (Service service in model.Services)
+        {
+            string safe = SafeServiceName(service.Name);
+            output.AppendLine();
+            foreach ((string name, string callbackName) in service.Operations)
+            {
+                Callback callback = model.Callbacks[callbackName];
+                if (IsDestroy(callback)) continue;
+                output.AppendLine($"    {SafeReturn(model, callback)} I{safe}Service.{Pascal(name)}({SafeParameters(model, callback)}) => throw Unanswered(\"{safe}.{Pascal(name)}\");");
+            }
+        }
+        output.AppendLine();
+        output.AppendLine("    private NotSupportedException Unanswered(string call) => new($\"{GetType().Name} does not answer {call}.\");");
+        output.AppendLine("}");
         return output.ToString();
     }
 

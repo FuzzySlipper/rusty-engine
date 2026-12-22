@@ -17,7 +17,7 @@ using System.Text.Json.Serialization;
 /// </remarks>
 internal static class MechanicsPersistenceExercise
 {
-    public static void Run()
+    public static void Run(IPersistenceService persistence)
     {
         ExerciseSharedRestore();
         // Live source session: one stat with a modifier, one track over it, one effect,
@@ -115,9 +115,8 @@ internal static class MechanicsPersistenceExercise
                     .Select(limit => new CapacityLimitCapture(limit.Metric.Value, limit.Maximum))
                     .ToList()));
 
-        var persistence = new InMemoryPersistenceService();
         using var store = new ProductStateStore<MechanicsSave>(
-            new PersistenceEngineContext(persistence), "mechanics-example",
+            persistence, "mechanics-example",
             new JsonProductStateCodec<MechanicsSave>(MechanicsPersistenceJsonContext.Default.MechanicsSave));
         PersistenceSaveReceipt saved = store.Save("session", save);
         Require(saved.Outcome == PersistenceSaveOutcome.Saved,

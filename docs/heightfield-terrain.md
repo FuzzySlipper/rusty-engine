@@ -17,7 +17,7 @@ Heightfield ground = engine.Heightfield.Create(new HeightfieldCreateRequest(
     Materials: new HeightfieldMaterial[] { new(0, groundMaterial) },
     RenderLayer.Scene, Origin: Vector3.Zero, Scale: 1, HeightfieldFocus.Following(camera))
     { Water = waterMaterial });
-var streamer = new HeightfieldStreamer(engine, ground, new MySampler());
+var streamer = new HeightfieldStreamer(engine.Heightfield, ground, new MySampler());
 // Each update:
 streamer.Update();
 ```
@@ -231,7 +231,7 @@ own, unrelated to any drawn ring, and it needs no drawn heightfield at all.
 ```csharp
 HeightfieldCollider collider = engine.Spatial.CreateHeightfieldCollider(
     new(session, TileCells: 32, CellSize: 1, Reach: 96, Anchor: default));
-var ground = new HeightfieldColliderStreamer(engine, collider, new MySampler());
+var ground = new HeightfieldColliderStreamer(engine.Spatial, collider, new MySampler());
 // Each update:
 engine.Spatial.SetHeightfieldColliderFocuses(new(collider, focuses));
 ground.Update();

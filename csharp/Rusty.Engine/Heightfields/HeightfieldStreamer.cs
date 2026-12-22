@@ -131,24 +131,24 @@ public sealed class HeightfieldTileSamples
 /// </summary>
 public sealed class HeightfieldStreamer : TileStreamer
 {
-    private readonly IEngineContext engine;
+    private readonly IHeightfieldService heightfields;
     private readonly Heightfield heightfield;
 
     /// <param name="commitsPerUpdate">The most tiles committed an update: each costs its copy and,
     /// as the call finishes, its share of the Engine's parallel meshing.</param>
     /// <param name="maxInFlight">The most tiles sampled at once; 0 for twice the processors.</param>
-    public HeightfieldStreamer(IEngineContext engine, Heightfield heightfield, IHeightfieldSampler sampler,
+    public HeightfieldStreamer(IHeightfieldService heightfields, Heightfield heightfield, IHeightfieldSampler sampler,
         int commitsPerUpdate = 8, int maxInFlight = 0)
         : base(sampler, commitsPerUpdate, maxInFlight)
     {
-        this.engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        this.heightfields = heightfields ?? throw new ArgumentNullException(nameof(heightfields));
         this.heightfield = heightfield ?? throw new ArgumentNullException(nameof(heightfield));
     }
 
     private protected override bool Commit(HeightfieldTileSamples samples)
     {
         HeightfieldTileRequest tile = samples.Tile;
-        return engine.Heightfield.CommitTile(new HeightfieldTileCommit(heightfield, tile.Ring, tile.X,
+        return heightfields.CommitTile(new HeightfieldTileCommit(heightfield, tile.Ring, tile.X,
             tile.Z, tile.Revision, samples.Heights, samples.Colors ?? ReadOnlyMemory<Color>.Empty,
             samples.LayerWeights ?? ReadOnlyMemory<float>.Empty, samples.Materials ?? ReadOnlyMemory<uint>.Empty,
             samples.WaterHeights ?? ReadOnlyMemory<float>.Empty, samples.WaterData ?? ReadOnlyMemory<Vector4>.Empty))
@@ -156,7 +156,7 @@ public sealed class HeightfieldStreamer : TileStreamer
     }
 
     private protected override ReadOnlyMemory<HeightfieldTileRequest> Read(uint maxRequests) =>
-        engine.Heightfield.ReadRequests(new HeightfieldRequestsRequest(heightfield, maxRequests));
+        heightfields.ReadRequests(new HeightfieldRequestsRequest(heightfield, maxRequests));
 }
 
 /// <summary>
@@ -166,28 +166,28 @@ public sealed class HeightfieldStreamer : TileStreamer
 /// </summary>
 public sealed class HeightfieldColliderStreamer : TileStreamer
 {
-    private readonly IEngineContext engine;
+    private readonly ISpatialService spatial;
     private readonly HeightfieldCollider collider;
 
     /// <param name="commitsPerUpdate">The most tiles committed an update.</param>
     /// <param name="maxInFlight">The most tiles sampled at once; 0 for twice the processors.</param>
-    public HeightfieldColliderStreamer(IEngineContext engine, HeightfieldCollider collider, IHeightfieldSampler sampler,
+    public HeightfieldColliderStreamer(ISpatialService spatial, HeightfieldCollider collider, IHeightfieldSampler sampler,
         int commitsPerUpdate = 8, int maxInFlight = 0)
         : base(sampler, commitsPerUpdate, maxInFlight)
     {
-        this.engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        this.spatial = spatial ?? throw new ArgumentNullException(nameof(spatial));
         this.collider = collider ?? throw new ArgumentNullException(nameof(collider));
     }
 
     private protected override bool Commit(HeightfieldTileSamples samples)
     {
         HeightfieldTileRequest tile = samples.Tile;
-        return engine.Spatial.CommitHeightfieldColliderTile(new HeightfieldColliderTileCommit(collider, tile.X, tile.Z,
+        return spatial.CommitHeightfieldColliderTile(new HeightfieldColliderTileCommit(collider, tile.X, tile.Z,
             tile.Revision, samples.Heights)).Accepted;
     }
 
     private protected override ReadOnlyMemory<HeightfieldTileRequest> Read(uint maxRequests) =>
-        engine.Spatial.ReadHeightfieldColliderRequests(new HeightfieldColliderRequestsRequest(collider, maxRequests));
+        spatial.ReadHeightfieldColliderRequests(new HeightfieldColliderRequestsRequest(collider, maxRequests));
 }
 
 /// <summary>What sampling tiles on the thread pool shares between a drawn heightfield and a collider.</summary>

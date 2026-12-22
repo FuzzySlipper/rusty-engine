@@ -1,5 +1,6 @@
 using System.Numerics;
 using Rusty.Engine;
+using Rusty.Engine.Testing;
 using Rusty.Engine.Implicit;
 
 VerifyConvexPrisms();
@@ -159,7 +160,7 @@ readonly record struct PlaneSignature(float X, float Y, float Z, float Offset) :
     }
 }
 
-sealed class RecordingImplicitSurfacesService : IImplicitSurfacesService
+sealed class RecordingImplicitSurfacesService : EngineFake, IImplicitSurfacesService
 {
     private ulong _nextNode;
 
@@ -199,38 +200,5 @@ sealed class RecordingImplicitSurfacesService : IImplicitSurfacesService
         return NextNode();
     }
 
-    public SampledVolume CreateSampledVolume(SampledVolumeCreateRequest arg0) => Unsupported<SampledVolume>();
-    public SampledVolumeDescriptor DescribeSampledVolume(SampledVolume arg0) => Unsupported<SampledVolumeDescriptor>();
-    public void WriteSampledVolume(SampledVolumeWriteRequest arg0) => Unsupported();
-    public DensitySnapshotResult ReadSampledVolume(SampledVolumeReadRequest arg0) => Unsupported<DensitySnapshotResult>();
-    public DensitySample SampleSampledVolume(SampledVolumeSampleRequest arg0) => Unsupported<DensitySample>();
-    public void RasterizeSampledVolume(SampledVolumeRasterizeRequest arg0) => Unsupported();
-    public MeshResource GenerateSampledVolume(SampledVolumeGenerateRequest arg0) => Unsupported<MeshResource>();
-    public ImplicitGenerationReadout ReadSampledVolumeGeneration(SampledVolume arg0) => Unsupported<ImplicitGenerationReadout>();
-    public void WriteSampledVolumeMaterials(SampledVolumeMaterialWriteRequest arg0) => Unsupported();
-    public SampledMaterialSnapshotResult ReadSampledVolumeMaterials(SampledVolumeReadRequest arg0) => Unsupported<SampledMaterialSnapshotResult>();
-    public void PaintSampledVolume(SampledVolumePaintRequest arg0) => Unsupported();
-    public SampledVolumeBlocksResult ReadSampledVolumeDirtyBlocks(SampledVolumeBlockLayout arg0) => Unsupported<SampledVolumeBlocksResult>();
-    public SampledVolumeBlockOptionalMesh GenerateSampledVolumeBlock(SampledVolumeGenerateRequest arg0) => Unsupported<SampledVolumeBlockOptionalMesh>();
-    public ImplicitNode AddSphere(ImplicitSphereRequest arg0) => Unsupported<ImplicitNode>();
-    public ImplicitNode AddEllipsoid(ImplicitEllipsoidRequest arg0) => Unsupported<ImplicitNode>();
-    public ImplicitNode AddCapsule(ImplicitCapsuleRequest arg0) => Unsupported<ImplicitNode>();
-    public ImplicitNode SmoothUnion(ImplicitBlendRequest arg0) => Unsupported<ImplicitNode>();
-    public ImplicitNode Offset(ImplicitOffsetRequest arg0) => Unsupported<ImplicitNode>();
-    public ImplicitNode Transform(ImplicitTransformRequest arg0) => Unsupported<ImplicitNode>();
-    public ImplicitSample Sample(ImplicitSampleRequest arg0) => Unsupported<ImplicitSample>();
-    public MeshResource Generate(ImplicitGenerateRequest arg0) => Unsupported<MeshResource>();
-    public ImplicitGenerationReadout ReadGeneration(ImplicitField arg0) => Unsupported<ImplicitGenerationReadout>();
-    public ImplicitNode AddFrustum(ImplicitFrustumRequest arg0) => Unsupported<ImplicitNode>();
-    public ImplicitNode DisplaceWaves(ImplicitWaveRequest arg0) => Unsupported<ImplicitNode>();
-    public ImplicitAudit CreateAudit() => Unsupported<ImplicitAudit>();
-    public void CaptureAuditPiece(ImplicitAuditPieceRequest arg0) => Unsupported();
-    public ImplicitAuditReportResult ReadAudit(ImplicitAuditRequest arg0) => Unsupported<ImplicitAuditReportResult>();
-    public ImplicitAnalysisReportResult ReadMeshIntegrity(ImplicitIntegrityRequest arg0) => Unsupported<ImplicitAnalysisReportResult>();
-    public ImplicitAnalysisReportResult ReadExpectedJoin(ImplicitJoinRequest arg0) => Unsupported<ImplicitAnalysisReportResult>();
-    public ImplicitAnalysisReportResult ReadEnclosure(ImplicitEnclosureRequest arg0) => Unsupported<ImplicitAnalysisReportResult>();
-
     private ImplicitNode NextNode() => new(++_nextNode);
-    private static void Unsupported() => throw new NotSupportedException("This focused helper harness only records recipe composition.");
-    private static T Unsupported<T>() => throw new NotSupportedException("This focused helper harness only records recipe composition.");
 }

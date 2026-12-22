@@ -31,14 +31,14 @@ public sealed class ProductStateStore<TState> : IDisposable
     private readonly IProductStateCodec<TState> _codec;
 
     public ProductStateStore(
-        IEngineContext engine,
+        IPersistenceService persistence,
         string scope,
         IProductStateCodec<TState> codec)
     {
-        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(persistence);
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
         _codec = codec ?? throw new ArgumentNullException(nameof(codec));
-        _persistence = engine.Persistence;
+        _persistence = persistence;
         _store = PersistenceStorageException.Refuse(() => _persistence.OpenStore(new PersistenceOpenRequest(scope)));
     }
 

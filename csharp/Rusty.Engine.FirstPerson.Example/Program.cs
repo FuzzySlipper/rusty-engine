@@ -1,7 +1,7 @@
 using System.Numerics;
-using System.Reflection;
 using Rusty.Engine;
 using Rusty.Engine.FirstPerson;
+using Rusty.Engine.Testing;
 
 // First-person arms over a fake animation service that draws the clip pose with the arms' overrides by forward
 // kinematics (no IK: the hands stay where the clip holds them). The hand's thumb joints are turned off the palm's
@@ -542,13 +542,10 @@ sealed class FakeRig
 
     public FirstPersonArms Arms(ArmRig rig)
     {
-        Animation animation = DispatchProxy.Create<IAnimationService, Animation>() as Animation ?? throw new InvalidOperationException();
-        animation.Rig = this;
-        Engine engine = DispatchProxy.Create<IEngineContext, Engine>() as Engine ?? throw new InvalidOperationException();
-        engine.Animation = (IAnimationService)animation;
+        Animation animation = new(this);
         HeldArms held = new(new(0.2f, -0.2f, 0), new(0.5f, -1, 0), Vector3.Zero,
             new(new([0, 0, 0], [[0, 0], [0, 0], [0, 0]]), new([0, 0, 0], [[0, 0], [0, 0], [0, 0]]), HandShape.None));
-        return new FirstPersonArms((IEngineContext)engine, held, rig, 1, new ContentReference(new(1), () => { }));
+        return new FirstPersonArms(animation, animation, held, rig, 1, new ContentReference(new(1), () => { }));
     }
 
     // A clip (blended toward another) sampled without the instance's layers or controls, as the Engine samples a model.
@@ -632,34 +629,21 @@ sealed class FakeRig
 
     private static Quaternion Arc(Vector3 from, Vector3 to) => Quaternion.Normalize(new Quaternion(Vector3.Cross(from, to), 1 + Vector3.Dot(from, to)));
 
-    public class Animation : DispatchProxy
+    // Only the calls the arms make; the content service is never asked, since the arms are handed their model.
+    private sealed class Animation(FakeRig rig) : EngineFake, IAnimationService
     {
-        internal FakeRig Rig = null!;
-
-        protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
-        {
-            nameof(IAnimationService.OpenAnimatedMeshFromContent) => new RenderResource(new(1), () => { }),
-            nameof(IAnimationService.ReadJoints) => new ReadOnlyMemory<AnimationJointInfo>(
-                [.. Rig.joints.Select(j => new AnimationJointInfo(j.Id, j.Parent < 0 ? uint.MaxValue : (uint)j.Parent))]),
-            nameof(IAnimationService.ReadClips) => new ReadOnlyMemory<AnimationClipInfo>([.. Clips.Select(c => new AnimationClipInfo(c, c, 1, true, 0))]),
-            nameof(IAnimationService.SetLayers) => Rig.layers = (AnimationLayersRequest)args![0]!,
-            nameof(IAnimationService.SampleModelJointPose) => Rig.Sample((AnimationModelPoseSampleRequest)args![0]!),
-            nameof(IAnimationService.SampleJointPose) => Rig.Sample((AnimationPoseSampleRequest)args![0]!),
-            nameof(IAnimationService.CreateAnimatedMeshAppearance) => new Appearance(new(1), () => { }),
-            nameof(IAnimationService.CreateInstance) => new AnimationInstance(new(1), () => { }),
-            nameof(IAnimationService.SetPlayback) => null,
-            nameof(IAnimationService.SetPose) => Rig.Pose = (AnimationPoseRequest)args![0]!,
-            nameof(IAnimationService.ReadJointPose) => new AnimationJointPoseResult(Rig.Draw(), ReadOnlyMemory<IkChainReach>.Empty,
-                new(Vector3.Zero, Quaternion.Identity, Vector3.One), 0, true),
-            _ => throw new NotSupportedException(method.Name),
-        };
-    }
-
-    public class Engine : DispatchProxy
-    {
-        internal IAnimationService Animation = null!;
-
-        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
-            method!.Name == "get_Animation" ? Animation : throw new NotSupportedException(method.Name);
+        public RenderResource OpenAnimatedMeshFromContent(AnimationContentRequest request) => new(new(1), () => { });
+        public ReadOnlyMemory<AnimationJointInfo> ReadJoints(RenderResource model) =>
+            rig.joints.Select(j => new AnimationJointInfo(j.Id, j.Parent < 0 ? uint.MaxValue : (uint)j.Parent)).ToArray();
+        public ReadOnlyMemory<AnimationClipInfo> ReadClips(RenderResource model) => Clips.Select(c => new AnimationClipInfo(c, c, 1, true, 0)).ToArray();
+        public void SetLayers(AnimationLayersRequest request) => rig.layers = request;
+        public ReadOnlyMemory<JointPose> SampleModelJointPose(AnimationModelPoseSampleRequest request) => rig.Sample(request);
+        public ReadOnlyMemory<JointPose> SampleJointPose(AnimationPoseSampleRequest request) => rig.Sample(request);
+        public Appearance CreateAnimatedMeshAppearance(AnimatedMeshAppearanceRequest request) => new(new(1), () => { });
+        public AnimationInstance CreateInstance(AnimationInstanceRequest request) => new(new(1), () => { });
+        public void SetPlayback(AnimationPlaybackRequest request) { }
+        public void SetPose(AnimationPoseRequest request) => rig.Pose = request;
+        public AnimationJointPoseResult ReadJointPose(AnimationInstance instance) => new(rig.Draw(), ReadOnlyMemory<IkChainReach>.Empty,
+            new(Vector3.Zero, Quaternion.Identity, Vector3.One), 0, true);
     }
 }

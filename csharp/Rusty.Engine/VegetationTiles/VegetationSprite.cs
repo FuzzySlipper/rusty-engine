@@ -17,7 +17,7 @@ public sealed class VegetationSprite : IDisposable
     private readonly Material paint;
     private readonly MeshResource mesh;
 
-    /// <param name="engine">The product's Engine context.</param>
+    /// <param name="graphics">The Engine service that makes the sprite's mesh and material.</param>
     /// <param name="texture">The atlas's image.</param>
     /// <param name="uvMin">The frame's top left in the image, 0 to 1.</param>
     /// <param name="uvMax">The frame's bottom right.</param>
@@ -34,10 +34,10 @@ public sealed class VegetationSprite : IDisposable
     /// position; <see cref="BillboardMode.CylindricalView"/> turns every copy against the camera's
     /// heading. A copy always stands upright, so the other modes are refused.
     /// </param>
-    public VegetationSprite(IEngineContext engine, RenderResourceReference texture, Vector2 uvMin, Vector2 uvMax,
+    public VegetationSprite(IGraphicsService graphics, RenderResourceReference texture, Vector2 uvMin, Vector2 uvMax,
         Vector2 size, Vector2 pivot, SpriteMaterialDescriptor material, BillboardMode billboard = BillboardMode.Cylindrical)
     {
-        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(graphics);
         if (billboard is not (BillboardMode.Cylindrical or BillboardMode.CylindricalView))
             throw new ArgumentOutOfRangeException(nameof(billboard), billboard, "A vegetation sprite stands upright.");
         if (material.Blend != SpriteBlendMode.Alpha || material.SoftnessMetres > 0 || material.TintMask.Value != 0)
@@ -53,7 +53,7 @@ public sealed class VegetationSprite : IDisposable
         };
 
         Color white = new(1, 1, 1, 1);
-        paint = engine.Graphics.CreateMaterial(new MaterialRequest(white, texture, SpriteRoughness, white,
+        paint = graphics.CreateMaterial(new MaterialRequest(white, texture, SpriteRoughness, white,
             material.EmissionColor, material.EmissionIntensity, true) with
         {
             AlphaMode = material.AlphaMode switch
@@ -74,10 +74,10 @@ public sealed class VegetationSprite : IDisposable
         Vector3[] positions = [new(left, bottom, 0), new(right, bottom, 0), new(right, top, 0), new(left, top, 0)];
         Vector2[] uvs = [new(uvMin.X, uvMax.Y), new(uvMax.X, uvMax.Y), new(uvMax.X, uvMin.Y), new(uvMin.X, uvMin.Y)];
         Vector3[] normals = [Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ];
-        mesh = engine.Graphics.CreateMeshResource(new MeshResourceCreateRequest(positions, normals, uvs,
+        mesh = graphics.CreateMeshResource(new MeshResourceCreateRequest(positions, normals, uvs,
             ReadOnlyMemory<Color>.Empty, new uint[] { 0, 1, 2, 0, 2, 3 }, new MeshGroup[] { new(0, 0, 6) },
             new MeshMaterialBinding[] { new(0, paint) }, ReadOnlyMemory<Vector4>.Empty, ReadOnlyMemory<uint>.Empty, true));
-        Look = engine.Graphics.CreateMeshAppearance(mesh);
+        Look = graphics.CreateMeshAppearance(mesh);
     }
 
     /// <summary>The appearance a vegetation layer or level grows.</summary>

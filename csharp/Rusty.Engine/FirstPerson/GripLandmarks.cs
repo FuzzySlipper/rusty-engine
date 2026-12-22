@@ -70,7 +70,7 @@ public sealed record HandLandmarkTuning
 /// landmark pairs in an overlay set. The Engine measures them on the poses it draws (<c>engine.inspect.landmarks</c>
 /// with the set's name, or <see cref="Read"/>), green within tolerance and red outside while inspection shows the set.
 /// </summary>
-public sealed class GripLandmarks(IEngineContext engine, string set)
+public sealed class GripLandmarks(IGraphicsService graphics, string set)
 {
     // What the published pairs were made from; they are published again only when it changes.
     private string published = "";
@@ -89,11 +89,11 @@ public sealed class GripLandmarks(IEngineContext engine, string set)
             string.Join(";", marks.Named.Select(m => $"{m.Field}:{m.Point}")));
         if (now == published) return;
         published = now;
-        engine.Graphics.PublishOverlaySet(new(set, Array.Empty<OverlayItem>(), marks is null ? [] : Pairs(marks, mainGrip, held, fit, arms, offHolds, tuning)));
+        graphics.PublishOverlaySet(new(set, Array.Empty<OverlayItem>(), marks is null ? [] : Pairs(marks, mainGrip, held, fit, arms, offHolds, tuning)));
     }
 
     /// <summary>The pairs as the Engine last measured them on the drawn hands.</summary>
-    public LandmarkReadResult Read() => engine.Graphics.ReadLandmarks(set);
+    public LandmarkReadResult Read() => graphics.ReadLandmarks(set);
 
     private static LandmarkPair[] Pairs(HeldLandmarks marks, Vector3 mainGrip, ulong held, Transform fit, FirstPersonArms arms, bool offHolds, HandLandmarkTuning tuning)
     {

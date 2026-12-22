@@ -261,6 +261,23 @@ host; drive those through `rusty dev` or the host exercise.
 The test host is a tool, so it states each supplied file's SHA-256 by hashing
 it at admission, as staging does for a running product.
 
+Where a test needs a service that records or invents its answers, derive it
+from `Rusty.Engine.Testing.EngineFake`. The base is generated with the service
+interfaces: it is an `IEngineContext` whose services are itself, and every call
+throws `NotSupportedException` naming the call. A fake names the interface it
+answers again and declares only the calls it expects, so a service call added
+to the Engine changes nothing in it:
+
+```csharp
+sealed class FixedRolls : EngineFake, IRandomService
+{
+    public RngValue NextU64(Rng rng) => new(4);
+}
+```
+
+SDK helpers take the services they read rather than the whole context:
+`new ProductStateStore<Save>(engine.Persistence, "saves", codec)`.
+
 Content bundles open as in a loose staged Product when `Content` includes
 the SDK-staged `.rusty-bundles.json` with the files it lists, by their
 content-relative paths (link the staged `content/` tree, for example).

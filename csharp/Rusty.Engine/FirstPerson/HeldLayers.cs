@@ -30,7 +30,7 @@ public sealed record HeldPunch(Vector3 Move, Vector3 Turn, float Seconds, float 
 /// weapon as drawn, layers and all). A motion started over them with a replacing start ends them, as the Engine ends an
 /// object's tweens; the product calls <see cref="Ended"/> then.
 /// </summary>
-public sealed class HeldLayers(IEngineContext engine)
+public sealed class HeldLayers(ITweenService tween)
 {
     private readonly List<(TweenHandle Handle, TweenStartRequest Request)> playing = [];
 
@@ -50,17 +50,17 @@ public sealed class HeldLayers(IEngineContext engine)
             TweenSegment.Punch(TweenChannel.Rotation, new Vector4(local.X, local.Y, local.Z, local.W), punch.Seconds, punch.Frequency, punch.Decay)
         ];
         TweenStartRequest request = new(objectId, segments) { Clock = clock, Start = TweenStart.Layer };
-        playing.Add((engine.Tween.Start(request).Tween, request));
+        playing.Add((tween.Start(request).Tween, request));
     }
 
     /// <summary>The offset the running punches add now: translations summed, turns composed in the model's frame.</summary>
     public (Vector3 Move, Quaternion Turn) Offset()
     {
-        playing.RemoveAll(p => engine.Tween.Read(p.Handle).State == TweenState.Ended);
+        playing.RemoveAll(p => tween.Read(p.Handle).State == TweenState.Ended);
         (Vector3 move, Quaternion turn) = (Vector3.Zero, Quaternion.Identity);
         foreach (var (handle, request) in playing)
         {
-            TweenSample sample = engine.Tween.Sample(request, engine.Tween.Read(handle).ElapsedSeconds);
+            TweenSample sample = tween.Sample(request, tween.Read(handle).ElapsedSeconds);
             (move, turn) = (move + sample.Translation, Quaternion.Normalize(turn * sample.Rotation));
         }
         return (move, turn);
@@ -75,7 +75,7 @@ public sealed class HeldLayers(IEngineContext engine)
     /// <summary>Ends the punches.</summary>
     public void Cancel()
     {
-        foreach (var (handle, _) in playing) engine.Tween.Control(new TweenControlRequest(handle, TweenControl.Cancel));
+        foreach (var (handle, _) in playing) tween.Control(new TweenControlRequest(handle, TweenControl.Cancel));
         playing.Clear();
     }
 }

@@ -81,7 +81,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         hold = HeldFrames.Degrees(Quaternion.Inverse(new Quaternion(0.5f, -0.5f, -0.5f, 0.5f)));
         DigitBend fist = new([70, 80, 50], [[0, 0], [20, 0], [30, 0]]);
         held = new(Vector3.Zero, new(0.6f, -0.7f, 0.1f), hold, new(fist, still, HandShape.None));
-        arms = new FirstPersonArms(engine, held, rig, ArmsId);
+        arms = new FirstPersonArms(engine.Animation, engine.Content, held, rig, ArmsId);
         // The arms' shoulder where the rig's own camera joint puts the eye at the camera, raised to frame the strike.
         using ContentReference armsSource = engine.Content.OpenReference(new("arms.glb"));
         using RenderResource model = engine.Animation.OpenAnimatedMeshFromContent(new(armsSource));
@@ -109,7 +109,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         {
             retired = arms;
             armsObject = armsObject == ArmsId ? SwappedArmsId : ArmsId;
-            arms = new FirstPersonArms(engine, held, rig, armsObject);
+            arms = new FirstPersonArms(engine.Animation, engine.Content, held, rig, armsObject);
             published = "";
             swapping = false;
         }

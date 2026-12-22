@@ -26,7 +26,7 @@ public sealed class FirstPersonArms : IDisposable
     private const float Settled = 1e-5f;
     private const int MostSettling = 8;
 
-    private readonly IEngineContext engine;
+    private readonly IAnimationService animation;
     private readonly HeldArms arms;
     private readonly ArmRig rig;
     private readonly RenderResource model;
@@ -57,8 +57,8 @@ public sealed class FirstPersonArms : IDisposable
     /// the model lacks the rig's clip or a joint it names (and the Engine's own error when the model does not open).
     /// </summary>
     /// <param name="objectId">The published object the arms are drawn on; an object keeps one animation instance, so a new rig takes a new object.</param>
-    public FirstPersonArms(IEngineContext engine, HeldArms arms, ArmRig rig, ulong objectId)
-        : this(engine, arms, rig, objectId, engine.Content.OpenReference(new(rig.Model)), null, owned: true) { }
+    public FirstPersonArms(IAnimationService animation, IContentService contentService, HeldArms arms, ArmRig rig, ulong objectId)
+        : this(animation, contentService, arms, rig, objectId, contentService.OpenReference(new(rig.Model)), null, owned: true) { }
 
     /// <summary>
     /// Draws the rig with a model the product has already opened, such as one from a <see cref="ProductContentBundle"/>
@@ -68,18 +68,18 @@ public sealed class FirstPersonArms : IDisposable
     /// <param name="objectId">The published object the arms are drawn on; an object keeps one animation instance, so a new rig takes a new object.</param>
     /// <param name="content">The arms model's content.</param>
     /// <param name="packs">The content of the rig's <see cref="ArmRig.Packs"/>, in order, when they are opened by the caller too; read here and the caller's to dispose.</param>
-    public FirstPersonArms(IEngineContext engine, HeldArms arms, ArmRig rig, ulong objectId, ContentReference content, IReadOnlyList<ContentReference>? packs = null)
-        : this(engine, arms, rig, objectId, content, packs, owned: false) { }
+    public FirstPersonArms(IAnimationService animation, IContentService contentService, HeldArms arms, ArmRig rig, ulong objectId, ContentReference content, IReadOnlyList<ContentReference>? packs = null)
+        : this(animation, contentService, arms, rig, objectId, content, packs, owned: false) { }
 
-    private FirstPersonArms(IEngineContext engine, HeldArms arms, ArmRig rig, ulong objectId, ContentReference content, IReadOnlyList<ContentReference>? packContent, bool owned)
+    private FirstPersonArms(IAnimationService animation, IContentService contentService, HeldArms arms, ArmRig rig, ulong objectId, ContentReference content, IReadOnlyList<ContentReference>? packContent, bool owned)
     {
-        this.engine = engine;
+        this.animation = animation;
         this.arms = arms;
         this.rig = rig;
         Object = objectId;
         if (packContent is { } given && given.Count != rig.Packs.Length)
             throw new InvalidOperationException($"packs: the rig names {rig.Packs.Length} clip packs and {given.Count} were given.");
-        try { model = engine.Animation.OpenAnimatedMeshFromContent(new(content)); }
+        try { model = animation.OpenAnimatedMeshFromContent(new(content)); }
         finally { if (owned) content.Dispose(); }
         List<RenderResource> opened = [];
         try
@@ -88,17 +88,17 @@ public sealed class FirstPersonArms : IDisposable
             for (int i = 0; i < rig.Packs.Length; i++)
             {
                 ArmClipPack pack = rig.Packs[i];
-                if (packContent is { } open) opened.Add(engine.Animation.OpenAnimationClipPackFromContent(new(open[i])));
+                if (packContent is { } open) opened.Add(animation.OpenAnimationClipPackFromContent(new(open[i])));
                 else
                 {
-                    using ContentReference source = engine.Content.OpenReference(new(pack.Path));
-                    opened.Add(engine.Animation.OpenAnimationClipPackFromContent(new(source)));
+                    using ContentReference source = contentService.OpenReference(new(pack.Path));
+                    opened.Add(animation.OpenAnimationClipPackFromContent(new(source)));
                 }
-                engine.Animation.AssociateAnimationClipPack(new(model, opened[^1], pack.Producer, pack.License));
+                animation.AssociateAnimationClipPack(new(model, opened[^1], pack.Producer, pack.License));
             }
             packs = [.. opened];
-            AnimationJointInfo[] joints = engine.Animation.ReadJoints(model).ToArray();
-            clips = [.. engine.Animation.ReadClips(model).ToArray().Select(c => c.Id)];
+            AnimationJointInfo[] joints = animation.ReadJoints(model).ToArray();
+            clips = [.. animation.ReadClips(model).ToArray().Select(c => c.Id)];
             if (!clips.Contains(rig.Clip))
                 throw new InvalidOperationException($"clip: the arms model '{rig.Model}' has no clip '{rig.Clip}'. Its clips: {string.Join(", ", clips)}.");
             uint Joint(string name, string field)
@@ -134,7 +134,7 @@ public sealed class FirstPersonArms : IDisposable
                 chain.Fingers[0], chain.Fingers[1], chain.Fingers[2], chain.Fingers[3]);
             mainRig = Hand(rig.Main, HandSide.Right);
             offRig = Hand(rig.Off, HandSide.Left);
-            appearance = engine.Animation.CreateAnimatedMeshAppearance(new(model));
+            appearance = animation.CreateAnimatedMeshAppearance(new(model));
         }
         catch
         {
@@ -259,8 +259,8 @@ public sealed class FirstPersonArms : IDisposable
         // lays it, so the first update rides the pose the instance then draws. (Clips fading under the playing one before
         // the first Reach, which only a second Lead without a Reach between makes, are left out.)
         JointPose[] posed = (instance is not null
-            ? engine.Animation.SampleJointPose(AnimationPoseSampleRequest.OfCurrentPlayback(instance, Unplaced, false))
-            : engine.Animation.SampleModelJointPose(new(model, rig.Clip, 0, playing.Clip, playing.Time, lead.Led * lead.Blend, true, Unplaced))).ToArray();
+            ? animation.SampleJointPose(AnimationPoseSampleRequest.OfCurrentPlayback(instance, Unplaced, false))
+            : animation.SampleModelJointPose(new(model, rig.Clip, 0, playing.Clip, playing.Time, lead.Led * lead.Blend, true, Unplaced))).ToArray();
         Transform placed = Placement();
         (Vector3 wrist, Vector3 pole, Quaternion kept, WristBend bend) = ClipHand(main, posed, mainHand.Pole);
         main.Bend = bend;
@@ -311,11 +311,11 @@ public sealed class FirstPersonArms : IDisposable
     {
         if (instance is null)
         {
-            instance = engine.Animation.CreateInstance(new(appearance, Object));
-            engine.Animation.SetPlayback(new(instance, AnimationPlaybackKind.Play, rig.Clip, AnimationLoopMode.Repeat, 1, 1, true, 0, true, 0));
+            instance = animation.CreateInstance(new(appearance, Object));
+            animation.SetPlayback(new(instance, AnimationPlaybackKind.Play, rig.Clip, AnimationLoopMode.Repeat, 1, 1, true, 0, true, 0));
             Layer();
         }
-        if (engine.Animation.ReadJointPose(instance) is { Reported: true } drawn)
+        if (animation.ReadJointPose(instance) is { Reported: true } drawn)
         {
             JointPose[] joints = drawn.Joints.ToArray();
             drawnJoints = joints;
@@ -420,7 +420,7 @@ public sealed class FirstPersonArms : IDisposable
                 overrides.AddRange(side.Close(rig, arms.Hands, hand.Shape ?? hand.Solved?.Shape, hand.Closure).Select(t => JointOverride.AddLocalRotation(t.Joint, t.Turn, shaping)));
         }
         reachedBy = [.. reachers];
-        engine.Animation.SetPose(new(instance, chains.ToArray(), overrides.ToArray(), twists.ToArray()));
+        animation.SetPose(new(instance, chains.ToArray(), overrides.ToArray(), twists.ToArray()));
     }
 
     // The clips over the rig's: those fading out at their held times and shares, bottom first, then the playing one over
@@ -435,7 +435,7 @@ public sealed class FirstPersonArms : IDisposable
             foreach ((string clip, float time, float weight) in lead.Under) layers.Override((uint)Array.IndexOf(clips, clip), time, lead.Led * weight);
             layers.Override((uint)Array.IndexOf(clips, playing.Clip), playing.Time, lead.Led * lead.Blend);
         }
-        engine.Animation.SetLayers(layers.ToRequest(instance));
+        animation.SetLayers(layers.ToRequest(instance));
         layered = layers.Count > 0;
     }
 
@@ -477,7 +477,7 @@ public sealed class FirstPersonArms : IDisposable
     private void Prepare()
     {
         if (main.Measured && off.Measured && upperArm is not null) return;
-        JointPose[] joints = engine.Animation.SampleModelJointPose(AnimationModelPoseSampleRequest.OfClip(model, rig.Clip, 0, Unplaced)).ToArray();
+        JointPose[] joints = animation.SampleModelJointPose(AnimationModelPoseSampleRequest.OfClip(model, rig.Clip, 0, Unplaced)).ToArray();
         upperArm ??= joints[main.Upper].Model.Translation;
         offUpperArm ??= joints[off.Upper].Model.Translation;
         if (!main.Measured) main.Measure(joints, rig.Digits);

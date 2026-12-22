@@ -1,9 +1,10 @@
 using Rusty.Engine;
 using Rusty.Engine.Application;
+using Rusty.Engine.Testing;
 
 // This executable is a focused helper proof harness, not a recommended product root or architecture template.
 UiExercise.Run();
-var engine = new ExampleEngineContext();
+var engine = new UnusedEngine();
 LookConfig lookConfig = new(1f, 1f, -0.5f, 0.5f, 2f, true, false, true);
 LookState lookBefore = new(0.25f, -0.25f);
 LookReceipt looked = Look.Integrate(new LookRequest(
@@ -271,42 +272,5 @@ static void Require(bool condition, string message)
     }
 }
 
-sealed class ExampleEngineContext : IEngineContext
-{
-    public IInputService Input => throw new NotSupportedException();
-    public IGameplayTimeService GameplayTime => throw new NotSupportedException();
-    public IImplicitSurfacesService ImplicitSurfaces => throw new NotSupportedException();
-    public IDiagnosticsService Diagnostics => throw new NotSupportedException();
-    public IAudioService Audio => throw new NotSupportedException();
-    public IVideoService Video => throw new NotSupportedException();
-    public IRenderOutputService RenderOutput => throw new NotSupportedException();
-    public IDynamicsService Dynamics => throw new NotSupportedException();
-    public IMotionService Motion => throw new NotSupportedException();
-    public IKinematicService Kinematic => throw new NotSupportedException();
-    public ISpatialService Spatial => throw new NotSupportedException();
-    public IPerceptionService Perception => throw new NotSupportedException();
-    public IWorldOriginService WorldOrigin => throw new NotSupportedException();
-    public IVoxelService Voxel => throw new NotSupportedException();
-    public IVoxelContentService VoxelContent => throw new NotSupportedException();
-    public IVoxelScenePresentationService VoxelScenePresentation => throw new NotSupportedException();
-    public IHeightfieldService Heightfield => throw new NotSupportedException();
-    public IVegetationService Vegetation => throw new NotSupportedException();
-    public IWaterFieldService WaterField => throw new NotSupportedException();
-    public IContentService Content => throw new NotSupportedException();
-    public IContentSourceService ContentSource => throw new NotSupportedException();
-    public IAuthoredContentService AuthoredContent => throw new NotSupportedException();
-    public IGraphicsService Graphics => throw new NotSupportedException();
-    public IPresentationService Presentation => throw new NotSupportedException();
-    public ITweenService Tween => throw new NotSupportedException();
-    public IPartsRigsService PartsRigs => throw new NotSupportedException();
-    public IAnimationService Animation => throw new NotSupportedException();
-    public ICharactersService Characters => throw new NotSupportedException();
-    public IRandomService Random => throw new NotSupportedException();
-    public ICameraViewService CameraView => throw new NotSupportedException();
-    public IRendererSettingsService RendererSettings => throw new NotSupportedException();
-    public IPersistenceService Persistence => throw new NotSupportedException();
-    public IHttpService Http => throw new NotSupportedException();
-    public ISessionService Session => throw new NotSupportedException();
-    public IUiService Ui => throw new NotSupportedException();
-    public IHostService Host => throw new NotSupportedException();
-}
+// The pipeline hands its context on and calls nothing on it.
+sealed class UnusedEngine : EngineFake;

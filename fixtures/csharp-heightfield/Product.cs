@@ -149,7 +149,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             { Water = water });
         }
 
-        streamer = new HeightfieldStreamer(engine, heightfield, new Ground(layers, continent == 0 ? 1 : 25), CommitsPerUpdate);
+        streamer = new HeightfieldStreamer(engine.Heightfield, heightfield, new Ground(layers, continent == 0 ? 1 : 25), CommitsPerUpdate);
         // Grass and trees grow over the hills; woods of sprites in the backdrop over the continent.
         vegetation.Show(continent == 0);
         vegetation.ShowForest(continent != 0);

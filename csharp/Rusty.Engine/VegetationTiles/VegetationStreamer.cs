@@ -82,7 +82,7 @@ public sealed class VegetationTileSamples
 /// </summary>
 public sealed class VegetationStreamer : IDisposable
 {
-    private readonly IEngineContext engine;
+    private readonly IVegetationService vegetation;
     private readonly VegetationField field;
     private readonly IVegetationSampler sampler;
     private readonly Action<VegetationTileSamples>? beforeCommit;
@@ -96,12 +96,12 @@ public sealed class VegetationStreamer : IDisposable
 
     /// <param name="commitsPerUpdate">The most tiles committed an update.</param>
     /// <param name="maxInFlight">The most tiles sampled at once; 0 for twice the processors.</param>
-    public VegetationStreamer(IEngineContext engine, VegetationField field, IVegetationSampler sampler,
+    public VegetationStreamer(IVegetationService vegetation, VegetationField field, IVegetationSampler sampler,
         Action<VegetationTileSamples>? beforeCommit = null, int commitsPerUpdate = 16, int maxInFlight = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(commitsPerUpdate);
         ArgumentOutOfRangeException.ThrowIfNegative(maxInFlight);
-        this.engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        this.vegetation = vegetation ?? throw new ArgumentNullException(nameof(vegetation));
         this.field = field ?? throw new ArgumentNullException(nameof(field));
         this.sampler = sampler ?? throw new ArgumentNullException(nameof(sampler));
         this.beforeCommit = beforeCommit;
@@ -138,7 +138,7 @@ public sealed class VegetationStreamer : IDisposable
             VegetationTileRequest tile = samples.Tile;
             inFlight.Remove((tile.X, tile.Z, tile.Revision));
             beforeCommit?.Invoke(samples);
-            VegetationCommitReceipt receipt = engine.Vegetation.CommitTile(new VegetationTileCommit(field, tile.X, tile.Z, tile.Revision,
+            VegetationCommitReceipt receipt = vegetation.CommitTile(new VegetationTileCommit(field, tile.X, tile.Z, tile.Revision,
                 samples.Heights, samples.Grounds ?? ReadOnlyMemory<uint>.Empty, samples.Cover ?? ReadOnlyMemory<float>.Empty,
                 samples.Records.ToArray()));
             if (receipt.Accepted) Committed++;
@@ -148,7 +148,7 @@ public sealed class VegetationStreamer : IDisposable
         int free = maxInFlight - inFlight.Count;
         if (free <= 0) return;
         ReadOnlyMemory<VegetationTileRequest> requests =
-            engine.Vegetation.ReadRequests(new VegetationRequestsRequest(field, (uint)(maxInFlight * 2)));
+            vegetation.ReadRequests(new VegetationRequestsRequest(field, (uint)(maxInFlight * 2)));
         foreach (VegetationTileRequest tile in requests.Span)
         {
             if (free == 0) break;

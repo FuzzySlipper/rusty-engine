@@ -73,10 +73,10 @@ internal sealed class Vegetation : IDisposable
         grassLook = engine.Graphics.CreateMeshAppearance(grassMesh);
         treeLook = engine.Graphics.CreateMeshAppearance(treeMesh);
         treeMidLook = engine.Graphics.CreateMeshAppearance(treeMidMesh);
-        flower = new VegetationSprite(engine, flowerTexture, Vector2.Zero, Vector2.One, new(.8f, .8f), new(.5f, 0),
+        flower = new VegetationSprite(engine.Graphics, flowerTexture, Vector2.Zero, Vector2.One, new(.8f, .8f), new(.5f, 0),
             new SpriteMaterialDescriptor(SpriteLightingMode.Synthetic, default, default, .6f, 0, SpriteAlphaMode.Mask, .5f,
                 SpriteShadowPolicy.None) with { WindBend = .1f });
-        conifer = new VegetationSprite(engine, coniferTexture, Vector2.Zero, Vector2.One, ConiferSize, new(.5f, 0),
+        conifer = new VegetationSprite(engine.Graphics, coniferTexture, Vector2.Zero, Vector2.One, ConiferSize, new(.5f, 0),
             new SpriteMaterialDescriptor(SpriteLightingMode.Synthetic, default, default, .6f, 0, SpriteAlphaMode.Mask, .5f,
                 SpriteShadowPolicy.None) with { WindBend = .02f, AuthoredFacing = .3f });
     }
@@ -94,8 +94,8 @@ internal sealed class Vegetation : IDisposable
         near = engine.Vegetation.Create(new VegetationFieldCreateRequest(default, NearTileMetres, NearCells, focus));
         far = engine.Vegetation.Create(new VegetationFieldCreateRequest(default, FarTileMetres, FarCells, focus));
         Layers();
-        nearStreamer = new VegetationStreamer(engine, near, new Cover(false));
-        farStreamer = new VegetationStreamer(engine, far, new Cover(true));
+        nearStreamer = new VegetationStreamer(engine.Vegetation, near, new Cover(false));
+        farStreamer = new VegetationStreamer(engine.Vegetation, far, new Cover(true));
     }
 
     /// <summary>
@@ -122,7 +122,7 @@ internal sealed class Vegetation : IDisposable
             TintHigh = new(1.1f, 1.1f, 1f),
             MaximumInstances = MaximumForest,
         });
-        forestStreamer = new VegetationStreamer(engine, forest, new Woods());
+        forestStreamer = new VegetationStreamer(engine.Vegetation, forest, new Woods());
     }
 
     internal void Tune(float grassDensity, float reach)
