@@ -100,7 +100,6 @@ fn project(
             }],
             materials,
         )
-        .expect("project voxel room")
         .frame
         .ops
 }

@@ -201,20 +201,18 @@ fn draw_voxels(
         -(corner[1] + 2) as f32,
         -(corner[2] + SIDE) as f32,
     ];
-    let projected = VoxelRenderProjector::new()
-        .project(
-            &[VoxelProjectionInstance {
-                instance_id: "ground".to_owned(),
-                asset_id: "ground".to_owned(),
-                transform: Transform {
-                    translation: to_view,
-                    ..Transform::IDENTITY
-                },
-                scene: &scene,
-            }],
-            &materials,
-        )
-        .expect("project voxel ground");
+    let projected = VoxelRenderProjector::new().project(
+        &[VoxelProjectionInstance {
+            instance_id: "ground".to_owned(),
+            asset_id: "ground".to_owned(),
+            transform: Transform {
+                translation: to_view,
+                ..Transform::IDENTITY
+            },
+            scene: &scene,
+        }],
+        &materials,
+    );
     harness.apply(projected.frame.ops);
     harness.render(&view()).1
 }

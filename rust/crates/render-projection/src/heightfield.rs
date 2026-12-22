@@ -22,7 +22,7 @@ use render_model::{
 };
 use svc_mesh::heightfield::{TileKey, TileMesh, TileWater};
 
-use crate::{HandleAllocationError, RenderHandleNamespace, StableHandleRegistry};
+use crate::{RenderHandleNamespace, StableHandleRegistry};
 
 /// Where a heightfield stands: its point (0, 0, 0) and the layer units one
 /// of its units spans, and whether it is drawn.
@@ -121,11 +121,7 @@ impl HeightfieldProjector {
     }
 
     /// Create the heightfield's node, or move, show or hide it.
-    pub fn place(
-        &mut self,
-        heightfield: u64,
-        placement: HeightfieldPlacement,
-    ) -> Result<Vec<RenderDiff>, HandleAllocationError> {
+    pub fn place(&mut self, heightfield: u64, placement: HeightfieldPlacement) -> Vec<RenderDiff> {
         let transform = Transform {
             translation: placement.origin,
             scale: [placement.scale; 3],
@@ -134,13 +130,13 @@ impl HeightfieldProjector {
         match self.heightfields.get_mut(&heightfield) {
             Some(projected) => {
                 if projected.placement == placement {
-                    return Ok(Vec::new());
+                    return Vec::new();
                 }
                 let visible =
                     (projected.placement.visible != placement.visible).then_some(placement.visible);
                 projected.placement = placement;
                 let handle = self.registry.handle_of(&NodeKey::Root(heightfield));
-                Ok(handle
+                handle
                     .map(|handle| RenderDiff::Update {
                         handle,
                         transform: Some(transform),
@@ -149,10 +145,10 @@ impl HeightfieldProjector {
                         metadata: None,
                     })
                     .into_iter()
-                    .collect())
+                    .collect()
             }
             None => {
-                let handle = self.registry.allocate(NodeKey::Root(heightfield))?;
+                let handle = self.registry.allocate(NodeKey::Root(heightfield));
                 self.fresh.insert(NodeKey::Root(heightfield));
                 self.heightfields.insert(
                     heightfield,
@@ -166,11 +162,11 @@ impl HeightfieldProjector {
                 node.transform = transform;
                 node.layer = placement.layer;
                 node.visible = placement.visible;
-                Ok(vec![RenderDiff::Create {
+                vec![RenderDiff::Create {
                     handle,
                     parent: None,
                     node,
-                }])
+                }]
             }
         }
     }
@@ -204,9 +200,9 @@ impl HeightfieldProjector {
         materials: &BTreeMap<u32, String>,
         water: Option<&str>,
         shown: bool,
-    ) -> Result<Vec<RenderDiff>, HandleAllocationError> {
+    ) -> Vec<RenderDiff> {
         let Some(projected) = self.heightfields.get_mut(&heightfield) else {
-            return Ok(Vec::new());
+            return Vec::new();
         };
         self.fresh.insert(NodeKey::Tile(heightfield, key));
         let asset = heightfield_tile_asset(heightfield, key);
@@ -229,7 +225,7 @@ impl HeightfieldProjector {
         };
         let had_water = match projected.tiles.get(&key) {
             None => {
-                let handle = self.registry.allocate(NodeKey::Tile(heightfield, key))?;
+                let handle = self.registry.allocate(NodeKey::Tile(heightfield, key));
                 projected.tiles.insert(
                     key,
                     ProjectedTile {
@@ -254,7 +250,7 @@ impl HeightfieldProjector {
                 });
                 if !had_water {
                     let node = NodeKey::Water(heightfield, key);
-                    let handle = self.registry.allocate(node)?;
+                    let handle = self.registry.allocate(node);
                     self.fresh.insert(node);
                     // Shown as the tile is now; `show` below moves both.
                     let tile_shown = projected.tiles[&key].shown;
@@ -284,7 +280,7 @@ impl HeightfieldProjector {
             (None, false) => {}
         }
         operations.extend(self.show(heightfield, key, shown));
-        Ok(operations)
+        operations
     }
 
     /// Show or hide a tile's node, and its water's.

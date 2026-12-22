@@ -118,36 +118,36 @@ fn particle_descriptor() -> ParticleEmitterDescriptor {
 }
 
 #[test]
-fn audio_batch_is_atomic_and_reset_clears_retained_and_impulse_state() {
+fn a_refused_audio_op_changes_nothing_and_reset_clears_retained_and_impulse_state() {
     let assets = assets();
     let handle = AudioHandle::new(1);
     let mut projector = AudioProjector::default();
-    let error = projector
-        .project_batch(
+    projector
+        .project(
             &assets,
-            vec![
-                (
-                    PresentationOpMeta::new(0),
-                    AudioProjectionOp::Create {
-                        handle,
-                        descriptor: audio_descriptor(),
-                    },
-                ),
-                (
-                    PresentationOpMeta::new(1),
-                    AudioProjectionOp::Update {
-                        handle,
-                        patch: AudioSourcePatch {
-                            pitch: Some(0.0),
-                            ..AudioSourcePatch::default()
-                        },
-                    },
-                ),
-            ],
+            PresentationOpMeta::new(0),
+            AudioProjectionOp::Create {
+                handle,
+                descriptor: audio_descriptor(),
+            },
         )
-        .expect_err("invalid later update rejects the complete batch");
+        .unwrap();
+    let error = projector
+        .project(
+            &assets,
+            PresentationOpMeta::new(1),
+            AudioProjectionOp::Update {
+                handle,
+                patch: AudioSourcePatch {
+                    volume: Some(0.1),
+                    pitch: Some(0.0),
+                    ..AudioSourcePatch::default()
+                },
+            },
+        )
+        .expect_err("a pitch of 0 plays nothing");
     assert_eq!(error.code, AudioProjectionDiagnosticCode::InvalidDescriptor);
-    assert_eq!(projector.readout().active_sources, 0);
+    assert_eq!(projector.descriptor(handle), Some(&audio_descriptor()));
     assert_eq!(projector.readout().diagnostics.len(), 1);
 
     projector
@@ -355,28 +355,17 @@ fn audio_retained_voice_controls_and_fixed_bus_state_are_owner_truth() {
     assert_eq!(projector.readout().paused_sources, 0);
 
     let error = projector
-        .project_batch(
+        .project(
             &assets,
-            vec![
-                (
-                    PresentationOpMeta::new(9),
-                    AudioProjectionOp::BusControl {
-                        bus: AudioBus::Ui,
-                        control: AudioBusControl::SetMuted { muted: true },
-                    },
-                ),
-                (
-                    PresentationOpMeta::new(10),
-                    AudioProjectionOp::BusControl {
-                        bus: AudioBus::Sfx,
-                        control: AudioBusControl::SetVolume { volume: -1.0 },
-                    },
-                ),
-            ],
+            PresentationOpMeta::new(9),
+            AudioProjectionOp::BusControl {
+                bus: AudioBus::Sfx,
+                control: AudioBusControl::SetVolume { volume: -1.0 },
+            },
         )
         .unwrap_err();
     assert_eq!(error.code, AudioProjectionDiagnosticCode::InvalidControl);
-    assert!(!projector.bus(AudioBus::Ui).muted);
+    assert_eq!(projector.bus(AudioBus::Sfx).volume, 0.25);
 
     projector.reset();
     assert!(projector.voice(handle).is_none());
@@ -1206,7 +1195,7 @@ fn an_attached_label_or_burst_names_the_entity_it_follows() {
             descriptor: burst,
         },
     };
-    let frame = PresentationFrameDiff::from_ops(vec![created, emitted]);
+    let frame = PresentationFrameDiff::from_ops(vec![created.0, emitted]);
     assert_eq!(frame.followed_entities().collect::<Vec<_>>(), [42, 7]);
     // The burst is over with its call; the label goes on following, until it
     // is anchored in the world.

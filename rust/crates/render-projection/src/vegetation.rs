@@ -49,7 +49,7 @@ use svc_mesh::heightfield::{HeightfieldLayout, HeightfieldRingSpec, TileSamples,
 use svc_mesh::scatter::{hash, unit};
 
 use crate::voxel_scatter::{about_y, copy_at, lean, lerp, multiply};
-use crate::{HandleAllocationError, RenderHandleNamespace, StableHandleRegistry};
+use crate::{RenderHandleNamespace, StableHandleRegistry};
 
 /// A tile is kept, and a layer's patch on it, until it is this many times
 /// the reach (widened by a selection step) away, so a focus on the
@@ -321,20 +321,10 @@ pub enum VegetationError {
     /// The field does not live.
     Field,
     /// Heights not (cells + 3)², or cover or classes not (cells + 1)².
-    SampleCount {
-        expected: usize,
-        actual: usize,
-    },
+    SampleCount { expected: usize, actual: usize },
     /// A height infinite or a record not finite (refused), or a record not
     /// of positive scale (taken).
     Value,
-    Handle(HandleAllocationError),
-}
-
-impl From<HandleAllocationError> for VegetationError {
-    fn from(error: HandleAllocationError) -> Self {
-        Self::Handle(error)
-    }
 }
 
 /// A tile to sample: its column and row, the revision to commit it with,
@@ -1010,9 +1000,9 @@ impl VegetationFields {
     ) -> Result<Vec<RenderDiff>, VegetationError> {
         self.take_in(false);
         let mut retained = self.fields.remove(&field).ok_or(VegetationError::Field)?;
-        let result = self.settle_field(field, &mut retained, placement, focus);
+        let operations = self.settle_field(field, &mut retained, placement, focus);
         self.fields.insert(field, retained);
-        result
+        Ok(operations)
     }
 
     /// Wait until every field's placements on workers have finished; each
@@ -1090,7 +1080,7 @@ impl VegetationFields {
         retained: &mut Field,
         placement: [f64; 3],
         focus: Option<[f64; 3]>,
-    ) -> Result<Vec<RenderDiff>, VegetationError> {
+    ) -> Vec<RenderDiff> {
         let started = Instant::now();
         let mut operations = Vec::new();
         let placement = placement.map(narrow);
@@ -1101,7 +1091,7 @@ impl VegetationFields {
         };
         match retained.root {
             None => {
-                let handle = self.registry.allocate(NodeKey::Root(field))?;
+                let handle = self.registry.allocate(NodeKey::Root(field));
                 let mut node = RenderNode::new(Geometry::Group);
                 node.transform = transform;
                 node.layer = retained.layout.layer;
@@ -1139,7 +1129,7 @@ impl VegetationFields {
         let Some(focus) = retained.focus else {
             readout.selection_microseconds = started.elapsed().as_micros() as u64;
             readout.publication_microseconds = 0;
-            return Ok(operations);
+            return operations;
         };
         // Nothing to choose again: no change (a placement landing is one),
         // the focus within a step of the last choice, whose widened reaches
@@ -1158,7 +1148,7 @@ impl VegetationFields {
             readout.settles_skipped += 1;
             readout.selection_microseconds = started.elapsed().as_micros() as u64;
             readout.publication_microseconds = 0;
-            return Ok(operations);
+            return operations;
         }
         readout.settles_reselected += 1;
         let at = if landing_only {
@@ -1361,9 +1351,9 @@ impl VegetationFields {
             step,
             started,
             &mut operations,
-        )?;
+        );
         retained.selection = Some(selection);
-        Ok(operations)
+        operations
     }
 
     /// Only placements landed since the last choice: they become known
@@ -1376,7 +1366,7 @@ impl VegetationFields {
         step: f64,
         started: Instant,
         mut operations: Vec<RenderDiff>,
-    ) -> Result<Vec<RenderDiff>, VegetationError> {
+    ) -> Vec<RenderDiff> {
         let mut fresh: BTreeMap<VegetationSlot, Vec<ScatterInstance>> = BTreeMap::new();
         // Each layer's landed candidates and the copies they held before.
         let mut landed: BTreeMap<u32, Vec<(usize, u32)>> = BTreeMap::new();
@@ -1448,9 +1438,9 @@ impl VegetationFields {
             step,
             started,
             &mut operations,
-        )?;
+        );
         retained.selection = Some(selection);
-        Ok(operations)
+        operations
     }
 
     /// Choose from `selection`: start the waiting placements there is room
@@ -1470,7 +1460,7 @@ impl VegetationFields {
         step: f64,
         started: Instant,
         operations: &mut Vec<RenderDiff>,
-    ) -> Result<(), VegetationError> {
+    ) {
         let placements = retained.placements_per_settle as usize;
         let layout = retained.layout;
         let room = placements.saturating_sub(retained.placing.len());
@@ -1618,7 +1608,7 @@ impl VegetationFields {
                 candidate,
                 &mut fresh,
                 operations,
-            )?;
+            );
             candidate.fresh = false;
             let before = candidate.contribution;
             let after = derive(layer, key, candidate, step, &retained.placing, waiting);
@@ -1665,7 +1655,6 @@ impl VegetationFields {
             readout.patches = (i64::from(readout.patches) + publication.patches) as u32;
             readout.instances = (readout.instances as i64 + publication.instances) as u64;
         }
-        Ok(())
     }
 }
 
@@ -1739,7 +1728,7 @@ impl Publication {
         candidate: &mut Candidate,
         fresh: &mut BTreeMap<VegetationSlot, Vec<ScatterInstance>>,
         operations: &mut Vec<RenderDiff>,
-    ) -> Result<(), VegetationError> {
+    ) {
         let slot = (key, candidate.tile);
         let (x, z) = candidate.tile;
         let field = self.field;
@@ -1765,19 +1754,19 @@ impl Publication {
             }
         }
         let Some(generations) = candidate.chosen else {
-            return Ok(());
+            return;
         };
         if candidate.drawn.is_some() {
-            return Ok(());
+            return;
         }
         let Some(copies) = fresh.remove(&slot) else {
-            return Ok(());
+            return;
         };
         let tile = tiles.get_mut(&candidate.tile).expect("a candidate's tile");
         let parent = match tile.node {
             Some(handle) => handle,
             None => {
-                let handle = registry.allocate(NodeKey::Tile(field, x, z))?;
+                let handle = registry.allocate(NodeKey::Tile(field, x, z));
                 let size = self.layout.tile_size;
                 let mut node = RenderNode::new(Geometry::Group);
                 node.transform = Transform {
@@ -1794,7 +1783,7 @@ impl Publication {
             }
         };
         let units = narrow(self.layout.scale);
-        let handle = registry.allocate(NodeKey::Patch(field, x, z, key))?;
+        let handle = registry.allocate(NodeKey::Patch(field, x, z, key));
         let count = copies.len() as u32;
         tile.patches.insert(
             key,
@@ -1837,7 +1826,6 @@ impl Publication {
                 },
             },
         });
-        Ok(())
     }
 }
 

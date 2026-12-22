@@ -5,7 +5,8 @@
 //! turns a batch of changed objects into renderer operations for those objects
 //! only. A complete snapshot is an adapter over the same path.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use render_model::{
     LightDescriptor, RenderDiff, RenderFrameDiff, RenderHandle, RenderLayer, RenderMetadata,
@@ -16,11 +17,11 @@ use serde::Deserialize;
 use crate::appearance::{
     append_deformation, append_material_parameters, append_node_updates, create_node, light_kind,
     note_appearance_references, requires_recreate, resource_diffs, update_resources,
-    MissingReference, NodeUpdate, NodeValues, ResourceSnapshot, ResourceUpdate,
+    MissingReference, NodeUpdate, NodeValues, ResourceSnapshot,
 };
 use crate::{
-    Appearance, AppearanceProjectionError, AppearanceResources, HandleAllocationError,
-    JointAttachmentProblem, RenderHandleNamespace, StableHandleRegistry,
+    Appearance, AppearanceProjectionError, AppearanceResources, JointAttachmentProblem,
+    RenderHandleNamespace, StableHandleRegistry,
 };
 
 /// Admitted Engine content available to a trusted product runtime.
@@ -29,7 +30,8 @@ use crate::{
 pub struct RuntimeAppearanceCatalog {
     #[serde(default)]
     pub resources: AppearanceResources,
-    pub appearances: BTreeMap<String, Appearance>,
+    /// Shared with the retained objects that show them.
+    pub appearances: BTreeMap<String, Arc<Appearance>>,
 }
 
 /// The complete current fact for one product object.
@@ -63,7 +65,7 @@ struct RetainedObject {
     parent: Option<u64>,
     appearance_id: String,
     /// The appearance as last projected; the catalog entry may since have changed.
-    appearance: Appearance,
+    appearance: Arc<Appearance>,
     transform: Transform,
     visible: bool,
     layer: RenderLayer,
@@ -94,7 +96,7 @@ enum RetainedKey {
 struct NextObject<'a> {
     parent: Option<u64>,
     appearance_id: &'a str,
-    appearance: &'a Appearance,
+    appearance: &'a Arc<Appearance>,
     transform: Transform,
     visible: bool,
     layer: RenderLayer,
@@ -102,19 +104,17 @@ struct NextObject<'a> {
     joint: Option<&'a str>,
 }
 
-impl NextObject<'_> {
-    fn retained(&self) -> RetainedObject {
-        RetainedObject {
-            parent: self.parent,
-            appearance_id: self.appearance_id.to_owned(),
-            appearance: self.appearance.clone(),
-            transform: self.transform,
-            visible: self.visible,
-            layer: self.layer,
-            shadow_casting: self.shadow_casting,
-            joint: self.joint.map(str::to_owned),
-        }
-    }
+/// An object's values after a change, ready to be put in place.
+struct ObjectChange {
+    parent: Option<u64>,
+    /// None when a retained object keeps its appearance identity.
+    appearance_id: Option<String>,
+    appearance: Arc<Appearance>,
+    transform: Transform,
+    visible: bool,
+    layer: RenderLayer,
+    shadow_casting: ShadowCasting,
+    joint: Option<String>,
 }
 
 enum Change<T> {
@@ -150,32 +150,13 @@ pub struct RuntimeAppearanceProjector {
     /// again only when that set changes, not at each change of the
     /// appearance's values.
     noted: BTreeMap<String, BTreeSet<String>>,
-    /// How to put `left_out` and `noted` back if the projection in progress
-    /// is refused: the entries it changed, as they were.
-    undo: Vec<Undo>,
 }
 
-/// One entry of `left_out` or `noted` as it was before a change set it.
-#[derive(Debug, Clone)]
-enum Undo {
-    LeftOut(u64, Option<String>),
-    Noted(String, Option<BTreeSet<String>>),
-}
-
-fn set_left_out(
-    left_out: &mut BTreeMap<u64, String>,
-    undo: &mut Vec<Undo>,
-    object: u64,
-    appearance: Option<&str>,
-) {
-    let previous = match appearance {
+fn set_left_out(left_out: &mut BTreeMap<u64, String>, object: u64, appearance: Option<&str>) {
+    match appearance {
         Some(appearance) => left_out.insert(object, appearance.to_owned()),
-        None => match left_out.remove(&object) {
-            Some(previous) => Some(previous),
-            None => return,
-        },
+        None => left_out.remove(&object),
     };
-    undo.push(Undo::LeftOut(object, previous));
 }
 
 impl RuntimeAppearanceProjector {
@@ -196,7 +177,6 @@ impl RuntimeAppearanceProjector {
             missing: Vec::new(),
             left_out: BTreeMap::new(),
             noted: BTreeMap::new(),
-            undo: Vec::new(),
         }
     }
 
@@ -206,20 +186,22 @@ impl RuntimeAppearanceProjector {
         &mut self,
         identity: String,
         appearance: Appearance,
-    ) -> Option<Appearance> {
+    ) -> Option<Arc<Appearance>> {
         self.dirty_appearances.insert(identity.clone());
-        self.catalog.appearances.insert(identity, appearance)
+        self.catalog
+            .appearances
+            .insert(identity, Arc::new(appearance))
     }
 
     /// Removes one appearance. Objects still showing it keep what they
     /// showed; a later fact naming it is noted as an unknown appearance.
-    pub fn remove_appearance(&mut self, identity: &str) -> Option<Appearance> {
+    pub fn remove_appearance(&mut self, identity: &str) -> Option<Arc<Appearance>> {
         self.noted.remove(identity);
         self.catalog.appearances.remove(identity)
     }
 
     pub fn appearance(&self, identity: &str) -> Option<&Appearance> {
-        self.catalog.appearances.get(identity)
+        self.catalog.appearances.get(identity).map(Arc::as_ref)
     }
 
     /// Changes an appearance in place. Objects showing it change at the next
@@ -227,7 +209,7 @@ impl RuntimeAppearanceProjector {
     pub fn appearance_mut(&mut self, identity: &str) -> Option<&mut Appearance> {
         let appearance = self.catalog.appearances.get_mut(identity)?;
         self.dirty_appearances.insert(identity.to_owned());
-        Some(appearance)
+        Some(Arc::make_mut(appearance))
     }
 
     /// How many retained objects show this appearance.
@@ -350,14 +332,14 @@ impl RuntimeAppearanceProjector {
         self.change(&[], &[], facts, removals)
     }
 
-    /// The objects created or recreated, each with a new renderer handle,
-    /// since the last call.
     /// The names projected since the last call that the projection does
     /// not hold, each drawn with the renderer's fallback.
     pub fn take_missing_references(&mut self) -> Vec<MissingReference> {
         std::mem::take(&mut self.missing)
     }
 
+    /// The objects created or recreated, each with a new renderer handle,
+    /// since the last call.
     pub fn take_created_objects(&mut self) -> BTreeSet<u64> {
         std::mem::take(&mut self.created)
     }
@@ -378,7 +360,7 @@ impl RuntimeAppearanceProjector {
     pub fn object_projection(&self, object_id: u64) -> Option<(Transform, &Appearance)> {
         self.objects
             .get(&object_id)
-            .map(|object| (object.transform, &object.appearance))
+            .map(|object| (object.transform, object.appearance.as_ref()))
     }
 
     /// The joint a retained object follows.
@@ -394,8 +376,9 @@ impl RuntimeAppearanceProjector {
         self.lights.len()
     }
 
-    /// Brings the retained resources up to the catalog's changes, then
-    /// projects; a failure leaves both as they were.
+    /// Works out what changes and checks its parents, then brings the
+    /// retained resources up to the catalog's changes and commits. Only the
+    /// check can refuse, and nothing has changed by then.
     fn change(
         &mut self,
         facts: &[RuntimeAppearanceFact<'_>],
@@ -403,65 +386,6 @@ impl RuntimeAppearanceProjector {
         light_facts: &[RuntimeLightFact],
         light_removals: &[u64],
     ) -> Result<RenderFrameDiff, AppearanceProjectionError> {
-        let noted = self.missing.len();
-        self.undo.clear();
-        let update = self.resources_dirty.then(|| {
-            update_resources(
-                &self.catalog.resources,
-                &mut self.resources,
-                &mut self.missing,
-            )
-        });
-        match self.project_changes(
-            facts,
-            removals,
-            light_facts,
-            light_removals,
-            update.as_ref(),
-        ) {
-            Ok(frame) => {
-                if update.is_some() {
-                    self.catalog.resources.clear_changes();
-                    self.resources_dirty = false;
-                }
-                Ok(frame)
-            }
-            Err(error) => {
-                if let Some(update) = update {
-                    update.undo(&mut self.resources);
-                }
-                // A refused projection drew nothing.
-                self.missing.truncate(noted);
-                for undo in self.undo.drain(..).rev() {
-                    match undo {
-                        Undo::LeftOut(object, Some(appearance)) => {
-                            self.left_out.insert(object, appearance);
-                        }
-                        Undo::LeftOut(object, None) => {
-                            self.left_out.remove(&object);
-                        }
-                        Undo::Noted(appearance, Some(names)) => {
-                            self.noted.insert(appearance, names);
-                        }
-                        Undo::Noted(appearance, None) => {
-                            self.noted.remove(&appearance);
-                        }
-                    }
-                }
-                Err(error)
-            }
-        }
-    }
-
-    fn project_changes(
-        &mut self,
-        facts: &[RuntimeAppearanceFact<'_>],
-        removals: &[u64],
-        light_facts: &[RuntimeLightFact],
-        light_removals: &[u64],
-        update: Option<&ResourceUpdate>,
-    ) -> Result<RenderFrameDiff, AppearanceProjectionError> {
-        let resources = &self.resources;
         let objects = &self.objects;
 
         // Collect the objects that change: removals, facts that differ from
@@ -507,39 +431,6 @@ impl RuntimeAppearanceProjector {
             }
             changes.insert(id, Change::Put(next));
         }
-        // An object whose last fact names a known appearance, or that is
-        // removed and not named again, is no longer left out.
-        if !self.left_out.is_empty() {
-            for id in facts
-                .iter()
-                .map(|fact| fact.object_id)
-                .chain(removals.iter().copied())
-            {
-                if !unknown.contains_key(&id) {
-                    set_left_out(&mut self.left_out, &mut self.undo, id, None);
-                }
-            }
-        }
-        // Noted when an object first names it, not at each republish.
-        for (object, appearance) in &unknown {
-            if matches!(changes.get(object), Some(Change::Remove)) {
-                set_left_out(&mut self.left_out, &mut self.undo, *object, None);
-                continue;
-            }
-            if self.left_out.get(object).map(String::as_str) == Some(*appearance) {
-                continue;
-            }
-            set_left_out(
-                &mut self.left_out,
-                &mut self.undo,
-                *object,
-                Some(appearance),
-            );
-            self.missing.push(MissingReference::Appearance {
-                object: *object,
-                appearance: (*appearance).to_owned(),
-            });
-        }
         // A new object left out takes the objects and lights it parents in
         // this change with it, silently: its note covers them. A retained
         // object given a left-out parent stays as it was.
@@ -570,6 +461,8 @@ impl RuntimeAppearanceProjector {
                 }
             }
         }
+        // Objects still showing an appearance the catalog no longer holds.
+        let mut kept: Vec<(u64, &str)> = Vec::new();
         for identity in &self.dirty_appearances {
             for id in self.users.get(identity).into_iter().flatten() {
                 if changes.contains_key(id) {
@@ -577,17 +470,10 @@ impl RuntimeAppearanceProjector {
                 }
                 let previous = &objects[id];
                 let Some(appearance) = self.catalog.appearances.get(identity) else {
-                    // It keeps what it showed.
-                    if self.left_out.get(id) != Some(identity) {
-                        set_left_out(&mut self.left_out, &mut self.undo, *id, Some(identity));
-                        self.missing.push(MissingReference::Appearance {
-                            object: *id,
-                            appearance: identity.clone(),
-                        });
-                    }
+                    kept.push((*id, identity));
                     continue;
                 };
-                if *appearance != previous.appearance {
+                if !same_appearance(appearance, &previous.appearance) {
                     changes.insert(
                         *id,
                         Change::Put(NextObject {
@@ -637,90 +523,34 @@ impl RuntimeAppearanceProjector {
         let next_appearance = |id: u64| -> Option<&Appearance> {
             match changes.get(&id) {
                 Some(Change::Remove) => None,
-                Some(Change::Put(next)) => Some(next.appearance),
-                None => objects.get(&id).map(|object| &object.appearance),
+                Some(Change::Put(next)) => Some(next.appearance.as_ref()),
+                None => objects.get(&id).map(|object| object.appearance.as_ref()),
             }
         };
 
-        // Validate every change against the state after the whole batch.
+        // Check every change's parents against the state after the whole batch.
         for (id, change) in &changes {
             let id = *id;
             match change {
                 Change::Put(next) => {
-                    let previous = objects.get(&id);
-                    let appearance_changed = previous.is_none_or(|previous| {
-                        previous.appearance_id != next.appearance_id
-                            || previous.appearance != *next.appearance
-                    });
-                    if appearance_changed {
-                        // Noted once per appearance and set of missing names:
-                        // an appearance whose values change every update
-                        // does not note again each time.
-                        let mut found = Vec::new();
-                        note_appearance_references(id, next.appearance, resources, &mut found);
-                        let names: BTreeSet<String> = found
-                            .iter()
-                            .map(|missing| missing.name().to_owned())
-                            .collect();
-                        let same = match self.noted.get(next.appearance_id) {
-                            Some(noted) => *noted == names,
-                            None => names.is_empty(),
-                        };
-                        if !same {
-                            let key = next.appearance_id.to_owned();
-                            let previous = if names.is_empty() {
-                                self.noted.remove(&key)
-                            } else {
-                                self.noted.insert(key.clone(), names)
-                            };
-                            self.undo.push(Undo::Noted(key, previous));
-                            self.missing.extend(found);
-                        }
+                    let Some(parent) = next.parent else {
+                        continue;
+                    };
+                    if next_parent(parent).is_none() {
+                        return Err(AppearanceProjectionError::MissingParent { id, parent });
                     }
-                    if let Some(parent) = next.parent {
-                        if next_parent(parent).is_none() {
-                            return Err(AppearanceProjectionError::MissingParent { id, parent });
-                        }
-                        if previous.is_none_or(|previous| previous.parent != next.parent) {
-                            let mut cursor = Some(parent);
-                            let mut steps = 0_usize;
-                            while let Some(ancestor) = cursor {
-                                steps += 1;
-                                if ancestor == id || steps > objects.len() + changes.len() {
-                                    return Err(AppearanceProjectionError::ParentCycle { id });
-                                }
-                                cursor = next_parent(ancestor).flatten();
+                    if objects
+                        .get(&id)
+                        .is_none_or(|previous| previous.parent != next.parent)
+                    {
+                        let mut cursor = Some(parent);
+                        let mut steps = 0_usize;
+                        while let Some(ancestor) = cursor {
+                            steps += 1;
+                            if ancestor == id || steps > objects.len() + changes.len() {
+                                return Err(AppearanceProjectionError::ParentCycle { id });
                             }
-                        }
-                    }
-                    if let Some(joint) = next.joint {
-                        self.missing.extend(missing_joint(
-                            id,
-                            joint,
-                            next.parent,
-                            next.parent.and_then(next_appearance),
-                            resources,
-                        ));
-                    }
-                    if appearance_changed && previous.is_some() {
-                        // Attached children that stay put are noted if their
-                        // joint has gone.
-                        for key in self.children.get(&id).into_iter().flatten() {
-                            let RetainedKey::Object(child) = *key else {
-                                continue;
-                            };
-                            if changes.contains_key(&child) {
-                                continue;
-                            }
-                            if let Some(joint) = objects[&child].joint.as_deref() {
-                                self.missing.extend(missing_joint(
-                                    child,
-                                    joint,
-                                    Some(id),
-                                    Some(next.appearance),
-                                    resources,
-                                ));
-                            }
+                            cursor = next_parent(ancestor).flatten();
                         }
                     }
                 }
@@ -765,11 +595,124 @@ impl RuntimeAppearanceProjector {
             }
         }
 
+        // Nothing refuses from here on.
+        let update = self.resources_dirty.then(|| {
+            update_resources(
+                &mut self.catalog.resources,
+                &mut self.resources,
+                &mut self.missing,
+            )
+        });
+        self.resources_dirty = false;
+        let resources = &self.resources;
+        // An object whose last fact names a known appearance, or that is
+        // removed and not named again, is no longer left out.
+        if !self.left_out.is_empty() {
+            for id in facts
+                .iter()
+                .map(|fact| fact.object_id)
+                .chain(removals.iter().copied())
+            {
+                if !unknown.contains_key(&id) {
+                    set_left_out(&mut self.left_out, id, None);
+                }
+            }
+        }
+        // Noted when an object first names it, not at each republish.
+        for (object, appearance) in &unknown {
+            if matches!(changes.get(object), Some(Change::Remove)) {
+                set_left_out(&mut self.left_out, *object, None);
+                continue;
+            }
+            if self.left_out.get(object).map(String::as_str) == Some(*appearance) {
+                continue;
+            }
+            set_left_out(&mut self.left_out, *object, Some(appearance));
+            self.missing.push(MissingReference::Appearance {
+                object: *object,
+                appearance: (*appearance).to_owned(),
+            });
+        }
+        for (object, appearance) in kept {
+            if self.left_out.get(&object).map(String::as_str) != Some(appearance) {
+                set_left_out(&mut self.left_out, object, Some(appearance));
+                self.missing.push(MissingReference::Appearance {
+                    object,
+                    appearance: appearance.to_owned(),
+                });
+            }
+        }
+        for (id, change) in &changes {
+            let id = *id;
+            let Change::Put(next) = change else {
+                continue;
+            };
+            let previous = objects.get(&id);
+            let appearance_changed = previous.is_none_or(|previous| {
+                previous.appearance_id != next.appearance_id
+                    || !same_appearance(&previous.appearance, next.appearance)
+            });
+            if appearance_changed {
+                // Noted once per appearance and set of missing names:
+                // an appearance whose values change every update
+                // does not note again each time.
+                let mut found = Vec::new();
+                note_appearance_references(id, next.appearance, resources, &mut found);
+                let names: BTreeSet<String> = found
+                    .iter()
+                    .map(|missing| missing.name().to_owned())
+                    .collect();
+                let same = match self.noted.get(next.appearance_id) {
+                    Some(noted) => *noted == names,
+                    None => names.is_empty(),
+                };
+                if !same {
+                    let key = next.appearance_id.to_owned();
+                    if names.is_empty() {
+                        self.noted.remove(&key);
+                    } else {
+                        self.noted.insert(key, names);
+                    }
+                    self.missing.extend(found);
+                }
+            }
+            if let Some(joint) = next.joint {
+                self.missing.extend(missing_joint(
+                    id,
+                    joint,
+                    next.parent,
+                    next.parent.and_then(next_appearance),
+                    resources,
+                ));
+            }
+            if appearance_changed && previous.is_some() {
+                // Attached children that stay put are noted if their
+                // joint has gone.
+                for key in self.children.get(&id).into_iter().flatten() {
+                    let RetainedKey::Object(child) = *key else {
+                        continue;
+                    };
+                    if changes.contains_key(&child) {
+                        continue;
+                    }
+                    if let Some(joint) = objects[&child].joint.as_deref() {
+                        self.missing.extend(missing_joint(
+                            child,
+                            joint,
+                            Some(id),
+                            Some(next.appearance),
+                            resources,
+                        ));
+                    }
+                }
+            }
+        }
+
         // A structural change, or a redefined mesh, needs a new renderer
         // object. The renderer removes a destroyed object's children with it,
         // so every retained descendant is recreated too.
         let mut recreate = BTreeSet::new();
-        if let Some(update) = update {
+        if let Some(update) = &update {
             let static_meshes = update.redefined_static_meshes(&self.resources);
             let animated_meshes = update.redefined_animated_meshes(&self.resources);
             if !static_meshes.is_empty() || !animated_meshes.is_empty() {
@@ -843,17 +786,6 @@ impl RuntimeAppearanceProjector {
             .map(|(id, _)| *id)
             .chain(recreate_lights.iter().copied())
             .collect();
-        if !self
-            .registry
-            .can_allocate(created.len() + created_lights.len())
-        {
-            return Err(AppearanceProjectionError::Handle(
-                HandleAllocationError::NamespaceExhausted {
-                    namespace: RenderHandleNamespace::AUTHORED.raw(),
-                },
-            ));
-        }
-
         // Renderer operations for retained handles. Lights go before the
         // objects they hang from, children before parents.
         let handle = |key| {
@@ -890,7 +822,7 @@ impl RuntimeAppearanceProjector {
         }
         // A redefined definition cannot replace a live instance: dependents
         // are destroyed above and created again below.
-        if let Some(update) = update {
+        if let Some(update) = &update {
             operations.extend(resource_diffs(update, &self.resources));
         }
         let mut joints = Vec::new();
@@ -933,12 +865,29 @@ impl RuntimeAppearanceProjector {
             }
         }
 
-        // Everything is valid; commit.
-        let object_changes: Vec<(u64, Change<RetainedObject>)> = changes
+        // Commit.
+        let object_changes: Vec<(u64, Change<ObjectChange>)> = changes
             .into_iter()
             .map(|(id, change)| match change {
                 Change::Remove => (id, Change::Remove),
-                Change::Put(next) => (id, Change::Put(next.retained())),
+                Change::Put(next) => {
+                    let kept = objects
+                        .get(&id)
+                        .is_some_and(|previous| previous.appearance_id == next.appearance_id);
+                    (
+                        id,
+                        Change::Put(ObjectChange {
+                            parent: next.parent,
+                            appearance_id: (!kept).then(|| next.appearance_id.to_owned()),
+                            appearance: next.appearance.clone(),
+                            transform: next.transform,
+                            visible: next.visible,
+                            layer: next.layer,
+                            shadow_casting: next.shadow_casting,
+                            joint: next.joint.map(str::to_owned),
+                        }),
+                    )
+                }
             })
             .collect();
         let light_changes: Vec<(u64, Change<RuntimeLightFact>)> = light_changes
@@ -972,10 +921,7 @@ impl RuntimeAppearanceProjector {
         created.sort_by_key(|id| (depth(*id, |id| self.objects.get(&id)?.parent), *id));
         for id in created {
             let object = &self.objects[&id];
-            let handle = self
-                .registry
-                .allocate(RetainedKey::Object(id))
-                .expect("handle capacity was checked");
+            let handle = self.registry.allocate(RetainedKey::Object(id));
             let parent = object.parent.map(|parent| {
                 self.registry
                     .handle_of(&RetainedKey::Object(parent))
@@ -1016,10 +962,7 @@ impl RuntimeAppearanceProjector {
         operations.extend(joints);
         for id in created_lights {
             let fact = &self.lights[&id];
-            let handle = self
-                .registry
-                .allocate(RetainedKey::Light(id))
-                .expect("handle capacity was checked");
+            let handle = self.registry.allocate(RetainedKey::Light(id));
             let parent = fact.parent_object_id.map(|parent| {
                 self.registry
                     .handle_of(&RetainedKey::Object(parent))
@@ -1035,27 +978,62 @@ impl RuntimeAppearanceProjector {
         Ok(RenderFrameDiff { ops: operations })
     }
 
-    fn commit_object(&mut self, id: u64, change: Change<RetainedObject>) {
-        let previous = match change {
-            Change::Remove => self.objects.remove(&id),
-            Change::Put(next) => {
-                if let Some(parent) = next.parent {
-                    link(&mut self.children, parent, RetainedKey::Object(id));
+    fn commit_object(&mut self, id: u64, change: Change<ObjectChange>) {
+        let key = RetainedKey::Object(id);
+        let next = match change {
+            Change::Remove => {
+                if let Some(previous) = self.objects.remove(&id) {
+                    unlink(&mut self.users, &previous.appearance_id, &id);
+                    if let Some(parent) = previous.parent {
+                        unlink(&mut self.children, &parent, &key);
+                    }
                 }
-                link(&mut self.users, next.appearance_id.clone(), id);
-                self.objects.insert(id, next)
+                return;
             }
+            Change::Put(next) => next,
         };
-        let Some(previous) = previous else {
-            return;
-        };
-        let current = self.objects.get(&id);
-        if current.is_none_or(|current| current.appearance_id != previous.appearance_id) {
-            unlink(&mut self.users, &previous.appearance_id, &id);
+        let previous_parent = self.objects.get(&id).and_then(|object| object.parent);
+        if previous_parent != next.parent {
+            if let Some(parent) = previous_parent {
+                unlink(&mut self.children, &parent, &key);
+            }
+            if let Some(parent) = next.parent {
+                link(&mut self.children, parent, key);
+            }
         }
-        if let Some(parent) = previous.parent {
-            if current.is_none_or(|current| current.parent != Some(parent)) {
-                unlink(&mut self.children, &parent, &RetainedKey::Object(id));
+        if let Some(identity) = &next.appearance_id {
+            if let Some(object) = self.objects.get(&id) {
+                unlink(&mut self.users, &object.appearance_id, &id);
+            }
+            link(&mut self.users, identity.clone(), id);
+        }
+        match self.objects.entry(id) {
+            Entry::Occupied(object) => {
+                let object = object.into_mut();
+                object.parent = next.parent;
+                if let Some(identity) = next.appearance_id {
+                    object.appearance_id = identity;
+                }
+                object.appearance = next.appearance;
+                object.transform = next.transform;
+                object.visible = next.visible;
+                object.layer = next.layer;
+                object.shadow_casting = next.shadow_casting;
+                object.joint = next.joint;
+            }
+            Entry::Vacant(place) => {
+                place.insert(RetainedObject {
+                    parent: next.parent,
+                    appearance_id: next
+                        .appearance_id
+                        .expect("a new object's change names its appearance"),
+                    appearance: next.appearance,
+                    transform: next.transform,
+                    visible: next.visible,
+                    layer: next.layer,
+                    shadow_casting: next.shadow_casting,
+                    joint: next.joint,
+                });
             }
         }
     }
@@ -1094,7 +1072,12 @@ fn unchanged(
         && previous.shadow_casting == next.shadow_casting
         && previous.joint.as_deref() == next.joint
         && (!dirty_appearances.contains(next.appearance_id)
-            || previous.appearance == *next.appearance)
+            || same_appearance(&previous.appearance, next.appearance))
+}
+
+/// Whether two appearances are one, or hold the same values.
+fn same_appearance(a: &Arc<Appearance>, b: &Arc<Appearance>) -> bool {
+    Arc::ptr_eq(a, b) || a == b
 }
 
 fn depth(id: u64, parent: impl Fn(u64) -> Option<u64>) -> usize {
@@ -1447,7 +1430,7 @@ mod tests {
                 animated_meshes: vec![Arc::new(animated_mesh())].into(),
                 ..AppearanceResources::default()
             },
-            appearances: BTreeMap::from([
+            appearances: [
                 (CUBE.to_owned(), primitive(Geometry::Cube)),
                 (SPHERE.to_owned(), primitive(Geometry::Sphere)),
                 (
@@ -1470,7 +1453,10 @@ mod tests {
                         material_parameters: BTreeMap::new(),
                     },
                 ),
-            ]),
+            ]
+            .into_iter()
+            .map(|(id, appearance)| (id, Arc::new(appearance)))
+            .collect(),
         });
         assert_eq!(
             kinds(&projector.reconcile().unwrap()),
@@ -1702,6 +1688,24 @@ mod tests {
             .apply(&[fact(1), fact(2)], &[])
             .unwrap()
             .is_empty());
+
+        // A resource, and an object left out, wait for a batch that lands.
+        projector
+            .resources_mut()
+            .textures
+            .push(texture("texture/late"));
+        let unknown = RuntimeAppearanceFact {
+            appearance: "appearance/missing",
+            ..fact(3)
+        };
+        assert!(projector.apply(&[unknown, child(2, 99)], &[]).is_err());
+        assert!(projector.take_missing_references().is_empty());
+        let frame = projector.apply(&[unknown], &[]).unwrap();
+        assert!(matches!(
+            frame.ops.as_slice(),
+            [RenderDiff::DefineTexture { texture }] if texture.id == "texture/late"
+        ));
+        assert_eq!(projector.take_missing_references().len(), 1);
     }
 
     #[test]

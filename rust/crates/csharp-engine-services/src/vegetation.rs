@@ -824,7 +824,6 @@ fn vegetation_refusal(error: VegetationError) -> CsharpEngineServicesError {
              (tile cells + 1, squared), not {actual}"
         ),
         VegetationError::Value => "heights are finite or NaN, and records finite".to_owned(),
-        VegetationError::Handle(error) => format!("vegetation node: {error:?}"),
     })
 }
 

@@ -347,40 +347,24 @@ impl AudioBusState {
 }
 
 impl AudioProjector {
+    /// Projects one op. A refused one changes nothing but the diagnostics.
     pub fn project(
         &mut self,
         assets: &impl PresentationAssetLookup,
         meta: PresentationOpMeta,
         op: AudioProjectionOp,
     ) -> Result<PresentationOp, AudioProjectionDiagnostic> {
-        let mut projected = self.project_batch(assets, vec![(meta, op)])?;
-        Ok(projected.pop().expect("one input produces one operation"))
-    }
-
-    /// Applies a domain batch atomically. A rejected later operation leaves all
-    /// retained sources, signal ids, and counters at their pre-batch values.
-    pub fn project_batch(
-        &mut self,
-        assets: &impl PresentationAssetLookup,
-        ops: Vec<(PresentationOpMeta, AudioProjectionOp)>,
-    ) -> Result<Vec<PresentationOp>, AudioProjectionDiagnostic> {
-        let mut staged = self.clone();
-        let mut projected = Vec::with_capacity(ops.len());
-        for (meta, op) in ops {
-            if let Err(code) = staged.validate_and_apply(assets, &op) {
-                let diagnostic = AudioProjectionDiagnostic {
-                    code,
-                    sequence: meta.sequence,
-                    handle: operation_handle(&op),
-                    message: diagnostic_message(code).to_string(),
-                };
-                self.retain_diagnostic(diagnostic.clone());
-                return Err(diagnostic);
-            }
-            projected.push(PresentationOp::Audio { meta, op });
+        if let Err(code) = self.validate_and_apply(assets, &op) {
+            let diagnostic = AudioProjectionDiagnostic {
+                code,
+                sequence: meta.sequence,
+                handle: operation_handle(&op),
+                message: diagnostic_message(code).to_string(),
+            };
+            self.retain_diagnostic(diagnostic.clone());
+            return Err(diagnostic);
         }
-        *self = staged;
-        Ok(projected)
+        Ok(PresentationOp::Audio { meta, op })
     }
 
     pub fn descriptor(&self, handle: AudioHandle) -> Option<&AudioSourceDescriptor> {
@@ -572,25 +556,17 @@ impl AudioProjector {
                 );
             }
             AudioProjectionOp::Update { handle, patch } => {
-                let current = self
+                let voice = self
                     .active
-                    .get(handle)
-                    .cloned()
+                    .get_mut(handle)
                     .ok_or(AudioProjectionDiagnosticCode::UnknownHandle)?;
-                let updated = apply_patch(current.descriptor, patch);
                 // A patch never changes the clip, which was found when the
                 // voice was created: a clip released since leaves the voice
                 // playing, and its updates still move it.
-                validate_values(&updated)?;
-                self.referenced_clips.insert(updated.clip.asset.clone());
-                self.active.insert(
-                    *handle,
-                    RetainedAudioVoice {
-                        cursor_seconds: normalized_voice_cursor(&updated, current.cursor_seconds),
-                        descriptor: updated,
-                        desired_state: current.desired_state,
-                    },
-                );
+                validate_patch(patch)?;
+                apply_patch(&mut voice.descriptor, patch);
+                voice.cursor_seconds =
+                    normalized_voice_cursor(&voice.descriptor, voice.cursor_seconds);
             }
             AudioProjectionOp::Destroy { handle } => {
                 if self.active.remove(handle).is_none() {
@@ -612,17 +588,16 @@ impl AudioProjector {
                 };
             }
             AudioProjectionOp::BusControl { bus, control } => {
+                if matches!(control, AudioBusControl::SetVolume { volume } if !at_least(*volume, 0.0))
+                {
+                    return Err(AudioProjectionDiagnosticCode::InvalidControl);
+                }
                 let state = self
                     .buses
                     .entry(*bus)
                     .or_insert_with(|| AudioBusState::new(*bus));
                 match control {
-                    AudioBusControl::SetVolume { volume } => {
-                        if !at_least(*volume, 0.0) {
-                            return Err(AudioProjectionDiagnosticCode::InvalidControl);
-                        }
-                        state.volume = *volume;
-                    }
+                    AudioBusControl::SetVolume { volume } => state.volume = *volume,
                     AudioBusControl::SetMuted { muted } => state.muted = *muted,
                     AudioBusControl::SetClock { clock } => state.clock = *clock,
                 }
@@ -643,15 +618,11 @@ fn validate_descriptor(
 fn validate_values(
     descriptor: &AudioSourceDescriptor,
 ) -> Result<(), AudioProjectionDiagnosticCode> {
-    // Volume is a gain and pitch a playback rate (kira takes any positive
-    // one), so neither has an upper bound.
-    if !at_least(descriptor.volume, 0.0)
-        || !descriptor.pitch.is_finite()
-        || descriptor.pitch <= 0.0
+    if !volume_plays(descriptor.volume)
+        || !pitch_plays(descriptor.pitch)
         || !in_range(descriptor.spatial_blend, 0.0, 1.0)
         || !in_range(descriptor.pan, -1.0, 1.0)
-        || !descriptor.max_distance.is_finite()
-        || descriptor.max_distance <= 0.0
+        || !distance_plays(descriptor.max_distance)
         || !emitter_is_finite(&descriptor.emitter)
         || descriptor.clip.identity.is_empty()
         || descriptor
@@ -664,10 +635,37 @@ fn validate_values(
     Ok(())
 }
 
-fn apply_patch(
-    mut descriptor: AudioSourceDescriptor,
-    patch: &AudioSourcePatch,
-) -> AudioSourceDescriptor {
+/// [`validate_values`] for the values a patch sets: the voice it lands on
+/// holds valid ones.
+fn validate_patch(patch: &AudioSourcePatch) -> Result<(), AudioProjectionDiagnosticCode> {
+    let valid = patch.volume.is_none_or(volume_plays)
+        && patch.pitch.is_none_or(pitch_plays)
+        && patch
+            .spatial_blend
+            .is_none_or(|value| in_range(value, 0.0, 1.0))
+        && patch.pan.is_none_or(|value| in_range(value, -1.0, 1.0))
+        && patch.max_distance.is_none_or(distance_plays)
+        && patch.emitter.as_ref().is_none_or(emitter_is_finite);
+    valid
+        .then_some(())
+        .ok_or(AudioProjectionDiagnosticCode::InvalidDescriptor)
+}
+
+/// Volume is a gain, so it has no upper bound.
+fn volume_plays(volume: f32) -> bool {
+    at_least(volume, 0.0)
+}
+
+/// Pitch is a playback rate, and kira takes any positive one.
+fn pitch_plays(pitch: f32) -> bool {
+    pitch.is_finite() && pitch > 0.0
+}
+
+fn distance_plays(distance: f32) -> bool {
+    distance.is_finite() && distance > 0.0
+}
+
+fn apply_patch(descriptor: &mut AudioSourceDescriptor, patch: &AudioSourcePatch) {
     if let Some(value) = patch.volume {
         descriptor.volume = value;
     }
@@ -695,7 +693,6 @@ fn apply_patch(
     if let Some(value) = patch.acoustics {
         descriptor.acoustics = value;
     }
-    descriptor
 }
 
 fn asset_diagnostic(error: PresentationAssetError) -> AudioProjectionDiagnosticCode {

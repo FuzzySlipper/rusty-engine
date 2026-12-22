@@ -16,7 +16,7 @@ use render_model::{
 };
 
 use crate::resource_list::ResourceChanges;
-use crate::{CatalogEntry, HandleAllocationError, ResourceList};
+use crate::{CatalogEntry, ResourceList};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(
@@ -155,14 +155,15 @@ impl AppearanceResources {
 /// `missing` the references to and from each that name nothing. The work
 /// follows the changes, not the catalog.
 pub(crate) fn update_resources(
-    input: &AppearanceResources,
+    input: &mut AppearanceResources,
     retained: &mut ResourceSnapshot,
     missing: &mut Vec<MissingReference>,
 ) -> ResourceUpdate {
     let mut update = ResourceUpdate::default();
     apply_changes(input, retained, &mut update);
-    update.count_references(retained, true);
+    update.count_references(retained);
     check_references(&update, retained, missing);
+    input.clear_changes();
     update
 }
 
@@ -249,9 +250,9 @@ fn apply_kind<T: Clone + CatalogEntry>(
 }
 
 impl ResourceUpdate {
-    /// Adds (or with `add` false, takes back) the references the changed
-    /// entries make now in place of those they made before.
-    fn count_references(&self, retained: &mut ResourceSnapshot, add: bool) {
+    /// Counts the references the changed entries make now in place of those
+    /// they made before.
+    fn count_references(&self, retained: &mut ResourceSnapshot) {
         let adjust = |users: &mut BTreeMap<String, u32>, id: &str, more: bool| {
             let count = users.entry(id.to_owned()).or_default();
             if more {
@@ -267,19 +268,19 @@ impl ResourceUpdate {
             let next = retained.materials.get(id).and_then(|m| m.texture.clone());
             let previous = previous.as_ref().and_then(|m| m.texture.clone());
             if let Some(texture) = &previous {
-                adjust(&mut retained.texture_users, texture, !add);
+                adjust(&mut retained.texture_users, texture, false);
             }
             if let Some(texture) = &next {
-                adjust(&mut retained.texture_users, texture, add);
+                adjust(&mut retained.texture_users, texture, true);
             }
         }
         for (id, previous) in &self.atlases {
             let next = retained.atlases.get(id).map(|atlas| atlas.texture.clone());
             if let Some(previous) = previous {
-                adjust(&mut retained.texture_users, &previous.texture, !add);
+                adjust(&mut retained.texture_users, &previous.texture, false);
             }
             if let Some(texture) = &next {
-                adjust(&mut retained.texture_users, texture, add);
+                adjust(&mut retained.texture_users, texture, true);
             }
         }
         for (id, previous) in &self.parts_rigs {
@@ -289,10 +290,10 @@ impl ResourceUpdate {
                     .collect()
             };
             for texture in pages(previous.as_ref()) {
-                adjust(&mut retained.texture_users, &texture, !add);
+                adjust(&mut retained.texture_users, &texture, false);
             }
             for texture in pages(retained.parts_rigs.get(id)) {
-                adjust(&mut retained.texture_users, &texture, add);
+                adjust(&mut retained.texture_users, &texture, true);
             }
         }
         let slots = |slots: Option<&[MeshMaterialSlot]>| -> Vec<String> {
@@ -335,38 +336,12 @@ impl ResourceUpdate {
         }
         for (previous, next) in mesh_slots {
             for material in &previous {
-                adjust(&mut retained.material_users, material, !add);
+                adjust(&mut retained.material_users, material, false);
             }
             for material in &next {
-                adjust(&mut retained.material_users, material, add);
+                adjust(&mut retained.material_users, material, true);
             }
         }
-    }
-
-    /// Puts `retained` back as it was before this update.
-    pub(crate) fn undo(self, retained: &mut ResourceSnapshot) {
-        self.count_references(retained, false);
-        self.restore(retained);
-    }
-
-    /// Puts back the values this update replaced; its reference counts are
-    /// not, or no longer, counted.
-    fn restore(self, retained: &mut ResourceSnapshot) {
-        fn restore<T>(retained: &mut BTreeMap<String, T>, record: Vec<(String, Option<T>)>) {
-            for (id, previous) in record.into_iter().rev() {
-                match previous {
-                    Some(previous) => retained.insert(id, previous),
-                    None => retained.remove(&id),
-                };
-            }
-        }
-        restore(&mut retained.materials, self.materials);
-        restore(&mut retained.textures, self.textures);
-        restore(&mut retained.shaders, self.shaders);
-        restore(&mut retained.atlases, self.atlases);
-        restore(&mut retained.static_meshes, self.static_meshes);
-        restore(&mut retained.animated_meshes, self.animated_meshes);
-        restore(&mut retained.parts_rigs, self.parts_rigs);
     }
 
     /// Meshes whose definition changed while staying retained: their
@@ -1210,7 +1185,6 @@ pub enum AppearanceProjectionError {
     MissingParent { id: u64, parent: u64 },
     ParentCycle { id: u64 },
     MissingLightParent { id: u64, parent: u64 },
-    Handle(HandleAllocationError),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

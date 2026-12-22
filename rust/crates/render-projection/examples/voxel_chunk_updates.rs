@@ -179,17 +179,15 @@ fn project(
     asset_id: &str,
     materials: &BTreeMap<u16, RenderMaterialDescriptor>,
 ) -> render_projection::VoxelProjectionResult {
-    projector
-        .project(
-            &[VoxelProjectionInstance {
-                instance_id: "terrain".to_string(),
-                asset_id: asset_id.to_string(),
-                transform: Transform::IDENTITY,
-                scene,
-            }],
-            materials,
-        )
-        .expect("representative projection")
+    projector.project(
+        &[VoxelProjectionInstance {
+            instance_id: "terrain".to_string(),
+            asset_id: asset_id.to_string(),
+            transform: Transform::IDENTITY,
+            scene,
+        }],
+        materials,
+    )
 }
 
 fn print_row(

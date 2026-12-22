@@ -115,7 +115,6 @@ fn project(
             }],
             materials,
         )
-        .expect("project voxel scene")
         .frame
         .ops
 }
@@ -426,7 +425,6 @@ fn field_boxes_follow_a_moved_room_and_the_path_turned_off_and_on_again() {
             }],
             &materials,
         )
-        .expect("project the moved room")
         .frame
         .ops;
     harness.apply(moved);

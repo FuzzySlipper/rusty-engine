@@ -59,37 +59,27 @@ impl<K: Ord> StableHandleRegistry<K> {
         self.handles.is_empty()
     }
 
-    /// Whether `count` more handles fit in the namespace.
-    pub(crate) fn can_allocate(&self, count: usize) -> bool {
-        self.next_local
-            .checked_add(count as u64)
-            .is_some_and(|end| end <= LOCAL_HANDLE_MASK + 1)
-    }
-
     pub(crate) fn remove(&mut self, key: &K) -> Option<RenderHandle> {
         self.handles.remove(key)
     }
 }
 
 impl<K: Ord + Clone> StableHandleRegistry<K> {
-    pub(crate) fn allocate(&mut self, key: K) -> Result<RenderHandle, HandleAllocationError> {
+    /// The key's handle, a new one unless it has one. A namespace's 2^40
+    /// handles outlast any run: a million a second for twelve days.
+    pub(crate) fn allocate(&mut self, key: K) -> RenderHandle {
         if let Some(handle) = self.handles.get(&key) {
-            return Ok(*handle);
+            return *handle;
         }
-        if self.next_local > LOCAL_HANDLE_MASK {
-            return Err(HandleAllocationError::NamespaceExhausted {
-                namespace: self.namespace.raw(),
-            });
-        }
+        assert!(
+            self.next_local <= LOCAL_HANDLE_MASK,
+            "render handle namespace {} is used up",
+            self.namespace.raw()
+        );
         let raw = (u64::from(self.namespace.raw()) << LOCAL_HANDLE_BITS) | self.next_local;
         self.next_local += 1;
         let handle = RenderHandle::new(raw);
         self.handles.insert(key, handle);
-        Ok(handle)
+        handle
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HandleAllocationError {
-    NamespaceExhausted { namespace: u8 },
 }

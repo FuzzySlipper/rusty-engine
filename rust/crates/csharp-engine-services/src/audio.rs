@@ -706,29 +706,25 @@ impl RuntimeAudioBridge {
         }
     }
 
+    /// Projects the operation and stages it; a refusal changes neither
+    /// projector nor frame.
     fn stage_op(&mut self, op: AudioProjectionOp) -> Result<(), CsharpEngineServicesError> {
-        self.stage_ops(vec![op])
-    }
-
-    /// Projects the operations together; a refusal leaves projector and frame unchanged.
-    fn stage_ops(&mut self, ops: Vec<AudioProjectionOp>) -> Result<(), CsharpEngineServicesError> {
         let staged = self.staged_mut()?;
-        let first = staged.frame.as_ref().map_or(0, |frame| frame.ops.len());
-        let ops = ops
-            .into_iter()
-            .enumerate()
-            .map(|(offset, op)| (PresentationOpMeta::new((first + offset) as u32), op))
-            .collect::<Vec<_>>();
+        let sequence = staged.frame.as_ref().map_or(0, |frame| frame.ops.len());
         let projected = staged
             .state
             .projector
-            .project_batch(&ClipAssets(&staged.state.names), ops)
+            .project(
+                &ClipAssets(&staged.state.names),
+                PresentationOpMeta::new(sequence as u32),
+                op,
+            )
             .map_err(audio_error)?;
         staged
             .frame
             .get_or_insert_with(render_presentation::PresentationFrameDiff::new)
             .ops
-            .extend(projected);
+            .push(projected);
         Ok(())
     }
 
@@ -855,14 +851,12 @@ impl RuntimeAudioBridge {
         let descriptor = self.descriptor(request.descriptor)?;
         let old = self.live_voice(request.voice.value)?;
         let voice = self.next_voice_handle()?;
-        // Destroy and create project together, so a refused replacement keeps the prior voice.
-        self.stage_ops(vec![
-            AudioProjectionOp::Destroy { handle: old },
-            AudioProjectionOp::Create {
-                handle: AudioHandle::new(voice),
-                descriptor,
-            },
-        ])?;
+        // Created first, so a refused replacement keeps the prior voice.
+        self.stage_op(AudioProjectionOp::Create {
+            handle: AudioHandle::new(voice),
+            descriptor,
+        })?;
+        self.stage_op(AudioProjectionOp::Destroy { handle: old })?;
         let state = &mut self.staged_mut()?.state;
         state.voices.remove(&request.voice.value);
         state.release_voice_clip(request.voice.value);

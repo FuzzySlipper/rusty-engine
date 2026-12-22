@@ -174,19 +174,16 @@ impl Terrain {
         }
         self.tiles.mesh();
         let changes = self.tiles.take_changes();
-        let mut ops = self
-            .projector
-            .place(
-                1,
-                HeightfieldPlacement {
-                    origin: self.origin,
-                    scale: self.scale,
-                    layer: RenderLayer::Scene,
-                    shadow_casting: ShadowCasting::Cast,
-                    visible: true,
-                },
-            )
-            .unwrap();
+        let mut ops = self.projector.place(
+            1,
+            HeightfieldPlacement {
+                origin: self.origin,
+                scale: self.scale,
+                layer: RenderLayer::Scene,
+                shadow_casting: ShadowCasting::Cast,
+                visible: true,
+            },
+        );
         ops.extend(self.projector.focus(1, self.tiles.focus()));
         for key in changes.evicted {
             let removals = self.projector.remove_tile(1, key);
@@ -195,19 +192,15 @@ impl Terrain {
         for key in changes.meshed {
             let origin = self.tiles.layout().origin(key);
             match self.tiles.mesh_of(key) {
-                Some(mesh) => ops.extend(
-                    self.projector
-                        .mesh(
-                            1,
-                            key,
-                            origin,
-                            mesh,
-                            &self.materials,
-                            self.water.as_ref().map(|(_, material)| material.as_str()),
-                            self.tiles.is_drawn(key),
-                        )
-                        .unwrap(),
-                ),
+                Some(mesh) => ops.extend(self.projector.mesh(
+                    1,
+                    key,
+                    origin,
+                    mesh,
+                    &self.materials,
+                    self.water.as_ref().map(|(_, material)| material.as_str()),
+                    self.tiles.is_drawn(key),
+                )),
                 None => {
                     let removals = self.projector.remove_tile(1, key);
                     ops.extend(removals.early.into_iter().chain(removals.late));

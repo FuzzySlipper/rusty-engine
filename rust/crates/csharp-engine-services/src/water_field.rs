@@ -370,8 +370,7 @@ impl RuntimeWaterFieldBridge {
             drawn.drawn_cells = mesh.map_or(0, |mesh| mesh.drawn_cells);
             operations.extend(
                 self.projector
-                    .draw(handle, placement, mesh, &drawn.material_id)
-                    .map_err(|error| refused(format!("water surface node: {error:?}")))?,
+                    .draw(handle, placement, mesh, &drawn.material_id),
             );
             drawn.drawn = Some(key);
         }

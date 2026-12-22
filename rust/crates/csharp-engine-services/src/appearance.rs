@@ -1547,7 +1547,7 @@ pub(crate) struct RuntimeAppearanceData {
     /// Appearances released while published objects showed them, with
     /// their identity and value: what they draw stays held, joints and all,
     /// until no object shows them (`release_unshown_appearances`).
-    shown_released: BTreeMap<u64, (String, Option<Appearance>)>,
+    shown_released: BTreeMap<u64, (String, Option<Arc<Appearance>>)>,
     next_appearance: u64,
     pub(crate) generated_meshes: GeneratedMeshes,
     mesh_appearances: BTreeMap<u64, u64>,
@@ -4712,7 +4712,7 @@ impl RuntimeAppearanceBridge {
             }
         }
         let removed = staged.state.projector.remove_appearance(&identity);
-        if let Some(Appearance::PartsRig { .. }) = removed {
+        if let Some(Appearance::PartsRig { .. }) = removed.as_deref() {
             staged.state.forget_parts_rig_appearance(appearance.value);
         }
         // What it draws stays defined while published objects show it, so
@@ -11030,14 +11030,14 @@ impl RuntimeAppearanceData {
 fn release_appearance_holds(
     state: &mut RuntimeAppearanceState,
     appearance: u64,
-    removed: Option<Appearance>,
+    removed: Option<Arc<Appearance>>,
 ) {
     state.release_held(Holder::Appearance, appearance);
     state.bind_appearance_materials(appearance, BTreeSet::new());
     if let Some(resource) = state.mesh_appearances.remove(&appearance) {
         count_user(&mut state.mesh_resource_appearances, resource, false);
     }
-    match removed {
+    match removed.as_deref() {
         Some(Appearance::StaticMesh { .. }) => {
             // Its synthesized materials are its mesh's slot materials.
             let resources = state.projector.resources_mut();

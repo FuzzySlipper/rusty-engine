@@ -13,10 +13,7 @@ use render_model::{
 use svc_mesh::texture_mapping::voxel_tile_offset;
 
 use crate::voxel_scatter::{scatter_changed, ScatterProjection, ScatterSnapshot};
-use crate::{
-    HandleAllocationError, RenderHandleNamespace, StableHandleRegistry, VoxelScatterField,
-    VoxelScatterReadout,
-};
+use crate::{RenderHandleNamespace, StableHandleRegistry, VoxelScatterField, VoxelScatterReadout};
 
 /// One voxel scene to project. `instance_id` is the retained key and must be
 /// unique within a projection.
@@ -324,7 +321,7 @@ impl VoxelRenderProjector {
         &mut self,
         instances: &[VoxelProjectionInstance<'_>],
         materials: &BTreeMap<u16, RenderMaterialDescriptor>,
-    ) -> Result<VoxelProjectionResult, VoxelProjectionError> {
+    ) -> VoxelProjectionResult {
         self.project_mapped(instances, materials, &BTreeMap::new())
     }
 
@@ -339,7 +336,7 @@ impl VoxelRenderProjector {
         instances: &[VoxelProjectionInstance<'_>],
         materials: &BTreeMap<u16, RenderMaterialDescriptor>,
         material_slots: &BTreeMap<String, BTreeMap<u16, u16>>,
-    ) -> Result<VoxelProjectionResult, VoxelProjectionError> {
+    ) -> VoxelProjectionResult {
         let mapped = material_slots
             .iter()
             .map(|(instance, base)| {
@@ -363,7 +360,7 @@ impl VoxelRenderProjector {
         instances: &[VoxelProjectionInstance<'_>],
         materials: &BTreeMap<u16, RenderMaterialDescriptor>,
         material_slots: &BTreeMap<String, VoxelMaterialSlotMapping>,
-    ) -> Result<VoxelProjectionResult, VoxelProjectionError> {
+    ) -> VoxelProjectionResult {
         let empty_mapping = VoxelMaterialSlotMapping::default();
         // A material that went is forgotten; a changed or added one is
         // defined below. A slot without a material draws with the renderer's
@@ -512,10 +509,7 @@ impl VoxelRenderProjector {
                     (snapshot, handle)
                 }
                 Entry::Vacant(entry) => {
-                    let handle = self
-                        .registry
-                        .allocate(root_key)
-                        .map_err(VoxelProjectionError::Handle)?;
+                    let handle = self.registry.allocate(root_key);
                     operations.push(RenderDiff::Create {
                         handle,
                         parent: None,
@@ -581,7 +575,7 @@ impl VoxelRenderProjector {
                 ChunkVisit::Dirty(coords) => {
                     for coord in coords {
                         level_changes.remove(coord);
-                        chunks.project(*coord, drawn(*coord))?;
+                        chunks.project(*coord, drawn(*coord));
                     }
                 }
                 ChunkVisit::All => {
@@ -593,15 +587,15 @@ impl VoxelRenderProjector {
                         .copied()
                         .collect();
                     for coord in gone {
-                        chunks.project(coord, None)?;
+                        chunks.project(coord, None);
                     }
                     for chunk in scene.mesh_chunks() {
-                        chunks.project(chunk.chunk, drawn(chunk.chunk))?;
+                        chunks.project(chunk.chunk, drawn(chunk.chunk));
                     }
                 }
             }
             for coord in level_changes {
-                chunks.project(coord, drawn(coord))?;
+                chunks.project(coord, drawn(coord));
             }
             if !chunks.unbound.is_empty() {
                 unbound_slots.insert(
@@ -627,7 +621,7 @@ impl VoxelRenderProjector {
                 scene,
                 self.scatter_fields.get(&instance.instance_id),
                 &snapshot.coarse,
-            )?;
+            );
             snapshot.last_projection.scatter_microseconds =
                 started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
             snapshot.mesh_state = scene.mesh_state();
@@ -635,7 +629,7 @@ impl VoxelRenderProjector {
         }
 
         let frame = RenderFrameDiff { ops: operations };
-        Ok(VoxelProjectionResult {
+        VoxelProjectionResult {
             readout: VoxelProjectionReadout {
                 instance_count: self.last_instances.len(),
                 chunk_count: self
@@ -651,7 +645,7 @@ impl VoxelRenderProjector {
                 unbound_slots,
             },
             frame,
-        })
+        }
     }
 
     /// How many of an instance's projected chunks are drawn coarse.
@@ -726,11 +720,7 @@ struct ChunkProjection<'a> {
 
 impl ChunkProjection<'_> {
     /// Bring one chunk to the scene's mesh: create, replace, move or destroy.
-    fn project(
-        &mut self,
-        coord: [i64; 3],
-        chunk: Option<&VoxelMeshChunk>,
-    ) -> Result<(), VoxelProjectionError> {
+    fn project(&mut self, coord: [i64; 3], chunk: Option<&VoxelMeshChunk>) {
         self.visited += 1;
         let key = VoxelRenderKey::Chunk {
             instance: self.instance_id.to_string(),
@@ -744,7 +734,7 @@ impl ChunkProjection<'_> {
                     .expect("retained voxel chunk has a render handle");
                 self.operations.push(RenderDiff::Destroy { handle });
             }
-            return Ok(());
+            return;
         };
         let previous = self.retained.insert(
             coord,
@@ -760,10 +750,7 @@ impl ChunkProjection<'_> {
                 .handle_of(&key)
                 .expect("retained voxel chunk has a render handle"),
             None => {
-                let handle = self
-                    .registry
-                    .allocate(key)
-                    .map_err(VoxelProjectionError::Handle)?;
+                let handle = self.registry.allocate(key);
                 self.operations.push(RenderDiff::Create {
                     handle,
                     parent: Some(self.root),
@@ -806,7 +793,6 @@ impl ChunkProjection<'_> {
                 metadata: None,
             });
         }
-        Ok(())
     }
 }
 
@@ -1192,12 +1178,6 @@ pub struct VoxelProjectionReadout {
     pub unbound_slots: BTreeMap<String, BTreeSet<u16>>,
 }
 
-/// Handle exhaustion (2^40 handles) is not recoverable.
-#[derive(Debug, Clone, PartialEq)]
-pub enum VoxelProjectionError {
-    Handle(HandleAllocationError),
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1386,7 +1366,7 @@ mod tests {
         }];
         let published = |projector: &mut VoxelRenderProjector, scale: [f32; 2]| {
             let materials = BTreeMap::from([(1, tiled(1, scale))]);
-            let projected = projector.project(&instances, &materials).unwrap();
+            let projected = projector.project(&instances, &materials);
             projected
                 .frame
                 .ops
@@ -1498,7 +1478,7 @@ mod tests {
                 scene,
             }]
         }
-        projector.project(&instances(&scene), &materials).unwrap();
+        projector.project(&instances(&scene), &materials);
         assert_eq!(projector.coarse_chunk_count("land"), 2);
         assert!(!projector.level_of_detail_changed(&instances(&scene)));
         assert_eq!(projector.checked_chunks("land"), 0);
@@ -1513,7 +1493,7 @@ mod tests {
         VoxelEditService::apply(&mut scene, &cleared).unwrap();
         assert!(scene.mesh_chunk([3, 0, 0]).is_none());
         assert!(projector.level_of_detail_changed(&instances(&scene)));
-        projector.project(&instances(&scene), &materials).unwrap();
+        projector.project(&instances(&scene), &materials);
         // Chunk 2's coarse mesh is built off the edit: it is drawn from its
         // mesh meanwhile, and nothing else changes level.
         assert_eq!(projector.coarse_chunk_count("land"), 0);
@@ -1523,7 +1503,7 @@ mod tests {
             .install(&mut scene)
             .unwrap();
         assert!(projector.level_of_detail_changed(&instances(&scene)));
-        projector.project(&instances(&scene), &materials).unwrap();
+        projector.project(&instances(&scene), &materials);
         assert_eq!(projector.coarse_chunk_count("land"), 1);
         assert!(!projector.level_of_detail_changed(&instances(&scene)));
     }
@@ -1541,8 +1521,7 @@ mod tests {
                 coarse_distance: 10.0,
             }),
         );
-        fine.project(&land(&plain), &BTreeMap::from([(1, material(1))]))
-            .unwrap();
+        fine.project(&land(&plain), &BTreeMap::from([(1, material(1))]));
         assert_eq!(fine.coarse_chunk_count("land"), 0);
         let instances = [VoxelProjectionInstance {
             instance_id: "land".to_string(),
@@ -1560,7 +1539,7 @@ mod tests {
         };
         projector.set_level_of_detail("land", at(0.0));
         // Chunk 1 is 8 away; chunks 2 and 3 are beyond 10 × 1.1.
-        let first = projector.project(&instances, &materials).unwrap();
+        let first = projector.project(&instances, &materials);
         assert_eq!(
             replaced(&projector, &scene, &first.frame),
             BTreeMap::from([(0, false), (1, false), (2, true), (3, true)])
@@ -1576,7 +1555,7 @@ mod tests {
         assert_eq!(projector.checked_chunks("land"), 0);
         projector.set_level_of_detail("land", at(-4.0));
         assert!(projector.level_of_detail_changed(&instances));
-        let farther = projector.project(&instances, &materials).unwrap();
+        let farther = projector.project(&instances, &materials);
         assert_eq!(
             replaced(&projector, &scene, &farther.frame),
             BTreeMap::from([(1, true)])
@@ -1584,7 +1563,7 @@ mod tests {
 
         // Back within the distance, chunk 1 is drawn fine again.
         projector.set_level_of_detail("land", at(-1.0));
-        let nearer = projector.project(&instances, &materials).unwrap();
+        let nearer = projector.project(&instances, &materials);
         assert_eq!(
             replaced(&projector, &scene, &nearer.frame),
             BTreeMap::from([(1, false)])
@@ -1593,16 +1572,12 @@ mod tests {
         // Without a level of detail every chunk is drawn fine.
         projector.set_level_of_detail("land", None);
         assert!(projector.level_of_detail_changed(&instances));
-        let off = projector.project(&instances, &materials).unwrap();
+        let off = projector.project(&instances, &materials);
         assert_eq!(
             replaced(&projector, &scene, &off.frame),
             BTreeMap::from([(2, false), (3, false)])
         );
-        assert!(projector
-            .project(&instances, &materials)
-            .unwrap()
-            .frame
-            .is_empty());
+        assert!(projector.project(&instances, &materials).frame.is_empty());
     }
 
     #[test]
@@ -1625,7 +1600,7 @@ mod tests {
                 scene,
             }]
         }
-        projector.project(&instances(&scene), &materials).unwrap();
+        projector.project(&instances(&scene), &materials);
         // Two voxels short of chunk 2: only chunk 1's fine mesh depends on
         // it, but chunk 2's coarse lattice reads it.
         let receipt = VoxelEditService::apply(
@@ -1637,7 +1612,7 @@ mod tests {
         .unwrap();
         assert_eq!(receipt.dirty_mesh_chunks, [[1, 0, 0]]);
         // Chunk 2 is drawn from its mesh until its coarse mesh is rebuilt.
-        let edited = projector.project(&instances(&scene), &materials).unwrap();
+        let edited = projector.project(&instances(&scene), &materials);
         assert_eq!(
             replaced(&projector, &scene, &edited.frame),
             BTreeMap::from([(1, false), (2, false)])
@@ -1646,7 +1621,7 @@ mod tests {
             .unwrap()
             .install(&mut scene)
             .unwrap();
-        let rebuilt = projector.project(&instances(&scene), &materials).unwrap();
+        let rebuilt = projector.project(&instances(&scene), &materials);
         assert_eq!(
             replaced(&projector, &scene, &rebuilt.frame),
             BTreeMap::from([(2, true)])
@@ -1673,7 +1648,7 @@ mod tests {
                 scene,
             }]
         }
-        projector.project(&instances(&scene), &materials).unwrap();
+        projector.project(&instances(&scene), &materials);
         assert_eq!(
             // Scatter time aside.
             VoxelInstanceProjectionReadout {
@@ -1694,7 +1669,7 @@ mod tests {
         for address in [[2, 1, 4], [4, 1, 3]] {
             VoxelEditService::apply(&mut scene, &[VoxelEdit::Clear { address }]).unwrap();
         }
-        let edited = projector.project(&instances(&scene), &materials).unwrap();
+        let edited = projector.project(&instances(&scene), &materials);
         assert_eq!(
             replaced(&projector, &scene, &edited.frame),
             BTreeMap::from([(0, false)])
@@ -1752,14 +1727,14 @@ mod tests {
                 scene,
             }]
         }
-        projector.project(&instances(&scene), &materials).unwrap();
+        projector.project(&instances(&scene), &materials);
         assert_eq!(projector.instance_projection("land").coarse_planned, 16);
         assert_eq!(projector.coarse_chunk_count("land"), 14);
 
         // Inside a fine chunk: its neighbours lose coarse meshes they do not
         // draw.
         VoxelEditService::apply(&mut scene, &[VoxelEdit::Clear { address: [3, 1, 4] }]).unwrap();
-        projector.project(&instances(&scene), &materials).unwrap();
+        projector.project(&instances(&scene), &materials);
         assert_eq!(
             // Scatter time aside.
             VoxelInstanceProjectionReadout {
@@ -1788,7 +1763,7 @@ mod tests {
             }],
         )
         .unwrap();
-        projector.project(&instances(&scene), &materials).unwrap();
+        projector.project(&instances(&scene), &materials);
         // Chunks 7 to 9, and 0 and 1 whose coarse meshes the last rebuild
         // installed.
         let edited = projector.instance_projection("land");
@@ -1799,7 +1774,7 @@ mod tests {
             .unwrap()
             .install(&mut scene)
             .unwrap();
-        projector.project(&instances(&scene), &materials).unwrap();
+        projector.project(&instances(&scene), &materials);
         assert_eq!(projector.instance_projection("land").coarse_planned, 3);
         assert_eq!(projector.coarse_chunk_count("land"), 14);
 
@@ -1811,7 +1786,7 @@ mod tests {
                 coarse_distance: 10.0,
             }),
         );
-        projector.project(&instances(&scene), &materials).unwrap();
+        projector.project(&instances(&scene), &materials);
         let moved = projector.instance_projection("land");
         assert!(moved.compared_every_chunk);
         assert_eq!(moved.coarse_planned, 16);
@@ -1867,7 +1842,7 @@ mod tests {
             }),
         );
         // Chunk 2 lies beyond 10 × 1.1 and is drawn coarse.
-        let first = projector.project(&land(&scene), &materials).unwrap();
+        let first = projector.project(&land(&scene), &materials);
         assert_eq!(
             replaced(&projector, &scene, &first.frame),
             BTreeMap::from([(0, false), (1, false), (2, true)])
@@ -1887,11 +1862,10 @@ mod tests {
         .unwrap();
         assert!(projector
             .project(&land(&scene), &materials)
-            .unwrap()
             .frame
             .is_empty());
         rebuild.install(&mut scene).unwrap();
-        let admitted = projector.project(&land(&scene), &materials).unwrap();
+        let admitted = projector.project(&land(&scene), &materials);
         assert_eq!(
             replaced(&projector, &scene, &admitted.frame),
             BTreeMap::from([(2, true), (3, true)])
@@ -1908,7 +1882,7 @@ mod tests {
         )
         .unwrap();
         rebuild.install(&mut scene).unwrap();
-        let evicted = projector.project(&land(&scene), &materials).unwrap();
+        let evicted = projector.project(&land(&scene), &materials);
         assert_eq!(
             replaced(&projector, &scene, &evicted.frame),
             BTreeMap::new()
@@ -1928,7 +1902,7 @@ mod tests {
                 coarse_distance: 10.0,
             }),
         );
-        projector.project(&land(&scene), &materials).unwrap();
+        projector.project(&land(&scene), &materials);
         // One synchronous change replaces chunk 1's voxels and admits chunk
         // 3: chunk 2 and 3 show their meshes until the coarse meshes they
         // lost are built.
@@ -1947,7 +1921,7 @@ mod tests {
         )
         .unwrap();
         assert!(scene.has_stale_coarse_meshes());
-        let step = projector.project(&land(&scene), &materials).unwrap();
+        let step = projector.project(&land(&scene), &materials);
         assert_eq!(
             replaced(&projector, &scene, &step.frame),
             BTreeMap::from([(0, false), (1, false), (2, false), (3, false)])
@@ -1957,7 +1931,7 @@ mod tests {
             .install(&mut scene)
             .unwrap();
         assert!(!scene.has_stale_coarse_meshes());
-        let built = projector.project(&land(&scene), &materials).unwrap();
+        let built = projector.project(&land(&scene), &materials);
         assert_eq!(
             replaced(&projector, &scene, &built.frame),
             BTreeMap::from([(2, true), (3, true)])
@@ -1984,7 +1958,7 @@ mod tests {
         }];
         let materials = BTreeMap::from([(1, material(1))]);
         let mut projector = VoxelRenderProjector::new();
-        let first = projector.project(&instances, &materials).unwrap();
+        let first = projector.project(&instances, &materials);
         let root = first
             .frame
             .ops
@@ -2012,7 +1986,7 @@ mod tests {
             RenderDiff::ReplaceMeshPayload { handle: actual, .. } if *actual == handle
         )));
 
-        let second = projector.project(&instances, &materials).unwrap();
+        let second = projector.project(&instances, &materials);
         assert!(second.frame.is_empty());
         assert_eq!(projector.chunk_handle("room", [0, 0, 0]), Some(handle));
     }
@@ -2036,9 +2010,7 @@ mod tests {
             scene: &scene,
         }];
         let materials = BTreeMap::from([(1, material(1))]);
-        let projected = VoxelRenderProjector::new()
-            .project(&instances, &materials)
-            .unwrap();
+        let projected = VoxelRenderProjector::new().project(&instances, &materials);
         let payload = projected
             .frame
             .ops
@@ -2088,26 +2060,22 @@ mod tests {
             scene: &scene,
         }];
         let mut projector = VoxelRenderProjector::new();
-        let first = projector
-            .project_mapped(
-                &instances,
-                &BTreeMap::from([(4, material(4))]),
-                &BTreeMap::from([("room".to_string(), BTreeMap::from([(1, 4)]))]),
-            )
-            .unwrap();
+        let first = projector.project_mapped(
+            &instances,
+            &BTreeMap::from([(4, material(4))]),
+            &BTreeMap::from([("room".to_string(), BTreeMap::from([(1, 4)]))]),
+        );
         assert!(first.frame.ops.iter().any(|operation| matches!(
             operation,
             RenderDiff::ReplaceMeshPayload { payload, .. }
                 if payload.groups.iter().all(|group| group.material_slot == 4)
         )));
 
-        let remapped = projector
-            .project_mapped(
-                &instances,
-                &BTreeMap::from([(5, material(5))]),
-                &BTreeMap::from([("room".to_string(), BTreeMap::from([(1, 5)]))]),
-            )
-            .unwrap();
+        let remapped = projector.project_mapped(
+            &instances,
+            &BTreeMap::from([(5, material(5))]),
+            &BTreeMap::from([("room".to_string(), BTreeMap::from([(1, 5)]))]),
+        );
         assert!(remapped.frame.ops.iter().any(|operation| matches!(
             operation,
             RenderDiff::ReplaceMeshPayload { payload, .. }
@@ -2131,17 +2099,15 @@ mod tests {
         let materials = BTreeMap::from([(1, material(1))]);
         let mut projector = VoxelRenderProjector::new();
         let project = |projector: &mut VoxelRenderProjector, scene: &VoxelCollisionScene| {
-            projector
-                .project(
-                    &[VoxelProjectionInstance {
-                        instance_id: "world".to_string(),
-                        asset_id: "voxel-object/world".to_string(),
-                        transform: Transform::IDENTITY,
-                        scene,
-                    }],
-                    &materials,
-                )
-                .unwrap()
+            projector.project(
+                &[VoxelProjectionInstance {
+                    instance_id: "world".to_string(),
+                    asset_id: "voxel-object/world".to_string(),
+                    transform: Transform::IDENTITY,
+                    scene,
+                }],
+                &materials,
+            )
         };
         project(&mut projector, &scene);
         let root = projector.root_handle("world").unwrap();
@@ -2194,9 +2160,9 @@ mod tests {
         }];
         let mut materials = BTreeMap::from([(1, material(1)), (2, material(2))]);
         let mut projector = VoxelRenderProjector::new();
-        projector.project(&instances, &materials).unwrap();
+        projector.project(&instances, &materials);
         materials.get_mut(&2).unwrap().color = [1.0, 0.0, 0.0, 1.0];
-        let changed = projector.project(&instances, &materials).unwrap();
+        let changed = projector.project(&instances, &materials);
         assert_eq!(
             changed.frame.ops,
             vec![RenderDiff::DefineMaterial {
@@ -2204,10 +2170,10 @@ mod tests {
             }]
         );
         materials.remove(&2);
-        let removed = projector.project(&instances, &materials).unwrap();
+        let removed = projector.project(&instances, &materials);
         assert!(removed.frame.ops.is_empty());
         materials.insert(2, material(2));
-        let restored = projector.project(&instances, &materials).unwrap();
+        let restored = projector.project(&instances, &materials);
         assert_eq!(
             restored.frame.ops,
             vec![RenderDiff::DefineMaterial {
@@ -2235,17 +2201,15 @@ mod tests {
         let mut textured = material(1);
         textured.texture = Some("texture/voxel-atlas".to_string());
         let mut projector = VoxelRenderProjector::new();
-        let result = projector
-            .project(
-                &[VoxelProjectionInstance {
-                    instance_id: "room".to_string(),
-                    asset_id: "voxel-object/room".to_string(),
-                    transform: Transform::IDENTITY,
-                    scene: &scene,
-                }],
-                &BTreeMap::from([(1, textured)]),
-            )
-            .unwrap();
+        let result = projector.project(
+            &[VoxelProjectionInstance {
+                instance_id: "room".to_string(),
+                asset_id: "voxel-object/room".to_string(),
+                transform: Transform::IDENTITY,
+                scene: &scene,
+            }],
+            &BTreeMap::from([(1, textured)]),
+        );
         let uvs = result
             .frame
             .ops
@@ -2289,17 +2253,15 @@ mod tests {
         let materials = BTreeMap::from([(1, material(1))]);
         let mut projector = VoxelRenderProjector::new();
         let project = |projector: &mut VoxelRenderProjector, scene: &VoxelCollisionScene| {
-            projector
-                .project(
-                    &[VoxelProjectionInstance {
-                        instance_id: "room".to_string(),
-                        asset_id: "voxel-object/room".to_string(),
-                        transform: Transform::IDENTITY,
-                        scene,
-                    }],
-                    &materials,
-                )
-                .unwrap()
+            projector.project(
+                &[VoxelProjectionInstance {
+                    instance_id: "room".to_string(),
+                    asset_id: "voxel-object/room".to_string(),
+                    transform: Transform::IDENTITY,
+                    scene,
+                }],
+                &materials,
+            )
         };
         project(&mut projector, &scene);
         let left = projector.chunk_handle("room", [-1, 0, 0]).unwrap();
@@ -2345,10 +2307,10 @@ mod tests {
             transform: Transform::IDENTITY,
             scene,
         };
-        projector.project(&[instance(&empty)], &materials).unwrap();
-        projector.project(&[instance(&first)], &materials).unwrap();
+        projector.project(&[instance(&empty)], &materials);
+        projector.project(&[instance(&first)], &materials);
         let replaced = projector.chunk_handle("room", [0, 0, 0]).unwrap();
-        let update = projector.project(&[instance(&second)], &materials).unwrap();
+        let update = projector.project(&[instance(&second)], &materials);
         assert!(update.frame.ops.iter().any(|operation| matches!(
             operation,
             RenderDiff::Destroy { handle } if *handle == replaced
@@ -2386,8 +2348,8 @@ mod tests {
             transform: Transform::IDENTITY,
             scene,
         };
-        projector.project(&[instance(&first)], &materials).unwrap();
-        projector.project(&[instance(&second)], &materials).unwrap();
+        projector.project(&[instance(&first)], &materials);
+        projector.project(&[instance(&second)], &materials);
         assert!(projector.chunk_handle("room", [2, 0, 0]).is_some());
         assert_eq!(projector.chunk_handle("room", [1, 0, 0]), None);
     }
@@ -2406,13 +2368,9 @@ mod tests {
             },
             scene: &scene,
         };
-        projector
-            .project(&[instance([0.0, 0.0, 0.0])], &materials)
-            .unwrap();
+        projector.project(&[instance([0.0, 0.0, 0.0])], &materials);
         let root = projector.root_handle("room").unwrap();
-        let update = projector
-            .project(&[instance([2.0, 0.0, -1.0])], &materials)
-            .unwrap();
+        let update = projector.project(&[instance([2.0, 0.0, -1.0])], &materials);
         assert!(update.frame.ops.iter().any(|operation| matches!(
             operation,
             RenderDiff::Update { handle, transform: Some(value), .. }
@@ -2427,17 +2385,15 @@ mod tests {
         let materials = BTreeMap::from([(1, material(1))]);
         let mut projector = VoxelRenderProjector::new();
         let project = |projector: &mut VoxelRenderProjector, scene: &VoxelCollisionScene| {
-            projector
-                .project(
-                    &[VoxelProjectionInstance {
-                        instance_id: "terrain".to_string(),
-                        asset_id: "voxel-object/terrain".to_string(),
-                        transform: Transform::IDENTITY,
-                        scene,
-                    }],
-                    &materials,
-                )
-                .unwrap()
+            projector.project(
+                &[VoxelProjectionInstance {
+                    instance_id: "terrain".to_string(),
+                    asset_id: "voxel-object/terrain".to_string(),
+                    transform: Transform::IDENTITY,
+                    scene,
+                }],
+                &materials,
+            )
         };
         project(&mut projector, &scene);
         let chunk = VoxelChunkIdentity::new(0, 0, 0);
@@ -2760,9 +2716,7 @@ mod tests {
             } else {
                 BTreeMap::new()
             };
-            let update = projector
-                .project_mapped_directional(&instances, &materials, &slots)
-                .unwrap();
+            let update = projector.project_mapped_directional(&instances, &materials, &slots);
             let replaced = update
                 .frame
                 .ops
@@ -2778,7 +2732,6 @@ mod tests {
             attached.apply(
                 &VoxelRenderProjector::new()
                     .project_mapped_directional(&instances, &materials, &slots)
-                    .unwrap()
                     .frame,
             );
             let (incremental, fresh) = (renderer.by_label(), attached.by_label());

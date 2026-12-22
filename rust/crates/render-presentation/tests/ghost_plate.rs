@@ -45,7 +45,7 @@ fn descriptor(source: u64) -> GhostPlateDescriptor {
 }
 
 #[test]
-fn ghost_plate_projection_is_typed_source_bound_and_batch_atomic() {
+fn a_ghost_plate_is_bound_to_its_source_and_a_refused_op_leaves_it_as_it_was() {
     let targets = BTreeSet::from([RenderHandle::new(7)]);
     let handle = GhostPlateHandle::new(3);
     let mut projector = GhostPlateProjector::default();
@@ -63,8 +63,6 @@ fn ghost_plate_projection_is_typed_source_bound_and_batch_atomic() {
     assert_eq!(projector.readout().active_plates, 1);
 
     let before = projector.descriptor(handle).cloned().unwrap();
-    // A placement past 64 is drawn as given, but a near plane at 0 refuses
-    // the batch it is in.
     let update = GhostPlateProjectionOp::Update {
         handle,
         patch: GhostPlatePatch {
@@ -75,22 +73,17 @@ fn ghost_plate_projection_is_typed_source_bound_and_batch_atomic() {
             config: None,
         },
     };
-    let failure = projector.project_batch(
+    let failure = projector.project(
         &targets,
-        vec![
-            (PresentationOpMeta::new(0), update.clone()),
-            (
-                PresentationOpMeta::new(1),
-                GhostPlateProjectionOp::Recapture {
-                    handle,
-                    capture: Some(GhostPlateCaptureSettings {
-                        near: 0.0,
-                        ..before.capture.clone()
-                    }),
-                    captured_scene: None,
-                },
-            ),
-        ],
+        PresentationOpMeta::new(1),
+        GhostPlateProjectionOp::Recapture {
+            handle,
+            capture: Some(GhostPlateCaptureSettings {
+                near: 0.0,
+                ..before.capture.clone()
+            }),
+            captured_scene: None,
+        },
     );
     assert!(matches!(
         failure,
@@ -100,6 +93,7 @@ fn ghost_plate_projection_is_typed_source_bound_and_batch_atomic() {
         })
     ));
     assert_eq!(projector.descriptor(handle), Some(&before));
+    // A placement past 64 is drawn as given.
     let (_, perceived) = projector
         .project(&targets, PresentationOpMeta::new(2), update)
         .unwrap();

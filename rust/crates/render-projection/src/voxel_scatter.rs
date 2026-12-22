@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::voxel::{VoxelProjectionError, VoxelRenderKey};
+use crate::voxel::VoxelRenderKey;
 use crate::StableHandleRegistry;
 use core_space::WorldPos;
 use engine_spatial::{VoxelCollisionScene, VoxelMeshChunk};
@@ -436,7 +436,7 @@ impl ScatterProjection<'_> {
         scene: &VoxelCollisionScene,
         field: Option<&VoxelScatterField>,
         coarse: &BTreeMap<[i64; 3], std::sync::Arc<VoxelMeshChunk>>,
-    ) -> Result<(), VoxelProjectionError> {
+    ) {
         let scatters = field.map_or(&[][..], |field| &field.scatters[..]);
         let rebuilt = scatters != self.snapshot.scatters;
         if rebuilt {
@@ -537,10 +537,7 @@ impl ScatterProjection<'_> {
                 );
                 continue;
             }
-            let handle = self
-                .registry
-                .allocate(self.key(coord, index))
-                .map_err(VoxelProjectionError::Handle)?;
+            let handle = self.registry.allocate(self.key(coord, index));
             self.snapshot.patches.insert(
                 (coord, index),
                 PatchSnapshot {
@@ -564,7 +561,6 @@ impl ScatterProjection<'_> {
                 },
             });
         }
-        Ok(())
     }
 
     fn key(&self, chunk: [i64; 3], scatter: usize) -> VoxelRenderKey {
@@ -964,7 +960,6 @@ mod tests {
                     }],
                     &BTreeMap::from([(1, material(1))]),
                 )
-                .unwrap()
                 .frame
         }
 
@@ -1119,7 +1114,6 @@ mod tests {
                 }],
                 &BTreeMap::from([(1, material(1))]),
             )
-            .unwrap()
             .frame;
         assert_eq!(destroyed(&frame), 1);
         assert_eq!(

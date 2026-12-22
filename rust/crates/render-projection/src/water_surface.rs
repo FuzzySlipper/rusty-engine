@@ -20,9 +20,7 @@ use render_model::{
     RenderMetadata, ShadowCasting, StaticMeshAsset, StaticMeshInstanceDescriptor, Transform,
 };
 
-use crate::{
-    HandleAllocationError, HeightfieldRemovals, RenderHandleNamespace, StableHandleRegistry,
-};
+use crate::{HeightfieldRemovals, RenderHandleNamespace, StableHandleRegistry};
 
 /// The cells of a field's snapshot a surface is drawn from.
 #[derive(Debug, Clone, Copy)]
@@ -269,11 +267,11 @@ impl WaterSurfaceProjector {
         placement: WaterSurfacePlacement,
         mesh: Option<&WaterSurfaceMesh>,
         material: &str,
-    ) -> Result<Vec<RenderDiff>, HandleAllocationError> {
+    ) -> Vec<RenderDiff> {
         let mut operations = Vec::new();
         let Some(mesh) = mesh else {
             operations.extend(self.show(field, false));
-            return Ok(operations);
+            return operations;
         };
         let asset = water_surface_asset(field);
         operations.push(RenderDiff::DefineStaticMesh {
@@ -285,7 +283,7 @@ impl WaterSurfaceProjector {
                 operations.extend(self.show(field, true));
             }
             None => {
-                let handle = self.registry.allocate(field)?;
+                let handle = self.registry.allocate(field);
                 self.fresh.insert(field);
                 self.fields.insert(
                     field,
@@ -309,7 +307,7 @@ impl WaterSurfaceProjector {
                 });
             }
         }
-        Ok(operations)
+        operations
     }
 
     /// Move a drawn field's surface (a world-origin rebase moved it).

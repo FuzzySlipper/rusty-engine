@@ -73,7 +73,6 @@ fn room_without_pillar_material() -> Vec<RenderDiff> {
             }],
             &materials,
         )
-        .expect("project voxel room")
         .frame
         .ops
         .into_iter()

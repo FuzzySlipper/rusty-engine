@@ -112,17 +112,15 @@ fn project(
     scene: &VoxelCollisionScene,
     materials: &BTreeMap<u16, RenderMaterialDescriptor>,
 ) -> render_projection::VoxelProjectionResult {
-    projector
-        .project(
-            &[VoxelProjectionInstance {
-                instance_id: "terrain".to_string(),
-                asset_id: "voxel-object/terrain".to_string(),
-                transform: Transform::IDENTITY,
-                scene,
-            }],
-            materials,
-        )
-        .expect("terrain projection")
+    projector.project(
+        &[VoxelProjectionInstance {
+            instance_id: "terrain".to_string(),
+            asset_id: "voxel-object/terrain".to_string(),
+            transform: Transform::IDENTITY,
+            scene,
+        }],
+        materials,
+    )
 }
 
 fn material() -> RenderMaterialDescriptor {

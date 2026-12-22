@@ -302,8 +302,7 @@ impl RuntimeHeightfieldBridge {
         let operations = staged
             .state
             .projector
-            .place(value, render_placement(&retained, placement))
-            .map_err(|error| refused(format!("heightfield node: {error:?}")))?;
+            .place(value, render_placement(&retained, placement));
         push_frame(&mut staged.frames, operations)?;
         staged.state.heightfields.insert(value, retained);
         Ok(NativeHeightfieldHandle { value })
@@ -575,12 +574,7 @@ impl RuntimeHeightfieldBridge {
             retained.tiles.mesh();
             let changes = retained.tiles.take_changes();
             let projector = &mut state.projector;
-            let failed = |error| refused(format!("heightfield node: {error:?}"));
-            operations.extend(
-                projector
-                    .place(*handle, render_placement(retained, placement))
-                    .map_err(failed)?,
-            );
+            operations.extend(projector.place(*handle, render_placement(retained, placement)));
             operations.extend(projector.focus(*handle, retained.tiles.focus()));
             let mut removals = render_projection::HeightfieldRemovals::default();
             for key in changes.evicted {
@@ -591,19 +585,15 @@ impl RuntimeHeightfieldBridge {
             for key in changes.meshed {
                 let origin = retained.tiles.layout().origin(key);
                 match retained.tiles.mesh_of(key) {
-                    Some(mesh) => operations.extend(
-                        projector
-                            .mesh(
-                                *handle,
-                                key,
-                                origin,
-                                mesh,
-                                &materials,
-                                water,
-                                retained.tiles.is_drawn(key),
-                            )
-                            .map_err(failed)?,
-                    ),
+                    Some(mesh) => operations.extend(projector.mesh(
+                        *handle,
+                        key,
+                        origin,
+                        mesh,
+                        &materials,
+                        water,
+                        retained.tiles.is_drawn(key),
+                    )),
                     // Samples that left nothing to draw (all holes).
                     None => removals.extend(projector.remove_tile(*handle, key)),
                 }

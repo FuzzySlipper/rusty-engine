@@ -48,35 +48,31 @@ fn a_skirted_weighted_tile_packs() {
     tiles.mesh();
     let changes = tiles.take_changes();
     let mut projector = HeightfieldProjector::default();
-    projector
-        .place(
-            1,
-            HeightfieldPlacement {
-                origin: [0.0; 3],
-                scale: 1.0,
-                layer: RenderLayer::Scene,
-                shadow_casting: ShadowCasting::Cast,
-                visible: true,
-            },
-        )
-        .unwrap();
+    projector.place(
+        1,
+        HeightfieldPlacement {
+            origin: [0.0; 3],
+            scale: 1.0,
+            layer: RenderLayer::Scene,
+            shadow_casting: ShadowCasting::Cast,
+            visible: true,
+        },
+    );
     let materials = BTreeMap::from([(0, "material/ground".to_owned())]);
     let mut packed = 0;
     for key in changes.meshed {
         let mesh = tiles.mesh_of(key).unwrap();
         let grid = side * side;
         assert!(mesh.positions.len() / 3 > grid, "the tile has a skirt");
-        let ops = projector
-            .mesh(
-                1,
-                key,
-                tiles.layout().origin(key),
-                mesh,
-                &materials,
-                None,
-                true,
-            )
-            .unwrap();
+        let ops = projector.mesh(
+            1,
+            key,
+            tiles.layout().origin(key),
+            mesh,
+            &materials,
+            None,
+            true,
+        );
         for op in ops {
             if let RenderDiff::DefineStaticMesh { asset } = op {
                 assert!(asset.payload.layer_weights.is_some());

@@ -1231,10 +1231,7 @@ fn project_presentations(
         .materials;
     let result = state
         .projector
-        .project_mapped_directional(&instances, materials, &material_slots)
-        .map_err(|error| {
-            CsharpEngineServicesError::new("CSHARP_VOXEL_SCENE_PRESENTATION", format!("{error:?}"))
-        })?;
+        .project_mapped_directional(&instances, materials, &material_slots);
     // The projection found these where it looked each group's slot up.
     for (instance, slots) in &result.readout.unbound_slots {
         let Some(presentation) = state

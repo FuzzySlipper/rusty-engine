@@ -179,48 +179,27 @@ pub struct GhostPlateProjector {
 }
 
 impl GhostPlateProjector {
-    /// Projects one op, with what it perceived (see `project_batch`).
+    /// Projects one op, with the first thing it perceived that the plate
+    /// draws as given. A refused one changes nothing but the diagnostics.
     pub fn project(
         &mut self,
         targets: &impl RenderTargetLookup,
         meta: PresentationOpMeta,
         op: GhostPlateProjectionOp,
     ) -> Result<(PresentationOp, Option<&'static str>), GhostPlateProjectionDiagnostic> {
-        let (mut output, perceived) = self.project_batch(targets, vec![(meta, op)])?;
-        Ok((
-            output.pop().expect("one input produces one operation"),
-            perceived,
-        ))
-    }
-
-    /// Projects ops together: one refused refuses them all. The first
-    /// thing a plate perceived and draws as given is returned beside them.
-    pub fn project_batch(
-        &mut self,
-        targets: &impl RenderTargetLookup,
-        ops: Vec<(PresentationOpMeta, GhostPlateProjectionOp)>,
-    ) -> Result<(Vec<PresentationOp>, Option<&'static str>), GhostPlateProjectionDiagnostic> {
-        let mut staged = self.clone();
-        let mut output = Vec::with_capacity(ops.len());
-        let mut perceived = None;
-        for (meta, op) in ops {
-            match staged.validate_and_apply(targets, &op) {
-                Ok(seen) => perceived = perceived.or(seen),
-                Err(code) => {
-                    let diagnostic = GhostPlateProjectionDiagnostic {
-                        code,
-                        sequence: meta.sequence,
-                        handle: operation_handle(&op),
-                        message: diagnostic_message(code).to_string(),
-                    };
-                    self.retain_diagnostic(diagnostic.clone());
-                    return Err(diagnostic);
-                }
+        match self.validate_and_apply(targets, &op) {
+            Ok(perceived) => Ok((PresentationOp::GhostPlate { meta, op }, perceived)),
+            Err(code) => {
+                let diagnostic = GhostPlateProjectionDiagnostic {
+                    code,
+                    sequence: meta.sequence,
+                    handle: operation_handle(&op),
+                    message: diagnostic_message(code).to_string(),
+                };
+                self.retain_diagnostic(diagnostic.clone());
+                Err(diagnostic)
             }
-            output.push(PresentationOp::GhostPlate { meta, op });
         }
-        *self = staged;
-        Ok((output, perceived))
     }
 
     pub fn descriptor(&self, handle: GhostPlateHandle) -> Option<&GhostPlateDescriptor> {
