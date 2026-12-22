@@ -5082,7 +5082,6 @@ fn character_config_saturating(
         value.external_motion.external_decay_per_second;
     config.external_motion.maximum_external_speed = value.external_motion.maximum_external_speed;
     config.external_motion.authored_mass = value.external_motion.authored_mass;
-    config.external_motion.dynamic_impulse_factor = value.external_motion.dynamic_impulse_factor;
     config.external_motion.maximum_dynamic_impulse = value.external_motion.maximum_dynamic_impulse;
     config.solver.maximum_slide_planes =
         u8_field(value.solver.maximum_slide_planes, "maximumSlidePlanes");
@@ -5181,7 +5180,6 @@ fn native_character_config(value: CharacterControllerConfig) -> NativeCharacterC
             external_decay_per_second: value.external_motion.external_decay_per_second,
             maximum_external_speed: value.external_motion.maximum_external_speed,
             authored_mass: value.external_motion.authored_mass,
-            dynamic_impulse_factor: value.external_motion.dynamic_impulse_factor,
             maximum_dynamic_impulse: value.external_motion.maximum_dynamic_impulse,
         },
         solver: NativeCharacterSolverConfig {

@@ -1762,7 +1762,6 @@ pub struct NativeCharacterExternalMotionConfig {
     pub external_decay_per_second: f32,
     pub maximum_external_speed: f32,
     pub authored_mass: f32,
-    pub dynamic_impulse_factor: f32,
     pub maximum_dynamic_impulse: f32,
 }
 

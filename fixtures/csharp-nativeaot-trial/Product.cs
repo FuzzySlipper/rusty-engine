@@ -746,7 +746,7 @@ public sealed class Product : IEngineProduct
         {
             Jump = config.Jump with { BufferSeconds = 0.15f, CoyoteSeconds = 0.1f },
             Surface = config.Surface with { MaximumStepHeight = 0.35f, FloorSnapDistance = 0.2f },
-            ExternalMotion = config.ExternalMotion with { ImpulseScale = 0.75f, DynamicImpulseFactor = 0.5f },
+            ExternalMotion = config.ExternalMotion with { ImpulseScale = 0.75f },
         };
         CharacterMotion motion = new(
             Vector3.Zero, Vector3.Zero, false, CharacterStance.Standing, 0, 0, 0, false, 0,

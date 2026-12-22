@@ -119,7 +119,6 @@ defaulted_config!(CharacterExternalMotionConfig {
     external_decay_per_second: f32 = 0.0,
     maximum_external_speed: f32 = 50.0,
     authored_mass: f32 = 80.0,
-    dynamic_impulse_factor: f32 = 1.0,
     maximum_dynamic_impulse: f32 = 500.0,
 });
 
@@ -275,10 +274,6 @@ impl CharacterControllerConfig {
             (
                 "externalMotion.maximumExternalSpeed",
                 self.external_motion.maximum_external_speed,
-            ),
-            (
-                "externalMotion.dynamicImpulseFactor",
-                self.external_motion.dynamic_impulse_factor,
             ),
             (
                 "externalMotion.maximumDynamicImpulse",
