@@ -66,7 +66,8 @@ fail() {
     exit 1
 }
 for file in index.html main.mjs game.mjs driver.mjs renderer/rusty_web_renderer.js sound/rusty_web_sound.js \
-    _framework/dotnet.js engine/product-browser-host.js product-ui/main.js product-content/icons/lamp.svg \
+    _framework/dotnet.js engine/product-browser-host.js engine/live-debug-panel/index.js \
+    engine/video-options/index.js product-ui/main.js product-content/icons/lamp.svg \
     product.rpak robots.txt; do
     [[ -f "$page/$file" ]] || fail "the page has no $file"
 done

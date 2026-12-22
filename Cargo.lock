@@ -9072,6 +9072,7 @@ version = "0.1.0"
 dependencies = [
  "asset-import",
  "product-container",
+ "product-host",
  "serde",
  "serde_json",
  "sha2 0.10.9",

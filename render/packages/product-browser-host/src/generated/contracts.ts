@@ -23,9 +23,20 @@ export type KeyboardControl = "key-a" | "key-b" | "key-c" | "key-d" | "key-e" | 
 
 export type PointerButton = "primary" | "secondary" | "middle";
 
+export type ProductHostBootstrapEngine = { 
+/**
+ * The Engine pair's version.
+ */
+pair: string, };
+
 export type ProductHostBootstrapInput = { cursorMode: ProductHostCursorMode, };
 
-export type ProductHostBootstrapProduct = { id: string, title: string, };
+export type ProductHostBootstrapProduct = { id: string, title: string, 
+/**
+ * The product repository's commit a built page was made from, `-dirty`
+ * with changes not committed.
+ */
+commit?: string, };
 
 export type ProductHostBootstrapRenderer = { 
 /**
@@ -64,10 +75,20 @@ export type ProductHostBrowserAttachment = { id: string, replaces?: string, base
 export type ProductHostBrowserAttachmentBaseline = { runtime: ProductHostRuntimeBinding, nextInputSequence: CanonicalU64, };
 
 /**
- * What the runtime pack's page needs to mount a product: the product host
- * writes it from the product's manifest.
+ * What a page needs to mount a product: the product host writes it for the
+ * runtime pack's page, and `rusty build --web` for a page with no server
+ * behind it.
  */
-export type ProductHostBrowserBootstrap = { product: ProductHostBootstrapProduct, ui: ProductHostBootstrapUi, input: ProductHostBootstrapInput, uiProjection?: ProductHostBootstrapUiProjection, renderer: ProductHostBootstrapRenderer, };
+export type ProductHostBrowserBootstrap = { product: ProductHostBootstrapProduct, 
+/**
+ * What a built page was made with.
+ */
+engine?: ProductHostBootstrapEngine, ui: ProductHostBootstrapUi, input: ProductHostBootstrapInput, uiProjection?: ProductHostBootstrapUiProjection, renderer: ProductHostBootstrapRenderer, 
+/**
+ * A built page is a playtest page (`rusty build --web --live-debug`).
+ * The product host's page asks the host instead.
+ */
+liveDebug?: boolean, };
 
 export type ProductHostBrowserConnectionState = "open" | "closed";
 

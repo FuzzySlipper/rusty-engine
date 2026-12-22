@@ -12,7 +12,11 @@ use std::{
     process::Command,
 };
 
-use serde_json::{json, Map, Value};
+use product_host::{
+    ProductHostBootstrapEngine, ProductHostBrowserBootstrap, ProductHostRenderOutput,
+    PRODUCT_HOST_BOOTSTRAP_PATH, PRODUCT_UI_PREFIX,
+};
+use serde_json::Value;
 
 /// What the page folder is built from.
 pub struct Inputs<'a> {
@@ -31,24 +35,25 @@ pub struct Inputs<'a> {
 }
 
 /// The browser host's own files the page takes from the runtime pack.
-const BROWSER_HOST: [&str; 2] = ["product-browser-host.js", "video-options"];
+const BROWSER_HOST: [&str; 3] = [
+    "product-browser-host.js",
+    "live-debug-panel",
+    "video-options",
+];
 /// What the page writes beside the web pack's files; each is replaced.
 const WRITTEN: [&str; 6] = [
     "_framework",
     "engine",
-    "product-ui",
+    PRODUCT_UI_PREFIX,
     "product-content",
     "product.rpak",
-    "product-bootstrap.json",
+    PRODUCT_HOST_BOOTSTRAP_PATH,
 ];
 
 pub fn assemble(inputs: &Inputs, page: &Path) -> Result<(), String> {
-    let manifest: Value = serde_json::from_slice(
-        &fs::read(inputs.staged.join("product.json")).map_err(|error| io(inputs.staged, error))?,
-    )
-    .map_err(|error| {
-        format!("RUSTY_BUILD_WEB: the staged product.json is invalid JSON: {error}")
-    })?;
+    let bytes =
+        fs::read(inputs.staged.join("product.json")).map_err(|error| io(inputs.staged, error))?;
+    let manifest: Value = serde_json::from_slice(&bytes).map_err(manifest_error)?;
     let pack_page = inputs.web_pack.join("page");
     fs::create_dir_all(page).map_err(|error| io(page, error))?;
     // A rebuilt page has nothing of the last one's: its module's files are
@@ -80,7 +85,7 @@ pub fn assemble(inputs: &Inputs, page: &Path) -> Result<(), String> {
         }
     }
     let ui_root = manifest["ui"]["root"].as_str().unwrap_or("ui");
-    copy_tree(&inputs.staged.join(ui_root), &page.join("product-ui"))?;
+    copy_tree(&inputs.staged.join(ui_root), &page.join(PRODUCT_UI_PREFIX))?;
     copy_ui_content(&manifest, inputs.staged, page)?;
     let report = product_container::pack_product_container(
         inputs.staged,
@@ -89,15 +94,15 @@ pub fn assemble(inputs: &Inputs, page: &Path) -> Result<(), String> {
     )
     .map_err(|error| format!("RUSTY_BUILD_WEB: {error}"))?;
     let bootstrap = bootstrap(
-        &manifest,
+        &bytes,
         inputs.pair,
-        commit(inputs.project_directory, &owned).as_deref(),
+        commit(inputs.project_directory, &owned),
         inputs.live_debug,
-    );
-    let path = page.join("product-bootstrap.json");
+    )?;
+    let path = page.join(PRODUCT_HOST_BOOTSTRAP_PATH);
     fs::write(
         &path,
-        serde_json::to_vec_pretty(&bootstrap).expect("a JSON value serializes"),
+        serde_json::to_vec_pretty(&bootstrap).expect("the bootstrap serializes"),
     )
     .map_err(|error| io(&path, error))?;
     println!(
@@ -110,32 +115,29 @@ pub fn assemble(inputs: &Inputs, page: &Path) -> Result<(), String> {
 }
 
 /// What the page starts from (`product-bootstrap.json`): the product's
-/// manifest as the page reads it, whether it is a playtest page, and what
+/// manifest as every page reads it, whether it is a playtest page, and what
 /// it was built from.
-fn bootstrap(manifest: &Value, pair: &str, commit: Option<&str>, live_debug: bool) -> Value {
-    let mut product = manifest["product"].as_object().cloned().unwrap_or_default();
-    if let Some(commit) = commit {
-        product.insert("commit".to_owned(), json!(commit));
-    }
-    let mut renderer = Map::new();
-    renderer.insert("output".to_owned(), json!("window"));
-    if let Some(aspect) = manifest["renderer"].get("presentationAspect") {
-        renderer.insert("presentationAspect".to_owned(), aspect.clone());
-    }
-    let mut bootstrap = json!({
-        "product": product,
-        "engine": { "pair": pair },
-        "ui": { "entry": format!("product-ui/{}", manifest["ui"]["entry"].as_str().unwrap_or_default()) },
-        "input": { "cursorMode": manifest["input"]["cursorMode"] },
-        "renderer": renderer,
+fn bootstrap(
+    manifest: &[u8],
+    pair: &str,
+    commit: Option<String>,
+    live_debug: bool,
+) -> Result<ProductHostBrowserBootstrap, String> {
+    // The game worker draws the world under the page, as a window's
+    // renderer does.
+    let mut bootstrap =
+        ProductHostBrowserBootstrap::from_manifest(manifest, ProductHostRenderOutput::Window)
+            .map_err(manifest_error)?;
+    bootstrap.product.commit = commit;
+    bootstrap.engine = Some(ProductHostBootstrapEngine {
+        pair: pair.to_owned(),
     });
-    if let Some(projection) = manifest.get("uiProjection") {
-        bootstrap["uiProjection"] = projection.clone();
-    }
-    if live_debug {
-        bootstrap["liveDebug"] = json!(true);
-    }
-    bootstrap
+    bootstrap.live_debug = live_debug.then_some(true);
+    Ok(bootstrap)
+}
+
+fn manifest_error(error: serde_json::Error) -> String {
+    format!("RUSTY_BUILD_WEB: the staged product.json: {error}")
 }
 
 /// The content subtrees the product opened to its UI (`content.ui`), where
@@ -221,6 +223,7 @@ fn io(path: &Path, error: std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn the_bootstrap_is_the_manifest_the_page_reads_and_what_built_it() {
@@ -228,29 +231,34 @@ mod tests {
             "product": { "id": "tales", "title": "Tales" },
             "ui": { "root": "ui", "entry": "main.js" },
             "input": { "cursorMode": "unlocked", "intents": [] },
-            "uiProjection": { "expectedStream": "tales" },
-            "renderer": { "output": "stream", "presentationAspect": { "min": 1.5 } },
+            "uiProjection": { "expectedStream": "tales", "expectedContract": "tales.v1" },
+            "renderer": { "output": "stream", "presentationAspect": { "minimum": 1.5, "maximum": 2.0 } },
             "server": { "liveDebug": true },
         });
+        let bootstrap = |commit: Option<&str>, live_debug| {
+            let manifest = serde_json::to_vec(&manifest).unwrap();
+            let bootstrap = bootstrap(
+                &manifest,
+                "0.1.0-dev.abc",
+                commit.map(str::to_owned),
+                live_debug,
+            );
+            serde_json::to_value(bootstrap.unwrap()).unwrap()
+        };
         assert_eq!(
-            bootstrap(&manifest, "0.1.0-dev.abc", Some("123-dirty"), false),
+            bootstrap(Some("123-dirty"), false),
             json!({
                 "product": { "id": "tales", "title": "Tales", "commit": "123-dirty" },
                 "engine": { "pair": "0.1.0-dev.abc" },
                 "ui": { "entry": "product-ui/main.js" },
                 "input": { "cursorMode": "unlocked" },
-                "uiProjection": { "expectedStream": "tales" },
-                "renderer": { "output": "window", "presentationAspect": { "min": 1.5 } },
+                "uiProjection": { "expectedStream": "tales", "expectedContract": "tales.v1" },
+                "renderer": { "output": "window", "presentationAspect": { "minimum": 1.5, "maximum": 2.0 } },
             })
         );
         // Live debug is the build's choice, not the staged manifest's.
-        assert_eq!(
-            bootstrap(&manifest, "v", None, true)["liveDebug"],
-            json!(true)
-        );
-        assert!(bootstrap(&manifest, "v", None, true)["product"]
-            .get("commit")
-            .is_none());
+        assert_eq!(bootstrap(None, true)["liveDebug"], json!(true));
+        assert!(bootstrap(None, true)["product"].get("commit").is_none());
     }
 
     #[test]

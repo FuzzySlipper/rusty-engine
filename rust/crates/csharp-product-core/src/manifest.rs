@@ -175,8 +175,6 @@ pub struct ManifestRenderer {
     #[serde(default)]
     pub window_size: Option<String>,
     #[serde(default)]
-    pub presentation_aspect: Option<ManifestPresentationAspect>,
-    #[serde(default)]
     pub lighting: ManifestRendererLighting,
     #[serde(default)]
     pub gpu_culling: Option<String>,
@@ -191,11 +189,6 @@ pub struct ManifestRenderer {
     /// Drawn clamped to −2 to 1; absent is −0.5.
     #[serde(default)]
     pub splat_card_level_bias: Option<f32>,
-}
-#[derive(Debug, Clone, Copy, Deserialize)]
-pub struct ManifestPresentationAspect {
-    pub minimum: f64,
-    pub maximum: f64,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]

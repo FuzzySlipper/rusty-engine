@@ -321,7 +321,7 @@ fn main() -> Result<std::process::ExitCode, String> {
         #[cfg(feature = "desktop")]
         let title = args.product.as_ref().map_or_else(
             || "Rusty Engine".to_owned(),
-            |product| product.title.clone(),
+            |product| product.bootstrap.product.title.clone(),
         );
         let supervised = args.supervised || args.serve_listener_fd.is_some();
         // Only a runtime serving under the supervisor receives reloads.
@@ -801,7 +801,7 @@ fn performance_summary(
         },
         |product| {
             serde_json::json!({
-                "id": product.id.as_str(),
+                "id": product.bootstrap.product.id.as_str(),
                 "version": 1,
                 "configuration": configuration,
                 "launch": "canonical-product-v1",
@@ -999,7 +999,10 @@ impl Arguments {
             .with_default_lights(world_lights, viewmodel_lights)
             .with_renderer_settings(&product.renderer_settings())
             .with_audio_output(product.audio_output)
-            .with_product(&product.id, &product.title)
+            .with_product(
+                &product.bootstrap.product.id,
+                &product.bootstrap.product.title,
+            )
     }
 
     fn runtime_config(&self) -> CsharpProductRuntimeConfig {

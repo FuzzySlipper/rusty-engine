@@ -8,7 +8,8 @@ export {
   ProductBrowserLocalTransportError,
   createProductBrowserLocalHttpAdapter,
 } from './local-transport.js';
-export { startProductBrowserShell } from './runtime-shell.js';
+export { mountProductPage, startProductBrowserShell } from './runtime-shell.js';
+export type { ProductPageHost } from './runtime-shell.js';
 export type {
   ProductBrowserHost,
   ProductBrowserHostOptions,

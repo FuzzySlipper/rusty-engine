@@ -13,17 +13,14 @@ use std::{
 
 pub(super) use csharp_product_runtime::manifest::PRODUCT_MANIFEST_NAME;
 use csharp_product_runtime::manifest::{
-    field_error, ManifestPresentationAspect, ProductInputCursorMode, ProductRendererSettings,
-    ProductRuntimeSettings, RuntimeManifest,
+    field_error, ProductRendererSettings, ProductRuntimeSettings, RuntimeManifest,
 };
 use csharp_product_runtime::ProductSource;
 use product_container::{is_relative_path, join};
 
 use product_host::{
-    ProductHostBootstrapInput, ProductHostBootstrapProduct, ProductHostBootstrapRenderer,
-    ProductHostBootstrapUi, ProductHostBootstrapUiProjection, ProductHostBrowserBootstrap,
-    ProductHostBundleEntry, ProductHostCursorMode, ProductHostPresentationAspect,
-    PRODUCT_HOST_BOOTSTRAP_PATH,
+    ProductHostBrowserBootstrap, ProductHostBundleEntry, PRODUCT_HOST_BOOTSTRAP_PATH,
+    PRODUCT_UI_PREFIX,
 };
 use render_model::RendererSettingsDescriptor;
 use serde::Deserialize;
@@ -31,13 +28,12 @@ use serde::Deserialize;
 use super::{content_type, ProductLoader};
 
 const PRODUCT_ARTIFACT: &str = "rusty.product.bundle";
-const PRODUCT_UI_PREFIX: &str = "product-ui";
 const PRODUCT_CONTENT_PREFIX: &str = "product-content";
 
 #[derive(Debug)]
 pub(super) struct ProductBundle {
-    pub(super) id: String,
-    pub(super) title: String,
+    /// What the page starts from.
+    pub(super) bootstrap: ProductHostBrowserBootstrap,
     pub(super) native_module: Option<PathBuf>,
     pub(super) coreclr_assembly: Option<PathBuf>,
     pub(super) coreclr_runtimeconfig: Option<PathBuf>,
@@ -48,8 +44,6 @@ pub(super) struct ProductBundle {
     ui_root: String,
     /// Content subtrees, relative to the content root, the page may read.
     ui_content: Vec<String>,
-    ui_entry: String,
-    ui_projection: Option<ManifestUiProjection>,
     renderer_settings: ProductRendererSettings,
     /// Where the runtime draws (`renderer.output`).
     pub(super) render_output: csharp_product_runtime::RenderOutput,
@@ -61,8 +55,6 @@ pub(super) struct ProductBundle {
     /// monitor.
     #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     pub(super) window_size: Option<(u32, u32)>,
-    /// The aspect range the page keeps (`renderer.presentationAspect`).
-    presentation_aspect: Option<ProductHostPresentationAspect>,
     /// Where committed audio plays (`audio.output`).
     pub(super) audio_output: csharp_product_runtime::AudioOutputSelection,
     /// The fixed step and input the runtime is created with (`lifecycle`,
@@ -134,7 +126,7 @@ impl ProductBundle {
         }
 
         let ui_root = product_directory(source, "", &manifest.ui.root, "ui.root")?;
-        let ui_entry = product_file(source, &ui_root, &manifest.ui.entry, "ui.entry")?;
+        product_file(source, &ui_root, &manifest.ui.entry, "ui.entry")?;
         let content_root = product_directory(source, "", &content.root, "content.root")?;
         for subtree in &manifest.content.ui {
             product_directory(source, &content_root, subtree, "content.ui")?;
@@ -163,23 +155,6 @@ impl ProductBundle {
                     })?,
             ),
         };
-        let presentation_aspect = match renderer.presentation_aspect {
-            None => None,
-            Some(ManifestPresentationAspect { minimum, maximum })
-                if minimum.is_finite()
-                    && maximum.is_finite()
-                    && 0.0 < minimum
-                    && minimum <= maximum =>
-            {
-                Some(ProductHostPresentationAspect { minimum, maximum })
-            }
-            Some(_) => {
-                return Err(field_error(
-                    "renderer.presentationAspect",
-                    "minimum and maximum must be finite, positive and in order",
-                ))
-            }
-        };
         // Sound goes where the frames go unless the product chooses.
         use csharp_product_runtime::{AudioOutputSelection, RenderOutput};
         let audio_output = match (manifest.audio.output.as_deref(), render_output) {
@@ -206,6 +181,18 @@ impl ProductBundle {
         let renderer_settings = ProductRendererSettings::from_manifest(renderer)?;
 
         let runtime = ProductRuntimeSettings::from_manifest(&lifecycle, &input)?;
+        let bootstrap = ProductHostBrowserBootstrap::from_manifest(&bytes, render_output)
+            .map_err(|error| field_error("manifest", error))?;
+        if bootstrap
+            .renderer
+            .presentation_aspect
+            .is_some_and(|range| !(0.0 < range.minimum && range.minimum <= range.maximum))
+        {
+            return Err(field_error(
+                "renderer.presentationAspect",
+                "minimum and maximum must be positive and in order",
+            ));
+        }
         let bind_host = manifest
             .server
             .bind_host
@@ -213,8 +200,7 @@ impl ProductBundle {
             .map_err(|_| field_error("server.bindHost", "must be an IPv4 address"))?;
 
         Ok(Self {
-            id: manifest.product.id,
-            title: manifest.product.title,
+            bootstrap,
             native_module,
             coreclr_assembly,
             coreclr_runtimeconfig,
@@ -222,13 +208,10 @@ impl ProductBundle {
             content_root,
             ui_root,
             ui_content: manifest.content.ui,
-            ui_entry,
-            ui_projection: manifest.ui_projection,
             renderer_settings,
             render_output,
             window_ui,
             window_size,
-            presentation_aspect,
             audio_output,
             runtime,
             bind_host,
@@ -321,37 +304,12 @@ impl ProductBundle {
         let mut entries = Vec::new();
         self.collect_ui(&mut entries)?;
         self.collect_ui_content(&mut entries)?;
-        let bootstrap = ProductHostBrowserBootstrap {
-            product: ProductHostBootstrapProduct {
-                id: self.id.clone(),
-                title: self.title.clone(),
-            },
-            ui: ProductHostBootstrapUi {
-                entry: format!("{PRODUCT_UI_PREFIX}/{}", self.ui_entry),
-            },
-            input: ProductHostBootstrapInput {
-                cursor_mode: match self.runtime.cursor_mode {
-                    ProductInputCursorMode::PointerLock => ProductHostCursorMode::PointerLock,
-                    ProductInputCursorMode::Unlocked => ProductHostCursorMode::Unlocked,
-                    ProductInputCursorMode::Confined => ProductHostCursorMode::Confined,
-                },
-            },
-            ui_projection: self.ui_projection.as_ref().map(|projection| {
-                ProductHostBootstrapUiProjection {
-                    expected_stream: projection.expected_stream.clone(),
-                    expected_contract: projection.expected_contract.clone(),
-                }
-            }),
-            renderer: ProductHostBootstrapRenderer {
-                output: self.render_output,
-                presentation_aspect: self.presentation_aspect,
-            },
-        };
         entries.push(
             ProductHostBundleEntry::new(
                 PRODUCT_HOST_BOOTSTRAP_PATH,
                 "application/json; charset=utf-8",
-                serde_json::to_vec(&bootstrap).expect("fixed Product browser bootstrap encodes"),
+                serde_json::to_vec(&self.bootstrap)
+                    .expect("fixed Product browser bootstrap encodes"),
             )
             .map_err(|error| error.to_string())?,
         );
@@ -478,12 +436,10 @@ impl WindowUi {
 struct Manifest {
     artifact: String,
     schema_version: u32,
-    product: ManifestProduct,
     native_aot: Option<ManifestNativeAot>,
     coreclr: Option<ManifestCoreClr>,
     ui: ManifestUi,
     content: ManifestContent,
-    ui_projection: Option<ManifestUiProjection>,
     #[serde(default)]
     audio: ManifestAudio,
     #[serde(default)]
@@ -506,11 +462,6 @@ struct ManifestDevelopment {
 }
 
 #[derive(Debug, Deserialize)]
-struct ManifestProduct {
-    id: String,
-    title: String,
-}
-#[derive(Debug, Deserialize)]
 struct ManifestNativeAot {
     module: String,
 }
@@ -523,12 +474,6 @@ struct ManifestCoreClr {
 struct ManifestUi {
     root: String,
     entry: String,
-}
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManifestUiProjection {
-    expected_stream: String,
-    expected_contract: String,
 }
 #[derive(Debug, Deserialize)]
 struct ManifestContent {
@@ -572,6 +517,7 @@ mod tests {
     };
 
     use super::*;
+    use product_host::ProductHostPresentationAspect;
     use render_model::{AmbientOcclusionMode, AmbientOcclusionSettings};
 
     fn fixture_root(label: &str) -> PathBuf {
@@ -928,7 +874,10 @@ mod tests {
     fn the_manifest_declares_the_presentation_aspect_range_for_the_page() {
         let root = fixture_root("presentation-aspect");
         write_manifest(&root, "native/product.so");
-        assert_eq!(read(&root).unwrap().presentation_aspect, None);
+        assert_eq!(
+            read(&root).unwrap().bootstrap.renderer.presentation_aspect,
+            None
+        );
         let manifest_path = root.join(PRODUCT_MANIFEST_NAME);
         let original = fs::read_to_string(&manifest_path).unwrap();
         let with = |aspect: &str| {
@@ -939,7 +888,7 @@ mod tests {
         };
         fs::write(&manifest_path, with("{\"minimum\":1.25,\"maximum\":2.4}")).unwrap();
         assert_eq!(
-            read(&root).unwrap().presentation_aspect,
+            read(&root).unwrap().bootstrap.renderer.presentation_aspect,
             Some(ProductHostPresentationAspect {
                 minimum: 1.25,
                 maximum: 2.4

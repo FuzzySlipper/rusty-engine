@@ -60,10 +60,11 @@ pub use audio::{
     PRODUCT_HOST_AUDIO_SAMPLE_RATE,
 };
 pub use bundle::{
-    ProductHostBootstrapInput, ProductHostBootstrapProduct, ProductHostBootstrapRenderer,
-    ProductHostBootstrapUi, ProductHostBootstrapUiProjection, ProductHostBrowserBootstrap,
-    ProductHostBundle, ProductHostBundleEntry, ProductHostCursorMode,
+    ProductHostBootstrapEngine, ProductHostBootstrapInput, ProductHostBootstrapProduct,
+    ProductHostBootstrapRenderer, ProductHostBootstrapUi, ProductHostBootstrapUiProjection,
+    ProductHostBrowserBootstrap, ProductHostBundle, ProductHostBundleEntry, ProductHostCursorMode,
     ProductHostPresentationAspect, PRODUCT_HOST_BOOTSTRAP_PATH, PRODUCT_HOST_INDEX_PATH,
+    PRODUCT_UI_PREFIX,
 };
 pub use engine_debug::{
     ProductHostAmbientOcclusionPath, ProductHostAmbientOcclusionStatistics, ProductHostCameraPose,

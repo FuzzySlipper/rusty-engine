@@ -1,7 +1,7 @@
 // A product's page with no server behind it: the Engine's browser host
 // mounts the product's UI as on a desktop, on a transport to the page's
 // game worker (`transport.mjs`) in place of the local host's HTTP routes.
-import { mountProductBrowserHost } from './engine/product-browser-host.js';
+import { mountProductPage } from './engine/product-browser-host.js';
 import { startSound } from './speaker.mjs';
 import { gameWorker } from './transport.mjs';
 
@@ -32,23 +32,13 @@ async function mount(root, game) {
     if (bootstrap.liveDebug === true) await offerPlaytest(game);
     uncovering(game);
     await serveUiRequests(game);
-    const { mountProductUi } = await import(new URL(bootstrap.ui.entry, document.baseURI).href);
-    if (typeof mountProductUi !== 'function') throw new Error('Product UI entry must export mountProductUi(root, context)');
-    await mountProductBrowserHost({
+    // The world is not streamed to this page (`renderer.output` is
+    // `window`): the game worker draws it on the canvas the browser host
+    // lays out, as a desktop window draws it under the page.
+    await mountProductPage(bootstrap, {
         root,
         transport: game.adapter,
         reportPresentation: game.reportPresentation,
-        realtimeAdvanceOwner: 'rust-host',
-        initialInteractionMode: 'gameplay',
-        gameplayCursorMode: bootstrap.input.cursorMode,
-        runtimeInput: { maximumWheelDelta: 64, selectedController: { index: 0 } },
-        // The world is not streamed to this page: the game worker draws it
-        // on the canvas the browser host lays out, as a desktop window
-        // draws it under the page.
-        output: 'window',
-        ...(bootstrap.uiProjection === undefined ? {} : { uiProjection: bootstrap.uiProjection }),
-        ...(bootstrap.renderer.presentationAspect === undefined ? {} : { presentationAspectBounds: bootstrap.renderer.presentationAspect }),
-        mountUi: (uiRoot, context) => mountProductUi(uiRoot, context),
     });
 }
 

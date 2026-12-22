@@ -1,5 +1,5 @@
 import { createProductBrowserLocalHttpAdapter } from './local-transport.js';
-import { mountProductBrowserHost } from './product-browser-host.js';
+import { mountProductBrowserHost, type ProductBrowserHostOptions } from './product-browser-host.js';
 import { BOOTSTRAP_PATH, type ProductHostBrowserBootstrap } from './generated/contracts.js';
 
 /**
@@ -18,17 +18,31 @@ export async function startProductBrowserShell(root: HTMLElement): Promise<void>
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
   }
+  await mountProductPage(bootstrap, { root, transport: createProductBrowserLocalHttpAdapter() });
+}
+
+/** Where a page's product runs, and where the page shows it. */
+export type ProductPageHost = Pick<ProductBrowserHostOptions, 'root' | 'transport' | 'reportPresentation'>;
+
+/**
+ * Imports the product UI the bootstrap names and mounts it as every page of
+ * a product does: this pack's page, on the product host's routes, and a page
+ * with no server behind it, on its game worker.
+ */
+export async function mountProductPage(
+  bootstrap: ProductHostBrowserBootstrap,
+  host: ProductPageHost,
+): Promise<void> {
   // Relative to the page, not to this module under `engine/`.
   const productUi = await import(new URL(bootstrap.ui.entry, document.baseURI).href) as {
-    readonly mountProductUi?: Parameters<typeof mountProductBrowserHost>[0]['mountUi'];
+    readonly mountProductUi?: ProductBrowserHostOptions['mountUi'];
   };
   const mountUi = productUi.mountProductUi;
   if (typeof mountUi !== 'function') {
     throw new Error('Product UI entry must export mountProductUi(root, context)');
   }
   await mountProductBrowserHost({
-    root,
-    transport: createProductBrowserLocalHttpAdapter(),
+    ...host,
     realtimeAdvanceOwner: 'rust-host',
     initialInteractionMode: 'gameplay',
     gameplayCursorMode: bootstrap.input.cursorMode,

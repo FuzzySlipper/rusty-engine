@@ -289,7 +289,7 @@ names the features the module uses instead, so the workload's own
 | `sound.mjs`, `sound/` | [`sound`](sound) and the sound module, in the web pack |
 | `renderer/` | the renderer module and its `snippets/` folder, which holds the script of the indirect light's worker, in the web pack |
 | `_framework/` | the product's browser module |
-| `engine/product-browser-host.js`, `engine/video-options/` | the pair's runtime pack (`share/browser/engine`) |
+| `engine/product-browser-host.js`, `engine/live-debug-panel/`, `engine/video-options/` | the pair's runtime pack (`share/browser/engine`) |
 | `product.rpak` | the staged Product (its manifest, UI and content) in one container, as a release's `product.rpak`; the game worker puts it in the module's file system before the product is named |
 | `product-ui/` | the staged Product's `ui` folder, which the page mounts |
 | `product-content/` | the content subtrees the product opened to its UI (`RustyEngineProductUiContent`, `content.ui` in its manifest), at the paths a desktop host serves them; their files are also in `product.rpak`, so the page carries them twice |
@@ -346,8 +346,13 @@ code as on a desktop page. The adapter carries and decides nothing:
   the browser keeps none of (a second page, or no storage) starts with the
   choices it can read, and a change lasts for the session, as the panel says.
 
+- **Live-debug panel.** A UI may import `@rusty-engine/live-debug` as on a
+  desktop. A page serves none of the panel's routes, so a mounted panel says
+  live debug is not available; a playtest page runs commands through
+  [`rustyDebug`](#debug-commands).
+
 A browser with no WebGPU adapter shows the device's refusal in place of the
-game. There is no live-debug panel.
+game.
 
 ### Content containers
 

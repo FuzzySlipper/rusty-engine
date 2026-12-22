@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{ProductHostError, ProductHostRenderOutput};
@@ -10,44 +10,115 @@ pub const PRODUCT_HOST_INDEX_PATH: &str = "index.html";
 /// Where the runtime pack's page reads [`ProductHostBrowserBootstrap`].
 pub const PRODUCT_HOST_BOOTSTRAP_PATH: &str = "product-bootstrap.json";
 
-/// What the runtime pack's page needs to mount a product: the product host
-/// writes it from the product's manifest.
+/// What a page needs to mount a product: the product host writes it for the
+/// runtime pack's page, and `rusty build --web` for a page with no server
+/// behind it.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostBrowserBootstrap {
     pub product: ProductHostBootstrapProduct,
+    /// What a built page was made with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub engine: Option<ProductHostBootstrapEngine>,
     pub ui: ProductHostBootstrapUi,
     pub input: ProductHostBootstrapInput,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ui_projection: Option<ProductHostBootstrapUiProjection>,
     pub renderer: ProductHostBootstrapRenderer,
+    /// A built page is a playtest page (`rusty build --web --live-debug`).
+    /// The product host's page asks the host instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub live_debug: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+impl ProductHostBrowserBootstrap {
+    /// The bootstrap a product's manifest (`product.json`) gives, for a page
+    /// whose world is drawn at `output`.
+    pub fn from_manifest(
+        manifest: &[u8],
+        output: ProductHostRenderOutput,
+    ) -> Result<Self, serde_json::Error> {
+        let manifest: PageManifest = serde_json::from_slice(manifest)?;
+        Ok(Self {
+            product: manifest.product,
+            engine: None,
+            ui: ProductHostBootstrapUi {
+                entry: format!("{PRODUCT_UI_PREFIX}/{}", manifest.ui.entry),
+            },
+            input: manifest.input,
+            ui_projection: manifest.ui_projection,
+            renderer: ProductHostBootstrapRenderer {
+                output,
+                presentation_aspect: manifest.renderer.presentation_aspect,
+            },
+            live_debug: None,
+        })
+    }
+}
+
+/// Where a page finds the product's UI folder.
+pub const PRODUCT_UI_PREFIX: &str = "product-ui";
+
+/// What a page reads of a product's manifest.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageManifest {
+    product: ProductHostBootstrapProduct,
+    ui: ProductHostBootstrapUi,
+    #[serde(default)]
+    input: ProductHostBootstrapInput,
+    ui_projection: Option<ProductHostBootstrapUiProjection>,
+    #[serde(default)]
+    renderer: PageManifestRenderer,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageManifestRenderer {
+    presentation_aspect: Option<ProductHostPresentationAspect>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostBootstrapProduct {
     pub id: String,
     pub title: String,
+    /// The product repository's commit a built page was made from, `-dirty`
+    /// with changes not committed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostBootstrapEngine {
+    /// The Engine pair's version.
+    pub pair: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostBootstrapUi {
     /// The product UI module, relative to the page: `product-ui/...`.
     pub entry: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostBootstrapInput {
+    #[serde(default)]
     pub cursor_mode: ProductHostCursorMode,
 }
 
 /// How gameplay holds the pointer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProductHostCursorMode {
+    #[default]
     PointerLock,
     Unlocked,
     /// A visible cursor kept inside the game view.
@@ -55,7 +126,7 @@ pub enum ProductHostCursorMode {
 }
 
 /// The product UI projection stream and contract the page admits.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostBootstrapUiProjection {
     pub expected_stream: String,
@@ -76,7 +147,7 @@ pub struct ProductHostBootstrapRenderer {
 }
 
 /// An inclusive width-to-height range.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostPresentationAspect {
     pub minimum: f64,
