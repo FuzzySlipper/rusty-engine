@@ -100,6 +100,9 @@ struct FinishedProductCall {
     failure: Option<CsharpProductRuntimeError>,
 }
 
+/// A loaded product and the Engine state its callbacks work on, for as long as
+/// it is loaded. A C# call borrows its values; what it answers is copied out
+/// before the call commits.
 pub struct CsharpProductRuntime<O: RuntimeOutputs = ()> {
     playtest_time: playtest::TimeMode,
     api: LoadedProductApi,
@@ -175,8 +178,6 @@ pub struct CsharpProductRuntime<O: RuntimeOutputs = ()> {
 // (`LoadedProductHost`) are `Send` on their own account.
 unsafe impl<O: RuntimeOutputs> Send for CsharpProductRuntime<O> {}
 
-/// Callback state remains Engine-owned for the complete loaded-product lifetime.
-/// A C# call only borrows its value arena; Rust copies it into envelopes and commits
 impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     /// Creates a product from admitted content with outputs that need
     /// nothing to start.

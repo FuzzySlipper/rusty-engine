@@ -1,8 +1,5 @@
 use super::*;
 
-// These are host admission bounds, before the immutable Content service owns
-// references. The per-file limit matches the Engine renderer resource limit;
-// the aggregate limit matches the existing product persistence payload limit.
 const MAX_PRODUCT_ABI_IDENTITY_BYTES: usize = 128;
 const HOST_ABI_BUILD_IDENTITY: &[u8] = b"rusty-engine-host/v1";
 

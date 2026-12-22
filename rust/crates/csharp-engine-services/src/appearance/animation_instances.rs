@@ -1,7 +1,5 @@
 use super::*;
 
-// Admission policy for immutable bundle-backed resource files. Generated mesh
-// definitions remain typed and do not use this file-resource byte ceiling.
 const MAX_ANIMATION_REALIZATION_FACTS: usize = 128;
 
 #[derive(Clone)]
