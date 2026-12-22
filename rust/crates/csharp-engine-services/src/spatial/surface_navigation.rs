@@ -448,11 +448,7 @@ impl SpatialSession {
     }
 
     fn holds_planar_grid(&self, grid_id: u64) -> bool {
-        self.navigation
-            .as_ref()
-            .is_some_and(|latest| latest.grid_id() == grid_id)
-            || self.grids_beside.contains_key(&grid_id)
-            || self.derivations.contains_key(&grid_id)
+        self.grids.contains_key(&grid_id) || self.derivations.contains_key(&grid_id)
     }
 
     fn install_surface_grid(

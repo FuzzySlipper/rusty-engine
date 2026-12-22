@@ -740,7 +740,7 @@ fn a_heightfield_grid_stands_beside_an_artifact_composition() {
     let grids = held(&mut walk);
     assert_eq!(grids[1], town[0]);
     let session_state = &walk.bridge.sessions[&session.value];
-    assert_eq!(session_state.navigation.as_ref().unwrap().grid_id(), WILD);
+    assert_eq!(session_state.grid(0).unwrap().grid_id(), WILD);
     assert!(session_state.content.active);
 
     // A collision grid on the town's own id replaces it and ends the

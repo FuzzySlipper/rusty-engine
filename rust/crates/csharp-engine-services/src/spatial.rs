@@ -448,32 +448,26 @@ impl SpatialContentComposition {
             .map_or(1.0, |cells| cells.level_quantum)
     }
 
-    /// Brings `navigation` to the composition after its `touched` cells
-    /// changed: in place when it is the composition's own (`installed`) on
-    /// `grid` and they are fewer than the cells it holds, otherwise built
-    /// whole. Overlays a product set on it go, as when it is built.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the navigation's grid, policy, frame and revision are separate facts"
-    )]
-    fn install_navigation(
+    /// The composition's navigation after its `touched` cells changed: the
+    /// `former` one changed in place on the same `grid` when they are fewer
+    /// than the cells it holds, otherwise built whole. Overlays a product
+    /// set on it go, as when it is built.
+    fn recomposed_navigation(
         &self,
-        navigation: &mut Option<NavigationState>,
-        installed: bool,
+        former: Option<NavigationState>,
         grid: VoxelGridSpec,
         max_step_cells: u8,
         grid_origin: [f64; 3],
         revision: u64,
         mut touched: Vec<VoxelCoord>,
-    ) {
+    ) -> NavigationState {
         let level_quantum = self.level_quantum();
         touched.sort_unstable();
         touched.dedup();
-        if let Some(current) = navigation.as_mut().filter(|current| {
-            installed
-                && current.projection.grid() == grid
-                && current.vertical_mapping.is_some()
-                && touched.len() < current.projection.walkable_len()
+        if let Some(mut current) = former.filter(|former| {
+            former.projection.grid() == grid
+                && former.vertical_mapping.is_some()
+                && touched.len() < former.projection.walkable_len()
         }) {
             current.recompose(&self.cells, &touched, level_quantum);
             current.policy = PlanarNavNeighborPolicy {
@@ -483,14 +477,10 @@ impl SpatialContentComposition {
             current.traversal = NavTraversalOverlay::empty();
             current.volumetric_traversal = VolumetricNavTraversalOverlay::empty();
             current.revision = revision;
+            current
         } else {
-            *navigation = Some(self.cells.navigation(
-                grid,
-                max_step_cells,
-                grid_origin,
-                revision,
-                level_quantum,
-            ));
+            self.cells
+                .navigation(grid, max_step_cells, grid_origin, revision, level_quantum)
         }
     }
 }
@@ -523,9 +513,11 @@ pub(crate) struct RuntimeSpatialBridge {
     pub(crate) request_warnings: crate::diagnostics::RequestWarnings,
 }
 
-/// A collision-derived grid standing beside the one published last.
+/// A published grid.
 struct NavigationGrid {
     navigation: NavigationState,
+    /// A collision-derived grid's columns and edges, kept so the next
+    /// derivation derives only what moved or changed.
     cache: Option<CollisionNavigationCache>,
 }
 
@@ -622,11 +614,7 @@ struct DerivedGrid {
 }
 
 /// What installing a collision-derived grid replaced.
-type ReplacedGrid = (
-    Option<CollisionNavigationCache>,
-    Option<NavigationState>,
-    SpatialContentComposition,
-);
+type ReplacedGrid = (Option<NavigationGrid>, SpatialContentComposition);
 
 /// What a deferred derivation's worker hands back: the grid, `None` once
 /// cancelled, or why it was refused.
@@ -654,14 +642,13 @@ impl Drop for CancelOnDrop {
 pub(crate) struct SpatialSession {
     pub(crate) scene: Arc<VoxelCollisionScene>,
     pub(crate) world_origin: engine_spatial::WorldOriginState,
+    /// The published grids by id: collision-derived ones, for agents of
+    /// several sizes, beside the composition's; or one of another kind,
+    /// alone.
+    grids: BTreeMap<u64, NavigationGrid>,
     /// The grid published last, which a request naming no grid reads.
-    navigation: Option<NavigationState>,
+    latest_grid: Option<u64>,
     navigation_revision: u64,
-    /// The last collision-derived publication's columns and edges, kept so
-    /// the next one derives only what moved or changed.
-    collision_navigation: Option<CollisionNavigationCache>,
-    /// Other collision-derived grids, for agents of other sizes, by grid id.
-    grids_beside: BTreeMap<u64, NavigationGrid>,
     /// Collision-derived grids deriving on workers, by grid id. Dropping one
     /// cancels it.
     derivations: BTreeMap<u64, PendingDerivation>,
@@ -833,7 +820,7 @@ impl SpatialSession {
             self.content.recompose_cells(self.content_grid_spec());
             return Err(format!("{error:?}"));
         }
-        self.bring_content_forward(navigation.grid_id());
+        let former = self.take_content_grid(navigation.grid_id());
         self.navigation_revision += 1;
         navigation.revision = self.navigation_revision;
         let SpatialContentComposition {
@@ -850,7 +837,8 @@ impl SpatialSession {
         // revive the old id, and the projection then differed from the
         // synchronous calls' (#11617). An artifact frees three flat vectors.
         drop((base, placed));
-        let replaced = (cells, self.navigation.replace(navigation));
+        self.publish(navigation, None);
+        let replaced = (cells, former);
         // Freeing a large composition's navigation takes an update several
         // milliseconds, so a thread of its own does it; when none can be
         // spawned, the closure and what it holds drop here.
@@ -876,99 +864,83 @@ impl SpatialSession {
     /// is active, the one grid the session holds that is not derived from
     /// collision.
     fn is_content_grid(&self, navigation: &NavigationState) -> bool {
-        self.content.active && !matches!(navigation.source, NavigationSource::CollisionDerived(_))
+        self.content.active && !navigation.is_collision_derived()
     }
 
-    /// The composition's grid, the latest or standing beside it.
+    /// The composition's grid.
     fn content_grid(&self) -> Option<&NavigationState> {
-        self.navigation
-            .iter()
-            .chain(self.grids_beside.values().map(|grid| &grid.navigation))
+        self.grids
+            .values()
+            .map(|grid| &grid.navigation)
             .find(|navigation| self.is_content_grid(navigation))
     }
 
-    /// Makes the composition's grid the latest for a content publication
-    /// on `grid_id`. Collision-derived grids under other ids stand beside
-    /// it and keep deriving; one under `grid_id` or the composition's id,
-    /// and its derivation, go. With no composition, a grid of another kind
-    /// goes too: it held the session alone.
-    fn bring_content_forward(&mut self, grid_id: u64) {
-        let current = self
-            .content_grid()
-            .map_or(grid_id, NavigationState::grid_id);
+    /// Publishes a grid under its id as the latest, over the one there.
+    fn publish(
+        &mut self,
+        navigation: NavigationState,
+        cache: Option<CollisionNavigationCache>,
+    ) -> Option<NavigationGrid> {
+        let grid_id = navigation.grid_id();
+        self.latest_grid = Some(grid_id);
+        self.grids
+            .insert(grid_id, NavigationGrid { navigation, cache })
+    }
+
+    /// Publishes a grid the session holds alone, ending the composition.
+    fn publish_alone(&mut self, navigation: NavigationState) {
+        self.grids.clear();
+        self.derivations.clear();
+        self.content = SpatialContentComposition::default();
+        self.publish(navigation, None);
+    }
+
+    /// Takes the composition's grid for a content publication on `grid_id`,
+    /// which follows. Collision-derived grids under other ids keep standing
+    /// and deriving; one under `grid_id` or the composition's id, and its
+    /// derivation, go. With no composition, a grid of another kind goes
+    /// too: it held the session alone.
+    fn take_content_grid(&mut self, grid_id: u64) -> Option<NavigationState> {
+        let content = self.content_grid().map(NavigationState::grid_id);
         if !self.content.active {
-            self.grids_beside.retain(|_, grid| {
-                matches!(
-                    grid.navigation.source,
-                    NavigationSource::CollisionDerived(_)
-                )
-            });
+            self.grids
+                .retain(|_, grid| grid.navigation.is_collision_derived());
         }
-        self.bring_forward(current);
-        for id in [current, grid_id] {
+        for id in content.into_iter().chain([grid_id]) {
             self.derivations.remove(&id);
             self.refused_derivations.remove(&id);
-            self.grids_beside.remove(&id);
         }
-        if self
-            .navigation
-            .as_ref()
-            .is_some_and(|latest| matches!(latest.source, NavigationSource::CollisionDerived(_)))
-        {
-            self.navigation = None;
-        }
-        self.collision_navigation = None;
+        let taken = content.and_then(|id| self.grids.remove(&id));
+        self.grids.remove(&grid_id);
+        taken.map(|grid| grid.navigation)
     }
 
     /// Recomposes the composition's grid where it stands, after its
     /// `touched` cells changed, under a new navigation revision. Which grid
     /// is the latest does not change.
     fn recompose_content_grid(&mut self, touched: Vec<VoxelCoord>) {
-        let latest = self
-            .navigation
-            .as_ref()
-            .is_some_and(|navigation| self.is_content_grid(navigation));
-        let mut slot = if latest {
-            self.navigation.take()
-        } else {
-            let Some(id) = self.content_grid().map(NavigationState::grid_id) else {
-                return;
-            };
-            self.grids_beside.remove(&id).map(|grid| grid.navigation)
-        };
-        let Some((grid, max_step_cells, grid_origin)) = slot.as_ref().map(|current| {
-            (
-                current.projection.grid(),
-                current.policy.max_step_cells,
-                current.grid_origin,
-            )
-        }) else {
+        let id = self.content_grid().map(NavigationState::grid_id);
+        let Some(current) = id.and_then(|id| self.grids.remove(&id)) else {
             return;
         };
-        let revision = self.navigation_revision + 1;
-        self.content.install_navigation(
-            &mut slot,
-            true,
+        let current = current.navigation;
+        let (grid, max_step_cells, grid_origin) = (
+            current.projection.grid(),
+            current.policy.max_step_cells,
+            current.grid_origin,
+        );
+        self.navigation_revision += 1;
+        let navigation = self.content.recomposed_navigation(
+            Some(current),
             grid,
             max_step_cells,
             grid_origin,
-            revision,
+            self.navigation_revision,
             touched,
         );
-        self.navigation_revision = revision;
-        match (latest, slot) {
-            (true, slot) => self.navigation = slot,
-            (false, Some(navigation)) => {
-                self.grids_beside.insert(
-                    navigation.grid_id(),
-                    NavigationGrid {
-                        navigation,
-                        cache: None,
-                    },
-                );
-            }
-            (false, None) => {}
-        }
+        let cache = None;
+        self.grids
+            .insert(navigation.grid_id(), NavigationGrid { navigation, cache });
     }
 
     /// A content residency receipt for the composition live now.
@@ -1042,11 +1014,10 @@ impl SpatialSession {
         let before = SceneRevisions::of(&self.scene);
         let (result, regions) = change(Arc::make_mut(&mut self.scene));
         let after = SceneRevisions::of(&self.scene);
-        let beside = self.grids_beside.values_mut();
         for cache in self
-            .collision_navigation
-            .iter_mut()
-            .chain(beside.filter_map(|grid| grid.cache.as_mut()))
+            .grids
+            .values_mut()
+            .filter_map(|grid| grid.cache.as_mut())
         {
             cache.record_change(before, after, regions.clone());
         }
@@ -1075,87 +1046,49 @@ impl SpatialSession {
         let shift =
             [0, 1, 2].map(|axis| origin_before[axis].saturating_sub(origin_after[axis]) as f64);
         let after = SceneRevisions::of(&self.scene);
-        let beside = self.grids_beside.values_mut();
-        let (navigations, caches): (Vec<_>, Vec<_>) = beside
-            .map(|grid| (&mut grid.navigation, grid.cache.as_mut()))
-            .unzip();
-        for navigation in self.navigation.iter_mut().chain(navigations) {
-            for (origin, shift) in navigation.grid_origin.iter_mut().zip(shift) {
+        for grid in self.grids.values_mut() {
+            for (origin, shift) in grid.navigation.grid_origin.iter_mut().zip(shift) {
                 *origin += shift;
             }
-        }
-        for cache in self
-            .collision_navigation
-            .iter_mut()
-            .chain(caches.into_iter().flatten())
-        {
-            cache.rebase(before, after, shift);
+            if let Some(cache) = &mut grid.cache {
+                cache.rebase(before, after, shift);
+            }
         }
         self.rebase_surface_grids(shift);
     }
 
-    /// The grid a request names; 0 is the one published last.
-    fn grid(&self, grid_id: u64) -> Option<&NavigationState> {
-        match self.navigation.as_ref() {
-            Some(latest) if grid_id == 0 || latest.grid_id() == grid_id => Some(latest),
-            _ => self.grids_beside.get(&grid_id).map(|grid| &grid.navigation),
+    /// The id a request names; 0 is the grid published last.
+    fn named(&self, grid_id: u64) -> u64 {
+        match (grid_id, self.latest_grid) {
+            (0, Some(latest)) => latest,
+            _ => grid_id,
         }
     }
 
+    fn grid(&self, grid_id: u64) -> Option<&NavigationState> {
+        let grid = self.grids.get(&self.named(grid_id))?;
+        Some(&grid.navigation)
+    }
+
     fn grid_mut(&mut self, grid_id: u64) -> Option<&mut NavigationState> {
-        match self.navigation.as_mut() {
-            Some(latest) if grid_id == 0 || latest.grid_id() == grid_id => Some(latest),
-            _ => self
-                .grids_beside
-                .get_mut(&grid_id)
-                .map(|grid| &mut grid.navigation),
-        }
+        let grid = self.grids.get_mut(&self.named(grid_id))?;
+        Some(&mut grid.navigation)
     }
 
     /// The columns and edges of the grid a request names.
     fn grid_cache(&self, grid_id: u64) -> Option<&CollisionNavigationCache> {
-        let latest = self.navigation.as_ref();
-        if grid_id == 0 || latest.is_some_and(|latest| latest.grid_id() == grid_id) {
-            return self.collision_navigation.as_ref();
-        }
-        self.grids_beside.get(&grid_id)?.cache.as_ref()
+        self.grids.get(&self.named(grid_id))?.cache.as_ref()
     }
 
-    /// Makes `grid_id` the latest for a publication. The grid that was
-    /// latest stands beside it when collision-derived or the composition's;
-    /// navigation of another kind holds a session alone.
-    fn bring_forward(&mut self, grid_id: u64) {
-        if self
-            .navigation
-            .as_ref()
-            .is_some_and(|latest| latest.grid_id() == grid_id)
-        {
-            return;
-        }
-        let forward = self.grids_beside.remove(&grid_id);
-        let stands_beside = self.navigation.as_ref().is_some_and(|latest| {
-            matches!(latest.source, NavigationSource::CollisionDerived(_))
-                || self.is_content_grid(latest)
-        });
-        if forward.is_none() && !stands_beside {
-            return;
-        }
-        let (navigation, cache) = match forward {
-            Some(grid) => (Some(grid.navigation), grid.cache),
-            None => (None, None),
-        };
-        let cache = std::mem::replace(&mut self.collision_navigation, cache);
-        if let Some(latest) = std::mem::replace(&mut self.navigation, navigation) {
-            if stands_beside {
-                self.grids_beside.insert(
-                    latest.grid_id(),
-                    NavigationGrid {
-                        navigation: latest,
-                        cache,
-                    },
-                );
-            }
-        }
+    /// Takes a collision-derived grid out, for the publication that updates
+    /// it.
+    fn take_collision_grid(
+        &mut self,
+        grid_id: u64,
+    ) -> Option<(CollisionNavigationCache, NavigationState)> {
+        self.grids.get(&grid_id)?.cache.as_ref()?;
+        let grid = self.grids.remove(&grid_id)?;
+        Some((grid.cache?, grid.navigation))
     }
 
     /// Installs a built collision-derived grid as the latest under a new
@@ -1169,7 +1102,6 @@ impl SpatialSession {
             mut cache,
             mut navigation,
         } = derived;
-        self.bring_forward(grid_id);
         self.navigation_revision += 1;
         let revision = self.navigation_revision;
         let NavigationSource::CollisionDerived(receipt) = &mut navigation.source else {
@@ -1181,15 +1113,18 @@ impl SpatialSession {
         cache.set_installed(revision);
         self.refused_derivations.remove(&grid_id);
         // Replacing the composition's own grid ends the composition.
-        let content = match &self.navigation {
-            Some(latest) if self.is_content_grid(latest) => std::mem::take(&mut self.content),
+        let content = match self.grids.get(&grid_id) {
+            Some(grid) if self.is_content_grid(&grid.navigation) => {
+                std::mem::take(&mut self.content)
+            }
             _ => SpatialContentComposition::default(),
         };
-        let replaced = (
-            self.collision_navigation.replace(cache),
-            self.navigation.replace(navigation),
-            content,
-        );
+        let replaced = (self.publish(navigation, Some(cache)), content);
+        if !self.content.active {
+            // A grid of another kind held the session alone.
+            self.grids
+                .retain(|_, grid| grid.navigation.is_collision_derived());
+        }
         (receipt, replaced)
     }
 
@@ -1235,41 +1170,27 @@ impl SpatialSession {
         }
     }
 
-    /// Clears one grid. When it was the latest, the highest grid left takes
-    /// its place.
+    /// Clears one grid and everything made from it. When it was the latest,
+    /// the highest grid left takes its place.
     fn clear_grid(&mut self, grid_id: u64) {
         self.clear_surface_grid(grid_id);
         self.derivations.remove(&grid_id);
+        self.refused_derivations.remove(&grid_id);
         if self
             .content_grid()
             .is_some_and(|grid| grid.grid_id() == grid_id)
         {
             self.content = SpatialContentComposition::default();
         }
-        if self.grids_beside.remove(&grid_id).is_some() {
-            return;
-        }
-        if !self
-            .navigation
-            .as_ref()
-            .is_some_and(|latest| latest.grid_id() == grid_id)
-        {
-            return;
-        }
-        let next = self.grids_beside.pop_last().map(|(_, grid)| grid);
-        match next {
-            Some(grid) => {
-                self.navigation = Some(grid.navigation);
-                self.collision_navigation = grid.cache;
-            }
-            None => self.navigation = None,
+        self.grids.remove(&grid_id);
+        if self.latest_grid == Some(grid_id) {
+            self.latest_grid = self.grids.last_key_value().map(|(id, _)| *id);
         }
     }
 
-    fn grid_info(&self, navigation: &NavigationState, latest: bool) -> NativeNavigationGridInfo {
-        let cache = self
-            .grid_cache(navigation.grid_id())
-            .filter(|_| matches!(navigation.source, NavigationSource::CollisionDerived(_)));
+    fn grid_info(&self, grid: &NavigationGrid, latest: bool) -> NativeNavigationGridInfo {
+        let NavigationGrid { navigation, cache } = grid;
+        let cache = cache.as_ref();
         let bounds = cache.map(CollisionNavigationCache::bounds);
         let shape = cache.map(|cache| cache.key().policy.character.shape);
         NativeNavigationGridInfo {
@@ -1486,6 +1407,10 @@ impl NavigationVerticalMapping {
 }
 
 impl NavigationState {
+    fn is_collision_derived(&self) -> bool {
+        matches!(self.source, NavigationSource::CollisionDerived(_))
+    }
+
     /// Brings a composed navigation's `touched` cells to what `composed`
     /// puts in them; every other cell keeps its support and lookup.
     fn recompose(&mut self, composed: &ComposedCells, touched: &[VoxelCoord], level_quantum: f64) {
@@ -2170,10 +2095,9 @@ impl RuntimeSpatialBridge {
             SpatialSession {
                 scene: Arc::clone(&scene),
                 world_origin: engine_spatial::WorldOriginState::default(),
-                navigation: None,
+                grids: BTreeMap::new(),
+                latest_grid: None,
                 navigation_revision: 0,
-                collision_navigation: None,
-                grids_beside: BTreeMap::new(),
                 derivations: BTreeMap::new(),
                 refused_derivations: BTreeSet::new(),
                 surface_grids: BTreeMap::new(),
@@ -2228,7 +2152,7 @@ impl RuntimeSpatialBridge {
                 || scene.resident_chunk_count() != 0
                 || scene.projection_static_mesh_asset_count() != 0
                 || scene.projection_static_mesh_instance_count() != 0
-                || session.navigation.is_some()
+                || !session.grids.is_empty()
                 || session.navigation_revision != 0
                 || session.last_character_receipt.is_some()
                 || session.triggers.definitions().next().is_some()
@@ -2704,9 +2628,9 @@ impl RuntimeSpatialBridge {
             navigation_projection_hash: navigation.projection_hash,
         };
         composition.base = Some((identity, admitted));
-        session.bring_content_forward(request.navigation_grid_id);
+        session.take_content_grid(request.navigation_grid_id);
         session.navigation_revision = navigation_revision;
-        session.navigation = Some(navigation);
+        session.publish(navigation, None);
         session.content = composition;
         Ok(NativeSpatialContentArtifactReplaceReceipt {
             content_reference_value: identity.content_reference.value,
@@ -2762,7 +2686,6 @@ impl RuntimeSpatialBridge {
             .collect::<Result<Vec<_>, _>>()?;
         let source = self.collision_source.clone();
         let session = self.session_mut(request.session)?;
-        let composing = session.content.active;
         let grid_origin = session.content_grid_origin();
         let ContentResidencyPlan {
             grid,
@@ -2786,20 +2709,20 @@ impl RuntimeSpatialBridge {
                 scene.install_static_mesh_residency(collision, baked)
             })
             .map_err(content_collision_error)?;
-        session.bring_content_forward(config.grid_id);
+        let former = session.take_content_grid(config.grid_id);
         let touched = session
             .content
             .place(&leaving, arriving, grid, &AtomicUsize::new(0));
         let navigation_revision = session.navigation_revision + 1;
-        session.content.install_navigation(
-            &mut session.navigation,
-            composing,
+        let navigation = session.content.recomposed_navigation(
+            former,
             grid,
             config.max_step_cells,
             grid_origin,
             navigation_revision,
             touched,
         );
+        session.publish(navigation, None);
         session.navigation_revision = navigation_revision;
         Ok(session.content_residency_receipt(receipt.revision_before, 0))
     }
@@ -2941,9 +2864,7 @@ impl RuntimeSpatialBridge {
             projection_hash: projection.projection_hash(),
             navigation_revision,
         };
-        session.grids_beside.clear();
-        session.derivations.clear();
-        session.navigation = Some(NavigationState {
+        session.publish_alone(NavigationState {
             source: NavigationSource::HostWalkableCells,
             projection,
             projection_hash: receipt.projection_hash,
@@ -2959,7 +2880,6 @@ impl RuntimeSpatialBridge {
             grid_origin: [0.0; 3],
             edge_kinds: None,
         });
-        session.content = SpatialContentComposition::default();
         Ok(receipt)
     }
 
@@ -3011,9 +2931,7 @@ impl RuntimeSpatialBridge {
             projection_hash: projection.projection_hash(),
             navigation_revision,
         };
-        session.grids_beside.clear();
-        session.derivations.clear();
-        session.navigation = Some(NavigationState {
+        session.publish_alone(NavigationState {
             source: NavigationSource::VoxelDerived(scene),
             projection,
             projection_hash: receipt.projection_hash,
@@ -3032,7 +2950,6 @@ impl RuntimeSpatialBridge {
             grid_origin: [0.0; 3],
             edge_kinds: None,
         });
-        session.content = SpatialContentComposition::default();
         Ok(receipt)
     }
 
@@ -3150,10 +3067,10 @@ impl RuntimeSpatialBridge {
         let session = self.session_mut(request.session)?;
         session.derivations.remove(&grid_id);
         let started = std::time::Instant::now();
-        let previous = match session.grids_beside.get(&grid_id) {
-            Some(beside) => beside.cache.as_ref(),
-            None => session.collision_navigation.as_ref(),
-        };
+        let previous = session
+            .grids
+            .get(&grid_id)
+            .and_then(|grid| grid.cache.as_ref());
         let delta = derive_collision_navigation(
             &session.scene,
             grid,
@@ -3167,20 +3084,19 @@ impl RuntimeSpatialBridge {
             CsharpEngineServicesError::new("CSHARP_COLLISION_NAVIGATION_PROJECTION", error.code())
         })?
         .expect("a derivation in the call is never cancelled");
-        session.bring_forward(grid_id);
         // The installed navigation is updated in place when it is the one the
         // cache describes; nothing below can fail.
-        let previous = session.collision_navigation.take();
-        let installed = previous
-            .as_ref()
-            .and_then(CollisionNavigationCache::installed_revision)
-            .filter(|&revision| {
-                session
-                    .navigation
+        let (previous, installed) = match session.take_collision_grid(grid_id) {
+            Some((cache, navigation)) => (Some(cache), Some(navigation)),
+            None => (None, None),
+        };
+        let installed = installed
+            .filter(|navigation| {
+                previous
                     .as_ref()
-                    .is_some_and(|navigation| navigation.revision == revision)
+                    .and_then(|cache| cache.installed_revision())
+                    == Some(navigation.revision)
             })
-            .and_then(|_| session.navigation.take())
             .and_then(|navigation| {
                 let vertical = navigation.vertical_mapping?;
                 Some(CollisionNavigationGraph {
@@ -3266,14 +3182,8 @@ impl RuntimeSpatialBridge {
         request: NativeCollisionNavigationReadRequest,
     ) -> Result<NativeCollisionNavigationReadout, CsharpEngineServicesError> {
         let session = self.planar_session(request.session, request.grid_id)?;
-        let installed = match session.navigation.as_ref() {
-            Some(latest) if latest.grid_id() == request.grid_id => Some(latest),
-            _ => session
-                .grids_beside
-                .get(&request.grid_id)
-                .map(|grid| &grid.navigation),
-        };
-        let installed = match installed.map(|navigation| &navigation.source) {
+        let grid = session.grids.get(&request.grid_id);
+        let installed = match grid.map(|grid| &grid.navigation.source) {
             Some(NavigationSource::CollisionDerived(receipt)) => *receipt,
             _ => NativeCollisionNavigationReplaceReceipt::default(),
         };
@@ -3437,15 +3347,10 @@ impl RuntimeSpatialBridge {
         request: NativeNavigationGridsRequest,
     ) -> Result<NativeNavigationGridsResult, CsharpEngineServicesError> {
         let session = self.session_mut(request.session)?;
-        let beside = session.grids_beside.values();
-        let mut grids: Vec<_> = beside
-            .map(|grid| session.grid_info(&grid.navigation, false))
-            .chain(
-                session
-                    .navigation
-                    .iter()
-                    .map(|latest| session.grid_info(latest, true)),
-            )
+        let mut grids: Vec<_> = session
+            .grids
+            .iter()
+            .map(|(id, grid)| session.grid_info(grid, session.latest_grid == Some(*id)))
             .chain(session.surface_grid_infos())
             .collect();
         grids.sort_unstable_by_key(|grid| grid.grid_id);
@@ -3750,9 +3655,10 @@ impl RuntimeSpatialBridge {
             session.clear_grid(request.grid_id);
             return Ok(());
         }
-        session.navigation = None;
-        session.grids_beside.clear();
+        session.grids.clear();
+        session.latest_grid = None;
         session.derivations.clear();
+        session.refused_derivations.clear();
         session.clear_surface_grids();
         session.content = SpatialContentComposition::default();
         Ok(())
@@ -8147,8 +8053,7 @@ mod tests {
             .sessions
             .get(&session.value)
             .unwrap()
-            .navigation
-            .as_ref()
+            .grid(0)
             .unwrap();
         assert_eq!(
             projection.kind(),
@@ -8720,7 +8625,7 @@ mod tests {
         u64,
     ) {
         let session = bridge.sessions.get(&session.value).expect("live session");
-        let navigation = session.navigation.as_ref().expect("installed navigation");
+        let navigation = session.grid(0).expect("installed navigation");
         (
             session.navigation_revision,
             navigation.revision,
@@ -8926,7 +8831,7 @@ mod tests {
             .sessions
             .get(&no_navigation.value)
             .expect("live session");
-        assert!(missing.navigation.is_none());
+        assert!(missing.grid(0).is_none());
         assert_eq!(missing.navigation_revision, no_navigation_revision);
     }
 
@@ -11469,7 +11374,7 @@ mod tests {
         // afresh.
         let assert_whole = |bridge: &RuntimeSpatialBridge| {
             let session = &bridge.sessions[&session.value];
-            let navigation = session.navigation.as_ref().expect("composed navigation");
+            let navigation = session.grid(0).expect("composed navigation");
             let whole = compose_content_navigation(
                 navigation.projection.grid(),
                 navigation.policy.max_step_cells,
@@ -11505,8 +11410,7 @@ mod tests {
         };
         let continuous = |bridge: &RuntimeSpatialBridge| {
             bridge.sessions[&session.value]
-                .navigation
-                .as_ref()
+                .grid(0)
                 .unwrap()
                 .vertical_mapping
                 .as_ref()
@@ -11580,7 +11484,7 @@ mod tests {
         let unchanged = |bridge: &RuntimeSpatialBridge| {
             let held = &bridge.sessions[&session.value];
             (
-                composed_navigation_view(held.navigation.as_ref().unwrap()),
+                composed_navigation_view(held.grid(0).unwrap()),
                 held.navigation_revision,
                 held.scene.static_mesh_collision_revision(),
                 held.content.placed.keys().copied().collect::<Vec<_>>(),
@@ -11781,7 +11685,7 @@ mod tests {
                     deferred: false,
                 })
                 .unwrap();
-            let navigation = bridge.sessions[&session.value].navigation.as_ref().unwrap();
+            let navigation = bridge.sessions[&session.value].grid(0).unwrap();
             assert_eq!(
                 navigation
                     .vertical_mapping
@@ -13389,7 +13293,7 @@ mod tests {
         // What queries see: the navigation and collision live now.
         let live = |bridge: &RuntimeSpatialBridge| {
             let session = &bridge.sessions[&session.value];
-            let navigation = session.navigation.as_ref();
+            let navigation = session.grid(0);
             let projection = session.scene.static_mesh_projection();
             (
                 navigation.map(|navigation| {
@@ -13445,7 +13349,7 @@ mod tests {
                 .code(),
             "CSHARP_SPATIAL_CONTENT_NAVIGATION_GRID"
         );
-        assert!(deferred.sessions[&session.value].navigation.is_none());
+        assert!(deferred.sessions[&session.value].grid(0).is_none());
         assert!(!hit_at(&deferred, 100.5, 4.5));
         let reading = read(&mut deferred);
         assert_eq!((reading.pending_batches, reading.completed_batch), (3, 0));
@@ -13481,10 +13385,7 @@ mod tests {
         residency(&mut sync, &[], &[3], false).unwrap();
         assert_eq!(read(&mut deferred).pending_batches, 0);
         assert_eq!(live(&deferred), live(&sync));
-        let navigation = deferred.sessions[&session.value]
-            .navigation
-            .as_ref()
-            .unwrap();
+        let navigation = deferred.sessions[&session.value].grid(0).unwrap();
         let whole = deferred.sessions[&session.value].content.cells.navigation(
             navigation.projection.grid(),
             1,

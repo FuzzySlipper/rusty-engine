@@ -52,7 +52,7 @@ impl RuntimeSpatialBridge {
             .get(&request.session.value)
             .ok_or_else(|| spatial_error("CSHARP_SPATIAL_MAP", "unknown spatial session"))?;
         let mut columns: BTreeMap<(i64, i64), Vec<(f64, bool)>> = BTreeMap::new();
-        if let Some(nav) = &session.navigation {
+        if let Some(nav) = session.grid(0) {
             for cell in nav.projection.walkable_cells() {
                 let center = nav.cell_center(cell);
                 let y = f64::from(center.y);
@@ -96,7 +96,7 @@ impl RuntimeSpatialBridge {
                         }
                     }
                 }
-                if let Some(nav) = &session.navigation {
+                if let Some(nav) = session.grid(0) {
                     let [x, y, z] =
                         nav.grid_position([(min[0] + max[0]) * 0.5, 0.0, (min[2] + max[2]) * 0.5]);
                     let sample = nav
@@ -130,7 +130,7 @@ impl RuntimeSpatialBridge {
             source_revision: session.scene.source_revision().raw(),
             collision_revision: session.scene.static_mesh_collision_revision(),
             navigation_revision: session.navigation_revision,
-            navigation_present: session.navigation.is_some(),
+            navigation_present: session.grid(0).is_some(),
         };
         self.borrowed.hold(cells);
         Ok(result)
