@@ -99,32 +99,11 @@ pub enum AnimationRealizationFact {
         bounds_min: [f32; 3],
         bounds_max: [f32; 3],
         has_bounds: bool,
-        voxel_normal_meshes: u32,
-    },
-    Playback {
-        object_id: u64,
-        generation: u64,
-        sequence: u32,
-        status: String,
-        clip: Option<String>,
-        sampled_millis: Option<u64>,
     },
     NaturalCompletion {
         object_id: u64,
         generation: u64,
         clip: String,
-    },
-    Diagnostic {
-        object_id: Option<u64>,
-        generation: Option<u64>,
-        code: String,
-        sequence: u32,
-    },
-    Stopped {
-        object_id: u64,
-        generation: u64,
-        sequence: u32,
-        reason: String,
     },
 }
 
@@ -4943,7 +4922,6 @@ impl RuntimeAppearanceBridge {
                 *inspection = render_model::AnimatedMeshInspection {
                     wireframe: request.wireframe,
                     matte: request.matte,
-                    whole_voxel_normals: request.whole_voxel_normals,
                     bounds_request: request.bounds_request,
                 };
                 Ok(())
@@ -10912,46 +10890,21 @@ pub(crate) fn animation_api(bridge: &mut RuntimeAppearanceBridge) -> NativeAnima
     }
 }
 
-fn animation_feedback_text(value: &str) -> NativeAnimationFeedbackText {
-    let bytes = value.as_bytes();
-    debug_assert!(
-        bytes.len() <= 96,
-        "ProductHost ingress bounds inline animation text"
-    );
+/// `value` as inline feedback text, cut at a character boundary to its 96
+/// bytes.
+fn feedback_text(value: &str) -> NativeAnimationFeedbackText {
     let mut out = NativeAnimationFeedbackText::default();
-    let length = bytes.len();
-    out.len = length as u32;
-    out.bytes[..length].copy_from_slice(&bytes[..length]);
+    let text = &value.as_bytes()[..value.floor_char_boundary(out.bytes.len())];
+    out.len = text.len() as u32;
+    out.bytes[..text.len()].copy_from_slice(text);
     out
 }
+
 fn animation_realization_receipt(
     fact_id: u64,
     fact: &AnimationRealizationFact,
 ) -> NativeAnimationRealizationFact {
-    let mut out = NativeAnimationRealizationFact {
-        fact_id,
-        ..Default::default()
-    };
-    match fact {
-        AnimationRealizationFact::Playback {
-            object_id,
-            generation,
-            sequence,
-            status,
-            clip,
-            sampled_millis,
-        } => {
-            out.kind = NativeAnimationRealizationFactKind::PlaybackObservation;
-            out.object_id = *object_id;
-            out.generation = *generation;
-            out.has_object_id = true;
-            out.has_generation = true;
-            out.sequence = *sequence;
-            out.status = animation_feedback_text(status);
-            out.clip = animation_feedback_text(clip.as_deref().unwrap_or(""));
-            out.has_sampled_millis = sampled_millis.is_some();
-            out.sampled_millis = sampled_millis.unwrap_or(0);
-        }
+    match *fact {
         AnimationRealizationFact::MeshInspection {
             object_id,
             generation,
@@ -10959,69 +10912,30 @@ fn animation_realization_receipt(
             bounds_min,
             bounds_max,
             has_bounds,
-            voxel_normal_meshes,
-        } => {
-            out.kind = NativeAnimationRealizationFactKind::MeshInspection;
-            out.object_id = *object_id;
-            out.generation = *generation;
-            out.has_object_id = true;
-            out.has_generation = true;
-            out.bounds_request = *request;
-            out.bounds_min = NativeVec3 {
-                x: bounds_min[0],
-                y: bounds_min[1],
-                z: bounds_min[2],
-            };
-            out.bounds_max = NativeVec3 {
-                x: bounds_max[0],
-                y: bounds_max[1],
-                z: bounds_max[2],
-            };
-            out.has_bounds = *has_bounds;
-            out.voxel_normal_meshes = *voxel_normal_meshes;
-        }
+        } => NativeAnimationRealizationFact {
+            kind: NativeAnimationRealizationFactKind::MeshInspection,
+            fact_id,
+            object_id,
+            generation,
+            bounds_request: request,
+            has_bounds,
+            bounds_min: animation_pose::native_vec3(bounds_min),
+            bounds_max: animation_pose::native_vec3(bounds_max),
+            ..Default::default()
+        },
         AnimationRealizationFact::NaturalCompletion {
             object_id,
             generation,
-            clip,
-        } => {
-            out.kind = NativeAnimationRealizationFactKind::NaturalCompletion;
-            out.object_id = *object_id;
-            out.generation = *generation;
-            out.has_object_id = true;
-            out.has_generation = true;
-            out.clip = animation_feedback_text(clip);
-        }
-        AnimationRealizationFact::Diagnostic {
+            ref clip,
+        } => NativeAnimationRealizationFact {
+            kind: NativeAnimationRealizationFactKind::NaturalCompletion,
+            fact_id,
             object_id,
             generation,
-            code,
-            sequence,
-        } => {
-            out.kind = NativeAnimationRealizationFactKind::Diagnostic;
-            out.object_id = object_id.unwrap_or(0);
-            out.generation = generation.unwrap_or(0);
-            out.has_object_id = object_id.is_some();
-            out.has_generation = generation.is_some();
-            out.sequence = *sequence;
-            out.diagnostic_code = animation_feedback_text(code);
-        }
-        AnimationRealizationFact::Stopped {
-            object_id,
-            generation,
-            sequence,
-            reason,
-        } => {
-            out.kind = NativeAnimationRealizationFactKind::Stopped;
-            out.object_id = *object_id;
-            out.generation = *generation;
-            out.has_object_id = true;
-            out.has_generation = true;
-            out.sequence = *sequence;
-            out.reason = animation_feedback_text(reason);
-        }
-    };
-    out
+            clip: feedback_text(clip),
+            ..Default::default()
+        },
+    }
 }
 
 fn borrowed_request_utf8(
@@ -18517,29 +18431,23 @@ fn shade(surface: Surface) -> vec4<f32> {
     }
 
     #[test]
-    fn animation_realization_marks_present_object_and_generation() {
-        let receipt = animation_realization_receipt(
-            1,
-            &AnimationRealizationFact::Playback {
-                object_id: 42,
-                generation: 3,
-                sequence: 1,
-                status: "playing".into(),
-                clip: Some("walk".into()),
-                sampled_millis: Some(500),
-            },
-        );
-        assert!(receipt.has_object_id && receipt.has_generation);
-        assert_eq!(receipt.object_id, 42);
-        let completion = animation_realization_receipt(
-            2,
-            &AnimationRealizationFact::NaturalCompletion {
-                object_id: 42,
-                generation: 3,
-                clip: "walk".into(),
-            },
-        );
-        assert!(completion.has_object_id && completion.has_generation);
+    fn a_completion_names_its_object_and_as_much_of_its_clip_as_fits() {
+        let completed = |clip: &str| {
+            animation_realization_receipt(
+                2,
+                &AnimationRealizationFact::NaturalCompletion {
+                    object_id: 42,
+                    generation: 3,
+                    clip: clip.into(),
+                },
+            )
+        };
+        let walk = completed("walk");
+        assert_eq!((walk.object_id, walk.generation), (42, 3));
+        assert_eq!(&walk.clip.bytes[..walk.clip.len as usize], b"walk");
+        // A two-byte character straddles the 96th byte.
+        let long = completed(&format!("{}é and more", "a".repeat(95)));
+        assert_eq!(&long.clip.bytes[..long.clip.len as usize], &[b'a'; 95]);
     }
 
     #[test]

@@ -372,7 +372,6 @@ fn report(services: &mut EngineServiceSet) {
                 bounds_min: fact.bounds.map_or([0.0; 3], |(min, _)| min),
                 bounds_max: fact.bounds.map_or([0.0; 3], |(_, max)| max),
                 has_bounds: fact.bounds.is_some(),
-                voxel_normal_meshes: 0,
             })
             .collect();
         for chunk in facts.chunks(MAX_FACTS_PER_REPORT) {

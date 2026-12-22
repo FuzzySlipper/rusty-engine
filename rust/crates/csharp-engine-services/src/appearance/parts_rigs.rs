@@ -660,21 +660,6 @@ fn parts_rig_error(code: &'static str, message: impl Into<String>) -> CsharpEngi
     CsharpEngineServicesError::new(code, message)
 }
 
-/// `value` as inline feedback text, cut at a character boundary to its 96
-/// bytes.
-fn feedback_text(value: &str) -> NativeAnimationFeedbackText {
-    let mut length = value.len().min(96);
-    while !value.is_char_boundary(length) {
-        length -= 1;
-    }
-    let mut out = NativeAnimationFeedbackText {
-        len: length as u32,
-        ..Default::default()
-    };
-    out.bytes[..length].copy_from_slice(&value.as_bytes()[..length]);
-    out
-}
-
 fn bone_channel(channel: NativePartsRigBoneChannel) -> BoneChannel {
     match channel {
         NativePartsRigBoneChannel::Rotation => BoneChannel::Rotation,

@@ -971,18 +971,7 @@ impl Renderer {
         if restyled {
             self.rebuild_parts(handle);
         }
-        let mut unrealized = Vec::new();
-        if inspection.whole_voxel_normals {
-            unrealized.push("whole-voxel normals");
-        }
-        if unrealized.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "inspection {} is not realized",
-                unrealized.join(", ")
-            ))
-        }
+        Ok(())
     }
 
     /// Draw an instance in the pose the Engine evaluated for it: its

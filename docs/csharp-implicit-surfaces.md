@@ -689,21 +689,19 @@ product pins.
 
 ### GLB inspection and displayed-pose bounds
 
-`Animation.SetMeshInspection(new(appearance, wireframe, matte, wholeVoxelNormals,
-boundsRequest))` selects retained inspection for an animated-mesh appearance,
-including GLBs without clips. Publish the appearance as an ordinary Graphics
+`Animation.SetMeshInspection(new(appearance, wireframe, matte, boundsRequest))`
+selects retained inspection for an animated-mesh appearance, including GLBs
+without clips. Publish the appearance as an ordinary Graphics
 fact. This appearance-level setting applies to every instance selecting that
 appearance; use separate appearances for independent inspection. Inspection
 updates preserve playback and target identity. Wireframe draws the mesh as
 edges. Matte draws each bound material as a roughness 1, metalness 0 variant
-that keeps its textures; admitted source resources are unchanged. The renderer
-does not realize whole-voxel normals: it reports the setting as unrealized and
-`VoxelNormalMeshes` is zero.
+that keeps its textures; admitted source resources are unchanged.
 
 A changed nonzero `boundsRequest` asks for the displayed pose's world-space bounds
 once after the next renderer animation update. `Animation.ReadRealization().Facts`
 then contains a `MeshInspection` fact with the logical object, renderer generation,
-`BoundsRequest`, `HasBounds`, `BoundsMin`, `BoundsMax`, and `VoxelNormalMeshes`.
+`BoundsRequest`, `HasBounds`, `BoundsMin` and `BoundsMax`.
 No bounds means an empty/unmeasurable mesh, not a zero-sized box. Match the object
 and request before consuming; cancel pending camera actions when the user moves
 it. A rebuilt renderer reports the retained request once more. Zero disables the

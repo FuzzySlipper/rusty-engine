@@ -869,7 +869,6 @@ fn engine_fact(fact: AnimationFact) -> AnimationRealizationFact {
             bounds_min: bounds.map_or([0.0; 3], |(min, _)| min),
             bounds_max: bounds.map_or([0.0; 3], |(_, max)| max),
             has_bounds: bounds.is_some(),
-            voxel_normal_meshes: 0,
         },
     }
 }

@@ -1524,7 +1524,6 @@ pub enum AnimatedMeshAssetError {
 pub struct AnimatedMeshInspection {
     pub wireframe: bool,
     pub matte: bool,
-    pub whole_voxel_normals: bool,
     /// Nonzero product-selected correlation. A changed value requests world-space posed bounds.
     pub bounds_request: u32,
 }

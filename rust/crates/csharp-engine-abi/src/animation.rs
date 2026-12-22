@@ -84,8 +84,8 @@ pub enum NativeAnimationTransitionMoment {
     Completed = 2,
 }
 
-/// Inline copied UTF-8 identity used by animation feedback reads. It never
-/// borrows browser or Rust storage; overlong ingress values are rejected.
+/// Inline copied UTF-8 text of an animation readout, cut at a character
+/// boundary to its 96 bytes. It never borrows Rust storage.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeAnimationFeedbackText {
@@ -107,11 +107,10 @@ impl Default for NativeAnimationFeedbackText {
 pub enum NativeAnimationRealizationFactKind {
     #[default]
     None = 0,
-    PlaybackObservation = 1,
-    Diagnostic = 2,
-    Stopped = 4,
-    NaturalCompletion = 5,
-    MeshInspection = 6,
+    /// An instance's clip played to its end.
+    NaturalCompletion = 1,
+    /// A mesh inspection's displayed-pose bounds.
+    MeshInspection = 2,
 }
 
 /// Borrowed realization feedback: every retained fact. `facts` points into
@@ -127,24 +126,18 @@ pub struct NativeAnimationRealizationResult {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeAnimationRealizationFact {
-    pub bounds_request: u32,
-    pub bounds_min: crate::NativeVec3,
-    pub bounds_max: crate::NativeVec3,
-    pub has_bounds: bool,
-    pub voxel_normal_meshes: u32,
     pub kind: NativeAnimationRealizationFactKind,
     pub fact_id: u64,
     pub object_id: u64,
     pub generation: u64,
-    pub has_object_id: bool,
-    pub has_generation: bool,
-    pub sequence: u32,
-    pub status: NativeAnimationFeedbackText,
+    /// `NaturalCompletion`: the clip's id, cut to 96 bytes.
     pub clip: NativeAnimationFeedbackText,
-    pub diagnostic_code: NativeAnimationFeedbackText,
-    pub reason: NativeAnimationFeedbackText,
-    pub sampled_millis: u64,
-    pub has_sampled_millis: bool,
+    /// `MeshInspection`: the inspection's request.
+    pub bounds_request: u32,
+    /// Whether the mesh drew anything to measure.
+    pub has_bounds: bool,
+    pub bounds_min: crate::NativeVec3,
+    pub bounds_max: crate::NativeVec3,
 }
 
 /// Immutable GLB selected from admitted product content during Create. The
@@ -363,7 +356,6 @@ pub struct NativeAnimatedMeshInspectionRequest {
     pub appearance: NativeAppearanceHandle,
     pub wireframe: bool,
     pub matte: bool,
-    pub whole_voxel_normals: bool,
     pub bounds_request: u32,
 }
 

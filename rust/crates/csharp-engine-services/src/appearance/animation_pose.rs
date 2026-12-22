@@ -121,7 +121,7 @@ fn vec3(value: NativeVec3) -> [f32; 3] {
     [value.x, value.y, value.z]
 }
 
-fn native_vec3([x, y, z]: [f32; 3]) -> NativeVec3 {
+pub(super) fn native_vec3([x, y, z]: [f32; 3]) -> NativeVec3 {
     NativeVec3 { x, y, z }
 }
 
