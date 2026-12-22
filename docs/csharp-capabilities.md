@@ -385,9 +385,7 @@ meaning:
   host for both outputs: it serves the product's UI page, input, lifecycle,
   the output stream and, in stream output, the frame stream, with the
   live-debug routes behind `--live-debug`, around a staged CoreCLR or
-  NativeAOT product. Its `timeline` module carries completion binding, ticket
-  and outcome data to product callbacks; C# owns scheduling and ticket
-  meaning.
+  NativeAOT product.
 - [`desktop-shell`](../rust/crates/desktop-shell) owns the native window when
   the runtime presents to it ([desktop shell](desktop-shell.md)).
 - [`csharp-product-core`](../rust/crates/csharp-product-core) binds the

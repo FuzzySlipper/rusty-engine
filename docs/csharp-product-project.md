@@ -119,8 +119,8 @@ physical mappings while leaving direct intents available.
 it then throws. The last valid replacement in that callback wins.
 `InvalidMappings` leaves the current mapping set and any earlier valid
 replacement unchanged. `Unavailable` reports a call
-outside those supported callbacks (such as Attach, Shutdown, debug, timeline
-completion or paused intents). Duplicate mapping IDs, unknown intents, incompatible value kinds,
+outside those supported callbacks (such as Attach, Shutdown, debug
+or paused intents). Duplicate mapping IDs, unknown intents, incompatible value kinds,
 and unsupported controls are invalid. Distinct mapping IDs may deliberately share a physical trigger.
 
 At runtime, a successful replacement uses the lifecycle transition or advances
@@ -1304,8 +1304,7 @@ menu-opening button does not immediately activate or close the new menu.
 `rusty-product-host --exercise` runs the Engine's provider fixture assertions,
 not a general product health check. It expects fixture-specific behavior,
 including create-time and Start UI projections, a retained voxel baseline,
-configured exercise input, acceptance of timeline ticket `7`, and deliberate
-fault/restart behavior. See `fixtures/csharp-nativeaot-trial/Product.cs` for
+configured exercise input, and deliberate fault/restart behavior. See `fixtures/csharp-nativeaot-trial/Product.cs` for
 the fixture used by the Engine's package checks. Ordinary products do not need
 to implement these assertions.
 
