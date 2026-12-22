@@ -455,7 +455,8 @@ fn auto_exposure_brings_the_world_to_its_target_luminance() {
     box_ahead(&mut harness, [0.2, 0.2, 0.2, 1.0]);
     move_box(&mut harness, -0.7);
     let mut seconds = 0.0;
-    // Ten seconds bring the exposure from one target to the next.
+    // The first frame under a target, and the one ten seconds later, which
+    // bring the exposure from one target to the next.
     let mut exposed = |target_luminance| {
         harness.apply(vec![RenderDiff::Environment(
             EnvironmentOp::SetAutoExposure {
@@ -467,12 +468,17 @@ fn auto_exposure_brings_the_world_to_its_target_luminance() {
                 }),
             },
         )]);
-        harness.render(&view);
+        let first = rgb(&harness.render(&view).1, CENTER);
         seconds += 10.0;
         harness.renderer.set_animation_time(seconds);
-        rgb(&harness.render(&view).1, CENTER)[0]
+        (first, rgb(&harness.render(&view).1, CENTER))
     };
-    let (dim, grey, bright) = (exposed(0.045), exposed(0.18), exposed(0.72));
+    let (first, settled) = exposed(0.045);
+    assert!(
+        distance(first, settled) <= SAME,
+        "the first frame of all takes its target at once: {first:?}, then {settled:?}"
+    );
+    let (dim, grey, bright) = (settled[0], exposed(0.18).1[0], exposed(0.72).1[0]);
     assert!(
         dim + 30 < grey && grey + 30 < bright,
         "targets of 0.045, 0.18 and 0.72 drew {dim}, {grey} and {bright}"
