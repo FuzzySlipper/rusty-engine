@@ -3498,10 +3498,10 @@ mod tests {
     fn the_scheduler_presents_between_observations_only_when_the_runtime_asks() {
         for presenting in [true, false] {
             let calls = Arc::new(Mutex::new(Vec::new()));
-            let state = test_host_state(PresentingRuntime {
+            let state = Arc::new(test_host_state(PresentingRuntime {
                 calls: Arc::clone(&calls),
                 presenting,
-            });
+            }));
             let scheduler = {
                 let state = Arc::clone(&state);
                 let wake = Arc::clone(&state.scheduler_wake);
@@ -3537,43 +3537,11 @@ mod tests {
     #[test]
     fn a_debug_command_takes_the_input_queued_before_it() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let state = HostState {
-            bundle: Arc::new(RwLock::new(
-                ProductHostBundle::new(vec![crate::ProductHostBundleEntry::new(
-                    "index.html",
-                    "text/html; charset=utf-8",
-                    Vec::new(),
-                )
-                .unwrap()])
-                .unwrap(),
-            )),
-            runtime: Arc::new(ProductHostOperationOwner::new(HeldRealtimeRuntime(
-                Arc::clone(&calls),
-                product_host_contracts::ProductHostRuntimeScheduleState::Held,
-            ))),
-            input_mailbox: Arc::new(HostInputMailbox::default()),
-            telemetry: Arc::new(Mutex::new(HostTelemetry::default())),
-            outputs: Arc::new(Mutex::new(OutputBus::default())),
-            output_wake: Arc::new(OutputWake::default()),
-            shutdown: Arc::new(AtomicBool::new(false)),
-            scheduler_wake: Arc::new(SchedulerWake::default()),
-            bind_host: Ipv4Addr::LOCALHOST,
-            expected_port: 0,
-            live_debug_enabled: true,
-            diagnostics: ProductHostLog::new(Default::default()).unwrap(),
-            connections: AtomicUsize::new(0),
-            subscribers: AtomicUsize::new(0),
-            published_readout: Mutex::new(None),
-            frames: None,
-            audio: None,
-            audio_listeners: AtomicUsize::new(0),
-            presentation: None,
-            video_options: None,
-            capture: None,
-            ui_files: None,
-            activity: None,
-            window_page: None,
-        };
+        let mut state = test_host_state(HeldRealtimeRuntime(
+            Arc::clone(&calls),
+            product_host_contracts::ProductHostRuntimeScheduleState::Held,
+        ));
+        state.live_debug_enabled = true;
         // Held time: nothing ticks, so the key waits in the mailbox.
         let queued = invoke_input(&state, br#"{"batch":[{"runtime":{"instanceId":"41","generation":"1","controlRevision":"1"},"sequence":"14","context":"gameplay.default","fact":{"kind":"key","code":"key-w","edge":"pressed"}}]}"#);
         assert_eq!(queued.status, 200);
@@ -3592,13 +3560,14 @@ mod tests {
         calls: &Arc<Mutex<Vec<String>>>,
         schedule: product_host_contracts::ProductHostRuntimeScheduleState,
     ) -> Arc<HostState<HeldRealtimeRuntime>> {
-        test_host_state(HeldRealtimeRuntime(Arc::clone(calls), schedule))
+        Arc::new(test_host_state(HeldRealtimeRuntime(
+            Arc::clone(calls),
+            schedule,
+        )))
     }
 
-    fn test_host_state<R: product_host_contracts::ProductHostRuntime>(
-        runtime: R,
-    ) -> Arc<HostState<R>> {
-        Arc::new(HostState {
+    fn test_host_state<R: product_host_contracts::ProductHostRuntime>(runtime: R) -> HostState<R> {
+        HostState {
             bundle: Arc::new(RwLock::new(
                 ProductHostBundle::new(vec![crate::ProductHostBundleEntry::new(
                     "index.html",
@@ -3631,7 +3600,7 @@ mod tests {
             ui_files: None,
             activity: None,
             window_page: None,
-        })
+        }
     }
 
     #[test]
@@ -3695,43 +3664,10 @@ mod tests {
 
     #[test]
     fn a_lifecycle_request_publishes_the_changed_readout_to_every_page() {
-        let state = HostState {
-            bundle: Arc::new(RwLock::new(
-                ProductHostBundle::new(vec![crate::ProductHostBundleEntry::new(
-                    "index.html",
-                    "text/html; charset=utf-8",
-                    Vec::new(),
-                )
-                .unwrap()])
-                .unwrap(),
-            )),
-            runtime: Arc::new(ProductHostOperationOwner::new(HeldRealtimeRuntime(
-                Arc::new(Mutex::new(Vec::new())),
-                product_host_contracts::ProductHostRuntimeScheduleState::Held,
-            ))),
-            input_mailbox: Arc::new(HostInputMailbox::default()),
-            telemetry: Arc::new(Mutex::new(HostTelemetry::default())),
-            outputs: Arc::new(Mutex::new(OutputBus::default())),
-            output_wake: Arc::new(OutputWake::default()),
-            shutdown: Arc::new(AtomicBool::new(false)),
-            scheduler_wake: Arc::new(SchedulerWake::default()),
-            bind_host: Ipv4Addr::LOCALHOST,
-            expected_port: 0,
-            live_debug_enabled: false,
-            diagnostics: ProductHostLog::new(Default::default()).unwrap(),
-            connections: AtomicUsize::new(0),
-            subscribers: AtomicUsize::new(0),
-            published_readout: Mutex::new(None),
-            frames: None,
-            audio: None,
-            audio_listeners: AtomicUsize::new(0),
-            presentation: None,
-            video_options: None,
-            capture: None,
-            ui_files: None,
-            activity: None,
-            window_page: None,
-        };
+        let state = test_host_state(HeldRealtimeRuntime(
+            Arc::new(Mutex::new(Vec::new())),
+            product_host_contracts::ProductHostRuntimeScheduleState::Held,
+        ));
         let response = invoke_lifecycle(
             &state,
             br#"{"runtime":{"instanceId":"7","generation":"1","controlRevision":"2"}}"#,
@@ -3748,41 +3684,8 @@ mod tests {
 
     #[test]
     fn realtime_input_admission_does_not_wait_for_runtime_owner() {
-        let runtime = Arc::new(ProductHostOperationOwner::new(BlockingRealtimeRuntime));
-        let state = Arc::new(HostState {
-            bundle: Arc::new(RwLock::new(
-                ProductHostBundle::new(vec![crate::ProductHostBundleEntry::new(
-                    "index.html",
-                    "text/html; charset=utf-8",
-                    Vec::new(),
-                )
-                .unwrap()])
-                .unwrap(),
-            )),
-            runtime: Arc::clone(&runtime),
-            input_mailbox: Arc::new(HostInputMailbox::default()),
-            telemetry: Arc::new(Mutex::new(HostTelemetry::default())),
-            outputs: Arc::new(Mutex::new(OutputBus::default())),
-            output_wake: Arc::new(OutputWake::default()),
-            shutdown: Arc::new(AtomicBool::new(false)),
-            scheduler_wake: Arc::new(SchedulerWake::default()),
-            bind_host: Ipv4Addr::LOCALHOST,
-            expected_port: 0,
-            live_debug_enabled: false,
-            diagnostics: ProductHostLog::new(Default::default()).unwrap(),
-            connections: AtomicUsize::new(0),
-            subscribers: AtomicUsize::new(0),
-            published_readout: Mutex::new(None),
-            frames: None,
-            audio: None,
-            audio_listeners: AtomicUsize::new(0),
-            presentation: None,
-            video_options: None,
-            capture: None,
-            ui_files: None,
-            activity: None,
-            window_page: None,
-        });
+        let state = Arc::new(test_host_state(BlockingRealtimeRuntime));
+        let runtime = Arc::clone(&state.runtime);
         let (held, held_ready) = std::sync::mpsc::channel();
         let (release, release_owner) = std::sync::mpsc::channel();
         let locked_runtime = Arc::clone(&runtime);

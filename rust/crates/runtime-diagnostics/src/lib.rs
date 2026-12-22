@@ -62,15 +62,6 @@ impl CanonicalU64 {
     pub const fn get(self) -> u64 {
         self.0
     }
-
-    pub fn decode_json(bytes: &[u8]) -> Result<Self, RuntimeDiagnosticsError> {
-        serde_json::from_slice(bytes).map_err(|_| {
-            RuntimeDiagnosticsError::new(
-                "RUNTIME_DIAGNOSTICS_CANONICAL_U64",
-                "canonical u64 JSON is invalid",
-            )
-        })
-    }
 }
 
 impl fmt::Display for CanonicalU64 {

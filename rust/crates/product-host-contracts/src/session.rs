@@ -1,9 +1,8 @@
 use std::sync::{LockResult, Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    CanonicalU64, ProductHostDebugResult, ProductHostLifecycleOperation,
-    ProductHostOperationResult, ProductHostRuntime, ProductHostRuntimeBinding,
-    ProductHostRuntimeError, ProductHostRuntimeReceipt, ProductHostUpdateAttribution,
+    CanonicalU64, ProductHostLifecycleOperation, ProductHostOperationResult, ProductHostRuntime,
+    ProductHostRuntimeError, ProductHostRuntimeReceipt,
 };
 
 /// One serialized owner for a concrete runtime instance.
@@ -105,16 +104,6 @@ impl<R: ProductHostRuntime> ProductHostOperationOwner<R> {
             .map_err(|_| runtime_poisoned())?
     }
 
-    /// Drains call-local attribution while the outer publisher holds its
-    /// operation/publication order (used by the disposable worker adapter).
-    pub fn take_update_attribution(
-        &self,
-    ) -> Result<Option<ProductHostUpdateAttribution>, ProductHostRuntimeError> {
-        self.session
-            .with_locked(|runtime| runtime.take_update_attribution())
-            .map_err(|_| runtime_poisoned())
-    }
-
     /// Reads the runtime's admitted realtime observation interval under the
     /// same owner lock used by lifecycle and update operations.
     pub fn realtime_schedule_interval(
@@ -164,83 +153,6 @@ impl<R: ProductHostRuntime> ProductHostOperationOwner<R> {
         self.with_runtime(|runtime| runtime.connect())
     }
 
-    pub fn lifecycle_with_binding(
-        &self,
-        operation: ProductHostLifecycleOperation,
-        binding: Option<ProductHostRuntimeBinding>,
-    ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
-    {
-        self.with_runtime(|runtime| runtime.lifecycle_with_binding(operation, binding))
-    }
-
-    /// Retire queued transport input only after the runtime admits the fence,
-    /// while still holding the same owner lock used by scheduler draining.
-    pub fn lifecycle_with_input_fence(
-        &self,
-        operation: ProductHostLifecycleOperation,
-        binding: Option<ProductHostRuntimeBinding>,
-        clear_admitted: impl FnOnce(),
-    ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
-    {
-        self.with_runtime(|runtime| {
-            let receipt = runtime.lifecycle_with_binding(operation, binding)?;
-            if receipt.result().is_accepted() {
-                clear_admitted();
-            }
-            Ok(receipt)
-        })
-    }
-
-    pub fn control_with_input_fence(
-        &self,
-        operation: crate::ProductHostControlOperation,
-        binding: ProductHostRuntimeBinding,
-        clear_admitted: impl FnOnce(),
-    ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
-    {
-        self.with_runtime(|runtime| {
-            let receipt = runtime.control(operation, binding)?;
-            if receipt.result().is_accepted() {
-                clear_admitted();
-            }
-            Ok(receipt)
-        })
-    }
-
-    pub fn control(
-        &self,
-        operation: crate::ProductHostControlOperation,
-        binding: ProductHostRuntimeBinding,
-    ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
-    {
-        self.with_runtime(|runtime| runtime.control(operation, binding))
-    }
-
-    /// Reestablishes input from the loaded runtime's current authoritative binding.
-    pub fn recover_input_overflow(
-        &self,
-    ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
-    {
-        self.with_runtime(|runtime| runtime.recover_input_overflow())
-    }
-
-    /// Executes a product-owned generated debug command under the same mutex
-    /// as lifecycle and update work. This is the initial direct safe point;
-    /// no separate debug runtime or scheduler is introduced.
-    pub fn execute_debug(
-        &self,
-        command: &str,
-    ) -> Result<ProductHostRuntimeReceipt<ProductHostDebugResult>, ProductHostRuntimeError> {
-        self.with_runtime(|runtime| runtime.execute_debug(command))
-    }
-
-    pub fn describe_debug(
-        &self,
-    ) -> Result<ProductHostRuntimeReceipt<crate::ProductHostDebugCatalog>, ProductHostRuntimeError>
-    {
-        self.with_runtime(|runtime| runtime.describe_debug())
-    }
-
     pub(crate) fn with_runtime<T, F>(
         &self,
         call: F,
@@ -264,91 +176,6 @@ pub fn runtime_poisoned() -> ProductHostRuntimeError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::ProductHostOperationKind;
-
-    struct FixtureRuntime;
-
-    impl FixtureRuntime {
-        fn operation(
-            operation: crate::ProductHostOperationKind,
-        ) -> ProductHostRuntimeReceipt<ProductHostOperationResult> {
-            ProductHostRuntimeReceipt::new(
-                ProductHostOperationResult::rejected(operation, "fixture"),
-                Vec::new(),
-            )
-        }
-    }
-
-    fn binding() -> crate::ProductHostRuntimeBinding {
-        crate::ProductHostRuntimeBinding {
-            instance_id: CanonicalU64::new(1),
-            generation: CanonicalU64::new(1),
-            control_revision: CanonicalU64::new(1),
-        }
-    }
-
-    impl ProductHostRuntime for FixtureRuntime {
-        fn realtime_schedule_state(&self) -> crate::ProductHostRuntimeScheduleState {
-            crate::ProductHostRuntimeScheduleState::Created
-        }
-
-        fn realtime_schedule_interval(&self) -> std::time::Duration {
-            std::time::Duration::from_millis(1)
-        }
-
-        fn lifecycle(
-            &mut self,
-            operation: ProductHostLifecycleOperation,
-        ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
-        {
-            Ok(Self::operation(operation.operation_kind()))
-        }
-
-        fn input(
-            &mut self,
-            _batch: crate::ProductHostInputBatch,
-        ) -> Result<ProductHostRuntimeReceipt<crate::ProductHostInputResult>, ProductHostRuntimeError>
-        {
-            Ok(ProductHostRuntimeReceipt::new(
-                crate::ProductHostInputResult::rejected("fixture"),
-                Vec::new(),
-            ))
-        }
-
-        fn advance_realtime(
-            &mut self,
-            _observed_time_ns: CanonicalU64,
-        ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
-        {
-            Ok(Self::operation(ProductHostOperationKind::AdvanceRealtime))
-        }
-    }
-
-    #[test]
-    fn rejected_lifecycle_and_control_preserve_queued_input_fence() {
-        let owner = ProductHostOperationOwner::new(FixtureRuntime);
-        let cleared = std::cell::Cell::new(false);
-        let result = owner
-            .lifecycle_with_input_fence(
-                ProductHostLifecycleOperation::Pause,
-                Some(binding()),
-                || cleared.set(true),
-            )
-            .unwrap();
-        assert!(!result.result().is_accepted());
-        assert!(!cleared.get());
-        let _ = owner.control_with_input_fence(
-            crate::ProductHostControlOperation::Replace,
-            binding(),
-            || cleared.set(true),
-        );
-        assert!(!cleared.get());
-    }
-}
-
-#[cfg(test)]
-mod serialization_tests {
     use std::{
         sync::{mpsc, Arc},
         thread,

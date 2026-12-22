@@ -8674,7 +8674,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_control_and_lifecycle_leave_queued_input_until_an_admitted_fence() {
+    fn control_and_lifecycle_refuse_a_binding_that_was_replaced() {
         let _guard = DROP_FIXTURE_GATE
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -8690,31 +8690,22 @@ mod tests {
             )
             .unwrap();
         let binding = runtime.binding();
-        let owner = product_host_contracts::ProductHostOperationOwner::new(runtime);
-        let queued = std::cell::Cell::new(2);
-        let stale_control = owner.control_with_input_fence(
-            product_host_contracts::ProductHostControlOperation::Replace,
-            old_binding,
-            || queued.set(0),
-        );
-        assert!(stale_control.is_err());
-        assert_eq!(queued.get(), 2);
-        let stale_lifecycle = owner.lifecycle_with_input_fence(
-            ProductHostLifecycleOperation::Pause,
-            Some(old_binding),
-            || queued.set(0),
-        );
-        assert!(stale_lifecycle.is_err());
-        assert_eq!(queued.get(), 2);
-        owner
-            .control_with_input_fence(
+        assert!(runtime
+            .control(
+                product_host_contracts::ProductHostControlOperation::Replace,
+                old_binding,
+            )
+            .is_err());
+        assert!(runtime
+            .lifecycle_with_binding(ProductHostLifecycleOperation::Pause, Some(old_binding))
+            .is_err());
+        runtime
+            .control(
                 product_host_contracts::ProductHostControlOperation::Replace,
                 binding,
-                || queued.set(0),
             )
             .unwrap();
-        assert_eq!(queued.get(), 0);
-        drop(owner);
+        drop(runtime);
         fs::remove_dir_all(root).unwrap();
     }
 
