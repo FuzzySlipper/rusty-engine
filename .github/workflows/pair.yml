@@ -273,7 +273,12 @@ jobs:
           shared-key: engine-web-checks
           workspaces: web -> target
 
+      - name: Install the software Vulkan driver a renderer test draws on
+        run: sudo apt-get update && sudo apt-get install --yes mesa-vulkan-drivers libvulkan1
+
       - name: Verify
+        env:
+          WGPU_BACKEND: vulkan
         run: ./scripts/verify-web.sh
 
   # The web pack (`rusty build --web`, web/README.md), one for every
