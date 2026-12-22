@@ -63,7 +63,7 @@ mod tests {
     };
     use render_model::{Geometry, RenderDiff, RenderFrameDiff, RenderHandle, RenderNode};
     use render_wgpu::{
-        CommittedCall, Gpu, NoResources, OffscreenTarget, RendererOptions, SceneChange, SceneState,
+        Gpu, NoResources, OffscreenTarget, RendererOptions, SceneCall, SceneChange, SceneState,
     };
 
     use super::*;
@@ -89,7 +89,7 @@ mod tests {
 
     /// A call at `step` of batch 1: with `level`, the one that publishes a
     /// cube; without, one that publishes nothing.
-    fn call(step: u64, level: bool) -> CommittedCall {
+    fn call(step: u64, level: bool) -> SceneCall {
         let mut changes = Vec::new();
         if level {
             let frame = render_presentation::PresentationWorld::default()
@@ -103,9 +103,8 @@ mod tests {
                 .expect("the cube is admitted");
             changes.push(SceneChange::Frame(frame));
         }
-        CommittedCall {
+        SceneCall {
             changes,
-            resources: Box::new(NoResources),
             entities: Default::default(),
             state: SceneState {
                 elapsed_seconds: 0.0,
@@ -136,7 +135,7 @@ mod tests {
         };
         // The level's call is applied and its pipelines asked for: a
         // browser makes them here, a desktop's workers after.
-        driver.apply(call(1, true));
+        driver.apply(call(1, true), NoResources);
         let (answer, left) = draw(&mut finished);
         assert_eq!((left.completed_batch, left.pending > 0), (0, true));
         answer();
@@ -149,7 +148,7 @@ mod tests {
         let held = loop {
             for _ in 0..2 {
                 step += 1;
-                driver.apply(call(step, false));
+                driver.apply(call(step, false), NoResources);
             }
             let (answer, left) = draw(&mut finished);
             if left.completed_batch == 1 {

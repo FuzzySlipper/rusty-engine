@@ -1,12 +1,9 @@
-//! What a scene snapshot's `scene.json` and `changes.json` hold, as serde of
-//! the renderer's own types. The file reads nothing but renderer crates, so
-//! the web workspace's renderer module compiles this same source to draw a
-//! snapshot in a browser (`web/renderer`).
+//! What a scene snapshot's `scene.json` holds beside `call.json`, the
+//! committed world as the renderer takes it (`render_presentation::SceneCall`).
+//! The file reads nothing but renderer crates, so the web workspace's renderer
+//! module compiles this same source to draw a snapshot in a browser
+//! (`web/renderer`).
 
-use render_host_contracts::RendererViewComposition;
-use render_model::RenderFrameDiff;
-use render_presentation::PresentationFrameDiff;
-use render_wgpu::{SceneChange, SceneState};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// A value that may be null and is always written. Without this serde reads
@@ -19,7 +16,7 @@ where
     Option::deserialize(deserializer)
 }
 
-/// Where a snapshot came from and the state its baseline reaches.
+/// Where a snapshot came from and what its renderer was set to.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneSnapshotMetadata {
@@ -30,7 +27,6 @@ pub struct SceneSnapshotMetadata {
     #[serde(deserialize_with = "written")]
     pub adapter: Option<String>,
     pub written_at_unix_ms: u64,
-    pub state: SceneSnapshotState,
     pub options: SceneSnapshotOptions,
     /// The player's video-option choices, over the options and any product
     /// request.
@@ -45,15 +41,15 @@ impl SceneSnapshotMetadata {
         struct Writer {
             host: SceneSnapshotHost,
         }
-        serde_json::from_slice(json).map_err(|error| {
-            match serde_json::from_slice::<Writer>(json) {
-                Ok(Writer { host }) => format!(
-                    "scene.json: {error}; the snapshot was written by Engine {} with ABI {}: open it with that Engine, or capture it again",
-                    host.version, host.abi_fingerprint
-                ),
-                Err(_) => format!("scene.json: {error}"),
-            }
+        serde_json::from_slice(json).map_err(|error| match serde_json::from_slice::<Writer>(json) {
+            Ok(Writer { host }) => host.unreadable("scene.json", &error),
+            Err(_) => format!("scene.json: {error}"),
         })
+    }
+
+    /// Reads `call.json`, as [`Self::read`] reads `scene.json`.
+    pub fn read_call(&self, json: &[u8]) -> Result<render_presentation::SceneCall, String> {
+        serde_json::from_slice(json).map_err(|error| self.host.unreadable("call.json", &error))
     }
 }
 
@@ -70,37 +66,12 @@ pub struct SceneSnapshotHost {
     pub abi_fingerprint: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SceneSnapshotState {
-    pub elapsed_seconds: f64,
-    pub world_revision: u64,
-    pub step: u64,
-    pub held: bool,
-}
-
-impl From<SceneSnapshotState> for SceneState {
-    fn from(state: SceneSnapshotState) -> Self {
-        Self {
-            elapsed_seconds: state.elapsed_seconds,
-            world_revision: state.world_revision,
-            step: state.step,
-            held: state.held,
-            lead: None,
-            // A snapshot is written settled: nothing it holds is pending.
-            preparation_batch: 0,
-        }
-    }
-}
-
-impl From<SceneState> for SceneSnapshotState {
-    fn from(state: SceneState) -> Self {
-        Self {
-            elapsed_seconds: state.elapsed_seconds,
-            world_revision: state.world_revision,
-            step: state.step,
-            held: state.held,
-        }
+impl SceneSnapshotHost {
+    fn unreadable(&self, file: &str, error: &serde_json::Error) -> String {
+        format!(
+            "{file}: {error}; the snapshot was written by Engine {} with ABI {}: open it with that Engine, or capture it again",
+            self.version, self.abi_fingerprint
+        )
     }
 }
 
@@ -259,44 +230,4 @@ impl From<render_wgpu::RendererOptions> for SceneSnapshotOptions {
             splat_card_level_bias: options.splat_card_level_bias,
         }
     }
-}
-
-/// One baseline change, in the order a rebaseline applies it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SceneSnapshotChange {
-    Frame(RenderFrameDiff),
-    Presentation(PresentationFrameDiff),
-    ViewComposition(RendererViewComposition),
-}
-
-impl SceneSnapshotChange {
-    pub fn scene_change(&self) -> SceneChange {
-        match self.clone() {
-            Self::Frame(frame) => SceneChange::Frame(frame),
-            Self::Presentation(frame) => SceneChange::Presentation(frame),
-            Self::ViewComposition(composition) => SceneChange::ViewComposition(composition),
-        }
-    }
-}
-
-/// Where the entities are that a snapshot's labels and emitters follow, as
-/// the Engine's own world places them live.
-pub fn followed_entity_positions(
-    changes: &[SceneSnapshotChange],
-) -> Result<std::collections::HashMap<u64, [f32; 3]>, String> {
-    let mut world = render_presentation::PresentationWorld::default();
-    let mut followed = Vec::new();
-    for change in changes {
-        match change {
-            SceneSnapshotChange::Frame(frame) => {
-                world
-                    .apply(frame.clone())
-                    .map_err(|error| format!("world frame: {error:?}"))?;
-            }
-            SceneSnapshotChange::Presentation(frame) => followed.extend(frame.followed_entities()),
-            SceneSnapshotChange::ViewComposition(_) => {}
-        }
-    }
-    Ok(world.entity_world_positions(followed))
 }

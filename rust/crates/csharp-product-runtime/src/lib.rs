@@ -18,6 +18,7 @@ use product_host::{
     ProductHostDebugResult, ProductHostRendererStatistics, ProductHostRuntimeError,
     ProductHostRuntimeReceipt, RuntimePublication,
 };
+use render_presentation::SceneCall;
 
 mod audio_output;
 mod frame_output;
@@ -588,14 +589,9 @@ impl RuntimeOutputs for NativeOutputs {
         }
     }
 
-    fn realize_frames(
-        &mut self,
-        services: &EngineServiceSet,
-        outputs: &mut Vec<RuntimePublication>,
-        simulation: Simulation,
-    ) {
+    fn realize_frames(&mut self, services: &EngineServiceSet, call: SceneCall) {
         if let Some(frames) = &self.frame_output {
-            frames.realize(services, outputs, simulation);
+            frames.realize(services, call);
         }
         self.refresh_collision_wires(services);
     }
@@ -606,14 +602,9 @@ impl RuntimeOutputs for NativeOutputs {
         }
     }
 
-    fn rebaseline_frames(
-        &mut self,
-        services: &EngineServiceSet,
-        baseline: &[RuntimePublication],
-        simulation: Simulation,
-    ) {
+    fn rebaseline_frames(&mut self, services: &EngineServiceSet, baseline: SceneCall) {
         if let Some(frames) = &self.frame_output {
-            frames.rebaseline(services, baseline, simulation);
+            frames.rebaseline(services, baseline);
         }
     }
 
@@ -759,8 +750,8 @@ fn write_scene_snapshot(
     }
     let outputs = runtime.outputs();
     let services = runtime.services();
-    let baseline = runtime
-        .committed_baseline()
+    let scene = runtime
+        .committed_scene()
         .map_err(|error| format!("{}: {}", error.code(), error.detail()))?;
     // The snapshot draws everything it holds, so the live scene takes in
     // what is still being prepared first and shows it from now on: the
@@ -781,7 +772,6 @@ fn write_scene_snapshot(
         written_at_unix_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64),
-        state: frame_output::scene_state(services, runtime.frame_simulation()).into(),
         options: outputs.renderer_options.into(),
         player_settings: outputs
             .frame_output
@@ -799,13 +789,7 @@ fn write_scene_snapshot(
         .as_ref()
         .map(|frames| frames.driver().fog_field())
         .unwrap_or_default();
-    scene_snapshot::write_scene_snapshot(
-        Path::new(path),
-        &metadata,
-        &baseline,
-        resources,
-        &fog_field,
-    )
+    scene_snapshot::write_scene_snapshot(Path::new(path), &metadata, scene, resources, &fog_field)
 }
 
 /// Snapshots the view into `<directory>/scene.rscene` and starts
@@ -876,6 +860,7 @@ mod tests {
     use std::ffi::c_void;
 
     use product_host::ProductHostRuntime as _;
+    use render_presentation::SceneChange;
     use runtime_lifecycle::RuntimeInstanceId;
 
     use super::*;
@@ -1042,14 +1027,13 @@ mod tests {
             snapshot.metadata.host.abi_fingerprint,
             product_host_runtime_identity().fingerprint_hex()
         );
-        assert!(snapshot
-            .changes
+        let changes = &snapshot.scene.changes;
+        assert!(changes
             .iter()
-            .any(|change| matches!(change, scene_snapshot::SceneSnapshotChange::Frame(_))));
-        assert!(snapshot.changes.iter().any(|change| matches!(
-            change,
-            scene_snapshot::SceneSnapshotChange::ViewComposition(_)
-        )));
+            .any(|change| matches!(change, SceneChange::Frame(_))));
+        assert!(changes
+            .iter()
+            .any(|change| matches!(change, SceneChange::ViewComposition(_))));
         let (catalog, _) = runtime.describe_debug().expect("catalog").into_parts();
         let catalog = serde_json::to_value(catalog).unwrap();
         assert!(catalog["commands"]

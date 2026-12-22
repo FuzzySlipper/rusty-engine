@@ -15,7 +15,7 @@
 //! animation and video facts the frames produce) is kept beside the scene,
 //! as whoever last held the scene left it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -23,8 +23,7 @@ use crate::Instant;
 
 pub use render_host_contracts::PresentationLead;
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewportAnchors};
-use render_model::RenderFrameDiff;
-use render_presentation::PresentationFrameDiff;
+pub use render_presentation::{SceneCall, SceneChange, SceneState};
 
 use crate::{
     AnimationFact, ApplyIssue, DrawnCamera, EntityPositions, GhostPlateReadout, Gpu, GpuReadout,
@@ -34,57 +33,18 @@ use crate::{
 /// Size a capture draws at when neither the caller nor a window states one.
 const DEFAULT_CAPTURE_SIZE: (u32, u32) = (1920, 1080);
 
-/// One renderer change a committed product call made, in call order.
-#[derive(Debug, Clone)]
-pub enum SceneChange {
-    Frame(RenderFrameDiff),
-    Presentation(PresentationFrameDiff),
-    ViewComposition(RendererViewComposition),
-}
-
-/// A committed product call's renderer changes, complete when handed over:
-/// the scene applies them later, on whichever thread takes it next, and
-/// reads nothing back from the runtime.
-pub struct CommittedCall {
-    /// The changes, in call order.
-    pub changes: Vec<SceneChange>,
-    /// Every resource the changes may read, held as the call left them.
-    pub resources: Box<dyn ResourceSource + Send>,
-    /// Where the entities a label or emitter follows were when the call
-    /// ended: those of [`PresentationFrameDiff::followed_entities`] and of
-    /// what the scene retains.
-    pub entities: HashMap<u64, [f32; 3]>,
-    /// What the call brought the Engine to.
-    pub state: SceneState,
-}
+/// Every resource a call's changes may read, held as the call left them.
+type Resources = Box<dyn ResourceSource + Send>;
 
 /// What the runtime handed over for the scene to take up, in order.
 enum Edit {
-    /// A call's changes, and the presentation clock when it was handed over.
-    Call(CommittedCall, f64),
+    /// A call's changes, the resources they read, and the presentation clock
+    /// when it was handed over.
+    Call(SceneCall, Resources, f64),
     /// A complete baseline for a new renderer.
-    Rebaseline(CommittedCall, f64),
+    Rebaseline(SceneCall, Resources, f64),
     Simulation(bool, u64),
     CollisionLines(Vec<crate::OverlayLine>),
-}
-
-/// The Engine state a call's changes bring the scene to.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SceneState {
-    /// Engine presentation time the call reached.
-    pub elapsed_seconds: f64,
-    /// Retained world revision the changes reach.
-    pub world_revision: u64,
-    /// Simulation step the scene shows.
-    pub step: u64,
-    /// Paused, or inspection time held.
-    pub held: bool,
-    /// How presentation time runs on past `elapsed_seconds` until the next
-    /// call, while the world runs; `None` holds it there.
-    pub lead: Option<PresentationLead>,
-    /// The batch the call's deferred textures and meshes belong to
-    /// ([`Renderer::set_preparation_batch`]).
-    pub preparation_batch: u64,
 }
 
 /// What one drawn frame showed.
@@ -306,9 +266,11 @@ impl SceneDriver {
     /// presentation time the call reached, before it is next drawn or read;
     /// `state` lands with the changes, so no frame shows them under the
     /// previous step. Never waits on a frame.
-    pub fn apply(&self, call: CommittedCall) {
+    /// `resources` holds every resource the changes may read, as the call left
+    /// them.
+    pub fn apply(&self, call: SceneCall, resources: impl ResourceSource + Send + 'static) {
         let now = self.now();
-        self.hand_over(Edit::Call(call, now));
+        self.hand_over(Edit::Call(call, Box::new(resources), now));
     }
 
     /// Hands over a complete baseline that replaces the renderer, after a
@@ -317,16 +279,16 @@ impl SceneDriver {
     /// for their pipelines: where the renderer replaced was drawing
     /// something, the new one's preparation is settled as it takes the
     /// baseline up.
-    pub fn rebaseline(&self, baseline: CommittedCall) {
+    pub fn rebaseline(&self, baseline: SceneCall, resources: impl ResourceSource + Send + 'static) {
         let now = self.now();
-        self.hand_over(Edit::Rebaseline(baseline, now));
+        self.hand_over(Edit::Rebaseline(baseline, Box::new(resources), now));
     }
 
     fn hand_over(&self, edit: Edit) {
         let mut beside = self.beside();
         // The latest handed over, which the next set_simulation compares with.
         match &edit {
-            Edit::Call(call, _) | Edit::Rebaseline(call, _) => {
+            Edit::Call(call, ..) | Edit::Rebaseline(call, ..) => {
                 beside.simulation = (call.state.held, call.state.step);
             }
             Edit::Simulation(held, step) => beside.simulation = (*held, *step),
@@ -341,17 +303,11 @@ impl SceneDriver {
     /// Takes up one edit the runtime handed over.
     fn take_up(&self, scene: &mut Scene, edit: Edit) {
         match edit {
-            Edit::Call(call, now) => {
+            Edit::Call(call, resources, now) => {
                 let entities = &|entity| call.entities.get(&entity).copied();
-                scene.apply(
-                    &call.changes,
-                    call.resources.as_ref(),
-                    entities,
-                    call.state,
-                    now,
-                );
+                scene.apply(&call.changes, resources.as_ref(), entities, call.state, now);
             }
-            Edit::Rebaseline(baseline, now) => {
+            Edit::Rebaseline(baseline, resources, now) => {
                 // The fog regions' cells are the renderer's, not the
                 // scene's: the new renderer starts from the old one's.
                 let fog_field = scene.renderer.read_fog_field();
@@ -387,13 +343,7 @@ impl SceneDriver {
                     beside.readings.video_facts.clear();
                 }
                 let entities = &|entity| baseline.entities.get(&entity).copied();
-                scene.apply(
-                    &baseline.changes,
-                    baseline.resources.as_ref(),
-                    entities,
-                    state,
-                    now,
-                );
+                scene.apply(&baseline.changes, resources.as_ref(), entities, state, now);
                 if drew {
                     let issues = scene.renderer.settle_prepared();
                     scene.record_issues(issues);

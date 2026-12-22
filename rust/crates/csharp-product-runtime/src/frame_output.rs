@@ -36,7 +36,6 @@ use csharp_engine_services::{
     AnimationRealizationFact, EngineServiceSet, GhostPlateRealizationFact, HeldRendererResources,
     VideoRealizationFact,
 };
-use product_host::RuntimePublication;
 use product_host::{
     ProductHostAmbientOcclusionPath, ProductHostAmbientOcclusionStatistics,
     ProductHostComputeLimits, ProductHostDecalStatistics, ProductHostDistanceFieldStatistics,
@@ -55,9 +54,8 @@ use product_host::{
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewTarget};
 use render_stream::{DrawnFrame, FrameStreamer, StreamStats};
 use render_wgpu::{
-    AmbientOcclusionPath, AnimationFact, CommittedCall, Gpu, GpuReadout, RendererOptions,
-    RendererSettingsReadout, ResourceSource, SceneChange, SceneDriver, SceneState, SettingRefusal,
-    VideoFact, VideoFailure,
+    AmbientOcclusionPath, AnimationFact, Gpu, GpuReadout, RendererOptions, RendererSettingsReadout,
+    ResourceSource, SceneCall, SceneDriver, SettingRefusal, VideoFact, VideoFailure,
 };
 use serde_json::{json, Value};
 
@@ -422,41 +420,19 @@ impl FrameOutput {
         })
     }
 
-    /// Hands a committed call's renderer publications to the renderer, with
-    /// the simulation step and held state the call left. They leave
-    /// `outputs`: nothing else reads them.
-    pub(crate) fn realize(
-        &self,
-        services: &EngineServiceSet,
-        outputs: &mut Vec<RuntimePublication>,
-        simulation: Simulation,
-    ) {
-        let mut changes = Vec::new();
-        outputs.retain_mut(|publication| match scene_change(publication) {
-            Some(change) => {
-                changes.push(change);
-                false
-            }
-            None => true,
-        });
+    /// Hands a committed call's renderer changes to the renderer.
+    pub(crate) fn realize(&self, services: &EngineServiceSet, call: SceneCall) {
         self.driver
-            .apply(committed_call(services, changes, simulation));
+            .apply(call, EngineResources(services.held_renderer_resources()));
     }
 
     /// Rebuilds the renderer from the committed world, after a call's
     /// renderer work was lost or the world was replaced.
-    pub(crate) fn rebaseline(
-        &self,
-        services: &EngineServiceSet,
-        baseline: &[RuntimePublication],
-        simulation: Simulation,
-    ) {
-        let changes = baseline
-            .iter()
-            .filter_map(|publication| scene_change(&mut publication.clone()))
-            .collect();
-        self.driver
-            .rebaseline(committed_call(services, changes, simulation));
+    pub(crate) fn rebaseline(&self, services: &EngineServiceSet, baseline: SceneCall) {
+        self.driver.rebaseline(
+            baseline,
+            EngineResources(services.held_renderer_resources()),
+        );
     }
 
     /// Follows a lifecycle or time-mode change that no product call
@@ -886,51 +862,6 @@ impl ResourceSource for EngineResources {
         self.0
             .get(identity)
             .map(|bytes| Arc::new(bytes.clone()) as render_wgpu::SharedBytes)
-    }
-}
-
-/// A call's renderer changes, complete: the resources they read and the
-/// entity positions they follow, as the call left them.
-fn committed_call(
-    services: &EngineServiceSet,
-    changes: Vec<SceneChange>,
-    simulation: Simulation,
-) -> CommittedCall {
-    let entities =
-        services.followed_entity_positions(changes.iter().filter_map(|change| match change {
-            SceneChange::Presentation(frame) => Some(frame),
-            _ => None,
-        }));
-    CommittedCall {
-        changes,
-        resources: Box::new(EngineResources(services.held_renderer_resources())),
-        entities,
-        state: scene_state(services, simulation),
-    }
-}
-
-/// A renderer change a publication carries, taken out of it.
-fn scene_change(publication: &mut RuntimePublication) -> Option<SceneChange> {
-    match publication {
-        RuntimePublication::Frame(frame) => Some(SceneChange::Frame(std::mem::take(frame))),
-        RuntimePublication::Presentation(frame) => {
-            Some(SceneChange::Presentation(std::mem::take(frame)))
-        }
-        RuntimePublication::ViewComposition(composition) => {
-            Some(SceneChange::ViewComposition(composition.clone()))
-        }
-        _ => None,
-    }
-}
-
-pub(crate) fn scene_state(services: &EngineServiceSet, simulation: Simulation) -> SceneState {
-    SceneState {
-        elapsed_seconds: services.presentation_elapsed_seconds(),
-        world_revision: services.presentation_world_revision(),
-        step: simulation.step,
-        held: simulation.held,
-        lead: simulation.lead,
-        preparation_batch: services.preparation_batch(),
     }
 }
 

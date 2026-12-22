@@ -15,8 +15,8 @@ use render_host_contracts::{
 };
 use render_presentation::{video_frame, VideoClipRef, VideoPlaybackHandle, VideoProjectionOp};
 use render_wgpu::{
-    CommittedCall, Gpu, NoResources, OffscreenTarget, PresentationLead, RendererOptions,
-    ResourceSource, SceneChange, SceneDriver, SceneState, VideoFact,
+    Gpu, NoResources, OffscreenTarget, PresentationLead, RendererOptions, ResourceSource,
+    SceneCall, SceneChange, SceneDriver, SceneState, VideoFact,
 };
 
 /// `render-video`'s synthetic fixture: 1.5 s of VP9 at 10 fps.
@@ -32,14 +32,9 @@ impl ResourceSource for Clip {
 }
 
 /// A committed call of `changes` reading `resources`, with no entities.
-fn call(
-    changes: Vec<SceneChange>,
-    resources: impl ResourceSource + Send + 'static,
-    state: SceneState,
-) -> CommittedCall {
-    CommittedCall {
+fn call(changes: Vec<SceneChange>, state: SceneState) -> SceneCall {
+    SceneCall {
         changes,
-        resources: Box::new(resources),
         entities: Default::default(),
         state,
     }
@@ -100,11 +95,13 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
 
     // A call's changes land with the step and revision it reached.
     let composition = composition();
-    scene.apply(call(
-        vec![SceneChange::ViewComposition(composition.clone())],
+    scene.apply(
+        call(
+            vec![SceneChange::ViewComposition(composition.clone())],
+            state(3, true),
+        ),
         NoResources,
-        state(3, true),
-    ));
+    );
     let target = OffscreenTarget::new(&gpu, 64, 32, 4);
     let (video, shown) =
         scene.draw(|renderer, now| renderer.render_view_composition(&target, now).video);
@@ -173,7 +170,7 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
     // survives too.
     scene.draw(|renderer, _| renderer.adopt_window_mode(render_model::WindowMode::Windowed));
     player.window_mode = Some(render_model::WindowMode::Windowed);
-    scene.rebaseline(call(Vec::new(), NoResources, state(4, true)));
+    scene.rebaseline(call(Vec::new(), state(4, true)), NoResources);
     // The readouts are as the scene was last left: a reading that takes the
     // scene takes the rebaseline up first.
     scene.settle_prepared();
@@ -205,14 +202,16 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
         shown.presentation_seconds
     };
     let apply = |step: u64, lead: Option<PresentationLead>| {
-        running.apply(call(
-            Vec::new(),
+        running.apply(
+            call(
+                Vec::new(),
+                SceneState {
+                    lead,
+                    ..state(step, lead.is_none())
+                },
+            ),
             NoResources,
-            SceneState {
-                lead,
-                ..state(step, lead.is_none())
-            },
-        ));
+        );
     };
     apply(6, Some(lead));
     let (committed, next) = (6.0 / 60.0, 6.0 / 60.0 + STEP);
@@ -276,11 +275,13 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
     // state land with the next frame, in the order they were handed over,
     // and the readouts and facts are as the scene was last left (#10700).
     let drawing = SceneDriver::new(gpu.clone(), RendererOptions::default());
-    drawing.apply(call(
-        vec![SceneChange::ViewComposition(composition.clone())],
+    drawing.apply(
+        call(
+            vec![SceneChange::ViewComposition(composition.clone())],
+            state(11, true),
+        ),
         NoResources,
-        state(11, true),
-    ));
+    );
     // A first frame takes the call up and leaves the readings at step 11.
     drawing.draw(|renderer, now| {
         renderer.render_view_composition(&target, now);
@@ -299,7 +300,7 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
         });
         in_draw.recv().unwrap();
         threads.spawn(move || {
-            driver.apply(call(Vec::new(), NoResources, state(12, false)));
+            driver.apply(call(Vec::new(), state(12, false)), NoResources);
             driver.set_simulation(true, 12);
             driver.view_state();
             driver.primary_camera();
@@ -349,7 +350,7 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
     assert_eq!(drawn_state(&paused, &target), (0, false));
     paused.set_simulation(true, 0);
     assert_eq!(drawn_state(&paused, &target), (0, true), "after a frame");
-    paused.apply(call(Vec::new(), NoResources, state(5, true)));
+    paused.apply(call(Vec::new(), state(5, true)), NoResources);
     paused.set_simulation(false, 5);
     paused.set_simulation(true, 5);
     assert_eq!(
@@ -371,14 +372,13 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
             media_type: "video/webm".to_owned(),
         },
     }]);
-    unwatched.apply(call(
-        vec![SceneChange::Presentation(play)],
+    unwatched.apply(
+        call(vec![SceneChange::Presentation(play)], state(1, false)),
         Clip,
-        state(1, false),
-    ));
+    );
     assert!(unwatched.take_video_facts().is_empty());
     for step in 2..=120 {
-        unwatched.apply(call(Vec::new(), Clip, state(step, false)));
+        unwatched.apply(call(Vec::new(), state(step, false)), Clip);
     }
     let never = |_| None::<()>;
     unwatched.wait_for_change(Duration::from_millis(1), never);

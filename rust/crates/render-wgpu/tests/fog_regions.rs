@@ -11,7 +11,7 @@ mod support;
 
 use render_model::*;
 use render_wgpu::{
-    CommittedCall, FogField, NoResources, OffscreenTarget, Renderer, RendererOptions, SceneChange,
+    FogField, NoResources, OffscreenTarget, Renderer, RendererOptions, SceneCall, SceneChange,
     SceneDriver, SceneState,
 };
 use support::*;
@@ -333,23 +333,22 @@ fn a_rebaseline_keeps_the_regions_cells() {
         lead: None,
         preparation_batch: 0,
     };
-    let call = |ops: Vec<RenderDiff>, step| CommittedCall {
+    let call = |ops: Vec<RenderDiff>, step| SceneCall {
         changes: vec![
             SceneChange::Frame(RenderFrameDiff { ops }),
             SceneChange::ViewComposition(composition_of(camera([0.0, 1.5, 0.0], 0.0, 0.0))),
         ],
-        resources: Box::new(NoResources),
         entities: Default::default(),
         state: state(step),
     };
     let target = OffscreenTarget::new(&gpu, WIDTH, HEIGHT, 1);
-    driver.apply(call(vec![region()], 0));
+    driver.apply(call(vec![region()], 0), NoResources);
     for frame in 0..48u32 {
         let time = f64::from(frame) / RATE;
-        driver.apply(call(
-            vec![stirrer(-6.0 + 4.0 * time as f32)],
-            u64::from(frame),
-        ));
+        driver.apply(
+            call(vec![stirrer(-6.0 + 4.0 * time as f32)], u64::from(frame)),
+            NoResources,
+        );
         driver.draw(|renderer, _| {
             renderer.set_presentation_time(time);
             renderer.render_view_composition(&target, time);
@@ -359,7 +358,7 @@ fn a_rebaseline_keeps_the_regions_cells() {
     assert!(emptiest(&field) < 0.2, "the wake is in the cells");
     // The baseline holds the region but no stirrer: a new renderer, built
     // from it, starts from the old one's cells.
-    driver.rebaseline(call(vec![region()], 48));
+    driver.rebaseline(call(vec![region()], 48), NoResources);
     driver.draw(|renderer, _| {
         renderer.set_presentation_time(48.0 / RATE);
         renderer.render_view_composition(&target, 48.0 / RATE);

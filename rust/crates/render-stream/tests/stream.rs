@@ -14,15 +14,14 @@ use render_host_contracts::{
 };
 use render_stream::FrameStreamer;
 use render_wgpu::{
-    CommittedCall, Gpu, RendererOptions, ResourceSource, SceneChange, SceneDriver, SceneState,
+    Gpu, RendererOptions, ResourceSource, SceneCall, SceneChange, SceneDriver, SceneState,
 };
 
 /// A committed call of `changes`, reading no resources and following no
 /// entities.
-fn call(changes: Vec<SceneChange>, state: SceneState) -> CommittedCall {
-    CommittedCall {
+fn call(changes: Vec<SceneChange>, state: SceneState) -> SceneCall {
+    SceneCall {
         changes,
-        resources: Box::new(NoResources),
         entities: Default::default(),
         state,
     }
@@ -89,7 +88,7 @@ fn frames_follow_viewers_and_simulation_time() {
     // Running: each applied step draws a frame that shows that step.
     let mut running = Vec::new();
     for step in 1..=10 {
-        scene.apply(call(Vec::new(), state(step, false)));
+        scene.apply(call(Vec::new(), state(step, false)), NoResources);
         let after = running
             .last()
             .map_or(head.sequence, |last: &Header| last.sequence);
@@ -128,7 +127,7 @@ fn frames_follow_viewers_and_simulation_time() {
 
     // A held call's step lands with its changes: one frame, at the new
     // step, and no second frame for the same change.
-    scene.apply(call(Vec::new(), state(9, true)));
+    scene.apply(call(Vec::new(), state(9, true)), NoResources);
     let stepped = header(&frames.next_after(held.sequence, None, wait).unwrap());
     assert_eq!((stepped.step, stepped.held), (9, true));
     assert!(frames
@@ -138,7 +137,7 @@ fn frames_follow_viewers_and_simulation_time() {
 
     // On demand: a change waits for a request, which draws exactly one frame.
     streamer.set_on_demand(true);
-    scene.apply(call(Vec::new(), state(10, true)));
+    scene.apply(call(Vec::new(), state(10, true)), NoResources);
     assert!(frames
         .next_after(held.sequence, None, Duration::from_millis(300))
         .is_none());
@@ -187,10 +186,13 @@ fn frames_follow_viewers_and_simulation_time() {
         }],
         presentations: Vec::new(),
     };
-    scene.apply(call(
-        vec![SceneChange::ViewComposition(composition.clone())],
-        state(11, true),
-    ));
+    scene.apply(
+        call(
+            vec![SceneChange::ViewComposition(composition.clone())],
+            state(11, true),
+        ),
+        NoResources,
+    );
     let own = streamer.draw_now(wait).expect("a requested frame");
     let near = |actual: [f64; 3], expected: [f64; 3]| {
         actual

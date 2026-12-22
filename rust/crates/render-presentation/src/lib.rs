@@ -6,7 +6,8 @@
 //! typed presentation intent, retain only the state realization needs, and
 //! emit `PresentationFrameDiff` (`frame`); `asset_view` resolves the assets
 //! they name. `animation` is the controller state machine that decides which
-//! clips a graph plays. The crate owns no renderer objects, gameplay
+//! clips a graph plays. `scene_call` is what a committed product call hands a
+//! renderer. The crate owns no renderer objects, gameplay
 //! authority, project catalog, filesystem access, or persistence.
 
 #![forbid(unsafe_code)]
@@ -20,6 +21,7 @@ mod frame;
 mod ghost_plate;
 mod motion;
 mod particle;
+mod scene_call;
 mod video;
 mod world;
 
@@ -32,5 +34,6 @@ pub use frame::*;
 pub use ghost_plate::*;
 pub use motion::*;
 pub use particle::*;
+pub use scene_call::*;
 pub use video::*;
 pub use world::*;

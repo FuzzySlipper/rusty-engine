@@ -33,16 +33,14 @@
 
 use std::{path::PathBuf, time::Instant};
 
-use csharp_product_runtime::scene_snapshot::{
-    followed_entity_positions, SceneSnapshot, SceneSnapshotChange, SharedSnapshot,
-};
+use csharp_product_runtime::scene_snapshot::{SceneSnapshot, SharedSnapshot};
 use render_host_contracts::RendererCameraPose;
 use render_model::{
     IndirectLightDescriptor, RendererSettingsDescriptor, RendererSettingsOverrides,
 };
 use render_wgpu::{
     encode_png, AmbientOcclusion, AmbientOcclusionPath, Gpu, OffscreenTarget, RendererOptions,
-    SceneDriver,
+    SceneChange, SceneDriver,
 };
 use serde_json::json;
 
@@ -414,7 +412,6 @@ fn run() -> Result<(), String> {
     let opened = Instant::now();
     let snapshot = std::sync::Arc::new(SceneSnapshot::open(&snapshot_path)?);
     let open_ms = ms(opened);
-    let entities = followed_entity_positions(&snapshot.changes)?;
 
     // A device for ray tracing when asked for, or when the snapshot's
     // settings or the choices trace rays.
@@ -491,12 +488,7 @@ fn run() -> Result<(), String> {
         driver.set_player_settings(player);
     }
     let applied = Instant::now();
-    driver.rebaseline(render_wgpu::CommittedCall {
-        changes: snapshot.scene_changes(),
-        resources: Box::new(SharedSnapshot(snapshot.clone())),
-        entities,
-        state: snapshot.metadata.state.into(),
-    });
+    driver.rebaseline(snapshot.scene.clone(), SharedSnapshot(snapshot.clone()));
     // The fog regions start from the cells the live renderer had evolved.
     driver.seed_fog_field(snapshot.fog_field()?);
     // A snapshot's deferred textures and meshes were drawn when it was
@@ -535,11 +527,12 @@ fn run() -> Result<(), String> {
     // The snapshot's first camera: where the frames start, and what the
     // report says the scene was seen from.
     let start = snapshot
+        .scene
         .changes
         .iter()
         .rev()
         .find_map(|change| match change {
-            SceneSnapshotChange::ViewComposition(composition) => {
+            SceneChange::ViewComposition(composition) => {
                 composition.cameras.first().map(|camera| camera.pose)
             }
             _ => None,
@@ -765,7 +758,7 @@ fn run() -> Result<(), String> {
         "writtenOnAdapter": snapshot.metadata.adapter,
         "adapter": adapter.line(),
         "softwareAdapter": software_adapter,
-        "state": snapshot.metadata.state,
+        "state": snapshot.scene.state,
         "resources": snapshot.resource_count(),
         "openMs": open_ms,
         "applyMs": apply_ms,

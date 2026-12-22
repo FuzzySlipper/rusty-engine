@@ -1,34 +1,34 @@
 //! The committed scene in one file, drawn again without the product.
 //!
-//! `engine.renderer.snapshot <path>` writes the baseline a fresh renderer is
-//! built from (the same one a rebaseline applies: the retained world frame,
-//! the presentation frames and the view composition, in order), the Engine
-//! state it reaches, and every renderer resource the Engine holds. The file
-//! is a Product container (`product_container`): `scene.json` names where it
-//! came from, `changes.json` is the baseline as serde of the existing types,
-//! and each resource is `resources/<identity>`. The fog regions' cells, as the
-//! live renderer evolved them, are `fog-field.bin` (`render_wgpu::FogField`),
-//! so the snapshot draws the same wakes. Inline mesh streams are moved
-//! into packed binary mesh resources on the way (`pack_mesh_resources`), so
-//! geometry is binary and the descriptors are ones the renderer already
-//! accepts. `rusty-scene-render` draws a snapshot on a fresh renderer.
+//! `engine.renderer.snapshot <path>` writes the committed world as a fresh
+//! renderer takes it (`render_presentation::SceneCall`, the same one a
+//! rebaseline hands over) and every renderer resource the Engine holds. The
+//! file is a Product container (`product_container`): `scene.json` names where
+//! it came from, `call.json` is the call, and each resource is
+//! `resources/<identity>`. The fog regions' cells, as the live renderer
+//! evolved them, are `fog-field.bin` (`render_wgpu::FogField`), so the
+//! snapshot draws the same wakes. Inline mesh streams are moved into packed
+//! binary mesh resources on the way (`pack_mesh_resources`), so geometry is
+//! binary and the descriptors are ones the renderer already accepts.
+//! `rusty-scene-render` draws a snapshot on a fresh renderer.
 
 use std::{borrow::Cow, collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
 use product_container::{Body, Container, NewEntry};
-use product_host::RuntimePublication;
 use render_model::{
     pack_mesh_resources, MeshPayloadSource, RenderFrameDiff, MAX_MESH_RESOURCE_BYTES,
 };
-use render_presentation::{GhostPlateProjectionOp, PresentationFrameDiff, PresentationOp};
-use render_wgpu::{ResourceSource, SceneChange};
+use render_presentation::{
+    GhostPlateProjectionOp, PresentationFrameDiff, PresentationOp, SceneCall, SceneChange,
+};
+use render_wgpu::ResourceSource;
 use serde::Serialize;
 
 mod format;
 pub use format::*;
 
 const METADATA: &str = "scene.json";
-const CHANGES: &str = "changes.json";
+const CALL: &str = "call.json";
 const RESOURCES: &str = "resources";
 const FOG_FIELD: &str = "fog-field.bin";
 
@@ -43,44 +43,34 @@ pub struct SceneSnapshotReport {
     pub resource_bytes: u64,
     pub packed_meshes: usize,
     pub packed_mesh_bytes: u64,
-    pub changes_json_bytes: u64,
+    pub call_json_bytes: u64,
     pub write_ms: f64,
 }
 
-/// Writes the baseline `publications` (the renderer's changes among them),
-/// `resources` (identity, bytes) and the fog regions' cells `fog_field` to
-/// `path`, replacing any file there.
+/// Writes the committed world `scene`, `resources` (identity, bytes) and the
+/// fog regions' cells `fog_field` to `path`, replacing any file there.
 pub fn write_scene_snapshot<'a>(
     path: &Path,
     metadata: &SceneSnapshotMetadata,
-    publications: &[RuntimePublication],
+    mut scene: SceneCall,
     resources: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     fog_field: &render_wgpu::FogField,
 ) -> Result<SceneSnapshotReport, String> {
     let started = Instant::now();
-    let mut changes: Vec<SceneSnapshotChange> = publications
-        .iter()
-        .filter_map(|publication| match publication {
-            RuntimePublication::Frame(frame) => Some(SceneSnapshotChange::Frame(frame.clone())),
-            RuntimePublication::Presentation(frame) => {
-                Some(SceneSnapshotChange::Presentation(frame.clone()))
-            }
-            RuntimePublication::ViewComposition(composition) => {
-                Some(SceneSnapshotChange::ViewComposition(composition.clone()))
-            }
-            _ => None,
-        })
-        .collect();
+    // A snapshot is written settled and still: nothing it holds is pending,
+    // and its presentation time stands where the world's is.
+    scene.state.lead = None;
+    scene.state.preparation_batch = 0;
     let mut packed = BTreeMap::new();
-    for change in &mut changes {
+    for change in &mut scene.changes {
         match change {
-            SceneSnapshotChange::Frame(frame) => pack_meshes(frame, &mut packed)?,
-            SceneSnapshotChange::Presentation(frame) => pack_ghost_captures(frame, &mut packed)?,
-            SceneSnapshotChange::ViewComposition(_) => {}
+            SceneChange::Frame(frame) => pack_meshes(frame, &mut packed)?,
+            SceneChange::Presentation(frame) => pack_ghost_captures(frame, &mut packed)?,
+            SceneChange::ViewComposition(_) => {}
         }
     }
     let metadata_json = serde_json::to_vec_pretty(metadata).map_err(|error| error.to_string())?;
-    let changes_json = serde_json::to_vec(&changes).map_err(|error| error.to_string())?;
+    let call_json = serde_json::to_vec(&scene).map_err(|error| error.to_string())?;
     let mut entries = vec![
         NewEntry {
             path: METADATA.to_owned(),
@@ -88,9 +78,9 @@ pub fn write_scene_snapshot<'a>(
             body: Body::Bytes(&metadata_json),
         },
         NewEntry {
-            path: CHANGES.to_owned(),
+            path: CALL.to_owned(),
             bundle: None,
-            body: Body::Bytes(&changes_json),
+            body: Body::Bytes(&call_json),
         },
     ];
     let fog_field = (!fog_field.is_empty()).then(|| fog_field.to_bytes());
@@ -126,7 +116,7 @@ pub fn write_scene_snapshot<'a>(
         resource_bytes,
         packed_meshes: packed.len(),
         packed_mesh_bytes: packed.values().map(|bytes| bytes.len() as u64).sum(),
-        changes_json_bytes: changes_json.len() as u64,
+        call_json_bytes: call_json.len() as u64,
         write_ms: started.elapsed().as_secs_f64() * 1000.0,
     })
 }
@@ -173,12 +163,12 @@ fn pack_ghost_captures(
     Ok(())
 }
 
-/// An open snapshot: its metadata and baseline, with resources borrowed from
+/// An open snapshot: its metadata and committed world, with resources borrowed from
 /// the mapped file.
 pub struct SceneSnapshot {
     container: Container,
     pub metadata: SceneSnapshotMetadata,
-    pub changes: Vec<SceneSnapshotChange>,
+    pub scene: SceneCall,
 }
 
 impl SceneSnapshot {
@@ -192,21 +182,12 @@ impl SceneSnapshot {
         let metadata = SceneSnapshotMetadata::read(&json(METADATA)?)?;
         // The renderer takes its options and the player's choices as the
         // running app drew them: a reading never refuses what it accepted.
-        let changes = serde_json::from_slice(&json(CHANGES)?)
-            .map_err(|error| format!("{CHANGES}: {error}"))?;
+        let scene = metadata.read_call(&json(CALL)?)?;
         Ok(Self {
             container,
             metadata,
-            changes,
+            scene,
         })
-    }
-
-    /// The baseline's changes, as a rebaseline applies them.
-    pub fn scene_changes(&self) -> Vec<SceneChange> {
-        self.changes
-            .iter()
-            .map(SceneSnapshotChange::scene_change)
-            .collect()
     }
 
     /// The fog regions' cells the live renderer had evolved, to seed the
@@ -308,6 +289,26 @@ mod tests {
         }
     }
 
+    fn scene_of(changes: Vec<SceneChange>) -> SceneCall {
+        SceneCall {
+            changes,
+            entities: [(4, [1.0, 2.0, 3.0])].into(),
+            state: render_presentation::SceneState {
+                elapsed_seconds: 2.5,
+                world_revision: 7,
+                step: 150,
+                held: false,
+                lead: Some(render_host_contracts::PresentationLead {
+                    owed_seconds: 0.01,
+                    rate: 1.0,
+                    step_seconds: 1.0 / 60.0,
+                    observed_ns: 9,
+                }),
+                preparation_batch: 3,
+            },
+        }
+    }
+
     #[test]
     fn inline_meshes_become_binary_resources_and_read_back() {
         let directory = tempfile::tempdir().unwrap();
@@ -333,12 +334,6 @@ mod tests {
             },
             adapter: None,
             written_at_unix_ms: 1,
-            state: SceneSnapshotState {
-                elapsed_seconds: 2.5,
-                world_revision: 7,
-                step: 150,
-                held: true,
-            },
             options: render_wgpu::RendererOptions::default().into(),
             player_settings: Default::default(),
         };
@@ -359,7 +354,7 @@ mod tests {
         let report = write_scene_snapshot(
             &path,
             &metadata,
-            &[RuntimePublication::Frame(frame)],
+            scene_of(vec![SceneChange::Frame(frame)]),
             [("texture-resource/abc", b"png".as_slice())],
             &field,
         )
@@ -367,14 +362,18 @@ mod tests {
         assert_eq!((report.resources, report.packed_meshes), (2, 1));
 
         let snapshot = SceneSnapshot::open(&path).unwrap();
-        assert_eq!(snapshot.metadata.state.step, 150);
+        assert_eq!(snapshot.scene.state.step, 150);
+        assert_eq!(snapshot.scene.entities[&4], [1.0, 2.0, 3.0]);
+        // Still, and with nothing pending, whatever the world was.
+        assert_eq!(snapshot.scene.state.lead, None);
+        assert_eq!(snapshot.scene.state.preparation_batch, 0);
         assert_eq!(snapshot.fog_field().unwrap(), field);
         assert_eq!(snapshot.resource_count(), 2);
         assert_eq!(
             snapshot.bytes("texture-resource/abc").unwrap().as_ref(),
             b"png"
         );
-        let [SceneSnapshotChange::Frame(frame)] = snapshot.changes.as_slice() else {
+        let [SceneChange::Frame(frame)] = snapshot.scene.changes.as_slice() else {
             panic!("one frame change");
         };
         let RenderDiff::DefineStaticMesh { asset } = &frame.ops[0] else {
@@ -393,7 +392,14 @@ mod tests {
         let mut scaled = metadata.clone();
         scaled.player_settings.render_scale = Some(0.25);
         scaled.options.ambient_occlusion.radius = 0.0;
-        write_scene_snapshot(&path, &scaled, &[], [], &Default::default()).unwrap();
+        write_scene_snapshot(
+            &path,
+            &scaled,
+            scene_of(Vec::new()),
+            [],
+            &Default::default(),
+        )
+        .unwrap();
         let read = SceneSnapshot::open(&path).expect("read as written");
         assert_eq!(read.metadata.player_settings.render_scale, Some(0.25));
         assert_eq!(read.metadata.options.ambient_occlusion.radius, 0.0);
@@ -409,12 +415,6 @@ mod tests {
             },
             adapter: None,
             written_at_unix_ms: 1,
-            state: SceneSnapshotState {
-                elapsed_seconds: 0.0,
-                world_revision: 0,
-                step: 0,
-                held: false,
-            },
             options: render_wgpu::RendererOptions::default().into(),
             player_settings: Default::default(),
         };
@@ -442,12 +442,19 @@ mod tests {
                 refuses(json, key);
             }
         }
-        for section in ["state", "options"] {
+        for section in ["options"] {
             for key in written[section].as_object().unwrap().keys() {
                 let mut json = written.clone();
                 json[section].as_object_mut().unwrap().remove(key);
                 refuses(json, key);
             }
         }
+        let mut call = serde_json::to_value(scene_of(Vec::new())).unwrap();
+        call["state"].as_object_mut().unwrap().remove("step");
+        let refusal = metadata
+            .read_call(&serde_json::to_vec(&call).unwrap())
+            .unwrap_err();
+        assert!(refusal.contains("missing field `step`"), "{refusal}");
+        assert!(refusal.contains("ABI older-abi"), "{refusal}");
     }
 }

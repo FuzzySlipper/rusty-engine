@@ -1760,9 +1760,8 @@ mod tests {
     fn a_replaced_renderer_draws_what_the_last_one_drew_in_its_first_frame() {
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let driver = crate::SceneDriver::new(gpu.clone(), RendererOptions::default());
-        let call = |step| crate::CommittedCall {
+        let call = |step| crate::SceneCall {
             changes: vec![crate::SceneChange::Frame(level())],
-            resources: Box::new(NoResources),
             entities: Default::default(),
             state: crate::SceneState {
                 elapsed_seconds: 0.0,
@@ -1780,13 +1779,13 @@ mod tests {
             });
             drawn
         };
-        driver.apply(call(1));
+        driver.apply(call(1), NoResources);
         assert_eq!(draw().instances, 0, "a first level waits for the workers");
         driver.settle_prepared();
         let whole = draw().instances;
         assert!(whole > 0);
 
-        driver.rebaseline(call(2));
+        driver.rebaseline(call(2), NoResources);
         let first = draw();
         assert_eq!(first.instances, whole, "nothing is missing");
         assert_eq!(driver.preparation_readout().pending, 0);

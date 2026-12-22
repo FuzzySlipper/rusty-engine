@@ -4,15 +4,16 @@
 //! `scene_snapshot.rs`): a 32-byte header naming the JSON inventory, and
 //! each entry's bytes at its offset. `product-container` maps files and
 //! links zstd, which a browser module has neither of, so this reads the
-//! same layout from memory. What `scene.json` and `changes.json` hold is
-//! the desktop host's own source, compiled here.
+//! same layout from memory. `call.json` is the call
+//! a renderer takes, and what `scene.json` holds is the desktop host's own
+//! source, compiled here.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use render_wgpu::{FogField, ResourceSource, SceneChange};
+use render_wgpu::{FogField, ResourceSource, SceneCall};
 use serde::Deserialize;
 
 #[path = "../../../rust/crates/csharp-product-runtime/src/scene_snapshot/format.rs"]
@@ -36,13 +37,13 @@ struct Entry {
     offset: u64,
 }
 
-/// An open snapshot: its metadata and baseline, and where each entry lies
+/// An open snapshot: its metadata and committed world, and where each entry lies
 /// in the file's bytes.
 pub struct Snapshot {
     bytes: Arc<[u8]>,
     entries: HashMap<String, Range<usize>>,
     pub metadata: SceneSnapshotMetadata,
-    pub changes: Vec<SceneSnapshotChange>,
+    pub scene: SceneCall,
 }
 
 impl Snapshot {
@@ -74,21 +75,13 @@ impl Snapshot {
                 .ok_or_else(|| format!("the snapshot has no {name}"))
         };
         let metadata = SceneSnapshotMetadata::read(json("scene.json")?)?;
-        let changes = serde_json::from_slice(json("changes.json")?)
-            .map_err(|error| format!("changes.json: {error}"))?;
+        let scene = metadata.read_call(json("call.json")?)?;
         Ok(Self {
             bytes: bytes.into(),
             entries,
             metadata,
-            changes,
+            scene,
         })
-    }
-
-    pub fn scene_changes(&self) -> Vec<SceneChange> {
-        self.changes
-            .iter()
-            .map(SceneSnapshotChange::scene_change)
-            .collect()
     }
 
     /// The fog regions' cells the live renderer had evolved; empty in a

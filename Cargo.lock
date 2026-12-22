@@ -8545,6 +8545,7 @@ dependencies = [
 name = "render-presentation"
 version = "0.1.0"
 dependencies = [
+ "render-host-contracts",
  "render-model",
  "serde",
  "serde_json",

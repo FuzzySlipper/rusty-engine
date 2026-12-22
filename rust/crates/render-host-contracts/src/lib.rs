@@ -19,7 +19,8 @@ const MAX_RENDERER_TARGET_PIXELS: u64 = 8_388_608;
 /// since, never a step or more past it, so what moves with presentation time
 /// (clouds, wind sway, product shaders' `frame.time`) moves every frame
 /// rather than once per step.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PresentationLead {
     /// World seconds realtime admission already owed when the call observed
     /// host time: below one step.

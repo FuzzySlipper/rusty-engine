@@ -10,11 +10,11 @@ mod sound;
 
 pub use sound::{Played, Sound};
 
-use render_host_contracts::{PresentationLead, RendererViewComposition, RendererViewportAnchors};
+use render_host_contracts::RendererViewportAnchors;
 use render_model::{
-    RenderFrameDiff, RendererSettingsDescriptor, RendererSettingsOverrides, RendererSettingsReadout,
+    RendererSettingsDescriptor, RendererSettingsOverrides, RendererSettingsReadout,
 };
-use render_presentation::PresentationFrameDiff;
+use render_presentation::SceneCall;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 /// What a renderer starts from: the product manifest's renderer settings
@@ -30,10 +30,11 @@ pub struct Options {
 /// What the product module tells the renderer, in order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Message {
-    /// A committed call's renderer changes.
-    Call(Call),
+    /// A committed call's renderer changes, and the number its resources are
+    /// held under until the renderer has applied it.
+    Call(SceneCall, u32),
     /// The committed world, complete, for a renderer that starts over.
-    Rebaseline(Call),
+    Rebaseline(SceneCall, u32),
     /// A lifecycle or time change that no product call published.
     Simulation { held: bool, step: u64 },
     /// Where the product UI's anchored views draw, as the page last
@@ -41,72 +42,6 @@ pub enum Message {
     ViewportAnchors(RendererViewportAnchors),
     /// Every video option the player has chosen, as a change left them.
     PlayerSettings(RendererSettingsOverrides),
-}
-
-/// A committed call as the renderer takes it (`render_wgpu::CommittedCall`),
-/// with the number its resources are held under until the renderer has
-/// applied it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Call {
-    pub resources: u32,
-    pub changes: Vec<Change>,
-    pub entities: Vec<(u64, [f32; 3])>,
-    pub state: State,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum Change {
-    Frame(RenderFrameDiff),
-    Presentation(PresentationFrameDiff),
-    ViewComposition(RendererViewComposition),
-}
-
-/// `render_wgpu::SceneState`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct State {
-    pub elapsed_seconds: f64,
-    pub world_revision: u64,
-    pub step: u64,
-    pub held: bool,
-    pub lead: Option<Lead>,
-    pub preparation_batch: u64,
-}
-
-/// `render_host_contracts::PresentationLead`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct Lead {
-    pub owed_seconds: f64,
-    pub rate: f64,
-    pub step_seconds: f64,
-    pub observed_ns: u64,
-}
-
-impl From<PresentationLead> for Lead {
-    fn from(lead: PresentationLead) -> Self {
-        let PresentationLead {
-            owed_seconds,
-            rate,
-            step_seconds,
-            observed_ns,
-        } = lead;
-        Self {
-            owed_seconds,
-            rate,
-            step_seconds,
-            observed_ns,
-        }
-    }
-}
-
-impl From<Lead> for PresentationLead {
-    fn from(lead: Lead) -> Self {
-        Self {
-            owed_seconds: lead.owed_seconds,
-            rate: lead.rate,
-            step_seconds: lead.step_seconds,
-            observed_ns: lead.observed_ns,
-        }
-    }
 }
 
 /// What the renderer observed since its last report. A part that has not

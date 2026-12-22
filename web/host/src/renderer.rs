@@ -26,7 +26,8 @@ use product_host::{
     ProductHostDebugResult, ProductHostRuntimeError, ProductHostRuntimeReceipt, RuntimePublication,
 };
 use render_model::{RendererSettingsOverrides, RendererSettingsReadout};
-use rusty_web_wire::{self as wire, Change, Message};
+use render_presentation::{SceneCall, SceneChange};
+use rusty_web_wire::{self as wire, Message};
 
 use crate::sound::{self, SoundModule};
 
@@ -239,41 +240,14 @@ impl RuntimeOutputs for WebOutputs {
         })
     }
 
-    fn realize_frames(
-        &mut self,
-        services: &EngineServiceSet,
-        outputs: &mut Vec<RuntimePublication>,
-        simulation: Simulation,
-    ) {
-        if !link().attached {
-            return;
-        }
-        let mut changes = Vec::new();
-        outputs.retain_mut(|publication| match change(publication) {
-            Some(change) => {
-                changes.push(change);
-                false
-            }
-            None => true,
-        });
-        send(&Message::Call(committed_call(
-            services, changes, simulation,
-        )));
+    fn realize_frames(&mut self, services: &EngineServiceSet, call: SceneCall) {
+        let held = hold(services, &call);
+        send(&Message::Call(call, held));
     }
 
-    fn rebaseline_frames(
-        &mut self,
-        services: &EngineServiceSet,
-        baseline: &[RuntimePublication],
-        simulation: Simulation,
-    ) {
-        let changes = baseline
-            .iter()
-            .filter_map(|publication| change(&mut publication.clone()))
-            .collect();
-        send(&Message::Rebaseline(committed_call(
-            services, changes, simulation,
-        )));
+    fn rebaseline_frames(&mut self, services: &EngineServiceSet, baseline: SceneCall) {
+        let held = hold(services, &baseline);
+        send(&Message::Rebaseline(baseline, held));
         link().sent.rebaselines += 1;
     }
 
@@ -296,58 +270,23 @@ impl RuntimeOutputs for WebOutputs {
     }
 }
 
-/// A renderer change a publication carries, taken out of it.
-fn change(publication: &mut RuntimePublication) -> Option<Change> {
-    match publication {
-        RuntimePublication::Frame(frame) => Some(Change::Frame(std::mem::take(frame))),
-        RuntimePublication::Presentation(frame) => {
-            Some(Change::Presentation(std::mem::take(frame)))
-        }
-        RuntimePublication::ViewComposition(composition) => {
-            Some(Change::ViewComposition(composition.clone()))
-        }
-        _ => None,
-    }
-}
-
-/// A call's renderer changes with the state the call left, and its
-/// resources held as the call left them.
-fn committed_call(
-    services: &EngineServiceSet,
-    changes: Vec<Change>,
-    simulation: Simulation,
-) -> wire::Call {
+/// Holds the resources a call may read, as the call left them, until the
+/// renderer has applied it; returns the number they are held under.
+fn hold(services: &EngineServiceSet, call: &SceneCall) -> u32 {
     let resources = services.held_renderer_resources();
-    let entities =
-        services.followed_entity_positions(changes.iter().filter_map(|change| match change {
-            Change::Presentation(frame) => Some(frame),
-            _ => None,
-        }));
     let mut link = link();
-    for change in &changes {
+    for change in &call.changes {
         match change {
-            Change::Frame(_) => link.sent.frames += 1,
-            Change::Presentation(_) => link.sent.presentations += 1,
-            Change::ViewComposition(_) => link.sent.view_compositions += 1,
+            SceneChange::Frame(_) => link.sent.frames += 1,
+            SceneChange::Presentation(_) => link.sent.presentations += 1,
+            SceneChange::ViewComposition(_) => link.sent.view_compositions += 1,
         }
     }
-    link.simulation = (simulation.held, simulation.step);
+    link.simulation = (call.state.held, call.state.step);
     let held = link.next_held;
     link.next_held = held.wrapping_add(1);
     link.held.insert(held, resources);
-    wire::Call {
-        resources: held,
-        changes,
-        entities: entities.into_iter().collect(),
-        state: wire::State {
-            elapsed_seconds: services.presentation_elapsed_seconds(),
-            world_revision: services.presentation_world_revision(),
-            step: simulation.step,
-            held: simulation.held,
-            lead: simulation.lead.map(Into::into),
-            preparation_batch: services.preparation_batch(),
-        },
-    }
+    held
 }
 
 /// Takes in what the renderer reported since the last call.

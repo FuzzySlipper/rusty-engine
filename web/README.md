@@ -96,7 +96,7 @@ say that a command was lost without sending it again.
 ## From the product's calls to the canvas
 
 The desktop host hands its renderer each committed call as a value
-(`render_wgpu::CommittedCall`). Here the product module queues the same call
+(`render_presentation::SceneCall`). Here the product module queues the same call
 as bytes and the worker's script carries it across (`link` in
 `host/driver.mjs`):
 

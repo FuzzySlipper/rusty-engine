@@ -8,15 +8,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use render_wgpu::{
-    AnimationFact, CommittedCall, Gpu, RendererOptions, RendererSettingsReadout, ResourceSource,
-    SceneChange, SceneDriver, SceneState, WindowSurface,
+    AnimationFact, Gpu, RendererOptions, RendererSettingsReadout, ResourceSource, SceneDriver,
+    WindowSurface,
 };
 use rusty_web_wire::{self as wire, Message};
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
 use crate::finished::Finished;
-use crate::snapshot::{followed_entity_positions, Resources, Snapshot};
+use crate::snapshot::{Resources, Snapshot};
 
 #[wasm_bindgen]
 extern "C" {
@@ -119,32 +119,6 @@ impl Drop for Held {
     }
 }
 
-fn committed_call(call: wire::Call) -> CommittedCall {
-    CommittedCall {
-        changes: call
-            .changes
-            .into_iter()
-            .map(|change| match change {
-                wire::Change::Frame(frame) => SceneChange::Frame(frame),
-                wire::Change::Presentation(frame) => SceneChange::Presentation(frame),
-                wire::Change::ViewComposition(composition) => {
-                    SceneChange::ViewComposition(composition)
-                }
-            })
-            .collect(),
-        resources: Box::new(Held::new(call.resources)),
-        entities: call.entities.into_iter().collect(),
-        state: SceneState {
-            elapsed_seconds: call.state.elapsed_seconds,
-            world_revision: call.state.world_revision,
-            step: call.state.step,
-            held: call.state.held,
-            lead: call.state.lead.map(Into::into),
-            preparation_batch: call.state.preparation_batch,
-        },
-    }
-}
-
 fn now_ms() -> f64 {
     js_sys::Date::now()
 }
@@ -204,8 +178,8 @@ impl Scene {
     /// its next frame, as on a desktop.
     pub fn message(&mut self, bytes: &[u8]) -> Result<(), JsError> {
         match wire::decode(bytes).map_err(|error| JsError::new(&error))? {
-            Message::Call(call) => self.driver.apply(committed_call(call)),
-            Message::Rebaseline(call) => self.driver.rebaseline(committed_call(call)),
+            Message::Call(call, held) => self.driver.apply(call, Held::new(held)),
+            Message::Rebaseline(call, held) => self.driver.rebaseline(call, Held::new(held)),
             Message::Simulation { held, step } => self.driver.set_simulation(held, step),
             Message::ViewportAnchors(anchors) => self.driver.set_viewport_anchors(anchors),
             Message::PlayerSettings(player) => self.driver.set_player_settings(player),
@@ -284,8 +258,6 @@ impl Scene {
         let (width, height) = (canvas.width(), canvas.height());
         let started = now_ms();
         let snapshot = Arc::new(Snapshot::open(snapshot).map_err(|error| JsError::new(&error))?);
-        let entities =
-            followed_entity_positions(&snapshot.changes).map_err(|error| JsError::new(&error))?;
         let parsed = now_ms();
         let (gpu, surface) = Gpu::for_canvas(canvas, width, height)
             .await
@@ -305,12 +277,7 @@ impl Scene {
             driver.set_player_settings(player);
         }
         let made = now_ms();
-        driver.rebaseline(CommittedCall {
-            changes: snapshot.scene_changes(),
-            resources: Box::new(Resources(snapshot.clone())),
-            entities,
-            state: snapshot.metadata.state.into(),
-        });
+        driver.rebaseline(snapshot.scene.clone(), Resources(snapshot.clone()));
         driver.seed_fog_field(snapshot.fog_field());
         // A snapshot's deferred textures and meshes were drawn when it was
         // written: the frames wait for them.
@@ -324,7 +291,7 @@ impl Scene {
                 "height": height,
                 "snapshotBytes": snapshot.byte_length(),
                 "resources": snapshot.resource_count(),
-                "changes": snapshot.changes.len(),
+                "changes": snapshot.scene.changes.len(),
                 "parseMs": parsed - started,
                 "deviceMs": device - parsed,
                 "rendererMs": made - device,

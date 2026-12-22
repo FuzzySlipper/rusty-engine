@@ -33,6 +33,7 @@ use product_host::{
     ProductHostRuntimeReadout, ProductHostRuntimeReceipt, ProductHostRuntimeScheduleState,
     ProductHostRuntimeState, ProductHostUpdateAttribution,
 };
+use render_presentation::SceneCall;
 use runtime_input::{
     self as runtime_input_model, AxisValue, CompiledInputMappings, DirectInputIntentDescriptor,
     InputAxis, InputClearReason, InputContext, InputEdge, IntentValueKind,
@@ -811,15 +812,15 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         // baseline; the device does not play before Start.
         outputs.take_played_audio(&mut initial_output);
         // The renderer shows the created world before Start publishes it.
-        outputs.realize_frames(
-            &services,
-            &mut initial_output,
-            Simulation {
+        if outputs.draws() {
+            let simulation = Simulation {
                 held: true,
                 step: lifecycle.readout().admitted_simulation_steps(),
                 lead: None,
-            },
-        );
+            };
+            let call = outputs::take_scene_call(&services, &mut initial_output, simulation);
+            outputs.realize_frames(&services, call);
+        }
         let initial_output = Some(initial_output);
         observe_product_runtime(&api, handle, lifecycle.readout());
         if let Some(replacement) = initial_input_mapping_replacement {
@@ -1746,9 +1747,12 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
                 match call_outputs(&self.outputs, call.take_output()) {
                     Ok(mut outputs) => {
                         self.outputs.realize_audio(&self.services, &mut outputs);
-                        let simulation = self.frame_simulation();
-                        self.outputs
-                            .realize_frames(&self.services, &mut outputs, simulation);
+                        if self.outputs.draws() {
+                            let simulation = self.frame_simulation();
+                            let call =
+                                outputs::take_scene_call(&self.services, &mut outputs, simulation);
+                            self.outputs.realize_frames(&self.services, call);
+                        }
                         outputs.retain(|output| !is_empty_frame(output));
                         finished.outputs = outputs;
                     }
@@ -1921,8 +1925,14 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     }
 
     /// The committed world as a fresh renderer would be built from it.
-    pub fn committed_baseline(&self) -> Result<Vec<RuntimePublication>, CsharpProductRuntimeError> {
-        service_outputs(self.services.snapshot_outputs(ui_binding(&self.lifecycle)))
+    pub fn committed_scene(&self) -> Result<SceneCall, CsharpProductRuntimeError> {
+        let mut baseline =
+            service_outputs(self.services.snapshot_outputs(ui_binding(&self.lifecycle)))?;
+        Ok(outputs::take_scene_call(
+            &self.services,
+            &mut baseline,
+            self.frame_simulation(),
+        ))
     }
 
     /// The host's outputs.
@@ -2300,12 +2310,8 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         if !self.outputs.draws() {
             return;
         }
-        match self.committed_baseline() {
-            Ok(baseline) => {
-                let simulation = self.frame_simulation();
-                self.outputs
-                    .rebaseline_frames(&self.services, &baseline, simulation);
-            }
+        match self.committed_scene() {
+            Ok(baseline) => self.outputs.rebaseline_frames(&self.services, baseline),
             Err(error) => {
                 let _ = self.diagnostics.publish(
                     ProductHostLogEvent::new(

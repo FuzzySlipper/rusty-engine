@@ -12,6 +12,7 @@ use product_host::{
 };
 
 pub use render_host_contracts::PresentationLead;
+use render_presentation::{SceneCall, SceneChange, SceneState};
 
 use crate::{CsharpProductRuntime, CsharpProductRuntimeError};
 
@@ -79,30 +80,18 @@ pub trait RuntimeOutputs: Sized + Send + 'static {
     ) {
     }
 
-    /// Hands a finished call's renderer changes to the renderer, taking them
-    /// out of `outputs`.
-    fn realize_frames(
-        &mut self,
-        _services: &EngineServiceSet,
-        _outputs: &mut Vec<RuntimePublication>,
-        _simulation: Simulation,
-    ) {
-    }
+    /// Hands a finished call's renderer changes to the renderer, with the
+    /// resources the services hold as the call left them.
+    fn realize_frames(&mut self, _services: &EngineServiceSet, _call: SceneCall) {}
 
     /// Starts played audio again from the committed world.
     fn rebaseline_audio(&mut self, _services: &EngineServiceSet) {}
 
     /// Rebuilds the renderer from `baseline`, the committed world.
-    fn rebaseline_frames(
-        &mut self,
-        _services: &EngineServiceSet,
-        _baseline: &[RuntimePublication],
-        _simulation: Simulation,
-    ) {
-    }
+    fn rebaseline_frames(&mut self, _services: &EngineServiceSet, _baseline: SceneCall) {}
 
-    /// Whether `rebaseline_frames` does anything; without, the runtime does
-    /// not read the committed world for it.
+    /// Whether there is a renderer to hand calls to. Without one, a call's
+    /// renderer changes stay in its publications.
     fn draws(&self) -> bool {
         false
     }
@@ -139,3 +128,43 @@ pub trait RuntimeOutputs: Sized + Send + 'static {
 }
 
 impl RuntimeOutputs for () {}
+
+/// What a call hands the renderer: its changes, taken out of `outputs`, the
+/// positions they follow and the state the call left the Engine in.
+pub(crate) fn take_scene_call(
+    services: &EngineServiceSet,
+    outputs: &mut Vec<RuntimePublication>,
+    simulation: Simulation,
+) -> SceneCall {
+    let mut changes = Vec::new();
+    for publication in std::mem::take(outputs) {
+        changes.push(match publication {
+            RuntimePublication::Frame(frame) => SceneChange::Frame(frame),
+            RuntimePublication::Presentation(frame) => SceneChange::Presentation(frame),
+            RuntimePublication::ViewComposition(composition) => {
+                SceneChange::ViewComposition(composition)
+            }
+            other => {
+                outputs.push(other);
+                continue;
+            }
+        });
+    }
+    let entities =
+        services.followed_entity_positions(changes.iter().filter_map(|change| match change {
+            SceneChange::Presentation(frame) => Some(frame),
+            _ => None,
+        }));
+    SceneCall {
+        changes,
+        entities,
+        state: SceneState {
+            elapsed_seconds: services.presentation_elapsed_seconds(),
+            world_revision: services.presentation_world_revision(),
+            step: simulation.step,
+            held: simulation.held,
+            lead: simulation.lead,
+            preparation_batch: services.preparation_batch(),
+        },
+    }
+}
