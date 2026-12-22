@@ -462,9 +462,10 @@ fn selected_project(project: Option<PathBuf>, command: &str) -> Result<PathBuf, 
     })
 }
 
-/// The value `flag` has in options not parsed yet.
+/// The value `flag` has in options not parsed yet: the last one given, which
+/// is the one parsing them keeps.
 pub fn given_value<'a>(options: &'a [String], flag: &str) -> Option<&'a String> {
-    let at = options.iter().position(|value| value == flag)?;
+    let at = options.iter().rposition(|value| value == flag)?;
     options.get(at + 1)
 }
 

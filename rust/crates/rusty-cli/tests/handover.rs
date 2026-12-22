@@ -146,6 +146,40 @@ fn the_pinned_pairs_rusty_gets_the_arguments_as_given() {
     }
 }
 
+/// The last `--project` is the one a command works on, so its pair's `rusty`
+/// is the one that runs it.
+#[test]
+fn the_last_project_given_says_whose_rusty_runs_the_command() {
+    const OTHER: &str = "0.1.0-dev.fed654cba321";
+    let pinned = Pinned::new("last-project").with_printing_cli();
+    let pair = pinned.pair().with_file_name(OTHER);
+    fs::create_dir_all(pair.join("runtime-pack/bin")).unwrap();
+    fs::write(pair.join("pair-manifest.json"), "{}").unwrap();
+    let cli = pair.join("runtime-pack/bin/rusty");
+    fs::write(&cli, "#!/bin/sh\nexit 4\n").unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+    let other = pinned.root.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("Game.csproj"), "<Project/>").unwrap();
+    fs::write(
+        other.join("Directory.Build.props"),
+        format!(
+            "<Project><PropertyGroup><RustyEnginePackageVersion>{OTHER}</RustyEnginePackageVersion></PropertyGroup></Project>"
+        ),
+    )
+    .unwrap();
+    for command in [&["dev"][..], &["dev", "start"], &["build"]] {
+        for (first, last, code) in [
+            ("Game.csproj", "../other/Game.csproj", 4),
+            ("../other/Game.csproj", "Game.csproj", 3),
+        ] {
+            let mut given = command.to_vec();
+            given.extend(["--project", first, "--project", last]);
+            assert_eq!(pinned.rusty(&given).status.code(), Some(code), "{given:?}");
+        }
+    }
+}
+
 #[test]
 fn an_explicit_runtime_or_checkout_and_other_commands_stay_with_the_caller() {
     let pinned = Pinned::new("caller").with_printing_cli();
