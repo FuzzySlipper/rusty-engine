@@ -3,6 +3,8 @@
 //! `tests/screenshots.rs` (`RENDER_WGPU_BLESS=1` rewrites the references).
 
 mod support;
+#[path = "support/voxels.rs"]
+mod voxels;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,9 +13,10 @@ use engine_spatial::{
 };
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
-use render_projection::{VoxelProjectionInstance, VoxelRenderProjector};
+use render_projection::VoxelRenderProjector;
 use render_wgpu::RendererOptions;
 use support::*;
+use voxels::project;
 
 const CHUNK_CELLS: u32 = 8;
 
@@ -84,25 +87,6 @@ fn voxel_room() -> VoxelCollisionScene {
         SurfaceMeshOptions::default(),
     )
     .expect("voxel room")
-}
-
-fn project(
-    projector: &mut VoxelRenderProjector,
-    scene: &VoxelCollisionScene,
-    materials: &BTreeMap<u16, RenderMaterialDescriptor>,
-) -> Vec<RenderDiff> {
-    projector
-        .project(
-            &[VoxelProjectionInstance {
-                instance_id: "room".to_owned(),
-                asset_id: "room".to_owned(),
-                transform: Transform::IDENTITY,
-                scene,
-            }],
-            materials,
-        )
-        .frame
-        .ops
 }
 
 #[test]

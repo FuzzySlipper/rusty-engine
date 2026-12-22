@@ -38,13 +38,6 @@ fn shade(surface: Surface) -> vec4<f32> {
 }
 ";
 
-fn floats(values: &[f32]) -> Vec<u8> {
-    values
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect()
-}
-
 /// A strip of `JOINTS` quads stacked up a chain of as many joints, each
 /// quad skinned wholly to its own joint, with a still clip that moves the
 /// last joint `SHIFT` to the right.

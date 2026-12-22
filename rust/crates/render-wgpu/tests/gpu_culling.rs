@@ -88,17 +88,6 @@ fn view(yaw: f64) -> RendererCompositionCamera {
     camera([0.0, 2.5, 6.0], yaw, -18.0)
 }
 
-fn differing(a: &[u8], b: &[u8]) -> f64 {
-    let count = a
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<4>().0)
-        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 12))
-        .count();
-    count as f64 / f64::from(WIDTH * HEIGHT)
-}
-
 #[test]
 fn gpu_culling_draws_the_cpu_picture_across_camera_moves() {
     let mut harness = wide_scene();
@@ -121,7 +110,7 @@ fn gpu_culling_draws_the_cpu_picture_across_camera_moves() {
             "every crate and the floor are candidates"
         );
         assert!(readout.batches >= 2, "{} batches", readout.batches);
-        let fraction = differing(&cpu, &gpu);
+        let fraction = differing_fraction(&cpu, &gpu);
         assert!(
             fraction < 0.002,
             "yaw {yaw}: {:.2}% of pixels differ between CPU and GPU culling",
@@ -172,7 +161,7 @@ fn opaque_viewmodel_parts_draw_with_gpu_culling_across_frames() {
         return;
     }
     for (frame, gpu) in [("first", &first), ("second", &second)] {
-        let fraction = differing(&cpu, gpu);
+        let fraction = differing_fraction(&cpu, gpu);
         assert!(
             fraction < 0.002,
             "{frame} frame: {:.2}% of pixels differ between CPU and GPU culling",
@@ -189,7 +178,7 @@ fn opaque_viewmodel_parts_draw_with_gpu_culling_across_frames() {
     }]);
     let hidden = harness.render(&view(0.0)).1;
     assert!(
-        differing(&second, &hidden) > 0.005,
+        differing_fraction(&second, &hidden) > 0.005,
         "the viewmodel crate drew with GPU culling"
     );
 }

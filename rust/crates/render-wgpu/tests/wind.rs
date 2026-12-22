@@ -2,32 +2,12 @@
 //! part's origin, a flutter moves vertices by their colour's alpha, both with
 //! presentation time, and the shadow maps follow.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
-
-fn directional(direction: [f32; 3], shadow: bool) -> RenderDiff {
-    RenderDiff::CreateLight {
-        handle: RenderHandle::new(77),
-        parent: None,
-        light: LightDescriptor::Directional {
-            color: [1.0; 3],
-            intensity: 3.0,
-            enabled: true,
-            direction,
-            range: None,
-            shadow_intent: if shadow {
-                LightShadowIntent::Requested
-            } else {
-                LightShadowIntent::Disabled
-            },
-            shadow: Default::default(),
-        },
-    }
-}
+use support::*;
 
 /// A post standing on its origin: `width` across, `height` tall.
 fn post(width: f32, height: f32) -> MeshPayloadDescriptor {
@@ -54,7 +34,7 @@ fn card(height: f32) -> MeshPayloadDescriptor {
         -0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.5, height, 0.0, -0.5, height, 0.0,
     ];
     let normals = [0.0, 0.0, 1.0].repeat(4);
-    let mut payload = payload(positions, normals, vec![0, 1, 2, 0, 2, 3]);
+    let mut payload = plain_payload(positions, normals, vec![0, 1, 2, 0, 2, 3]);
     let MeshPayloadSource::Inline { colors, .. } = &mut payload.source else {
         unreachable!()
     };
@@ -90,14 +70,14 @@ fn scene(
     ops.push(instance(
         1,
         None,
-        "swaying",
-        transform([0.0, -1.0, -4.0], 0.0, 1.0),
+        "mesh/swaying",
+        transform([0.0, -1.0, -4.0], 0.0, [1.0; 3]),
     ));
     ops.push(instance(
         2,
         None,
-        "ground",
-        transform([0.0, -1.0, -4.0], 0.0, 1.0),
+        "mesh/ground",
+        transform([0.0, -1.0, -4.0], 0.0, [1.0; 3]),
     ));
     ops.push(directional([0.0, -0.6, -0.8], shadow));
     ops
@@ -130,7 +110,9 @@ fn a_bending_material_leans_with_the_wind_by_its_height() {
         }));
         harness.apply(ops);
         harness.renderer.set_animation_time(3.0);
-        harness.single(&camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0))
+        harness
+            .render(&named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0))
+            .1
     };
     let bend = Some(MaterialWindDescriptor {
         bend: 0.25,
@@ -192,10 +174,10 @@ fn a_gusting_lean_moves_with_time_and_its_shadow_follows() {
     }));
     harness.apply(ops);
     // Looking down from behind the post, so its shadow lies across the floor.
-    let view = camera("eye", [0.0, 2.0, 0.0], 0.0, -30.0);
+    let view = named_camera("eye", [0.0, 2.0, 0.0], 0.0, -30.0);
     let mut at = |time: f64| {
         harness.renderer.set_animation_time(time);
-        harness.single(&view)
+        harness.render(&view).1
     };
     let first = at(1.0);
     let later = at(1.7);
@@ -233,8 +215,8 @@ fn time_redraws_only_the_swaying_caster_over_the_cascades_static_depth() {
             ops.push(instance(
                 10 + index,
                 None,
-                "still",
-                transform([index as f32 - 2.5, -1.0, -6.0], 0.0, 1.0),
+                "mesh/still",
+                transform([index as f32 - 2.5, -1.0, -6.0], 0.0, [1.0; 3]),
             ));
         }
         ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
@@ -254,7 +236,7 @@ fn time_redraws_only_the_swaying_caster_over_the_cascades_static_depth() {
         },
         ..RendererOptions::default()
     };
-    let view = camera("eye", [0.0, 2.0, 0.0], 0.0, -30.0);
+    let view = named_camera("eye", [0.0, 2.0, 0.0], 0.0, -30.0);
     let mut moving = Harness::new(options());
     build(&mut moving);
     // The first frame draws the cascades whole, the second keeps their
@@ -264,7 +246,7 @@ fn time_redraws_only_the_swaying_caster_over_the_cascades_static_depth() {
         moving
             .renderer
             .set_animation_time(1.0 + 0.3 * f64::from(step));
-        last = moving.single(&view);
+        last = moving.render(&view).1;
         let report = moving.renderer.shadow_report();
         assert!(report.rendered_layers > 0, "step {step}: {report:?}");
         if step >= 2 {
@@ -277,7 +259,7 @@ fn time_redraws_only_the_swaying_caster_over_the_cascades_static_depth() {
     let mut whole = Harness::new(options());
     build(&mut whole);
     whole.renderer.set_animation_time(2.2);
-    let fresh = whole.single(&view);
+    let fresh = whole.render(&view).1;
     assert!(
         whole.renderer.shadow_report().rendered_casters
             > whole.renderer.shadow_report().rendered_layers
@@ -309,10 +291,10 @@ fn a_flutter_moves_vertices_by_their_colour_alpha() {
         }),
     }));
     harness.apply(ops);
-    let view = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let view = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
     let mut at = |time: f64| {
         harness.renderer.set_animation_time(time);
-        harness.single(&view)
+        harness.render(&view).1
     };
     let first = at(0.0);
     let later = at(0.25);

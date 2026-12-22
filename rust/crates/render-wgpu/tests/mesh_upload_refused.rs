@@ -7,22 +7,13 @@
 //! out of memory: wgpu raises a validation error there, not out of memory,
 //! and both are caught the same way.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::*;
-use render_wgpu::{Gpu, RendererOptions};
+use render_wgpu::RendererOptions;
+use support::*;
 
 const BUFFER_LIMIT: u64 = 1 << 20;
-
-/// One device for the binary, its buffers limited.
-fn limited() -> Gpu {
-    static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
-    GPU.get_or_init(|| {
-        Gpu::headless_with_binding_limit(BUFFER_LIMIT).expect("upload tests need a wgpu adapter")
-    })
-    .clone()
-}
 
 /// A metre-wide strip of `quads` quads along x: over 1 MiB of vertices at
 /// 30,000.
@@ -38,13 +29,13 @@ fn strip(quads: usize) -> MeshPayloadDescriptor {
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     let normals = [0.0, 0.0, 1.0].repeat(positions.len() / 3);
-    payload(positions, normals, indices)
+    plain_payload(positions, normals, indices)
 }
 
 #[test]
 fn a_mesh_too_large_for_the_device_is_refused_and_the_frame_draws() {
     let mut harness = Harness::on(
-        limited(),
+        limited_gpu(BUFFER_LIMIT),
         RendererOptions {
             default_world_lights: true,
             ..RendererOptions::default()
@@ -54,19 +45,19 @@ fn a_mesh_too_large_for_the_device_is_refused_and_the_frame_draws() {
     ops.push(instance(
         1,
         None,
-        "cube",
-        transform([0.0, 0.0, -3.0], 0.0, 1.0),
+        "mesh/cube",
+        transform([0.0, 0.0, -3.0], 0.0, [1.0; 3]),
     ));
     harness.apply(ops);
-    let eye = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
-    let alone = harness.single(&eye);
+    let eye = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let alone = harness.render(&eye).1;
 
     let mut ops = coloured_mesh("strip", strip(30_000), [0.9, 0.9, 0.9, 1.0]);
     ops.push(instance(
         2,
         None,
-        "strip",
-        transform([-1.5, -0.5, -4.0], 0.0, 1.0),
+        "mesh/strip",
+        transform([-1.5, -0.5, -4.0], 0.0, [1.0; 3]),
     ));
     let delta = harness
         .world
@@ -81,18 +72,18 @@ fn a_mesh_too_large_for_the_device_is_refused_and_the_frame_draws() {
         "{issue:?}"
     );
 
-    assert_eq!(harness.single(&eye), alone, "the refused strip drew");
+    assert_eq!(harness.render(&eye).1, alone, "the refused strip drew");
     assert_eq!(harness.gpu.lost(), None);
     // The device goes on taking meshes that fit.
     let mut ops = coloured_mesh("small", strip(100), [0.9, 0.9, 0.9, 1.0]);
     ops.push(instance(
         3,
         None,
-        "small",
-        transform([-1.5, -0.5, -4.0], 0.0, 1.0),
+        "mesh/small",
+        transform([-1.5, -0.5, -4.0], 0.0, [1.0; 3]),
     ));
     harness.apply(ops);
-    assert_ne!(harness.single(&eye), alone, "the strip that fits draws");
+    assert_ne!(harness.render(&eye).1, alone, "the strip that fits draws");
 }
 
 /// A raw RGBA8 texture of `width` by `height` (opaque white) with no
@@ -127,7 +118,7 @@ fn raw_texture(id: &str, width: u32, height: u32) -> RenderDiff {
 /// the uncaptured-error handler, which panics.
 #[test]
 fn a_texture_the_device_cannot_hold_is_refused_alone() {
-    let mut harness = Harness::on(limited(), RendererOptions::default());
+    let mut harness = Harness::on(limited_gpu(BUFFER_LIMIT), RendererOptions::default());
     let delta = harness
         .world
         .apply(RenderFrameDiff {
@@ -180,8 +171,7 @@ fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
 fn animated(harness: &mut Harness, name: &str, body: Vec<u8>) -> RenderDiff {
     harness
         .resources
-        .0
-        .insert(format!("animated-mesh-resource/{name}"), body);
+        .insert(&format!("animated-mesh-resource/{name}"), body);
     RenderDiff::DefineAnimatedMesh {
         asset: AnimatedMeshAsset {
             asset: format!("animated/{name}"),
@@ -210,7 +200,7 @@ fn animated(harness: &mut Harness, name: &str, body: Vec<u8>) -> RenderDiff {
 /// not.
 #[test]
 fn a_repaired_animated_mesh_is_reported_for_its_asset() {
-    let mut harness = Harness::on(limited(), RendererOptions::default());
+    let mut harness = Harness::on(limited_gpu(BUFFER_LIMIT), RendererOptions::default());
     let cyclic = glb(
         r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"children":[2]},{"children":[1]}]}"#,
         &[],

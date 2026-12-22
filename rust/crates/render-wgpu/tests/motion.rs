@@ -4,9 +4,8 @@
 //! The motion view encodes x and y as red and green, `0.5 + pixels / 32`,
 //! so these tests read the motion back from the picture.
 
-mod common;
+mod support;
 
-use common::*;
 use render_host_contracts::{
     RendererCameraInterpolation, RendererCameraMotion, RendererCompositionCamera,
 };
@@ -16,6 +15,7 @@ use render_presentation::{
     ParticleScalarKey, ParticleVisual, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
 };
 use render_wgpu::{FrameStats, OverlayShown, RendererOptions};
+use support::*;
 
 /// The motion view's range: `compose.wgsl` `MOTION_VIEW_RANGE`.
 const RANGE: f32 = 16.0;
@@ -95,20 +95,20 @@ fn cube_ahead(distance: f32) -> Vec<RenderDiff> {
     ops.push(instance(
         6,
         Some(5),
-        "cube",
-        transform([0.0, 0.0, -distance], 0.0, 1.0),
+        "mesh/cube",
+        transform([0.0, 0.0, -distance], 0.0, [1.0; 3]),
     ));
     ops
 }
 
 fn eye(yaw: f64) -> RendererCompositionCamera {
-    camera("eye", [0.0; 3], yaw, 0.0)
+    named_camera("eye", [0.0; 3], yaw, 0.0)
 }
 
 fn move_group(harness: &mut Harness, x: f32) {
     harness.apply(vec![RenderDiff::Update {
         handle: RenderHandle::new(5),
-        transform: Some(transform([x, 0.0, 0.0], 0.0, 1.0)),
+        transform: Some(transform([x, 0.0, 0.0], 0.0, [1.0; 3])),
         material: None,
         visible: None,
         metadata: None,
@@ -170,7 +170,7 @@ fn turned_sky(x: u32, y: u32, yaw: f32) -> [f32; 2] {
 fn the_open_sky_moves_with_a_turning_camera_and_holds_under_a_walk() {
     let mut harness = harness();
     harness.apply(cube_ahead(3.0));
-    let walker = |z: f64, yaw: f64, pitch: f64| camera("eye", [0.0, 0.0, z], yaw, pitch);
+    let walker = |z: f64, yaw: f64, pitch: f64| named_camera("eye", [0.0, 0.0, z], yaw, pitch);
     draw(&mut harness, &walker(0.0, 0.0, 0.0));
     // A walk toward the cube: the cube grows, the sky holds.
     let (_, walked) = draw(&mut harness, &walker(-0.3, 0.0, 0.0));
@@ -324,7 +324,7 @@ fn the_viewmodel_moves_with_the_camera() {
         parent: None,
         instance: StaticMeshInstanceDescriptor {
             asset: "mesh/cube".to_owned(),
-            transform: transform([0.0, -0.45, -1.2], 0.0, 0.3),
+            transform: transform([0.0, -0.45, -1.2], 0.0, [0.3; 3]),
             visible: true,
             material_overrides: Vec::new(),
             metadata: RenderMetadata::default(),
@@ -375,8 +375,8 @@ fn swaying_vegetation_moves_by_the_wind_between_frames() {
     ops.push(instance(
         6,
         None,
-        "post",
-        transform([0.0, -1.0, -3.0], 0.0, 1.0),
+        "mesh/post",
+        transform([0.0, -1.0, -3.0], 0.0, [1.0; 3]),
     ));
     ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
         wind: Some(WindDescriptor {
@@ -436,7 +436,7 @@ fn swaying_post(width: f32, height: f32, bend: f32, at: [f32; 3]) -> Vec<RenderD
         material.wind = Some(MaterialWindDescriptor { bend, flutter: 0.0 });
     }
     ops.extend(swaying);
-    ops.push(instance(6, None, "post", transform(at, 0.0, 1.0)));
+    ops.push(instance(6, None, "mesh/post", transform(at, 0.0, [1.0; 3])));
     ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
         wind: Some(WindDescriptor {
             direction: [1.0, 0.0],
@@ -476,7 +476,7 @@ fn a_moved_swaying_post_moves_from_where_the_wind_swayed_it() {
         let before = draw(harness, &view).1;
         harness.apply(vec![RenderDiff::Update {
             handle: RenderHandle::new(6),
-            transform: Some(transform(to, 0.0, 1.0)),
+            transform: Some(transform(to, 0.0, [1.0; 3])),
             material: None,
             visible: None,
             metadata: None,

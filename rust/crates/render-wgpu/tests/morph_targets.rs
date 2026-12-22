@@ -16,13 +16,6 @@ const CARD: u64 = 1;
 /// How far the `lift` target raises the card's top edge.
 const LIFT: f32 = 2.5;
 
-fn floats(values: &[f32]) -> Vec<u8> {
-    values
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect()
-}
-
 /// A metre-square card facing +z on a root joint, with two morph targets:
 /// `lift` raises its top edge by `LIFT`, `slide` moves it all 0.4 m along
 /// +x. The second mesh's single target is unnamed.

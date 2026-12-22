@@ -2,14 +2,14 @@
 //! relative to the camera, so two surfaces a few millimetres apart keep their
 //! order kilometres from the origin.
 
-mod common;
+mod support;
 
-use common::*;
 use render_host_contracts::{
     RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
 };
 use render_model::*;
 use render_wgpu::RendererOptions;
+use support::*;
 
 /// The scene stands this far below the origin, as an underground level might.
 const DEPTH_BELOW_ORIGIN: f32 = 2026.0;
@@ -32,12 +32,12 @@ fn disc(x: f32, radius: f32, segments: u32) -> MeshPayloadDescriptor {
     let indices = (1..count)
         .flat_map(|i| [0, i, i % (count - 1) + 1])
         .collect();
-    payload(positions, [-1.0, 0.0, 0.0].repeat(count as usize), indices)
+    plain_payload(positions, [-1.0, 0.0, 0.0].repeat(count as usize), indices)
 }
 
 /// A square in the plane x = `x`, facing -X, as two triangles.
 fn square(x: f32, half: f32) -> MeshPayloadDescriptor {
-    payload(
+    plain_payload(
         vec![
             x, -half, -half, x, half, -half, x, half, half, x, -half, half,
         ],
@@ -55,7 +55,12 @@ fn material(ops: &mut [RenderDiff], emission: [f32; 3]) {
 }
 
 fn placed(handle: u64, mesh: &str, translation: [f32; 3], scale: [f32; 3]) -> RenderDiff {
-    let mut op = instance(handle, None, mesh, transform(translation, 0.0, 1.0));
+    let mut op = instance(
+        handle,
+        None,
+        &format!("mesh/{mesh}"),
+        transform(translation, 0.0, [1.0; 3]),
+    );
     if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut op {
         instance.transform.scale = scale;
     }
@@ -98,26 +103,28 @@ fn an_emissive_disc_holds_over_a_wall_just_behind_it_far_from_the_origin() {
             [0.8, 8.0, 0.8],
         ));
         harness.apply(ops);
-        harness.single(&RendererCompositionCamera {
-            id: "eye".to_owned(),
-            pose: RendererCameraPose {
-                position: [
-                    CAMERA[0],
-                    CAMERA[1] - f64::from(DEPTH_BELOW_ORIGIN),
-                    CAMERA[2],
-                ],
-                pitch_degrees: 8.0,
-                yaw_degrees: 80.0,
-            },
-            basis: None,
-            projection: RendererCameraProjection::Perspective {
-                fov_y_degrees: 30.0,
-                near: 0.05,
-                far: 2400.0,
-            },
-            motion: None,
-            viewmodel_fov_y_degrees: 0.0,
-        })
+        harness
+            .render(&RendererCompositionCamera {
+                id: "eye".to_owned(),
+                pose: RendererCameraPose {
+                    position: [
+                        CAMERA[0],
+                        CAMERA[1] - f64::from(DEPTH_BELOW_ORIGIN),
+                        CAMERA[2],
+                    ],
+                    pitch_degrees: 8.0,
+                    yaw_degrees: 80.0,
+                },
+                basis: None,
+                projection: RendererCameraProjection::Perspective {
+                    fov_y_degrees: 30.0,
+                    near: 0.05,
+                    far: 2400.0,
+                },
+                motion: None,
+                viewmodel_fov_y_degrees: 0.0,
+            })
+            .1
     };
     let alone = render(false);
     let over_wall = render(true);

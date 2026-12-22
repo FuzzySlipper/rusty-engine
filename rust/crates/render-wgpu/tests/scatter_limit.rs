@@ -3,43 +3,16 @@
 //! entries), what does not fit is refused, drawn as nothing and counted
 //! (`ScatterSelectionReadout::over_limit`), and the frame still draws.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::*;
-use render_wgpu::{Gpu, RendererOptions};
+use render_wgpu::RendererOptions;
+use support::*;
 
 const POST: &str = "post";
 const BINDING_LIMIT: u64 = 1 << 20;
 /// Copy rows a binding of `BINDING_LIMIT` holds.
 const ROWS: usize = (BINDING_LIMIT / 64) as usize;
-
-/// One device for the binary, its bindings limited.
-fn limited() -> Gpu {
-    static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
-    GPU.get_or_init(|| {
-        Gpu::headless_with_binding_limit(BINDING_LIMIT).expect("scatter tests need a wgpu adapter")
-    })
-    .clone()
-}
-
-/// A post 0.3 m across and 1 m tall, standing on its origin.
-fn post() -> MeshPayloadDescriptor {
-    let mut payload = cube();
-    let MeshPayloadSource::Inline { positions, .. } = &mut payload.source else {
-        unreachable!()
-    };
-    for point in positions.as_chunks_mut::<3>().0 {
-        point[0] *= 0.3;
-        point[1] += 0.5;
-        point[2] *= 0.3;
-    }
-    payload.bounds = MeshBoundsDescriptor {
-        min: [-0.15, 0.0, -0.15],
-        max: [0.15, 1.0, 0.15],
-    };
-    payload
-}
 
 /// `count` posts on a grid before the camera.
 fn copies(count: usize) -> Vec<ScatterInstance> {
@@ -84,7 +57,7 @@ fn patch(handle: u64, copies: Vec<ScatterInstance>, lods: usize) -> RenderDiff {
 
 fn harness() -> Harness {
     let mut harness = Harness::on(
-        limited(),
+        limited_gpu(BINDING_LIMIT),
         RendererOptions {
             default_world_lights: true,
             ..RendererOptions::default()
@@ -99,7 +72,7 @@ fn harness() -> Harness {
 }
 
 fn readout(harness: &mut Harness) -> (render_wgpu::ScatterSelectionReadout, Vec<u8>) {
-    let eye = camera("eye", [0.0, 0.0, 0.0], 0.0, -20.0);
+    let eye = named_camera("eye", [0.0, 0.0, 0.0], 0.0, -20.0);
     let mut frame = Vec::new();
     for _ in 0..3 {
         harness.renderer.render_offscreen(&eye, &harness.target);

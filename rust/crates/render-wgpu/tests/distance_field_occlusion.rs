@@ -8,6 +8,8 @@
 //! `WGPU_BACKEND=vulkan` with llvmpipe.
 
 mod support;
+#[path = "support/voxels.rs"]
+mod voxels;
 
 use std::collections::BTreeMap;
 
@@ -18,6 +20,7 @@ use render_model::*;
 use render_projection::{VoxelProjectionInstance, VoxelRenderProjector};
 use render_wgpu::{AmbientOcclusionPath, RendererOptions};
 use support::*;
+use voxels::project;
 
 const CHUNK_CELLS: u32 = 8;
 
@@ -99,41 +102,8 @@ fn room_voxels() -> Vec<MaterialVoxel> {
     voxels
 }
 
-fn project(
-    projector: &mut VoxelRenderProjector,
-    scene: &VoxelCollisionScene,
-    materials: &BTreeMap<u16, RenderMaterialDescriptor>,
-) -> Vec<RenderDiff> {
-    projector
-        .project(
-            &[VoxelProjectionInstance {
-                instance_id: "room".to_owned(),
-                asset_id: "room".to_owned(),
-                transform: Transform::IDENTITY,
-                scene,
-            }],
-            materials,
-        )
-        .frame
-        .ops
-}
-
 fn view() -> render_host_contracts::RendererCompositionCamera {
     camera([3.5, 3.0, 4.5], 30.0, -25.0)
-}
-
-/// Per-pixel luminance differences `with - without`, in 8-bit units.
-fn differences(without: &[u8], with: &[u8]) -> Vec<i32> {
-    without
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(with.as_chunks::<4>().0)
-        .map(|(a, b)| {
-            let luminance = |p: &[u8; 4]| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2]);
-            (luminance(b) - luminance(a)) / 3
-        })
-        .collect()
 }
 
 fn render_with(harness: &mut Harness, mode: AmbientOcclusionMode) -> Vec<u8> {

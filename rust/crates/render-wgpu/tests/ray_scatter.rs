@@ -3,11 +3,11 @@
 //! the GPU, leaning in the wind as the world pass leans them; copies beyond
 //! the reach are not, until the reach takes them in.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::*;
-use render_wgpu::{Gpu, ProbeHit, ProbeRay, RaySceneReadout, Renderer, RendererOptions};
+use render_wgpu::{Gpu, ProbeHit, ProbeRay, RendererOptions};
+use support::*;
 
 const POST: &str = "post";
 const PATCH: u64 = 10;
@@ -21,24 +21,6 @@ const STRENGTH: f32 = 0.5;
 const BEND: f32 = 1.0;
 /// The fixture camera's focal length in pixels: 90 / tan(30°).
 const FOCAL_PIXELS: f32 = 155.884_57;
-
-/// A post standing on its origin, 0.3 m across and 1 m tall.
-fn post() -> MeshPayloadDescriptor {
-    let mut payload = cube();
-    let MeshPayloadSource::Inline { positions, .. } = &mut payload.source else {
-        unreachable!()
-    };
-    for point in positions.as_chunks_mut::<3>().0 {
-        point[0] *= 0.3;
-        point[1] += 0.5;
-        point[2] *= 0.3;
-    }
-    payload.bounds = MeshBoundsDescriptor {
-        min: [-0.15, 0.0, -0.15],
-        max: [0.15, 1.0, 0.15],
-    };
-    payload
-}
 
 fn copy(x: f32, z: f32) -> ScatterInstance {
     ScatterInstance {
@@ -91,14 +73,7 @@ fn scene_in(harness: &mut Harness, strength: Option<f32>, bend: f32) {
 
 fn frame(harness: &mut Harness) {
     harness.renderer.set_animation_time(3.0);
-    harness.single(&camera("eye", [0.0, 0.5, 0.0], 0.0, 0.0));
-}
-
-fn readout(renderer: &Renderer) -> RaySceneReadout {
-    renderer
-        .gpu_readout()
-        .ray_scene
-        .expect("the ray scene is asked for")
+    harness.render(&named_camera("eye", [0.0, 0.5, 0.0], 0.0, 0.0));
 }
 
 /// A ray along -z at height `y` and across offset `x`, from the eye's side
@@ -132,7 +107,7 @@ fn copies_within_the_reach_lean_in_the_wind_and_the_reach_takes_in_more() {
     for _ in 0..3 {
         frame(&mut harness);
     }
-    let near = readout(&harness.renderer);
+    let near = ray_scene_readout(&harness.renderer);
     assert!(near.refused.is_none(), "{near:?}");
     assert_eq!(near.reach, 100.0, "the default reach");
     assert_eq!(near.copies_in_reach, NEAR.len() as u32, "{near:?}");
@@ -156,7 +131,9 @@ fn copies_within_the_reach_lean_in_the_wind_and_the_reach_takes_in_more() {
     assert_eq!(hits[1], None, "where the post stood");
     // The world pass draws it there: level with the eye at 0.9 m, the middle
     // row shows the post around x 0.45 at its face's depth, not around 0.
-    let picture = harness.single(&camera("level", [0.0, 0.9, 0.0], 0.0, 0.0));
+    let picture = harness
+        .render(&named_camera("level", [0.0, 0.9, 0.0], 0.0, 0.0))
+        .1;
     let column = |x: f32| (WIDTH as f32 / 2.0 + FOCAL_PIXELS * x / face).round() as u32;
     let lit = |x: f32| {
         pixel(&picture, WIDTH, column(x), HEIGHT / 2)[..3]
@@ -173,7 +150,7 @@ fn copies_within_the_reach_lean_in_the_wind_and_the_reach_takes_in_more() {
     for _ in 0..3 {
         frame(&mut harness);
     }
-    let far = readout(&harness.renderer);
+    let far = ray_scene_readout(&harness.renderer);
     assert_eq!(far.reach, 500.0);
     assert_eq!(far.copies_in_reach, NEAR.len() as u32 + 1, "{far:?}");
     let hits = harness
@@ -206,7 +183,7 @@ fn a_lean_past_f32_leaves_the_copies_standing() {
     for _ in 0..3 {
         frame(&mut harness);
     }
-    let readout = readout(&harness.renderer);
+    let readout = ray_scene_readout(&harness.renderer);
     assert_eq!(readout.copy_instances, NEAR.len() as u32, "{readout:?}");
     let hits = harness.renderer.trace_rays(&[along(NEAR[1], 0.9, 0.0)]);
     let face = -(ROW_Z + 0.15);

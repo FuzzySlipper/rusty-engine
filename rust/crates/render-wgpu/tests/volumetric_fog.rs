@@ -108,33 +108,6 @@ fn look(harness: &mut Harness) -> Vec<u8> {
     harness.render(&camera([0.0, 1.7, 0.0], 0.0, -4.0)).1
 }
 
-/// Writes `rgba` under `RUSTY_FOG_TEST_IMAGES` when it is set, to look at.
-fn keep(name: &str, rgba: &[u8]) {
-    if let Some(directory) = std::env::var_os("RUSTY_FOG_TEST_IMAGES") {
-        let png = render_wgpu::encode_png(WIDTH, HEIGHT, rgba).expect("png");
-        std::fs::write(
-            std::path::Path::new(&directory).join(format!("{name}.png")),
-            png,
-        )
-        .expect("write");
-    }
-}
-
-fn luminance(rgba: &[u8], rows: std::ops::Range<u32>, columns: std::ops::Range<u32>) -> f64 {
-    let mut total = 0.0;
-    let mut count = 0.0;
-    for y in rows {
-        for x in columns.clone() {
-            let at = ((y * WIDTH + x) * 4) as usize;
-            total += 0.2126 * f64::from(rgba[at])
-                + 0.7152 * f64::from(rgba[at + 1])
-                + 0.0722 * f64::from(rgba[at + 2]);
-            count += 1.0;
-        }
-    }
-    total / count
-}
-
 #[test]
 fn off_or_with_nothing_to_light_draws_exactly_as_without_it() {
     let mut plain = scene(VolumetricFogQuality::Off);
@@ -381,18 +354,6 @@ fn volumetric_fog_replaces_the_analytic_fog_as_far_as_it_reaches() {
         red(&both, &far),
         red(&volumetric_only, &far)
     );
-}
-
-/// The mean absolute difference of two images, per channel.
-fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
-    let total: u64 = a
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<4>().0)
-        .map(|(a, b)| (0..3).map(|c| u64::from(a[c].abs_diff(b[c]))).sum::<u64>())
-        .sum();
-    total as f64 / (a.len() / 4 * 3) as f64
 }
 
 /// From `position`, toward the low sun (yaw 0 faces -Z), slightly down.

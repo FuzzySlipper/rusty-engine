@@ -8,28 +8,12 @@
 mod support;
 
 use render_model::*;
-use render_wgpu::{Gpu, RendererOptions};
+use render_wgpu::RendererOptions;
 use serde_json::json;
 use support::*;
 
 const BUFFER_LIMIT: u64 = 1 << 20;
 const QUADS: usize = 7_500;
-
-/// One device for the binary, its buffers limited.
-fn limited() -> Gpu {
-    static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
-    GPU.get_or_init(|| {
-        Gpu::headless_with_binding_limit(BUFFER_LIMIT).expect("upload tests need a wgpu adapter")
-    })
-    .clone()
-}
-
-fn floats(values: &[f32]) -> Vec<u8> {
-    values
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect()
-}
 
 /// A metre-wide strip of `QUADS` quads facing +z, every vertex skinned
 /// wholly to one root joint, with a still clip.
@@ -136,7 +120,7 @@ fn strip(harness: &mut Harness) -> AnimatedMeshAsset {
 #[test]
 fn a_skinned_mesh_too_large_for_the_device_is_refused_and_the_frame_draws() {
     let mut harness = Harness::on(
-        limited(),
+        limited_gpu(BUFFER_LIMIT),
         RendererOptions {
             default_world_lights: true,
             ..RendererOptions::default()

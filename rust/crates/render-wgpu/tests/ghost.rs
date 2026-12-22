@@ -11,8 +11,6 @@ use support::*;
 const SOURCE: u64 = 50;
 const PLATE: GhostPlateHandle = GhostPlateHandle::new(7);
 const PLATE_CENTER: [f32; 3] = [0.0, 1.0, -4.0];
-const NO_ENTITIES: &dyn Fn(u64) -> Option<[f32; 3]> = &|_| None;
-
 /// An asymmetric source far from the plate, hidden as CraftSurvive publishes
 /// its ghost source: a tall red box on its left, a short blue box on its
 /// right.

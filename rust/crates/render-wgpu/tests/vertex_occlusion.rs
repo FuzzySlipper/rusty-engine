@@ -1,11 +1,11 @@
 //! Baked vertex occlusion (#9506) composes with an occlusion or ORM map: a
 //! neutral map keeps the vertex darkening, a darker map darkens further.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::*;
 use render_wgpu::RendererOptions;
+use support::*;
 
 /// A card facing the camera whose vertex colours carry `occlusion` in alpha,
 /// flagged as vertex occlusion.
@@ -14,7 +14,7 @@ fn card(occlusion: f32) -> MeshPayloadDescriptor {
         -1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0,
     ];
     let normals = [0.0, 0.0, 1.0].repeat(4);
-    let mut payload = payload(positions, normals, vec![0, 1, 2, 0, 2, 3]);
+    let mut payload = plain_payload(positions, normals, vec![0, 1, 2, 0, 2, 3]);
     let MeshPayloadSource::Inline { colors, uvs, .. } = &mut payload.source else {
         unreachable!()
     };
@@ -60,7 +60,7 @@ fn brightness(occlusion: f32, map: Option<([u8; 3], bool)>) -> f64 {
         },
     ];
     if let Some((texel, _)) = map {
-        let (define, _) = harness.resources.texture(
+        let (define, _) = harness.resources.define_texture(
             "texture/occlusion",
             2,
             2,
@@ -92,7 +92,7 @@ fn brightness(occlusion: f32, map: Option<([u8; 3], bool)>) -> f64 {
         handle: RenderHandle::new(1),
         parent: None,
         node: RenderNode {
-            transform: transform([0.0, 0.0, -3.0], 0.0, 1.0),
+            transform: transform([0.0, 0.0, -3.0], 0.0, [1.0; 3]),
             ..RenderNode::new(Geometry::Cube)
         },
     });
@@ -101,7 +101,9 @@ fn brightness(occlusion: f32, map: Option<([u8; 3], bool)>) -> f64 {
         payload: chunk,
     });
     harness.apply(ops);
-    let frame = harness.single(&camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0));
+    let frame = harness
+        .render(&named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0))
+        .1;
     let (x0, x1, y0, y1) = (WIDTH * 2 / 5, WIDTH * 3 / 5, HEIGHT * 2 / 5, HEIGHT * 3 / 5);
     let mut sum = 0.0;
     for y in y0..y1 {

@@ -18,11 +18,6 @@ fn unlit_world() -> Harness {
     })
 }
 
-fn pixel(rgba: &[u8], (x, y): (u32, u32)) -> [i32; 3] {
-    let at = ((y * WIDTH + x) * 4) as usize;
-    [rgba[at], rgba[at + 1], rgba[at + 2]].map(i32::from)
-}
-
 fn srgb(linear: f32) -> i32 {
     let encoded = if linear <= 0.003_130_8 {
         linear * 12.92
@@ -81,7 +76,7 @@ fn a_clear_colour_lights_the_world_as_a_uniform_sky_and_off_changes_nothing() {
         )]);
         slab(&mut harness, [albedo, albedo, albedo, 1.0], 0.9, 0.0);
         harness.apply(vec![sky_light(intensity)]);
-        pixel(&harness.render(&over_the_floor()).1, FLOOR)
+        rgb(&harness.render(&over_the_floor()).1, FLOOR)
     };
     // Unlit without it.
     assert_eq!(render(0.0), [0, 0, 0]);
@@ -153,7 +148,7 @@ fn a_panorama_lights_the_floor_from_the_sky_and_a_mirror_reflects_it() {
         panorama(&mut harness);
         slab(&mut harness, [0.8, 0.8, 0.8, 1.0], roughness, metalness);
         harness.apply(vec![sky_light(1.0)]);
-        pixel(&harness.render(&over_the_floor()).1, FLOOR)
+        rgb(&harness.render(&over_the_floor()).1, FLOOR)
     };
     // A rough floor takes its light from the red sky above, not the blue
     // ground below it.
@@ -194,16 +189,16 @@ fn a_blend_reaches_the_light_over_a_few_frames() {
     slab(&mut harness, [0.8, 0.8, 0.8, 1.0], 0.9, 0.0);
     harness.apply(vec![sky_light(1.0)]);
     // The first build is in its first frame.
-    let [r, _, b] = pixel(&harness.render(&over_the_floor()).1, FLOOR);
+    let [r, _, b] = rgb(&harness.render(&over_the_floor()).1, FLOOR);
     assert!(r > b + 40, "{r} {b}");
     // A new blend is built over the next frames while the last light holds.
     harness.apply(vec![blend(1.0)]);
-    let [r, _, b] = pixel(&harness.render(&over_the_floor()).1, FLOOR);
+    let [r, _, b] = rgb(&harness.render(&over_the_floor()).1, FLOOR);
     assert!(r > b + 40, "still the last light: {r} {b}");
     for _ in 0..4 {
         harness.render(&over_the_floor());
     }
-    let [r, _, b] = pixel(&harness.render(&over_the_floor()).1, FLOOR);
+    let [r, _, b] = rgb(&harness.render(&over_the_floor()).1, FLOOR);
     assert!(b > r + 40, "the new light: {r} {b}");
 }
 
@@ -253,7 +248,7 @@ fn an_ambient_lights_sky_layer_shades_the_sky_light_under_a_roof() {
             ]);
         }
         harness.apply(vec![sky_light(1.0)]);
-        pixel(&harness.render(&over_the_floor()).1, FLOOR)[1]
+        rgb(&harness.render(&over_the_floor()).1, FLOOR)[1]
     };
     let open = render(false);
     let roofed = render(true);
@@ -302,8 +297,8 @@ fn a_mirror_reflects_the_part_of_the_sky_it_faces() {
         slab(&mut harness, [0.8, 0.8, 0.8, 1.0], 0.0, 1.0);
         harness.apply(vec![sky_light(1.0)]);
         let pixels = harness.render(&camera([0.0, 1.0, 0.0], yaw, -20.0)).1;
-        let floor = pixel(&pixels, FLOOR);
-        let sky = pixel(&pixels, (WIDTH / 2, HEIGHT / 8));
+        let floor = rgb(&pixels, FLOOR);
+        let sky = rgb(&pixels, (WIDTH / 2, HEIGHT / 8));
         assert_eq!(nearest(sky), quarter, "yaw {yaw}: sky {sky:?}");
         assert_eq!(nearest(floor), quarter, "yaw {yaw}: floor {floor:?}");
     }
@@ -412,13 +407,13 @@ fn metal_and_rough_spheres_take_the_fixture_skys_light_by_day_and_night() {
     // The spheres' centres (about 70 pixels either side of the middle).
     let metal = (WIDTH / 2 - 70, HEIGHT / 2);
     let rough = (WIDTH / 2 + 70, HEIGHT / 2);
-    let brightness = |image: &[u8], at| pixel(image, at).iter().sum::<i32>();
+    let brightness = |image: &[u8], at| rgb(image, at).iter().sum::<i32>();
     for at in [metal, rough] {
         assert!(
             brightness(&day, at) > brightness(&night, at) + 60,
             "day {:?} night {:?}",
-            pixel(&day, at),
-            pixel(&night, at)
+            rgb(&day, at),
+            rgb(&night, at)
         );
     }
     // The mirror shows the sky's detail; the rough sphere smooths it: down
@@ -591,7 +586,7 @@ fn changed_in(a: &[u8], b: &[u8], rows: std::ops::Range<u32>) -> f64 {
     let (mut pixels, mut changed) = (0, 0);
     for y in rows {
         for x in WIDTH / 8..WIDTH * 7 / 8 {
-            let (p, q) = (pixel(a, (x, y)), pixel(b, (x, y)));
+            let (p, q) = (rgb(a, (x, y)), rgb(b, (x, y)));
             let difference: i32 = (0..3).map(|c| (p[c] - q[c]).abs()).sum();
             pixels += 1;
             changed += usize::from(difference > 24);
@@ -675,7 +670,7 @@ fn a_storm_overhead_darkens_the_sky_light_on_the_ground() {
                 },
             )]);
         }
-        pixel(&settle(&mut harness, &over_the_floor()), FLOOR)
+        rgb(&settle(&mut harness, &over_the_floor()), FLOOR)
     };
     let clear = render(false);
     let storm = render(true);
@@ -750,7 +745,7 @@ fn floor_under_a_sun(color: f32) -> [i32; 3] {
     slab(&mut harness, [0.8, 0.8, 0.8, 1.0], 1.0, 0.0);
     harness.apply(backdrop_range());
     harness.apply(vec![sky_light(1.0)]);
-    pixel(&settle(&mut harness, &over_the_floor()), FLOOR)
+    rgb(&settle(&mut harness, &over_the_floor()), FLOOR)
 }
 
 #[test]

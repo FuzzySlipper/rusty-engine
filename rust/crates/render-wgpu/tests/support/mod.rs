@@ -1,7 +1,7 @@
-//! Harness for the scene family fixtures (`tests/scene.rs`): scenes applied
-//! through `PresentationWorld`, rendered offscreen and compared with
-//! reference PNGs in `tests/screenshots/`, with the same tolerance and
-//! blessing as `tests/screenshots.rs`.
+//! The render tests' one harness: scenes applied through `PresentationWorld`
+//! as the runtime applies them, rendered offscreen, and compared with
+//! reference PNGs in `tests/screenshots/` at the tolerance
+//! `tests/screenshots.rs` documents.
 
 #![allow(dead_code, reason = "each test binary uses a subset")]
 
@@ -33,8 +33,8 @@ use render_wgpu::{
 
 pub const WIDTH: u32 = 320;
 pub const HEIGHT: u32 = 180;
-const CHANNEL_TOLERANCE: u8 = 12;
-const DIFFERING_PIXEL_FRACTION: f64 = 0.002;
+pub const CHANNEL_TOLERANCE: u8 = 12;
+pub const DIFFERING_PIXEL_FRACTION: f64 = 0.002;
 
 /// A GLB opened as the runtime opens product content, under an identity no
 /// other has.
@@ -46,6 +46,12 @@ pub fn open_glb(bytes: &[u8]) -> AnimatedMeshAsset {
     opened
         .mesh
         .unwrap_or_else(|| panic!("the GLB opens: {:?}", opened.diagnostics))
+}
+
+/// A file of the repository's `fixtures/`.
+pub fn fixture(path: &str) -> Vec<u8> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
+    std::fs::read(root.join(path)).unwrap_or_else(|error| panic!("read {path}: {error}"))
 }
 
 #[derive(Default)]
@@ -79,15 +85,37 @@ impl Resources {
         rgba: &[u8],
         wrap: TextureWrap,
     ) -> TextureDescriptor {
+        self.admit_texture(id, [width, height], rgba, TextureFilter::Nearest, wrap)
+    }
+
+    /// The same, clamped and read with `filter`: the op defining it and its
+    /// identity.
+    pub fn define_texture(
+        &mut self,
+        id: &str,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        filter: TextureFilter,
+    ) -> (RenderDiff, String) {
+        let texture = self.admit_texture(id, [width, height], rgba, filter, TextureWrap::Clamp);
+        let payload = texture.payload.as_ref().expect("resource payload");
+        let identity = payload.identity.clone();
+        (RenderDiff::DefineTexture { texture }, identity)
+    }
+
+    fn admit_texture(
+        &mut self,
+        id: &str,
+        [width, height]: [u32; 2],
+        rgba: &[u8],
+        filter: TextureFilter,
+        wrap: TextureWrap,
+    ) -> TextureDescriptor {
         let png = encode_png(width, height, rgba).expect("encode fixture texture");
-        let texture = TextureDescriptor::admit_png_rgba8_resource(
-            id.to_owned(),
-            &png,
-            TextureFilter::Nearest,
-            wrap,
-            1,
-        )
-        .expect("admit fixture texture");
+        let texture =
+            TextureDescriptor::admit_png_rgba8_resource(id.to_owned(), &png, filter, wrap, 1)
+                .expect("admit fixture texture");
         if let Some(TexturePayloadSource::Resource { resource }) =
             texture.payload.as_ref().map(|payload| &payload.source)
         {
@@ -115,12 +143,20 @@ pub struct Harness {
     pub completions: Vec<Completion>,
 }
 
-/// One device per test binary, as `common::gpu` does: the Vulkan loader can
-/// crash when test threads create devices at the same time (seen on RADV in
-/// the animated fixtures).
+/// One device per test binary, as the runtime makes one. The Vulkan loader
+/// crashes in `vkSetDebugUtilsObjectNameEXT` when test threads create devices
+/// at the same time (seen on RADV).
 pub fn gpu() -> Gpu {
     static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
     GPU.get_or_init(|| Gpu::headless().expect("screenshot tests need a wgpu adapter"))
+        .clone()
+}
+
+/// `gpu` for a binary that tests refusals: its one device, no buffer or
+/// binding over `bytes`.
+pub fn limited_gpu(bytes: u64) -> Gpu {
+    static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| Gpu::headless_with_binding_limit(bytes).expect("a limited wgpu device"))
         .clone()
 }
 
@@ -251,6 +287,12 @@ impl Harness {
         (stats, self.target.read_rgba(&self.gpu))
     }
 
+    /// The committed view composition drawn at `time`.
+    pub fn composition(&mut self, time: f64) -> (FrameStats, Vec<u8>) {
+        let stats = self.renderer.render_view_composition(&self.target, time);
+        (stats, self.target.read_rgba(&self.gpu))
+    }
+
     /// What a new renderer with the same options, given the retained world
     /// whole, draws on the same target: what the changes applied one by one
     /// must draw too.
@@ -277,13 +319,52 @@ pub fn decoded(resources: &Resources, asset: &AnimatedMeshAsset) -> Option<Arc<P
         .map(Arc::new)
 }
 
+/// Admit a fixture GLB as the runtime does and hold its resource.
+pub fn admit(harness: &mut Harness, path: &str) -> AnimatedMeshAsset {
+    let bytes = fixture(path);
+    let imported = open_glb(&bytes);
+    // The runtime serves the admitted bytes under their content identity.
+    let hash = imported.identity.clone().expect("identity");
+    harness.resources.insert(
+        &format!(
+            "animated-mesh-resource/{}",
+            hash.trim_start_matches("sha256:")
+        ),
+        bytes,
+    );
+    imported
+}
+
+/// No scene entity stands anywhere.
+pub const NO_ENTITIES: &dyn Fn(u64) -> Option<[f32; 3]> = &|_| None;
+
 pub fn camera(
     position: [f64; 3],
     yaw_degrees: f64,
     pitch_degrees: f64,
 ) -> RendererCompositionCamera {
+    camera_from("fixture-camera", 0.1, position, yaw_degrees, pitch_degrees)
+}
+
+/// A camera a composition's views name, seeing from 5 cm on.
+pub fn named_camera(
+    id: &str,
+    position: [f64; 3],
+    yaw_degrees: f64,
+    pitch_degrees: f64,
+) -> RendererCompositionCamera {
+    camera_from(id, 0.05, position, yaw_degrees, pitch_degrees)
+}
+
+fn camera_from(
+    id: &str,
+    near: f64,
+    position: [f64; 3],
+    yaw_degrees: f64,
+    pitch_degrees: f64,
+) -> RendererCompositionCamera {
     RendererCompositionCamera {
-        id: "fixture-camera".to_owned(),
+        id: id.to_owned(),
         pose: RendererCameraPose {
             position,
             pitch_degrees,
@@ -292,7 +373,7 @@ pub fn camera(
         basis: None,
         projection: RendererCameraProjection::Perspective {
             fov_y_degrees: 60.0,
-            near: 0.1,
+            near,
             far: 100.0,
         },
         motion: None,
@@ -322,6 +403,43 @@ pub fn composition_of(camera: RendererCompositionCamera) -> RendererViewComposit
     }
 }
 
+pub fn viewport(x: f64, y: f64, width: f64, height: f64) -> RendererViewport {
+    RendererViewport {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+pub fn primary_view(
+    id: &str,
+    camera: &str,
+    area: RendererViewport,
+    order: u64,
+) -> RendererCompositionView {
+    RendererCompositionView {
+        id: id.to_owned(),
+        camera_id: camera.to_owned(),
+        target: RendererViewTarget::Primary,
+        viewport: area,
+        order,
+        viewport_anchor: None,
+    }
+}
+
+pub fn composition(
+    cameras: Vec<RendererCompositionCamera>,
+    views: Vec<RendererCompositionView>,
+) -> RendererViewComposition {
+    RendererViewComposition {
+        cameras,
+        targets: Vec::new(),
+        views,
+        presentations: Vec::new(),
+    }
+}
+
 pub fn transform(translation: [f32; 3], yaw_degrees: f32, scale: [f32; 3]) -> Transform {
     let half = yaw_degrees.to_radians() * 0.5;
     Transform {
@@ -337,6 +455,26 @@ pub fn payload(
     positions: Vec<f32>,
     normals: Vec<f32>,
     uvs: Vec<f32>,
+    indices: Vec<u32>,
+    groups: &[(u16, u32)],
+) -> MeshPayloadDescriptor {
+    inline_payload(positions, normals, Some(uvs), indices, groups)
+}
+
+/// An inline, single-group triangle mesh with position and normal alone.
+pub fn plain_payload(
+    positions: Vec<f32>,
+    normals: Vec<f32>,
+    indices: Vec<u32>,
+) -> MeshPayloadDescriptor {
+    let groups = [(0, indices.len() as u32)];
+    inline_payload(positions, normals, None, indices, &groups)
+}
+
+fn inline_payload(
+    positions: Vec<f32>,
+    normals: Vec<f32>,
+    uvs: Option<Vec<f32>>,
     indices: Vec<u32>,
     groups: &[(u16, u32)],
 ) -> MeshPayloadDescriptor {
@@ -360,6 +498,18 @@ pub fn payload(
             group
         })
         .collect();
+    let attribute = |name, components| MeshAttribute {
+        name,
+        components,
+        kind: MeshAttributeKind::F32,
+    };
+    let mut attributes = vec![
+        attribute(MeshAttributeName::Position, 3),
+        attribute(MeshAttributeName::Normal, 3),
+    ];
+    if uvs.is_some() {
+        attributes.push(attribute(MeshAttributeName::Uv, 2));
+    }
     MeshPayloadDescriptor {
         texture_space: None,
         distance_field: None,
@@ -367,25 +517,14 @@ pub fn payload(
             vertex_count: (positions.len() / 3) as u32,
             index_count: indices.len() as u32,
             index_width: MeshIndexWidth::U32,
-            attributes: [
-                MeshAttributeName::Position,
-                MeshAttributeName::Normal,
-                MeshAttributeName::Uv,
-            ]
-            .into_iter()
-            .map(|name| MeshAttribute {
-                components: if name == MeshAttributeName::Uv { 2 } else { 3 },
-                name,
-                kind: MeshAttributeKind::F32,
-            })
-            .collect(),
+            attributes,
         },
         groups,
         bounds: MeshBoundsDescriptor { min, max },
         source: MeshPayloadSource::Inline {
             positions: positions.into(),
             normals: normals.into(),
-            uvs: Some(uvs.into()),
+            uvs: uvs.map(Into::into),
             colors: None,
             indices: indices.into(),
         },
@@ -444,6 +583,44 @@ pub fn box_mesh(
     payload(positions, normals, uvs, indices, &groups)
 }
 
+/// A unit box centred on the origin with per-face normals and no uv.
+pub fn cube() -> MeshPayloadDescriptor {
+    let mut cube = box_mesh([-0.5; 3], [0.5; 3], |_| 0);
+    cube.layout.attributes.pop();
+    if let MeshPayloadSource::Inline { uvs, .. } = &mut cube.source {
+        *uvs = None;
+    }
+    cube
+}
+
+/// A floor plane of side `size` at y = 0, without uv.
+pub fn floor(size: f32) -> MeshPayloadDescriptor {
+    let h = size * 0.5;
+    plain_payload(
+        vec![-h, 0.0, h, h, 0.0, h, h, 0.0, -h, -h, 0.0, -h],
+        [0.0, 1.0, 0.0].repeat(4),
+        vec![0, 1, 2, 0, 2, 3],
+    )
+}
+
+/// A post standing on its origin, 0.3 m across and 1 m tall.
+pub fn post() -> MeshPayloadDescriptor {
+    let mut payload = cube();
+    let MeshPayloadSource::Inline { positions, .. } = &mut payload.source else {
+        unreachable!()
+    };
+    for point in positions.as_chunks_mut::<3>().0 {
+        point[0] *= 0.3;
+        point[1] += 0.5;
+        point[2] *= 0.3;
+    }
+    payload.bounds = MeshBoundsDescriptor {
+        min: [-0.15, 0.0, -0.15],
+        max: [0.15, 1.0, 0.15],
+    };
+    payload
+}
+
 pub fn material(id: &str, color: [f32; 4], texture: Option<&str>) -> RenderMaterialDescriptor {
     RenderMaterialDescriptor {
         color,
@@ -468,6 +645,25 @@ pub fn static_mesh(asset: &str, payload: MeshPayloadDescriptor, material: &str) 
     }
 }
 
+/// A lit `material/{name}` and the static mesh `mesh/{name}` drawing
+/// `payload` with it.
+pub fn coloured_mesh(
+    name: &str,
+    payload: MeshPayloadDescriptor,
+    color: [f32; 4],
+) -> Vec<RenderDiff> {
+    let id = format!("material/{name}");
+    vec![
+        RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                roughness: 0.8,
+                ..material(&id, color, None)
+            },
+        },
+        static_mesh(&format!("mesh/{name}"), payload, &id),
+    ]
+}
+
 pub fn instance(handle: u64, parent: Option<u64>, asset: &str, transform: Transform) -> RenderDiff {
     RenderDiff::CreateStaticMeshInstance {
         handle: RenderHandle::new(handle),
@@ -482,6 +678,102 @@ pub fn instance(handle: u64, parent: Option<u64>, asset: &str, transform: Transf
             shadow_casting: Default::default(),
         },
     }
+}
+
+pub fn animated(
+    handle: u64,
+    parent: Option<u64>,
+    asset: &AnimatedMeshAsset,
+    transform: Transform,
+) -> RenderDiff {
+    RenderDiff::CreateAnimatedMeshInstance {
+        handle: RenderHandle::new(handle),
+        parent: parent.map(RenderHandle::new),
+        instance: AnimatedMeshInstanceDescriptor {
+            splat: Default::default(),
+            splat_groups: Vec::new(),
+            splat_color_set: 0,
+            instance_parameter: [0.0; 4],
+            inspection: AnimatedMeshInspection::default(),
+            asset: asset.asset.clone(),
+            transform,
+            visible: true,
+            material_overrides: Vec::new(),
+            metadata: RenderMetadata {
+                source_entity: Some(handle),
+                ..RenderMetadata::default()
+            },
+            layer: RenderLayer::Scene,
+            shadow_casting: Default::default(),
+        },
+    }
+}
+
+/// `clip` held at `normalized_time` of its length.
+pub fn sample(clip: &str, normalized_time: f32) -> AnimatedMeshPlaybackCommand {
+    AnimatedMeshPlaybackCommand::Sample {
+        clip: clip.to_owned(),
+        normalized_time,
+    }
+}
+
+/// A white directional light, node 77.
+pub fn directional(direction: [f32; 3], shadow: bool) -> RenderDiff {
+    RenderDiff::CreateLight {
+        handle: RenderHandle::new(77),
+        parent: None,
+        light: LightDescriptor::Directional {
+            color: [1.0; 3],
+            intensity: 3.0,
+            enabled: true,
+            direction,
+            range: None,
+            shadow_intent: if shadow {
+                LightShadowIntent::Requested
+            } else {
+                LightShadowIntent::Disabled
+            },
+            shadow: Default::default(),
+        },
+    }
+}
+
+/// A floor and three coloured boxes around (0, 0, -4).
+pub fn room() -> Vec<RenderDiff> {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+        color: [0.02, 0.03, 0.06, 1.0],
+    })];
+    ops.extend(coloured_mesh("floor", floor(10.0), [0.45, 0.45, 0.5, 1.0]));
+    ops.extend(coloured_mesh("red", cube(), [0.85, 0.12, 0.1, 1.0]));
+    ops.extend(coloured_mesh("green", cube(), [0.15, 0.75, 0.2, 1.0]));
+    ops.extend(coloured_mesh("blue", cube(), [0.15, 0.3, 0.9, 1.0]));
+    ops.extend([
+        instance(
+            1,
+            None,
+            "mesh/floor",
+            transform([0.0, -0.5, -4.0], 0.0, [1.0; 3]),
+        ),
+        instance(
+            10,
+            None,
+            "mesh/red",
+            transform([-1.3, 0.0, -4.0], 30.0, [1.0; 3]),
+        ),
+        instance(
+            11,
+            None,
+            "mesh/green",
+            transform([0.0, 0.25, -5.2], 0.0, [1.5; 3]),
+        ),
+        instance(
+            12,
+            None,
+            "mesh/blue",
+            transform([1.3, 0.0, -3.6], -20.0, [1.0; 3]),
+        ),
+    ]);
+    ops
 }
 
 pub fn group(handle: u64, parent: Option<u64>, transform: Transform) -> RenderDiff {
@@ -506,11 +798,18 @@ pub fn checker(size: u32, a: [u8; 4], b: [u8; 4]) -> Vec<u8> {
         .collect()
 }
 
-/// Compare with the reference, or write it when blessing.
+/// Compare a frame of the harness's target with the reference, or write it
+/// when blessing.
 pub fn assert_screenshot(name: &str, rgba: &[u8]) {
+    assert_screenshot_within(name, WIDTH, HEIGHT, rgba, DIFFERING_PIXEL_FRACTION);
+}
+
+/// The same for a `width` by `height` frame, at most `limit` of whose pixels
+/// may differ.
+pub fn assert_screenshot_within(name: &str, width: u32, height: u32, rgba: &[u8], limit: f64) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let reference = root.join("tests/screenshots").join(format!("{name}.png"));
-    let encoded = encode_png(WIDTH, HEIGHT, rgba).expect("encode screenshot");
+    let encoded = encode_png(width, height, rgba).expect("encode screenshot");
     if std::env::var_os("RENDER_WGPU_BLESS").is_some() {
         std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
         std::fs::write(&reference, encoded).unwrap();
@@ -522,30 +821,170 @@ pub fn assert_screenshot(name: &str, rgba: &[u8]) {
             reference.display()
         )
     });
-    let (width, height, expected) = decode_png_rgba(&expected).expect("decode reference");
-    assert_eq!((width, height), (WIDTH, HEIGHT), "{name}: reference size");
-    let differing = expected
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(rgba.as_chunks::<4>().0)
-        .filter(|(a, b)| {
-            a.iter()
-                .zip(b.iter())
-                .any(|(a, b)| a.abs_diff(*b) > CHANNEL_TOLERANCE)
-        })
-        .count();
-    let fraction = differing as f64 / f64::from(WIDTH * HEIGHT);
-    if fraction > DIFFERING_PIXEL_FRACTION {
+    let (expected_width, expected_height, expected) =
+        decode_png_rgba(&expected).expect("decode reference");
+    assert_eq!(
+        (expected_width, expected_height),
+        (width, height),
+        "{name}: reference size"
+    );
+    let fraction = differing_pixels(&expected, rgba) as f64 / f64::from(width * height);
+    if fraction > limit {
         let out = root.join("../../../target/render-wgpu-screenshots");
         std::fs::create_dir_all(&out).unwrap();
         std::fs::write(out.join(format!("{name}.png")), encoded).unwrap();
         panic!(
             "{name}: {:.2}% of pixels differ from the reference (limit {:.2}%); actual written to {}",
             fraction * 100.0,
-            DIFFERING_PIXEL_FRACTION * 100.0,
+            limit * 100.0,
             out.display()
         );
+    }
+}
+
+/// Pixels of two RGBA8 frames that differ by more than `CHANNEL_TOLERANCE`
+/// in some channel.
+pub fn differing_pixels(a: &[u8], b: &[u8]) -> usize {
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .filter(|(a, b)| {
+            a.iter()
+                .zip(b.iter())
+                .any(|(a, b)| a.abs_diff(*b) > CHANNEL_TOLERANCE)
+        })
+        .count()
+}
+
+pub fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let start = ((y * width + x) * 4) as usize;
+    rgba[start..start + 4].try_into().unwrap()
+}
+
+/// A pixel's colour at (x, y) of a frame of the harness's target.
+pub fn rgb(rgba: &[u8], (x, y): (u32, u32)) -> [i32; 3] {
+    let [r, g, b, _] = pixel(rgba, WIDTH, x, y);
+    [r, g, b].map(i32::from)
+}
+
+/// The mean colour of a region of the frame.
+pub fn mean(frame: &[u8], x: std::ops::Range<u32>, y: std::ops::Range<u32>) -> [f32; 3] {
+    let mut sum = [0f32; 3];
+    let mut count = 0.0;
+    for y in y {
+        for x in x.clone() {
+            let pixel = pixel(frame, WIDTH, x, y);
+            for channel in 0..3 {
+                sum[channel] += f32::from(pixel[channel]);
+            }
+            count += 1.0;
+        }
+    }
+    sum.map(|value| value / count)
+}
+
+/// The red in a region of the frame, less its green.
+pub fn redness(frame: &[u8], x: std::ops::Range<u32>, y: std::ops::Range<u32>) -> f32 {
+    let [red, green, _] = mean(frame, x, y);
+    red - green
+}
+
+/// The mean luminance of a region of a frame, in 8-bit units.
+pub fn luminance(rgba: &[u8], rows: std::ops::Range<u32>, columns: std::ops::Range<u32>) -> f64 {
+    let mut total = 0.0;
+    let mut count = 0.0;
+    for y in rows {
+        for x in columns.clone() {
+            let at = ((y * WIDTH + x) * 4) as usize;
+            total += 0.2126 * f64::from(rgba[at])
+                + 0.7152 * f64::from(rgba[at + 1])
+                + 0.0722 * f64::from(rgba[at + 2]);
+            count += 1.0;
+        }
+    }
+    total / count
+}
+
+/// Per-pixel luminance differences `with - without`, in 8-bit units.
+pub fn differences(without: &[u8], with: &[u8]) -> Vec<i32> {
+    without
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(with.as_chunks::<4>().0)
+        .map(|(a, b)| {
+            let luminance = |p: &[u8; 4]| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2]);
+            (luminance(b) - luminance(a)) / 3
+        })
+        .collect()
+}
+
+/// The share of two frames' pixels that `differing_pixels` counts.
+pub fn differing_fraction(a: &[u8], b: &[u8]) -> f64 {
+    differing_pixels(a, b) as f64 / (a.len() / 4) as f64
+}
+
+/// The mean absolute difference of two images over their colour channels.
+pub fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
+    let total: u64 = a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .map(|(a, b)| (0..3).map(|c| u64::from(a[c].abs_diff(b[c]))).sum::<u64>())
+        .sum();
+    total as f64 / (a.len() / 4 * 3) as f64
+}
+
+/// The mean absolute difference of two images over all four channels.
+pub fn mean_byte_difference(a: &[u8], b: &[u8]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)))
+        .sum::<f64>()
+        / a.len() as f64
+}
+
+pub fn srgb_linear(value: u8) -> f32 {
+    let value = f32::from(value) / 255.0;
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn linear_srgb(value: f32) -> u8 {
+    let value = value.clamp(0.0, 1.0);
+    let encoded = if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    };
+    (encoded * 255.0).round() as u8
+}
+
+/// Values as a GLB buffer holds them.
+pub fn floats(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+pub fn ray_scene_readout(renderer: &Renderer) -> render_wgpu::RaySceneReadout {
+    renderer
+        .gpu_readout()
+        .ray_scene
+        .expect("the ray scene is asked for")
+}
+
+/// Writes `rgba` under `RENDER_WGPU_TEST_IMAGES` when it is set, to look at.
+pub fn keep(name: &str, rgba: &[u8]) {
+    if let Some(directory) = std::env::var_os("RENDER_WGPU_TEST_IMAGES") {
+        let png = encode_png(WIDTH, HEIGHT, rgba).expect("png");
+        std::fs::write(PathBuf::from(directory).join(format!("{name}.png")), png).expect("write");
     }
 }
 

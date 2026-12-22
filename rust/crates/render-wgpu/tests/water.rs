@@ -5,33 +5,13 @@
 //! absorbs and refracts what shows through it, and the view's reflection in
 //! still water.
 
-mod common;
+mod support;
 
-use common::*;
 use render_host_contracts::RendererCompositionCamera;
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
-
-fn directional(direction: [f32; 3], shadow: bool) -> RenderDiff {
-    RenderDiff::CreateLight {
-        handle: RenderHandle::new(77),
-        parent: None,
-        light: LightDescriptor::Directional {
-            color: [1.0; 3],
-            intensity: 3.0,
-            enabled: true,
-            direction,
-            range: None,
-            shadow_intent: if shadow {
-                LightShadowIntent::Requested
-            } else {
-                LightShadowIntent::Disabled
-            },
-            shadow: Default::default(),
-        },
-    }
-}
+use support::*;
 
 fn water(shoreline_width: f32, foam_threshold: f32) -> MaterialWaterDescriptor {
     MaterialWaterDescriptor {
@@ -86,7 +66,7 @@ fn shore_textured(water: Option<MaterialWaterDescriptor>, texture: Option<&str>)
     })];
     if let Some(texture) = texture {
         // A solid red base texture, 2 x 2.
-        let (define, _) = harness.resources.texture(
+        let (define, _) = harness.resources.define_texture(
             texture,
             2,
             2,
@@ -100,20 +80,20 @@ fn shore_textured(water: Option<MaterialWaterDescriptor>, texture: Option<&str>)
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([-2.0, -0.3, -4.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([-2.0, -0.3, -4.0], 0.0, [1.0; 3]),
     ));
     ops.push(instance(
         2,
         None,
-        "floor",
-        transform([2.0, -3.0, -4.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([2.0, -3.0, -4.0], 0.0, [1.0; 3]),
     ));
     ops.push(instance(
         3,
         None,
-        "sheet",
-        transform([0.0, 0.0, -4.0], 0.0, 1.0),
+        "mesh/sheet",
+        transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
     ));
     ops.push(directional([0.1, -1.0, -0.2], false));
     harness.apply(ops);
@@ -121,23 +101,7 @@ fn shore_textured(water: Option<MaterialWaterDescriptor>, texture: Option<&str>)
 }
 
 fn view() -> RendererCompositionCamera {
-    camera("eye", [0.0, 2.5, 0.5], 0.0, -40.0)
-}
-
-/// The mean colour of a region of the frame.
-fn mean(frame: &[u8], x: std::ops::Range<u32>, y: std::ops::Range<u32>) -> [f32; 3] {
-    let mut sum = [0f32; 3];
-    let mut count = 0.0;
-    for y in y {
-        for x in x.clone() {
-            let pixel = pixel(frame, WIDTH, x, y);
-            for channel in 0..3 {
-                sum[channel] += f32::from(pixel[channel]);
-            }
-            count += 1.0;
-        }
-    }
-    sum.map(|value| value / count)
+    named_camera("eye", [0.0, 2.5, 0.5], 0.0, -40.0)
 }
 
 /// The sheet fills most of the frame: the shallow floor shows through its
@@ -154,7 +118,7 @@ const DEEP: (std::ops::Range<u32>, std::ops::Range<u32>) = (
 /// plain blended sheet draws both halves alike.
 #[test]
 fn water_tints_by_the_depth_of_what_lies_behind_it() {
-    let plain = shore(None).single(&view());
+    let plain = shore(None).render(&view()).1;
     let (plain_shallow, plain_deep) = (
         mean(&plain, SHALLOW.0, SHALLOW.1),
         mean(&plain, DEEP.0, DEEP.1),
@@ -163,7 +127,7 @@ fn water_tints_by_the_depth_of_what_lies_behind_it() {
         (plain_shallow[1] - plain_deep[1]).abs() < 12.0,
         "a plain sheet draws alike over both floors: {plain_shallow:?} {plain_deep:?}"
     );
-    let tinted = shore(Some(water(0.01, 1.0))).single(&view());
+    let tinted = shore(Some(water(0.01, 1.0))).render(&view()).1;
     let (shallow, deep) = (
         mean(&tinted, SHALLOW.0, SHALLOW.1),
         mean(&tinted, DEEP.0, DEEP.1),
@@ -183,8 +147,8 @@ fn water_tints_by_the_depth_of_what_lies_behind_it() {
 /// is narrower than the water there.
 #[test]
 fn foam_covers_the_water_within_the_shoreline_width() {
-    let clear = shore(Some(water(0.01, 1.0))).single(&view());
-    let foamed = shore(Some(water(1.0, 0.0))).single(&view());
+    let clear = shore(Some(water(0.01, 1.0))).render(&view()).1;
+    let foamed = shore(Some(water(1.0, 0.0))).render(&view()).1;
     let (clear_shallow, foamed_shallow) = (
         mean(&clear, SHALLOW.0, SHALLOW.1),
         mean(&foamed, SHALLOW.0, SHALLOW.1),
@@ -207,7 +171,7 @@ fn ripples_move_with_presentation_time() {
     let mut harness = shore(Some(water(0.01, 1.0)));
     let mut at = |time: f64| {
         harness.renderer.set_animation_time(time);
-        harness.single(&view())
+        harness.render(&view()).1
     };
     let first = at(0.0);
     let later = at(0.4);
@@ -242,18 +206,20 @@ fn blended_parts_cast_no_shadow_unless_they_ask() {
         ops.push(instance(
             1,
             None,
-            "floor",
-            transform([0.0, -1.0, -4.0], 0.0, 1.0),
+            "mesh/floor",
+            transform([0.0, -1.0, -4.0], 0.0, [1.0; 3]),
         ));
         ops.push(instance(
             2,
             None,
-            "glass",
-            transform([0.0, 1.0, -4.0], 0.0, 1.5),
+            "mesh/glass",
+            transform([0.0, 1.0, -4.0], 0.0, [1.5; 3]),
         ));
         ops.push(directional([0.6, -1.0, 0.0], true));
         harness.apply(ops);
-        harness.single(&camera("eye", [0.0, 2.0, 0.5], 0.0, -35.0))
+        harness
+            .render(&named_camera("eye", [0.0, 2.0, 0.5], 0.0, -35.0))
+            .1
     };
     let dark = |frame: &[u8]| {
         (0..WIDTH)
@@ -273,8 +239,10 @@ fn blended_parts_cast_no_shadow_unless_they_ask() {
 /// floor.
 #[test]
 fn water_takes_its_base_texture_into_the_tint() {
-    let plain = shore(Some(water(0.01, 1.0))).single(&view());
-    let red = shore_textured(Some(water(0.01, 1.0)), Some("texture/red")).single(&view());
+    let plain = shore(Some(water(0.01, 1.0))).render(&view()).1;
+    let red = shore_textured(Some(water(0.01, 1.0)), Some("texture/red"))
+        .render(&view())
+        .1;
     let (plain_shallow, red_shallow) = (
         mean(&plain, SHALLOW.0, SHALLOW.1),
         mean(&red, SHALLOW.0, SHALLOW.1),
@@ -346,8 +314,8 @@ fn water_reflects_ambient_and_hemisphere_light_by_fresnel() {
         ops.push(instance(
             3,
             None,
-            "sheet",
-            transform([0.0, 0.0, -4.0], 0.0, 1.0),
+            "mesh/sheet",
+            transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
         ));
         harness.apply(ops);
         // The water's blue in the lower middle of the frame.
@@ -360,8 +328,16 @@ fn water_reflects_ambient_and_hemisphere_light_by_fresnel() {
             }
             sum / f64::from(HEIGHT / 5 * WIDTH / 5)
         };
-        let grazing = blue(&harness.single(&camera("eye", [0.0, 0.25, 0.0], 0.0, -6.0)));
-        let steep = blue(&harness.single(&camera("eye", [0.0, 3.0, -4.0], 0.0, -89.0)));
+        let grazing = blue(
+            &harness
+                .render(&named_camera("eye", [0.0, 0.25, 0.0], 0.0, -6.0))
+                .1,
+        );
+        let steep = blue(
+            &harness
+                .render(&named_camera("eye", [0.0, 3.0, -4.0], 0.0, -89.0))
+                .1,
+        );
         // Without the reflection both read black. Looking straight down the
         // water still reflects its few percent (lifted by the sRGB curve);
         // at a grazing view far more.
@@ -405,7 +381,7 @@ fn ripples_scale_by_the_ripple_scale_without_a_normal_map() {
             ..water(0.01, 1.0)
         }));
         harness.renderer.set_animation_time(time);
-        harness.single(&view())
+        harness.render(&view()).1
     };
     let flat = at(0.0, 0.0);
     assert_eq!(flat, at(0.0, 0.4), "a flat surface does not move");
@@ -431,13 +407,13 @@ fn absorbing_water_tints_the_bed_more_with_depth() {
         depth_scale: 100.0,
         ..water(0.01, 1.0)
     };
-    let plain = shore(Some(clear.clone())).single(&view());
+    let plain = shore(Some(clear.clone())).render(&view()).1;
     let mut absorbing = shore(Some(MaterialWaterDescriptor {
         absorption_color: [0.2, 0.6, 0.9],
         absorption_distance: 1.0,
         ..clear
     }));
-    let absorbed = absorbing.single(&view());
+    let absorbed = absorbing.render(&view()).1;
     let (plain_shallow, plain_deep) = (
         mean(&plain, SHALLOW.0, SHALLOW.1),
         mean(&plain, DEEP.0, DEEP.1),
@@ -486,8 +462,8 @@ fn refracting_water_shifts_the_bed_by_its_ripples() {
         ops.push(instance(
             1,
             None,
-            "floor",
-            transform([0.0, -1.0, -4.0], 0.0, 1.0),
+            "mesh/floor",
+            transform([0.0, -1.0, -4.0], 0.0, [1.0; 3]),
         ));
         for row in 0..16 {
             for column in 0..16 {
@@ -495,8 +471,8 @@ fn refracting_water_shifts_the_bed_by_its_ripples() {
                 ops.push(instance(
                     100 + (row * 16 + column) as u64,
                     None,
-                    "block",
-                    transform([at(column), -1.0, at(row) - 4.0], 0.0, 0.25),
+                    "mesh/block",
+                    transform([at(column), -1.0, at(row) - 4.0], 0.0, [0.25; 3]),
                 ));
             }
         }
@@ -504,12 +480,12 @@ fn refracting_water_shifts_the_bed_by_its_ripples() {
         ops.push(instance(
             3,
             None,
-            "sheet",
-            transform([0.0, 0.0, -4.0], 0.0, 1.0),
+            "mesh/sheet",
+            transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
         ));
         ops.push(directional([0.1, -1.0, -0.2], false));
         harness.apply(ops);
-        harness.single(&view())
+        harness.render(&view()).1
     };
     let clear = MaterialWaterDescriptor {
         shallow_color: [0.05; 3],
@@ -581,29 +557,23 @@ fn wall_over_water(reflections: ScreenReflectionsQuality) -> Harness {
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, -1.0, -6.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, -1.0, -6.0], 0.0, [1.0; 3]),
     ));
     ops.push(instance(
         2,
         None,
-        "wall",
-        transform([0.0, 1.0, -9.0], 0.0, 2.0),
+        "mesh/wall",
+        transform([0.0, 1.0, -9.0], 0.0, [2.0; 3]),
     ));
     ops.push(instance(
         3,
         None,
-        "sheet",
-        transform([0.0, 0.0, -4.0], 0.0, 1.0),
+        "mesh/sheet",
+        transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
     ));
     harness.apply(ops);
     harness
-}
-
-/// The red in a region of the frame, less its green.
-fn redness(frame: &[u8], x: std::ops::Range<u32>, y: std::ops::Range<u32>) -> f32 {
-    let [red, green, _] = mean(frame, x, y);
-    red - green
 }
 
 /// Water mirrors the lit wall beyond it in screen space (#10184), below
@@ -613,10 +583,12 @@ fn redness(frame: &[u8], x: std::ops::Range<u32>, y: std::ops::Range<u32>) -> f3
 /// feature and draws as off.
 #[test]
 fn still_water_reflects_what_the_view_shows() {
-    let eye = camera("eye", [0.0, 1.0, 0.0], 0.0, -8.0);
-    let off = wall_over_water(ScreenReflectionsQuality::Off).single(&eye);
+    let eye = named_camera("eye", [0.0, 1.0, 0.0], 0.0, -8.0);
+    let off = wall_over_water(ScreenReflectionsQuality::Off)
+        .render(&eye)
+        .1;
     let mut harness = wall_over_water(ScreenReflectionsQuality::Low);
-    let on = harness.single(&eye);
+    let on = harness.render(&eye).1;
     // The water between the eye and the wall's foot, the lower middle.
     let water = (WIDTH * 2 / 5..WIDTH * 3 / 5, HEIGHT * 3 / 5..HEIGHT * 4 / 5);
     if harness.gpu.is_software() {
@@ -639,9 +611,11 @@ fn still_water_reflects_what_the_view_shows() {
     );
     // Looking down, the wall is above the view: nothing to reflect but
     // the standard reflection, so the frames match.
-    let down = camera("eye", [0.0, 1.0, -1.0], 0.0, -70.0);
-    let off_down = wall_over_water(ScreenReflectionsQuality::Off).single(&down);
-    let on_down = harness.single(&down);
+    let down = named_camera("eye", [0.0, 1.0, -1.0], 0.0, -70.0);
+    let off_down = wall_over_water(ScreenReflectionsQuality::Off)
+        .render(&down)
+        .1;
+    let on_down = harness.render(&down).1;
     let all = (0..WIDTH, 0..HEIGHT);
     let stray = difference(&on_down, &off_down, all.0, all.1);
     assert!(
@@ -679,18 +653,20 @@ fn reflections_never_find_what_lies_under_the_surface() {
         ops.push(instance(
             1,
             None,
-            "floor",
-            transform([0.0, -0.3, -4.0], 0.0, 1.0),
+            "mesh/floor",
+            transform([0.0, -0.3, -4.0], 0.0, [1.0; 3]),
         ));
         ops.push(instance(
             3,
             None,
-            "sheet",
-            transform([0.0, 0.0, -4.0], 0.0, 1.0),
+            "mesh/sheet",
+            transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
         ));
         ops.push(directional([0.1, -1.0, -0.2], false));
         harness.apply(ops);
-        let frame = harness.single(&camera("eye", [0.0, 0.4, 0.0], 0.0, -8.0));
+        let frame = harness
+            .render(&named_camera("eye", [0.0, 0.4, 0.0], 0.0, -8.0))
+            .1;
         (frame, harness.gpu.is_software())
     };
     let (off, _) = render(ScreenReflectionsQuality::Off);
@@ -726,7 +702,7 @@ fn stepped_motion(harness: &mut Harness) -> Vec<u8> {
             ..Default::default()
         });
     harness.renderer.render_offscreen(&view(), &harness.target);
-    let stepped = camera("eye", [0.1, 2.5, 0.5], 0.0, -40.0);
+    let stepped = named_camera("eye", [0.1, 2.5, 0.5], 0.0, -40.0);
     harness.renderer.render_offscreen(&stepped, &harness.target);
     harness.target.read_rgba(&harness.gpu)
 }

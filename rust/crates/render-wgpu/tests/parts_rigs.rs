@@ -24,14 +24,14 @@
 //! `clipping` pages and their `rigc render --poser core` frames (README
 //! there).
 
-mod common;
+mod support;
 
 use animation_parts_rig::{BlendMode, Play, Player, Pose, Rig};
-use common::*;
 use render_host_contracts::RendererCameraProjection;
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::{decode_png_rgba, OffscreenTarget, RendererOptions};
+use support::*;
 
 const SQUASH: &str = include_str!("../../animation-parts-rig/tests/fixtures/squash.model.json");
 const SQUASH_PAGE: &[u8] = include_bytes!("parts_rigs/squash.png");
@@ -140,7 +140,7 @@ fn rig_ops(
 ) -> (Rig, Vec<RenderDiff>) {
     let rig = Rig::from_json(model).expect("the rig reads");
     let (width, height, rgba) = decode_png_rgba(png).expect("the rig's page");
-    let (texture, _) = resources.texture(page, width, height, &rgba, TextureFilter::Linear);
+    let (texture, _) = resources.define_texture(page, width, height, &rgba, TextureFilter::Linear);
     let asset = rig_asset(&rig, id, &[page]);
     (rig, vec![texture, RenderDiff::DefinePartsRig { asset }])
 }
@@ -171,7 +171,7 @@ fn figure(billboard: BillboardMode, translation: [f32; 3], yaw: f32) -> PartsRig
         pose_rate: 0.0,
         viewport_placement: None,
         visible: true,
-        transform: transform(translation, yaw, 1.0),
+        transform: transform(translation, yaw, [1.0; 3]),
         metadata: RenderMetadata::default(),
     }
 }
@@ -218,8 +218,8 @@ fn standing_squashes(harness: &mut Harness) -> Vec<RenderDiff> {
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, 0.0, -5.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, 0.0, -5.0], 0.0, [1.0; 3]),
     ));
     let (rig, squash) = squash_ops(&mut harness.resources);
     ops.extend(squash);
@@ -253,21 +253,27 @@ fn parts_rigs_face_the_camera_by_billboard_mode_from_every_side() {
     let mut harness = Harness::new(RendererOptions::default());
     let ops = standing_squashes(&mut harness);
     harness.apply(ops);
-    let front = harness.single(&camera("front", [0.0, 0.7, -2.0], 0.0, -5.0));
-    let side = harness.single(&camera("side", [3.5, 0.9, -2.0], -45.0, -8.0));
-    let above = harness.single(&camera("above", [0.0, 6.0, -3.0], 0.0, -70.0));
+    let front = harness
+        .render(&named_camera("front", [0.0, 0.7, -2.0], 0.0, -5.0))
+        .1;
+    let side = harness
+        .render(&named_camera("side", [3.5, 0.9, -2.0], -45.0, -8.0))
+        .1;
+    let above = harness
+        .render(&named_camera("above", [0.0, 6.0, -3.0], 0.0, -70.0))
+        .1;
     for (name, pixels) in [
         ("parts_rigs_front", &front),
         ("parts_rigs_side", &side),
         ("parts_rigs_above", &above),
     ] {
         assert!(drawn(pixels) > 2_000, "{name} draws the rigs");
-        assert_screenshot(name, WIDTH, HEIGHT, pixels);
+        assert_screenshot(name, pixels);
     }
 
     // From above, a spherical rig lies back to face the eye and an upright
     // one is foreshortened.
-    let eye = camera("above", [0.0, 6.0, -3.0], 0.0, -70.0);
+    let eye = named_camera("above", [0.0, 6.0, -3.0], 0.0, -70.0);
     let floor_only = shown_alone(&mut harness, None, &eye);
     let spherical = differing_pixels(&shown_alone(&mut harness, Some(11), &eye), &floor_only);
     let cylindrical = differing_pixels(&shown_alone(&mut harness, Some(12), &eye), &floor_only);
@@ -295,7 +301,7 @@ fn shown_alone(
             .collect()
     };
     harness.apply(visibility(&|handle| Some(handle) == keep));
-    let pixels = harness.single(eye);
+    let pixels = harness.render(eye).1;
     harness.apply(visibility(&|_| true));
     pixels
 }
@@ -341,7 +347,7 @@ fn compare_with_rigc(
     ops.extend(create(10, rig_figure, &pose(&rig)));
     harness.apply(ops);
     let tall = f64::from(height) / viewport.scale;
-    let mut eye = camera(
+    let mut eye = named_camera(
         "rigc",
         [
             viewport.x + viewport.width * 0.5,
@@ -356,7 +362,7 @@ fn compare_with_rigc(
         near: 1.0,
         far: 200.0,
     };
-    let actual = harness.single(&eye);
+    let actual = harness.render(&eye).1;
     let differing = differing_pixels(&expected, &actual);
     let fraction = differing as f64 / f64::from(width * height);
     if let Some(out) = std::env::var_os("PARTS_RIG_EVIDENCE") {
@@ -515,32 +521,13 @@ fn pose(pieces: Vec<(PartsRigPiece, [[f32; 2]; 4])>) -> PartsRigPose {
 /// An orthographic camera over x 0 to 16 m and y 0 to 9 m: 20 pixels a
 /// metre on the harness's 320 × 180 target.
 fn flat_camera() -> render_host_contracts::RendererCompositionCamera {
-    let mut eye = camera("flat", [8.0, 4.5, 50.0], 0.0, 0.0);
+    let mut eye = named_camera("flat", [8.0, 4.5, 50.0], 0.0, 0.0);
     eye.projection = RendererCameraProjection::Orthographic {
         vertical_size: 9.0,
         near: 1.0,
         far: 100.0,
     };
     eye
-}
-
-fn srgb_linear(value: u8) -> f32 {
-    let value = f32::from(value) / 255.0;
-    if value <= 0.04045 {
-        value / 12.92
-    } else {
-        ((value + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn linear_srgb(value: f32) -> u8 {
-    let value = value.clamp(0.0, 1.0);
-    let encoded = if value <= 0.003_130_8 {
-        value * 12.92
-    } else {
-        1.055 * value.powf(1.0 / 2.4) - 0.055
-    };
-    (encoded * 255.0).round() as u8
 }
 
 /// The pixel at (x, y) metres under `flat_camera`.
@@ -568,21 +555,21 @@ fn slot_blend_modes_dark_tint_premultiplied_pages_and_draw_order_follow_their_ar
     let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
     })];
-    let (straight, _) = harness.resources.texture(
+    let (straight, _) = harness.resources.define_texture(
         "texture/straight",
         8,
         8,
         &quadrant_page(255, false),
         TextureFilter::Nearest,
     );
-    let (half, _) = harness.resources.texture(
+    let (half, _) = harness.resources.define_texture(
         "texture/half",
         8,
         8,
         &quadrant_page(128, false),
         TextureFilter::Nearest,
     );
-    let (premultiplied, _) = harness.resources.texture(
+    let (premultiplied, _) = harness.resources.define_texture(
         "texture/premultiplied",
         8,
         8,
@@ -643,7 +630,7 @@ fn slot_blend_modes_dark_tint_premultiplied_pages_and_draw_order_follow_their_ar
     ops.extend(create(10, rig, &first));
     harness.apply(ops);
     let eye = flat_camera();
-    let frame = harness.single(&eye);
+    let frame = harness.render(&eye).1;
 
     let red = [200, 60, 40].map(srgb_linear);
     let grey = srgb_linear(128);
@@ -698,7 +685,7 @@ fn slot_blend_modes_dark_tint_premultiplied_pages_and_draw_order_follow_their_ar
         pose: pose(second),
     }]);
     assert_near(
-        at(&harness.single(&eye), 14.0, 2.5),
+        at(&harness.render(&eye).1, 14.0, 2.5),
         green,
         "green drawn after blue",
     );
@@ -727,7 +714,7 @@ fn texel_snapped_rigs_draw_whole_cells_of_their_grid() {
     let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
     })];
-    let (page, _) = harness.resources.texture(
+    let (page, _) = harness.resources.define_texture(
         "texture/checker",
         12,
         12,
@@ -779,10 +766,10 @@ fn texel_snapped_rigs_draw_whole_cells_of_their_grid() {
     rig.texel_snap = 1.0;
     ops.extend(create(10, rig.clone(), &posed));
     rig.texel_snap = 0.0;
-    rig.transform = transform([5.0, 0.0, 0.0], 0.0, 1.0);
+    rig.transform = transform([5.0, 0.0, 0.0], 0.0, [1.0; 3]);
     ops.extend(create(11, rig, &posed));
     harness.apply(ops);
-    let frame = harness.single(&flat_camera());
+    let frame = harness.render(&flat_camera()).1;
 
     // At 20 pixels a metre, a rig unit (1/4 m) is 5 pixels, its grid on the
     // pixels': every 5×5 cell of the snapped rig (pixels 110 to 210) is one
@@ -817,12 +804,12 @@ fn texel_snapped_rigs_draw_whole_cells_of_their_grid() {
         smooth_split > 8,
         "the smooth rig splits cells: {smooth_split} ({smooth_whole} whole)"
     );
-    assert_screenshot("parts_rigs_texel_snap", WIDTH, HEIGHT, &frame);
+    assert_screenshot("parts_rigs_texel_snap", &frame);
 }
 
 /// The checker page's rig drawing: one piece, the whole page.
 fn checker_ops(harness: &mut Harness) -> Vec<RenderDiff> {
-    let (page, _) = harness.resources.texture(
+    let (page, _) = harness.resources.define_texture(
         "texture/checker",
         12,
         12,
@@ -882,8 +869,8 @@ fn a_rig_placed_in_the_viewport_draws_whole_pixel_texels_in_a_steady_frame_over_
     });
     ops.extend(create(10, rig.clone(), &checker_pose(0.0, 0.0)));
     harness.apply(ops);
-    let eye = camera("eye", [0.0, 1.0, 1.0], 0.0, -10.0);
-    let frame = harness.single(&eye);
+    let eye = named_camera("eye", [0.0, 1.0, 1.0], 0.0, -10.0);
+    let frame = harness.render(&eye).1;
 
     // The frame's left edge is at 100.5 pixels, rounded to 101, its bottom
     // at 51 (row 129 from the top). The page's coloured texels are 2 to 9
@@ -926,7 +913,7 @@ fn a_rig_placed_in_the_viewport_draws_whole_pixel_texels_in_a_steady_frame_over_
         view: 0,
         pose: checker_pose(2.0, 1.0),
     }]);
-    let moved = harness.single(&eye);
+    let moved = harness.render(&eye).1;
     for y in 99..123 {
         for x in 107..131 {
             assert_eq!(
@@ -944,7 +931,7 @@ fn a_rig_placed_in_the_viewport_draws_whole_pixel_texels_in_a_steady_frame_over_
         view: 0,
         pose: checker_pose(6.0, 0.0),
     }]);
-    let past = harness.single(&eye);
+    let past = harness.render(&eye).1;
     assert_ne!(
         pixel(&past, WIDTH, 136, 110)[..3],
         [0, 0, 0],
@@ -965,8 +952,8 @@ fn a_rig_placed_in_the_viewport_draws_whole_pixel_texels_in_a_steady_frame_over_
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, 0.0, -10.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, 0.0, -10.0], 0.0, [1.0; 3]),
     ));
     ops.push(RenderDiff::Environment(EnvironmentOp::SetFog {
         fog: Some(FogDescriptor::Exponential {
@@ -980,7 +967,7 @@ fn a_rig_placed_in_the_viewport_draws_whole_pixel_texels_in_a_steady_frame_over_
         pose: checker_pose(0.0, 0.0),
     });
     harness.apply(ops);
-    let fogged = harness.single(&eye);
+    let fogged = harness.render(&eye).1;
     assert_ne!(
         pixel(&fogged, WIDTH, 20, 170),
         pixel(&frame, WIDTH, 20, 170),
@@ -1021,7 +1008,7 @@ fn a_rig_placed_in_the_viewport_draws_whole_pixel_texels_in_a_steady_frame_over_
             }),
         }),
     ]);
-    let finished = harness.single(&eye);
+    let finished = harness.render(&eye).1;
     assert!(
         differing_pixels(
             &finished[..WIDTH as usize * 4 * 90],
@@ -1040,7 +1027,7 @@ fn a_rig_placed_in_the_viewport_draws_whole_pixel_texels_in_a_steady_frame_over_
             }
         }
     }
-    assert_screenshot("parts_rigs_viewport", WIDTH, HEIGHT, &fogged);
+    assert_screenshot("parts_rigs_viewport", &fogged);
 }
 
 /// The lower-left corner (from the top) of the snapped checker's 3-pixel
@@ -1078,9 +1065,9 @@ fn a_placed_rig_follows_its_ui_anchor_while_the_page_reports_it() {
     });
     ops.extend(create(10, rig, &checker_pose(0.0, 0.0)));
     harness.apply(ops);
-    let eye = camera("eye", [0.0, 1.0, 1.0], 0.0, -10.0);
+    let eye = named_camera("eye", [0.0, 1.0, 1.0], 0.0, -10.0);
     // The checker's coloured texels start 2 in: 6 pixels at 3 a texel.
-    let at_rectangle = harness.single(&eye);
+    let at_rectangle = harness.render(&eye).1;
     assert_eq!(checker_corner(&at_rectangle), Some((106, 100)));
 
     let report = |harness: &mut Harness, x: f64, y: f64, side: f64| {
@@ -1095,7 +1082,7 @@ fn a_placed_rig_follows_its_ui_anchor_while_the_page_reports_it() {
             },
         );
         harness.renderer.set_viewport_anchors(anchors);
-        harness.single(&eye)
+        harness.render(&eye).1
     };
     // The page reports the element at (200, 20), 24 pixels: 2 a texel. With
     // no product op, the rig draws there; then the element moves and grows
@@ -1125,7 +1112,7 @@ fn a_placed_rig_follows_its_ui_anchor_while_the_page_reports_it() {
     harness
         .renderer
         .set_viewport_anchors(RendererViewportAnchors::new());
-    assert_eq!(harness.single(&eye), at_rectangle);
+    assert_eq!(harness.render(&eye).1, at_rectangle);
 }
 
 /// Page width and height of the sparse region's atlas.
@@ -1177,7 +1164,7 @@ fn a_sparse_regions_quad_draws_only_its_own_texels_under_texel_snap() {
     let mut harness = Harness::new(RendererOptions::default());
     let (width, height) = SPARSE_PAGE;
     let page = sparse_page();
-    let (texture, _) = harness.resources.texture(
+    let (texture, _) = harness.resources.define_texture(
         "texture/sparse",
         width,
         height,
@@ -1249,7 +1236,7 @@ fn a_sparse_regions_quad_draws_only_its_own_texels_under_texel_snap() {
     });
     ops.extend(create(11, placed, &posed));
     harness.apply(ops);
-    let frame = harness.single(&flat_camera());
+    let frame = harness.render(&flat_camera()).1;
 
     // The page texel at each cell centre of the rig's grid, by the quad's
     // map from rig units to the page: the region's own texel, or nothing
@@ -1283,7 +1270,7 @@ fn a_sparse_regions_quad_draws_only_its_own_texels_under_texel_snap() {
         assert!(wrong.is_empty(), "{name}: cells unlike the page: {wrong:?}");
     }
     assert!(wire > 100, "the wire draws: {wire} cells");
-    assert_screenshot("parts_rigs_sparse_region", WIDTH, HEIGHT, &frame);
+    assert_screenshot("parts_rigs_sparse_region", &frame);
 }
 
 #[test]
@@ -1291,8 +1278,8 @@ fn a_snapshot_of_the_world_draws_the_same_rigs() {
     let mut harness = Harness::new(RendererOptions::default());
     let ops = standing_squashes(&mut harness);
     harness.apply(ops);
-    let eye = camera("front", [0.0, 0.7, -2.0], 0.0, -5.0);
-    let live = harness.single(&eye);
+    let eye = named_camera("front", [0.0, 0.7, -2.0], 0.0, -5.0);
+    let live = harness.render(&eye).1;
     let snapshot = harness.world.snapshot().frame;
     assert!(snapshot
         .ops
@@ -1301,7 +1288,7 @@ fn a_snapshot_of_the_world_draws_the_same_rigs() {
     let mut copy = Harness::new(RendererOptions::default());
     copy.resources = std::mem::take(&mut harness.resources);
     copy.apply(snapshot.ops);
-    assert_eq!(differing_pixels(&live, &copy.single(&eye)), 0);
+    assert_eq!(differing_pixels(&live, &copy.render(&eye).1), 0);
 }
 
 #[test]
@@ -1318,22 +1305,22 @@ fn a_rig_without_a_pose_or_drawing_draws_nothing() {
         rig: figure(BillboardMode::Spherical, [-0.6, -0.6, -3.0], 0.0),
     });
     harness.apply(ops);
-    let eye = camera("front", [0.0, 0.0, 0.0], 0.0, 0.0);
-    let empty = harness.single(&eye);
+    let eye = named_camera("front", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let empty = harness.render(&eye).1;
     assert_eq!(drawn(&empty), 0, "no pose");
     harness.apply(vec![RenderDiff::SetPartsRigPose {
         handle: RenderHandle::new(10),
         view: 0,
         pose: pose.clone(),
     }]);
-    assert_eq!(drawn(&harness.single(&eye)), 0, "no drawing");
+    assert_eq!(drawn(&harness.render(&eye).1), 0, "no drawing");
     harness.apply(squash);
-    assert!(drawn(&harness.single(&eye)) > 1_000, "posed and drawn");
+    assert!(drawn(&harness.render(&eye).1) > 1_000, "posed and drawn");
 }
 
 /// The blends asset: `quadrant_page` straight, at full alpha.
 fn blends_rig(harness: &mut Harness, id: &str) -> RenderDiff {
-    let (page, _) = harness.resources.texture(
+    let (page, _) = harness.resources.define_texture(
         "texture/straight",
         8,
         8,
@@ -1397,7 +1384,7 @@ fn a_solid_rigs_additive_multiply_and_screen_pieces_blend_over_the_solids_behind
     ));
     ops.extend(create(10, flat_rig("parts-rig/blends", 0.0, mask), &front));
     harness.apply(ops);
-    let frame = harness.single(&flat_camera());
+    let frame = harness.render(&flat_camera()).1;
 
     let red = [200, 60, 40].map(srgb_linear);
     let grey = [srgb_linear(128); 3];
@@ -1443,10 +1430,13 @@ fn detail_page(tilt: i32, heights: bool) -> Vec<u8> {
 
 /// A detail page (`detail_page`) as a linear texture.
 fn detail_texture(harness: &mut Harness, id: &str, tilt: i32, heights: bool) -> RenderDiff {
-    let (mut detail, _) =
-        harness
-            .resources
-            .texture(id, 8, 8, &detail_page(tilt, heights), TextureFilter::Linear);
+    let (mut detail, _) = harness.resources.define_texture(
+        id,
+        8,
+        8,
+        &detail_page(tilt, heights),
+        TextureFilter::Linear,
+    );
     if let RenderDiff::DefineTexture { texture } = &mut detail {
         if let Some(payload) = texture.payload.as_mut() {
             payload.color_space = TextureColorSpace::Linear;
@@ -1563,7 +1553,7 @@ fn authored_normal_and_depth_lighting_read_the_pages_detail_maps() {
         ops.extend(create(handle, flat_rig(asset, 0.0, lit(lighting)), &posed));
     }
     harness.apply(ops);
-    let frame = harness.single(&flat_camera());
+    let frame = harness.render(&flat_camera()).1;
     let brightness = |x: f32| {
         at(&frame, x + 1.25, 4.25)[..3]
             .iter()
@@ -1585,7 +1575,7 @@ fn authored_normal_and_depth_lighting_read_the_pages_detail_maps() {
         ramp > plain + 12,
         "heights rising away from the light turn the square toward it: ramp {ramp}, no map {plain}"
     );
-    assert_screenshot("parts_rigs_authored_lighting", WIDTH, HEIGHT, &frame);
+    assert_screenshot("parts_rigs_authored_lighting", &frame);
 }
 
 /// Two pages share one colour texture and differ in their normal maps:
@@ -1631,7 +1621,7 @@ fn pages_sharing_a_colour_texture_light_by_their_own_detail_maps() {
         &posed,
     ));
     harness.apply(ops);
-    let frame = harness.single(&flat_camera());
+    let frame = harness.render(&flat_camera()).1;
     let brightness = |x: f32| {
         at(&frame, x, 4.25)[..3]
             .iter()
@@ -1744,7 +1734,7 @@ fn a_figure_dome_shades_abutting_pieces_as_one_surface() {
     ops.extend(create(12, figure_dome, &halves(5.75, bottom)));
     ops.extend(create(13, mirrored, &halves(left, above)));
     harness.apply(ops);
-    let frame = harness.single(&flat_camera());
+    let frame = harness.render(&flat_camera()).1;
     let brightness = |x: f32| {
         at(&frame, x, bottom + height / 2.0)[..3]
             .iter()
@@ -1786,11 +1776,11 @@ fn a_figure_dome_shades_abutting_pieces_as_one_surface() {
         );
     }
     // Hide the figure dome: each piece's own dome shows the seam.
-    assert_screenshot("parts_rigs_figure_dome", WIDTH, HEIGHT, &frame);
+    assert_screenshot("parts_rigs_figure_dome", &frame);
     harness.apply(vec![RenderDiff::Destroy {
         handle: RenderHandle::new(12),
     }]);
-    let frame = harness.single(&flat_camera());
+    let frame = harness.render(&flat_camera()).1;
     let brightness = |x: f32| {
         at(&frame, x, bottom + height / 2.0)[..3]
             .iter()
@@ -1851,7 +1841,7 @@ fn a_figure_dome_leaves_authored_normal_lighting_as_it_is() {
         &posed,
     ));
     harness.apply(ops);
-    let without = harness.single(&flat_camera());
+    let without = harness.render(&flat_camera()).1;
     let mut domed = flat_rig(
         "parts-rig/turned",
         0.0,
@@ -1862,7 +1852,7 @@ fn a_figure_dome_leaves_authored_normal_lighting_as_it_is() {
         handle: RenderHandle::new(10),
     }]);
     harness.apply(create(11, domed, &posed).to_vec());
-    let with = harness.single(&flat_camera());
+    let with = harness.render(&flat_camera()).1;
     assert!(drawn(&without) > 1_000);
     assert_eq!(differing_pixels(&without, &with), 0);
 }
@@ -1873,7 +1863,7 @@ fn a_figure_dome_leaves_authored_normal_lighting_as_it_is() {
 fn orbit(bearing: f64, right: f64, up: f64) -> render_host_contracts::RendererCompositionCamera {
     let (sin, cos) = bearing.to_radians().sin_cos();
     let distance = 600.0;
-    let mut eye = camera(
+    let mut eye = named_camera(
         "orbit",
         [
             sin * distance + cos * right,
@@ -1942,7 +1932,7 @@ fn each_camera_draws_the_rig_view_nearest_its_bearing_and_mirrored_views_flip() 
             ops.extend(create(20, shown(vec![view.clone()]), pose));
         }
         harness.apply(ops);
-        let pixels = harness.single(eye);
+        let pixels = harness.render(eye).1;
         if view.is_some() {
             harness.apply(vec![RenderDiff::Destroy {
                 handle: RenderHandle::new(20),
@@ -2014,8 +2004,8 @@ fn squash_shadow(sun: [f32; 3], shadow: SpriteShadowPolicy) -> Vec<u8> {
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, 0.0, -5.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, 0.0, -5.0], 0.0, [1.0; 3]),
     ));
     let (rig, squash) = squash_ops(&mut harness.resources);
     ops.extend(squash);
@@ -2040,7 +2030,9 @@ fn squash_shadow(sun: [f32; 3], shadow: SpriteShadowPolicy) -> Vec<u8> {
         },
     });
     harness.apply(ops);
-    harness.single(&camera("above", [0.0, 5.0, -1.0], 0.0, -60.0))
+    harness
+        .render(&named_camera("above", [0.0, 5.0, -1.0], 0.0, -60.0))
+        .1
 }
 
 #[test]
@@ -2058,7 +2050,7 @@ fn a_rig_whose_material_casts_shadows_the_floor_with_its_figure_turned_to_the_su
                 0,
                 "{name}: a rig that only receives casts nothing"
             );
-            assert_screenshot(&format!("parts_rig_shadow_{name}"), WIDTH, HEIGHT, &cast);
+            assert_screenshot(&format!("parts_rig_shadow_{name}"), &cast);
             differing_pixels(&cast, &none)
         });
     assert!(

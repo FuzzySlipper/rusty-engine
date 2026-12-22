@@ -130,33 +130,6 @@ fn changed(bare: &[u8], with: &[u8]) -> f64 {
     changed as f64 / pixels as f64
 }
 
-/// Writes `rgba` under `RUSTY_CLOUD_TEST_IMAGES` when it is set, to look at.
-fn keep(name: &str, rgba: &[u8]) {
-    if let Some(directory) = std::env::var_os("RUSTY_CLOUD_TEST_IMAGES") {
-        let png = render_wgpu::encode_png(WIDTH, HEIGHT, rgba).expect("png");
-        std::fs::write(
-            std::path::Path::new(&directory).join(format!("{name}.png")),
-            png,
-        )
-        .expect("write");
-    }
-}
-
-fn luminance(rgba: &[u8], rows: std::ops::Range<u32>, columns: std::ops::Range<u32>) -> f64 {
-    let mut total = 0.0;
-    let mut count = 0.0;
-    for y in rows {
-        for x in columns.clone() {
-            let at = ((y * WIDTH + x) * 4) as usize;
-            total += 0.2126 * f64::from(rgba[at])
-                + 0.7152 * f64::from(rgba[at + 1])
-                + 0.0722 * f64::from(rgba[at + 2]);
-            count += 1.0;
-        }
-    }
-    total / count
-}
-
 #[test]
 fn a_region_clouds_the_sky_where_it_stands_and_goes_when_removed() {
     let mut harness = scene(VolumetricCloudsQuality::Off);
@@ -416,18 +389,6 @@ fn a_sun_below_the_horizon_lights_the_side_of_a_tower_facing_it() {
     );
 }
 
-/// The mean absolute difference of two images, per channel.
-fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
-    let total: u64 = a
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<4>().0)
-        .map(|(a, b)| (0..3).map(|c| u64::from(a[c].abs_diff(b[c]))).sum::<u64>())
-        .sum();
-    total as f64 / (a.len() / 4 * 3) as f64
-}
-
 /// A drifting broken layer under High volumetric clouds.
 fn drifting() -> Harness {
     let mut harness = scene(VolumetricCloudsQuality::High);
@@ -656,7 +617,7 @@ fn a_sharper_edge_and_detail_erosion_crisp_the_volumetric_rims_and_default_to_to
         harness.render(&view).1
     };
     let keep_sized = |name: &str, rgba: &[u8]| {
-        if let Some(directory) = std::env::var_os("RUSTY_CLOUD_TEST_IMAGES") {
+        if let Some(directory) = std::env::var_os("RENDER_WGPU_TEST_IMAGES") {
             let png = render_wgpu::encode_png(SIZE.0, SIZE.1, rgba).expect("png");
             std::fs::write(
                 std::path::Path::new(&directory).join(format!("{name}.png")),

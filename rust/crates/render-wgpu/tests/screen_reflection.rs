@@ -3,12 +3,12 @@
 //! the view shows by the same march water takes, drawn after a copy of the
 //! rest of the opaque pass so it never finds itself.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
+use support::*;
 
 /// A dark floor under the eye and a glowing red wall beyond it, in a scene
 /// with no light but the wall's; the floor is glossy (`roughness`) and
@@ -46,47 +46,26 @@ fn wall_over_floor(
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, 0.0, -6.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, 0.0, -6.0], 0.0, [1.0; 3]),
     ));
     ops.push(instance(
         2,
         None,
-        "wall",
-        transform([0.0, 1.0, -9.0], 0.0, 2.0),
+        "mesh/wall",
+        transform([0.0, 1.0, -9.0], 0.0, [2.0; 3]),
     ));
     harness.apply(ops);
     harness
 }
 
 fn eye() -> render_host_contracts::RendererCompositionCamera {
-    camera("eye", [0.0, 1.0, 0.0], 0.0, -8.0)
+    named_camera("eye", [0.0, 1.0, 0.0], 0.0, -8.0)
 }
 
 /// The floor between the eye and the wall's foot, the lower middle.
 const FLOOR: (std::ops::Range<u32>, std::ops::Range<u32>) =
     (WIDTH * 2 / 5..WIDTH * 3 / 5, HEIGHT * 3 / 5..HEIGHT * 4 / 5);
-
-fn mean(frame: &[u8], x: std::ops::Range<u32>, y: std::ops::Range<u32>) -> [f32; 3] {
-    let mut sum = [0f32; 3];
-    let mut count = 0.0;
-    for y in y {
-        for x in x.clone() {
-            let pixel = pixel(frame, WIDTH, x, y);
-            for channel in 0..3 {
-                sum[channel] += f32::from(pixel[channel]);
-            }
-            count += 1.0;
-        }
-    }
-    sum.map(|value| value / count)
-}
-
-/// The red in a region of the frame, less its green.
-fn redness(frame: &[u8], x: std::ops::Range<u32>, y: std::ops::Range<u32>) -> f32 {
-    let [red, green, _] = mean(frame, x, y);
-    red - green
-}
 
 /// The mean channel difference of two whole frames.
 fn difference(a: &[u8], b: &[u8]) -> f64 {
@@ -106,10 +85,11 @@ fn difference(a: &[u8], b: &[u8]) -> f64 {
 #[test]
 fn a_glossy_opaque_floor_reflects_the_wall() {
     for gpu_culling in [false, true] {
-        let off =
-            wall_over_floor(ScreenReflectionsQuality::Off, gpu_culling, 0.05, 0.4).single(&eye());
+        let off = wall_over_floor(ScreenReflectionsQuality::Off, gpu_culling, 0.05, 0.4)
+            .render(&eye())
+            .1;
         let mut harness = wall_over_floor(ScreenReflectionsQuality::Low, gpu_culling, 0.05, 0.4);
-        let on = harness.single(&eye());
+        let on = harness.render(&eye()).1;
         if harness.gpu.is_software() {
             assert_eq!(
                 harness.renderer.settings_readout().screen_reflections,
@@ -138,10 +118,12 @@ fn a_glossy_opaque_floor_reflects_the_wall() {
 #[test]
 fn rough_and_plain_surfaces_draw_as_before() {
     for (roughness, limit) in [(0.6, 0.4), (0.05, 0.0)] {
-        let off =
-            wall_over_floor(ScreenReflectionsQuality::Off, false, roughness, limit).single(&eye());
-        let on =
-            wall_over_floor(ScreenReflectionsQuality::High, false, roughness, limit).single(&eye());
+        let off = wall_over_floor(ScreenReflectionsQuality::Off, false, roughness, limit)
+            .render(&eye())
+            .1;
+        let on = wall_over_floor(ScreenReflectionsQuality::High, false, roughness, limit)
+            .render(&eye())
+            .1;
         let stray = difference(&on, &off);
         assert!(
             stray < 0.5,
@@ -176,8 +158,8 @@ fn a_reflecting_surface_never_finds_itself() {
         ops.push(instance(
             1,
             None,
-            "floor",
-            transform([0.0, 0.0, -6.0], 0.0, 1.0),
+            "mesh/floor",
+            transform([0.0, 0.0, -6.0], 0.0, [1.0; 3]),
         ));
         ops.push(RenderDiff::CreateLight {
             handle: RenderHandle::new(77),
@@ -193,7 +175,7 @@ fn a_reflecting_surface_never_finds_itself() {
             },
         });
         harness.apply(ops);
-        harness.single(&eye())
+        harness.render(&eye()).1
     };
     let off = render(ScreenReflectionsQuality::Off);
     let on = render(ScreenReflectionsQuality::High);

@@ -111,17 +111,6 @@ fn look(harness: &mut Harness, time: f64) -> Vec<u8> {
     harness.render(&camera([0.0, 1.5, 0.0], 0.0, 0.0)).1
 }
 
-fn keep(name: &str, rgba: &[u8]) {
-    if let Some(directory) = std::env::var_os("RUSTY_FOG_TEST_IMAGES") {
-        let png = render_wgpu::encode_png(WIDTH, HEIGHT, rgba).expect("png");
-        std::fs::write(
-            std::path::Path::new(&directory).join(format!("{name}.png")),
-            png,
-        )
-        .expect("write");
-    }
-}
-
 /// Mean luminance of a patch around the column where the sump's middle row
 /// shows world `x` (10 m ahead).
 fn at(rgba: &[u8], x: f32) -> f64 {

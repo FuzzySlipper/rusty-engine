@@ -3,11 +3,11 @@
 //! `render-video`'s synthetic fixture (ffmpeg `testsrc2`, 320x200, 10 fps,
 //! 1.5 s, VP9 with an Opus tone).
 
-mod common;
+mod support;
 
-use common::*;
 use render_presentation::{video_frame, VideoClipRef, VideoPlaybackHandle, VideoProjectionOp};
 use render_wgpu::{RendererOptions, VideoFact, VideoFailure};
+use support::*;
 
 const CLIP: &[u8] = include_bytes!("../../render-video/tests/fixtures/testsrc.webm");
 const CLIP_RESOURCE: &str = "content/video/testsrc.webm";
@@ -23,14 +23,11 @@ fn clip(asset: &str) -> VideoClipRef {
 
 fn room_harness() -> Harness {
     let mut harness = Harness::new(RendererOptions::default());
-    harness
-        .resources
-        .0
-        .insert(CLIP_RESOURCE.to_owned(), CLIP.to_vec());
+    harness.resources.insert(CLIP_RESOURCE, CLIP.to_vec());
     harness.apply(room());
     harness.renderer.set_view_composition(
         &composition(
-            vec![camera("main", [0.0, 0.6, 0.0], 0.0, -8.0)],
+            vec![named_camera("main", [0.0, 0.6, 0.0], 0.0, -8.0)],
             vec![primary_view(
                 "main",
                 "main",
@@ -70,11 +67,6 @@ fn render_stats_at(harness: &mut Harness, seconds: f64) -> (render_wgpu::FrameSt
     harness.composition(seconds)
 }
 
-fn pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let at = ((y * WIDTH + x) * 4) as usize;
-    rgba[at..at + 4].try_into().unwrap()
-}
-
 #[test]
 fn a_playing_clip_covers_the_world_letterboxed_on_the_engine_timeline() {
     let mut harness = room_harness();
@@ -85,17 +77,21 @@ fn a_playing_clip_covers_the_world_letterboxed_on_the_engine_timeline() {
     // covers it (the streamed frame's video flag).
     let (stats, first) = render_stats_at(&mut harness, 10.0);
     assert!(stats.video);
-    assert_screenshot("video-first-frame", WIDTH, HEIGHT, &first);
+    assert_screenshot("video-first-frame", &first);
     // 320x200 in a 320x180 target: 288x180, with 16-pixel bars at the sides.
-    assert_eq!(pixel(&first, 4, 90), [0, 0, 0, 255], "left bar");
-    assert_eq!(pixel(&first, WIDTH - 4, 90), [0, 0, 0, 255], "right bar");
+    assert_eq!(pixel(&first, WIDTH, 4, 90), [0, 0, 0, 255], "left bar");
+    assert_eq!(
+        pixel(&first, WIDTH, WIDTH - 4, 90),
+        [0, 0, 0, 255],
+        "right bar"
+    );
     assert_ne!(
-        pixel(&first, 4, 90),
-        pixel(&world, 4, 90),
+        pixel(&first, WIDTH, 4, 90),
+        pixel(&world, WIDTH, 4, 90),
         "the world is covered"
     );
     let later = render_at(&mut harness, 10.55);
-    assert_screenshot("video-frame-5", WIDTH, HEIGHT, &later);
+    assert_screenshot("video-frame-5", &later);
     assert_ne!(first, later);
     // A held timeline holds the picture.
     assert_eq!(render_at(&mut harness, 10.55), later);
@@ -110,7 +106,7 @@ fn a_playing_clip_covers_the_world_letterboxed_on_the_engine_timeline() {
         [VideoFact::Completed { handle: HANDLE }]
     );
     assert_eq!(harness.renderer.active_video(), None);
-    assert_eq!(pixel(&after, 4, 90), pixel(&world, 4, 90));
+    assert_eq!(pixel(&after, WIDTH, 4, 90), pixel(&world, WIDTH, 4, 90));
 }
 
 #[test]
@@ -123,7 +119,7 @@ fn an_undrawn_clip_keeps_to_the_engine_timeline() {
     play(&mut harness, CLIP_RESOURCE);
     harness.renderer.set_animation_time(10.3);
     let attached = render_at(&mut harness, 10.55);
-    assert_screenshot("video-frame-5", WIDTH, HEIGHT, &attached);
+    assert_screenshot("video-frame-5", &attached);
     // A clip that ended while undrawn completes at the first draw, once.
     harness.renderer.set_animation_time(11.6);
     render_at(&mut harness, 20.0);
@@ -144,7 +140,7 @@ fn a_rebuilt_renderer_plays_an_active_clip_from_its_start() {
     harness.renderer.set_animation_time(300.0);
     play(&mut harness, CLIP_RESOURCE);
     let restarted = render_at(&mut harness, 300.0);
-    assert_screenshot("video-first-frame", WIDTH, HEIGHT, &restarted);
+    assert_screenshot("video-first-frame", &restarted);
     assert!(harness.renderer.take_video_facts().is_empty());
 }
 
@@ -178,8 +174,7 @@ fn skips_stops_and_unreadable_clips_end_with_their_facts() {
 
     harness
         .resources
-        .0
-        .insert("content/video/broken.webm".to_owned(), b"not webm".to_vec());
+        .insert("content/video/broken.webm", b"not webm".to_vec());
     play(&mut harness, "content/video/broken.webm");
     assert_eq!(
         harness.renderer.take_video_facts(),

@@ -4,55 +4,17 @@
 //! distance, follow their parent and cast shadows only when asked. A
 //! billboard mesh's copies stand upright and face the camera.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
+use support::*;
 
 const POST: &str = "post";
 const SPOTS: [[f32; 3]; 3] = [[-1.5, 0.0, 0.0], [0.0, 0.0, 0.0], [1.5, 0.0, 0.0]];
 /// The patch's parent: the copies stand around (0, -1, -4).
 const GROUND_AT: [f32; 3] = [0.0, -1.0, -4.0];
-
-fn directional(shadow: bool) -> RenderDiff {
-    RenderDiff::CreateLight {
-        handle: RenderHandle::new(77),
-        parent: None,
-        light: LightDescriptor::Directional {
-            color: [1.0; 3],
-            intensity: 3.0,
-            enabled: true,
-            direction: [0.4, -0.6, -0.7],
-            range: None,
-            shadow_intent: if shadow {
-                LightShadowIntent::Requested
-            } else {
-                LightShadowIntent::Disabled
-            },
-            shadow: Default::default(),
-        },
-    }
-}
-
-/// A post standing on its origin, 0.3 m across and 1 m tall.
-fn post() -> MeshPayloadDescriptor {
-    let mut payload = cube();
-    let MeshPayloadSource::Inline { positions, .. } = &mut payload.source else {
-        unreachable!()
-    };
-    for point in positions.as_chunks_mut::<3>().0 {
-        point[0] *= 0.3;
-        point[1] += 0.5;
-        point[2] *= 0.3;
-    }
-    payload.bounds = MeshBoundsDescriptor {
-        min: [-0.15, 0.0, -0.15],
-        max: [0.15, 1.0, 0.15],
-    };
-    payload
-}
 
 fn copy(at: [f32; 3], tint: [f32; 3]) -> ScatterInstance {
     ScatterInstance {
@@ -96,7 +58,7 @@ fn ground_node(handle: u64) -> RenderDiff {
         handle: RenderHandle::new(handle),
         parent: None,
         node: RenderNode {
-            transform: transform(GROUND_AT, 0.0, 1.0),
+            transform: transform(GROUND_AT, 0.0, [1.0; 3]),
             ..RenderNode::new(Geometry::Group)
         },
     }
@@ -109,9 +71,14 @@ fn stage(shadow: bool) -> Vec<RenderDiff> {
     })];
     ops.extend(coloured_mesh(POST, post(), [0.9, 0.9, 0.9, 1.0]));
     ops.extend(coloured_mesh("ground", floor(12.0), [0.3, 0.3, 0.3, 1.0]));
-    ops.push(instance(2, None, "ground", transform(GROUND_AT, 0.0, 1.0)));
+    ops.push(instance(
+        2,
+        None,
+        "mesh/ground",
+        transform(GROUND_AT, 0.0, [1.0; 3]),
+    ));
     ops.push(ground_node(5));
-    ops.push(directional(shadow));
+    ops.push(directional([0.4, -0.6, -0.7], shadow));
     ops
 }
 
@@ -127,7 +94,7 @@ fn harness(shadows: bool) -> Harness {
 }
 
 fn eye() -> render_host_contracts::RendererCompositionCamera {
-    camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0)
+    named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0)
 }
 
 fn render(harness: &mut Harness) -> (render_wgpu::FrameStats, Vec<u8>) {
@@ -157,8 +124,8 @@ fn a_patch_draws_its_copies_as_one_draw_where_instances_would_stand() {
         ops.push(instance(
             10 + index as u64,
             Some(5),
-            POST,
-            transform(*at, 0.0, 1.0),
+            &format!("mesh/{POST}"),
+            transform(*at, 0.0, [1.0; 3]),
         ));
     }
     separate.apply(ops);
@@ -191,7 +158,7 @@ fn a_patch_draws_its_copies_as_one_draw_where_instances_would_stand() {
             handle: RenderHandle::new(6),
             parent: None,
             node: RenderNode {
-                transform: transform([0.0, -1.0, 6.0], 0.0, 1.0),
+                transform: transform([0.0, -1.0, 6.0], 0.0, [1.0; 3]),
                 ..RenderNode::new(Geometry::Group)
             },
         },
@@ -252,7 +219,7 @@ fn copies_take_their_tint_and_follow_their_parent_until_it_goes() {
     let before = bright(&frame);
     harness.apply(vec![RenderDiff::Update {
         handle: RenderHandle::new(5),
-        transform: Some(transform([0.0, -1.0, -8.0], 0.0, 1.0)),
+        transform: Some(transform([0.0, -1.0, -8.0], 0.0, [1.0; 3])),
         material: None,
         visible: None,
         metadata: None,
@@ -690,7 +657,7 @@ fn tree() -> MeshPayloadDescriptor {
     positions.extend(crown_positions);
     normals.extend(crown_normals);
     indices.extend(crown_indices.iter().map(|index| index + base));
-    payload(positions, normals, indices)
+    plain_payload(positions, normals, indices)
 }
 
 /// The light a tree stands under.
@@ -772,8 +739,8 @@ fn a_copy_shades_and_shadows_as_an_instance_standing_there_would() {
                     ops.push(instance(
                         MOVER,
                         None,
-                        POST,
-                        transform([at[0] + 1.5, -1.0, at[2] - 1.0], 0.0, 1.0),
+                        &format!("mesh/{POST}"),
+                        transform([at[0] + 1.5, -1.0, at[2] - 1.0], 0.0, [1.0; 3]),
                     ));
                 }
             }
@@ -794,15 +761,15 @@ fn a_copy_shades_and_shadows_as_an_instance_standing_there_would() {
                 handle: RenderHandle::new(FAR),
                 parent: None,
                 node: RenderNode {
-                    transform: transform(at, 0.0, 1.0),
+                    transform: transform(at, 0.0, [1.0; 3]),
                     ..RenderNode::new(Geometry::Group)
                 },
             });
             ops.push(instance(
                 7,
                 Some(FAR),
-                "ground",
-                transform([0.0; 3], 0.0, scale * 2.0),
+                "mesh/ground",
+                transform([0.0; 3], 0.0, [scale * 2.0; 3]),
             ));
             if scattered {
                 let half = YAW.to_radians() * 0.5;
@@ -818,8 +785,8 @@ fn a_copy_shades_and_shadows_as_an_instance_standing_there_would() {
                 ops.push(instance(
                     20,
                     Some(FAR),
-                    TREE,
-                    transform([0.0; 3], YAW, scale),
+                    &format!("mesh/{TREE}"),
+                    transform([0.0; 3], YAW, [scale; 3]),
                 ));
             }
             harness.apply(ops);
@@ -831,7 +798,7 @@ fn a_copy_shades_and_shadows_as_an_instance_standing_there_would() {
                         transform: Some(transform(
                             [at[0] + 1.5, -1.0 + 0.01 * step as f32, at[2] - 1.0],
                             0.0,
-                            1.0,
+                            [1.0; 3],
                         )),
                         material: None,
                         visible: None,
@@ -896,14 +863,14 @@ fn each_run_draws_its_own_mesh_whatever_order_its_parts_draw_in() {
             ops.push(instance(
                 30,
                 Some(5),
-                SQUARE,
-                transform([-1.0, 0.0, 0.5], 0.0, 1.0),
+                &format!("mesh/{SQUARE}"),
+                transform([-1.0, 0.0, 0.5], 0.0, [1.0; 3]),
             ));
             ops.push(instance(
                 20,
                 Some(5),
-                POST,
-                transform([1.0, 0.0, 0.0], 0.0, 1.0),
+                &format!("mesh/{POST}"),
+                transform([1.0, 0.0, 0.0], 0.0, [1.0; 3]),
             ));
         }
         harness.apply(ops);
@@ -1026,8 +993,8 @@ fn copies_wholly_behind_an_opaque_wall_are_dropped_and_the_picture_stays() {
     ops.push(instance(
         30,
         None,
-        "wall",
-        transform([0.0, 0.0, -3.0], 0.0, 1.0),
+        "mesh/wall",
+        transform([0.0, 0.0, -3.0], 0.0, [1.0; 3]),
     ));
     let mut copies: Vec<_> = [-0.6, 0.0, 0.6]
         .into_iter()
@@ -1121,7 +1088,7 @@ fn a_turned_copy_maps_its_triplanar_normals_as_an_instance_does() {
             ((0.8_f32 * 0.5 + 0.5) * 255.0).round() as u8,
             255,
         ];
-        let (mut define_map, _) = harness.resources.texture(
+        let (mut define_map, _) = harness.resources.define_texture(
             "texture/tilted",
             2,
             2,
@@ -1156,7 +1123,12 @@ fn a_turned_copy_maps_its_triplanar_normals_as_an_instance_does() {
             }
             ops.push(created);
         } else {
-            ops.push(instance(20, Some(5), "mapped", transform(at, YAW, 1.5)));
+            ops.push(instance(
+                20,
+                Some(5),
+                "mesh/mapped",
+                transform(at, YAW, [1.5; 3]),
+            ));
         }
         harness.apply(ops);
         render(&mut harness).1
@@ -1295,7 +1267,12 @@ fn copies_shadows_move_with_the_wind_as_an_instances_do() {
             }
             ops.push(created);
         } else {
-            ops.push(instance(20, Some(5), "windy", transform(at, 0.0, 1.0)));
+            ops.push(instance(
+                20,
+                Some(5),
+                "mesh/windy",
+                transform(at, 0.0, [1.0; 3]),
+            ));
         }
         harness.apply(ops);
         harness.renderer.set_animation_time(0.0);
@@ -1370,7 +1347,12 @@ fn cast_shadow(caster: Caster) {
             }
             ops.push(created);
         } else {
-            ops.push(instance(20, Some(5), "blinking", transform(at, 0.0, 1.0)));
+            ops.push(instance(
+                20,
+                Some(5),
+                "mesh/blinking",
+                transform(at, 0.0, [1.0; 3]),
+            ));
         }
         harness.apply(ops);
         let mut at = |time: f64| {
@@ -1411,8 +1393,8 @@ fn a_fixed_lights_shadow_follows_the_copies_level_as_the_eye_moves() {
     // moving: the sky's shadow follows the copy's level, as a renderer that
     // starts at the near eye draws it.
     const SLAB: &str = "slab";
-    let near = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
-    let far = camera("eye", [0.0, 0.0, 5.0], 0.0, 0.0);
+    let near = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let far = named_camera("eye", [0.0, 0.0, 5.0], 0.0, 0.0);
     let scene = |eyes: &[&render_host_contracts::RendererCompositionCamera]| {
         let mut harness = harness(true);
         let mut ops = stage(true);
@@ -1517,8 +1499,8 @@ fn slit_wall(gap: f32, at: f32) -> Vec<RenderDiff> {
         ops.push(instance(
             30 + index as u64,
             None,
-            &name,
-            transform([x, 0.0, -3.0], 0.0, 1.0),
+            &format!("mesh/{name}"),
+            transform([x, 0.0, -3.0], 0.0, [1.0; 3]),
         ));
     }
     ops
@@ -1530,7 +1512,7 @@ fn copies_seen_through_an_opening_narrower_than_a_pixel_stay() {
     // sideways so the slit crosses the pixels' samples, with and without
     // ambient occlusion: every frame is the one without occlusion culling.
     let eyes: Vec<_> = (0..6)
-        .map(|step| camera("eye", [f64::from(step) * 0.004, 0.0, 0.0], 0.0, 0.0))
+        .map(|step| named_camera("eye", [f64::from(step) * 0.004, 0.0, 0.0], 0.0, 0.0))
         .collect();
     let frames = |culling: bool, ambient_occlusion: bool| {
         let mut harness = Harness::new(RendererOptions {
@@ -1597,8 +1579,8 @@ fn a_masked_wall_hides_no_copies() {
     ops.push(instance(
         30,
         None,
-        "wall",
-        transform([0.0, 0.0, -3.0], 0.0, 1.0),
+        "mesh/wall",
+        transform([0.0, 0.0, -3.0], 0.0, [1.0; 3]),
     ));
     let copies: Vec<_> = [-0.6, 0.0, 0.6]
         .into_iter()
@@ -1649,8 +1631,8 @@ fn shade(surface: Surface) -> vec4<f32> {
     ops.push(instance(
         30,
         None,
-        "wall",
-        transform([0.0, 0.0, -3.0], 0.0, 1.0),
+        "mesh/wall",
+        transform([0.0, 0.0, -3.0], 0.0, [1.0; 3]),
     ));
     let copies: Vec<_> = [-0.6, 0.0, 0.6]
         .into_iter()
@@ -1751,8 +1733,18 @@ fn patches_of_two_meshes_with_one_material_draw_in_one_command() {
             }
             ops.push(wide_patch);
         } else {
-            ops.push(instance(20, Some(5), POST, transform(SPOTS[0], 0.0, 1.0)));
-            ops.push(instance(21, Some(5), "wide", transform(SPOTS[2], 0.0, 1.0)));
+            ops.push(instance(
+                20,
+                Some(5),
+                &format!("mesh/{POST}"),
+                transform(SPOTS[0], 0.0, [1.0; 3]),
+            ));
+            ops.push(instance(
+                21,
+                Some(5),
+                "mesh/wide",
+                transform(SPOTS[2], 0.0, [1.0; 3]),
+            ));
         }
         harness.apply(ops);
         let selection = selection_counts(&mut harness);
@@ -1812,7 +1804,7 @@ const FACING: &str = "facing";
 
 /// A quad 1 m wide and 2 m tall from its foot, as billboards are made.
 fn quad(billboard: bool) -> MeshPayloadDescriptor {
-    let mut quad = payload(
+    let mut quad = plain_payload(
         vec![-0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.5, 2.0, 0.0, -0.5, 2.0, 0.0],
         [0.0, 0.0, 1.0].repeat(4),
         vec![0, 1, 2, 0, 2, 3],
@@ -1860,7 +1852,7 @@ fn looking_at(
     distance: f64,
 ) -> render_host_contracts::RendererCompositionCamera {
     let radians = bearing.to_radians();
-    camera(
+    named_camera(
         "eye",
         [
             f64::from(at[0]) + distance * radians.sin(),
@@ -2108,7 +2100,7 @@ fn the_wind_leans_a_billboard_copy() {
 /// A mesh with nothing in it: no vertices, no indices and, unless `group`,
 /// no groups. Admission takes it (the groups tile zero indices).
 fn empty_mesh(group: bool) -> MeshPayloadDescriptor {
-    let mut payload = payload(Vec::new(), Vec::new(), Vec::new());
+    let mut payload = plain_payload(Vec::new(), Vec::new(), Vec::new());
     if !group {
         payload.groups.clear();
     }
@@ -2151,8 +2143,8 @@ fn a_patch_over_an_empty_mesh_draws_nothing() {
     ops.push(instance(
         23,
         Some(5),
-        EMPTY_GROUP,
-        transform([0.0; 3], 0.0, 1.0),
+        &format!("mesh/{EMPTY_GROUP}"),
+        transform([0.0; 3], 0.0, [1.0; 3]),
     ));
     harness.apply(ops);
     for _ in 0..3 {

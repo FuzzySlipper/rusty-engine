@@ -5,12 +5,12 @@
 //! draws as it does with the setting off. Its own test binary: it makes a
 //! device of its own.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::{Gpu, RendererOptions, SettingRefusal};
+use support::*;
 
 /// A glossy reflecting floor before a glowing red wall, on `gpu`.
 fn scene(gpu: &Gpu, reflections: ScreenReflectionsQuality) -> Harness {
@@ -43,14 +43,14 @@ fn scene(gpu: &Gpu, reflections: ScreenReflectionsQuality) -> Harness {
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, 0.0, -6.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, 0.0, -6.0], 0.0, [1.0; 3]),
     ));
     ops.push(instance(
         2,
         None,
-        "wall",
-        transform([0.0, 1.0, -9.0], 0.0, 2.0),
+        "mesh/wall",
+        transform([0.0, 1.0, -9.0], 0.0, [2.0; 3]),
     ));
     harness.apply(ops);
     harness
@@ -60,9 +60,9 @@ fn scene(gpu: &Gpu, reflections: ScreenReflectionsQuality) -> Harness {
 fn reflections_refuse_on_a_sixteen_texture_device() {
     let gpu = Gpu::headless_with_sampled_texture_limit(16)
         .expect("a device limited to 16 sampled textures");
-    let eye = camera("eye", [0.0, 1.0, 0.0], 0.0, -8.0);
+    let eye = named_camera("eye", [0.0, 1.0, 0.0], 0.0, -8.0);
     let mut harness = scene(&gpu, ScreenReflectionsQuality::Low);
-    let on = harness.single(&eye);
+    let on = harness.render(&eye).1;
     let settings = harness.renderer.settings_readout();
     assert_eq!(
         settings.requested.screen_reflections,
@@ -81,7 +81,7 @@ fn reflections_refuse_on_a_sixteen_texture_device() {
         settings.effective.screen_reflections,
         ScreenReflectionsQuality::Off
     );
-    let off = scene(&gpu, ScreenReflectionsQuality::Off).single(&eye);
+    let off = scene(&gpu, ScreenReflectionsQuality::Off).render(&eye).1;
     assert_eq!(
         on, off,
         "the reflecting floor draws as with the setting off"

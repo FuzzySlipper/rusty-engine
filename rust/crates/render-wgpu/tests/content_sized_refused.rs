@@ -15,7 +15,7 @@ use render_presentation::{
     ParticleScalarKey, ParticleSpriteRef, ParticleVisual, PresentationFrameDiff, PresentationOp,
     PresentationOpMeta,
 };
-use render_wgpu::{encode_png, Gpu, RendererOptions};
+use render_wgpu::{encode_png, RendererOptions};
 use support::*;
 
 const BUFFER_LIMIT: u64 = 1 << 20;
@@ -23,16 +23,6 @@ const BUFFER_LIMIT: u64 = 1 << 20;
 const TOO_MANY_STARS: usize = 50_000;
 /// Wider than any device's 2D textures.
 const WIDER_THAN_ANY: u32 = 65_536;
-
-/// One device for the binary, its buffers limited: a test that made its
-/// own while others draw would race the Vulkan loader.
-fn limited() -> Gpu {
-    static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
-    GPU.get_or_init(|| {
-        Gpu::headless_with_binding_limit(BUFFER_LIMIT).expect("upload tests need a wgpu adapter")
-    })
-    .clone()
-}
 
 fn burst(visual: ParticleVisual) -> ParticleProjectionOp {
     ParticleProjectionOp::Emit {
@@ -86,7 +76,7 @@ fn sprite(harness: &mut Harness, name: &str, width: u32) -> ParticleVisual {
 
 #[test]
 fn a_particle_sprite_past_the_devices_texture_size_is_refused_alone() {
-    let mut harness = Harness::on(limited(), RendererOptions::default());
+    let mut harness = Harness::on(limited_gpu(BUFFER_LIMIT), RendererOptions::default());
     let wide = sprite(&mut harness, "wide", WIDER_THAN_ANY);
     let fits = sprite(&mut harness, "fits", 4);
     let issues = harness.apply_presentation(PresentationFrameDiff::from_ops(
@@ -141,7 +131,7 @@ fn stars(catalogue: &str) -> RenderDiff {
 
 #[test]
 fn a_star_catalogue_past_the_devices_buffer_size_is_refused_and_the_scene_draws() {
-    let mut harness = Harness::on(limited(), RendererOptions::default());
+    let mut harness = Harness::on(limited_gpu(BUFFER_LIMIT), RendererOptions::default());
     harness
         .resources
         .insert("stars/large", catalogue(TOO_MANY_STARS));
@@ -266,7 +256,7 @@ fn tiled_rig(handle: u64, pieces: u32) -> [RenderDiff; 2] {
 
 #[test]
 fn a_rig_past_the_devices_buffer_size_draws_nothing_and_the_rest_draws() {
-    let mut harness = Harness::on(limited(), RendererOptions::default());
+    let mut harness = Harness::on(limited_gpu(BUFFER_LIMIT), RendererOptions::default());
     let eye = camera([0.0; 3], 0.0, 0.0);
     let (_, empty) = harness.render(&eye);
     let red = harness.resources.texture(

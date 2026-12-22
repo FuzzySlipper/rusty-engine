@@ -10,15 +10,10 @@ use render_wgpu::RendererOptions;
 use support::*;
 
 const BACKGROUND: [f32; 4] = [0.35, 0.4, 0.5, 1.0];
-const CENTER: (usize, usize) = (WIDTH as usize / 2, HEIGHT as usize / 2);
-const CORNER: (usize, usize) = (2, 2);
+const CENTER: (u32, u32) = (WIDTH / 2, HEIGHT / 2);
+const CORNER: (u32, u32) = (2, 2);
 /// Channel difference allowed between two renders that should agree.
 const SAME: i32 = 1;
-
-fn pixel(rgba: &[u8], (x, y): (usize, usize)) -> [i32; 3] {
-    let at = (y * WIDTH as usize + x) * 4;
-    [rgba[at], rgba[at + 1], rgba[at + 2]].map(i32::from)
-}
 
 fn distance(a: [i32; 3], b: [i32; 3]) -> i32 {
     (0..3).map(|i| (a[i] - b[i]).abs()).max().unwrap()
@@ -70,7 +65,7 @@ fn fog_fades_world_geometry_toward_its_colour_by_distance_but_not_the_background
     let unfogged = |harness: &mut Harness, z: f32| {
         move_box(harness, z);
         let (_, rgba) = harness.render(&view);
-        (pixel(&rgba, CENTER), pixel(&rgba, CORNER))
+        (rgb(&rgba, CENTER), rgb(&rgba, CORNER))
     };
     fog(&mut harness, None);
     let (near, background) = unfogged(&mut harness, -5.0);
@@ -89,7 +84,7 @@ fn fog_fades_world_geometry_toward_its_colour_by_distance_but_not_the_background
     let fogged = |harness: &mut Harness, z: f32| {
         move_box(harness, z);
         let (_, rgba) = harness.render(&view);
-        (pixel(&rgba, CENTER), pixel(&rgba, CORNER))
+        (rgb(&rgba, CENTER), rgb(&rgba, CORNER))
     };
     let (linear_near, linear_background) = fogged(&mut harness, -5.0);
     let (linear_middle, _) = fogged(&mut harness, -20.0);
@@ -166,12 +161,12 @@ fn fog_fades_world_geometry_toward_its_colour_by_distance_but_not_the_background
         fog(harness, Some(fog_descriptor));
         move_box(harness, -10.0);
         let (_, rgba) = harness.render(&view);
-        pixel(&rgba, CENTER)
+        rgb(&rgba, CENTER)
     };
     fog(&mut harness, None);
     move_box(&mut harness, -10.0);
     let (_, rgba) = harness.render(&view);
-    let clear = pixel(&rgba, CENTER);
+    let clear = rgb(&rgba, CENTER);
     let exponential = at_ten(
         &mut harness,
         FogDescriptor::Exponential {
@@ -275,24 +270,24 @@ fn tone_mapping_compresses_highlights_scales_by_exposure_and_leaves_the_backgrou
     assert_screenshot("tone-mapping-neutral", &neutral);
     assert_screenshot("tone-mapping-aces", &aces);
 
-    let clipped = pixel(&none, orange);
+    let clipped = rgb(&none, orange);
     assert!(
         clipped[0] == 255,
         "without tone mapping the sunlit face clips: {clipped:?}"
     );
     for (name, frame) in [("neutral", &neutral), ("aces", &aces)] {
-        let [r, g, b] = pixel(frame, orange);
+        let [r, g, b] = rgb(frame, orange);
         assert!(
             r < 255 && r > g && g > b,
             "{name} keeps the highlight's hue: {:?}",
             [r, g, b]
         );
         assert!(
-            distance(pixel(frame, CORNER), pixel(&none, CORNER)) <= SAME,
+            distance(rgb(frame, CORNER), rgb(&none, CORNER)) <= SAME,
             "{name} leaves the background"
         );
     }
-    let [bright, dim] = [pixel(&aces, orange), pixel(&aces_dim, orange)];
+    let [bright, dim] = [rgb(&aces, orange), rgb(&aces_dim, orange)];
     assert!(
         (0..3).all(|channel| dim[channel] < bright[channel]),
         "exposure 0.25 is darker: {dim:?} {bright:?}"
@@ -327,7 +322,7 @@ fn emitted(operator: ToneMappingOperator, emission: [f32; 3]) -> [i32; 3] {
             transform([0.0, 0.0, -5.0], 0.0, [1.0; 3]),
         ),
     ]);
-    pixel(&tone(&mut harness, operator, 1.0), CENTER)
+    rgb(&tone(&mut harness, operator, 1.0), CENTER)
 }
 
 /// Below the knee the operator is `None` to the pixel, down to the darkest
@@ -415,17 +410,17 @@ fn bloom_spreads_bright_light_past_its_surface_and_off_changes_nothing() {
     // off in the corner.
     let beside = (CENTER.0 + 40, CENTER.1);
     assert_eq!(
-        pixel(&plain, beside),
-        pixel(&plain, CORNER),
+        rgb(&plain, beside),
+        rgb(&plain, CORNER),
         "background beside the box"
     );
     assert!(
-        distance(pixel(&glowing, beside), pixel(&plain, beside)) > 15,
+        distance(rgb(&glowing, beside), rgb(&plain, beside)) > 15,
         "the glow reaches past the box: {:?} {:?}",
-        pixel(&glowing, beside),
-        pixel(&plain, beside)
+        rgb(&glowing, beside),
+        rgb(&plain, beside)
     );
-    assert!(distance(pixel(&glowing, CORNER), pixel(&plain, CORNER)) <= SAME);
+    assert!(distance(rgb(&glowing, CORNER), rgb(&plain, CORNER)) <= SAME);
     // Zero intensity draws what no bloom draws.
     let zero = render(Some(BloomDescriptor {
         threshold: 1.0,
@@ -451,7 +446,7 @@ fn auto_exposure_brings_the_world_to_its_target_luminance() {
                 }),
             },
         )]);
-        pixel(&harness.render(&view).1, CENTER)[0]
+        rgb(&harness.render(&view).1, CENTER)[0]
     };
     let (dim, grey, bright) = (exposed(0.045), exposed(0.18), exposed(0.72));
     assert!(
@@ -477,7 +472,7 @@ fn auto_exposure_brings_bright_and_dim_worlds_toward_middle_grey_over_presentati
     };
     let centre = |harness: &mut Harness, seconds: f64| {
         harness.renderer.set_animation_time(seconds);
-        pixel(&harness.render(&view).1, CENTER)[0]
+        rgb(&harness.render(&view).1, CENTER)[0]
     };
     let mut harness = Harness::new(RendererOptions::default());
     box_ahead(&mut harness, [1.0; 4]);
@@ -582,23 +577,23 @@ fn colour_grading_warms_cools_desaturates_and_steepens_the_world_but_not_the_bac
     let plain = render(grey, None);
     // Neutral grading draws what no grading draws.
     let neutral = render(grey, grade(0.0, 0.0, 0.0, 0.0));
-    assert!(distance(pixel(&neutral, CENTER), pixel(&plain, CENTER)) <= SAME);
-    let [r, g, b] = pixel(&plain, CENTER);
-    let [warm_r, _, warm_b] = pixel(&render(grey, grade(0.8, 0.0, 0.0, 0.0)), CENTER);
+    assert!(distance(rgb(&neutral, CENTER), rgb(&plain, CENTER)) <= SAME);
+    let [r, g, b] = rgb(&plain, CENTER);
+    let [warm_r, _, warm_b] = rgb(&render(grey, grade(0.8, 0.0, 0.0, 0.0)), CENTER);
     assert!(
         warm_r > r + 5 && warm_b + 5 < b,
         "warm {warm_r} {warm_b} from {r} {b}"
     );
-    let [cool_r, _, cool_b] = pixel(&render(grey, grade(-0.8, 0.0, 0.0, 0.0)), CENTER);
+    let [cool_r, _, cool_b] = rgb(&render(grey, grade(-0.8, 0.0, 0.0, 0.0)), CENTER);
     assert!(
         cool_r + 5 < r && cool_b > b + 5,
         "cool {cool_r} {cool_b} from {r} {b}"
     );
-    let [_, magenta_g, _] = pixel(&render(grey, grade(0.0, 0.8, 0.0, 0.0)), CENTER);
+    let [_, magenta_g, _] = rgb(&render(grey, grade(0.0, 0.8, 0.0, 0.0)), CENTER);
     assert!(magenta_g + 5 < g, "tint {magenta_g} from {g}");
     // No saturation turns a red box grey.
     let red = [0.8, 0.1, 0.1, 1.0];
-    let [gr, gg, gb] = pixel(&render(red, grade(0.0, 0.0, 0.0, -1.0)), CENTER);
+    let [gr, gg, gb] = rgb(&render(red, grade(0.0, 0.0, 0.0, -1.0)), CENTER);
     assert!(
         gr.abs_diff(gg) <= 1 && gg.abs_diff(gb) <= 1,
         "{gr} {gg} {gb}"
@@ -607,11 +602,11 @@ fn colour_grading_warms_cools_desaturates_and_steepens_the_world_but_not_the_bac
     let dark = [0.05, 0.05, 0.05, 1.0];
     let bright = [1.0; 4];
     let steeper = grade(0.0, 0.0, 0.5, 0.0);
-    assert!(pixel(&render(dark, steeper), CENTER)[0] < pixel(&render(dark, None), CENTER)[0]);
-    assert!(pixel(&render(bright, steeper), CENTER)[0] > pixel(&render(bright, None), CENTER)[0]);
+    assert!(rgb(&render(dark, steeper), CENTER)[0] < rgb(&render(dark, None), CENTER)[0]);
+    assert!(rgb(&render(bright, steeper), CENTER)[0] > rgb(&render(bright, None), CENTER)[0]);
     // The background is never graded.
     let warm = render(grey, grade(0.8, 0.0, 0.5, 0.5));
-    assert_eq!(pixel(&warm, CORNER), pixel(&plain, CORNER));
+    assert_eq!(rgb(&warm, CORNER), rgb(&plain, CORNER));
 }
 
 /// A directional light travelling along `direction`.
@@ -652,7 +647,7 @@ fn atmospheric_fog_thins_with_height_and_turns_toward_the_haze_near_the_sun() {
         harness.apply(vec![RenderDiff::Environment(
             EnvironmentOp::SetAtmosphere { atmosphere },
         )]);
-        pixel(&harness.render(&view).1, CENTER)
+        rgb(&harness.render(&view).1, CENTER)
     };
     let atmosphere = |base: f32, falloff: f32, exponent: f32| AtmosphereDescriptor {
         fog_base_height: base,
@@ -724,12 +719,12 @@ fn the_sun_draws_its_disc_and_halo_over_the_clear_colour_only_when_set() {
     let off = render(Some(AtmosphereDescriptor::default()));
     assert_eq!(off, plain);
     // The disc is the sun's colour at the centre and leaves the corner.
-    assert!(pixel(&disc, CENTER)[0] > 240, "{:?}", pixel(&disc, CENTER));
-    assert_eq!(pixel(&disc, CORNER), pixel(&plain, CORNER));
+    assert!(rgb(&disc, CENTER)[0] > 240, "{:?}", rgb(&disc, CENTER));
+    assert_eq!(rgb(&disc, CORNER), rgb(&plain, CORNER));
     // The halo brightens around the centre, fading outward.
     let near = (CENTER.0 + 12, CENTER.1);
     let far = (CENTER.0 + 60, CENTER.1);
-    let gain = |at| distance(pixel(&halo, at), pixel(&plain, at));
+    let gain = |at| distance(rgb(&halo, at), rgb(&plain, at));
     assert!(
         gain(near) > gain(far) && gain(near) > 10,
         "{} {}",
@@ -768,10 +763,10 @@ fn sun_shafts_stream_past_what_covers_the_sun_and_draw_nothing_with_the_sun_out_
     // The sky between the sun and the box brightens.
     let above = (CENTER.0, CENTER.1 - 25);
     assert!(
-        distance(pixel(&streaming, above), pixel(&plain, above)) > 20,
+        distance(rgb(&streaming, above), rgb(&plain, above)) > 20,
         "{:?} {:?}",
-        pixel(&streaming, above),
-        pixel(&plain, above)
+        rgb(&streaming, above),
+        rgb(&plain, above)
     );
     // Below the box its rays are covered: the sky there gains less than
     // with no box in the way (weak enough that neither saturates).
@@ -783,7 +778,7 @@ fn sun_shafts_stream_past_what_covers_the_sun_and_draw_nothing_with_the_sun_out_
     let open_plain = render(false, ahead, None);
     let open = render(false, ahead, weak);
     let streaming = render(true, ahead, weak);
-    let gain = |image: &[u8], base: &[u8]| distance(pixel(image, below), pixel(base, below));
+    let gain = |image: &[u8], base: &[u8]| distance(rgb(image, below), rgb(base, below));
     assert!(
         gain(&open, &open_plain) > gain(&streaming, &plain) + 5,
         "open {} covered {}",
@@ -809,7 +804,7 @@ fn sun_shafts_stream_past_what_covers_the_sun_and_draw_nothing_with_the_sun_out_
 /// Toward a low sun 25° right of the view and 4° up, and where its disc
 /// falls in the image.
 const LOW_SUN: [f32; 3] = [0.4216, 0.0698, -0.9041];
-const LOW_SUN_PIXEL: (usize, usize) = (233, 78);
+const LOW_SUN_PIXEL: (u32, u32) = (233, 78);
 
 #[test]
 fn the_sun_blooms_at_its_radiance_where_it_shows_and_not_through_what_stands_before_it() {
@@ -874,12 +869,12 @@ fn the_sun_blooms_at_its_radiance_where_it_shows_and_not_through_what_stands_bef
     let blooming = render(40.0, true, false);
     let plain = render(0.0, true, false);
     assert!(
-        distance(pixel(&blooming, beside), pixel(&plain, beside)) > 15,
+        distance(rgb(&blooming, beside), rgb(&plain, beside)) > 15,
         "{:?} {:?}",
-        pixel(&blooming, beside),
-        pixel(&plain, beside)
+        rgb(&blooming, beside),
+        rgb(&plain, beside)
     );
-    assert_eq!(pixel(&plain, beside), pixel(&plain, CORNER));
+    assert_eq!(rgb(&plain, beside), rgb(&plain, CORNER));
     // Behind the crown neither the disc nor its bloom shows.
     assert_eq!(render(40.0, true, true), render(0.0, true, true));
     // The disc shows at full brightness at a radiance whatever the light's
@@ -887,20 +882,16 @@ fn the_sun_blooms_at_its_radiance_where_it_shows_and_not_through_what_stands_bef
     let dimmed = render(0.0, false, false);
     let full = render(1.0, false, false);
     assert!(
-        pixel(&full, LOW_SUN_PIXEL)[1] > pixel(&dimmed, LOW_SUN_PIXEL)[1] + 40,
+        rgb(&full, LOW_SUN_PIXEL)[1] > rgb(&dimmed, LOW_SUN_PIXEL)[1] + 40,
         "{:?} {:?}",
-        pixel(&full, LOW_SUN_PIXEL),
-        pixel(&dimmed, LOW_SUN_PIXEL)
+        rgb(&full, LOW_SUN_PIXEL),
+        rgb(&dimmed, LOW_SUN_PIXEL)
     );
-    assert_ne!(
-        pixel(&dimmed, CENTER),
-        pixel(&dimmed, CORNER),
-        "the box is lit"
-    );
-    assert_eq!(pixel(&full, CENTER), pixel(&dimmed, CENTER));
+    assert_ne!(rgb(&dimmed, CENTER), rgb(&dimmed, CORNER), "the box is lit");
+    assert_eq!(rgb(&full, CENTER), rgb(&dimmed, CENTER));
     assert_eq!(
-        pixel(&render(40.0, false, false), CENTER),
-        pixel(&dimmed, CENTER)
+        rgb(&render(40.0, false, false), CENTER),
+        rgb(&dimmed, CENTER)
     );
 }
 
@@ -989,8 +980,8 @@ fn a_translucent_surface_over_the_sun_dims_its_bloom_and_takes_none_of_its_light
     let beside = (LOW_SUN_PIXEL.0 + 12, LOW_SUN_PIXEL.1);
     let gain = |opacity| {
         distance(
-            pixel(&render(Some(0.05), opacity), beside),
-            pixel(&render(None, opacity), beside),
+            rgb(&render(Some(0.05), opacity), beside),
+            rgb(&render(None, opacity), beside),
         )
     };
     let (open, veiled, opaque) = (gain(None), gain(Some(0.5)), gain(Some(1.0)));

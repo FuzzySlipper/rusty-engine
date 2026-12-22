@@ -7,7 +7,6 @@
 mod support;
 
 use std::f32::consts::FRAC_1_SQRT_2;
-use std::path::PathBuf;
 
 use animation_pose::ControllerPlayback;
 use render_model::*;
@@ -19,63 +18,6 @@ use support::*;
 
 const BODY: u64 = 1;
 const WEAPON: u64 = 2;
-
-fn fixture(path: &str) -> Vec<u8> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
-    std::fs::read(root.join(path)).unwrap_or_else(|error| panic!("read {path}: {error}"))
-}
-
-/// Admit a GLB and hold its runtime resource; returns the define op.
-fn admit(harness: &mut Harness, path: &str) -> AnimatedMeshAsset {
-    let bytes = fixture(path);
-    let imported = open_glb(&bytes);
-    // The runtime serves the admitted bytes under their content identity.
-    let hash = imported.identity.clone().expect("identity");
-    harness.resources.insert(
-        &format!(
-            "animated-mesh-resource/{}",
-            hash.trim_start_matches("sha256:")
-        ),
-        bytes,
-    );
-    imported
-}
-
-fn animated(
-    handle: u64,
-    parent: Option<u64>,
-    asset: &AnimatedMeshAsset,
-    transform: Transform,
-) -> RenderDiff {
-    RenderDiff::CreateAnimatedMeshInstance {
-        handle: RenderHandle::new(handle),
-        parent: parent.map(RenderHandle::new),
-        instance: AnimatedMeshInstanceDescriptor {
-            splat: Default::default(),
-            splat_groups: Vec::new(),
-            splat_color_set: 0,
-            instance_parameter: [0.0; 4],
-            inspection: AnimatedMeshInspection::default(),
-            asset: asset.asset.clone(),
-            transform,
-            visible: true,
-            material_overrides: Vec::new(),
-            metadata: RenderMetadata {
-                source_entity: Some(handle),
-                ..RenderMetadata::default()
-            },
-            layer: RenderLayer::Scene,
-            shadow_casting: Default::default(),
-        },
-    }
-}
-
-fn sample(clip: &str, normalized_time: f32) -> AnimatedMeshPlaybackCommand {
-    AnimatedMeshPlaybackCommand::Sample {
-        clip: clip.to_owned(),
-        normalized_time,
-    }
-}
 
 fn play(clip: &str, r#loop: AnimationLoopMode) -> AnimatedMeshPlaybackCommand {
     AnimatedMeshPlaybackCommand::Play {

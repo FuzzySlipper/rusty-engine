@@ -61,11 +61,6 @@ fn shaded(
     descriptor
 }
 
-fn pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let at = ((y * WIDTH + x) * 4) as usize;
-    rgba[at..at + 4].try_into().unwrap()
-}
-
 /// A floor, a standard box on the left and a product-shaded box on the
 /// right, under a sun that casts.
 fn scene(harness: &mut Harness, right: RenderMaterialDescriptor) {
@@ -152,19 +147,22 @@ fn a_product_shader_shades_its_material_beside_standard_ones_and_casts_as_they_d
     // The standard box and the floor are untouched; the product box is its
     // parameter colour, unlit.
     assert_eq!(
-        pixel(&product, left.0, left.1),
-        pixel(&standard, left.0, left.1)
+        pixel(&product, WIDTH, left.0, left.1),
+        pixel(&standard, WIDTH, left.0, left.1)
     );
-    assert_eq!(pixel(&product, right.0, right.1), [0, 255, 0, 255]);
-    assert_ne!(pixel(&standard, right.0, right.1), [0, 255, 0, 255]);
+    assert_eq!(pixel(&product, WIDTH, right.0, right.1), [0, 255, 0, 255]);
+    assert_ne!(pixel(&standard, WIDTH, right.0, right.1), [0, 255, 0, 255]);
     // It casts through the standard caster: its shadow on the floor in
     // front of it is the standard box's.
     let (shadow, open) = ((right.0, HEIGHT * 3 / 5), (right.0, HEIGHT - 10));
     assert_eq!(
-        pixel(&product, shadow.0, shadow.1),
-        pixel(&standard, shadow.0, shadow.1)
+        pixel(&product, WIDTH, shadow.0, shadow.1),
+        pixel(&standard, WIDTH, shadow.0, shadow.1)
     );
-    assert!(pixel(&product, shadow.0, shadow.1)[0] + 60 < pixel(&product, open.0, open.1)[0]);
+    assert!(
+        pixel(&product, WIDTH, shadow.0, shadow.1)[0] + 60
+            < pixel(&product, WIDTH, open.0, open.1)[0]
+    );
     assert_screenshot("product-shader", &product);
 }
 
@@ -185,7 +183,7 @@ fn a_product_shader_blends_compiles_per_standard_feature_and_follows_redefinitio
     scene(&mut harness, glass);
     let view = camera(VIEW.0, VIEW.1, VIEW.2);
     let right = (WIDTH * 3 / 4 - 25, HEIGHT / 2);
-    let blended = pixel(&harness.render(&view).1, right.0, right.1);
+    let blended = pixel(&harness.render(&view).1, WIDTH, right.0, right.1);
     assert!(blended[0] > 150 && blended[0] < 255, "{blended:?}");
 
     // A normal map makes the same shader compile its NORMAL_MAP branch.
@@ -214,7 +212,7 @@ fn a_product_shader_blends_compiles_per_standard_feature_and_follows_redefinitio
         RenderDiff::DefineMaterial { material: mapped },
     ]);
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [0, 0, 255, 255]
     );
 
@@ -224,7 +222,7 @@ fn a_product_shader_blends_compiles_per_standard_feature_and_follows_redefinitio
         &FLAT.replace("colour.rgb", "vec3<f32>(1.0, 1.0, 0.0)"),
     )]);
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [255, 255, 0, 255]
     );
 }
@@ -298,6 +296,7 @@ fn a_product_shader_that_does_not_compose_is_reported_by_line_and_shades_as_stan
     let right = (WIDTH * 3 / 4 - 25, HEIGHT / 2);
     let drawn = pixel(
         &harness.render(&camera(VIEW.0, VIEW.1, VIEW.2)).1,
+        WIDTH,
         right.0,
         right.1,
     );
@@ -354,17 +353,17 @@ fn a_product_shader_samples_its_own_textures_and_animates_with_presentation_time
     // No material update between frames: only the Engine's time moves.
     harness.renderer.set_animation_time(10.25);
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [255, 0, 0, 255]
     );
     harness.renderer.set_animation_time(10.75);
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [0, 0, 255, 255]
     );
     harness.renderer.set_animation_time(11.25);
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [255, 0, 0, 255]
     );
     // Each texture keeps its slot: with only B, A samples white.
@@ -378,12 +377,12 @@ fn a_product_shader_samples_its_own_textures_and_animates_with_presentation_time
     });
     harness.apply(vec![RenderDiff::DefineMaterial { material: only_b }]);
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [255, 255, 255, 255]
     );
     harness.renderer.set_animation_time(11.75);
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [0, 0, 255, 255]
     );
 }
@@ -461,8 +460,8 @@ fn a_keyword_variant_dissolves_a_material_and_its_caster_stage_cuts_the_shadow_a
     // The image is cut too: background shows where the box was.
     let right = (WIDTH * 3 / 4 - 25, HEIGHT / 2);
     assert_ne!(
-        pixel(&whole, right.0 - 12, right.1),
-        pixel(&dissolved, right.0 - 12, right.1)
+        pixel(&whole, WIDTH, right.0 - 12, right.1),
+        pixel(&dissolved, WIDTH, right.0 - 12, right.1)
     );
     assert_screenshot("product-shader-dissolve", &dissolved);
 }
@@ -471,7 +470,7 @@ fn a_keyword_variant_dissolves_a_material_and_its_caster_stage_cuts_the_shadow_a
 fn shadowed(rgba: &[u8]) -> usize {
     (HEIGHT / 2 + 10..HEIGHT * 3 / 4)
         .flat_map(|y| (WIDTH / 2 + 10..WIDTH - 10).map(move |x| (x, y)))
-        .filter(|(x, y)| pixel(rgba, *x, *y)[0] < 60)
+        .filter(|(x, y)| pixel(rgba, WIDTH, *x, *y)[0] < 60)
         .count()
 }
 
@@ -559,7 +558,7 @@ fn shade(surface: Surface) -> vec4<f32> {
 /// stands, its underside once it rises above the eye.
 fn top_of_right_box(rgba: &[u8]) -> u32 {
     (0..HEIGHT)
-        .find(|&y| (WIDTH / 2 + 10..WIDTH - 10).any(|x| pixel(rgba, x, y)[0] < 8))
+        .find(|&y| (WIDTH / 2 + 10..WIDTH - 10).any(|x| pixel(rgba, WIDTH, x, y)[0] < 8))
         .expect("the right box in view")
 }
 
@@ -617,11 +616,11 @@ fn a_displace_stage_moves_the_vertices_with_time_and_the_shadow_follows() {
     );
     let grounded_shadow: Vec<(u32, u32)> = (0..WIDTH)
         .flat_map(|x| (0..HEIGHT).map(move |y| (x, y)))
-        .filter(|&(x, y)| pixel(&grounded, x, y)[0] < 60)
+        .filter(|&(x, y)| pixel(&grounded, WIDTH, x, y)[0] < 60)
         .collect();
     let lifted_shadow: Vec<(u32, u32)> = (0..WIDTH)
         .flat_map(|x| (0..HEIGHT).map(move |y| (x, y)))
-        .filter(|&(x, y)| pixel(&lifted, x, y)[0] < 60)
+        .filter(|&(x, y)| pixel(&lifted, WIDTH, x, y)[0] < 60)
         .collect();
     assert_ne!(
         grounded_shadow, lifted_shadow,
@@ -706,7 +705,7 @@ fn grey_rows(rgba: &[u8]) -> Vec<Vec<i32>> {
         .map(|y| {
             (WIDTH / 4..WIDTH * 3 / 4)
                 .map(|x| {
-                    let [r, g, b, _] = pixel(rgba, x, y);
+                    let [r, g, b, _] = pixel(rgba, WIDTH, x, y);
                     (r as i32 + g as i32 + b as i32) / 3
                 })
                 .collect()
@@ -1035,8 +1034,8 @@ fn keyword_variant(data: bool) {
     assert_eq!(readout.completed_batch, 0);
     // Each box waits for its variant.
     let (_, waiting) = harness.render(&view);
-    assert_ne!(pixel(&waiting, right.0, right.1), [0, 255, 0, 255]);
-    let background = pixel(&waiting, left.0, left.1);
+    assert_ne!(pixel(&waiting, WIDTH, right.0, right.1), [0, 255, 0, 255]);
+    let background = pixel(&waiting, WIDTH, left.0, left.1);
 
     // The workers finish; a later committed call takes the variant in.
     assert!(harness.renderer.settle_prepared().is_empty());
@@ -1047,8 +1046,8 @@ fn keyword_variant(data: bool) {
         (2, 0, 0)
     );
     let (_, drawn) = harness.render(&view);
-    assert_eq!(pixel(&drawn, right.0, right.1), [0, 255, 0, 255]);
-    let standard = pixel(&drawn, left.0, left.1);
+    assert_eq!(pixel(&drawn, WIDTH, right.0, right.1), [0, 255, 0, 255]);
+    let standard = pixel(&drawn, WIDTH, left.0, left.1);
     assert_ne!(standard, background, "the standard box draws too");
 
     // A keyword variant is its own variant, made the same way. The box,
@@ -1064,7 +1063,7 @@ fn keyword_variant(data: bool) {
     for frame in 0..3 {
         let (stats, waiting) = harness.render(&view);
         assert_eq!(
-            pixel(&waiting, right.0, right.1),
+            pixel(&waiting, WIDTH, right.0, right.1),
             [0, 255, 0, 255],
             "frame {frame} ({data})"
         );
@@ -1077,7 +1076,7 @@ fn keyword_variant(data: bool) {
         assert!(harness.renderer.take_prepared().is_empty());
         let (stats, frame) = harness.render(&view);
         assert_eq!(stats.pipelines_created, 0, "({data})");
-        match pixel(&frame, right.0, right.1) {
+        match pixel(&frame, WIDTH, right.0, right.1) {
             [0, 0, 255, 255] => break,
             [0, 255, 0, 255] => {}
             other => panic!("neither look ({data}): {other:?}"),
@@ -1122,7 +1121,7 @@ fn a_material_defined_ahead_of_what_draws_it_makes_its_variant_so_a_part_draws_a
     }]);
     assert_eq!(harness.renderer.preparation_readout().pending, 0);
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [0, 255, 0, 255]
     );
 }
@@ -1149,7 +1148,7 @@ fn a_shader_redefined_while_its_variant_is_made_draws_as_redefined() {
     }]);
     assert!(harness.renderer.settle_prepared().is_empty());
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [255, 255, 0, 255]
     );
 }
@@ -1165,7 +1164,7 @@ fn a_shader_redefined_while_a_material_waits_to_leave_it_leaves_that_wait_alone(
     harness.apply(vec![keyed("shader/keyed", &[])]);
     scene(&mut harness, shaded_by("material/right", "shader/keyed"));
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [0, 255, 0, 255]
     );
     harness.settle = false;
@@ -1186,13 +1185,13 @@ fn a_shader_redefined_while_a_material_waits_to_leave_it_leaves_that_wait_alone(
         },
     }]);
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [0, 255, 0, 255],
         "as it was meanwhile"
     );
     assert!(harness.renderer.settle_prepared().is_empty());
     assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
+        pixel(&harness.render(&view).1, WIDTH, right.0, right.1),
         [0, 0, 255, 255],
         "as last defined"
     );
@@ -1237,7 +1236,7 @@ fn a_part_waiting_for_its_variant_draws_with_the_definition_it_drew_with() {
     let mut mesh = box_mesh([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], |_| 0);
     mesh.product_data = Some(vec![0.0; 24 * 4].into());
     harness.apply(vec![static_mesh("mesh/right", mesh, "material/right")]);
-    let whole = pixel(&harness.render(&view).1, right.0, right.1);
+    let whole = pixel(&harness.render(&view).1, WIDTH, right.0, right.1);
     assert!(!red(whole) && whole[0] > 40, "a lit grey box: {whole:?}");
 
     // Defined again red, without DISSOLVE and with a threshold that would
@@ -1260,7 +1259,7 @@ fn a_part_waiting_for_its_variant_draws_with_the_definition_it_drew_with() {
         }
         let (stats, frame) = harness.render(&view);
         assert_eq!(stats.pipelines_created, 0);
-        let at = pixel(&frame, right.0, right.1);
+        let at = pixel(&frame, WIDTH, right.0, right.1);
         assert!(
             at == whole || red(at),
             "the whole box, as it was or red: {at:?}"
@@ -1358,7 +1357,7 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
             });
         }
         harness.apply(ops);
-        let whole = pixel(&harness.render(&view).1, right.0, right.1);
+        let whole = pixel(&harness.render(&view).1, WIDTH, right.0, right.1);
         assert!(
             !red(whole) && whole[0] > 30,
             "{case}: a lit grey box: {whole:?}"
@@ -1434,7 +1433,7 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
             }
             let (stats, frame) = harness.render(&view);
             assert_eq!(stats.pipelines_created, 0);
-            let at = pixel(&frame, right.0, right.1);
+            let at = pixel(&frame, WIDTH, right.0, right.1);
             assert!(
                 at == whole || red(at),
                 "{case}: the old box or the red one: {at:?}"
@@ -1458,12 +1457,12 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
         harness.apply(vec![RenderDiff::Destroy {
             handle: RenderHandle::new(31),
         }]);
-        let at = pixel(&harness.render(&view).1, right.0, right.1);
+        let at = pixel(&harness.render(&view).1, WIDTH, right.0, right.1);
         assert!(at != whole && !red(at), "{case}: no box: {at:?}");
         if released.is_some() {
             // The old mesh released once nothing kept drew it.
             harness.apply(vec![instance_of(32, "mesh/right", Vec::new())]);
-            let left = pixel(&harness.render(&view).1, right.0, right.1);
+            let left = pixel(&harness.render(&view).1, WIDTH, right.0, right.1);
             assert_eq!(left, at, "{case}: the old mesh is released");
         }
     }
@@ -1553,7 +1552,7 @@ fn a_part_kept_while_another_slots_texture_is_made_draws_with_the_definition_it_
             material: "material/back".to_owned(),
         });
         harness.apply(vec![RenderDiff::DefineStaticMesh { asset }]);
-        let whole = pixel(&harness.render(&view).1, right.0, right.1);
+        let whole = pixel(&harness.render(&view).1, WIDTH, right.0, right.1);
         assert!(!red(whole) && whole[0] > 40, "a lit grey box: {whole:?}");
         // The variant the box's material is defined again with, made ahead
         // under another.
@@ -1609,7 +1608,7 @@ fn a_part_kept_while_another_slots_texture_is_made_draws_with_the_definition_it_
             }
             let (stats, frame) = harness.render(&view);
             assert_eq!(stats.pipelines_created, 0);
-            let at = pixel(&frame, right.0, right.1);
+            let at = pixel(&frame, WIDTH, right.0, right.1);
             assert!(
                 red(at),
                 "{rerouted}: red while the rear's old texture is made: {at:?}"
@@ -1625,7 +1624,7 @@ fn a_part_kept_while_another_slots_texture_is_made_draws_with_the_definition_it_
             }
             let (stats, frame) = harness.render(&view);
             assert_eq!(stats.pipelines_created, 0);
-            let at = pixel(&frame, right.0, right.1);
+            let at = pixel(&frame, WIDTH, right.0, right.1);
             assert!(
                 at == whole || red(at),
                 "the whole box, as it was or red: {at:?}"
@@ -1734,7 +1733,7 @@ fn a_material_defined_again_waits_for_no_other_material_of_a_box() {
         },
         instance_of(30, Vec::new()),
     ]);
-    let before = pixel(&harness.render(&view).1, left.0, left.1);
+    let before = pixel(&harness.render(&view).1, WIDTH, left.0, left.1);
     assert!(!red(before) && before[0] > 40, "a lit grey box: {before:?}");
 
     // The rear face's texture replaced, deferred, and the material defined
@@ -1757,7 +1756,7 @@ fn a_material_defined_again_waits_for_no_other_material_of_a_box() {
     let right = (WIDTH * 3 / 4 - 25, HEIGHT / 2);
     let frame = harness.render(&view).1;
     for (x, y) in [left, right] {
-        let at = pixel(&frame, x, y);
+        let at = pixel(&frame, WIDTH, x, y);
         assert!(red(at), "red while the texture is made: {at:?}");
     }
     // The right box's entity given a node drawing green in its place; then
@@ -1779,9 +1778,9 @@ fn a_material_defined_again_waits_for_no_other_material_of_a_box() {
     }]);
     let (stats, frame) = harness.render(&view);
     assert_eq!(stats.pipelines_created, 0);
-    let at = pixel(&frame, left.0, left.1);
+    let at = pixel(&frame, WIDTH, left.0, left.1);
     assert!(red(at), "red while the old texture is made: {at:?}");
-    let [r, g, ..] = pixel(&frame, right.0, right.1);
+    let [r, g, ..] = pixel(&frame, WIDTH, right.0, right.1);
     assert!(u32::from(g) > 2 * u32::from(r.max(10)), "green: {r} {g}");
     assert!(harness.renderer.preparation_readout().pending > 0);
 }

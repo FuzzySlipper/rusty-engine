@@ -11,12 +11,12 @@
 //! - with a palette, every pixel drawn a palette colour;
 //! - a rig the scratch image has no room for left draws smooth, counted.
 
-mod common;
+mod support;
 
-use common::*;
 use render_host_contracts::{RendererCameraProjection, RendererCompositionCamera};
 use render_model::*;
 use render_wgpu::RendererOptions;
+use support::*;
 
 const RIG: &str = "parts-rig/grid";
 const PAGE: &str = "texture/grid";
@@ -49,9 +49,10 @@ fn page() -> Vec<u8> {
 }
 
 fn define(harness: &mut Harness) -> Vec<RenderDiff> {
-    let (texture, _) = harness
-        .resources
-        .texture(PAGE, 16, 16, &page(), TextureFilter::Linear);
+    let (texture, _) =
+        harness
+            .resources
+            .define_texture(PAGE, 16, 16, &page(), TextureFilter::Linear);
     vec![
         texture,
         RenderDiff::DefinePartsRig {
@@ -182,7 +183,7 @@ fn scene(rig: PartsRigInstanceDescriptor, background: [f32; 4], more: Vec<Render
 /// An orthographic camera over x 0 to 16 m and y 0 to 9 m, moved `shift`
 /// metres along x: 20 pixels a metre on the harness's 320 × 180 target.
 fn flat_camera(shift: f64) -> RendererCompositionCamera {
-    let mut eye = camera("flat", [8.0 + shift, 4.5, 50.0], 0.0, 0.0);
+    let mut eye = named_camera("flat", [8.0 + shift, 4.5, 50.0], 0.0, 0.0);
     eye.projection = RendererCameraProjection::Orthographic {
         vertical_size: 9.0,
         near: 1.0,
@@ -228,7 +229,7 @@ fn blocks_are_square_whole_pixels_on_one_grid_anchored_at_the_origin() {
         BACKGROUND,
         Vec::new(),
     );
-    let frame = harness.single(&flat_camera(0.0));
+    let frame = harness.render(&flat_camera(0.0)).1;
     let on_grid = blocks(&frame, ANCHOR);
     assert!(
         on_grid.len() > 1_000,
@@ -250,11 +251,11 @@ fn blocks_are_square_whole_pixels_on_one_grid_anchored_at_the_origin() {
         "the grid is the anchor's"
     );
     let readout = {
-        harness.single(&flat_camera(0.0));
+        harness.render(&flat_camera(0.0));
         harness.renderer.gpu_readout().parts_rig_grid
     };
     assert_eq!((readout.drawn, readout.smooth), (1, 0));
-    assert_screenshot("parts_rig_grid", WIDTH, HEIGHT, &frame);
+    assert_screenshot("parts_rig_grid", &frame);
 }
 
 #[test]
@@ -264,10 +265,10 @@ fn a_camera_move_of_part_of_a_block_keeps_the_blocks_on_the_figure() {
         BACKGROUND,
         Vec::new(),
     );
-    let still = harness.single(&flat_camera(0.0));
+    let still = harness.render(&flat_camera(0.0)).1;
     // The figure 0.3 pixels right: its origin at 80.9, still pixel 81's
     // grid, so the blocks stay where they are, their colours near.
-    let nudged = harness.single(&flat_camera(-0.015));
+    let nudged = harness.render(&flat_camera(-0.015)).1;
     let (grid, moved) = (blocks(&still, ANCHOR), blocks(&nudged, ANCHOR));
     assert!(moved.iter().all(|(_, whole)| *whole));
     let near = grid
@@ -284,7 +285,7 @@ fn a_camera_move_of_part_of_a_block_keeps_the_blocks_on_the_figure() {
     );
     // The figure a whole pixel right: its origin at 81.6, so the grid's
     // corner moves to 82 with it, and every block with it.
-    let stepped = harness.single(&flat_camera(-0.05));
+    let stepped = harness.render(&flat_camera(-0.05)).1;
     let mut same = 0;
     let mut drawn = 0;
     for y in 0..HEIGHT {
@@ -326,7 +327,7 @@ fn a_box_in_front_hides_the_blocks_behind_it() {
         ops.push(instance(
             20,
             None,
-            "box",
+            "mesh/box",
             Transform {
                 translation: [5.52, 2.7, 2.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
@@ -338,15 +339,15 @@ fn a_box_in_front_hides_the_blocks_behind_it() {
     };
     let figure = rig(BLOCK, unlit(), [ORIGIN[0], ORIGIN[1], 0.0]);
     let mut alone = scene(figure.clone(), BACKGROUND, Vec::new());
-    let rig_alone = alone.single(&flat_camera(0.0));
+    let rig_alone = alone.render(&flat_camera(0.0)).1;
     let mut harness = scene(figure.clone(), BACKGROUND, Vec::new());
     let more = box_ops(&mut harness);
     harness.apply(more);
-    let both = harness.single(&flat_camera(0.0));
+    let both = harness.render(&flat_camera(0.0)).1;
     harness.apply(vec![RenderDiff::Destroy {
         handle: RenderHandle::new(10),
     }]);
-    let box_alone = harness.single(&flat_camera(0.0));
+    let box_alone = harness.render(&flat_camera(0.0)).1;
     let (mut hidden, mut cut) = (0, 0);
     // The box's own edge pixels blend with what lies behind them.
     let in_box = |x: u32, y: u32| at(&box_alone, x, y) != background();
@@ -393,25 +394,6 @@ fn a_box_in_front_hides_the_blocks_behind_it() {
         "the box hides {hidden} of the figure's pixels"
     );
     assert!(cut >= 8, "the box's edge splits {cut} blocks");
-}
-
-fn srgb_linear(value: u8) -> f32 {
-    let value = f32::from(value) / 255.0;
-    if value <= 0.04045 {
-        value / 12.92
-    } else {
-        ((value + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn linear_srgb(value: f32) -> u8 {
-    let value = value.clamp(0.0, 1.0);
-    let encoded = if value <= 0.003_130_8 {
-        value * 12.92
-    } else {
-        1.055 * value.powf(1.0 / 2.4) - 0.055
-    };
-    (encoded * 255.0).round() as u8
 }
 
 /// Light from the upper left and in front, and a dim ambient.
@@ -464,7 +446,9 @@ fn each_block_is_the_coverage_weighted_average_of_the_smooth_draw() {
     };
     let at_origin = [ORIGIN[0], ORIGIN[1], 0.0];
     let render = |grid: u32, background: [f32; 4]| {
-        scene(rig(grid, lit.clone(), at_origin), background, lights()).single(&flat_camera(0.0))
+        scene(rig(grid, lit.clone(), at_origin), background, lights())
+            .render(&flat_camera(0.0))
+            .1
     };
     let over_black = render(0, [0.0, 0.0, 0.0, 1.0]);
     let over_white = render(0, [1.0, 1.0, 1.0, 1.0]);
@@ -533,7 +517,9 @@ fn with_a_palette_every_pixel_drawn_is_a_palette_colour() {
     let mut figure = rig(BLOCK, unlit(), [ORIGIN[0], ORIGIN[1], 0.0]);
     figure.palette = palette.clone();
     let encoded: Vec<[u8; 3]> = palette.iter().map(|c| c.map(linear_srgb)).collect();
-    let frame = scene(figure, BACKGROUND, Vec::new()).single(&flat_camera(0.0));
+    let frame = scene(figure, BACKGROUND, Vec::new())
+        .render(&flat_camera(0.0))
+        .1;
     let mut used = std::collections::BTreeSet::new();
     let mut drawn = 0;
     for y in 0..HEIGHT {
@@ -568,8 +554,8 @@ fn a_rig_the_scratch_image_has_no_room_for_draws_smooth_and_is_counted() {
     let mut ops = Vec::new();
     ops.extend(create(11, big(1.0, -1.0)));
     let mut harness = scene(big(0.5, 0.0), BACKGROUND, ops);
-    harness.single(&flat_camera(0.0));
-    let frame = harness.single(&flat_camera(0.0));
+    harness.render(&flat_camera(0.0));
+    let frame = harness.render(&flat_camera(0.0)).1;
     let readout = harness.renderer.gpu_readout().parts_rig_grid;
     assert_eq!((readout.drawn, readout.smooth), (1, 1));
     // The smooth one shows where the blocked one does not cover it.

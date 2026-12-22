@@ -81,20 +81,6 @@ fn view() -> RendererCompositionCamera {
     camera([0.4, 2.2, 4.0], 0.0, -22.0)
 }
 
-/// Per-pixel luminance differences `with - without`, in 8-bit units.
-fn differences(without: &[u8], with: &[u8]) -> Vec<i32> {
-    without
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(with.as_chunks::<4>().0)
-        .map(|(a, b)| {
-            let luminance = |p: &[u8; 4]| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2]);
-            (luminance(b) - luminance(a)) / 3
-        })
-        .collect()
-}
-
 fn render_with(harness: &mut Harness, options: RendererOptions) -> Vec<u8> {
     harness.renderer.set_options(options);
     harness.render(&view()).1

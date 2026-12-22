@@ -1,26 +1,10 @@
 //! Flat shading: a material that shades each triangle from its own plane.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::*;
 use render_wgpu::RendererOptions;
-
-fn directional(direction: [f32; 3]) -> RenderDiff {
-    RenderDiff::CreateLight {
-        handle: RenderHandle::new(77),
-        parent: None,
-        light: LightDescriptor::Directional {
-            color: [1.0; 3],
-            intensity: 3.0,
-            enabled: true,
-            direction,
-            range: None,
-            shadow_intent: LightShadowIntent::Disabled,
-            shadow: Default::default(),
-        },
-    }
-}
+use support::*;
 
 /// A lat/long sphere with smooth normals: every vertex normal points out
 /// from the centre, so the standard shader grades it continuously; flat
@@ -49,7 +33,7 @@ fn smooth_sphere(rings: u32, segments: u32) -> MeshPayloadDescriptor {
             indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
         }
     }
-    payload(positions, normals, indices)
+    plain_payload(positions, normals, indices)
 }
 
 /// Flat shading turns a smooth low-poly sphere into facets: along one row of
@@ -73,12 +57,14 @@ fn flat_shading_facets_a_smooth_low_poly_sphere() {
         ops.push(instance(
             1,
             None,
-            "sphere",
-            transform([0.0, 0.0, -3.0], 0.0, 1.0),
+            "mesh/sphere",
+            transform([0.0, 0.0, -3.0], 0.0, [1.0; 3]),
         ));
-        ops.push(directional([-0.6, -0.5, -0.6]));
+        ops.push(directional([-0.6, -0.5, -0.6], false));
         harness.apply(ops);
-        harness.single(&camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0))
+        harness
+            .render(&named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0))
+            .1
     };
     let shades = |frame: &[u8]| {
         let row = HEIGHT / 2;

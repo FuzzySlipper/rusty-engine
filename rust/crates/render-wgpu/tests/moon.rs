@@ -18,8 +18,8 @@ const DAY: [u8; 4] = [90, 140, 220, 255];
 /// The moon 5° up straight ahead, 4° across: its centre's pixel and its
 /// radius in pixels at the harness's 60° view.
 const MOON_UP: f32 = 5.0;
-const CENTRE: (usize, usize) = (160, 76);
-const RADIUS_PIXELS: usize = 10;
+const CENTRE: (u32, u32) = (160, 76);
+const RADIUS_PIXELS: u32 = 10;
 
 /// A panorama of a plain `sky` over a dark ground, no light, and the sky's
 /// sun off to the right below the horizon, so a moon ahead has its lit limb
@@ -85,11 +85,6 @@ fn look(harness: &mut Harness) -> Vec<u8> {
     harness.render(&camera([0.0, 1.0, 0.0], 0.0, 0.0)).1
 }
 
-fn pixel(rgba: &[u8], (x, y): (usize, usize)) -> [i32; 3] {
-    let at = (y * WIDTH as usize + x) * 4;
-    [rgba[at], rgba[at + 1], rgba[at + 2]].map(i32::from)
-}
-
 /// Brighter than `sky` by more than `margin` in every channel.
 fn above(color: [i32; 3], sky: [i32; 3], margin: i32) -> bool {
     (0..3).all(|channel| color[channel] > sky[channel] + margin)
@@ -101,7 +96,7 @@ fn same(a: [i32; 3], b: [i32; 3]) -> bool {
 
 /// Points across the disc: left of centre, centre, right of centre, and
 /// near the right rim.
-fn across() -> [(usize, usize); 4] {
+fn across() -> [(u32, u32); 4] {
     let (x, y) = CENTRE;
     let half = RADIUS_PIXELS * 6 / 10;
     [
@@ -123,44 +118,44 @@ fn its_phase_lights_the_limb_toward_the_sun_and_earthshine_the_rest() {
     };
     let sky = render(None);
     let [left, centre, right, rim] = across();
-    let sky_at = |at| pixel(&sky, at);
+    let sky_at = |at| rgb(&sky, at);
     let full = render(Some(moon(1.0, 1.0, 0.0)));
     for at in [left, centre, right, rim] {
         assert!(
-            above(pixel(&full, at), sky_at(at), 100),
+            above(rgb(&full, at), sky_at(at), 100),
             "full at {at:?}: {:?}",
-            pixel(&full, at)
+            rgb(&full, at)
         );
     }
     let half = render(Some(moon(0.5, 1.0, 0.0)));
     assert!(
-        above(pixel(&half, right), sky_at(right), 100),
+        above(rgb(&half, right), sky_at(right), 100),
         "half, right: {:?}",
-        pixel(&half, right)
+        rgb(&half, right)
     );
     assert!(
-        same(pixel(&half, left), sky_at(left)),
+        same(rgb(&half, left), sky_at(left)),
         "half, left: {:?}",
-        pixel(&half, left)
+        rgb(&half, left)
     );
     let crescent = render(Some(moon(0.15, 1.0, 0.0)));
     assert!(
-        above(pixel(&crescent, rim), sky_at(rim), 60),
+        above(rgb(&crescent, rim), sky_at(rim), 60),
         "crescent, rim: {:?}",
-        pixel(&crescent, rim)
+        rgb(&crescent, rim)
     );
     assert!(
-        same(pixel(&crescent, centre), sky_at(centre)),
+        same(rgb(&crescent, centre), sky_at(centre)),
         "crescent, centre: {:?}",
-        pixel(&crescent, centre)
+        rgb(&crescent, centre)
     );
     // A new moon is unseen, unless earthshine lights its face.
     assert_eq!(render(Some(moon(0.0, 1.0, 0.0))), sky);
     let shine = render(Some(moon(0.0, 1.0, 0.15)));
     assert!(
-        above(pixel(&shine, centre), sky_at(centre), 5),
+        above(rgb(&shine, centre), sky_at(centre), 5),
         "earthshine: {:?}",
-        pixel(&shine, centre)
+        rgb(&shine, centre)
     );
     // Taken away, the sky is as it was.
     let mut harness = scene(NIGHT);
@@ -181,15 +176,15 @@ fn by_day_a_half_moon_is_a_pale_disc_over_the_sky() {
     let day = look(&mut harness);
     let [left, _, right, _] = across();
     assert!(
-        above(pixel(&day, right), pixel(&sky, right), 20),
+        above(rgb(&day, right), rgb(&sky, right), 20),
         "lit: {:?} over {:?}",
-        pixel(&day, right),
-        pixel(&sky, right)
+        rgb(&day, right),
+        rgb(&sky, right)
     );
     assert!(
-        same(pixel(&day, left), pixel(&sky, left)),
+        same(rgb(&day, left), rgb(&sky, left)),
         "dark half shows the sky: {:?}",
-        pixel(&day, left)
+        rgb(&day, left)
     );
 }
 
@@ -247,12 +242,12 @@ fn clouds_and_the_world_cover_it_and_its_bloom() {
     let open = render(true, false, false, true);
     assert!(
         above(
-            pixel(&open, beside),
-            pixel(&render(false, false, false, true), beside),
+            rgb(&open, beside),
+            rgb(&render(false, false, false, true), beside),
             15
         ),
         "it blooms: {:?}",
-        pixel(&open, beside)
+        rgb(&open, beside)
     );
     // Behind the ridge neither it nor its bloom shows.
     assert_eq!(
@@ -306,7 +301,7 @@ fn an_overcast_covers_it_as_much_as_it_covers_the_sky() {
     };
     let centre = (160, 90);
     let gain = |overcast| {
-        pixel(&render(true, overcast), centre)[1] - pixel(&render(false, overcast), centre)[1]
+        rgb(&render(true, overcast), centre)[1] - rgb(&render(false, overcast), centre)[1]
     };
     let (open, covered) = (gain(false), gain(true));
     assert!(
@@ -541,34 +536,30 @@ const BLUE: [f32; 3] = [0.1, 0.2, 1.0];
 #[test]
 fn moons_in_their_slots_stand_apart_and_move_on_their_own() {
     let mut harness = scene(NIGHT);
-    let sky = pixel(&look(&mut harness), CENTRE);
+    let sky = rgb(&look(&mut harness), CENTRE);
     harness.apply(vec![moon_at(0, -8.0, 3.0, RED), moon_at(1, 8.0, 2.0, BLUE)]);
     let both = look(&mut harness);
     // 8° across is 24 pixels at this view.
     let (left, right) = ((CENTRE.0 - 24, CENTRE.1), (CENTRE.0 + 24, CENTRE.1));
-    let [r, _, b] = pixel(&both, left);
-    assert!(r > b + 60, "the red moon: {:?}", pixel(&both, left));
-    let [r, _, b] = pixel(&both, right);
-    assert!(b > r + 60, "the blue moon: {:?}", pixel(&both, right));
-    assert!(same(pixel(&both, CENTRE), sky), "the sky between them");
+    let [r, _, b] = rgb(&both, left);
+    assert!(r > b + 60, "the red moon: {:?}", rgb(&both, left));
+    let [r, _, b] = rgb(&both, right);
+    assert!(b > r + 60, "the blue moon: {:?}", rgb(&both, right));
+    assert!(same(rgb(&both, CENTRE), sky), "the sky between them");
 
     harness.apply(vec![moon_at(1, 0.0, 2.0, BLUE)]);
     let moved = look(&mut harness);
-    assert!(same(pixel(&moved, right), sky), "the blue moon left");
-    assert!(above(pixel(&moved, CENTRE), sky, 40), "and stands ahead");
-    assert_eq!(pixel(&moved, left), pixel(&both, left), "the red one stays");
+    assert!(same(rgb(&moved, right), sky), "the blue moon left");
+    assert!(above(rgb(&moved, CENTRE), sky, 40), "and stands ahead");
+    assert_eq!(rgb(&moved, left), rgb(&both, left), "the red one stays");
 
     harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetMoon {
         slot: 0,
         moon: None,
     })]);
     let cleared = look(&mut harness);
-    assert!(same(pixel(&cleared, left), sky), "slot 0 is gone");
-    assert_eq!(
-        pixel(&cleared, CENTRE),
-        pixel(&moved, CENTRE),
-        "slot 1 stays"
-    );
+    assert!(same(rgb(&cleared, left), sky), "slot 0 is gone");
+    assert_eq!(rgb(&cleared, CENTRE), rgb(&moved, CENTRE), "slot 1 stays");
 }
 
 /// A higher slot stands in front, its whole disc hiding the moon behind it,
@@ -584,22 +575,22 @@ fn a_higher_slot_passes_in_front_of_a_lower_one() {
         look(&mut harness)
     };
     let blue_ahead = render(0, 1);
-    let [r, _, b] = pixel(&blue_ahead, CENTRE);
+    let [r, _, b] = rgb(&blue_ahead, CENTRE);
     assert!(b > r + 60, "the higher slot's blue shows: {r} {b}");
     // Beyond the small disc, the larger one shows around it.
     let ring = (CENTRE.0 + 9, CENTRE.1);
-    let [r, _, b] = pixel(&blue_ahead, ring);
+    let [r, _, b] = rgb(&blue_ahead, ring);
     assert!(r > b + 60, "the red ring shows around it: {r} {b}");
 
     let red_ahead = render(1, 0);
-    let [r, _, b] = pixel(&red_ahead, CENTRE);
+    let [r, _, b] = rgb(&red_ahead, CENTRE);
     assert!(
         r > b + 60,
         "red in the higher slot covers the blue: {r} {b}"
     );
 
     let mut harness = scene(NIGHT);
-    let sky = pixel(&look(&mut harness), CENTRE);
+    let sky = rgb(&look(&mut harness), CENTRE);
     let RenderDiff::Environment(EnvironmentOp::SetMoon {
         moon: Some(new), ..
     }) = moon_at(1, 0.0, 2.0, BLUE)
@@ -614,7 +605,7 @@ fn a_higher_slot_passes_in_front_of_a_lower_one() {
         }),
     ]);
     assert!(
-        same(pixel(&look(&mut harness), CENTRE), sky),
+        same(rgb(&look(&mut harness), CENTRE), sky),
         "a new moon's dark disc hides the moon behind it"
     );
 }
@@ -672,27 +663,23 @@ fn a_moons_texture_draws_upright_with_its_filter_and_a_chosen_frame() {
     let whole = look(&mut harness);
     // A moon adds over the sky, so each texel lands on the night's colour.
     let [red, green, blue] = [[255, 12, 25], [10, 255, 25], [10, 12, 255]];
-    assert_eq!(pixel(&whole, top_left), red, "red top left");
-    assert_eq!(pixel(&whole, top_right), green, "green top right");
-    assert_eq!(pixel(&whole, bottom_left), blue, "blue below it");
-    assert_eq!(pixel(&whole, bottom_right), [255; 3], "white bottom right");
+    assert_eq!(rgb(&whole, top_left), red, "red top left");
+    assert_eq!(rgb(&whole, top_right), green, "green top right");
+    assert_eq!(rgb(&whole, bottom_left), blue, "blue below it");
+    assert_eq!(rgb(&whole, bottom_right), [255; 3], "white bottom right");
     // Nearest: the colour holds up to the seam, with nothing between.
-    let seam = |x| pixel(&whole, (x, top_left.1));
+    let seam = |x| rgb(&whole, (x, top_left.1));
     assert_eq!(seam(CENTRE.0 - 1), red, "left of the seam");
     assert_eq!(seam(CENTRE.0 + 1), green, "right of the seam");
 
     harness.apply(vec![textured([0.5, 0.5], [1.0, 1.0], 1.0)]);
     let frame = look(&mut harness);
-    assert_eq!(
-        pixel(&frame, top_left),
-        [255; 3],
-        "the frame fills the disc"
-    );
-    assert_eq!(pixel(&frame, bottom_right), [255; 3], "all of it");
+    assert_eq!(rgb(&frame, top_left), [255; 3], "the frame fills the disc");
+    assert_eq!(rgb(&frame, bottom_right), [255; 3], "all of it");
 
     harness.apply(vec![textured([0.5, 0.5], [1.0, 1.0], 0.5)]);
     let shaded = look(&mut harness);
-    let (lit, dark) = (pixel(&shaded, top_right), pixel(&shaded, top_left));
+    let (lit, dark) = (rgb(&shaded, top_right), rgb(&shaded, top_left));
     assert!(
         lit[0] > dark[0] + 60,
         "the phase shades it: {lit:?} {dark:?}"

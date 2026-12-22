@@ -77,14 +77,6 @@ fn background_pixels(pixels: &[u8]) -> usize {
         .count()
 }
 
-fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
-    a.iter()
-        .zip(b)
-        .map(|(a, b)| f64::from(a.abs_diff(*b)))
-        .sum::<f64>()
-        / a.len() as f64
-}
-
 #[test]
 fn a_focus_crossing_a_ring_boundary_changes_the_picture_no_more_than_an_ordinary_step() {
     let mut harness = scene();
@@ -102,7 +94,7 @@ fn a_focus_crossing_a_ring_boundary_changes_the_picture_no_more_than_an_ordinary
     }
     let differences: Vec<f64> = frames
         .windows(2)
-        .map(|pair| mean_difference(&pair[0], &pair[1]))
+        .map(|pair| mean_byte_difference(&pair[0], &pair[1]))
         .collect();
     let (before, crossing, after) = (differences[1], differences[2], differences[3]);
     assert!(

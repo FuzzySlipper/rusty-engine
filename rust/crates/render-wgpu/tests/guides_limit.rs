@@ -3,10 +3,10 @@
 //! (`motion.rs`): the readout says why, and the frame draws its picture
 //! without them.
 
-mod common;
+mod support;
 
-use common::*;
 use render_wgpu::{Gpu, Guide, OverlayShown, RendererOptions};
+use support::*;
 
 #[test]
 fn a_device_short_of_the_bytes_refuses_the_guides_and_says_why() {
@@ -16,11 +16,11 @@ fn a_device_short_of_the_bytes_refuses_the_guides_and_says_why() {
     harness.apply(vec![instance(
         1,
         None,
-        "box",
-        transform([0.0, 0.0, -4.0], 0.0, 1.0),
+        "mesh/box",
+        transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
     )]);
-    let eye = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
-    let picture = harness.single(&eye);
+    let eye = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let picture = harness.render(&eye).1;
     assert_eq!(
         harness.renderer.gpu_readout().guides_refused,
         None,
@@ -36,5 +36,5 @@ fn a_device_short_of_the_bytes_refuses_the_guides_and_says_why() {
         .guides_refused
         .expect("refused");
     assert!(refused.contains("32 bytes"), "{refused}");
-    assert_eq!(harness.single(&eye), picture, "the picture, not a guide");
+    assert_eq!(harness.render(&eye).1, picture, "the picture, not a guide");
 }

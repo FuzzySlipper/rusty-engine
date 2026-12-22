@@ -6,12 +6,8 @@
 
 mod support;
 
-use std::path::PathBuf;
-
 use render_model::*;
-use render_wgpu::{
-    Gpu, ProbeHit, ProbeRay, RaySceneReadout, Renderer, RendererOptions, SettingRefusal,
-};
+use render_wgpu::{Gpu, ProbeHit, ProbeRay, Renderer, RendererOptions, SettingRefusal};
 use support::*;
 
 const BOX: u64 = 10;
@@ -20,26 +16,6 @@ const BODY: u64 = 30;
 
 /// Every instance mask bit.
 const ALL: u8 = 0xff;
-
-fn fixture(path: &str) -> Vec<u8> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
-    std::fs::read(root.join(path)).unwrap_or_else(|error| panic!("read {path}: {error}"))
-}
-
-/// Admit a GLB as the runtime does and hold its resource.
-fn admit(harness: &mut Harness, path: &str) -> AnimatedMeshAsset {
-    let bytes = fixture(path);
-    let asset = open_glb(&bytes);
-    let hash = asset.identity.clone().expect("identity");
-    harness.resources.insert(
-        &format!(
-            "animated-mesh-resource/{}",
-            hash.trim_start_matches("sha256:")
-        ),
-        bytes,
-    );
-    asset
-}
 
 fn character(asset: &AnimatedMeshAsset) -> RenderDiff {
     RenderDiff::CreateAnimatedMeshInstance {
@@ -127,13 +103,6 @@ fn down(x: f32, z: f32) -> ProbeRay {
     }
 }
 
-fn readout(renderer: &Renderer) -> RaySceneReadout {
-    renderer
-        .gpu_readout()
-        .ray_scene
-        .expect("the ray scene is asked for")
-}
-
 /// Horizontal rays across the character from its side, on a grid over its
 /// height and depth: what they hit of it.
 fn across_character(renderer: &mut Renderer) -> Vec<Option<u32>> {
@@ -183,14 +152,14 @@ fn the_ray_scene_holds_the_drawn_parts_and_follows_new_payloads_and_poses() {
         "nothing is built unless asked for"
     );
     harness.renderer.set_ray_scene(true);
-    if let Some((refusal, detail)) = readout(&harness.renderer).refused {
+    if let Some((refusal, detail)) = ray_scene_readout(&harness.renderer).refused {
         // llvmpipe advertises ray queries; the software adapter refuses.
         assert!(harness.gpu.is_software(), "refused: {detail}");
         assert_eq!(refusal, SettingRefusal::SoftwareAdapter);
         return;
     }
     frame(&mut harness);
-    let built = readout(&harness.renderer);
+    let built = ray_scene_readout(&harness.renderer);
     assert_eq!(built.waiting, 0);
     assert!(built.blases >= 3, "{built:?}");
     assert!(built.part_instances >= 3, "{built:?}");
@@ -225,7 +194,7 @@ fn the_ray_scene_holds_the_drawn_parts_and_follows_new_payloads_and_poses() {
     for _ in 0..3 {
         frame(&mut harness);
     }
-    let compacted = readout(&harness.renderer);
+    let compacted = ray_scene_readout(&harness.renderer);
     assert!(compacted.compacted >= 2, "{compacted:?}");
     let hits = probe(&mut harness.renderer);
     assert_hit(hits[0], BOX, 4.5, "the compacted box");
@@ -234,7 +203,7 @@ fn the_ray_scene_holds_the_drawn_parts_and_follows_new_payloads_and_poses() {
     // A new payload is new geometry: a new BLAS, and the chunk is taller.
     harness.apply(vec![chunk(2.0)]);
     frame(&mut harness);
-    let rebuilt = readout(&harness.renderer);
+    let rebuilt = ray_scene_readout(&harness.renderer);
     assert!(rebuilt.blas_builds > compacted.blas_builds, "{rebuilt:?}");
     assert_eq!(rebuilt.blases, compacted.blases, "the old BLAS is dropped");
     assert_hit(
@@ -249,7 +218,7 @@ fn the_ray_scene_holds_the_drawn_parts_and_follows_new_payloads_and_poses() {
     frame(&mut harness);
     let reposed = across_character(&mut harness.renderer);
     assert!(
-        readout(&harness.renderer).blas_builds > rebuilt.blas_builds,
+        ray_scene_readout(&harness.renderer).blas_builds > rebuilt.blas_builds,
         "the pose builds again"
     );
     assert_ne!(posed, reposed, "the rays follow the new pose");

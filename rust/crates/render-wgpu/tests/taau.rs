@@ -120,14 +120,6 @@ fn edge_difference(reference: &[u8], picture: &[u8]) -> f64 {
     sum / count as f64
 }
 
-fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
-    a.iter()
-        .zip(b)
-        .map(|(a, b)| f64::from(a.abs_diff(*b)))
-        .sum::<f64>()
-        / a.len() as f64
-}
-
 #[test]
 #[ignore = "hardware-only visual sequence; run with WGPU_ADAPTER_NAME=<adapter> cargo test -p render-wgpu --test taau -- --ignored"]
 fn native_taa_smooths_edges_toward_msaa_and_settles() {
@@ -150,7 +142,7 @@ fn native_taa_smooths_edges_toward_msaa_and_settles() {
     );
     // A still view settles: the next frame barely differs.
     let (_, next) = harness.render(&view());
-    let shimmer = mean_difference(&taa, &next);
+    let shimmer = mean_byte_difference(&taa, &next);
     assert!(shimmer < 0.75, "a still view settles: {shimmer:.3}");
 }
 
@@ -208,7 +200,7 @@ fn dlss_quality_is_nearer_the_native_picture_than_bilinear() {
     );
     // A still view settles: the next frame barely differs.
     let (_, next) = harness.render(&view());
-    let shimmer = mean_difference(&dlss, &next);
+    let shimmer = mean_byte_difference(&dlss, &next);
     assert!(shimmer < 0.75, "a still view settles: {shimmer:.3}");
 }
 
@@ -237,7 +229,7 @@ fn a_moved_part_leaves_no_trail() {
         metadata: None,
     }]);
     let (_, without) = settle(&mut fresh, Antialiasing::Temporal, 0.67, 32);
-    let trail = mean_difference(&after, &without);
+    let trail = mean_byte_difference(&after, &without);
     assert!(trail < 2.0, "a hidden crate's trail: {trail:.3}");
 }
 
@@ -428,7 +420,7 @@ fn runner_against_a_fresh_frame(antialiasing: Antialiasing) -> (Option<UpscaleMe
         (stage, last) = (stats.upscale, picture);
     }
     let reference = fresh_msaa_frame(&harness, &view);
-    (stage, mean_difference(&last, &reference))
+    (stage, mean_byte_difference(&last, &reference))
 }
 
 /// The harness's world at this moment drawn afresh, with 4x MSAA and no
@@ -575,7 +567,7 @@ fn splat_figure_against_a_fresh_frame(speed: f32) -> (f64, usize) {
         .zip(reference.as_chunks::<4>().0.iter())
         .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 32))
         .count();
-    (mean_difference(&last, &reference), off)
+    (mean_byte_difference(&last, &reference), off)
 }
 
 #[test]

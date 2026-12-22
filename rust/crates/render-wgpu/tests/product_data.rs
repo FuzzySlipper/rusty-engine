@@ -93,21 +93,16 @@ fn render(meshes: Vec<MeshPayloadDescriptor>) -> Vec<u8> {
     harness.render(&camera([0.0, 0.0, 0.0], 0.0, 0.0)).1
 }
 
-fn pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let at = ((y * WIDTH + x) * 4) as usize;
-    rgba[at..at + 4].try_into().unwrap()
-}
-
 #[test]
 fn a_product_shader_reads_the_product_data_whole_partitioned_and_absent() {
     let whole = render(vec![wall(true)]);
     // Along the middle row red grows to the right and green holds; down the
     // middle column green falls and red holds. Blue is zero.
     let row: Vec<[u8; 4]> = (WIDTH * 3 / 10..WIDTH * 7 / 10)
-        .map(|x| pixel(&whole, x, HEIGHT / 2))
+        .map(|x| pixel(&whole, WIDTH, x, HEIGHT / 2))
         .collect();
     let column: Vec<[u8; 4]> = (HEIGHT * 3 / 10..HEIGHT * 7 / 10)
-        .map(|y| pixel(&whole, WIDTH / 2, y))
+        .map(|y| pixel(&whole, WIDTH, WIDTH / 2, y))
         .collect();
     assert!(
         row.windows(2).all(|pair| pair[1][0] >= pair[0][0]),
@@ -129,7 +124,7 @@ fn a_product_shader_reads_the_product_data_whole_partitioned_and_absent() {
     assert!(spread(&mut row.iter().map(|sample| sample[1])) <= 1);
     assert!(spread(&mut column.iter().map(|sample| sample[0])) <= 1);
     // The middle of the wall is half way both ways.
-    let middle = pixel(&whole, WIDTH / 2, HEIGHT / 2);
+    let middle = pixel(&whole, WIDTH, WIDTH / 2, HEIGHT / 2);
     assert!(middle[0] > 100 && middle[0] < 220, "{middle:?}");
     assert!(middle[0].abs_diff(middle[1]) <= 2, "{middle:?}");
 
@@ -147,10 +142,16 @@ fn a_product_shader_reads_the_product_data_whole_partitioned_and_absent() {
 
     // Without the stream the same shader reads zero.
     let absent = render(vec![wall(false)]);
-    assert_eq!(pixel(&absent, WIDTH / 2, HEIGHT / 2), [0, 0, 255, 255]);
-    assert_eq!(pixel(&absent, WIDTH * 2 / 3, HEIGHT / 3), [0, 0, 255, 255]);
+    assert_eq!(
+        pixel(&absent, WIDTH, WIDTH / 2, HEIGHT / 2),
+        [0, 0, 255, 255]
+    );
+    assert_eq!(
+        pixel(&absent, WIDTH, WIDTH * 2 / 3, HEIGHT / 3),
+        [0, 0, 255, 255]
+    );
     assert_ne!(
-        pixel(&absent, 2, 2),
+        pixel(&absent, WIDTH, 2, 2),
         [0, 0, 255, 255],
         "the wall, not the sky"
     );

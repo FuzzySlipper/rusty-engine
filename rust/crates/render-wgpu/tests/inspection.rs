@@ -4,12 +4,12 @@
 //! in it as world geometry at the primary camera's pose, so an outside
 //! camera sees the held assembly where the player's camera holds it.
 
-mod common;
+mod support;
 
-use common::*;
 use render_host_contracts::{RendererCameraPose, RendererCameraProjection};
 use render_model::*;
 use render_wgpu::{InspectionView, OffscreenTarget, RendererOptions};
+use support::*;
 
 const EYE: [f64; 3] = [0.0, 0.6, 1.0];
 const HELD: u64 = 30;
@@ -18,12 +18,17 @@ fn harness() -> Harness {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(room());
     // A held box in front of the camera, on the viewmodel layer.
-    let mut held = instance(HELD, None, "red", transform([0.15, -0.15, -0.5], 0.0, 0.15));
+    let mut held = instance(
+        HELD,
+        None,
+        "mesh/red",
+        transform([0.15, -0.15, -0.5], 0.0, [0.15; 3]),
+    );
     if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut held {
         instance.layer = RenderLayer::Viewmodel;
     }
     harness.apply(vec![held]);
-    let eye = camera("eye", EYE, 0.0, -6.0);
+    let eye = named_camera("eye", EYE, 0.0, -6.0);
     harness.renderer.set_view_composition(
         &composition(
             vec![eye],

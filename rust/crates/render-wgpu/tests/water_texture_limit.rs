@@ -3,11 +3,11 @@
 //! water material that absorbs and refracts reads the scene on every device.
 //! Its own test binary: it makes a device of its own.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::*;
 use render_wgpu::{Gpu, RendererOptions};
+use support::*;
 
 /// A floor under a blended water sheet, lit from above, on `gpu`.
 fn scene(gpu: &Gpu, water: MaterialWaterDescriptor) -> Harness {
@@ -32,14 +32,14 @@ fn scene(gpu: &Gpu, water: MaterialWaterDescriptor) -> Harness {
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, -1.0, -4.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, -1.0, -4.0], 0.0, [1.0; 3]),
     ));
     ops.push(instance(
         2,
         None,
-        "sheet",
-        transform([0.0, 0.0, -4.0], 0.0, 1.0),
+        "mesh/sheet",
+        transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
     ));
     ops.push(RenderDiff::CreateLight {
         handle: RenderHandle::new(77),
@@ -87,10 +87,10 @@ fn absorbing_water_reads_the_scene_on_a_sixteen_texture_device() {
         refraction: 0.5,
         ..plain_water()
     };
-    let eye = camera("eye", [0.0, 2.5, 0.5], 0.0, -40.0);
+    let eye = named_camera("eye", [0.0, 2.5, 0.5], 0.0, -40.0);
     let mut harness = scene(&gpu, absorbing);
-    let absorbed = harness.single(&eye);
+    let absorbed = harness.render(&eye).1;
     // It draws as water that reads the scene.
-    let plain = scene(&gpu, plain_water()).single(&eye);
+    let plain = scene(&gpu, plain_water()).render(&eye).1;
     assert_ne!(absorbed, plain, "absorbing water draws unlike plain water");
 }

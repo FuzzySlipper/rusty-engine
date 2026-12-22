@@ -8,9 +8,8 @@
 //! references. Needs a wgpu adapter: CI uses `WGPU_BACKEND=vulkan` with
 //! llvmpipe.
 
-mod common;
+mod support;
 
-use common::*;
 use render_host_contracts::{
     RenderOutputJob, RenderOutputOperation, RendererCameraInterpolation, RendererCameraMotion,
     RendererCameraProjection, RendererCompositionPresentation, RendererCompositionTarget,
@@ -21,12 +20,13 @@ use render_host_contracts::{
 use render_model::*;
 use render_presentation::PresentationWorld;
 use render_wgpu::{decode_png_rgba, NoResources, RendererOptions, TargetStatus};
+use support::*;
 
 #[test]
 fn composed_views_split_the_primary_and_present_an_offscreen_target() {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(room());
-    let mut top = camera("top", [0.0, 7.0, -4.3], 0.0, -90.0);
+    let mut top = named_camera("top", [0.0, 7.0, -4.3], 0.0, -90.0);
     top.projection = RendererCameraProjection::Orthographic {
         vertical_size: 6.0,
         near: 0.1,
@@ -34,8 +34,8 @@ fn composed_views_split_the_primary_and_present_an_offscreen_target() {
     };
     let mut view = composition(
         vec![
-            camera("front", [0.0, 0.6, 1.0], 0.0, -6.0),
-            camera("side", [4.5, 0.6, -4.2], -90.0, -6.0),
+            named_camera("front", [0.0, 0.6, 1.0], 0.0, -6.0),
+            named_camera("side", [4.5, 0.6, -4.2], -90.0, -6.0),
             top,
         ],
         vec![
@@ -77,7 +77,7 @@ fn composed_views_split_the_primary_and_present_an_offscreen_target() {
     harness.renderer.set_view_composition(&view, 0.0);
     let (stats, pixels) = harness.composition(0.0);
     assert_eq!(stats.offscreen_views, 1, "a new target draws once");
-    assert_screenshot("composition", WIDTH, HEIGHT, &pixels);
+    assert_screenshot("composition", &pixels);
 
     // Nothing changed: the target is presented as drawn.
     let readout = harness.renderer.view_composition_readout();
@@ -124,8 +124,8 @@ fn the_viewmodel_draws_over_the_world_after_a_depth_break() {
     ops.push(instance(
         20,
         None,
-        "red",
-        transform([0.0, 0.0, -1.3], 0.0, 1.5),
+        "mesh/red",
+        transform([0.0, 0.0, -1.3], 0.0, [1.5; 3]),
     ));
     let mut root = RenderNode::new(Geometry::Group);
     root.layer = RenderLayer::Viewmodel;
@@ -138,13 +138,13 @@ fn the_viewmodel_draws_over_the_world_after_a_depth_break() {
     ops.push(instance(
         31,
         Some(30),
-        "green",
-        transform([0.35, -0.28, -0.9], 35.0, 0.3),
+        "mesh/green",
+        transform([0.35, -0.28, -0.9], 35.0, [0.3; 3]),
     ));
     harness.apply(ops);
-    let eye = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
-    let lit = harness.single(&eye);
-    assert_screenshot("viewmodel", WIDTH, HEIGHT, &lit);
+    let eye = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let lit = harness.render(&eye).1;
+    assert_screenshot("viewmodel", &lit);
 
     // Viewmodel lights are their own rig: disabling it leaves the viewmodel
     // box unlit while the world keeps its rig.
@@ -152,7 +152,7 @@ fn the_viewmodel_draws_over_the_world_after_a_depth_break() {
         default_viewmodel_lights: false,
         ..RendererOptions::default()
     });
-    let unlit = harness.single(&eye);
+    let unlit = harness.render(&eye).1;
     let (x, y) = (WIDTH * 3 / 4 - 8, HEIGHT * 3 / 4);
     assert!(
         pixel(&lit, WIDTH, x, y)[1] > 60,
@@ -176,11 +176,16 @@ fn a_root_mesh_instance_in_the_viewmodel_layer_draws_camera_local() {
     ops.push(instance(
         20,
         None,
-        "red",
-        transform([0.0, 0.0, -1.3], 0.0, 1.5),
+        "mesh/red",
+        transform([0.0, 0.0, -1.3], 0.0, [1.5; 3]),
     ));
     // No group parent: the instance itself carries the layer.
-    let mut held = instance(31, None, "green", transform([0.35, -0.28, -0.9], 35.0, 0.3));
+    let mut held = instance(
+        31,
+        None,
+        "mesh/green",
+        transform([0.35, -0.28, -0.9], 35.0, [0.3; 3]),
+    );
     let RenderDiff::CreateStaticMeshInstance {
         instance: descriptor,
         ..
@@ -191,8 +196,8 @@ fn a_root_mesh_instance_in_the_viewmodel_layer_draws_camera_local() {
     descriptor.layer = RenderLayer::Viewmodel;
     ops.push(held);
     harness.apply(ops);
-    let eye = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
-    let frame = harness.single(&eye);
+    let eye = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let frame = harness.render(&eye).1;
     let (x, y) = (WIDTH * 3 / 4 - 8, HEIGHT * 3 / 4);
     let [r, g, ..] = pixel(&frame, WIDTH, x, y);
     assert!(
@@ -210,7 +215,7 @@ fn camera_motion_interpolates_on_the_host_clock_and_holds_when_samples_stop() {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(room());
     let sample = |id: &str, x: f64, time: f64| {
-        let mut moving = camera("moving", [x, 0.6, 1.0], 0.0, -6.0);
+        let mut moving = named_camera("moving", [x, 0.6, 1.0], 0.0, -6.0);
         moving.motion = Some(RendererCameraMotion {
             sample_id: id.to_owned(),
             sample_time_seconds: time,
@@ -236,12 +241,16 @@ fn camera_motion_interpolates_on_the_host_clock_and_holds_when_samples_stop() {
         .set_view_composition(&sample("2", 1.0, 0.1), 0.1);
     // Delay 0.1: at presentation time 0.15 the source time is 0.05, halfway.
     let (_, halfway) = harness.composition(0.15);
-    let expected = harness.single(&camera("still", [0.5, 0.6, 1.0], 0.0, -6.0));
+    let expected = harness
+        .render(&named_camera("still", [0.5, 0.6, 1.0], 0.0, -6.0))
+        .1;
     assert_eq!(halfway, expected);
     // No further samples, as when the simulation is held: the last pose
     // holds however far the presentation clock runs.
     let (_, held) = harness.composition(60.0);
-    let expected = harness.single(&camera("still", [1.0, 0.6, 1.0], 0.0, -6.0));
+    let expected = harness
+        .render(&named_camera("still", [1.0, 0.6, 1.0], 0.0, -6.0))
+        .1;
     assert_eq!(held, expected);
     let cameras = harness.renderer.view_composition_readout().cameras;
     assert_eq!(cameras[0].sample_id.as_deref(), Some("2"));
@@ -261,7 +270,7 @@ fn drawn_cameras_report_the_sampled_and_observer_poses_each_view_drew_from() {
     // "moving" draws the main view and an offscreen inset; "top" only the
     // inset. Motion puts "moving" halfway between two samples.
     let sample = |x: f64, id: &str, time: f64| {
-        let mut moving = camera("moving", [x, 0.6, 1.0], 20.0, -6.0);
+        let mut moving = named_camera("moving", [x, 0.6, 1.0], 20.0, -6.0);
         moving.motion = Some(RendererCameraMotion {
             sample_id: id.to_owned(),
             sample_time_seconds: time,
@@ -270,7 +279,7 @@ fn drawn_cameras_report_the_sampled_and_observer_poses_each_view_drew_from() {
             cut: false,
         });
         let mut view = composition(
-            vec![moving, camera("top", [0.0, 7.0, -4.3], 0.0, -90.0)],
+            vec![moving, named_camera("top", [0.0, 7.0, -4.3], 0.0, -90.0)],
             vec![
                 primary_view("main", "moving", viewport(0.0, 0.0, 1.0, 1.0), 0),
                 RendererCompositionView {
@@ -336,7 +345,7 @@ fn drawn_cameras_report_the_sampled_and_observer_poses_each_view_drew_from() {
 
     // An observer replaces "moving" in the primary view only: the report
     // says so, and keeps the sampled pose its offscreen view still drew.
-    let observer = camera("observer", [2.0, 1.5, 2.0], 35.0, -20.0);
+    let observer = named_camera("observer", [2.0, 1.5, 2.0], 35.0, -20.0);
     harness.renderer.set_observer(Some(observer.pose));
     let (_, observed) = harness.composition(0.15);
     assert_ne!(observed, halfway);
@@ -352,7 +361,7 @@ fn drawn_cameras_report_the_sampled_and_observer_poses_each_view_drew_from() {
     assert!(close(&drawn[1].pose.position, [0.0, 7.0, -4.3]));
 
     // A different observer viewpoint is a different report.
-    let other = camera("observer", [-2.0, 1.5, 2.0], -35.0, -20.0);
+    let other = named_camera("observer", [-2.0, 1.5, 2.0], -35.0, -20.0);
     harness.renderer.set_observer(Some(other.pose));
     harness.composition(0.15);
     assert_ne!(harness.renderer.drawn_cameras()[0].pose, drawn[0].pose);
@@ -362,7 +371,7 @@ fn drawn_cameras_report_the_sampled_and_observer_poses_each_view_drew_from() {
 fn an_observer_pose_replaces_the_primary_view_camera_until_it_is_cleared() {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(room());
-    let product = camera("player", [0.0, 0.6, 3.0], 0.0, -6.0);
+    let product = named_camera("player", [0.0, 0.6, 3.0], 0.0, -6.0);
     harness.renderer.set_view_composition(
         &composition(
             vec![product.clone()],
@@ -376,11 +385,11 @@ fn an_observer_pose_replaces_the_primary_view_camera_until_it_is_cleared() {
         0.0,
     );
     let (_, own) = harness.composition(0.0);
-    let observer = camera("observer", [2.0, 1.5, 2.0], 35.0, -20.0);
+    let observer = named_camera("observer", [2.0, 1.5, 2.0], 35.0, -20.0);
     harness.renderer.set_observer(Some(observer.pose));
     let (_, observed) = harness.composition(0.0);
     assert_ne!(observed, own);
-    assert_eq!(observed, harness.single(&observer));
+    assert_eq!(observed, harness.render(&observer).1);
     harness.renderer.set_observer(None);
     let (_, restored) = harness.composition(0.0);
     assert_eq!(restored, own);
@@ -390,7 +399,7 @@ fn an_observer_pose_replaces_the_primary_view_camera_until_it_is_cleared() {
 fn an_anchored_view_draws_at_its_anchor_rect_until_the_anchor_goes() {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(room());
-    let player = camera("player", [0.0, 0.6, 3.0], 0.0, -6.0);
+    let player = named_camera("player", [0.0, 0.6, 3.0], 0.0, -6.0);
     let at = |area: RendererViewport, anchor: Option<&str>| {
         let mut view = primary_view("main", "player", area, 0);
         view.viewport_anchor = anchor.map(str::to_owned);
@@ -437,7 +446,7 @@ fn capture_job(world: &PresentationWorld, operation: RenderOutputOperation) -> R
 }
 
 fn image(samples: u32) -> RenderOutputOperation {
-    let mut eye = camera("capture", [-0.2, 0.9, -1.6], -25.0, -18.0);
+    let mut eye = named_camera("capture", [-0.2, 0.9, -1.6], -25.0, -18.0);
     eye.projection = RendererCameraProjection::Perspective {
         fov_y_degrees: 45.0,
         near: 0.1,
@@ -474,7 +483,7 @@ fn capture_image_writes_a_straight_alpha_png_of_the_frozen_subtree() {
         centre[0] > centre[1] && centre[0] > centre[2],
         "red box: {centre:?}"
     );
-    assert_screenshot("capture", width, height, &rgba);
+    assert_screenshot_within("capture", width, height, &rgba, DIFFERING_PIXEL_FRACTION);
 
     // The capture ran on its own tables; the live ones are untouched.
     assert_eq!(harness.renderer.table_counts(), before);
@@ -595,7 +604,12 @@ fn lone_box(name: &str, handle: u64, at: [f32; 3], emission: f32) -> Vec<RenderD
         material.emission_color = [1.0, 0.8, 0.5];
         material.emission_intensity = emission;
     }
-    ops.push(instance(handle, None, name, transform(at, 0.0, 1.5)));
+    ops.push(instance(
+        handle,
+        None,
+        &format!("mesh/{name}"),
+        transform(at, 0.0, [1.5; 3]),
+    ));
     ops
 }
 
@@ -604,8 +618,8 @@ fn lone_box(name: &str, handle: u64, at: [f32; 3], emission: f32) -> Vec<RenderD
 fn back_to_back() -> RendererViewComposition {
     composition(
         vec![
-            camera("ahead", [0.0, 0.0, 0.0], 0.0, 0.0),
-            camera("behind", [0.0, 0.0, 0.0], 180.0, 0.0),
+            named_camera("ahead", [0.0, 0.0, 0.0], 0.0, 0.0),
+            named_camera("behind", [0.0, 0.0, 0.0], 180.0, 0.0),
         ],
         vec![
             primary_view("left", "ahead", viewport(0.0, 0.0, 0.5, 1.0), 0),
@@ -739,7 +753,10 @@ fn every_view_of_a_crowded_frame_blooms() {
         })
         .collect();
     harness.renderer.set_view_composition(
-        &composition(vec![camera("ahead", [0.0, 0.0, 0.0], 0.0, 0.0)], views),
+        &composition(
+            vec![named_camera("ahead", [0.0, 0.0, 0.0], 0.0, 0.0)],
+            views,
+        ),
         0.0,
     );
     let (_, pixels) = harness.composition(0.0);
@@ -777,8 +794,8 @@ fn a_viewmodel_field_of_view_narrower_than_the_camera_draws_the_viewmodel_larger
     ops.push(instance(
         31,
         Some(30),
-        "green",
-        transform([0.0, 0.0, -1.2], 35.0, 0.3),
+        "mesh/green",
+        transform([0.0, 0.0, -1.2], 35.0, [0.3; 3]),
     ));
     harness.apply(ops);
     let green = |frame: &[u8]| {
@@ -789,11 +806,11 @@ fn a_viewmodel_field_of_view_narrower_than_the_camera_draws_the_viewmodel_larger
             .filter(|[r, g, _, _]| *g > 60 && *g > *r)
             .count()
     };
-    let eye = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
-    let world_fov = green(&harness.single(&eye));
+    let eye = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let world_fov = green(&harness.render(&eye).1);
     let mut narrow = eye.clone();
     narrow.viewmodel_fov_y_degrees = 30.0;
-    let narrow_fov = green(&harness.single(&narrow));
+    let narrow_fov = green(&harness.render(&narrow).1);
     assert!(world_fov > 0, "the viewmodel box is in view");
     assert!(
         narrow_fov > world_fov * 2,
@@ -802,7 +819,7 @@ fn a_viewmodel_field_of_view_narrower_than_the_camera_draws_the_viewmodel_larger
     let mut wide = eye.clone();
     wide.viewmodel_fov_y_degrees = eye_fov(&eye);
     assert_eq!(
-        green(&harness.single(&wide)),
+        green(&harness.render(&wide).1),
         world_fov,
         "the camera's own field of view asked for explicitly draws the same"
     );

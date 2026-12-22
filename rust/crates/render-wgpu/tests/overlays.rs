@@ -5,12 +5,12 @@
 //! measure across spaces as drawn and draw green within tolerance, red
 //! outside.
 
-mod common;
+mod support;
 
-use common::*;
 use render_host_contracts::{RendererCameraInterpolation, RendererCameraMotion};
 use render_model::*;
 use render_wgpu::{CollisionShown, LandmarkDrawn, OverlayLine, OverlayShown, RendererOptions};
+use support::*;
 
 const MARKED: u64 = 77;
 const MAGENTA: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
@@ -30,7 +30,7 @@ fn harness() -> Harness {
             ..RenderMetadata::default()
         }),
     }]);
-    let eye = camera("eye", [0.0, 0.6, 1.0], 0.0, -6.0);
+    let eye = named_camera("eye", [0.0, 0.6, 1.0], 0.0, -6.0);
     harness.renderer.set_view_composition(
         &composition(
             vec![eye],
@@ -80,7 +80,12 @@ fn guide() -> RenderDiff {
 }
 
 fn debug_box() -> RenderDiff {
-    let mut node = instance(20, None, "green", transform([0.0, 1.1, -4.0], 0.0, 0.5));
+    let mut node = instance(
+        20,
+        None,
+        "mesh/green",
+        transform([0.0, 1.1, -4.0], 0.0, [0.5; 3]),
+    );
     if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut node {
         instance.layer = RenderLayer::Debug;
     }
@@ -148,7 +153,7 @@ fn overlays_and_the_debug_layer_draw_only_while_inspection_shows_them() {
     }));
     harness.apply(vec![RenderDiff::Update {
         handle: RenderHandle::new(12),
-        transform: Some(transform([0.6, 0.0, -3.6], -20.0, 1.0)),
+        transform: Some(transform([0.6, 0.0, -3.6], -20.0, [1.0; 3])),
         material: None,
         visible: None,
         metadata: None,
@@ -162,7 +167,7 @@ fn overlays_and_the_debug_layer_draw_only_while_inspection_shows_them() {
     harness.renderer.set_overlay_shown(OverlayShown::default());
     harness.apply(vec![RenderDiff::Update {
         handle: RenderHandle::new(12),
-        transform: Some(transform([1.3, 0.0, -3.6], -20.0, 1.0)),
+        transform: Some(transform([1.3, 0.0, -3.6], -20.0, [1.0; 3])),
         material: None,
         visible: None,
         metadata: None,
@@ -259,7 +264,7 @@ fn a_camera_space_label_stays_on_its_marker_in_every_view() {
     aligned(&harness.composition(0.0).1, "the player view");
 
     // The observer moves the world's projection, not the viewmodel's.
-    let observer = camera("observer", [0.5, 0.6, 1.0], 0.0, -6.0);
+    let observer = named_camera("observer", [0.5, 0.6, 1.0], 0.0, -6.0);
     harness.renderer.set_observer(Some(observer.pose));
     aligned(&harness.composition(0.0).1, "the observer");
 }
@@ -301,7 +306,7 @@ fn landmark_pairs_measure_across_spaces_and_draw_by_tolerance() {
     // about y: its +x frame axis is the world's -z.
     harness.apply(vec![RenderDiff::Update {
         handle: RenderHandle::new(12),
-        transform: Some(transform([1.0, 0.0, -4.0], 90.0, 1.0)),
+        transform: Some(transform([1.0, 0.0, -4.0], 90.0, [1.0; 3])),
         material: None,
         visible: None,
         metadata: None,
@@ -424,7 +429,7 @@ fn a_landmark_readout_places_camera_points_by_the_camera_the_last_frame_drew_wit
     // The camera moves from x 0 to x 1 between two samples a tenth of a
     // second apart, presented 0.1 s late.
     let sample = |id: &str, x: f64, time: f64| {
-        let mut moving = camera("moving", [x, 0.6, 1.0], 0.0, -6.0);
+        let mut moving = named_camera("moving", [x, 0.6, 1.0], 0.0, -6.0);
         moving.motion = Some(RendererCameraMotion {
             sample_id: id.to_owned(),
             sample_time_seconds: time,

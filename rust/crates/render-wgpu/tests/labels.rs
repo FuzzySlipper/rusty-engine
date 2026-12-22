@@ -8,9 +8,8 @@
 //! `RENDER_WGPU_BLESS=1 cargo test -p render-wgpu --test labels` rewrites the
 //! references.
 
-mod common;
+mod support;
 
-use common::*;
 use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
 use render_presentation::{
@@ -22,11 +21,10 @@ use render_presentation::{
     BillboardTextureRef, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
 };
 use render_wgpu::{OffscreenTarget, RendererOptions};
+use support::*;
 
 const LABEL_WIDTH: u32 = 480;
 const LABEL_HEIGHT: u32 = 270;
-const NO_ENTITIES: &dyn Fn(u64) -> Option<[f32; 3]> = &|_| None;
-
 fn harness() -> Harness {
     let mut harness = Harness::new(RendererOptions::default());
     harness.target = OffscreenTarget::new(&harness.gpu, LABEL_WIDTH, LABEL_HEIGHT, 4);
@@ -35,7 +33,7 @@ fn harness() -> Harness {
 }
 
 fn eye() -> RendererCompositionCamera {
-    camera("eye", [0.0, 0.6, 1.0], 0.0, -6.0)
+    named_camera("eye", [0.0, 0.6, 1.0], 0.0, -6.0)
 }
 
 fn frame(ops: Vec<BillboardProjectionOp>) -> PresentationFrameDiff {
@@ -117,10 +115,13 @@ fn icon_texture(harness: &mut Harness) -> BillboardTextureRef {
             });
         }
     }
-    let (define, hash) =
-        harness
-            .resources
-            .texture("texture/label-icon", 12, 12, &rgba, TextureFilter::Linear);
+    let (define, hash) = harness.resources.define_texture(
+        "texture/label-icon",
+        12,
+        12,
+        &rgba,
+        TextureFilter::Linear,
+    );
     harness.apply(vec![define]);
     BillboardTextureRef {
         asset: "texture/label-icon".to_owned(),
@@ -220,7 +221,7 @@ fn whole() -> [u32; 4] {
 fn text_value_and_icon_labels_draw_above_their_anchors() {
     let mut harness = harness();
     let icon = icon_texture(&mut harness);
-    let base = harness.single(&eye());
+    let base = harness.render(&eye()).1;
     let issues = apply(
         &mut harness,
         vec![
@@ -273,9 +274,15 @@ fn text_value_and_icon_labels_draw_above_their_anchors() {
         ],
     );
     assert!(issues.is_empty(), "{issues:?}");
-    let pixels = harness.single(&eye());
+    let pixels = harness.render(&eye()).1;
     assert!(changed(&base, &pixels, whole()) > 500);
-    assert_screenshot("labels-content", LABEL_WIDTH, LABEL_HEIGHT, &pixels);
+    assert_screenshot_within(
+        "labels-content",
+        LABEL_WIDTH,
+        LABEL_HEIGHT,
+        &pixels,
+        DIFFERING_PIXEL_FRACTION,
+    );
 }
 
 #[test]
@@ -330,8 +337,14 @@ fn structured_indicators_draw_meters_icons_and_cues() {
         ],
     );
     assert!(issues.is_empty(), "{issues:?}");
-    let pixels = harness.single(&eye());
-    assert_screenshot("labels-structured", LABEL_WIDTH, LABEL_HEIGHT, &pixels);
+    let pixels = harness.render(&eye()).1;
+    assert_screenshot_within(
+        "labels-structured",
+        LABEL_WIDTH,
+        LABEL_HEIGHT,
+        &pixels,
+        DIFFERING_PIXEL_FRACTION,
+    );
 }
 
 #[test]
@@ -339,7 +352,7 @@ fn layers_follow_the_scene_depth() {
     let mut harness = harness();
     // All three anchors sit behind the green box, as the camera sees it.
     let behind = [0.0, 0.25, -6.5];
-    let base = harness.single(&eye());
+    let base = harness.render(&eye()).1;
     let issues = apply(
         &mut harness,
         vec![create(
@@ -348,7 +361,7 @@ fn layers_follow_the_scene_depth() {
         )],
     );
     assert!(issues.is_empty(), "{issues:?}");
-    let occluded = harness.single(&eye());
+    let occluded = harness.render(&eye()).1;
     assert_eq!(
         changed(&base, &occluded, whole()),
         0,
@@ -365,7 +378,7 @@ fn layers_follow_the_scene_depth() {
             },
         }],
     );
-    let depth_tested = harness.single(&eye());
+    let depth_tested = harness.render(&eye()).1;
     assert_eq!(
         changed(&base, &depth_tested, whole()),
         0,
@@ -382,7 +395,7 @@ fn layers_follow_the_scene_depth() {
             },
         }],
     );
-    let on_top = harness.single(&eye());
+    let on_top = harness.render(&eye()).1;
     assert!(changed(&base, &on_top, whole()) > 100);
 
     // A long depth-tested label whose anchor is visible beside the red box
@@ -412,14 +425,20 @@ fn layers_follow_the_scene_depth() {
             ),
         ],
     );
-    let pixels = harness.single(&eye());
-    assert_screenshot("labels-layers", LABEL_WIDTH, LABEL_HEIGHT, &pixels);
+    let pixels = harness.render(&eye()).1;
+    assert_screenshot_within(
+        "labels-layers",
+        LABEL_WIDTH,
+        LABEL_HEIGHT,
+        &pixels,
+        DIFFERING_PIXEL_FRACTION,
+    );
 }
 
 #[test]
 fn structured_layout_clamps_culls_stacks_and_suppresses() {
     let mut harness = harness();
-    let base = harness.single(&eye());
+    let base = harness.render(&eye()).1;
     // Anchored far to the right of the view: clamped inside the safe area.
     let clamped = structured(
         [6.0, 0.6, -4.0],
@@ -492,7 +511,7 @@ fn structured_layout_clamps_culls_stacks_and_suppresses() {
         ],
     );
     assert!(issues.is_empty(), "{issues:?}");
-    let pixels = harness.single(&eye());
+    let pixels = harness.render(&eye()).1;
     // Nothing of the culled label on the left half's edge band.
     assert_eq!(changed(&base, &pixels, [0, 0, 8, LABEL_HEIGHT]), 0);
     // The clamped one reaches the right safe area and no farther.
@@ -502,13 +521,19 @@ fn structured_layout_clamps_culls_stacks_and_suppresses() {
         changed(&base, &pixels, [right, 0, LABEL_WIDTH, LABEL_HEIGHT]),
         0
     );
-    assert_screenshot("labels-layout", LABEL_WIDTH, LABEL_HEIGHT, &pixels);
+    assert_screenshot_within(
+        "labels-layout",
+        LABEL_WIDTH,
+        LABEL_HEIGHT,
+        &pixels,
+        DIFFERING_PIXEL_FRACTION,
+    );
 }
 
 #[test]
 fn distance_scaled_indicators_shrink_with_distance() {
     let mut harness = harness();
-    let base = harness.single(&eye());
+    let base = harness.render(&eye()).1;
     let mut scaled = policy(
         BillboardEdgeBehavior::Clamp,
         BillboardOverlapBehavior::Stack,
@@ -528,7 +553,7 @@ fn distance_scaled_indicators_shrink_with_distance() {
         scaled.clone(),
     );
     apply(&mut harness, vec![create(1, near)]);
-    let near_pixels = changed(&base, &harness.single(&eye()), whole());
+    let near_pixels = changed(&base, &harness.render(&eye()).1, whole());
     apply(
         &mut harness,
         vec![BillboardProjectionOp::Update {
@@ -541,7 +566,7 @@ fn distance_scaled_indicators_shrink_with_distance() {
             },
         }],
     );
-    let nearer_pixels = changed(&base, &harness.single(&eye()), whole());
+    let nearer_pixels = changed(&base, &harness.render(&eye()).1, whole());
     assert!(
         nearer_pixels > near_pixels * 2,
         "{nearer_pixels} pixels at 2 m, {near_pixels} at 5 m"
@@ -551,7 +576,7 @@ fn distance_scaled_indicators_shrink_with_distance() {
 #[test]
 fn visibility_distance_and_destroy_hide_labels() {
     let mut harness = harness();
-    let base = harness.single(&eye());
+    let base = harness.render(&eye()).1;
     apply(
         &mut harness,
         vec![create(
@@ -563,7 +588,7 @@ fn visibility_distance_and_destroy_hide_labels() {
             ),
         )],
     );
-    let shown = harness.single(&eye());
+    let shown = harness.render(&eye()).1;
     assert!(changed(&base, &shown, whole()) > 100);
     for patch in [
         BillboardPatch {
@@ -583,7 +608,7 @@ fn visibility_distance_and_destroy_hide_labels() {
                 patch,
             }],
         );
-        assert_eq!(harness.single(&eye()), base);
+        assert_eq!(harness.render(&eye()).1, base);
     }
     apply(
         &mut harness,
@@ -595,20 +620,20 @@ fn visibility_distance_and_destroy_hide_labels() {
             },
         }],
     );
-    assert_eq!(harness.single(&eye()), shown);
+    assert_eq!(harness.render(&eye()).1, shown);
     apply(
         &mut harness,
         vec![BillboardProjectionOp::Destroy {
             handle: BillboardHandle::new(1),
         }],
     );
-    assert_eq!(harness.single(&eye()), base);
+    assert_eq!(harness.render(&eye()).1, base);
 }
 
 #[test]
 fn entity_anchors_follow_their_entity() {
     let mut harness = harness();
-    let base = harness.single(&eye());
+    let base = harness.render(&eye()).1;
     let position = std::cell::Cell::new([-1.3_f32, 0.6, -4.0]);
     let entities = |entity: u64| (entity == 7).then(|| position.get());
     let descriptor = BillboardDescriptor {
@@ -624,7 +649,7 @@ fn entity_anchors_follow_their_entity() {
         &entities,
     );
     assert!(issues.is_empty(), "{issues:?}");
-    let left = harness.single(&eye());
+    let left = harness.render(&eye()).1;
     let half = LABEL_WIDTH / 2;
     assert!(changed(&base, &left, [0, 0, half, LABEL_HEIGHT]) > 100);
     assert_eq!(
@@ -633,20 +658,20 @@ fn entity_anchors_follow_their_entity() {
     );
     position.set([1.3, 0.6, -4.0]);
     harness.renderer.advance_effects(0.0, &entities);
-    let right = harness.single(&eye());
+    let right = harness.render(&eye()).1;
     assert_eq!(changed(&base, &right, [0, 0, half, LABEL_HEIGHT]), 0);
     assert!(changed(&base, &right, [half, 0, LABEL_WIDTH, LABEL_HEIGHT]) > 100);
     // An entity the Engine no longer knows hides its label.
     harness.renderer.advance_effects(0.0, NO_ENTITIES);
-    assert_eq!(harness.single(&eye()), base);
+    assert_eq!(harness.render(&eye()).1, base);
 }
 
 #[test]
 fn asset_fonts_load_from_resources() {
     let mut harness = harness();
-    let base = harness.single(&eye());
-    harness.resources.0.insert(
-        "font/fixture".to_owned(),
+    let base = harness.render(&eye()).1;
+    harness.resources.insert(
+        "font/fixture",
         include_bytes!("../../../../fixtures/render/assets/noto-sans/NotoSans-Regular.woff2")
             .to_vec(),
     );
@@ -664,13 +689,13 @@ fn asset_fonts_load_from_resources() {
     };
     let issues = apply(&mut harness, vec![create(1, descriptor)]);
     assert!(issues.is_empty(), "{issues:?}");
-    assert!(changed(&base, &harness.single(&eye()), whole()) > 100);
+    assert!(changed(&base, &harness.render(&eye()).1, whole()) > 100);
 }
 
 #[test]
 fn a_label_whose_font_fails_to_load_is_realized_by_a_later_update() {
     let mut harness = harness();
-    let base = harness.single(&eye());
+    let base = harness.render(&eye()).1;
     let missing_font = BillboardDescriptor {
         font: BillboardFontRef::Asset {
             asset: "font/missing".to_owned(),
@@ -682,7 +707,7 @@ fn a_label_whose_font_fails_to_load_is_realized_by_a_later_update() {
     let issues = apply(&mut harness, vec![create(1, missing_font)]);
     assert_eq!(issues.len(), 1);
     assert!(issues[0].starts_with("fontLoadFailed"), "{issues:?}");
-    assert_eq!(harness.single(&eye()), base);
+    assert_eq!(harness.render(&eye()).1, base);
     let issues = apply(
         &mut harness,
         vec![BillboardProjectionOp::Update {
@@ -696,13 +721,13 @@ fn a_label_whose_font_fails_to_load_is_realized_by_a_later_update() {
         }],
     );
     assert!(issues.is_empty(), "{issues:?}");
-    assert!(changed(&base, &harness.single(&eye()), whole()) > 100);
+    assert!(changed(&base, &harness.render(&eye()).1, whole()) > 100);
 }
 
 #[test]
 fn a_content_patch_to_text_drops_the_structured_layout() {
     let mut harness = harness();
-    let base = harness.single(&eye());
+    let base = harness.render(&eye()).1;
     apply(
         &mut harness,
         vec![create(
@@ -728,7 +753,7 @@ fn a_content_patch_to_text_drops_the_structured_layout() {
         }],
     );
     assert!(issues.is_empty(), "{issues:?}");
-    assert!(changed(&base, &harness.single(&eye()), whole()) > 100);
+    assert!(changed(&base, &harness.render(&eye()).1, whole()) > 100);
 }
 
 /// Changed pixels' bounds (x0, y0, x1, y1) against `base`, in a `width` wide image.
@@ -792,14 +817,14 @@ fn labels_keep_their_css_size_at_device_pixel_ratio_two() {
         if before_labels {
             harness.renderer.set_pixel_ratio(ratio as f32);
         }
-        let base = harness.single(&eye());
+        let base = harness.render(&eye()).1;
         let issues = apply(&mut harness, ratio_scene());
         assert!(issues.is_empty(), "{issues:?}");
         if !before_labels {
             // Labels created at ratio 1 rasterize again at the new ratio.
             harness.renderer.set_pixel_ratio(ratio as f32);
         }
-        (base, harness.single(&eye()))
+        (base, harness.render(&eye()).1)
     };
     let (base, one) = render(1, true);
     let (base_two, two) = render(2, true);
@@ -811,7 +836,13 @@ fn labels_keep_their_css_size_at_device_pixel_ratio_two() {
             "ratio 2 bounds {two_bounds:?} are not twice ratio 1 bounds {one_bounds:?}"
         );
     }
-    assert_screenshot("labels-ratio-2", LABEL_WIDTH * 2, LABEL_HEIGHT * 2, &two);
+    assert_screenshot_within(
+        "labels-ratio-2",
+        LABEL_WIDTH * 2,
+        LABEL_HEIGHT * 2,
+        &two,
+        DIFFERING_PIXEL_FRACTION,
+    );
     let (_, raised) = render(2, false);
     assert_eq!(
         raised, two,
@@ -872,7 +903,7 @@ fn labels_under(
             parent: None,
             instance: StaticMeshInstanceDescriptor {
                 asset: "mesh/blue".to_owned(),
-                transform: transform([0.35, -0.3, -1.0], 20.0, 0.2),
+                transform: transform([0.35, -0.3, -1.0], 20.0, [0.2; 3]),
                 visible: true,
                 material_overrides: Vec::new(),
                 metadata: RenderMetadata::default(),
@@ -917,7 +948,7 @@ fn labels_under(
     // Strafing right 6 cm a frame: the near labels cross the far world.
     // Overlay lines draw in a composition's primary views.
     let draw = |harness: &mut Harness, frame: u32| {
-        let eye = camera("eye", [0.06 * f64::from(frame), 0.6, 1.0], 0.0, -6.0);
+        let eye = named_camera("eye", [0.06 * f64::from(frame), 0.6, 1.0], 0.0, -6.0);
         let whole = viewport(0.0, 0.0, 1.0, 1.0);
         harness.renderer.set_view_composition(
             &composition(vec![eye], vec![primary_view("main", "eye", whole, 0)]),
@@ -1180,7 +1211,7 @@ fn an_anchored_inspection_views_labels_hold_under_a_temporal_stage() {
     };
     // The primary camera turns 2° a frame over the room behind it.
     let draw = |harness: &mut Harness, frame: u32| {
-        let eye = camera("eye", [0.0, 0.6, -2.0], 2.0 * f64::from(frame), -6.0);
+        let eye = named_camera("eye", [0.0, 0.6, -2.0], 2.0 * f64::from(frame), -6.0);
         let whole = viewport(0.0, 0.0, 1.0, 1.0);
         harness.renderer.set_view_composition(
             &composition(vec![eye], vec![primary_view("main", "eye", whole, 0)]),

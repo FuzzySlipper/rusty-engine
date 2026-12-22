@@ -9,9 +9,8 @@
 //! `RENDER_WGPU_BLESS=1 cargo test -p render-wgpu --test effects` rewrites the
 //! references.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::*;
 use render_presentation::{
     ParticleAnchor, ParticleBlendMode, ParticleColorKey, ParticleEmitterDescriptor,
@@ -20,8 +19,7 @@ use render_presentation::{
     PresentationOpMeta,
 };
 use render_wgpu::{OffscreenTarget, RendererOptions, TargetStatus};
-
-const NO_ENTITIES: &dyn Fn(u64) -> Option<[f32; 3]> = &|_| None;
+use support::*;
 
 /// Two 8×8 frames side by side: a red and a green tile, each with a white top
 /// band (to show orientation) and transparent corners.
@@ -47,7 +45,7 @@ fn atlas_image() -> Vec<u8> {
 }
 
 fn atlas_ops(resources: &mut Resources) -> Vec<RenderDiff> {
-    let (texture, _) = resources.texture(
+    let (texture, _) = resources.define_texture(
         "texture/atlas",
         16,
         8,
@@ -95,7 +93,7 @@ fn sprite(frame: u32, translation: [f32; 3], billboard: BillboardMode) -> Sprite
         shading: SpriteShading::Unlit,
         material: SpriteMaterialDescriptor::default(),
         visible: true,
-        transform: transform(translation, 0.0, 1.0),
+        transform: transform(translation, 0.0, [1.0; 3]),
         attachment: SpriteAttachment::default(),
         metadata: RenderMetadata::default(),
     }
@@ -117,8 +115,8 @@ fn scene() -> Vec<RenderDiff> {
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, -0.5, -5.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, -0.5, -5.0], 0.0, [1.0; 3]),
     ));
     ops
 }
@@ -138,7 +136,7 @@ fn sprites_face_the_camera_by_mode_and_place_in_the_viewport() {
     standing.size = [1.0, 1.6];
     ops.push(create(11, standing));
     let mut turned = sprite(0, [1.6, 0.4, -4.0], BillboardMode::None);
-    turned.transform = transform([1.6, 0.4, -4.0], 60.0, 1.0);
+    turned.transform = transform([1.6, 0.4, -4.0], 60.0, [1.0; 3]);
     ops.push(create(12, turned));
     // Constant 24-pixel size, far away.
     let mut pixel_sized = sprite(1, [0.0, 1.8, -9.0], BillboardMode::Spherical);
@@ -168,12 +166,12 @@ fn sprites_face_the_camera_by_mode_and_place_in_the_viewport() {
     });
     ops.push(create(16, weapon));
     harness.apply(ops);
-    let eye = camera("eye", [0.0, 1.0, 1.0], 0.0, -10.0);
-    let pixels = harness.single(&eye);
-    assert_screenshot("sprites", WIDTH, HEIGHT, &pixels);
+    let eye = named_camera("eye", [0.0, 1.0, 1.0], 0.0, -10.0);
+    let pixels = harness.render(&eye).1;
+    assert_screenshot("sprites", &pixels);
 
     // Playback arrives as frame updates; nothing animates on its own.
-    assert_eq!(harness.single(&eye), pixels);
+    assert_eq!(harness.render(&eye).1, pixels);
     harness.apply(vec![RenderDiff::UpdateSprite {
         handle: RenderHandle::new(10),
         frame: Some(1),
@@ -182,13 +180,13 @@ fn sprites_face_the_camera_by_mode_and_place_in_the_viewport() {
         visible: None,
         emission_intensity: None,
     }]);
-    assert_ne!(harness.single(&eye), pixels);
+    assert_ne!(harness.render(&eye).1, pixels);
 }
 
 #[test]
 fn sprite_discovery_follows_the_sprites_not_the_scene() {
     let mut harness = Harness::new(RendererOptions::default());
-    let eye = camera("eye", [0.0, 0.6, 1.0], 0.0, -4.0);
+    let eye = named_camera("eye", [0.0, 0.6, 1.0], 0.0, -4.0);
     let render = |harness: &mut Harness| {
         let stats = harness.renderer.render_offscreen(&eye, &harness.target);
         (stats, harness.target.read_rgba(&harness.gpu))
@@ -206,8 +204,8 @@ fn sprite_discovery_follows_the_sprites_not_the_scene() {
     ops.push(instance(
         20,
         None,
-        "floor",
-        transform([0.0, -5.0, -40.0], 0.0, 0.1),
+        "mesh/floor",
+        transform([0.0, -5.0, -40.0], 0.0, [0.1; 3]),
     ));
     ops.push(RenderDiff::CreateSprite {
         handle: RenderHandle::new(21),
@@ -225,11 +223,11 @@ fn sprite_discovery_follows_the_sprites_not_the_scene() {
         instance(
             1_000 + index,
             None,
-            "crowd",
+            "mesh/crowd",
             transform(
                 [index as f32 % 25.0, 0.0, 20.0 + (index / 25) as f32],
                 0.0,
-                0.2,
+                [0.2; 3],
             ),
         )
     }));
@@ -269,7 +267,7 @@ fn lit_sprites_shade_with_synthetic_normal_and_height_maps() {
     let (mut normal_texture, _) =
         harness
             .resources
-            .texture("texture/normal", 8, 8, &normals, TextureFilter::Linear);
+            .define_texture("texture/normal", 8, 8, &normals, TextureFilter::Linear);
     if let RenderDiff::DefineTexture { texture } = &mut normal_texture {
         if let Some(payload) = texture.payload.as_mut() {
             payload.color_space = TextureColorSpace::Linear;
@@ -328,8 +326,10 @@ fn lit_sprites_shade_with_synthetic_normal_and_height_maps() {
         });
     }
     harness.apply(ops);
-    let pixels = harness.single(&camera("eye", [0.0, 0.6, 1.0], 0.0, -4.0));
-    assert_screenshot("sprites-lit", WIDTH, HEIGHT, &pixels);
+    let pixels = harness
+        .render(&named_camera("eye", [0.0, 0.6, 1.0], 0.0, -4.0))
+        .1;
+    assert_screenshot("sprites-lit", &pixels);
 }
 
 /// A synthetic dome spans the sprite's atlas frame: a sprite drawn from one
@@ -352,10 +352,13 @@ fn synthetic_sprite_domes_span_the_atlas_frame() {
                 .filter(|(index, _)| index % 16 < 8)
                 .flat_map(|(_, pixel)| pixel.to_vec())
                 .collect();
-            let (texture, _) =
-                harness
-                    .resources
-                    .texture("texture/atlas", 8, 8, &red, TextureFilter::Nearest);
+            let (texture, _) = harness.resources.define_texture(
+                "texture/atlas",
+                8,
+                8,
+                &red,
+                TextureFilter::Nearest,
+            );
             ops.push(texture);
             ops.push(RenderDiff::DefineSpriteAtlas {
                 atlas: SpriteAtlasDescriptor {
@@ -392,7 +395,9 @@ fn synthetic_sprite_domes_span_the_atlas_frame() {
             },
         });
         harness.apply(ops);
-        harness.single(&camera("eye", [0.0, 0.6, 1.0], 0.0, -4.0))
+        harness
+            .render(&named_camera("eye", [0.0, 0.6, 1.0], 0.0, -4.0))
+            .1
     };
     let (cell, whole) = (render(false), render(true));
     let differing = cell
@@ -471,7 +476,7 @@ fn emitter(
 fn particle_bursts_age_on_engine_time_and_freeze_when_held() {
     let mut harness = Harness::new(RendererOptions::default());
     let mut ops = scene();
-    let (sparks, hash) = harness.resources.texture(
+    let (sparks, hash) = harness.resources.define_texture(
         "texture/sparks",
         16,
         8,
@@ -511,15 +516,15 @@ fn particle_bursts_age_on_engine_time_and_freeze_when_held() {
     for _ in 0..6 {
         harness.renderer.advance_effects(1.0 / 20.0, NO_ENTITIES);
     }
-    let eye = camera("eye", [0.0, 1.0, 1.5], 0.0, -10.0);
-    let burst = harness.single(&eye);
-    assert_screenshot("particles", WIDTH, HEIGHT, &burst);
+    let eye = named_camera("eye", [0.0, 1.0, 1.5], 0.0, -10.0);
+    let burst = harness.render(&eye).1;
+    assert_screenshot("particles", &burst);
 
     // Held: the presentation clock may run, but no Engine time passes.
     harness.renderer.advance_effects(0.0, NO_ENTITIES);
-    assert_eq!(harness.single(&eye), burst, "a held burst is frozen");
+    assert_eq!(harness.render(&eye).1, burst, "a held burst is frozen");
     harness.renderer.advance_effects(1.0 / 20.0, NO_ENTITIES);
-    assert_ne!(harness.single(&eye), burst, "Engine time moves it again");
+    assert_ne!(harness.render(&eye).1, burst, "Engine time moves it again");
 
     // Bursts end with their particles; the retained emitter keeps going.
     for _ in 0..60 {
@@ -553,7 +558,7 @@ fn world_size_particles_shrink_with_distance_like_sprites() {
         let (texture, hash) =
             harness
                 .resources
-                .texture("texture/white", 8, 8, &white, TextureFilter::Nearest);
+                .define_texture("texture/white", 8, 8, &white, TextureFilter::Nearest);
         ops.push(texture);
         if what == "sprite" {
             ops.push(RenderDiff::DefineSpriteAtlas {
@@ -613,7 +618,11 @@ fn world_size_particles_shrink_with_distance_like_sprites() {
             assert!(issues.is_empty(), "{issues:?}");
             harness.renderer.advance_effects(0.01, NO_ENTITIES);
         }
-        covered_rows(&harness.single(&camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0)))
+        covered_rows(
+            &harness
+                .render(&named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0))
+                .1,
+        )
     };
     for distance in [3.0, 8.0] {
         let (sprite, particle) = (height(distance, "sprite"), height(distance, "world"));
@@ -662,16 +671,16 @@ fn still_particle_by(
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, 0.0, -4.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
     ));
     if wall {
         ops.extend(coloured_mesh("wall", cube(), [0.5, 0.5, 0.5, 1.0]));
         ops.push(instance(
             2,
             None,
-            "wall",
-            transform([0.0, 0.0, -9.0], 0.0, 6.0),
+            "mesh/wall",
+            transform([0.0, 0.0, -9.0], 0.0, [6.0; 3]),
         ));
     }
     if post {
@@ -679,15 +688,15 @@ fn still_particle_by(
         ops.push(instance(
             3,
             None,
-            "post",
-            transform([0.7, 0.9, -2.6], 25.0, 1.1),
+            "mesh/post",
+            transform([0.7, 0.9, -2.6], 25.0, [1.1; 3]),
         ));
     }
     let white = vec![255; 8 * 8 * 4];
     let (texture, hash) =
         harness
             .resources
-            .texture("texture/white", 8, 8, &white, TextureFilter::Nearest);
+            .define_texture("texture/white", 8, 8, &white, TextureFilter::Nearest);
     ops.push(texture);
     harness.apply(ops);
     let mut still = emitter(
@@ -725,7 +734,9 @@ fn still_particle_by(
     );
     assert!(issues.is_empty(), "{issues:?}");
     harness.renderer.advance_effects(0.01, NO_ENTITIES);
-    harness.single(&camera("eye", [0.0, 1.0, 0.0], 0.0, -14.0))
+    harness
+        .render(&named_camera("eye", [0.0, 1.0, 0.0], 0.0, -14.0))
+        .1
 }
 
 /// A soft billboard fades out as it nears the floor behind it, over its
@@ -876,9 +887,10 @@ fn particle_textures_are_released_when_their_last_emitter_and_particle_leave_or_
     let mut visual = |id: &str, tint: u8| {
         let mut image = atlas_image();
         image[0] = tint;
-        let (op, hash) = harness
-            .resources
-            .texture(id, 16, 8, &image, TextureFilter::Nearest);
+        let (op, hash) =
+            harness
+                .resources
+                .define_texture(id, 16, 8, &image, TextureFilter::Nearest);
         ops.push(op);
         ParticleVisual::Billboard {
             sprite: ParticleSpriteRef {
@@ -943,8 +955,8 @@ fn particle_textures_are_released_when_their_last_emitter_and_particle_leave_or_
         harness.renderer.advance_effects(1.0 / 20.0, NO_ENTITIES);
     }
     assert_eq!(harness.renderer.particle_texture_count(), 1);
-    let eye = camera("eye", [0.0, 1.0, 1.5], 0.0, -10.0);
-    let fountain_only = harness.single(&eye);
+    let eye = named_camera("eye", [0.0, 1.0, 1.5], 0.0, -10.0);
+    let fountain_only = harness.render(&eye).1;
     let fountain_particles = harness.renderer.particle_counts().0;
     assert!(fountain_particles > 0);
 
@@ -964,7 +976,7 @@ fn particle_textures_are_released_when_their_last_emitter_and_particle_leave_or_
     present(&mut harness, vec![ParticleProjectionOp::Destroy { handle }]);
     assert_eq!(harness.renderer.particle_texture_count(), 0);
     assert_eq!(harness.renderer.particle_counts(), (0, 0));
-    assert_ne!(harness.single(&eye), fountain_only);
+    assert_ne!(harness.render(&eye).1, fountain_only);
 
     // A later burst loads its texture again into a reused slot.
     present(
@@ -990,7 +1002,7 @@ fn particles_mark_offscreen_targets_stale_only_when_they_move() {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(scene());
     let mut view = composition(
-        vec![camera("eye", [0.0, 1.0, 1.5], 0.0, -10.0)],
+        vec![named_camera("eye", [0.0, 1.0, 1.5], 0.0, -10.0)],
         vec![RendererCompositionView {
             id: "monitor".to_owned(),
             camera_id: "eye".to_owned(),
@@ -1043,7 +1055,7 @@ fn blended_sprites_and_blended_meshes_share_one_back_to_front_order() {
     let (texture, _) =
         harness
             .resources
-            .texture("texture/white", 1, 1, &[255; 4], TextureFilter::Nearest);
+            .define_texture("texture/white", 1, 1, &[255; 4], TextureFilter::Nearest);
     let mut ops = vec![
         RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
@@ -1062,7 +1074,7 @@ fn blended_sprites_and_blended_meshes_share_one_back_to_front_order() {
             },
         },
     ];
-    let plane = payload(
+    let plane = plain_payload(
         vec![
             -1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0,
         ],
@@ -1079,8 +1091,8 @@ fn blended_sprites_and_blended_meshes_share_one_back_to_front_order() {
     ops.push(instance(
         1,
         None,
-        "glass",
-        transform([0.0, 0.0, -3.0], 0.0, 1.0),
+        "mesh/glass",
+        transform([0.0, 0.0, -3.0], 0.0, [1.0; 3]),
     ));
     let mut red = sprite(0, [0.0, 0.0, -4.0], BillboardMode::None);
     red.asset = "sprite/white".into();
@@ -1089,8 +1101,9 @@ fn blended_sprites_and_blended_meshes_share_one_back_to_front_order() {
     red.material.alpha = SpriteAlphaMode::Blend;
     ops.push(create(2, red));
     harness.apply(ops);
-    let eye = camera("eye", [0.0; 3], 0.0, 0.0);
-    let centre = |harness: &mut Harness| pixel(&harness.single(&eye), WIDTH, WIDTH / 2, HEIGHT / 2);
+    let eye = named_camera("eye", [0.0; 3], 0.0, 0.0);
+    let centre =
+        |harness: &mut Harness| pixel(&harness.render(&eye).1, WIDTH, WIDTH / 2, HEIGHT / 2);
 
     let behind = centre(&mut harness);
     assert!(behind[2] > behind[0], "sprite behind the glass: {behind:?}");
@@ -1120,7 +1133,7 @@ fn blended_sprites_and_blended_meshes_share_one_back_to_front_order() {
         },
         RenderDiff::Update {
             handle: RenderHandle::new(2),
-            transform: Some(transform([0.0, 0.0, -2.0], 0.0, 1.0)),
+            transform: Some(transform([0.0, 0.0, -2.0], 0.0, [1.0; 3])),
             material: None,
             visible: None,
             metadata: None,
@@ -1150,7 +1163,9 @@ fn pixel_sized_sprites_keep_their_css_size_at_device_pixel_ratio_two() {
         pixel_sized.size = [24.0, 24.0];
         ops.push(create(13, pixel_sized));
         harness.apply(ops);
-        let pixels = harness.single(&camera("eye", [0.0, 1.0, 1.0], 0.0, 0.0));
+        let pixels = harness
+            .render(&named_camera("eye", [0.0, 1.0, 1.0], 0.0, 0.0))
+            .1;
         // Columns and rows the sprite covers.
         let (width, height) = (WIDTH * ratio, HEIGHT * ratio);
         let covered = |horizontal: bool| {
@@ -1228,7 +1243,7 @@ fn still_sprite(
     let (texture, _) =
         harness
             .resources
-            .texture("texture/white", 1, 1, &[255; 4], TextureFilter::Nearest);
+            .define_texture("texture/white", 1, 1, &[255; 4], TextureFilter::Nearest);
     let mut ops = vec![
         RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
@@ -1251,16 +1266,16 @@ fn still_sprite(
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, 0.0, -4.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
     ));
     if wall {
         ops.extend(coloured_mesh("wall", cube(), [0.5, 0.5, 0.5, 1.0]));
         ops.push(instance(
             2,
             None,
-            "wall",
-            transform([0.0, 0.0, -9.0], 0.0, 6.0),
+            "mesh/wall",
+            transform([0.0, 0.0, -9.0], 0.0, [6.0; 3]),
         ));
     }
     let mut still = sprite(0, [0.0, 0.0, -4.0], BillboardMode::Spherical);
@@ -1272,7 +1287,9 @@ fn still_sprite(
     still.material.softness_metres = softness_metres;
     ops.push(create(3, still));
     harness.apply(ops);
-    harness.single(&camera("eye", [0.0, 1.0, 0.0], 0.0, -14.0))
+    harness
+        .render(&named_camera("eye", [0.0, 1.0, 0.0], 0.0, -14.0))
+        .1
 }
 
 /// A blended sprite with a softness fades into the floor behind it as a
@@ -1372,7 +1389,7 @@ fn a_sprite_batch_draws_what_its_sprites_would_in_one_draw() {
             frame: (index % 2) as u32,
         })
         .collect();
-    let eye = camera("eye", [0.3, 1.2, 1.5], 12.0, -12.0);
+    let eye = named_camera("eye", [0.3, 1.2, 1.5], 12.0, -12.0);
     for billboard in [
         BillboardMode::Spherical,
         BillboardMode::Cylindrical,
@@ -1392,7 +1409,7 @@ fn a_sprite_batch_draws_what_its_sprites_would_in_one_draw() {
             single.transform = transform(
                 std::array::from_fn(|axis| node[axis] + instance.position[axis] * node_scale),
                 0.0,
-                1.0,
+                [1.0; 3],
             );
             create(100 + index as u64, single)
         }));
@@ -1404,7 +1421,7 @@ fn a_sprite_batch_draws_what_its_sprites_would_in_one_draw() {
         let mut ops = scene();
         ops.extend(atlas_ops(&mut batched.resources));
         let mut template = shared.clone();
-        template.transform = transform(node, 0.0, node_scale);
+        template.transform = transform(node, 0.0, [node_scale; 3]);
         ops.push(RenderDiff::CreateSpriteBatch {
             handle: RenderHandle::new(100),
             parent: None,
@@ -1460,12 +1477,12 @@ fn a_sprite_batch_draws_what_its_sprites_would_in_one_draw() {
             visible: None,
             emission_intensity: None,
         }]);
-        assert_ne!(batched.single(&eye), pixels, "{billboard:?}: tinted");
+        assert_ne!(batched.render(&eye).1, pixels, "{billboard:?}: tinted");
         // Hidden, and gone with its node.
         batched.apply(vec![RenderDiff::Destroy {
             handle: RenderHandle::new(100),
         }]);
-        assert_eq!(batched.single(&eye), scene_only(&eye), "{billboard:?}");
+        assert_eq!(batched.render(&eye).1, scene_only(&eye), "{billboard:?}");
     }
 }
 
@@ -1502,8 +1519,8 @@ fn sprite_batch_buffers_go_with_their_node_when_destroyed_or_replaced() {
         });
     }
     harness.apply(ops);
-    let eye = camera("eye", [0.0, 0.6, 1.0], 0.0, -4.0);
-    let both = harness.single(&eye);
+    let eye = named_camera("eye", [0.0, 0.6, 1.0], 0.0, -4.0);
+    let both = harness.render(&eye).1;
     assert_eq!(harness.renderer.sprite_batch_buffer_count(), 2);
 
     // A batch replaced by a batch: its buffers go at once and the next draw
@@ -1532,7 +1549,7 @@ fn sprite_batch_buffers_go_with_their_node_when_destroyed_or_replaced() {
     // Destroying the parent takes the surviving batch's buffers with it.
     harness.apply(vec![RenderDiff::Destroy { handle: group }]);
     assert_eq!(harness.renderer.sprite_batch_buffer_count(), 0);
-    assert_eq!(harness.single(&eye), scene_only(&eye));
+    assert_eq!(harness.render(&eye).1, scene_only(&eye));
 }
 
 #[test]
@@ -1558,7 +1575,7 @@ fn a_soft_sprite_batch_draws_in_the_particle_pass() {
         },
     });
     harness.apply(ops);
-    let eye = camera("eye", [0.0, 0.6, 1.0], 0.0, -4.0);
+    let eye = named_camera("eye", [0.0, 0.6, 1.0], 0.0, -4.0);
     let stats = harness.renderer.render_offscreen(&eye, &harness.target);
     assert_eq!(stats.sprite_batch_instances, 6);
     assert_ne!(harness.target.read_rgba(&harness.gpu), scene_only(&eye));
@@ -1569,7 +1586,7 @@ fn scene_only(eye: &render_host_contracts::RendererCompositionCamera) -> Vec<u8>
     let mut ops = scene();
     ops.extend(atlas_ops(&mut harness.resources));
     harness.apply(ops);
-    harness.single(eye)
+    harness.render(eye).1
 }
 
 /// A 2 m grey sprite straight ahead, tinted a bright red, drawn alone or as
@@ -1577,14 +1594,14 @@ fn scene_only(eye: &render_host_contracts::RendererCompositionCamera) -> Vec<u8>
 fn masked_tint_sprite(masked: bool, tint: [f32; 4], batch: bool) -> Vec<u8> {
     let mut harness = Harness::new(RendererOptions::default());
     let grey = [128, 128, 128, 255];
-    let (texture, _) = harness.resources.texture(
+    let (texture, _) = harness.resources.define_texture(
         "texture/grey",
         2,
         1,
         &[grey, grey].concat(),
         TextureFilter::Nearest,
     );
-    let (mask, _) = harness.resources.texture(
+    let (mask, _) = harness.resources.define_texture(
         "texture/tint-mask",
         2,
         1,
@@ -1634,7 +1651,9 @@ fn masked_tint_sprite(masked: bool, tint: [f32; 4], batch: bool) -> Vec<u8> {
         ops.push(create(3, shared));
     }
     harness.apply(ops);
-    harness.single(&camera("eye", [0.0, 1.0, 0.0], 0.0, 0.0))
+    harness
+        .render(&named_camera("eye", [0.0, 1.0, 0.0], 0.0, 0.0))
+        .1
 }
 
 /// A tint mask recolours only where it is opaque: the masked half draws as
@@ -1714,7 +1733,9 @@ fn lit_hand(
         },
     });
     harness.apply(ops);
-    let rgba = harness.single(&camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0));
+    let rgba = harness
+        .render(&named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0))
+        .1;
     pixel(&rgba, WIDTH, WIDTH / 2, HEIGHT / 2)
 }
 
@@ -1785,7 +1806,7 @@ fn emissive_harness(request: &Emissive) -> Harness {
     });
     let (dark, lit, clear) = ([40, 40, 40, 255], [255; 4], [255, 255, 255, 0]);
     // Each frame is two texels wide; the last texel of frame 1 is clear.
-    let (texture, _) = harness.resources.texture(
+    let (texture, _) = harness.resources.define_texture(
         "texture/dark",
         4,
         1,
@@ -1793,7 +1814,7 @@ fn emissive_harness(request: &Emissive) -> Harness {
         TextureFilter::Nearest,
     );
     // Black and clear both say no: the second frame's left texel is clear.
-    let (map, _) = harness.resources.texture(
+    let (map, _) = harness.resources.define_texture(
         "texture/emission",
         4,
         1,
@@ -1851,11 +1872,11 @@ fn emissive_harness(request: &Emissive) -> Harness {
 }
 
 fn emissive_eye() -> render_host_contracts::RendererCompositionCamera {
-    camera("eye", [0.0, 1.0, 0.0], 0.0, 0.0)
+    named_camera("eye", [0.0, 1.0, 0.0], 0.0, 0.0)
 }
 
 fn emissive_sprite(request: Emissive) -> Vec<u8> {
-    emissive_harness(&request).single(&emissive_eye())
+    emissive_harness(&request).render(&emissive_eye()).1
 }
 
 fn left(rgba: &[u8]) -> [u8; 4] {
@@ -1928,7 +1949,7 @@ fn a_sprite_emits_where_its_map_does_and_needs_no_light() {
 #[test]
 fn a_sprite_emission_map_follows_the_atlas_frame() {
     let mut harness = emissive_harness(&Emissive::default());
-    let first = harness.single(&emissive_eye());
+    let first = harness.render(&emissive_eye()).1;
     assert!(left(&first)[0] > 0 && right(&first)[0] == 0, "frame 0");
     harness.apply(vec![RenderDiff::UpdateSprite {
         handle: RenderHandle::new(EMISSIVE_HANDLE),
@@ -1938,7 +1959,7 @@ fn a_sprite_emission_map_follows_the_atlas_frame() {
         visible: None,
         emission_intensity: None,
     }]);
-    let second = harness.single(&emissive_eye());
+    let second = harness.render(&emissive_eye()).1;
     assert_eq!(left(&second)[..3], [0; 3], "frame 1: its clear texel");
     // The frame's right texel is clear in the art, opaque under this alpha.
     assert!(right(&second)[0] > 0, "frame 1: its lit texel");
@@ -2002,7 +2023,7 @@ fn a_sprite_emission_above_one_blooms() {
                 threshold: 1.0,
             }),
         })]);
-        harness.single(&emissive_eye())
+        harness.render(&emissive_eye()).1
     };
     // Black background above the sprite's top edge.
     let above = |rgba: &[u8]| pixel(rgba, WIDTH, WIDTH / 2 - 20, HEIGHT / 2 - 54);
@@ -2024,7 +2045,7 @@ fn a_retained_sprite_changes_its_emission_intensity_in_place() {
             batch,
             ..Default::default()
         });
-        let lit = harness.single(&emissive_eye());
+        let lit = harness.render(&emissive_eye()).1;
         let change = |intensity| {
             vec![RenderDiff::UpdateSprite {
                 handle: RenderHandle::new(EMISSIVE_HANDLE),
@@ -2036,9 +2057,9 @@ fn a_retained_sprite_changes_its_emission_intensity_in_place() {
             }]
         };
         harness.apply(change(0.0));
-        assert_eq!(left(&harness.single(&emissive_eye()))[..3], [0; 3], "out");
+        assert_eq!(left(&harness.render(&emissive_eye()).1)[..3], [0; 3], "out");
         harness.apply(change(1.0));
-        assert_eq!(harness.single(&emissive_eye()), lit, "lit again");
+        assert_eq!(harness.render(&emissive_eye()).1, lit, "lit again");
     }
 }
 
@@ -2081,7 +2102,7 @@ fn windy(ops: Vec<RenderDiff>, strength: f32, time: f64) -> Vec<u8> {
     all.extend(ops);
     harness.apply(all);
     harness.renderer.set_animation_time(time);
-    let eye = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let eye = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
     harness.renderer.render_offscreen(&eye, &harness.target);
     harness.target.read_rgba(&harness.gpu)
 }
@@ -2200,7 +2221,7 @@ fn no_wind_or_no_bend_draws_a_sprite_as_it_was() {
 fn neighbouring_sprites_lean_apart() {
     let pair = |x: f32| {
         let mut one = windy_sprite(0.2, false);
-        one.transform = transform([x, -1.0, -4.0], 0.0, 1.0);
+        one.transform = transform([x, -1.0, -4.0], 0.0, [1.0; 3]);
         one
     };
     let gusty = |one: SpriteInstanceDescriptor| {
@@ -2228,7 +2249,7 @@ fn neighbouring_sprites_lean_apart() {
         ops.push(create(10, one));
         harness.apply(ops);
         harness.renderer.set_animation_time(3.0);
-        let eye = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+        let eye = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
         harness.renderer.render_offscreen(&eye, &harness.target);
         let rgba = harness.target.read_rgba(&harness.gpu);
         let (bottom, top) = lit_rows(&rgba);
@@ -2351,7 +2372,7 @@ fn flat_material() -> RenderMaterialDescriptor {
 
 /// A quad 2 m tall on frame 0, as `VegetationSprite` makes one.
 fn billboard_quad() -> MeshPayloadDescriptor {
-    let mut quad = payload(
+    let mut quad = plain_payload(
         vec![-1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 2.0, 0.0, -1.0, 2.0, 0.0],
         [0.0, 0.0, 1.0].repeat(4),
         vec![0, 1, 2, 0, 2, 3],
@@ -2440,7 +2461,7 @@ fn look_in(
         });
     }
     ops.extend(atlas_ops(&mut harness.resources));
-    let (detail, _) = harness.resources.texture(
+    let (detail, _) = harness.resources.define_texture(
         "texture/detail",
         16,
         8,
@@ -2524,7 +2545,7 @@ fn look_in(
     }
     harness.apply(ops);
     harness.renderer.set_animation_time(3.0);
-    let eye = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let eye = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
     for _ in 0..3 {
         harness.renderer.render_offscreen(&eye, &harness.target);
     }
@@ -2737,7 +2758,7 @@ fn upright(
     standing.pivot = [0.5, 0.0];
     standing.size = [2.0, 2.0];
     standing.material = material.clone();
-    standing.transform = transform(UPRIGHT_AT, yaw, 1.0);
+    standing.transform = transform(UPRIGHT_AT, yaw, [1.0; 3]);
     match path {
         UprightPath::Single => ops.push(create(10, standing)),
         UprightPath::Batch => ops.push(RenderDiff::CreateSpriteBatch {
@@ -2783,7 +2804,7 @@ fn upright(
                     material_overrides: Vec::new(),
                     instances: vec![ScatterInstance {
                         translation: UPRIGHT_AT,
-                        rotation: transform(UPRIGHT_AT, yaw, 1.0).rotation,
+                        rotation: transform(UPRIGHT_AT, yaw, [1.0; 3]).rotation,
                         scale: 1.0,
                         tint: [1.0; 3],
                         rank: 0.5,
@@ -2829,9 +2850,9 @@ fn assert_looks_unlike(path: UprightPath, case: &str, drawn: &[u8], other: &[u8]
 #[test]
 fn a_heading_aligned_sprite_turns_with_the_view_not_with_the_eye() {
     use BillboardMode::{Cylindrical, CylindricalView};
-    let ahead = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
-    let aside = camera("eye", [-1.5, 0.0, 0.0], 0.0, 0.0);
-    let yawed = camera("eye", [0.0, 0.0, 0.0], 25.0, 0.0);
+    let ahead = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
+    let aside = named_camera("eye", [-1.5, 0.0, 0.0], 0.0, 0.0);
+    let yawed = named_camera("eye", [0.0, 0.0, 0.0], 25.0, 0.0);
     let mut close_near = yawed.clone();
     if let render_host_contracts::RendererCameraProjection::Perspective { near, .. } =
         &mut close_near.projection
@@ -2931,7 +2952,7 @@ fn standing_harness(standing: Standing, shadow: SpriteShadowPolicy) -> Harness {
         Standing::Batch => {
             shared.pivot = [0.5, 0.0];
             shared.size = [0.8, 0.8];
-            shared.transform = transform([0.0, -0.5, -5.0], 0.0, 1.0);
+            shared.transform = transform([0.0, -0.5, -5.0], 0.0, [1.0; 3]);
             ops.push(RenderDiff::CreateSpriteBatch {
                 handle: RenderHandle::new(10),
                 parent: None,
@@ -2979,11 +3000,13 @@ fn standing_harness(standing: Standing, shadow: SpriteShadowPolicy) -> Harness {
 }
 
 fn standing_eye() -> render_host_contracts::RendererCompositionCamera {
-    camera("above", [0.0, 4.0, -1.5], 0.0, -60.0)
+    named_camera("above", [0.0, 4.0, -1.5], 0.0, -60.0)
 }
 
 fn sprite_shadow(shadow: SpriteShadowPolicy) -> Vec<u8> {
-    standing_harness(Standing::Sprite, shadow).single(&standing_eye())
+    standing_harness(Standing::Sprite, shadow)
+        .render(&standing_eye())
+        .1
 }
 
 #[test]
@@ -3003,7 +3026,7 @@ fn a_sprite_whose_material_casts_shadows_the_floor_with_its_quad_turned_to_the_s
         shadow > 400,
         "the sprite's shadow darkens {shadow} floor pixels"
     );
-    assert_screenshot("sprite_shadow", WIDTH, HEIGHT, &cast);
+    assert_screenshot("sprite_shadow", &cast);
 }
 
 #[test]
@@ -3012,8 +3035,8 @@ fn a_sprite_batch_whose_material_casts_shadows_the_floor_with_each_quad_turned_t
     // next frame.
     let frame = |shadow| {
         let mut harness = standing_harness(Standing::Batch, shadow);
-        harness.single(&standing_eye());
-        harness.single(&standing_eye())
+        harness.render(&standing_eye());
+        harness.render(&standing_eye()).1
     };
     let none = frame(SpriteShadowPolicy::None);
     assert_eq!(
@@ -3038,7 +3061,10 @@ fn a_swaying_sprite_s_shadow_moves_with_time_alone() {
     let mut shadow_at = |time: f64| -> (Vec<usize>, u32) {
         cast.renderer.set_animation_time(time);
         none.renderer.set_animation_time(time);
-        let (shadowed, unshadowed) = (cast.single(&standing_eye()), none.single(&standing_eye()));
+        let (shadowed, unshadowed) = (
+            cast.render(&standing_eye()).1,
+            none.render(&standing_eye()).1,
+        );
         let shadow = (0..shadowed.len() / 4)
             .filter(|&pixel| {
                 shadowed[pixel * 4..pixel * 4 + 3] != unshadowed[pixel * 4..pixel * 4 + 3]
@@ -3079,9 +3105,12 @@ fn a_batch_faded_by_its_tint_stops_and_resumes_casting() {
                 emission_intensity: None,
             }]);
             // Its rows are made by the first view that draws it.
-            harness.single(&standing_eye());
+            harness.render(&standing_eye());
         }
-        differing_pixels(&cast.single(&standing_eye()), &none.single(&standing_eye()))
+        differing_pixels(
+            &cast.render(&standing_eye()).1,
+            &none.render(&standing_eye()).1,
+        )
     };
     let shown = shadow_with(1.0);
     let faded = shadow_with(0.0);

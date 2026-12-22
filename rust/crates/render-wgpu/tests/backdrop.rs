@@ -160,19 +160,6 @@ fn changed(a: &[u8], b: &[u8], tolerance: i32) -> f64 {
     changed as f64 / pixels as f64
 }
 
-/// Writes `rgba` under `RUSTY_BACKDROP_TEST_IMAGES` when it is set, to look
-/// at.
-fn keep(name: &str, rgba: &[u8]) {
-    if let Some(directory) = std::env::var_os("RUSTY_BACKDROP_TEST_IMAGES") {
-        let png = render_wgpu::encode_png(WIDTH, HEIGHT, rgba).expect("png");
-        std::fs::write(
-            std::path::Path::new(&directory).join(format!("{name}.png")),
-            png,
-        )
-        .expect("write");
-    }
-}
-
 /// The world camera sees 100 m; the world-scale range needs 10 km.
 const NEAR_FIELD: f64 = 100.0;
 const FAR_FIELD: f64 = 10_000.0;

@@ -4,11 +4,11 @@
 //! motion target, and the frame shows the one asked for. Blended parts
 //! write none; without the view nothing draws them.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::*;
 use render_wgpu::{Guide, OverlayShown, RendererOptions};
+use support::*;
 
 const RED: [f32; 4] = [0.8, 0.1, 0.1, 1.0];
 const GOLD: [f32; 4] = [1.0, 0.8, 0.3, 1.0];
@@ -47,24 +47,24 @@ fn scene(harness: &mut Harness) {
     ops.push(instance(
         1,
         None,
-        "floor",
-        transform([0.0, 0.0, -20.0], 0.0, 1.0),
+        "mesh/floor",
+        transform([0.0, 0.0, -20.0], 0.0, [1.0; 3]),
     ));
     ops.push(instance(
         2,
         None,
-        "red",
-        transform([-1.0, 0.5, -4.0], 0.0, 1.0),
+        "mesh/red",
+        transform([-1.0, 0.5, -4.0], 0.0, [1.0; 3]),
     ));
     ops.push(instance(
         3,
         None,
-        "gold",
-        transform([1.0, 0.5, -4.0], 0.0, 1.0),
+        "mesh/gold",
+        transform([1.0, 0.5, -4.0], 0.0, [1.0; 3]),
     ));
-    let mut pane = transform([-1.0, 0.5, -3.0], 0.0, 1.0);
+    let mut pane = transform([-1.0, 0.5, -3.0], 0.0, [1.0; 3]);
     pane.scale = [1.2, 1.2, 0.05];
-    ops.push(instance(4, None, "glass", pane));
+    ops.push(instance(4, None, "mesh/glass", pane));
     harness.apply(ops);
 }
 
@@ -73,7 +73,9 @@ fn view(harness: &mut Harness, guide: Option<Guide>) -> Vec<u8> {
         guide,
         ..OverlayShown::default()
     });
-    harness.single(&camera("eye", [0.0, 1.0, 0.0], 0.0, -10.0))
+    harness
+        .render(&named_camera("eye", [0.0, 1.0, 0.0], 0.0, -10.0))
+        .1
 }
 
 /// The screen pixel of a world point seen by the fixture camera.
@@ -194,7 +196,12 @@ fn lone_box(harness: &mut Harness, material: RenderMaterialDescriptor) {
                 deferred: false,
             },
         },
-        instance(1, None, "box", transform([0.0, 1.0, -4.0], 0.0, 1.0)),
+        instance(
+            1,
+            None,
+            "mesh/box",
+            transform([0.0, 1.0, -4.0], 0.0, [1.0; 3]),
+        ),
     ]);
 }
 
@@ -219,7 +226,7 @@ fn a_view_over_part_of_the_output_clears_its_guides_each_frame() {
     // clears its viewport rather than the whole target.
     harness.renderer.set_view_composition(
         &composition(
-            vec![camera("eye", [0.0, 1.0, 0.0], 0.0, 0.0)],
+            vec![named_camera("eye", [0.0, 1.0, 0.0], 0.0, 0.0)],
             vec![primary_view("main", "eye", viewport(0.0, 0.0, 0.5, 1.0), 0)],
         ),
         0.0,
@@ -277,7 +284,9 @@ fn a_product_shader_changing_its_surface_gets_guides_of_what_it_shaded() {
             guide: Some(guide),
             ..OverlayShown::default()
         });
-        let picture = harness.single(&camera("eye", [0.0, 1.0, 0.0], 0.0, 0.0));
+        let picture = harness
+            .render(&named_camera("eye", [0.0, 1.0, 0.0], 0.0, 0.0))
+            .1;
         let [r, g, b, _] = pixel(&picture, WIDTH, WIDTH / 2, HEIGHT / 2);
         [r, g, b]
     };

@@ -2,12 +2,12 @@
 //! surface's roughness where its normal turns across the pixel, and leaves a
 //! flat one as it is.
 
-mod common;
+mod support;
 
-use common::*;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use std::f32::consts::TAU;
+use support::*;
 
 /// A 2.4 m sheet at y 0 rippled by waves of a few centimetres (sub-pixel at
 /// the harness size), or flat.
@@ -40,7 +40,7 @@ fn sheet(rippled: bool) -> MeshPayloadDescriptor {
             indices.extend_from_slice(&[a, a + n, a + 1, a + 1, a + n, a + n + 1]);
         }
     }
-    payload(positions, normals, indices)
+    plain_payload(positions, normals, indices)
 }
 
 /// The sheet at roughness 0.05 under a near lamp, drawn with specular
@@ -57,8 +57,8 @@ fn on_and_off(rippled: bool) -> (Vec<u8>, Vec<u8>) {
     ops.push(instance(
         1,
         None,
-        "sheet",
-        transform([0.0, 0.0, -2.0], 0.0, 1.0),
+        "mesh/sheet",
+        transform([0.0, 0.0, -2.0], 0.0, [1.0; 3]),
     ));
     ops.push(RenderDiff::CreateLight {
         handle: RenderHandle::new(2),
@@ -75,7 +75,7 @@ fn on_and_off(rippled: bool) -> (Vec<u8>, Vec<u8>) {
         },
     });
     harness.apply(ops);
-    let eye = camera("eye", [0.0, 1.0, 0.0], 0.0, -30.0);
+    let eye = named_camera("eye", [0.0, 1.0, 0.0], 0.0, -30.0);
     assert!(
         harness
             .renderer
@@ -84,7 +84,7 @@ fn on_and_off(rippled: bool) -> (Vec<u8>, Vec<u8>) {
             .specular_antialiasing,
         "on by default"
     );
-    let on = harness.single(&eye);
+    let on = harness.render(&eye).1;
     harness.apply(vec![RenderDiff::Environment(
         EnvironmentOp::SetRendererSettings {
             settings: RendererSettingsDescriptor {
@@ -100,7 +100,7 @@ fn on_and_off(rippled: bool) -> (Vec<u8>, Vec<u8>) {
             .effective
             .specular_antialiasing
     );
-    (on, harness.single(&eye))
+    (on, harness.render(&eye).1)
 }
 
 #[test]

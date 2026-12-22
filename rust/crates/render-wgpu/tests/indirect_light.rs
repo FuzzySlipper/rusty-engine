@@ -17,11 +17,6 @@ fn own_lights() -> Harness {
     })
 }
 
-fn pixel(rgba: &[u8], (x, y): (u32, u32)) -> [i32; 3] {
-    let at = ((y * WIDTH + x) * 4) as usize;
-    [rgba[at], rgba[at + 1], rgba[at + 2]].map(i32::from)
-}
-
 /// A room 8 m wide and deep and 4 m tall around the origin, its floor at
 /// y = 0, each wall a slab whose inner face is the room's, with a
 /// half-height divider across its middle. `roof` closes it.
@@ -129,7 +124,7 @@ fn a_closed_room_loses_the_ambient_sky_to_the_volume_a_floor_keeps_it_and_off_re
     room(&mut harness, true);
     harness.apply(vec![ambient(0.6)]);
     let (_, before) = harness.render(&at_the_divider());
-    let lit = pixel(&before, DIVIDER);
+    let lit = rgb(&before, DIVIDER);
     assert!(lit[0] > 60, "the ambient light lights the divider: {lit:?}");
 
     harness.apply(vec![volume(IndirectAmbient::Sky, 1)]);
@@ -138,7 +133,7 @@ fn a_closed_room_loses_the_ambient_sky_to_the_volume_a_floor_keeps_it_and_off_re
     assert_eq!(readout.probes, 256);
     assert!(readout.triangles >= 7 * 12, "{readout:?}");
     assert_eq!(readout.bakes, 1);
-    let dark = pixel(&harness.render(&at_the_divider()).1, DIVIDER);
+    let dark = rgb(&harness.render(&at_the_divider()).1, DIVIDER);
     assert!(
         dark.iter().all(|c| *c <= 4),
         "no sky reaches a closed room: {dark:?}"
@@ -146,7 +141,7 @@ fn a_closed_room_loses_the_ambient_sky_to_the_volume_a_floor_keeps_it_and_off_re
 
     harness.apply(vec![volume(IndirectAmbient::Floor, 1)]);
     bake(&mut harness);
-    let floor = pixel(&harness.render(&at_the_divider()).1, DIVIDER);
+    let floor = rgb(&harness.render(&at_the_divider()).1, DIVIDER);
     assert!(
         (0..3).all(|c| (floor[c] - lit[c]).abs() <= 3),
         "a floor keeps the ambient light: {floor:?} vs {lit:?}"
@@ -183,7 +178,7 @@ fn the_skys_light_comes_through_an_open_roof_before_the_first_frame_and_after() 
                 harness.render(&at_the_divider());
             }
         }
-        pixel(&harness.render(&at_the_divider()).1, DIVIDER)
+        rgb(&harness.render(&at_the_divider()).1, DIVIDER)
     };
     let (first, beside) = (floor(true), floor(false));
     assert!(first[0] > 60, "the sky lights the room: {first:?}");
@@ -253,7 +248,7 @@ fn a_sky_that_changes_as_a_bake_starts_lights_the_volume() {
                 harness.render(&at_the_divider());
             }
         }
-        pixel(&harness.render(&at_the_divider()).1, DIVIDER)
+        rgb(&harness.render(&at_the_divider()).1, DIVIDER)
     };
     let (changed, fresh) = (settled(&[0.1, 0.2, 0.5]), settled(&[0.5]));
     assert_eq!(changed, fresh);
@@ -585,7 +580,7 @@ fn a_roof_that_crosses_the_edge_of_the_bricks_keeps_the_sky_out() {
     harness.apply(ops);
     assert_eq!(bake(&mut harness).bricks, 2);
     let down = camera([4.0, 6.0, 8.0], 0.0, -60.0);
-    let floor = pixel(&harness.render(&down).1, (WIDTH / 2, HEIGHT / 2));
+    let floor = rgb(&harness.render(&down).1, (WIDTH / 2, HEIGHT / 2));
     assert!(
         floor.iter().all(|c| *c <= 4),
         "no sky reaches a closed hall: {floor:?}"
@@ -633,7 +628,7 @@ fn a_torch_bounces_off_the_room_onto_a_face_it_cannot_reach() {
     let mut harness = own_lights();
     room(&mut harness, true);
     harness.apply(vec![torch()]);
-    let unlit = pixel(&harness.render(&at_the_divider()).1, DIVIDER);
+    let unlit = rgb(&harness.render(&at_the_divider()).1, DIVIDER);
     assert!(
         unlit.iter().all(|c| *c <= 2),
         "the divider faces away from the torch: {unlit:?}"
@@ -641,7 +636,7 @@ fn a_torch_bounces_off_the_room_onto_a_face_it_cannot_reach() {
 
     harness.apply(vec![volume(IndirectAmbient::Sky, 2)]);
     let readout = bake(&mut harness);
-    let bounced = pixel(&harness.render(&at_the_divider()).1, DIVIDER);
+    let bounced = rgb(&harness.render(&at_the_divider()).1, DIVIDER);
     assert!(
         bounced[0] >= 12,
         "the torch's light bounces off the roof and walls onto it: {bounced:?} {readout:?}"
@@ -657,10 +652,10 @@ fn an_open_roof_lets_the_ambient_sky_into_the_room() {
     let mut harness = own_lights();
     room(&mut harness, false);
     harness.apply(vec![ambient(0.6)]);
-    let lit = pixel(&harness.render(&at_the_divider()).1, DIVIDER);
+    let lit = rgb(&harness.render(&at_the_divider()).1, DIVIDER);
     harness.apply(vec![volume(IndirectAmbient::Sky, 1)]);
     bake(&mut harness);
-    let open = pixel(&harness.render(&at_the_divider()).1, DIVIDER);
+    let open = rgb(&harness.render(&at_the_divider()).1, DIVIDER);
     assert!(
         open[0] >= 12 && open[0] <= lit[0] - 12,
         "the divider sees part of the sky: {open:?} under an open sky of {lit:?}"
@@ -728,8 +723,8 @@ fn an_edit_rebakes_only_the_bricks_it_reaches_and_a_torch_those_within_its_range
     assert_eq!(edited.bakes, 2);
     let (_, after) = harness.render(&over_the_ground());
     assert_eq!(
-        pixel(&after, DIVIDER),
-        pixel(&before, DIVIDER),
+        rgb(&after, DIVIDER),
+        rgb(&before, DIVIDER),
         "the ground under the camera, bricks away, is untouched"
     );
 
@@ -778,7 +773,7 @@ fn moving_the_volume_bakes_only_what_it_newly_covers_and_keeps_drawing() {
     assert_eq!(moved.last_batch_bricks, 16, "{moved:?}");
     let (_, after) = harness.render(&over_the_ground());
     for (name, frame) in [("during", &during), ("after", &after)] {
-        let (now, was) = (pixel(frame, DIVIDER), pixel(&before, DIVIDER));
+        let (now, was) = (rgb(frame, DIVIDER), rgb(&before, DIVIDER));
         assert!(
             (0..3).all(|c| (now[c] - was[c]).abs() <= 1),
             "{name}: {now:?} vs {was:?}"
@@ -1251,7 +1246,7 @@ fn a_part_on_the_volumes_own_upper_face_blocks_a_lamp_behind_it() {
         }
         let view = camera([20.0, 1.5, 8.0], 0.0, 0.0);
         let frame = after_a_scroll(parts, scrolled, 0.0, &view);
-        pixel(&frame, (WIDTH / 2, HEIGHT / 2))
+        rgb(&frame, (WIDTH / 2, HEIGHT / 2))
     };
     let open = wall_side(None, 0.0);
     assert!(open.iter().all(|c| *c > 40), "{open:?}");

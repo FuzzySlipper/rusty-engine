@@ -28,13 +28,6 @@ fn admit(harness: &mut Harness, bytes: Vec<u8>) -> AnimatedMeshAsset {
     imported
 }
 
-fn sample(clip: &str, normalized_time: f32) -> AnimatedMeshPlaybackCommand {
-    AnimatedMeshPlaybackCommand::Sample {
-        clip: clip.to_owned(),
-        normalized_time,
-    }
-}
-
 fn splat_instance(handle: u64, asset: &AnimatedMeshAsset, translation: [f32; 3]) -> RenderDiff {
     RenderDiff::CreateAnimatedMeshInstance {
         handle: RenderHandle::new(handle),

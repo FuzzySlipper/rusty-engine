@@ -125,18 +125,6 @@ fn render_with(harness: &mut Harness, clustered: bool) -> Vec<u8> {
     harness.render(&view()).1
 }
 
-/// Pixels whose channels differ by more than the screenshot tolerance.
-fn differing(a: &[u8], b: &[u8]) -> f64 {
-    let count = a
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<4>().0)
-        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 12))
-        .count();
-    count as f64 / f64::from(WIDTH * HEIGHT)
-}
-
 #[test]
 fn clustered_shading_draws_the_looped_picture() {
     let mut harness = lit_scene();
@@ -162,7 +150,7 @@ fn clustered_shading_draws_the_looped_picture() {
         .filter(|p| p[0] > 60)
         .count();
     assert!(lit_pixels > 1000, "{lit_pixels} lit pixels");
-    let fraction = differing(&looped, &clustered);
+    let fraction = differing_fraction(&looped, &clustered);
     assert!(
         fraction < 0.002,
         "{:.2}% of pixels differ between looped and clustered shading",
@@ -270,13 +258,13 @@ fn every_kind_of_light_lights_a_clustered_view_as_a_looped_one() {
         }
         assert!(readout.enabled, "{name}: {:?}", readout.fallback);
         // The light shows, so a view that lost it would differ.
-        let shows = differing(&without, &looped);
+        let shows = differing_fraction(&without, &looped);
         assert!(
             shows > 0.05,
             "{name} lights {:.2}% of the view",
             shows * 100.0
         );
-        let fraction = differing(&looped, &clustered);
+        let fraction = differing_fraction(&looped, &clustered);
         assert!(
             fraction < 0.002,
             "{name}: {:.2}% of pixels differ between looped and clustered shading",
