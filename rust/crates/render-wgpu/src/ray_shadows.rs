@@ -42,7 +42,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
-use crate::tables::{CpuGeometry, GpuMesh, MaterialRef, MeshRef, PartId};
+use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId};
 use crate::Renderer;
 
 /// Base textures a ray reads masks from, at most (`ray.wgsl`
@@ -78,7 +78,8 @@ const VERTEX_BYTES: u64 = (crate::pipelines::VERTEX_FLOATS * 4) as u64;
 #[derive(Clone, PartialEq)]
 pub(crate) struct Masked {
     pub part: PartId,
-    pub mesh: MeshRef,
+    /// `Part::drawn_mesh`: two definitions of one mesh are two meshes here.
+    pub mesh: DrawnMesh,
     pub first_index: u32,
     pub index_count: u32,
 }
@@ -91,9 +92,9 @@ struct Pool {
     vertex_end: u64,
     index_end: u64,
     /// Each mesh's geometry it holds: its source, first vertex and count.
-    meshes: HashMap<MeshRef, (Weak<CpuGeometry>, u32, u64)>,
+    meshes: HashMap<DrawnMesh, (Weak<CpuGeometry>, u32, u64)>,
     /// Each masked range's first index, by mesh, first index and count.
-    ranges: HashMap<(MeshRef, u32, u32), u32>,
+    ranges: HashMap<(DrawnMesh, u32, u32), u32>,
 }
 
 impl Pool {
@@ -126,7 +127,7 @@ impl Pool {
     ) -> Option<(u32, u32)> {
         // A skinned mesh keeps the pose it was placed in: a hit reads its uvs
         // and colours, which every pose shares.
-        let skinned = matches!(masked.mesh, MeshRef::AnimatedSkinned(..));
+        let skinned = matches!(masked.mesh.0, MeshRef::AnimatedSkinned(..));
         let held = self
             .meshes
             .get(&masked.mesh)
@@ -576,14 +577,15 @@ impl Renderer {
         let device = &self.gpu.device;
         // Meshes and ranges no masked part draws any more are stale; lay
         // the pool out again once they outnumber the live.
-        let drawn: HashSet<(MeshRef, u32, u32)> = masked
+        let drawn: HashSet<(DrawnMesh, u32, u32)> = masked
             .iter()
             .map(|masked| (masked.mesh.clone(), masked.first_index, masked.index_count))
             .collect();
-        let meshes: HashSet<&MeshRef> = masked.iter().map(|masked| &masked.mesh).collect();
+        let meshes: HashMap<&DrawnMesh, &Masked> =
+            masked.iter().map(|masked| (&masked.mesh, masked)).collect();
         let pool = &mut shadows.pool;
         pool.ranges.retain(|range, _| drawn.contains(range));
-        pool.meshes.retain(|mesh, _| meshes.contains(mesh));
+        pool.meshes.retain(|mesh, _| meshes.contains_key(mesh));
         let live: u64 = pool.meshes.values().map(|(.., count)| count).sum();
         if pool.vertex_end > POOL_VERTICES.max(2 * live) {
             let sizes = (pool.vertices.size() / VERTEX_BYTES, pool.indices.size() / 4);
@@ -597,8 +599,8 @@ impl Renderer {
         if placed.is_none() {
             // Out of room: lay it all out again in twice what it needs.
             let vertices: u64 = meshes
-                .iter()
-                .filter_map(|mesh| self.mesh(mesh))
+                .values()
+                .filter_map(|masked| self.masked_mesh(masked))
                 .map(|mesh| mesh.vertices.size / VERTEX_BYTES)
                 .sum();
             let indices: u64 = drawn.iter().map(|(_, _, count)| u64::from(*count)).sum();
@@ -619,6 +621,12 @@ impl Renderer {
         self.ray_shadows = Some(shadows);
     }
 
+    /// The mesh a masked part draws.
+    fn masked_mesh(&self, masked: &Masked) -> Option<&GpuMesh> {
+        let part = self.tables.parts.meta[masked.part as usize].as_ref()?;
+        self.part_mesh(part)
+    }
+
     /// Each masked part's place in `pool`; none when the pool has no room
     /// for them all.
     fn place_masked<'a>(
@@ -629,8 +637,7 @@ impl Renderer {
     ) -> Option<Vec<(&'a Masked, u32, u32)>> {
         let mut placed = Vec::with_capacity(masked.len());
         for entry in masked {
-            let part = self.tables.parts.meta[entry.part as usize].as_ref();
-            let Some(mesh) = part.and_then(|part| self.part_mesh(part)) else {
+            let Some(mesh) = self.masked_mesh(entry) else {
                 continue;
             };
             let (first_index, first_vertex) = pool.place(encoder, entry, mesh)?;

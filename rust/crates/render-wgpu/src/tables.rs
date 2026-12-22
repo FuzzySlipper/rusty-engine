@@ -776,10 +776,13 @@ pub(crate) struct Part {
     pub wireframe: bool,
 }
 
+/// What tells a mesh parts draw from another: its name, then which
+/// definition of it.
+pub(crate) type DrawnMesh = (MeshRef, usize);
+
 impl Part {
-    /// What tells the mesh it draws from another: its name, then which
-    /// definition of it.
-    pub fn drawn_mesh(&self) -> (MeshRef, usize) {
+    /// The mesh it draws.
+    pub fn drawn_mesh(&self) -> DrawnMesh {
         let held = self
             .held
             .as_ref()

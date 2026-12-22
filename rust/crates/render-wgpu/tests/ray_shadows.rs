@@ -8,7 +8,7 @@ mod support;
 
 use render_host_contracts::RendererViewport;
 use render_model::*;
-use render_wgpu::{Gpu, OffscreenTarget, RendererOptions, SettingRefusal};
+use render_wgpu::{Gpu, OffscreenTarget, ProbeRay, RendererOptions, SettingRefusal};
 use support::*;
 
 const GROUND: u64 = 1;
@@ -472,4 +472,172 @@ fn refused_without_ray_queries() {
     );
     let [box_shadow, _] = shadowed(&frame(&mut harness));
     assert!(box_shadow > 200, "the box casts: {box_shadow}");
+}
+
+/// `quads` masked leaves side by side at `height`, facing up; with product
+/// data they draw a product shader's variant of its own.
+fn leaves(quads: u32, height: f32, product_data: bool) -> MeshPayloadDescriptor {
+    let (mut positions, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for quad in 0..quads {
+        let left = quad as f32 / quads as f32 - 0.5;
+        let right = left + 1.0 / quads as f32;
+        for [x, z] in [[left, 0.5], [right, 0.5], [right, -0.5], [left, -0.5]] {
+            positions.extend([x, height, z]);
+            uvs.extend([x + 0.5, z + 0.5]);
+        }
+        indices.extend([0, 1, 2, 0, 2, 3].map(|corner| quad * 4 + corner));
+    }
+    let normals = [0.0, 1.0, 0.0].repeat(quads as usize * 4);
+    let groups = [(0, quads * 6)];
+    let mut mesh = payload(positions, normals, uvs, indices, &groups);
+    mesh.product_data = product_data.then(|| vec![0.0; quads as usize * 16].into());
+    mesh
+}
+
+/// A masked mesh defined again while some of what draws it waits for a
+/// variant, so its old and its new version are drawn together: rays meet
+/// each part's own version, whether the new one has as many triangles or
+/// far more, every other mask still lets the sun through, nothing is built
+/// again while both draw, and the old version's structure goes with its
+/// last part.
+#[test]
+fn both_versions_of_a_mesh_defined_again_are_traced_while_a_part_waits_for_the_new_one() {
+    const PLAIN: [u64; 3] = [10, 12, 14];
+    const WAITING: [u64; 2] = [11, 13];
+    let gpu = Gpu::headless_with_ray_queries().expect("a device");
+    if gpu.is_software() {
+        return;
+    }
+    for quads in [4, 6000] {
+        let mut harness = Harness::on(gpu.clone(), options(true));
+        // A clear card in view, which casts nothing while its mask is read.
+        scene(&mut harness, Some([0, 0]));
+        let masked = |id: &str| RenderMaterialDescriptor {
+            alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
+            double_sided: true,
+            ..material(id, [0.9, 0.9, 0.9, 1.0], Some("texture/card"))
+        };
+        let mut shaded = masked("material/shaded-leaves");
+        shaded.shader = Some(MaterialShaderDescriptor {
+            shader: "shader/leaves".to_owned(),
+            parameters: Default::default(),
+            textures: [None, None],
+            displacement_bound: 0.0,
+            skinned: false,
+        });
+        harness.apply(vec![
+            RenderDiff::DefineShader {
+                shader: ShaderDescriptor {
+                    id: "shader/leaves".to_owned(),
+                    path: "shaders/leaves.wgsl".to_owned(),
+                    source: "#import rusty::types::Surface
+#import rusty::finish::finish
+
+fn shade(surface: Surface) -> vec4<f32> {
+    return finish(surface.base, surface.world_position);
+}
+"
+                    .to_owned(),
+                    keywords: Vec::new(),
+                },
+            },
+            RenderDiff::DefineMaterial {
+                material: masked("material/leaves"),
+            },
+            RenderDiff::DefineMaterial { material: shaded },
+            static_mesh("mesh/leaves", leaves(4, 1.0, false), "material/leaves"),
+        ]);
+        // Behind the camera, those that will wait between those that won't.
+        let place = |node: u64| [(node as f32 - 12.0) * 2.0, 0.0, 6.0];
+        for node in 10..15 {
+            let mut op = instance(
+                node,
+                None,
+                "mesh/leaves",
+                transform(place(node), 0.0, [1.0; 3]),
+            );
+            if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut op {
+                if WAITING.contains(&node) {
+                    instance.material_overrides = vec![MeshMaterialSlot {
+                        slot: 0,
+                        material: "material/shaded-leaves".to_owned(),
+                    }];
+                }
+            }
+            harness.apply(vec![op]);
+        }
+        frame(&mut harness);
+        let before = frame(&mut harness);
+        let built = ray_scene_readout(&harness.renderer);
+
+        harness.settle = false;
+        harness.apply(vec![static_mesh(
+            "mesh/leaves",
+            leaves(quads, 2.0, true),
+            "material/leaves",
+        )]);
+        assert!(harness.renderer.preparation_readout().pending > 0);
+        frame(&mut harness);
+        let both = frame(&mut harness);
+        let heights = |harness: &mut Harness| {
+            let rays: Vec<ProbeRay> = (10..15)
+                .map(|node| {
+                    let [x, _, z] = place(node);
+                    ProbeRay {
+                        // Off the seams between the quads.
+                        origin: [x + 0.10007, 5.0, z + 0.1],
+                        direction: [0.0, -1.0, 0.0],
+                        reach: 10.0,
+                        mask: 0xff,
+                    }
+                })
+                .collect();
+            let hits = harness.renderer.trace_rays(&rays);
+            hits.into_iter()
+                .map(|hit| (5.0 - hit.expect("the leaves").distance).round())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            heights(&mut harness),
+            [2.0, 1.0, 2.0, 1.0, 2.0],
+            "{quads} quads: each part's own version"
+        );
+        assert_eq!(
+            differing_pixels(&before, &both),
+            0,
+            "{quads} quads: every mask is read as it was"
+        );
+        let together = ray_scene_readout(&harness.renderer);
+        assert_eq!(together.blases, built.blases + 1, "{quads} quads");
+        assert_eq!(together.blas_builds, built.blas_builds + 1, "{quads} quads");
+        for step in 1..4 {
+            harness.apply(vec![RenderDiff::Update {
+                handle: RenderHandle::new(PLAIN[0]),
+                transform: Some(transform(
+                    [place(PLAIN[0])[0], 0.0, 6.0 + step as f32 * 0.1],
+                    0.0,
+                    [1.0; 3],
+                )),
+                material: None,
+                visible: None,
+                metadata: None,
+            }]);
+            assert_eq!(differing_pixels(&before, &frame(&mut harness)), 0);
+        }
+        assert_eq!(
+            ray_scene_readout(&harness.renderer).blas_builds,
+            together.blas_builds,
+            "{quads} quads: neither version is built again"
+        );
+
+        assert!(harness.renderer.settle_prepared().is_empty());
+        frame(&mut harness);
+        assert_eq!(differing_pixels(&before, &frame(&mut harness)), 0);
+        assert_eq!(heights(&mut harness), [2.0; 5], "{quads} quads");
+        assert_eq!(
+            ray_scene_readout(&harness.renderer).blases,
+            built.blases,
+            "{quads} quads: the old version is gone"
+        );
+    }
 }

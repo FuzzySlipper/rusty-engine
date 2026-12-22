@@ -12,7 +12,8 @@
 //!   it. A replaced payload (a voxel chunk) or a new skinned pose is new
 //!   geometry and builds a new BLAS (wgpu 30 has no refit). Other BLAS are
 //!   compacted once built. Builds and compactions are budgeted per frame; a
-//!   range waiting for its first build is not in the TLAS yet.
+//!   range waiting for its first build is not in the TLAS yet. Two
+//!   definitions of one mesh drawn together have a BLAS each.
 //! - **TLAS:** rebuilt each frame at the first world view, through
 //!   wgpu-hal from an instance buffer: wgpu's safe path re-serialises and
 //!   re-validates every instance on the CPU, which scatter copies make
@@ -53,7 +54,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use crate::readback::CounterReadback;
-use crate::tables::{CpuGeometry, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
+use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
 use crate::{Gpu, Renderer, SettingRefusal};
 
 /// The builds and sizes wgpu-hal answers, on Vulkan. A build for the browser
@@ -538,7 +539,7 @@ pub struct RaySceneReadout {
 /// opaque to rays.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct BlasKey {
-    mesh: MeshRef,
+    mesh: DrawnMesh,
     first_index: u32,
     index_count: u32,
     opaque: bool,
@@ -978,8 +979,7 @@ impl Renderer {
                 ptr_eq(&entry.source, &mesh.cpu) && entry.revision == mesh.revision
             });
             if !current && used.insert(key.clone()) {
-                let since = *scene.waiting_since.entry(key.clone()).or_insert(walk);
-                wanted.push(((key.clone(), mesh), u64::from(part.index_count / 3), since));
+                wanted.push(((key.clone(), mesh), u64::from(part.index_count / 3), walk));
             } else {
                 used.insert(key.clone());
             }
@@ -990,7 +990,7 @@ impl Renderer {
             if masks || (scene.pool_all && mask & MASK_PATH != 0) {
                 masked.push(crate::ray_shadows::Masked {
                     part: id as PartId,
-                    mesh: part.mesh.clone(),
+                    mesh: part.drawn_mesh(),
                     first_index: part.first_index,
                     index_count: part.index_count,
                 });
@@ -1007,6 +1007,10 @@ impl Renderer {
                 mask,
                 bend: self.wind_bend(&part.material, state.class.features),
             });
+        }
+        take_over(scene, &used, &wanted);
+        for ((key, _), _, since) in &mut wanted {
+            *since = *scene.waiting_since.entry(key.clone()).or_insert(walk);
         }
         // Ranges no shown part draws any more: their BLAS go once the GPU is
         // done with the builds that used them.
@@ -1066,7 +1070,7 @@ impl Renderer {
                     wgpu::AccelerationStructureGeometryFlags::empty()
                 },
             };
-            let compactable = !matches!(key.mesh, MeshRef::AnimatedSkinned(..));
+            let compactable = !matches!(key.mesh.0, MeshRef::AnimatedSkinned(..));
             let flags = if compactable {
                 wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE
                     | wgpu::AccelerationStructureFlags::ALLOW_COMPACTION
@@ -1650,7 +1654,7 @@ fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 /// The BLAS a part's index range and material take.
 fn blas_key(part: &crate::tables::Part, state: &crate::tables::PartState) -> BlasKey {
     BlasKey {
-        mesh: part.mesh.clone(),
+        mesh: part.drawn_mesh(),
         first_index: part.first_index,
         index_count: part.index_count,
         opaque: !state.class.blend && !state.class.features.caster_fragment(),
@@ -1760,6 +1764,49 @@ fn compact(gpu: &Gpu, scene: &mut RayScene) -> usize {
         scene.retire(&gpu.queue, Retired::Blas(old));
     }
     count
+}
+
+/// A wanted range of a mesh defined again or a payload replaced takes over
+/// the BLAS and the wait of the definition before it, once no part draws
+/// that one: over the budget, a mesh deformed every frame is still met by
+/// rays and still gets its turn.
+fn take_over(
+    scene: &mut RayScene,
+    used: &HashSet<BlasKey>,
+    wanted: &[((BlasKey, &GpuMesh), u64, u64)],
+) {
+    let named = |key: &BlasKey| BlasKey {
+        mesh: (key.mesh.0.clone(), 0),
+        ..key.clone()
+    };
+    let next: HashMap<BlasKey, &BlasKey> = wanted
+        .iter()
+        .filter(|((key, _), ..)| !scene.blases.contains_key(key))
+        .map(|((key, _), ..)| (named(key), key))
+        .collect();
+    if next.is_empty() {
+        return;
+    }
+    let gone: HashSet<BlasKey> = scene
+        .blases
+        .keys()
+        .chain(scene.waiting_since.keys())
+        .filter(|key| !used.contains(*key) && next.contains_key(&named(key)))
+        .cloned()
+        .collect();
+    for key in gone {
+        let next = next[&named(&key)];
+        // One BLAS stands in; the walk retires what stays under `key`.
+        if !scene.blases.contains_key(next) {
+            if let Some(entry) = scene.blases.remove(&key) {
+                scene.blases.insert(next.clone(), entry);
+            }
+        }
+        if let Some(since) = scene.waiting_since.remove(&key) {
+            let wait = scene.waiting_since.entry(next.clone()).or_insert(since);
+            *wait = since.min(*wait);
+        }
+    }
 }
 
 /// The ranges from `wanted` (each with its triangles and the walk it has

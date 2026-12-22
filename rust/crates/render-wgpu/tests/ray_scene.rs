@@ -260,3 +260,63 @@ fn refused_without_ray_queries() {
         assert!(detail.contains("ray queries"), "{detail}");
     }
 }
+
+/// Two payloads replaced every frame, together past the triangles a frame
+/// builds: each keeps the structure of a mesh before the one it draws until
+/// its turn, so rays meet both in every frame, and both get their turn.
+#[test]
+fn meshes_replaced_every_frame_past_the_build_budget_are_all_met_and_all_follow() {
+    const TRIANGLES: usize = 600_000;
+    const NODES: [u64; 2] = [1, 2];
+    let gpu = Gpu::headless_with_ray_queries().expect("a device");
+    if gpu.is_software() {
+        return;
+    }
+    let mut harness = Harness::on(gpu, RendererOptions::default());
+    // A one-metre sheet at `height`; its other triangles have no area.
+    let replaced = |height: f32| {
+        NODES.map(|node| {
+            let x = node as f32 * 3.0;
+            let corners = [[x, 0.0], [x + 1.0, 0.0], [x + 1.0, -1.0], [x, -1.0]];
+            let mut indices = vec![0, 1, 2, 0, 2, 3];
+            indices.resize(TRIANGLES * 3, 0);
+            RenderDiff::ReplaceMeshPayload {
+                handle: RenderHandle::new(node),
+                payload: plain_payload(
+                    corners.iter().flat_map(|[x, z]| [*x, height, *z]).collect(),
+                    [0.0, 1.0, 0.0].repeat(4),
+                    indices,
+                ),
+            }
+        })
+    };
+    harness.apply(
+        NODES
+            .map(|node| RenderDiff::Create {
+                handle: RenderHandle::new(node),
+                parent: None,
+                node: RenderNode::new(Geometry::Cube),
+            })
+            .to_vec(),
+    );
+    harness.renderer.set_ray_scene(true);
+    let rays = NODES.map(|node| down(node as f32 * 3.0 + 0.4, -0.3));
+    let mut met = [Vec::new(), Vec::new()];
+    for step in 0..8 {
+        harness.apply(replaced(1.0 + step as f32 * 0.1).to_vec());
+        frame(&mut harness);
+        let hits = harness.renderer.trace_rays(&rays);
+        // Two frames build both for the first time.
+        if step > 0 {
+            for (met, hit) in met.iter_mut().zip(hits) {
+                met.push(hit.map(|hit| ((5.0 - hit.distance) * 10.0).round() as u32));
+            }
+        }
+    }
+    for (node, met) in NODES.iter().zip(&met) {
+        assert!(met.iter().all(Option::is_some), "node {node}: {met:?}");
+        let mut heights = met.clone();
+        heights.dedup();
+        assert!(heights.len() >= 3, "node {node} follows: {met:?}");
+    }
+}
