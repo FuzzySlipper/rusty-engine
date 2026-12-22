@@ -4483,17 +4483,18 @@ impl Renderer {
             }
             ClusterUniform::LOOP
         };
-        let mut cluster_bytes = Vec::with_capacity(32);
-        for value in clusters.grid {
-            cluster_bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in clusters.depth {
-            cluster_bytes.extend_from_slice(&value.to_le_bytes());
+        const FIRST: usize = frame_float::CLUSTER_GRID;
+        let mut cluster_rows = [0.0; frame_float::END - FIRST];
+        for (at, row) in [
+            (frame_float::CLUSTER_GRID, clusters.grid.map(f32::from_bits)),
+            (frame_float::CLUSTER_DEPTH, clusters.depth),
+        ] {
+            cluster_rows[at - FIRST..][..row.len()].copy_from_slice(&row);
         }
         self.gpu.queue.write_buffer(
             &self.frame_buffer,
-            4 * frame_float::CLUSTER_GRID as u64,
-            &cluster_bytes,
+            4 * FIRST as u64,
+            bytemuck::cast_slice(&cluster_rows),
         );
         // Grid rigs draw smooth into their scratch regions, lit as the
         // world pass lights them, before it cuts them into blocks.
