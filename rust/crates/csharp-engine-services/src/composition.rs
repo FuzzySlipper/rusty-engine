@@ -1026,6 +1026,8 @@ impl EngineServiceSet {
                 .apply(std::mem::take(frame))
                 .map_err(presentation_world_error)?;
         }
+        self.camera_view
+            .warn_past_limits(self.presentation_world.environment());
         for frame in &mut output.presentation {
             *frame = self
                 .presentation_world
@@ -5416,43 +5418,56 @@ mod tests {
     }
 
     /// The renderer keeps every region and draws the first 32 by id; the
-    /// product hears of it once, whatever it sets or takes away after.
+    /// product hears of it once, when a call leaves more than that set. A
+    /// call that swaps one region for another at the limit leaves none over.
     #[test]
     fn one_cloud_region_past_what_draws_is_published_and_warned_of_once() {
         let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
         let mut services = services_warning_to(&sink);
-        services.begin_call(binding());
-        let api = services.api();
-        let view = &api.camera_view;
-        let set = |id| {
-            let region = NativeCloudRegionRequest {
-                id,
-                center: NativeVec2 { x: 0.0, y: 0.0 },
-                radius: 100.0,
-                coverage: 1.0,
-                darkness: 0.0,
-                drift: NativeVec2 { x: 0.0, y: 0.0 },
-                thickness: 0.0,
-                kind: NativeCloudKind::Cumulus,
-            };
-            let status =
-                unsafe { (view.set_cloud_region)(view.context, &region, std::ptr::null_mut()) };
-            assert_eq!(status, ABI_OK);
-        };
         let limit = render_model::CloudRegionDescriptor::MAX_REGIONS as u32;
-        (0..limit).for_each(&set);
+        // The frame's operations of a call that sets `ids` and then removes
+        // `removed`.
+        let mut call = |ids: std::ops::Range<u32>, removed: Option<u32>| {
+            services.begin_call(binding());
+            let api = services.api();
+            let view = &api.camera_view;
+            for id in ids {
+                let region = NativeCloudRegionRequest {
+                    id,
+                    center: NativeVec2 { x: 0.0, y: 0.0 },
+                    radius: 100.0,
+                    coverage: 1.0,
+                    darkness: 0.0,
+                    drift: NativeVec2 { x: 0.0, y: 0.0 },
+                    thickness: 0.0,
+                    kind: NativeCloudKind::Cumulus,
+                };
+                let status =
+                    unsafe { (view.set_cloud_region)(view.context, &region, std::ptr::null_mut()) };
+                assert_eq!(status, ABI_OK);
+            }
+            if let Some(id) = removed {
+                let status = unsafe {
+                    (view.remove_cloud_region)(
+                        view.context,
+                        &NativeCloudRegionRemoval { id },
+                        std::ptr::null_mut(),
+                    )
+                };
+                assert_eq!(status, ABI_OK);
+            }
+            let mut call = services.finish_call().expect("cloud call");
+            call.take_output().frames[0].ops.len()
+        };
+        call(0..limit, None);
         // Placing a live region again is not one more.
-        set(0);
+        call(0..1, None);
+        call(limit..limit + 1, Some(0));
         assert!(warned(&sink).is_empty());
-        set(limit);
-        set(limit + 1);
+        assert_eq!(call(limit + 1..limit + 3, None), 2, "both are published");
         assert_eq!(warned(&sink), ["CSHARP_CLOUD_REGION_LIMIT"]);
-        let mut call = services.finish_call().expect("cloud call");
-        assert_eq!(
-            call.take_output().frames[0].ops.len(),
-            limit as usize + 2,
-            "every region is published"
-        );
+        call(limit + 3..limit + 4, None);
+        assert_eq!(warned(&sink).len(), 1, "it is warned of once");
     }
 
     #[test]

@@ -285,6 +285,11 @@ impl PresentationWorld {
             .collect()
     }
 
+    /// The environment the scene draws in.
+    pub fn environment(&self) -> &SceneEnvironment {
+        &self.retained.environment
+    }
+
     /// World-space origin of the retained node published for `entity`
     /// (`RenderMetadata::source_entity`), composed through its parents. A
     /// joint attachment uses its parent node's transform, not the joint's.

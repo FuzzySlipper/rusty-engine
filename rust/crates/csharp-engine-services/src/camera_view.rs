@@ -193,9 +193,6 @@ pub(crate) struct RuntimeCameraViewBridge {
     /// What the open call changed.
     changes: CameraChanges,
     warnings: crate::diagnostics::RequestWarnings,
-    /// The ids live among the scene's items the renderer draws a limited
-    /// number of, by the code that warns of more.
-    limited: BTreeMap<&'static str, BTreeSet<u32>>,
 }
 
 impl RuntimeCameraViewBridge {
@@ -227,7 +224,6 @@ impl RuntimeCameraViewBridge {
             viewport_anchors: BTreeMap::new(),
             changes: CameraChanges::default(),
             warnings: Default::default(),
-            limited: BTreeMap::new(),
             backdrop_links: BTreeMap::new(),
             backdrop_emitted: BTreeMap::new(),
             spatial: None,
@@ -266,22 +262,41 @@ impl RuntimeCameraViewBridge {
         }
     }
 
-    /// Counts item `id` as live, and warns once when more than `limit` are:
-    /// the renderer keeps them all and draws those with the lowest ids.
-    fn hold_limited(&mut self, code: &'static str, what: &str, limit: usize, id: u32) {
-        let live = self.limited.entry(code).or_default();
-        live.insert(id);
-        let count = live.len();
-        if count > limit {
-            self.warnings.warn(code, || {
-                format!("{count} {what} are set and {limit} draw: the ones with the lowest ids")
-            });
-        }
-    }
-
-    fn release_limited(&mut self, code: &'static str, id: u32) {
-        if let Some(live) = self.limited.get_mut(code) {
-            live.remove(&id);
+    /// Warns once for each kind of item `scene`, the committed environment,
+    /// holds more of than the renderer draws: it keeps them all and draws
+    /// those with the lowest ids.
+    pub(crate) fn warn_past_limits(&mut self, scene: &render_model::SceneEnvironment) {
+        for (code, what, held, limit) in [
+            (
+                "CSHARP_CLOUD_REGION_LIMIT",
+                "cloud regions",
+                scene.cloud_regions.len(),
+                render_model::CloudRegionDescriptor::MAX_REGIONS,
+            ),
+            (
+                "CSHARP_FOG_VOLUME_LIMIT",
+                "fog volumes",
+                scene.fog_volumes.len(),
+                render_model::FogVolumeDescriptor::MAX_VOLUMES,
+            ),
+            (
+                "CSHARP_FOG_REGION_LIMIT",
+                "fog regions",
+                scene.fog_regions.len(),
+                render_model::FogRegionDescriptor::MAX_REGIONS,
+            ),
+            (
+                "CSHARP_FOG_STIRRER_LIMIT",
+                "fog stirrers",
+                scene.fog_stirrers.len(),
+                render_model::FogStirrerDescriptor::MAX_STIRRERS,
+            ),
+        ] {
+            if held > limit {
+                self.warnings.warn(code, || {
+                    format!("{held} {what} are set and {limit} draw: the ones with the lowest ids")
+                });
+            }
         }
     }
 
@@ -1315,12 +1330,6 @@ impl RuntimeCameraViewBridge {
             id: request.id,
             region,
         });
-        self.hold_limited(
-            "CSHARP_CLOUD_REGION_LIMIT",
-            "cloud regions",
-            render_model::CloudRegionDescriptor::MAX_REGIONS,
-            request.id,
-        );
         self.warn_drawn("CSHARP_CLOUD_REGION", perceived);
         Ok(())
     }
@@ -1330,7 +1339,6 @@ impl RuntimeCameraViewBridge {
         request: NativeCloudRegionRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
         self.change(EnvironmentOp::RemoveCloudRegion { id: request.id });
-        self.release_limited("CSHARP_CLOUD_REGION_LIMIT", request.id);
         Ok(())
     }
 
@@ -1382,12 +1390,6 @@ impl RuntimeCameraViewBridge {
             id: request.id,
             volume,
         });
-        self.hold_limited(
-            "CSHARP_FOG_VOLUME_LIMIT",
-            "fog volumes",
-            render_model::FogVolumeDescriptor::MAX_VOLUMES,
-            request.id,
-        );
         self.warn_drawn("CSHARP_FOG_VOLUME", perceived);
         Ok(())
     }
@@ -1534,7 +1536,6 @@ impl RuntimeCameraViewBridge {
         request: NativeFogVolumeRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
         self.change(EnvironmentOp::RemoveFogVolume { id: request.id });
-        self.release_limited("CSHARP_FOG_VOLUME_LIMIT", request.id);
         Ok(())
     }
 
@@ -1562,12 +1563,6 @@ impl RuntimeCameraViewBridge {
             id: request.id,
             region,
         });
-        self.hold_limited(
-            "CSHARP_FOG_REGION_LIMIT",
-            "fog regions",
-            render_model::FogRegionDescriptor::MAX_REGIONS,
-            request.id,
-        );
         self.warn_drawn("CSHARP_FOG_REGION", perceived);
         Ok(())
     }
@@ -1577,7 +1572,6 @@ impl RuntimeCameraViewBridge {
         request: NativeFogRegionRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
         self.change(EnvironmentOp::RemoveFogRegion { id: request.id });
-        self.release_limited("CSHARP_FOG_REGION_LIMIT", request.id);
         Ok(())
     }
 
@@ -1598,12 +1592,6 @@ impl RuntimeCameraViewBridge {
             id: request.id,
             stirrer,
         });
-        self.hold_limited(
-            "CSHARP_FOG_STIRRER_LIMIT",
-            "fog stirrers",
-            render_model::FogStirrerDescriptor::MAX_STIRRERS,
-            request.id,
-        );
         Ok(())
     }
 
@@ -1612,7 +1600,6 @@ impl RuntimeCameraViewBridge {
         request: NativeFogStirrerRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
         self.change(EnvironmentOp::RemoveFogStirrer { id: request.id });
-        self.release_limited("CSHARP_FOG_STIRRER_LIMIT", request.id);
         Ok(())
     }
 
