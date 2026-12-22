@@ -1,5 +1,5 @@
+use crate::CharacterMotion;
 use core_math::Vec3;
-use entity_state::CharacterMotionComponent;
 
 use crate::CharacterControllerError;
 
@@ -110,7 +110,7 @@ pub(crate) struct CharacterTetherSolve {
 
 impl CharacterTetherSolve {
     pub fn prepare(
-        motion: &mut CharacterMotionComponent,
+        motion: &mut CharacterMotion,
         request: Option<CharacterTetherRequest>,
         position: Vec3,
         offset: Vec3,
@@ -279,12 +279,7 @@ impl CharacterTetherSolve {
         velocity + self.apply_velocity_change(correction * (1.0 / self.dt))
     }
 
-    pub fn finish(
-        &mut self,
-        position: Vec3,
-        velocity: Vec3,
-        motion: &mut CharacterMotionComponent,
-    ) -> Vec3 {
+    pub fn finish(&mut self, position: Vec3, velocity: Vec3, motion: &mut CharacterMotion) -> Vec3 {
         self.fact.character_point = position + self.offset;
         if !self.fact.attached {
             if self.fact.released || self.fact.invalidated {

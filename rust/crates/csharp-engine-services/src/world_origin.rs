@@ -209,15 +209,15 @@ fn native_global_position(
     .map_err(|error| world_origin_error("CSHARP_WORLD_ORIGIN_POSITION", error))
 }
 
-fn native_entity_transform(value: NativeTransform) -> entity_state::EntityTransform {
-    entity_state::EntityTransform {
+fn native_entity_transform(value: NativeTransform) -> engine_spatial::EntityTransform {
+    engine_spatial::EntityTransform {
         translation: native_vec3_value(value.translation),
         rotation: native_quat_value(value.rotation),
         scale: native_vec3_value(value.scale),
     }
 }
 
-fn native_transform(value: entity_state::EntityTransform) -> NativeTransform {
+fn native_transform(value: engine_spatial::EntityTransform) -> NativeTransform {
     NativeTransform {
         translation: native_vec3(value.translation),
         rotation: native_quat(value.rotation),

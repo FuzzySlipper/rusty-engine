@@ -83,9 +83,8 @@ pub struct NativeIntegrationResult {
     pub blocked_z: bool,
 }
 
-/// One caller-owned row projected into the call-local kinematic motion phase.
-/// The service copies it into a temporary EntityState and never retains an ECS
-/// mirror, scheduler, or product entity state.
+/// One of the caller's entities, as a kinematic motion step reads it. Nothing
+/// is retained after the call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeKinematicMotionEntityRow {

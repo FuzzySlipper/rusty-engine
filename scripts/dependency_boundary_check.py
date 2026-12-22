@@ -20,7 +20,6 @@ ENTITY_SPATIAL_CONTENT_ASSET_VOXEL_OWNERS = frozenset(
         "asset-import",
         "content-store",
         "engine-spatial",
-        "entity-state",
         "voxel-asset",
         "voxel-convert",
     }

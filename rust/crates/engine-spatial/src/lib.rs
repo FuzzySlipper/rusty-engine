@@ -8,7 +8,8 @@
 
 #![forbid(unsafe_code)]
 
-mod active_collision;
+mod character_motion;
+pub use character_motion::{CharacterMotion, CharacterStance};
 mod character_modes;
 pub use character_modes::{CharacterMovementFact, CharacterMovementMode, CharacterMovementRequest};
 mod character_controller;
@@ -42,6 +43,8 @@ pub use surface_navigation::{
     SurfaceNavigationConfig, SurfaceNavigationError, SurfaceNode, SurfaceRegion, SurfaceSample,
     SurfaceSampleOutcome,
 };
+mod transform;
+pub use transform::{EntityTransform, Quat};
 mod trigger;
 mod voxel_density;
 mod voxel_edit;
@@ -61,18 +64,15 @@ pub use character_controller::{
     CharacterGroundConfig, CharacterGroundFact, CharacterJumpConfig, CharacterJumpOutcome,
     CharacterJumpPlan, CharacterMeshInstance, CharacterPlatformConfig, CharacterPlatformFact,
     CharacterRecoveryConfig, CharacterRequestPerception, CharacterShapeConfig,
-    CharacterSolverConfig, CharacterStanceFact, CharacterStepColliders, CharacterStepFact,
-    CharacterStepSubject, CharacterStepWorld, CharacterSurfaceConfig, CharacterVerticalConfig,
-    DynamicImpulseProposal, FirstPersonLookCommand, FirstPersonLookConfig,
-    FirstPersonLookDiagnostic, FirstPersonLookError, FirstPersonLookReceipt,
-    FirstPersonLookService, FirstPersonLookState, PreparedCharacterControllerStep,
+    CharacterSolverConfig, CharacterStanceFact, CharacterStepFact, CharacterStepSubject,
+    CharacterSurfaceConfig, CharacterSurroundings, CharacterVerticalConfig, FirstPersonLookCommand,
+    FirstPersonLookConfig, FirstPersonLookDiagnostic, FirstPersonLookError, FirstPersonLookReceipt,
+    FirstPersonLookService, FirstPersonLookState,
 };
 pub use core_space::{GlobalPosition, WorldOrigin};
 pub use entity_motion::{
-    EntityMotionCommand, EntityMotionError, EntityMotionOutcome, EntityMotionReceipt,
-    EntityMotionResolution, EntityMotionService, FirstPersonBasis, FirstPersonMotionCommand,
-    FirstPersonMotionError, FirstPersonMotionInput, FirstPersonMotionReadout,
-    FirstPersonMotionReceipt, FirstPersonMotionService, FirstPersonPose, MotionSpatialEntity,
+    EntityMotionCommand, EntityMotionError, EntityMotionOutcome, EntityMotionResolution,
+    EntityMotionService, MotionBounds, MotionSpatialEntity,
 };
 pub use occlusion::{
     SpatialOcclusionCollider, SpatialOcclusionError, SpatialOcclusionHit, SpatialOcclusionQuery,
@@ -89,10 +89,7 @@ pub use physics::{
     IntegrationResult, KinematicBody, KinematicCollisionQuery, KinematicShape, PhysicsError,
     PhysicsStep, PhysicsWorld,
 };
-pub use rigid_body::{
-    cuboid_mass_properties, rigid_body_component_mass_properties, rigid_body_mass_properties,
-    RigidBodyMassProperties,
-};
+pub use rigid_body::{RigidBody, RigidBodyInertiaPolicy, RigidBodyMassProperties, RigidBodyShape};
 pub use svc_collision::{
     DynamicsAction, DynamicsAnchorObservation, DynamicsBodyId, DynamicsBodyInput,
     DynamicsBodyOutput, DynamicsContact, DynamicsEnvironmentReceipt, DynamicsError, DynamicsJoint,
@@ -179,9 +176,6 @@ use core_space::{
     WorldVec,
 };
 use core_voxel::{VoxelMaterialId, VoxelValue};
-use entity_state::{
-    BatchRejection, EntityCommand, EntityCommandBatch, EntityFact, EntityState, KinematicBodyView,
-};
 use svc_collision::{CollisionHit, CollisionProjection, PreparedChunkParts, Ray};
 use svc_mesh::{mesh_chunk_in_world_with_options, MeshError};
 use svc_spatial::VoxelWorld;
@@ -2484,15 +2478,13 @@ pub enum MotionFact {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct MotionPhaseReceipt {
-    pub bodies_considered: usize,
-    pub moved_bodies: usize,
-    pub blocked_axes: usize,
-    pub revision_before: u64,
-    pub revision_after: u64,
-    pub facts: Vec<MotionFact>,
-    pub entity_facts: Vec<EntityFact>,
+/// One box that moves at its own velocity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KinematicBodyView {
+    pub entity: EntityId,
+    pub translation: Vec3,
+    pub half_extents: Vec3,
+    pub velocity: Vec3,
 }
 
 /// One kinematic body whose translation or velocity changed.
@@ -2505,7 +2497,7 @@ pub struct ResolvedKinematicBody {
     pub velocity_after: Vec3,
 }
 
-/// Motion resolved for a body set without publishing it anywhere.
+/// Motion resolved for a body set. The caller applies it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KinematicMotionResolution {
     pub bodies_considered: usize,
@@ -2519,7 +2511,6 @@ pub struct KinematicMotionResolution {
 #[derive(Debug)]
 pub enum MotionPhaseError {
     InvalidDeltaSeconds { actual: f32 },
-    EntityBatch(BatchRejection),
 }
 
 impl std::fmt::Display for MotionPhaseError {
@@ -2530,102 +2521,15 @@ impl std::fmt::Display for MotionPhaseError {
 
 impl std::error::Error for MotionPhaseError {}
 
-/// A centrally scheduled service that resolves every kinematic body once.
+/// Moves kinematic boxes one step.
 ///
-/// Static voxel collision is checked independently on X, Y, then Z. A blocked
-/// axis stops and zeroes that velocity component while other axes can still
-/// move. All resulting object changes commit as one atomic entity batch.
+/// Collision is checked independently on X, Y, then Z. A blocked axis stops
+/// and zeroes that velocity component while the other axes can still move.
 pub struct KinematicMotionSystem;
 
 impl KinematicMotionSystem {
-    pub fn run(
-        entities: &mut EntityState,
-        scene: &VoxelCollisionScene,
-        delta_seconds: f32,
-    ) -> Result<MotionPhaseReceipt, MotionPhaseError> {
-        Self::run_matching(entities, scene, delta_seconds, |_| true, &[])
-    }
-
-    /// Resolve only a named set of bodies. This lets a responsible gameplay
-    /// system use the same collision invariant without accidentally advancing
-    /// unrelated kinematic objects in the phase.
-    pub fn run_selected(
-        entities: &mut EntityState,
-        scene: &VoxelCollisionScene,
-        delta_seconds: f32,
-        selected: &BTreeSet<EntityId>,
-    ) -> Result<MotionPhaseReceipt, MotionPhaseError> {
-        let dynamic_blockers: Vec<_> = entities
-            .kinematic_bodies()
-            .filter(|body| !selected.contains(&body.entity))
-            .filter(|body| {
-                entities
-                    .view(body.entity)
-                    .ok()
-                    .and_then(|view| view.collision)
-                    .is_some_and(|collision| collision.enabled)
-            })
-            .collect();
-        Self::run_matching(
-            entities,
-            scene,
-            delta_seconds,
-            |entity| selected.contains(&entity),
-            &dynamic_blockers,
-        )
-    }
-
-    fn run_matching(
-        entities: &mut EntityState,
-        scene: &VoxelCollisionScene,
-        delta_seconds: f32,
-        mut include: impl FnMut(EntityId) -> bool,
-        dynamic_blockers: &[KinematicBodyView],
-    ) -> Result<MotionPhaseReceipt, MotionPhaseError> {
-        let bodies: Vec<_> = entities
-            .kinematic_bodies()
-            .filter(|body| include(body.entity))
-            .collect();
-        let resolution = Self::resolve(scene, delta_seconds, &bodies, dynamic_blockers)?;
-        let revision_before = entities.revision();
-        let mut commands = Vec::new();
-        for body in &resolution.changed {
-            if body.translation_after != body.translation_before {
-                commands.push(EntityCommand::SetTranslation {
-                    entity: body.entity,
-                    translation: body.translation_after,
-                });
-            }
-            if body.velocity_after != body.velocity_before {
-                commands.push(EntityCommand::SetKinematicVelocity {
-                    entity: body.entity,
-                    velocity: body.velocity_after,
-                });
-            }
-        }
-        let (revision_after, entity_facts) = if commands.is_empty() {
-            (revision_before, Vec::new())
-        } else {
-            let receipt = entities
-                .apply_batch(EntityCommandBatch::new(commands))
-                .map_err(MotionPhaseError::EntityBatch)?;
-            (receipt.revision_after, receipt.facts)
-        };
-
-        Ok(MotionPhaseReceipt {
-            bodies_considered: resolution.bodies_considered,
-            moved_bodies: resolution.moved_bodies,
-            blocked_axes: resolution.blocked_axes,
-            revision_before,
-            revision_after,
-            facts: resolution.facts,
-            entity_facts,
-        })
-    }
-
-    /// Resolve `bodies` against static collision and `dynamic_blockers`
-    /// without an entity store. Hosts that own body state apply the changed
-    /// translations and velocities themselves.
+    /// Resolve `bodies` against static collision and `dynamic_blockers`. The
+    /// caller applies the changed translations and velocities.
     pub fn resolve(
         scene: &VoxelCollisionScene,
         delta_seconds: f32,

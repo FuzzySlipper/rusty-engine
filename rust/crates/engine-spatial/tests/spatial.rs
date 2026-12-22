@@ -1,12 +1,12 @@
 use core_ids::EntityId;
 use core_math::Vec3;
 use engine_spatial::{
-    CollisionSceneError, KinematicMotionSystem, MaterialVoxel, MotionAxis, MotionFact,
-    SpatialCollisionHit, StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance,
-    StaticMeshInstanceId, StaticMeshTransform, SurfaceMeshLimits, SurfaceMeshOptions, SurfaceMode,
-    VoxelCollisionScene, VoxelEdit, VoxelEditApplyError, VoxelEditRejection, VoxelEditService,
+    CollisionSceneError, KinematicBodyView, KinematicMotionSystem, MaterialVoxel, MotionAxis,
+    MotionFact, SpatialCollisionHit, StaticMeshAssetId, StaticMeshColliderAsset,
+    StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshTransform, SurfaceMeshLimits,
+    SurfaceMeshOptions, SurfaceMode, VoxelCollisionScene, VoxelEdit, VoxelEditApplyError,
+    VoxelEditRejection, VoxelEditService,
 };
-use entity_state::{EntityDefinition, EntityState};
 
 #[path = "support/generated_room.rs"]
 mod generated_room_fixture;
@@ -72,109 +72,89 @@ fn static_mesh_projection_joins_world_queries_and_survives_voxel_rebuilds() {
     ));
 }
 
+fn mover(id: u64, translation: Vec3, velocity: Vec3) -> KinematicBodyView {
+    KinematicBodyView {
+        entity: EntityId::new(id),
+        translation,
+        half_extents: Vec3::splat(0.25),
+        velocity,
+    }
+}
+
 #[test]
-fn central_motion_phase_blocks_one_axis_without_tunneling() {
+fn a_blocked_axis_stops_while_the_others_move() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, [[2, 1, 0]]).expect("valid scene");
-    let id = EntityId::new(1);
-    let mut entities = EntityState::from_definitions([EntityDefinition::new(id, "runner")
-        .with_transform(Vec3::new(0.5, 1.5, 0.5))
-        .with_kinematic(Vec3::new(0.25, 0.25, 0.25), Vec3::new(8.0, 1.0, 0.0))])
-    .expect("valid entity state");
+    let runner = mover(1, Vec3::new(0.5, 1.5, 0.5), Vec3::new(8.0, 1.0, 0.0));
 
-    let receipt = KinematicMotionSystem::run(&mut entities, &scene, 0.5).expect("motion phase");
+    let resolution =
+        KinematicMotionSystem::resolve(&scene, 0.5, &[runner], &[]).expect("motion phase");
 
-    assert_eq!(receipt.bodies_considered, 1);
-    assert_eq!(receipt.moved_bodies, 1);
-    assert_eq!(receipt.blocked_axes, 1);
-    assert_eq!(receipt.revision_before, 0);
-    assert_eq!(receipt.revision_after, 1);
-    assert!(receipt.facts.iter().any(|fact| matches!(
+    assert_eq!(resolution.bodies_considered, 1);
+    assert_eq!(resolution.moved_bodies, 1);
+    assert_eq!(resolution.blocked_axes, 1);
+    assert!(resolution.facts.iter().any(|fact| matches!(
         fact,
         MotionFact::Blocked {
             entity,
             axis: MotionAxis::X,
             ..
-        } if *entity == id
+        } if *entity == runner.entity
     )));
-    let view = entities.view(id).expect("runner");
-    assert_eq!(
-        view.transform.expect("transform").translation,
-        Vec3::new(0.5, 2.0, 0.5)
-    );
-    assert_eq!(
-        view.kinematic.expect("kinematic").velocity,
-        Vec3::new(0.0, 1.0, 0.0)
-    );
+    let [moved] = resolution.changed[..] else {
+        panic!("one changed body: {:?}", resolution.changed);
+    };
+    assert_eq!(moved.translation_after, Vec3::new(0.5, 2.0, 0.5));
+    assert_eq!(moved.velocity_after, Vec3::new(0.0, 1.0, 0.0));
 }
 
 #[test]
 fn a_multi_second_motion_phase_integrates_and_still_blocks() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, [[9, 1, 2]]).expect("valid scene");
-    let free = EntityId::new(1);
-    let walled = EntityId::new(2);
-    let mut entities = EntityState::from_definitions([
-        EntityDefinition::new(free, "free")
-            .with_transform(Vec3::new(0.5, 1.5, 0.5))
-            .with_kinematic(Vec3::new(0.25, 0.25, 0.25), Vec3::new(2.0, 0.0, 0.0)),
-        EntityDefinition::new(walled, "walled")
-            .with_transform(Vec3::new(0.5, 1.5, 2.5))
-            .with_kinematic(Vec3::new(0.25, 0.25, 0.25), Vec3::new(4.0, 0.0, 0.0)),
-    ])
-    .expect("valid entity state");
+    let bodies = [
+        mover(1, Vec3::new(0.5, 1.5, 0.5), Vec3::new(2.0, 0.0, 0.0)),
+        mover(2, Vec3::new(0.5, 1.5, 2.5), Vec3::new(4.0, 0.0, 0.0)),
+    ];
 
-    let receipt = KinematicMotionSystem::run(&mut entities, &scene, 3.0).expect("3 s phase");
+    let resolution = KinematicMotionSystem::resolve(&scene, 3.0, &bodies, &[]).expect("3 s phase");
 
-    assert_eq!(receipt.moved_bodies, 1);
-    assert_eq!(receipt.blocked_axes, 1);
-    let translation = |id| {
-        entities
-            .view(id)
-            .expect("mover")
-            .transform
-            .expect("transform")
-            .translation
+    assert_eq!(resolution.moved_bodies, 1);
+    assert_eq!(resolution.blocked_axes, 1);
+    let [free, walled] = resolution.changed[..] else {
+        panic!("two changed bodies: {:?}", resolution.changed);
     };
-    assert_eq!(translation(free), Vec3::new(6.5, 1.5, 0.5));
+    assert_eq!(free.translation_after, Vec3::new(6.5, 1.5, 0.5));
     // The 12-unit sweep meets the wall at x 9 and is blocked rather than
     // passing through it.
-    assert_eq!(translation(walled), Vec3::new(0.5, 1.5, 2.5));
-    assert_eq!(
-        entities
-            .view(walled)
-            .expect("walled")
-            .kinematic
-            .expect("kinematic")
-            .velocity,
-        Vec3::ZERO
-    );
+    assert_eq!(walled.translation_after, bodies[1].translation);
+    assert_eq!(walled.velocity_after, Vec3::ZERO);
 
     // A step that is not finite is refused; a negative one runs backward.
     for delta_seconds in [f32::NAN, f32::INFINITY] {
         assert!(matches!(
-            KinematicMotionSystem::run(&mut entities, &scene, delta_seconds),
+            KinematicMotionSystem::resolve(&scene, delta_seconds, &bodies, &[]),
             Err(engine_spatial::MotionPhaseError::InvalidDeltaSeconds { .. })
         ));
     }
-    KinematicMotionSystem::run(&mut entities, &scene, -0.25).unwrap();
+    let backward = KinematicMotionSystem::resolve(&scene, -0.25, &bodies, &[]).unwrap();
+    assert_eq!(
+        backward.changed[0].translation_after,
+        Vec3::new(0.0, 1.5, 0.5)
+    );
 }
 
 #[test]
-fn one_motion_phase_commits_many_entities_at_one_revision() {
+fn a_body_is_blocked_by_the_blockers_and_not_by_itself() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).expect("empty scene");
-    let definitions = (1..=32).map(|raw| {
-        EntityDefinition::new(EntityId::new(raw), format!("mover-{raw}"))
-            .with_transform(Vec3::new(0.0, raw as f32, 0.0))
-            .with_kinematic(Vec3::new(0.2, 0.2, 0.2), Vec3::new(2.0, 0.0, 0.0))
-    });
-    let mut entities = EntityState::from_definitions(definitions).expect("valid movers");
+    let runner = mover(1, Vec3::new(0.0, 1.0, 0.0), Vec3::new(2.0, 0.0, 0.0));
+    let parked = mover(2, Vec3::new(1.0, 1.0, 0.0), Vec3::ZERO);
 
-    let receipt = KinematicMotionSystem::run(&mut entities, &scene, 0.25).expect("motion phase");
-
-    assert_eq!(receipt.bodies_considered, 32);
-    assert_eq!(receipt.moved_bodies, 32);
-    assert_eq!(receipt.revision_after, 1);
-    assert_eq!(entities.revision(), 1);
-    assert_eq!(receipt.entity_facts.len(), 32);
+    let resolve = |blockers: &[KinematicBodyView]| {
+        KinematicMotionSystem::resolve(&scene, 0.5, &[runner], blockers).expect("motion phase")
+    };
+    assert_eq!(resolve(&[runner]).moved_bodies, 1);
+    let blocked = resolve(&[runner, parked]);
+    assert_eq!((blocked.moved_bodies, blocked.blocked_axes), (0, 1));
+    assert_eq!(blocked.changed[0].velocity_after, Vec3::ZERO);
 }
 
 #[test]

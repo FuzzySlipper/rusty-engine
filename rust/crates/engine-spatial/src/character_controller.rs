@@ -3,11 +3,6 @@ use std::collections::BTreeSet;
 use core_ids::EntityId;
 use core_math::{Vec2, Vec3};
 use core_space::{WorldPos, WorldVec};
-use entity_state::{
-    replace_character_motion_state, CharacterMotionComponent, CharacterMotionPublicationError,
-    CharacterMotionStateReplacement, CharacterStance, ComponentRevision, EntityLifecycle,
-    EntityState, EntityTransform, Quat, RigidBodyComponent, TransformComponent,
-};
 use serde::{Deserialize, Serialize};
 use svc_collision::{
     cast_character_capsule_against_obstacles_with_stats,
@@ -17,7 +12,10 @@ use svc_collision::{
 };
 
 use crate::character_tether::CharacterTetherSolve;
-use crate::{CharacterTetherFact, CharacterTetherRequest, VoxelCollisionScene};
+use crate::{
+    CharacterMotion, CharacterStance, CharacterTetherFact, CharacterTetherRequest, EntityTransform,
+    Quat, VoxelCollisionScene,
+};
 
 const PITCH_EPSILON: f32 = 0.001;
 /// The longest interval the solver integrates at once. A longer step is
@@ -549,58 +547,42 @@ pub struct CharacterMeshInstance {
     pub angular_velocity: WorldVec,
 }
 
-/// Call-local collision authorities supplied to a character step.
-///
-/// The slices are borrowed for the duration of prepare/commit. Keeping the
-/// box overrides and admitted retained meshes together makes it explicit that
-/// they are one collision input, while the controller can still remove a
-/// duplicate box authority for an admitted mesh entity.
-#[derive(Debug, Clone, Copy)]
-pub struct CharacterStepColliders<'a> {
+/// Everything besides its own character one step reads: the caller's values,
+/// borrowed for the call.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CharacterSurroundings<'a> {
+    /// The box colliders around the character, without its own.
     pub obstacles: &'a [CharacterObstacle],
+    /// Retained scene meshes that move or carry as an entity. Its mesh is the
+    /// entity's whole shape: a box obstacle of the same entity is left out.
     pub mesh_instances: &'a [CharacterMeshInstance],
+    /// Where every entity that may support the character is now, at unit
+    /// scale. A support without a pose is gone, and the character departs it.
+    pub poses: &'a [(EntityId, EntityTransform)],
 }
 
-impl<'a> CharacterStepColliders<'a> {
-    pub const fn new(
-        obstacles: &'a [CharacterObstacle],
-        mesh_instances: &'a [CharacterMeshInstance],
-    ) -> Self {
-        Self {
-            obstacles,
-            mesh_instances,
-        }
+impl CharacterSurroundings<'_> {
+    /// The boxes a step collides with: the obstacles no mesh instance stands
+    /// for.
+    pub fn effective_obstacles(&self) -> Vec<CharacterObstacle> {
+        self.obstacles
+            .iter()
+            .filter(|obstacle| {
+                !self
+                    .mesh_instances
+                    .iter()
+                    .any(|mesh| mesh.entity.raw() == obstacle.id)
+            })
+            .copied()
+            .collect()
     }
 
-    pub const fn empty() -> Self {
-        Self {
-            obstacles: &[],
-            mesh_instances: &[],
-        }
+    fn pose(&self, entity: EntityId) -> Option<EntityTransform> {
+        self.poses
+            .iter()
+            .find(|(candidate, _)| *candidate == entity)
+            .map(|(_, transform)| *transform)
     }
-
-    /// The obstacle boxes a step of `controlled` collides with: these and
-    /// the world's, without the controlled entity's own and without any
-    /// entity a mesh instance represents.
-    pub fn effective_obstacles(
-        &self,
-        entities: &dyn CharacterStepWorld,
-        controlled: EntityId,
-    ) -> Vec<CharacterObstacle> {
-        character_obstacles_with_mesh_instances(
-            entities,
-            controlled,
-            self.obstacles,
-            self.mesh_instances,
-        )
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DynamicImpulseProposal {
-    pub entity: EntityId,
-    pub point: Vec3,
-    pub impulse: Vec3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -617,14 +599,11 @@ pub struct CharacterControllerReceipt {
     pub movement: crate::CharacterMovementFact,
     pub tether: CharacterTetherFact,
     pub generation: u64,
-    pub revision_before: u64,
-    pub revision_after: u64,
-    pub entity: EntityId,
     pub command_sequence: u64,
-    pub transform_before: EntityTransform,
-    pub transform_after: EntityTransform,
-    pub motion_before: CharacterMotionComponent,
-    pub motion_after: CharacterMotionComponent,
+    pub position_before: Vec3,
+    pub position_after: Vec3,
+    pub motion_before: CharacterMotion,
+    pub motion_after: CharacterMotion,
     pub wish_velocity: Vec3,
     pub displacement: Vec3,
     pub ground: Option<CharacterGroundFact>,
@@ -634,7 +613,6 @@ pub struct CharacterControllerReceipt {
     pub stance: CharacterStanceFact,
     pub step: Option<CharacterStepFact>,
     pub platform: Option<CharacterPlatformFact>,
-    pub dynamic_impulses: Vec<DynamicImpulseProposal>,
     pub cast_count: u16,
     /// Internal collision fan-out facts for host diagnostics. They are not
     /// copied into the generated product receipt/ABI.
@@ -666,7 +644,6 @@ pub struct CharacterRequestPerception {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CharacterControllerReadout {
     pub generation: u64,
-    pub entity: EntityId,
     pub command_sequence: u64,
     pub grounded: bool,
     pub contact_count: usize,
@@ -679,22 +656,25 @@ pub enum CharacterControllerError {
     TetherOutOfReach,
     InvalidConfig(CharacterConfigError),
     InvalidCommand,
-    DisplacementEnvelopeExceeded { requested: f32, maximum: f32 },
-    UnknownEntity { entity: EntityId },
-    InactiveEntity { entity: EntityId },
-    MissingTransform { entity: EntityId },
-    MissingMotion { entity: EntityId },
-    ParentedEntity { entity: EntityId },
-    NonUnitScale { entity: EntityId },
-    InvalidMeshInstance { instance: StaticMeshInstanceId },
-    DuplicateMeshInstance { instance: StaticMeshInstanceId },
-    DuplicateMeshEntity { entity: EntityId },
-    InvalidMeshMotion { instance: StaticMeshInstanceId },
+    DisplacementEnvelopeExceeded {
+        requested: f32,
+        maximum: f32,
+    },
+    /// The character came to rest on an entity the caller gave no pose for.
+    UnknownEntity {
+        entity: EntityId,
+    },
+    InvalidMeshMotion {
+        instance: StaticMeshInstanceId,
+    },
     Collision(CharacterCollisionQueryError),
-    Publication(CharacterMotionPublicationError),
-    StaleEnvironment,
-    UnresolvedPenetration { depth: f32 },
-    PlatformCrush { depth: f32, tolerance: f32 },
+    UnresolvedPenetration {
+        depth: f32,
+    },
+    PlatformCrush {
+        depth: f32,
+        tolerance: f32,
+    },
     OutputOutOfRange,
     GenerationExhausted,
 }
@@ -710,18 +690,8 @@ impl CharacterControllerError {
                 "character-controller-displacement-envelope-exceeded"
             }
             Self::UnknownEntity { .. } => "unknown-character-controller-entity",
-            Self::InactiveEntity { .. } => "inactive-character-controller-entity",
-            Self::MissingTransform { .. } => "missing-character-controller-transform",
-            Self::MissingMotion { .. } => "missing-character-motion-component",
-            Self::ParentedEntity { .. } => "parented-character-controller-entity",
-            Self::NonUnitScale { .. } => "scaled-character-controller-entity",
-            Self::InvalidMeshInstance { .. } => "invalid-character-controller-mesh-instance",
-            Self::DuplicateMeshInstance { .. } => "duplicate-character-controller-mesh-instance",
-            Self::DuplicateMeshEntity { .. } => "duplicate-character-controller-mesh-entity",
             Self::InvalidMeshMotion { .. } => "invalid-character-controller-mesh-motion",
             Self::Collision(_) => "character-controller-collision-query-failed",
-            Self::Publication(error) => error.code(),
-            Self::StaleEnvironment => "stale-character-controller-environment",
             Self::UnresolvedPenetration { .. } => "unresolved-character-controller-penetration",
             Self::PlatformCrush { .. } => "character-controller-platform-crush",
             Self::OutputOutOfRange => "character-controller-output-out-of-range",
@@ -743,55 +713,14 @@ impl From<CharacterCollisionQueryError> for CharacterControllerError {
         Self::Collision(value)
     }
 }
-impl From<CharacterMotionPublicationError> for CharacterControllerError {
-    fn from(value: CharacterMotionPublicationError) -> Self {
-        Self::Publication(value)
-    }
-}
-
-/// What a prepared step read of the world besides its own character. The
-/// caller holds the world between `prepare` and `commit` and may change it;
-/// the controlled character's revisions do not see another entity move or a
-/// collision edit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PreparedEnvironment {
-    collision_world_hash: u64,
-    obstacle_hash: u64,
-}
-
-impl PreparedEnvironment {
-    fn read(entities: &EntityState, scene: &VoxelCollisionScene, entity: EntityId) -> Self {
-        Self {
-            collision_world_hash: collision_world_hash(scene, &[]),
-            obstacle_hash: hash_obstacles(&character_obstacles(entities, entity)),
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct PreparedCharacterControllerStep {
-    step: EntityCharacterStep,
-    environment: PreparedEnvironment,
-}
-
-/// A step solved for a character an [`EntityState`] holds, with the revisions
-/// its publication expects.
-#[derive(Clone)]
-struct EntityCharacterStep {
-    transform_revision: ComponentRevision,
-    motion_revision: ComponentRevision,
-    solution: CharacterStepSolution,
-}
-
 #[derive(Clone)]
 struct CharacterStepSolution {
     movement: crate::CharacterMovementFact,
     tether: CharacterTetherFact,
-    entity: EntityId,
-    transform_before: TransformComponent,
-    transform_after: TransformComponent,
-    motion_before: CharacterMotionComponent,
-    motion_after: CharacterMotionComponent,
+    position_before: Vec3,
+    position_after: Vec3,
+    motion_before: CharacterMotion,
+    motion_after: CharacterMotion,
     wish_velocity: Vec3,
     contacts: Vec<CharacterContactFact>,
     blocks: Vec<CharacterBlockKind>,
@@ -800,7 +729,6 @@ struct CharacterStepSolution {
     stance: CharacterStanceFact,
     step: Option<CharacterStepFact>,
     platform: Option<CharacterPlatformFact>,
-    dynamic_impulses: Vec<DynamicImpulseProposal>,
     cast_count: u16,
     collision_query_stats: CharacterCollisionQueryStats,
     recovery_passes: u8,
@@ -817,8 +745,6 @@ impl CharacterStepSolution {
         contacts.truncate(usize::from(config.solver.maximum_contacts));
         let mut blocks = self.blocks;
         blocks.extend(next.blocks);
-        let mut dynamic_impulses = self.dynamic_impulses;
-        dynamic_impulses.extend(next.dynamic_impulses);
         let stats = |a: CharacterCollisionQueryStats, b: CharacterCollisionQueryStats| {
             CharacterCollisionQueryStats {
                 voxel_candidates: a.voxel_candidates.saturating_add(b.voxel_candidates),
@@ -851,9 +777,8 @@ impl CharacterStepSolution {
                 reaction_impulse: self.tether.reaction_impulse + next.tether.reaction_impulse,
                 ..next.tether
             },
-            entity: self.entity,
-            transform_before: self.transform_before,
-            transform_after: next.transform_after,
+            position_before: self.position_before,
+            position_after: next.position_after,
             motion_before: self.motion_before,
             motion_after: next.motion_after,
             wish_velocity: next.wish_velocity,
@@ -881,7 +806,6 @@ impl CharacterStepSolution {
                 }
                 (earlier, later) => later.or(earlier),
             },
-            dynamic_impulses,
             cast_count: self.cast_count.saturating_add(next.cast_count),
             collision_query_stats: stats(self.collision_query_stats, next.collision_query_stats),
             recovery_passes: self.recovery_passes.saturating_add(next.recovery_passes),
@@ -891,39 +815,11 @@ impl CharacterStepSolution {
     }
 }
 
-/// The controlled character's own transform and motion for one step. A host
-/// that owns these values between steps submits them directly instead of
-/// staging them in an [`EntityState`].
+/// The character one step moves. The caller owns these values between steps.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CharacterStepSubject {
-    pub entity: EntityId,
-    pub transform: TransformComponent,
-    pub motion: CharacterMotionComponent,
-}
-
-/// Read-only facts one character step consults about entities other than the
-/// controlled character. [`EntityState`] answers from retained components; an
-/// embedding host answers from the typed facts it already holds for the call.
-pub trait CharacterStepWorld {
-    /// Active box colliders other than `controlled`, with their current motion.
-    fn obstacles(&self, controlled: EntityId) -> Vec<CharacterObstacle>;
-    fn world_transform(&self, entity: EntityId) -> Option<EntityTransform>;
-    /// Linear velocity when `entity` is a simulated rigid body.
-    fn rigid_body_linear_velocity(&self, entity: EntityId) -> Option<Vec3>;
-}
-
-impl CharacterStepWorld for EntityState {
-    fn obstacles(&self, controlled: EntityId) -> Vec<CharacterObstacle> {
-        character_obstacles(self, controlled)
-    }
-
-    fn world_transform(&self, entity: EntityId) -> Option<EntityTransform> {
-        EntityState::world_transform(self, entity)
-    }
-
-    fn rigid_body_linear_velocity(&self, entity: EntityId) -> Option<Vec3> {
-        self.rigid_body(entity).map(|body| body.free_velocities().0)
-    }
+    pub position: Vec3,
+    pub motion: CharacterMotion,
 }
 
 #[derive(Debug, Default)]
@@ -1590,159 +1486,24 @@ impl CharacterControllerService {
         self.last_readout
     }
 
+    /// Solve one step. Nothing is retained: the receipt carries the accepted
+    /// position and motion for the caller to keep.
+    ///
+    /// The caller resolves each mesh instance from the scene and poses its
+    /// entity.
     pub fn step(
         &mut self,
-        entities: &mut EntityState,
         scene: &VoxelCollisionScene,
-        entity: EntityId,
         config: &CharacterControllerConfig,
-        command: CharacterControllerCommand,
-    ) -> Result<CharacterControllerReceipt, CharacterControllerError> {
-        self.step_with_obstacles_and_mesh_instances(
-            entities,
-            scene,
-            entity,
-            config,
-            command,
-            CharacterStepColliders::empty(),
-        )
-    }
-
-    /// Solves one character step against the call-local active EntityState plus
-    /// typed obstacle motion supplied by an embedding host. The Engine does not
-    /// retain these obstacle facts; callers must submit their current values on
-    /// every step that needs them.
-    pub fn step_with_obstacles(
-        &mut self,
-        entities: &mut EntityState,
-        scene: &VoxelCollisionScene,
-        entity: EntityId,
-        config: &CharacterControllerConfig,
-        command: CharacterControllerCommand,
-        obstacle_overrides: &[CharacterObstacle],
-    ) -> Result<CharacterControllerReceipt, CharacterControllerError> {
-        self.step_with_obstacles_and_mesh_instances(
-            entities,
-            scene,
-            entity,
-            config,
-            command,
-            CharacterStepColliders::new(obstacle_overrides, &[]),
-        )
-    }
-
-    /// Solve one character step against call-local box obstacles and admitted
-    /// collision-resident mesh instances. A mesh instance supplies the exact
-    /// retained collision shape; callers must not also submit a duplicate box
-    /// obstacle for the same entity.
-    pub fn step_with_obstacles_and_mesh_instances(
-        &mut self,
-        entities: &mut EntityState,
-        scene: &VoxelCollisionScene,
-        entity: EntityId,
-        config: &CharacterControllerConfig,
-        command: CharacterControllerCommand,
-        colliders: CharacterStepColliders<'_>,
-    ) -> Result<CharacterControllerReceipt, CharacterControllerError> {
-        // The exclusive borrow spans solving and publishing, so the
-        // environment the step solved against cannot change in between.
-        let step = self.solve_entity(entities, scene, entity, config, command, colliders)?;
-        self.publish(entities, step)
-    }
-
-    /// Solve one step for a character whose transform and motion the caller
-    /// owns, reading other entities through `world`. Nothing is retained or
-    /// published; the receipt carries the accepted transform and motion. Its
-    /// entity revisions are zero because no entity store is involved.
-    ///
-    /// The caller resolves each mesh instance from the scene, poses its entity
-    /// in `world` with unit scale, and names the controlled character
-    /// nowhere among the colliders.
-    pub fn step_subject(
-        &mut self,
-        world: &dyn CharacterStepWorld,
-        scene: &VoxelCollisionScene,
         subject: CharacterStepSubject,
-        config: &CharacterControllerConfig,
         command: CharacterControllerCommand,
-        colliders: CharacterStepColliders<'_>,
+        surroundings: CharacterSurroundings<'_>,
     ) -> Result<CharacterControllerReceipt, CharacterControllerError> {
         let config_perceived = self.admit_config(config)?;
-        let mut solution = self.solve(world, scene, subject, config, command, colliders)?;
+        let mut solution = self.solve(scene, config, subject, command, surroundings)?;
         solution.perceived.config = config_perceived;
-        solution.perceived.mesh_motion = mesh_motion_perceived(colliders.mesh_instances);
-        self.finish(solution, 0, 0)
-    }
-
-    /// Solve one step without publishing it. [`Self::commit`] publishes it if
-    /// neither the character nor the world it read has changed since.
-    pub fn prepare(
-        &mut self,
-        entities: &EntityState,
-        scene: &VoxelCollisionScene,
-        entity: EntityId,
-        config: &CharacterControllerConfig,
-        command: CharacterControllerCommand,
-    ) -> Result<PreparedCharacterControllerStep, CharacterControllerError> {
-        let step = self.solve_entity(
-            entities,
-            scene,
-            entity,
-            config,
-            command,
-            CharacterStepColliders::empty(),
-        )?;
-        Ok(PreparedCharacterControllerStep {
-            step,
-            environment: PreparedEnvironment::read(entities, scene, entity),
-        })
-    }
-
-    fn solve_entity(
-        &mut self,
-        entities: &EntityState,
-        scene: &VoxelCollisionScene,
-        entity: EntityId,
-        config: &CharacterControllerConfig,
-        command: CharacterControllerCommand,
-        colliders: CharacterStepColliders<'_>,
-    ) -> Result<EntityCharacterStep, CharacterControllerError> {
-        let config_perceived = self.admit_config(config)?;
-        let core = entities
-            .core(entity)
-            .ok_or(CharacterControllerError::UnknownEntity { entity })?;
-        if core.lifecycle != EntityLifecycle::Active {
-            return Err(CharacterControllerError::InactiveEntity { entity });
-        }
-        if entities.transform_parent(entity).is_some() {
-            return Err(CharacterControllerError::ParentedEntity { entity });
-        }
-        let transform = *entities
-            .transform(entity)
-            .ok_or(CharacterControllerError::MissingTransform { entity })?;
-        let motion = *entities
-            .character_motion(entity)
-            .ok_or(CharacterControllerError::MissingMotion { entity })?;
-        let transform_revision = entities
-            .component_revision::<TransformComponent>(entity)
-            .expect("built-in transform registration");
-        let motion_revision = entities
-            .component_revision::<CharacterMotionComponent>(entity)
-            .expect("built-in character-motion registration");
-        validate_mesh_instances(entities, scene, entity, colliders.mesh_instances)?;
-        let subject = CharacterStepSubject {
-            entity,
-            transform,
-            motion,
-        };
-        let mut solution = self.solve(entities, scene, subject, config, command, colliders)?;
-        solution.perceived.config = config_perceived;
-        solution.perceived.mesh_motion = mesh_motion_perceived(colliders.mesh_instances);
-        Ok(EntityCharacterStep {
-            transform_revision,
-            motion_revision,
-            solution,
-        })
+        solution.perceived.mesh_motion = mesh_motion_perceived(surroundings.mesh_instances);
+        self.finish(solution)
     }
 
     /// Admit `config` unless it is the configuration this service already
@@ -1770,23 +1531,19 @@ impl CharacterControllerService {
     /// collision identity are derived once here.
     fn solve(
         &self,
-        entities: &dyn CharacterStepWorld,
         scene: &VoxelCollisionScene,
-        subject: CharacterStepSubject,
         config: &CharacterControllerConfig,
+        subject: CharacterStepSubject,
         command: CharacterControllerCommand,
-        colliders: CharacterStepColliders<'_>,
+        surroundings: CharacterSurroundings<'_>,
     ) -> Result<CharacterStepSolution, CharacterControllerError> {
         let (command, perceived) = admit_command(command)?;
-        if subject.transform.scale != Vec3::ONE {
-            return Err(CharacterControllerError::NonUnitScale {
-                entity: subject.entity,
-            });
-        }
         let environment = StepEnvironment {
-            obstacles: &colliders.effective_obstacles(entities, subject.entity),
-            mesh_instances: colliders.mesh_instances,
-            world_hash: collision_world_hash(scene, colliders.mesh_instances),
+            surroundings: CharacterSurroundings {
+                obstacles: &surroundings.effective_obstacles(),
+                ..surroundings
+            },
+            world_hash: collision_world_hash(scene, surroundings.mesh_instances),
         };
         let (count, seconds) = solver_steps(command.step_seconds);
         let first = CharacterControllerCommand {
@@ -1794,10 +1551,9 @@ impl CharacterControllerService {
             ..command
         };
         let mut solution = self.solve_step(
-            entities,
             scene,
-            subject,
             config,
+            subject,
             first,
             Some(command.step_seconds),
             &environment,
@@ -1823,12 +1579,10 @@ impl CharacterControllerService {
                     + request.anchor_response[2] * last_tether.reaction_impulse.z;
             }
             let subject = CharacterStepSubject {
-                entity: subject.entity,
-                transform: solution.transform_after,
+                position: solution.position_after,
                 motion: solution.motion_after,
             };
-            let next =
-                self.solve_step(entities, scene, subject, config, rest, None, &environment)?;
+            let next = self.solve_step(scene, config, subject, rest, None, &environment)?;
             last_tether = next.tether;
             solution = solution.then(next, config);
         }
@@ -1839,22 +1593,18 @@ impl CharacterControllerService {
     /// Solves one sub-step. `carry_seconds` is the whole command's length on
     /// its first sub-step, which carries the character with a moving support
     /// over that interval; later sub-steps see a support that has not moved.
-    #[allow(clippy::too_many_arguments)]
     fn solve_step(
         &self,
-        entities: &dyn CharacterStepWorld,
         scene: &VoxelCollisionScene,
-        subject: CharacterStepSubject,
         config: &CharacterControllerConfig,
+        subject: CharacterStepSubject,
         command: CharacterControllerCommand,
         carry_seconds: Option<f32>,
         environment: &StepEnvironment<'_>,
     ) -> Result<CharacterStepSolution, CharacterControllerError> {
-        let obstacles = environment.obstacles;
-        let mesh_instances = environment.mesh_instances;
+        let obstacles = environment.surroundings.obstacles;
         let world_hash = environment.world_hash;
-        let entity = subject.entity;
-        let transform_before = subject.transform;
+        let position_before = subject.position;
         let motion_before = subject.motion;
         let dt = command.step_seconds;
         let mut motion = motion_before;
@@ -1875,11 +1625,15 @@ impl CharacterControllerService {
         } else {
             CharacterStance::Standing
         };
-        let mut center = vec3_f64(transform_before.translation);
+        let mut center = vec3_f64(position_before);
         let mut platform = match carry_seconds {
-            Some(seconds) => {
-                apply_platform_carry(entities, &mut motion, &mut center, seconds, config)?
-            }
+            Some(seconds) => apply_platform_carry(
+                &environment.surroundings,
+                &mut motion,
+                &mut center,
+                seconds,
+                config,
+            )?,
             None => None,
         };
         let mut query_stats = CharacterCollisionQueryStats::default();
@@ -1955,14 +1709,11 @@ impl CharacterControllerService {
         let local_anchor = command
             .tether
             .map_or(motion.tether_local_anchor, |request| request.local_anchor);
-        let offset = transform_before
-            .transform()
-            .transform_direction(local_anchor);
         let mut tether = CharacterTetherSolve::prepare(
             &mut motion,
             command.tether,
             vec3_from_pos(center)?,
-            offset,
+            local_anchor,
             dt,
             config.external_motion.authored_mass,
             config.external_motion.maximum_dynamic_impulse,
@@ -2248,9 +1999,7 @@ impl CharacterControllerService {
             }
         }
         update_platform_support(
-            entities,
-            obstacles,
-            mesh_instances,
+            &environment.surroundings,
             &mut motion,
             &ground,
             &mut platform,
@@ -2272,12 +2021,6 @@ impl CharacterControllerService {
         } else {
             controlled = accepted_velocity - motion.external_velocity;
         }
-        let dynamic_impulses = dynamic_impulse_proposals(
-            entities,
-            &contacts,
-            controlled + motion.external_velocity,
-            config,
-        );
         motion.controlled_velocity = controlled;
         if center.y as f32 > motion.peak_y {
             motion.peak_y = center.y as f32;
@@ -2286,17 +2029,12 @@ impl CharacterControllerService {
             motion.fall_origin_y = center.y as f32;
             motion.peak_y = center.y as f32;
         }
-        let translation = vec3_from_pos(center)?;
-        let transform_after = TransformComponent {
-            translation,
-            ..transform_before
-        };
+        let position_after = vec3_from_pos(center)?;
         Ok(CharacterStepSolution {
-            movement: command.movement.observe(translation, height),
+            movement: command.movement.observe(position_after, height),
             tether: tether.fact,
-            entity,
-            transform_before,
-            transform_after,
+            position_before,
+            position_after,
             motion_before,
             motion_after: motion,
             wish_velocity,
@@ -2311,7 +2049,6 @@ impl CharacterControllerService {
             },
             step,
             platform,
-            dynamic_impulses,
             cast_count,
             collision_query_stats: query_stats,
             recovery_passes,
@@ -2320,100 +2057,53 @@ impl CharacterControllerService {
         })
     }
 
-    /// Publish a prepared step. It is refused when, since `prepare`, the
-    /// character's transform or motion changed or it gained a transform
-    /// parent, or the world the step read changed: another entity's collider,
-    /// the voxel projection or the static-mesh collision.
-    pub fn commit(
-        &mut self,
-        entities: &mut EntityState,
-        scene: &VoxelCollisionScene,
-        prepared: PreparedCharacterControllerStep,
-    ) -> Result<CharacterControllerReceipt, CharacterControllerError> {
-        let entity = prepared.step.solution.entity;
-        if PreparedEnvironment::read(entities, scene, entity) != prepared.environment {
-            return Err(CharacterControllerError::StaleEnvironment);
-        }
-        self.publish(entities, prepared.step)
-    }
-
-    fn publish(
-        &mut self,
-        entities: &mut EntityState,
-        step: EntityCharacterStep,
-    ) -> Result<CharacterControllerReceipt, CharacterControllerError> {
-        let publication = replace_character_motion_state(
-            entities,
-            CharacterMotionStateReplacement {
-                entity: step.solution.entity,
-                expected_transform_revision: step.transform_revision,
-                expected_motion_revision: step.motion_revision,
-                transform: step.solution.transform_after,
-                motion: step.solution.motion_after,
-            },
-        )?;
-        self.finish(
-            step.solution,
-            publication.revision_before,
-            publication.revision_after,
-        )
-    }
-
     fn finish(
         &mut self,
-        prepared: CharacterStepSolution,
-        revision_before: u64,
-        revision_after: u64,
+        solution: CharacterStepSolution,
     ) -> Result<CharacterControllerReceipt, CharacterControllerError> {
         self.generation = self
             .generation
             .checked_add(1)
             .ok_or(CharacterControllerError::GenerationExhausted)?;
-        let displacement =
-            prepared.transform_after.translation - prepared.transform_before.translation;
+        let displacement = solution.position_after - solution.position_before;
         self.last_readout = Some(CharacterControllerReadout {
             generation: self.generation,
-            entity: prepared.entity,
-            command_sequence: prepared.motion_after.last_command_sequence,
-            grounded: prepared.motion_after.grounded,
-            contact_count: prepared.contacts.len(),
-            collision_world_hash: prepared.motion_after.collision_world_hash,
+            command_sequence: solution.motion_after.last_command_sequence,
+            grounded: solution.motion_after.grounded,
+            contact_count: solution.contacts.len(),
+            collision_world_hash: solution.motion_after.collision_world_hash,
         });
         Ok(CharacterControllerReceipt {
-            movement: prepared.movement,
-            tether: prepared.tether,
+            movement: solution.movement,
+            tether: solution.tether,
             generation: self.generation,
-            revision_before,
-            revision_after,
-            entity: prepared.entity,
-            command_sequence: prepared.motion_after.last_command_sequence,
-            transform_before: prepared.transform_before.transform(),
-            transform_after: prepared.transform_after.transform(),
-            motion_before: prepared.motion_before,
-            motion_after: prepared.motion_after,
-            wish_velocity: prepared.wish_velocity,
+            command_sequence: solution.motion_after.last_command_sequence,
+            position_before: solution.position_before,
+            position_after: solution.position_after,
+            motion_before: solution.motion_before,
+            motion_after: solution.motion_after,
+            wish_velocity: solution.wish_velocity,
             displacement,
-            ground: prepared.ground,
-            floor_probe: prepared.floor_probe,
-            contacts: prepared.contacts,
-            blocks: prepared.blocks,
-            stance: prepared.stance,
-            step: prepared.step,
-            platform: prepared.platform,
-            dynamic_impulses: prepared.dynamic_impulses,
-            cast_count: prepared.cast_count,
-            collision_query_stats: prepared.collision_query_stats,
-            recovery_passes: prepared.recovery_passes,
-            recovery_distance: prepared.recovery_distance,
-            perceived: prepared.perceived,
+            ground: solution.ground,
+            floor_probe: solution.floor_probe,
+            contacts: solution.contacts,
+            blocks: solution.blocks,
+            stance: solution.stance,
+            step: solution.step,
+            platform: solution.platform,
+            cast_count: solution.cast_count,
+            collision_query_stats: solution.collision_query_stats,
+            recovery_passes: solution.recovery_passes,
+            recovery_distance: solution.recovery_distance,
+            perceived: solution.perceived,
         })
     }
 }
 
 /// The world one command's sub-steps all read.
 struct StepEnvironment<'a> {
-    obstacles: &'a [CharacterObstacle],
-    mesh_instances: &'a [CharacterMeshInstance],
+    /// With only the obstacles a step collides with.
+    surroundings: CharacterSurroundings<'a>,
     world_hash: u64,
 }
 
@@ -3142,129 +2832,6 @@ fn hash_mesh_instances(values: &[CharacterMeshInstance]) -> u64 {
     identity
 }
 
-fn character_obstacles(entities: &EntityState, controlled: EntityId) -> Vec<CharacterObstacle> {
-    crate::active_collision::active_entity_colliders(entities)
-        .filter(|collider| collider.entity != controlled)
-        .map(|collider| {
-            let center = (collider.bounds.min + collider.bounds.max) * 0.5;
-            let half = (collider.bounds.max - collider.bounds.min) * 0.5;
-            let (linear, angular) = entities
-                .rigid_body(collider.entity)
-                .map(RigidBodyComponent::free_velocities)
-                .or_else(|| {
-                    entities.character_motion(collider.entity).map(|motion| {
-                        (
-                            motion.controlled_velocity + motion.external_velocity,
-                            Vec3::ZERO,
-                        )
-                    })
-                })
-                .unwrap_or((Vec3::ZERO, Vec3::ZERO));
-            CharacterObstacle {
-                id: collider.entity.raw(),
-                center: vec3_f64(center),
-                half_extents: vec3_world(half),
-                linear_velocity: vec3_world(linear),
-                angular_velocity: vec3_world(angular),
-            }
-        })
-        .collect()
-}
-
-fn character_obstacles_with_overrides(
-    entities: &dyn CharacterStepWorld,
-    controlled: EntityId,
-    overrides: &[CharacterObstacle],
-) -> Vec<CharacterObstacle> {
-    let mut obstacles = entities.obstacles(controlled);
-    if obstacles.is_empty() {
-        // Nothing to merge with: the caller's list is the whole set.
-        obstacles.extend(
-            overrides
-                .iter()
-                .filter(|obstacle| obstacle.id != controlled.raw()),
-        );
-        return obstacles;
-    }
-    for override_value in overrides {
-        if override_value.id == controlled.raw() {
-            continue;
-        }
-        if let Some(existing) = obstacles
-            .iter_mut()
-            .find(|existing| existing.id == override_value.id)
-        {
-            *existing = *override_value;
-        } else {
-            obstacles.push(*override_value);
-        }
-    }
-    obstacles
-}
-
-fn character_obstacles_with_mesh_instances(
-    entities: &dyn CharacterStepWorld,
-    controlled: EntityId,
-    overrides: &[CharacterObstacle],
-    mesh_instances: &[CharacterMeshInstance],
-) -> Vec<CharacterObstacle> {
-    let mut obstacles = character_obstacles_with_overrides(entities, controlled, overrides);
-    if !mesh_instances.is_empty() {
-        obstacles.retain(|obstacle| {
-            !mesh_instances
-                .iter()
-                .any(|mesh| mesh.entity.raw() == obstacle.id)
-        });
-    }
-    obstacles
-}
-
-/// Admit mesh instances named by a caller that holds an [`EntityState`]: each
-/// is a retained scene instance whose entity is posed at unit scale, named
-/// once, and is not the controlled character.
-fn validate_mesh_instances(
-    entities: &EntityState,
-    scene: &VoxelCollisionScene,
-    controlled: EntityId,
-    mesh_instances: &[CharacterMeshInstance],
-) -> Result<(), CharacterControllerError> {
-    let mut instances = BTreeSet::new();
-    let mut entities_seen = BTreeSet::new();
-    for mesh in mesh_instances {
-        if mesh.entity == controlled {
-            return Err(CharacterControllerError::DuplicateMeshEntity {
-                entity: mesh.entity,
-            });
-        }
-        if !instances.insert(mesh.instance) {
-            return Err(CharacterControllerError::DuplicateMeshInstance {
-                instance: mesh.instance,
-            });
-        }
-        if !entities_seen.insert(mesh.entity) {
-            return Err(CharacterControllerError::DuplicateMeshEntity {
-                entity: mesh.entity,
-            });
-        }
-        if scene.static_mesh_instance(mesh.instance).is_none() {
-            return Err(CharacterControllerError::InvalidMeshInstance {
-                instance: mesh.instance,
-            });
-        }
-        let transform = entities.world_transform(mesh.entity).ok_or(
-            CharacterControllerError::UnknownEntity {
-                entity: mesh.entity,
-            },
-        )?;
-        if transform.scale != Vec3::ONE {
-            return Err(CharacterControllerError::NonUnitScale {
-                entity: mesh.entity,
-            });
-        }
-    }
-    Ok(())
-}
-
 /// The first mesh instance whose velocity is not finite. Its support gives
 /// the character the rigid body's velocity or none instead
 /// (`update_platform_support`'s `vec3_from_world(..).ok()?`), so none persists in its
@@ -3285,33 +2852,6 @@ fn mesh_motion_perceived(mesh_instances: &[CharacterMeshInstance]) -> Option<Sta
             .all(f64::is_finite)
         })
         .map(|mesh| mesh.instance)
-}
-
-fn hash_obstacles(obstacles: &[CharacterObstacle]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    for obstacle in obstacles {
-        for value in [
-            obstacle.id,
-            obstacle.center.x.to_bits(),
-            obstacle.center.y.to_bits(),
-            obstacle.center.z.to_bits(),
-            obstacle.half_extents.x.to_bits(),
-            obstacle.half_extents.y.to_bits(),
-            obstacle.half_extents.z.to_bits(),
-            obstacle.linear_velocity.x.to_bits(),
-            obstacle.linear_velocity.y.to_bits(),
-            obstacle.linear_velocity.z.to_bits(),
-            obstacle.angular_velocity.x.to_bits(),
-            obstacle.angular_velocity.y.to_bits(),
-            obstacle.angular_velocity.z.to_bits(),
-        ] {
-            for byte in value.to_le_bytes() {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(0x100000001b3);
-            }
-        }
-    }
-    hash
 }
 
 fn cast_world(
@@ -3358,8 +2898,8 @@ fn overlap_world(
 }
 
 fn apply_platform_carry(
-    entities: &dyn CharacterStepWorld,
-    motion: &mut CharacterMotionComponent,
+    surroundings: &CharacterSurroundings<'_>,
+    motion: &mut CharacterMotion,
     center: &mut WorldPos,
     dt: f32,
     config: &CharacterControllerConfig,
@@ -3367,7 +2907,7 @@ fn apply_platform_carry(
     let Some(entity) = motion.support_entity else {
         return Ok(None);
     };
-    let Some(current) = entities.world_transform(entity) else {
+    let Some(current) = surroundings.pose(entity) else {
         if config.platform.inherit_departure_velocity {
             motion.external_velocity = motion.external_velocity
                 + motion.support_point_velocity * config.platform.departure_velocity_factor;
@@ -3413,37 +2953,38 @@ fn apply_platform_carry(
 }
 
 fn update_platform_support(
-    entities: &dyn CharacterStepWorld,
-    obstacles: &[CharacterObstacle],
-    mesh_instances: &[CharacterMeshInstance],
-    motion: &mut CharacterMotionComponent,
+    surroundings: &CharacterSurroundings<'_>,
+    motion: &mut CharacterMotion,
     ground: &Option<CharacterGroundFact>,
     platform: &mut Option<CharacterPlatformFact>,
     config: &CharacterControllerConfig,
 ) -> Result<(), CharacterControllerError> {
     let next = ground.as_ref().and_then(|ground| match ground.source {
         CharacterCollisionSource::ActiveEntity(raw) => Some((EntityId::new(raw), ground.point)),
-        CharacterCollisionSource::StaticMesh { instance, .. } => mesh_instances
+        CharacterCollisionSource::StaticMesh { instance, .. } => surroundings
+            .mesh_instances
             .iter()
             .find(|mesh| mesh.instance == instance)
             .map(|mesh| (mesh.entity, ground.point)),
         _ => None,
     });
     if let Some((entity, point)) = next {
-        let transform = entities
-            .world_transform(entity)
+        let transform = surroundings
+            .pose(entity)
             .ok_or(CharacterControllerError::UnknownEntity { entity })?;
         motion.support_entity = Some(entity);
         motion.support_local_anchor =
             inverse_rotate(transform.rotation, point - transform.translation);
         motion.support_previous_translation = transform.translation;
         motion.support_previous_rotation = transform.rotation;
-        let linear = obstacles
+        let linear = surroundings
+            .obstacles
             .iter()
             .find(|obstacle| obstacle.id == entity.raw())
             .and_then(|obstacle| vec3_from_world(obstacle.linear_velocity).ok())
             .or_else(|| {
-                mesh_instances
+                surroundings
+                    .mesh_instances
                     .iter()
                     .find(|mesh| mesh.entity == entity)
                     .and_then(|mesh| {
@@ -3453,7 +2994,6 @@ fn update_platform_support(
                         Some(linear + angular.cross(anchor))
                     })
             })
-            .or_else(|| entities.rigid_body_linear_velocity(entity))
             .unwrap_or(Vec3::ZERO);
         motion.support_point_velocity = linear;
         motion.coyote_remaining = motion
@@ -3488,44 +3028,13 @@ fn update_platform_support(
     Ok(())
 }
 
-fn dynamic_impulse_proposals(
-    entities: &dyn CharacterStepWorld,
-    contacts: &[CharacterContactFact],
-    velocity: Vec3,
-    config: &CharacterControllerConfig,
-) -> Vec<DynamicImpulseProposal> {
-    contacts
-        .iter()
-        .filter_map(|contact| {
-            let CharacterCollisionSource::ActiveEntity(raw) = contact.source else {
-                return None;
-            };
-            let entity = EntityId::new(raw);
-            entities.rigid_body_linear_velocity(entity)?;
-            let closing = (-velocity.dot(contact.normal)).max(0.0);
-            if closing <= 0.0 {
-                return None;
-            }
-            let magnitude = (closing
-                * config.external_motion.authored_mass
-                * config.external_motion.dynamic_impulse_factor)
-                .min(config.external_motion.maximum_dynamic_impulse);
-            Some(DynamicImpulseProposal {
-                entity,
-                point: contact.point,
-                impulse: contact.normal * -magnitude,
-            })
-        })
-        .collect()
-}
-
 fn inverse_rotate(rotation: Quat, vector: Vec3) -> Vec3 {
     let inverse_axis = Vec3::new(-rotation.x, -rotation.y, -rotation.z);
     let twice_cross = inverse_axis.cross(vector) * 2.0;
     vector + twice_cross * rotation.w + inverse_axis.cross(twice_cross)
 }
 
-fn clear_support(motion: &mut CharacterMotionComponent) {
+fn clear_support(motion: &mut CharacterMotion) {
     motion.support_entity = None;
     motion.support_local_anchor = Vec3::ZERO;
     motion.support_previous_translation = Vec3::ZERO;
@@ -3819,31 +3328,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_rigid_body_carries_no_velocity_along_a_locked_axis() {
-        use entity_state::{
-            EntityAuthoringService, EntityDefinition, RigidBodyComponent, RigidBodyShape,
-        };
-        let entity = EntityId::new(7);
-        let mut state = EntityState::from_definitions([
-            EntityDefinition::new(entity, "slider").with_transform(Vec3::ZERO)
-        ])
-        .expect("entity fixture");
-        let mut body = RigidBodyComponent::dynamic(RigidBodyShape::Sphere { radius: 0.5 }, 1.0);
-        body.locked_translation_axes = [false, true, false];
-        body.linear_velocity = Vec3::new(1.0, 3.0, 0.0);
-        let revision = state
-            .component_revision::<RigidBodyComponent>(entity)
-            .expect("built-in registration");
-        EntityAuthoringService
-            .attach_component(&mut state, revision, entity, body)
-            .expect("a locked-axis velocity admits");
-        assert_eq!(
-            CharacterStepWorld::rigid_body_linear_velocity(&state, entity),
-            Some(Vec3::new(1.0, 0.0, 0.0))
-        );
-    }
-
-    #[test]
     fn sparse_config_documents_inherit_defaults() {
         let config: CharacterControllerConfig =
             serde_json::from_str(r#"{"ground":{"forwardSpeed":7.5}}"#).unwrap();
@@ -3866,27 +3350,33 @@ mod tests {
             }
         }
         let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, voxels).unwrap();
-        let entity = EntityId::new(1);
-        let mut state = EntityState::from_definitions([entity_state::EntityDefinition::new(
-            entity,
-            "character",
-        )
-        .with_transform(Vec3::new(0.0, 1.9, 0.0))
-        .with_character_motion(CharacterMotionComponent::at_rest(1.9))])
-        .unwrap();
+        let mut subject = CharacterStepSubject {
+            position: Vec3::new(0.0, 1.9, 0.0),
+            motion: CharacterMotion::at_rest(1.9),
+        };
         let idle = |sequence| CharacterControllerCommand::idle(1.0 / 60.0, sequence);
         let mut service = CharacterControllerService::default();
         let config = CharacterControllerConfig::default();
         for sequence in 1..=3 {
-            service
-                .step(&mut state, &scene, entity, &config, idle(sequence))
+            let receipt = service
+                .step(
+                    &scene,
+                    &config,
+                    subject,
+                    idle(sequence),
+                    CharacterSurroundings::default(),
+                )
                 .unwrap();
+            subject = CharacterStepSubject {
+                position: receipt.position_after,
+                motion: receipt.motion_after,
+            };
             assert_eq!(service.admitted_config, Some((config.clone(), None)));
         }
         let mut invalid = config.clone();
         invalid.vertical.terminal_fall_speed = f32::NAN;
         assert!(matches!(
-            service.step(&mut state, &scene, entity, &invalid, idle(4)),
+            service.step(&scene, &invalid, subject, idle(4), CharacterSurroundings::default()),
             Err(CharacterControllerError::InvalidConfig(error))
                 if error.field == "vertical.terminalFallSpeed"
         ));
@@ -3894,7 +3384,13 @@ mod tests {
         let mut faster = config.clone();
         faster.ground.forward_speed = 7.0;
         service
-            .step(&mut state, &scene, entity, &faster, idle(4))
+            .step(
+                &scene,
+                &faster,
+                subject,
+                idle(4),
+                CharacterSurroundings::default(),
+            )
             .unwrap();
         assert_eq!(service.admitted_config, Some((faster.clone(), None)));
         // A field outside its documented range is admitted, remembered and
@@ -3902,11 +3398,23 @@ mod tests {
         let mut narrow = faster.clone();
         narrow.shape.crouched_height = narrow.shape.standing_height;
         let receipt = service
-            .step(&mut state, &scene, entity, &narrow, idle(5))
+            .step(
+                &scene,
+                &narrow,
+                subject,
+                idle(5),
+                CharacterSurroundings::default(),
+            )
             .unwrap();
         assert_eq!(receipt.perceived.config, Some("shape.crouchedHeight"));
         let receipt = service
-            .step(&mut state, &scene, entity, &narrow, idle(6))
+            .step(
+                &scene,
+                &narrow,
+                subject,
+                idle(6),
+                CharacterSurroundings::default(),
+            )
             .unwrap();
         assert_eq!(receipt.perceived.config, Some("shape.crouchedHeight"));
         assert_eq!(narrow.validate().unwrap_err().field, "shape.crouchedHeight");
@@ -3965,7 +3473,7 @@ mod tests {
             ),
         ] {
             assert!(matches!(
-                service.step(&mut state, &scene, entity, &broken, idle(7)),
+                service.step(&scene, &broken, subject, idle(7), CharacterSurroundings::default()),
                 Err(CharacterControllerError::InvalidConfig(error)) if error.field == field
             ));
         }
@@ -3974,7 +3482,13 @@ mod tests {
         let mut reckless = config.clone();
         reckless.ground.acceleration = -1.0;
         let receipt = service
-            .step(&mut state, &scene, entity, &reckless, idle(8))
+            .step(
+                &scene,
+                &reckless,
+                subject,
+                idle(8),
+                CharacterSurroundings::default(),
+            )
             .unwrap();
         assert_eq!(receipt.perceived.config, Some("ground.acceleration"));
         let mut huge = config.clone();
@@ -3985,7 +3499,13 @@ mod tests {
         // It no longer panics; its overflowing speed is refused where the
         // move reaches collision.
         assert!(matches!(
-            service.step(&mut state, &scene, entity, &huge, forward),
+            service.step(
+                &scene,
+                &huge,
+                subject,
+                forward,
+                CharacterSurroundings::default()
+            ),
             Err(CharacterControllerError::Collision(_))
         ));
     }

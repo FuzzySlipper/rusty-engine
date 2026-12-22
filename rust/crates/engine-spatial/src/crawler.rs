@@ -21,9 +21,9 @@
 //!
 //! Nothing is retained: the product holds [`CrawlerMotion`] between steps.
 
+use crate::Quat;
 use core_math::Vec3;
 use core_space::{WorldPos, WorldVec};
-use entity_state::Quat;
 use svc_collision::{CharacterCapsule, CharacterCollisionQueryError, CharacterCollisionSource};
 
 use crate::VoxelCollisionScene;

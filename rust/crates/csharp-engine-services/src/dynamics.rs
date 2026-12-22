@@ -13,13 +13,10 @@ use crate::operation_diagnostics::serve;
 use core_math::Vec3;
 use csharp_engine_abi::*;
 use engine_spatial::{
-    rigid_body_component_mass_properties, DynamicsAction, DynamicsBodyId, DynamicsBodyInput,
-    DynamicsBodyOutput, DynamicsError, DynamicsMassProperties, DynamicsShape, DynamicsSleep,
-    DynamicsSolver, DynamicsTether, DynamicsTetherEndpoint, DynamicsWaterPlane,
-    VoxelCollisionScene,
-};
-use entity_state::{
-    EntityTransform, Quat, RigidBodyComponent, RigidBodyInertiaPolicy, RigidBodyShape,
+    DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsBodyOutput, DynamicsError,
+    DynamicsMassProperties, DynamicsShape, DynamicsSleep, DynamicsSolver, DynamicsTether,
+    DynamicsTetherEndpoint, DynamicsWaterPlane, EntityTransform, Quat, RigidBody,
+    RigidBodyInertiaPolicy, RigidBodyShape, VoxelCollisionScene,
 };
 
 use crate::composition::{
@@ -124,7 +121,7 @@ struct DynamicsWorld {
     bound_scene: Option<u64>,
     /// Authored shape, mass and material per body; pose and velocity live in
     /// the solver.
-    bodies: BTreeMap<u64, RigidBodyComponent>,
+    bodies: BTreeMap<u64, RigidBody>,
     contacts: BTreeMap<u64, BodyContactSummary>,
     invalidated_tethers: BTreeSet<u64>,
     chains: BTreeMap<u64, chain::DynamicsChain>,
@@ -1055,7 +1052,7 @@ impl DynamicsWorld {
     fn readout(&self, handle: u64) -> NativeDynamicsReadout {
         let output = self.body_output(handle);
         let body = &self.bodies[&handle];
-        let properties = rigid_body_component_mass_properties(*body);
+        let properties = body.mass_properties();
         let policy = match body.inertia {
             RigidBodyInertiaPolicy::DeriveFromShapeAndMass => {
                 NativeDynamicsMassPolicyKind::DeriveFromShapeAndMass
@@ -1116,7 +1113,7 @@ fn output_transform(output: &DynamicsBodyOutput) -> EntityTransform {
 fn body_input(
     id: u64,
     transform: EntityTransform,
-    body: &RigidBodyComponent,
+    body: &RigidBody,
     sleep: DynamicsSleep,
 ) -> DynamicsBodyInput {
     DynamicsBodyInput {
@@ -1206,7 +1203,7 @@ fn names_nothing(kind: &str, next: u64, handle: u64) -> CsharpEngineServicesErro
 
 struct BodyConfig {
     transform: EntityTransform,
-    body: RigidBodyComponent,
+    body: RigidBody,
     sleep: DynamicsSleep,
 }
 
@@ -1301,7 +1298,7 @@ fn body_config(
     axis_locks: NativeAxisLocks,
     gravity_scale: f32,
 ) -> Result<BodyConfig, CsharpEngineServicesError> {
-    let mut body = RigidBodyComponent::dynamic(shape, mass);
+    let mut body = RigidBody::dynamic(shape, mass);
     body.inertia = rigid_body_inertia_policy(mass_policy)?;
     body.locked_translation_axes = [
         axis_locks.translation_x,
@@ -1343,8 +1340,8 @@ fn sleep(value: NativeDynamicsSleepThresholds) -> DynamicsSleep {
 fn body_with_properties(
     shape: RigidBodyShape,
     properties: NativeDynamicsBodyProperties,
-) -> Result<RigidBodyComponent, CsharpEngineServicesError> {
-    let mut body = RigidBodyComponent::dynamic(shape, properties.mass);
+) -> Result<RigidBody, CsharpEngineServicesError> {
+    let mut body = RigidBody::dynamic(shape, properties.mass);
     body.inertia = rigid_body_inertia_policy(properties.mass_policy)?;
     body.linear_velocity = native_vec3_value(properties.linear_velocity);
     body.angular_velocity = native_vec3_value(properties.angular_velocity);
@@ -1889,11 +1886,8 @@ unsafe extern "C" fn read_tether(
 
 #[cfg(test)]
 mod tests {
-    use crate::composition::ABI_OK;
-    use core_ids::EntityId;
-    use entity_state::{EntityDefinition, EntityState};
-
     use super::*;
+    use crate::composition::ABI_OK;
 
     const ONE_SIXTIETH_SECOND: f32 = 1.0 / 60.0;
 
@@ -3051,9 +3045,8 @@ mod tests {
     fn character_reaction_and_dynamic_body_exchange_equal_and_opposite_momentum() {
         use engine_spatial::{
             CharacterControllerCommand, CharacterControllerConfig, CharacterControllerService,
-            CharacterTetherRequest,
+            CharacterMotion, CharacterStepSubject, CharacterSurroundings, CharacterTetherRequest,
         };
-        use entity_state::CharacterMotionComponent;
         let spatial = crate::spatial::RuntimeSpatialBridge::new();
         let mut bridge = RuntimeDynamicsBridge::new(spatial.collision_source());
         let world = bridge
@@ -3077,14 +3070,12 @@ mod tests {
                 local_anchor: NativeVec3::default(),
             })
             .unwrap();
-        let mut motion = CharacterMotionComponent::at_rest(-3.0);
+        let mut motion = CharacterMotion::at_rest(-3.0);
         motion.external_velocity = Vec3::new(0.0, -10.0, 0.0);
-        let entity = EntityId::new(1);
-        let mut entities =
-            EntityState::from_definitions([EntityDefinition::new(entity, "character")
-                .with_transform(Vec3::new(0.0, -3.0, 0.0))
-                .with_character_motion(motion)])
-            .unwrap();
+        let subject = CharacterStepSubject {
+            position: Vec3::new(0.0, -3.0, 0.0),
+            motion,
+        };
         let mut controller = CharacterControllerConfig::default();
         controller.vertical.gravity = 0.0;
         controller.external_motion.external_decay_per_second = 0.0;
@@ -3104,14 +3095,14 @@ mod tests {
         let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
         let receipt = CharacterControllerService::default()
             .step(
-                &mut entities,
                 &scene,
-                entity,
                 &controller,
+                subject,
                 CharacterControllerCommand {
                     tether: Some(tether),
                     ..CharacterControllerCommand::idle(ONE_SIXTIETH_SECOND, 1)
                 },
+                CharacterSurroundings::default(),
             )
             .unwrap();
         let reaction = NativeDynamicsAnchorReaction {
@@ -3145,9 +3136,8 @@ mod tests {
     fn light_dynamic_anchor_does_not_create_catch_energy() {
         use engine_spatial::{
             CharacterControllerCommand, CharacterControllerConfig, CharacterControllerService,
-            CharacterTetherRequest,
+            CharacterMotion, CharacterStepSubject, CharacterSurroundings, CharacterTetherRequest,
         };
-        use entity_state::CharacterMotionComponent;
         let spatial = crate::spatial::RuntimeSpatialBridge::new();
         let mut bridge = RuntimeDynamicsBridge::new(spatial.collision_source());
         let world = bridge
@@ -3165,14 +3155,12 @@ mod tests {
                 body: config,
             })
             .unwrap();
-        let mut motion = CharacterMotionComponent::at_rest(-3.0);
+        let mut motion = CharacterMotion::at_rest(-3.0);
         motion.external_velocity = Vec3::new(0.0, -10.0, 0.0);
-        let entity = EntityId::new(1);
-        let mut entities =
-            EntityState::from_definitions([EntityDefinition::new(entity, "character")
-                .with_transform(Vec3::new(0.0, -3.0, 0.0))
-                .with_character_motion(motion)])
-            .unwrap();
+        let mut subject = CharacterStepSubject {
+            position: Vec3::new(0.0, -3.0, 0.0),
+            motion,
+        };
         let mut controller = CharacterControllerConfig::default();
         controller.vertical.gravity = 0.0;
         controller.external_motion.external_decay_per_second = 0.0;
@@ -3201,16 +3189,20 @@ mod tests {
             let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
             let receipt = service
                 .step(
-                    &mut entities,
                     &scene,
-                    entity,
                     &controller,
+                    subject,
                     CharacterControllerCommand {
                         tether: Some(tether),
                         ..CharacterControllerCommand::idle(ONE_SIXTIETH_SECOND, tick)
                     },
+                    CharacterSurroundings::default(),
                 )
                 .unwrap();
+            subject = CharacterStepSubject {
+                position: receipt.position_after,
+                motion: receipt.motion_after,
+            };
             let reaction = NativeDynamicsAnchorReaction {
                 present: true,
                 anchor,

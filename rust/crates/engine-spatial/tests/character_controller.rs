@@ -5,14 +5,14 @@ use engine_spatial::{
     character_edge_is_traversable, character_jump_outcome, character_jump_plan, CharacterBlockKind,
     CharacterContactKind, CharacterControllerCommand, CharacterControllerConfig,
     CharacterControllerError, CharacterControllerService, CharacterJumpOutcome,
-    CharacterMeshInstance, CharacterStepColliders, StaticMeshAssetId, StaticMeshColliderAsset,
+    CharacterMeshInstance, CharacterStance, Quat, StaticMeshAssetId, StaticMeshColliderAsset,
     StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshTransform, VoxelCollisionScene,
     VoxelEdit, VoxelEditService,
 };
-use entity_state::{
-    CharacterMotionComponent, CharacterStance, EntityDefinition, EntityState, EntityTransform,
-    Quat, RelationshipCommand, TransformComponent, TransformParentMode,
-};
+
+#[path = "support/walker.rs"]
+mod walker;
+use walker::Walker;
 
 fn floor_scene() -> VoxelCollisionScene {
     let mut voxels = Vec::new();
@@ -24,22 +24,8 @@ fn floor_scene() -> VoxelCollisionScene {
     VoxelCollisionScene::from_solid_voxels(1.0, 8, voxels).unwrap()
 }
 
-fn character(y: f32) -> (EntityId, EntityState) {
-    let entity = EntityId::new(1);
-    let state = EntityState::from_definitions([EntityDefinition::new(entity, "character")
-        .with_transform(Vec3::new(0.0, y, 0.0))
-        .with_character_motion(CharacterMotionComponent::at_rest(y))])
-    .unwrap();
-    (entity, state)
-}
-
-fn character_at(position: Vec3) -> (EntityId, EntityState) {
-    let entity = EntityId::new(1);
-    let state = EntityState::from_definitions([EntityDefinition::new(entity, "character")
-        .with_transform(position)
-        .with_character_motion(CharacterMotionComponent::at_rest(position.y))])
-    .unwrap();
-    (entity, state)
+fn character(y: f32) -> Walker {
+    Walker::at(Vec3::new(0.0, y, 0.0))
 }
 
 fn floor_wall_lip_scene() -> VoxelCollisionScene {
@@ -218,23 +204,22 @@ fn character_capsule_edge_and_ordinary_controls_cross_a_quarter_meter_step() {
     assert!(character_edge_is_traversable(&scene, &config, lower, upper).unwrap());
     assert!(character_edge_is_traversable(&scene, &config, upper, lower).unwrap());
 
-    let (entity, mut state) = character_at(Vec3::new(0.0, 1.9, 1.0));
+    let mut walker = Walker::at(Vec3::new(0.0, 1.9, 1.0));
     let mut service = CharacterControllerService::default();
-    service
-        .step(&mut state, &scene, entity, &config, command(1, Vec2::ZERO))
+    walker
+        .step(&mut service, &scene, &config, command(1, Vec2::ZERO))
         .unwrap();
     let mut crossed_upper_tread = None;
     for sequence in 2..=180 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
             .unwrap();
-        let position = receipt.transform_after.translation;
+        let position = receipt.position_after;
         if receipt.step.is_some_and(|step| step.accepted) {
             assert!(
                 position.y > 2.1,
@@ -272,38 +257,32 @@ fn a_floor_rising_by_float_noise_is_level_for_an_edge() {
 #[test]
 fn level_motion_normalizes_diagonal_and_receipt_owns_continuation() {
     let scene = floor_scene();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
-    service
-        .step(&mut state, &scene, entity, &config, command(1, Vec2::ZERO))
+    walker
+        .step(&mut service, &scene, &config, command(1, Vec2::ZERO))
         .unwrap();
-    let forward = service
+    let forward = walker
         .step(
-            &mut state,
+            &mut service,
             &scene,
-            entity,
             &config,
             command(2, Vec2::new(0.0, 1.0)),
         )
         .unwrap();
-    let diagonal = service
+    let diagonal = walker
         .step(
-            &mut state,
+            &mut service,
             &scene,
-            entity,
             &config,
             command(3, Vec2::new(1.0, 1.0)),
         )
         .unwrap();
     assert!(forward.motion_after.grounded);
-    assert!((forward.transform_after.translation.y - 1.9).abs() < 1.0e-4);
+    assert!((forward.position_after.y - 1.9).abs() < 1.0e-4);
     assert!(forward.displacement.z < 0.0);
     assert!(diagonal.wish_velocity.length() <= config.ground.forward_speed + 1.0e-5);
-    assert_eq!(
-        state.character_motion(entity).unwrap(),
-        &diagonal.motion_after
-    );
     assert_eq!(service.readout().unwrap().command_sequence, 3);
 }
 
@@ -316,19 +295,18 @@ fn wall_slide_preserves_tangent_motion_and_reports_contact() {
         }
     }
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, voxels).unwrap();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
-    service
-        .step(&mut state, &scene, entity, &config, command(1, Vec2::ZERO))
+    walker
+        .step(&mut service, &scene, &config, command(1, Vec2::ZERO))
         .unwrap();
     let receipt = (2..=90)
         .find_map(|sequence| {
-            let receipt = service
+            let receipt = walker
                 .step(
-                    &mut state,
+                    &mut service,
                     &scene,
-                    entity,
                     &config,
                     command(sequence, Vec2::new(1.0, 1.0)),
                 )
@@ -340,7 +318,7 @@ fn wall_slide_preserves_tangent_motion_and_reports_contact() {
         })
         .expect("controller should reach the wall");
     assert!(receipt.displacement.z < 0.0);
-    assert!(receipt.transform_after.translation.x < 0.66);
+    assert!(receipt.position_after.x < 0.66);
     assert!(receipt.blocks.contains(&CharacterBlockKind::Wall));
 }
 
@@ -356,17 +334,16 @@ fn inside_corner_stops_inward_motion_and_outside_corner_preserves_progress() {
         }
     }
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, voxels).unwrap();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
     let mut corner = None;
     let mut blocked = false;
     for sequence in 1..=60 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(1.0, 1.0)),
             )
@@ -376,8 +353,8 @@ fn inside_corner_stops_inward_motion_and_outside_corner_preserves_progress() {
     }
     let corner = corner.unwrap();
     assert!(blocked);
-    assert!(corner.transform_after.translation.x < 0.67);
-    assert!(corner.transform_after.translation.z > -0.67);
+    assert!(corner.position_after.x < 0.67);
+    assert!(corner.position_after.z > -0.67);
     assert!(corner.displacement.length() < 1.0e-3);
 
     let mut voxels = floor_scene().solid_voxels().to_vec();
@@ -385,20 +362,19 @@ fn inside_corner_stops_inward_motion_and_outside_corner_preserves_progress() {
         voxels.push([1, y, -1]);
     }
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, voxels).unwrap();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let mut service = CharacterControllerService::default();
     for sequence in 1..=90 {
-        service
+        walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.4, 1.0)),
             )
             .unwrap();
     }
-    assert!(state.transform(entity).unwrap().translation.z < -2.0);
+    assert!(walker.position.z < -2.0);
 }
 
 #[test]
@@ -424,15 +400,14 @@ fn sustained_input_into_a_wall_slides_no_faster_than_the_requested_speed() {
     config.ground.backward_speed = WALK_SPEED;
     config.ground.strafe_speed = WALK_SPEED;
     for (yaw_degrees, slide_sign) in [(160.0_f32, 1.0), (200.0, -1.0)] {
-        let (entity, mut state) = character(1.9);
+        let mut walker = character(1.9);
         let mut service = CharacterControllerService::default();
         let mut sliding = 0;
         for sequence in 1..=300 {
-            let receipt = service
+            let receipt = walker
                 .step(
-                    &mut state,
+                    &mut service,
                     &scene,
-                    entity,
                     &config,
                     CharacterControllerCommand {
                         heading_yaw_radians: yaw_degrees.to_radians(),
@@ -467,52 +442,34 @@ fn crouch_preserves_feet_and_standing_waits_for_clearance() {
     let mut voxels = floor_scene().solid_voxels().to_vec();
     voxels.push([0, 2, 0]);
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, voxels).unwrap();
-    let (entity, mut state) = character(1.4);
-    let mut motion = *state.character_motion(entity).unwrap();
-    motion.stance = CharacterStance::Crouched;
-    let revisions = (
-        state
-            .component_revision::<entity_state::TransformComponent>(entity)
-            .unwrap(),
-        state
-            .component_revision::<CharacterMotionComponent>(entity)
-            .unwrap(),
-    );
-    let transform = *state.transform(entity).unwrap();
-    entity_state::replace_character_motion_state(
-        &mut state,
-        entity_state::CharacterMotionStateReplacement {
-            entity,
-            expected_transform_revision: revisions.0,
-            expected_motion_revision: revisions.1,
-            transform,
-            motion,
-        },
-    )
-    .unwrap();
+    let mut walker = character(1.4);
+    walker.motion.stance = CharacterStance::Crouched;
     let mut config = CharacterControllerConfig::default();
     config.shape.crouched_height = 0.8;
-    let receipt = CharacterControllerService::default()
-        .step(&mut state, &scene, entity, &config, command(1, Vec2::ZERO))
+    let receipt = walker
+        .step(
+            &mut CharacterControllerService::default(),
+            &scene,
+            &config,
+            command(1, Vec2::ZERO),
+        )
         .unwrap();
     assert!(receipt.stance.blocked);
     assert_eq!(receipt.stance.accepted, CharacterStance::Crouched);
-    assert!((receipt.transform_after.translation.y - 1.4).abs() < 0.03);
+    assert!((receipt.position_after.y - 1.4).abs() < 0.03);
 }
 
 #[test]
 fn buffered_jump_consumes_on_ground_and_coyote_jump_consumes_once() {
     let scene = floor_scene();
-    let (entity, mut state) = character(2.1);
+    let mut walker = character(2.1);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
     let mut first = command(1, Vec2::ZERO);
     first.jump_pressed = true;
-    service
-        .step(&mut state, &scene, entity, &config, first)
-        .unwrap();
-    let landing = service
-        .step(&mut state, &scene, entity, &config, command(2, Vec2::ZERO))
+    walker.step(&mut service, &scene, &config, first).unwrap();
+    let landing = walker
+        .step(&mut service, &scene, &config, command(2, Vec2::ZERO))
         .unwrap();
     assert!(
         landing.motion_after.controlled_velocity.y > 0.0
@@ -521,211 +478,41 @@ fn buffered_jump_consumes_on_ground_and_coyote_jump_consumes_once() {
 }
 
 #[test]
-fn environment_change_between_prepare_and_commit_is_fail_atomic() {
-    let mut scene = floor_scene();
-    let (entity, mut state) = character(1.9);
-    let config = CharacterControllerConfig::default();
-    let mut service = CharacterControllerService::default();
-    let prepared = service
-        .prepare(&state, &scene, entity, &config, command(1, Vec2::ZERO))
-        .unwrap();
-    let before = state.clone();
-    // A plate admitted through the character's capsule: publishing the
-    // prepared position would leave it inside the new collision.
-    let plate = StaticMeshColliderAsset::new(
-        StaticMeshAssetId(1),
-        vec![
-            [-1.5, 0.0, -1.5],
-            [1.5, 0.0, -1.5],
-            [-1.5, 0.0, 1.5],
-            [1.5, 0.0, 1.5],
-        ],
-        vec![[0, 2, 1], [1, 2, 3]],
-    )
-    .unwrap();
-    scene
-        .replace_static_mesh_colliders(
-            [plate],
-            [StaticMeshColliderInstance {
-                id: StaticMeshInstanceId(1),
-                asset: StaticMeshAssetId(1),
-                transform: StaticMeshTransform {
-                    translation: [0.0, 1.5, 0.0],
-                    ..StaticMeshTransform::IDENTITY
-                },
-            }],
-        )
-        .unwrap();
-    assert!(matches!(
-        service.commit(&mut state, &scene, prepared),
-        Err(CharacterControllerError::StaleEnvironment)
-    ));
-    assert_eq!(state.revision(), before.revision());
-    assert_eq!(state.transform(entity), before.transform(entity));
-    assert_eq!(
-        state.character_motion(entity),
-        before.character_motion(entity)
-    );
-}
-
-#[test]
-fn obstacle_moved_between_prepare_and_commit_is_refused() {
-    let scene = floor_scene();
-    let entity = EntityId::new(1);
-    let crate_id = EntityId::new(2);
-    let mut state = EntityState::from_definitions([
-        EntityDefinition::new(entity, "character")
-            .with_transform(Vec3::new(0.0, 1.9, 0.0))
-            .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-        EntityDefinition::new(crate_id, "crate")
-            .with_transform(Vec3::new(4.0, 1.5, 0.0))
-            .with_bounds(Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, 0.5, 0.5))
-            .with_collision(true, false),
-    ])
-    .unwrap();
-    let config = CharacterControllerConfig::default();
-    let mut service = CharacterControllerService::default();
-    let prepared = service
-        .prepare(
-            &state,
-            &scene,
-            entity,
-            &config,
-            command(1, Vec2::new(1.0, 0.0)),
-        )
-        .unwrap();
-    let transform_revision = state.component_revision::<TransformComponent>(entity);
-    let motion_revision = state.component_revision::<CharacterMotionComponent>(entity);
-    // The crate moves onto the character. Neither of the character's own
-    // revisions changes, so publishing would place it inside the crate.
-    state
-        .apply_transform(
-            state.revision(),
-            entity_state::TransformCommand::Translate {
-                entity: crate_id,
-                delta: Vec3::new(-4.0, 0.0, 0.0),
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        state.component_revision::<TransformComponent>(entity),
-        transform_revision
-    );
-    assert_eq!(
-        state.component_revision::<CharacterMotionComponent>(entity),
-        motion_revision
-    );
-    let before = state.clone();
-    assert!(matches!(
-        service.commit(&mut state, &scene, prepared),
-        Err(CharacterControllerError::StaleEnvironment)
-    ));
-    assert_eq!(state.revision(), before.revision());
-    assert_eq!(state.transform(entity), before.transform(entity));
-}
-
-#[test]
 fn a_repeated_or_restarted_command_sequence_steps_again() {
     let scene = floor_scene();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
     let walk = |sequence| command(sequence, Vec2::new(1.0, 0.0));
-    let first = service
-        .step(&mut state, &scene, entity, &config, walk(5))
-        .unwrap();
-    let repeated = service
-        .step(&mut state, &scene, entity, &config, walk(5))
-        .unwrap();
+    let first = walker.step(&mut service, &scene, &config, walk(5)).unwrap();
+    let repeated = walker.step(&mut service, &scene, &config, walk(5)).unwrap();
     // A product restarting its counter, for example after loading a
     // checkpoint, keeps stepping.
-    let restarted = service
-        .step(&mut state, &scene, entity, &config, walk(1))
-        .unwrap();
+    let restarted = walker.step(&mut service, &scene, &config, walk(1)).unwrap();
     assert!(first.displacement.x > 0.0);
-    assert!(repeated.transform_after.translation.x > first.transform_after.translation.x);
-    assert!(restarted.transform_after.translation.x > repeated.transform_after.translation.x);
+    assert!(repeated.position_after.x > first.position_after.x);
+    assert!(restarted.position_after.x > repeated.position_after.x);
     assert_eq!(restarted.motion_after.last_command_sequence, 1);
-}
-
-#[test]
-fn transform_parent_set_between_prepare_and_commit_refuses_publication() {
-    let scene = floor_scene();
-    let entity = EntityId::new(1);
-    let parent = EntityId::new(2);
-    let mut state = EntityState::from_definitions([
-        EntityDefinition::new(entity, "character")
-            .with_transform(Vec3::new(0.0, 1.9, 0.0))
-            .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-        EntityDefinition::new(parent, "parent").with_transform(Vec3::new(100.0, 0.0, 0.0)),
-    ])
-    .unwrap();
-    let config = CharacterControllerConfig::default();
-    let mut service = CharacterControllerService::default();
-    let prepared = service
-        .prepare(
-            &state,
-            &scene,
-            entity,
-            &config,
-            command(1, Vec2::new(1.0, 0.0)),
-        )
-        .unwrap();
-    state
-        .apply_relationship(
-            state.revision(),
-            RelationshipCommand::SetTransformParent {
-                child: entity,
-                parent,
-                mode: TransformParentMode::KeepLocal,
-            },
-        )
-        .unwrap();
-    let before = state.clone();
-    let transform_revision = state.component_revision::<TransformComponent>(entity);
-    let motion_revision = state.component_revision::<CharacterMotionComponent>(entity);
-    let error = service.commit(&mut state, &scene, prepared).unwrap_err();
-    assert_eq!(error.code(), "parented-character-motion-transform");
-    assert_eq!(state.revision(), before.revision());
-    assert_eq!(state.transform(entity), before.transform(entity));
-    assert_eq!(
-        state.character_motion(entity),
-        before.character_motion(entity)
-    );
-    assert_eq!(
-        state.component_revision::<TransformComponent>(entity),
-        transform_revision
-    );
-    assert_eq!(
-        state.component_revision::<CharacterMotionComponent>(entity),
-        motion_revision
-    );
 }
 
 #[test]
 fn bounded_autostep_climbs_a_low_voxel_and_reports_the_choice() {
     let scene = floor_scene();
-    let entity = EntityId::new(1);
     let step_id = EntityId::new(2);
-    let mut state = EntityState::from_definitions([
-        EntityDefinition::new(entity, "character")
-            .with_transform(Vec3::new(0.0, 1.9, 0.0))
-            .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-        EntityDefinition::new(step_id, "step")
-            .with_transform(Vec3::new(0.0, 1.125, -1.5))
-            .with_bounds(Vec3::new(-0.5, -0.125, -0.5), Vec3::new(0.5, 0.125, 0.5))
-            .with_collision(true, false),
-    ])
-    .unwrap();
+    let mut walker = Walker::at(Vec3::new(0.0, 1.9, 0.0)).with_box(
+        step_id,
+        Vec3::new(0.0, 1.125, -1.5),
+        Vec3::new(-0.5, -0.125, -0.5),
+        Vec3::new(0.5, 0.125, 0.5),
+    );
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
     let mut stepped = None;
     for sequence in 1..=90 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
@@ -743,30 +530,24 @@ fn bounded_autostep_climbs_a_low_voxel_and_reports_the_choice() {
     assert!(horizontal <= config.ground.forward_speed / 60.0 + 1.0e-4);
 
     let stepped_sequence = receipt.command_sequence;
-    let stepped_height = receipt.transform_after.translation.y;
+    let stepped_height = receipt.position_after.y;
     assert_eq!(receipt.motion_after.support_entity, Some(step_id));
     let mut minimum_settled_height = stepped_height;
     let mut maximum_settled_height = stepped_height;
     let mut accepted_after_release = 0;
     let mut resting_height = None;
     for sequence in (stepped_sequence + 1)..=(stepped_sequence + 120) {
-        let settled = service
-            .step(
-                &mut state,
-                &scene,
-                entity,
-                &config,
-                command(sequence, Vec2::ZERO),
-            )
+        let settled = walker
+            .step(&mut service, &scene, &config, command(sequence, Vec2::ZERO))
             .unwrap();
-        minimum_settled_height = minimum_settled_height.min(settled.transform_after.translation.y);
-        maximum_settled_height = maximum_settled_height.max(settled.transform_after.translation.y);
+        minimum_settled_height = minimum_settled_height.min(settled.position_after.y);
+        maximum_settled_height = maximum_settled_height.max(settled.position_after.y);
         accepted_after_release += usize::from(settled.step.is_some_and(|step| step.accepted));
         assert_eq!(settled.motion_after.support_entity, Some(step_id));
         if sequence > stepped_sequence + 60 {
-            let height = *resting_height.get_or_insert(settled.transform_after.translation.y);
+            let height = *resting_height.get_or_insert(settled.position_after.y);
             assert!(
-                (settled.transform_after.translation.y - height).abs() < 1.0e-4,
+                (settled.position_after.y - height).abs() < 1.0e-4,
                 "released step keeps bouncing after settling: {settled:?}"
             );
         }
@@ -792,48 +573,22 @@ fn bounded_autostep_climbs_a_low_voxel_and_reports_the_choice() {
 #[test]
 fn moving_platform_support_is_retained_and_carries_next_step() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
-    let character_id = EntityId::new(1);
     let platform_id = EntityId::new(2);
-    let mut state = EntityState::from_definitions([
-        EntityDefinition::new(character_id, "character")
-            .with_transform(Vec3::new(0.0, 1.9, 0.0))
-            .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-        EntityDefinition::new(platform_id, "platform")
-            .with_transform(Vec3::new(0.0, 0.75, 0.0))
-            .with_bounds(Vec3::new(-1.0, -0.25, -1.0), Vec3::new(1.0, 0.25, 1.0))
-            .with_collision(true, false),
-    ])
-    .unwrap();
+    let mut walker = Walker::at(Vec3::new(0.0, 1.9, 0.0)).with_box(
+        platform_id,
+        Vec3::new(0.0, 0.75, 0.0),
+        Vec3::new(-1.0, -0.25, -1.0),
+        Vec3::new(1.0, 0.25, 1.0),
+    );
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
-    let first = service
-        .step(
-            &mut state,
-            &scene,
-            character_id,
-            &config,
-            command(1, Vec2::ZERO),
-        )
+    let first = walker
+        .step(&mut service, &scene, &config, command(1, Vec2::ZERO))
         .unwrap();
     assert_eq!(first.motion_after.support_entity, Some(platform_id));
-    let revision = state.revision();
-    state
-        .apply_transform(
-            revision,
-            entity_state::TransformCommand::Translate {
-                entity: platform_id,
-                delta: Vec3::new(0.2, 0.0, 0.0),
-            },
-        )
-        .unwrap();
-    let second = service
-        .step(
-            &mut state,
-            &scene,
-            character_id,
-            &config,
-            command(2, Vec2::ZERO),
-        )
+    walker.translate(platform_id, Vec3::new(0.2, 0.0, 0.0));
+    let second = walker
+        .step(&mut service, &scene, &config, command(2, Vec2::ZERO))
         .unwrap();
     let platform = second.platform.expect("platform fact");
     assert_eq!(platform.entity, platform_id);
@@ -845,16 +600,9 @@ fn moving_platform_support_is_retained_and_carries_next_step() {
 #[test]
 fn collision_resident_mesh_is_one_support_authority_and_carries_without_aabb() {
     let mut scene = moving_mesh_scene(0.0);
-    let character_id = EntityId::new(1);
     let mesh_entity = EntityId::new(2);
-    let mut state = EntityState::from_definitions([
-        EntityDefinition::new(character_id, "character")
-            .with_transform(Vec3::new(0.5, 1.9, 0.0))
-            .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-        EntityDefinition::new(mesh_entity, "mesh-platform")
-            .with_transform(Vec3::new(0.0, 1.0, 0.0)),
-    ])
-    .unwrap();
+    let mut walker =
+        Walker::at(Vec3::new(0.5, 1.9, 0.0)).with_entity(mesh_entity, Vec3::new(0.0, 1.0, 0.0));
     let config = CharacterControllerConfig::default();
     let mesh = CharacterMeshInstance {
         instance: StaticMeshInstanceId(101),
@@ -872,14 +620,14 @@ fn collision_resident_mesh_is_one_support_authority_and_carries_without_aabb() {
         angular_velocity: WorldVec::ZERO,
     };
     let mut service = CharacterControllerService::default();
-    let first = service
-        .step_with_obstacles_and_mesh_instances(
-            &mut state,
+    let first = walker
+        .step_among(
+            &mut service,
             &scene,
-            character_id,
             &config,
             command(1, Vec2::ZERO),
-            CharacterStepColliders::new(&[duplicate], &[mesh]),
+            &[duplicate],
+            &[mesh],
         )
         .unwrap();
     assert!(first.motion_after.grounded);
@@ -892,16 +640,7 @@ fn collision_resident_mesh_is_one_support_authority_and_carries_without_aabb() {
     assert!(first.motion_after.support_point_velocity.z.abs() > 0.1);
     let world_hash = first.motion_after.collision_world_hash;
 
-    let state_revision = state.revision();
-    state
-        .apply_transform(
-            state_revision,
-            entity_state::TransformCommand::Translate {
-                entity: mesh_entity,
-                delta: Vec3::new(0.2, 0.0, 0.0),
-            },
-        )
-        .unwrap();
+    walker.translate(mesh_entity, Vec3::new(0.2, 0.0, 0.0));
     let asset = StaticMeshColliderAsset::new(
         StaticMeshAssetId(101),
         vec![
@@ -928,20 +667,17 @@ fn collision_resident_mesh_is_one_support_authority_and_carries_without_aabb() {
             [],
         )
         .unwrap();
-    let second = service
-        .step_with_obstacles_and_mesh_instances(
-            &mut state,
+    let second = walker
+        .step_among(
+            &mut service,
             &scene,
-            character_id,
             &config,
             command(2, Vec2::ZERO),
-            CharacterStepColliders::new(
-                &[duplicate],
-                &[CharacterMeshInstance {
-                    linear_velocity: WorldVec::new(12.0, 0.0, 0.0),
-                    ..mesh
-                }],
-            ),
+            &[duplicate],
+            &[CharacterMeshInstance {
+                linear_velocity: WorldVec::new(12.0, 0.0, 0.0),
+                ..mesh
+            }],
         )
         .unwrap();
     assert_eq!(second.motion_after.support_entity, Some(mesh_entity));
@@ -953,16 +689,7 @@ fn collision_resident_mesh_is_one_support_authority_and_carries_without_aabb() {
     // instance remains admitted. It must clear the old support continuation;
     // the current mesh can then be reacquired without carrying the old pose
     // delta as if it were a platform movement.
-    let state_revision = state.revision();
-    state
-        .apply_transform(
-            state_revision,
-            entity_state::TransformCommand::Translate {
-                entity: mesh_entity,
-                delta: Vec3::new(0.2, 0.0, 0.0),
-            },
-        )
-        .unwrap();
+    walker.translate(mesh_entity, Vec3::new(0.2, 0.0, 0.0));
     let changed_asset = StaticMeshColliderAsset::new(
         StaticMeshAssetId(101),
         vec![
@@ -989,21 +716,18 @@ fn collision_resident_mesh_is_one_support_authority_and_carries_without_aabb() {
             [],
         )
         .unwrap();
-    let third = service
-        .step_with_obstacles_and_mesh_instances(
-            &mut state,
+    let third = walker
+        .step_among(
+            &mut service,
             &scene,
-            character_id,
             &config,
             command(3, Vec2::ZERO),
-            CharacterStepColliders::new(
-                &[duplicate],
-                &[CharacterMeshInstance {
-                    linear_velocity: WorldVec::ZERO,
-                    angular_velocity: WorldVec::ZERO,
-                    ..mesh
-                }],
-            ),
+            &[duplicate],
+            &[CharacterMeshInstance {
+                linear_velocity: WorldVec::ZERO,
+                angular_velocity: WorldVec::ZERO,
+                ..mesh
+            }],
         )
         .unwrap();
     assert_ne!(third.motion_after.collision_world_hash, world_hash);
@@ -1015,23 +739,17 @@ fn collision_resident_mesh_is_one_support_authority_and_carries_without_aabb() {
 #[test]
 fn static_mesh_aabb_hole_remains_passable_and_unadmitted_mesh_is_collision_only() {
     let scene = hollow_frame_scene();
-    let character_id = EntityId::new(1);
     let mesh_entity = EntityId::new(2);
-    let mut state = EntityState::from_definitions([
-        EntityDefinition::new(character_id, "character")
-            .with_transform(Vec3::new(0.0, 1.9, 0.0))
-            .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-        EntityDefinition::new(mesh_entity, "static-mesh").with_transform(Vec3::new(0.0, 1.0, 0.0)),
-    ])
-    .unwrap();
-    let receipt = CharacterControllerService::default()
-        .step_with_obstacles_and_mesh_instances(
-            &mut state,
+    let mut walker =
+        Walker::at(Vec3::new(0.0, 1.9, 0.0)).with_entity(mesh_entity, Vec3::new(0.0, 1.0, 0.0));
+    let receipt = walker
+        .step_among(
+            &mut CharacterControllerService::default(),
             &scene,
-            character_id,
             &CharacterControllerConfig::default(),
             command(1, Vec2::ZERO),
-            CharacterStepColliders::empty(),
+            &[],
+            &[],
         )
         .unwrap();
     assert!(!receipt.motion_after.grounded);
@@ -1042,75 +760,48 @@ fn static_mesh_aabb_hole_remains_passable_and_unadmitted_mesh_is_collision_only(
 #[test]
 fn platform_translation_and_rotation_carry_flags_are_independent() {
     let setup = || {
-        let player = EntityId::new(1);
         let platform = EntityId::new(2);
-        let state = EntityState::from_definitions([
-            EntityDefinition::new(player, "player")
-                .with_transform(Vec3::new(0.5, 1.9, 0.0))
-                .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-            EntityDefinition::new(platform, "platform")
-                .with_transform(Vec3::new(0.0, 0.75, 0.0))
-                .with_bounds(Vec3::new(-1.0, -0.25, -1.0), Vec3::new(1.0, 0.25, 1.0))
-                .with_collision(true, false),
-        ])
-        .unwrap();
-        (player, platform, state)
+        let walker = Walker::at(Vec3::new(0.5, 1.9, 0.0)).with_box(
+            platform,
+            Vec3::new(0.0, 0.75, 0.0),
+            Vec3::new(-1.0, -0.25, -1.0),
+            Vec3::new(1.0, 0.25, 1.0),
+        );
+        (platform, walker)
     };
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
 
-    let (player, platform, mut state) = setup();
+    let (platform, mut walker) = setup();
     let mut service = CharacterControllerService::default();
     let mut config = CharacterControllerConfig::default();
     config.platform.carry_translation = false;
     config.platform.carry_rotation = true;
-    service
-        .step(&mut state, &scene, player, &config, command(1, Vec2::ZERO))
+    walker
+        .step(&mut service, &scene, &config, command(1, Vec2::ZERO))
         .unwrap();
-    let revision = state.revision();
-    state
-        .apply_transform(
-            revision,
-            entity_state::TransformCommand::Translate {
-                entity: platform,
-                delta: Vec3::new(0.2, 0.0, 0.0),
-            },
-        )
-        .unwrap();
-    let receipt = service
-        .step(&mut state, &scene, player, &config, command(2, Vec2::ZERO))
+    walker.translate(platform, Vec3::new(0.2, 0.0, 0.0));
+    let receipt = walker
+        .step(&mut service, &scene, &config, command(2, Vec2::ZERO))
         .unwrap();
     assert!(receipt.platform.unwrap().carried_displacement.length() < 1.0e-5);
 
-    let (player, platform, mut state) = setup();
+    let (platform, mut walker) = setup();
     let mut service = CharacterControllerService::default();
     let mut config = CharacterControllerConfig::default();
     config.platform.carry_translation = false;
     config.platform.carry_rotation = true;
-    service
-        .step(&mut state, &scene, player, &config, command(1, Vec2::ZERO))
+    walker
+        .step(&mut service, &scene, &config, command(1, Vec2::ZERO))
         .unwrap();
-    let before = state.world_transform(platform).unwrap();
     let half = std::f32::consts::FRAC_PI_4;
-    let revision = state.revision();
-    state
-        .apply_transform(
-            revision,
-            entity_state::TransformCommand::Set {
-                entity: platform,
-                transform: EntityTransform {
-                    rotation: Quat {
-                        x: 0.0,
-                        y: half.sin(),
-                        z: 0.0,
-                        w: half.cos(),
-                    },
-                    ..before
-                },
-            },
-        )
-        .unwrap();
-    let receipt = service
-        .step(&mut state, &scene, player, &config, command(2, Vec2::ZERO))
+    walker.pose(platform).rotation = Quat {
+        x: 0.0,
+        y: half.sin(),
+        z: 0.0,
+        w: half.cos(),
+    };
+    let receipt = walker
+        .step(&mut service, &scene, &config, command(2, Vec2::ZERO))
         .unwrap();
     assert!(receipt.platform.unwrap().carried_displacement.length() > 0.4);
 }
@@ -1118,17 +809,15 @@ fn platform_translation_and_rotation_carry_flags_are_independent() {
 #[test]
 fn external_impulse_remains_separate_from_controlled_velocity() {
     let scene = floor_scene();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
-    service
-        .step(&mut state, &scene, entity, &config, command(1, Vec2::ZERO))
+    walker
+        .step(&mut service, &scene, &config, command(1, Vec2::ZERO))
         .unwrap();
     let mut impulse = command(2, Vec2::new(0.0, 1.0));
     impulse.external_impulse = Vec3::new(2.0, 0.0, 0.0);
-    let receipt = service
-        .step(&mut state, &scene, entity, &config, impulse)
-        .unwrap();
+    let receipt = walker.step(&mut service, &scene, &config, impulse).unwrap();
     assert!(receipt.motion_after.external_velocity.x > 1.9);
     assert!(receipt.motion_after.controlled_velocity.z < 0.0);
     assert!(receipt.displacement.x > 0.0);
@@ -1139,19 +828,17 @@ fn ceiling_stops_upward_velocity_without_bounce() {
     let mut voxels = floor_scene().solid_voxels().to_vec();
     voxels.push([0, 3, 0]);
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, voxels).unwrap();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
-    service
-        .step(&mut state, &scene, entity, &config, command(1, Vec2::ZERO))
+    walker
+        .step(&mut service, &scene, &config, command(1, Vec2::ZERO))
         .unwrap();
     let mut hit = None;
     for sequence in 2..=90 {
         let mut input = command(sequence, Vec2::ZERO);
         input.jump_pressed = sequence == 2;
-        let receipt = service
-            .step(&mut state, &scene, entity, &config, input)
-            .unwrap();
+        let receipt = walker.step(&mut service, &scene, &config, input).unwrap();
         if receipt.blocks.contains(&CharacterBlockKind::Ceiling) {
             hit = Some(receipt);
             break;
@@ -1159,39 +846,35 @@ fn ceiling_stops_upward_velocity_without_bounce() {
     }
     let receipt = hit.expect("jump should reach the low ceiling");
     assert!(receipt.motion_after.controlled_velocity.y <= 0.0);
-    assert!(receipt.transform_after.translation.y <= 2.1 + 1.0e-4);
+    assert!(receipt.position_after.y <= 2.1 + 1.0e-4);
 }
 
 #[test]
-fn unresolved_deep_overlap_rejects_without_partial_publication() {
+fn unresolved_deep_overlap_is_refused() {
     let scene = floor_scene();
-    let entity = EntityId::new(1);
     let blocker = EntityId::new(2);
-    let mut state = EntityState::from_definitions([
-        EntityDefinition::new(entity, "character")
-            .with_transform(Vec3::new(0.0, 1.9, 0.0))
-            .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-        EntityDefinition::new(blocker, "blocker")
-            .with_transform(Vec3::new(0.0, 1.9, 0.0))
-            .with_bounds(Vec3::new(-2.0, -2.0, -2.0), Vec3::new(2.0, 2.0, 2.0))
-            .with_collision(true, false),
-    ])
-    .unwrap();
-    let before_revision = state.revision();
-    let before_transform = *state.transform(entity).unwrap();
+    let mut walker = Walker::at(Vec3::new(0.0, 1.9, 0.0)).with_box(
+        blocker,
+        Vec3::new(0.0, 1.9, 0.0),
+        Vec3::new(-2.0, -2.0, -2.0),
+        Vec3::new(2.0, 2.0, 2.0),
+    );
     let mut config = CharacterControllerConfig::default();
     config.recovery.maximum_distance = 0.05;
     config.recovery.maximum_speed = 1.0;
     config.solver.maximum_recovery_passes = 1;
-    let error = CharacterControllerService::default()
-        .step(&mut state, &scene, entity, &config, command(1, Vec2::ZERO))
+    let error = walker
+        .step(
+            &mut CharacterControllerService::default(),
+            &scene,
+            &config,
+            command(1, Vec2::ZERO),
+        )
         .unwrap_err();
     assert!(matches!(
         error,
         CharacterControllerError::UnresolvedPenetration { .. }
     ));
-    assert_eq!(state.revision(), before_revision);
-    assert_eq!(state.transform(entity), Some(&before_transform));
 }
 
 #[test]
@@ -1203,7 +886,7 @@ fn generated_commands_remain_finite_and_within_solver_bounds() {
         }
     }
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, voxels).unwrap();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
     let mut seed = 0x9e37_79b9u32;
@@ -1212,16 +895,15 @@ fn generated_commands_remain_finite_and_within_solver_bounds() {
         let x = ((seed & 0xffff) as f32 / 32767.5) - 1.0;
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let y = ((seed & 0xffff) as f32 / 32767.5) - 1.0;
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(x, y)),
             )
             .unwrap();
-        let p = receipt.transform_after.translation;
+        let p = receipt.position_after;
         let v = receipt.motion_after.controlled_velocity + receipt.motion_after.external_velocity;
         assert!([p.x, p.y, p.z, v.x, v.y, v.z]
             .into_iter()
@@ -1239,16 +921,15 @@ fn generated_commands_remain_finite_and_within_solver_bounds() {
 fn standable_ramp_climbs_while_over_limit_ramp_blocks_and_slides() {
     let run = |scene: VoxelCollisionScene, mut config: CharacterControllerConfig| {
         config.surface.maximum_step_height = 0.0;
-        let (entity, mut state) = character(1.9);
+        let mut walker = character(1.9);
         let mut service = CharacterControllerService::default();
         let mut receipts = Vec::new();
         for sequence in 1..=90 {
             receipts.push(
-                service
+                walker
                     .step(
-                        &mut state,
+                        &mut service,
                         &scene,
-                        entity,
                         &config,
                         command(sequence, Vec2::new(0.0, 1.0)),
                     )
@@ -1258,9 +939,7 @@ fn standable_ramp_climbs_while_over_limit_ramp_blocks_and_slides() {
         receipts
     };
     let below = run(ramp_scene(2.0), CharacterControllerConfig::default());
-    assert!(below
-        .iter()
-        .any(|receipt| receipt.transform_after.translation.y > 2.1));
+    assert!(below.iter().any(|receipt| receipt.position_after.y > 2.1));
     assert!(below.iter().any(|receipt| receipt.ground.is_some()));
 
     let at_limit_rise = 4.0
@@ -1274,30 +953,28 @@ fn standable_ramp_climbs_while_over_limit_ramp_blocks_and_slides() {
     );
     assert!(at_limit
         .iter()
-        .any(|receipt| receipt.transform_after.translation.y > 2.1));
+        .any(|receipt| receipt.position_after.y > 2.1));
 
     let above = run(ramp_scene(7.0), CharacterControllerConfig::default());
     assert!(above
         .iter()
         .any(|receipt| receipt.blocks.contains(&CharacterBlockKind::SteepSlope)));
-    assert!(above
-        .iter()
-        .all(|receipt| receipt.transform_after.translation.y < 2.2));
+    assert!(above.iter().all(|receipt| receipt.position_after.y < 2.2));
 }
 
 #[test]
 fn live_voxel_edit_beneath_character_invalidates_support_and_continues() {
     let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, [[0, 0, 0]]).unwrap();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
-    let grounded = service
-        .step(&mut state, &scene, entity, &config, command(1, Vec2::ZERO))
+    let grounded = walker
+        .step(&mut service, &scene, &config, command(1, Vec2::ZERO))
         .unwrap();
     assert!(grounded.motion_after.grounded);
     VoxelEditService::apply(&mut scene, &[VoxelEdit::Clear { address: [0, 0, 0] }]).unwrap();
-    let falling = service
-        .step(&mut state, &scene, entity, &config, command(2, Vec2::ZERO))
+    let falling = walker
+        .step(&mut service, &scene, &config, command(2, Vec2::ZERO))
         .unwrap();
     assert!(!falling.motion_after.grounded);
     assert!(falling.motion_after.controlled_velocity.y < 0.0);
@@ -1311,17 +988,15 @@ fn live_voxel_edit_beneath_character_invalidates_support_and_continues() {
 fn fixed_step_partitions_are_repeatable_and_near_equivalent() {
     let simulate = |dt: f32, count: u64| {
         let scene = floor_scene();
-        let (entity, mut state) = character(1.9);
+        let mut walker = character(1.9);
         let config = CharacterControllerConfig::default();
         let mut service = CharacterControllerService::default();
         for sequence in 1..=count {
             let mut input = command(sequence, Vec2::new(0.0, 1.0));
             input.step_seconds = dt;
-            service
-                .step(&mut state, &scene, entity, &config, input)
-                .unwrap();
+            walker.step(&mut service, &scene, &config, input).unwrap();
         }
-        *state.transform(entity).unwrap()
+        walker.position
     };
     let sixty_a = simulate(1.0 / 60.0, 60);
     let sixty_b = simulate(1.0 / 60.0, 60);
@@ -1331,11 +1006,11 @@ fn fixed_step_partitions_are_repeatable_and_near_equivalent() {
     for (hz, count) in [(30.0, 30), (10.0, 10), (4.0, 4), (1.0, 1)] {
         let slower = simulate(1.0 / hz, count);
         assert!(
-            (sixty_a.translation.z - slower.translation.z).abs() < 0.2,
+            (sixty_a.z - slower.z).abs() < 0.2,
             "60 Hz {sixty_a:?}, {hz} Hz {slower:?}"
         );
         assert!(
-            (sixty_a.translation.y - slower.translation.y).abs() < 0.05,
+            (sixty_a.y - slower.y).abs() < 0.05,
             "60 Hz {sixty_a:?}, {hz} Hz {slower:?}"
         );
     }
@@ -1346,38 +1021,32 @@ fn a_long_step_matches_the_same_interval_in_solver_steps() {
     let scene = floor_scene();
     let config = CharacterControllerConfig::default();
     let run = |steps: &[f32]| {
-        let (entity, mut state) = character(1.9);
+        let mut walker = character(1.9);
         let mut service = CharacterControllerService::default();
         let mut receipts = Vec::new();
         for (index, seconds) in steps.iter().enumerate() {
             let mut input = command(index as u64 + 1, Vec2::new(0.3, 1.0));
             input.step_seconds = *seconds;
             input.jump_pressed = index == 0;
-            receipts.push(
-                service
-                    .step(&mut state, &scene, entity, &config, input)
-                    .unwrap(),
-            );
+            receipts.push(walker.step(&mut service, &scene, &config, input).unwrap());
         }
         receipts
     };
     let long = run(&[0.2]);
     let short = run(&[0.2 / 3.0; 3]);
     let (long, last) = (&long[0], short.last().unwrap());
-    assert!(
-        (long.transform_after.translation - last.transform_after.translation).length() < 1.0e-4
-    );
+    assert!((long.position_after - last.position_after).length() < 1.0e-4);
     assert!(
         (long.motion_after.controlled_velocity - last.motion_after.controlled_velocity).length()
             < 1.0e-4
     );
     // The receipt covers the whole command: from before its first sub-step
     // to after its last, with the work of all of them.
-    assert_eq!(long.transform_before, short[0].transform_before);
+    assert_eq!(long.position_before, short[0].position_before);
     assert_eq!(long.motion_before, short[0].motion_before);
     assert_eq!(
         long.displacement,
-        long.transform_after.translation - long.transform_before.translation
+        long.position_after - long.position_before
     );
     assert_eq!(
         long.cast_count,
@@ -1393,31 +1062,27 @@ fn one_hertz_steps_fall_land_and_jump_within_the_solver_envelope() {
     let mut service = CharacterControllerService::default();
     // Falling for a second reaches 20 m/s, so one unsplit second would ask
     // for 20 m, beyond the 10 m displacement envelope.
-    let (entity, mut state) = character(60.0);
+    let mut walker = character(60.0);
     let mut sequence = 0;
     let landed = loop {
         sequence += 1;
         let mut input = command(sequence, Vec2::ZERO);
         input.step_seconds = 1.0;
-        let receipt = service
-            .step(&mut state, &scene, entity, &config, input)
-            .unwrap();
+        let receipt = walker.step(&mut service, &scene, &config, input).unwrap();
         if receipt.motion_after.grounded || sequence == 5 {
             break receipt;
         }
     };
     assert!(landed.motion_after.grounded, "{landed:?}");
     assert_eq!(sequence, 3, "58 m takes about 2.4 s at 20 m/s²");
-    assert!((landed.transform_after.translation.y - 1.9).abs() < 0.05);
+    assert!((landed.position_after.y - 1.9).abs() < 0.05);
     // A jump over a slow step follows its arc: an unsplit half second would
     // rise at the full jump speed (7 m/s) for all of it, 3.5 m.
     let mut jump = command(sequence + 1, Vec2::ZERO);
     jump.step_seconds = 0.5;
     jump.jump_pressed = true;
-    let rising = service
-        .step(&mut state, &scene, entity, &config, jump)
-        .unwrap();
-    let rise = rising.transform_after.translation.y - 1.92;
+    let rising = walker.step(&mut service, &scene, &config, jump).unwrap();
+    let rise = rising.position_after.y - 1.92;
     assert!(!rising.motion_after.grounded);
     assert!((0.8..1.6).contains(&rise), "{rise} m");
     assert!(
@@ -1426,9 +1091,7 @@ fn one_hertz_steps_fall_land_and_jump_within_the_solver_envelope() {
     );
     let mut fall = command(sequence + 2, Vec2::ZERO);
     fall.step_seconds = 1.0;
-    let landed = service
-        .step(&mut state, &scene, entity, &config, fall)
-        .unwrap();
+    let landed = walker.step(&mut service, &scene, &config, fall).unwrap();
     assert!(landed.motion_after.grounded);
 }
 
@@ -1448,11 +1111,11 @@ fn steps_are_solved_up_to_a_second_and_under_a_millisecond_with_a_perception() {
         (1.0, true, None),
         (1.01, false, None),
     ] {
-        let (entity, mut state) = character(1.9);
+        let mut walker = character(1.9);
         let mut service = CharacterControllerService::default();
         let mut input = command(1, Vec2::ZERO);
         input.step_seconds = seconds;
-        let result = service.step(&mut state, &scene, entity, &config, input);
+        let result = walker.step(&mut service, &scene, &config, input);
         assert_eq!(result.is_ok(), admitted, "{seconds} s: {result:?}");
         match result {
             Ok(receipt) => assert_eq!(receipt.perceived.command, perceived, "{seconds} s"),
@@ -1466,9 +1129,14 @@ fn an_intent_past_one_is_clamped_and_perceived() {
     let scene = floor_scene();
     let config = CharacterControllerConfig::default();
     let solve = |intent| {
-        let (entity, mut state) = character(1.9);
-        CharacterControllerService::default()
-            .step(&mut state, &scene, entity, &config, command(1, intent))
+        let mut walker = character(1.9);
+        walker
+            .step(
+                &mut CharacterControllerService::default(),
+                &scene,
+                &config,
+                command(1, intent),
+            )
             .unwrap()
     };
     let within = solve(Vec2::new(0.0, 1.0));
@@ -1481,12 +1149,11 @@ fn an_intent_past_one_is_clamped_and_perceived() {
         command(1, Vec2::new(0.0, 1.01)).validate_against(&config),
         Err(CharacterControllerError::InvalidCommand)
     ));
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     assert!(matches!(
-        CharacterControllerService::default().step(
-            &mut state,
+        walker.step(
+            &mut CharacterControllerService::default(),
             &scene,
-            entity,
             &config,
             command(1, Vec2::new(f32::NAN, 0.0))
         ),
@@ -1497,14 +1164,19 @@ fn an_intent_past_one_is_clamped_and_perceived() {
 #[test]
 fn floor_snap_and_open_ledge_have_distinct_support_outcomes() {
     let scene = floor_scene();
-    let (entity, mut state) = character(2.05);
+    let mut walker = character(2.05);
     let config = CharacterControllerConfig::default();
-    let snapped = CharacterControllerService::default()
-        .step(&mut state, &scene, entity, &config, command(1, Vec2::ZERO))
+    let snapped = walker
+        .step(
+            &mut CharacterControllerService::default(),
+            &scene,
+            &config,
+            command(1, Vec2::ZERO),
+        )
         .unwrap();
     assert!(snapped.motion_after.grounded);
     assert!(snapped.ground.unwrap().snapped_distance > 0.1);
-    assert!(snapped.transform_after.translation.y < 1.93);
+    assert!(snapped.position_after.y < 1.93);
 
     let ledge_scene = VoxelCollisionScene::from_solid_voxels(
         1.0,
@@ -1512,15 +1184,14 @@ fn floor_snap_and_open_ledge_have_distinct_support_outcomes() {
         (-4..=4).flat_map(|x| (0..=4).map(move |z| [x, 0, z])),
     )
     .unwrap();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let mut service = CharacterControllerService::default();
     let mut airborne = None;
     for sequence in 1..=90 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &ledge_scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
@@ -1538,7 +1209,7 @@ fn floor_snap_and_open_ledge_have_distinct_support_outcomes() {
 #[test]
 fn floor_wall_lip_retains_stable_support_at_rest_and_under_pressure() {
     let scene = floor_wall_lip_scene();
-    let (entity, mut state) = character_at(Vec3::new(0.5, 1.9, 1.350_6));
+    let mut walker = Walker::at(Vec3::new(0.5, 1.9, 1.350_6));
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
 
@@ -1546,14 +1217,8 @@ fn floor_wall_lip_retains_stable_support_at_rest_and_under_pressure() {
     let mut grounded_transitions = 0;
     let mut saw_rejected_wall_with_accepted_support = false;
     for sequence in 1..=120 {
-        let receipt = service
-            .step(
-                &mut state,
-                &scene,
-                entity,
-                &config,
-                command(sequence, Vec2::ZERO),
-            )
+        let receipt = walker
+            .step(&mut service, &scene, &config, command(sequence, Vec2::ZERO))
             .unwrap();
         if previous_grounded.is_some_and(|grounded| grounded != receipt.motion_after.grounded) {
             grounded_transitions += 1;
@@ -1570,19 +1235,18 @@ fn floor_wall_lip_retains_stable_support_at_rest_and_under_pressure() {
             receipt.motion_after.grounded,
             "floor support was lost at idle sequence {sequence}: {receipt:?}"
         );
-        assert!((receipt.transform_after.translation.y - 1.9).abs() < 1.0e-4);
+        assert!((receipt.position_after.y - 1.9).abs() < 1.0e-4);
     }
     assert_eq!(grounded_transitions, 0);
     assert!(saw_rejected_wall_with_accepted_support);
 
-    let pressure_start = *state.transform(entity).unwrap();
+    let pressure_start = walker.position;
     let mut saw_wall = false;
     for sequence in 121..=240 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
@@ -1592,11 +1256,9 @@ fn floor_wall_lip_retains_stable_support_at_rest_and_under_pressure() {
             receipt.motion_after.grounded,
             "floor support was lost under wall pressure at sequence {sequence}: {receipt:?}"
         );
-        assert!(
-            (receipt.transform_after.translation.y - pressure_start.translation.y).abs() < 1.0e-4
-        );
+        assert!((receipt.position_after.y - pressure_start.y).abs() < 1.0e-4);
         assert!(receipt.motion_after.controlled_velocity.y.abs() < 1.0e-4);
-        assert!(receipt.transform_after.translation.z >= 1.349);
+        assert!(receipt.position_after.z >= 1.349);
         assert!(receipt.step.is_none_or(|step| !step.accepted));
     }
     assert!(saw_wall);
@@ -1605,7 +1267,7 @@ fn floor_wall_lip_retains_stable_support_at_rest_and_under_pressure() {
 #[test]
 fn trench_ledge_within_step_limit_climbs_to_real_upper_support() {
     let scene = craftsurvive_trench_scene();
-    let (entity, mut state) = character_at(Vec3::new(0.5, 3.875, 5.307_7));
+    let mut walker = Walker::at(Vec3::new(0.5, 3.875, 5.307_7));
     let mut config = CharacterControllerConfig::default();
     config.shape.standing_height = 1.75;
     config.shape.crouched_height = 1.0;
@@ -1625,24 +1287,23 @@ fn trench_ledge_within_step_limit_climbs_to_real_upper_support() {
     let mut maximum_y = f32::NEG_INFINITY;
     let mut accepted_steps = 0;
     for sequence in 1..=240 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
             .unwrap();
-        minimum_y = minimum_y.min(receipt.transform_after.translation.y);
-        maximum_y = maximum_y.max(receipt.transform_after.translation.y);
+        minimum_y = minimum_y.min(receipt.position_after.y);
+        maximum_y = maximum_y.max(receipt.position_after.y);
         accepted_steps += usize::from(receipt.step.is_some_and(|step| step.accepted));
     }
-    let final_transform = state.transform(entity).unwrap();
+    let final_position = walker.position;
     assert_eq!(accepted_steps, 1, "one supported climb onto the 1 m ledge");
     assert!(
-        (final_transform.translation.y - 4.89).abs() < 0.002,
-        "must settle on the real upper tread, not bounce back to the trench: {final_transform:?}"
+        (final_position.y - 4.89).abs() < 0.002,
+        "must settle on the real upper tread, not bounce back to the trench: {final_position:?}"
     );
     assert!(
         maximum_y < 5.0,
@@ -1652,8 +1313,8 @@ fn trench_ledge_within_step_limit_climbs_to_real_upper_support() {
         minimum_y >= 3.87,
         "trench pressure dropped to y={minimum_y}"
     );
-    assert!(final_transform.translation.z < 5.0);
-    assert!(state.character_motion(entity).unwrap().grounded);
+    assert!(final_position.z < 5.0);
+    assert!(walker.motion.grounded);
 }
 
 /// A built floor 0.4 m above the ground whose edge lies under a doorway's
@@ -1717,69 +1378,65 @@ fn a_low_step_under_a_lintel_lifts_only_as_far_as_the_headroom_allows() {
     let upper = WorldPos::new(0.0, 1.4, -0.8);
     assert!(character_edge_is_traversable(&scene, &config, lower, upper).unwrap());
 
-    let (entity, mut state) = character_at(Vec3::new(0.0, 1.89, 1.0));
+    let mut walker = Walker::at(Vec3::new(0.0, 1.89, 1.0));
     let mut service = CharacterControllerService::default();
     let mut accepted_steps = 0;
     for sequence in 1..=120 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
             .unwrap();
         accepted_steps += usize::from(receipt.step.is_some_and(|step| step.accepted));
-        if receipt.transform_after.translation.z < -1.0 {
+        if receipt.position_after.z < -1.0 {
             break;
         }
     }
-    let transform = state.transform(entity).unwrap();
+    let position = walker.position;
     assert_eq!(accepted_steps, 1, "one step onto the floor");
     assert!(
-        transform.translation.z < -1.0 && (transform.translation.y - 2.29).abs() < 0.002,
-        "walked in through the doorway onto the floor: {transform:?}"
+        position.z < -1.0 && (position.y - 2.29).abs() < 0.002,
+        "walked in through the doorway onto the floor: {position:?}"
     );
 }
 
 #[test]
 fn thin_trailing_ledge_cannot_manufacture_an_upward_step() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
-    let player = EntityId::new(1);
     let floor = EntityId::new(2);
     let edge = EntityId::new(3);
-    let mut state = EntityState::from_definitions([
-        EntityDefinition::new(player, "player")
-            .with_transform(Vec3::new(0.0, 1.9, 0.6))
-            .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-        EntityDefinition::new(floor, "floor")
-            .with_transform(Vec3::new(0.0, 0.5, 0.0))
-            .with_bounds(Vec3::new(-4.0, -0.5, -4.0), Vec3::new(4.0, 0.5, 4.0))
-            .with_collision(true, false),
+    let mut walker = Walker::at(Vec3::new(0.0, 1.9, 0.6))
+        .with_box(
+            floor,
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::new(-4.0, -0.5, -4.0),
+            Vec3::new(4.0, 0.5, 4.0),
+        )
         // A 4 cm-deep raised strip has a vertical riser but no tread at the
         // raised endpoint. The broad capsule can brush its trailing top edge
         // while the central and leading footprint remain over the lower floor.
-        EntityDefinition::new(edge, "thin-raised-edge")
-            .with_transform(Vec3::new(0.0, 1.5, 0.0))
-            .with_bounds(Vec3::new(-2.0, -0.5, -0.02), Vec3::new(2.0, 0.5, 0.02))
-            .with_collision(true, false),
-    ])
-    .unwrap();
+        .with_box(
+            edge,
+            Vec3::new(0.0, 1.5, 0.0),
+            Vec3::new(-2.0, -0.5, -0.02),
+            Vec3::new(2.0, 0.5, 0.02),
+        );
     let mut config = CharacterControllerConfig::default();
     config.surface.maximum_step_height = 1.05;
     let mut service = CharacterControllerService::default();
-    service
-        .step(&mut state, &scene, player, &config, command(1, Vec2::ZERO))
+    walker
+        .step(&mut service, &scene, &config, command(1, Vec2::ZERO))
         .unwrap();
 
     let mut attempted = false;
     for sequence in 2..=120 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                player,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
@@ -1790,7 +1447,7 @@ fn thin_trailing_ledge_cannot_manufacture_an_upward_step() {
             "an unsupported trailing edge must not authorize an up-step: {receipt:?}"
         );
         assert!(
-            receipt.transform_after.translation.y <= 1.901,
+            receipt.position_after.y <= 1.901,
             "the raised edge must not manufacture height: {receipt:?}"
         );
     }
@@ -1803,7 +1460,7 @@ fn thin_trailing_ledge_cannot_manufacture_an_upward_step() {
 #[test]
 fn character_can_retreat_from_rejected_trench_step() {
     let scene = craftsurvive_trench_scene();
-    let (entity, mut state) = character_at(Vec3::new(0.5, 3.875, 5.307_7));
+    let mut walker = Walker::at(Vec3::new(0.5, 3.875, 5.307_7));
     let mut config = CharacterControllerConfig::default();
     config.shape.standing_height = 1.75;
     config.shape.crouched_height = 1.0;
@@ -1820,31 +1477,29 @@ fn character_can_retreat_from_rejected_trench_step() {
 
     let mut service = CharacterControllerService::default();
     for sequence in 1..=120 {
-        service
+        walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
             .unwrap();
     }
-    let pressed = state.transform(entity).unwrap().translation;
+    let pressed = walker.position;
     let mut first_retreat = None;
     for sequence in 121..=180 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.0, -1.0)),
             )
             .unwrap();
         first_retreat.get_or_insert((receipt.displacement, receipt.step));
     }
-    let retreated = state.transform(entity).unwrap().translation;
+    let retreated = walker.position;
     assert!(
         retreated.z > pressed.z + 0.25,
         "character remained trapped at the trench lip: pressed={pressed:?}, retreated={retreated:?}"
@@ -1859,16 +1514,14 @@ fn character_can_retreat_from_rejected_trench_step() {
 #[test]
 fn buffered_jump_fires_after_landing_and_coyote_jump_fires_once() {
     let scene = floor_scene();
-    let (entity, mut state) = character(2.25);
+    let mut walker = character(2.25);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
     let mut jumped = false;
     for sequence in 1..=60 {
         let mut input = command(sequence, Vec2::ZERO);
         input.jump_pressed = sequence == 1;
-        let receipt = service
-            .step(&mut state, &scene, entity, &config, input)
-            .unwrap();
+        let receipt = walker.step(&mut service, &scene, &config, input).unwrap();
         if receipt.motion_after.controlled_velocity.y > 1.0 {
             jumped = true;
             assert_eq!(receipt.motion_after.jump_buffer_remaining, 0.0);
@@ -1883,16 +1536,15 @@ fn buffered_jump_fires_after_landing_and_coyote_jump_fires_once() {
         (-4..=4).flat_map(|x| (0..=4).map(move |z| [x, 0, z])),
     )
     .unwrap();
-    let (entity, mut state) = character(1.9);
+    let mut walker = character(1.9);
     let mut service = CharacterControllerService::default();
     let mut sequence = 0;
     loop {
         sequence += 1;
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &ledge_scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
@@ -1905,8 +1557,8 @@ fn buffered_jump_fires_after_landing_and_coyote_jump_fires_once() {
     sequence += 1;
     let mut input = command(sequence, Vec2::new(0.0, 1.0));
     input.jump_pressed = true;
-    let jumped = service
-        .step(&mut state, &ledge_scene, entity, &config, input)
+    let jumped = walker
+        .step(&mut service, &ledge_scene, &config, input)
         .unwrap();
     assert!(jumped.motion_after.controlled_velocity.y > 0.0);
     sequence += 1;
@@ -1914,8 +1566,8 @@ fn buffered_jump_fires_after_landing_and_coyote_jump_fires_once() {
         jump_held: true,
         ..command(sequence, Vec2::new(0.0, 1.0))
     };
-    let after = service
-        .step(&mut state, &ledge_scene, entity, &config, held)
+    let after = walker
+        .step(&mut service, &ledge_scene, &config, held)
         .unwrap();
     assert!(after.motion_after.controlled_velocity.y < jumped.motion_after.controlled_velocity.y);
 }
@@ -1958,18 +1610,22 @@ fn a_standing_jump_carries_only_what_air_acceleration_reaches() {
     let departure = landing - (3.0 / 5.0 + 1.0 / 24.0);
     for hz in [30.0f32, 60.0, 240.0] {
         let dt = 1.0 / hz;
-        let (entity, mut state) = character_at(Vec3::new(0.5, 1.92, 0.5));
+        let mut walker = Walker::at(Vec3::new(0.5, 1.92, 0.5));
         let mut service = CharacterControllerService::default();
-        let mut step = |state: &mut EntityState, sequence: u64, intent: Vec2, jump: bool| {
+        let mut step = |walker: &mut Walker, sequence: u64, intent: Vec2, jump: bool| {
             let input = CharacterControllerCommand {
                 planar_intent: intent,
                 jump_pressed: jump,
                 ..CharacterControllerCommand::idle(dt, sequence)
             };
-            service.step(state, &scene, entity, &config, input).unwrap()
+            walker.step(&mut service, &scene, &config, input).unwrap()
         };
-        assert!(step(&mut state, 1, Vec2::ZERO, false).motion_after.grounded);
-        assert!(!step(&mut state, 2, Vec2::ZERO, true).motion_after.grounded);
+        assert!(
+            step(&mut walker, 1, Vec2::ZERO, false)
+                .motion_after
+                .grounded
+        );
+        assert!(!step(&mut walker, 2, Vec2::ZERO, true).motion_after.grounded);
         let mut landed = None;
         for tick in 1..(3.0 * hz) as u64 {
             let ends = (tick + 1) as f32 * dt;
@@ -1978,9 +1634,9 @@ fn a_standing_jump_carries_only_what_air_acceleration_reaches() {
             } else {
                 Vec2::ZERO
             };
-            let receipt = step(&mut state, tick + 2, intent, false);
+            let receipt = step(&mut walker, tick + 2, intent, false);
             if receipt.motion_after.grounded {
-                landed = Some(receipt.transform_after.translation);
+                landed = Some(receipt.position_after);
                 break;
             }
         }
@@ -2017,18 +1673,22 @@ fn a_long_drop_moves_across_soon_enough_to_leave_the_start() {
 
     let fly = |hz: f32, departure: f64| {
         let dt = 1.0 / hz;
-        let (entity, mut state) = character_at(Vec3::new(0.5, 1.92, 0.5));
+        let mut walker = Walker::at(Vec3::new(0.5, 1.92, 0.5));
         let mut service = CharacterControllerService::default();
-        let mut step = |state: &mut EntityState, sequence: u64, intent: Vec2, jump: bool| {
+        let mut step = |walker: &mut Walker, sequence: u64, intent: Vec2, jump: bool| {
             let input = CharacterControllerCommand {
                 planar_intent: intent,
                 jump_pressed: jump,
                 ..CharacterControllerCommand::idle(dt, sequence)
             };
-            service.step(state, &scene, entity, &config, input).unwrap()
+            walker.step(&mut service, &scene, &config, input).unwrap()
         };
-        assert!(step(&mut state, 1, Vec2::ZERO, false).motion_after.grounded);
-        assert!(!step(&mut state, 2, Vec2::ZERO, true).motion_after.grounded);
+        assert!(
+            step(&mut walker, 1, Vec2::ZERO, false)
+                .motion_after
+                .grounded
+        );
+        assert!(!step(&mut walker, 2, Vec2::ZERO, true).motion_after.grounded);
         for tick in 1..(3.0 * hz) as u64 {
             let ends = f64::from((tick + 1) as f32 * dt);
             let intent = if ends > departure {
@@ -2036,9 +1696,9 @@ fn a_long_drop_moves_across_soon_enough_to_leave_the_start() {
             } else {
                 Vec2::ZERO
             };
-            let receipt = step(&mut state, tick + 2, intent, false);
+            let receipt = step(&mut walker, tick + 2, intent, false);
             if receipt.motion_after.grounded {
-                return receipt.transform_after.translation;
+                return receipt.position_after;
             }
         }
         panic!("{hz} Hz: never landed");
@@ -2066,37 +1726,34 @@ fn a_long_drop_moves_across_soon_enough_to_leave_the_start() {
 #[test]
 fn descending_step_uses_floor_snap_without_manufacturing_an_up_step() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
-    let player = EntityId::new(1);
     let upper = EntityId::new(2);
     let lower = EntityId::new(3);
-    let mut state = EntityState::from_definitions([
-        EntityDefinition::new(player, "player")
-            .with_transform(Vec3::new(0.0, 1.9, 0.5))
-            .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-        EntityDefinition::new(upper, "upper")
-            .with_transform(Vec3::new(0.0, 0.5, 0.5))
-            .with_bounds(Vec3::new(-2.0, -0.5, -0.5), Vec3::new(2.0, 0.5, 0.5))
-            .with_collision(true, false),
-        EntityDefinition::new(lower, "lower")
-            .with_transform(Vec3::new(0.0, 0.3, -0.5))
-            .with_bounds(Vec3::new(-2.0, -0.5, -0.5), Vec3::new(2.0, 0.5, 0.5))
-            .with_collision(true, false),
-    ])
-    .unwrap();
+    let mut walker = Walker::at(Vec3::new(0.0, 1.9, 0.5))
+        .with_box(
+            upper,
+            Vec3::new(0.0, 0.5, 0.5),
+            Vec3::new(-2.0, -0.5, -0.5),
+            Vec3::new(2.0, 0.5, 0.5),
+        )
+        .with_box(
+            lower,
+            Vec3::new(0.0, 0.3, -0.5),
+            Vec3::new(-2.0, -0.5, -0.5),
+            Vec3::new(2.0, 0.5, 0.5),
+        );
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
     let mut descended = None;
     for sequence in 1..=60 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                player,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
             .unwrap();
-        if receipt.transform_after.translation.y < 1.8 {
+        if receipt.position_after.y < 1.8 {
             descended = Some(receipt);
             break;
         }
@@ -2125,19 +1782,12 @@ fn representative_character_controller_performance_budget() {
     let static_scene = ramp_scene(2.0);
     let config = CharacterControllerConfig::default();
     let iterations = 5_000u64;
-    let measure = |label: &str, scene: &VoxelCollisionScene, mut state: EntityState| {
-        let entity = EntityId::new(1);
+    let measure = |label: &str, scene: &VoxelCollisionScene, mut walker: Walker| {
         let mut service = CharacterControllerService::default();
         let started = std::time::Instant::now();
         for sequence in 1..=iterations {
-            service
-                .step(
-                    &mut state,
-                    scene,
-                    entity,
-                    &config,
-                    command(sequence, Vec2::ZERO),
-                )
+            walker
+                .step(&mut service, scene, &config, command(sequence, Vec2::ZERO))
                 .unwrap();
         }
         let elapsed = started.elapsed();
@@ -2151,25 +1801,18 @@ fn representative_character_controller_performance_budget() {
             "1 ms fixed-step budget exceeded for {label}"
         );
     };
-    measure("voxel", &voxel_scene, character(1.9).1);
-    measure("static_mesh", &static_scene, character(1.9).1);
+    measure("voxel", &voxel_scene, character(1.9));
+    measure("static_mesh", &static_scene, character(1.9));
 
-    let mut definitions = vec![EntityDefinition::new(EntityId::new(1), "character")
-        .with_transform(Vec3::new(0.0, 1.9, 0.0))
-        .with_character_motion(CharacterMotionComponent::at_rest(1.9))];
-    for raw in 2..=129 {
-        definitions.push(
-            EntityDefinition::new(EntityId::new(raw), format!("obstacle-{raw}"))
-                .with_transform(Vec3::new(12.0 + raw as f32, 1.0, 0.0))
-                .with_bounds(Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, 0.5, 0.5))
-                .with_collision(true, false),
-        );
-    }
-    measure(
-        "mixed_128_active",
-        &static_scene,
-        EntityState::from_definitions(definitions).unwrap(),
-    );
+    let crowded = (2..=129).fold(character(1.9), |walker, raw| {
+        walker.with_box(
+            EntityId::new(raw),
+            Vec3::new(12.0 + raw as f32, 1.0, 0.0),
+            Vec3::splat(-0.5),
+            Vec3::splat(0.5),
+        )
+    });
+    measure("mixed_128_active", &static_scene, crowded);
 }
 
 #[test]
@@ -2197,25 +1840,19 @@ fn noncollidable_material_layer_preserves_cells_but_rays_and_characters_reach_fl
             .voxel,
         [0, 0, 0]
     );
-    let (entity, mut state) = character_at(Vec3::new(0.5, 6.0, 0.5));
+    let mut walker = Walker::at(Vec3::new(0.5, 6.0, 0.5));
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
     for tick in 1..=180 {
-        let receipt = service
-            .step(
-                &mut state,
-                &scene,
-                entity,
-                &config,
-                command(tick, Vec2::ZERO),
-            )
+        let receipt = walker
+            .step(&mut service, &scene, &config, command(tick, Vec2::ZERO))
             .unwrap();
         if tick == 180 {
             assert!(receipt.motion_after.grounded);
             assert!(
-                (receipt.transform_after.translation.y - 1.9).abs() < 0.05,
+                (receipt.position_after.y - 1.9).abs() < 0.05,
                 "character must rest on floor, not passable layer: {:?}",
-                receipt.transform_after.translation
+                receipt.position_after
             );
         }
     }
@@ -2253,21 +1890,15 @@ fn airborne_character_landing_on_steep_ramp_keeps_sliding_down() {
     config.shape.radius = 0.25;
     config.vertical.gravity = 24.0;
     let p = transform(0.0, 6.2, -0.2);
-    let (entity, mut state) = character_at(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32));
+    let mut walker = Walker::at(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32));
     let mut service = CharacterControllerService::default();
     let mut first_slope = None;
     let mut end = Vec3::ZERO;
     for sequence in 1..=180 {
-        let receipt = service
-            .step(
-                &mut state,
-                &scene,
-                entity,
-                &config,
-                command(sequence, Vec2::ZERO),
-            )
+        let receipt = walker
+            .step(&mut service, &scene, &config, command(sequence, Vec2::ZERO))
             .unwrap();
-        end = receipt.transform_after.translation;
+        end = receipt.position_after;
         if first_slope.is_none()
             && receipt
                 .contacts
@@ -2348,7 +1979,7 @@ fn a_walk_climbs_a_stair_whose_treads_tilt_toward_the_climber() {
         CharacterControllerConfig::default().recovery.normal_nudge,
         0.0,
     ] {
-        let (entity, mut state) = character(1.9);
+        let mut walker = character(1.9);
         let mut config = CharacterControllerConfig::default();
         config.shape.standing_height = 1.8;
         config.shape.radius = 0.25;
@@ -2356,22 +1987,20 @@ fn a_walk_climbs_a_stair_whose_treads_tilt_toward_the_climber() {
         config.recovery.normal_nudge = normal_nudge;
         let mut service = CharacterControllerService::default();
         for sequence in 1..=480 {
-            service
+            walker
                 .step(
-                    &mut state,
+                    &mut service,
                     &scene,
-                    entity,
                     &config,
                     command(sequence, Vec2::new(0.0, 1.0)),
                 )
                 .unwrap();
         }
-        let transform = state.transform(entity).unwrap();
+        let position = walker.position;
         assert!(
-            transform.translation.z < -4.0
-                && (f64::from(transform.translation.y) - (landing + 0.9)).abs() < 0.05,
+            position.z < -4.0 && (f64::from(position.y) - (landing + 0.9)).abs() < 0.05,
             "nudge {normal_nudge}: walked up the flight onto the landing at {landing}: \
-             {transform:?}"
+             {position:?}"
         );
     }
 }
@@ -2386,21 +2015,19 @@ fn a_thin_strip_at_riser_height_is_a_rim_not_a_tread() {
         0.0,
     ] {
         let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
-        let player = EntityId::new(1);
-        let mut state = EntityState::from_definitions([
-            EntityDefinition::new(player, "player")
-                .with_transform(Vec3::new(0.0, 1.9, 0.6))
-                .with_character_motion(CharacterMotionComponent::at_rest(1.9)),
-            EntityDefinition::new(EntityId::new(2), "floor")
-                .with_transform(Vec3::new(0.0, 0.5, 0.0))
-                .with_bounds(Vec3::new(-4.0, -0.5, -4.0), Vec3::new(4.0, 0.5, 4.0))
-                .with_collision(true, false),
-            EntityDefinition::new(EntityId::new(3), "thin-strip")
-                .with_transform(Vec3::new(0.0, 1.15, 0.0))
-                .with_bounds(Vec3::new(-2.0, -0.15, -0.03), Vec3::new(2.0, 0.15, 0.03))
-                .with_collision(true, false),
-        ])
-        .unwrap();
+        let mut walker = Walker::at(Vec3::new(0.0, 1.9, 0.6))
+            .with_box(
+                EntityId::new(2),
+                Vec3::new(0.0, 0.5, 0.0),
+                Vec3::new(-4.0, -0.5, -4.0),
+                Vec3::new(4.0, 0.5, 4.0),
+            )
+            .with_box(
+                EntityId::new(3),
+                Vec3::new(0.0, 1.15, 0.0),
+                Vec3::new(-2.0, -0.15, -0.03),
+                Vec3::new(2.0, 0.15, 0.03),
+            );
         let mut config = CharacterControllerConfig::default();
         config.shape.standing_height = 1.8;
         config.shape.radius = 0.25;
@@ -2409,19 +2036,17 @@ fn a_thin_strip_at_riser_height_is_a_rim_not_a_tread() {
         let mut service = CharacterControllerService::default();
         let mut attempted = false;
         for sequence in 1..=120 {
-            let receipt = service
+            let receipt = walker
                 .step(
-                    &mut state,
+                    &mut service,
                     &scene,
-                    player,
                     &config,
                     command(sequence, Vec2::new(0.0, 1.0)),
                 )
                 .unwrap();
             attempted |= receipt.step.is_some();
             assert!(
-                receipt.step.is_none_or(|step| !step.accepted)
-                    && receipt.transform_after.translation.y <= 1.901,
+                receipt.step.is_none_or(|step| !step.accepted) && receipt.position_after.y <= 1.901,
                 "nudge {normal_nudge}: a strip without a tread must not authorize an up-step: \
                  {receipt:?}"
             );

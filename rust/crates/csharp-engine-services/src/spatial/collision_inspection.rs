@@ -18,7 +18,7 @@ impl RuntimeSpatialBridge {
                 };
                 let radius = f64::from(config.shape.radius);
                 let half_height = (f64::from(height) * 0.5 - radius).max(0.0);
-                let center = receipt.transform_after.translation;
+                let center = receipt.position_after;
                 let center = [center.x, center.y, center.z].map(f64::from);
                 let reach = [radius, half_height + radius, radius];
                 let bounds = (

@@ -13,14 +13,12 @@ core-space.workspace = true
 core-time.workspace = true
 core-voxel.workspace = true
 svc-collision.workspace = true
-svc-rng.workspace = true
 svc-mesh.workspace = true
 svc-spatial.workspace = true
 svc-volume.workspace = true
-entity-state = { path = "../entity-state" }
 serde.workspace = true
-sha2.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
 svc-implicit.workspace = true
+svc-rng.workspace = true

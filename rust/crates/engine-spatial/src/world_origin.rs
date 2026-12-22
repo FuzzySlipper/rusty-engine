@@ -1,7 +1,7 @@
+use crate::EntityTransform;
 use core_ids::EntityId;
 use core_math::Vec3;
 use core_space::{GlobalPosition, GlobalPositionError, WorldOrigin};
-use entity_state::EntityTransform;
 
 use crate::VoxelCollisionScene;
 

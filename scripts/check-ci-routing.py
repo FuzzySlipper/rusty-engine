@@ -160,7 +160,7 @@ def main() -> None:
     require_both_events(event_paths, [".github/workflows/verify.yml"], {"verify", "docs"})
 
     event_cases = {
-        "rust/crates/entity-state/src/lib.rs": ({"verify", "pair"}, {"verify"}),
+        "rust/crates/svc-volume/src/lib.rs": ({"verify", "pair"}, {"verify"}),
         "rust/crates/csharp-engine-abi/src/lib.rs": (
             {"verify", "csharp", "pair"}, {"verify", "csharp"}
         ),

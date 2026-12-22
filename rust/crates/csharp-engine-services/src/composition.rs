@@ -7,7 +7,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use core_math::Vec3;
 use csharp_engine_abi::*;
-use entity_state::Quat;
+use engine_spatial::Quat;
 use runtime_diagnostics::{RuntimeDiagnosticsSink, RuntimeUpdateAttribution};
 
 use crate::tween::TweenTime;

@@ -2,7 +2,6 @@
 //! leans, so the capsule's sweep down meets the riser below the edge, and the
 //! step still lands on the tread above as it does on a cube ledge.
 
-use core_ids::EntityId;
 use core_math::{Vec2, Vec3};
 use engine_spatial::{
     CharacterControllerCommand, CharacterControllerConfig, CharacterControllerService,
@@ -10,7 +9,10 @@ use engine_spatial::{
     SurfaceMode, VertexPlacement, VoxelCollisionScene, VoxelDensityEdit, VoxelDensityEditService,
     VoxelDensityOperation, VoxelDensityShape,
 };
-use entity_state::{CharacterMotionComponent, EntityDefinition, EntityState};
+
+#[path = "support/walker.rs"]
+mod walker;
+use walker::Walker;
 
 const STONE: u16 = 1;
 
@@ -66,12 +68,8 @@ fn scene(mode: SurfaceMode, riser: f64) -> VoxelCollisionScene {
 /// the ledge from z = 6 for 100 steps; returns its final height and the
 /// steps it accepted.
 fn walk_at(scene: &VoxelCollisionScene) -> (f32, usize) {
-    let entity = EntityId::new(1);
     let start = Vec3::new(0.5, 1.0 + 0.875 + 0.015, 6.0);
-    let mut state = EntityState::from_definitions([EntityDefinition::new(entity, "character")
-        .with_transform(start)
-        .with_character_motion(CharacterMotionComponent::at_rest(start.y))])
-    .unwrap();
+    let mut walker = Walker::at(start);
     let mut config = CharacterControllerConfig::default();
     config.shape.standing_height = 1.75;
     config.shape.radius = 0.3;
@@ -82,11 +80,10 @@ fn walk_at(scene: &VoxelCollisionScene) -> (f32, usize) {
     let mut service = CharacterControllerService::default();
     let mut steps = 0;
     for sequence in 1..=100 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut state,
+                &mut service,
                 scene,
-                entity,
                 &config,
                 CharacterControllerCommand {
                     planar_intent: Vec2::new(0.0, 1.0),
@@ -96,7 +93,7 @@ fn walk_at(scene: &VoxelCollisionScene) -> (f32, usize) {
             .unwrap();
         steps += usize::from(receipt.step.is_some_and(|step| step.accepted));
     }
-    (state.transform(entity).unwrap().translation.y, steps)
+    (walker.position.y, steps)
 }
 
 #[test]

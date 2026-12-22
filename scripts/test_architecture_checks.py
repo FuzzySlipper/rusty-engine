@@ -73,16 +73,16 @@ class DependencyBoundaryTests(unittest.TestCase):
             [
                 "core-ids",
                 "engine-spatial",
-                "entity-state",
+                "voxel-asset",
                 "render-model",
                 "render-projection",
                 "svc-mesh",
             ],
             [
                 ("engine-spatial", "core-ids", None, "core_ids"),
-                ("engine-spatial", "entity-state", None, "entity_state"),
+                ("engine-spatial", "voxel-asset", None, "voxels"),
                 ("render-projection", "engine-spatial", None, "spatial"),
-                ("render-projection", "entity-state", None, "entities"),
+                ("render-projection", "voxel-asset", None, "voxels"),
                 ("render-projection", "render-model", None, "model"),
                 ("render-projection", "svc-mesh", None, "meshing"),
                 ("svc-mesh", "core-ids", None, "ids"),
@@ -92,13 +92,13 @@ class DependencyBoundaryTests(unittest.TestCase):
 
     def test_renamed_direct_dependency_cannot_hide_core_inversion(self) -> None:
         metadata = metadata_fixture(
-            ["core-assets", "entity-state"],
-            [("core-assets", "entity-state", None, "renamed_entity_facts")],
+            ["core-assets", "voxel-asset"],
+            [("core-assets", "voxel-asset", None, "renamed_voxel_facts")],
         )
         violations = dependency_boundary_check.find_violations(metadata)
         self.assertTrue(
             any(
-                "core-assets -> entity-state" in violation
+                "core-assets -> voxel-asset" in violation
                 and "core foundation" in violation
                 for violation in violations
             )
@@ -123,10 +123,10 @@ class DependencyBoundaryTests(unittest.TestCase):
 
     def test_host_adapter_may_execute_an_authoritative_owner_model(self) -> None:
         metadata = metadata_fixture(
-            ["content-store", "content-store-host", "entity-state"],
+            ["content-store", "content-store-host", "voxel-asset"],
             [
                 ("content-store-host", "content-store", None, "content_store"),
-                ("content-store", "entity-state", None, "entity_state"),
+                ("content-store", "voxel-asset", None, "voxels"),
             ],
         )
         self.assertEqual(dependency_boundary_check.find_violations(metadata), [])
@@ -135,14 +135,14 @@ class DependencyBoundaryTests(unittest.TestCase):
         metadata = metadata_fixture(
             [
                 "content-store",
-                "entity-state",
+                "voxel-asset",
                 "render-wgpu",
                 "render-model",
                 "render-presentation",
                 "render-projection",
             ],
             [
-                ("entity-state", "render-projection", None, "projection"),
+                ("voxel-asset", "render-projection", None, "projection"),
                 ("render-model", "render-wgpu", None, "backend"),
                 ("render-presentation", "render-projection", None, "projection"),
             ],
@@ -153,14 +153,14 @@ class DependencyBoundaryTests(unittest.TestCase):
 
     def test_dev_edges_are_ignored_but_build_edges_are_enforced(self) -> None:
         dev_metadata = metadata_fixture(
-            ["core-assets", "entity-state"],
-            [("core-assets", "entity-state", "dev", "test_facts")],
+            ["core-assets", "voxel-asset"],
+            [("core-assets", "voxel-asset", "dev", "test_facts")],
         )
         self.assertEqual(dependency_boundary_check.find_violations(dev_metadata), [])
 
         build_metadata = metadata_fixture(
-            ["core-assets", "entity-state"],
-            [("core-assets", "entity-state", "build", "generated_facts")],
+            ["core-assets", "voxel-asset"],
+            [("core-assets", "voxel-asset", "build", "generated_facts")],
         )
         self.assertNotEqual(dependency_boundary_check.find_violations(build_metadata), [])
 

@@ -1,15 +1,17 @@
-use core_ids::EntityId;
 use core_math::{Vec2, Vec3};
 use engine_spatial::{
     CharacterControllerCommand, CharacterControllerConfig, CharacterControllerService,
     StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshInstanceId,
     StaticMeshTransform, VoxelCollisionScene,
 };
-use entity_state::{CharacterMotionComponent, EntityDefinition, EntityState};
 use svc_implicit::{
     surface::{assemble, SurfaceOptions},
     Bounds, Field, GenerateOptions,
 };
+
+#[path = "support/walker.rs"]
+mod walker;
+use walker::Walker;
 
 type StaticMesh = (Vec<[f64; 3]>, Vec<[u32; 3]>);
 const BEVEL_CELL_SIZES: [f32; 3] = [0.16, 0.20, 0.26];
@@ -153,22 +155,16 @@ fn config() -> CharacterControllerConfig {
 }
 
 fn march(scene: &VoxelCollisionScene) -> Vec3 {
-    let entity = EntityId::new(1);
-    let mut state = EntityState::from_definitions([EntityDefinition::new(entity, "character")
-        .with_transform(Vec3::new(0.0, 3.875, -1.0))
-        .with_character_motion(CharacterMotionComponent::at_rest(3.875))])
-    .unwrap();
+    let mut walker = Walker::at(Vec3::new(0.0, 3.875, -1.0));
     let config = config();
     let mut service = CharacterControllerService::default();
     for sequence in 1..=480 {
         let mut command = CharacterControllerCommand::idle(1.0 / 120.0, sequence);
         command.planar_intent = Vec2::new(0.0, 1.0);
         command.heading_yaw_radians = std::f32::consts::PI;
-        service
-            .step(&mut state, scene, entity, &config, command)
-            .unwrap();
+        walker.step(&mut service, scene, &config, command).unwrap();
     }
-    state.transform(entity).unwrap().translation
+    walker.position
 }
 
 fn assert_equivalent(raw: Vec3, split: Vec3) {

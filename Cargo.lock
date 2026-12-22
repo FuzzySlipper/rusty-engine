@@ -1989,7 +1989,6 @@ dependencies = [
  "crc32fast",
  "csharp-engine-abi",
  "engine-spatial",
- "entity-state",
  "parahuman-core",
  "product-container",
  "render-host-contracts",
@@ -2848,27 +2847,14 @@ dependencies = [
  "core-space",
  "core-time",
  "core-voxel",
- "entity-state",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "svc-collision",
  "svc-implicit",
  "svc-mesh",
  "svc-rng",
  "svc-spatial",
  "svc-volume",
-]
-
-[[package]]
-name = "entity-state"
-version = "0.1.0"
-dependencies = [
- "core-assets",
- "core-ids",
- "core-math",
- "serde",
- "serde_json",
 ]
 
 [[package]]

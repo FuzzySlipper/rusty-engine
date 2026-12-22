@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use core_ids::EntityId;
 use core_math::{Vec2, Vec3};
 use engine_spatial::{
     density_stamp_box, density_voxel_center, CharacterControllerCommand, CharacterControllerConfig,
@@ -12,7 +11,10 @@ use engine_spatial::{
     VoxelDensityEdit, VoxelDensityEditService, VoxelDensityOperation, VoxelDensityRejection,
     VoxelDensityShape,
 };
-use entity_state::{CharacterMotionComponent, EntityDefinition, EntityState};
+
+#[path = "support/walker.rs"]
+mod walker;
+use walker::Walker;
 
 const STONE: u16 = 1;
 const BRICK: u16 = 2;
@@ -101,15 +103,6 @@ fn raycasts_meet_the_drawn_slope_and_name_a_solid_voxel() {
     assert_eq!(stepped.point[1].fract(), 0.0);
 }
 
-fn character_at(position: Vec3) -> (EntityId, EntityState) {
-    let entity = EntityId::new(1);
-    let state = EntityState::from_definitions([EntityDefinition::new(entity, "character")
-        .with_transform(position)
-        .with_character_motion(CharacterMotionComponent::at_rest(position.y))])
-    .unwrap();
-    (entity, state)
-}
-
 fn command(sequence: u64, intent: Vec2) -> CharacterControllerCommand {
     CharacterControllerCommand {
         planar_intent: intent,
@@ -121,7 +114,7 @@ fn command(sequence: u64, intent: Vec2) -> CharacterControllerCommand {
 fn a_character_walks_up_the_smooth_slope_on_its_surface() {
     let scene = slope_scene(dual_contoured(SurfaceMaterials::default()));
     let start_z = 20.0;
-    let (entity, mut state) = character_at(Vec3::new(
+    let mut walker = Walker::at(Vec3::new(
         8.0,
         slope_height(start_z as f64) as f32 + 1.2,
         start_z,
@@ -133,35 +126,28 @@ fn a_character_walks_up_the_smooth_slope_on_its_surface() {
     for _ in 0..60 {
         sequence += 1;
         settle = Some(
-            service
-                .step(
-                    &mut state,
-                    &scene,
-                    entity,
-                    &config,
-                    command(sequence, Vec2::ZERO),
-                )
+            walker
+                .step(&mut service, &scene, &config, command(sequence, Vec2::ZERO))
                 .unwrap(),
         );
     }
     let settled = settle.unwrap();
     assert!(settled.motion_after.grounded);
     let offset = |translation: Vec3| translation.y as f64 - slope_height(translation.z as f64);
-    let resting = offset(settled.transform_after.translation);
+    let resting = offset(settled.position_after);
     let mut last = settled;
     for _ in 0..90 {
         sequence += 1;
-        last = service
+        last = walker
             .step(
-                &mut state,
+                &mut service,
                 &scene,
-                entity,
                 &config,
                 command(sequence, Vec2::new(0.0, 1.0)),
             )
             .unwrap();
     }
-    let end = last.transform_after.translation;
+    let end = last.position_after;
     assert!(end.z < start_z - 3.0, "walked uphill to z {}", end.z);
     assert!(last.motion_after.grounded);
     assert!(

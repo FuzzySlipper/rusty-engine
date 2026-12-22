@@ -12,11 +12,10 @@ use core_ids::EntityId;
 use core_time::TickDelta;
 use csharp_engine_abi::*;
 use engine_spatial::{
-    integrate_kinematic, integrate_kinematic_with_query, CollisionMode, IntegrationResult,
-    KinematicBody, KinematicMotionSystem, KinematicShape, MotionAxis, MotionFact, MotionPhaseError,
-    PhysicsError, PhysicsStep, PhysicsWorld,
+    integrate_kinematic, integrate_kinematic_with_query, CollisionMode, EntityTransform,
+    IntegrationResult, KinematicBody, KinematicBodyView, KinematicMotionSystem, KinematicShape,
+    MotionAxis, MotionFact, MotionPhaseError, PhysicsError, PhysicsStep, PhysicsWorld,
 };
-use entity_state::{EntityTransform, KinematicBodyView};
 
 use crate::{
     composition::{borrowed_slice, native_quat, native_quat_value, native_vec3, native_vec3_value},
@@ -100,11 +99,11 @@ impl From<PhysicsError> for Refusal {
 }
 
 fn motion_error(error: MotionPhaseError) -> CsharpEngineServicesError {
-    let code = match error {
-        MotionPhaseError::InvalidDeltaSeconds { .. } => "invalid-motion-delta-seconds",
-        MotionPhaseError::EntityBatch(_) => "motion-batch-rejected",
-    };
-    CsharpEngineServicesError::new(code, format!("kinematic motion refused: {error}"))
+    let MotionPhaseError::InvalidDeltaSeconds { .. } = error;
+    CsharpEngineServicesError::new(
+        "invalid-motion-delta-seconds",
+        format!("kinematic motion refused: {error}"),
+    )
 }
 
 fn native_motion_axis(axis: MotionAxis) -> NativeKinematicMotionAxis {

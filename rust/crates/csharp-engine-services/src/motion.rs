@@ -4,9 +4,9 @@ use crate::operation_diagnostics::serve;
 use core_ids::EntityId;
 use csharp_engine_abi::*;
 use engine_spatial::{
-    EntityMotionCommand, EntityMotionOutcome, EntityMotionService, MotionSpatialEntity,
+    EntityMotionCommand, EntityMotionOutcome, EntityMotionService, EntityTransform, MotionBounds,
+    MotionSpatialEntity,
 };
-use entity_state::{BoundsComponent, EntityTransform};
 
 use crate::composition::{
     borrowed_slice, native_quat, native_quat_value, native_vec3, native_vec3_value,
@@ -28,7 +28,7 @@ fn resolve_motion(
         unsafe { borrowed_slice(request.entities, request.entities_len, "motion entity rows") }?;
     let view = rows.iter().map(native_spatial_entity).collect::<Vec<_>>();
     let resolution = EntityMotionService
-        .resolve_spatial_view(
+        .resolve(
             &view,
             EntityMotionCommand {
                 entity: EntityId::new(request.target_entity_id),
@@ -74,7 +74,7 @@ fn native_spatial_entity(row: &NativeMotionSpatialEntity) -> MotionSpatialEntity
     MotionSpatialEntity {
         entity: EntityId::new(row.entity_id),
         transform: native_transform_value(row.transform),
-        bounds: BoundsComponent {
+        bounds: MotionBounds {
             min: native_vec3_value(row.bounds_min),
             max: native_vec3_value(row.bounds_max),
         },

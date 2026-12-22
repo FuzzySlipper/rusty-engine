@@ -39,17 +39,14 @@ use engine_spatial::{
     CharacterContactFact, CharacterContactKind, CharacterControllerCommand,
     CharacterControllerConfig, CharacterControllerError, CharacterControllerReceipt,
     CharacterControllerService, CharacterEdgeOutcome, CharacterGroundFact, CharacterJumpOutcome,
-    CharacterJumpPlan, CharacterMeshInstance as SpatialCharacterMeshInstance, CharacterObstacle,
-    CharacterRequestPerception, CharacterStepColliders, CharacterStepSubject, CharacterStepWorld,
-    MaterialVoxel, ShapeContact, SpatialOcclusionCollider, SpatialOcclusionQuery,
-    SpatialOcclusionService, StaticMeshAssetId, StaticMeshBaked, StaticMeshColliderAsset,
-    StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshResidencyPlan, StaticMeshTransform,
-    SurfaceMeshOptions, SurfaceMode, TriggerCollider, TriggerGeometrySource, TriggerOverlapFact,
-    TriggerOverlapFactKind, TriggerReconcileCause, TriggerVolumeError, TriggerVolumeSystem,
-    VoxelCollisionScene, VoxelPickRay, VoxelPickService,
-};
-use entity_state::{
-    CharacterMotionComponent, CharacterStance, EntityTransform, Quat, TransformComponent,
+    CharacterJumpPlan, CharacterMeshInstance as SpatialCharacterMeshInstance, CharacterMotion,
+    CharacterObstacle, CharacterRequestPerception, CharacterStance, CharacterStepSubject,
+    CharacterSurroundings, EntityTransform, MaterialVoxel, Quat, ShapeContact,
+    SpatialOcclusionCollider, SpatialOcclusionQuery, SpatialOcclusionService, StaticMeshAssetId,
+    StaticMeshBaked, StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshInstanceId,
+    StaticMeshResidencyPlan, StaticMeshTransform, SurfaceMeshOptions, SurfaceMode, TriggerCollider,
+    TriggerGeometrySource, TriggerOverlapFact, TriggerOverlapFactKind, TriggerReconcileCause,
+    TriggerVolumeError, TriggerVolumeSystem, VoxelCollisionScene, VoxelPickRay, VoxelPickService,
 };
 use runtime_diagnostics::{
     RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
@@ -3954,11 +3951,7 @@ impl RuntimeSpatialBridge {
         let session = self.session_mut(request.session)?;
         let position = native_vec3_value(request.position);
         let motion = character_motion(request.motion)?;
-        let subject = CharacterStepSubject {
-            entity: CALL_LOCAL_CHARACTER,
-            transform: TransformComponent::from_transform(EntityTransform::at(position)),
-            motion,
-        };
+        let subject = CharacterStepSubject { position, motion };
         let (mesh_poses, mesh_instances) = character_mesh_instances(&session.scene, mesh_values)?;
         let mesh_entities = mesh_values
             .iter()
@@ -3971,27 +3964,29 @@ impl RuntimeSpatialBridge {
         let mut poses = mesh_poses;
         poses.extend(obstacle_poses);
         apply_character_support(&mut poses, request.motion, request.support);
-        let world = CharacterCallWorld { poses };
+        let surroundings = CharacterSurroundings {
+            obstacles: &obstacles,
+            mesh_instances: &mesh_instances,
+            poses: &poses,
+        };
         let (config, narrowed) = character_config_saturating(request.config);
         let receipt = session
             .controller
-            .step_subject(
-                &world,
+            .step(
                 &session.scene,
-                subject,
                 &config,
+                subject,
                 CharacterControllerCommand {
                     tether: character_tether(request.tether),
                     ..character_command(request.command)
                 },
-                CharacterStepColliders::new(&obstacles, &mesh_instances),
+                surroundings,
             )
             .map_err(|error| CsharpEngineServicesError::new(error.code(), error.to_string()))?;
         session.last_character_receipt = Some(receipt.clone());
         session.last_character_config = Some(request.config);
         session.last_character_mesh_entities = mesh_entities;
-        session.last_character_obstacles = CharacterStepColliders::new(&obstacles, &mesh_instances)
-            .effective_obstacles(&world, CALL_LOCAL_CHARACTER);
+        session.last_character_obstacles = surroundings.effective_obstacles();
         let query_stats = receipt.collision_query_stats;
         let mut native_receipt =
             native_character_receipt(&receipt, &session.last_character_mesh_entities);
@@ -4844,12 +4839,12 @@ fn retained_mesh_entity_transform(value: StaticMeshTransform) -> EntityTransform
 
 fn character_motion(
     value: NativeCharacterMotion,
-) -> Result<CharacterMotionComponent, CsharpEngineServicesError> {
+) -> Result<CharacterMotion, CsharpEngineServicesError> {
     let stance = match value.stance {
         NativeCharacterStance::Standing => CharacterStance::Standing,
         NativeCharacterStance::Crouched => CharacterStance::Crouched,
     };
-    Ok(CharacterMotionComponent {
+    Ok(CharacterMotion {
         tether_attached: value.tether_attached,
         tether_id: value.tether_id,
         tether_length: value.tether_length,
@@ -4882,37 +4877,8 @@ fn character_motion(
     })
 }
 
-/// The proposed character's identity in every call. Products allocate entity
-/// identities from 1 upward and never reach this one, so every identity a
-/// call names stays the product's. The controller only uses it to leave the
-/// character out of its own obstacles; it reaches no receipt or collision
-/// identity.
-const CALL_LOCAL_CHARACTER: EntityId = EntityId::new(u64::MAX);
-
-/// Entity poses one character proposal supplies. Box obstacles reach the
-/// controller as [`CharacterStepColliders`], so only poses are looked up here.
-struct CharacterCallWorld {
-    poses: EntityPoses,
-}
-
+/// Where each entity a character step names is.
 type EntityPoses = Vec<(EntityId, EntityTransform)>;
-
-impl CharacterStepWorld for CharacterCallWorld {
-    fn obstacles(&self, _controlled: EntityId) -> Vec<CharacterObstacle> {
-        Vec::new()
-    }
-
-    fn world_transform(&self, entity: EntityId) -> Option<EntityTransform> {
-        self.poses
-            .iter()
-            .find(|(candidate, _)| *candidate == entity)
-            .map(|(_, transform)| *transform)
-    }
-
-    fn rigid_body_linear_velocity(&self, _entity: EntityId) -> Option<Vec3> {
-        None
-    }
-}
 
 /// Add the support pose the product reports, or remove it when the product
 /// reports the support destroyed. A pose the call already has for that entity
@@ -5270,7 +5236,7 @@ fn character_command(value: NativeCharacterControllerCommand) -> CharacterContro
     }
 }
 
-fn native_character_motion(value: CharacterMotionComponent) -> NativeCharacterMotion {
+fn native_character_motion(value: CharacterMotion) -> NativeCharacterMotion {
     NativeCharacterMotion {
         tether_attached: value.tether_attached,
         tether_id: value.tether_id,
@@ -5556,16 +5522,8 @@ fn native_character_receipt(
         // call-local and not reported.
         entity: 0,
         command_sequence: receipt.command_sequence,
-        transform_before: NativeTransform {
-            translation: native_vec3(receipt.transform_before.translation),
-            rotation: native_quat(receipt.transform_before.rotation),
-            scale: native_vec3(receipt.transform_before.scale),
-        },
-        transform: NativeTransform {
-            translation: native_vec3(receipt.transform_after.translation),
-            rotation: native_quat(receipt.transform_after.rotation),
-            scale: native_vec3(receipt.transform_after.scale),
-        },
+        transform_before: native_transform_at(receipt.position_before),
+        transform: native_transform_at(receipt.position_after),
         motion: native_character_motion(receipt.motion_after),
         wish_velocity: native_vec3(receipt.wish_velocity),
         displacement: native_vec3(receipt.displacement),
@@ -5580,6 +5538,14 @@ fn native_character_receipt(
         cast_count: receipt.cast_count as u32,
         recovery_passes: receipt.recovery_passes as u32,
         recovery_distance: receipt.recovery_distance,
+    }
+}
+
+fn native_transform_at(position: Vec3) -> NativeTransform {
+    NativeTransform {
+        translation: native_vec3(position),
+        rotation: native_quat(Quat::IDENTITY),
+        scale: native_vec3(Vec3::ONE),
     }
 }
 

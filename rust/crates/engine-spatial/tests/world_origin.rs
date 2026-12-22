@@ -2,14 +2,13 @@ use core_ids::EntityId;
 use core_math::Vec3;
 use core_space::{GlobalPosition, WorldOrigin};
 use engine_spatial::{
-    KinematicTriggerDefinition, MaterialVoxel, PreparedWorldOriginRebase, SpatialCollisionHit,
-    StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshInstanceId,
-    StaticMeshTransform, TriggerCollider, TriggerReconcileCause, TriggerVolumeSystem,
-    VoxelCollisionScene, VoxelEdit, VoxelEditService, WorldOriginAffectedTransform,
-    WorldOriginEntity, WorldOriginRebaseError, WorldOriginRebaseReceipt, WorldOriginRebaseRequest,
-    WorldOriginRebaseService, WorldOriginState,
+    EntityTransform, KinematicTriggerDefinition, MaterialVoxel, PreparedWorldOriginRebase, Quat,
+    SpatialCollisionHit, StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance,
+    StaticMeshInstanceId, StaticMeshTransform, TriggerCollider, TriggerReconcileCause,
+    TriggerVolumeSystem, VoxelCollisionScene, VoxelEdit, VoxelEditService,
+    WorldOriginAffectedTransform, WorldOriginEntity, WorldOriginRebaseError,
+    WorldOriginRebaseReceipt, WorldOriginRebaseRequest, WorldOriginRebaseService, WorldOriginState,
 };
-use entity_state::{EntityTransform, Quat};
 
 const TRIGGER: EntityId = EntityId::new(3);
 const SUBJECT: EntityId = EntityId::new(4);

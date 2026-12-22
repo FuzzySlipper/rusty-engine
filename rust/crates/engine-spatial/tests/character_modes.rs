@@ -1,21 +1,13 @@
-use core_ids::EntityId;
 use core_math::{Vec2, Vec3};
 use engine_spatial::{
     CharacterControllerCommand, CharacterControllerConfig, CharacterControllerService,
     CharacterMovementMode, CharacterMovementRequest, VoxelCollisionScene,
 };
-use entity_state::{CharacterMotionComponent, EntityDefinition, EntityState};
 
-fn state(position: Vec3) -> (EntityId, EntityState) {
-    let id = EntityId::new(1);
-    (
-        id,
-        EntityState::from_definitions([EntityDefinition::new(id, "swimmer")
-            .with_transform(position)
-            .with_character_motion(CharacterMotionComponent::at_rest(position.y))])
-        .unwrap(),
-    )
-}
+#[path = "support/walker.rs"]
+mod walker;
+use walker::Walker;
+
 fn water() -> CharacterMovementRequest {
     CharacterMovementRequest {
         mode: CharacterMovementMode::Swimming,
@@ -33,24 +25,23 @@ fn water() -> CharacterMovementRequest {
 #[test]
 fn submerged_character_floats_swims_and_reports_breathing_facts() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
-    let (id, mut entities) = state(Vec3::ZERO);
+    let mut walker = Walker::at(Vec3::ZERO);
     let mut service = CharacterControllerService::default();
     for seq in 1..=120 {
         let cmd = CharacterControllerCommand {
             movement: water(),
             ..CharacterControllerCommand::idle(1.0 / 60.0, seq)
         };
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut entities,
+                &mut service,
                 &scene,
-                id,
                 &CharacterControllerConfig::default(),
                 cmd,
             )
             .unwrap();
         assert!(receipt.movement.head_submerged);
-        assert!(receipt.transform_after.translation.y.abs() < 0.001);
+        assert!(receipt.position_after.y.abs() < 0.001);
     }
     let cmd = CharacterControllerCommand {
         movement: CharacterMovementRequest {
@@ -60,11 +51,10 @@ fn submerged_character_floats_swims_and_reports_breathing_facts() {
         planar_intent: Vec2::new(1.0, 0.0),
         ..CharacterControllerCommand::idle(1.0 / 60.0, 121)
     };
-    let receipt = service
+    let receipt = walker
         .step(
-            &mut entities,
+            &mut service,
             &scene,
-            id,
             &CharacterControllerConfig::default(),
             cmd,
         )
@@ -76,12 +66,11 @@ fn submerged_character_floats_swims_and_reports_breathing_facts() {
 #[test]
 fn water_exit_returns_to_air_gravity() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
-    let (id, mut entities) = state(Vec3::new(8.0, 0.0, 0.0));
-    let r = CharacterControllerService::default()
+    let mut walker = Walker::at(Vec3::new(8.0, 0.0, 0.0));
+    let r = walker
         .step(
-            &mut entities,
+            &mut CharacterControllerService::default(),
             &scene,
-            id,
             &CharacterControllerConfig::default(),
             CharacterControllerCommand {
                 movement: water(),
@@ -97,7 +86,7 @@ fn water_exit_returns_to_air_gravity() {
 #[test]
 fn climb_rail_is_bounded_and_release_falls() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
-    let (id, mut entities) = state(Vec3::new(0.0, 1.0, 0.0));
+    let mut walker = Walker::at(Vec3::new(0.0, 1.0, 0.0));
     let mut service = CharacterControllerService::default();
     let climb = CharacterMovementRequest {
         mode: CharacterMovementMode::Climbing,
@@ -109,11 +98,10 @@ fn climb_rail_is_bounded_and_release_falls() {
         ..Default::default()
     };
     for seq in 1..=120 {
-        let r = service
+        let r = walker
             .step(
-                &mut entities,
+                &mut service,
                 &scene,
-                id,
                 &CharacterControllerConfig::default(),
                 CharacterControllerCommand {
                     movement: climb,
@@ -122,13 +110,12 @@ fn climb_rail_is_bounded_and_release_falls() {
             )
             .unwrap();
         assert!(r.movement.climb_attached);
-        assert!(r.transform_after.translation.y <= 3.001);
+        assert!(r.position_after.y <= 3.001);
     }
-    let r = service
+    let r = walker
         .step(
-            &mut entities,
+            &mut service,
             &scene,
-            id,
             &CharacterControllerConfig::default(),
             CharacterControllerCommand::idle(1.0 / 60.0, 121),
         )
@@ -148,14 +135,13 @@ fn flight_and_climbing_use_collision_sweep() {
         CharacterMovementMode::Flying,
         CharacterMovementMode::Climbing,
     ] {
-        let (id, mut entities) = state(Vec3::new(0.0, 1.0, 0.0));
+        let mut walker = Walker::at(Vec3::new(0.0, 1.0, 0.0));
         let mut service = CharacterControllerService::default();
         for seq in 1..=120 {
-            let r = service
+            let r = walker
                 .step(
-                    &mut entities,
+                    &mut service,
                     &scene,
-                    id,
                     &CharacterControllerConfig::default(),
                     CharacterControllerCommand {
                         movement: CharacterMovementRequest {
@@ -172,7 +158,7 @@ fn flight_and_climbing_use_collision_sweep() {
                     },
                 )
                 .unwrap();
-            assert!(r.transform_after.translation.y < 2.2);
+            assert!(r.position_after.y < 2.2);
         }
     }
 }
@@ -180,7 +166,7 @@ fn flight_and_climbing_use_collision_sweep() {
 #[test]
 fn buoyancy_settles_at_surface_without_floor_snap() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
-    let (id, mut entities) = state(Vec3::new(0.0, 1.0, 0.0));
+    let mut walker = Walker::at(Vec3::new(0.0, 1.0, 0.0));
     let mut service = CharacterControllerService::default();
     let movement = CharacterMovementRequest {
         acceleration: 0.0,
@@ -189,11 +175,10 @@ fn buoyancy_settles_at_surface_without_floor_snap() {
         ..water()
     };
     for sequence in 1..=900 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut entities,
+                &mut service,
                 &scene,
-                id,
                 &CharacterControllerConfig::default(),
                 CharacterControllerCommand {
                     movement,
@@ -201,9 +186,9 @@ fn buoyancy_settles_at_surface_without_floor_snap() {
                 },
             )
             .unwrap();
-        assert!(receipt.transform_after.translation.y.is_finite());
+        assert!(receipt.position_after.y.is_finite());
         if sequence > 800 {
-            assert!((receipt.transform_after.translation.y - 3.0).abs() < 0.08);
+            assert!((receipt.position_after.y - 3.0).abs() < 0.08);
             assert!(!receipt.movement.head_submerged);
             assert!(!receipt.motion_after.grounded);
         }
@@ -245,9 +230,14 @@ fn modes_validate_their_environment_and_steps_go_on_past_all_but_a_value_that_is
             ..CharacterControllerCommand::idle(1.0 / 60.0, 1)
         };
         assert!(command.validate_against(&config).is_err());
-        let (id, mut entities) = state(Vec3::ZERO);
-        let receipt = CharacterControllerService::default()
-            .step(&mut entities, &scene, id, &config, command)
+        let mut walker = Walker::at(Vec3::ZERO);
+        let receipt = walker
+            .step(
+                &mut CharacterControllerService::default(),
+                &scene,
+                &config,
+                command,
+            )
             .unwrap();
         assert_eq!(receipt.perceived.command, Some("movement"));
         assert!(receipt
@@ -263,17 +253,16 @@ fn modes_validate_their_environment_and_steps_go_on_past_all_but_a_value_that_is
         speed: f32::NAN,
         ..water()
     };
-    let (id, mut entities) = state(Vec3::ZERO);
+    let mut walker = Walker::at(Vec3::ZERO);
     assert!(matches!(
-        CharacterControllerService::default().step(
-            &mut entities,
+        walker.step(
+            &mut CharacterControllerService::default(),
             &scene,
-            id,
             &config,
             CharacterControllerCommand {
                 movement: unbounded,
                 ..CharacterControllerCommand::idle(1.0 / 60.0, 1)
-            },
+            }
         ),
         Err(engine_spatial::CharacterControllerError::InvalidCommand)
     ));
@@ -282,14 +271,13 @@ fn modes_validate_their_environment_and_steps_go_on_past_all_but_a_value_that_is
 #[test]
 fn crossing_water_boundary_activates_swimming_on_accepted_position() {
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
-    let (id, mut entities) = state(Vec3::new(-5.001, 0.0, 0.0));
+    let mut walker = Walker::at(Vec3::new(-5.001, 0.0, 0.0));
     let mut service = CharacterControllerService::default();
     let config = CharacterControllerConfig::default();
-    let entered = service
+    let entered = walker
         .step(
-            &mut entities,
+            &mut service,
             &scene,
-            id,
             &config,
             CharacterControllerCommand {
                 movement: water(),
@@ -301,11 +289,10 @@ fn crossing_water_boundary_activates_swimming_on_accepted_position() {
     assert_eq!(entered.movement.mode, CharacterMovementMode::Swimming);
     assert!(entered.movement.head_submerged);
     for seq in 2..=61 {
-        let receipt = service
+        let receipt = walker
             .step(
-                &mut entities,
+                &mut service,
                 &scene,
-                id,
                 &config,
                 CharacterControllerCommand {
                     movement: water(),
@@ -314,6 +301,6 @@ fn crossing_water_boundary_activates_swimming_on_accepted_position() {
             )
             .unwrap();
         assert_eq!(receipt.movement.mode, CharacterMovementMode::Swimming);
-        assert!(receipt.transform_after.translation.y > -1.0);
+        assert!(receipt.position_after.y > -1.0);
     }
 }
