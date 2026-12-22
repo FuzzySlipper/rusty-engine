@@ -521,7 +521,7 @@ impl Renderer {
                     continue;
                 };
                 // A mesh skinned on the GPU is posed on the CPU here.
-                let Some(cpu) = self.posed_geometry(&meta.mesh) else {
+                let Some(cpu) = self.posed_geometry(meta) else {
                     continue;
                 };
                 let world = Mat4::from_cols_slice(
@@ -591,7 +591,7 @@ impl Renderer {
                 if !state.shown || state.class.lines {
                     continue;
                 }
-                let Some(mesh) = source.mesh(&part.mesh) else {
+                let Some(mesh) = source.part_mesh(part) else {
                     continue;
                 };
                 pass.set_vertex_buffer(0, mesh.vertex_slice());

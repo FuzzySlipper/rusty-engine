@@ -54,7 +54,7 @@ pub(crate) const LAYER_WEIGHTS_SLOT: u32 = 3;
 /// data, so neither shares the second stream's slot.
 pub(crate) const PRODUCT_DATA_SLOT: u32 = 4;
 pub(crate) const WATER_BED_SLOT: u32 = 5;
-/// The previous frame's skinned vertices (`GpuMesh::previous_stream`):
+/// The previous frame's skinned vertices (`GpuMesh::bind_streams`):
 /// interleaved as the first stream, of which only the position is read.
 const PREVIOUS_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![7 => Float32x3];
 

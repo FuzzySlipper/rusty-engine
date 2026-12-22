@@ -3,8 +3,8 @@
 //! values were validated where they entered the Engine, so nothing here
 //! re-validates them.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 use glam::{Mat4, Vec3};
 use render_model::{
@@ -23,11 +23,25 @@ use crate::pipelines::VERTEX_FLOATS;
 use crate::resources::{self, ResourceSource};
 use crate::shaders::Features;
 use crate::tables::{
-    Aabb, Builtin, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshRef, NodeKind, NodeRow, Part,
-    PartClass, PartRow, SkinnedHistory, Surface, Topology,
+    Aabb, Builtin, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshField, MeshRef, NodeKind,
+    NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, StaticMeshRow, Surface,
+    Topology,
 };
 use crate::voxel::VoxelSurfaceUniform;
 use crate::Renderer;
+
+/// What the frame being applied has taken away, until its end.
+#[derive(Default)]
+struct Gone {
+    /// The entities whose drawing nodes it destroyed
+    /// (`NodeRow::succeeds_drawn`), with a static mesh instance's parts,
+    /// which the entity's next node draws while its own wait.
+    drawn: HashMap<u64, Vec<PartId>>,
+    /// The names of the meshes and materials it released. What drew one is
+    /// derived again at the end alone: a node made meanwhile in place of it
+    /// keeps its parts, which hold what they draw.
+    released: Vec<u32>,
+}
 
 /// Where a new node sits and how it draws: its local transform, visibility,
 /// layer and whether its parts cast shadows.
@@ -116,10 +130,9 @@ impl Renderer {
         if !frame.ops.is_empty() {
             self.scene_generation += 1;
         }
-        self.replaced.clear();
-        let mut released = Vec::new();
+        let mut gone = Gone::default();
         for op in &frame.ops {
-            if let Err(detail) = self.apply_op(op, resources, &mut released) {
+            if let Err(detail) = self.apply_op(op, resources, &mut gone) {
                 issues.push(ApplyIssue {
                     op: op_name(op),
                     detail,
@@ -127,16 +140,13 @@ impl Renderer {
             }
         }
         // Parts held for an entity whose node the call did not make again.
-        for (_, (parts, _)) in self.replaced.drain() {
-            for part in parts {
-                self.tables.parts.remove(part);
-            }
+        for part in gone.drawn.into_values().flatten() {
+            self.tables.parts.remove(part);
         }
-        self.rebuild_users_keeping(&released);
+        self.rebuild_users(&gone.released);
         // What a waiting material waits on may stop being prepared in the
         // call: defined at once in place of a deferred one, or released.
         self.define_ready_materials();
-        self.release_unheld();
         issues
     }
 
@@ -233,14 +243,11 @@ impl Renderer {
         Ok(())
     }
 
-    /// Apply one op. What drew a material it releases is left for the end of
-    /// the call (`released`, by name): a node made meanwhile in place of one
-    /// that drew it keeps the parts holding it (`insert_node`).
     fn apply_op(
         &mut self,
         op: &RenderDiff,
         resources: &dyn ResourceSource,
-        released: &mut Vec<u32>,
+        gone: &mut Gone,
     ) -> Result<(), String> {
         match op {
             RenderDiff::DefineTexture { texture } => self.define_texture(texture, resources)?,
@@ -260,18 +267,24 @@ impl Renderer {
             }
             RenderDiff::ReleaseMaterial { id } => {
                 // What drew it draws the lit fallback.
-                released.extend(self.forget_impostors(id));
-                released.extend(
+                gone.released.extend(self.forget_impostors(id));
+                gone.released.extend(
                     (self.tables.names.get(id)).filter(|id| self.tables.materials.remove(*id)),
                 );
             }
-            RenderDiff::DefineStaticMesh { asset } => {
-                self.releasing
-                    .retain(|put_off| *put_off != Release::StaticMesh(asset.asset.clone()));
-                self.define_static_mesh(asset, resources)?
-            }
+            RenderDiff::DefineStaticMesh { asset } => self.define_static_mesh(asset, resources)?,
             RenderDiff::ReleaseStaticMesh { asset } => {
-                self.put_off_release(Release::StaticMesh(asset.clone()))
+                self.preparation.forget(asset);
+                gone.released.extend(self.forget_impostors(asset));
+                if let Some(id) = self.tables.names.get(asset) {
+                    if self.tables.static_meshes.remove(id).is_some() {
+                        self.static_pool.forget(&MeshRef::Static(id));
+                        self.static_pool_released = true;
+                        // Parts still drawing it leave the pool.
+                        self.tables.parts.regrouped = true;
+                    }
+                    gone.released.push(id);
+                }
             }
             RenderDiff::DefineSpriteAtlas { atlas } => {
                 let id = self.tables.names.id(&atlas.id);
@@ -312,6 +325,7 @@ impl Renderer {
                     },
                 };
                 self.insert_node(
+                    gone,
                     *handle,
                     *parent,
                     NodePlacement {
@@ -330,6 +344,7 @@ impl Renderer {
                 instance,
             } => {
                 self.insert_node(
+                    gone,
                     *handle,
                     *parent,
                     NodePlacement {
@@ -357,6 +372,7 @@ impl Renderer {
             } => {
                 let started = crate::Instant::now();
                 self.insert_node(
+                    gone,
                     *handle,
                     *parent,
                     NodePlacement {
@@ -387,6 +403,7 @@ impl Renderer {
                 instance,
             } => {
                 self.insert_node(
+                    gone,
                     *handle,
                     *parent,
                     NodePlacement {
@@ -423,6 +440,7 @@ impl Renderer {
                     batch: None,
                 };
                 self.insert_node(
+                    gone,
                     *handle,
                     *parent,
                     NodePlacement {
@@ -460,6 +478,7 @@ impl Renderer {
                     batch: Some(self.sprite_batch_rows(batch)),
                 };
                 self.insert_node(
+                    gone,
                     *handle,
                     *parent,
                     NodePlacement {
@@ -487,6 +506,7 @@ impl Renderer {
                     })
                     .collect();
                 self.insert_node(
+                    gone,
                     *handle,
                     *parent,
                     NodePlacement {
@@ -508,6 +528,7 @@ impl Renderer {
                 light,
             } => {
                 self.insert_node(
+                    gone,
                     *handle,
                     *parent,
                     NodePlacement {
@@ -582,7 +603,7 @@ impl Renderer {
                     );
                 }
             }
-            RenderDiff::Destroy { handle } => self.destroy_node(*handle),
+            RenderDiff::Destroy { handle } => self.destroy_node(*handle, gone),
             RenderDiff::SetMorphFocus { handle, focus } => {
                 let node = self.node_mut(*handle)?;
                 node.morph_focus = *focus;
@@ -639,7 +660,7 @@ impl Renderer {
                     &format!("payload {}", handle.raw()),
                 )?;
                 mesh.vertex_occlusion = vertex_occlusion;
-                mesh.distance_field = payload
+                let distance_field = payload
                     .distance_field
                     .as_ref()
                     .map(|field| self.mesh_field(field));
@@ -649,15 +670,17 @@ impl Renderer {
                 );
                 let previous = self.tables.payload_meshes.remove(handle);
                 if deformed {
-                    mesh.skinned = self.deformed_history(*handle, &mesh, previous.as_ref());
+                    let drawn = previous.as_ref().map(|row| &*row.mesh);
+                    self.deformed_history(*handle, &mut mesh, drawn);
                 }
-                if let Some(slot) = previous
-                    .and_then(|previous| previous.distance_field)
-                    .and_then(|field| field.slot)
-                {
-                    self.distance_fields.release(slot);
-                }
-                self.tables.payload_meshes.insert(*handle, mesh);
+                self.retire_payload(previous);
+                self.tables.payload_meshes.insert(
+                    *handle,
+                    PayloadRow {
+                        mesh: Arc::new(mesh),
+                        distance_field,
+                    },
+                );
                 let first = match &mut self.node_mut(*handle)?.kind {
                     NodeKind::Primitive { has_payload, .. } => {
                         !std::mem::replace(has_payload, true)
@@ -677,20 +700,7 @@ impl Renderer {
                 // its predecessor's previous model, so a deformed mesh that
                 // also moves keeps that motion.
                 let before = self.node_parts(*handle);
-                // A node drawing the parts of the node it was made in place
-                // of while its own wait (`insert_node`) keeps them: they
-                // draw that node's mesh, not this one.
-                let meta = &self.tables.parts.meta;
-                let carried = self.holding.contains(handle) && before.iter().all(|part| {
-                    !matches!(
-                        meta.get(*part as usize),
-                        Some(Some(Part { mesh: MeshRef::Payload(owner), .. })) if owner == handle
-                    )
-                });
-                match carried {
-                    true => self.rebuild_parts_keeping(*handle),
-                    false => self.rebuild_parts(*handle),
-                }
+                self.rebuild_parts(*handle);
                 self.temporal.carry(&before, &self.node_parts(*handle));
             }
             RenderDiff::ReplaceMeshDistanceField { handle, field } => {
@@ -698,15 +708,13 @@ impl Renderer {
                     return Err(format!("node {} has no payload mesh", handle.raw()));
                 }
                 let replacement = field.as_ref().map(|field| self.mesh_field(field));
-                let mesh = self
+                let row = self
                     .tables
                     .payload_meshes
                     .get_mut(handle)
                     .expect("checked above");
-                if let Some(slot) = mesh.distance_field.take().and_then(|field| field.slot) {
-                    self.distance_fields.release(slot);
-                }
-                mesh.distance_field = replacement;
+                let released = std::mem::replace(&mut row.distance_field, replacement);
+                self.release_field(released);
             }
             RenderDiff::SetMaterialInstanceParameters {
                 handle,
@@ -730,10 +738,9 @@ impl Renderer {
                         None => table.remove(slot),
                     };
                 }
-                // A node keeping the parts that drew while its own wait
-                // (`insert_node`) keeps them: they draw as before, and the
+                // Parts kept while the node's own wait draw as before; the
                 // new ones take the parameters once in.
-                self.rebuild_parts_keeping(*handle);
+                self.rebuild_parts(*handle);
             }
             RenderDiff::UpdateSprite {
                 handle,
@@ -830,6 +837,7 @@ impl Renderer {
 
     fn insert_node(
         &mut self,
+        gone: &mut Gone,
         handle: RenderHandle,
         parent: Option<RenderHandle>,
         placement: NodePlacement,
@@ -842,9 +850,8 @@ impl Renderer {
             shadow_casting,
             entity,
         } = placement;
-        let mesh_instance = matches!(kind, NodeKind::StaticMesh { .. });
         if self.tables.nodes.contains_key(&handle) {
-            self.destroy_node(handle);
+            self.destroy_node(handle, gone);
         }
         if let NodeKind::Primitive {
             geometry: Geometry::Line { a, b },
@@ -861,7 +868,11 @@ impl Renderer {
                 vec![(0, 0, 2)],
                 BTreeMap::new(),
             ) {
-                self.tables.payload_meshes.insert(handle, mesh);
+                let row = PayloadRow {
+                    mesh: Arc::new(mesh),
+                    distance_field: None,
+                };
+                self.tables.payload_meshes.insert(handle, row);
             }
         }
         if let Some(parent) = parent.and_then(|parent| self.tables.nodes.get_mut(&parent)) {
@@ -875,6 +886,15 @@ impl Renderer {
         let world_layer = parent
             .and_then(|parent| self.tables.nodes.get(&parent))
             .map_or(layer, |parent| parent.world_layer);
+        // In place of a static mesh instance drawing for the same entity, one
+        // keeps that node's parts while its own wait, as one whose material
+        // changed in place does (`rebuild_parts`).
+        let mut drawn = entity.and_then(|entity| gone.drawn.get_mut(&entity));
+        let succeeds_drawn = drawn.is_some();
+        let parts = (drawn.as_mut())
+            .filter(|_| matches!(kind, NodeKind::StaticMesh { .. }))
+            .map(|parts| std::mem::take(*parts))
+            .unwrap_or_default();
         self.tables.nodes.insert(
             handle,
             NodeRow {
@@ -890,35 +910,19 @@ impl Renderer {
                 world_layer,
                 shadow_casting,
                 entity,
-                succeeds_drawn: entity.is_some_and(|entity| self.replaced.contains_key(&entity)),
+                succeeds_drawn,
                 kind,
-                parts: Vec::new(),
+                parts,
                 names: Vec::new(),
                 morph_focus: None,
             },
         );
         self.tables.dirty_nodes.insert(handle);
-        // In place of a static mesh instance drawing for the same entity, it
-        // keeps that node's parts while its own wait, as one whose material
-        // changed in place does (`rebuild_node`).
-        let held = entity
-            .filter(|_| mesh_instance)
-            .and_then(|entity| self.replaced.get_mut(&entity))
-            .map(std::mem::take);
-        match held {
-            Some((parts, names)) if !parts.is_empty() => {
-                if let Some(node) = self.tables.nodes.get_mut(&handle) {
-                    node.parts = parts;
-                    node.names = names;
-                }
-                self.rebuild_parts_keeping(handle);
-            }
-            _ => self.rebuild_parts(handle),
-        }
+        self.rebuild_parts(handle);
     }
 
     /// Destroy a node and its whole subtree, as `PresentationWorld` does.
-    fn destroy_node(&mut self, handle: RenderHandle) {
+    fn destroy_node(&mut self, handle: RenderHandle, gone: &mut Gone) {
         let Some(node) = self.tables.nodes.remove(&handle) else {
             return;
         };
@@ -930,9 +934,6 @@ impl Renderer {
         }
         let mut stack = vec![(handle, node)];
         let mut removed = vec![handle];
-        // Deformed static mesh instances whose parts, drawing their own
-        // mesh, are held.
-        let mut kept_meshes = Vec::new();
         while let Some((handle, mut node)) = stack.pop() {
             // The frame may make the entity's node again, under a new
             // handle (an appearance that cannot change in place). A static
@@ -940,16 +941,11 @@ impl Renderer {
             // them while its own wait (`insert_node`).
             if let Some(entity) = node.entity.filter(|_| !node.parts.is_empty()) {
                 let held = match node.kind {
-                    NodeKind::StaticMesh { .. } => {
-                        kept_meshes.push(handle);
-                        (std::mem::take(&mut node.parts), node.names.clone())
-                    }
-                    _ => (Vec::new(), Vec::new()),
+                    NodeKind::StaticMesh { .. } => std::mem::take(&mut node.parts),
+                    _ => Vec::new(),
                 };
-                if let Some((parts, _)) = self.replaced.insert(entity, held) {
-                    for part in parts {
-                        self.tables.parts.remove(part);
-                    }
+                for part in gone.drawn.insert(entity, held).into_iter().flatten() {
+                    self.tables.parts.remove(part);
                 }
             }
             for part in node.parts {
@@ -968,15 +964,9 @@ impl Renderer {
             }
         }
         for handle in removed {
-            self.holding.remove(&handle);
             self.remove_animated_instance(handle);
-            match kept_meshes.contains(&handle) {
-                // Its held parts draw it: released once none does.
-                true if self.tables.payload_meshes.contains_key(&handle) => {
-                    self.releasing.push(Release::Payload(handle))
-                }
-                _ => self.release(Release::Payload(handle)),
-            }
+            let payload = self.tables.payload_meshes.remove(&handle);
+            self.retire_payload(payload);
             self.tables.lights.remove(&handle);
             self.tables.sprites.remove(&handle);
             self.effects.forget_sprite_batch(handle);
@@ -987,95 +977,19 @@ impl Renderer {
         }
     }
 
-    /// A mesh released while a node draws with it waits for the
-    /// call's end, when a node made in place of one that drew may keep the
-    /// parts drawing with it (`insert_node`), and then until no node keeps
-    /// them (`release_unheld`).
-    fn put_off_release(&mut self, release: Release) {
-        let Release::StaticMesh(name) = &release else {
-            return self.release(release);
-        };
-        let drawn = self.tables.names.get(name).is_some_and(|id| {
-            self.tables
-                .users
-                .get(&id)
-                .is_some_and(|users| !users.is_empty())
-                || self.replaced.values().any(|(_, names)| names.contains(&id))
-        });
-        match drawn {
-            true => self.releasing.push(release),
-            false => self.release(release),
+    /// Give back the atlas brick of a distance field no mesh has any more.
+    fn release_field(&mut self, field: Option<MeshField>) {
+        if let Some(slot) = field.and_then(|field| field.slot) {
+            self.distance_fields.release(slot);
         }
     }
 
-    /// Release what `put_off_release` put off that no node keeping its old
-    /// parts (`holding`) names any more.
-    fn release_unheld(&mut self) {
-        if self.releasing.is_empty() {
-            return;
-        }
-        // The names the holding nodes draw with, and the deformed meshes
-        // of destroyed nodes their parts (or those still held for an
-        // entity) draw.
-        let mut held: BTreeSet<u32> = BTreeSet::new();
-        let mut meshes: BTreeSet<RenderHandle> = BTreeSet::new();
-        let meta = &self.tables.parts.meta;
-        let mut drawn = |parts: &[crate::tables::PartId]| {
-            for part in parts {
-                if let Some(Some(Part {
-                    mesh: MeshRef::Payload(owner),
-                    ..
-                })) = meta.get(*part as usize)
-                {
-                    meshes.insert(*owner);
-                }
-            }
-        };
-        for node in (self.holding.iter()).filter_map(|handle| self.tables.nodes.get(handle)) {
-            held.extend(node.names.iter().copied());
-            drawn(&node.parts);
-        }
-        for (parts, _) in self.replaced.values() {
-            drawn(parts);
-        }
-        let names = &self.tables.names;
-        let (waiting, now): (Vec<_>, Vec<_>) = std::mem::take(&mut self.releasing)
-            .into_iter()
-            .partition(|release| match release {
-                Release::StaticMesh(name) => names.get(name).is_some_and(|id| held.contains(&id)),
-                Release::Payload(owner) => meshes.contains(owner),
-            });
-        self.releasing = waiting;
-        for release in now {
-            self.release(release);
-        }
-    }
-
-    fn release(&mut self, release: Release) {
-        match release {
-            // Not if a node was made again under its handle meanwhile.
-            Release::Payload(owner) if !self.tables.nodes.contains_key(&owner) => {
-                if let Some(mesh) = self.tables.payload_meshes.remove(&owner) {
-                    if let Some(slot) = mesh.distance_field.and_then(|field| field.slot) {
-                        self.distance_fields.release(slot);
-                    }
-                }
-            }
-            Release::Payload(_) => {}
-            Release::StaticMesh(asset) => {
-                self.preparation.forget(&asset);
-                let mut released = self.forget_impostors(&asset);
-                if let Some(id) = self.tables.names.get(&asset) {
-                    self.tables.static_meshes.remove(id);
-                    self.static_pool.forget(&MeshRef::Static(id));
-                    if let Some(place) = self.static_pool_places.get_mut(id as usize) {
-                        *place = None;
-                    }
-                    self.static_pool_released = true;
-                    released.push(id);
-                }
-                self.rebuild_users(&released);
-            }
+    /// A node's own mesh went from its table: parts kept meanwhile draw it
+    /// at rest.
+    fn retire_payload(&mut self, row: Option<PayloadRow>) {
+        if let Some(row) = row {
+            *row.mesh.deformed_from() = None;
+            self.release_field(row.distance_field);
         }
     }
 
@@ -1084,17 +998,6 @@ impl Renderer {
     /// the assets and materials the node names, defined or not, become its
     /// entries in `Tables::users`, so their changes re-derive it.
     pub(crate) fn rebuild_parts(&mut self, handle: RenderHandle) {
-        self.rebuild_node(handle, false);
-    }
-
-    /// Re-derive a node after a change to what it draws with alone, its
-    /// meshes as they were: a node that draws keeps its parts while what
-    /// it changes to waits (below).
-    pub(crate) fn rebuild_parts_keeping(&mut self, handle: RenderHandle) {
-        self.rebuild_node(handle, true);
-    }
-
-    fn rebuild_node(&mut self, handle: RenderHandle, keep: bool) {
         let animated = self
             .tables
             .nodes
@@ -1141,17 +1044,14 @@ impl Renderer {
         // draws with (below), and so does one made in place of one that
         // drew.
         let drew = !node.parts.is_empty() || node.succeeds_drawn;
-        // A primitive or a mesh instance whose material changed in place
-        // (`place_material`) and whose new parts wait (below), for a
-        // product shader variant of their own, goes on drawing with what it
-        // had until that is in, then swaps: its meshes are the same, so its
-        // parts still draw as they did, the material as it was. A scatter
-        // patch gives its copies' rows back first, for its new parts.
-        let keeping = keep
-            && matches!(
-                node.kind,
-                NodeKind::Primitive { .. } | NodeKind::StaticMesh { .. }
-            );
+        // A primitive or a mesh instance whose new parts wait (below) goes
+        // on drawing with the parts it had, then swaps: they hold the mesh
+        // and material they drew. A scatter patch gives its copies' rows
+        // back first, for its new parts.
+        let keeping = matches!(
+            node.kind,
+            NodeKind::Primitive { .. } | NodeKind::StaticMesh { .. }
+        );
         let mut kept = std::mem::take(&mut node.parts);
         if !keeping {
             for part in kept.drain(..) {
@@ -1187,6 +1087,7 @@ impl Renderer {
                     (
                         Part {
                             mesh,
+                            held: None,
                             first_index,
                             index_count,
                             material: MaterialRef::Unlit,
@@ -1196,7 +1097,7 @@ impl Renderer {
                     )
                 };
                 if *has_payload {
-                    if let Some(mesh) = self.tables.payload_meshes.get(&handle) {
+                    if let Some(PayloadRow { mesh, .. }) = self.tables.payload_meshes.get(&handle) {
                         for (slot, start, count) in &mesh.groups {
                             let slot_material = format!("{PAYLOAD_SLOT_MATERIAL_PREFIX}{slot}");
                             let id = names.id(&slot_material);
@@ -1216,6 +1117,7 @@ impl Renderer {
                             parts.push((
                                 Part {
                                     mesh: MeshRef::Payload(handle),
+                                    held: Some(mesh.clone()),
                                     first_index: *start,
                                     index_count: *count,
                                     material: material_ref,
@@ -1232,7 +1134,12 @@ impl Renderer {
                     match geometry {
                         Geometry::Group => {}
                         Geometry::Line { .. } => {
-                            parts.push(unlit(MeshRef::Payload(handle), 0, 2, false))
+                            if let Some(row) = self.tables.payload_meshes.get(&handle) {
+                                let (mut line, row_of) =
+                                    unlit(MeshRef::Payload(handle), 0, 2, false);
+                                line.held = Some(row.mesh.clone());
+                                parts.push((line, row_of));
+                            }
                         }
                         Geometry::Cube => {
                             parts.push(unlit(MeshRef::Builtin(Builtin::Cube), 0, 0, wireframe))
@@ -1254,17 +1161,17 @@ impl Renderer {
                 overrides,
                 parameters,
             } => {
-                if let Some((mesh_id, mesh)) =
+                if let Some((mesh_id, StaticMeshRow { mesh, .. })) =
                     wanted(names, &self.tables.static_meshes, &mut used, asset)
                 {
                     // A replaced payload (a deformed mesh) draws its own
                     // groups with the asset's slots.
                     let replaced = self.tables.payload_meshes.get(&handle);
-                    let (mesh_ref, groups) = match replaced {
-                        Some(payload) => (MeshRef::Payload(handle), &payload.groups),
-                        None => (MeshRef::Static(mesh_id), &mesh.groups),
+                    let (mesh_ref, drawn) = match replaced {
+                        Some(payload) => (MeshRef::Payload(handle), &payload.mesh),
+                        None => (MeshRef::Static(mesh_id), mesh),
                     };
-                    for (slot, start, count) in groups {
+                    for (slot, start, count) in &drawn.groups {
                         let id = (overrides.get(slot).or_else(|| mesh.slots.get(slot)))
                             .map(|name| names.id(name));
                         used.extend(id);
@@ -1281,6 +1188,7 @@ impl Renderer {
                         parts.push((
                             Part {
                                 mesh: mesh_ref.clone(),
+                                held: Some(drawn.clone()),
                                 first_index: *start,
                                 index_count: *count,
                                 material: material_ref,
@@ -1343,6 +1251,7 @@ impl Renderer {
                     parts.push((
                         Part {
                             mesh,
+                            held: None,
                             first_index: 0,
                             index_count,
                             material,
@@ -1363,7 +1272,7 @@ impl Renderer {
                         (&lod.asset, &lod.material_overrides, lod.start, impostor)
                     }));
                 for (asset, overrides, start, impostor) in levels {
-                    let Some((mesh_id, mesh)) =
+                    let Some((mesh_id, StaticMeshRow { mesh, .. })) =
                         wanted(names, &self.tables.static_meshes, &mut used, asset)
                     else {
                         if level_starts.is_empty() {
@@ -1404,6 +1313,7 @@ impl Renderer {
                         parts.push((
                             Part {
                                 mesh: MeshRef::Builtin(Builtin::Quad),
+                                held: None,
                                 first_index: 0,
                                 index_count: 0,
                                 material: MaterialRef::Retained(id, material),
@@ -1466,6 +1376,7 @@ impl Renderer {
                         parts.push((
                             Part {
                                 mesh: MeshRef::Static(mesh_id),
+                                held: Some(mesh.clone()),
                                 first_index: *first,
                                 index_count: *count,
                                 material: material_ref,
@@ -1509,8 +1420,9 @@ impl Renderer {
             if let MeshRef::Builtin(kind) = part.mesh {
                 part.index_count = self.builtins[&kind].groups[0].2;
             }
-            let mesh = self
-                .mesh(&part.mesh)
+            let held = part.held.clone();
+            let mesh = (held.as_deref())
+                .or_else(|| self.mesh(&part.mesh))
                 .expect("each kind above binds only meshes that are defined");
             if let Some(space) = mesh.texture_space {
                 // Far from the world origin the material's period keeps the
@@ -1747,29 +1659,11 @@ impl Renderer {
                 }
             }
         }
-        // Kept while the meshes it drew with are defined: one released
-        // rebuilds it.
-        let defined = |part: &Part| match &part.mesh {
-            MeshRef::Static(asset) => self.tables.static_meshes.get(*asset).is_some(),
-            MeshRef::Payload(owner) => self.tables.payload_meshes.contains_key(owner),
-            MeshRef::Builtin(_) => true,
-            MeshRef::AnimatedRigid(..) | MeshRef::AnimatedSkinned(..) => false,
-        };
-        let held = (waits || waiting)
-            && !kept.is_empty()
-            && kept.iter().all(|&part| {
-                self.tables.parts.meta[part as usize]
-                    .as_ref()
-                    .is_none_or(defined)
-            });
+        // What drew goes on drawing while the new parts wait.
+        let held = (waits || waiting) && !kept.is_empty();
         if !held {
             for part in kept.drain(..) {
                 self.tables.parts.remove(part);
-            }
-        }
-        if let Some(node) = self.tables.nodes.get_mut(&handle) {
-            if held {
-                used.extend_from_slice(&node.names);
             }
         }
         used.sort_unstable();
@@ -1786,10 +1680,6 @@ impl Renderer {
             // Rigid GLB nodes draw at their pose under the instance.
             self.write_animated_parts(handle);
         }
-        match held {
-            true => self.holding.insert(handle),
-            false => self.holding.remove(&handle),
-        };
     }
 
     /// Re-derive the nodes naming any of `ids` (`Tables::users`): an asset
@@ -1797,14 +1687,6 @@ impl Renderer {
     pub(crate) fn rebuild_users(&mut self, ids: &[u32]) {
         for handle in self.users_of_any(ids) {
             self.rebuild_parts(handle);
-        }
-    }
-
-    /// The same, after materials they name changed in place: a node that
-    /// draws keeps its parts while what they change to waits.
-    fn rebuild_users_keeping(&mut self, ids: &[u32]) {
-        for handle in self.users_of_any(ids) {
-            self.rebuild_parts_keeping(handle);
         }
     }
 
@@ -1825,11 +1707,19 @@ impl Renderer {
             .unwrap_or_default()
     }
 
-    /// The uploaded mesh a part draws, if it is (still) defined.
+    /// The mesh a part draws: the one it holds, or a builtin or animated
+    /// one that is (still) defined.
+    pub(crate) fn part_mesh<'a>(&'a self, part: &'a Part) -> Option<&'a GpuMesh> {
+        part.held.as_deref().or_else(|| self.mesh(&part.mesh))
+    }
+
+    /// The uploaded mesh of a name, if it is defined.
     pub(crate) fn mesh(&self, mesh: &MeshRef) -> Option<&GpuMesh> {
         match mesh {
-            MeshRef::Static(asset) => self.tables.static_meshes.get(*asset),
-            MeshRef::Payload(handle) => self.tables.payload_meshes.get(handle),
+            MeshRef::Static(asset) => self.tables.static_meshes.get(*asset).map(|row| &*row.mesh),
+            MeshRef::Payload(handle) => {
+                self.tables.payload_meshes.get(handle).map(|row| &*row.mesh)
+            }
             MeshRef::Builtin(kind) => self.builtins.get(kind),
             MeshRef::AnimatedRigid(..) | MeshRef::AnimatedSkinned(..) => self.animated_mesh(mesh),
         }
@@ -1993,12 +1883,11 @@ impl Renderer {
             }
             if variants {
                 for handle in std::mem::take(&mut self.waiting_for_variants) {
-                    self.rebuild_parts_keeping(handle);
+                    self.rebuild_parts(handle);
                 }
             }
             self.preparation.taken_in();
             if !wait || !took || self.preparation.is_idle() {
-                self.release_unheld();
                 return issues;
             }
         }
@@ -2244,7 +2133,7 @@ impl Renderer {
         if defined && material_waits(&mut self.preparation, &descriptor, features) {
             self.tables.materials.wait(id, descriptor, features);
             if self.tables.materials.get(id).is_none() {
-                self.rebuild_users_keeping(&[id]);
+                self.rebuild_users(&[id]);
             }
             return error.map_or(Ok(()), Err);
         }
@@ -2280,7 +2169,7 @@ impl Renderer {
         let name = self.tables.names.name(id).to_owned();
         let mut rebuilt = self.forget_impostors(&name);
         rebuilt.push(id);
-        self.rebuild_users_keeping(&rebuilt);
+        self.rebuild_users(&rebuilt);
         error.map_or(Ok(()), Err)
     }
 
@@ -2551,7 +2440,14 @@ impl Renderer {
         mesh: GpuMesh,
     ) -> Result<(), String> {
         let id = self.tables.names.id(&asset.asset);
-        self.tables.static_meshes.insert(id, mesh);
+        let row = StaticMeshRow {
+            mesh: Arc::new(mesh),
+            pooled: None,
+        };
+        if self.tables.static_meshes.insert(id, row).is_some() {
+            // Parts still drawing the one before leave the pool.
+            self.tables.parts.regrouped = true;
+        }
         self.static_pool_pending.push(id);
         // Its instances and scatter patches draw it, including those that
         // arrived before it (scatter patches come from another service's
@@ -2596,7 +2492,7 @@ impl Renderer {
             .iter()
             .filter_map(|id| {
                 let part = self.tables.parts.meta[*id as usize].as_ref()?;
-                let morph = self.mesh(&part.mesh)?.morph.as_ref()?;
+                let morph = self.part_mesh(part)?.morph.as_ref()?;
                 Some((*id, self.morph_fade(handle, morph)))
             })
             .collect();
@@ -2915,7 +2811,6 @@ pub(crate) fn upload_vertices(
         edges: Default::default(),
         extra: None,
         texture_space: None,
-        distance_field: None,
         layer_weights: None,
         layer_palette: crate::tables::IDENTITY_PALETTE,
         billboard: false,
@@ -2924,6 +2819,7 @@ pub(crate) fn upload_vertices(
         product_data: None,
         water_bed: None,
         skinned: None,
+        deformed_from: Default::default(),
         revision: 0,
         vertices: crate::tables::VertexStream::own(vertex_buffer),
         indices: index_buffer,
@@ -3066,15 +2962,6 @@ fn material_waits(
         )
     });
     (descriptor.textures().chain(&variant)).fold(false, |waits, id| preparation.join(id) | waits)
-}
-
-/// A release of a mesh put off while kept parts draw with it
-/// (`Renderer::put_off_release`), or of a destroyed deformed static mesh
-/// instance's own mesh (`Renderer::destroy_node`).
-#[derive(Debug, PartialEq)]
-pub(crate) enum Release {
-    StaticMesh(String),
-    Payload(RenderHandle),
 }
 
 /// What a material bind group's uniform carries.
@@ -3950,11 +3837,11 @@ impl Renderer {
     fn deformed_history(
         &mut self,
         handle: RenderHandle,
-        mesh: &GpuMesh,
+        mesh: &mut GpuMesh,
         replaced: Option<&GpuMesh>,
-    ) -> Option<SkinnedHistory> {
+    ) {
         if !self.temporal.keeps_history() {
-            return None;
+            return;
         }
         let frames = self.temporal.motion_frames();
         let previous = replaced
@@ -3967,30 +3854,25 @@ impl Renderer {
                 if drawn {
                     Some(replaced.vertices.clone())
                 } else {
-                    replaced.skinned.as_ref()?.previous.clone()
+                    replaced.deformed_from().clone()
                 }
             });
         self.deformed_settling.insert(handle, frames);
-        Some(SkinnedHistory {
-            previous,
-            ..SkinnedHistory::default()
-        })
+        mesh.skinned = Some(SkinnedHistory::default());
+        mesh.deformed_from = Mutex::new(previous);
     }
 
     /// At the start of a frame with motion: a deformed shape a frame has
     /// drawn since it was written is its own previous shape again.
     pub(crate) fn settle_deformed_history(&mut self) {
         let frames = self.temporal.motion_frames();
-        let meshes = &mut self.tables.payload_meshes;
+        let meshes = &self.tables.payload_meshes;
         self.deformed_settling.retain(|handle, written| {
             if *written == frames {
                 return true;
             }
-            if let Some(history) = meshes
-                .get_mut(handle)
-                .and_then(|mesh| mesh.skinned.as_mut())
-            {
-                history.previous = None;
+            if let Some(row) = meshes.get(handle) {
+                *row.mesh.deformed_from() = None;
             }
             false
         });
@@ -3999,13 +3881,8 @@ impl Renderer {
     /// Frames no longer draw motion: no deformed shape is kept.
     pub(crate) fn forget_deformed_history(&mut self) {
         for handle in std::mem::take(&mut self.deformed_settling).into_keys() {
-            if let Some(history) = self
-                .tables
-                .payload_meshes
-                .get_mut(&handle)
-                .and_then(|mesh| mesh.skinned.as_mut())
-            {
-                history.previous = None;
+            if let Some(row) = self.tables.payload_meshes.get(&handle) {
+                *row.mesh.deformed_from() = None;
             }
         }
     }
@@ -4062,12 +3939,16 @@ mod tests {
     use std::sync::Arc;
 
     use render_model::{
-        RenderDiff, RenderFrameDiff, RenderMaterialDescriptor, TextureDescriptor,
-        TexturePayloadSource,
+        MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
+        MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth,
+        MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, RenderDiff,
+        RenderFrameDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor, RenderMetadata,
+        StaticMeshAsset, StaticMeshInstanceDescriptor, TextureDescriptor, TexturePayloadSource,
+        Transform,
     };
 
     use super::MaterialParams;
-    use crate::tables::{MaterialRef, MaterialRow};
+    use crate::tables::{GpuMesh, MaterialRef, MaterialRow};
     use crate::{encode_png, Renderer, RendererOptions, ResourceSource};
 
     /// Resource-backed PNG textures, as the runtime admits them.
@@ -4373,35 +4254,14 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert!(b > r, "blue once placed: {:?}", mean(&renderer));
     }
 
-    /// Two materials of one node defined again while a texture its third
-    /// samples is made: the node draws both as now defined at once, beside
-    /// the third as it was, and take-ins until the texture is in, or with
-    /// it, realize neither again.
-    #[test]
-    fn materials_defined_again_draw_beside_one_whose_texture_is_made() {
-        use render_model::{
-            MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
-            MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth,
-            MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance,
-            RenderHandle, RenderLayer, RenderMetadata, StaticMeshAsset,
-            StaticMeshInstanceDescriptor, Transform,
-        };
-        let (_turn, gpu) = crate::gpu::test_device::shared();
-        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
-        let mut pngs = Pngs::default();
-        let red = pngs.texture("texture/red", [255, 0, 0, 255]);
-        let green = pngs.texture("texture/green", [0, 255, 0, 255]);
-        let blue = pngs.texture("texture/blue", [0, 0, 255, 255]);
-        let mut grey = pngs.texture("texture/blue", [128, 128, 128, 255]);
-        grey.deferred = true;
-        let diff = |ops| RenderFrameDiff { ops };
-        // A card of three triangles, one a slot.
+    /// A card of three triangles, one a slot.
+    fn card() -> MeshPayloadDescriptor {
         let attribute = |name, components| MeshAttribute {
             name,
             components,
             kind: MeshAttributeKind::F32,
         };
-        let payload = MeshPayloadDescriptor {
+        MeshPayloadDescriptor {
             texture_space: None,
             distance_field: None,
             layout: MeshBufferLayout {
@@ -4442,7 +4302,59 @@ fn shade(surface: Surface) -> vec4<f32> {
             morph: None,
             product_data: None,
             water_bed: None,
-        };
+        }
+    }
+
+    /// Mesh `card()` drawing `materials`, a slot each.
+    fn carded(materials: &[&str], payload: MeshPayloadDescriptor) -> RenderDiff {
+        RenderDiff::DefineStaticMesh {
+            asset: StaticMeshAsset {
+                asset: "mesh/card".to_owned(),
+                payload,
+                material_slots: (materials.iter().enumerate())
+                    .map(|(slot, material)| MeshMaterialSlot {
+                        slot: slot as u16,
+                        material: (*material).to_owned(),
+                    })
+                    .collect(),
+                collision: MeshCollisionPolicy::VisualOnly,
+                deferred: false,
+            },
+        }
+    }
+
+    /// Node 1, an instance of it.
+    fn card_instance() -> RenderDiff {
+        RenderDiff::CreateStaticMeshInstance {
+            handle: RenderHandle::new(1),
+            parent: None,
+            instance: StaticMeshInstanceDescriptor {
+                asset: "mesh/card".to_owned(),
+                transform: Transform::IDENTITY,
+                visible: true,
+                material_overrides: Vec::new(),
+                metadata: RenderMetadata::default(),
+                layer: RenderLayer::Scene,
+                shadow_casting: Default::default(),
+            },
+        }
+    }
+
+    /// Two materials of one node defined again while a texture its third
+    /// samples is made: the node draws both as now defined at once, beside
+    /// the third as it was, and take-ins until the texture is in, or with
+    /// it, realize neither again.
+    #[test]
+    fn materials_defined_again_draw_beside_one_whose_texture_is_made() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        let mut pngs = Pngs::default();
+        let red = pngs.texture("texture/red", [255, 0, 0, 255]);
+        let green = pngs.texture("texture/green", [0, 255, 0, 255]);
+        let blue = pngs.texture("texture/blue", [0, 0, 255, 255]);
+        let mut grey = pngs.texture("texture/blue", [128, 128, 128, 255]);
+        grey.deferred = true;
+        let diff = |ops| RenderFrameDiff { ops };
         assert!(renderer
             .apply(
                 &diff(vec![
@@ -4458,35 +4370,8 @@ fn shade(surface: Surface) -> vec4<f32> {
                     RenderDiff::DefineMaterial {
                         material: textured("material/c", "texture/blue"),
                     },
-                    RenderDiff::DefineStaticMesh {
-                        asset: StaticMeshAsset {
-                            asset: "mesh/card".to_owned(),
-                            payload,
-                            material_slots: ["material/a", "material/b", "material/c"]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(slot, material)| MeshMaterialSlot {
-                                    slot: slot as u16,
-                                    material: material.to_owned(),
-                                })
-                                .collect(),
-                            collision: MeshCollisionPolicy::VisualOnly,
-                            deferred: false,
-                        },
-                    },
-                    RenderDiff::CreateStaticMeshInstance {
-                        handle: RenderHandle::new(1),
-                        parent: None,
-                        instance: StaticMeshInstanceDescriptor {
-                            asset: "mesh/card".to_owned(),
-                            transform: Transform::IDENTITY,
-                            visible: true,
-                            material_overrides: Vec::new(),
-                            metadata: RenderMetadata::default(),
-                            layer: RenderLayer::Scene,
-                            shadow_casting: Default::default(),
-                        },
-                    },
+                    carded(&["material/a", "material/b", "material/c"], card()),
+                    card_instance(),
                 ]),
                 &pngs,
             )
@@ -4546,6 +4431,61 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert!(Arc::ptr_eq(&settled[0], &placed[0]) && Arc::ptr_eq(&settled[1], &placed[1]));
         assert!(!Arc::ptr_eq(&settled[2], &placed[2]), "the third remade");
         assert_eq!(renderer.materials_realized.get(), realized + 1);
+    }
+
+    /// A mesh defined again, naming a material whose texture is being made:
+    /// its instance's parts hold the mesh it had until the texture is in,
+    /// and with them let go that one is freed.
+    #[test]
+    fn a_mesh_defined_again_is_freed_once_no_part_draws_it() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        let mut pngs = Pngs::default();
+        let mut late = pngs.texture("texture/late", [255, 0, 0, 255]);
+        late.deferred = true;
+        let apply = |renderer: &mut Renderer, ops| {
+            let issues = renderer.apply(&RenderFrameDiff { ops }, &pngs);
+            assert!(issues.is_empty(), "{issues:?}");
+        };
+        let define = |material| RenderDiff::DefineMaterial { material };
+        apply(
+            &mut renderer,
+            vec![
+                define(material("material/a", 0.0)),
+                carded(&["material/a"; 3], card()),
+                card_instance(),
+            ],
+        );
+        assert!(renderer.settle_prepared().is_empty());
+        let id = renderer.tables.names.id("mesh/card");
+        let defined = |renderer: &Renderer| {
+            Arc::downgrade(&renderer.tables.static_meshes.get(id).unwrap().mesh)
+        };
+        let draws = |renderer: &Renderer, mesh: &std::sync::Weak<GpuMesh>| {
+            let parts = &renderer.tables.nodes[&RenderHandle::new(1)].parts;
+            parts.len() == 3
+                && parts.iter().all(|part| {
+                    let part = renderer.tables.parts.meta[*part as usize].as_ref();
+                    let held = part.unwrap().held.as_ref().unwrap();
+                    std::ptr::eq(Arc::as_ptr(held), mesh.as_ptr())
+                })
+        };
+        let old = defined(&renderer);
+        assert!(draws(&renderer, &old));
+
+        apply(
+            &mut renderer,
+            vec![
+                RenderDiff::DefineTexture { texture: late },
+                define(textured("material/late", "texture/late")),
+                carded(&["material/a", "material/a", "material/late"], card()),
+            ],
+        );
+        let new = defined(&renderer);
+        assert!(!new.ptr_eq(&old) && draws(&renderer, &old), "as it was");
+        assert!(renderer.settle_prepared().is_empty());
+        assert!(draws(&renderer, &new), "the new one once in");
+        assert!(old.upgrade().is_none(), "the old one freed");
     }
 
     #[test]

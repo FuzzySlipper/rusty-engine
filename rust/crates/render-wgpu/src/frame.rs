@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::ops::{Add, AddAssign};
+use std::sync::Arc;
 use std::task::Poll;
 
 use glam::camera::rh::{proj::directx, view::look_to_mat4};
@@ -797,15 +798,10 @@ impl Renderer {
             });
         for id in std::mem::take(&mut self.static_pool_pending) {
             let at = MeshRef::Static(id);
-            let Some(mesh) = self.tables.static_meshes.get(id) else {
+            let Some(row) = self.tables.static_meshes.get_mut(id) else {
                 continue;
             };
-            let place = self.static_pool.place(&self.gpu, &mut encoder, &at, mesh);
-            let index = id as usize;
-            if self.static_pool_places.len() <= index {
-                self.static_pool_places.resize(index + 1, None);
-            }
-            self.static_pool_places[index] = place;
+            row.pooled = (self.static_pool).place(&self.gpu, &mut encoder, &at, &row.mesh);
         }
         self.gpu.queue.submit([encoder.finish()]);
     }
@@ -962,7 +958,7 @@ impl Renderer {
         self.backdrop_select.build(&self.gpu, &self.tables, left);
         let (tables, builtins) = (&self.tables, &self.builtins);
         let mesh_of = |mesh: &MeshRef| match mesh {
-            MeshRef::Static(asset) => tables.static_meshes.get(*asset),
+            MeshRef::Static(asset) => (tables.static_meshes.get(*asset)).map(|row| &*row.mesh),
             MeshRef::Builtin(kind) => builtins.get(kind),
             _ => None,
         };
@@ -1467,8 +1463,10 @@ impl Renderer {
             return;
         }
         let mut entries = Vec::new();
-        for (handle, mesh) in &self.tables.payload_meshes {
-            let Some(slot) = mesh.distance_field.as_ref().and_then(|field| field.slot) else {
+        for (handle, row) in &self.tables.payload_meshes {
+            let Some((field, slot)) = (row.distance_field.as_ref())
+                .and_then(|field| Some((&field.field_box, field.slot?)))
+            else {
                 continue;
             };
             let Some(node) = self.tables.nodes.get(handle) else {
@@ -1477,11 +1475,6 @@ impl Renderer {
             if !node.world_visible || node.world_layer != RenderLayer::Scene {
                 continue;
             }
-            let field = &mesh
-                .distance_field
-                .as_ref()
-                .expect("checked above")
-                .field_box;
             let (min, max) = world_box(&node.world, field);
             entries.push(FieldEntry { min, max, slot });
         }
@@ -1942,7 +1935,7 @@ impl Renderer {
             visible_base,
             |batch| {
                 let (part, ..) = self.drawn_part(batch.part);
-                match (part.wireframe, self.pooled(&part.mesh)) {
+                match (part.wireframe, self.pooled(part)) {
                     (true, _) => (part.first_index * 2, part.index_count * 2, 0),
                     (false, Some((base_vertex, first_index))) => (
                         first_index + part.first_index,
@@ -1965,8 +1958,7 @@ impl Renderer {
                     features,
                     part.material.clone(),
                     part.wireframe,
-                    (part.wireframe || self.pooled(&part.mesh).is_none())
-                        .then(|| part.mesh.clone()),
+                    (part.wireframe || self.pooled(part).is_none()).then(|| part.drawn_mesh()),
                 )
             },
         )
@@ -2027,7 +2019,7 @@ impl Renderer {
             }
             encoded.draws += count;
         };
-        let mut gathered_from: Option<Option<MeshRef>> = None;
+        let mut gathered_pooled = false;
         for run in &candidates.runs {
             if occluders && !candidates.occludes[run.start] {
                 continue;
@@ -2039,13 +2031,12 @@ impl Renderer {
             }
             let selected = pipeline(draw.pass, features);
             let reads_material = !depth_only || features.caster() != Features::default();
-            let drawn_from =
-                (part.wireframe || self.pooled(&part.mesh).is_none()).then(|| part.mesh.clone());
+            let pooled = !part.wireframe && self.pooled(part).is_some();
             // A run drawing alike continues the gathered one.
             let joins = current.is_some_and(|current| current == selected)
                 && material_bound.is_some_and(|bound| !reads_material || bound == material)
-                && drawn_from.is_none()
-                && gathered_from == Some(None)
+                && pooled
+                && gathered_pooled
                 && gathered
                     .as_ref()
                     .is_some_and(|range| range.end == run.start);
@@ -2066,7 +2057,7 @@ impl Renderer {
                 pass.set_bind_group(1, material, &[]);
                 material_bound = Some(material);
             }
-            if drawn_from.is_none() {
+            if pooled {
                 if !pool_bound {
                     pass.set_vertex_buffer(0, self.static_pool.vertices.slice(..));
                     pass.set_index_buffer(
@@ -2086,7 +2077,7 @@ impl Renderer {
                 pool_bound = false;
             }
             gathered = Some(run.clone());
-            gathered_from = Some(drawn_from);
+            gathered_pooled = pooled;
         }
         flush(pass, &mut gathered, &mut encoded);
         (encoded, multi_draws)
@@ -2362,24 +2353,26 @@ impl Renderer {
         drawn
     }
 
-    /// Where a mesh is in the static pool (`mesh_pool.rs`): its base vertex
-    /// and first index there.
-    fn pooled(&self, mesh: &MeshRef) -> Option<(u32, u32)> {
-        match mesh {
-            MeshRef::Static(id) => self.static_pool_places.get(*id as usize).copied().flatten(),
-            _ => None,
-        }
+    /// Where a part's mesh is in the static pool (`mesh_pool.rs`): its base
+    /// vertex and first index there. A mesh since defined again or released
+    /// is not.
+    fn pooled(&self, part: &Part) -> Option<(u32, u32)> {
+        let (MeshRef::Static(id), Some(held)) = (&part.mesh, &part.held) else {
+            return None;
+        };
+        let row = self.tables.static_meshes.get(*id)?;
+        row.pooled.filter(|_| Arc::ptr_eq(&row.mesh, held))
     }
 
     /// A listed part, its mesh, its material's bind group and the features
-    /// it draws with. A listed part is live, and its mesh is defined: its
-    /// release re-derives the part (`Tables::users`).
+    /// it draws with. A listed part is live, and holds what it draws, or an
+    /// animated one's asset or instance does while it draws.
     fn drawn_part(&self, part: PartId) -> (&Part, &GpuMesh, &wgpu::BindGroup, Features) {
         let meta = self.tables.parts.meta[part as usize]
             .as_ref()
             .expect("a listed part is live");
         let mesh = self
-            .mesh(&meta.mesh)
+            .part_mesh(meta)
             .expect("a part's mesh is defined while it draws");
         let material = match &meta.material {
             MaterialRef::Retained(_, row) => &row.bind_group,
@@ -2564,7 +2557,7 @@ impl Renderer {
             let pooled = if part.wireframe {
                 None
             } else {
-                self.pooled(&part.mesh)
+                self.pooled(part)
             };
             if let Some((base_vertex, first_index)) = pooled {
                 if !pool_bound {

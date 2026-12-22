@@ -53,7 +53,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Weak};
 
-use crate::tables::{CpuGeometry, MaterialRef, MeshRef, PartId, Topology};
+use crate::tables::{CpuGeometry, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
 use crate::{Gpu, Renderer, SettingRefusal};
 
 /// The builds and sizes wgpu-hal answers, on Vulkan. A build for the browser
@@ -926,7 +926,7 @@ impl Renderer {
             .retain(|(done, _)| !done.load(Ordering::Acquire));
         scene.built_this_frame = false;
         scene.stale |= changed;
-        let mut builds: Vec<BlasKey> = Vec::new();
+        let mut builds = Vec::new();
         if std::mem::take(&mut scene.stale) {
             builds = self.walk_parts(&mut scene);
             scene.runs_stale = true;
@@ -946,13 +946,13 @@ impl Renderer {
     /// within the budget: new ranges, and ranges whose geometry changed. A
     /// scatter run's level parts need their BLAS, but their instances are
     /// the copies'.
-    fn walk_parts(&self, scene: &mut RayScene) -> Vec<BlasKey> {
+    fn walk_parts<'a>(&'a self, scene: &mut RayScene) -> Vec<(BlasKey, &'a GpuMesh)> {
         let parts = &self.tables.parts;
         let mut instances = Vec::new();
         let mut masked = Vec::new();
         let mut used = HashSet::new();
         // Ranges needing a build, with their triangles and since when.
-        let mut wanted: Vec<(BlasKey, u64, u64)> = Vec::new();
+        let mut wanted: Vec<((BlasKey, &GpuMesh), u64, u64)> = Vec::new();
         scene.walks += 1;
         let walk = scene.walks;
         for (id, part) in parts.meta.iter().enumerate() {
@@ -981,7 +981,7 @@ impl Renderer {
             if mask == 0 {
                 continue;
             }
-            let Some(mesh) = self.mesh(&part.mesh) else {
+            let Some(mesh) = self.part_mesh(part) else {
                 continue;
             };
             if mesh.topology != Topology::Triangles {
@@ -993,7 +993,7 @@ impl Renderer {
             });
             if !current && used.insert(key.clone()) {
                 let since = *scene.waiting_since.entry(key.clone()).or_insert(walk);
-                wanted.push((key.clone(), u64::from(part.index_count / 3), since));
+                wanted.push(((key.clone(), mesh), u64::from(part.index_count / 3), since));
             } else {
                 used.insert(key.clone());
             }
@@ -1036,11 +1036,11 @@ impl Renderer {
             }
         }
         scene.waiting_since.retain(|key, _| used.contains(key));
-        let builds: Vec<BlasKey> = scheduled(&mut wanted, BUILD_TRIANGLES_PER_FRAME)
+        let builds: Vec<(BlasKey, &GpuMesh)> = scheduled(&mut wanted, BUILD_TRIANGLES_PER_FRAME)
             .into_iter()
-            .map(|(key, ..)| key)
+            .map(|(build, ..)| build)
             .collect();
-        for key in &builds {
+        for (key, _) in &builds {
             scene.waiting_since.remove(key);
         }
         scene.waiting = wanted.len() as u32;
@@ -1062,16 +1062,13 @@ impl Renderer {
     }
 
     /// Encode and submit this frame's BLAS builds (wgpu's safe path).
-    fn build_blases(&self, scene: &mut RayScene, builds: &[BlasKey]) {
+    fn build_blases(&self, scene: &mut RayScene, builds: &[(BlasKey, &GpuMesh)]) {
         let started = Instant::now();
         let gpu = &self.gpu;
         let device = &gpu.device;
         // Make each BLAS to build, with its geometry's size.
         let mut made = Vec::new();
-        for key in builds {
-            let Some(mesh) = self.mesh(&key.mesh) else {
-                continue;
-            };
+        for (key, mesh) in builds {
             let size = wgpu::BlasTriangleGeometrySizeDescriptor {
                 vertex_format: wgpu::VertexFormat::Float32x3,
                 vertex_count: (mesh.vertices.size / VERTEX_BYTES) as u32,
@@ -1105,7 +1102,7 @@ impl Renderer {
                 continue;
             };
             let bytes = built_bytes(device, &size, flags).unwrap_or(0);
-            made.push((key, mesh, size, blas, bytes, compactable));
+            made.push((key, *mesh, size, blas, bytes, compactable));
         }
         let entries: Vec<wgpu::BlasBuildEntry<'_>> = made
             .iter()

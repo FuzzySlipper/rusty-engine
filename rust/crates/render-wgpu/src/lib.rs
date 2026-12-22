@@ -557,10 +557,6 @@ pub struct Renderer {
     /// (`mesh_pool.rs`); the static meshes defined since the last frame, to
     /// copy in; and whether one was released since.
     static_pool: mesh_pool::MeshPool,
-    /// Each static mesh's place in the static pool, by its `names` id: its
-    /// base vertex and first index there. None until the frame after its
-    /// definition, and for a mesh the pool does not take.
-    static_pool_places: Vec<Option<(u32, u32)>>,
     static_pool_pending: Vec<u32>,
     static_pool_released: bool,
     /// The frame's indirect arguments for runs of pooled batches
@@ -599,23 +595,13 @@ pub struct Renderer {
     /// Deferred textures and meshes being decoded and uploaded on workers,
     /// and product shader variants being made there (`prepare.rs`).
     preparation: prepare::Preparation,
-    /// Nodes drawing nothing until a product shader variant one of their
-    /// parts draws with is taken in (`variants.rs`).
+    /// Nodes whose new parts wait until a product shader variant one of them
+    /// draws with is taken in (`variants.rs`): each draws the parts it had
+    /// meanwhile, or nothing (`rebuild_parts`).
     waiting_for_variants: std::collections::BTreeSet<render_model::RenderHandle>,
     /// How many material bind groups were made (`material_bind_group`).
     #[cfg(test)]
     materials_realized: std::cell::Cell<u32>,
-    /// The entities whose drawing nodes the frame being applied has
-    /// destroyed (`NodeRow::succeeds_drawn`), with a static mesh instance's
-    /// parts and its `names`, which the entity's next node draws while its
-    /// own wait; the call's end removes those no node took.
-    replaced: HashMap<u64, (Vec<tables::PartId>, Vec<u32>)>,
-    /// Nodes drawing the parts they kept while their own wait
-    /// (`Renderer::rebuild_node`).
-    holding: std::collections::BTreeSet<render_model::RenderHandle>,
-    /// Releases of meshes those parts draw with, put off
-    /// until none does (`Renderer::put_off_release`).
-    releasing: Vec<apply::Release>,
     /// Material features whose product shader did not compose, and why:
     /// those materials draw with the standard shade stage.
     failed_variants: HashMap<shaders::Features, String>,
@@ -881,9 +867,6 @@ impl Renderer {
             waiting_for_variants: std::collections::BTreeSet::new(),
             #[cfg(test)]
             materials_realized: Default::default(),
-            replaced: HashMap::new(),
-            holding: std::collections::BTreeSet::new(),
-            releasing: Vec::new(),
             failed_variants: HashMap::new(),
             animation_time: 0.0,
             presentation_time: 0.0,
@@ -925,7 +908,6 @@ impl Renderer {
             occlusion,
             mesh_pool: mesh_pool::MeshPool::new(gpu, "scatter"),
             static_pool: mesh_pool::MeshPool::new(gpu, "static"),
-            static_pool_places: Vec::new(),
             static_pool_pending: Vec::new(),
             static_pool_released: false,
             draw_args: draw_args::DrawArgs::new(gpu).map(std::sync::Mutex::new),
@@ -1071,8 +1053,8 @@ impl Renderer {
         self.tables.lights_dirty = true;
         if was != now {
             self.field_entries = None;
-            for mesh in self.tables.payload_meshes.values_mut() {
-                let Some(field) = &mut mesh.distance_field else {
+            for row in self.tables.payload_meshes.values_mut() {
+                let Some(field) = &mut row.distance_field else {
                     continue;
                 };
                 if now {
@@ -1732,8 +1714,9 @@ impl Renderer {
                     (mesh.cpu.positions.len() * 12 + mesh.cpu.indices.len() * 4) as u64;
             }
         };
-        self.tables.static_meshes.values().for_each(&mut count);
-        self.tables.payload_meshes.values().for_each(&mut count);
+        let static_meshes = self.tables.static_meshes.values().map(|row| &row.mesh);
+        let payload_meshes = self.tables.payload_meshes.values().map(|row| &row.mesh);
+        (static_meshes.chain(payload_meshes)).for_each(|mesh| count(mesh));
         self.for_each_animated_mesh(&mut count);
         memory.static_pool_bytes = self.static_pool.bytes();
         memory

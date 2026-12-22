@@ -629,7 +629,8 @@ impl Renderer {
     ) -> Option<Vec<(&'a Masked, u32, u32)>> {
         let mut placed = Vec::with_capacity(masked.len());
         for entry in masked {
-            let Some(mesh) = self.mesh(&entry.mesh) else {
+            let part = self.tables.parts.meta[entry.part as usize].as_ref();
+            let Some(mesh) = part.and_then(|part| self.part_mesh(part)) else {
                 continue;
             };
             let (first_index, first_vertex) = pool.place(encoder, entry, mesh)?;

@@ -4,8 +4,8 @@
 //! |---|---|---|---|
 //! | `textures` | texture id | GPU texture view, sampler and pixel size | `DefineTexture` / `ReleaseTexture` |
 //! | `materials` | material id | descriptor and bind group, shared with the parts drawing them; a definition waiting for what it draws with | `DefineMaterial` / `ReleaseMaterial` |
-//! | `static_meshes` | static mesh asset id | vertex/index buffers, groups, default slots, local bounds | `DefineStaticMesh` / `ReleaseStaticMesh` |
-//! | `payload_meshes` | node handle | vertex/index buffers of a primitive's replaced payload or line | `ReplaceMeshPayload`, `Create` (line) |
+//! | `static_meshes` | static mesh asset id | vertex/index buffers, groups, default slots, local bounds, shared with the parts drawing them; its place in the static pool | `DefineStaticMesh` / `ReleaseStaticMesh` |
+//! | `payload_meshes` | node handle | vertex/index buffers of a primitive's replaced payload or line, shared with its parts; its distance field | `ReplaceMeshPayload`, `Create` (line) |
 //! | `nodes` | `RenderHandle` | parent, children, local and world transform, visibility, layer, kind, owned parts | `Create*`, `Update`, `Destroy`, `SetParentJoint`, `UpdateLight`, `SetMaterialInstanceParameters` |
 //! | `users` | asset or material name id (`names`) | the nodes whose parts name it, defined or not | derived from nodes |
 //! | `parts` | `PartId` (dense) | one drawable (node, mesh group, material), its GPU `PartRow`, and its draw state (class, batch key, bounds, visibility, layer) | derived from nodes |
@@ -47,7 +47,7 @@
 //! it (`users`). Nothing is re-derived for unchanged nodes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use glam::{Mat4, Vec3};
 use render_model::{
@@ -157,6 +157,9 @@ impl VertexStream {
     }
 }
 
+/// A mesh as it was uploaded. A definition makes a new one; the parts
+/// drawing a static or payload mesh share it with its table, so parts kept
+/// while their node's new ones wait draw the geometry they drew.
 pub(crate) struct GpuMesh {
     pub vertices: VertexStream,
     pub indices: wgpu::Buffer,
@@ -177,9 +180,6 @@ pub(crate) struct GpuMesh {
     pub extra: Option<VertexStream>,
     /// The payload's texture space, for triplanar materials.
     pub texture_space: Option<render_model::MeshTextureSpace>,
-    /// The payload's distance field: its atlas brick and its box in mesh
-    /// space (`distance_fields.rs`).
-    pub distance_field: Option<MeshField>,
     /// Its terrain layer weights (LAYER_WEIGHTS,
     /// `pipelines::LAYER_WEIGHTS_SLOT`): sixteen unorm8 per vertex, for the
     /// layers of `layer_palette`.
@@ -208,6 +208,9 @@ pub(crate) struct GpuMesh {
     /// (`apply.rs` `deformed_history`): what a pass writing motion reads as
     /// their previous frame's pose or shape.
     pub skinned: Option<SkinnedHistory>,
+    /// The shape a deformed payload moves from, until a frame with motion
+    /// has drawn its own: let go of while its parts share the mesh.
+    pub deformed_from: Mutex<Option<VertexStream>>,
     /// Counts the poses the GPU has written into `vertices` (`skin.rs`):
     /// with `cpu`, what a ray scene BLAS built from them was built from.
     pub revision: u64,
@@ -217,7 +220,8 @@ pub(crate) struct GpuMesh {
 /// (`animated.rs`). A new pose is written into another buffer of their
 /// size, so the drawn one stays as it was: at most one more per varying
 /// mesh, and none while no frame draws motion. A deformed payload's new
-/// shape is a new buffer already, so it keeps the drawn one here.
+/// shape is a new mesh, which keeps the drawn one in
+/// `GpuMesh::deformed_from`.
 #[derive(Default)]
 pub(crate) struct SkinnedHistory {
     /// The vertices the last frame with motion drew, while a newer pose is
@@ -270,12 +274,11 @@ impl GpuMesh {
             )
     }
 
-    /// What a skinned mesh binds as its previous vertices
-    /// (`pipelines::mesh_buffers`): the last frame's, or its own while its
-    /// pose has not changed since.
-    pub fn previous_stream(&self) -> Option<wgpu::BufferSlice<'_>> {
-        let skinned = self.skinned.as_ref()?;
-        Some(skinned.previous.as_ref().unwrap_or(&self.vertices).slice())
+    /// The shape a deformed payload moves from.
+    pub fn deformed_from(&self) -> MutexGuard<'_, Option<VertexStream>> {
+        self.deformed_from
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Its vertices in their buffer, for a vertex buffer binding.
@@ -318,8 +321,15 @@ impl GpuMesh {
         if let Some(second) = self.second_stream() {
             pass.set_vertex_buffer(1, second);
         }
-        if let Some(previous) = self.previous_stream() {
-            pass.set_vertex_buffer(self.previous_slot(), previous);
+        if let Some(skinned) = &self.skinned {
+            // The last frame's vertices, or its own while they have not
+            // changed since.
+            let deformed = self.deformed_from();
+            let previous = skinned.previous.as_ref().or(deformed.as_ref());
+            pass.set_vertex_buffer(
+                self.previous_slot(),
+                previous.unwrap_or(&self.vertices).slice(),
+            );
         }
         if let Some(weights) = self.layer_weights_stream() {
             pass.set_vertex_buffer(crate::pipelines::LAYER_WEIGHTS_SLOT, weights);
@@ -539,6 +549,10 @@ impl<T> Slots<T> {
         self.rows.get(id as usize)?.as_ref()
     }
 
+    pub fn get_mut(&mut self, id: u32) -> Option<&mut T> {
+        self.rows.get_mut(id as usize)?.as_mut()
+    }
+
     /// Insert or replace the row, returning the one it replaced.
     pub fn insert(&mut self, id: u32, row: T) -> Option<T> {
         let index = id as usize;
@@ -567,6 +581,20 @@ impl<T> Slots<T> {
     pub fn len(&self) -> usize {
         self.values().count()
     }
+}
+
+/// A static mesh, and its place in the static pool (`mesh_pool.rs`): its
+/// base vertex and first index there. None until the frame after its
+/// definition, and for a mesh the pool does not take.
+pub(crate) struct StaticMeshRow {
+    pub mesh: Arc<GpuMesh>,
+    pub pooled: Option<(u32, u32)>,
+}
+
+/// A node's own mesh, and its distance field (`distance_fields.rs`).
+pub(crate) struct PayloadRow {
+    pub mesh: Arc<GpuMesh>,
+    pub distance_field: Option<MeshField>,
 }
 
 /// Material rows by `Names` id, with the materials sampling each texture: a
@@ -721,9 +749,7 @@ pub(crate) struct NodeRow {
     pub entity: Option<u64>,
     /// Made by the frame that destroyed a node drawing for the same
     /// entity: it stands in for that node, and waits for the standard
-    /// shader no more than one that draws does (`rebuild_parts`). A static
-    /// mesh instance in place of one keeps that node's parts while its own
-    /// wait (`Renderer::insert_node`).
+    /// shader no more than one that draws does (`rebuild_parts`).
     pub succeeds_drawn: bool,
     pub kind: NodeKind,
     pub parts: Vec<PartId>,
@@ -739,6 +765,8 @@ pub(crate) type PartId = u32;
 
 pub(crate) struct Part {
     pub mesh: MeshRef,
+    /// The static or payload mesh it draws, whatever its table holds since.
+    pub held: Option<Arc<GpuMesh>>,
     /// Triangle index range; a wireframe part draws its edges instead.
     pub first_index: u32,
     pub index_count: u32,
@@ -746,6 +774,18 @@ pub(crate) struct Part {
     /// Draw the range's triangle edges as lines (`Material.wireframe`,
     /// animated mesh inspection).
     pub wireframe: bool,
+}
+
+impl Part {
+    /// What tells the mesh it draws from another: its name, then which
+    /// definition of it.
+    pub fn drawn_mesh(&self) -> (MeshRef, usize) {
+        let held = self
+            .held
+            .as_ref()
+            .map_or(0, |mesh| Arc::as_ptr(mesh) as usize);
+        (self.mesh.clone(), held)
+    }
 }
 
 /// What a part is made of as the indirect light's bake sees it, fixed when
@@ -941,7 +981,7 @@ pub(crate) const OBJECT_TEXTURE_SPACE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// What makes two parts one instanced draw.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct BatchKey {
-    mesh: MeshRef,
+    mesh: (MeshRef, usize),
     first_index: u32,
     index_count: u32,
     material: MaterialRef,
@@ -1258,7 +1298,7 @@ impl Parts {
 
     fn acquire_key(&mut self, part: &Part) -> u32 {
         let key = BatchKey {
-            mesh: part.mesh.clone(),
+            mesh: part.drawn_mesh(),
             first_index: part.first_index,
             index_count: part.index_count,
             material: part.material.clone(),
@@ -1278,7 +1318,7 @@ impl Parts {
 
     fn release_key(&mut self, part: Part) {
         let key = BatchKey {
-            mesh: part.mesh,
+            mesh: part.drawn_mesh(),
             first_index: part.first_index,
             index_count: part.index_count,
             material: part.material,
@@ -1304,8 +1344,8 @@ pub(crate) struct Tables {
     /// them take (`Shaders::product`).
     pub shaders: HashMap<String, (render_model::ShaderDescriptor, u32)>,
     pub materials: Materials,
-    pub static_meshes: Slots<GpuMesh>,
-    pub payload_meshes: HashMap<RenderHandle, GpuMesh>,
+    pub static_meshes: Slots<StaticMeshRow>,
+    pub payload_meshes: HashMap<RenderHandle, PayloadRow>,
     pub nodes: HashMap<RenderHandle, NodeRow>,
     /// The sprite and parts rig nodes, so sprite preparation visits them,
     /// not the scene.

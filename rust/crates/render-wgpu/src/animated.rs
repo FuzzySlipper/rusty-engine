@@ -1752,7 +1752,7 @@ impl Renderer {
                 .meta
                 .get(*part as usize)
                 .and_then(Option::as_ref)
-                .and_then(|meta| self.mesh(&meta.mesh))
+                .and_then(|part| self.part_mesh(part))
                 .map(|mesh| mesh.bounds);
             let state = &mut self.tables.parts.state[*part as usize];
             state.local = Some(local);
@@ -1817,13 +1817,13 @@ impl Renderer {
                     // Skinned on the GPU, its bounds are its joints' reach:
                     // a bounds request poses its vertices here.
                     let local = if instance.gpu_skins.contains_key(&key) {
-                        self.posed_geometry(&crate::tables::MeshRef::AnimatedSkinned(
+                        self.skinned_pose(&crate::tables::MeshRef::AnimatedSkinned(
                             handle, key.0, key.1,
                         ))
-                        .map_or(skinned.bounds, |posed| {
+                        .map_or(skinned.bounds, |pose| {
                             let mut bounds = Aabb::EMPTY;
-                            for position in &posed.positions {
-                                bounds.include(*position);
+                            for position in pose.positions() {
+                                bounds.include(position);
                             }
                             bounds
                         })
@@ -2542,7 +2542,6 @@ impl Renderer {
             edges: Default::default(),
             extra: None,
             texture_space: None,
-            distance_field: None,
             layer_weights: None,
             layer_palette: crate::tables::IDENTITY_PALETTE,
             billboard: false,
@@ -2551,6 +2550,7 @@ impl Renderer {
             product_data: None,
             water_bed: None,
             skinned: Some(SkinnedHistory::default()),
+            deformed_from: Default::default(),
             revision: 0,
             vertices: crate::tables::VertexStream::own(vertex_buffer),
             indices: index_buffer,
@@ -2604,7 +2604,6 @@ impl Renderer {
             edges: Default::default(),
             extra,
             texture_space: None,
-            distance_field: None,
             layer_weights: None,
             layer_palette: crate::tables::IDENTITY_PALETTE,
             billboard: false,
@@ -2613,6 +2612,7 @@ impl Renderer {
             product_data: None,
             water_bed: None,
             skinned: Some(SkinnedHistory::default()),
+            deformed_from: Default::default(),
             revision: 0,
             vertices,
             indices: index_buffer,
@@ -2622,15 +2622,15 @@ impl Renderer {
         })
     }
 
-    /// Posed positions of a mesh as drawn, for a reading on the CPU: a
+    /// Posed positions of a part's mesh as drawn, for a reading on the CPU: a
     /// mesh skinned on the GPU is skinned again here, positions only;
     /// any other mesh's are its own.
     pub(crate) fn posed_geometry(
         &self,
-        mesh_ref: &crate::tables::MeshRef,
+        part: &crate::tables::Part,
     ) -> Option<std::sync::Arc<crate::tables::CpuGeometry>> {
-        let mesh = self.mesh(mesh_ref)?;
-        let Some(pose) = self.skinned_pose(mesh_ref) else {
+        let mesh = self.part_mesh(part)?;
+        let Some(pose) = self.skinned_pose(&part.mesh) else {
             return Some(mesh.cpu.clone());
         };
         Some(std::sync::Arc::new(crate::tables::CpuGeometry {
@@ -3122,7 +3122,8 @@ fn material_of(
 /// material's colour, texture tint, colour texture, roughness, metalness
 /// and occlusion map, the figure's colour multiplier on its colour. A base
 /// mesh not yet skinned, or whose material waits for what it draws with,
-/// draws nothing; one whose material is not defined draws white, rough and dull, as a part does.
+/// draws nothing; one whose material is not defined draws white, rough and
+/// dull, as a part does.
 pub(crate) fn base_draws<'a>(
     tables: &'a crate::tables::Tables,
     handle: RenderHandle,

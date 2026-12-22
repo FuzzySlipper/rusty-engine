@@ -1510,7 +1510,9 @@ impl Renderer {
         let read = self.tables.parts.reading(id)?;
         let part = self.tables.parts.meta[id as usize].as_ref()?;
         // A mesh skinned on the CPU has new geometry in every pose.
-        let cpu = (self.mesh(&part.mesh)).map_or(read.geometry, |mesh| mesh.cpu.clone());
+        let cpu = self
+            .part_mesh(part)
+            .map_or(read.geometry, |mesh| mesh.cpu.clone());
         Some(Source {
             first: read.first,
             end: (read.first + read.count).min(cpu.indices.len() as u32),

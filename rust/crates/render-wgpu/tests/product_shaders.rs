@@ -1785,3 +1785,63 @@ fn a_material_defined_again_waits_for_no_other_material_of_a_box() {
     assert!(u32::from(g) > 2 * u32::from(r.max(10)), "green: {r} {g}");
     assert!(harness.renderer.preparation_readout().pending > 0);
 }
+
+/// A mesh with product data or vertex occlusion draws a variant of its own:
+/// a box given one in place of the mesh it draws, defined again under its name or published
+/// for it alone, draws the old mesh in every frame until the variant is in,
+/// and then the new one.
+#[test]
+fn a_box_given_a_mesh_waiting_for_its_variant_draws_the_old_one_until_it_is_in() {
+    let slab = |waits: bool| {
+        let top = if waits { 0.3 } else { 1.0 };
+        let mut mesh = box_mesh([-0.5, 0.0, -0.5], [0.5, top, 0.5], |_| 0);
+        if waits {
+            // What a defined mesh carries for its shader, and a published one.
+            mesh.product_data = Some(vec![0.0; 24 * 4].into());
+            mesh.provenance = MeshProvenance::VoxelChunk;
+            mesh.vertex_occlusion = true;
+            if let MeshPayloadSource::Inline { colors, .. } = &mut mesh.source {
+                *colors = Some(vec![1.0; 24 * 4].into());
+            }
+        }
+        mesh
+    };
+    for case in ["defined again", "published", "published again"] {
+        let mut harness = Harness::new(RendererOptions::default());
+        let view = camera(VIEW.0, VIEW.1, VIEW.2);
+        let green = |rgba: &[u8]| {
+            let (pixels, _) = rgba.as_chunks::<4>();
+            pixels
+                .iter()
+                .filter(|pixel| **pixel == [0, 255, 0, 255])
+                .count()
+        };
+        let published = |waits| RenderDiff::ReplaceMeshPayload {
+            handle: RenderHandle::new(3),
+            payload: slab(waits),
+        };
+        harness.apply(vec![keyed("shader/keyed", &[])]);
+        scene(&mut harness, shaded_by("material/right", "shader/keyed"));
+        harness.apply(match case {
+            "published again" => vec![published(false)],
+            _ => vec![static_mesh("mesh/right", slab(false), "material/right")],
+        });
+        let old = green(&harness.render(&view).1);
+
+        harness.settle = false;
+        harness.apply(vec![match case {
+            "defined again" => static_mesh("mesh/right", slab(true), "material/right"),
+            _ => published(true),
+        }]);
+        assert!(
+            harness.renderer.preparation_readout().pending > 0,
+            "{case}: its variant is made off the call"
+        );
+        for _ in 0..3 {
+            assert_eq!(green(&harness.render(&view).1), old, "{case}: the old mesh");
+        }
+        assert!(harness.renderer.settle_prepared().is_empty());
+        let new = green(&harness.render(&view).1);
+        assert!(new > 0 && new < old, "{case}: the new mesh: {new} of {old}");
+    }
+}
