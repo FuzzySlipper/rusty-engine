@@ -15,9 +15,9 @@ use render_model::{
 use serde::Deserialize;
 
 use crate::appearance::{
-    append_deformation, append_material_parameters, append_node_updates, create_node, light_kind,
-    note_appearance_references, requires_recreate, resource_diffs, update_resources,
-    MissingReference, NodeUpdate, NodeValues, ResourceSnapshot,
+    append_deformation, append_material_parameters, append_node_updates, check_references,
+    create_node, light_kind, note_appearance_references, requires_recreate, resource_diffs,
+    MissingReference, NodeUpdate, NodeValues,
 };
 use crate::{
     Appearance, AppearanceProjectionError, AppearanceResources, JointAttachmentProblem,
@@ -133,8 +133,8 @@ pub struct RuntimeAppearanceProjector {
     children: BTreeMap<u64, BTreeSet<RetainedKey>>,
     /// Retained objects showing each appearance identity.
     users: BTreeMap<String, BTreeSet<u64>>,
-    /// Resources as last projected.
-    resources: ResourceSnapshot,
+    /// Whether the catalog's resources may have changed since the last
+    /// projection.
     resources_dirty: bool,
     /// Appearance identities changed in the catalog since the last projection.
     dirty_appearances: BTreeSet<String>,
@@ -162,7 +162,7 @@ fn set_left_out(left_out: &mut BTreeMap<u64, String>, object: u64, appearance: O
 impl RuntimeAppearanceProjector {
     pub fn new(mut catalog: RuntimeAppearanceCatalog) -> Self {
         // The projection holds none of the catalog yet.
-        catalog.resources.mark_whole();
+        catalog.resources.mark_new();
         Self {
             catalog,
             registry: StableHandleRegistry::new(RenderHandleNamespace::AUTHORED),
@@ -170,7 +170,6 @@ impl RuntimeAppearanceProjector {
             lights: BTreeMap::new(),
             children: BTreeMap::new(),
             users: BTreeMap::new(),
-            resources: ResourceSnapshot::default(),
             resources_dirty: true,
             dirty_appearances: BTreeSet::new(),
             created: BTreeSet::new(),
@@ -234,32 +233,28 @@ impl RuntimeAppearanceProjector {
     /// at the next projection. Whether it was not yet held, so its
     /// definition is still to go out.
     pub fn hold_defined_texture(&mut self, texture: &TextureDescriptor) -> bool {
-        if self.resources.textures.contains_key(&texture.id) {
+        let textures = &mut self.catalog.resources.textures;
+        if textures.is_taken(&texture.id) {
             return false;
         }
-        if !self.catalog.resources.textures.contains(&texture.id) {
-            self.catalog.resources.textures.push(texture.clone());
-            self.resources_dirty = true;
+        if !textures.contains(&texture.id) {
+            textures.push(texture.clone());
         }
-        self.resources
-            .textures
-            .insert(texture.id.clone(), texture.clone());
+        textures.set_taken(&texture.id);
         true
     }
 
     /// Holds a shader its caller defines in the renderer itself, as
     /// [`Self::hold_defined_texture`] holds a texture.
     pub fn hold_defined_shader(&mut self, shader: &ShaderDescriptor) -> bool {
-        if self.resources.shaders.contains_key(&shader.id) {
+        let shaders = &mut self.catalog.resources.shaders;
+        if shaders.is_taken(&shader.id) {
             return false;
         }
-        if !self.catalog.resources.shaders.contains(&shader.id) {
-            self.catalog.resources.shaders.push(shader.clone());
-            self.resources_dirty = true;
+        if !shaders.contains(&shader.id) {
+            shaders.push(shader.clone());
         }
-        self.resources
-            .shaders
-            .insert(shader.id.clone(), shader.clone());
+        shaders.set_taken(&shader.id);
         true
     }
 
@@ -597,14 +592,12 @@ impl RuntimeAppearanceProjector {
 
         // Nothing refuses from here on.
         let update = self.resources_dirty.then(|| {
-            update_resources(
-                &mut self.catalog.resources,
-                &mut self.resources,
-                &mut self.missing,
-            )
+            let update = self.catalog.resources.take_changes();
+            check_references(&update, &self.catalog.resources, &mut self.missing);
+            update
         });
         self.resources_dirty = false;
-        let resources = &self.resources;
+        let resources = &self.catalog.resources;
         // An object whose last fact names a known appearance, or that is
         // removed and not named again, is no longer left out.
         if !self.left_out.is_empty() {
@@ -713,8 +706,8 @@ impl RuntimeAppearanceProjector {
         // so every retained descendant is recreated too.
         let mut recreate = BTreeSet::new();
         if let Some(update) = &update {
-            let static_meshes = update.redefined_static_meshes(&self.resources);
-            let animated_meshes = update.redefined_animated_meshes(&self.resources);
+            let static_meshes = update.redefined_static_meshes(resources);
+            let animated_meshes = update.redefined_animated_meshes(resources);
             if !static_meshes.is_empty() || !animated_meshes.is_empty() {
                 for id in objects.keys() {
                     let redefined = match next_appearance(*id) {
@@ -823,7 +816,7 @@ impl RuntimeAppearanceProjector {
         // A redefined definition cannot replace a live instance: dependents
         // are destroyed above and created again below.
         if let Some(update) = &update {
-            operations.extend(resource_diffs(update, &self.resources));
+            operations.extend(resource_diffs(update, resources));
         }
         let mut joints = Vec::new();
         for (id, change) in &changes {
@@ -1107,7 +1100,7 @@ fn missing_joint(
     joint: &str,
     parent: Option<u64>,
     parent_appearance: Option<&Appearance>,
-    resources: &ResourceSnapshot,
+    resources: &AppearanceResources,
 ) -> Option<MissingReference> {
     let problem = if parent.is_none() {
         JointAttachmentProblem::NoParent
@@ -1215,7 +1208,7 @@ mod tests {
         assert!(projector.reconcile().unwrap().ops.is_empty());
         assert!(projector.take_missing_references().is_empty());
 
-        // A texture removed while named is released, and noted.
+        // A texture removed while named is released.
         let mut projector = RuntimeAppearanceProjector::new(RuntimeAppearanceCatalog::default());
         projector
             .resources_mut()
@@ -1231,12 +1224,6 @@ mod tests {
             projector.reconcile().expect("released while named").ops,
             [RenderDiff::ReleaseTexture {
                 id: "texture/held".to_owned()
-            }]
-        );
-        assert_eq!(
-            projector.take_missing_references(),
-            [MissingReference::RemovedTexture {
-                texture: "texture/held".to_owned(),
             }]
         );
     }

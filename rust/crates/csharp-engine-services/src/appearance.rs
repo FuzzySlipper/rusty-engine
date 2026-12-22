@@ -110,7 +110,7 @@ pub enum AnimationRealizationFact {
     },
 }
 
-impl RuntimeAppearanceData {
+impl RuntimeAppearanceState {
     fn unindex_light_parent(&mut self, handle: u64, fact: &RuntimeLightFact) {
         let Some(parent) = fact.parent_object_id else {
             return;
@@ -408,8 +408,9 @@ fn a_sprite_batch_is_one_appearance_object_and_draw_over_shared_instances() {
     assert_eq!(warned(&sink, "CSHARP_SPRITE_BATCH"), 1);
     let fact = tests::appearance_fact(batch);
     unsafe { bridge.stage_snapshot(&fact, 1) }.expect("publish the batch");
-    let call = bridge.take_staged_call();
-    let created: Vec<_> = call
+    bridge.settle_call();
+    let created: Vec<_> = bridge
+        .call
         .render_ops()
         .into_iter()
         .filter_map(|op| match op {
@@ -424,15 +425,15 @@ fn a_sprite_batch_is_one_appearance_object_and_draw_over_shared_instances() {
     assert_eq!(created[0].instances[1].frame, 7);
     // A few bytes per instance, shared by the catalog and the renderer op.
     assert_eq!(std::mem::size_of::<SpriteBatchInstance>(), 20);
-    let identity = &call.state.appearances[&batch.value];
+    let identity = &bridge.call.state.appearances[&batch.value];
     let Some(Appearance::SpriteBatch { batch: retained }) =
-        call.state.projector.appearance(identity)
+        bridge.call.state.projector.appearance(identity)
     else {
         panic!("a sprite batch appearance");
     };
     assert!(Arc::ptr_eq(&retained.instances, &created[0].instances));
-    bridge.commit(call);
-    assert_eq!(bridge.state.projector.retained_objects(), 1);
+    bridge.warn_missing_references();
+    assert_eq!(bridge.call.state.projector.retained_objects(), 1);
 
     bridge.begin_call();
     // Released under its batch, which draws white quads until it goes.
@@ -827,8 +828,8 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
         .expect("start");
     let appearance_fact = sprite_appearance_fact(appearance);
     unsafe { bridge.stage_snapshot(&appearance_fact, 1) }.expect("initial retained snapshot");
-    let initial_call = bridge.take_staged_call();
-    bridge.commit(initial_call);
+    bridge.settle_call();
+    bridge.warn_missing_references();
     bridge.begin_call();
     assert_eq!(
         bridge
@@ -854,8 +855,8 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
     assert!(!duplicate.advanced);
     assert_eq!(duplicate.crossings_len, 0);
     assert_eq!(duplicate.readout.revision, first.readout.revision);
-    let first_call = bridge.take_staged_call();
-    bridge.commit(first_call);
+    bridge.settle_call();
+    bridge.warn_missing_references();
     bridge.begin_update_call(realtime_sprite_update(2, 0.25));
     let second = bridge
         .advance_sprite_playback(NativeSpritePlaybackAdvanceRequest { playback })
@@ -885,8 +886,9 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
         "CSHARP_SPRITE_EMISSION"
     );
     unsafe { bridge.stage_snapshot(&appearance_fact, 1) }.expect("updated retained snapshot");
-    let updated_call = bridge.take_staged_call();
-    let ops: Vec<_> = updated_call
+    bridge.settle_call();
+    let ops: Vec<_> = bridge
+        .call
         .render_frames()
         .iter()
         .flat_map(|frame| frame.ops.iter())
@@ -903,7 +905,7 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
     assert!(!ops
         .iter()
         .any(|operation| matches!(operation, render_model::RenderDiff::CreateSprite { .. })));
-    bridge.commit(updated_call);
+    bridge.warn_missing_references();
     bridge.begin_update_call(realtime_sprite_update(3, 0.25));
     bridge
         .control_sprite_playback(NativeSpritePlaybackControlRequest {
@@ -921,8 +923,8 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
             control: NativeSpritePlaybackControl::Resume,
         })
         .expect("resume");
-    let paused_call = bridge.take_staged_call();
-    bridge.commit(paused_call);
+    bridge.settle_call();
+    bridge.warn_missing_references();
     bridge.begin_update_call(realtime_sprite_update(4, 0.25));
     let completed = bridge
         .advance_sprite_playback(NativeSpritePlaybackAdvanceRequest { playback })
@@ -961,8 +963,8 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
     assert!(!after_stop_start.advanced);
     assert_eq!(after_stop_start.crossings_len, 0);
     unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.expect("remove retained sprite");
-    let removal_call = bridge.take_staged_call();
-    bridge.commit(removal_call);
+    bridge.settle_call();
+    bridge.warn_missing_references();
     bridge.begin_call();
     bridge
         .control_sprite_playback(NativeSpritePlaybackControlRequest {
@@ -985,8 +987,8 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
         "CSHARP_SPRITE_ATLAS_APPEARANCE"
     );
     // A playing playback stops advancing, quietly, every update.
-    let released = bridge.take_staged_call();
-    bridge.commit(released);
+    bridge.settle_call();
+    bridge.warn_missing_references();
     for step in 5..7 {
         bridge.begin_update_call(realtime_sprite_update(step, 0.25));
         let held = bridge
@@ -994,8 +996,8 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
             .expect("a playback of a released sprite advances nothing");
         assert!(!held.advanced);
         assert_eq!(held.readout.frame_index, 0);
-        let call = bridge.take_staged_call();
-        bridge.commit(call);
+        bridge.settle_call();
+        bridge.warn_missing_references();
     }
     bridge.begin_call();
     bridge
@@ -1259,12 +1261,7 @@ fn sprite_playback_loop_sampling_restart_and_creation_drawn_as_given() {
             .code(),
         "CSHARP_SPRITE_PLAYBACK_FRAMES"
     );
-    assert!(bridge
-        .staged_ref()
-        .unwrap()
-        .state
-        .sprite_playbacks
-        .is_empty());
+    assert!(bridge.call.state.sprite_playbacks.is_empty());
     let frames = [NativeSpritePlaybackFrame {
         frame_id: 4,
         duration_seconds: 0.5,
@@ -1297,8 +1294,8 @@ fn sprite_playback_loop_sampling_restart_and_creation_drawn_as_given() {
             control: NativeSpritePlaybackControl::Restart,
         })
         .expect("restart starts from zero");
-    let setup_call = bridge.take_staged_call();
-    bridge.commit(setup_call);
+    bridge.settle_call();
+    bridge.warn_missing_references();
     bridge.begin_update_call(realtime_sprite_update(1, 0.5));
     let looped = bridge
         .advance_sprite_playback(NativeSpritePlaybackAdvanceRequest { playback })
@@ -1395,8 +1392,8 @@ fn sprite_playback_frame_selection_updates_cursor_and_renderer_atomically() {
             control: NativeSpritePlaybackControl::Start,
         })
         .expect("start");
-    let setup = bridge.take_staged_call();
-    bridge.commit(setup);
+    bridge.settle_call();
+    bridge.warn_missing_references();
 
     bridge.begin_update_call(realtime_sprite_update(1, 0.5));
     let looped = bridge
@@ -1444,8 +1441,8 @@ fn sprite_playback_frame_selection_updates_cursor_and_renderer_atomically() {
     assert!(!duplicate.advanced);
     assert_eq!(duplicate.crossings_len, 0);
     assert_eq!(duplicate.readout.frame_index, 1);
-    let selected_call = bridge.take_staged_call();
-    bridge.commit(selected_call);
+    bridge.settle_call();
+    bridge.warn_missing_references();
 
     bridge.begin_update_call(realtime_sprite_update(2, 0.25));
     let continued = bridge
@@ -1516,29 +1513,8 @@ thread_local! {
     pub(crate) static CHARACTER_BODY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Graphics state. A product call owns it for the call's duration, so the
-/// first write never copies it.
-#[derive(Clone)]
-pub(crate) struct RuntimeAppearanceState(Arc<RuntimeAppearanceData>);
-impl From<RuntimeAppearanceData> for RuntimeAppearanceState {
-    fn from(value: RuntimeAppearanceData) -> Self {
-        Self(Arc::new(value))
-    }
-}
-impl std::ops::Deref for RuntimeAppearanceState {
-    type Target = RuntimeAppearanceData;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-impl std::ops::DerefMut for RuntimeAppearanceState {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.0)
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct RuntimeAppearanceData {
+/// The retained graphics state.
+pub(crate) struct RuntimeAppearanceState {
     pub(crate) projector: RuntimeAppearanceProjector,
     /// The latest batch of deferred textures and meshes: one per call that
     /// opens any (`NativeResourcePreparationReadout`).
@@ -1708,7 +1684,7 @@ struct SpritePlaybackUpdateIdentity {
     admitted_step_count: u32,
 }
 
-#[derive(Clone)]
+/// The retained appearance state with what the open call publishes.
 pub(crate) struct RuntimeAppearanceCall {
     pub(crate) state: RuntimeAppearanceState,
     admitted_update: Option<NativeProductUpdateFacts>,
@@ -1738,6 +1714,20 @@ pub(crate) struct RuntimeAppearanceCall {
 }
 
 impl RuntimeAppearanceCall {
+    fn new(state: RuntimeAppearanceState) -> Self {
+        Self {
+            state,
+            admitted_update: None,
+            reconcile_resources: false,
+            release_error: None,
+            outputs: Vec::new(),
+            presentation_frames: 0,
+            clock: (0.0, 0.0),
+            host_seconds: 0.0,
+            preparation_batched: false,
+        }
+    }
+
     /// This call's work the renderer prepares on its workers forms its
     /// preparation batch.
     pub(crate) fn join_preparation_batch(&mut self) {
@@ -2184,13 +2174,11 @@ impl RuntimeAppearanceCall {
 }
 
 /// Engine-owned appearance admission and retained projection for trusted C# products.
-/// `Create` selects the immutable resources the renderer reads; calls stage resource
-/// selection, newly admitted appearances, and snapshots so a failure cannot partly advance
-/// renderer-visible state.
+/// `Create` selects the immutable resources the renderer reads. A product call changes the
+/// retained state in place, and what it publishes is collected until the call settles.
 pub(crate) struct RuntimeAppearanceBridge {
-    pub(crate) state: RuntimeAppearanceState,
-    /// Held in `state` while a product call owns the real state.
-    idle_state: RuntimeAppearanceState,
+    /// The retained state, and what the open call makes of it.
+    pub(crate) call: RuntimeAppearanceCall,
     imports: RenderResourceImports,
     /// Parahuman character bundles the product opened (`Characters`).
     characters: characters::CharacterLibrary,
@@ -2198,7 +2186,6 @@ pub(crate) struct RuntimeAppearanceBridge {
     pub(crate) borrowed: crate::operation_diagnostics::BorrowedResult,
     content: Option<*const crate::content::RuntimeContentBridge>,
     camera_view: Option<*mut crate::camera_view::RuntimeCameraViewBridge>,
-    staged: Option<RuntimeAppearanceCall>,
     presentation_diagnostics: Vec<StoredPresentationDiagnostic>,
     ghost_plate_realization: BTreeMap<u64, GhostPlateRealizationFact>,
     /// Each fact with the id it was given when it arrived.
@@ -2241,7 +2228,7 @@ impl RuntimeAppearanceBridge {
     }
 
     pub(crate) fn new(catalog: RuntimeAppearanceCatalog) -> Self {
-        let state = RuntimeAppearanceState::from(RuntimeAppearanceData {
+        let state = RuntimeAppearanceState {
             projector: RuntimeAppearanceProjector::new(catalog),
             preparation_batch: 0,
             appearances: BTreeMap::new(),
@@ -2307,16 +2294,14 @@ impl RuntimeAppearanceBridge {
             retired_ghost_plates: BTreeSet::new(),
             next_ghost_plate: 1,
             tweens: Default::default(),
-        });
+        };
         Self {
-            idle_state: state.clone(),
-            state,
+            call: RuntimeAppearanceCall::new(state),
             imports: RenderResourceImports::default(),
             characters: Default::default(),
             borrowed: Default::default(),
             content: None,
             camera_view: None,
-            staged: None,
             presentation_diagnostics: Vec::new(),
             ghost_plate_realization: BTreeMap::new(),
             animation_realization_facts: VecDeque::new(),
@@ -2403,7 +2388,7 @@ impl RuntimeAppearanceBridge {
     }
 
     pub(crate) fn tweens_playing(&self) -> bool {
-        crate::tween::playing(&self.state)
+        crate::tween::playing(&self.call.state)
     }
 
     /// The presentation timeline the next call starts at and how far it
@@ -2419,20 +2404,23 @@ impl RuntimeAppearanceBridge {
         admitted_update: Option<NativeProductUpdateFacts>,
         clock: Option<crate::tween::TweenTime>,
     ) {
-        // Move the state into the call and leave the idle placeholder behind,
-        // so the call's first write does not copy the whole graphics state.
-        let mut state = std::mem::replace(&mut self.state, self.idle_state.clone());
-        let host_seconds = clock.map_or(0.0, |clock| clock.host_seconds);
-        // Checked first so that a call with nothing released does not write.
-        if state.render_resources.recently_released().next().is_some() {
-            state.render_resources.begin_call();
-        }
+        let call = &mut self.call;
+        call.admitted_update = admitted_update;
+        call.reconcile_resources = false;
+        call.release_error = None;
+        call.outputs.clear();
+        call.presentation_frames = 0;
+        call.clock = self.presentation_clock;
+        call.preparation_batched = false;
+        call.host_seconds = clock.map_or(0.0, |clock| clock.host_seconds);
+        let state = &mut call.state;
+        state.render_resources.begin_call();
         if let Some(clock) = clock {
             let admitted_seconds = admitted_update.as_ref().map_or(0.0, |facts| {
                 facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
             });
             let dropped = crate::tween::advance(
-                &mut state,
+                state,
                 &mut self.tween_owed_seconds,
                 admitted_seconds,
                 clock,
@@ -2449,19 +2437,8 @@ impl RuntimeAppearanceBridge {
             }
         }
         if admitted_update.is_some() {
-            parts_rigs::begin_update(&mut state);
+            parts_rigs::begin_update(state);
         }
-        self.staged = Some(RuntimeAppearanceCall {
-            state,
-            admitted_update,
-            reconcile_resources: false,
-            release_error: None,
-            outputs: Vec::new(),
-            presentation_frames: 0,
-            clock: self.presentation_clock,
-            host_seconds,
-            preparation_batched: false,
-        });
         self.take_in_partition_cuts();
         self.take_in_character_bodies();
     }
@@ -2493,12 +2470,6 @@ impl RuntimeAppearanceBridge {
     fn read_animation_realization(
         &mut self,
     ) -> Result<NativeAnimationRealizationResult, CsharpEngineServicesError> {
-        if self.staged.is_none() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_ANIMATION_CALL",
-                "animation service was called outside a product call",
-            ));
-        }
         let facts = self
             .animation_realization_facts
             .iter()
@@ -2517,56 +2488,36 @@ impl RuntimeAppearanceBridge {
     /// resource-release failure does.
     #[cfg(test)]
     pub(crate) fn fail_settlement_for_test(&mut self) {
-        self.staged.as_mut().expect("an open call").release_error =
-            Some(CsharpEngineServicesError::new(
-                "CSHARP_RESOURCE_RELEASE",
-                "injected settlement failure",
-            ));
+        self.call.release_error = Some(CsharpEngineServicesError::new(
+            "CSHARP_RESOURCE_RELEASE",
+            "injected settlement failure",
+        ));
     }
 
-    /// Takes the finished call, with the renderer releases for resources it
-    /// released. A release failure is kept on the call for the caller.
-    pub(crate) fn take_staged_call(&mut self) -> RuntimeAppearanceCall {
+    /// Settles the open call: the renderer releases for resources it let go
+    /// of, its tweens and its poses. A release failure is kept on the call.
+    pub(crate) fn settle_call(&mut self) {
         // A resource its product released while still held goes with the
         // call that lets go of its last holder.
-        if let Some(call) = self.staged.as_mut() {
-            if release_unowned_internal_resources(&mut call.state) {
-                call.reconcile_resources = true;
-            }
-        }
-        let pending = self
-            .staged
-            .as_mut()
-            .is_some_and(|call| std::mem::take(&mut call.reconcile_resources));
-        if pending {
+        let unowned = release_unowned_internal_resources(&mut self.call.state);
+        if std::mem::take(&mut self.call.reconcile_resources) || unowned {
             if let Err(error) = self.reconcile_resources_now() {
-                self.staged
-                    .as_mut()
-                    .expect("every product call begins an appearance call")
-                    .release_error = Some(error);
+                self.call.release_error = Some(error);
             }
         }
         // After every other write of the call, so tweens show over them.
-        let staged = self
-            .staged
-            .as_mut()
-            .expect("every product call begins an appearance call");
-        if let Err(error) = crate::tween::settle(staged) {
-            staged.release_error.get_or_insert(error);
+        if let Err(error) = crate::tween::settle(&mut self.call) {
+            self.call.release_error.get_or_insert(error);
         }
-        animation_pose::settle_poses(staged);
-        self.staged
-            .take()
-            .expect("every product call begins an appearance call")
+        animation_pose::settle_poses(&mut self.call);
     }
 
-    pub(crate) fn commit(&mut self, call: RuntimeAppearanceCall) {
-        self.state = call.state;
+    /// Warns of what the settled call named and does not hold.
+    pub(crate) fn warn_missing_references(&mut self) {
         // What the call's projections named and did not hold draws the
-        // renderer's fallback. The state is kept even when settlement
-        // failed, so its notes are reported with it; a refused projection
-        // dropped its own.
+        // renderer's fallback. A refused projection dropped its own notes.
         let (joints, missing): (Vec<_>, Vec<_>) = self
+            .call
             .state
             .projector
             .take_missing_references()
@@ -2592,11 +2543,11 @@ impl RuntimeAppearanceBridge {
         }
     }
 
-    /// Ends the open call, keeping its state.
+    /// Ends the open call.
     #[cfg(test)]
     pub(crate) fn end_call(&mut self) {
-        let call = self.take_staged_call();
-        self.commit(call);
+        self.settle_call();
+        self.warn_missing_references();
     }
 
     /// Reconstructs retained non-graphics presentation state for a fresh
@@ -2608,7 +2559,7 @@ impl RuntimeAppearanceBridge {
     /// and animation realization events are historical signals and are
     /// deliberately excluded.
     pub(crate) fn snapshot_presentation(&self) -> Vec<PresentationFrameDiff> {
-        Self::snapshot_presentation_state(&self.state)
+        Self::snapshot_presentation_state(&self.call.state)
     }
 
     fn snapshot_presentation_state(state: &RuntimeAppearanceState) -> Vec<PresentationFrameDiff> {
@@ -2703,11 +2654,8 @@ impl RuntimeAppearanceBridge {
         }
         let handle = BillboardHandle::new(logical_id);
         self.stage_billboard(BillboardProjectionOp::Create { handle, descriptor })?;
-        self.staged_mut()?
-            .state
-            .billboards
-            .insert(handle.raw(), handle);
-        self.staged_mut()?
+        self.call.state.billboards.insert(handle.raw(), handle);
+        self.call
             .state
             .set_held(Holder::Billboard, logical_id, resources);
         Ok(NativePresentationBillboardHandle { value: logical_id })
@@ -2761,7 +2709,7 @@ impl RuntimeAppearanceBridge {
         resources: BTreeSet<u64>,
     ) -> Result<(), CsharpEngineServicesError> {
         let handle = self
-            .staged_mut()?
+            .call
             .state
             .billboards
             .get(&owner.value)
@@ -2791,7 +2739,7 @@ impl RuntimeAppearanceBridge {
             layout: descriptor.layout,
         };
         self.stage_billboard(BillboardProjectionOp::Update { handle, patch })?;
-        self.staged_mut()?
+        self.call
             .state
             .set_held(Holder::Billboard, owner.value, resources);
         Ok(())
@@ -2802,7 +2750,7 @@ impl RuntimeAppearanceBridge {
         owner: NativePresentationBillboardHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let handle = self
-            .staged_mut()?
+            .call
             .state
             .billboards
             .get(&owner.value)
@@ -2814,10 +2762,8 @@ impl RuntimeAppearanceBridge {
                 )
             })?;
         self.stage_billboard(BillboardProjectionOp::Destroy { handle })?;
-        self.staged_mut()?.state.billboards.remove(&owner.value);
-        self.staged_mut()?
-            .state
-            .release_held(Holder::Billboard, owner.value);
+        self.call.state.billboards.remove(&owner.value);
+        self.call.state.release_held(Holder::Billboard, owner.value);
         Ok(())
     }
 
@@ -2831,7 +2777,7 @@ impl RuntimeAppearanceBridge {
                 .to_owned();
         let descriptor = self.presentation_particle_descriptor(request)?;
         let result = {
-            let state = &mut *self.staged_mut()?.state;
+            let state = &mut self.call.state;
             state.particle_projector.project_optional_emit(
                 &state.render_resources,
                 PresentationOpMeta::new(0),
@@ -2844,7 +2790,7 @@ impl RuntimeAppearanceBridge {
                 if let Some(projected) = projected {
                     let mut frame = PresentationFrameDiff::new();
                     frame.ops.push(projected);
-                    push_presentation_frame(self.staged_mut()?, frame);
+                    push_presentation_frame(&mut self.call, frame);
                 }
                 self.warn_particle_perceived(admission.perceived);
                 let outcome = match admission.outcome {
@@ -2923,11 +2869,8 @@ impl RuntimeAppearanceBridge {
         let descriptor = self.presentation_particle_descriptor(request)?;
         let handle = ParticleEmitterHandle::new(request.logical_id);
         self.stage_particle(ParticleProjectionOp::Create { handle, descriptor })?;
-        self.staged_mut()?
-            .state
-            .emitters
-            .insert(handle.raw(), handle);
-        self.staged_mut()?.state.set_held(
+        self.call.state.emitters.insert(handle.raw(), handle);
+        self.call.state.set_held(
             Holder::Emitter,
             handle.raw(),
             matches!(request.visual, NativePresentationParticleVisual::Billboard)
@@ -2947,7 +2890,7 @@ impl RuntimeAppearanceBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let descriptor = self.presentation_particle_descriptor(request)?;
         let handle = self
-            .staged_mut()?
+            .call
             .state
             .emitters
             .get(&owner.value)
@@ -2985,7 +2928,7 @@ impl RuntimeAppearanceBridge {
             collision: Some(descriptor.collision),
         };
         self.stage_particle(ParticleProjectionOp::Update { handle, patch })?;
-        self.staged_mut()?.state.set_held(
+        self.call.state.set_held(
             Holder::Emitter,
             owner.value,
             matches!(request.visual, NativePresentationParticleVisual::Billboard)
@@ -3001,7 +2944,7 @@ impl RuntimeAppearanceBridge {
         owner: NativePresentationEmitterHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let handle = self
-            .staged_mut()?
+            .call
             .state
             .emitters
             .get(&owner.value)
@@ -3013,19 +2956,13 @@ impl RuntimeAppearanceBridge {
                 )
             })?;
         self.stage_particle(ParticleProjectionOp::Destroy { handle })?;
-        self.staged_mut()?.state.emitters.remove(&owner.value);
-        self.staged_mut()?
-            .state
-            .release_held(Holder::Emitter, owner.value);
+        self.call.state.emitters.remove(&owner.value);
+        self.call.state.release_held(Holder::Emitter, owner.value);
         Ok(())
     }
 
     pub(crate) fn presentation_readout(&mut self) -> NativePresentationFactsResult {
-        let state = self
-            .staged
-            .as_ref()
-            .map(|call| &call.state)
-            .unwrap_or(&self.state);
+        let state = &self.call.state;
         let billboards = state.billboard_projector.readout();
         let particles = state.particle_projector.readout();
         let diagnostics = |domain| {
@@ -3080,9 +3017,9 @@ impl RuntimeAppearanceBridge {
             config: native_ghost_plate_config(request.config),
         };
         let handle = {
-            let staged = self.staged_mut()?;
-            let value = staged.state.next_ghost_plate;
-            staged.state.next_ghost_plate = value + 1;
+            let call = &mut self.call;
+            let value = call.state.next_ghost_plate;
+            call.state.next_ghost_plate = value + 1;
             value
         };
         let source = self.ghost_plate_source(&presentation)?;
@@ -3094,10 +3031,7 @@ impl RuntimeAppearanceBridge {
                 descriptor: ghost_plate_descriptor(&presentation, source),
             },
         )?;
-        self.staged_mut()?
-            .state
-            .ghost_plates
-            .insert(handle, presentation);
+        self.call.state.ghost_plates.insert(handle, presentation);
         self.warn_ghost_plate_perceived(perceived);
         Ok(NativeGhostPlatePresentationHandle { value: handle })
     }
@@ -3124,7 +3058,7 @@ impl RuntimeAppearanceBridge {
                 },
             },
         )?;
-        self.staged_mut()?.state.ghost_plates.insert(handle, next);
+        self.call.state.ghost_plates.insert(handle, next);
         self.warn_ghost_plate_perceived(perceived);
         Ok(())
     }
@@ -3146,7 +3080,7 @@ impl RuntimeAppearanceBridge {
                 captured_scene: None,
             },
         )?;
-        self.staged_mut()?.state.ghost_plates.insert(handle, next);
+        self.call.state.ghost_plates.insert(handle, next);
         self.warn_ghost_plate_perceived(perceived);
         Ok(())
     }
@@ -3155,8 +3089,8 @@ impl RuntimeAppearanceBridge {
         &self,
         presentation: NativeGhostPlatePresentationHandle,
     ) -> Result<NativeGhostPlatePresentationReadout, CsharpEngineServicesError> {
-        let staged = self.staged_ref()?;
-        let ghost = staged
+        let call = &self.call;
+        let ghost = call
             .state
             .ghost_plates
             .get(&presentation.value)
@@ -3166,7 +3100,7 @@ impl RuntimeAppearanceBridge {
                     "ghost plate presentation is not live",
                 )
             })?;
-        let source_present = staged
+        let source_present = call
             .state
             .projector
             .object_handle(ghost.source_object_id)
@@ -3216,12 +3150,7 @@ impl RuntimeAppearanceBridge {
         presentation: NativeGhostPlatePresentationHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let handle = presentation.value;
-        if self
-            .staged_mut()?
-            .state
-            .retired_ghost_plates
-            .remove(&handle)
-        {
+        if self.call.state.retired_ghost_plates.remove(&handle) {
             return Ok(());
         }
         self.ghost_plate(handle)?;
@@ -3234,7 +3163,7 @@ impl RuntimeAppearanceBridge {
                 handle: GhostPlateHandle::new(handle),
             },
         )?;
-        self.staged_mut()?.state.ghost_plates.remove(&handle);
+        self.call.state.ghost_plates.remove(&handle);
         self.ghost_plate_realization.remove(&handle);
         Ok(())
     }
@@ -3276,8 +3205,8 @@ impl RuntimeAppearanceBridge {
         ),
         CsharpEngineServicesError,
     > {
-        let staged = self.staged_mut()?;
-        let state = &*staged.state;
+        let call = &mut self.call;
+        let state = &call.state;
         let id = state.materials.get(&material.value).ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_VOXEL_PRESENTATION_MATERIAL",
@@ -3326,8 +3255,8 @@ impl RuntimeAppearanceBridge {
         let refusal = |message: &str| {
             CsharpEngineServicesError::new("CSHARP_VOXEL_SCATTER_APPEARANCE", message.to_owned())
         };
-        let staged = self.staged_mut()?;
-        let state = &*staged.state;
+        let call = &mut self.call;
+        let state = &call.state;
         let identity = state
             .appearances
             .get(&appearance.value)
@@ -3359,13 +3288,13 @@ impl RuntimeAppearanceBridge {
         appearance: u64,
         held: bool,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
+        let call = &mut self.call;
         if held {
             // The mesh is defined with the catalog's pending changes, which
             // publish with this call even when no snapshot does.
-            staged.reconcile_resources = true;
+            call.reconcile_resources = true;
         }
-        let holds = &mut staged.state.scatter_appearances;
+        let holds = &mut call.state.scatter_appearances;
         if held {
             *holds.entry(appearance).or_default() += 1;
         } else if let Some(count) = holds.get_mut(&appearance) {
@@ -3384,8 +3313,8 @@ impl RuntimeAppearanceBridge {
         &mut self,
         material: u64,
     ) -> Result<String, CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let id = staged
+        let call = &mut self.call;
+        let id = call
             .state
             .material_id(material)
             .map(str::to_owned)
@@ -3398,8 +3327,8 @@ impl RuntimeAppearanceBridge {
         // The surface's meshes name the material, defined with the catalog's
         // pending changes, which publish with this call even when no snapshot
         // does.
-        staged.reconcile_resources = true;
-        count_user(&mut staged.state.engine_surface_materials, material, true);
+        call.reconcile_resources = true;
+        count_user(&mut call.state.engine_surface_materials, material, true);
         Ok(id)
     }
 
@@ -3411,31 +3340,11 @@ impl RuntimeAppearanceBridge {
         material: u64,
     ) -> Result<(), CsharpEngineServicesError> {
         count_user(
-            &mut self.staged_mut()?.state.engine_surface_materials,
+            &mut self.call.state.engine_surface_materials,
             material,
             false,
         );
         Ok(())
-    }
-
-    pub(crate) fn staged_mut(
-        &mut self,
-    ) -> Result<&mut RuntimeAppearanceCall, CsharpEngineServicesError> {
-        self.staged.as_mut().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_APPEARANCE_CALL",
-                "appearance service was called outside a product call",
-            )
-        })
-    }
-
-    pub(crate) fn staged_ref(&self) -> Result<&RuntimeAppearanceCall, CsharpEngineServicesError> {
-        self.staged.as_ref().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_APPEARANCE_CALL",
-                "appearance service was called outside a product call",
-            )
-        })
     }
 
     fn presentation_billboard_descriptor(
@@ -3809,7 +3718,7 @@ impl RuntimeAppearanceBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let logical_id = billboard_operation_handle(&op).map_or(0, BillboardHandle::raw);
         let result = {
-            let state = &mut *self.staged_mut()?.state;
+            let state = &mut self.call.state;
             state.billboard_projector.project(
                 &state.render_resources,
                 PresentationOpMeta::new(0),
@@ -3820,7 +3729,7 @@ impl RuntimeAppearanceBridge {
             Ok((projected, perceived)) => {
                 let mut frame = PresentationFrameDiff::new();
                 frame.ops.push(projected);
-                push_presentation_frame(self.staged_mut()?, frame);
+                push_presentation_frame(&mut self.call, frame);
                 if let Some(perceived) = perceived {
                     self.request_warnings
                         .warn("CSHARP_PRESENTATION_BILLBOARD", || {
@@ -3850,7 +3759,7 @@ impl RuntimeAppearanceBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let logical_id = particle_operation_handle(&op).map_or(0, ParticleEmitterHandle::raw);
         let result = {
-            let state = &mut *self.staged_mut()?.state;
+            let state = &mut self.call.state;
             state.particle_projector.project(
                 &state.render_resources,
                 PresentationOpMeta::new(0),
@@ -3861,7 +3770,7 @@ impl RuntimeAppearanceBridge {
             Ok((projected, perceived)) => {
                 let mut frame = PresentationFrameDiff::new();
                 frame.ops.push(projected);
-                push_presentation_frame(self.staged_mut()?, frame);
+                push_presentation_frame(&mut self.call, frame);
                 self.warn_particle_perceived(perceived);
                 Ok(())
             }
@@ -3886,7 +3795,7 @@ impl RuntimeAppearanceBridge {
         &self,
         handle: u64,
     ) -> Result<RuntimeGhostPlatePresentation, CsharpEngineServicesError> {
-        self.staged_ref()?
+        self.call
             .state
             .ghost_plates
             .get(&handle)
@@ -3911,7 +3820,7 @@ impl RuntimeAppearanceBridge {
         &self,
         presentation: &RuntimeGhostPlatePresentation,
     ) -> Result<RenderHandle, CsharpEngineServicesError> {
-        self.staged_ref()?
+        self.call
             .state
             .projector
             .object_handle(presentation.source_object_id)
@@ -3933,10 +3842,9 @@ impl RuntimeAppearanceBridge {
         op: GhostPlateProjectionOp,
     ) -> Result<Option<&'static str>, CsharpEngineServicesError> {
         let result = {
-            let staged = self.staged_mut()?;
+            let call = &mut self.call;
             let targets: BTreeSet<RenderHandle> = source.into_iter().collect();
-            staged
-                .state
+            call.state
                 .ghost_plate_projector
                 .project(&targets, PresentationOpMeta::new(0), op)
         };
@@ -3944,7 +3852,7 @@ impl RuntimeAppearanceBridge {
             Ok((projected, perceived)) => {
                 let mut frame = PresentationFrameDiff::new();
                 frame.ops.push(projected);
-                push_presentation_frame(self.staged_mut()?, frame);
+                push_presentation_frame(&mut self.call, frame);
                 Ok(perceived)
             }
             Err(diagnostic) => Err(CsharpEngineServicesError::new(
@@ -3992,7 +3900,7 @@ impl RuntimeAppearanceBridge {
             self.join_preparation_batch()?;
         }
         let sink = self.diagnostics_sink.clone();
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.call.state;
         // Its warning is published once, when the body is first staged; a
         // re-open shares the staged asset and says nothing new.
         if let Some(warning) = warning.filter(|_| !state.render_resources.is_staged(&resource)) {
@@ -4007,7 +3915,7 @@ impl RuntimeAppearanceBridge {
             if let Some(texture) = state.render_resources.resource(handle)?.texture().cloned() {
                 retain_texture_descriptor(&mut state.projector.resources_mut().textures, texture);
             }
-            self.staged_mut()?.reconcile_resources = true;
+            self.call.reconcile_resources = true;
         }
         Ok(info)
     }
@@ -4019,12 +3927,12 @@ impl RuntimeAppearanceBridge {
         let handle = resource.value;
         let camera_view = self.camera_view;
         let sink = self.diagnostics_sink.clone();
-        let staged = self.staged_mut()?;
+        let call = &mut self.call;
         // A body still building, or failed, has nothing to remove.
-        if staged.state.render_resources.release_reserved(handle) {
+        if call.state.render_resources.release_reserved(handle) {
             return Ok(());
         }
-        if !staged.state.render_resources.release_owner(handle)? {
+        if !call.state.render_resources.release_owner(handle)? {
             return Ok(());
         }
         // SAFETY: `bind_camera_view` points at the sibling owner retained by
@@ -4036,7 +3944,7 @@ impl RuntimeAppearanceBridge {
             // Engine holder keeps the resource alive, it resolves to none,
             // and the camera view republishes what named it when the call
             // ends: the sky draws without it from this call on.
-            let name = staged
+            let name = call
                 .state
                 .render_resources
                 .resource(handle)?
@@ -4052,11 +3960,11 @@ impl RuntimeAppearanceBridge {
                 ),
             );
         }
-        if let Some(owner) = resource_live_owner(&staged.state, handle) {
+        if let Some(owner) = resource_live_owner(&call.state, handle) {
             // The caller's ownership ends now; the resource lives on for its
             // holders, and the call that releases the last of them frees it
             // (`unhold` queues it, `release_unowned_internal_resources`).
-            let registry = &mut staged.state.render_resources;
+            let registry = &mut call.state.render_resources;
             let name = registry.resource(handle)?.asset_identity().to_owned();
             let holders = registry.disown(handle);
             warn_released_in_use(
@@ -4070,19 +3978,15 @@ impl RuntimeAppearanceBridge {
             );
             return Ok(());
         }
-        remove_resource(&mut staged.state, handle)?;
-        reap_retired_character_materials(&mut staged.state);
-        release_unowned_internal_resources(&mut staged.state);
-        staged.reconcile_resources = true;
+        remove_resource(&mut call.state, handle)?;
+        reap_retired_character_materials(&mut call.state);
+        release_unowned_internal_resources(&mut call.state);
+        call.reconcile_resources = true;
         Ok(())
     }
 
     fn resource(&self, handle: u64) -> Result<&CsharpRenderResource, CsharpEngineServicesError> {
-        let state = self
-            .staged
-            .as_ref()
-            .map(|staged| &staged.state)
-            .unwrap_or(&self.state);
+        let state = &self.call.state;
         state.render_resources.resource(handle)
     }
 
@@ -4090,15 +3994,14 @@ impl RuntimeAppearanceBridge {
         &mut self,
         appearance: Appearance,
     ) -> Result<NativeAppearanceHandle, CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let handle = staged.state.next_appearance;
-        staged.state.next_appearance = handle + 1;
+        let call = &mut self.call;
+        let handle = call.state.next_appearance;
+        call.state.next_appearance = handle + 1;
         let identity = appearance_identity(handle);
-        staged
-            .state
+        call.state
             .projector
             .insert_appearance(identity.clone(), appearance);
-        staged.state.appearances.insert(handle, identity);
+        call.state.appearances.insert(handle, identity);
         Ok(NativeAppearanceHandle { value: handle })
     }
 
@@ -4111,17 +4014,16 @@ impl RuntimeAppearanceBridge {
             .into_iter()
             .filter(|handle| *handle != 0)
             .collect::<BTreeSet<_>>();
-        let staged = self.staged_mut()?;
+        let call = &mut self.call;
         for resource in &resources {
-            if staged.state.render_resources.get(*resource).is_none() {
+            if call.state.render_resources.get(*resource).is_none() {
                 return Err(CsharpEngineServicesError::new(
                     "CSHARP_RENDER_RESOURCE_HANDLE",
                     "appearance selected an unavailable resource",
                 ));
             }
         }
-        staged
-            .state
+        call.state
             .set_held(Holder::Appearance, appearance, resources);
         Ok(())
     }
@@ -4131,17 +4033,17 @@ impl RuntimeAppearanceBridge {
         request: NativeLightRequest,
     ) -> Result<NativeLightHandle, CsharpEngineServicesError> {
         let (fact, perceived) = runtime_light_fact(request)?;
-        let staged = self.staged_mut()?;
-        if staged.state.light_owners.contains_key(&fact.light_id) {
+        let call = &mut self.call;
+        if call.state.light_owners.contains_key(&fact.light_id) {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_LIGHT_LOGICAL_ID",
                 "logical light id is already owned by a live light",
             ));
         }
-        let handle = staged.state.next_light;
+        let handle = call.state.next_light;
         let next_light = handle + 1;
-        set_light(staged, None, handle, fact)?;
-        staged.state.next_light = next_light;
+        set_light(call, None, handle, fact)?;
+        call.state.next_light = next_light;
         if let Some(perceived) = perceived {
             self.request_warnings
                 .warn("CSHARP_LIGHT_DESCRIPTOR", || perceived);
@@ -4154,14 +4056,14 @@ impl RuntimeAppearanceBridge {
         request: NativeLightUpdateRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let (replacement, perceived) = runtime_light_fact(request.replacement)?;
-        let staged = self.staged_mut()?;
-        if !staged.state.lights.contains_key(&request.light.value) {
+        let call = &mut self.call;
+        if !call.state.lights.contains_key(&request.light.value) {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_LIGHT_HANDLE",
                 "light handle is not live",
             ));
         }
-        if staged
+        if call
             .state
             .light_owners
             .get(&replacement.light_id)
@@ -4173,7 +4075,7 @@ impl RuntimeAppearanceBridge {
             ));
         }
         set_light(
-            staged,
+            call,
             Some(request.light.value),
             request.light.value,
             replacement,
@@ -4190,8 +4092,8 @@ impl RuntimeAppearanceBridge {
         request: NativeLightUpdateRequest,
     ) -> Result<NativeLightHandle, CsharpEngineServicesError> {
         let (replacement, perceived) = runtime_light_fact(request.replacement)?;
-        let staged = self.staged_mut()?;
-        if staged
+        let call = &mut self.call;
+        if call
             .state
             .light_owners
             .get(&replacement.light_id)
@@ -4202,15 +4104,15 @@ impl RuntimeAppearanceBridge {
                 "logical light id is already owned by a live light",
             ));
         }
-        let handle = staged.state.next_light;
+        let handle = call.state.next_light;
         let next_light = handle + 1;
-        let previous = staged
+        let previous = call
             .state
             .lights
             .contains_key(&request.light.value)
             .then_some(request.light.value);
-        set_light(staged, previous, handle, replacement)?;
-        staged.state.next_light = next_light;
+        set_light(call, previous, handle, replacement)?;
+        call.state.next_light = next_light;
         if let Some(perceived) = perceived {
             self.request_warnings
                 .warn("CSHARP_LIGHT_DESCRIPTOR", || perceived);
@@ -4219,17 +4121,17 @@ impl RuntimeAppearanceBridge {
     }
 
     fn destroy_light(&mut self, light: NativeLightHandle) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        if let Some(fact) = staged.state.lights.get(&light.value) {
+        let call = &mut self.call;
+        if let Some(fact) = call.state.lights.get(&light.value) {
             let id = fact.light_id;
-            if !staged.state.pending_lights.contains(&light.value) {
-                project_light_change(staged, &[], &[id])?;
+            if !call.state.pending_lights.contains(&light.value) {
+                project_light_change(call, &[], &[id])?;
             }
-            if let Some(fact) = staged.state.lights.remove(&light.value) {
-                staged.state.unindex_light_parent(light.value, &fact);
+            if let Some(fact) = call.state.lights.remove(&light.value) {
+                call.state.unindex_light_parent(light.value, &fact);
             }
-            staged.state.light_owners.remove(&id);
-            staged.state.pending_lights.remove(&light.value);
+            call.state.light_owners.remove(&id);
+            call.state.pending_lights.remove(&light.value);
         }
         // A successful replacement turns the prior generated owner into a
         // tombstone, so a later IDisposable release is ordinary teardown.
@@ -4240,13 +4142,8 @@ impl RuntimeAppearanceBridge {
         &mut self,
         light: NativeLightHandle,
     ) -> Result<NativeLightReadout, CsharpEngineServicesError> {
-        let staged = self.staged.as_ref().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_LIGHT_CALL",
-                "light service was called outside a product call",
-            )
-        })?;
-        let fact = staged.state.lights.get(&light.value).ok_or_else(|| {
+        let call = &self.call;
+        let fact = call.state.lights.get(&light.value).ok_or_else(|| {
             CsharpEngineServicesError::new("CSHARP_LIGHT_HANDLE", "light handle is not live")
         })?;
         Ok(native_light_readout(fact))
@@ -4266,7 +4163,7 @@ impl RuntimeAppearanceBridge {
         &self,
         request: NativeMaterialRequest,
     ) -> Result<BuiltMaterial, CsharpEngineServicesError> {
-        let id = runtime_material_id(self.staged_ref()?.state.next_material);
+        let id = runtime_material_id(self.call.state.next_material);
         self.build_material_as(id, request)
     }
 
@@ -4276,7 +4173,7 @@ impl RuntimeAppearanceBridge {
         id: String,
         request: NativeMaterialRequest,
     ) -> Result<BuiltMaterial, CsharpEngineServicesError> {
-        let resources = &self.staged_ref()?.state.render_resources;
+        let resources = &self.call.state.render_resources;
         let (descriptor, perceived) = material_descriptor(id, request, resources)?;
         let textures = texture_descriptors_for_material(&descriptor, resources)?;
         let shader = material_shader(resources, request.shader)?.map(|(_, shader)| shader);
@@ -4292,11 +4189,7 @@ impl RuntimeAppearanceBridge {
     /// Gives a built material the next handle, which its catalog id was
     /// made from.
     fn install_material(&mut self, built: BuiltMaterial) -> NativeMaterialHandle {
-        let state = &mut self
-            .staged
-            .as_mut()
-            .expect("a built material installs in its call")
-            .state;
+        let state = &mut self.call.state;
         let handle = state.next_material;
         state.next_material = handle + 1;
         state.materials.insert(handle, built.descriptor.id.clone());
@@ -4310,11 +4203,8 @@ impl RuntimeAppearanceBridge {
         if let Some((code, perceived)) = built.perceived {
             self.request_warnings.warn(code, || perceived);
         }
-        let staged = self
-            .staged
-            .as_mut()
-            .expect("a built material installs in its call");
-        let resources = staged.state.projector.resources_mut();
+        let call = &mut self.call;
+        let resources = call.state.projector.resources_mut();
         for texture in built.textures {
             retain_texture_descriptor(&mut resources.textures, texture);
         }
@@ -4324,9 +4214,9 @@ impl RuntimeAppearanceBridge {
         let shaded = built.descriptor.shader.is_some();
         resources.materials.push(built.descriptor);
         if shaded {
-            staged.compile_product_shader();
+            call.compile_product_shader();
         }
-        staged.state.set_held(Holder::Material, handle, built.held);
+        call.state.set_held(Holder::Material, handle, built.held);
     }
 
     fn create_authored_material(
@@ -4345,7 +4235,7 @@ impl RuntimeAppearanceBridge {
             )
         })?;
         let mut material = authored.project_renderer_material(request.catalog, material_id)?;
-        let state = &self.staged_ref()?.state;
+        let state = &self.call.state;
         let handle = state.next_material;
         material.id = format!("material/csharp-authored-{handle}");
 
@@ -4449,7 +4339,7 @@ impl RuntimeAppearanceBridge {
         let invalid = |message: &str| {
             CsharpEngineServicesError::new("CSHARP_TERRAIN_LAYER_MATERIAL", message.to_owned())
         };
-        let state = &self.staged_ref()?.state;
+        let state = &self.call.state;
         let surface_material = |handle: NativeMaterialHandle| {
             let id = state
                 .materials
@@ -4533,7 +4423,7 @@ impl RuntimeAppearanceBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let handle = request.material.value;
         let id = self
-            .staged_ref()?
+            .call
             .state
             .materials
             .get(&handle)
@@ -4565,8 +4455,8 @@ impl RuntimeAppearanceBridge {
         material: NativeMaterialHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let sink = self.diagnostics_sink.clone();
-        let staged = self.staged_mut()?;
-        let Some(id) = staged.state.materials.remove(&material.value) else {
+        let call = &mut self.call;
+        let Some(id) = call.state.materials.remove(&material.value) else {
             // A successful replacement turns the prior generated owner into a
             // tombstone. Its later IDisposable release is normal teardown.
             return Ok(());
@@ -4575,7 +4465,7 @@ impl RuntimeAppearanceBridge {
         // surfaces name the catalog id, and a surface lets go of it without a
         // lookup (`release_for_engine_surface`). Material handles are never
         // reused (`next_material`).
-        let state = &staged.state;
+        let state = &call.state;
         let appearances = state.material_appearances.get(&material.value).copied();
         let surfaces = state.engine_surface_materials.get(&material.value).copied();
         let meshes = state.generated_meshes.uses_material(material.value);
@@ -4593,10 +4483,10 @@ impl RuntimeAppearanceBridge {
                 ),
             );
         }
-        let resources = staged.state.projector.resources_mut();
+        let resources = call.state.projector.resources_mut();
         resources.materials.remove(&id);
-        staged.state.release_held(Holder::Material, material.value);
-        staged.reconcile_resources = true;
+        call.state.release_held(Holder::Material, material.value);
+        call.reconcile_resources = true;
         Ok(())
     }
 
@@ -4605,15 +4495,15 @@ impl RuntimeAppearanceBridge {
         appearance: NativeAppearanceHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let sink = self.diagnostics_sink.clone();
-        let staged = self.staged_mut()?;
+        let call = &mut self.call;
         // Released while the published scene shows it, its objects keep what
         // they showed until a fact names another appearance or removes them.
-        let shown = staged
+        let shown = call
             .state
             .appearances
             .get(&appearance.value)
             .map_or(0, |identity| {
-                staged.state.projector.appearance_users(identity)
+                call.state.projector.appearance_users(identity)
             });
         if shown > 0 {
             warn_released_in_use(
@@ -4633,7 +4523,7 @@ impl RuntimeAppearanceBridge {
         // scatter's re-set refuse, a sprite playback stops advancing, and a
         // scatter draws nothing. Only the call that releases a live
         // appearance warns.
-        let state = &staged.state;
+        let state = &call.state;
         let live = state.appearances.contains_key(&appearance.value);
         let uses = [
             (
@@ -4681,44 +4571,42 @@ impl RuntimeAppearanceBridge {
                 ),
             );
         }
-        let Some(identity) = staged.state.appearances.remove(&appearance.value) else {
+        let Some(identity) = call.state.appearances.remove(&appearance.value) else {
             // Match the other generated retained owners: replacement-first
             // then owner disposal is safe and has no renderer side channel.
             return Ok(());
         };
         // The handle is dead: what its own calls consult goes now.
-        staged.state.animated_appearances.remove(&appearance.value);
-        staged
-            .state
+        call.state.animated_appearances.remove(&appearance.value);
+        call.state
             .sprite_playbacks_by_appearance
             .remove(&appearance.value);
-        if let Some(atlas) = staged
+        if let Some(atlas) = call
             .state
             .sprite_appearance_atlases
             .remove(&appearance.value)
         {
-            if let Some(appearances) = staged.state.sprite_atlas_appearances.get_mut(&atlas) {
+            if let Some(appearances) = call.state.sprite_atlas_appearances.get_mut(&atlas) {
                 appearances.remove(&appearance.value);
             }
         }
-        let removed = staged.state.projector.remove_appearance(&identity);
+        let removed = call.state.projector.remove_appearance(&identity);
         if let Some(Appearance::PartsRig { .. }) = removed.as_deref() {
-            staged.state.forget_parts_rig_appearance(appearance.value);
+            call.state.forget_parts_rig_appearance(appearance.value);
         }
         // What it draws stays defined while published objects show it, so
         // they keep exactly what they showed, an animated mesh's joints
         // included, until a fact names another appearance or removes them.
         if shown > 0 {
-            staged
-                .state
+            call.state
                 .shown_released
                 .insert(appearance.value, (identity, removed));
         } else {
-            release_appearance_holds(&mut staged.state, appearance.value, removed);
+            release_appearance_holds(&mut call.state, appearance.value, removed);
         }
-        reap_retired_character_materials(&mut staged.state);
-        release_unowned_internal_resources(&mut staged.state);
-        staged.reconcile_resources = true;
+        reap_retired_character_materials(&mut call.state);
+        release_unowned_internal_resources(&mut call.state);
+        call.reconcile_resources = true;
         Ok(())
     }
 
@@ -4731,8 +4619,8 @@ impl RuntimeAppearanceBridge {
             request.bindings_len,
             "static mesh material bindings",
         )?;
-        let staged = self.staged_mut()?;
-        let identity = staged
+        let call = &mut self.call;
+        let identity = call
             .state
             .appearances
             .get(&request.appearance.value)
@@ -4757,7 +4645,7 @@ impl RuntimeAppearanceBridge {
         let mut material_overrides = Vec::with_capacity(by_slot.len());
         let mut material_handles = BTreeSet::new();
         for (slot, handle) in by_slot {
-            let material = staged
+            let material = call
                 .state
                 .materials
                 .get(&handle.value)
@@ -4771,7 +4659,7 @@ impl RuntimeAppearanceBridge {
             material_overrides.push(MeshMaterialSlot { slot, material });
             material_handles.insert(handle.value);
         }
-        match staged.state.projector.appearance_mut(&identity) {
+        match call.state.projector.appearance_mut(&identity) {
             Some(Appearance::StaticMesh {
                 material_overrides: current,
                 ..
@@ -4785,12 +4673,11 @@ impl RuntimeAppearanceBridge {
                 ));
             }
         }
-        staged
-            .state
+        call.state
             .bind_appearance_materials(request.appearance.value, material_handles);
-        if reap_retired_character_materials(&mut staged.state) {
-            release_unowned_internal_resources(&mut staged.state);
-            staged.reconcile_resources = true;
+        if reap_retired_character_materials(&mut call.state) {
+            release_unowned_internal_resources(&mut call.state);
+            call.reconcile_resources = true;
         }
         Ok(())
     }
@@ -4807,8 +4694,8 @@ impl RuntimeAppearanceBridge {
             request.factors_len,
             "static mesh material factors",
         )?;
-        let staged = self.staged_mut()?;
-        let identity = staged
+        let call = &mut self.call;
+        let identity = call
             .state
             .appearances
             .get(&request.appearance.value)
@@ -4832,7 +4719,7 @@ impl RuntimeAppearanceBridge {
                 mesh_material_parameters(factor, "CSHARP_STATIC_MESH_FACTORS", &mut perceived)?;
             parameters.insert(slot, value);
         }
-        match staged.state.projector.appearance_mut(&identity) {
+        match call.state.projector.appearance_mut(&identity) {
             Some(Appearance::StaticMesh {
                 material_parameters: current,
                 ..
@@ -4857,8 +4744,8 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: &NativeAnimatedMeshInspectionRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let identity = staged
+        let call = &mut self.call;
+        let identity = call
             .state
             .appearances
             .get(&request.appearance.value)
@@ -4869,7 +4756,7 @@ impl RuntimeAppearanceBridge {
                     "appearance handle is not live",
                 )
             })?;
-        match staged.state.projector.appearance_mut(&identity) {
+        match call.state.projector.appearance_mut(&identity) {
             Some(Appearance::AnimatedMesh { inspection, .. }) => {
                 *inspection = render_model::AnimatedMeshInspection {
                     wireframe: request.wireframe,
@@ -4894,19 +4781,19 @@ impl RuntimeAppearanceBridge {
             request.bindings_len,
             "animated mesh material bindings",
         )?;
-        let staged = self.staged_mut()?;
+        let call = &mut self.call;
         let (identity, embedded_slots) =
-            animated_appearance_slots(staged, request.appearance, "material bindings")?;
+            animated_appearance_slots(call, request.appearance, "material bindings")?;
         // The resource's default slot materials stand under the bindings; a
         // repeated slot takes its last binding.
-        let mut by_slot: BTreeMap<u16, NativeMaterialHandle> = staged
+        let mut by_slot: BTreeMap<u16, NativeMaterialHandle> = call
             .state
             .animated_appearances
             .get(&request.appearance.value)
-            .and_then(|resource| staged.state.animated_default_materials.get(resource))
+            .and_then(|resource| call.state.animated_default_materials.get(resource))
             .into_iter()
             .flatten()
-            .filter(|(_, handle)| staged.state.materials.contains_key(handle))
+            .filter(|(_, handle)| call.state.materials.contains_key(handle))
             .map(|&(slot, value)| (slot, NativeMaterialHandle { value }))
             .collect();
         for binding in bindings {
@@ -4927,7 +4814,7 @@ impl RuntimeAppearanceBridge {
         let mut material_overrides = Vec::with_capacity(by_slot.len());
         let mut material_handles = BTreeSet::new();
         for (slot, handle) in by_slot {
-            let material = staged
+            let material = call
                 .state
                 .materials
                 .get(&handle.value)
@@ -4941,7 +4828,7 @@ impl RuntimeAppearanceBridge {
             material_overrides.push(MeshMaterialSlot { slot, material });
             material_handles.insert(handle.value);
         }
-        match staged.state.projector.appearance_mut(&identity) {
+        match call.state.projector.appearance_mut(&identity) {
             Some(Appearance::AnimatedMesh {
                 material_overrides: current,
                 ..
@@ -4955,12 +4842,11 @@ impl RuntimeAppearanceBridge {
                 ));
             }
         }
-        staged
-            .state
+        call.state
             .bind_appearance_materials(request.appearance.value, material_handles);
-        if reap_retired_character_materials(&mut staged.state) {
-            release_unowned_internal_resources(&mut staged.state);
-            staged.reconcile_resources = true;
+        if reap_retired_character_materials(&mut call.state) {
+            release_unowned_internal_resources(&mut call.state);
+            call.reconcile_resources = true;
         }
         Ok(())
     }
@@ -4976,9 +4862,9 @@ impl RuntimeAppearanceBridge {
             request.factors_len,
             "animated mesh material factors",
         )?;
-        let staged = self.staged_mut()?;
+        let call = &mut self.call;
         let (identity, embedded_slots) =
-            animated_appearance_slots(staged, request.appearance, "material factors")?;
+            animated_appearance_slots(call, request.appearance, "material factors")?;
         let mut parameters = BTreeMap::new();
         let mut perceived = false;
         for factor in factors {
@@ -4995,7 +4881,7 @@ impl RuntimeAppearanceBridge {
                 mesh_material_parameters(factor, "CSHARP_ANIMATED_MESH_FACTORS", &mut perceived)?;
             parameters.insert(slot, value);
         }
-        match staged.state.projector.appearance_mut(&identity) {
+        match call.state.projector.appearance_mut(&identity) {
             Some(Appearance::AnimatedMesh {
                 material_parameters: current,
                 ..
@@ -5048,7 +4934,7 @@ impl RuntimeAppearanceBridge {
         resource: NativeMeshResourceHandle,
     ) -> Result<NativeAppearanceHandle, CsharpEngineServicesError> {
         let asset = self
-            .staged_ref()?
+            .call
             .state
             .generated_meshes
             .asset(resource.value)
@@ -5062,7 +4948,7 @@ impl RuntimeAppearanceBridge {
             material_parameters: Default::default(),
             deformed: None,
         })?;
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         state
             .mesh_appearances
             .insert(appearance.value, resource.value);
@@ -5075,14 +4961,14 @@ impl RuntimeAppearanceBridge {
         resource: NativeMeshResourceHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let sink = self.diagnostics_sink.clone();
-        let staged = self.staged_mut()?;
-        let Some(asset) = staged.state.generated_meshes.asset(resource.value) else {
+        let call = &mut self.call;
+        let Some(asset) = call.state.generated_meshes.asset(resource.value) else {
             return Ok(());
         };
         let asset = asset.to_owned();
         // Its appearances draw nothing for the mesh from now on; nothing on
         // the services side resolves the resource through them again.
-        if let Some(count) = staged.state.mesh_resource_appearances.get(&resource.value) {
+        if let Some(count) = call.state.mesh_resource_appearances.get(&resource.value) {
             warn_released_in_use(
                 sink.as_ref(),
                 "appearance",
@@ -5090,15 +4976,14 @@ impl RuntimeAppearanceBridge {
                 format!("mesh `{asset}` is released while {count} appearance(s) still show it"),
             );
         }
-        staged
-            .state
+        call.state
             .projector
             .resources_mut()
             .static_meshes
             .remove(&asset);
-        staged.state.generated_meshes.remove(resource.value);
+        call.state.generated_meshes.remove(resource.value);
         // The release is published with the call's other resource changes.
-        staged.reconcile_resources = true;
+        call.reconcile_resources = true;
         Ok(())
     }
 
@@ -5131,7 +5016,7 @@ impl RuntimeAppearanceBridge {
             slots.insert(material_slot, ());
         }
         let (color, perceived) = product_color(request.color, "CSHARP_STATIC_MESH_COLOR")?;
-        let handle = self.staged_mut()?.state.next_appearance;
+        let handle = self.call.state.next_appearance;
         let mesh_id = format!("mesh/native-{handle}");
         let mut material_slots = Vec::with_capacity(slots.len());
         let mut materials = Vec::with_capacity(slots.len());
@@ -5247,7 +5132,7 @@ impl RuntimeAppearanceBridge {
             ));
         }
         {
-            let resources = self.staged_mut()?.state.projector.resources_mut();
+            let resources = self.call.state.projector.resources_mut();
             resources.materials.extend(materials);
             resources.static_meshes.push(Arc::new(asset));
         }
@@ -5281,16 +5166,13 @@ impl RuntimeAppearanceBridge {
 
     /// This call's deferred textures and meshes form its preparation batch.
     pub(crate) fn join_preparation_batch(&mut self) -> Result<(), CsharpEngineServicesError> {
-        self.staged_mut()?.join_preparation_batch();
+        self.call.join_preparation_batch();
         Ok(())
     }
 
     /// The latest preparation batch, the current call's included.
     pub(crate) fn preparation_batch(&self) -> u64 {
-        self.staged
-            .as_ref()
-            .map_or(&self.state, |call| &call.state)
-            .preparation_batch
+        self.call.state.preparation_batch
     }
 
     /// How far the renderer's deferred preparation is; `None` without a
@@ -5354,7 +5236,7 @@ impl RuntimeAppearanceBridge {
         // imported; a group whose slot names no material draws with the lit
         // fallback.
         let (shown, perceived) = product_color(color, "CSHARP_STATIC_MESH_COLOR")?;
-        let handle = self.staged_mut()?.state.next_appearance;
+        let handle = self.call.state.next_appearance;
         let mesh_id = format!("mesh/native-{handle}");
         let mut material_slots = Vec::with_capacity(source_material_slots.len());
         let mut materials = Vec::with_capacity(source_material_slots.len());
@@ -5376,12 +5258,12 @@ impl RuntimeAppearanceBridge {
         if deferred {
             self.join_preparation_batch()?;
         }
-        let staged = self.staged_mut()?;
+        let call = &mut self.call;
         // A deferred mesh is published when this call ends, with its batch,
         // whether or not an object shows it yet.
-        staged.reconcile_resources |= deferred;
-        let resource = staged.state.render_resources.stage(resource)?;
-        let resources = staged.state.projector.resources_mut();
+        call.reconcile_resources |= deferred;
+        let resource = call.state.render_resources.stage(resource)?;
+        let resources = call.state.projector.resources_mut();
         resources.materials.extend(materials);
         resources.static_meshes.push(Arc::new(asset));
         let appearance = self.allocate_appearance(Appearance::StaticMesh {
@@ -5413,7 +5295,7 @@ impl RuntimeAppearanceBridge {
                 "sprite atlas requires a texture resource",
             ));
         }
-        let handle = self.staged_mut()?.state.next_sprite_atlas;
+        let handle = self.call.state.next_sprite_atlas;
         let texture_asset = format!("texture/atlas-{handle}");
         let asset = format!("sprite/atlas-{handle}");
         let texture = sprite_texture_descriptor(&resource, texture_asset.clone())?;
@@ -5439,21 +5321,15 @@ impl RuntimeAppearanceBridge {
             .cloned()
             .map(|frame| (frame.frame, frame))
             .collect();
-        let staged = self.staged_mut()?;
-        staged.state.next_sprite_atlas = handle + 1;
-        staged
-            .state
-            .projector
-            .resources_mut()
-            .textures
-            .push(texture);
-        staged
-            .state
+        let call = &mut self.call;
+        call.state.next_sprite_atlas = handle + 1;
+        call.state.projector.resources_mut().textures.push(texture);
+        call.state
             .projector
             .resources_mut()
             .sprite_atlases
             .push(atlas);
-        staged.state.sprite_atlases.insert(
+        call.state.sprite_atlases.insert(
             handle,
             RuntimeSpriteAtlas {
                 asset,
@@ -5461,11 +5337,10 @@ impl RuntimeAppearanceBridge {
                 frames: copied_frames,
             },
         );
-        staged
-            .state
+        call.state
             .sprite_atlas_appearances
             .insert(handle, BTreeSet::new());
-        staged.state.set_held(
+        call.state.set_held(
             Holder::SpriteAtlas,
             handle,
             BTreeSet::from([request.texture.value]),
@@ -5482,8 +5357,8 @@ impl RuntimeAppearanceBridge {
         atlas: NativeSpriteAtlasHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let sink = self.diagnostics_sink.clone();
-        let staged = self.staged_mut()?;
-        let entry = staged
+        let call = &mut self.call;
+        let entry = call
             .state
             .sprite_atlases
             .get(&atlas.value)
@@ -5498,8 +5373,8 @@ impl RuntimeAppearanceBridge {
         // calls refuse with `CSHARP_SPRITE_ATLAS_HANDLE`, as atlas handles
         // are never reused.
         let count = |users: Option<&BTreeSet<u64>>| users.map_or(0, BTreeSet::len);
-        let appearances = count(staged.state.sprite_atlas_appearances.get(&atlas.value));
-        let playbacks = count(staged.state.sprite_playbacks_by_atlas.get(&atlas.value));
+        let appearances = count(call.state.sprite_atlas_appearances.get(&atlas.value));
+        let playbacks = count(call.state.sprite_playbacks_by_atlas.get(&atlas.value));
         if appearances + playbacks > 0 {
             warn_released_in_use(
                 sink.as_ref(),
@@ -5516,14 +5391,14 @@ impl RuntimeAppearanceBridge {
                 ),
             );
         }
-        staged.state.sprite_atlases.remove(&atlas.value);
-        staged.state.release_held(Holder::SpriteAtlas, atlas.value);
-        staged.state.sprite_atlas_appearances.remove(&atlas.value);
-        staged.state.sprite_playbacks_by_atlas.remove(&atlas.value);
-        let resources = staged.state.projector.resources_mut();
+        call.state.sprite_atlases.remove(&atlas.value);
+        call.state.release_held(Holder::SpriteAtlas, atlas.value);
+        call.state.sprite_atlas_appearances.remove(&atlas.value);
+        call.state.sprite_playbacks_by_atlas.remove(&atlas.value);
+        let resources = call.state.projector.resources_mut();
         resources.sprite_atlases.remove(&entry.asset);
         resources.textures.remove(&entry.texture_asset);
-        staged.reconcile_resources = true;
+        call.reconcile_resources = true;
         Ok(())
     }
 
@@ -5531,11 +5406,7 @@ impl RuntimeAppearanceBridge {
         &self,
         atlas: NativeSpriteAtlasHandle,
     ) -> Result<&RuntimeSpriteAtlas, CsharpEngineServicesError> {
-        let state = self
-            .staged
-            .as_ref()
-            .map(|call| &call.state)
-            .unwrap_or(&self.state);
+        let state = &self.call.state;
         state.sprite_atlases.get(&atlas.value).ok_or_else(|| {
             CsharpEngineServicesError::new("CSHARP_SPRITE_ATLAS_HANDLE", "sprite atlas is not live")
         })
@@ -5656,11 +5527,8 @@ impl RuntimeAppearanceBridge {
             held,
             perceived,
         } = built;
-        let staged = self
-            .staged
-            .as_mut()
-            .expect("a built sprite installs in its call");
-        let state = &mut *staged.state;
+        let call = &mut self.call;
+        let state = &mut call.state;
         let resources = state.projector.resources_mut();
         for texture in textures {
             retain_texture_descriptor(&mut resources.textures, texture);
@@ -5698,7 +5566,6 @@ impl RuntimeAppearanceBridge {
         perceived: Perceived,
     ) -> Result<BuiltSprite, CsharpEngineServicesError> {
         // Installing needs the call.
-        self.staged_ref()?;
         Ok(BuiltSprite {
             appearance,
             textures: self.sprite_material_textures(material)?,
@@ -5833,8 +5700,8 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeSpriteFrameUpdateRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let atlas_handle = *staged
+        let call = &mut self.call;
+        let atlas_handle = *call
             .state
             .sprite_appearance_atlases
             .get(&request.appearance.value)
@@ -5844,7 +5711,7 @@ impl RuntimeAppearanceBridge {
                     "appearance is not an atlas-backed sprite",
                 )
             })?;
-        let atlas = staged
+        let atlas = call
             .state
             .sprite_atlases
             .get(&atlas_handle)
@@ -5856,7 +5723,7 @@ impl RuntimeAppearanceBridge {
             })?;
         let missing = (!atlas.frames.contains_key(&request.frame_id))
             .then(|| missing_atlas_frame(request.frame_id));
-        let identity = staged
+        let identity = call
             .state
             .appearances
             .get(&request.appearance.value)
@@ -5864,7 +5731,7 @@ impl RuntimeAppearanceBridge {
             .ok_or_else(|| {
                 CsharpEngineServicesError::new("CSHARP_APPEARANCE_HANDLE", "appearance is not live")
             })?;
-        match staged.state.projector.appearance_mut(&identity) {
+        match call.state.projector.appearance_mut(&identity) {
             Some(Appearance::Sprite { sprite }) => sprite.frame = request.frame_id,
             _ => {
                 return Err(CsharpEngineServicesError::new(
@@ -5901,8 +5768,8 @@ impl RuntimeAppearanceBridge {
                 CsharpEngineServicesError::new("CSHARP_SPRITE_VIEWPORT", format!("{error:?}"))
             })?
             .flatten();
-        let staged = self.staged_mut()?;
-        let identity = staged
+        let call = &mut self.call;
+        let identity = call
             .state
             .appearances
             .get(&request.appearance.value)
@@ -5910,7 +5777,7 @@ impl RuntimeAppearanceBridge {
             .ok_or_else(|| {
                 CsharpEngineServicesError::new("CSHARP_APPEARANCE_HANDLE", "appearance is not live")
             })?;
-        match staged.state.projector.appearance_mut(&identity) {
+        match call.state.projector.appearance_mut(&identity) {
             Some(Appearance::Sprite { sprite }) => sprite.viewport_placement = placement,
             _ => {
                 return Err(CsharpEngineServicesError::new(
@@ -5938,8 +5805,8 @@ impl RuntimeAppearanceBridge {
                 "sprite emission intensity must be finite",
             ));
         }
-        let staged = self.staged_mut()?;
-        let identity = staged
+        let call = &mut self.call;
+        let identity = call
             .state
             .appearances
             .get(&request.appearance.value)
@@ -5947,7 +5814,7 @@ impl RuntimeAppearanceBridge {
             .ok_or_else(|| {
                 CsharpEngineServicesError::new("CSHARP_APPEARANCE_HANDLE", "appearance is not live")
             })?;
-        let sprite = match staged.state.projector.appearance_mut(&identity) {
+        let sprite = match call.state.projector.appearance_mut(&identity) {
             Some(Appearance::Sprite { sprite }) => sprite,
             Some(Appearance::SpriteBatch { batch }) => &mut batch.sprite,
             _ => {
@@ -5973,8 +5840,8 @@ impl RuntimeAppearanceBridge {
         &mut self,
         appearance: NativeAppearanceHandle,
     ) -> Result<NativeSpriteReadout, CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let state = &*staged.state;
+        let call = &mut self.call;
+        let state = &call.state;
         let atlas_handle = *state
             .sprite_appearance_atlases
             .get(&appearance.value)
@@ -6074,7 +5941,7 @@ impl RuntimeAppearanceBridge {
                 format!("sprite playback rate {playback_rate} is not positive: it holds its frame"),
             ));
         }
-        let state = &self.staged_ref()?.state;
+        let state = &self.call.state;
         let atlas = state
             .sprite_atlases
             .get(&request.atlas.value)
@@ -6153,8 +6020,8 @@ impl RuntimeAppearanceBridge {
             appearance: request.appearance,
             frame_id: first_frame,
         })?;
-        let staged = self.staged_mut()?;
-        let state = &mut *staged.state;
+        let call = &mut self.call;
+        let state = &mut call.state;
         state.next_sprite_playback = handle + 1;
         state.sprite_playbacks.insert(
             handle,
@@ -6192,14 +6059,14 @@ impl RuntimeAppearanceBridge {
         &mut self,
         playback: NativeSpritePlaybackHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let Some(value) = staged.state.sprite_playbacks.remove(&playback.value) else {
+        let call = &mut self.call;
+        let Some(value) = call.state.sprite_playbacks.remove(&playback.value) else {
             return Ok(());
         };
-        if let Some(values) = staged.state.sprite_playbacks_by_atlas.get_mut(&value.atlas) {
+        if let Some(values) = call.state.sprite_playbacks_by_atlas.get_mut(&value.atlas) {
             values.remove(&playback.value);
         }
-        if let Some(values) = staged
+        if let Some(values) = call
             .state
             .sprite_playbacks_by_appearance
             .get_mut(&value.appearance)
@@ -6259,7 +6126,7 @@ impl RuntimeAppearanceBridge {
             frame_id,
         })?;
         let readout = sprite_playback_readout(&playback);
-        self.staged_mut()?
+        self.call
             .state
             .sprite_playbacks
             .insert(request.playback.value, playback);
@@ -6303,7 +6170,7 @@ impl RuntimeAppearanceBridge {
         playback.revision = revision;
         playback.state = sprite_playback_state_after_selection(playback.state);
         let readout = sprite_playback_readout(&playback);
-        self.staged_mut()?
+        self.call
             .state
             .sprite_playbacks
             .insert(request.playback.value, playback);
@@ -6314,7 +6181,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeSpritePlaybackAdvanceRequest,
     ) -> Result<NativeSpritePlaybackAdvanceResult, CsharpEngineServicesError> {
-        let facts = self.staged_ref()?.admitted_update.ok_or_else(|| {
+        let facts = self.call.admitted_update.ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_SPRITE_PLAYBACK_UPDATE",
                 "sprite playback can advance only during the active Product.Update callback",
@@ -6323,7 +6190,7 @@ impl RuntimeAppearanceBridge {
         let mut playback = self.sprite_playback(request.playback)?;
         // Its appearance or atlas released, a playback stops advancing,
         // quietly: the release warned.
-        let state = &self.staged_ref()?.state;
+        let state = &self.call.state;
         let drawn = state.appearances.contains_key(&playback.appearance)
             && state
                 .sprite_appearance_atlases
@@ -6419,7 +6286,7 @@ impl RuntimeAppearanceBridge {
             readout,
             advanced,
         };
-        self.staged_mut()?
+        self.call
             .state
             .sprite_playbacks
             .insert(request.playback.value, playback);
@@ -6468,7 +6335,7 @@ impl RuntimeAppearanceBridge {
         &self,
         playback: NativeSpritePlaybackHandle,
     ) -> Result<RuntimeSpritePlayback, CsharpEngineServicesError> {
-        self.staged_ref()?
+        self.call
             .state
             .sprite_playbacks
             .get(&playback.value)
@@ -6502,7 +6369,7 @@ impl RuntimeAppearanceBridge {
                 "sprite appearance requires a texture resource",
             ));
         }
-        let handle = self.staged_ref()?.state.next_appearance;
+        let handle = self.call.state.next_appearance;
         let texture_id = format!("texture/native-{handle}");
         let atlas_id = format!("sprite/native-{handle}");
         let texture = sprite_texture_descriptor(resource, texture_id.clone())?;
@@ -6595,11 +6462,11 @@ impl RuntimeAppearanceBridge {
         deferred: bool,
     ) -> Result<NativeRenderResourceHandle, CsharpEngineServicesError> {
         if !deferred {
-            let handle = self.staged_mut()?.state.render_resources.admit(resource)?;
+            let handle = self.call.state.render_resources.admit(resource)?;
             return Ok(NativeRenderResourceHandle { value: handle });
         }
         resource.defer();
-        let handle = self.staged_mut()?.state.render_resources.admit(resource)?;
+        let handle = self.call.state.render_resources.admit(resource)?;
         self.define_deferred_animated_mesh(handle)?;
         Ok(NativeRenderResourceHandle { value: handle })
     }
@@ -6611,13 +6478,13 @@ impl RuntimeAppearanceBridge {
         handle: u64,
     ) -> Result<(), CsharpEngineServicesError> {
         self.join_preparation_batch()?;
-        let staged = self.staged_mut()?;
-        let mesh = animated_mesh_asset(&staged.state.render_resources, handle)?.clone();
-        let catalog = &mut staged.state.projector.resources_mut().animated_meshes;
+        let call = &mut self.call;
+        let mesh = animated_mesh_asset(&call.state.render_resources, handle)?.clone();
+        let catalog = &mut call.state.projector.resources_mut().animated_meshes;
         if !catalog.contains(&mesh.asset) {
             catalog.push(Arc::new(mesh));
         }
-        staged.reconcile_resources = true;
+        call.reconcile_resources = true;
         Ok(())
     }
 
@@ -6650,7 +6517,7 @@ impl RuntimeAppearanceBridge {
         clip_pack: bool,
     ) -> Result<NativeRenderResourceHandle, CsharpEngineServicesError> {
         let resource = self.imports.animated(content, clip_pack)?;
-        let handle = self.staged_mut()?.state.render_resources.admit(resource)?;
+        let handle = self.call.state.render_resources.admit(resource)?;
         Ok(NativeRenderResourceHandle { value: handle })
     }
 
@@ -6804,19 +6671,15 @@ impl RuntimeAppearanceBridge {
         let mut assembled = primary_mesh;
         assembled.clip_packs.push(clip_pack);
 
-        let staged = self.staged_mut()?;
+        let call = &mut self.call;
         // Animated appearances and graphs are what hold an animated mesh.
-        if staged
-            .state
-            .render_resources
-            .held(request.primary_mesh.value)
-        {
+        if call.state.render_resources.held(request.primary_mesh.value) {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_ANIMATION_CLIP_PACK_ASSOCIATION_CLOSED",
                 "associate clip packs before creating an animated appearance or graph for the primary mesh",
             ));
         }
-        *staged
+        *call
             .state
             .render_resources
             .animated_mesh_mut(request.primary_mesh.value)
@@ -6826,7 +6689,7 @@ impl RuntimeAppearanceBridge {
                     "unknown primary animated mesh resource handle",
                 )
             })? = assembled;
-        staged.state.add_held(
+        call.state.add_held(
             Holder::AnimationClipPack,
             request.primary_mesh.value,
             request.clip_pack.value,
@@ -6853,18 +6716,14 @@ impl RuntimeAppearanceBridge {
             "animation-clip-pack/{}",
             render_model::content_name(pack.identity())
         );
-        let staged = self.staged_mut()?;
-        if staged
-            .state
-            .render_resources
-            .held(request.primary_mesh.value)
-        {
+        let call = &mut self.call;
+        if call.state.render_resources.held(request.primary_mesh.value) {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_ANIMATION_CLIP_PACK_ASSOCIATION_CLOSED",
                 "fit clips before creating an animated appearance or graph for the primary mesh",
             ));
         }
-        let mesh = staged
+        let mesh = call
             .state
             .render_resources
             .animated_mesh_mut(request.primary_mesh.value)
@@ -6955,8 +6814,8 @@ impl RuntimeAppearanceBridge {
         // At -1 the wrapped light divides 0 by 0 into the colour history, and
         // below it turns the facing over.
         appearance.diffuse_wrap = appearance.diffuse_wrap.clamp(0.0, 1.0);
-        let staged = self.staged_mut()?;
-        let identity = staged
+        let call = &mut self.call;
+        let identity = call
             .state
             .appearances
             .get(&request.appearance.value)
@@ -6967,7 +6826,7 @@ impl RuntimeAppearanceBridge {
                     "appearance handle is not live",
                 )
             })?;
-        match staged.state.projector.appearance_mut(&identity) {
+        match call.state.projector.appearance_mut(&identity) {
             Some(Appearance::AnimatedMesh { splat, .. }) => *splat = appearance,
             _ => {
                 return Err(CsharpEngineServicesError::new(
@@ -7000,7 +6859,7 @@ impl RuntimeAppearanceBridge {
         tint.target = tint.target.map(|value| value.clamp(0.0, 1.0));
         tint.weight = tint.weight.clamp(0.0, 1.0);
         let tints = &mut self
-            .staged_mut()?
+            .call
             .state
             .animation_instances
             .get_mut(&request.instance.value)
@@ -7043,7 +6902,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: &NativeSplatColorSetRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let instance = state
             .animation_instances
             .get_mut(&request.instance.value)
@@ -7086,7 +6945,7 @@ impl RuntimeAppearanceBridge {
         request: &NativeInstanceParameterRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let value = request.value;
-        self.staged_mut()?
+        self.call
             .state
             .animation_instances
             .get_mut(&request.instance.value)
@@ -7105,7 +6964,7 @@ impl RuntimeAppearanceBridge {
         request: NativeAnimatedMeshAppearanceRequest,
     ) -> Result<NativeAppearanceHandle, CsharpEngineServicesError> {
         let asset = {
-            let state = &mut *self.staged_mut()?.state;
+            let state = &mut self.call.state;
             let mesh = animated_mesh_asset(&state.render_resources, request.resource.value)?;
             let catalog = &mut state.projector.resources_mut().animated_meshes;
             if !catalog.contains(&mesh.asset) {
@@ -7116,7 +6975,7 @@ impl RuntimeAppearanceBridge {
         // Default slot materials still live; a disposed one leaves its slot
         // drawing as its GLB material does.
         let defaults: Vec<(u16, u64, String)> = {
-            let state = &self.staged_ref()?.state;
+            let state = &self.call.state;
             state
                 .animated_default_materials
                 .get(&request.resource.value)
@@ -7140,7 +6999,7 @@ impl RuntimeAppearanceBridge {
                 .collect(),
             material_parameters: BTreeMap::new(),
         })?;
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.call.state;
         state
             .animated_appearances
             .insert(appearance.value, request.resource.value);
@@ -7159,7 +7018,7 @@ impl RuntimeAppearanceBridge {
         request: NativeAnimationInstanceRequest,
     ) -> Result<NativeAnimationInstanceHandle, CsharpEngineServicesError> {
         let (resource, asset) = self.animation_instance_mesh(request, None)?;
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let handle = state.next_animation_instance;
         state.next_animation_instance = handle + 1;
         count_user(
@@ -7206,7 +7065,7 @@ impl RuntimeAppearanceBridge {
         request: NativeAnimationInstanceRequest,
         replacing: Option<u64>,
     ) -> Result<(u64, String), CsharpEngineServicesError> {
-        let state = &self.staged_ref()?.state;
+        let state = &self.call.state;
         let resource = state
             .animated_appearances
             .get(&request.appearance.value)
@@ -7253,9 +7112,9 @@ impl RuntimeAppearanceBridge {
         &mut self,
         handle: NativeAnimationInstanceHandle,
     ) -> Result<u64, CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let now = staged.clock.0;
-        let state = &mut *staged.state;
+        let call = &mut self.call;
+        let now = call.clock.0;
+        let state = &mut call.state;
         let instance = state
             .animation_instances
             .get_mut(&handle.value)
@@ -7280,13 +7139,13 @@ impl RuntimeAppearanceBridge {
         if let Some(node) = state.projector.object_handle(object_id) {
             let ops = animation_pose::tell_node(instance, node, None, now, &mut state.poses);
             if !ops.is_empty() {
-                push_extra_frame(staged, render_model::RenderFrameDiff::from_ops(ops));
+                push_extra_frame(call, render_model::RenderFrameDiff::from_ops(ops));
             }
         }
-        staged.state.animation_instances.remove(&handle.value);
-        staged.state.animation_objects.remove(&object_id);
+        call.state.animation_instances.remove(&handle.value);
+        call.state.animation_objects.remove(&object_id);
         count_user(
-            &mut staged.state.appearance_animation_instances,
+            &mut call.state.appearance_animation_instances,
             appearance,
             false,
         );
@@ -7341,10 +7200,10 @@ impl RuntimeAppearanceBridge {
             })?
             .asset
             .clone();
-        let staged = self.staged_mut()?;
-        let handle = staged.state.next_animation_graph;
-        staged.state.next_animation_graph = handle + 1;
-        staged.state.animation_graphs.insert(
+        let call = &mut self.call;
+        let handle = call.state.next_animation_graph;
+        call.state.next_animation_graph = handle + 1;
+        call.state.animation_graphs.insert(
             handle,
             AnimationGraphBuilder {
                 resource: request.resource.value,
@@ -7362,7 +7221,7 @@ impl RuntimeAppearanceBridge {
                 controllers: 0,
             },
         );
-        staged.state.set_held(
+        call.state.set_held(
             Holder::AnimationGraph,
             handle,
             BTreeSet::from([request.resource.value]),
@@ -7375,7 +7234,7 @@ impl RuntimeAppearanceBridge {
         graph: NativeAnimationGraphHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let sink = self.diagnostics_sink.clone();
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let Some(builder) = state.animation_graphs.get(&graph.value) else {
             return Ok(());
         };
@@ -7431,7 +7290,7 @@ impl RuntimeAppearanceBridge {
             }
         };
         let graph = self
-            .staged_mut()?
+            .call
             .state
             .animation_graphs
             .get_mut(&request.graph.value)
@@ -7493,7 +7352,7 @@ impl RuntimeAppearanceBridge {
             },
         };
         let graph = self
-            .staged_mut()?
+            .call
             .state
             .animation_graphs
             .get_mut(&request.graph.value)
@@ -7539,8 +7398,8 @@ impl RuntimeAppearanceBridge {
             )?
         }
         .to_owned();
-        let staged = self.staged_mut()?;
-        let graph = staged
+        let call = &mut self.call;
+        let graph = call
             .state
             .animation_graphs
             .get_mut(&request.graph.value)
@@ -7568,17 +7427,16 @@ impl RuntimeAppearanceBridge {
                 conditions: Vec::new(),
             });
         let index = graph.definition.transitions.len() - 1;
-        let handle = staged.state.next_animation_transition;
-        staged.state.next_animation_transition = handle + 1;
-        staged.state.animation_transitions.insert(
+        let handle = call.state.next_animation_transition;
+        call.state.next_animation_transition = handle + 1;
+        call.state.animation_transitions.insert(
             handle,
             AnimationTransitionRef {
                 graph: request.graph.value,
                 index,
             },
         );
-        staged
-            .state
+        call.state
             .animation_graphs
             .get_mut(&request.graph.value)
             .expect("graph found above")
@@ -7620,8 +7478,8 @@ impl RuntimeAppearanceBridge {
                 AnimationCondition::TriggerSet { parameter_id }
             }
         };
-        let staged = self.staged_mut()?;
-        let reference = staged
+        let call = &mut self.call;
+        let reference = call
             .state
             .animation_transitions
             .get(&request.transition.value)
@@ -7632,7 +7490,7 @@ impl RuntimeAppearanceBridge {
                     "animation transition is not live",
                 )
             })?;
-        let transition = staged
+        let transition = call
             .state
             .animation_graphs
             .get_mut(&reference.graph)
@@ -7651,8 +7509,8 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeAnimationControllerCreateRequest,
     ) -> Result<NativeAnimationControllerHandle, CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let graph = staged
+        let call = &mut self.call;
+        let graph = call
             .state
             .animation_graphs
             .get(&request.graph.value)
@@ -7663,7 +7521,7 @@ impl RuntimeAppearanceBridge {
                     "animation graph is not live",
                 )
             })?;
-        let instance = staged
+        let instance = call
             .state
             .animation_instances
             .get(&request.instance.value)
@@ -7680,7 +7538,7 @@ impl RuntimeAppearanceBridge {
                 "an animation instance cannot mix direct playback with a controller",
             ));
         }
-        let resource = staged
+        let resource = call
             .state
             .render_resources
             .get(graph.resource)
@@ -7734,21 +7592,19 @@ impl RuntimeAppearanceBridge {
             .map_err(|error| {
                 CsharpEngineServicesError::new("CSHARP_ANIMATION_CONTROLLER", error.to_string())
             })?;
-        let handle = staged.state.next_animation_controller;
-        staged.state.next_animation_controller = handle + 1;
-        staged
-            .state
+        let handle = call.state.next_animation_controller;
+        call.state.next_animation_controller = handle + 1;
+        call.state
             .animation_instances
             .get_mut(&request.instance.value)
             .expect("validated instance remains live")
             .controller = Some(handle);
-        staged
-            .state
+        call.state
             .animation_graphs
             .get_mut(&request.graph.value)
             .expect("validated graph remains live")
             .controllers += 1;
-        staged.state.animation_controllers.insert(
+        call.state.animation_controllers.insert(
             handle,
             AnimationController {
                 graph: request.graph.value,
@@ -7777,7 +7633,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         handle: NativeAnimationControllerHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let Some(controller) = state.animation_controllers.remove(&handle.value) else {
             return Ok(());
         };
@@ -7805,8 +7661,8 @@ impl RuntimeAppearanceBridge {
             )?
         }
         .to_owned();
-        let staged = self.staged_mut()?;
-        let instance = staged
+        let call = &mut self.call;
+        let instance = call
             .state
             .animation_controllers
             .get(&request.controller.value)
@@ -7817,13 +7673,13 @@ impl RuntimeAppearanceBridge {
                 )
             })?
             .instance;
-        let entity = staged
+        let entity = call
             .state
             .animation_instances
             .get(&instance)
             .expect("controller instance remains live")
             .object_id;
-        let controller = staged
+        let controller = call
             .state
             .animation_controllers
             .get_mut(&request.controller.value)
@@ -7849,8 +7705,8 @@ impl RuntimeAppearanceBridge {
             )?
         }
         .to_owned();
-        let staged = self.staged_mut()?;
-        let instance = staged
+        let call = &mut self.call;
+        let instance = call
             .state
             .animation_controllers
             .get(&request.controller.value)
@@ -7861,13 +7717,13 @@ impl RuntimeAppearanceBridge {
                 )
             })?
             .instance;
-        let entity = staged
+        let entity = call
             .state
             .animation_instances
             .get(&instance)
             .expect("controller instance remains live")
             .object_id;
-        let controller = staged
+        let controller = call
             .state
             .animation_controllers
             .get_mut(&request.controller.value)
@@ -7893,8 +7749,8 @@ impl RuntimeAppearanceBridge {
             )?
         }
         .to_owned();
-        let staged = self.staged_mut()?;
-        let instance = staged
+        let call = &mut self.call;
+        let instance = call
             .state
             .animation_controllers
             .get(&request.controller.value)
@@ -7905,13 +7761,13 @@ impl RuntimeAppearanceBridge {
                 )
             })?
             .instance;
-        let entity = staged
+        let entity = call
             .state
             .animation_instances
             .get(&instance)
             .expect("controller instance remains live")
             .object_id;
-        let controller = staged
+        let controller = call
             .state
             .animation_controllers
             .get_mut(&request.controller.value)
@@ -7929,8 +7785,8 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeAnimationTickRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let instance = staged
+        let call = &mut self.call;
+        let instance = call
             .state
             .animation_controllers
             .get(&request.controller.value)
@@ -7941,13 +7797,13 @@ impl RuntimeAppearanceBridge {
                 )
             })?
             .instance;
-        let entity = staged
+        let entity = call
             .state
             .animation_instances
             .get(&instance)
             .expect("controller instance remains live")
             .object_id;
-        let controller = staged
+        let controller = call
             .state
             .animation_controllers
             .get_mut(&request.controller.value)
@@ -8005,9 +7861,9 @@ impl RuntimeAppearanceBridge {
                 format!("invalid playback command: {error:?}"),
             )
         })?;
-        let staged = self.staged_mut()?;
-        let now = staged.clock.0;
-        let state = &mut *staged.state;
+        let call = &mut self.call;
+        let now = call.clock.0;
+        let state = &mut call.state;
         let instance = state
             .animation_instances
             .get_mut(&request.instance.value)
@@ -8062,9 +7918,9 @@ impl RuntimeAppearanceBridge {
         &mut self,
         controller_handle: u64,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let now = staged.clock.0;
-        let data: &mut RuntimeAppearanceData = &mut staged.state;
+        let call = &mut self.call;
+        let now = call.clock.0;
+        let data: &mut RuntimeAppearanceState = &mut call.state;
         let controller = data
             .animation_controllers
             .get_mut(&controller_handle)
@@ -8119,14 +7975,9 @@ impl RuntimeAppearanceBridge {
     }
 
     fn flush_all_animations(&mut self) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged.as_mut().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_ANIMATION_CALL",
-                "animation service was called outside a product call",
-            )
-        })?;
-        let now = staged.clock.0;
-        let state = &mut *staged.state;
+        let call = &mut self.call;
+        let now = call.clock.0;
+        let state = &mut call.state;
         // Direct playback starts again only on a new renderer object: one
         // created since the last flush. A command waiting for its object
         // starts once that object is created.
@@ -8153,13 +8004,8 @@ impl RuntimeAppearanceBridge {
         &mut self,
         handle: NativeAnimationControllerHandle,
     ) -> Result<NativeAnimationControllerReadout, CsharpEngineServicesError> {
-        let staged = self.staged.as_ref().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_ANIMATION_CALL",
-                "animation service was called outside a product call",
-            )
-        })?;
-        let controller = staged
+        let call = &self.call;
+        let controller = call
             .state
             .animation_controllers
             .get(&handle.value)
@@ -8169,7 +8015,7 @@ impl RuntimeAppearanceBridge {
                     "animation controller is not live",
                 )
             })?;
-        let instance = staged
+        let instance = call
             .state
             .animation_instances
             .get(&controller.instance)
@@ -8179,7 +8025,7 @@ impl RuntimeAppearanceBridge {
                     "animation controller instance is not live",
                 )
             })?;
-        let graph = staged
+        let graph = call
             .state
             .animation_graphs
             .get(&controller.graph)
@@ -8195,7 +8041,7 @@ impl RuntimeAppearanceBridge {
             .map_err(|error| {
                 CsharpEngineServicesError::new("CSHARP_ANIMATION_CONTROLLER", error.to_string())
             })?;
-        let mesh = instance_mesh(&staged.state.render_resources, instance);
+        let mesh = instance_mesh(&call.state.render_resources, instance);
         let index = |values: &[String], value: &str| {
             values
                 .iter()
@@ -8251,20 +8097,14 @@ impl RuntimeAppearanceBridge {
     }
 
     fn read_animation(&mut self) -> Result<NativeAnimationReadout, CsharpEngineServicesError> {
-        let staged = self.staged.as_ref().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_ANIMATION_CALL",
-                "animation service was called outside a product call",
-            )
-        })?;
+        let call = &self.call;
         Ok(NativeAnimationReadout {
-            admitted_meshes: u32::try_from(staged.state.render_resources.animated_meshes().count())
+            admitted_meshes: u32::try_from(call.state.render_resources.animated_meshes().count())
                 .unwrap_or(u32::MAX),
-            admitted_clip_packs: u32::try_from(staged.state.render_resources.clip_pack_count())
+            admitted_clip_packs: u32::try_from(call.state.render_resources.clip_pack_count())
                 .unwrap_or(u32::MAX),
             retained_clip_pack_associations: u32::try_from(
-                staged
-                    .state
+                call.state
                     .render_resources
                     .animated_meshes()
                     .filter(|mesh| mesh.runtime_format == AnimatedMeshRuntimeFormat::Glb)
@@ -8272,14 +8112,13 @@ impl RuntimeAppearanceBridge {
                     .sum::<usize>(),
             )
             .unwrap_or(u32::MAX),
-            retained_instances: u32::try_from(staged.state.animation_instances.len())
+            retained_instances: u32::try_from(call.state.animation_instances.len())
                 .unwrap_or(u32::MAX),
-            retained_graphs: u32::try_from(staged.state.animation_graphs.len()).unwrap_or(u32::MAX),
-            retained_controllers: u32::try_from(staged.state.animation_controllers.len())
+            retained_graphs: u32::try_from(call.state.animation_graphs.len()).unwrap_or(u32::MAX),
+            retained_controllers: u32::try_from(call.state.animation_controllers.len())
                 .unwrap_or(u32::MAX),
             pending_playback_commands: u32::try_from(
-                staged
-                    .state
+                call.state
                     .animation_instances
                     .values()
                     .filter(|instance| instance.pending_playback)
@@ -8293,18 +8132,12 @@ impl RuntimeAppearanceBridge {
     /// product shutdown may dispose what it showed in any order. Ghost plates
     /// go first, as their sources must outlive them.
     pub(crate) fn retire_snapshot(&mut self) -> Result<(), CsharpEngineServicesError> {
-        let ghosts: Vec<u64> = self
-            .staged_ref()?
-            .state
-            .ghost_plates
-            .keys()
-            .copied()
-            .collect();
+        let ghosts: Vec<u64> = self.call.state.ghost_plates.keys().copied().collect();
         for handle in ghosts {
             self.presentation_destroy_ghost_plate(NativeGhostPlatePresentationHandle {
                 value: handle,
             })?;
-            self.staged_mut()?.state.retired_ghost_plates.insert(handle);
+            self.call.state.retired_ghost_plates.insert(handle);
         }
         self.stage_changes(&[], None, &BTreeMap::new())
     }
@@ -8318,7 +8151,7 @@ impl RuntimeAppearanceBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         // SAFETY: the callback is synchronous and the pointer/length pair came from C#.
         let facts = unsafe { borrowed_slice(facts, fact_count, "appearance facts") }?;
-        let projector = &self.staged_ref()?.state.projector;
+        let projector = &self.call.state.projector;
         let joints: BTreeMap<u64, String> = facts
             .iter()
             .filter_map(|fact| {
@@ -8342,8 +8175,8 @@ impl RuntimeAppearanceBridge {
         removals: Option<&[u64]>,
         attachments: &BTreeMap<u64, &str>,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let state: &mut RuntimeAppearanceData = &mut staged.state;
+        let call = &mut self.call;
+        let state: &mut RuntimeAppearanceState = &mut call.state;
         // A fact naming a released (or never made) appearance goes to the
         // projector under the name that handle had, which it does not hold:
         // a new object is left out, a retained one keeps what it showed, and
@@ -8450,7 +8283,7 @@ impl RuntimeAppearanceBridge {
         })?;
         // A light whose parent was left out (its fact named a released
         // appearance) waits with it.
-        let state = &mut staged.state;
+        let state = &mut call.state;
         for handle in shown {
             let parent = state.lights[&handle].parent_object_id;
             if parent.is_none_or(|parent| state.projector.object_handle(parent).is_some()) {
@@ -8461,9 +8294,9 @@ impl RuntimeAppearanceBridge {
         if release_unshown_appearances(state) {
             reap_retired_character_materials(state);
             release_unowned_internal_resources(state);
-            staged.reconcile_resources = true;
+            call.reconcile_resources = true;
         }
-        push_extra_frame(staged, frame);
+        push_extra_frame(call, frame);
         self.flush_all_animations()?;
         Ok(())
     }
@@ -8471,11 +8304,11 @@ impl RuntimeAppearanceBridge {
     /// Publishes the call's resource releases and any appearance changes
     /// still pending in the projector.
     fn reconcile_resources_now(&mut self) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let frame = staged.state.projector.reconcile().map_err(|error| {
+        let call = &mut self.call;
+        let frame = call.state.projector.reconcile().map_err(|error| {
             CsharpEngineServicesError::new("CSHARP_RESOURCE_RELEASE", format!("{error:?}"))
         })?;
-        push_extra_frame(staged, frame);
+        push_extra_frame(call, frame);
         self.flush_all_animations()
     }
 }
@@ -8777,18 +8610,18 @@ fn runtime_material_id(handle: u64) -> String {
 
 /// Projects changed lights. A refused change leaves the retained lights unchanged.
 fn project_light_change(
-    staged: &mut RuntimeAppearanceCall,
+    call: &mut RuntimeAppearanceCall,
     facts: &[RuntimeLightFact],
     removals: &[u64],
 ) -> Result<(), CsharpEngineServicesError> {
-    let frame = staged
+    let frame = call
         .state
         .projector
         .apply_lights(facts, removals)
         .map_err(|error| {
             CsharpEngineServicesError::new("CSHARP_LIGHT_PROJECTION", format!("{error:?}"))
         })?;
-    push_extra_frame(staged, frame);
+    push_extra_frame(call, frame);
     Ok(())
 }
 
@@ -8797,12 +8630,12 @@ fn project_light_change(
 /// not in the published scene waits, unprojected, for a snapshot that
 /// publishes it; a refused change leaves the lights as they were.
 fn set_light(
-    staged: &mut RuntimeAppearanceCall,
+    call: &mut RuntimeAppearanceCall,
     previous: Option<u64>,
     handle: u64,
     fact: RuntimeLightFact,
 ) -> Result<(), CsharpEngineServicesError> {
-    let state = &staged.state;
+    let state = &call.state;
     let ready = fact
         .parent_object_id
         .is_none_or(|parent| state.projector.object_handle(parent).is_some());
@@ -8823,9 +8656,9 @@ fn set_light(
         &[]
     };
     if !puts.is_empty() || !removals.is_empty() {
-        project_light_change(staged, puts, &removals)?;
+        project_light_change(call, puts, &removals)?;
     }
-    let state = &mut staged.state;
+    let state = &mut call.state;
     if let Some(previous) = previous {
         if let Some(shown) = state.lights.remove(&previous) {
             state.light_owners.remove(&shown.light_id);
@@ -8876,26 +8709,23 @@ pub(crate) fn draws_anew(op: &RenderDiff) -> bool {
 }
 
 pub(crate) fn push_extra_frame(
-    staged: &mut RuntimeAppearanceCall,
+    call: &mut RuntimeAppearanceCall,
     frame: render_model::RenderFrameDiff,
 ) {
-    staged.state.poses.observe_frame(&frame);
-    staged.state.parts_rigs.observe_frame(&frame);
+    call.state.poses.observe_frame(&frame);
+    call.state.parts_rigs.observe_frame(&frame);
     // Joined here, as the product's call stages it, so the batch reads
     // back within the call; the frames other services stage join as the
     // call settles (`EngineServiceSet::settle_call`).
     if frame.ops.iter().any(draws_anew) {
-        staged.join_preparation_batch();
+        call.join_preparation_batch();
     }
-    staged
-        .outputs
-        .push(RuntimeAppearanceCallOutput::Frame(frame));
+    call.outputs.push(RuntimeAppearanceCallOutput::Frame(frame));
 }
 
-fn push_presentation_frame(staged: &mut RuntimeAppearanceCall, frame: PresentationFrameDiff) {
-    staged.presentation_frames = staged.presentation_frames.saturating_add(1);
-    staged
-        .outputs
+fn push_presentation_frame(call: &mut RuntimeAppearanceCall, frame: PresentationFrameDiff) {
+    call.presentation_frames = call.presentation_frames.saturating_add(1);
+    call.outputs
         .push(RuntimeAppearanceCallOutput::Presentation(frame));
 }
 
@@ -9725,11 +9555,7 @@ pub(crate) unsafe extern "C" fn read_presentation(
         result,
         operation_error,
         |bridge: &mut RuntimeAppearanceBridge| {
-            let state = bridge
-                .staged
-                .as_ref()
-                .map(|call| &call.state)
-                .unwrap_or(&bridge.state);
+            let state = &bridge.call.state;
             let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
             Ok::<_, CsharpEngineServicesError>(NativePresentationReadout {
                 retained_object_count: count(state.projector.retained_objects()),
@@ -9896,11 +9722,11 @@ pub(crate) unsafe extern "C" fn set_mesh_inspection(
 /// The projector identity and embedded material slots of a live animated
 /// mesh appearance; `purpose` names the request in the refusal.
 fn animated_appearance_slots(
-    staged: &RuntimeAppearanceCall,
+    call: &RuntimeAppearanceCall,
     appearance: NativeAppearanceHandle,
     purpose: &str,
 ) -> Result<(String, BTreeSet<u16>), CsharpEngineServicesError> {
-    let identity = staged
+    let identity = call
         .state
         .appearances
         .get(&appearance.value)
@@ -9911,7 +9737,7 @@ fn animated_appearance_slots(
                 "appearance handle is not live",
             )
         })?;
-    let resource_handle = staged
+    let resource_handle = call
         .state
         .animated_appearances
         .get(&appearance.value)
@@ -9922,7 +9748,7 @@ fn animated_appearance_slots(
                 format!("{purpose} require a live animated mesh appearance"),
             )
         })?;
-    let embedded_slots = staged
+    let embedded_slots = call
         .state
         .render_resources
         .get(resource_handle)
@@ -10758,7 +10584,7 @@ fn count_user(users: &mut BTreeMap<u64, u32>, key: u64, add: bool) {
     }
 }
 
-impl RuntimeAppearanceData {
+impl RuntimeAppearanceState {
     /// `appearance` now binds exactly `materials`.
     fn bind_appearance_materials(&mut self, appearance: u64, materials: BTreeSet<u64>) {
         for material in &materials {
@@ -10838,12 +10664,11 @@ fn release_appearance_holds(
         Some(Appearance::StaticMesh { .. }) => {
             // Its synthesized materials are its mesh's slot materials.
             let resources = state.projector.resources_mut();
-            if let Some(mesh) = resources
-                .static_meshes
-                .remove(&format!("mesh/native-{appearance}"))
-            {
+            let mesh = format!("mesh/native-{appearance}");
+            if let Some(held) = resources.static_meshes.get(&mesh).cloned() {
+                resources.static_meshes.remove(&mesh);
                 let materials = format!("material/native-{appearance}-");
-                for slot in &mesh.material_slots {
+                for slot in &held.material_slots {
                     if slot.material.starts_with(&materials) {
                         resources.materials.remove(&slot.material);
                     }
@@ -11937,9 +11762,9 @@ pub(crate) unsafe extern "C" fn publish_overlay_set(
                     })
                 })
                 .collect::<Result<Vec<_>, CsharpEngineServicesError>>()?;
-            let staged = bridge.staged_mut()?;
+            let call = &mut bridge.call;
             push_extra_frame(
-                staged,
+                call,
                 render_model::RenderFrameDiff::from_ops(vec![RenderDiff::SetOverlaySet {
                     name: name.to_owned(),
                     set: OverlaySetDescriptor { items, pairs },
@@ -12103,13 +11928,13 @@ pub(super) mod tests {
         bridge.begin_call();
         open(&mut bridge, false);
         assert_eq!(bridge.resource_preparation().last_batch, 0);
-        let call = bridge.take_staged_call();
+        bridge.settle_call();
         assert_eq!(
-            defined(&call),
+            defined(&bridge.call),
             Vec::<bool>::new(),
             "shown by nothing, not defined"
         );
-        bridge.commit(call);
+        bridge.warn_missing_references();
 
         // An identity already open is that resource, deferred or not.
         let mut bridge = fresh();
@@ -12125,9 +11950,9 @@ pub(super) mod tests {
             .expect("its rig, at once");
         assert!(joints.joints_len > 0);
         assert_eq!(bridge.resource_preparation().last_batch, 1);
-        let call = bridge.take_staged_call();
-        assert_eq!(defined(&call), vec![true]);
-        bridge.commit(call);
+        bridge.settle_call();
+        assert_eq!(defined(&bridge.call), vec![true]);
+        bridge.warn_missing_references();
         assert_eq!(bridge.resource_preparation().completed_batch, 0);
         bridge.ingest_renderer_preparation(Some(crate::RendererPreparation {
             completed_batch: 1,
@@ -12197,8 +12022,7 @@ pub(super) mod tests {
             }
         );
         let deferred_meshes = bridge
-            .staged_ref()
-            .expect("a call")
+            .call
             .state
             .projector
             .resources()
@@ -12429,8 +12253,8 @@ pub(super) mod tests {
             unsafe { publish_overlay_set(context, &request, &mut receipt) },
             ABI_OK
         );
-        let staged = bridge.staged_ref().unwrap();
-        let Some(RuntimeAppearanceCallOutput::Frame(frame)) = staged.outputs.last() else {
+        let call = &bridge.call;
+        let Some(RuntimeAppearanceCallOutput::Frame(frame)) = call.outputs.last() else {
             panic!("a frame output");
         };
         let [RenderDiff::SetOverlaySet { name, set }] = frame.ops.as_slice() else {
@@ -12548,13 +12372,13 @@ pub(super) mod tests {
         unsafe { bridge.stage_snapshot(facts.as_ptr(), facts.len()) }.unwrap();
         let mut world = render_presentation::PresentationWorld::default();
         let mut settle = |bridge: &mut RuntimeAppearanceBridge| {
-            let call = bridge.take_staged_call();
-            for output in &call.outputs {
+            bridge.settle_call();
+            for output in &bridge.call.outputs {
                 if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                     world.apply(frame.clone()).unwrap();
                 }
             }
-            bridge.commit(call);
+            bridge.warn_missing_references();
             world.snapshot().frame.ops.iter().find_map(|op| match op {
                 RenderDiff::SetParentJoint {
                     joint: Some(joint), ..
@@ -12615,15 +12439,15 @@ pub(super) mod tests {
             bridge: &mut RuntimeAppearanceBridge,
             world: &mut render_presentation::PresentationWorld,
         ) -> Vec<RenderDiff> {
-            let call = bridge.take_staged_call();
+            bridge.settle_call();
             let mut ops = Vec::new();
-            for output in &call.outputs {
+            for output in &bridge.call.outputs {
                 if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                     ops.extend(frame.ops.iter().cloned());
                     world.apply(frame.clone()).unwrap();
                 }
             }
-            bridge.commit(call);
+            bridge.warn_missing_references();
             ops
         }
         bridge.begin_call();
@@ -12747,13 +12571,13 @@ pub(super) mod tests {
         bad.transform.scale.y = f32::NAN;
         let error = unsafe { bridge.stage_snapshot(&bad, 1) }.unwrap_err();
         assert_eq!(error.code(), "CSHARP_APPEARANCE_TRANSFORM");
-        assert!(bridge.staged_ref().unwrap().outputs.is_empty());
+        assert!(bridge.call.outputs.is_empty());
 
         let facts = [parent_fact, child_fact];
         unsafe { bridge.stage_snapshot(facts.as_ptr(), facts.len()) }.unwrap();
-        let call = bridge.take_staged_call();
+        bridge.settle_call();
         let mut world = render_presentation::PresentationWorld::default();
-        for output in call.outputs {
+        for output in bridge.call.outputs {
             if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                 world.apply(frame.clone()).unwrap();
             }
@@ -12785,6 +12609,7 @@ pub(super) mod tests {
             BTreeMap::new(),
         );
         bridge
+            .call
             .state
             .render_resources
             .stage(CsharpRenderResource::test_mesh(crate::ContentBytes::from(
@@ -12793,8 +12618,8 @@ pub(super) mod tests {
             .unwrap();
 
         bridge.begin_call();
-        let staged = bridge.staged_ref().expect("product call stage");
-        let resource = staged.state.render_resources.get(1).unwrap();
+        let call = &bridge.call;
+        let resource = call.state.render_resources.get(1).unwrap();
         assert_eq!(resource.bytes().as_ptr(), pointer);
         assert_eq!(resource.bytes().len(), 8 * 1024 * 1024);
     }
@@ -12808,6 +12633,7 @@ pub(super) mod tests {
             BTreeMap::new(),
         );
         bridge
+            .call
             .state
             .render_resources
             .stage(CsharpRenderResource::test_mesh(crate::ContentBytes::from(
@@ -12819,6 +12645,7 @@ pub(super) mod tests {
             bridge.end_call();
         }
         let allocated_pointer = bridge
+            .call
             .state
             .render_resources
             .get(1)
@@ -12831,8 +12658,7 @@ pub(super) mod tests {
             bridge.begin_call();
             assert_eq!(
                 bridge
-                    .staged_ref()
-                    .unwrap()
+                    .call
                     .state
                     .render_resources
                     .get(1)
@@ -12877,7 +12703,7 @@ pub(super) mod tests {
         let mut data_request = resource_request("glow.png");
         data_request.color_space = NativeTextureColorSpace::Linear;
         let data = bridge.open_resource(&data_request).unwrap();
-        let resources = &bridge.staged_ref().unwrap().state.render_resources;
+        let resources = &bridge.call.state.render_resources;
         let white = NativeColor {
             r: 1.0,
             g: 1.0,
@@ -13150,7 +12976,7 @@ pub(super) mod tests {
             })
         }
         .expect("a repeated slot takes its last binding");
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         let last_id = state.materials[&last.value].clone();
         assert!(matches!(
             state.projector.appearance(&state.appearances[&plain.value]),
@@ -13161,12 +12987,7 @@ pub(super) mod tests {
             .destroy_material(first)
             .expect("the replaced binding is not held");
         assert_eq!(
-            bridge
-                .staged_ref()
-                .unwrap()
-                .state
-                .material_appearances
-                .get(&last.value),
+            bridge.call.state.material_appearances.get(&last.value),
             Some(&1)
         );
         unsafe {
@@ -13216,7 +13037,7 @@ pub(super) mod tests {
                 code
             );
         }
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         let parameters = |handle: NativeAppearanceHandle| match state
             .projector
             .appearance(&state.appearances[&handle.value])
@@ -13244,8 +13065,8 @@ pub(super) mod tests {
             fact
         }];
         unsafe { bridge.stage_snapshot(facts.as_ptr(), facts.len()) }.unwrap();
-        let call = bridge.take_staged_call();
-        let ops = call.render_ops();
+        bridge.settle_call();
+        let ops = bridge.call.render_ops();
         let parameter_ops: Vec<_> = ops
             .iter()
             .filter(|op| {
@@ -13491,8 +13312,7 @@ pub(super) mod tests {
         bridge.destroy_mesh_resource(resource).unwrap();
         assert!(
             bridge
-                .staged_ref()
-                .unwrap()
+                .call
                 .state
                 .generated_meshes
                 .uses_material(material.value),
@@ -13529,8 +13349,7 @@ pub(super) mod tests {
         );
         assert!(
             bridge
-                .staged_ref()
-                .unwrap()
+                .call
                 .state
                 .generated_meshes
                 .uses_material(material.value),
@@ -13540,32 +13359,27 @@ pub(super) mod tests {
         // Shared by two appearances, the mesh stays until the last goes.
         let second = bridge.create_mesh_appearance(part).unwrap();
         let users = |bridge: &RuntimeAppearanceBridge| {
-            bridge
-                .staged
-                .as_ref()
-                .unwrap()
-                .state
-                .mesh_resource_appearances[&part.value]
+            bridge.call.state.mesh_resource_appearances[&part.value]
         };
         assert_eq!(users(&bridge), 2);
         bridge.destroy_appearance(second).unwrap();
         assert_eq!(users(&bridge), 1);
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let call = bridge.take_staged_call();
+        bridge.settle_call();
         let mut world = render_presentation::PresentationWorld::default();
-        for output in &call.outputs {
+        for output in &bridge.call.outputs {
             if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                 world.apply(frame.clone()).unwrap();
             }
         }
-        bridge.commit(call);
+        bridge.warn_missing_references();
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.unwrap();
         bridge.destroy_appearance(appearance).unwrap();
         bridge.destroy_mesh_resource(part).unwrap();
         bridge.destroy_material(material).unwrap();
-        let state = &bridge.staged.as_ref().expect("staged state").state;
+        let state = &bridge.call.state;
         assert!(state.mesh_resource_appearances.is_empty());
         assert!(!state.generated_meshes.uses_material(material.value));
         let mut readout = NativeMeshPartitionReadout::default();
@@ -13726,11 +13540,7 @@ pub(super) mod tests {
         bridge: &mut RuntimeAppearanceBridge,
         partition: NativeMeshPartitionHandle,
     ) -> Result<NativeMeshPartitionReadout, CsharpEngineServicesError> {
-        bridge
-            .staged_ref()?
-            .state
-            .generated_meshes
-            .read_partition(partition)
+        bridge.call.state.generated_meshes.read_partition(partition)
     }
 
     fn take_part(
@@ -13771,8 +13581,7 @@ pub(super) mod tests {
         // never published, and the cut keeps its own copy.
         let source = two_cell_mesh(&mut bridge, material, true);
         let source_asset = bridge
-            .staged_ref()
-            .unwrap()
+            .call
             .state
             .generated_meshes
             .asset(source.value)
@@ -13783,8 +13592,7 @@ pub(super) mod tests {
         // A deferred mesh that is kept is published with the call.
         let kept = two_cell_mesh(&mut bridge, material, true);
         let kept_asset = bridge
-            .staged_ref()
-            .unwrap()
+            .call
             .state
             .generated_meshes
             .asset(kept.value)
@@ -13803,8 +13611,9 @@ pub(super) mod tests {
             0,
             "nothing to take yet"
         );
-        let call = bridge.take_staged_call();
-        let published: String = call
+        bridge.settle_call();
+        let published: String = bridge
+            .call
             .outputs
             .iter()
             .filter_map(|output| match output {
@@ -13820,7 +13629,7 @@ pub(super) mod tests {
             published.contains(&format!("\"{kept_asset}\"")),
             "a kept deferred mesh is published: {published}"
         );
-        bridge.commit(call);
+        bridge.warn_missing_references();
 
         wait_for_cuts(&bridge);
         bridge.begin_call();
@@ -13842,7 +13651,7 @@ pub(super) mod tests {
         assert_eq!(take_part(&mut bridge, partition, 0), ABI_OK);
         assert_eq!(take_part(&mut bridge, partition, 1), ABI_OK);
         assert_eq!(bridge.resource_preparation().last_batch, 2);
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         let parts = state
             .projector
             .resources()
@@ -13899,8 +13708,7 @@ pub(super) mod tests {
         assert_eq!(take_part(&mut bridge, failing, 0), 0);
         // The failed partition still holds its material until destroyed.
         assert!(bridge
-            .staged_ref()
-            .unwrap()
+            .call
             .state
             .generated_meshes
             .uses_material(material.value));
@@ -14050,16 +13858,15 @@ pub(super) mod tests {
         assert_eq!(indices[1], 99);
         let appearance = bridge.create_mesh_appearance(resource).unwrap();
         assert!(bridge
-            .staged_ref()
-            .unwrap()
+            .call
             .state
             .generated_meshes
             .uses_material(material.value));
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let call = bridge.take_staged_call();
+        bridge.settle_call();
         let mut world = render_presentation::PresentationWorld::default();
-        for output in &call.outputs {
+        for output in &bridge.call.outputs {
             if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                 world.apply(frame.clone()).unwrap();
             }
@@ -14069,10 +13876,17 @@ pub(super) mod tests {
         assert!(encoded.to_string().contains("mesh/runtime-1"));
         assert!(encoded.to_string().contains("mask"));
         assert!(matches!(
-            call.state.projector.clone().resources_mut().materials[0].alpha_mode,
+            bridge.call.state.projector.clone().resources_mut().materials[0].alpha_mode,
             MaterialAlphaModeDescriptor::Mask { cutoff } if cutoff == 0.4
         ));
-        let asset = &call.state.projector.clone().resources_mut().static_meshes[0].clone();
+        let asset = &bridge
+            .call
+            .state
+            .projector
+            .clone()
+            .resources_mut()
+            .static_meshes[0]
+            .clone();
         match &asset.payload.source {
             MeshPayloadSource::Inline {
                 positions,
@@ -14089,7 +13903,7 @@ pub(super) mod tests {
             }
             _ => panic!("generated stream must be retained and reconstructible"),
         }
-        bridge.commit(call);
+        bridge.warn_missing_references();
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.unwrap();
         bridge.destroy_appearance(appearance).unwrap();
@@ -14097,9 +13911,9 @@ pub(super) mod tests {
         bridge.destroy_mesh_resource(resource).unwrap();
         bridge.destroy_material(material).unwrap();
         assert!(bridge.create_mesh_appearance(resource).is_err());
-        let removal = bridge.take_staged_call();
+        bridge.settle_call();
         let mut releases = 0;
-        for output in &removal.outputs {
+        for output in &bridge.call.outputs {
             if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                 releases += frame
                     .ops
@@ -14110,7 +13924,7 @@ pub(super) mod tests {
             }
         }
         assert_eq!(releases, 1);
-        assert_eq!(removal.state.generated_meshes.len(), 0);
+        assert_eq!(bridge.call.state.generated_meshes.len(), 0);
         assert!(!serde_json::to_string(&world.snapshot().frame)
             .unwrap()
             .contains("mesh/runtime-1"));
@@ -14133,15 +13947,15 @@ pub(super) mod tests {
         };
         let mut world = render_presentation::PresentationWorld::default();
         let mut finish = |bridge: &mut RuntimeAppearanceBridge| {
-            let call = bridge.take_staged_call();
+            bridge.settle_call();
             let mut ops = Vec::new();
-            for output in &call.outputs {
+            for output in &bridge.call.outputs {
                 if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                     ops.extend(frame.ops.iter().cloned());
                     world.apply(frame.clone()).unwrap();
                 }
             }
-            bridge.commit(call);
+            bridge.warn_missing_references();
             ops
         };
         bridge.begin_call();
@@ -14215,9 +14029,9 @@ pub(super) mod tests {
             .unwrap();
         let fact = appearance_fact(line);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let staged = bridge.take_staged_call();
+        bridge.settle_call();
         assert!(matches!(
-            staged.render_ops().as_slice(),
+            bridge.call.render_ops().as_slice(),
             [render_model::RenderDiff::Create {
                 node: render_model::RenderNode {
                     geometry: Geometry::Line {
@@ -14311,18 +14125,10 @@ pub(super) mod tests {
                 .expect_err("invalid hierarchy is refused");
             assert_eq!(error.code(), "CSHARP_VISUAL_SNAPSHOT");
         }
-        assert_eq!(
-            bridge
-                .staged_ref()
-                .unwrap()
-                .state
-                .projector
-                .retained_objects(),
-            2
-        );
-        let staged = bridge.take_staged_call();
+        assert_eq!(bridge.call.state.projector.retained_objects(), 2);
+        bridge.settle_call();
         assert!(matches!(
-            staged.render_ops().as_slice(),
+            bridge.call.render_ops().as_slice(),
             [
                 render_model::RenderDiff::Create {
                     parent: None,
@@ -14511,8 +14317,8 @@ pub(super) mod tests {
             "a refused recapture leaves the live presentation intact"
         );
 
-        let call = bridge.take_staged_call();
-        bridge.commit(call);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         bridge.begin_call();
         let error = unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.unwrap_err();
         assert_eq!(error.code(), "CSHARP_GHOST_PLATE_SNAPSHOT_ORDER");
@@ -14568,17 +14374,17 @@ pub(super) mod tests {
         assert!(readout.has_parent_object);
         assert_eq!(readout.parent_object_id, 7);
         assert_eq!(readout.descriptor.kind, NativeLightKind::Point);
-        let staged = bridge.take_staged_call();
-        assert_eq!(staged.state.projector.retained_objects(), 1);
-        assert_eq!(staged.state.projector.retained_lights(), 1);
+        bridge.settle_call();
+        assert_eq!(bridge.call.state.projector.retained_objects(), 1);
+        assert_eq!(bridge.call.state.projector.retained_lights(), 1);
         assert!(matches!(
-            staged.render_ops().as_slice(),
+            bridge.call.render_ops().as_slice(),
             [
                 render_model::RenderDiff::Create { .. },
                 render_model::RenderDiff::CreateLight { .. }
             ]
         ));
-        bridge.commit(staged);
+        bridge.warn_missing_references();
 
         bridge.begin_call();
         let mut replacement = point_light_request(91, Some(7));
@@ -14586,12 +14392,12 @@ pub(super) mod tests {
         bridge
             .update_light(NativeLightUpdateRequest { light, replacement })
             .unwrap();
-        let staged = bridge.take_staged_call();
+        bridge.settle_call();
         assert!(matches!(
-            staged.render_ops().as_slice(),
+            bridge.call.render_ops().as_slice(),
             [render_model::RenderDiff::UpdateLight { .. }]
         ));
-        bridge.commit(staged);
+        bridge.warn_missing_references();
     }
 
     #[test]
@@ -14619,34 +14425,34 @@ pub(super) mod tests {
         );
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let staged = bridge.take_staged_call();
-        assert_eq!(staged.state.projector.retained_lights(), 2);
-        assert!(staged.state.pending_lights.is_empty());
-        bridge.commit(staged);
+        bridge.settle_call();
+        assert_eq!(bridge.call.state.projector.retained_lights(), 2);
+        assert!(bridge.call.state.pending_lights.is_empty());
+        bridge.warn_missing_references();
 
         // A snapshot without the parent takes its light out of the scene; a
         // later one with it shows the light again.
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }
             .expect("removing a parent does not need its lights disposed first");
-        let staged = bridge.take_staged_call();
-        assert_eq!(staged.state.projector.retained_lights(), 1);
-        assert!(staged.state.pending_lights.contains(&light.value));
-        bridge.commit(staged);
+        bridge.settle_call();
+        assert_eq!(bridge.call.state.projector.retained_lights(), 1);
+        assert!(bridge.call.state.pending_lights.contains(&light.value));
+        bridge.warn_missing_references();
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let staged = bridge.take_staged_call();
-        assert_eq!(staged.state.projector.retained_lights(), 2);
-        bridge.commit(staged);
+        bridge.settle_call();
+        assert_eq!(bridge.call.state.projector.retained_lights(), 2);
+        bridge.warn_missing_references();
 
         // Disposing a waiting light needs no projection.
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.unwrap();
         bridge.destroy_light(light).unwrap();
         bridge.destroy_light(unparented).unwrap();
-        let staged = bridge.take_staged_call();
-        assert_eq!(staged.state.projector.retained_lights(), 0);
-        assert!(staged.state.lights.is_empty() && staged.state.pending_lights.is_empty());
+        bridge.settle_call();
+        assert_eq!(bridge.call.state.projector.retained_lights(), 0);
+        assert!(bridge.call.state.lights.is_empty() && bridge.call.state.pending_lights.is_empty());
     }
 
     /// A new object left out for naming a released appearance takes its
@@ -14672,11 +14478,11 @@ pub(super) mod tests {
         child.parent_object_id = 7;
         unsafe { bridge.stage_snapshot([parent, child].as_ptr(), 2) }
             .expect("a left-out parent does not refuse the snapshot");
-        let staged = bridge.take_staged_call();
-        assert_eq!(staged.state.projector.retained_objects(), 0);
-        assert_eq!(staged.state.projector.retained_lights(), 0);
-        assert!(staged.state.pending_lights.contains(&light.value));
-        bridge.commit(staged);
+        bridge.settle_call();
+        assert_eq!(bridge.call.state.projector.retained_objects(), 0);
+        assert_eq!(bridge.call.state.projector.retained_lights(), 0);
+        assert!(bridge.call.state.pending_lights.contains(&light.value));
+        bridge.warn_missing_references();
 
         bridge.begin_call();
         let shown = NativeAppearanceFact {
@@ -14684,11 +14490,11 @@ pub(super) mod tests {
             ..parent
         };
         unsafe { bridge.stage_snapshot([shown, child].as_ptr(), 2) }.unwrap();
-        let staged = bridge.take_staged_call();
-        assert_eq!(staged.state.projector.retained_objects(), 2);
-        assert_eq!(staged.state.projector.retained_lights(), 1);
-        assert!(staged.state.pending_lights.is_empty());
-        bridge.commit(staged);
+        bridge.settle_call();
+        assert_eq!(bridge.call.state.projector.retained_objects(), 2);
+        assert_eq!(bridge.call.state.projector.retained_lights(), 1);
+        assert!(bridge.call.state.pending_lights.is_empty());
+        bridge.warn_missing_references();
     }
 
     #[test]
@@ -14705,7 +14511,7 @@ pub(super) mod tests {
         };
         let none = BTreeMap::new();
         let shown = |bridge: &RuntimeAppearanceBridge| {
-            let state = &bridge.staged_ref().unwrap().state;
+            let state = &bridge.call.state;
             (
                 state.projector.retained_lights(),
                 state.pending_lights.iter().copied().collect::<Vec<_>>(),
@@ -14804,7 +14610,7 @@ pub(super) mod tests {
             })
             .expect("an identical descriptor is a valid replacement");
         assert_ne!(replacement.value, original.value);
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert!(!state.materials.contains_key(&original.value));
         assert!(state.materials.contains_key(&replacement.value));
 
@@ -14818,7 +14624,7 @@ pub(super) mod tests {
                 replacement: invalid,
             })
             .expect_err("an unknown texture is refused");
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert!(state.materials.contains_key(&replacement.value));
     }
 
@@ -15099,8 +14905,8 @@ pub(super) mod tests {
         assert_eq!(readout.descriptor.kind, NativeLightKind::Directional);
         assert!(readout.descriptor.has_range);
         assert_eq!(readout.descriptor.range, 150.0);
-        let staged = bridge.take_staged_call();
-        assert!(staged.render_ops().iter().any(|op| matches!(
+        bridge.settle_call();
+        assert!(bridge.call.render_ops().iter().any(|op| matches!(
             op,
             render_model::RenderDiff::CreateLight {
                 light: LightDescriptor::Directional {
@@ -15120,8 +14926,8 @@ pub(super) mod tests {
         );
         bridge.begin_call();
         let light = bridge.create_light(point_light_request(91, None)).unwrap();
-        let staged = bridge.take_staged_call();
-        bridge.commit(staged);
+        bridge.settle_call();
+        bridge.warn_missing_references();
 
         bridge.begin_call();
         let mut invalid = point_light_request(92, None);
@@ -15139,16 +14945,17 @@ pub(super) mod tests {
         assert_eq!(retained.logical_id, 91);
         assert_eq!(retained.descriptor.kind, NativeLightKind::Point);
         bridge.destroy_light(light).unwrap();
-        let staged = bridge.take_staged_call();
+        bridge.settle_call();
         assert!(matches!(
-            staged.render_ops().as_slice(),
+            bridge.call.render_ops().as_slice(),
             [render_model::RenderDiff::Destroy { .. }]
         ));
-        bridge.commit(staged);
+        bridge.warn_missing_references();
 
         bridge.begin_call();
         bridge.destroy_light(light).unwrap();
-        assert!(bridge.take_staged_call().render_frames().is_empty());
+        bridge.settle_call();
+        assert!(bridge.call.render_frames().is_empty());
     }
 
     #[test]
@@ -15165,7 +14972,7 @@ pub(super) mod tests {
         data_request.color_space = NativeTextureColorSpace::Linear;
         let data = bridge.open_resource(&data_request).unwrap();
         assert_ne!(colour.handle, data.handle, "one PNG, two colour spaces");
-        let resources = &bridge.staged_ref().unwrap().state.render_resources;
+        let resources = &bridge.call.state.render_resources;
         let linear = resources
             .get(data.handle.value)
             .and_then(CsharpRenderResource::texture)
@@ -15342,8 +15149,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         // Its shader compiles with this call's batch once the call ends,
         // whether or not anything draws it yet.
         assert_eq!(bridge.preparation_batch(), 1);
-        assert!(bridge.staged_ref().unwrap().reconcile_resources);
-        let resources = bridge.staged_ref().unwrap().state.projector.resources();
+        assert!(bridge.call.reconcile_resources);
+        let resources = bridge.call.state.projector.resources();
         let descriptor = resources.materials.last().unwrap();
         let used = descriptor
             .shader
@@ -15357,21 +15164,11 @@ fn shade(surface: Surface) -> vec4<f32> {
         // Released while its material holds it, the shader stays until the
         // material goes, so the renderer never loses a shader in use.
         bridge.destroy_resource(shader.handle).unwrap();
-        assert_eq!(
-            bridge
-                .staged_ref()
-                .unwrap()
-                .state
-                .projector
-                .resources()
-                .shaders
-                .len(),
-            1
-        );
+        assert_eq!(bridge.call.state.projector.resources().shaders.len(), 1);
         bridge.destroy_material(material).unwrap();
         bridge.destroy_material(negative).unwrap();
-        let call = bridge.take_staged_call();
-        assert!(call.state.projector.resources().shaders.is_empty());
+        bridge.settle_call();
+        assert!(bridge.call.state.projector.resources().shaders.is_empty());
     }
 
     #[test]
@@ -15422,7 +15219,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             open(&mut bridge, "glow").unwrap_err().code(),
             "CSHARP_SHADER"
         );
-        let resources = &bridge.staged_ref().unwrap().state.render_resources;
+        let resources = &bridge.call.state.render_resources;
         let variant = resources.get(glow.handle.value).unwrap().shader().unwrap();
         assert_eq!(variant.keywords, ["EXTRA", "GLOW"]);
 
@@ -15486,7 +15283,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         let material = bridge
             .create_material(request(noise.handle.value, 0))
             .unwrap();
-        let resources = bridge.staged_ref().unwrap().state.projector.resources();
+        let resources = bridge.call.state.projector.resources();
         let used = resources.materials.last().unwrap().shader.clone().unwrap();
         let [Some(noise_id), None] = used.textures else {
             panic!("slot A holds the texture: {:?}", used.textures);
@@ -15499,7 +15296,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         let only_b = bridge
             .create_material(request(0, noise.handle.value))
             .unwrap();
-        let resources = bridge.staged_ref().unwrap().state.projector.resources();
+        let resources = bridge.call.state.projector.resources();
         let used = resources.materials.last().unwrap().shader.clone().unwrap();
         assert_eq!(used.textures, [None, Some(noise_id)]);
         bridge.destroy_material(only_b).unwrap();
@@ -15507,8 +15304,9 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge.destroy_resource(noise.handle).unwrap();
         assert!(bridge.resource(noise.handle.value).is_ok());
         bridge.destroy_material(material).unwrap();
-        let call = bridge.take_staged_call();
-        assert!(call
+        bridge.settle_call();
+        assert!(bridge
+            .call
             .state
             .render_resources
             .get(noise.handle.value)
@@ -15589,9 +15387,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         let bad = bridge.open_resource(&resource_request(BAD)).unwrap();
         let meshes = |bridge: &RuntimeAppearanceBridge| {
             bridge
-                .staged
-                .as_ref()
-                .unwrap()
+                .call
                 .state
                 .projector
                 .resources()
@@ -15719,7 +15515,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             bridge.create_material(material(texture)).unwrap();
         }
         let texture_ids = {
-            let state = &bridge.staged.as_ref().unwrap().state;
+            let state = &bridge.call.state;
             [first.handle, repeat.handle].map(|handle| {
                 state
                     .render_resources
@@ -15729,7 +15525,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     .to_owned()
             })
         };
-        let resources = bridge.staged.as_ref().unwrap().state.projector.resources();
+        let resources = bridge.call.state.projector.resources();
         for id in &texture_ids {
             let texture = resources.textures.get(id).expect("material texture");
             assert_eq!((texture.width, texture.height), (2, 1));
@@ -15753,7 +15549,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .create_static_mesh_from_content(&mesh_request)
                 .unwrap();
         }
-        let state = &bridge.staged.as_ref().unwrap().state;
+        let state = &bridge.call.state;
         let meshes = state
             .render_resources
             .iter()
@@ -15874,13 +15670,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 })
                 .unwrap();
         }
-        let resources = bridge
-            .staged
-            .as_mut()
-            .unwrap()
-            .state
-            .projector
-            .resources_mut();
+        let resources = bridge.call.state.projector.resources_mut();
         assert_eq!(resources.textures.len(), 3);
         assert_eq!(
             resources
@@ -15989,13 +15779,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             .unwrap()
             .asset_identity()
             .to_owned();
-        let resources = bridge
-            .staged
-            .as_mut()
-            .unwrap()
-            .state
-            .projector
-            .resources_mut();
+        let resources = bridge.call.state.projector.resources_mut();
         let atlas_texture = resources
             .textures
             .iter()
@@ -16026,9 +15810,9 @@ fn shade(surface: Surface) -> vec4<f32> {
         );
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let call = bridge.take_staged_call();
+        bridge.settle_call();
         let mut world = render_presentation::PresentationWorld::default();
-        for output in &call.outputs {
+        for output in &bridge.call.outputs {
             if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                 world.apply(frame.clone()).unwrap();
             }
@@ -16042,7 +15826,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert!(encoded.contains("\"emissionIntensity\":3.0"));
         assert!(encoded.contains("\"windBend\":0.25"));
         assert!(encoded.contains("\"windWholeTexels\":true"));
-        bridge.commit(call);
+        bridge.warn_missing_references();
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.unwrap();
         bridge.destroy_appearance(appearance).unwrap();
@@ -16051,8 +15835,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge.destroy_resource(normal_texture.handle).unwrap();
         bridge.destroy_resource(tint_mask.handle).unwrap();
         bridge.destroy_resource(emission_map.handle).unwrap();
-        let call = bridge.take_staged_call();
-        for output in &call.outputs {
+        bridge.settle_call();
+        for output in &bridge.call.outputs {
             if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                 world.apply(frame.clone()).unwrap();
             }
@@ -16096,12 +15880,9 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .value,
             selected.handle.value
         );
-        assert_eq!(
-            bridge.staged.as_ref().unwrap().state.render_resources.len(),
-            1
-        );
-        let staged = bridge.take_staged_call();
-        bridge.commit(staged);
+        assert_eq!(bridge.call.state.render_resources.len(), 1);
+        bridge.settle_call();
+        bridge.warn_missing_references();
 
         // A `.png` body the PNG decoder cannot read a header from is trusted
         // content: it opens with an unknown size, and the renderer reports it
@@ -16116,10 +15897,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             .texture()
             .unwrap();
         assert_eq!((texture.width, texture.height), (0, 0));
-        assert_eq!(
-            bridge.staged.as_ref().unwrap().state.render_resources.len(),
-            2
-        );
+        assert_eq!(bridge.call.state.render_resources.len(), 2);
     }
 
     #[test]
@@ -16207,9 +15985,9 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("held 1 time(s), first by a live material"));
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.unwrap();
-        let call = bridge.take_staged_call();
+        bridge.settle_call();
         let mut world = render_presentation::PresentationWorld::default();
-        for output in &call.outputs {
+        for output in &bridge.call.outputs {
             if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                 world.apply(frame.clone()).unwrap();
             }
@@ -16220,19 +15998,20 @@ fn shade(surface: Surface) -> vec4<f32> {
             .ops
             .iter()
             .any(|op| matches!(op, RenderDiff::DefineTexture { .. })));
-        bridge.commit(call);
+        bridge.warn_missing_references();
         bridge.begin_call();
         bridge
             .destroy_material(NativeMaterialHandle { value: 1 })
             .unwrap();
         // The call that lets go of the last holder frees it.
-        let call = bridge.take_staged_call();
-        assert!(call
+        bridge.settle_call();
+        assert!(bridge
+            .call
             .state
             .render_resources
             .get(first.handle.value)
             .is_none());
-        for output in &call.outputs {
+        for output in &bridge.call.outputs {
             if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                 world.apply(frame.clone()).unwrap();
             }
@@ -16244,7 +16023,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             )),
             "fresh unloaded baseline has no stale texture or material definition"
         );
-        bridge.commit(call);
+        bridge.warn_missing_references();
 
         bridge.begin_call();
         let reopened = bridge
@@ -16337,13 +16116,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .unwrap();
         }
         for texture in [foam.handle, glow.handle] {
-            assert!(bridge
-                .staged
-                .as_ref()
-                .unwrap()
-                .state
-                .render_resources
-                .held(texture.value));
+            assert!(bridge.call.state.render_resources.held(texture.value));
         }
         // Updated to name neither: both are let go.
         bridge
@@ -16360,13 +16133,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             })
             .unwrap();
         for texture in [foam.handle, glow.handle] {
-            assert!(bridge
-                .staged
-                .as_ref()
-                .unwrap()
-                .state
-                .render_resources
-                .held(texture.value));
+            assert!(bridge.call.state.render_resources.held(texture.value));
         }
         bridge
             .replace_material(NativeMaterialUpdateRequest {
@@ -16394,8 +16161,8 @@ fn shade(surface: Surface) -> vec4<f32> {
 
         bridge.begin_call();
         let sky = bridge.open_resource(&resource_request("sky.png")).unwrap();
-        let call = bridge.take_staged_call();
-        bridge.commit(call);
+        bridge.settle_call();
+        bridge.warn_missing_references();
 
         camera.begin_call();
         assert_eq!(
@@ -16538,7 +16305,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             });
         assert_eq!(mesh.unwrap_err().code(), "CSHARP_STATIC_MESH_COLOR");
         // A refused content mesh retains nothing.
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert_eq!(state.render_resources.iter().count(), 0);
         assert!(state.projector.resources().static_meshes.is_empty());
 
@@ -16700,19 +16467,13 @@ fn shade(surface: Surface) -> vec4<f32> {
                 while let Some(appearance) = self.live.pop_front() {
                     self.bridge.destroy_appearance(appearance).expect("dispose");
                 }
-                let resources = self
-                    .bridge
-                    .staged_ref()
-                    .unwrap()
-                    .state
-                    .projector
-                    .resources();
+                let resources = self.bridge.call.state.projector.resources();
                 assert!(resources.static_meshes.is_empty() && resources.materials.is_empty());
                 assert_eq!(resources.textures.len(), 1, "{kind:?}: the atlas's texture");
                 assert_eq!(resources.sprite_atlases.len(), 1, "{kind:?}: the atlas");
                 self.bridge.end_call();
                 assert_eq!(
-                    self.bridge.state.render_resources.len(),
+                    self.bridge.call.state.render_resources.len(),
                     1,
                     "{kind:?}: only the atlas texture stays"
                 );
@@ -16746,7 +16507,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         );
         bridge.bind_diagnostics_sink(sink.clone());
         bridge.begin_call();
-        let projector = &mut bridge.staged_mut().unwrap().state.projector;
+        let projector = &mut bridge.call.state.projector;
         let mut textured = render_material(
             "material/textured".to_owned(),
             NativeColor {
@@ -16875,9 +16636,9 @@ fn shade(surface: Surface) -> vec4<f32> {
         while !small.published.is_empty() {
             small.dispose();
         }
-        let resources = small.bridge.state.projector.resources();
+        let resources = small.bridge.call.state.projector.resources();
         assert!(resources.static_meshes.is_empty() && resources.materials.is_empty());
-        assert!(small.bridge.state.render_resources.is_empty());
+        assert!(small.bridge.call.state.render_resources.is_empty());
     }
 
     #[test]
@@ -16905,11 +16666,11 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert!(imported_bytes.same(&bridge.imports.cached("mesh.json").unwrap().shared_bytes()));
         let fact = appearance_fact(first);
         unsafe { bridge.stage_snapshot(&fact, 1) }.expect("publish the first mesh");
-        let staged = bridge.take_staged_call();
-        bridge.commit(staged);
+        bridge.settle_call();
+        bridge.warn_missing_references();
 
-        assert_eq!(bridge.state.render_resources.len(), 1);
-        let resources = bridge.state.projector.resources_mut();
+        assert_eq!(bridge.call.state.render_resources.len(), 1);
+        let resources = bridge.call.state.projector.resources_mut();
         assert_eq!(resources.static_meshes.len(), 2);
         assert_eq!(resources.materials.len(), 2);
 
@@ -16918,20 +16679,17 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .destroy_appearance(first)
             .expect("first static appearance release");
-        assert_eq!(
-            bridge.staged.as_ref().unwrap().state.render_resources.len(),
-            1
-        );
+        assert_eq!(bridge.call.state.render_resources.len(), 1);
         bridge
             .destroy_appearance(second)
             .expect("last static appearance release");
         // Releases are published with the call's other resource changes.
-        let mut staged = bridge.take_staged_call();
-        assert!(staged.state.render_resources.is_empty());
-        assert!(staged.render_frames().iter().any(|frame| frame.ops.iter().any(|op| {
+        bridge.settle_call();
+        assert!(bridge.call.state.render_resources.is_empty());
+        assert!(bridge.call.render_frames().iter().any(|frame| frame.ops.iter().any(|op| {
             matches!(op, render_model::RenderDiff::ReleaseStaticMesh { asset } if asset == &format!("mesh/native-{}", first.value))
         })), "disposing the published appearance releases its GPU mesh definition");
-        let resources = staged.state.projector.resources_mut();
+        let resources = bridge.call.state.projector.resources_mut();
         assert!(resources.static_meshes.is_empty());
         assert!(resources.materials.is_empty());
     }
@@ -17000,8 +16758,9 @@ fn shade(surface: Surface) -> vec4<f32> {
             .unwrap();
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let call = bridge.take_staged_call();
-        let ops: Vec<_> = call
+        bridge.settle_call();
+        let ops: Vec<_> = bridge
+            .call
             .outputs
             .iter()
             .filter_map(|output| match output {
@@ -17366,13 +17125,13 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert_eq!(codes, ["CSHARP_SPLAT_APPEARANCE"], "one warning");
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let call = bridge.take_staged_call();
-        bridge.commit(call);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         bridge.begin_call();
         bridge.set_splat_appearance(&splat(0.5)).unwrap();
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let call = bridge.take_staged_call();
-        assert!(call.outputs.iter().any(|output| matches!(
+        bridge.settle_call();
+        assert!(bridge.call.outputs.iter().any(|output| matches!(
             output,
             RuntimeAppearanceCallOutput::Frame(frame) if frame.ops.iter().any(|op| matches!(
                 op,
@@ -17418,8 +17177,9 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .unwrap();
             let fact = appearance_fact(appearance);
             unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-            let call = bridge.take_staged_call();
-            let ops: Vec<_> = call
+            bridge.settle_call();
+            let ops: Vec<_> = bridge
+                .call
                 .outputs
                 .iter()
                 .filter_map(|output| match output {
@@ -17440,19 +17200,19 @@ fn shade(surface: Surface) -> vec4<f32> {
                 definition < instance,
                 "reopening restores the logical definition before its first use"
             );
-            for output in &call.outputs {
+            for output in &bridge.call.outputs {
                 if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                     world.apply(frame.clone()).unwrap();
                 }
             }
-            bridge.commit(call);
+            bridge.warn_missing_references();
             bridge.begin_call();
             unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.unwrap();
             bridge.destroy_appearance(appearance).unwrap();
             bridge.destroy_resource(resource).unwrap();
-            let call = bridge.take_staged_call();
-            assert!(call.outputs.iter().any(|output| matches!(output, RuntimeAppearanceCallOutput::Frame(frame) if frame.ops.iter().any(|op| matches!(op, RenderDiff::ReleaseAnimatedMesh { .. })))));
-            for output in &call.outputs {
+            bridge.settle_call();
+            assert!(bridge.call.outputs.iter().any(|output| matches!(output, RuntimeAppearanceCallOutput::Frame(frame) if frame.ops.iter().any(|op| matches!(op, RenderDiff::ReleaseAnimatedMesh { .. })))));
+            for output in &bridge.call.outputs {
                 if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                     world.apply(frame.clone()).unwrap();
                 }
@@ -17465,14 +17225,14 @@ fn shade(surface: Surface) -> vec4<f32> {
                 )),
                 "fresh unloaded baseline cannot require the retired GLB body"
             );
-            assert!(call.state.render_resources.is_empty());
-            bridge.commit(call);
+            assert!(bridge.call.state.render_resources.is_empty());
+            bridge.warn_missing_references();
         }
     }
 
     /// When the direct playback of `object`'s node started, if it plays.
     fn started(bridge: &RuntimeAppearanceBridge, object: u64) -> Option<f64> {
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         match state
             .poses
             .playback(state.projector.object_handle(object)?)?
@@ -17548,8 +17308,8 @@ fn shade(surface: Surface) -> vec4<f32> {
             .destroy_animation_instance(instance)
             .expect("teardown after an unchanged snapshot");
         assert_eq!(started(&bridge, 7), None);
-        let completed = bridge.take_staged_call();
-        bridge.commit(completed);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         bridge.begin_call();
         let replacement = bridge
             .create_animation_instance(NativeAnimationInstanceRequest {
@@ -17688,9 +17448,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .expect("filename spelling is not an identity requirement");
 
             let resource = bridge
-                .staged
-                .as_ref()
-                .expect("staged animated resource")
+                .call
                 .state
                 .render_resources
                 .first()
@@ -17735,14 +17493,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 deferred: false,
             })
             .expect("external image closure is admitted");
-        let packed = bridge
-            .staged
-            .as_ref()
-            .unwrap()
-            .state
-            .render_resources
-            .first()
-            .unwrap();
+        let packed = bridge.call.state.render_resources.first().unwrap();
         assert!(asset_import::ParsedGlb::parse(packed.bytes())
             .unwrap()
             .relative_resource_uris(asset_import::ResourceUris::AsWritten)
@@ -18118,8 +17869,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         );
         assert!(
             bridge
-                .staged_ref()
-                .unwrap()
+                .call
                 .state
                 .material_appearances
                 .contains_key(&material.value),
@@ -18166,14 +17916,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         };
         // A repeated slot takes its last factors.
         update(&mut bridge, &[factor(0, 0.5), factor(0, 0.75)]).expect("slot 0 factors");
-        let identity = bridge.staged_ref().unwrap().state.appearances[&appearance.value].clone();
-        let parameters = match bridge
-            .staged_ref()
-            .unwrap()
-            .state
-            .projector
-            .appearance(&identity)
-        {
+        let identity = bridge.call.state.appearances[&appearance.value].clone();
+        let parameters = match bridge.call.state.projector.appearance(&identity) {
             Some(Appearance::AnimatedMesh {
                 material_parameters,
                 ..
@@ -18313,9 +18057,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         // different clips: the pack's clips are renamed in memory so its
         // clips add to the primary's.
         bridge
-            .staged
-            .as_mut()
-            .expect("staged state")
+            .call
             .state
             .render_resources
             .animated_mesh_mut(pack.value)
@@ -18503,7 +18245,7 @@ fn shade(surface: Surface) -> vec4<f32> {
     fn animation_disposal_follows_the_users_each_handle_has() {
         let (mut bridge, appearance, controller) = animated_controller_setup();
         let (graph, instance, resource) = {
-            let state = &bridge.staged.as_ref().expect("staged state").state;
+            let state = &bridge.call.state;
             let driving = &state.animation_controllers[&controller.value];
             (
                 NativeAnimationGraphHandle {
@@ -18534,18 +18276,12 @@ fn shade(surface: Surface) -> vec4<f32> {
 
         // The graph drives a controller; the appearance has an instance; both
         // hold the animated mesh, so clip packs no longer associate.
-        assert!(bridge
-            .staged
-            .as_ref()
-            .unwrap()
-            .state
-            .render_resources
-            .held(resource));
+        assert!(bridge.call.state.render_resources.held(resource));
         // Each is released under its user, which keeps running on what it
         // holds: the controller on its own catalog copy, the instance until
         // its pose and playback calls next name the appearance.
         bridge.destroy_animation_graph(graph).unwrap();
-        let state = &bridge.staged.as_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert!(
             !state.animation_transitions.contains_key(&transition.value),
             "the graph's transitions go with it"
@@ -18554,7 +18290,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge.destroy_animation_controller(controller).unwrap();
         bridge.destroy_animation_instance(instance).unwrap();
         let _ = code;
-        let state = &bridge.staged.as_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert!(state.appearance_animation_instances.is_empty());
         assert!(!state.render_resources.held(resource));
     }
@@ -18777,7 +18513,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         );
 
         // Renderer byte requests resolve by identity.
-        let resources = &bridge.staged_ref().unwrap().state.render_resources;
+        let resources = &bridge.call.state.render_resources;
         let texture = resources.get(sky.value).unwrap();
         assert_eq!(
             resources
@@ -18850,7 +18586,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         appearance: NativeAppearanceHandle,
         object: u64,
     ) -> Vec<ClipAction> {
-        let call = bridge.staged_ref().unwrap();
+        let call = &bridge.call;
         let mesh = call.state.animated_appearances[&appearance.value];
         let model = bridge.pose_model(mesh).expect("the mesh decodes");
         let Some(node) = call.state.projector.object_handle(object) else {
@@ -18881,12 +18617,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge.end_call();
 
         bridge.begin_call();
-        let old = bridge
-            .staged_ref()
-            .unwrap()
-            .state
-            .projector
-            .object_handle(7);
+        let old = bridge.call.state.projector.object_handle(7);
         let viewmodel = NativeAppearanceFact {
             layer: NativeRenderLayer::Viewmodel,
             ..fact
@@ -18894,12 +18625,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .stage_changes(&[viewmodel], Some(&[]), &BTreeMap::new())
             .expect("a layer change keeps the controller");
-        let new = bridge
-            .staged_ref()
-            .unwrap()
-            .state
-            .projector
-            .object_handle(7);
+        let new = bridge.call.state.projector.object_handle(7);
         assert_ne!(new, old);
         assert_eq!(clip_time(&bridge, appearance, 7), 0.0);
         bridge.end_call();
@@ -18922,12 +18648,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             .expect("reparent under a new parent");
         bridge.end_call();
         bridge.begin_call();
-        let before = bridge
-            .staged_ref()
-            .unwrap()
-            .state
-            .projector
-            .object_handle(7);
+        let before = bridge.call.state.projector.object_handle(7);
         let hidden_layer_parent = NativeAppearanceFact {
             layer: NativeRenderLayer::Viewmodel,
             ..parent
@@ -18935,12 +18656,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .stage_changes(&[hidden_layer_parent], Some(&[]), &BTreeMap::new())
             .expect("recreating the parent keeps the child's controller");
-        let after = bridge
-            .staged_ref()
-            .unwrap()
-            .state
-            .projector
-            .object_handle(7);
+        let after = bridge.call.state.projector.object_handle(7);
         assert_ne!(after, before);
         assert_eq!(clip_time(&bridge, appearance, 7), 0.0);
         bridge.end_call();
@@ -19023,32 +18739,19 @@ fn shade(surface: Surface) -> vec4<f32> {
         // Another appearance of the same mesh keeps the node, but it is not
         // the instance's appearance, so the controller leaves it too.
         bridge.begin_call();
-        let resource = bridge.staged_ref().unwrap().state.animated_appearances[&appearance.value];
+        let resource = bridge.call.state.animated_appearances[&appearance.value];
         let other = bridge
             .create_animated_mesh_appearance(NativeAnimatedMeshAppearanceRequest {
                 resource: NativeRenderResourceHandle { value: resource },
             })
             .unwrap();
-        let node = bridge
-            .staged_ref()
-            .unwrap()
-            .state
-            .projector
-            .object_handle(7);
+        let node = bridge.call.state.projector.object_handle(7);
         let other_fact = NativeAppearanceFact {
             appearance: other,
             ..fact
         };
         unsafe { bridge.stage_snapshot(&other_fact, 1) }.expect("another appearance");
-        assert_eq!(
-            bridge
-                .staged_ref()
-                .unwrap()
-                .state
-                .projector
-                .object_handle(7),
-            node
-        );
+        assert_eq!(bridge.call.state.projector.object_handle(7), node);
         assert_eq!(playing(&bridge, appearance, 7), []);
         bridge.end_call();
     }
@@ -19081,12 +18784,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .destroy_animation_controller(controller)
             .expect("destroy after the removal snapshot");
-        assert!(bridge
-            .staged_ref()
-            .unwrap()
-            .state
-            .animation_controllers
-            .is_empty());
+        assert!(bridge.call.state.animation_controllers.is_empty());
         bridge.end_call();
     }
 
@@ -19094,7 +18792,7 @@ fn shade(surface: Surface) -> vec4<f32> {
     fn two_controllers_each_drive_only_their_own_target() {
         let (mut bridge, appearance, first) = animated_controller_setup();
         let graph = NativeAnimationGraphHandle {
-            value: bridge.staged_ref().unwrap().state.animation_controllers[&first.value].graph,
+            value: bridge.call.state.animation_controllers[&first.value].graph,
         };
         let instance = bridge
             .create_animation_instance(NativeAnimationInstanceRequest {
@@ -19300,8 +18998,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         }
         let targets = [7, 8].map(|object| {
             bridge
-                .staged_ref()
-                .unwrap()
+                .call
                 .state
                 .projector
                 .object_handle(object)
@@ -19325,7 +19022,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         });
         assert_ne!(poses[0], poses[1], "each controller keeps its own time");
         for (target, object) in targets.into_iter().zip([7, 8]) {
-            let reading = bridge.state.poses.joints(target).expect("posed");
+            let reading = bridge.call.state.poses.joints(target).expect("posed");
             assert_ne!(
                 reading.latest.joints, reading.rest,
                 "the pack's clip poses object {object}"
@@ -19496,12 +19193,12 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert_eq!(bridge.presentation_readout().active_billboards, 1);
         assert_eq!(bridge.presentation_readout().active_emitters, 1);
         assert_eq!(bridge.presentation_readout().emitted_bursts, 1);
-        let call = bridge.take_staged_call();
-        assert_eq!(call.presentation().len(), 4);
-        bridge.commit(call);
+        bridge.settle_call();
+        assert_eq!(bridge.call.presentation().len(), 4);
+        bridge.warn_missing_references();
 
         let before = bridge.presentation_readout();
-        let baseline = RuntimeAppearanceBridge::snapshot_presentation_state(&bridge.state);
+        let baseline = RuntimeAppearanceBridge::snapshot_presentation_state(&bridge.call.state);
         assert_eq!(baseline.len(), 1);
         assert!(baseline[0].ops.iter().all(|op| !matches!(
             op,
@@ -19596,8 +19293,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .presentation_create_billboard(&descriptor)
             .expect("initial billboard");
-        let initial_call = bridge.take_staged_call();
-        bridge.commit(initial_call);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         bridge.begin_call();
         bridge
             .presentation_create_billboard(&NativePresentationBillboardDescriptor {
@@ -19609,8 +19306,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert_eq!(facts.billboard_diagnostics_len, 1);
         // Copy the borrowed diagnostic before the next call, as generated C# does.
         assert_eq!(unsafe { *facts.billboard_diagnostics }.logical_id, 7);
-        let call = bridge.take_staged_call();
-        bridge.commit(call);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         assert_eq!(bridge.presentation_readout().billboard_diagnostics_len, 1);
     }
 
@@ -19700,9 +19397,9 @@ fn shade(surface: Surface) -> vec4<f32> {
                 visible: true,
             })
             .expect("asset-font billboard");
-        let call = bridge.take_staged_call();
+        bridge.settle_call();
         assert!(matches!(
-            &call.presentation()[0].ops[0],
+            &bridge.call.presentation()[0].ops[0],
             render_presentation::PresentationOp::Billboard { op: BillboardProjectionOp::Create { descriptor: BillboardDescriptor { font: BillboardFontRef::Asset { family: resolved_family, .. }, .. }, .. }, .. }
                 if resolved_family == "Ui Font"
         ));
@@ -19810,10 +19507,11 @@ fn shade(surface: Surface) -> vec4<f32> {
         let owner = bridge
             .presentation_create_structured_billboard(&descriptor())
             .expect("structured create");
-        let create = bridge.take_staged_call();
-        bridge.commit(create);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         assert_eq!(
             bridge
+                .call
                 .state
                 .billboard_projector
                 .descriptor(BillboardHandle::new(99))
@@ -19838,9 +19536,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             .presentation_update_structured_billboard(owner, &invalid)
             .expect_err("invalid meter update");
         assert_eq!(bridge.presentation_readout().billboard_diagnostics_len, 1);
-        let call = bridge.take_staged_call();
-        bridge.commit(call);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         let retained = bridge
+            .call
             .state
             .billboard_projector
             .descriptor(BillboardHandle::new(99))
@@ -19906,9 +19605,10 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .presentation_create_emitter(&descriptor)
             .expect("default-anchored emitter create");
-        let create = bridge.take_staged_call();
-        bridge.commit(create);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         let retained = bridge
+            .call
             .state
             .particle_projector
             .descriptor(ParticleEmitterHandle::new(41))
@@ -20011,9 +19711,10 @@ fn shade(surface: Surface) -> vec4<f32> {
         let owner = bridge
             .presentation_create_emitter(&descriptor(&plane))
             .expect("collision emitter create");
-        let create = bridge.take_staged_call();
-        bridge.commit(create);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         let retained = bridge
+            .call
             .state
             .particle_projector
             .descriptor(ParticleEmitterHandle::new(31))
@@ -20049,9 +19750,10 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .presentation_update_emitter(owner, &update)
             .expect("collision emitter update");
-        let update_call = bridge.take_staged_call();
-        bridge.commit(update_call);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         let retained = bridge
+            .call
             .state
             .particle_projector
             .descriptor(ParticleEmitterHandle::new(31))
@@ -20078,15 +19780,15 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .presentation_emit_particles(slice(signal), &update)
             .expect("collision particle emit");
-        let emit = bridge.take_staged_call();
+        bridge.settle_call();
         assert!(matches!(
-            &emit.presentation()[0].ops[0],
+            &bridge.call.presentation()[0].ops[0],
             render_presentation::PresentationOp::Particle {
                 op: ParticleProjectionOp::Emit { descriptor, .. },
                 ..
             } if matches!(descriptor.collision.as_ref().map(|collision| collision.volumes.as_slice()), Some([ParticleCollisionVolume::Aabb { .. }]))
         ));
-        bridge.commit(emit);
+        bridge.warn_missing_references();
 
         // A plane with no normal never collides: it is kept as given.
         let unnormal = [NativePresentationParticleCollisionVolume {
@@ -20097,10 +19799,11 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .presentation_update_emitter(owner, &descriptor(&unnormal))
             .expect("a plane without a normal is drawn as given");
-        let call = bridge.take_staged_call();
-        bridge.commit(call);
+        bridge.settle_call();
+        bridge.warn_missing_references();
         assert_eq!(bridge.presentation_readout().particle_diagnostics_len, 0);
         let retained = bridge
+            .call
             .state
             .particle_projector
             .descriptor(ParticleEmitterHandle::new(31))
@@ -20114,31 +19817,6 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .as_slice(),
             [ParticleCollisionVolume::Plane { .. }]
         ));
-    }
-}
-
-#[cfg(test)]
-mod graphics_call_tests {
-    use super::*;
-    #[test]
-    fn a_call_owns_the_graphics_state_so_writes_never_copy_it() {
-        let mut bridge = RuntimeAppearanceBridge::over_content(
-            RuntimeAppearanceCatalog::default(),
-            BTreeMap::new(),
-        );
-        // The first call detaches the state from the idle placeholder once.
-        bridge.begin_call();
-        bridge.staged.as_mut().unwrap().state.next_appearance += 1;
-        bridge.end_call();
-        let state = Arc::as_ptr(&bridge.state.0);
-        for _ in 0..3 {
-            bridge.begin_call();
-            bridge.staged.as_mut().unwrap().state.next_appearance += 1;
-            assert_eq!(Arc::as_ptr(&bridge.staged.as_ref().unwrap().state.0), state);
-            bridge.end_call();
-        }
-        assert_eq!(Arc::as_ptr(&bridge.state.0), state);
-        assert_eq!(bridge.state.next_appearance, 5);
     }
 }
 

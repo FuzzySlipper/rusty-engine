@@ -1928,7 +1928,7 @@ fn partition_deferred(
     bridge.join_preparation_batch()?;
     let batch = bridge.preparation_batch();
     let (handle, source) = bridge
-        .staged_mut()?
+        .call
         .state
         .generated_meshes
         .begin_cut(request.source, batch)?;
@@ -1966,16 +1966,18 @@ impl RuntimeAppearanceBridge {
             .into_iter()
             .partition(|cut| cut.worker.is_finished());
         self.partition_cuts = cutting;
-        let Ok(call) = self.staged_mut() else {
-            return;
-        };
         let mut failed = 0;
         for cut in finished {
             let parts = cut
                 .worker
                 .join()
                 .unwrap_or(Err("the worker cutting the mesh panicked"));
-            failed += u64::from(call.state.generated_meshes.finish_cut(cut.partition, parts));
+            failed += u64::from(
+                self.call
+                    .state
+                    .generated_meshes
+                    .finish_cut(cut.partition, parts),
+            );
         }
         self.failed_partition_cuts += failed;
     }
@@ -1983,7 +1985,7 @@ impl RuntimeAppearanceBridge {
     /// The oldest preparation batch a partition is still being cut for, and
     /// how many are.
     pub(crate) fn partitions_cutting(&self) -> (Option<u64>, u32) {
-        let state = self.staged_ref().map_or(&self.state, |call| &call.state);
+        let state = &self.call.state;
         state
             .generated_meshes
             .cutting()
@@ -1996,7 +1998,7 @@ impl RuntimeAppearanceBridge {
     }
 }
 
-/// Admits a generated mesh in the staged Graphics call. Its streams are
+/// Admits a generated mesh. Its streams are
 /// copied before this returns, each binding names a live material, and its
 /// definition joins the renderer catalog.
 pub(crate) unsafe fn create_generated_mesh(
@@ -2004,7 +2006,7 @@ pub(crate) unsafe fn create_generated_mesh(
     request: &NativeMeshResourceCreateRequest,
 ) -> Result<NativeMeshResourceHandle, CsharpEngineServicesError> {
     let (payload, slots, bindings) = generated_mesh_payload(request)?;
-    let state = &mut *bridge.staged_mut()?.state;
+    let state = &mut bridge.call.state;
     let bound = state.generated_meshes.bind(
         payload,
         slots,
@@ -2021,20 +2023,14 @@ pub(crate) unsafe fn create_generated_mesh(
     Ok(NativeMeshResourceHandle { value: handle })
 }
 
-/// Copies staged inline mesh geometry for Engine spatial or authoring
+/// Copies inline mesh geometry for Engine spatial or authoring
 /// consumers. The Graphics resource remains borrowed for this call and
 /// may be released as soon as the copy completes.
 pub(crate) fn copy_inline_mesh_geometry(
     bridge: &RuntimeAppearanceBridge,
     resource: NativeMeshResourceHandle,
 ) -> Result<CollisionMeshGeometry, CsharpEngineServicesError> {
-    let staged = bridge.staged_ref().map_err(|_| {
-        CsharpEngineServicesError::new(
-            "CSHARP_COLLISION_MESH_UNBOUND",
-            "collision mesh references require a current staged Graphics call",
-        )
-    })?;
-    staged.state.generated_meshes.copy_inline(resource)
+    bridge.call.state.generated_meshes.copy_inline(resource)
 }
 
 /// A deferred mesh joins this call's preparation batch and is published when
@@ -2043,7 +2039,7 @@ fn defer_publication(
     bridge: &mut RuntimeAppearanceBridge,
 ) -> Result<(), CsharpEngineServicesError> {
     bridge.join_preparation_batch()?;
-    bridge.staged_mut()?.reconcile_resources = true;
+    bridge.call.reconcile_resources = true;
     Ok(())
 }
 
@@ -2075,11 +2071,7 @@ pub(crate) unsafe extern "C" fn partition_mesh(
             if request.deferred {
                 return partition_deferred(bridge, request);
             }
-            bridge
-                .staged_mut()?
-                .state
-                .generated_meshes
-                .partition(request)
+            bridge.call.state.generated_meshes.partition(request)
         },
     )
 }
@@ -2095,11 +2087,7 @@ pub(crate) unsafe extern "C" fn read_mesh_partition(
         result,
         operation_error,
         |bridge: &mut RuntimeAppearanceBridge| {
-            bridge
-                .staged_ref()?
-                .state
-                .generated_meshes
-                .read_partition(partition)
+            bridge.call.state.generated_meshes.read_partition(partition)
         },
     )
 }
@@ -2115,7 +2103,7 @@ pub(crate) unsafe extern "C" fn take_mesh_partition_part(
         result,
         operation_error,
         |bridge: &mut RuntimeAppearanceBridge| {
-            let state = &mut *bridge.staged_mut()?.state;
+            let state = &mut bridge.call.state;
             let (handle, definition) = state.generated_meshes.take_part(request)?;
             let deferred = definition.deferred;
             state.project_static_mesh(definition);
@@ -2138,7 +2126,7 @@ pub(crate) unsafe extern "C" fn destroy_mesh_partition(
         operation_error,
         |bridge: &mut RuntimeAppearanceBridge| {
             bridge
-                .staged_mut()?
+                .call
                 .state
                 .generated_meshes
                 .remove_partition(partition.value);

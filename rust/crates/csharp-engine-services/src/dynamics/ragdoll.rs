@@ -922,11 +922,11 @@ mod tests {
         }
 
         // The call gives them to the instance's node.
-        let call = appearance.take_staged_call();
-        let controls = crate::appearance::controls_for_test(&call);
+        appearance.settle_call();
+        let controls = crate::appearance::controls_for_test(&appearance.call);
         assert_eq!((controls.overrides.len(), controls.layers.len()), (0, 1));
         assert_eq!(controls.layers[0].joints.len(), 3);
-        appearance.commit(call);
+        appearance.warn_missing_references();
 
         // Disposing the ragdoll removes its bodies and releases the bones.
         appearance.begin_call();

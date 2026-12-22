@@ -91,15 +91,15 @@ impl RuntimeAppearanceBridge {
         if shape.indices.is_empty() {
             return Err(deformed_error("the shape has no triangles to draw"));
         }
-        let staged = self.staged_mut()?;
-        let material_id = staged
+        let call = &mut self.call;
+        let material_id = call
             .state
             .material_id(material.value)
             .ok_or_else(|| deformed_error("material handle is not live"))?
             .to_owned();
         // Named as other per-appearance meshes are, so disposing the
         // appearance releases it.
-        let handle = staged.state.next_appearance;
+        let handle = call.state.next_appearance;
         let mesh_id = format!("mesh/native-{handle}");
         let payload = Arc::new(shape.payload());
         let asset = StaticMeshAsset {
@@ -115,14 +115,14 @@ impl RuntimeAppearanceBridge {
         asset
             .validate()
             .map_err(|error| deformed_error(format!("{error:?}")))?;
-        staged.state.project_static_mesh(Arc::new(asset));
+        call.state.project_static_mesh(Arc::new(asset));
         let appearance = self.allocate_appearance(Appearance::StaticMesh {
             asset: mesh_id,
             material_overrides: Vec::new(),
             material_parameters: Default::default(),
             deformed: Some(payload),
         })?;
-        self.staged_mut()?
+        self.call
             .state
             .bind_appearance_materials(appearance.value, BTreeSet::from([material.value]));
         Ok(appearance)
@@ -135,19 +135,19 @@ impl RuntimeAppearanceBridge {
         appearance: u64,
         shape: &DeformedShape<'_>,
     ) -> Result<bool, CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let Some(identity) = staged.state.appearances.get(&appearance).cloned() else {
+        let call = &mut self.call;
+        let Some(identity) = call.state.appearances.get(&appearance).cloned() else {
             return Ok(false);
         };
         if shape.indices.is_empty() {
             return Ok(true);
         }
-        match staged.state.projector.appearance_mut(&identity) {
+        match call.state.projector.appearance_mut(&identity) {
             Some(Appearance::StaticMesh { deformed, .. }) => {
                 *deformed = Some(Arc::new(shape.payload()));
                 // Published as the call ends, whether or not the product
                 // publishes its facts again.
-                staged.reconcile_resources = true;
+                call.reconcile_resources = true;
                 Ok(true)
             }
             _ => Ok(false),

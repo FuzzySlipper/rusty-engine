@@ -776,8 +776,8 @@ impl RuntimeAppearanceBridge {
             )?);
         }
         let sink = self.diagnostics_sink.clone();
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
+        let call = &mut self.call;
+        let state = &mut call.state;
         state.parts_rigs.next_rig += 1;
         let handle = state.parts_rigs.next_rig;
         let asset = format!("parts-rig/native-{handle}");
@@ -827,8 +827,8 @@ impl RuntimeAppearanceBridge {
         rig: NativePartsRigHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let sink = self.diagnostics_sink.clone();
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
+        let call = &mut self.call;
+        let state = &mut call.state;
         let Some(loaded) = state.parts_rigs.loaded.get(&rig.value) else {
             return Err(parts_rig_error(
                 "CSHARP_PARTS_RIG_HANDLE",
@@ -860,7 +860,7 @@ impl RuntimeAppearanceBridge {
         }
         state.release_held(Holder::PartsRig, rig.value);
         release_unowned_internal_resources(state);
-        staged.reconcile_resources = true;
+        call.reconcile_resources = true;
         Ok(())
     }
 
@@ -876,11 +876,11 @@ impl RuntimeAppearanceBridge {
                 .iter()
                 .map(|color| [color.r, color.g, color.b])
                 .collect();
-        let staged = self.staged_ref()?;
+        let call = &self.call;
         let views = native_views
             .iter()
             .map(|view| {
-                let loaded = staged
+                let loaded = call
                     .state
                     .parts_rigs
                     .loaded
@@ -933,7 +933,7 @@ impl RuntimeAppearanceBridge {
             parts_rig_error("CSHARP_PARTS_RIG_APPEARANCE", format!("{error:?}"))
         })?;
         let appearance = self.allocate_appearance(Appearance::PartsRig { rig })?;
-        let loaded = &mut self.staged_mut()?.state.parts_rigs.loaded;
+        let loaded = &mut self.call.state.parts_rigs.loaded;
         for view in native_views {
             if let Some(rig) = loaded.get_mut(&view.rig.value) {
                 *rig.appearances.entry(appearance.value).or_default() += 1;
@@ -953,8 +953,8 @@ impl RuntimeAppearanceBridge {
         request: NativePartsRigViewportRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let refused = |message: String| parts_rig_error("CSHARP_PARTS_RIG_VIEWPORT", message);
-        let staged = self.staged_mut()?;
-        let identity = staged
+        let call = &mut self.call;
+        let identity = call
             .state
             .appearances
             .get(&request.appearance.value)
@@ -962,7 +962,7 @@ impl RuntimeAppearanceBridge {
             .ok_or_else(|| {
                 CsharpEngineServicesError::new("CSHARP_APPEARANCE_HANDLE", "appearance is not live")
             })?;
-        let state = &mut staged.state;
+        let state = &mut call.state;
         let first = match state.projector.appearance_mut(&identity) {
             Some(Appearance::PartsRig { rig }) => rig.views[0].asset.clone(),
             _ => {
@@ -1045,8 +1045,8 @@ impl RuntimeAppearanceBridge {
         appearance: NativeAppearanceHandle,
         anchor: &str,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let identity = staged
+        let call = &mut self.call;
+        let identity = call
             .state
             .appearances
             .get(&appearance.value)
@@ -1054,7 +1054,7 @@ impl RuntimeAppearanceBridge {
             .ok_or_else(|| {
                 CsharpEngineServicesError::new("CSHARP_APPEARANCE_HANDLE", "appearance is not live")
             })?;
-        let Some(Appearance::PartsRig { rig }) = staged.state.projector.appearance_mut(&identity)
+        let Some(Appearance::PartsRig { rig }) = call.state.projector.appearance_mut(&identity)
         else {
             return Err(parts_rig_error(
                 "CSHARP_PARTS_RIG_VIEWPORT_APPEARANCE",
@@ -1086,7 +1086,7 @@ impl RuntimeAppearanceBridge {
             alpha: alpha(request.alpha, &mut perceived)?,
             additive: request.additive,
         };
-        self.staged_mut()?.state.parts_rigs.play(
+        self.call.state.parts_rigs.play(
             request.object_id,
             request.track as usize,
             &clip,
@@ -1107,11 +1107,10 @@ impl RuntimeAppearanceBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let mut perceived = None;
         let crossfade = crossfade(request.crossfade_seconds, &mut perceived)?;
-        self.staged_mut()?.state.parts_rigs.stop(
-            request.object_id,
-            request.track as usize,
-            crossfade,
-        )?;
+        self.call
+            .state
+            .parts_rigs
+            .stop(request.object_id, request.track as usize, crossfade)?;
         self.warn_parts_rig_value(perceived);
         Ok(())
     }
@@ -1122,7 +1121,7 @@ impl RuntimeAppearanceBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let mut perceived = None;
         let alpha = alpha(request.alpha, &mut perceived)?;
-        self.staged_mut()?.state.parts_rigs.set_track_alpha(
+        self.call.state.parts_rigs.set_track_alpha(
             request.object_id,
             request.track as usize,
             alpha,
@@ -1147,7 +1146,7 @@ impl RuntimeAppearanceBridge {
         let skin =
             unsafe { borrowed_utf8(request.skin.bytes, request.skin.len, "parts rig skin")? }
                 .to_owned();
-        self.staged_mut()?
+        self.call
             .state
             .parts_rigs
             .set_skin(request.object_id, &skin)
@@ -1167,7 +1166,7 @@ impl RuntimeAppearanceBridge {
                 "a driven value must be finite",
             ));
         }
-        self.staged_mut()?.state.parts_rigs.drive(
+        self.call.state.parts_rigs.drive(
             request.object_id,
             &bone,
             bone_channel(request.channel),
@@ -1197,8 +1196,7 @@ impl RuntimeAppearanceBridge {
     fn read_parts_rig_events(
         &mut self,
     ) -> Result<NativePartsRigEventResult, CsharpEngineServicesError> {
-        let events: Box<[NativePartsRigEvent]> =
-            self.staged_ref()?.state.parts_rigs.events.clone().into();
+        let events: Box<[NativePartsRigEvent]> = self.call.state.parts_rigs.events.clone().into();
         let result = NativePartsRigEventResult {
             events: events.as_ptr(),
             events_len: events.len(),
@@ -1216,7 +1214,7 @@ pub(crate) fn begin_update(state: &mut RuntimeAppearanceState) {
     }
 }
 
-impl RuntimeAppearanceData {
+impl RuntimeAppearanceState {
     /// A disposed appearance no longer shows the rigs it showed.
     pub(super) fn forget_parts_rig_appearance(&mut self, appearance: u64) {
         for rig in self.parts_rigs.loaded.values_mut() {
@@ -1402,7 +1400,7 @@ unsafe extern "C" fn read(
         operation_error,
         |bridge: &mut RuntimeAppearanceBridge| {
             bridge
-                .staged_ref()?
+                .call
                 .state
                 .parts_rigs
                 .read(request.object_id, request.track as usize)
@@ -1441,7 +1439,7 @@ unsafe extern "C" fn read_bone(
                 };
                 let camera = bridge.parts_rig_camera(request.camera.value)?;
                 bridge
-                    .staged_ref()?
+                    .call
                     .state
                     .parts_rigs
                     .read_bone(request.object_id, bone, &camera)

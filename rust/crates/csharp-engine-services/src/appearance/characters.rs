@@ -1055,8 +1055,8 @@ impl RuntimeAppearanceBridge {
         bundle: NativeCharacterBundleHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         self.character_bundle(bundle)?;
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
+        let call = &mut self.call;
+        let state = &mut call.state;
         let mut retiring = Vec::new();
         state.character_materials.retain(|key, &mut material| {
             if key.bundle() == bundle.value {
@@ -1077,7 +1077,7 @@ impl RuntimeAppearanceBridge {
         }
         reap_retired_character_materials(state);
         release_unowned_internal_resources(state);
-        staged.reconcile_resources = true;
+        call.reconcile_resources = true;
         self.characters.bundles.remove(&bundle.value);
         Ok(())
     }
@@ -1140,7 +1140,7 @@ impl RuntimeAppearanceBridge {
         let bundle = key.bundle();
         let bundle_open = self.characters.bundles.contains_key(&bundle);
         if bundle_open {
-            if let Some(&material) = self.staged_ref()?.state.character_materials.get(&key) {
+            if let Some(&material) = self.call.state.character_materials.get(&key) {
                 return Ok(material);
             }
         }
@@ -1165,7 +1165,7 @@ impl RuntimeAppearanceBridge {
             NativeTextureWrap::Clamp,
             NativeTextureColorSpace::Srgb,
         );
-        let tex_handle = self.staged_mut()?.state.render_resources.stage(resource)?;
+        let tex_handle = self.call.state.render_resources.stage(resource)?;
         let white = NativeColor {
             r: 1.0,
             g: 1.0,
@@ -1176,7 +1176,7 @@ impl RuntimeAppearanceBridge {
             white, tex_handle, white, roughness, 0.0, false,
         ))?;
         let material = self.install_material(built).value;
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.call.state;
         if bundle_open {
             state.character_materials.insert(key, material);
         } else {
@@ -1203,7 +1203,7 @@ impl RuntimeAppearanceBridge {
         };
         let bundle_open = self.characters.bundles.contains_key(&bundle);
         if bundle_open {
-            if let Some(&material) = self.staged_ref()?.state.character_materials.get(&key) {
+            if let Some(&material) = self.call.state.character_materials.get(&key) {
                 return Ok(material);
             }
         }
@@ -1217,17 +1217,11 @@ impl RuntimeAppearanceBridge {
                 let tex_key = (bundle, index, dye_rgb);
                 let existing = bundle_open
                     .then(|| {
-                        self.staged_ref()
-                            .ok()
-                            .and_then(|s| s.state.character_piece_textures.get(&tex_key))
-                            .copied()
+                        let state = &self.call.state;
+                        state.character_piece_textures.get(&tex_key).copied()
                     })
                     .flatten()
-                    .filter(|&handle| {
-                        self.staged_ref()
-                            .ok()
-                            .is_some_and(|s| s.state.render_resources.get(handle).is_some())
-                    });
+                    .filter(|&handle| self.call.state.render_resources.get(handle).is_some());
                 if let Some(handle) = existing {
                     if dye_rgb.is_some() {
                         baked_dye_in_texture = true;
@@ -1293,14 +1287,14 @@ impl RuntimeAppearanceBridge {
                             NativeTextureColorSpace::Srgb,
                         )
                     };
-                    let handle = self.staged_mut()?.state.render_resources.stage(resource)?;
+                    let handle = self.call.state.render_resources.stage(resource)?;
                     if bundle_open {
                         let store_key = if baked_dye_in_texture {
                             tex_key
                         } else {
                             (bundle, index, None)
                         };
-                        self.staged_mut()?
+                        self.call
                             .state
                             .character_piece_textures
                             .insert(store_key, handle);
@@ -1352,7 +1346,7 @@ impl RuntimeAppearanceBridge {
             surface.double_sided,
         ))?;
         let material = self.install_material(built).value;
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.call.state;
         if bundle_open {
             state.character_materials.insert(key, material);
         } else {
@@ -1389,14 +1383,14 @@ impl RuntimeAppearanceBridge {
         };
         let bundle_open = self.characters.bundles.contains_key(&bundle);
         if bundle_open {
-            if let Some(&material) = self.staged_ref()?.state.character_materials.get(&key) {
+            if let Some(&material) = self.call.state.character_materials.get(&key) {
                 return Ok(material);
             }
         }
         let request = self.garment_request(bundle, body, kind)?;
         let built = self.build_material(request)?;
         let material = self.install_material(built).value;
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.call.state;
         if bundle_open {
             state.character_materials.insert(key, material);
         } else {
@@ -1490,9 +1484,9 @@ impl RuntimeAppearanceBridge {
         let tex_key = (bundle, index, dye_rgb);
         let bundle_open = self.characters.bundles.contains_key(&bundle);
         if bundle_open {
-            let staged = self.staged_ref()?;
-            if let Some(&handle) = staged.state.character_garment_textures.get(&tex_key) {
-                if staged.state.render_resources.get(handle).is_some() {
+            let call = &self.call;
+            if let Some(&handle) = call.state.character_garment_textures.get(&tex_key) {
+                if call.state.render_resources.get(handle).is_some() {
                     return Ok(handle);
                 }
             }
@@ -1546,9 +1540,9 @@ impl RuntimeAppearanceBridge {
                 NativeTextureColorSpace::Srgb,
             )
         };
-        let handle = self.staged_mut()?.state.render_resources.stage(resource)?;
+        let handle = self.call.state.render_resources.stage(resource)?;
         if bundle_open {
-            self.staged_mut()?
+            self.call
                 .state
                 .character_garment_textures
                 .insert(tex_key, handle);
@@ -1749,7 +1743,7 @@ impl RuntimeAppearanceBridge {
     ) -> Result<NativeCharacterBody, CsharpEngineServicesError> {
         self.join_preparation_batch()?;
         let batch = self.preparation_batch();
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let (mesh, fresh) = state
             .render_resources
             .reserve(&format!("animated-mesh-resource/{}", order.name))?;
@@ -1760,10 +1754,7 @@ impl RuntimeAppearanceBridge {
             match CharacterBuildPool::new() {
                 Ok(pool) => self.characters.pool = Some(pool),
                 Err(error) => {
-                    self.staged_mut()?
-                        .state
-                        .render_resources
-                        .release_reserved(mesh);
+                    self.call.state.render_resources.release_reserved(mesh);
                     return Err(character_error(
                         "CSHARP_CHARACTERS_BODY",
                         format!("no worker thread to build the body: {error}"),
@@ -1805,7 +1796,7 @@ impl RuntimeAppearanceBridge {
         self.characters
             .settling
             .retain(|(_, defined)| drawn.is_some_and(|drawn| drawn < *defined));
-        if self.characters.pending.is_empty() || self.staged.is_none() {
+        if self.characters.pending.is_empty() {
             return;
         }
         let mut finished = Vec::new();
@@ -1832,9 +1823,7 @@ impl RuntimeAppearanceBridge {
                 Ok(false) => {}
                 Err(error) => {
                     self.characters.failed_builds += 1;
-                    if let Ok(call) = self.staged_mut() {
-                        call.state.render_resources.fail(mesh, error);
-                    }
+                    self.call.state.render_resources.fail(mesh, error);
                 }
             }
         }
@@ -1850,12 +1839,7 @@ impl RuntimeAppearanceBridge {
     ) -> Result<bool, CsharpEngineServicesError> {
         let mut resource = body.resource.clone();
         resource.defer();
-        if !self
-            .staged_mut()?
-            .state
-            .render_resources
-            .fill(mesh, resource)
-        {
+        if !self.call.state.render_resources.fill(mesh, resource) {
             return Ok(false);
         }
         self.define_deferred_animated_mesh(mesh)?;
@@ -1889,7 +1873,7 @@ impl RuntimeAppearanceBridge {
         &self,
         mesh: NativeRenderResourceHandle,
     ) -> Result<NativeCharacterBody, CsharpEngineServicesError> {
-        let state = self.staged_ref().map_or(&self.state, |call| &call.state);
+        let state = &self.call.state;
         if let Some(kept) = state.character_bodies.get(&mesh.value) {
             return Ok(kept.body);
         }
@@ -1957,7 +1941,7 @@ impl RuntimeAppearanceBridge {
             .map(|look| look.texture.value)
             .filter(|&texture| texture != 0)
             .collect();
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.call.state;
         state.set_held(Holder::CharacterBody, mesh.value, held);
         state.character_bodies.insert(
             mesh.value,
@@ -1997,7 +1981,7 @@ impl RuntimeAppearanceBridge {
             }
         }
         if !defaults.is_empty() {
-            self.staged_mut()?
+            self.call
                 .state
                 .animated_default_materials
                 .insert(mesh.value, defaults);
@@ -2184,7 +2168,7 @@ impl RuntimeAppearanceBridge {
         request: &NativeCharacterPortraitRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let handle = request.instance.value;
-        let state = &self.staged_ref()?.state;
+        let state = &self.call.state;
         let instance = state.animation_instances.get(&handle).ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_ANIMATION_INSTANCE",
@@ -2219,7 +2203,7 @@ impl RuntimeAppearanceBridge {
                 }))
             }
         };
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let instance = state
             .animation_instances
             .get_mut(&handle)
@@ -2260,7 +2244,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         instance: NativeAnimationInstanceHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let instance = state
             .animation_instances
             .get_mut(&instance.value)
@@ -2289,7 +2273,7 @@ impl RuntimeAppearanceBridge {
                 "a gaze is a finite yaw and pitch",
             ));
         }
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let instance = state
             .animation_instances
             .get_mut(&request.instance.value)
@@ -2318,7 +2302,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: &NativeCharacterSoftGarmentRequest,
     ) -> Result<NativeCharacterSoftGarmentResult, CsharpEngineServicesError> {
-        let state = self.staged_ref().map_or(&self.state, |call| &call.state);
+        let state = &self.call.state;
         let soft = match state.character_bodies.get(&request.body.value) {
             Some(kept) => Arc::clone(&kept.soft),
             None => {
@@ -2365,7 +2349,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: &NativeCharacterSoftGarmentRequest,
     ) -> Result<NativeMaterialHandle, CsharpEngineServicesError> {
-        let state = &self.staged_ref()?.state;
+        let state = &self.call.state;
         let (look, count) = match state.character_bodies.get(&request.body.value) {
             Some(kept) => (
                 kept.soft_looks.get(request.index as usize).copied(),
@@ -2678,8 +2662,8 @@ pub(super) mod tests {
         let fact = super::super::tests::appearance_fact(shown);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
         let mut world = render_presentation::PresentationWorld::default();
-        let call = bridge.take_staged_call();
-        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.25);
+        bridge.settle_call();
+        super::super::animation_pose::settle_call_posed(&mut bridge, &mut world, 0.25);
         bridge.begin_call();
         bridge.destroy_animation_instance(instance).unwrap();
     }
@@ -2816,12 +2800,12 @@ pub(super) mod tests {
         // completes once the renderer has prepared it.
         let defined = bridge.preparation_batch();
         assert!(defined > 1);
-        let call = bridge.take_staged_call();
-        assert!(call.render_ops().into_iter().any(|op| matches!(
+        bridge.settle_call();
+        assert!(bridge.call.render_ops().into_iter().any(|op| matches!(
             op,
             RenderDiff::DefineAnimatedMesh { asset } if asset.deferred
         )));
-        bridge.commit(call);
+        bridge.warn_missing_references();
         bridge.begin_call();
         let preparation = bridge.resource_preparation();
         assert_eq!(preparation.completed_batch, 0);
@@ -3194,7 +3178,7 @@ pub(super) mod tests {
         let shown = appearance(&mut bridge, created.mesh);
         let mats = bound(&bridge, shown);
         assert_eq!(mats.len(), 3, "boots, hair and iris");
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         let encodings: Vec<(TextureEncoding, u32, u32)> = mats
             .iter()
             .flat_map(|m| state.material_resources.get(*m).unwrap().clone())
@@ -3259,12 +3243,7 @@ pub(super) mod tests {
         // piece textures; repeating the first tint reuses its cached texture.
         assert_ne!(m1, m2);
         assert_eq!(
-            bridge
-                .staged_ref()
-                .unwrap()
-                .state
-                .character_piece_textures
-                .len(),
+            bridge.call.state.character_piece_textures.len(),
             2,
             "two distinct beard dye tints admit two shadow-preserving piece textures"
         );
@@ -3278,7 +3257,7 @@ pub(super) mod tests {
             })
             .unwrap();
         let _a3 = appearance(&mut bridge, b3.mesh);
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert_eq!(
             state.character_piece_textures.len(),
             2,
@@ -3356,7 +3335,7 @@ pub(super) mod tests {
         let m2 = bound(&bridge, a2);
         let m3 = bound(&bridge, a3);
 
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert_eq!(
             state.character_garment_textures.len(),
             2,
@@ -3417,7 +3396,7 @@ pub(super) mod tests {
     }
 
     fn bound(bridge: &RuntimeAppearanceBridge, appearance: NativeAppearanceHandle) -> Vec<u64> {
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         state
             .appearance_materials
             .get(&appearance.value)
@@ -3449,7 +3428,7 @@ pub(super) mod tests {
             let created = bridge.create_character_body(request(recipe)).unwrap();
             let shown = appearance(bridge, created.mesh);
             let materials = bound(bridge, shown);
-            let state = &bridge.staged_ref().unwrap().state;
+            let state = &bridge.call.state;
             let kinds: Vec<CharacterMaterialKey> = materials
                 .iter()
                 .filter_map(|material| {
@@ -3498,7 +3477,7 @@ pub(super) mod tests {
             })
             .unwrap();
         let shown = appearance(&mut bridge, created.mesh);
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert!(bound(&bridge, shown).iter().any(|material| state
             .character_materials
             .iter()
@@ -3522,7 +3501,7 @@ pub(super) mod tests {
         bridge: &RuntimeAppearanceBridge,
         shown: NativeAppearanceHandle,
     ) -> Vec<CharacterMaterialKey> {
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         bound(bridge, shown)
             .iter()
             .filter_map(|material| {
@@ -3714,7 +3693,7 @@ pub(super) mod tests {
         let pieces = bound(&bridge, shown);
         assert_eq!(pieces.len(), 3, "boots, hair and iris");
         assert_eq!(pieces, bound(&bridge, also));
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         let textures: Vec<u64> = pieces
             .iter()
             .flat_map(|material| state.material_resources.get(*material).unwrap().clone())
@@ -3748,7 +3727,7 @@ pub(super) mod tests {
         bridge
             .close_character_bundle(bundle)
             .expect("CloseBundle must succeed while appearances are live");
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert!(state.character_materials.is_empty());
         assert!(
             pieces.iter().all(|m| state.materials.contains_key(m)),
@@ -3786,7 +3765,7 @@ pub(super) mod tests {
         bridge.destroy_appearance(also).unwrap();
         bridge.destroy_appearance(late).unwrap();
         bridge.destroy_appearance(late_deferred).unwrap();
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert!(
             pieces.iter().all(|m| state.materials.contains_key(m)),
             "live bodies still hold their default materials"
@@ -3796,7 +3775,7 @@ pub(super) mod tests {
         bridge.destroy_resource(first.mesh).unwrap();
         bridge.destroy_resource(second.mesh).unwrap();
         bridge.destroy_resource(deferred.mesh).unwrap();
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         assert!(pieces.iter().all(|m| !state.materials.contains_key(m)));
         assert!(textures
             .iter()
@@ -3898,9 +3877,9 @@ pub(super) mod tests {
             let error = weigh(&mut bridge, &[0.5, refused]).unwrap_err();
             assert_eq!(error.code(), "CSHARP_ANIMATION_POSE");
         }
-        let call = bridge.take_staged_call();
-        assert_eq!(weights(&call), own);
-        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert_eq!(weights(&bridge.call), own);
+        super::super::animation_pose::settle_call_posed(&mut bridge, &mut world, 0.0);
 
         let portrait = |speech_level| NativeCharacterPortraitRequest {
             instance,
@@ -3930,13 +3909,13 @@ pub(super) mod tests {
         let mut mouth = Vec::new();
         let mut time = 0.0;
         loop {
-            let call = bridge.take_staged_call();
-            let weights = weights(&call);
+            bridge.settle_call();
+            let weights = weights(&bridge.call);
             assert_eq!(weights.len(), 8);
             assert_eq!((weights[smile], weights[furrow]), (0.85, 0.25));
             blinked |= weights[blink] > 0.9;
             mouth.push(weights[open]);
-            super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
+            super::super::animation_pose::settle_call_posed(&mut bridge, &mut world, 0.0);
             if time > 2.0 {
                 break;
             }
@@ -3960,21 +3939,21 @@ pub(super) mod tests {
                 ..portrait(0.0)
             })
             .unwrap();
-        let call = bridge.take_staged_call();
-        let held = weights(&call);
+        bridge.settle_call();
+        let held = weights(&bridge.call);
         assert_eq!((held[blink], held[open]), (0.0, 0.0));
-        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        super::super::animation_pose::settle_call_posed(&mut bridge, &mut world, 0.0);
         host(&mut bridge);
-        let call = bridge.take_staged_call();
-        assert_eq!(weights(&call), held);
-        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert_eq!(weights(&bridge.call), held);
+        super::super::animation_pose::settle_call_posed(&mut bridge, &mut world, 0.0);
 
         // Cleared, the instance's own weights return.
         bridge.begin_call();
         bridge.clear_character_portrait(instance).unwrap();
-        let call = bridge.take_staged_call();
-        assert_eq!(weights(&call), own);
-        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert_eq!(weights(&bridge.call), own);
+        super::super::animation_pose::settle_call_posed(&mut bridge, &mut world, 0.0);
 
         // A Low body has no face for a portrait.
         bridge.begin_call();
@@ -4036,7 +4015,7 @@ pub(super) mod tests {
         let also = appearance(&mut bridge, other.mesh);
         let materials = bound(&bridge, shown);
         assert_eq!(materials, bound(&bridge, also));
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         let kinds: Vec<CharacterMaterialKey> = materials
             .iter()
             .map(|material| {
@@ -4123,9 +4102,9 @@ pub(super) mod tests {
         };
         let mut look = |bridge: &mut RuntimeAppearanceBridge, yaw_deg: f32| {
             bridge.set_character_gaze(&gaze(yaw_deg, 0.0)).unwrap();
-            let call = bridge.take_staged_call();
-            let overrides = overrides(&call);
-            super::super::animation_pose::settle_call_posed(bridge, call, &mut world, 0.0);
+            bridge.settle_call();
+            let overrides = overrides(&bridge.call);
+            super::super::animation_pose::settle_call_posed(bridge, &mut world, 0.0);
             bridge.begin_call();
             overrides
         };
@@ -4149,7 +4128,8 @@ pub(super) mod tests {
         let turned = look(&mut bridge, 20.0);
         assert!(!turned.is_empty());
         bridge.destroy_appearance(shown).unwrap();
-        assert_eq!(overrides(&bridge.take_staged_call()), turned);
+        bridge.settle_call();
+        assert_eq!(overrides(&bridge.call), turned);
     }
 
     #[test]
@@ -4255,7 +4235,7 @@ pub(super) mod tests {
                 index: 0,
             })
             .unwrap();
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.call.state;
         let held = state.material_resources.0[&material.value].clone();
         assert_eq!(held.len(), 1, "the cloak's texture");
         let texture = *held.first().unwrap();
@@ -4277,13 +4257,7 @@ pub(super) mod tests {
 
         // A body made after the bundle closes still has the texture.
         let alive = |bridge: &RuntimeAppearanceBridge| {
-            bridge
-                .staged_ref()
-                .unwrap()
-                .state
-                .render_resources
-                .get(texture)
-                .is_some()
+            bridge.call.state.render_resources.get(texture).is_some()
         };
         bridge.close_character_bundle(bundle).unwrap();
         bridge.destroy_resource(rigid.mesh).unwrap();
@@ -4299,9 +4273,9 @@ pub(super) mod tests {
         assert!(alive(&bridge), "the caller's material holds it too");
         bridge.destroy_material(after).unwrap();
         // Released with the call that lets go of its last holder.
-        let call = bridge.take_staged_call();
+        bridge.settle_call();
         assert!(
-            call.state.render_resources.get(texture).is_none(),
+            bridge.call.state.render_resources.get(texture).is_none(),
             "the texture retires with the bundle"
         );
     }

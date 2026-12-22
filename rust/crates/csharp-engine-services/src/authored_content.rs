@@ -1534,7 +1534,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         // as its base is.
         assert_eq!(appearance.preparation_batch(), 1);
         let compiles = |appearance: &mut crate::appearance::RuntimeAppearanceBridge| {
-            std::mem::take(&mut appearance.staged_mut().unwrap().reconcile_resources)
+            std::mem::take(&mut appearance.call.reconcile_resources)
         };
         assert!(compiles(&mut appearance));
         // The atlas material as terrain layer 1 over the repeat material.
@@ -1584,8 +1584,9 @@ fn shade(surface: Surface) -> vec4<f32> {
             },
             ABI_OK
         );
-        let call = appearance.take_staged_call();
-        let frame = call
+        appearance.settle_call();
+        let frame = appearance
+            .call
             .outputs
             .iter()
             .find_map(|output| match output {

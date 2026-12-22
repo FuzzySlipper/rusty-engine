@@ -342,12 +342,12 @@ fn native_implicit_mesh_generation_keeps_renderer_owners_alive_until_released() 
     assert_eq!(presentation.material_count, 1);
     assert_eq!(presentation.resource_count, 1);
 
-    let initial_appearance = appearance.take_staged_call();
+    appearance.settle_call();
     assert!(
-        !initial_appearance.render_frames().is_empty(),
+        !appearance.call.render_frames().is_empty(),
         "facts emit a retained frame"
     );
-    appearance.commit(initial_appearance);
+    appearance.warn_missing_references();
 
     // Removing the authoring field is independent from the copied, retained
     // mesh resource and its two consumer appearances.
@@ -357,8 +357,7 @@ fn native_implicit_mesh_generation_keeps_renderer_owners_alive_until_released() 
         unsafe { (api.destroy_field)(api.context, field, std::ptr::null_mut()) },
         ABI_OK
     );
-    let after_field_appearance = appearance.take_staged_call();
-    appearance.commit(after_field_appearance);
+    appearance.end_call();
 
     appearance.begin_call();
     let appearance_context = (&mut appearance as *mut RuntimeAppearanceBridge).cast();
@@ -391,8 +390,7 @@ fn native_implicit_mesh_generation_keeps_renderer_owners_alive_until_released() 
         unsafe { appearance::destroy_material(appearance_context, material, std::ptr::null_mut()) },
         ABI_OK
     );
-    let cleanup_appearance = appearance.take_staged_call();
-    appearance.commit(cleanup_appearance);
+    appearance.end_call();
 }
 
 #[test]
@@ -1212,8 +1210,7 @@ fn native_implicit_nodes_reject_foreign_tokens() {
         },
         ABI_OK
     );
-    let setup_appearance = appearance.take_staged_call();
-    appearance.commit(setup_appearance);
+    appearance.end_call();
 
     appearance.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);

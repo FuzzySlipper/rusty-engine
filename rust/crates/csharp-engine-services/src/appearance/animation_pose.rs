@@ -36,7 +36,7 @@ pub(crate) fn evaluate_poses(
     call: &mut RuntimeAppearanceCall,
     world: &render_presentation::PresentationWorld,
 ) -> ::animation_pose::Settled {
-    let state = &mut *call.state;
+    let state = &mut call.state;
     let (poses, resources) = (&mut state.poses, &state.render_resources);
     let mut settled = poses.settle(world.elapsed_seconds(), world, &|asset| {
         decoded_model(resources, asset)
@@ -66,7 +66,7 @@ fn decoded_model(
 
 /// The admitted rig of the mesh an instance plays.
 fn instance_rig<'a>(
-    state: &'a RuntimeAppearanceData,
+    state: &'a RuntimeAppearanceState,
     instance: &AnimationInstance,
 ) -> Option<&'a AnimationRigSignature> {
     instance_mesh(&state.render_resources, instance)?
@@ -231,7 +231,7 @@ impl RuntimeAppearanceBridge {
         let mut warning = perceived.map(|error| {
             format!("the pose is evaluated with its weights clamped to 0 to 1: {error:?}")
         });
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let instance = state
             .animation_instances
             .get(&request.instance.value)
@@ -320,7 +320,7 @@ impl RuntimeAppearanceBridge {
                 "animation layer joint weights",
             )?
         };
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let instance = state
             .animation_instances
             .get(&request.instance.value)
@@ -440,7 +440,7 @@ impl RuntimeAppearanceBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let weights =
             unsafe { borrowed_slice(request.weights, request.weights_len, "morph weights")? };
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let instance = state
             .animation_instances
             .get_mut(&request.instance.value)
@@ -554,7 +554,7 @@ impl RuntimeAppearanceBridge {
         &self,
         instance: u64,
     ) -> Result<Option<::animation_pose::JointReading>, CsharpEngineServicesError> {
-        let state = &self.staged_ref()?.state;
+        let state = &self.call.state;
         let instance = state.animation_instances.get(&instance).ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_ANIMATION_INSTANCE",
@@ -571,7 +571,7 @@ impl RuntimeAppearanceBridge {
         &self,
         resource: u64,
     ) -> Result<Arc<::animation_pose::PoseModel>, CsharpEngineServicesError> {
-        let resources = &self.staged_ref()?.state.render_resources;
+        let resources = &self.call.state.render_resources;
         let body = resources.resource(resource)?;
         if body.animated_mesh().is_none() {
             return Err(CsharpEngineServicesError::new(
@@ -591,7 +591,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: &NativeAnimationPoseSampleRequest,
     ) -> Result<NativeAnimationPoseSampleResult, CsharpEngineServicesError> {
-        let state = &self.staged_ref()?.state;
+        let state = &self.call.state;
         let instance = state
             .animation_instances
             .get(&request.instance.value)
@@ -610,8 +610,8 @@ impl RuntimeAppearanceBridge {
         if request.use_current_playback {
             // What it plays includes its clip layers.
             controls.clip_layers.clone_from(&instance.clip_layers);
-            let staged = self.staged_ref()?;
-            let state = &staged.state;
+            let call = &self.call;
+            let state = &call.state;
             let target = instance_target(
                 &state.projector,
                 &state.animation_instances[&request.instance.value],
@@ -619,9 +619,9 @@ impl RuntimeAppearanceBridge {
             .ok_or_else(|| {
                 pose_error("the instance is not in the published scene, so it plays nothing")
             })?;
-            let now = staged.clock.1;
+            let now = call.clock.1;
             let model = self.pose_model(resource)?;
-            let state = &self.staged_ref()?.state;
+            let state = &self.call.state;
             let actions = state.poses.actions(target, &model, now);
             let world = transform_value(request.placement);
             let joints = model.sample_actions(&actions, &controls, &world);
@@ -721,7 +721,7 @@ impl RuntimeAppearanceBridge {
         unposed: &'static str,
     ) -> Result<RagdollSource, CsharpEngineServicesError> {
         let joints = {
-            let state = &self.staged_ref()?.state;
+            let state = &self.call.state;
             state
                 .animation_instances
                 .get(&instance)
@@ -751,7 +751,7 @@ impl RuntimeAppearanceBridge {
         instance: u64,
         layer: Option<PlacedPoseLayer>,
     ) -> Result<(), CsharpEngineServicesError> {
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         if let Some(instance) = state.animation_instances.get_mut(&instance) {
             instance.ragdoll = layer;
         }
@@ -765,7 +765,7 @@ impl RuntimeAppearanceBridge {
         instance: u64,
         joint: u32,
     ) -> Result<bool, CsharpEngineServicesError> {
-        let state = &self.staged_ref()?.state;
+        let state = &self.call.state;
         let Some(instance) = state.animation_instances.get(&instance) else {
             return Ok(false);
         };
@@ -785,7 +785,7 @@ impl RuntimeAppearanceBridge {
         part: u64,
         cut: Option<JointCut>,
     ) -> Result<bool, CsharpEngineServicesError> {
-        let state = &mut *self.staged_mut()?.state;
+        let state = &mut self.call.state;
         let Some(instance) = state.animation_instances.get_mut(&instance) else {
             return Ok(false);
         };
@@ -801,11 +801,7 @@ impl RuntimeAppearanceBridge {
         &self,
         instance: u64,
     ) -> Result<bool, CsharpEngineServicesError> {
-        Ok(self
-            .staged_ref()?
-            .state
-            .animation_instances
-            .contains_key(&instance))
+        Ok(self.call.state.animation_instances.contains_key(&instance))
     }
 }
 
@@ -890,17 +886,17 @@ pub(super) fn tell_node(
 /// Runs as the call settles, after every other write of the call. Portraits
 /// play on by the call's host seconds, so they keep moving while gameplay
 /// time is held.
-pub(super) fn settle_poses(staged: &mut RuntimeAppearanceCall) {
+pub(super) fn settle_poses(call: &mut RuntimeAppearanceCall) {
     let mut ops = Vec::new();
-    let host_seconds = staged.host_seconds;
-    let now = staged.clock.0;
-    let RuntimeAppearanceData {
+    let host_seconds = call.host_seconds;
+    let now = call.clock.0;
+    let RuntimeAppearanceState {
         animation_instances,
         projector,
         character_bodies,
         poses,
         ..
-    } = &mut *staged.state;
+    } = &mut call.state;
     for instance in animation_instances.values_mut() {
         if let Some(portrait) = &mut instance.portrait {
             portrait.play(host_seconds);
@@ -913,7 +909,7 @@ pub(super) fn settle_poses(staged: &mut RuntimeAppearanceCall) {
         ops.extend(tell_node(instance, node, controls, now, poses));
     }
     if !ops.is_empty() {
-        push_extra_frame(staged, RenderFrameDiff::from_ops(ops));
+        push_extra_frame(call, RenderFrameDiff::from_ops(ops));
     }
 }
 
@@ -1075,19 +1071,18 @@ pub(crate) fn end_call_posed(
     world: &mut render_presentation::PresentationWorld,
     advance: f64,
 ) {
-    let call = bridge.take_staged_call();
-    settle_call_posed(bridge, call, world, advance);
+    bridge.settle_call();
+    settle_call_posed(bridge, world, advance);
 }
 
-/// [`end_call_posed`] for a call already taken from the bridge.
+/// [`end_call_posed`] for a call the bridge has settled.
 #[cfg(test)]
 pub(crate) fn settle_call_posed(
     bridge: &mut RuntimeAppearanceBridge,
-    mut call: RuntimeAppearanceCall,
     world: &mut render_presentation::PresentationWorld,
     advance: f64,
 ) {
-    for output in std::mem::take(&mut call.outputs) {
+    for output in std::mem::take(&mut bridge.call.outputs) {
         match output {
             RuntimeAppearanceCallOutput::Frame(frame) => {
                 world.apply(frame).expect("the world admits the call");
@@ -1100,11 +1095,11 @@ pub(crate) fn settle_call_posed(
         }
     }
     world.advance_elapsed(advance);
-    let settled = evaluate_poses(&mut call, world);
+    let settled = evaluate_poses(&mut bridge.call, world);
     world
         .apply(settled.poses)
         .expect("the world retains the poses");
-    bridge.commit(call);
+    bridge.warn_missing_references();
 }
 
 /// Releases the appearance an instance was made on.
@@ -1113,7 +1108,7 @@ pub(crate) fn release_appearance_for_test(
     bridge: &mut RuntimeAppearanceBridge,
     instance: NativeAnimationInstanceHandle,
 ) {
-    let state = &bridge.staged_ref().unwrap().state;
+    let state = &bridge.call.state;
     let value = state.animation_instances[&instance.value].appearance;
     bridge
         .destroy_appearance(NativeAppearanceHandle { value })
@@ -1128,8 +1123,7 @@ pub(crate) fn place_character_for_test(
     instance: NativeAnimationInstanceHandle,
     height: f32,
 ) {
-    let appearance =
-        bridge.staged_ref().unwrap().state.animation_instances[&instance.value].appearance;
+    let appearance = bridge.call.state.animation_instances[&instance.value].appearance;
     let mut fact = super::tests::appearance_fact(NativeAppearanceHandle { value: appearance });
     fact.transform.translation.y = height;
     unsafe { bridge.stage_snapshot(&fact, 1) }.expect("snapshot");
@@ -1141,12 +1135,7 @@ pub(crate) fn ragdoll_layer_for_test(
     bridge: &RuntimeAppearanceBridge,
     instance: NativeAnimationInstanceHandle,
 ) -> Option<PlacedPoseLayer> {
-    bridge
-        .staged
-        .as_ref()
-        .expect("an open call")
-        .state
-        .animation_instances[&instance.value]
+    bridge.call.state.animation_instances[&instance.value]
         .ragdoll
         .clone()
 }
@@ -1166,9 +1155,7 @@ pub(crate) fn cuts_for_test(
     instance: NativeAnimationInstanceHandle,
 ) -> Option<Vec<JointCut>> {
     bridge
-        .staged
-        .as_ref()
-        .expect("an open call")
+        .call
         .state
         .animation_instances
         .get(&instance.value)
@@ -1253,12 +1240,8 @@ mod tests {
         let (instance, joints) = character_for_test(&mut bridge);
         let hand = joints["RightHand"];
         let resource = NativeRenderResourceHandle {
-            value: bridge.staged_ref().unwrap().state.animated_appearances[&bridge
-                .staged_ref()
-                .unwrap()
-                .state
-                .animation_instances[&instance.value]
-                .appearance],
+            value: bridge.call.state.animated_appearances
+                [&bridge.call.state.animation_instances[&instance.value].appearance],
         };
         let request = |clip: &'static str, time: f32| NativeAnimationPoseSampleRequest {
             instance,
@@ -1448,8 +1431,7 @@ mod tests {
                 })
         };
         let end_call = |bridge: &mut RuntimeAppearanceBridge| {
-            let call = bridge.take_staged_call();
-            bridge.commit(call);
+            bridge.end_call();
         };
 
         // The first call runs from 1.0 to 1.25: idle starts at 1.0.
@@ -1549,7 +1531,7 @@ mod tests {
         bridge.begin_call();
         let (instance, _) = character_for_test(&mut bridge);
         let (run, idle) = {
-            let state = &bridge.staged_ref().unwrap().state;
+            let state = &bridge.call.state;
             let appearance = state.animation_instances[&instance.value].appearance;
             let model = bridge
                 .pose_model(state.animated_appearances[&appearance])
@@ -1597,8 +1579,7 @@ mod tests {
                 "{refused}"
             );
         }
-        let call = bridge.take_staged_call();
-        bridge.commit(call);
+        bridge.end_call();
 
         // The next call, 2.0 to 2.25, cross-fades over a second into idle
         // started 60 % in. Run started at 1.0, 37 % in.
@@ -1635,8 +1616,7 @@ mod tests {
         )
         .unwrap();
         assert!(!same(&fading, &from_start));
-        let call = bridge.take_staged_call();
-        bridge.commit(call);
+        bridge.end_call();
     }
 
     const CLIP_PACK_GLB: &[u8] =
@@ -1814,9 +1794,9 @@ mod tests {
         );
         // The node has the layers with the instance's other controls as the
         // call settles.
-        let call = bridge.take_staged_call();
-        assert_eq!(controls_for_test(&call).clip_layers.len(), 2);
-        bridge.commit(call);
+        bridge.settle_call();
+        assert_eq!(controls_for_test(&bridge.call).clip_layers.len(), 2);
+        bridge.warn_missing_references();
 
         bridge.set_presentation_clock(0.25, 0.25);
         bridge.begin_call();
@@ -1980,8 +1960,7 @@ mod tests {
             assert!(result.joints_len > 0);
         };
         let end_call = |bridge: &mut RuntimeAppearanceBridge| {
-            let call = bridge.take_staged_call();
-            bridge.commit(call);
+            bridge.end_call();
         };
         bridge.begin_call();
         let first = open(&mut bridge);
@@ -2112,22 +2091,22 @@ mod tests {
             .set_animation_pose(&request(&chain))
             .expect("written again");
         assert_eq!(
-            controls_for_test(bridge.staged_ref().unwrap()),
+            controls_for_test(&bridge.call),
             AnimatedMeshPose::default(),
             "told when the call settles"
         );
         let unposed = bridge.read_animation_joint_pose(instance).unwrap();
         assert!(!unposed.reported, "no settle has posed it yet");
-        let call = bridge.take_staged_call();
-        assert_eq!(controls_for_test(&call).two_bone_ik.len(), 1);
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert_eq!(controls_for_test(&bridge.call).two_bone_ik.len(), 1);
+        settle_call_posed(&mut bridge, &mut world, 0.0);
 
         // Rewritten unchanged each update, it poses nothing again.
         bridge.begin_call();
         bridge.set_animation_pose(&request(&chain)).unwrap();
-        let mut call = bridge.take_staged_call();
-        assert_eq!(evaluate_poses(&mut call, &world).poses.ops, []);
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert_eq!(evaluate_poses(&mut bridge.call, &world).poses.ops, []);
+        settle_call_posed(&mut bridge, &mut world, 0.0);
 
         // The pose the first settle evaluated reads back in later calls, with
         // the IK chain's target and how far the drawn hand is from it.
@@ -2157,10 +2136,7 @@ mod tests {
         // Destroying the instance clears the controls it left on the target;
         // its pose goes with it.
         bridge.destroy_animation_instance(instance).unwrap();
-        assert_eq!(
-            controls_for_test(bridge.staged_ref().unwrap()),
-            AnimatedMeshPose::default()
-        );
+        assert_eq!(controls_for_test(&bridge.call), AnimatedMeshPose::default());
         assert!(bridge.read_animation_joint_pose(instance).is_err());
         end_call_posed(&mut bridge, &mut world, 0.25);
     }
@@ -2224,8 +2200,8 @@ mod tests {
         bridge.set_splat_group_tint(&tint(8, 1.0)).unwrap();
         bridge.set_splat_group_tint(&tint(1, 0.0)).unwrap();
         bridge.set_splat_group_tint(&tint(9, 0.25)).unwrap();
-        let call = bridge.take_staged_call();
-        let tints = sent(&call);
+        bridge.settle_call();
+        let tints = sent(&bridge.call);
         assert_eq!(tints.len(), 1);
         let groups: Vec<(u8, f32)> = tints[0].iter().map(|t| (t.group, t.weight)).collect();
         assert_eq!(
@@ -2241,21 +2217,21 @@ mod tests {
                 (9, 0.25)
             ]
         );
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        settle_call_posed(&mut bridge, &mut world, 0.0);
 
         // Set again unchanged, it is not sent again.
         bridge.begin_call();
         bridge.set_splat_group_tint(&tint(9, 0.25)).unwrap();
-        let call = bridge.take_staged_call();
-        assert!(sent(&call).is_empty());
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert!(sent(&bridge.call).is_empty());
+        settle_call_posed(&mut bridge, &mut world, 0.0);
 
         // Destroying the instance clears the tints it left on the target.
         bridge.begin_call();
         bridge.destroy_animation_instance(instance).unwrap();
-        let call = bridge.take_staged_call();
-        assert_eq!(sent(&call), [Vec::new()]);
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert_eq!(sent(&bridge.call), [Vec::new()]);
+        settle_call_posed(&mut bridge, &mut world, 0.0);
     }
 
     /// An instance's splat colour set is held on it, sent as the call
@@ -2278,7 +2254,7 @@ mod tests {
         let mut world = render_presentation::PresentationWorld::default();
         bridge.begin_call();
         let (instance, _) = character_for_test(&mut bridge);
-        let state = &mut *bridge.staged_mut().unwrap().state;
+        let state = &mut bridge.call.state;
         let resource = *state.animated_appearances.values().next().unwrap();
         state
             .render_resources
@@ -2307,18 +2283,21 @@ mod tests {
                 .count()
         };
         // The base until chosen: a new instance sends nothing.
-        let call = bridge.take_staged_call();
-        assert!(sent(&call).is_empty());
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert!(sent(&bridge.call).is_empty());
+        settle_call_posed(&mut bridge, &mut world, 0.0);
 
         for (set, sends, warned) in [(2, true, 0), (2, false, 0), (3, true, 1), (4, true, 2)] {
             bridge.begin_call();
             choose(&mut bridge, set);
             choose(&mut bridge, set);
-            let call = bridge.take_staged_call();
-            assert_eq!(sent(&call), if sends { vec![set] } else { Vec::new() });
+            bridge.settle_call();
+            assert_eq!(
+                sent(&bridge.call),
+                if sends { vec![set] } else { Vec::new() }
+            );
             assert_eq!(warnings(), warned, "set {set}");
-            settle_call_posed(&mut bridge, call, &mut world, 0.0);
+            settle_call_posed(&mut bridge, &mut world, 0.0);
         }
 
         // Released while its object shows it, the appearance's mesh still
@@ -2328,14 +2307,14 @@ mod tests {
         bridge
             .destroy_appearance(NativeAppearanceHandle { value: own })
             .unwrap();
-        let call = bridge.take_staged_call();
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        settle_call_posed(&mut bridge, &mut world, 0.0);
         for _ in 0..2 {
             bridge.begin_call();
             choose(&mut bridge, 5);
             assert_eq!(warnings(), 3, "set 5, once");
-            let call = bridge.take_staged_call();
-            settle_call_posed(&mut bridge, call, &mut world, 0.0);
+            bridge.settle_call();
+            settle_call_posed(&mut bridge, &mut world, 0.0);
         }
 
         bridge.begin_call();
@@ -2349,9 +2328,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(missing.code(), "CSHARP_ANIMATION_INSTANCE");
         bridge.destroy_animation_instance(instance).unwrap();
-        let call = bridge.take_staged_call();
-        assert_eq!(sent(&call), [0]);
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert_eq!(sent(&bridge.call), [0]);
+        settle_call_posed(&mut bridge, &mut world, 0.0);
     }
 
     type SetValue = fn(&mut RuntimeAppearanceBridge, NativeAnimationInstanceHandle);
@@ -2384,7 +2363,7 @@ mod tests {
         bridge: &mut RuntimeAppearanceBridge,
         instance: NativeAnimationInstanceHandle,
     ) -> &mut AnimationInstance {
-        let state = &mut *bridge.staged_mut().unwrap().state;
+        let state = &mut bridge.call.state;
         state.animation_instances.get_mut(&instance.value).unwrap()
     }
 
@@ -2448,9 +2427,11 @@ mod tests {
         /// Ends the call in the world, which refuses an operation its node
         /// cannot take; returns what the node was told of the value.
         fn settle(&mut self) -> Vec<NodeValue> {
-            let call = self.bridge.take_staged_call();
+            self.bridge.settle_call();
             let told = match &self.cleared {
-                NodeValue::Drawn(cleared) => call
+                NodeValue::Drawn(cleared) => self
+                    .bridge
+                    .call
                     .render_ops()
                     .into_iter()
                     .filter(|op| {
@@ -2468,19 +2449,17 @@ mod tests {
                         NodeValue::Drawn(Box::new(op))
                     })
                     .collect(),
-                NodeValue::Controls(_) => self.told_scene(&call).0.into_iter().collect(),
-                NodeValue::Playback(_) => self.told_scene(&call).1.into_iter().collect(),
+                NodeValue::Controls(_) => self.told_scene().0.into_iter().collect(),
+                NodeValue::Playback(_) => self.told_scene().1.into_iter().collect(),
             };
-            settle_call_posed(&mut self.bridge, call, &mut self.world, 0.1);
+            settle_call_posed(&mut self.bridge, &mut self.world, 0.1);
             told
         }
 
         /// The controls and the playback the call gave the object's node, a
         /// new one having neither.
-        fn told_scene(
-            &mut self,
-            call: &RuntimeAppearanceCall,
-        ) -> (Option<NodeValue>, Option<NodeValue>) {
+        fn told_scene(&mut self) -> (Option<NodeValue>, Option<NodeValue>) {
+            let call = &self.bridge.call;
             let node = call.state.projector.object_handle(7);
             let poses = &call.state.poses;
             let controls = node.and_then(|node| poses.controls(node)).cloned();
@@ -2527,8 +2506,7 @@ mod tests {
         /// Another appearance of the instance's mesh, whose node is kept.
         fn other(&mut self) -> NativeAppearanceHandle {
             let resource = NativeRenderResourceHandle {
-                value: self.bridge.staged_ref().unwrap().state.animated_appearances
-                    [&self.own.value],
+                value: self.bridge.call.state.animated_appearances[&self.own.value],
             };
             self.bridge
                 .create_animated_mesh_appearance(NativeAnimatedMeshAppearanceRequest { resource })
@@ -2819,7 +2797,7 @@ mod tests {
             use_current_playback: true,
         };
         sampled(&mut held.bridge, &current).expect("a pose is sampled");
-        let state = &held.bridge.staged_ref().unwrap().state;
+        let state = &held.bridge.call.state;
         let instance = &state.animation_instances[&held.instance.value];
         assert!(instance_rig(state, instance).is_some(), "its rig");
         held.settle();
@@ -2980,22 +2958,25 @@ mod tests {
                 .collect()
         };
         // Zero until set: a new instance sends nothing.
-        let call = bridge.take_staged_call();
-        assert!(sent(&call).is_empty());
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert!(sent(&bridge.call).is_empty());
+        settle_call_posed(&mut bridge, &mut world, 0.0);
 
         bridge.begin_call();
         set(&mut bridge, 0.5);
         set(&mut bridge, 1.0);
-        let call = bridge.take_staged_call();
-        assert_eq!(sent(&call), [[1.0, 2.0, 3.0, 4.0]]);
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert_eq!(sent(&bridge.call), [[1.0, 2.0, 3.0, 4.0]]);
+        settle_call_posed(&mut bridge, &mut world, 0.0);
 
         bridge.begin_call();
         set(&mut bridge, 1.0);
-        let call = bridge.take_staged_call();
-        assert!(sent(&call).is_empty(), "unchanged, it is not sent again");
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert!(
+            sent(&bridge.call).is_empty(),
+            "unchanged, it is not sent again"
+        );
+        settle_call_posed(&mut bridge, &mut world, 0.0);
 
         bridge.begin_call();
         let missing = bridge
@@ -3006,8 +2987,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(missing.code(), "CSHARP_ANIMATION_INSTANCE");
         bridge.destroy_animation_instance(instance).unwrap();
-        let call = bridge.take_staged_call();
-        assert_eq!(sent(&call), [[0.0; 4]]);
-        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        bridge.settle_call();
+        assert_eq!(sent(&bridge.call), [[0.0; 4]]);
+        settle_call_posed(&mut bridge, &mut world, 0.0);
     }
 }

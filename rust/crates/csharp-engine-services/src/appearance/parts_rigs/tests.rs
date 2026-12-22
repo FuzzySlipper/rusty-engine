@@ -154,14 +154,14 @@ fn end(
     world: &mut PresentationWorld,
     advance: f64,
 ) -> Vec<u32> {
-    let mut call = bridge.take_staged_call();
-    for output in std::mem::take(&mut call.outputs) {
+    bridge.settle_call();
+    for output in std::mem::take(&mut bridge.call.outputs) {
         if let RuntimeAppearanceCallOutput::Frame(frame) = output {
             world.apply(frame).expect("the world admits the call");
         }
     }
     world.advance_elapsed(advance);
-    let settled = evaluate_poses(&mut call, world);
+    let settled = evaluate_poses(&mut bridge.call, world);
     let views = settled
         .poses
         .ops
@@ -174,7 +174,7 @@ fn end(
     world
         .apply(settled.poses)
         .expect("the world retains the poses");
-    bridge.commit(call);
+    bridge.warn_missing_references();
     views
 }
 
@@ -190,13 +190,7 @@ fn read(bridge: &RuntimeAppearanceBridge) -> NativePartsRigReadout {
 }
 
 fn read_track(bridge: &RuntimeAppearanceBridge, track: usize) -> NativePartsRigReadout {
-    bridge
-        .staged_ref()
-        .unwrap()
-        .state
-        .parts_rigs
-        .read(OBJECT, track)
-        .unwrap()
+    bridge.call.state.parts_rigs.read(OBJECT, track).unwrap()
 }
 
 fn events(bridge: &mut RuntimeAppearanceBridge) -> Vec<(String, f64, i64)> {
@@ -219,7 +213,7 @@ fn events(bridge: &mut RuntimeAppearanceBridge) -> Vec<(String, f64, i64)> {
 }
 
 fn scene_vertices(bridge: &RuntimeAppearanceBridge, view: usize) -> Vec<[f32; 2]> {
-    bridge.staged_ref().unwrap().state.parts_rigs.instances[&OBJECT].views[view]
+    bridge.call.state.parts_rigs.instances[&OBJECT].views[view]
         .pose
         .vertices
         .clone()
@@ -281,7 +275,7 @@ fn views_share_one_clip_time_and_each_view_poses_once_per_change() {
     assert_eq!(&readout.clip.bytes[..readout.clip.len as usize], b"a");
     assert!((readout.clip_seconds - 2.0 * STEP).abs() < 1e-9);
     {
-        let scene = &bridge.staged_ref().unwrap().state.parts_rigs;
+        let scene = &bridge.call.state.parts_rigs;
         let instance = &scene.instances[&OBJECT];
         assert_eq!(
             instance.views[0].pose.animation_time,
@@ -376,7 +370,7 @@ fn views_share_one_clip_time_and_each_view_poses_once_per_change() {
     bridge.destroy_appearance(figure).unwrap();
     bridge.destroy_parts_rig(front.rig).unwrap();
     bridge.destroy_parts_rig(side.rig).unwrap();
-    let state = &bridge.staged_ref().unwrap().state;
+    let state = &bridge.call.state;
     assert!(state.parts_rigs.loaded.is_empty());
     assert!(state.parts_rigs.rigs.is_empty());
     bridge.end_call();
@@ -472,7 +466,7 @@ fn a_moving_object_swings_the_physics_of_each_view() {
     end(&mut bridge, &mut world, 0.0);
     let link = Rig::from_json(PHYSICS).unwrap().find_bone("h1").unwrap();
     let angle = |bridge: &RuntimeAppearanceBridge, object: u64, view: usize| {
-        let b = bridge.staged_ref().unwrap().state.parts_rigs.instances[&object].views[view]
+        let b = bridge.call.state.parts_rigs.instances[&object].views[view]
             .pose
             .bones[link];
         b.c.atan2(b.a).to_degrees()
@@ -673,7 +667,7 @@ fn a_figure_dome_spans_the_setup_poses_bounds() {
     end(&mut bridge, &mut world, 0.0);
     bridge.begin_call();
     assert!(
-        bridge.staged_ref().unwrap().state.parts_rigs.instances[&OBJECT]
+        bridge.call.state.parts_rigs.instances[&OBJECT]
             .rig
             .figure_dome
     );
@@ -739,7 +733,7 @@ fn viewport(
 }
 
 fn placement(bridge: &RuntimeAppearanceBridge) -> Option<render_model::PartsRigViewportPlacement> {
-    bridge.staged_ref().unwrap().state.parts_rigs.instances[&OBJECT]
+    bridge.call.state.parts_rigs.instances[&OBJECT]
         .rig
         .viewport_placement
         .clone()
@@ -808,8 +802,7 @@ fn a_rig_placed_in_the_viewport_fits_a_fixed_frame_and_plays_as_before() {
         orthographic: false,
     };
     let bone = bridge
-        .staged_ref()
-        .unwrap()
+        .call
         .state
         .parts_rigs
         .read_bone(OBJECT, "root", &camera);

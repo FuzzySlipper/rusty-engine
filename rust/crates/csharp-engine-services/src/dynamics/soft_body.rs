@@ -1006,8 +1006,9 @@ mod tests {
     fn payloads(
         appearance: &mut RuntimeAppearanceBridge,
     ) -> Vec<render_model::MeshPayloadDescriptor> {
-        let call = appearance.take_staged_call();
-        let payloads = call
+        appearance.settle_call();
+        let payloads = appearance
+            .call
             .render_ops()
             .into_iter()
             .filter_map(|op| match op {
@@ -1015,7 +1016,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        appearance.commit(call);
+        appearance.warn_missing_references();
         appearance.begin_call();
         payloads
     }

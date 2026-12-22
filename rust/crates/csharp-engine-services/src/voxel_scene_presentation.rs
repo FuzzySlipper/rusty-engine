@@ -2130,12 +2130,16 @@ mod tests {
         // will draw is defined with this call.
         let readout = bridge.set_scatter(&request).unwrap();
         assert_eq!(readout.scatter_patch_count, 0);
-        let published = appearance.take_staged_call();
-        assert!(published.render_ops().iter().any(|operation| matches!(
-            operation,
-            RenderDiff::DefineStaticMesh { asset } if asset.payload.groups.len() == 1
-        )));
-        appearance.commit(published);
+        appearance.settle_call();
+        assert!(appearance
+            .call
+            .render_ops()
+            .iter()
+            .any(|operation| matches!(
+                operation,
+                RenderDiff::DefineStaticMesh { asset } if asset.payload.groups.len() == 1
+            )));
+        appearance.warn_missing_references();
         appearance.begin_call();
         let patches = |frames: &[RenderFrameDiff]| -> Vec<ScatterPatchDescriptor> {
             frames
@@ -2646,8 +2650,7 @@ mod tests {
             1,
             "base-only projection retains one material definition"
         );
-        let staged_appearance = appearance.take_staged_call();
-        appearance.commit(staged_appearance);
+        appearance.end_call();
 
         appearance.begin_call();
         bridge.begin_call();
@@ -2667,8 +2670,7 @@ mod tests {
         assert!(readout.present);
         assert_eq!(readout.material_count, 1);
         assert!(bridge.frames.iter().all(|frame| frame.ops.is_empty()));
-        let staged_appearance = appearance.take_staged_call();
-        appearance.commit(staged_appearance);
+        appearance.end_call();
 
         appearance.begin_call();
         bridge.begin_call();
@@ -3194,8 +3196,7 @@ mod tests {
             })
             .collect::<BTreeSet<_>>();
         assert_eq!(payload_slots, BTreeSet::from([0, 1]));
-        let staged_appearance = appearance.take_staged_call();
-        appearance.commit(staged_appearance);
+        appearance.end_call();
 
         let first_root = bridge
             .state
@@ -3225,8 +3226,7 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert!(destroyed.contains(&first_root));
         assert!(!destroyed.contains(&second_root));
-        let staged_appearance = appearance.take_staged_call();
-        appearance.commit(staged_appearance);
+        appearance.end_call();
 
         appearance.begin_call();
         bridge.begin_call();
@@ -3244,8 +3244,7 @@ mod tests {
             ABI_OK
         );
         assert!(bridge.frames[0].ops.is_empty());
-        let staged_appearance = appearance.take_staged_call();
-        appearance.commit(staged_appearance);
+        appearance.end_call();
 
         appearance.begin_call();
         bridge.begin_call();
@@ -3529,9 +3528,9 @@ mod tests {
             _ => panic!("texture descriptor did not retain a resource payload"),
         };
         assert!(payload_resource.starts_with("texture-resource/"));
-        let staged_appearance = appearance.take_staged_call();
-        appearance.commit(staged_appearance);
+        appearance.end_call();
         let selected = appearance
+            .call
             .state
             .render_resources
             .first()

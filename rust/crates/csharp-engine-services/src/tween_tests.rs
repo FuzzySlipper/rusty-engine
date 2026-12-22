@@ -118,9 +118,10 @@ type Write = (Option<[f32; 3]>, Option<[f32; 4]>);
 
 /// Ends the call; the transforms and materials it wrote, in order.
 fn end(bridge: &mut RuntimeAppearanceBridge) -> Vec<Write> {
-    let call = bridge.take_staged_call();
-    assert!(call.release_error.is_none());
-    let writes = call
+    bridge.settle_call();
+    assert!(bridge.call.release_error.is_none());
+    let writes = bridge
+        .call
         .render_ops()
         .into_iter()
         .filter_map(|op| match op {
@@ -135,7 +136,7 @@ fn end(bridge: &mut RuntimeAppearanceBridge) -> Vec<Write> {
             _ => None,
         })
         .collect();
-    bridge.commit(call);
+    bridge.warn_missing_references();
     writes
 }
 

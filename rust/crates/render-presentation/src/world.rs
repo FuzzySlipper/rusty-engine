@@ -118,10 +118,6 @@ struct RetainedGraphics {
     /// The light nodes, kept with `nodes`, so a capture takes the scene's
     /// lights without visiting every node.
     lights: BTreeSet<RenderHandle>,
-    /// How many retained nodes, resources, the sky and ghost captures name
-    /// each resource, by `Resource` kind, so a release of a resource still
-    /// named is refused without a scan.
-    users: [BTreeMap<String, u32>; Resource::KINDS],
     textures: BTreeMap<String, Arc<TextureDescriptor>>,
     shaders: BTreeMap<String, Arc<ShaderDescriptor>>,
     materials: BTreeMap<String, Arc<RenderMaterialDescriptor>>,
@@ -153,40 +149,6 @@ impl RetainedGraphics {
         }
     }
 
-    /// Count one more (`add`) or one fewer use of each resource `uses`
-    /// names.
-    fn count(&mut self, add: bool, uses: impl FnOnce(&mut dyn FnMut(Resource, &str))) {
-        let users = &mut self.users;
-        uses(&mut |kind, id| {
-            let users = &mut users[kind as usize];
-            if add {
-                match users.get_mut(id) {
-                    Some(count) => *count += 1,
-                    None => {
-                        users.insert(id.to_owned(), 1);
-                    }
-                }
-            } else if let Some(count) = users.get_mut(id) {
-                *count -= 1;
-                if *count == 0 {
-                    users.remove(id);
-                }
-            }
-        });
-    }
-
-    /// A resource something retained still names is released, and what
-    /// names it draws the renderer's fallback: white for a texture or an
-    /// atlas, the lit fallback for a material, nothing for a mesh or rig
-    /// until it is defined again. A shader is still refused: a material
-    /// defined while it is released is an apply issue.
-    fn release_unused(&self, kind: Resource, id: &str) -> Result<(), PresentationWorldError> {
-        if matches!(kind, Resource::Shader) && self.users[kind as usize].contains_key(id) {
-            return Err(PresentationWorldError::ReferencedResource(id.to_owned()));
-        }
-        Ok(())
-    }
-
     /// Remove `handle` and its subtree, following the children index.
     fn remove_subtree(&mut self, handle: RenderHandle) {
         let Some(root) = self.nodes.get(&handle) else {
@@ -207,131 +169,7 @@ impl RetainedGraphics {
             };
             self.unindex_entity(handle, node.kind.source_entity());
             self.lights.remove(&handle);
-            self.count(false, |use_| node_uses(&node.kind, use_));
             pending.extend(self.children.remove(&handle).into_iter().flatten());
-        }
-    }
-}
-
-/// A kind of retained resource that others name by id.
-#[derive(Debug, Clone, Copy)]
-enum Resource {
-    Texture,
-    Shader,
-    Material,
-    Atlas,
-    StaticMesh,
-    AnimatedMesh,
-    PartsRig,
-}
-
-impl Resource {
-    const KINDS: usize = 7;
-}
-
-/// The resources a node names.
-fn node_uses(kind: &NodeKind, use_: &mut dyn FnMut(Resource, &str)) {
-    let (asset, overrides) = match kind {
-        NodeKind::StaticMesh(instance) => (
-            (Resource::StaticMesh, &instance.asset),
-            &instance.material_overrides,
-        ),
-        NodeKind::AnimatedMesh(instance) => (
-            (Resource::AnimatedMesh, &instance.asset),
-            &instance.material_overrides,
-        ),
-        NodeKind::Scatter(patch) => (
-            (Resource::StaticMesh, &patch.asset),
-            &patch.material_overrides,
-        ),
-        NodeKind::Sprite(SpriteInstanceDescriptor {
-            asset, material, ..
-        })
-        | NodeKind::SpriteBatch(SpriteBatchDescriptor {
-            sprite: SpriteInstanceDescriptor {
-                asset, material, ..
-            },
-            ..
-        }) => {
-            use_(Resource::Atlas, asset);
-            for texture in [
-                &material.normal_texture,
-                &material.depth_texture,
-                &material.tint_mask,
-                &material.emission_map,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                use_(Resource::Texture, texture);
-            }
-            return;
-        }
-        NodeKind::PartsRig(rig) => {
-            for view in &rig.views {
-                use_(Resource::PartsRig, &view.asset);
-            }
-            return;
-        }
-        NodeKind::Primitive(_) | NodeKind::Light(_) => return,
-    };
-    use_(asset.0, asset.1);
-    slot_uses(overrides, use_);
-}
-
-/// The textures and shader a material names.
-fn material_uses(material: &RenderMaterialDescriptor, use_: &mut dyn FnMut(Resource, &str)) {
-    for texture in material.textures() {
-        use_(Resource::Texture, texture);
-    }
-    if let Some(surface) = &material.voxel_surface {
-        match &surface.mapping {
-            VoxelSurfaceMappingDescriptor::Repeat { texture, .. }
-            | VoxelSurfaceMappingDescriptor::Atlas { texture, .. } => {
-                use_(Resource::Texture, texture);
-            }
-        }
-    }
-    if let Some(shader) = &material.shader {
-        use_(Resource::Shader, &shader.shader);
-    }
-}
-
-/// The pages a parts rig draws from.
-fn rig_uses(rig: &PartsRigAsset, use_: &mut dyn FnMut(Resource, &str)) {
-    for page in &rig.pages {
-        use_(Resource::Texture, &page.texture);
-        if let Some(detail) = &page.detail {
-            use_(Resource::Texture, detail);
-        }
-    }
-}
-
-/// The materials a mesh asset's slots name.
-fn slot_uses(slots: &[MeshMaterialSlot], use_: &mut dyn FnMut(Resource, &str)) {
-    for slot in slots {
-        use_(Resource::Material, &slot.material);
-    }
-}
-
-fn background_uses(background: &SceneBackground, use_: &mut dyn FnMut(Resource, &str)) {
-    if let SceneBackground::Sky(sky) = background {
-        use_(Resource::Texture, &sky.texture);
-        if let Some(blend) = &sky.blend {
-            use_(Resource::Texture, &blend.texture);
-        }
-    }
-}
-
-/// The resources a ghost plate's capture still reads bytes of whenever the
-/// plate is built again. Its other definitions (materials, atlases) are
-/// carried whole in the capture, so their release does not reach it.
-fn capture_uses(capture: &RenderFrameDiff, use_: &mut dyn FnMut(Resource, &str)) {
-    for op in &capture.ops {
-        match op {
-            RenderDiff::DefineTexture { texture } => use_(Resource::Texture, &texture.id),
-            RenderDiff::DefineAnimatedMesh { asset } => use_(Resource::AnimatedMesh, &asset.asset),
-            _ => {}
         }
     }
 }
@@ -408,7 +246,6 @@ pub enum PresentationWorldError {
     UnknownGhostPlate(crate::GhostPlateHandle),
     UndefinedStaticMesh(String),
     UndefinedResource(String),
-    ReferencedResource(String),
 }
 
 impl std::fmt::Display for PresentationWorldError {
@@ -479,23 +316,6 @@ impl PresentationWorld {
         }
     }
 
-    /// Changes the environment; whether that changed anything.
-    fn apply_environment(&mut self, change: &EnvironmentOp) -> bool {
-        let retained = &mut *self.retained;
-        let previous = matches!(
-            change,
-            EnvironmentOp::SetSkyBackground { .. } | EnvironmentOp::SetBackgroundColor { .. }
-        )
-        .then(|| retained.environment.background.clone());
-        let changed = retained.environment.apply(change);
-        if let Some(previous) = previous {
-            let background = retained.environment.background.clone();
-            retained.count(true, |use_| background_uses(&background, use_));
-            retained.count(false, |use_| background_uses(&previous, use_));
-        }
-        changed
-    }
-
     /// Apply admitted graphics in order to the caller-owned candidate.
     /// Failure invalidates the candidate; only the call owner commits it.
     /// Upstream projector frontiers are internal to this world.
@@ -513,7 +333,7 @@ impl PresentationWorld {
         let mut operations = Vec::with_capacity(frame.ops.len());
         for op in frame.ops {
             if let RenderDiff::Environment(change) = &op {
-                if self.apply_environment(change) {
+                if self.retained.environment.apply(change) {
                     operations.push(op);
                 }
                 continue;
@@ -584,7 +404,7 @@ impl PresentationWorld {
                         self.retained
                             .ghost_sources
                             .insert(*handle, descriptor.source);
-                        self.retain_capture(*handle, capture);
+                        self.retained.ghost_captures.insert(*handle, capture);
                     }
                     crate::GhostPlateProjectionOp::Recapture {
                         handle,
@@ -598,13 +418,10 @@ impl PresentationWorld {
                             .ok_or(PresentationWorldError::UnknownGhostPlate(*handle))?;
                         let capture = Arc::new(self.capture_scene(source)?);
                         *captured_scene = Some(capture.clone());
-                        self.retain_capture(*handle, capture);
+                        self.retained.ghost_captures.insert(*handle, capture);
                     }
                     crate::GhostPlateProjectionOp::Destroy { handle } => {
-                        if let Some(capture) = self.retained.ghost_captures.remove(handle) {
-                            self.retained
-                                .count(false, |use_| capture_uses(&capture, use_));
-                        }
+                        self.retained.ghost_captures.remove(handle);
                         self.retained.ghost_sources.remove(handle);
                     }
                     crate::GhostPlateProjectionOp::Update { .. } => {}
@@ -653,7 +470,7 @@ impl PresentationWorld {
             if let Some(posed) = self.posed_capture(capture) {
                 let posed = Arc::new(posed);
                 *captured = Some(posed.clone());
-                self.retain_capture(handle, posed);
+                self.retained.ghost_captures.insert(handle, posed);
             }
         }
     }
@@ -691,15 +508,6 @@ impl PresentationWorld {
         Some(RenderFrameDiff { ops })
     }
 
-    /// Keep a ghost plate's capture, in place of any it held before.
-    fn retain_capture(&mut self, handle: crate::GhostPlateHandle, capture: Arc<RenderFrameDiff>) {
-        let retained = &mut *self.retained;
-        retained.count(true, |use_| capture_uses(&capture, use_));
-        if let Some(previous) = retained.ghost_captures.insert(handle, capture) {
-            retained.count(false, |use_| capture_uses(&previous, use_));
-        }
-    }
-
     /// Capture only the retained source hierarchy and scene lights. Resource
     /// definitions are immutable and shared by the stored capture frame.
     fn capture_scene(
@@ -725,7 +533,6 @@ impl PresentationWorld {
             entity_nodes: _,
             children,
             lights,
-            users: _,
             textures: live_textures,
             shaders,
             materials: live_materials,
@@ -1067,7 +874,6 @@ impl PresentationWorld {
         if matches!(kind, NodeKind::Light(_)) {
             retained.lights.insert(handle);
         }
-        retained.count(true, |use_| node_uses(&kind, use_));
         if let Some(parent) = parent {
             retained.children.entry(parent).or_default().insert(handle);
         }
@@ -1304,23 +1110,16 @@ impl PresentationWorld {
             }
             RenderDiff::DefinePartsRig { asset } => {
                 let retained = &mut *self.retained;
-                retained.count(true, |use_| rig_uses(asset, use_));
-                if let Some(previous) = retained
+                retained
                     .parts_rigs
-                    .insert(asset.id.clone(), Arc::new(asset.clone()))
-                {
-                    retained.count(false, |use_| rig_uses(&previous, use_));
-                }
+                    .insert(asset.id.clone(), Arc::new(asset.clone()));
             }
             RenderDiff::ReleasePartsRig { asset } => {
                 let retained = &mut *self.retained;
                 if !retained.parts_rigs.contains_key(asset) {
                     return Err(PresentationWorldError::UndefinedResource(asset.clone()));
                 }
-                retained.release_unused(Resource::PartsRig, asset)?;
-                if let Some(asset) = retained.parts_rigs.remove(asset) {
-                    retained.count(false, |use_| rig_uses(&asset, use_));
-                }
+                retained.parts_rigs.remove(asset);
             }
             RenderDiff::UpdateSprite {
                 handle,
@@ -1357,16 +1156,12 @@ impl PresentationWorld {
                 if !retained.materials.contains_key(id) {
                     return Err(PresentationWorldError::UndefinedResource(id.clone()));
                 }
-                retained.release_unused(Resource::Material, id)?;
-                if let Some(material) = retained.materials.remove(id) {
-                    retained.count(false, |use_| material_uses(&material, use_));
-                }
+                retained.materials.remove(id);
             }
             RenderDiff::ReleaseTexture { id } => {
                 if !self.retained.textures.contains_key(id) {
                     return Err(PresentationWorldError::UndefinedResource(id.clone()));
                 }
-                self.retained.release_unused(Resource::Texture, id)?;
                 self.retained.textures.remove(id);
             }
             RenderDiff::ReleaseSpriteAtlas { id } => {
@@ -1374,20 +1169,14 @@ impl PresentationWorld {
                 if !retained.atlases.contains_key(id) {
                     return Err(PresentationWorldError::UndefinedResource(id.clone()));
                 }
-                retained.release_unused(Resource::Atlas, id)?;
-                if let Some(atlas) = retained.atlases.remove(id) {
-                    retained.count(false, |use_| use_(Resource::Texture, &atlas.texture));
-                }
+                retained.atlases.remove(id);
             }
             RenderDiff::ReleaseAnimatedMesh { asset } => {
                 let retained = &mut *self.retained;
                 if !retained.animated_meshes.contains_key(asset) {
                     return Err(PresentationWorldError::UndefinedResource(asset.clone()));
                 }
-                retained.release_unused(Resource::AnimatedMesh, asset)?;
-                if let Some(asset) = retained.animated_meshes.remove(asset) {
-                    retained.count(false, |use_| slot_uses(&asset.material_slots, use_));
-                }
+                retained.animated_meshes.remove(asset);
             }
             RenderDiff::DefineTexture { texture } => {
                 self.retained
@@ -1403,59 +1192,40 @@ impl PresentationWorld {
                 if !self.retained.shaders.contains_key(id) {
                     return Err(PresentationWorldError::UndefinedResource(id.clone()));
                 }
-                self.retained.release_unused(Resource::Shader, id)?;
                 self.retained.shaders.remove(id);
             }
             RenderDiff::DefineMaterial { material } => {
                 let retained = &mut *self.retained;
-                retained.count(true, |use_| material_uses(material, use_));
                 let material = Arc::new(material.clone());
-                if let Some(previous) = retained.materials.insert(material.id.clone(), material) {
-                    retained.count(false, |use_| material_uses(&previous, use_));
-                }
+                retained.materials.insert(material.id.clone(), material);
             }
             RenderDiff::DefineSpriteAtlas { atlas } => {
                 let retained = &mut *self.retained;
-                retained.count(true, |use_| use_(Resource::Texture, &atlas.texture));
-                if let Some(previous) = retained
+                retained
                     .atlases
-                    .insert(atlas.id.clone(), Arc::new(atlas.clone()))
-                {
-                    retained.count(false, |use_| use_(Resource::Texture, &previous.texture));
-                }
+                    .insert(atlas.id.clone(), Arc::new(atlas.clone()));
             }
             RenderDiff::DefineStaticMesh { asset } => {
                 let retained = &mut *self.retained;
-                retained.count(true, |use_| slot_uses(&asset.material_slots, use_));
-                if let Some(previous) = retained
+                retained
                     .static_meshes
-                    .insert(asset.asset.clone(), Arc::new(asset.clone()))
-                {
-                    retained.count(false, |use_| slot_uses(&previous.material_slots, use_));
-                }
+                    .insert(asset.asset.clone(), Arc::new(asset.clone()));
             }
             RenderDiff::ReleaseStaticMesh { asset } => {
                 let retained = &mut *self.retained;
                 if !retained.static_meshes.contains_key(asset) {
                     return Err(PresentationWorldError::UndefinedStaticMesh(asset.clone()));
                 }
-                retained.release_unused(Resource::StaticMesh, asset)?;
-                if let Some(asset) = retained.static_meshes.remove(asset) {
-                    retained.count(false, |use_| slot_uses(&asset.material_slots, use_));
-                }
+                retained.static_meshes.remove(asset);
             }
             RenderDiff::DefineAnimatedMesh { asset } => {
                 let retained = &mut *self.retained;
-                retained.count(true, |use_| slot_uses(&asset.material_slots, use_));
-                if let Some(previous) = retained
+                retained
                     .animated_meshes
-                    .insert(asset.asset.clone(), Arc::new(asset.clone()))
-                {
-                    retained.count(false, |use_| slot_uses(&previous.material_slots, use_));
-                }
+                    .insert(asset.asset.clone(), Arc::new(asset.clone()));
             }
             RenderDiff::Environment(change) => {
-                self.apply_environment(change);
+                self.retained.environment.apply(change);
             }
             RenderDiff::SetOverlaySet { name, set } => {
                 if set.is_empty() {
@@ -1972,8 +1742,11 @@ mod tests {
 
     #[test]
     fn a_resource_is_counted_named_until_its_last_user_is_gone() {
-        let named = |world: &PresentationWorld, kind: Resource, id: &str| {
-            world.retained.users[kind as usize].contains_key(id)
+        let named = |world: &PresentationWorld, kind: &str, id: &str| {
+            world
+                .scene_resources()
+                .iter()
+                .any(|resource| (resource.kind, resource.id) == (kind, id) && resource.users > 0)
         };
         let mut world = PresentationWorld::default();
         let mut mesh_two = static_mesh("mesh/two");
@@ -2004,17 +1777,17 @@ mod tests {
         // Shared: the texture through a material, the material through a
         // mesh's slots, the mesh through two nodes.
         for (kind, id) in [
-            (Resource::Texture, "texture/a"),
-            (Resource::Material, "material/plain"),
-            (Resource::StaticMesh, "mesh/one"),
-            (Resource::Material, "material/override"),
-            (Resource::Texture, "texture/b"),
+            ("texture", "texture/a"),
+            ("material", "material/plain"),
+            ("staticMesh", "mesh/one"),
+            ("material", "material/override"),
+            ("texture", "texture/b"),
         ] {
             assert!(named(&world, kind, id));
         }
         // Destroying the group takes node 2; node 3 still uses the mesh.
         try_apply(&mut world, destroy(1)).unwrap();
-        assert!(named(&world, Resource::StaticMesh, "mesh/one"));
+        assert!(named(&world, "staticMesh", "mesh/one"));
 
         // Replacing node 3 lets go of its mesh and override material.
         try_apply(&mut world, mesh_instance(3, None, "mesh/two", &[])).unwrap();
@@ -2029,8 +1802,8 @@ mod tests {
         )
         .unwrap();
         try_apply(&mut world, release_texture("texture/a")).unwrap();
-        assert!(named(&world, Resource::Texture, "texture/b"));
-        assert!(named(&world, Resource::Material, "material/plain"));
+        assert!(named(&world, "texture", "texture/b"));
+        assert!(named(&world, "material", "material/plain"));
 
         // The survivor still names what it was created with.
         let snapshot = world.snapshot().frame;
@@ -2050,7 +1823,7 @@ mod tests {
             try_apply(&mut world, release_texture("texture/b")),
             Err(PresentationWorldError::UndefinedResource(_))
         ));
-        assert!(world.retained.users.iter().all(BTreeMap::is_empty));
+        assert!(world.scene_resources().is_empty());
         assert_indexes_match_nodes(&world);
     }
 
@@ -2183,12 +1956,15 @@ mod tests {
         try_apply(&mut world, release_mesh("mesh/one")).unwrap();
         try_apply(&mut world, release_material("material/plain")).unwrap();
         // Building the plate again reads the texture's bytes, so it counts.
-        assert!(world.retained.users[Resource::Texture as usize].contains_key("texture/a"));
+        assert!(world
+            .scene_resources()
+            .iter()
+            .any(|resource| resource.id == "texture/a" && resource.users > 0));
         world
             .apply_presentation(ghost(GhostPlateProjectionOp::Destroy { handle }))
             .unwrap();
         try_apply(&mut world, release_texture("texture/a")).unwrap();
-        assert!(world.retained.users.iter().all(BTreeMap::is_empty));
+        assert!(world.scene_resources().is_empty());
     }
 
     fn light(handle: u64, parent: Option<u64>, intensity: f32) -> RenderDiff {
@@ -2264,6 +2040,9 @@ mod tests {
             "texture/blend",
             "texture/unrelated",
             "texture/unrelated-atlas",
+            "texture/moon",
+            "texture/stars",
+            "texture/effect",
         ]
         .into_iter()
         .map(|id| RenderDiff::DefineTexture {
@@ -2449,6 +2228,62 @@ mod tests {
         assert_eq!(nodes(&backed), nodes(&captured));
         assert!(backed.ops.iter().any(|op| matches!(op,
             RenderDiff::Environment(EnvironmentOp::SetSkyBackground { background: Some(sky) }) if sky.texture == "texture/sky")));
+    }
+
+    /// The moons, the star band and the image effect are the environment's
+    /// too: a capture defines the textures they name.
+    #[test]
+    fn a_capture_takes_the_textures_its_environment_draws_with() {
+        let mut world = capture_world(0);
+        world
+            .apply(frame(vec![
+                RenderDiff::Environment(EnvironmentOp::SetMoon {
+                    slot: 1,
+                    moon: Some(render_model::MoonDescriptor {
+                        direction: [0.0, 1.0, 0.0],
+                        radius_degrees: 0.5,
+                        color: [1.0; 3],
+                        radiance: 1.0,
+                        phase: 0.0,
+                        earthshine: 0.0,
+                        halo: 0.0,
+                        light_intensity: 0.0,
+                        texture: Some("texture/moon".to_owned()),
+                        uv_min: [0.0; 2],
+                        uv_max: [1.0; 2],
+                    }),
+                }),
+                RenderDiff::Environment(EnvironmentOp::SetStars {
+                    stars: Some(render_model::StarsDescriptor {
+                        catalogue: "stars/catalogue".to_owned(),
+                        band: Some("texture/stars".to_owned()),
+                        orientation: [0.0, 0.0, 0.0, 1.0],
+                        limiting_magnitude: 6.0,
+                        brightness: 1.0,
+                        band_strength: 1.0,
+                        twinkle: 0.0,
+                    }),
+                }),
+                RenderDiff::Environment(EnvironmentOp::SetImageEffect {
+                    effect: Some(render_model::ImageEffectDescriptor {
+                        shader: "shader/unused".to_owned(),
+                        parameters: [[0.0; 4]; 4],
+                        textures: [Some("texture/effect".to_owned()), None],
+                    }),
+                }),
+            ]))
+            .unwrap();
+        let captured = world
+            .capture_output_scene(RenderHandle::new(1), false)
+            .unwrap();
+        for id in ["texture/moon", "texture/stars", "texture/effect"] {
+            assert!(
+                captured.ops.iter().any(
+                    |op| matches!(op, RenderDiff::DefineTexture { texture } if texture.id == id)
+                ),
+                "{id}"
+            );
+        }
     }
 
     /// A capture visits its subtree, the lights and the resources they

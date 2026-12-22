@@ -39,7 +39,7 @@ use crate::appearance::{
     read_sprite_playback, replace_light, replace_material, sample_sprite_playback,
     select_sprite_playback_frame, set_sprite_emission, set_sprite_frame, set_sprite_viewport,
     update_light, update_material, update_static_mesh_material_factors,
-    update_static_mesh_materials, RuntimeAppearanceBridge, RuntimeAppearanceCall,
+    update_static_mesh_materials, RuntimeAppearanceBridge,
 };
 use crate::render_resources::{
     create_mesh_resource, destroy_mesh_partition, partition_mesh, read_mesh_partition,
@@ -365,12 +365,6 @@ pub struct EngineServiceSet {
 pub struct CsharpEngineCall {
     input_mapping_replacement: Option<runtime_input::CompiledInputMappings>,
     output: CsharpEngineCallOutput,
-}
-
-/// The state of the services that stage a call, while it settles. They own it
-/// again when the call finishes, whether or not the call succeeded.
-struct ServiceCalls {
-    appearance: RuntimeAppearanceCall,
 }
 
 /// Engine observations from one product call.
@@ -911,11 +905,9 @@ impl EngineServiceSet {
             ));
         }
         let input_mapping_replacement = self.input.take_call();
-        let mut calls = ServiceCalls {
-            appearance: self.appearance.take_staged_call(),
-        };
-        let output = self.settle_call(&mut calls);
-        self.appearance.commit(calls.appearance);
+        self.appearance.settle_call();
+        let output = self.settle_call();
+        self.appearance.warn_missing_references();
         Ok(CsharpEngineCall {
             input_mapping_replacement,
             output: output?,
@@ -935,15 +927,12 @@ impl EngineServiceSet {
         self.vegetation.wait_for_placement()
     }
 
-    fn settle_call(
-        &mut self,
-        calls: &mut ServiceCalls,
-    ) -> Result<CsharpEngineCallOutput, CsharpEngineServicesError> {
-        if let Some(error) = calls.appearance.release_error.take() {
+    fn settle_call(&mut self) -> Result<CsharpEngineCallOutput, CsharpEngineServicesError> {
+        if let Some(error) = self.appearance.call.release_error.take() {
             return Err(error);
         }
         let mut environment = self.camera_view.environment_operations(
-            &mut calls.appearance,
+            &mut self.appearance.call,
             self.presentation_world.elapsed_seconds() + self.call_elapsed_seconds,
         )?;
         environment.extend(self.renderer_settings.selected.map(|settings| {
@@ -992,7 +981,7 @@ impl EngineServiceSet {
         // Water fields take the time this call admitted and draw what their
         // workers last published.
         self.water_field.settle()?;
-        let mut output = self.take_raw_outputs(calls, environment);
+        let mut output = self.take_raw_outputs(environment);
         // Water surfaces made before this call are removed ahead of its
         // Graphics work, which may release a material they drew with.
         let early = std::mem::take(&mut self.water_field.early);
@@ -1013,7 +1002,7 @@ impl EngineServiceSet {
             .iter()
             .any(|frame| frame.ops.iter().any(crate::appearance::draws_anew))
         {
-            calls.appearance.join_preparation_batch();
+            self.appearance.call.join_preparation_batch();
         }
         for item in &mut output.appearance {
             match item {
@@ -1052,7 +1041,7 @@ impl EngineServiceSet {
         // call's other changes; output jobs below take them, and the ghost
         // plates this call captured take them too.
         let settled =
-            crate::appearance::evaluate_poses(&mut calls.appearance, &self.presentation_world);
+            crate::appearance::evaluate_poses(&mut self.appearance.call, &self.presentation_world);
         if !settled.poses.is_empty() {
             let poses = self
                 .presentation_world
@@ -1085,7 +1074,7 @@ impl EngineServiceSet {
         output.render_output = self.render_output.settle(
             &self.presentation_world,
             &self.camera_view,
-            &calls.appearance.state,
+            &self.appearance.call.state,
         );
         Ok(output)
     }
@@ -1114,7 +1103,7 @@ impl EngineServiceSet {
 
     /// What each committed animated instance plays, for readings of the scene.
     pub fn animated_scene(&self) -> &::animation_pose::AnimatedScene {
-        &self.appearance.state.poses
+        &self.appearance.call.state.poses
     }
 
     /// World-space origin of the committed graphics node published for an
@@ -1161,7 +1150,7 @@ impl EngineServiceSet {
     /// A retained renderer resource by identity, borrowed for an in-process
     /// renderer that reads the bytes while it holds the services.
     pub fn borrowed_renderer_resource(&self, identity: &str) -> Option<&CsharpRenderResource> {
-        let resources = &self.appearance.state.render_resources;
+        let resources = &self.appearance.call.state.render_resources;
         resources
             .by_identity(identity)
             .or_else(|| {
@@ -1181,7 +1170,7 @@ impl EngineServiceSet {
     /// renderer that applies it later on its own thread. The renderer reads
     /// no audio clip.
     pub fn held_renderer_resources(&self) -> crate::HeldRendererResources {
-        let resources = &self.appearance.state.render_resources;
+        let resources = &self.appearance.call.state.render_resources;
         crate::HeldRendererResources::new(
             resources.output_resources(),
             resources
@@ -1199,7 +1188,7 @@ impl EngineServiceSet {
         changes: impl IntoIterator<Item = &'a render_presentation::PresentationFrameDiff>,
     ) -> std::collections::HashMap<u64, [f32; 3]> {
         self.presentation_world.entity_world_positions(
-            self.appearance.state.followed_entities().chain(
+            self.appearance.call.state.followed_entities().chain(
                 changes
                     .into_iter()
                     .flat_map(render_presentation::PresentationFrameDiff::followed_entities),
@@ -1210,10 +1199,17 @@ impl EngineServiceSet {
     /// Every resource a renderer of the committed scene may ask for.
     pub fn renderer_resources(&self) -> impl Iterator<Item = &CsharpRenderResource> {
         self.appearance
+            .call
             .state
             .render_resources
             .iter()
-            .chain(self.appearance.state.render_resources.recently_released())
+            .chain(
+                self.appearance
+                    .call
+                    .state
+                    .render_resources
+                    .recently_released(),
+            )
             .chain(self.audio.render_resources())
             .chain(self.video.render_resources())
     }
@@ -1257,10 +1253,9 @@ impl EngineServiceSet {
 
     fn take_raw_outputs(
         &mut self,
-        call: &mut ServiceCalls,
         environment: Vec<render_model::RenderDiff>,
     ) -> CsharpEngineCallOutput {
-        let appearance = std::mem::take(&mut call.appearance.outputs)
+        let appearance = std::mem::take(&mut self.appearance.call.outputs)
             .into_iter()
             .map(|output| match output {
                 crate::appearance::RuntimeAppearanceCallOutput::Frame(frame) => {
@@ -1372,6 +1367,20 @@ impl std::error::Error for CsharpEngineServicesError {}
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// The last change `ops` makes to each fact: a fact set again in one
+    /// call goes out again.
+    fn last_of_each(ops: &[render_model::RenderDiff]) -> Vec<render_model::RenderDiff> {
+        let fact = |op: &render_model::RenderDiff| match op {
+            render_model::RenderDiff::Environment(op) => std::mem::discriminant(op),
+            other => panic!("not of the environment: {other:?}"),
+        };
+        ops.iter()
+            .enumerate()
+            .filter(|(index, op)| ops[index + 1..].iter().all(|later| fact(later) != fact(op)))
+            .map(|(_, op)| op.clone())
+            .collect()
+    }
 
     #[test]
     fn a_body_warning_is_published_when_the_resource_is_first_staged_not_per_open() {
@@ -2842,7 +2851,7 @@ mod tests {
             .iter()
             .filter(|event| event.code() == "CSHARP_RENDER_RESOURCE_IN_USE")
             .count();
-        assert_eq!(warnings, 2, "one for the shader, one for the texture");
+        assert_eq!(warnings, 1, "the effect went with its shader");
     }
 
     #[test]
@@ -3240,7 +3249,7 @@ mod tests {
         );
         let mut call = services.finish_call().expect("off");
         assert_eq!(
-            call.take_output().frames[0].ops,
+            last_of_each(&call.take_output().frames[0].ops),
             [
                 render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetBloom {
                     bloom: None
@@ -3741,7 +3750,7 @@ mod tests {
         );
         let mut call = services.finish_call().expect("the material's call");
         let published = ops(&mut call);
-        let resources = services.appearance.state.projector.resources();
+        let resources = services.appearance.call.state.projector.resources();
         assert!(
             resources
                 .materials
@@ -4244,7 +4253,7 @@ mod tests {
         assert_eq!(set(1.0, 0.0, 0.0, 0.5, std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("still");
         assert_eq!(
-            call.take_output().frames[0].ops,
+            last_of_each(&call.take_output().frames[0].ops),
             [render_model::RenderDiff::Environment(
                 render_model::EnvironmentOp::SetWind { wind: None }
             )]
@@ -4389,7 +4398,7 @@ mod tests {
         );
         let mut call = services.finish_call().expect("stop");
         assert_eq!(
-            call.take_output().frames[0].ops,
+            last_of_each(&call.take_output().frames[0].ops),
             [render_model::RenderDiff::Environment(
                 render_model::EnvironmentOp::SetPrecipitation {
                     precipitation: None
@@ -4602,7 +4611,7 @@ mod tests {
         assert_eq!(read(&api).amount, 0.0);
         let mut call = services.finish_call().expect("thaw");
         assert_eq!(
-            call.take_output().frames[0].ops,
+            last_of_each(&call.take_output().frames[0].ops),
             [render_model::RenderDiff::Environment(
                 render_model::EnvironmentOp::SetSnow { snow: None }
             )]
@@ -5038,9 +5047,9 @@ mod tests {
                 ops.as_slice(),
                 [
                     render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFogRegion { id: 1, region }),
-                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveFogRegion { id: 1 }),
                     render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFogStirrer { id: 7, stirrer }),
                     render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveFogStirrer { id: 7 }),
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveFogRegion { id: 1 }),
                 ] if region.cells() == [120, 24, 16] && region.edge == 1.0
                     && stirrer.clear == 1.0 && stirrer.velocity == [3.0, 0.0, 0.0]
             ),
@@ -5568,7 +5577,7 @@ mod tests {
         // the cloud regions under it.
         let mut call = services.finish_call().expect("clear");
         assert_eq!(
-            call.take_output().frames[0].ops,
+            last_of_each(&call.take_output().frames[0].ops),
             [render_model::RenderDiff::Environment(
                 render_model::EnvironmentOp::SetClouds {
                     clouds: Some(render_model::CloudsDescriptor {
@@ -5721,7 +5730,7 @@ mod tests {
         assert_eq!(set(off, std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("off");
         assert_eq!(
-            call.take_output().frames[0].ops,
+            last_of_each(&call.take_output().frames[0].ops),
             [render_model::RenderDiff::Environment(
                 render_model::EnvironmentOp::SetAtmosphere { atmosphere: None }
             )]
@@ -5792,7 +5801,7 @@ mod tests {
         );
         let mut call = services.finish_call().expect("neutral");
         assert_eq!(
-            call.take_output().frames[0].ops,
+            last_of_each(&call.take_output().frames[0].ops),
             [render_model::RenderDiff::Environment(
                 render_model::EnvironmentOp::SetColorGrading {
                     color_grading: None
@@ -5938,13 +5947,13 @@ mod tests {
             ABI_OK
         );
         let mut call = services.finish_call().expect("fog off");
-        let ops = &call.take_output().frames[0].ops;
+        let ops = last_of_each(&call.take_output().frames[0].ops);
         assert!(
             matches!(
                 ops.as_slice(),
                 [
-                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFog { fog: None }),
                     render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetToneMapping { tone_mapping }),
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFog { fog: None }),
                 ] if tone_mapping.exposure == -1.0
             ),
             "{ops:?}"

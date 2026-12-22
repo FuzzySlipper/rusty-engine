@@ -15,7 +15,6 @@ use render_model::{
     TextureDescriptor, Transform,
 };
 
-use crate::resource_list::ResourceChanges;
 use crate::{CatalogEntry, ResourceList};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -98,286 +97,85 @@ pub struct AppearanceResources {
     pub parts_rigs: ResourceList<Arc<PartsRigAsset>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct ResourceSnapshot {
-    pub(crate) materials: BTreeMap<String, RenderMaterialDescriptor>,
-    pub(crate) textures: BTreeMap<String, TextureDescriptor>,
-    pub(crate) shaders: BTreeMap<String, ShaderDescriptor>,
-    pub(crate) atlases: BTreeMap<String, SpriteAtlasDescriptor>,
-    pub(crate) static_meshes: BTreeMap<String, Arc<StaticMeshAsset>>,
-    pub(crate) animated_meshes: BTreeMap<String, Arc<AnimatedMeshAsset>>,
-    pub(crate) parts_rigs: BTreeMap<String, Arc<PartsRigAsset>>,
-    /// How many retained materials, atlases and rig pages name each texture.
-    texture_users: BTreeMap<String, u32>,
-    /// How many retained meshes' slots name each material.
-    material_users: BTreeMap<String, u32>,
-}
-
-/// What one projection changed in the retained resources: each changed id,
-/// in id order per kind, with the value it had before.
-#[derive(Default)]
+/// What changed in the catalog since the last projection: each changed id,
+/// in id order per kind, with whether the projection held it before.
 pub(crate) struct ResourceUpdate {
-    materials: Vec<(String, Option<RenderMaterialDescriptor>)>,
-    textures: Vec<(String, Option<TextureDescriptor>)>,
-    shaders: Vec<(String, Option<ShaderDescriptor>)>,
-    atlases: Vec<(String, Option<SpriteAtlasDescriptor>)>,
-    static_meshes: Vec<(String, Option<Arc<StaticMeshAsset>>)>,
-    animated_meshes: Vec<(String, Option<Arc<AnimatedMeshAsset>>)>,
-    parts_rigs: Vec<(String, Option<Arc<PartsRigAsset>>)>,
+    materials: Vec<(String, bool)>,
+    textures: Vec<(String, bool)>,
+    shaders: Vec<(String, bool)>,
+    sprite_atlases: Vec<(String, bool)>,
+    static_meshes: Vec<(String, bool)>,
+    animated_meshes: Vec<(String, bool)>,
+    parts_rigs: Vec<(String, bool)>,
 }
 
 impl AppearanceResources {
     /// Every entry counts as changed, for a projection that holds none.
-    pub(crate) fn mark_whole(&mut self) {
-        self.materials.mark_whole();
-        self.textures.mark_whole();
-        self.shaders.mark_whole();
-        self.sprite_atlases.mark_whole();
-        self.static_meshes.mark_whole();
-        self.animated_meshes.mark_whole();
-        self.parts_rigs.mark_whole();
+    pub(crate) fn mark_new(&mut self) {
+        self.materials.mark_new();
+        self.textures.mark_new();
+        self.shaders.mark_new();
+        self.sprite_atlases.mark_new();
+        self.static_meshes.mark_new();
+        self.animated_meshes.mark_new();
+        self.parts_rigs.mark_new();
     }
 
-    /// The projection holds every change so far.
-    pub(crate) fn clear_changes(&mut self) {
-        self.materials.clear_changes();
-        self.textures.clear_changes();
-        self.shaders.clear_changes();
-        self.sprite_atlases.clear_changes();
-        self.static_meshes.clear_changes();
-        self.animated_meshes.clear_changes();
-        self.parts_rigs.clear_changes();
-    }
-}
-
-/// Brings `retained` up to the catalog's changed entries, noting in
-/// `missing` the references to and from each that name nothing. The work
-/// follows the changes, not the catalog.
-pub(crate) fn update_resources(
-    input: &mut AppearanceResources,
-    retained: &mut ResourceSnapshot,
-    missing: &mut Vec<MissingReference>,
-) -> ResourceUpdate {
-    let mut update = ResourceUpdate::default();
-    apply_changes(input, retained, &mut update);
-    update.count_references(retained);
-    check_references(&update, retained, missing);
-    input.clear_changes();
-    update
-}
-
-fn apply_changes(
-    input: &AppearanceResources,
-    retained: &mut ResourceSnapshot,
-    update: &mut ResourceUpdate,
-) {
-    // Entries were validated when the services admitted them; only what
-    // changed is compared, and a shared mesh body is not compared or scanned.
-    apply_kind(
-        &input.materials,
-        &mut retained.materials,
-        &mut update.materials,
-        |a, b| a == b,
-    );
-    apply_kind(
-        &input.textures,
-        &mut retained.textures,
-        &mut update.textures,
-        |a, b| a == b,
-    );
-    apply_kind(
-        &input.shaders,
-        &mut retained.shaders,
-        &mut update.shaders,
-        |a, b| a == b,
-    );
-    apply_kind(
-        &input.sprite_atlases,
-        &mut retained.atlases,
-        &mut update.atlases,
-        |a, b| a == b,
-    );
-    apply_kind(
-        &input.static_meshes,
-        &mut retained.static_meshes,
-        &mut update.static_meshes,
-        |a, b| unchanged(Some(a), b),
-    );
-    apply_kind(
-        &input.animated_meshes,
-        &mut retained.animated_meshes,
-        &mut update.animated_meshes,
-        |a, b| unchanged(Some(a), b),
-    );
-    apply_kind(
-        &input.parts_rigs,
-        &mut retained.parts_rigs,
-        &mut update.parts_rigs,
-        |a, b| unchanged(Some(a), b),
-    );
-}
-
-/// Applies one kind's changed entries to `retained`, recording each with
-/// the value it replaced.
-fn apply_kind<T: Clone + CatalogEntry>(
-    input: &ResourceList<T>,
-    retained: &mut BTreeMap<String, T>,
-    record: &mut Vec<(String, Option<T>)>,
-    same: impl Fn(&T, &T) -> bool,
-) {
-    let ids: BTreeSet<String> = match input.changes() {
-        ResourceChanges::Ids(ids) => ids.clone(),
-        ResourceChanges::Whole => input
-            .iter()
-            .map(|entry| entry.catalog_id().to_owned())
-            .chain(retained.keys().cloned())
-            .collect(),
-    };
-    for id in ids {
-        let next = input.get(&id);
-        match (retained.get(&id), next) {
-            (None, None) => continue,
-            (Some(previous), Some(next)) if same(previous, next) => continue,
-            _ => {}
+    /// What changed since the last projection, which holds it from here on.
+    /// Entries were validated when the services admitted them; a shared mesh
+    /// body is not compared or scanned.
+    pub(crate) fn take_changes(&mut self) -> ResourceUpdate {
+        ResourceUpdate {
+            materials: self.materials.take_changes(|a, b| a == b),
+            textures: self.textures.take_changes(|a, b| a == b),
+            shaders: self.shaders.take_changes(|a, b| a == b),
+            sprite_atlases: self.sprite_atlases.take_changes(|a, b| a == b),
+            static_meshes: self.static_meshes.take_changes(unchanged),
+            animated_meshes: self.animated_meshes.take_changes(unchanged),
+            parts_rigs: self.parts_rigs.take_changes(unchanged),
         }
-        let previous = match next {
-            Some(next) => retained.insert(id.clone(), next.clone()),
-            None => retained.remove(&id),
-        };
-        record.push((id, previous));
     }
 }
 
 impl ResourceUpdate {
-    /// Counts the references the changed entries make now in place of those
-    /// they made before.
-    fn count_references(&self, retained: &mut ResourceSnapshot) {
-        let adjust = |users: &mut BTreeMap<String, u32>, id: &str, more: bool| {
-            let count = users.entry(id.to_owned()).or_default();
-            if more {
-                *count += 1;
-            } else {
-                *count -= 1;
-            }
-            if *count == 0 {
-                users.remove(id);
-            }
-        };
-        for (id, previous) in &self.materials {
-            let next = retained.materials.get(id).and_then(|m| m.texture.clone());
-            let previous = previous.as_ref().and_then(|m| m.texture.clone());
-            if let Some(texture) = &previous {
-                adjust(&mut retained.texture_users, texture, false);
-            }
-            if let Some(texture) = &next {
-                adjust(&mut retained.texture_users, texture, true);
-            }
-        }
-        for (id, previous) in &self.atlases {
-            let next = retained.atlases.get(id).map(|atlas| atlas.texture.clone());
-            if let Some(previous) = previous {
-                adjust(&mut retained.texture_users, &previous.texture, false);
-            }
-            if let Some(texture) = &next {
-                adjust(&mut retained.texture_users, texture, true);
-            }
-        }
-        for (id, previous) in &self.parts_rigs {
-            let pages = |rig: Option<&Arc<PartsRigAsset>>| -> Vec<String> {
-                rig.into_iter()
-                    .flat_map(|rig| rig.pages.iter().map(|page| page.texture.clone()))
-                    .collect()
-            };
-            for texture in pages(previous.as_ref()) {
-                adjust(&mut retained.texture_users, &texture, false);
-            }
-            for texture in pages(retained.parts_rigs.get(id)) {
-                adjust(&mut retained.texture_users, &texture, true);
-            }
-        }
-        let slots = |slots: Option<&[MeshMaterialSlot]>| -> Vec<String> {
-            slots
-                .into_iter()
-                .flatten()
-                .map(|slot| slot.material.clone())
-                .collect()
-        };
-        let mut mesh_slots = Vec::new();
-        for (id, previous) in &self.static_meshes {
-            mesh_slots.push((
-                slots(
-                    previous
-                        .as_deref()
-                        .map(|mesh| mesh.material_slots.as_slice()),
-                ),
-                slots(
-                    retained
-                        .static_meshes
-                        .get(id)
-                        .map(|mesh| mesh.material_slots.as_slice()),
-                ),
-            ));
-        }
-        for (id, previous) in &self.animated_meshes {
-            mesh_slots.push((
-                slots(
-                    previous
-                        .as_deref()
-                        .map(|mesh| mesh.material_slots.as_slice()),
-                ),
-                slots(
-                    retained
-                        .animated_meshes
-                        .get(id)
-                        .map(|mesh| mesh.material_slots.as_slice()),
-                ),
-            ));
-        }
-        for (previous, next) in mesh_slots {
-            for material in &previous {
-                adjust(&mut retained.material_users, material, false);
-            }
-            for material in &next {
-                adjust(&mut retained.material_users, material, true);
-            }
-        }
-    }
-
     /// Meshes whose definition changed while staying retained: their
     /// instances are created again.
-    pub(crate) fn redefined_static_meshes(&self, retained: &ResourceSnapshot) -> BTreeSet<String> {
-        redefined(&self.static_meshes, &retained.static_meshes)
+    pub(crate) fn redefined_static_meshes(
+        &self,
+        resources: &AppearanceResources,
+    ) -> BTreeSet<String> {
+        redefined(&self.static_meshes, &resources.static_meshes)
     }
 
     pub(crate) fn redefined_animated_meshes(
         &self,
-        retained: &ResourceSnapshot,
+        resources: &AppearanceResources,
     ) -> BTreeSet<String> {
-        redefined(&self.animated_meshes, &retained.animated_meshes)
+        redefined(&self.animated_meshes, &resources.animated_meshes)
     }
 }
 
-fn redefined<T>(
-    record: &[(String, Option<T>)],
-    retained: &BTreeMap<String, T>,
+fn redefined<T: CatalogEntry + Clone>(
+    changed: &[(String, bool)],
+    list: &ResourceList<T>,
 ) -> BTreeSet<String> {
-    record
+    changed
         .iter()
-        .filter(|(id, previous)| previous.is_some() && retained.contains_key(id))
+        .filter(|(id, held)| *held && list.contains(id))
         .map(|(id, _)| id.clone())
         .collect()
 }
 
-/// Notes each changed entry's reference that names nothing, and each removed
-/// texture or material something still names. Each is drawn with the
-/// renderer's fallback.
-fn check_references(
+/// Notes each changed entry's reference that names nothing, which is drawn
+/// with the renderer's fallback. The services warn of a resource released
+/// while something still names it.
+pub(crate) fn check_references(
     update: &ResourceUpdate,
-    retained: &ResourceSnapshot,
+    retained: &AppearanceResources,
     missing: &mut Vec<MissingReference>,
 ) {
     let mut texture = |owner: &str, texture: &str| {
-        if !retained.textures.contains_key(texture) {
+        if !retained.textures.contains(texture) {
             missing.push(MissingReference::Texture {
                 owner: owner.to_owned(),
                 texture: texture.to_owned(),
@@ -393,8 +191,8 @@ fn check_references(
             texture(id, name);
         }
     }
-    for (id, _) in &update.atlases {
-        if let Some(atlas) = retained.atlases.get(id) {
+    for (id, _) in &update.sprite_atlases {
+        if let Some(atlas) = retained.sprite_atlases.get(id) {
             texture(id, &atlas.texture);
         }
     }
@@ -406,13 +204,6 @@ fn check_references(
             .flat_map(|rig| &rig.pages)
         {
             texture(id, &page.texture);
-        }
-    }
-    for (id, _) in &update.textures {
-        if !retained.textures.contains_key(id) && retained.texture_users.contains_key(id) {
-            missing.push(MissingReference::RemovedTexture {
-                texture: id.clone(),
-            });
         }
     }
     for (id, _) in &update.static_meshes {
@@ -435,25 +226,18 @@ fn check_references(
             );
         }
     }
-    for (id, _) in &update.materials {
-        if !retained.materials.contains_key(id) && retained.material_users.contains_key(id) {
-            missing.push(MissingReference::RemovedMaterial {
-                material: id.clone(),
-            });
-        }
-    }
 }
 
 fn note_material_references(
     owner: &str,
     slots: &[MeshMaterialSlot],
-    materials: &BTreeMap<String, RenderMaterialDescriptor>,
+    materials: &ResourceList<RenderMaterialDescriptor>,
     missing: &mut Vec<MissingReference>,
 ) {
     missing.extend(
         slots
             .iter()
-            .filter(|slot| !materials.contains_key(&slot.material))
+            .filter(|slot| !materials.contains(&slot.material))
             .map(|slot| MissingReference::Material {
                 owner: owner.to_owned(),
                 material: slot.material.clone(),
@@ -477,7 +261,7 @@ pub(crate) struct NodeValues<'a> {
 pub(crate) fn note_appearance_references(
     id: u64,
     appearance: &Appearance,
-    resources: &ResourceSnapshot,
+    resources: &AppearanceResources,
     missing: &mut Vec<MissingReference>,
 ) {
     let mut resource = |kind: ResourceKind, asset: &str, held: bool| {
@@ -499,7 +283,7 @@ pub(crate) fn note_appearance_references(
             resource(
                 ResourceKind::StaticMesh,
                 asset,
-                resources.static_meshes.contains_key(asset),
+                resources.static_meshes.contains(asset),
             );
             note_material_references(asset, material_overrides, &resources.materials, missing);
         }
@@ -511,7 +295,7 @@ pub(crate) fn note_appearance_references(
             resource(
                 ResourceKind::AnimatedMesh,
                 asset,
-                resources.animated_meshes.contains_key(asset),
+                resources.animated_meshes.contains(asset),
             );
             note_material_references(asset, material_overrides, &resources.materials, missing);
         }
@@ -527,14 +311,14 @@ pub(crate) fn note_appearance_references(
         } => resource(
             ResourceKind::SpriteAtlas,
             asset,
-            resources.atlases.contains_key(asset),
+            resources.sprite_atlases.contains(asset),
         ),
         Appearance::PartsRig { rig } => {
             for view in &rig.views {
                 resource(
                     ResourceKind::PartsRig,
                     &view.asset,
-                    resources.parts_rigs.contains_key(&view.asset),
+                    resources.parts_rigs.contains(&view.asset),
                 );
             }
         }
@@ -546,7 +330,7 @@ pub(crate) fn note_appearance_references(
 /// releases with dependents before their sources.
 pub(crate) fn resource_diffs(
     update: &ResourceUpdate,
-    retained: &ResourceSnapshot,
+    retained: &AppearanceResources,
 ) -> Vec<RenderDiff> {
     let mut operations = Vec::new();
     for (id, _) in &update.textures {
@@ -570,8 +354,8 @@ pub(crate) fn resource_diffs(
             });
         }
     }
-    for (id, _) in &update.atlases {
-        if let Some(atlas) = retained.atlases.get(id) {
+    for (id, _) in &update.sprite_atlases {
+        if let Some(atlas) = retained.sprite_atlases.get(id) {
             operations.push(RenderDiff::DefineSpriteAtlas {
                 atlas: atlas.clone(),
             });
@@ -600,13 +384,13 @@ pub(crate) fn resource_diffs(
     }
     // Replacements may stop referring to a removed dependency. Install them
     // before releasing old definitions, then retire dependents before sources.
-    fn released<'a, T, U>(
-        record: &'a [(String, Option<T>)],
-        retained: &'a BTreeMap<String, U>,
+    fn released<'a, T: CatalogEntry + Clone>(
+        changed: &'a [(String, bool)],
+        list: &'a ResourceList<T>,
     ) -> impl Iterator<Item = String> + 'a {
-        record
+        changed
             .iter()
-            .filter(|(id, previous)| previous.is_some() && !retained.contains_key(id))
+            .filter(|(id, held)| *held && !list.contains(id))
             .map(|(id, _)| id.clone())
     }
     operations.extend(
@@ -618,7 +402,7 @@ pub(crate) fn resource_diffs(
             .map(|asset| RenderDiff::ReleaseAnimatedMesh { asset }),
     );
     operations.extend(
-        released(&update.atlases, &retained.atlases)
+        released(&update.sprite_atlases, &retained.sprite_atlases)
             .map(|id| RenderDiff::ReleaseSpriteAtlas { id }),
     );
     operations.extend(
@@ -638,8 +422,8 @@ pub(crate) fn resource_diffs(
     operations
 }
 
-fn unchanged<T: PartialEq>(previous: Option<&Arc<T>>, next: &Arc<T>) -> bool {
-    previous.is_some_and(|previous| Arc::ptr_eq(previous, next) || **previous == **next)
+fn unchanged<T: PartialEq>(previous: &Arc<T>, next: &Arc<T>) -> bool {
+    Arc::ptr_eq(previous, next) || **previous == **next
 }
 
 /// Whether an appearance change needs a new renderer object rather than an
@@ -1057,15 +841,9 @@ pub enum MissingReference {
     /// A material, sprite atlas or parts-rig page names a texture that is
     /// not defined: it samples white.
     Texture { owner: String, texture: String },
-    /// A texture was removed while something still names it: what names
-    /// it samples white.
-    RemovedTexture { texture: String },
     /// A mesh's slot or an object's override names a material that is not
     /// defined: that part draws the lit fallback.
     Material { owner: String, material: String },
-    /// A material was removed while a mesh still names it: those parts draw
-    /// the lit fallback.
-    RemovedMaterial { material: String },
     /// An object names a resource that is not defined. A sprite draws a
     /// white quad; a mesh or rig draws nothing until it is defined.
     Resource {
@@ -1089,8 +867,8 @@ impl MissingReference {
     /// The name it does not hold.
     pub fn name(&self) -> &str {
         match self {
-            Self::Texture { texture, .. } | Self::RemovedTexture { texture } => texture,
-            Self::Material { material, .. } | Self::RemovedMaterial { material } => material,
+            Self::Texture { texture, .. } => texture,
+            Self::Material { material, .. } => material,
             Self::Resource { asset, .. } => asset,
             Self::Appearance { appearance, .. } => appearance,
             Self::Joint { joint, .. } => joint,
@@ -1113,17 +891,9 @@ impl std::fmt::Display for MissingReference {
                 f,
                 "'{owner}' names texture '{texture}', which is not defined; it samples white"
             ),
-            Self::RemovedTexture { texture } => write!(
-                f,
-                "texture '{texture}' was removed while still named; what names it samples white"
-            ),
             Self::Material { owner, material } => write!(
                 f,
                 "'{owner}' names material '{material}', which is not defined; it draws the lit fallback"
-            ),
-            Self::RemovedMaterial { material } => write!(
-                f,
-                "material '{material}' was removed while still named; what names it draws the lit fallback"
             ),
             Self::Resource {
                 object,

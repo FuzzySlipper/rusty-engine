@@ -19,7 +19,7 @@ use render_presentation::{
 };
 use render_projection::Appearance;
 
-use crate::appearance::{RuntimeAppearanceBridge, RuntimeAppearanceCall, RuntimeAppearanceData};
+use crate::appearance::{RuntimeAppearanceBridge, RuntimeAppearanceCall, RuntimeAppearanceState};
 use crate::composition::{borrowed_slice, CsharpEngineServicesError};
 
 #[derive(Clone, Default)]
@@ -204,14 +204,14 @@ fn completed_event(handle: u64, tween: &RuntimeTween) -> NativeTweenEvent {
 
 /// Ends completed tweens and tweens of removed objects, then writes what
 /// each changed or republished tweened object shows.
-pub(crate) fn settle(staged: &mut RuntimeAppearanceCall) -> Result<(), CsharpEngineServicesError> {
-    let state = &mut staged.state;
+pub(crate) fn settle(call: &mut RuntimeAppearanceCall) -> Result<(), CsharpEngineServicesError> {
+    let state = &mut call.state;
     if state.tweens.dirty.is_empty() && state.tweens.shown.is_empty() {
         return Ok(());
     }
-    let RuntimeAppearanceData {
+    let RuntimeAppearanceState {
         projector, tweens, ..
-    } = &mut **state;
+    } = state;
     let ended: Vec<u64> = tweens
         .tweens
         .iter()
@@ -233,7 +233,7 @@ pub(crate) fn settle(staged: &mut RuntimeAppearanceCall) -> Result<(), CsharpEng
         .filter_map(|object| Some((projector.object_handle(*object)?, *object)))
         .collect();
     let mut rewritten = BTreeSet::new();
-    for output in &staged.outputs {
+    for output in &call.outputs {
         let crate::appearance::RuntimeAppearanceCallOutput::Frame(frame) = output else {
             continue;
         };
@@ -346,7 +346,7 @@ pub(crate) fn settle(staged: &mut RuntimeAppearanceCall) -> Result<(), CsharpEng
         return Ok(());
     }
     let frame = RenderFrameDiff::from_ops(ops);
-    crate::appearance::push_extra_frame(staged, frame);
+    crate::appearance::push_extra_frame(call, frame);
     Ok(())
 }
 
@@ -404,10 +404,10 @@ impl RuntimeAppearanceBridge {
         };
         let (mut definition, perceived) = definition(segments, markers, repeat, request.yoyo)?;
         let (elapsed, early) = elapsed_seconds(request.elapsed_seconds)?;
-        let staged = self.staged_mut()?;
-        let RuntimeAppearanceData {
+        let call = &mut self.call;
+        let RuntimeAppearanceState {
             projector, tweens, ..
-        } = &mut *staged.state;
+        } = &mut call.state;
         let object_id = request.object_id;
         // A tween of an object that is not published ends as it starts, as
         // settle ends the tweens of an object removed.
@@ -481,7 +481,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeTweenControlRequest,
     ) -> Result<NativeTweenReadout, CsharpEngineServicesError> {
-        let tweens = &mut self.staged_mut()?.state.tweens;
+        let tweens = &mut self.call.state.tweens;
         let handle = request.tween.value;
         let Some(tween) = tweens.tweens.get_mut(&handle) else {
             return Ok(ended(handle));
@@ -518,7 +518,7 @@ impl RuntimeAppearanceBridge {
         &self,
         tween: NativeTweenHandle,
     ) -> Result<NativeTweenReadout, CsharpEngineServicesError> {
-        let tweens = &self.staged_ref()?.state.tweens;
+        let tweens = &self.call.state.tweens;
         let handle = tween.value;
         Ok(tweens
             .tweens
@@ -529,7 +529,7 @@ impl RuntimeAppearanceBridge {
     pub(crate) fn tween_read_events(
         &mut self,
     ) -> Result<NativeTweenEventResult, CsharpEngineServicesError> {
-        let events: Box<[NativeTweenEvent]> = self.staged_ref()?.state.tweens.events.clone().into();
+        let events: Box<[NativeTweenEvent]> = self.call.state.tweens.events.clone().into();
         let result = NativeTweenEventResult {
             events: events.as_ptr(),
             events_len: events.len(),

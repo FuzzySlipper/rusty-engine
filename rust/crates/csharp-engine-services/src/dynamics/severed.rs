@@ -391,9 +391,14 @@ mod tests {
         let read = dynamics.read_severed_part(head).unwrap();
         assert!(read.placement.translation.x > 0.3, "{read:?}");
         assert!(!read.resting);
-        let call = appearance.take_staged_call();
-        assert_eq!(crate::appearance::controls_for_test(&call).cuts.len(), 2);
-        appearance.commit(call);
+        appearance.settle_call();
+        assert_eq!(
+            crate::appearance::controls_for_test(&appearance.call)
+                .cuts
+                .len(),
+            2
+        );
+        appearance.warn_missing_references();
 
         // Disposing a part gives its joint back and removes its body.
         appearance.begin_call();

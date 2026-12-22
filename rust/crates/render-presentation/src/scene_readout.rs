@@ -3,9 +3,11 @@
 //! the world as committed. Nothing here is kept up to date: a reading
 //! composes what it reports when it is asked.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
-use super::{NodeKind, PresentationNode, PresentationWorld, Resource};
+use super::{NodeKind, PresentationNode, PresentationWorld, RetainedGraphics};
 use render_model::*;
 
 /// One committed node, as listed.
@@ -140,6 +142,47 @@ pub struct SceneResource<'a> {
     pub users: u32,
 }
 
+impl RetainedGraphics {
+    /// How many retained nodes, resources, the environment and ghost
+    /// captures name each resource, by `Resource` kind.
+    fn users(&self) -> [BTreeMap<&str, u32>; Resource::KINDS] {
+        let mut users: [BTreeMap<&str, u32>; Resource::KINDS] = Default::default();
+        {
+            let mut use_ = |kind: Resource, id| {
+                *users[kind as usize].entry(id).or_default() += 1;
+            };
+            for node in self.nodes.values() {
+                node_uses(&node.kind, &mut use_);
+            }
+            for material in self.materials.values() {
+                material_uses(material, &mut use_);
+            }
+            for atlas in self.atlases.values() {
+                use_(Resource::Texture, &atlas.texture);
+            }
+            for rig in self.parts_rigs.values() {
+                rig_uses(rig, &mut use_);
+            }
+            for asset in self.static_meshes.values() {
+                slot_uses(&asset.material_slots, &mut use_);
+            }
+            for asset in self.animated_meshes.values() {
+                slot_uses(&asset.material_slots, &mut use_);
+            }
+            for capture in self.ghost_captures.values() {
+                capture_uses(capture, &mut use_);
+            }
+            for texture in self.environment.textures() {
+                use_(Resource::Texture, texture);
+            }
+            if let Some(effect) = &self.environment.image_effect {
+                use_(Resource::Shader, &effect.shader);
+            }
+        }
+        users
+    }
+}
+
 impl PresentationWorld {
     /// The committed root nodes, in handle order.
     pub fn scene_roots(&self) -> impl Iterator<Item = RenderHandle> + '_ {
@@ -223,17 +266,18 @@ impl PresentationWorld {
         fn list<'a>(
             resources: &mut Vec<SceneResource<'a>>,
             kind: &'static str,
-            users: &std::collections::BTreeMap<String, u32>,
+            users: &BTreeMap<&str, u32>,
             ids: impl Iterator<Item = &'a String>,
         ) {
             resources.extend(ids.map(|id| SceneResource {
                 id,
                 kind,
-                users: users.get(id).copied().unwrap_or(0),
+                users: users.get(id.as_str()).copied().unwrap_or(0),
             }));
         }
         let retained = &*self.retained;
-        let users = |kind: Resource| &retained.users[kind as usize];
+        let users = retained.users();
+        let users = |kind: Resource| &users[kind as usize];
         let mut resources = Vec::new();
         list(
             &mut resources,
@@ -692,6 +736,123 @@ fn world_box(world: Mat4, min: [f32; 3], max: [f32; 3]) -> ([f32; 3], [f32; 3]) 
         }
     }
     (low, high)
+}
+
+/// A kind of retained resource that others name by id.
+#[derive(Debug, Clone, Copy)]
+enum Resource {
+    Texture,
+    Shader,
+    Material,
+    Atlas,
+    StaticMesh,
+    AnimatedMesh,
+    PartsRig,
+}
+
+impl Resource {
+    const KINDS: usize = 7;
+}
+
+/// The resources a node names.
+fn node_uses<'a>(kind: &'a NodeKind, use_: &mut dyn FnMut(Resource, &'a str)) {
+    let (asset, overrides) = match kind {
+        NodeKind::StaticMesh(instance) => (
+            (Resource::StaticMesh, &instance.asset),
+            &instance.material_overrides,
+        ),
+        NodeKind::AnimatedMesh(instance) => (
+            (Resource::AnimatedMesh, &instance.asset),
+            &instance.material_overrides,
+        ),
+        NodeKind::Scatter(patch) => (
+            (Resource::StaticMesh, &patch.asset),
+            &patch.material_overrides,
+        ),
+        NodeKind::Sprite(SpriteInstanceDescriptor {
+            asset, material, ..
+        })
+        | NodeKind::SpriteBatch(SpriteBatchDescriptor {
+            sprite: SpriteInstanceDescriptor {
+                asset, material, ..
+            },
+            ..
+        }) => {
+            use_(Resource::Atlas, asset);
+            for texture in [
+                &material.normal_texture,
+                &material.depth_texture,
+                &material.tint_mask,
+                &material.emission_map,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                use_(Resource::Texture, texture);
+            }
+            return;
+        }
+        NodeKind::PartsRig(rig) => {
+            for view in &rig.views {
+                use_(Resource::PartsRig, &view.asset);
+            }
+            return;
+        }
+        NodeKind::Primitive(_) | NodeKind::Light(_) => return,
+    };
+    use_(asset.0, asset.1);
+    slot_uses(overrides, use_);
+}
+
+/// The textures and shader a material names.
+fn material_uses<'a>(
+    material: &'a RenderMaterialDescriptor,
+    use_: &mut dyn FnMut(Resource, &'a str),
+) {
+    for texture in material.textures() {
+        use_(Resource::Texture, texture);
+    }
+    if let Some(surface) = &material.voxel_surface {
+        match &surface.mapping {
+            VoxelSurfaceMappingDescriptor::Repeat { texture, .. }
+            | VoxelSurfaceMappingDescriptor::Atlas { texture, .. } => {
+                use_(Resource::Texture, texture);
+            }
+        }
+    }
+    if let Some(shader) = &material.shader {
+        use_(Resource::Shader, &shader.shader);
+    }
+}
+
+/// The pages a parts rig draws from.
+fn rig_uses<'a>(rig: &'a PartsRigAsset, use_: &mut dyn FnMut(Resource, &'a str)) {
+    for page in &rig.pages {
+        use_(Resource::Texture, &page.texture);
+        if let Some(detail) = &page.detail {
+            use_(Resource::Texture, detail);
+        }
+    }
+}
+
+/// The materials a mesh asset's slots name.
+fn slot_uses<'a>(slots: &'a [MeshMaterialSlot], use_: &mut dyn FnMut(Resource, &'a str)) {
+    for slot in slots {
+        use_(Resource::Material, &slot.material);
+    }
+}
+
+/// The resources a ghost plate's capture still reads bytes of whenever the
+/// plate is built again. Its other definitions (materials, atlases) are
+/// carried whole in the capture, so their release does not reach it.
+fn capture_uses<'a>(capture: &'a RenderFrameDiff, use_: &mut dyn FnMut(Resource, &'a str)) {
+    for op in &capture.ops {
+        match op {
+            RenderDiff::DefineTexture { texture } => use_(Resource::Texture, &texture.id),
+            RenderDiff::DefineAnimatedMesh { asset } => use_(Resource::AnimatedMesh, &asset.asset),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
