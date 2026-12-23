@@ -3487,6 +3487,68 @@ fn a_moving_caster_redraws_only_itself_over_its_layers_cached_static_casters() {
     assert_eq!(last, fresh, "restored static depth draws today's shadows");
 }
 
+/// The static cache takes the pages of the atlas that hold a moving caster's
+/// layers alone, one a frame, and every frame meanwhile draws the shadows it
+/// would without one.
+#[test]
+fn the_static_cache_comes_a_page_a_frame_where_casters_move() {
+    const PAGE_BYTES: u64 = 2048 * 2048 * 4;
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        ..RendererOptions::default()
+    });
+    crowded_lamp(&mut harness, -0.6);
+    // Each of the lamp's six faces takes a page; the crate moves in two, under
+    // it and beside.
+    harness.apply(vec![
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(1000),
+        },
+        RenderDiff::CreateLight {
+            handle: RenderHandle::new(1000),
+            parent: None,
+            light: LightDescriptor::Point {
+                color: [1.0, 0.85, 0.6],
+                intensity: 8.0,
+                enabled: true,
+                position: [0.0, 1.8, 0.0],
+                range: Some(5.0),
+                decay: 2.0,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: LightShadowSettings {
+                    resolution: 2048,
+                    ..LightShadowSettings::default()
+                },
+            },
+        },
+    ]);
+    let eye = camera([0.0, 4.0, 5.0], 0.0, -40.0);
+    let mut moved = |step: u32| {
+        harness.apply(vec![RenderDiff::Update {
+            handle: RenderHandle::new(99),
+            transform: Some(transform([0.1 * step as f32, 0.0, 1.55], 0.0, [1.0; 3])),
+            material: None,
+            visible: None,
+            metadata: None,
+        }]);
+        let picture = harness.render(&eye).1;
+        let report = harness.renderer.shadow_report();
+        assert_eq!(picture, harness.render_fresh(&eye).1, "move {step}");
+        report
+    };
+    assert_eq!(moved(0).static_cache_bytes, 0, "before it moves in a layer");
+    assert_eq!(moved(1).static_cache_bytes, PAGE_BYTES);
+    assert_eq!(moved(2).static_cache_bytes, 2 * PAGE_BYTES);
+    let settled = moved(3);
+    assert_eq!(settled.static_cache_bytes, 2 * PAGE_BYTES);
+    assert_eq!(settled.atlas_bytes, 8 * PAGE_BYTES);
+    assert_eq!((settled.rendered_layers, settled.rendered_casters), (2, 2));
+}
+
 #[test]
 fn many_shadowed_lamps_share_atlas_pages_by_resolution() {
     let mut harness = Harness::new(RendererOptions {

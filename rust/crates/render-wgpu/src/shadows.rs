@@ -612,23 +612,20 @@ pub(crate) const UNDRAWN_SPLATS: u64 = 2;
 
 /// The static casters' depth a layer's tile in the static cache holds, by
 /// what it was rendered from. A layer whose static casters (by
-/// `casters_revision`), view or tile differ, or a cache since rebuilt,
-/// renders it again.
+/// `casters_revision`), view or tile differ renders it again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CachedStatic {
     pub tile: Tile,
     pub view_proj: Mat4,
     pub casters: u64,
-    pub generation: u64,
 }
 
-/// A depth array laid out as the atlas: each layer with moving casters keeps
-/// its static casters' depth at its own tile, restored before those casters
-/// redraw (`shadow_restore.wgsl`).
-pub(crate) struct StaticCache {
-    page_views: Vec<wgpu::TextureView>,
+/// A page of the static cache, laid out as its page of the atlas: each layer
+/// with moving casters keeps its static casters' depth at its own tile,
+/// restored before those casters redraw (`shadow_restore.wgsl`).
+pub(crate) struct CachePage {
+    pub view: wgpu::TextureView,
     pub bind_group: wgpu::BindGroup,
-    bytes: u64,
 }
 
 /// The shadow atlas (pages of one depth array), each layer's view and tile,
@@ -652,10 +649,10 @@ pub(crate) struct ShadowMaps {
     /// world's layers, then the backdrop's (each rendered in its own pass).
     pub timed: [bool; 2],
     pub time: [f64; 2],
-    /// Built once a layer first has moving casters; a new atlas drops it.
-    pub cache: Option<StaticCache>,
-    /// Counts the caches built, so a layer's `CachedStatic` names its own.
-    pub cache_generation: u64,
+    /// The static cache, by page of the atlas: made once a layer there has
+    /// moving casters, one a frame (`Renderer::encode_shadows`). A new atlas
+    /// drops it.
+    cache: Vec<Option<CachePage>>,
 }
 
 impl ShadowLayer {
@@ -964,8 +961,7 @@ impl ShadowMaps {
             layers: Vec::new(),
             timed: [false; 2],
             time: [0.0; 2],
-            cache: None,
-            cache_generation: 0,
+            cache: (0..pages).map(|_| None).collect(),
         }
     }
 
@@ -1016,7 +1012,6 @@ impl ShadowMaps {
                 pages.max(1).next_power_of_two()
             }
             .min(most.max(pages));
-            let generation = self.cache_generation;
             *self = Self::with_capacity(
                 device,
                 layer_layout,
@@ -1024,9 +1019,6 @@ impl ShadowMaps {
                 needed.max(self.layer_capacity).max(1).next_power_of_two(),
                 page_sizes.clone(),
             );
-            // The next cache is a new generation, so no layer's record of
-            // the dropped one matches it.
-            self.cache_generation = generation;
             // A new texture holds nothing.
             for layer in &mut layers {
                 layer.stale = true;
@@ -1076,17 +1068,20 @@ impl ShadowMaps {
         self.layers.iter().map(ShadowLayer::instances).sum()
     }
 
-    /// Build the static cache if there is none, laid out as the atlas, and
-    /// return its generation.
-    pub fn ensure_cache(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> u64 {
-        if self.cache.is_none() {
-            let pages = self.page_views.len() as u32;
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
+    /// Make page `page` of the static cache.
+    pub fn add_cache_page(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        page: u32,
+    ) {
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
                 label: Some("render-wgpu shadow static cache"),
                 size: wgpu::Extent3d {
                     width: self.side,
                     height: self.side,
-                    depth_or_array_layers: pages,
+                    depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -1095,59 +1090,41 @@ impl ShadowMaps {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
-            });
-            let array = texture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("render-wgpu shadow static cache"),
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                ..Default::default()
-            });
-            let page_views = (0..pages)
-                .map(|page| {
-                    texture.create_view(&wgpu::TextureViewDescriptor {
-                        label: Some("render-wgpu shadow static cache page"),
-                        dimension: Some(wgpu::TextureViewDimension::D2),
-                        base_array_layer: page,
-                        array_layer_count: Some(1),
-                        ..Default::default()
-                    })
-                })
-                .collect();
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("render-wgpu shadow static cache"),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&array),
-                }],
-            });
-            self.cache_generation += 1;
-            self.cache = Some(StaticCache {
-                page_views,
-                bind_group,
-                bytes: self.atlas_bytes(),
-            });
-        }
-        self.cache_generation
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu shadow static cache"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        self.cache[page as usize] = Some(CachePage { view, bind_group });
     }
 
-    /// The static cache's page `page`, as a depth attachment.
-    pub fn cache_page_view(&self, page: u32) -> &wgpu::TextureView {
-        &self.cache.as_ref().expect("a static cache").page_views[page as usize]
+    /// The static cache's page `page`, once made.
+    pub fn cache_page(&self, page: u32) -> Option<&CachePage> {
+        self.cache[page as usize].as_ref()
     }
 
     /// The static cache's GPU bytes; 0 before a layer has moving casters.
     pub fn cache_bytes(&self) -> u64 {
-        self.cache.as_ref().map_or(0, |cache| cache.bytes)
+        self.cache.iter().flatten().count() as u64 * self.page_bytes()
     }
 
     /// The depth pages' GPU bytes, every allocated page included.
     pub fn atlas_bytes(&self) -> u64 {
+        self.page_views.len() as u64 * self.page_bytes()
+    }
+
+    fn page_bytes(&self) -> u64 {
         let texel = u64::from(
             DEPTH_FORMAT
                 .block_copy_size(Some(wgpu::TextureAspect::DepthOnly))
                 .unwrap_or(4),
         );
-        u64::from(self.side) * u64::from(self.side) * self.page_views.len() as u64 * texel
+        u64::from(self.side) * u64::from(self.side) * texel
     }
 
     /// Pages any layer uses.

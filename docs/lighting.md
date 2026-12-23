@@ -107,8 +107,10 @@ copies change, restores that depth and redraws just them: one walking
 resident among thirty props draws one caster per face, not thirty-one, and
 a swaying tree among a town's houses redraws the tree, with the same
 shadows. A static caster that moves, joins or leaves, or a voxel volume that
-is edited, renders the static depth once more. The cache is a depth array the size of the atlas, built
-the first time a layer has a dynamic caster (`staticCacheBytes`). A cascade
+is edited, renders the static depth once more. The cache holds a 16 MiB page
+for each page of the atlas where a layer has had a dynamic caster
+(`staticCacheBytes`), and makes one a frame: a layer whose page is still to
+come draws all its casters. A cascade
 draws whole in a frame its view changed: the camera moved or the light
 turned. Each turn of a sun culls and redraws its cascades' static casters,
 so a product that turns its sun by small steps many times a second pays

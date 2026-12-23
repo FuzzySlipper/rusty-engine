@@ -2349,17 +2349,18 @@ impl Renderer {
                 || selected_shadows)
                 && (!layer.is_cascade() || layer.view_proj == layer.drawn_view)
         };
-        let generation = if self
-            .shadows
-            .layers
-            .iter()
-            .any(|layer| redraws(layer) && cached_path(layer))
-        {
-            self.shadows
-                .ensure_cache(&self.gpu.device, &self.layouts.shadow_restore_layout)
-        } else {
-            self.shadows.cache_generation
-        };
+        // The first of the cache's pages that is wanted and missing, one a
+        // frame: a page is quickly made, but video memory comes in blocks,
+        // and all of them at once took 9 ms to get on an RTX 3080. Until a
+        // layer's page is there it draws all its casters.
+        let missing = (self.shadows.layers.iter())
+            .filter(|layer| redraws(layer) && cached_path(layer))
+            .map(|layer| layer.tile.page)
+            .find(|&page| self.shadows.cache_page(page).is_none());
+        if let Some(page) = missing {
+            let layout = &self.layouts.shadow_restore_layout;
+            self.shadows.add_cache_page(&self.gpu.device, layout, page);
+        }
         // The frame's first pass and last pass carry the shadows timer's
         // stamps.
         let rendered: Vec<usize> = (0..self.shadows.layers.len())
@@ -2378,14 +2379,12 @@ impl Renderer {
                 CastFaces::Both
             };
             let layer_index = index as u32;
-            let use_cache = cached_path(layer);
+            let cache = (self.shadows.cache_page(tile.page)).filter(|_| cached_path(layer));
             let token = shadows::CachedStatic {
                 tile,
                 view_proj: layer.view_proj,
                 casters: layer.casters_revision,
-                generation,
             };
-            let rebuild = use_cache && layer.cached != Some(token);
             // One pass into a tile of the atlas or of the static cache.
             let timer = if backdrop {
                 self.backdrop_shadow_timer.as_ref()
@@ -2455,15 +2454,10 @@ impl Renderer {
                 draws
             };
             let ends_frame = last == Some(index);
-            if use_cache {
-                if rebuild {
+            if let Some(cache) = cache {
+                if layer.cached != Some(token) {
                     // The static casters alone, into the layer's cache tile.
-                    let mut pass = tile_pass(
-                        encoder,
-                        self.shadows.cache_page_view(tile.page),
-                        tile,
-                        stamps(false),
-                    );
+                    let mut pass = tile_pass(encoder, &cache.view, tile, stamps(false));
                     if !tile.is_page() {
                         pass.set_pipeline(&self.layouts.shadow_clear);
                         pass.draw(0..3, 0..1);
@@ -2484,17 +2478,8 @@ impl Renderer {
                     stamps(ends_frame),
                 );
                 pass.set_pipeline(&self.layouts.shadow_restore);
-                pass.set_bind_group(
-                    0,
-                    &self
-                        .shadows
-                        .cache
-                        .as_ref()
-                        .expect("a static cache")
-                        .bind_group,
-                    &[],
-                );
-                pass.draw(0..3, tile.page..tile.page + 1);
+                pass.set_bind_group(0, &cache.bind_group, &[]);
+                pass.draw(0..3, 0..1);
                 drawn.encoded += casters_into(&mut pass, &layer.dynamic);
                 drawn.encoded += selected_into(&mut pass);
                 drawn.casters += layer.dynamic.drawn() + sprites_into(&mut pass);
