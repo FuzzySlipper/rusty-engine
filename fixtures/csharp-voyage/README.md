@@ -5,8 +5,7 @@ A 30 m coaster to sail out of a cove and into weather, on
 buoys read, and the Engine draws.
 
 ```bash
-RustyEngineFixtureSdkVersion=<version> RestoreAdditionalProjectSources=<feed> \
-  rusty dev --project fixtures/csharp-voyage/CsharpVoyage.csproj --output window
+rusty demo voyage
 ```
 
 | Key | Does |

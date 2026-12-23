@@ -7,11 +7,10 @@ in one Dynamics world with an ordinary crate, a drone and the walker. Every way
 the Engine has to draw voxel bodies is behind the same gameplay calls and can be
 changed while pieces fall.
 
-Stage with the exact SDK version and matching feed and runtime:
+Start it from the checkout, in a window ([demos](../../docs/demos.md)):
 
 ```sh
-RustyEngineFixtureSdkVersion=<version> RestoreAdditionalProjectSources=<feed> \
-  rusty dev --project fixtures/csharp-voxel-bodies/CsharpVoxelBodies.csproj --live-debug --output window
+rusty demo corridor
 ```
 
 | Key | Does |
