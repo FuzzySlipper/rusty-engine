@@ -33,6 +33,7 @@ pub enum CommandName {
     },
     DevPrune,
     DevStatus(PathBuf, Option<String>),
+    Demo(DemoOptions),
     Build(BuildOptions),
     Install(InstallOptions),
     Update(UpdateOptions),
@@ -45,6 +46,15 @@ pub enum CommandName {
     },
     AssetCheck(PathBuf),
     CheckProduct(PathBuf),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DemoOptions {
+    pub name: Option<String>,
+    /// A published pair to run on instead of the newest.
+    pub pair: Option<String>,
+    /// Passed on to the pair's `rusty dev`.
+    pub dev: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -218,6 +228,10 @@ impl Arguments {
                     }
                     _ => CommandName::Dev(parse_dev(rest)?),
                 },
+            },
+            "demo" => match help(demo_usage) {
+                Some(help) => return Ok(help),
+                None => CommandName::Demo(parse_demo(rest)?),
             },
             "build" => match help(build_usage) {
                 Some(help) => return Ok(help),
@@ -448,6 +462,26 @@ pub fn parse_dev(values: Vec<String>) -> Result<DevOptions, String> {
 
 /// The explicit `--project`, else the default the repository around the
 /// current directory names with `<RustyEngineProject>`.
+fn parse_demo(values: Vec<String>) -> Result<DemoOptions, String> {
+    let mut options = DemoOptions::default();
+    let mut values = values.into_iter().peekable();
+    options.name = values.next_if(|value| !value.starts_with('-'));
+    while let Some(value) = values.next() {
+        if value == "--pair" {
+            options.pair = Some(required_value(&mut values, "--pair")?);
+        } else {
+            options.dev.push(value);
+        }
+    }
+    if options.name.is_none() && !(options.dev.is_empty() && options.pair.is_none()) {
+        return Err(format!(
+            "RUSTY_ARGUMENT: rusty demo needs the demo's name before its options\n\n{}",
+            demo_usage()
+        ));
+    }
+    Ok(options)
+}
+
 fn selected_project(project: Option<PathBuf>, command: &str) -> Result<PathBuf, String> {
     if let Some(project) = project {
         return Ok(project);
@@ -739,6 +773,8 @@ commands:
   install       install the pinned SDK/runtime pair into the shared cache (once; later use works
                 offline); --archive <pair.tar.gz> installs one you already have
   update        move the pin to a newer published pair, install it, and list what changed
+  demo          start one of the Engine repository's rendering demos in a window on the newest
+                published pair, from an Engine checkout; without a name, list them
   build         restore, build and stage the product; --aot also publishes NativeAOT;
                 --pack <release-dir> [--compress] writes a release product.rpak;
                 --release <release-dir> writes a release a player runs as it is
@@ -904,6 +940,26 @@ Examples:
   rusty dev list
   rusty dev stop 30302
   rusty dev start --keep --bind-host 0.0.0.0 --port 30400", idle = DEFAULT_IDLE_MINUTES)
+}
+
+fn demo_usage() -> String {
+    "usage: rusty demo [<name> [--pair <version>] [any `rusty dev` option]]
+
+Without a name, lists the rendering demos of the Engine checkout around the current directory
+(its fixtures/demos.json).
+
+With one, builds that demo from the checkout on the newest published Engine pair and opens it in
+a window, with live debug on. The pair and its desktop pack are downloaded the first time; without
+a network the newest pair installed here is used. Ctrl+C, or closing the window, stops it.
+
+  --pair       run on this published pair instead
+  other options go to `rusty dev`, as --output stream --headless
+
+Examples:
+  rusty demo
+  rusty demo voyage
+  rusty demo forest --pair 0.1.0-dev.ba3ce495aff6"
+        .to_owned()
 }
 
 fn build_usage() -> String {
@@ -1201,6 +1257,17 @@ mod tests {
             !named(&listed(&without_dev), "dev"),
             "a missing standalone `dev` line is noticed"
         );
+    }
+
+    #[test]
+    fn a_demo_takes_its_name_a_pair_and_dev_options() {
+        let parse = |values: &[&str]| parse_demo(values.iter().map(|&v| v.to_owned()).collect());
+        assert_eq!(parse(&[]).unwrap(), DemoOptions::default());
+        let options = parse(&["voyage", "--output", "stream", "--pair", "0.1.0-dev.a"]).unwrap();
+        assert_eq!(options.name.as_deref(), Some("voyage"));
+        assert_eq!(options.pair.as_deref(), Some("0.1.0-dev.a"));
+        assert_eq!(options.dev, ["--output", "stream"]);
+        assert!(parse(&["--pair", "0.1.0-dev.a"]).is_err());
     }
 
     #[test]

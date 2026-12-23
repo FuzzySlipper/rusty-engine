@@ -7,6 +7,7 @@
 
 mod arguments;
 mod asset;
+mod demo;
 mod files;
 mod handover;
 mod host;
@@ -98,6 +99,7 @@ fn run() -> Result<ExitCode, String> {
         CommandName::DevKeep { target, keep } => session::keep(&target, keep),
         CommandName::DevPrune => session::prune(),
         CommandName::DevStatus(project, instance) => session::status(&project, instance.as_deref()),
+        CommandName::Demo(options) => demo::run(&options),
         CommandName::Build(options) => build(&options),
         CommandName::Install(options) => install(&options),
         CommandName::Update(options) => update(&options),

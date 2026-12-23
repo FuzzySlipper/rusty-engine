@@ -1,0 +1,49 @@
+{
+  "demos": [
+    {
+      "name": "voyage",
+      "shows": "a 30 m coaster sails from a cove at noon into a storm at sunset; hull, hold and keel",
+      "project": "fixtures/csharp-voyage/CsharpVoyage.csproj"
+    },
+    {
+      "name": "ocean",
+      "shows": "the sea measured against buoys: shore, deck, half under water, inside a ship",
+      "project": "fixtures/csharp-ocean/CsharpOcean.csproj"
+    },
+    {
+      "name": "forest",
+      "shows": "a wooded valley of thousands of trees, near meshes to far cards",
+      "project": "fixtures/csharp-forest/CsharpForest.csproj"
+    },
+    {
+      "name": "corridor",
+      "shows": "a voxel corridor shot to pieces, as meshes or volumes, with falling bodies",
+      "project": "fixtures/csharp-voxel-bodies/CsharpVoxelBodies.csproj"
+    },
+    {
+      "name": "lighting",
+      "shows": "a lit room, a cave, sky, clouds, fog, water and a corridor of 50 lamps",
+      "project": "fixtures/csharp-lighting-sky/CsharpLightingSky.csproj"
+    },
+    {
+      "name": "heightfield",
+      "shows": "a flight over kilometres of hills and ranges with a lake",
+      "project": "fixtures/csharp-heightfield/CsharpHeightfield.csproj"
+    },
+    {
+      "name": "river",
+      "shows": "a river valley that floods, with a swimmer in it",
+      "project": "fixtures/csharp-water-field/CsharpWaterField.csproj"
+    },
+    {
+      "name": "meadow",
+      "shows": "grass and bushes in the wind on voxel ground, and a canyon in clear air or rain",
+      "project": "fixtures/csharp-voxel-scatter/CsharpVoxelScatter.csproj"
+    },
+    {
+      "name": "distance",
+      "shows": "a voxel landscape drawn with coarser meshes farther away",
+      "project": "fixtures/csharp-voxel-lod/CsharpVoxelLod.csproj"
+    }
+  ]
+}

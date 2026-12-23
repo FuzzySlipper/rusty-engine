@@ -108,7 +108,7 @@ fn is_current_exe(path: &Path) -> bool {
 
 /// Becomes `command`; returns only the failure to start it.
 #[cfg(unix)]
-fn replace_process(command: &mut Command) -> std::io::Error {
+pub fn replace_process(command: &mut Command) -> std::io::Error {
     use std::os::unix::process::CommandExt;
 
     command.exec()
@@ -117,7 +117,7 @@ fn replace_process(command: &mut Command) -> std::io::Error {
 /// Windows has no exec: run `command` in this console, which delivers Ctrl+C
 /// to both, and exit with its code.
 #[cfg(not(unix))]
-fn replace_process(command: &mut Command) -> std::io::Error {
+pub fn replace_process(command: &mut Command) -> std::io::Error {
     match command.status() {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(error) => error,

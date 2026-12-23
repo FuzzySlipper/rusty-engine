@@ -117,6 +117,8 @@ The root [README](../README.md) is the repository landing page and
   camera, drawing mode and the product playtest modules.
 - [Viewpoints and presentation observations](presentation-capture.md): frame
   identity and captures.
+- [Rendering demos](demos.md): scenes to look at and to measure the renderer
+  with, each started by name.
 - [Performance diagnostics](performance.md) and
   [runtime profiling](runtime-profiling.md): regression lanes, renderer
   statistics, callback timing and native profiles.

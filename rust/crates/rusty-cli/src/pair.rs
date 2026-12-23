@@ -565,6 +565,16 @@ pub fn installed_versions() -> Result<Vec<String>, String> {
     Ok(versions)
 }
 
+/// The installed pair built from the newest source, by the commit time its
+/// runtime pack records.
+pub fn newest_installed() -> Result<Option<InstalledPair>, String> {
+    let mut pairs = Vec::new();
+    for version in installed_versions()? {
+        pairs.extend(installed(&version)?);
+    }
+    Ok(pairs.into_iter().max_by_key(InstalledPair::source_time))
+}
+
 fn archive_name(version: &str) -> String {
     format!("rusty-engine-csharp-pair-{version}-{TARGET}.tar.gz")
 }
