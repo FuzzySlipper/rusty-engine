@@ -617,7 +617,7 @@ fn cs_encode(
 }
 
 // A group's normalized channels, to be summed.
-var<workgroup> pool: array<array<vec4<h>, 24>, 64>;
+var<workgroup> pool_alone: array<array<vec4<h>, 24>, 64>;
 
 @compute @workgroup_size(64)
 fn cs_update(
@@ -631,15 +631,48 @@ fn cs_update(
     let counted = select(0.0, 1.0, vertex < garment.first + garment.count);
     let first = step.neighbors_at + rest[step.neighbors_at + vertex];
     let end = step.neighbors_at + rest[step.neighbors_at + vertex + 1u];
-    let direction = update_vertex(vertex, first, end, lane, counted);
+    let direction = update_vertex_alone(vertex, first, end, lane, counted);
     let free = counted > 0.0 && held(vertex) < 1.0;
     state[row(DIRECTION, vertex)] = vec4<f32>(select(vec3<f32>(0.0), direction, free), 0.0);
     workgroupBarrier();
     if lane < 24u {
         var total = vec4<f32>(0.0);
         for (var at = 0u; at < 64u; at += 1u) {
-            total += vec4<f32>(pool[at][lane]);
+            total += vec4<f32>(pool_alone[at][lane]);
         }
+        state[step.partials_at + step.vertices / 64u + group.x * 24u + lane] = total;
+    }
+}
+
+// Rows of channels the lanes of each of a group's vertices leave for each
+// other, and the vertices' normalized channels to be summed.
+var<workgroup> rows_a: array<array<vec4<f32>, 24>, 8>;
+var<workgroup> rows_b: array<array<vec4<f32>, 24>, 8>;
+var<workgroup> inner: array<array<vec4<h>, 96>, 8>;
+var<workgroup> pool: array<array<vec4<f32>, 24>, 8>;
+
+// As `cs_update`, a vertex to `PARTS` lanes.
+@compute @workgroup_size(8 * PARTS)
+fn cs_update_shared(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let seat = lane / PARTS;
+    let part = lane % PARTS;
+    let vertex = group.x * 8u + seat;
+    let index = rest[step.groups_at + vertex / 64u];
+    let garment = garment_of(index);
+    let counted = select(0.0, 1.0, vertex < garment.first + garment.count);
+    let first = step.neighbors_at + rest[step.neighbors_at + vertex];
+    let end = step.neighbors_at + rest[step.neighbors_at + vertex + 1u];
+    let direction = update_vertex(vertex, seat, part, first, end, counted);
+    if part == 0u {
+        let free = counted > 0.0 && held(vertex) < 1.0;
+        state[row(DIRECTION, vertex)] = vec4<f32>(select(vec3<f32>(0.0), direction, free), 0.0);
+    }
+    if lane < 24u {
+        let total = pool[0][lane] + pool[1][lane] + pool[2][lane] + pool[3][lane]
+            + pool[4][lane] + pool[5][lane] + pool[6][lane] + pool[7][lane];
         state[step.partials_at + step.vertices / 64u + group.x * 24u + lane] = total;
     }
 }
@@ -658,9 +691,9 @@ fn cs_scale(
     let garment = garment_of(group.x);
     let lane = index % 24u;
     let part = index / 24u;
-    let first = garment.first / 64u;
+    let first = garment.first / POOLED;
     var share = vec4<f32>(0.0);
-    for (var at = first + part; at < first + (garment.count + 63u) / 64u; at += 8u) {
+    for (var at = first + part; at < first + (garment.count + POOLED - 1u) / POOLED; at += 8u) {
         share += state[step.partials_at + step.vertices / 64u + at * 24u + lane];
     }
     parts[part][lane] = share;

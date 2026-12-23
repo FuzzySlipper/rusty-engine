@@ -44,6 +44,9 @@ const FRAME_ROWS: usize = 7;
 /// and the cloth's.
 const CELLS: u32 = 16_384;
 const SLOTS: u32 = 32;
+/// Below this many vertices, about one garment, eight lanes share each one's
+/// update; beyond, a lane to a vertex keeps a GPU busy.
+const FEW_VERTICES: u32 = 4_000;
 
 /// One garment of one character to solve.
 #[derive(Clone)]
@@ -163,6 +166,8 @@ pub(crate) struct Garments {
     vertices: u32,
     body_triangles: u32,
     cells: u32,
+    /// Vertices to a workgroup of `update`.
+    pooled: u32,
     /// Word offsets of `rest`'s tables and row offsets of `state`'s.
     tables: Tables,
     /// Seconds admitted and not yet solved.
@@ -364,16 +369,6 @@ impl Garments {
         let characters: BTreeSet<RenderHandle> =
             requests.iter().map(|request| request.character).collect();
         let cells = CELLS * (characters.len() as u32).next_power_of_two();
-        let source = format!(
-            "enable f16;\nalias h = f16;\nconst CELLS: u32 = {cells}u;\n\
-             const SLOTS: u32 = {SLOTS}u;\n{}\n{functions}",
-            include_str!("garments/garments.wgsl")
-        );
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("render-wgpu garments"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-
         let mut words = mesh::Words::default();
         let mut garments = Vec::new();
         let mut bodies: Vec<Body> = Vec::new();
@@ -441,6 +436,18 @@ impl Garments {
         }
 
         let vertices = words.vertices();
+        let few = vertices < FEW_VERTICES;
+        let pooled = if few { 8 } else { WORKGROUP };
+        let source = format!(
+            "enable f16;\nalias h = f16;\nconst CELLS: u32 = {cells}u;\n\
+             const SLOTS: u32 = {SLOTS}u;\nconst POOLED: u32 = {pooled}u;\n{}\n{functions}",
+            include_str!("garments/garments.wgsl")
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("render-wgpu garments"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+
         let body_vertices = words.body_vertices;
         let body_triangles = (words.body_triangles.len() / 3) as u32;
         let cones: Vec<usize> = garments
@@ -461,7 +468,7 @@ impl Garments {
             rows += count;
             first
         };
-        tables.partials = take(vertices / WORKGROUP * (1 + network::LANES as u32));
+        tables.partials = take(vertices / WORKGROUP + vertices / pooled * network::LANES as u32);
         tables.scales = take(garments.len() as u32);
         tables.body = [take(body_vertices), take(body_vertices)];
 
@@ -597,7 +604,11 @@ impl Garments {
                 layout: Some(layout),
                 module: &module,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    // Each is written before it is read.
+                    zero_initialize_workgroup_memory: false,
+                    ..Default::default()
+                },
                 cache: None,
             })
         };
@@ -608,7 +619,7 @@ impl Garments {
             predict: kernel("cs_predict", &alone),
             gradient: kernel("cs_gradient", &alone),
             encode: kernel("cs_encode", &alone),
-            update: kernel("cs_update", &alone),
+            update: kernel(if few { "cs_update_shared" } else { "cs_update" }, &alone),
             scale: kernel("cs_scale", &alone),
             clear: kernel("cs_clear", &alone),
             body: kernel("cs_body", &with_drawn),
@@ -632,6 +643,7 @@ impl Garments {
             vertices,
             body_triangles,
             cells,
+            pooled,
             tables,
             owed: 0.0,
             iterations: 0,
@@ -829,7 +841,12 @@ impl Garments {
                 }
                 work.push((&kernels.gradient, told, all, None));
                 work.push((&kernels.encode, told, all, None));
-                work.push((&kernels.update, told, all, None));
+                work.push((
+                    &kernels.update,
+                    told,
+                    self.vertices.div_ceil(self.pooled),
+                    None,
+                ));
                 work.push((&kernels.scale, told, self.garments.len() as u32, None));
             }
             // The last iteration read one section, wrote its vertices moved
@@ -941,7 +958,12 @@ impl Garments {
             ("predict", &kernels.predict, all, Told::default()),
             ("gradient", &kernels.gradient, all, Told::default()),
             ("encode", &kernels.encode, all, Told::default()),
-            ("update", &kernels.update, all, Told::default()),
+            (
+                "update",
+                &kernels.update,
+                self.vertices.div_ceil(self.pooled),
+                Told::default(),
+            ),
             (
                 "scale",
                 &kernels.scale,

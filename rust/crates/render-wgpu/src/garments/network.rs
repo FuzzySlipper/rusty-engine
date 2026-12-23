@@ -20,6 +20,8 @@ use std::fmt::Write;
 pub(super) const WIDTH: usize = 96;
 pub(super) const LANES: usize = WIDTH / 4;
 const HIDDEN: usize = 4 * WIDTH;
+/// Lanes that share a vertex's update.
+pub(super) const PARTS: usize = 8;
 
 /// The tensors in file order: name, outputs, inputs (1 for a vector).
 const TENSORS: [(&str, usize, usize); 24] = [
@@ -131,8 +133,6 @@ impl Packed {
             scale0: packed.layer(&tensors, "scale.0", WIDTH, Some("out")),
             scale2: packed.layer(&tensors, "scale.2", WIDTH, None),
         };
-        // The MLP's second layer is read by its input: transposed blocks'
-        // order, so one loop over its 96 rows of hidden channels reads both.
         let shader = layers.kernels();
         Ok((packed, shader))
     }
@@ -224,6 +224,24 @@ fn linear(to: &str, from: &str, layer: Layer, outputs: usize, inputs: usize) -> 
     text
 }
 
+/// Row `row` of a layer of 24 blocks to a row, over `x0` to `x23`.
+fn row_of(layer: Layer) -> String {
+    let mut text = format!("biases[{}u + row]", layer.biases);
+    for four in (0..LANES).collect::<Vec<_>>().chunks(4) {
+        let products: Vec<String> = four
+            .iter()
+            .map(|input| {
+                format!(
+                    "weights[{}u + row * {LANES}u] * x{input}",
+                    layer.blocks + input
+                )
+            })
+            .collect();
+        let _ = write!(text, " + vec4<f32>({})", products.join(" + "));
+    }
+    text
+}
+
 /// `text` for each of the 24 rows, its `#` the row.
 fn each(text: &str) -> String {
     (0..LANES)
@@ -275,10 +293,10 @@ impl Layers {
                 .collect::<String>(),
         );
         // The neighbours' mean, the residual block and the direction; the
-        // channels go to `pool`.
+        // channels go to `pool_alone`.
         let _ = write!(
             text,
-            "fn update_vertex(vertex: u32, first: u32, end: u32, lane: u32, counted: f32) -> vec3<f32> {{\n{}    \
+            "fn update_vertex_alone(vertex: u32, first: u32, end: u32, lane: u32, counted: f32) -> vec3<f32> {{\n{}    \
              for (var at = first; at < end; at += 1u) {{\n    let near = rest[at] * {}u + {LANES}u;\n{}    }}\n    \
              let share = 1.0 / f32(end - first);\n{}{}{}{}{}{}    \
              for (var row = 0u; row < {}u; row += 1u) {{\n    \
@@ -316,11 +334,100 @@ impl Layers {
                 ))
                 .collect::<String>(),
             normalize("z", "o"),
-            each("pool[lane][#] = vec4<h>(z# * counted);"),
+            each("pool_alone[lane][#] = vec4<h>(z# * counted);"),
             halves("k", "z"),
             linear("e", "k", self.direction0, LANES, LANES),
             each("let g# = vec4<h>(silu(e#));"),
             linear("d", "g", self.direction2, 1, LANES),
+        );
+        // The same with a vertex shared by `PARTS` lanes: each works out its
+        // rows of a layer and leaves them in the workgroup's memory for the
+        // rest. A vertex to a lane reads each weight once for 64 vertices, but
+        // is one long chain of work, and a garment or two have too few
+        // vertices to keep a GPU busy meanwhile.
+        let read = |from: &str| each(&format!("let x# = vec4<h>({from}[seat][#]);"));
+        let rows = |of: &str, body: &str| {
+            format!(
+                "    for (var row = part * {of}u; row < (part + 1u) * {of}u; row += 1u) {{\n{body}    }}\n"
+            )
+        };
+        let share = (LANES / PARTS).to_string();
+        let barrier = "    workgroupBarrier();\n";
+        let kept = 2 * LANES;
+        let body = [
+            rows(
+                &share,
+                &format!(
+                    "    var mean = vec4<f32>(0.0);\n    \
+                     for (var at = first; at < end; at += 1u) {{\n    \
+                     mean += vec4<f32>(hidden[rest[at] * {kept}u + {LANES}u + row]);\n    }}\n    \
+                     rows_a[seat][row] = mean / f32(end - first);\n"
+                ),
+            ),
+            barrier.to_owned(),
+            read("rows_a"),
+            rows(
+                &share,
+                &format!(
+                    "    rows_b[seat][row] = vec4<f32>(hidden[vertex * {kept}u + row]) + {};\n",
+                    row_of(self.project)
+                ),
+            ),
+            barrier.to_owned(),
+            each("let r# = rows_b[seat][#];"),
+            normalize("n", "r"),
+            each("let y# = vec4<h>(n#);"),
+            rows(
+                &(HIDDEN / 4 / PARTS).to_string(),
+                &format!(
+                    "    inner[seat][row] = vec4<h>(gelu({}));\n",
+                    row_of(self.mlp0).replace("* x", "* y")
+                ),
+            ),
+            barrier.to_owned(),
+            rows(
+                &share,
+                &format!(
+                    "    var out = rows_b[seat][row] + biases[{}u + row];\n    \
+                     for (var at = 0u; at < {}u; at += 4u) {{\n    \
+                     let into = {}u + at * {LANES}u + row;\n    \
+                     out += vec4<f32>(weights[into] * inner[seat][at] \
+                     + weights[into + {LANES}u] * inner[seat][at + 1u] \
+                     + weights[into + {}u] * inner[seat][at + 2u] \
+                     + weights[into + {}u] * inner[seat][at + 3u]);\n    }}\n    \
+                     rows_a[seat][row] = out;\n",
+                    self.mlp2.biases,
+                    HIDDEN / 4,
+                    self.mlp2.blocks,
+                    2 * LANES,
+                    3 * LANES,
+                ),
+            ),
+            barrier.to_owned(),
+            each("let o# = rows_a[seat][#];"),
+            normalize("z", "o"),
+            each("let k# = vec4<h>(z#);"),
+            format!(
+                "    if part == 0u {{\n{}    }}\n",
+                each("pool[seat][#] = z# * counted;")
+            ),
+            rows(
+                &share,
+                &format!(
+                    "    rows_b[seat][row] = silu({});\n",
+                    row_of(self.direction0).replace("* x", "* k")
+                ),
+            ),
+            barrier.to_owned(),
+            each("let g# = vec4<h>(rows_b[seat][#]);"),
+            linear("d", "g", self.direction2, 1, LANES),
+        ]
+        .concat();
+        let _ = write!(
+            text,
+            "const PARTS: u32 = {PARTS}u;\n\
+             fn update_vertex(vertex: u32, seat: u32, part: u32, first: u32, end: u32, counted: f32) \
+             -> vec3<f32> {{\n{body}    return tanh(d0.xyz);\n}}\n",
         );
         let _ = write!(
             text,
