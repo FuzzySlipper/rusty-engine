@@ -180,6 +180,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             foreach (Coaster ship in ships) ship.Handle(throttle, -frame.Movement.X, seconds);
         }
         long started = Stopwatch.GetTimestamp();
+        // The shoal under the keels comes and goes as they sail.
+        engine.Dynamics.BindWorldCollision(new(world, session));
         DynamicsAction[] drives = new DynamicsAction[ships.Length];
         for (int i = 0; i < ships.Length; i++) drives[i] = ships[i].Drive();
         DynamicsStepAndReadResult stepped = engine.Dynamics.StepAndRead(new(world, seconds, 1, drives, floating));
@@ -257,7 +259,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         waterAhead = 0;
         if (count == 0) return;
         world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -Gravity, 0)));
-        engine.Dynamics.BindWorldCollision(new(world, session));
         buoys = new(engine, world);
         ships = Enumerable.Range(0, count).Select(index => new Coaster(engine, world, FirstShipId + (ulong)index * Coaster.Ids, BerthOf(index, Quay))).ToArray();
         floating = [.. ships.Select(ship => ship.Body), .. buoys.Bodies];
