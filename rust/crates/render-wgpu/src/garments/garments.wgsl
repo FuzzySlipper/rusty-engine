@@ -6,7 +6,8 @@
 // The energies, the contact's load and friction curves, the initial guess
 // and the network's features are NeDO's (https://github.com/zhojyu/nedo,
 // Apache License 2.0; see `network.rs`), written here per vertex: each vertex
-// reads the triangles and hinges around it, so nothing is scattered.
+// reads the triangles and hinges around it, and only the cloth's contact
+// with itself is scattered.
 //
 // `enable f16;` and `alias h` come first, and the network's functions after,
 // from `garments.rs`.

@@ -4,7 +4,7 @@
 //! The network, its weights and the energies `garments.wgsl` differentiates
 //! are those of NeDO (Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin,
 //! Anka He Chen; <https://github.com/zhojyu/nedo>, commit 7fdfb8c), licensed
-//! under the Apache License, Version 2.0. The kernels were written for this
+//! under the Apache License, Version 2.0 (`LICENSE-nedo`). The kernels were written for this
 //! renderer; the weight file is `nedo-web-sim`'s conversion of the 2026-12-08
 //! checkpoint (<https://github.com/scottstts/NeDO-Web-Sim>, Apache 2.0) and
 //! is not in this repository.
