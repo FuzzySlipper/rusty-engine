@@ -2,8 +2,9 @@
 //! (`rusty-gpu-lane demos`, docs/demos.md). `fixtures/demos.json` gives each
 //! demo its plays: the commands that start one, and the moments whose
 //! pictures are compared. A play runs on held time, so every run shows the
-//! same steps, and each frame is a tool capture of its own: how long the
-//! update and the frame took is known for every one of them.
+//! same steps. Each frame is an output frame asked for, so how long the update
+//! and the frame took is known for every one of them, and a capture keeps each
+//! moment.
 
 use std::{
     collections::BTreeMap,
@@ -567,7 +568,29 @@ impl Host {
             .map(|_| ())
     }
 
-    fn draw(&self, settings: &LaneSettings) -> Result<Image, String> {
+    /// Draws one output frame after frame `last` and answers its sequence. The
+    /// host waits two seconds for it, which the first can outlast.
+    fn draw(&self, last: u64) -> Result<u64, String> {
+        let sequence = |answer: Value| answer["frame"]["sequence"].as_u64().unwrap_or(0);
+        let late = match self.say_json("engine.renderer.frame") {
+            Ok(answer) => return Ok(sequence(answer)),
+            Err(error) if error.contains("in time") => error,
+            Err(error) => return Err(error),
+        };
+        let started = Instant::now();
+        while started.elapsed() < ANSWER_TIMEOUT {
+            let shown = sequence(self.say_json("engine.renderer.drawing")?);
+            if shown > last {
+                return Ok(shown);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err(late)
+    }
+
+    /// A lossless picture. It reads auto exposure and the fog's and clouds'
+    /// histories, which only the output frames drawn before it move on.
+    fn capture(&self, settings: &LaneSettings) -> Result<Image, String> {
         let path = format!(
             "/__rusty/product/runtime/frames/capture?format=rgba&width={}&height={}",
             settings.width, settings.height
@@ -637,11 +660,12 @@ fn play_once(
     let mut moments = Vec::new();
     let mut frames = Vec::new();
     let mut count = 0u32;
+    let mut drawn = 0;
     let mut readout = None;
     let mut baked = 0;
     let mut cues = play.cues.iter().peekable();
     for moment in &play.moments {
-        let image = loop {
+        loop {
             let now = f64::from(count) * play.frame_ms / 1000.0;
             while let Some(cue) = cues.next_if(|cue| cue.at <= now) {
                 for line in &cue.say {
@@ -654,7 +678,7 @@ fn play_once(
             host.advance(play.frame_ms)?;
             let update_ms = milliseconds(started);
             let started = Instant::now();
-            let image = host.draw(settings)?;
+            drawn = host.draw(drawn)?;
             let draw_ms = milliseconds(started);
             if seconds > play.settle {
                 frames.push(Frame {
@@ -664,9 +688,10 @@ fn play_once(
                 });
             }
             if seconds >= moment.at {
-                break image;
+                break;
             }
-        };
+        }
+        let image = host.capture(settings)?;
         let path = directory.join(format!("{label}-{}.png", moment.name));
         image.write_png(&path)?;
         let status = host.say_json("engine.renderer")?;

@@ -52,9 +52,11 @@ some of them, and `--repeats N` sets how often each side plays, 3 by default.
 
 Every demo has plays in `fixtures/demos.json`: the commands that start one,
 cues along the way, and the moments whose pictures are compared. A play runs
-on [held time](playtest-inspection.md) from the same step, and each of its
-frames is one tool capture at 1920×1080, so both versions show the same
-moments. `report.md` first says what got slower or looks different, then gives
+on [held time](playtest-inspection.md) from the same step, so both versions
+show the same moments. It draws the frames a player would see, at 1920×1080, so
+auto exposure adapts and fog and clouds build up as they do in a window. The
+pictures compared are lossless [captures](presentation-capture.md) of the
+moments, without temporal anti-aliasing. `report.md` first says what got slower or looks different, then gives
 for every moment:
 
 - **Changed**: the share of pixels that differ. A play that does not repeat
