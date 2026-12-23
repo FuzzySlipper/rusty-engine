@@ -47,7 +47,8 @@ impl Renderer {
         let building = self.sky_light_unfinished()
             || self.probes.readout().pending
             || self.impostors.readout().pending > 0
-            || self.terrain_horizon.unfinished()
+            // A frame without a world view draws none of the maps.
+            || (self.horizon_followed && self.terrain_horizon.unfinished())
             || tracing;
         if building {
             // One more shows what the last share finished.

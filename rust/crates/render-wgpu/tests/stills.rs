@@ -360,10 +360,24 @@ fn a_watched_output_settles_to_a_held_change(
     added: &[RenderDiff],
     change: &[RenderDiff],
 ) {
+    a_watched_output_settles_to_the_last_held_change(settings, added, &[change]);
+}
+
+/// The same of the last of `changes`, one frame drawn after each before it.
+fn a_watched_output_settles_to_the_last_held_change(
+    settings: RendererSettingsDescriptor,
+    added: &[RenderDiff],
+    changes: &[&[RenderDiff]],
+) {
     let mut stage = Stage::new(settings, added.to_vec());
     stage.held = true;
     stage.settled();
-    stage.change(change.to_vec());
+    for (index, change) in changes.iter().enumerate() {
+        if index > 0 {
+            stage.output();
+        }
+        stage.change(change.to_vec());
+    }
     let (frames, last) = stage.streamed();
     let off = mean_difference(&stage.settled(), &last);
     assert!(off < 0.3, "{off:.2} levels off after {frames} frames");
@@ -417,6 +431,12 @@ fn a_watched_output_shows_what_a_held_light_drifted_to() {
     assert_eq!(bakes(&stage), before + 1);
 }
 
+const LONG_SHADOWS: RendererSettingsDescriptor = RendererSettingsDescriptor {
+    shadows: true,
+    heightfield_shadows: true,
+    ..RendererSettingsDescriptor::DEFAULT
+};
+
 /// Hills in place of the scene's ground and wall, and a sun behind a ridge
 /// across the way ahead whose shadow ends behind the camera.
 fn hills() -> Vec<RenderDiff> {
@@ -458,11 +478,31 @@ fn low_sun(rise: f32) -> RenderDiff {
 /// a frame. Here the shadow's end comes out ahead of the camera.
 #[test]
 fn long_shadows_settle_to_a_sun_that_turned() {
-    let settings = RendererSettingsDescriptor {
-        shadows: true,
-        heightfield_shadows: true,
-        ..RendererSettingsDescriptor::DEFAULT
-    };
-    captures_alone_show_what_frames_settle_to(settings, &hills(), &[low_sun(0.115)]);
-    a_watched_output_settles_to_a_held_change(settings, &hills(), &[low_sun(0.115)]);
+    captures_alone_show_what_frames_settle_to(LONG_SHADOWS, &hills(), &[low_sun(0.115)]);
+    a_watched_output_settles_to_a_held_change(LONG_SHADOWS, &hills(), &[low_sun(0.115)]);
+}
+
+/// A change that comes while the maps are drawn again is not lost when they
+/// are done: here the sun turns on.
+#[test]
+fn long_shadows_settle_to_a_sun_that_turned_on_as_they_were_drawn() {
+    a_watched_output_settles_to_the_last_held_change(
+        LONG_SHADOWS,
+        &hills(),
+        &[&[low_sun(0.101)], &[low_sun(0.115)]],
+    );
+}
+
+/// The same of a crest that melts into the coarser ring as the focus goes.
+#[test]
+fn long_shadows_settle_to_a_crest_that_melted_on_as_they_were_drawn() {
+    let crest = |_: f64, z: f64| (65.0 * (1.0 - ((z + 592.0) / 8.0).abs()).max(0.0)) as f32;
+    let mut terrain = Terrain::rings(crest, 32, &[(2.0, 200.0), (8.0, 1000.0), (32.0, 4000.0)]);
+    let mut scene = hills();
+    // All but its ground.
+    scene.truncate(4);
+    scene.extend(terrain.settle([0.0, -50.0]));
+    let melted = terrain.settle([0.0, -40.0]);
+    let further = terrain.settle([0.0, -20.0]);
+    a_watched_output_settles_to_the_last_held_change(LONG_SHADOWS, &scene, &[&melted, &further]);
 }

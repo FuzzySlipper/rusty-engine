@@ -276,6 +276,10 @@ pub(crate) struct TerrainHorizon {
     drawn: Option<Key>,
     /// The next drawing brings every map up to date, not one.
     at_once: bool,
+    /// The last frame drew a map, so the next has to look whether they are as
+    /// it wants them: the sun may have turned on, or the ground morphed,
+    /// since the drawing began.
+    unchecked: bool,
     maps_drawn: u64,
     /// The ground, and the parts' revision it was gathered at.
     ground: Option<(u64, Arc<Ground>)>,
@@ -313,14 +317,16 @@ impl TerrainHorizon {
         self.drawn = None;
         self.ground = None;
         self.refusal = None;
+        self.unchecked = false;
         if let Some(timer) = &mut self.timer {
             timer.restart();
         }
     }
 
-    /// Whether a drawing is under way that further frames end.
+    /// Whether further frames may draw more of the maps: until one that finds
+    /// nothing to draw.
     pub fn unfinished(&self) -> bool {
-        self.cycle.is_some()
+        self.unchecked
     }
 
     /// Have the next frame bring every map up to date.
@@ -353,6 +359,7 @@ impl TerrainHorizon {
         }
         self.extent = ground.extent(eye);
         let at_once = std::mem::take(&mut self.at_once);
+        self.unchecked = false;
         if ground.pages.is_empty() {
             self.cycle = None;
             self.drawn = None;
@@ -384,6 +391,7 @@ impl TerrainHorizon {
             self.begin(gpu, module, wanted);
         }
         self.advance(gpu, pages, shadows, first, useless || at_once);
+        self.unchecked = true;
         self.drawn.as_ref().map_or(0, |drawn| drawn.count)
     }
 
