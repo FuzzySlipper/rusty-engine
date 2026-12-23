@@ -11,7 +11,7 @@ rusty demo coastline
 ```
 
 Click the view first: it takes the mouse, and with it the keys. J then makes
-the whole trip by itself, the same way each time, in one shot of some five
+the whole trip by itself, by the same route each time, in one shot of some five
 minutes. By hand:
 
 | Where | Key | Does |
@@ -53,8 +53,11 @@ Live-debug commands:
   weather, the sea at the eye, and how long the last 512 Dynamics steps took.
 - `coastline.journey`, `coastline.restart`.
 - `coastline.feature <name> true|false` switches one feature: Sea, Ground,
-  Trees, Ship, Tower, Flags, Rain, Clouds, Mist, Shadows, Reflections or
-  Occlusion.
+  Trees, Ship, Tower, Flags, Rain, Clouds, Mist, Shadows, Reflections,
+  Occlusion or Rays. Rays bring direct light in place of shadow maps. They
+  need `RustyEngineProductRayTracedDirectLight=enabled` in the environment
+  when the game is staged, and a GPU that
+  [can trace them](../../docs/lighting.md#ray-traced-direct-light).
 - `coastline.stand <x> <z> <bearing>`, `coastline.walk <x> <z>`,
   `coastline.fell <x> <z> <radius> <bearing>`, `coastline.anchor`.
 - `coastline.look <x> <y> <z> <atX> <atY> <atZ>` holds the camera, and

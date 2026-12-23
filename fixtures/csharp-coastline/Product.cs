@@ -11,7 +11,7 @@ using Rusty.Engine.Input;
 namespace CsharpCoastline;
 
 /// <summary>What can be switched off to see and to time the rest without it.</summary>
-public enum Feature { Sea, Ground, Trees, Ship, Tower, Flags, Rain, Clouds, Mist, Shadows, Reflections, Occlusion }
+public enum Feature { Sea, Ground, Trees, Ship, Tower, Flags, Rain, Clouds, Mist, Shadows, Reflections, Occlusion, Rays }
 
 /// <summary>
 /// A coast to come home to: a ship runs into a cove before a storm, and whoever is aboard goes ashore, up
@@ -79,6 +79,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         {
             Antialiasing = Antialiasing.Temporal, VolumetricFog = VolumetricFogQuality.Low, VolumetricClouds = VolumetricCloudsQuality.Low, ScreenReflections = ScreenReflectionsQuality.Low,
         });
+        if (!engine.RendererSettings.Read().Requested.RayTracedDirectLight) off.Add(Feature.Rays);
         Weather = new(engine, Journey.StartDay, Journey.StartStorm, Journey.StormWind);
         shipLook = new(engine.Graphics, engine.Graphics.OpenResource(new("planks.png", TextureFilter.Linear, TextureWrap.Repeat)).Handle);
         dye = Banner.Dye(engine.Graphics);
@@ -403,7 +404,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private static readonly JsonSerializerOptions Plain = new() { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
 
-    [DebugCommand("coastline.feature", Description = "Switches a feature on (true) or off (false): Sea, Ground, Trees, Ship, Tower, Flags, Rain, Clouds, Mist, Shadows, Reflections or Occlusion.")]
+    [DebugCommand("coastline.feature", Description = "Switches a feature on (true) or off (false): Sea, Ground, Trees, Ship, Tower, Flags, Rain, Clouds, Mist, Shadows, Reflections, Occlusion or Rays.")]
     public string Switch(Feature feature, bool on)
     {
         if (on) off.Remove(feature);
@@ -429,6 +430,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             case Feature.Shadows: Weather.Shadows = on; break;
             case Feature.Reflections: engine.RendererSettings.Set(settings with { ScreenReflections = on ? ScreenReflectionsQuality.Low : ScreenReflectionsQuality.Off }); break;
             case Feature.Occlusion: engine.RendererSettings.Set(settings with { AmbientOcclusion = on ? AmbientOcclusionMode.ScreenSpace : AmbientOcclusionMode.Disabled }); break;
+            case Feature.Rays: engine.RendererSettings.Set(settings with { RayTracedDirectLight = on }); break;
         }
         return $"off: {string.Join(", ", off)}";
     }
