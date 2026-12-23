@@ -34,5 +34,8 @@ fn cs_foam(@builtin(global_invocation_id) id: vec3<u32>) {
     // How much the band squeezes the surface here: 1 folds it.
     let squeeze = -(slopes.z + slopes.w);
     let before = textureLoad(previous, id.xy, id.z, 0);
-    textureStore(next, id.xy, id.z, vec4<f32>(max(squeeze, before.x - sinks.z), max(squeeze, before.y - sinks.w), 0.0, 0.0));
+    let kept = max(vec2<f32>(squeeze), before.xy - sinks.zw);
+    // Their squares, whose mips say how the squeeze varies over what they
+    // average.
+    textureStore(next, id.xy, id.z, vec4<f32>(kept, kept * kept));
 }

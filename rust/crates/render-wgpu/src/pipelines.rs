@@ -163,6 +163,9 @@ pub(crate) struct Layouts {
     /// (`RAY_SHADOWS`, `ray_scene.rs`); none on a device without ray
     /// queries.
     pub ray: Option<wgpu::BindGroupLayout>,
+    /// Group 2 of what draws as water: the opaque scene's copies
+    /// (`water.rs`).
+    pub water_scene: wgpu::BindGroupLayout,
     /// Group 2 of a reflecting opaque material's pipelines
     /// (`SCREEN_REFLECTION`, `water.rs`): the view's occlusion and the
     /// opaque scene's copies; none on a device that cannot bind them.
@@ -867,6 +870,7 @@ impl Layouts {
             },
             volumes,
             ray,
+            water_scene: water_depth,
             reflect,
             sky_pipeline,
             cloud_march,

@@ -8553,6 +8553,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "svc-ocean",
 ]
 
 [[package]]
@@ -8655,6 +8656,7 @@ dependencies = [
  "surfman",
  "svc-heightfield",
  "svc-mesh",
+ "svc-ocean",
  "svc-volume",
  "url",
  "uuid 1.28.0",
@@ -11567,6 +11569,7 @@ dependencies = [
 name = "svc-ocean"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "svc-rng",
 ]
 

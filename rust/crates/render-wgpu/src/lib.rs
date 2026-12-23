@@ -146,6 +146,7 @@ pub use effects::PartsRigGridReadout;
 pub use frame::FrameStats;
 pub use impostor::ImpostorReadout;
 pub use occlusion::OcclusionReadout;
+pub use ocean::OceanReadout;
 pub use prepare::PreparationReadout;
 pub use ray_gi::RayGiReadout;
 pub use ray_scene::{ProbeHit, ProbeRay, RaySceneReadout};
@@ -265,6 +266,9 @@ pub struct GpuReadout {
     /// How wet the scene's surfaces are, and how frozen their puddles
     /// (`lighting.wgsl` `wet_under`).
     pub wetness: Option<render_model::WetnessDescriptor>,
+    /// The sea drawn, and what it keeps on the GPU (`ocean.rs`); none
+    /// without one.
+    pub ocean: Option<ocean::OceanReadout>,
     /// The snow lying on the scene's surfaces (`lighting.wgsl` `snowed`).
     pub snow: Option<render_model::SnowDescriptor>,
     /// The projected decals (`decals.rs`).
@@ -578,6 +582,10 @@ pub struct Renderer {
     splats: splats::Splats,
     /// Rain or snow around the camera (`precipitation.rs`).
     precipitation: precipitation::Precipitation,
+    /// The sea (`ocean.rs`), made when a scene first has one.
+    ocean: Option<ocean::Ocean>,
+    /// Why the device draws none, once a scene had one.
+    ocean_refused: Option<String>,
     /// Projected decals over the opaque world (`decals.rs`).
     decals: decals::Decals,
     /// The volumetric fog over each world view (`volumetric_fog.rs`).
@@ -927,6 +935,8 @@ impl Renderer {
             effects,
             splats,
             precipitation,
+            ocean: None,
+            ocean_refused: None,
             decals,
             volumetric_fog,
             image_effect: image_effect::ImageEffect::new(gpu),
@@ -1576,6 +1586,7 @@ impl Renderer {
                     self.splats.occlusion_timing(),
                     self.skinning.timing(),
                 ])
+                .chain(self.ocean.iter().flat_map(ocean::Ocean::timings))
                 .chain(
                     self.ray_scene
                         .as_ref()
@@ -1609,6 +1620,13 @@ impl Renderer {
             volumetric_fog: self.volumetric_fog.readout(),
             backdrop: self.backdrop,
             wetness: self.tables.environment.wetness,
+            ocean: match &self.ocean_refused {
+                Some(refused) => Some(ocean::OceanReadout {
+                    refused: Some(refused.clone()),
+                    ..Default::default()
+                }),
+                None => self.ocean.as_ref().and_then(ocean::Ocean::readout),
+            },
             snow: self.tables.environment.snow,
             decals: self.decals.readout(),
             parts_rig_grid: self.effects.grid_readout(),

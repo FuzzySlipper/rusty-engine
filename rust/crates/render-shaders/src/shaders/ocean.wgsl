@@ -1,0 +1,262 @@
+#define_import_path rusty::ocean
+
+// The sea as a view samples it (render-wgpu `ocean.rs`): the wave bands' maps
+// (`ocean_waves.wgsl`), summed at a place on the water. What the sea is, its
+// coordinates and how a shore calms it are `svc-ocean`'s.
+//
+// Places are horizontal offsets from the camera, in metres, of water at rest
+// (`flat`): each band's row holds where the camera stands in its patch, worked
+// out in double precision, so the waves stay put however far out the ship is.
+
+#import rusty::view::frame
+
+const OCEAN_BANDS: u32 = 4u;
+const OCEAN_DRY_VOLUMES: u32 = 8u;
+
+struct OceanBand {
+    // xy: the uv of the water under the camera in the band's maps; z: patches
+    // per metre; w: texels per metre.
+    place: vec4<f32>,
+    // xy: what takes that uv to the foam's, which drifts; z: the wavenumber
+    // the shore calms the band by; w: what is left of it in full shelter.
+    foam: vec4<f32>,
+};
+
+// A space the sea stays out of (render-model `OceanDryVolumeDescriptor`).
+struct OceanDryVolume {
+    // Rows taking an offset from the camera to the volume's own box: -1 to 1
+    // along each axis.
+    x: vec4<f32>,
+    y: vec4<f32>,
+    z: vec4<f32>,
+    // The share of its width left at -z and +z, and at its floor.
+    shape: vec4<f32>,
+};
+
+struct Ocean {
+    // The mean surface's height from the camera, now and (same water, in this
+    // frame's place of the anchor) at the last output frame; the open sea's
+    // depth; the foam's breaking point.
+    level: vec4<f32>,
+    // xyz: what takes this frame's scene to the last one's where the sea's
+    // anchor moved between them (a world-origin rebase); w: dry volumes.
+    moved: vec4<f32>,
+    // xy: the camera's place in the coast's samples; z: samples per metre (0:
+    // no coast); w: the bed's height from the camera at bed 0.
+    coast: vec4<f32>,
+    // xy: the coast's samples each way; z: slope variance of what is too
+    // fine to draw at all, both axes; w: the finest grid's spacing.
+    detail: vec4<f32>,
+    // rgb: the light deep water sends back; w: the foam's colour's red.
+    water: vec4<f32>,
+    // rgb: absorption per metre; w: the foam's green.
+    absorption: vec4<f32>,
+    // rgb: the light through a crest; w: the foam's blue.
+    crest: vec4<f32>,
+    // xy: the camera from the grid's origin; z: the wash's run in turns;
+    // w: the waves' standard height deviation.
+    eye: vec4<f32>,
+    // The ripples shorter than any band's waves, which are the shortest
+    // band's pattern again, smaller and turned: x their slopes' size.
+    ripples: vec4<f32>,
+    // Where each of their layers has drifted, in its own repeats and turn.
+    ripple_drift: vec4<f32>,
+    bands: array<OceanBand, OCEAN_BANDS>,
+    dry: array<OceanDryVolume, OCEAN_DRY_VOLUMES>,
+};
+
+@group(1) @binding(0) var<uniform> ocean: Ocean;
+@group(1) @binding(1) var ocean_displacement: texture_2d_array<f32>;
+@group(1) @binding(2) var ocean_previous: texture_2d_array<f32>;
+@group(1) @binding(3) var ocean_gradient: texture_2d_array<f32>;
+@group(1) @binding(4) var ocean_moments: texture_2d_array<f32>;
+@group(1) @binding(5) var ocean_foam: texture_2d_array<f32>;
+// Trilinear and repeating, and the same with anisotropy.
+@group(1) @binding(6) var ocean_sampler: sampler;
+@group(1) @binding(7) var ocean_sharp_sampler: sampler;
+// The coast's samples: bed height, shelter, the sea's share of the water, and
+// the mean level at which the sea gets there.
+@group(1) @binding(8) var ocean_coast: texture_2d<f32>;
+// Foam's lace (`ocean_pattern.wgsl`): its rank from 0 to 1, evenly spread.
+@group(1) @binding(9) var ocean_pattern: texture_2d<f32>;
+
+// What the shore does to the sea at a place.
+struct OceanShore {
+    // What is left of each band's waves.
+    calm: vec4<f32>,
+    // Still water over the bed there, metres: 0 on dry ground.
+    depth: f32,
+    // The share of the place that is the sea's, not another water's.
+    sea: f32,
+};
+
+// `svc_ocean::Coast::calm` at `flat`.
+fn ocean_shore(flat: vec2<f32>) -> OceanShore {
+    var shore: OceanShore;
+    shore.calm = vec4<f32>(1.0);
+    shore.depth = ocean.level.z;
+    shore.sea = 1.0;
+    if ocean.coast.z <= 0.0 {
+        return shore;
+    }
+    let at = ocean.coast.xy + flat * ocean.coast.z;
+    let last = ocean.detail.xy - 1.0;
+    let inside = clamp(at, vec2<f32>(0.0), last);
+    let out = abs(at - inside);
+    let mapped = max(1.0 - out.x, 0.0) * max(1.0 - out.y, 0.0);
+    if mapped <= 0.0 {
+        return shore;
+    }
+    let low = min(floor(inside), max(last - 1.0, vec2<f32>(0.0)));
+    let t = inside - low;
+    let a = vec2<i32>(low);
+    let b = min(a + 1, vec2<i32>(last));
+    let here = mix(
+        mix(textureLoad(ocean_coast, a, 0), textureLoad(ocean_coast, vec2<i32>(b.x, a.y), 0), t.x),
+        mix(textureLoad(ocean_coast, vec2<i32>(a.x, b.y), 0), textureLoad(ocean_coast, b, 0), t.x),
+        t.y,
+    );
+    let open = ocean.level.z;
+    shore.depth = mix(open, max(ocean.level.x - ocean.coast.w - here.x, 0.0), mapped);
+    // A hollow the sea has not reached over its lowest pass has no sea
+    // (`Shore::sea`, `svc-ocean`).
+    let reached = ocean.level.x - ocean.coast.w >= here.w || here.w - here.x < 0.001;
+    shore.sea = mix(1.0, select(0.0, here.z, reached), mapped);
+    let shelter = clamp(here.y, 0.0, 1.0) * mapped;
+    for (var band = 0u; band < OCEAN_BANDS; band++) {
+        let k = ocean.bands[band].foam.z;
+        let shoal = min(tanh(min(k * shore.depth, 20.0)) / tanh(min(k * open, 20.0)), 1.0);
+        shore.calm[band] = shoal * (1.0 - shelter * (1.0 - ocean.bands[band].foam.w)) * shore.sea;
+    }
+    return shore;
+}
+
+// The uv of `flat` in `band`'s maps.
+fn ocean_uv(band: u32, flat: vec2<f32>) -> vec2<f32> {
+    let place = ocean.bands[band].place;
+    return place.xy + flat * place.z;
+}
+
+// The map level whose texels are `cell` metres apart.
+fn ocean_level(band: u32, cell: f32) -> f32 {
+    return max(log2(cell * ocean.bands[band].place.w), 0.0);
+}
+
+// Where the water that rests at `flat` is now, from its place at rest, as a
+// mesh `cell` metres apart can show it.
+fn ocean_displaced(flat: vec2<f32>, calm: vec4<f32>, cell: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    for (var band = 0u; band < OCEAN_BANDS; band++) {
+        sum += calm[band] * textureSampleLevel(ocean_displacement, ocean_sampler, ocean_uv(band, flat), band,
+            ocean_level(band, cell)).xyz;
+    }
+    return sum;
+}
+
+// The same at the last output frame.
+fn ocean_displaced_before(flat: vec2<f32>, calm: vec4<f32>, cell: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    for (var band = 0u; band < OCEAN_BANDS; band++) {
+        sum += calm[band] * textureSampleLevel(ocean_previous, ocean_sampler, ocean_uv(band, flat), band,
+            ocean_level(band, cell)).xyz;
+    }
+    return sum;
+}
+
+// The water surface over `offset`, a place from the camera: xy the water at
+// rest that is there now, z its height from the camera.
+fn ocean_over(offset: vec2<f32>) -> vec3<f32> {
+    let calm = ocean_shore(offset).calm;
+    var flat = offset;
+    var moved = vec3<f32>(0.0);
+    for (var step = 0u; step < 4u; step++) {
+        moved = ocean_displaced(flat, calm, 0.0);
+        flat = offset - moved.xz;
+    }
+    return vec3<f32>(flat, ocean.level.x + moved.y);
+}
+
+// `offset` from the camera in dry volume `index`'s own box.
+fn ocean_dry_place(index: u32, offset: vec3<f32>) -> vec3<f32> {
+    let row = ocean.dry[index];
+    let at = vec4<f32>(offset, 1.0);
+    return vec3<f32>(dot(row.x, at), dot(row.y, at), dot(row.z, at));
+}
+
+// The share of the volume's width it has at height `y` and length `z`.
+fn ocean_dry_width(index: u32, y: f32, z: f32) -> f32 {
+    let shape = ocean.dry[index].shape;
+    let end = select(shape.x, shape.y, z > 0.0);
+    return (1.0 - (1.0 - end) * z * z) * mix(shape.z, 1.0, 0.5 * y + 0.5);
+}
+
+// Whether `offset` from the camera is in a space the sea stays out of.
+fn ocean_dry(offset: vec3<f32>) -> bool {
+    for (var index = 0u; index < u32(ocean.moved.w); index++) {
+        let at = ocean_dry_place(index, offset);
+        if all(abs(at) <= vec3<f32>(1.0)) && abs(at.x) <= ocean_dry_width(index, at.y, at.z) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// How far along `ray` from the camera the dry volume the camera is in ends;
+// 0 where it is in none.
+fn ocean_dry_exit(ray: vec3<f32>) -> f32 {
+    var far = 0.0;
+    for (var index = 0u; index < u32(ocean.moved.w); index++) {
+        let eye_at = ocean_dry_place(index, vec3<f32>(0.0));
+        if any(abs(eye_at) > vec3<f32>(1.0)) || abs(eye_at.x) > ocean_dry_width(index, eye_at.y, eye_at.z) {
+            continue;
+        }
+        let along = ocean_dry_place(index, ray) - eye_at;
+        let faces = (sign(along) - eye_at) / select(along, vec3<f32>(1e-9), abs(along) < vec3<f32>(1e-9));
+        var leave = min(faces.x, min(faces.y, faces.z));
+        // The narrowing sides: the ray has left once it is outside, found
+        // by halving.
+        var low = 0.0;
+        for (var step = 0u; step < 12u; step++) {
+            let middle = 0.5 * (low + leave);
+            let at = eye_at + along * middle;
+            if abs(at.x) <= ocean_dry_width(index, at.y, at.z) {
+                low = middle;
+            } else {
+                leave = middle;
+            }
+        }
+        far = max(far, leave);
+    }
+    return far;
+}
+
+// How the light through the waves gathers and thins on what lies `depth`
+// metres under the water at rest at `flat`: 1 on average. The surface bends
+// each ray by a quarter of its slope there, so rays from one patch of it
+// spread over the patch they land on; the squeeze, times the wavenumber, is
+// how the slopes change over the surface.
+fn ocean_caustics(flat: vec2<f32>, calm: vec4<f32>, depth: f32) -> f32 {
+    if depth <= 0.0 {
+        return 1.0;
+    }
+    // Along x, along z, and across.
+    var spread = vec3<f32>(0.0);
+    for (var band = OCEAN_BANDS - 2u; band < OCEAN_BANDS; band++) {
+        // The sun's disc and the ripples blur the pattern with depth.
+        let blur = ocean_level(band, 0.04 + 0.035 * depth);
+        let uv = ocean_uv(band, flat);
+        let squeeze = vec3<f32>(
+            textureSampleLevel(ocean_gradient, ocean_sampler, uv, band, blur).zw,
+            textureSampleLevel(ocean_moments, ocean_sampler, uv, band, blur).z,
+        );
+        spread += calm[band] * squeeze * min(0.25 * depth * ocean.bands[band].foam.z, 6.0);
+    }
+    let landed = abs((1.0 + spread.x) * (1.0 + spread.y) - spread.z * spread.z);
+    return mix(1.0, 0.86 * min(1.0 / max(landed, 0.18), 4.0), 1.0 - exp(-2.0 * depth));
+}
+
+// The light deep water shows an eye in it looking along `direction`, under
+// daylight of `light`: more toward the surface, where it comes from.
+fn ocean_depths(light: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
+    return (ocean.water.rgb + 0.35 * ocean.crest.rgb) * light / (1.0 - min(direction.y, 0.95));
+}

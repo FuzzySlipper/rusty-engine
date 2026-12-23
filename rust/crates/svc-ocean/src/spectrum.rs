@@ -30,7 +30,7 @@ const SWELL_SHARPNESS: f64 = 7.0;
 
 /// What a product sets, and may change over time. The defaults are a calm
 /// sea at the anchor's height.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SeaConditions {
     /// The mean surface's height above the sea's anchor, metres.
     pub level: f64,

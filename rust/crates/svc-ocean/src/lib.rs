@@ -165,7 +165,7 @@ pub const SHARED_REACH: usize = 42;
 pub const PERIOD: f64 = 16_384.0;
 
 /// A sea's identity: what stays the same while its conditions change.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sea {
     /// Chooses the random part of every wave.
     pub seed: u64,

@@ -98,6 +98,62 @@ pub(crate) struct Waves {
     pub last_steps: u32,
 }
 
+/// How far the surface strays from level, where a change of conditions
+/// starts and where it goes.
+#[derive(Default)]
+pub(crate) struct Spread {
+    /// The mean square height, m², the mean square slope over both axes,
+    /// and the shortest band's part of it.
+    ends: [[f64; 3]; 2],
+    /// Their waves: what a change starts from, when there is one, and what
+    /// it goes to.
+    pub tables: Option<(Option<SeaTable>, SeaTable)>,
+}
+
+impl Spread {
+    /// The standard deviation of the height, metres, `blend` of the way.
+    pub fn deviation(&self, blend: f64) -> f64 {
+        self.at(0, blend).sqrt()
+    }
+
+    /// The mean square slope there.
+    pub fn slopes(&self, blend: f64) -> f64 {
+        self.at(1, blend)
+    }
+
+    /// The shortest band's part of it.
+    pub fn shortest_slopes(&self, blend: f64) -> f64 {
+        self.at(2, blend)
+    }
+
+    fn at(&self, field: usize, blend: f64) -> f64 {
+        let [from, to] = self.ends;
+        from[field] + (to[field] - from[field]) * blend
+    }
+}
+
+/// The mean square slope of each band's waves, both axes together.
+fn slope_variances(table: &SeaTable, size: u32) -> [f64; BANDS] {
+    let whole = |at: usize| {
+        let at = at as i32;
+        if at > size as i32 / 2 {
+            at - size as i32
+        } else {
+            at
+        }
+    };
+    let side = size as usize;
+    std::array::from_fn(|band| {
+        let mut sum = 0.0;
+        for (at, wave) in table.bands[band].waves.iter().enumerate() {
+            let [kx, kz] = svc_ocean::wavenumber(band, whole(at % side), whole(at / side));
+            let square = f64::from(wave[0]).powi(2) + f64::from(wave[1]).powi(2);
+            sum += 0.5 * square * (kx * kx + kz * kz);
+        }
+        sum
+    })
+}
+
 /// The maps a view samples.
 pub(crate) struct Surface<'a> {
     pub displacement: &'a wgpu::TextureView,
@@ -167,10 +223,7 @@ impl Waves {
                     buffer(3, storage(false), false),
                 ],
             ),
-            layout(
-                "render-wgpu ocean columns",
-                &[write(0), write(1), write(2)],
-            ),
+            layout("render-wgpu ocean columns", &[write(0), write(1), write(2)]),
             layout(
                 "render-wgpu ocean foam",
                 &[
@@ -265,12 +318,19 @@ impl Waves {
     /// Evaluate `sea` from now on, with transforms of side `size` (64, 128
     /// or 256). Maps of the same size are kept, and the foam on them: a sea
     /// that rises carries its foam along.
-    pub fn set_sea(&mut self, gpu: &Gpu, sea: &SeaState, size: u32) {
+    pub fn set_sea(&mut self, gpu: &Gpu, sea: &SeaState, size: u32) -> Spread {
         let (from, to) = SeaTable::of_state(sea, size as usize);
         let turns: Vec<u32> = (0..BANDS)
             .flat_map(|band| band_turns(sea.sea, band, size as usize))
             .collect();
         self.set_tables(gpu, sea, size, from.as_ref().unwrap_or(&to), &to, &turns);
+        Spread {
+            ends: [from.as_ref().unwrap_or(&to), &to].map(|table| {
+                let slopes = slope_variances(table, size);
+                [table.variance(), slopes.iter().sum(), slopes[BANDS - 1]]
+            }),
+            tables: Some((from, to)),
+        }
     }
 
     /// `sea` with the waves of `from`, `to` and `turns`.
@@ -531,10 +591,16 @@ impl Waves {
         let stride = STEP_STRIDE as usize / 4;
         let mut waves = vec![0u32; stride * steps];
         let mut foams = vec![0f32; stride * steps];
-        // The foam rides on; run through again, it ends where it is.
+        // The foam rides on; run through again, it lies where today's drift
+        // since time 0 has taken it, as in every renderer of a steady wind.
+        let base: [f64; 2] = if follows {
+            self.drifted
+        } else {
+            memory.drift.map(|speed| f64::from(speed) * time)
+        };
         let ahead = if follows { seconds } else { 0.0 };
         let moved = |by: f64| -> [f64; 2] {
-            std::array::from_fn(|axis| self.drifted[axis] + f64::from(memory.drift[axis]) * by)
+            std::array::from_fn(|axis| base[axis] + f64::from(memory.drift[axis]) * by)
         };
         for step in 0..steps {
             let at = stride * step;
@@ -651,6 +717,11 @@ impl Waves {
         self.maps.as_ref().map_or(0, |maps| maps.bytes)
     }
 
+    /// The maps' side, texels.
+    pub fn size(&self) -> u32 {
+        self.maps.as_ref().map_or(0, |maps| maps.size)
+    }
+
     pub fn timing(&self) -> GpuPassTiming {
         self.timer
             .as_ref()
@@ -750,7 +821,12 @@ mod tests {
 
     /// What the maps hold at the texel of `band` nearest `q`, and the place
     /// in the sea that texel is.
-    fn texel(maps: &[Vec<[f32; 4]>; 2], size: u32, band: usize, q: [f64; 2]) -> ([f64; 2], [f64; 8]) {
+    fn texel(
+        maps: &[Vec<[f32; 4]>; 2],
+        size: u32,
+        band: usize,
+        q: [f64; 2],
+    ) -> ([f64; 2], [f64; 8]) {
         let step = PATCH[band] / f64::from(size);
         let [i, j] = wrap(band, q).map(|v| (v / step).round() as usize % size as usize);
         let index = (band * size as usize + j) * size as usize + i;
@@ -887,7 +963,10 @@ mod tests {
         let moments = read(&gpu, surface.moments, level);
         for (texels, mean) in texels.chunks(128 * 128).zip(&moments) {
             let square = |field: usize| {
-                texels.iter().map(|t| f64::from(t[field]).powi(2)).sum::<f64>()
+                texels
+                    .iter()
+                    .map(|t| f64::from(t[field]).powi(2))
+                    .sum::<f64>()
                     / texels.len() as f64
             };
             for (field, mean) in mean[..2].iter().enumerate() {
@@ -935,7 +1014,13 @@ mod tests {
         evaluate(&mut jumped, &gpu, end, &STILL, false);
 
         let kept = foam(&running);
-        assert_eq!(kept, foam(&read_too), "readings age no foam");
+        // Their squares are taken before the maps round, once more for the
+        // reading that ends the other.
+        let squeezes = |foam: &[[f32; 4]]| foam.iter().map(|t| [t[0], t[1]]).collect::<Vec<_>>();
+        assert!(
+            squeezes(&kept) == squeezes(&foam(&read_too)),
+            "readings age no foam"
+        );
         // The slow memory, summed over the bands' largest texels.
         for (name, other) in [("joined", foam(&joined)), ("jumped", foam(&jumped))] {
             for band in 0..BANDS {
@@ -969,11 +1054,19 @@ mod tests {
             seconds: 1.0,
         };
         for step in 0..60 {
-            evaluate(&mut waves, &gpu, 10.0 + f64::from(step) * 0.05, &memory, false);
+            evaluate(
+                &mut waves,
+                &gpu,
+                10.0 + f64::from(step) * 0.05,
+                &memory,
+                false,
+            );
         }
         let drifted = waves.surface().expect("a sea").drifted;
-        assert!((drifted[0] - 0.6 * 59.0 * 0.05).abs() < 1e-6, "{drifted:?}");
-        assert!((drifted[1] + 0.2 * 59.0 * 0.05).abs() < 1e-6, "{drifted:?}");
+        // By the clock, so whoever joins finds it there.
+        let end = 10.0 + 59.0 * 0.05;
+        assert!((drifted[0] - 0.6 * end).abs() < 1e-6, "{drifted:?}");
+        assert!((drifted[1] + 0.2 * end).abs() < 1e-6, "{drifted:?}");
     }
 
     /// The shader's orbits widen as `svc-ocean` says they do in shallow

@@ -59,6 +59,11 @@ struct ViewPlan<'a> {
     /// `water_color` of the opaque colour.
     water: bool,
     water_color: bool,
+    /// The scene has a sea (`ocean.rs`).
+    ocean: bool,
+    /// The view's eye is in the sea, whose light and haze stand in for the
+    /// air's.
+    wet: bool,
     splats: Vec<SplatInstance>,
     /// The blended draws and the splat runs among them; `splats_read` says
     /// of each run whether anything after it reads its depth and motion.
@@ -79,7 +84,11 @@ impl ViewPlan<'_> {
     /// Something draws or reads between the opaque draws and the blended
     /// ones, which then take a pass each.
     fn split(&self) -> bool {
-        self.water || self.rays.gi || !self.blended.runs.is_empty() || self.reflecting.is_some()
+        self.water
+            || self.ocean
+            || self.rays.gi
+            || !self.blended.runs.is_empty()
+            || self.reflecting.is_some()
     }
 
     /// A stage reads the camera's row of the shadow matrices: the depth-only
@@ -231,6 +240,7 @@ impl Renderer {
         self.encode_culling(&mut encoder, view, &plan);
         self.encode_copy_occluders(&mut encoder, view, &plan);
         self.encode_selection(&mut encoder, view, &plan);
+        self.encode_ocean(&mut encoder, view, &plan);
         let shadows = match view.layer {
             ViewLayer::World => self.encode_shadows(&mut encoder, false),
             ViewLayer::Backdrop => self.encode_shadows(&mut encoder, true),
@@ -263,6 +273,7 @@ impl Renderer {
         let parts = self.encode_parts(&mut encoder, view, &plan, hdr);
         self.encode_soft_effects(&mut encoder, view, &plan, hdr);
         self.encode_precipitation(&mut encoder, view, &plan, hdr);
+        self.encode_ocean_under(&mut encoder, view, &plan, hdr);
         let fog = self.encode_volumetric_fog(&mut encoder, view, &plan);
         if let Some(gi) = self.ray_gi.as_ref().filter(|_| plan.rays.gi) {
             gi.resolve(&mut encoder);
@@ -492,6 +503,21 @@ impl Renderer {
         let blended = self.blended_order(blended_batches, &effects, eye, &splats);
         let reflecting = self.reflecting_batches(view.layer, hdr_format, blend_start);
         self.splats.refused_instances(blended.refused);
+        let ocean = match self.ocean.as_mut().filter(|ocean| world && ocean.active()) {
+            Some(ocean) => {
+                ocean.prepare_target(&self.gpu, &mut self.layouts.shaders, hdr_format);
+                true
+            }
+            None => false,
+        };
+        let wet = ocean
+            && self.ocean.as_ref().is_some_and(|sea| {
+                sea.wets(
+                    eye,
+                    sea.time(self.presentation_time),
+                    &self.ocean_dry_volumes(),
+                )
+            });
 
         let precipitation = self
             .tables
@@ -543,6 +569,8 @@ impl Renderer {
             // The opaque colour too where a water reads it or the view
             // reflects in its water.
             water_color: water && (reads_scene || self.screen_reflection_march().is_some()),
+            ocean,
+            wet,
             splats,
             blended,
             splats_read,
@@ -794,13 +822,17 @@ impl Renderer {
 
     /// The uniforms the view's stages share.
     fn write_view(&mut self, view: &ViewPass<'_>, plan: &ViewPlan<'_>) {
-        let bytes = self.frame_uniform(
+        let mut bytes = self.frame_uniform(
             &view.drawn_camera(),
             plan.lights,
             view.target.samples,
             view.viewport.height,
             view.backdrop,
         );
+        if plan.wet {
+            // No distance fog in the water.
+            bytes[4 * (frame_float::MODES + 1)..][..4].fill(0);
+        }
         // The cluster fields follow once the view's clusters are encoded.
         self.gpu.queue.write_buffer(&self.frame_buffer, 0, &bytes);
         if let Some(motion) = &view.motion {
@@ -1163,6 +1195,7 @@ impl Renderer {
             }
             drawn += self.encode_reflecting(encoder, view, plan, hdr);
             self.encode_ray_light(encoder, plan, hdr);
+            self.encode_ocean_surface(encoder, view, plan, hdr);
             if plan.water {
                 self.water.capture(
                     &self.gpu,
@@ -1647,6 +1680,100 @@ impl Renderer {
         self.finish.resolve_precipitation(encoder);
     }
 
+    /// The sea's waves at the presentation time, and what the view's passes
+    /// over it read.
+    fn encode_ocean(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        let dry = self.ocean_dry_volumes();
+        let Some(ocean) = self.ocean.as_mut().filter(|_| plan.ocean) else {
+            return;
+        };
+        let projection = view.camera.projection;
+        let time = ocean.time(self.presentation_time);
+        ocean.encode_view(
+            &self.gpu,
+            encoder,
+            &crate::ocean::SeaView {
+                eye: view.camera.eye,
+                clip: view.camera.view_proj,
+                near: (projection.w_axis.z / projection.z_axis.z).abs(),
+                time,
+                reading: self.reading,
+                dry: &dry,
+            },
+        );
+    }
+
+    /// The sea's surface over a copy of the opaque scene, with depth, so
+    /// what blends after it lies over or under it.
+    fn encode_ocean_surface(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) {
+        let Some(ocean) = self.ocean.as_mut().filter(|_| plan.ocean) else {
+            return;
+        };
+        self.water
+            .capture(&self.gpu, encoder, &view.target, Some(&hdr.color));
+        let mut pass = later_pass(
+            encoder,
+            "render-wgpu ocean surface",
+            view,
+            plan,
+            hdr,
+            Some(view.target.depth),
+            ocean.surface_writes(),
+        );
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(2, self.water.bind_group(), &[]);
+        if let Some(ray_shadows) = &plan.rays.shadows {
+            pass.set_bind_group(4, ray_shadows, &[]);
+        }
+        ocean.draw_surface(&mut pass, plan.hdr_format);
+        drop(pass);
+        ocean.resolve_surface(encoder);
+    }
+
+    /// The water between the eye and what it sees, where the eye may be in
+    /// it.
+    fn encode_ocean_under(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) {
+        let Some(ocean) = self
+            .ocean
+            .as_ref()
+            .filter(|ocean| plan.ocean && ocean.below())
+        else {
+            return;
+        };
+        let mut pass = later_pass(
+            encoder,
+            "render-wgpu ocean under",
+            view,
+            plan,
+            hdr,
+            None,
+            ocean.under_writes(),
+        );
+        self.bind_scene_depth(&mut pass, view);
+        ocean.draw_under(&mut pass, plan.hdr_format);
+        drop(pass);
+        if let Some(ocean) = &mut self.ocean {
+            ocean.resolve_under(encoder);
+        }
+    }
+
     /// Bind the frame, and the view's depth as a texture.
     fn bind_scene_depth(&self, pass: &mut wgpu::RenderPass<'_>, view: &ViewPass<'_>) {
         let scene_depth = self.effects.scene_depth_bind_group(
@@ -1666,7 +1793,7 @@ impl Renderer {
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
     ) -> Option<FogLookup> {
-        if !plan.world {
+        if !plan.world || plan.wet {
             return None;
         }
         let area = view.viewport;
@@ -1813,7 +1940,10 @@ impl Renderer {
         if let Some(gi) = self.ray_gi.as_mut().filter(|_| plan.rays.gi) {
             gi.submitted();
         }
-        if plan.water || plan.reflecting.is_some() {
+        if let Some(ocean) = self.ocean.as_mut().filter(|_| plan.ocean) {
+            ocean.submitted();
+        }
+        if plan.water || plan.ocean || plan.reflecting.is_some() {
             self.water.submitted();
         }
         if plan.occlusion.is_some() {

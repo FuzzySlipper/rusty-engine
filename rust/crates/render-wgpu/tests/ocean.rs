@@ -1,0 +1,282 @@
+//! The sea as a scene shows it (`ocean.rs`): what lies in it, what stays
+//! out of it, and that every reading of one moment shows one sea. The waves
+//! themselves are held to `svc-ocean`'s in `ocean/waves.rs`.
+
+mod support;
+
+use std::sync::Arc;
+
+use render_host_contracts::RendererCompositionCamera;
+use render_model::*;
+use render_wgpu::{Renderer, RendererOptions};
+use support::*;
+use svc_ocean::{Coast, Sea, SeaConditions, SeaState};
+
+const HULL: u64 = 5;
+const DEPTH: f64 = 40.0;
+
+fn environment(op: EnvironmentOp) -> RenderDiff {
+    RenderDiff::Environment(op)
+}
+
+fn sea_at(anchor: [f64; 3], conditions: SeaConditions) -> RenderDiff {
+    environment(EnvironmentOp::SetOcean {
+        ocean: Some(OceanDescriptor {
+            sea: SeaState::new(
+                Sea {
+                    seed: 11,
+                    depth: DEPTH,
+                },
+                conditions,
+            ),
+            epoch: 0.0,
+            anchor,
+            look: OceanLook::default(),
+        }),
+    })
+}
+
+/// A sun, a pale sky and the sea.
+fn voyage(conditions: SeaConditions) -> Harness {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    harness.apply(vec![
+        environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.55, 0.65, 0.8, 1.0],
+        }),
+        environment(EnvironmentOp::SetSkyLight {
+            sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+        }),
+        directional([-0.4, -0.8, 0.3], false),
+        sea_at([0.0; 3], conditions),
+    ]);
+    harness
+}
+
+/// How far two pictures lie apart: the mean over their channels, of 255.
+fn apart(a: &[u8], b: &[u8]) -> f64 {
+    let sum: u64 = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum();
+    sum as f64 / a.len() as f64
+}
+
+fn pixel(pixels: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let at = 4 * (y * WIDTH + x) as usize;
+    [pixels[at], pixels[at + 1], pixels[at + 2]]
+}
+
+/// An open box whose floor lies 2 m under the sea, with its space kept dry.
+fn hull(harness: &mut Harness, dry: bool) {
+    let wall = |name: &str, min, max| {
+        [static_mesh(
+            &format!("mesh/{name}"),
+            box_mesh(min, max, |_| 0),
+            "material/hull",
+        )]
+    };
+    let mut ops = vec![RenderDiff::DefineMaterial {
+        material: material("material/hull", [0.7, 0.2, 0.1, 1.0], None),
+    }];
+    let walls = [
+        ("floor", [-3.0, -2.2, -3.0], [3.0, -2.0, 3.0]),
+        ("left", [-3.2, -2.2, -3.2], [-3.0, 3.0, 3.2]),
+        ("right", [3.0, -2.2, -3.2], [3.2, 3.0, 3.2]),
+        ("ahead", [-3.2, -2.2, -3.2], [3.2, 3.0, -3.0]),
+        ("astern", [-3.2, -2.2, 3.0], [3.2, 3.0, 3.2]),
+    ];
+    for (at, (name, min, max)) in walls.into_iter().enumerate() {
+        ops.extend(wall(name, min, max));
+        ops.push(instance(
+            HULL + at as u64,
+            None,
+            &format!("mesh/{name}"),
+            Transform::IDENTITY,
+        ));
+    }
+    if dry {
+        ops.push(environment(EnvironmentOp::PlaceOceanDryVolume {
+            id: 1,
+            volume: OceanDryVolumeDescriptor {
+                node: Some(RenderHandle::new(HULL)),
+                center: [0.0, 0.5, 0.0],
+                half_extents: [3.05, 2.55, 3.05],
+                ..OceanDryVolumeDescriptor::default()
+            },
+        }));
+    }
+    harness.apply(ops);
+}
+
+fn deck() -> RendererCompositionCamera {
+    camera([0.0, 5.0, 0.0], 0.0, -8.0)
+}
+
+/// From inside the hull a metre under the sea, and from above looking into
+/// it, the picture is the one without a sea; without the dry volume the
+/// water fills it.
+#[test]
+fn a_hold_under_the_sea_stays_dry() {
+    let inside = camera([0.0, -1.0, 2.0], 0.0, -10.0);
+    let above = camera([0.0, 6.0, 0.0], 0.0, -80.0);
+    let mut harness = voyage(SeaConditions::open_swell());
+    hull(&mut harness, true);
+    harness.at(20.0);
+    let dry = [&inside, &above].map(|view| harness.render(view).1);
+    harness.apply(vec![environment(EnvironmentOp::RemoveOceanDryVolume {
+        id: 1,
+    })]);
+    let flooded = [&inside, &above].map(|view| harness.render(view).1);
+    harness.apply(vec![environment(EnvironmentOp::SetOcean { ocean: None })]);
+    let without = [&inside, &above].map(|view| harness.render(view).1);
+    let middle = |pixels: &[u8]| pixel(pixels, WIDTH / 2, HEIGHT / 2);
+    for view in 0..2 {
+        let [dry, flooded, without] = [&dry, &flooded, &without].map(|set| middle(&set[view]));
+        let far = |a: [u8; 3], b: [u8; 3]| (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+        assert!(
+            far(dry, without) <= 1,
+            "view {view}: {dry:?} is {without:?}"
+        );
+        assert!(far(flooded, without) > 20, "view {view}: {flooded:?}");
+    }
+    // Wholly: nothing of the sea shows inside.
+    assert!(apart(&dry[0], &without[0]) < 0.05);
+}
+
+/// A second view of a frame and a rebased world leave the sea as it is.
+#[test]
+fn another_view_or_origin_moves_nothing() {
+    let run = |twice: bool, rebase: bool| {
+        let mut harness = voyage(SeaConditions::rough_sea());
+        let mut last = Vec::new();
+        let mut view = deck();
+        for frame in 0..12 {
+            harness.at(50.0 + f64::from(frame) / 30.0);
+            if rebase && frame == 6 {
+                // 2 km, whole in f32.
+                harness.apply(vec![sea_at(
+                    [-2048.0, 0.0, 0.0],
+                    SeaConditions::rough_sea(),
+                )]);
+                view.pose.position[0] = -2048.0;
+            }
+            last = harness.render(&view).1;
+            if twice {
+                last = harness.render(&view).1;
+            }
+        }
+        last
+    };
+    let plain = run(false, false);
+    assert_eq!(apart(&plain, &run(true, false)), 0.0, "a second view");
+    let moved = apart(&plain, &run(false, true));
+    assert!(moved < 0.4, "a rebase moved the picture by {moved}");
+}
+
+/// A renderer made mid-voyage from the retained scene shows the sea the
+/// running one does, foam included.
+#[test]
+fn a_renderer_that_joins_shows_the_current_sea() {
+    let mut harness = voyage(SeaConditions::rough_sea());
+    let mut shown = Vec::new();
+    for frame in 0..60 {
+        harness.at(300.0 + f64::from(frame) / 12.0);
+        shown = harness.render(&deck()).1;
+    }
+    let mut renderer = Renderer::new(&harness.gpu, harness.renderer.options());
+    renderer.apply(&harness.world.snapshot().frame, &harness.resources);
+    renderer.set_animation_time(harness.world.elapsed_seconds());
+    renderer.render_offscreen(&deck(), &harness.target);
+    let joined = harness.target.read_rgba(&harness.gpu);
+    let off = apart(&shown, &joined);
+    harness.at(309.0);
+    let later = apart(&shown, &harness.render(&deck()).1);
+    assert!(
+        off < 0.25 * later,
+        "the joiner's sea lies {off} off, four seconds of waves {later}"
+    );
+}
+
+/// Under the sea the view takes the water's light, not the air's fog, and
+/// the surface overhead lets the sky in.
+#[test]
+fn an_eye_in_the_sea_sees_water_and_the_sky_overhead() {
+    let mut harness = voyage(SeaConditions::sheltered_bay());
+    harness.apply(vec![environment(EnvironmentOp::SetFog {
+        fog: Some(FogDescriptor::Exponential {
+            color: [1.0, 0.0, 0.0],
+            density: 0.5,
+        }),
+    })]);
+    harness.at(5.0);
+    let across = harness.render(&camera([0.0, -6.0, 0.0], 0.0, -20.0)).1;
+    let [red, green, blue] = pixel(&across, WIDTH / 2, HEIGHT / 2);
+    assert!(
+        red < green && red < blue,
+        "water, not red fog: {red} {green} {blue}"
+    );
+    let up = harness.render(&camera([0.0, -6.0, 0.0], 0.0, 85.0)).1;
+    let sum = |[r, g, b]: [u8; 3]| u32::from(r) + u32::from(g) + u32::from(b);
+    assert!(
+        sum(pixel(&up, WIDTH / 2, HEIGHT / 2)) > sum(pixel(&across, WIDTH / 2, HEIGHT / 2)),
+        "brighter toward the surface"
+    );
+    // Above it the fog is back.
+    let above = harness.render(&camera([0.0, 4.0, 0.0], 0.0, -40.0)).1;
+    let [red, green, _] = pixel(&above, WIDTH / 2, HEIGHT / 2);
+    assert!(red > 2 * green, "fog over the sea: {red} {green}");
+}
+
+/// Where a coast gives the water to another, and in a hollow the level has
+/// not reached over its bank, the sea is not drawn.
+#[test]
+fn the_sea_gives_way_to_a_river_and_a_dry_hollow() {
+    const SIDE: usize = 121;
+    let coast = |bed: Vec<f32>| Coast::new([-60.0; 2], 1.0, [SIDE; 2], bed, vec![0.0; SIDE * SIDE]);
+    let samples = || (0..SIDE * SIDE).map(|at| (at % SIDE, at / SIDE));
+    // The sea's to the left, a river's to the right.
+    let river = Coast {
+        share: samples()
+            .map(|(i, _)| if i < SIDE / 2 { 1.0 } else { 0.0 })
+            .collect(),
+        ..coast(vec![-4.0; SIDE * SIDE])
+    };
+    // A bank a metre high round the ground to the right.
+    let ringed = |(i, j): (usize, usize)| {
+        let within =
+            |by: usize| (SIDE / 2 + by..SIDE - by).contains(&i) && (by..SIDE - by).contains(&j);
+        within(1) && !within(3)
+    };
+    let hollow = coast(
+        samples()
+            .map(|at| if ringed(at) { 1.0 } else { -4.0 })
+            .collect(),
+    );
+    let mut harness = voyage(SeaConditions::sheltered_bay());
+    harness.apply(vec![
+        RenderDiff::DefineMaterial {
+            material: material("material/bed", [0.9, 0.1, 0.1, 1.0], None),
+        },
+        static_mesh(
+            "mesh/bed",
+            box_mesh([-60.0, -5.0, -60.0], [60.0, -4.0, 60.0], |_| 0),
+            "material/bed",
+        ),
+        instance(2, None, "mesh/bed", Transform::IDENTITY),
+    ]);
+    harness.at(3.0);
+    for (name, coast) in [("river", river), ("hollow", hollow)] {
+        harness.apply(vec![environment(EnvironmentOp::SetOceanCoast {
+            coast: Some(Arc::new(coast)),
+        })]);
+        let shown = harness.render(&camera([0.0, 12.0, 0.0], 0.0, -90.0)).1;
+        let [red, green, _] = pixel(&shown, WIDTH / 4, HEIGHT / 2);
+        assert!(green > red, "{name}: the sea over a red bed: {red} {green}");
+        let [red, green, _] = pixel(&shown, 3 * WIDTH / 4, HEIGHT / 2);
+        assert!(red > 2 * green, "{name}: the bare bed: {red} {green}");
+    }
+}

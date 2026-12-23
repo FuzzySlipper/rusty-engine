@@ -6,7 +6,7 @@ use crate::{BANDS, PATCH};
 
 /// The lattice radius in the middle of what a band carries, in `ln k`: its
 /// waves run from about 4.5 to 42.
-const MIDDLE: f64 = 14.0;
+pub const MIDDLE: f64 = 14.0;
 
 /// What is left of each band's waves behind complete shelter: a headland
 /// stops the long waves, and the wind still ruffles the water behind it.
@@ -17,7 +17,7 @@ pub const SHELTERED: [f64; BANDS] = [0.0, 0.05, 0.25, 0.7];
 /// `origin + (i, j) · spacing`, at index `j * width + i`. Between samples both
 /// values are bilinear. Beyond the outermost samples the map gives way over
 /// one spacing to open water of the sea's depth.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Coast {
     pub origin: [f64; 2],
     pub spacing: f64,
@@ -31,6 +31,11 @@ pub struct Coast {
     /// over the ground between: the bed itself on a sea floor or a beach, the
     /// height of the lowest pass in a hollow behind higher ground.
     pub sill: Vec<f32>,
+    /// The sea's share of the water: 1 where it is the sea's, 0 where another
+    /// water owns the surface, a river above its mouth or a lake. The sea's
+    /// waves die out toward it, so the two meet level. Empty is the sea's
+    /// everywhere, as [`Coast::new`] makes it.
+    pub share: Vec<f32>,
 }
 
 /// What a coast says about one place.
@@ -41,6 +46,8 @@ pub struct Shore {
     /// The mean level the sea needs to get here ([`Coast::sill`]).
     pub sill: f64,
     pub shelter: f64,
+    /// The sea's share of the water ([`Coast::share`]).
+    pub share: f64,
     /// 1 on the map, 0 past its margin, where the sea is open.
     pub mapped: f64,
 }
@@ -77,6 +84,7 @@ impl Coast {
             bed,
             shelter,
             sill,
+            share: Vec::new(),
         }
     }
 
@@ -107,6 +115,11 @@ impl Coast {
             bed: read(&self.bed),
             sill: read(&self.sill),
             shelter: read(&self.shelter),
+            share: if self.share.is_empty() {
+                1.0
+            } else {
+                read(&self.share)
+            },
             mapped,
         })
     }
@@ -127,7 +140,10 @@ impl Coast {
                 let shelter = shore.shelter * shore.mapped;
                 (
                     water,
-                    std::array::from_fn(|band| attenuation(band, water, shelter, depth)),
+                    std::array::from_fn(|band| {
+                        attenuation(band, water, shelter, depth)
+                            * (1.0 + (shore.share - 1.0) * shore.mapped)
+                    }),
                 )
             }
         }

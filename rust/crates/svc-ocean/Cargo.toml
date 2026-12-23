@@ -7,4 +7,5 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+serde = { workspace = true }
 svc-rng.workspace = true

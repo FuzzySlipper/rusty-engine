@@ -470,7 +470,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 24] = [
+const MODULES: [(&str, &str); 25] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     (
@@ -504,6 +504,7 @@ const MODULES: [(&str, &str); 24] = [
         include_str!("shaders/lighting.wgsl"),
     ),
     ("shaders/decals.wgsl", include_str!("shaders/decals.wgsl")),
+    ("shaders/ocean.wgsl", include_str!("shaders/ocean.wgsl")),
     ("shaders/tonemap.wgsl", include_str!("shaders/tonemap.wgsl")),
     ("shaders/finish.wgsl", include_str!("shaders/finish.wgsl")),
     ("shaders/shade.wgsl", include_str!("shaders/shade.wgsl")),
@@ -649,6 +650,12 @@ pub enum Entry {
     OceanFoam,
     /// The sea's maps' mips (`ocean_mips.wgsl`, compute).
     OceanMips,
+    /// The sea's surface over the opaque scene (render-wgpu `ocean.rs`).
+    OceanSurface,
+    /// The water between the eye and what it sees (render-wgpu `ocean.rs`).
+    OceanUnder,
+    /// Foam's lace, a texture made once (render-wgpu `ocean.rs`).
+    OceanPattern,
 }
 
 impl Entry {
@@ -753,6 +760,18 @@ impl Entry {
             Self::OceanFoam => (
                 "shaders/ocean_foam.wgsl",
                 include_str!("shaders/ocean_foam.wgsl"),
+            ),
+            Self::OceanSurface => (
+                "shaders/ocean_surface.wgsl",
+                include_str!("shaders/ocean_surface.wgsl"),
+            ),
+            Self::OceanUnder => (
+                "shaders/ocean_under.wgsl",
+                include_str!("shaders/ocean_under.wgsl"),
+            ),
+            Self::OceanPattern => (
+                "shaders/ocean_pattern.wgsl",
+                include_str!("shaders/ocean_pattern.wgsl"),
             ),
             Self::OceanMips => (
                 "shaders/ocean_mips.wgsl",
@@ -1268,12 +1287,23 @@ mod tests {
             Entry::OceanWaves,
             Entry::OceanFoam,
             Entry::OceanMips,
+            Entry::OceanUnder,
+            Entry::OceanPattern,
         ] {
             compose_case(&mut shaders, entry, Features::default());
         }
         // The passes that draw into a world target with its motion target.
         for entry in [Entry::Effects, Entry::Ghost, Entry::Precipitation] {
             compose_case(&mut shaders, entry, Features::MOTION);
+        }
+        // The sea draws as water beside each of a world target's others.
+        for features in [
+            Features::WATER,
+            Features::WATER | Features::MOTION,
+            Features::WATER | Features::MOTION | Features::GUIDES,
+            Features::WATER | Features::MOTION | Features::RAY_SHADOWS | Features::RAY_TRACE,
+        ] {
+            compose_case(&mut shaders, Entry::OceanSurface, features);
         }
         assert_eq!(Features::MOTION.caster(), Features::default());
         assert!(Features::WATER.occurs() && Features::default().occurs());

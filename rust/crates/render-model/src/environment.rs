@@ -7,6 +7,7 @@
 //! replays it.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,10 +15,11 @@ use crate::{
     AtmosphereDescriptor, AutoExposureDescriptor, BackdropDescriptor, BloomDescriptor,
     CloudRegionDescriptor, CloudsDescriptor, ColorGradingDescriptor, DecalAtlasDescriptor,
     DecalDescriptor, FogDescriptor, FogRegionDescriptor, FogStirrerDescriptor, FogVolumeDescriptor,
-    ImageEffectDescriptor, IndirectLightDescriptor, MoonDescriptor, PrecipitationDescriptor,
-    RendererSettingsDescriptor, SkyBackgroundDescriptor, SkyLightDescriptor, SnowDescriptor,
-    StarsDescriptor, SunShaftsDescriptor, ToneMappingDescriptor, VolumetricFogDescriptor,
-    WetnessDescriptor, WindDescriptor, MOON_SLOTS,
+    ImageEffectDescriptor, IndirectLightDescriptor, MoonDescriptor, OceanDescriptor,
+    OceanDryVolumeDescriptor, PrecipitationDescriptor, RendererSettingsDescriptor,
+    SkyBackgroundDescriptor, SkyLightDescriptor, SnowDescriptor, StarsDescriptor,
+    SunShaftsDescriptor, ToneMappingDescriptor, VolumetricFogDescriptor, WetnessDescriptor,
+    WindDescriptor, MOON_SLOTS,
 };
 
 /// What is drawn behind the scene.
@@ -209,6 +211,11 @@ scene_environment! {
         /// The sky's light: the background as an environment; None is
         /// without.
         sky_light: Option<SkyLightDescriptor> = SetSkyLight { sky_light },
+        /// The sea; None is without.
+        ocean: Option<OceanDescriptor> = SetOcean { ocean },
+        /// The bed and shelter around the sea's shores, in the sea's own
+        /// coordinates; None is open water of the sea's depth.
+        ocean_coast: Option<Arc<svc_ocean::Coast>> = SetOceanCoast { coast },
     }
     placed {
         /// The cloud regions over the cloud layer.
@@ -221,6 +228,9 @@ scene_environment! {
         /// The stirrers moving the fog regions.
         fog_stirrers: u32 => FogStirrerDescriptor =
             SetFogStirrer { stirrer } / RemoveFogStirrer,
+        /// The spaces the sea stays out of.
+        ocean_dry_volumes: u32 => OceanDryVolumeDescriptor =
+            PlaceOceanDryVolume { volume } / RemoveOceanDryVolume,
         /// The decals.
         decals: u64 => DecalDescriptor = SetDecal { decal } / RemoveDecal,
     }

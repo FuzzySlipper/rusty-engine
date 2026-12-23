@@ -9,7 +9,7 @@ pub const MIXED: usize = 4;
 /// A sea at any time: its identity, the conditions it is coming from and the
 /// ones it is going to. Every wave's amplitude, the level and the chop go
 /// from the weighted mixture `from` to `to` along [`SeaState::blend`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SeaState {
     pub sea: Sea,
     /// Weights add to 1. Empty while no change was made: the sea is `to`.

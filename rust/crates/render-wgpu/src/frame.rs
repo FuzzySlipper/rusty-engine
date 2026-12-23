@@ -19,8 +19,8 @@ use glam::{DMat4, Mat4, Vec3};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::{
     AmbientOcclusionMode, AtmosphereDescriptor, ColorGradingDescriptor, FogDescriptor,
-    LightDescriptor, RenderHandle, RenderLayer, SceneBackground, ToneMappingDescriptor,
-    ToneMappingOperator, WindDescriptor,
+    LightDescriptor, OceanDryVolumeDescriptor, RenderHandle, RenderLayer, SceneBackground,
+    ToneMappingDescriptor, ToneMappingOperator, WindDescriptor,
 };
 
 use crate::apply::light_row;
@@ -599,6 +599,47 @@ impl Renderer {
         }
     }
 
+    /// The spaces the sea stays out of, with their nodes' places.
+    pub(crate) fn ocean_dry_volumes(&self) -> Vec<(Mat4, OceanDryVolumeDescriptor)> {
+        let nodes = &self.tables.nodes;
+        self.tables
+            .environment
+            .ocean_dry_volumes
+            .values()
+            .filter_map(|volume| {
+                let node = match volume.node {
+                    Some(node) => nodes.get(&node)?.world,
+                    None => Mat4::IDENTITY,
+                };
+                Some((node, *volume))
+            })
+            .collect()
+    }
+
+    /// Take in the scene's sea, coast and time.
+    fn prepare_ocean(&mut self) {
+        let environment = &self.tables.environment;
+        if environment.ocean.is_some() && self.ocean.is_none() && self.ocean_refused.is_none() {
+            self.ocean_refused = crate::ocean::Ocean::refusal(&self.gpu);
+            if self.ocean_refused.is_some() {
+                return;
+            }
+            self.ocean = Some(crate::ocean::Ocean::new(
+                &self.gpu,
+                &mut self.layouts,
+                self.effects.scene_depth_layouts(),
+            ));
+        }
+        if let Some(ocean) = &mut self.ocean {
+            ocean.prepare(
+                &self.gpu,
+                environment.ocean.as_ref(),
+                environment.ocean_coast.as_ref(),
+                self.reading,
+            );
+        }
+    }
+
     /// Bring GPU rows up to date with the tables. Returns rows uploaded.
     pub(crate) fn prepare(&mut self) -> u32 {
         self.gpu.begin_frame();
@@ -617,6 +658,7 @@ impl Renderer {
         self.shadows_rendered = (0, 0);
         self.finish.begin_frame(&self.gpu);
         self.water.begin_frame(&self.gpu);
+        self.prepare_ocean();
         self.effects.begin_frame(&self.gpu);
         self.splats.begin_frame(&self.gpu);
         for timer in [&mut self.shadow_timer, &mut self.backdrop_shadow_timer]

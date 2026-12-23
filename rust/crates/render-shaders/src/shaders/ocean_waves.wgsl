@@ -192,8 +192,8 @@ fn cs_rows(@builtin(local_invocation_index) thread: u32, @builtin(workgroup_id) 
 
 // The surface over each band's patch, a layer a band, by texel (x, z):
 // the displacement (x, y, z) and its cross change; the slopes along x and
-// z and the displacement's own changes along them; the slopes' squares and
-// product, whose mips say how rough what they average is.
+// z and the displacement's own changes along them; the slopes' squares,
+// whose mips say how rough what they average is, and the cross change.
 @group(1) @binding(0) var displacement: texture_storage_2d_array<rgba16float, write>;
 @group(1) @binding(1) var gradient: texture_storage_2d_array<rgba16float, write>;
 @group(1) @binding(2) var moments: texture_storage_2d_array<rgba16float, write>;
@@ -223,6 +223,6 @@ fn cs_columns(@builtin(local_invocation_index) thread: u32, @builtin(workgroup_i
         let b = line_b[z];
         textureStore(displacement, texel, band, vec4<f32>(a.x, a.y, a.z, a.w));
         textureStore(gradient, texel, band, b);
-        textureStore(moments, texel, band, vec4<f32>(b.x * b.x, b.y * b.y, b.x * b.y, 0.0));
+        textureStore(moments, texel, band, vec4<f32>(b.x * b.x, b.y * b.y, a.w, 0.0));
     }
 }
