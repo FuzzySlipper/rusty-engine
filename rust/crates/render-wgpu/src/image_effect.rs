@@ -3,9 +3,10 @@
 //! the view draws into a picture of its own (the render scale's, when there
 //! is one), and a full-screen pass hands every output pixel to the
 //! product's WGSL `fn image_effect(pixel: ImagePixel) -> vec4<f32>`, which
-//! may sample the picture anywhere and reads its depth, its own parameters
-//! and textures, and the presentation time. Timed as `image-effect`. With
-//! none set, views draw as before.
+//! may sample the picture anywhere and reads the world's depth, where the
+//! viewmodel covers it, its own parameters and textures, and the
+//! presentation time. Timed as `image-effect`. With none set, views draw as
+//! before.
 //!
 //! Under a temporal upscale stage (`upscale.rs`) the stage resolves the
 //! picture into an output-size picture of the effect's (`resolved`), and the
@@ -76,6 +77,16 @@ fn layout_entries(multisampled: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         count: None,
     };
+    let depth = |binding| wgpu::BindGroupLayoutEntry {
+        binding: binding + u32::from(multisampled),
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled,
+        },
+        count: None,
+    };
     vec![
         wgpu::BindGroupLayoutEntry {
             binding: 0,
@@ -89,20 +100,12 @@ fn layout_entries(multisampled: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
         },
         texture(1),
         sampler(2),
-        wgpu::BindGroupLayoutEntry {
-            binding: 3 + u32::from(multisampled),
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled,
-            },
-            count: None,
-        },
+        depth(3),
         texture(5),
         sampler(6),
         texture(7),
         sampler(8),
+        depth(9),
     ]
 }
 
@@ -346,6 +349,14 @@ impl ImageEffect {
                 wgpu::BindGroupEntry {
                     binding: 8,
                     resource: wgpu::BindingResource::Sampler(&textures[1].sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9 + u32::from(multisampled),
+                    resource: wgpu::BindingResource::TextureView(
+                        picture
+                            .viewmodel_depth()
+                            .expect("an effect's picture keeps the viewmodel's"),
+                    ),
                 },
             ],
         });

@@ -548,8 +548,8 @@ pub struct Renderer {
     reconstruction_picture: Option<target::RenderPicture>,
     reconstructing: bool,
     reconstructed: bool,
-    /// While a primary frame draws under a temporal stage, its picture's
-    /// viewmodel depth, which the viewmodel passes draw against
+    /// While a primary frame draws under a temporal stage or an image effect,
+    /// its picture's viewmodel depth, which the viewmodel passes draw against
     /// (`RenderPicture::viewmodel_depth`).
     viewmodel_depth: Option<wgpu::TextureView>,
     /// The last primary frame's resolutions and upscale stage, for the

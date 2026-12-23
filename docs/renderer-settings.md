@@ -511,7 +511,14 @@ imports what it needs from `rusty::image`:
   (the finished colour there, alpha its coverage), `distance` (how far along
   the view the world there is, in metres, by the camera of the view the pixel
   is in; the far plane's over the sky), `sky` (whether nothing of the world is
-  there) and `time` (the presentation time in seconds, modulo a day).
+  there), `viewmodel` (whether the viewmodel covers it) and `time` (the
+  presentation time in seconds, modulo a day).
+- Where the viewmodel is drawn, `color` is the viewmodel's while `distance` and
+  `sky` stay the world's behind it, at every antialiasing setting. An effect
+  that tints or outlines by distance leaves a held weapon alone with
+  `if pixel.viewmodel { return pixel.color; }`. `viewmodel` is false where the
+  viewmodel only blends (smoke, a glow, a sprite with `SpriteBlendMode.Alpha`),
+  since that writes no depth.
 - `picture_at(uv)` samples the finished picture anywhere, filtered, so an
   effect can refract, shift or blur it. `picture_size()` is its size in
   pixels.
@@ -530,16 +537,16 @@ the effect upscales it. Under a temporal stage the effect needs a picture
 of the output's size beside the output, 4 bytes a pixel (14.7 MB at
 2560×1440).
 
-While an effect is set, each primary view draws into a picture of its own,
-and one full-screen pass runs the effect into the view, timed as
-`image-effect`. `Shader` handle 0 removes the effect, and the views draw
-straight into the target again. Releasing the shader's resource while the
-effect is set removes it too, with a `CSHARP_RENDER_RESOURCE_IN_USE`
+While an effect is set, each primary view draws into a picture of its own, the
+viewmodel against a depth of its own (4 bytes a sample: 33 MB at 1920×1080
+with 4× multisampling), and one full-screen pass runs the effect into the
+view, timed as `image-effect`. `Shader` handle 0 removes the effect, and the
+views draw straight into the target again. Releasing the shader's resource
+while the effect is set removes it too, with a `CSHARP_RENDER_RESOURCE_IN_USE`
 warning, and the renderer lets the shader go once no material holds it, so
-swapping effect shaders per region does not grow GPU memory. A shader
-handle the product released, even one whose shader a material still holds,
-or never opened leaves the effect off, with one `CSHARP_IMAGE_EFFECT`
-warning per handle. A handle to a resource that is not a shader is
-refused. A shader that does not compose leaves the
-effect off, and the renderer's skipped ops name its file and line. A shader may define both
-`shade` and `image_effect`.
+swapping effect shaders per region does not grow GPU memory. A shader handle
+the product released, even one whose shader a material still holds, or never
+opened leaves the effect off, with one `CSHARP_IMAGE_EFFECT` warning per
+handle. A handle to a resource that is not a shader is refused. A shader that
+does not compose leaves the effect off, and the renderer's skipped ops name
+its file and line. A shader may define both `shade` and `image_effect`.

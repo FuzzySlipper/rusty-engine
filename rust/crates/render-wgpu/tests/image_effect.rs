@@ -1,8 +1,9 @@
 //! A product image effect over the finished picture (`image_effect.wgsl`,
 //! `EnvironmentOp::SetImageEffect`): none draws as before, a pass-through
 //! leaves the picture, its parameters reach the product's WGSL, it samples
-//! the picture anywhere, it reads the depth, its pass is timed, and it draws
-//! over what a temporal stage resolved. Same harness as
+//! the picture anywhere, it reads the depth, the world's under a viewmodel
+//! too, its pass is timed, and it draws over what a temporal stage resolved.
+//! Same harness as
 //! `tests/screenshots.rs`.
 
 mod support;
@@ -245,6 +246,117 @@ fn the_effect_reads_each_views_distances_in_metres() {
     assert_eq!(pixel(&marked, WIDTH / 4, HEIGHT / 2), [255, 0, 0]);
     assert_eq!(pixel(&marked, WIDTH * 3 / 4, HEIGHT / 2), [0, 255, 0]);
     assert_eq!(pixel(&marked, 2, HEIGHT / 2), [0, 0, 0]);
+}
+
+/// Red where nothing of the world lies, blue where the viewmodel covers it.
+const COVERED: &str = r#"
+#import rusty::image::ImagePixel
+
+fn image_effect(pixel: ImagePixel) -> vec4<f32> {
+    return vec4<f32>(f32(pixel.sky), 0.0, f32(pixel.viewmodel), 1.0);
+}
+"#;
+
+/// A box held before the camera, over the ground, the far box and the sky.
+fn held() -> RenderDiff {
+    let place = transform([0.1, 0.0, -0.6], 20.0, [0.12; 3]);
+    let mut held = instance(30, None, "mesh/held", place);
+    if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut held {
+        instance.layer = RenderLayer::Viewmodel;
+    }
+    held
+}
+
+/// The viewmodel leaves an effect the world's depth, whatever the
+/// antialiasing, and the effect can tell where it lies: the sky it finds is
+/// the same with a box held up as without, also under that box.
+#[test]
+fn a_viewmodel_leaves_the_effect_the_worlds_depth() {
+    for antialiasing in [
+        Antialiasing::Off,
+        Antialiasing::Msaa4,
+        Antialiasing::Temporal,
+        Antialiasing::Dlss,
+    ] {
+        for scale in [1.0, 0.67] {
+            let mut harness = scene();
+            harness.apply(vec![
+                define("shader/covered", COVERED),
+                effect("shader/covered", 0.0, 0.0),
+                static_mesh(
+                    "mesh/held",
+                    box_mesh([-1.0; 3], [1.0; 3], |_| 0),
+                    "material/box",
+                ),
+            ]);
+            let (_, bare) = frames(&mut harness, antialiasing, scale, 4);
+            harness.apply(vec![held()]);
+            let (_, shown) = frames(&mut harness, antialiasing, scale, 4);
+            let count = |picture: &[u8], channel: usize| {
+                let marked = picture.as_chunks::<4>().0.iter();
+                marked.filter(|pixel| pixel[channel] == 255).count()
+            };
+            let at = format!("{antialiasing:?} at {scale}");
+            assert_eq!(count(&bare, 2), 0, "{at}: nothing is held yet");
+            let covered = count(&shown, 2);
+            assert!(covered > 2_000, "{at}: the box covers {covered}");
+            let sky = |picture: &[u8]| -> Vec<bool> {
+                let pixels = picture.as_chunks::<4>().0.iter();
+                pixels.map(|pixel| pixel[0] == 255).collect()
+            };
+            let (before, after) = (sky(&bare), sky(&shown));
+            let under = (after.iter().zip(shown.as_chunks::<4>().0))
+                .filter(|(sky, pixel)| **sky && pixel[2] == 255)
+                .count();
+            assert!(under > 100, "{at}: sky lies behind the box: {under}");
+            let moved = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+            // A temporal stage's frames are jittered apart.
+            let allowed = match antialiasing {
+                Antialiasing::Off | Antialiasing::Msaa4 => 0,
+                _ => 200,
+            };
+            assert!(moved <= allowed, "{at}: the sky moved at {moved} pixels");
+        }
+    }
+}
+
+/// Each view of a picture keeps its own viewmodel for the effect.
+#[test]
+fn views_side_by_side_each_keep_their_viewmodel() {
+    for antialiasing in [Antialiasing::Msaa4, Antialiasing::Temporal] {
+        let mut harness = scene();
+        harness.apply(vec![
+            define("shader/covered", COVERED),
+            effect("shader/covered", 0.0, 0.0),
+            static_mesh(
+                "mesh/held",
+                box_mesh([-1.0; 3], [1.0; 3], |_| 0),
+                "material/box",
+            ),
+            held(),
+        ]);
+        frames(&mut harness, antialiasing, 1.0, 1);
+        harness.renderer.set_view_composition(
+            &composition(
+                vec![
+                    named_camera("near", [0.0, 1.5, 2.0], 0.0, -5.0),
+                    named_camera("away", [0.0, 1.5, 9.0], 0.0, -5.0),
+                ],
+                vec![
+                    primary_view("left", "near", viewport(0.0, 0.0, 0.5, 1.0), 0),
+                    primary_view("right", "away", viewport(0.5, 0.0, 0.5, 1.0), 1),
+                ],
+            ),
+            0.0,
+        );
+        let marked = harness.composition(0.0).1;
+        for x in [WIDTH / 4, WIDTH * 3 / 4] {
+            let [sky, _, held] = pixel(&marked, x + WIDTH / 20, HEIGHT / 2);
+            assert_eq!(held, 255, "{antialiasing:?}: the view at {x} holds the box");
+            assert!(sky == 0 || sky == 255);
+            assert_eq!(pixel(&marked, x, 5), [255, 0, 0], "{antialiasing:?}: {x}");
+        }
+    }
 }
 
 /// Draw with `antialiasing` at render scale `scale`, `frames` frames, on a

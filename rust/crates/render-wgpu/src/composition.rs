@@ -554,11 +554,15 @@ impl Renderer {
                 _ => RenderPicture::new(&self.gpu, width, height, 1, false),
             });
         }
+        // Both read the world's depth after the viewmodel drew.
+        let keeps_depth = jittering || effect;
         // A reading leaves the output's picture for the output's next frame.
         let (picture, output_picture) = match self.picture.take() {
-            Some(picture) if picture.matches(width, height, samples, jittering) => (picture, None),
+            Some(picture) if picture.matches(width, height, samples, keeps_depth) => {
+                (picture, None)
+            }
             other => (
-                RenderPicture::new(&self.gpu, width, height, samples, jittering),
+                RenderPicture::new(&self.gpu, width, height, samples, keeps_depth),
                 other.filter(|_| reading),
             ),
         };
@@ -929,20 +933,20 @@ impl Renderer {
             label_motion.as_ref(),
         );
         // Every view pass clears its own viewport's depth first, so the
-        // viewmodel's depth break may clear the whole target.
-        // Under a temporal stage the viewmodel keeps its own depth, so the
-        // world's stays for the stage (`RenderPicture::viewmodel_depth`).
+        // viewmodel's depth break may clear the whole target. A depth of its
+        // own (`RenderPicture::viewmodel_depth`) is read after the last view,
+        // so there it keeps what the views before drew.
         let viewmodel_depth = self.viewmodel_depth.clone();
-        let viewmodel_target = match &viewmodel_depth {
-            Some(depth) => TargetView { depth, ..*target },
-            None => *target,
+        let (viewmodel_target, viewmodel_start) = match &viewmodel_depth {
+            Some(depth) => (TargetView { depth, ..*target }, start),
+            None => (*target, PassStart::Target),
         };
         let viewmodel = self.encode_view(ViewPass {
             target: viewmodel_target,
             viewport: area,
             camera: viewmodel_camera,
             layer: ViewLayer::Viewmodel,
-            start: PassStart::Target,
+            start: viewmodel_start,
             clear,
             sky: false,
             backdrop: None,

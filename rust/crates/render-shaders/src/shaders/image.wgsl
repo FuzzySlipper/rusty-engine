@@ -30,10 +30,13 @@ struct ImagePixel {
     // The finished colour there (display values, alpha its coverage).
     color: vec4<f32>,
     // How far along the view the world there is, in metres; the far plane's
-    // over the sky.
+    // over the sky. Behind the viewmodel too, which is no part of it.
     distance: f32,
     // Whether the world shows nothing there but the sky.
     sky: bool,
+    // Whether the viewmodel covers the world there. What it draws without
+    // writing depth, such as a glow, does not.
+    viewmodel: bool,
     // The presentation time in seconds.
     time: f32,
 };

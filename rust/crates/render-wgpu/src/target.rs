@@ -360,9 +360,9 @@ impl OffscreenTarget {
 /// The primary picture at render resolution (`upscale.rs`), which the
 /// primary views draw into while an upscale stage or an image effect runs:
 /// the single-sample image every pass writes and the depth at the primary's
-/// sample count. Under a temporal stage the viewmodel passes draw against a
-/// depth of their own, so the world's depth survives the frame for the
-/// stage's motion dilation.
+/// sample count. For whoever reads the world's depth once the frame is drawn
+/// (a temporal stage's motion dilation, an image effect) the viewmodel passes
+/// draw against a depth of their own, which leaves the world's as it was.
 #[derive(Clone)]
 pub(crate) struct RenderPicture {
     image: wgpu::TextureView,
@@ -374,7 +374,7 @@ pub(crate) struct RenderPicture {
 }
 
 impl RenderPicture {
-    pub fn new(gpu: &Gpu, width: u32, height: u32, samples: u32, temporal: bool) -> Self {
+    pub fn new(gpu: &Gpu, width: u32, height: u32, samples: u32, viewmodel: bool) -> Self {
         let (width, height) = (width.max(1), height.max(1));
         let image = gpu
             .device
@@ -392,7 +392,7 @@ impl RenderPicture {
             .create_view(&Default::default());
         Self {
             depth: multisampled_depth(gpu, width, height, samples),
-            viewmodel_depth: temporal.then(|| multisampled_depth(gpu, width, height, samples)),
+            viewmodel_depth: viewmodel.then(|| multisampled_depth(gpu, width, height, samples)),
             image,
             width,
             height,
@@ -400,9 +400,9 @@ impl RenderPicture {
         }
     }
 
-    pub fn matches(&self, width: u32, height: u32, samples: u32, temporal: bool) -> bool {
+    pub fn matches(&self, width: u32, height: u32, samples: u32, viewmodel: bool) -> bool {
         (self.width, self.height, self.samples) == (width.max(1), height.max(1), samples)
-            && self.viewmodel_depth.is_some() == temporal
+            && self.viewmodel_depth.is_some() == viewmodel
     }
 
     /// The picture and its depth, for the upscale stage or an image effect.
@@ -414,7 +414,8 @@ impl RenderPicture {
         &self.depth
     }
 
-    /// The viewmodel passes' own depth, under a temporal stage.
+    /// The viewmodel passes' own depth, under a temporal stage or an image
+    /// effect.
     pub fn viewmodel_depth(&self) -> Option<&wgpu::TextureView> {
         self.viewmodel_depth.as_ref()
     }
