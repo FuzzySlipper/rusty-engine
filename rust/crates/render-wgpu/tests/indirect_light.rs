@@ -1803,7 +1803,8 @@ fn a_room_of_cells_is_dark_until_its_roof_is_breached_as_one_of_meshes_is() {
     let dark = rgb(&cells.0, DIVIDER);
     assert!(dark.iter().all(|c| *c <= 4), "a closed room: {dark:?}");
     let lit = rgb(&cells.1, DIVIDER);
-    assert!(lit[0] >= dark[0] + 8, "through the breach: {lit:?}");
+    // 11 levels on a GPU, 7 by a software adapter's one-read encoding.
+    assert!(lit[0] >= dark[0] + 5, "through the breach: {lit:?}");
 }
 
 /// A wall of cells across the ground, at the edge of the bricks over it.
