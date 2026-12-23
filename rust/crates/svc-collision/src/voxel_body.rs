@@ -71,7 +71,8 @@ pub struct DynamicsVoxelBodyInput {
     pub sleeping: bool,
     /// Look ahead along a fast body's path for what it is about to hit. Without
     /// it, a body that moves more than half a cell in a tick may end inside
-    /// another voxel body.
+    /// another voxel body, and a heap of such bodies takes longer to settle. On
+    /// by default: a slow body pays nothing for it.
     pub continuous_collision: bool,
     pub sleep: DynamicsSleep,
 }
@@ -95,7 +96,7 @@ impl DynamicsVoxelBodyInput {
             collision_mask: u32::MAX,
             enabled: true,
             sleeping: false,
-            continuous_collision: false,
+            continuous_collision: true,
             sleep: DynamicsSleep {
                 linear_speed: 0.0,
                 seconds: 0.0,

@@ -870,7 +870,6 @@ fn fast_pieces_stop_at_thin_walls_and_the_scene() {
         }
         let input = DynamicsVoxelBodyInput {
             linear_velocity: towards.map(|axis| axis * speed),
-            continuous_collision: true,
             ..DynamicsVoxelBodyInput::new(BODY, DOOR.density)
         };
         let [x, y, z] = from;
@@ -947,11 +946,7 @@ fn small_cells_hold_a_body_up() {
             let mut solver = DynamicsSolver::new(GRAVITY);
             solver.bind_environment(&floor);
             for (id, height) in [(BODY, 0.05), (OTHER, size + 0.01)] {
-                let input = DynamicsVoxelBodyInput {
-                    // It moves further in a step than half of such a cell.
-                    continuous_collision: id == OTHER,
-                    ..DynamicsVoxelBodyInput::new(id, PILLAR.density)
-                };
+                let input = DynamicsVoxelBodyInput::new(id, PILLAR.density);
                 let pose = at(0.3 * cell_size, height, 0.3 * cell_size);
                 solver
                     .insert_voxel_body(input, &block_of(cell_size, [16; 3], pose))
@@ -1003,10 +998,7 @@ fn a_fast_body_never_ends_inside_another() {
                 let height = height * (1.0 + 0.03 * f64::from(part));
                 let mut solver = world();
                 for (id, above) in [(BODY, 0.0), (OTHER, 16.0 * cell_size + height)] {
-                    let input = DynamicsVoxelBodyInput {
-                        continuous_collision: true,
-                        ..DynamicsVoxelBodyInput::new(id, PILLAR.density)
-                    };
+                    let input = DynamicsVoxelBodyInput::new(id, PILLAR.density);
                     let body = block_of(cell_size, [16; 3], at(0.0, above, 0.0));
                     solver.insert_voxel_body(input, &body).unwrap();
                 }
@@ -1075,7 +1067,6 @@ fn fast_pieces_stop_at_the_scene_from_any_side() {
                 let height = 0.4 + f64::from(part) / 5.0 * speed * TICK * down / length;
                 let input = DynamicsVoxelBodyInput {
                     linear_velocity: along.map(|axis| axis * speed / length),
-                    continuous_collision: true,
                     ..DynamicsVoxelBodyInput::new(BODY, PILLAR.density)
                 };
                 let mut solver = DynamicsSolver::new([0.0; 3]);
@@ -1097,7 +1088,6 @@ fn fast_pieces_stop_at_the_scene_from_any_side() {
         let away = 1.0 + f64::from(part) / 5.0 * 40.0 * TICK;
         let input = DynamicsVoxelBodyInput {
             linear_velocity: [40.0, 0.0, 0.0],
-            continuous_collision: true,
             ..DynamicsVoxelBodyInput::new(BODY, PILLAR.density)
         };
         let mut solver = DynamicsSolver::new([0.0; 3]);

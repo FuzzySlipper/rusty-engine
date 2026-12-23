@@ -130,7 +130,10 @@ body's own frame. It does not meet the static environment: when a wall may be in
 the way, compare `Distance` with a `Spatial.CastRay` along the same line.
 
 `ContinuousCollision`, on in the short constructor, keeps a piece that is thrown
-fast from passing through a thin wall.
+fast from passing through a thin wall, and one that falls a few metres from ending
+inside the piece it lands on. A slow piece pays nothing for it. Many small pieces
+thrown apart at once do: 400 of 4 by 4 by 4 cells at 15 m/s take about 1.3 times
+as long in the first tick and 2.7 times in the second.
 
 Disposing the `DynamicsBody` takes the body out of the world and leaves it where
 it last stood; destroying the world does so to every body in it. Disposing the
