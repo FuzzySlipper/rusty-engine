@@ -983,6 +983,9 @@ pub struct Writer {
     /// when `StorageInputOutput16` capability is not available.
     io_f16_polyfills: f16_polyfill::F16IoPolyfill,
 
+    /// Rusty Engine: the one-element array type of each `SampleMask` variable.
+    sample_mask_arrays: crate::FastHashMap<Word, Word>,
+
     /// Non semantic debug printf extension `OpExtInstImport`
     debug_printf: Option<Word>,
     pub(crate) ray_query_initialization_tracking: bool,

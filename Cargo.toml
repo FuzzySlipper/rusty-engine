@@ -184,4 +184,5 @@ servo-layout = { path = "rust/vendor/servo-layout" }
 servo-script = { path = "rust/vendor/servo-script" }
 stylo = { path = "rust/vendor/stylo" }
 welding = { path = "rust/vendor/welding" }
+wgpu-hal = { path = "rust/vendor/wgpu-hal" }
 winit = { path = "rust/vendor/winit" }

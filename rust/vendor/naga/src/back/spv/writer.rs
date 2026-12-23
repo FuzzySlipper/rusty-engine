@@ -115,6 +115,7 @@ impl Writer {
             ray_query_functions: crate::FastHashMap::default(),
             ray_tracing_functions: crate::FastHashMap::default(),
             has_ray_tracing_pipeline: false,
+            sample_mask_arrays: crate::FastHashMap::default(),
             io_f16_polyfills: super::f16_polyfill::F16IoPolyfill::new(
                 options.use_storage_input_output_16,
             ),
@@ -212,6 +213,7 @@ impl Writer {
             ray_tracing_functions: take(&mut self.ray_tracing_functions).reclaim(),
             has_ray_tracing_pipeline: false,
             io_f16_polyfills: take(&mut self.io_f16_polyfills).reclaim(),
+            sample_mask_arrays: take(&mut self.sample_mask_arrays).reclaim(),
             debug_printf: None,
         };
 
@@ -2993,6 +2995,16 @@ impl Writer {
             self.io_f16_polyfills.register_io_var(id, f32_type_id);
 
             ptr_id
+        } else if *binding == crate::Binding::BuiltIn(crate::BuiltIn::SampleMask) {
+            // Rusty Engine: Vulkan takes `SampleMask` only as an array of
+            // 32-bit integers (VUID-SampleMask-SampleMask-04359).
+            let mask_type_id = self.get_handle_type_id(ty);
+            let one = self.get_constant_scalar(crate::Literal::U32(1));
+            let array_type_id = self.id_gen.next();
+            Instruction::type_array(array_type_id, mask_type_id, one)
+                .to_words(&mut self.logical_layout.declarations);
+            self.sample_mask_arrays.insert(id, array_type_id);
+            self.get_pointer_type_id(array_type_id, class)
         } else {
             self.get_handle_pointer_type_id(ty, class)
         };
@@ -3378,6 +3390,16 @@ impl Writer {
                 body,
             );
             converted
+        } else if let Some(&array_ty) = self.sample_mask_arrays.get(&varying_id) {
+            body.push(Instruction::load(array_ty, tmp, varying_id, None));
+            let mask = self.id_gen.next();
+            body.push(Instruction::composite_extract(
+                target_type_id,
+                mask,
+                tmp,
+                &[0],
+            ));
+            mask
         } else {
             body.push(Instruction::load(target_type_id, tmp, varying_id, None));
             tmp
@@ -3397,6 +3419,14 @@ impl Writer {
                 value_id, f32_ty, converted, body,
             );
             body.push(Instruction::store(varying_id, converted, None));
+        } else if let Some(&array_ty) = self.sample_mask_arrays.get(&varying_id) {
+            let array = self.id_gen.next();
+            body.push(Instruction::composite_construct(
+                array_ty,
+                array,
+                &[value_id],
+            ));
+            body.push(Instruction::store(varying_id, array, None));
         } else {
             body.push(Instruction::store(varying_id, value_id, None));
         }

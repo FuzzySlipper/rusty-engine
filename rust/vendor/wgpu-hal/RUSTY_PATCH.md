@@ -1,0 +1,18 @@
+# wgpu-hal patch
+
+Source: crates.io `wgpu-hal` 30.0.1, https://github.com/gfx-rs/wgpu
+License: MIT OR Apache-2.0; see LICENSE.MIT and LICENSE.APACHE.
+
+wgpu makes a descriptor pool for the empty bind group layout as it makes a
+device, and asks for it with no pool sizes. Vulkan allowed that only from
+1.3.215 on. Intel's Windows driver 27.20.100.9664 (HD Graphics 630, 2021)
+crashes inside `vkCreateDescriptorPool`, so the process ends before the Engine
+can fall back to DX12.
+
+- `src/vulkan/descriptor.rs`: `create_descriptor_pool` asks for one sampler
+  when it would ask for nothing, as upstream does from 31.0.
+- `Cargo.toml`: without the examples and the dev-dependencies.
+
+Nothing else is changed. The change is marked "Rusty Engine". This copy goes
+when the Engine is on wgpu 31. The browser build has no Vulkan and uses the
+published crate.
