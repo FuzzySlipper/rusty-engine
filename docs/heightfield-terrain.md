@@ -162,10 +162,18 @@ and `SampleMilliseconds` report its work.
   ground in the pages too (`rusty::terrain_ray`), where it draws, morph
   included. The [ray scene](lighting.md#ray-traced-sun-shadows) holds a tile
   as boxes, one for each block of its cells, and a ray that reaches a box
-  walks the block's triangles in its shader. 783 tiles are
-  8 MB there, where their triangles are 286 MB, and on a Radeon 8060S at
-  1920×1080 traced shadows (2.2 ms) and occlusion (0.5 ms) cost the same
-  against either, and traced global illumination's paths a fifth more. A tile whose material is masked, or casts through a product's own
+  walks the block's triangles in its shader. Boxes take a thirty-fifth of the
+  triangles' memory and nothing expands them on the CPU, but they cost more to
+  trace, as GPUs meet triangles in hardware. 783 tiles at 1920×1080:
+
+  | | Radeon 8060S, boxes / triangles | RTX 3080, boxes / triangles |
+  | --- | --- | --- |
+  | Ray scene | 8 / 286 MB | 3 / 129 MB |
+  | Traced sun shadows | 2.2 / 1.65 ms | 1.1 / 0.7 ms |
+  | Traced occlusion | 0.35 / 0.32 ms | 0.2 / 0.1 ms |
+  | Global illumination's paths | 6.2 / 5.5 ms | not timed |
+
+  A tile whose material is masked, or casts through a product's own
   stage, is expanded to triangles for rays, on workers and without its morph;
   `rusty-scene-render --ray-terrain-triangles` has them all so, to compare.
 - **What draws.** A ring draws the tiles of its region; a coarser tile keeps
@@ -235,6 +243,10 @@ needs shadows), scene heightfields shade everything past the cascades:
   redraws all of them at once. `engine.renderer`'s `gpu.terrainShadows`
   gives the maps, their reach and how many have been drawn, and `gpu.passes`
   times them as `terrain-shadows`.
+- **Cost.** At 1920×1080 the world pass reads them in 0.15 ms on an RTX 3080
+  and 0.04 to 0.14 ms on a Radeon 8060S. Redrawing six maps at once takes
+  0.5 ms and 0.6 to 0.75 ms; flying at 60 m/s, a frame's redrawing averages
+  0.13 ms on the Radeon. The maps are 20 MB.
 - **Soft edges** are a map's texel wide: 0.4 m by the cascades and tens of
   metres kilometres off.
 
@@ -368,7 +380,9 @@ hold beside them (`MeshBytes`), the last call's page making (`MeshMicroseconds`,
 `MeshedTiles`), and how many drawn tiles draw water (`WaterTiles`).
 
 - **Page making.** Pages are made in parallel as a call finishes, and `Read`
-  reports the last call's. Sampling is the product's own cost, on its
+  reports the last call's, summed over the workers: 1 to 12 µs a committed
+  tile on a Ryzen 7 3700X, the most where many rings halve, since new samples
+  renew the finer tiles' pages too. Sampling is the product's own cost, on its
   workers.
 - **Memory.** A page costs 16 bytes a vertex on the GPU, 16 more on a
   heightfield with colours or several materials and 16 more with layer
