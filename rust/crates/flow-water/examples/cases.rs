@@ -1,7 +1,7 @@
 //! What else is asked of the water, a table each.
 //!
 //! ```text
-//! cargo run --release -p flow-water --example cases -- field|tide|gate|wet|ticks|shifts|unload|tunnel
+//! cargo run --release -p flow-water --example cases -- field|tide|gate|wet|ticks|shifts|unload|tunnel|size
 //! ```
 use std::time::Instant;
 
@@ -28,6 +28,7 @@ fn main() {
             "shifts" => shifts(),
             "unload" => unload(),
             "tunnel" => tunnel(),
+            "size" => size(),
             _ => panic!("no {name}"),
         }
         println!();
@@ -494,6 +495,51 @@ fn tunnel() {
                 seen.push(flip.volume(|[x, _, _]| x < 32))
             });
             show("particles", &seen[1..]);
+        }
+    }
+}
+
+/// What a wider region costs: a pillared hall four metres high, half of it
+/// two metres deep in water that is let go.
+fn size() {
+    println!("metres   give  step ms   nodes  awake at 5 s  at 60 s      KB  read ms  ms a second  ns a node and step  ms a second at rest");
+    for metres in [8, 16, 32, 64] {
+        for give in [0.004, 0.064] {
+            let edge = metres * CELL_VOXELS as u32;
+            let mut grid = Grid::filled([edge, 32, edge], 0);
+            for z in (0..edge).step_by(32) {
+                for x in (0..edge).step_by(32) {
+                    grid.fill(CellBox::new([x + 14, 0, z + 14], [x + 18, 32, z + 18]), 1);
+                }
+            }
+            let water = vec![CellBox::new([0; 3], [edge / 2, 16, edge])];
+            let scene = scene("hall", grid, water, 60.0);
+            let params = Params {
+                give,
+                ..Params::default()
+            };
+            let start = Instant::now();
+            let mut run = Run::new(&scene, Split::Rooms, params);
+            let read = start.elapsed().as_secs_f64() * 1e3;
+            let mut spent = [0.0; 3];
+            let mut awake = [0; 3];
+            for (at, time) in [5.0, 58.0, 60.0].into_iter().enumerate() {
+                run.advance(time);
+                spent[at] = run.cost.stepping.as_secs_f64() * 1e3;
+                awake[at] = run.water.awake().0;
+            }
+            let steps = 5.0 / f64::from(run.dt());
+            println!(
+                "{metres:6} {give:6.3} {:8.2} {:7} {:13} {:8} {:7} {read:8.1} {:12.2} {:19.1} {:20.2}",
+                run.dt() * 1e3,
+                run.space.node_count(),
+                awake[0],
+                awake[2],
+                (run.space.bytes() + run.water.bytes()) / 1024,
+                spent[0] / 5.0,
+                spent[0] * 1e6 / steps / awake[0].max(1) as f64,
+                (spent[2] - spent[1]) / 2.0,
+            );
         }
     }
 }

@@ -66,6 +66,16 @@ const THROUGH: f32 = 1.3;
 /// The share of a node under an opening that may be air when it counts as
 /// full.
 const NEARLY: f32 = 0.05;
+/// Eddies smaller than a cell take the speed out of water that is slower than
+/// this, m/s, or a flooded hall would swing to and fro for minutes.
+const SLOW: f32 = 0.25;
+/// How fast they do, for water that has all but stopped, 1/s.
+const EDDIES: f32 = 0.1;
+/// A node rests when less than this share of its volume passes through it in a
+/// second and less than [`RISE`] stays: a centimetre and a fifth of a
+/// millimetre a second in a cell a metre wide.
+const PASS: f32 = 1.0e-2;
+const RISE: f32 = 2.0e-4;
 /// Steps between two looks at what has come to rest.
 const REST_STEPS: u32 = 16;
 
@@ -510,7 +520,7 @@ impl Water {
     }
 
     /// Lets what has stopped moving rest, and wakes what it moves into.
-    fn rest(&mut self) {
+    fn rest(&mut self, dt: f32) {
         let nodes = std::mem::take(&mut self.awake_nodes);
         for &link in &self.awake_links {
             self.links[link as usize].awake = false;
@@ -523,7 +533,8 @@ impl Water {
             state.awake = false;
             let moved = (state.volume - state.looked).abs();
             state.looked = state.volume;
-            let still = moved <= f64::from(volume) * 1.0e-5 && state.into <= volume * 1.0e-5;
+            let still = moved <= f64::from(volume * RISE * REST_STEPS as f32 * dt)
+                && state.into <= volume * PASS * dt;
             if !still && state.volume > 0.0 || moved.is_infinite() {
                 moving.push(node);
             }
@@ -544,7 +555,7 @@ impl Water {
     /// [`Water::stable_step`].
     pub fn step(&mut self, space: &Space, dt: f32) {
         if self.steps.is_multiple_of(REST_STEPS) {
-            self.rest();
+            self.rest(dt);
         }
         self.steps += 1;
         self.time += f64::from(dt);
@@ -719,7 +730,15 @@ impl Water {
             }
             let over = answer(link.area, link.length, below, above, dt) / link.length;
             let entry = self.entry(if up { low } else { high }, 1, link.area);
-            let next = carry(speed, GRAVITY * drive * over, from, 1, entry, 0.0, over);
+            let next = carry(
+                speed,
+                GRAVITY * drive * over,
+                from,
+                1,
+                entry,
+                eddies(speed, dt),
+                over,
+            );
             return (next, next * link.area);
         }
         let basin = &self.basins[high];
@@ -800,7 +819,8 @@ impl Water {
         let over = step / link.length;
         let gain = sign * GRAVITY * drive * over;
         let entry = self.entry(link.nodes[usize::from(speed < 0.0)] as usize, axis, wet);
-        let next = carry(speed, gain, source, axis, entry, rough * step, over);
+        let drag = rough * step * speed.abs() + eddies(speed, dt);
+        let next = carry(speed, gain, source, axis, entry, drag, over);
         (next, next * wet)
     }
 }
@@ -824,7 +844,7 @@ fn carry(
     from: &NodeState,
     axis: usize,
     entry: f32,
-    rough: f32,
+    drag: f32,
     over: f32,
 ) -> f32 {
     let fast = speed.abs();
@@ -838,7 +858,13 @@ fn carry(
     } else {
         (0.0, 0.0)
     };
-    (speed + gain + sign * kept * over) / (1.0 + paid * over + rough * fast)
+    (speed + gain + sign * kept * over) / (1.0 + paid * over + drag)
+}
+
+/// The share of its speed that slow water loses in a step to what turns
+/// within its cell.
+fn eddies(speed: f32, dt: f32) -> f32 {
+    EDDIES * (1.0 - speed.abs() / SLOW).max(0.0) * dt
 }
 
 /// How far a link's speed goes on in a step of `dt`. Where the nodes at its

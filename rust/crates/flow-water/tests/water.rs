@@ -203,4 +203,9 @@ fn still_water_sleeps_until_something_is_cut() {
     run.advance(4.0);
     assert!(run.water.awake().0 > 0);
     assert!(past(&run, 17) > 0.1);
+    // What it stirred up dies down, level on both sides.
+    run.advance(120.0);
+    assert_eq!(run.water.awake(), (0, 0));
+    let [left, right] = [[4.0, 3.0, 4.0], [24.0, 3.0, 4.0]].map(|at| surface(&run, at));
+    assert!((left - right).abs() < 0.005, "{left} {right}");
 }
