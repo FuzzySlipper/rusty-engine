@@ -1289,6 +1289,21 @@ impl Volumes {
         })
     }
 
+    /// Whether a volume has a solid cell within `bounds`, in its own space.
+    pub fn fills(&self, id: &str, bounds: &Aabb) -> bool {
+        self.volumes.get(id).is_some_and(|stored| {
+            let volume = &*stored.volume;
+            let dims = volume.cells.dims();
+            // A cell below the grid is its first, which converting makes it.
+            let min = (bounds.min / volume.cell_size).floor().to_array();
+            let max = (bounds.max / volume.cell_size).ceil().to_array();
+            volume.cells.fills(VolumeBox {
+                min: std::array::from_fn(|axis| (min[axis] as u32).min(dims[axis])),
+                max: std::array::from_fn(|axis| (max[axis] as u32).min(dims[axis])),
+            })
+        })
+    }
+
     /// A stored volume as the indirect light's bake reads it.
     pub fn surface(&self, id: &str) -> Option<VolumeSurface> {
         let stored = self.volumes.get(id)?;

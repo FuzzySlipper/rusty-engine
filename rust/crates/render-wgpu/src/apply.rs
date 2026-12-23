@@ -1900,6 +1900,9 @@ impl Renderer {
             if let Some(surface) = surface {
                 self.tables.parts.set_surface(id, surface);
             }
+            if let Some((volume, _)) = &volume_apart {
+                self.tables.parts.volumes.insert(id, volume.clone());
+            }
             let level = part_levels.get(index).copied();
             self.tables.parts.state[id as usize].scatter_level = level;
             if let (Some((_, rows, _)), Some(0)) = (&scattered, level) {

@@ -1339,6 +1339,8 @@ pub(crate) struct Parts {
     /// reading does not show it.
     pub relit: HashSet<PartId>,
     pub posed: HashSet<PartId>,
+    /// The voxel volume each part of one draws.
+    pub volumes: HashMap<PartId, String>,
     /// Where cells of voxel volumes changed in the world, and the luminance
     /// they gave or give off times its area.
     pub carved: Vec<(Aabb, f32)>,
@@ -1456,6 +1458,7 @@ impl Parts {
         self.freed_copies.extend(state.copies.take());
         self.dirty.remove(&id);
         self.reshaped.remove(&id);
+        self.volumes.remove(&id);
         self.free.push(id);
         self.regrouped = true;
         self.relisted.insert(id);
@@ -1714,6 +1717,11 @@ impl Parts {
     /// Whether Debug-layer parts draw; their nodes write them again.
     pub fn set_debug_shown(&mut self, shown: bool) {
         self.debug_shown = shown;
+    }
+
+    /// Where a part's row places it.
+    pub fn world(&self, id: PartId) -> Mat4 {
+        Mat4::from_cols_slice(&self.gpu[id as usize * PART_ROW_FLOATS..][..16])
     }
 
     /// A live part's world bounds.

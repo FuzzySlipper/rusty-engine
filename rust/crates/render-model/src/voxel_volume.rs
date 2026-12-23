@@ -191,6 +191,38 @@ impl VolumeCells {
         self.tiles[tile].is_none()
     }
 
+    /// Whether any cell of `region` is solid.
+    pub fn fills(&self, region: VolumeBox) -> bool {
+        let first = region.min.map(|at| at / VOLUME_TILE_CELLS);
+        let last = region.max.map(|at| at.div_ceil(VOLUME_TILE_CELLS));
+        (first[2]..last[2]).any(|z| {
+            (first[1]..last[1])
+                .any(|y| (first[0]..last[0]).any(|x| self.tile_fills([x, y, z], region)))
+        })
+    }
+
+    /// Whether any cell the tile at `tile` (in tiles) has in `region` is.
+    fn tile_fills(&self, tile: [u32; 3], region: VolumeBox) -> bool {
+        let start = tile.map(|at| at * VOLUME_TILE_CELLS);
+        let Some(cells) = &self.tiles[self.place(start).0] else {
+            return false;
+        };
+        let along = |axis: usize| {
+            let from = region.min[axis].saturating_sub(start[axis]) as usize;
+            from..TILE.min((region.max[axis] - start[axis]) as usize)
+        };
+        let [x, y, z] = [along(0), along(1), along(2)];
+        // One that is there has a solid cell somewhere.
+        [&x, &y, &z].iter().all(|cells| cells.len() == TILE)
+            || z.into_iter().any(|z| {
+                y.clone().any(|y| {
+                    let row = (y + z * TILE) * TILE;
+                    let cells = &cells[row + x.start..row + x.end];
+                    cells.iter().any(|&cell| cell != 0)
+                })
+            })
+    }
+
     /// Replace the cells a patch covers. A tile left without a solid cell is
     /// given up.
     pub fn apply(&mut self, patch: &VolumePatch) {
@@ -370,6 +402,21 @@ mod tests {
         assert_eq!(&read[..6], &[1; 6]);
         assert_eq!(read[6 * 6 + 4], 300);
         assert_eq!(read.iter().filter(|&&cell| cell != 0).count(), 7);
+    }
+
+    #[test]
+    fn a_box_is_filled_by_a_cell_in_it_and_not_by_one_beside_it() {
+        let cells = VolumeCells::from_fn([48, 20, 20], |cell| u16::from(cell == [20, 6, 3]));
+        let filled = |min, max| cells.fills(VolumeBox { min, max });
+        assert!(filled([20, 6, 3], [21, 7, 4]));
+        assert!(filled([0, 0, 0], [48, 20, 20]));
+        assert!(filled([10, 0, 0], [21, 20, 20]));
+        assert!(!filled([10, 0, 0], [20, 20, 20]));
+        assert!(!filled([21, 0, 0], [48, 20, 20]));
+        assert!(!filled([16, 7, 0], [32, 20, 20]));
+        assert!(!filled([16, 0, 4], [32, 16, 16]));
+        assert!(!filled([32, 0, 0], [48, 20, 20]));
+        assert!(!filled([20, 6, 3], [20, 7, 4]));
     }
 
     #[test]

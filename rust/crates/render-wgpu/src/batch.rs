@@ -23,6 +23,7 @@ use crate::frame::ViewLayer;
 use crate::pipelines::is_volume;
 use crate::shaders::Features;
 use crate::tables::{Aabb, PartClass, PartId, PartState, Parts};
+use crate::volumes::Volumes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Pass {
@@ -428,27 +429,62 @@ pub(crate) struct Casters {
 /// A list this long or shorter is searched.
 const SEARCHED: usize = 16;
 
-/// What a shadow layer's own view and its light's near view hold.
-pub(crate) struct CasterViews {
-    own: Frustum,
-    near: Option<Frustum>,
+/// A lamp's near view (`shadows.rs`).
+pub(crate) struct NearView<'a> {
+    frustum: Frustum,
+    /// Its corners in the world.
+    corners: [Vec3; 8],
+    volumes: &'a Volumes,
 }
 
-impl CasterViews {
-    pub fn new(view: &Mat4, near: Option<&Mat4>) -> Self {
+impl<'a> NearView<'a> {
+    pub fn new(view: &Mat4, volumes: &'a Volumes) -> Self {
+        let out = view.inverse();
+        let corner = |at: usize| {
+            let side = |bit: usize| if at >> bit & 1 == 1 { 1.0 } else { -1.0 };
+            out.project_point3(Vec3::new(side(0), side(1), (at >> 2) as f32))
+        };
+        Self {
+            frustum: Frustum::shadow(view),
+            corners: std::array::from_fn(corner),
+            volumes,
+        }
+    }
+
+    /// Whether a caster candidate may cast through it. A lamp in a room is
+    /// in the box of the room's volume, whose cells are often all farther.
+    fn holds(&self, parts: &Parts, id: PartId) -> bool {
+        casts_near(parts.state[id as usize].class.features)
+            && self.frustum.intersects(parts.cull_bounds(id))
+            && (parts.volumes.get(&id)).is_none_or(|volume| {
+                let to_volume = parts.world(id).inverse();
+                let mut within = Aabb::EMPTY;
+                for corner in self.corners {
+                    within.include(to_volume.transform_point3(corner));
+                }
+                self.volumes.fills(volume, &within)
+            })
+    }
+}
+
+/// What a shadow layer's own view and its light's near view hold.
+pub(crate) struct CasterViews<'a> {
+    own: Frustum,
+    near: Option<&'a NearView<'a>>,
+}
+
+impl<'a> CasterViews<'a> {
+    pub fn new(view: &Mat4, near: Option<&'a NearView<'a>>) -> Self {
         Self {
             own: Frustum::shadow(view),
-            near: near.map(Frustum::shadow),
+            near,
         }
     }
 
     /// Whether a caster candidate casts through either.
     pub fn see(&self, parts: &Parts, id: PartId) -> bool {
-        let bounds = parts.cull_bounds(id);
-        self.own.intersects(bounds)
-            || (self.near.as_ref()).is_some_and(|near| {
-                casts_near(parts.state[id as usize].class.features) && near.intersects(bounds)
-            })
+        self.own.intersects(parts.cull_bounds(id))
+            || self.near.is_some_and(|near| near.holds(parts, id))
     }
 }
 
@@ -457,16 +493,16 @@ impl Casters {
         parts: &Parts,
         candidates: &[PartId],
         view: &Mat4,
-        near: Option<&Mat4>,
+        near: Option<&NearView>,
         base: u32,
     ) -> Self {
         let own = caster_list(parts, candidates, &Frustum::shadow(view), base);
         let near = near.map_or_else(DrawList::default, |near| {
             let near_ids: Vec<PartId> = (candidates.iter().copied())
-                .filter(|&id| casts_near(parts.state[id as usize].class.features))
+                .filter(|&id| near.holds(parts, id))
                 .collect();
             let base = base + own.instances();
-            caster_list(parts, &near_ids, &Frustum::shadow(near), base)
+            caster_list(parts, &near_ids, &near.frustum, base)
         });
         let mut casters = Self {
             own,

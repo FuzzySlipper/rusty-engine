@@ -2016,6 +2016,61 @@ fn a_volume_casts_right_by_a_lamp_as_the_faces_of_its_cells_do() {
     );
 }
 
+/// A lamp in a room is in the box of the room's volume, but draws what is
+/// within half a metre of it only where the volume has a cell so near.
+#[test]
+fn a_lamp_draws_a_volume_close_by_only_where_its_cells_are() {
+    // The lamp is in the middle, over a post that ends three cells under it.
+    let post = |cell: [u32; 3]| cell[0] == 8 && cell[2] == 8 && (1..5).contains(&cell[1]);
+    let room = Cells::new([17, 16, 17], |cell| {
+        let [x, y, z] = cell;
+        let shell = y == 0 || [x, z].iter().any(|at| [0, 16].contains(at));
+        (shell || post(cell)).then_some((PLAIN, 0))
+    });
+    let body = room.body().with_pose(VoxelBodyPose {
+        translation: WorldPos::new(-1.0625, f64::from(FLOOR), -1.0625),
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    });
+    let mut harness = staged(true);
+    harness.apply(vec![
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(1),
+        },
+        RenderDiff::CreateLight {
+            handle: RenderHandle::new(3),
+            parent: None,
+            light: LightDescriptor::Point {
+                color: [1.0; 3],
+                intensity: 6.0,
+                enabled: true,
+                position: [0.0, FLOOR + 1.0, 0.0],
+                range: Some(9.0),
+                decay: 2.0,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: Default::default(),
+            },
+        },
+    ]);
+    let view = camera([0.0, 2.5, 0.0], 0.0, -89.99);
+    let without = harness.render(&view).0;
+    let mut shown = Shown::on(harness, body);
+    let (by_post, _) = shown.harness.render(&view);
+    assert_eq!(by_post.shadow_layers, 6);
+    assert!(by_post.shadow_casters > without.shadow_casters + 6);
+
+    let destroyed = shown.body().solid().iter();
+    let destroyed = destroyed.filter(|cell| post(cell.to_array())).collect();
+    shown.commit(VoxelBodyPlan {
+        destroyed,
+        ..VoxelBodyPlan::default()
+    });
+    let (clear, picture) = shown.harness.render(&view);
+    assert_eq!(clear.shadow_layers, 6);
+    assert_eq!(clear.shadow_casters, without.shadow_casters + 6);
+    let fresh = shown.harness.render_fresh(&view).1;
+    assert_eq!(differing_pixels(&fresh, &picture), 0);
+}
+
 /// A slit narrower than a pixel, which a sample of it sees through and its
 /// middle does not, shows what is behind it: the volume hides nothing there.
 #[test]

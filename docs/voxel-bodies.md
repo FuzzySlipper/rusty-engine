@@ -203,7 +203,7 @@ come fast: from a hundred or two pieces in the air at once it is cheaper, near o
 and an edit costs it a fraction of the CPU time and almost no upload. It costs the
 GPU by the pixels its bodies cover, once in the view and again in every shadow map
 redrawn for them, so a body that is edited all the time wants few shadowed lights
-around it.
+around it. A lamp with a cell within half a metre of it draws that body twice.
 
 `CornerOcclusion` darkens the corners between the cells, either way. With the
 strength the scene has from `Voxel.ConfigureVertexOcclusion`, a section taken out

@@ -10,9 +10,10 @@ use glam::Vec3;
 use render_model::RenderLayer;
 
 use super::{Renderer, VIEW_REGIONS};
-use crate::batch::{self, Casters};
+use crate::batch::{self, Casters, NearView};
 use crate::shadows::ShadowLayer;
 use crate::tables::{PartId, Parts};
+use crate::volumes::Volumes;
 
 /// How many frames a caster lies still before a layer whose view changes
 /// anyway counts it among its static casters again.
@@ -107,7 +108,7 @@ impl Renderer {
             return;
         }
         let started = crate::Instant::now();
-        let parts = &self.tables.parts;
+        let (parts, volumes) = (&self.tables.parts, &self.volumes);
         let mut candidates = Pool::new(parts);
         // Casters follow the world and viewmodel lists in the instance
         // buffer: fixed layers' first, then cascades', so a fit moves no
@@ -121,9 +122,10 @@ impl Renderer {
                 if std::mem::take(&mut layer.refit) {
                     layer.settle(self.shadow_frame);
                     let candidates = candidates.of(layer);
-                    changed |= layer.list_all(parts, candidates, changes, self.shadow_frame);
+                    changed |=
+                        layer.list_all(parts, volumes, candidates, changes, self.shadow_frame);
                 } else if !changes.is_empty() {
-                    changed |= layer.list_changes(parts, changes, self.shadow_frame);
+                    changed |= layer.list_changes(parts, volumes, changes, self.shadow_frame);
                 }
                 changed |= layer.rebase(parts, base);
                 base += layer.instances();
@@ -176,6 +178,7 @@ impl ShadowLayer {
     fn list_all(
         &mut self,
         parts: &Parts,
+        volumes: &Volumes,
         candidates: &[PartId],
         changes: &Changes,
         frame: u64,
@@ -204,7 +207,7 @@ impl ShadowLayer {
         }
         // Those within its light's reach alone.
         self.moving = moving;
-        let near = self.near_view();
+        let near = (self.near_view()).map(|view| NearView::new(&view, volumes));
         let list =
             |ids: &[PartId], base| Casters::new(parts, ids, &self.view_proj, near.as_ref(), base);
         let casters = list(&statics, self.casters_base);
@@ -228,8 +231,15 @@ impl ShadowLayer {
     ///
     /// A caster that moved turns dynamic, as in `list_all`. One that came or
     /// went leaves the static casters to be drawn anew.
-    fn list_changes(&mut self, parts: &Parts, changes: &Changes, frame: u64) -> bool {
-        let (near, reach, of) = (self.near_view(), self.reach(), self.casters_of());
+    fn list_changes(
+        &mut self,
+        parts: &Parts,
+        volumes: &Volumes,
+        changes: &Changes,
+        frame: u64,
+    ) -> bool {
+        let (reach, of) = (self.reach(), self.casters_of());
+        let near = (self.near_view()).map(|view| NearView::new(&view, volumes));
         let views = batch::CasterViews::new(&self.view_proj, near.as_ref());
         let mut touched = false;
         // The static casters that go or stay but changed, and those that come.
