@@ -899,7 +899,8 @@ mod tests {
     /// Gameplay's evaluator and the drawn maps show one sea: the same waves at
     /// the same places and times, each worked out on its own. They are
     /// compared at the maps' own texels, whose size holds just the waves both
-    /// have.
+    /// have. The maps hold no velocity: it is how far the drawn water moves
+    /// between two moments about the time.
     #[test]
     fn gameplay_and_the_picture_have_one_sea() {
         use svc_ocean::{surface::first_keyframe, waves::Workspace, Moment, SeaWaves};
@@ -911,10 +912,13 @@ mod tests {
         waves.set_sea(&gpu, &sea, size);
         let evaluator = SeaWaves::new(&sea);
         let mut work = Workspace::default();
-        let (mut squares, mut most, mut count) = ([0.0; 2], [0.0_f64; 2], 0.0);
+        const BESIDE: f64 = 1.0 / 32.0;
+        let (mut squares, mut most, mut count) = ([0.0; 3], [0.0_f64; 3], 0.0);
         for time in TIMES {
-            evaluate(&mut waves, &gpu, time, &STILL, false);
-            let maps = drawn(&gpu, &waves);
+            let [before, maps, after] = [-BESIDE, 0.0, BESIDE].map(|beside| {
+                evaluate(&mut waves, &gpu, time + beside, &STILL, false);
+                drawn(&gpu, &waves)
+            });
             let first = first_keyframe(time);
             let frames = std::array::from_fn(|i| {
                 std::sync::Arc::new(evaluator.keyframe(first + i as i64, &mut work))
@@ -927,16 +931,23 @@ mod tests {
                         place[1] + f64::from(step / 8) * 7.9,
                     ];
                     // Each band at its texel nearest the place, all summed.
-                    let mut apart = [0.0; 8];
+                    let (mut apart, mut faster) = ([0.0; 8], [0.0; 3]);
                     for band in 0..BANDS {
                         let (q, drawn) = texel(&maps, size, band, place);
-                        let read = fields(&moment.band(band, q));
+                        let [from, to] =
+                            [&before, &after].map(|maps| texel(maps, size, band, place).1);
+                        let motion = moment.band(band, q);
+                        let read = fields(&motion);
                         for field in 0..8 {
                             apart[field] += read[field] - drawn[field];
                         }
+                        for axis in 0..3 {
+                            faster[axis] +=
+                                motion.velocity[axis] - (to[axis] - from[axis]) / (2.0 * BESIDE);
+                        }
                     }
                     let length = |values: &[f64]| values.iter().map(|v| v * v).sum::<f64>().sqrt();
-                    let errors = [length(&apart[..3]), length(&apart[4..6])];
+                    let errors = [length(&apart[..3]), length(&apart[4..6]), length(&faster)];
                     for (i, error) in errors.into_iter().enumerate() {
                         squares[i] += error * error;
                         most[i] = most[i].max(error);
@@ -945,16 +956,17 @@ mod tests {
                 }
             }
         }
-        let [place, slope] = squares.map(|sum| (sum / count).sqrt());
+        let [place, slope, speed] = squares.map(|sum| (sum / count).sqrt());
         println!(
-            "CPU against {}: surface {place:.4} m rms, {:.4} at most; slope {slope:.4} rms, {:.4} at most; {count} places",
+            "CPU against {} at {count} places, rms and most: surface {place:.4}, {:.4} m; slope {slope:.4}, {:.4}; velocity {speed:.4}, {:.4} m/s",
             gpu.adapter.get_info().name,
             most[0],
-            most[1]
+            most[1],
+            most[2]
         );
         // Of a sea 5.7 m high.
         assert!(place < 0.015 && most[0] < 0.05, "{place} {most:?}");
-        assert!(slope < 0.006, "{slope}");
+        assert!(slope < 0.006 && speed < 0.05, "{slope} {speed}");
     }
 
     /// Halfway through a change of conditions, and where the chop is not 1,
