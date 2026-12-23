@@ -6,15 +6,16 @@
 //! cargo run --release -p render-wgpu --example ocean -- --out DIR
 //!     --shot NAME [--sea bay|swell|rough] [--sun noon|low] [--clouds]
 //!     [--from SECONDS] [--frames N] [--rate FPS] [--save 0,59] [--video]
-//!     [--size 1920x1080] [--taau SCALE] [--off] [--speed M/S]
+//!     [--size 1920x1080] [--taau SCALE] [--speed M/S]
 //!     [--rebase] [--foam F] [--msaa 1|2|4] [--read]
 //! ```
 //!
 //! - `--shot`: `deck` (a look ahead from 4 m up, sailing), `aft` (astern
 //!   and above the hull), `hold` (inside it, under the sea's level), `rail`
-//!   (over its side), `high` (60 m up), `top` (420 m up), `low` (1 m up), `line` (the lens
-//!   half under), `under` (6 m down), `up` (from below, looking up), `bay`
-//!   (a shore with a river's mouth), `far` (a long lens on the horizon).
+//!   (over its side), `high` (60 m up), `top` (420 m up), `low` (1 m up),
+//!   `line` (the lens half under), `under` (6 m down), `up` (from below,
+//!   looking up), `far` (a long lens on the horizon), and at a shore with a
+//!   river's mouth `bay`, `bayhigh`, `baywash` and `bayriver`.
 //! - `--video`: writes `SHOT.mp4` with ffmpeg; `--save` names the frames
 //!   written as PNG (the last by default).
 //! - `--rebase`: moves the world's origin under the eye every 40 frames.
@@ -604,6 +605,37 @@ fn main() {
     }
     if bay {
         ops.extend([
+            // The river: an ordinary water surface, on under the sea a little.
+            RenderDiff::DefineMaterial {
+                material: RenderMaterialDescriptor {
+                    alpha_mode: MaterialAlphaModeDescriptor::Blend,
+                    roughness: 0.1,
+                    water: Some(MaterialWaterDescriptor {
+                        shallow_color: [0.10, 0.22, 0.17],
+                        deep_color: [0.02, 0.08, 0.07],
+                        depth_scale: 2.0,
+                        shoreline_width: 0.1,
+                        foam_threshold: 0.6,
+                        foam_scroll: [0.0, -0.1],
+                        normal_scroll_a: [0.02, -0.12],
+                        normal_scroll_b: [-0.03, -0.08],
+                        wave_scale: 1.5,
+                        foam_texture: None,
+                        ripple_texture: None,
+                        ripple_scale: 1.0,
+                        absorption_color: [0.25, 0.6, 0.5],
+                        absorption_distance: 1.5,
+                        refraction: 0.03,
+                    }),
+                    ..material("material/river", [1.0, 1.0, 1.0, 0.6], None)
+                },
+            },
+            static_mesh(
+                "mesh/river",
+                box_mesh([30.0, -0.12, 95.0], [95.0, -0.02, 250.0], |_| 0),
+                "material/river",
+            ),
+            instance(31, None, "mesh/river", Transform::IDENTITY),
             static_mesh("mesh/ground", terrain(), "material/sand"),
             instance(30, None, "mesh/ground", Transform::IDENTITY),
             RenderDiff::Environment(EnvironmentOp::SetOceanCoast {
@@ -694,7 +726,7 @@ fn main() {
             "bay" => eye([-20.0 + run, 9.0, -28.0], 155.0, -13.0, 60.0),
             "bayhigh" => eye([20.0 + run, 75.0, -90.0], 180.0, -30.0, 60.0),
             "baywash" => eye([10.0 + run * 0.1, 2.2, 32.0], 130.0, -14.0, 60.0),
-            "bayriver" => eye([52.0, 6.0, 50.0 + run * 0.3], 170.0, -14.0, 60.0),
+            "bayriver" => eye([44.0, 9.0, 76.0 + run * 0.3], 155.0, -24.0, 60.0),
             other => panic!("no shot {other}"),
         };
         for axis in 0..3 {

@@ -33,8 +33,9 @@ pub struct Coast {
     pub sill: Vec<f32>,
     /// The sea's share of the water: 1 where it is the sea's, 0 where another
     /// water owns the surface, a river above its mouth or a lake. The sea's
-    /// waves die out toward it, so the two meet level. Empty is the sea's
-    /// everywhere, as [`Coast::new`] makes it.
+    /// waves die out toward it, so the two meet level; the other water's
+    /// surface runs on under the sea's to where the share is 1. Empty is the
+    /// sea's everywhere, as [`Coast::new`] makes it.
     pub share: Vec<f32>,
 }
 

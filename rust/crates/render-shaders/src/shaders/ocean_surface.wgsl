@@ -214,7 +214,7 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     let ndc = ndc_clip.xy / ndc_clip.w;
     let viewport = viewport_of(ndc, in.clip.xy);
     let shore = ocean_shore(in.flat);
-    if shore.sea < 0.5 || ocean_dry(in.offset) {
+    if ocean_dry(in.offset) || shore.sea < mingling(in.flat, across, down, shore.sea, in.clip.xy) {
         discard;
     }
 #ifdef RAY_SHADOWS
@@ -381,6 +381,19 @@ fn foam_cover(crushed: f32, hidden: f32, softness: f32) -> f32 {
     let past = (crushed - ocean.level.w) / sqrt(hidden + softness * softness);
     // The normal distribution's integral.
     return clamp(0.5 + 0.5 * sign(past) * sqrt(max(1.0 - exp(-0.6366198 * past * past), 0.0)), 0.0, 1.0);
+}
+
+// The share of the water the sea needs to hold a place where it meets
+// another water's surface: the two mingle in tongues rather than along a line.
+fn mingling(flat: vec2<f32>, across: vec2<f32>, down: vec2<f32>, share: f32, pixel: vec2<f32>) -> f32 {
+    if share >= 0.9 || share <= 0.1 {
+        return 0.5;
+    }
+    let near = OCEAN_BANDS - 1u;
+    let scale = ocean.bands[near].place.z;
+    let tongues = textureSampleGrad(ocean_pattern, ocean_sharp_sampler, ocean_uv(near, flat), across * scale, down * scale).x;
+    let grain = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+    return mix(0.12, 0.88, 0.6 * tongues + 0.4 * grain);
 }
 
 // Foam's lace at a cover of `cover`: x how much of the place is foam, y how
