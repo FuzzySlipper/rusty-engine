@@ -1,11 +1,12 @@
 //! What else is asked of the water, a table each.
 //!
 //! ```text
-//! cargo run --release -p flow-water --example cases -- field|tide|gate|wet|ticks|shifts|unload
+//! cargo run --release -p flow-water --example cases -- field|tide|gate|wet|ticks|shifts|unload|tunnel
 //! ```
 use std::time::Instant;
 
 use flow_water::{
+    flip,
     run::Run,
     scenes::{cistern, cistern_times, Act, Scene, GULLY_BED},
     space::{Split, CELL_VOXELS},
@@ -26,6 +27,7 @@ fn main() {
             "ticks" => ticks(),
             "shifts" => shifts(),
             "unload" => unload(),
+            "tunnel" => tunnel(),
             _ => panic!("no {name}"),
         }
         println!();
@@ -421,6 +423,77 @@ fn unload() {
         for run in [&stays, &goes] {
             let rooms: String = (run.rooms().iter()).map(|v| format!("{v:8.2}")).collect();
             println!("{time:4.0} {rooms} {:9.1e}", run.balance());
+        }
+    }
+}
+
+/// A tank that empties through a tunnel two metres long, against what a pipe
+/// of that size passes by the book.
+fn tunnel() {
+    const SIDE: u32 = 5;
+    const LONG: u32 = 16;
+    println!(
+        "m3/s through a tunnel of {SIDE} by {SIDE} voxels, {LONG} long, by the depth\n\
+         of water over its foot, and what share that is of a pipe's by the book"
+    );
+    for deep in [8_u32, 16] {
+        for foot in [4_u32, 6] {
+            let mut grid = Grid::filled([72, 32, 32], 1);
+            grid.fill(CellBox::new([1, foot, 1], [32, 31, 31]), 0);
+            grid.fill(
+                CellBox::new([32, foot, 14], [32 + LONG, foot + SIDE, 14 + SIDE]),
+                0,
+            );
+            grid.fill(CellBox::new([32 + LONG, 1, 1], [71, 31, 31]), 0);
+            let scene = Scene {
+                name: "tunnel",
+                grid,
+                water: vec![CellBox::new([1, foot, 1], [32, foot + deep, 31])],
+                acts: vec![],
+                rooms: vec![],
+                seconds: 2.0,
+            };
+            let side = SIDE as f64 * 0.125;
+            // Entry, exit and Manning's friction along it.
+            let rough = 8.0 * 9.81 * 0.02_f64.powi(2) / (side / 4.0).cbrt();
+            let lost = 1.5 + rough * f64::from(LONG) * 0.125 / side;
+            let book = |held: f64| {
+                let depth = held / (31.0 * 30.0 * 0.125 * 0.125);
+                let head = (depth - side * 0.5).max(0.0);
+                side * side * (2.0 * 9.81 * head / lost).sqrt()
+            };
+            let show = |name: &str, seen: &[f64]| {
+                let flow = (seen[0] - seen[1]) / 1.0;
+                let middle = (seen[0] + seen[1]) * 0.5;
+                println!(
+                    "{:4.2} m, foot at {foot}: {name:9} {flow:6.3}  {:5.2}",
+                    f64::from(deep) * 0.125,
+                    flow / book(middle)
+                );
+            };
+            for split in [
+                Split::Rooms,
+                Split::Parted,
+                Split::Blocks(4),
+                Split::Blocks(2),
+                Split::Blocks(1),
+            ] {
+                let mut run = Run::new(&scene, split, Params::default());
+                let seen = [1.0, 2.0].map(|time| {
+                    run.advance(time);
+                    let mut held = 0.0;
+                    run.each_filled(|[x, _, _], share| {
+                        held += if x < 32 { f64::from(share) } else { 0.0 };
+                    });
+                    held / 512.0
+                });
+                show(&format!("{split:?}"), &seen);
+            }
+            let mut seen = Vec::new();
+            flip::play(&scene, 1.0, |flip, _| {
+                seen.push(flip.volume(|[x, _, _]| x < 32))
+            });
+            show("particles", &seen[1..]);
         }
     }
 }

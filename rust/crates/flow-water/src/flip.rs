@@ -15,6 +15,9 @@ const KEEP: f32 = 0.97;
 /// How much of a crowded cell's excess a step spreads out.
 const SPREAD: f32 = 0.08;
 const EDGE: f32 = 1.0e-3;
+/// The most particles a voxel keeps. A layer one voxel thick has no pressure
+/// to spread with, so without this a stream packs all its water in there.
+const PACKED: f32 = 12.0;
 
 pub struct Flip {
     dims: [usize; 3],
@@ -145,6 +148,7 @@ impl Flip {
 
     pub fn step(&mut self, dt: f32) {
         self.carry(dt);
+        self.unpack();
         self.gather();
         for axis in 0..3 {
             let (from, to) = (&self.faces[axis], &mut self.before[axis]);
@@ -189,6 +193,71 @@ impl Flip {
             self.speeds[at] = speed;
             at += 1;
         }
+    }
+
+    /// Moves what a voxel has no room for to the nearest that has.
+    fn unpack(&mut self) {
+        self.count.fill(0.0);
+        for at in 0..self.places.len() {
+            let cell = self.cell(self.places[at]);
+            self.count[cell] += 1.0;
+        }
+        let mut seen = std::collections::HashMap::new();
+        for at in 0..self.places.len() {
+            let place = self.places[at];
+            let cell = self.cell(place);
+            if self.count[cell] <= PACKED {
+                continue;
+            }
+            let (kept, last) = seen.entry(cell).or_insert((0.0, cell));
+            *kept += 1.0;
+            if *kept <= PACKED {
+                continue;
+            }
+            let room = |cell: usize| self.count[cell] < PER_VOXEL as f32;
+            if !room(*last) {
+                let Some(found) = self.nearest(cell, room) else {
+                    continue;
+                };
+                *last = found;
+            }
+            let to = *last;
+            self.count[to] += 1.0;
+            let z = to / self.stride[2];
+            let y = to % self.stride[2] / self.stride[1];
+            let x = to % self.stride[1];
+            self.places[at] = std::array::from_fn(|k| [x, y, z][k] as f32 + place[k].fract());
+        }
+    }
+
+    /// The first open voxel, by the steps to it, that `is` holds for.
+    fn nearest(&self, from: usize, is: impl Fn(usize) -> bool) -> Option<usize> {
+        const FAR: usize = 4_000;
+        let mut queue = vec![from];
+        let mut met = std::collections::HashSet::from([from]);
+        let mut next = 0;
+        while next < queue.len() && next < FAR {
+            let cell = queue[next];
+            next += 1;
+            if is(cell) {
+                return Some(cell);
+            }
+            let x = cell % self.stride[1];
+            for (stride, inside) in [
+                (self.stride[0] as isize, x + 1 < self.dims[0]),
+                (-(self.stride[0] as isize), x > 0),
+                (self.stride[2] as isize, true),
+                (-(self.stride[2] as isize), true),
+                (self.stride[1] as isize, true),
+                (-(self.stride[1] as isize), true),
+            ] {
+                let to = cell.wrapping_add_signed(stride);
+                if inside && to < self.solid.len() && !self.solid[to] && met.insert(to) {
+                    queue.push(to);
+                }
+            }
+        }
+        None
     }
 
     /// The eight samples about a place for values that stand half a voxel in

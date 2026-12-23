@@ -302,10 +302,27 @@ impl Run {
 
     /// Every voxel that holds water and the share of it that is full, from
     /// the bottom of each node up.
-    pub fn each_filled(&self, mut each: impl FnMut([usize; 3], f32)) {
+    pub fn each_filled(&self, each: impl FnMut([usize; 3], f32)) {
+        self.each_filled_by(|node| self.water.node_volume(node), each);
+    }
+
+    /// The same without what is falling through the air.
+    pub fn each_standing(&self, each: impl FnMut([usize; 3], f32)) {
+        let stands = |node| {
+            let falling = f64::from(self.water.falling(node));
+            self.water.node_volume(node) * (1.0 - falling)
+        };
+        self.each_filled_by(stands, each);
+    }
+
+    fn each_filled_by(
+        &self,
+        volume: impl Fn(NodeId) -> f64,
+        mut each: impl FnMut([usize; 3], f32),
+    ) {
         for (id, node) in self.space.nodes().iter().enumerate() {
             let Some(node) = node else { continue };
-            let mut left = self.water.node_volume(id as u32) as f32 / VOXEL_VOLUME;
+            let mut left = volume(id as u32) as f32 / VOXEL_VOLUME;
             if left <= 1.0e-4 {
                 continue;
             }

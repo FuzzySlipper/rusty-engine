@@ -31,6 +31,7 @@ mod edit;
 pub mod flip;
 pub mod run;
 pub mod scenes;
+pub mod skin;
 pub mod space;
 
 use space::{Link, LinkId, NodeId, Space, CELL_VOXELS, VOXEL_METRES};

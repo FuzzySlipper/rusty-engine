@@ -94,6 +94,7 @@ render-video = { path = "rust/crates/render-video" }
 desktop-shell = { path = "rust/crates/desktop-shell" }
 voxel-asset = { path = "rust/crates/voxel-asset" }
 voxel-bodies-fixture = { path = "rust/crates/voxel-bodies-fixture" }
+flow-water = { path = "rust/crates/flow-water" }
 voxel-pockets = { path = "rust/crates/voxel-pockets" }
 voxel-smoke-fixture = { path = "rust/crates/voxel-smoke-fixture" }
 core-assets = { path = "rust/crates/core-assets" }
