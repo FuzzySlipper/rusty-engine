@@ -21,6 +21,11 @@ pub(crate) const NO_FARTHER: wgpu::CompareFunction = wgpu::CompareFunction::Grea
 /// Passes a fragment nearer than what is drawn: of two in one place the first stays.
 pub(crate) const NEARER: wgpu::CompareFunction = wgpu::CompareFunction::Greater;
 
+/// Orders two depths of a view, the farther first.
+pub(crate) fn farther_first(a: f32, b: f32) -> std::cmp::Ordering {
+    a.total_cmp(&b)
+}
+
 /// A shadow map's depth: 0 at its near plane, 1 at its far plane.
 pub(crate) mod shadow {
     pub(crate) const CLEAR: wgpu::LoadOp<f32> = wgpu::LoadOp::Clear(1.0);

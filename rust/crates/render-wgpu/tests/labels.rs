@@ -435,6 +435,41 @@ fn layers_follow_the_scene_depth() {
     );
 }
 
+/// Of two labels in one place the nearer covers the farther, whichever was
+/// made first.
+#[test]
+fn a_nearer_label_covers_a_farther_one() {
+    // On one line from the eye.
+    let near = [0.0, 1.0, -2.0];
+    let far = [0.0, 1.4, -5.0];
+    let shown = |labels: &[([f32; 3], [f32; 4])]| {
+        let mut harness = harness();
+        let made = (1..).zip(labels).map(|(handle, &(position, background))| {
+            let descriptor = BillboardDescriptor {
+                background,
+                ..label(position, text("Name"), BillboardLayer::AlwaysOnTop)
+            };
+            create(handle, descriptor)
+        });
+        let issues = apply(&mut harness, made.collect());
+        assert!(issues.is_empty(), "{issues:?}");
+        harness.render(&eye()).1
+    };
+    let (magenta, cyan) = ([1.0, 0.0, 1.0, 1.0], [0.0, 1.0, 1.0, 1.0]);
+    let alone = shown(&[(near, magenta)]);
+    let far_alone = shown(&[(far, cyan)]);
+    let apart = changed(&alone, &far_alone, whole());
+    assert!(apart > 500, "both are seen");
+    for both in [
+        [(near, magenta), (far, cyan)],
+        [(far, cyan), (near, magenta)],
+    ] {
+        // The farther shows through the nearer's soft corners.
+        let through = changed(&alone, &shown(&both), whole());
+        assert!(through * 10 < apart, "{through} of {apart}");
+    }
+}
+
 #[test]
 fn structured_layout_clamps_culls_stacks_and_suppresses() {
     let mut harness = harness();

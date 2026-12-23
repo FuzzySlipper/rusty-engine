@@ -8,7 +8,7 @@
 
 mod support;
 
-use render_host_contracts::RendererCameraProjection;
+use render_host_contracts::{RendererCameraProjection, RendererCompositionCamera};
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -217,6 +217,17 @@ fn image_effect(pixel: ImagePixel) -> vec4<f32> {
 }
 "#;
 
+/// A camera without a perspective, 10 m from the box's face.
+fn flat() -> RendererCompositionCamera {
+    let mut flat = named_camera("flat", [0.0, 1.0, 6.0], 0.0, 0.0);
+    flat.projection = RendererCameraProjection::Orthographic {
+        vertical_size: 4.0,
+        near: 0.5,
+        far: 200.0,
+    };
+    flat
+}
+
 #[test]
 fn the_effect_reads_each_views_distances_in_metres() {
     let mut harness = scene();
@@ -224,17 +235,10 @@ fn the_effect_reads_each_views_distances_in_metres() {
         define("shader/ranges", RANGES),
         effect("shader/ranges", 6.0, 10.0),
     ]);
-    // The box's face 6 m from one camera, and 10 m from another without a
-    // perspective.
-    let mut flat = named_camera("flat", [0.0, 1.0, 6.0], 0.0, 0.0);
-    flat.projection = RendererCameraProjection::Orthographic {
-        vertical_size: 4.0,
-        near: 0.5,
-        far: 200.0,
-    };
+    // The box's face 6 m from one camera, and 10 m from another.
     harness.renderer.set_view_composition(
         &composition(
-            vec![named_camera("deep", [0.0, 1.0, 2.0], 0.0, 0.0), flat],
+            vec![named_camera("deep", [0.0, 1.0, 2.0], 0.0, 0.0), flat()],
             vec![
                 primary_view("left", "deep", viewport(0.0, 0.0, 0.5, 1.0), 0),
                 primary_view("right", "flat", viewport(0.5, 0.0, 0.5, 1.0), 1),
@@ -246,6 +250,32 @@ fn the_effect_reads_each_views_distances_in_metres() {
     assert_eq!(pixel(&marked, WIDTH / 4, HEIGHT / 2), [255, 0, 0]);
     assert_eq!(pixel(&marked, WIDTH * 3 / 4, HEIGHT / 2), [0, 255, 0]);
     assert_eq!(pixel(&marked, 2, HEIGHT / 2), [0, 0, 0]);
+}
+
+/// A view over the whole picture leaves nothing of those before it, also not
+/// their distances.
+#[test]
+fn a_whole_view_after_a_part_gives_the_effect_its_own_distances() {
+    let mut harness = scene();
+    harness.apply(vec![
+        define("shader/ranges", RANGES),
+        effect("shader/ranges", 6.0, 10.0),
+    ]);
+    harness.renderer.set_view_composition(
+        &composition(
+            vec![named_camera("deep", [0.0, 1.0, 2.0], 0.0, 0.0), flat()],
+            vec![
+                primary_view("left", "deep", viewport(0.0, 0.0, 0.5, 1.0), 0),
+                primary_view("whole", "flat", viewport(0.0, 0.0, 1.0, 1.0), 1),
+            ],
+        ),
+        0.0,
+    );
+    let marked = harness.composition(0.0).1;
+    // Either side of the middle, both on the box's face.
+    for x in [WIDTH / 2 - 8, WIDTH / 2 + 8] {
+        assert_eq!(pixel(&marked, x, HEIGHT / 2), [0, 255, 0], "at {x}");
+    }
 }
 
 /// Red where nothing of the world lies, blue where the viewmodel covers it.

@@ -3343,6 +3343,30 @@ fn cards_hidden_behind_the_world_are_culled_without_a_change() {
     assert!(kept < projected * 7 / 10, "{kept} of {projected} kept");
 }
 
+/// A card standing half before the wall and half behind it is kept, however
+/// little of it shows: its nearest corner decides.
+#[test]
+fn a_card_reaching_through_the_wall_is_drawn_with_culling() {
+    for turn in [-65f32, 65.0] {
+        let half = (0.5 * turn).to_radians();
+        let card = Card {
+            rotation: [0.0, half.sin(), 0.0, half.cos()],
+            ..Card::facing([0.0; 3], 0.3, [0, 0])
+        };
+        let (open, culled, (projected, kept)) = culled_and_not(Antialiasing::Off, |harness| {
+            // On the wall's face.
+            let mut ops = cards(harness, 1, &[card], [-0.7, 0.0, -2.4]);
+            ops.extend(wall());
+            ops
+        });
+        assert!(
+            open == culled,
+            "{turn} degrees: culling dropped what the card shows"
+        );
+        assert_eq!((projected, kept), (1, 1), "{turn} degrees");
+    }
+}
+
 /// A figure's core hides the Gaussians behind it: they are culled, and the
 /// frame is the same.
 #[test]

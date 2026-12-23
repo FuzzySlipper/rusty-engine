@@ -46,7 +46,7 @@ pub(crate) struct ImageEffect {
     /// The output-size picture a temporal stage resolves into for the
     /// effect, while frames draw one.
     resolved: Option<((u32, u32), wgpu::TextureView)>,
-    /// The views drawn into this frame's picture, in order.
+    /// The views this frame's picture shows, in the order they were drawn.
     views: Vec<EffectView>,
     timer: Option<PassTimer>,
 }
@@ -223,8 +223,11 @@ impl ImageEffect {
     }
 
     /// A view by `projection` draws into `area` of the picture, `size`
-    /// pixels.
+    /// pixels. One over all of it leaves nothing of those before.
     pub fn view(&mut self, area: PixelRect, size: (u32, u32), projection: &glam::Mat4) {
+        if area == PixelRect::whole(size.0, size.1) {
+            self.views.clear();
+        }
         let (width, height) = (size.0 as f32, size.1 as f32);
         self.views.push(EffectView {
             area: [

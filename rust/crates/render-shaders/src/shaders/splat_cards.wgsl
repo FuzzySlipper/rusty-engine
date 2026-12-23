@@ -29,7 +29,7 @@
 // The atlas holds display-referred colour and straight alpha, as a Gaussian's
 // colour is: the layer blends it as it is and only the composite decodes it.
 
-#import rusty::depth::depth_at_share
+#import rusty::depth::{DEPTH_FAR, depth_at_share, depth_nearer}
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #import rusty::splat_common::{project, draw_args, skin_of, surface_of, ALPHA_MIN, rotation_matrix, half_float, blended_rows, blended_turn, moved, cull, octahedral, group_tint, keep, hidden}
 
@@ -174,7 +174,7 @@ fn cs_project_card(@builtin(global_invocation_id) id: vec3<u32>) {
     var in_front = true;
     var low = vec2<f32>(1e30);
     var high = vec2<f32>(-1e30);
-    var nearest = 1.0;
+    var nearest = DEPTH_FAR;
     for (var corner = 0u; corner < 4u; corner = corner + 1u) {
         let c = select(rect.xy, rect.zw, vec2<bool>((corner & 1u) != 0u, (corner >> 1u) != 0u)) * 2.0 - 1.0;
         let p = clip + c.x * clip_u + c.y * clip_v;
@@ -185,7 +185,7 @@ fn cs_project_card(@builtin(global_invocation_id) id: vec3<u32>) {
         let pixel = project.pixels.xy + ndc.xy * project.pixels.zw;
         low = min(low, pixel);
         high = max(high, pixel);
-        nearest = min(nearest, ndc.z);
+        nearest = depth_nearer(nearest, ndc.z);
     }
     if any(beyond) || any(behind) || (in_front && hidden(low, high, nearest)) {
         cull(slot);

@@ -1055,7 +1055,7 @@ impl Labels {
             });
         }
         // Painter's order: farther first, then creation order.
-        placed.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.handle.cmp(&b.handle)));
+        placed.sort_by(|a, b| depth::farther_first(a.depth, b.depth).then(a.handle.cmp(&b.handle)));
         placed
     }
 }
