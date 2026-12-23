@@ -27,7 +27,7 @@ internal static class Cliff
         float[] densities = new float[slots.Length];
         Parallel.For(0, slots.Length, index =>
         {
-            VoxelChunkAddress chunk = operations[index / Volume].Chunk;
+            VoxelChunkIdentity chunk = operations[index / Volume].Chunk;
             int cell = index % Volume;
             Vector3 at = Voxel * new Vector3(
                 chunk.X * Chunk + cell % Chunk + 0.5f,

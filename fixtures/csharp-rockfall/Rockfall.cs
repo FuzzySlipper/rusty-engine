@@ -198,7 +198,7 @@ internal sealed class Rockfall : IDisposable
         VoxelAddress min = Address(low);
         (uint x, uint y, uint z) = Span(high - low);
         List<(VoxelAddress, Vector3)> solid = [];
-        ReadOnlySpan<VoxelDensitySample> samples = engine.Voxel.ReadDensities(new(session, min, x, y, z)).Samples.Span;
+        ReadOnlySpan<VoxelDensitySample> samples = engine.Voxel.ReadDensities(new(session, min, x, y, z)).Span;
         for (int index = 0; index < samples.Length; index++)
         {
             if (samples[index].MaterialSlot == 0) continue;

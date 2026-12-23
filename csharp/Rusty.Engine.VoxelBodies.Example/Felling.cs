@@ -188,7 +188,8 @@ internal static class Felling
         dynamics.ApplyPointImpulse(new(falling, new Vector3(0, 4, 0), new Vector3(2 * mass, 0, 0)));
         dynamics.Step(new(world, StepSeconds, 300, default));
 
-        Vector3 above = bodies.Read(boulder).Transform.TransformPoint(new Vector3(1.5f));
+        Transform lies = bodies.Read(boulder).Transform;
+        Vector3 above = lies.Translation + Vector3.Transform(new Vector3(1.5f), lies.Rotation);
         DynamicsRayHit hit = dynamics.CastRay(new(world, above + 5 * Vector3.UnitY, -Vector3.UnitY, 20));
         Check.That(hit.VoxelBody == boulder && hit.Point.Y is > 1.5f and < 3, "it lies on the ground, as high as it is round");
         VoxelBodyEditResult shot = bodies.Edit(new(boulder, VoxelBodyBrush.Sphere(hit.Point, 0.5f, 1)));
@@ -198,7 +199,7 @@ internal static class Felling
         ulong left = bodies.Read(boulder).State.SolidCount;
         VoxelBodySettleResult back = bodies.Settle(new(boulder, rock, DropBlocked: true));
         Check.That(back.Settled && (ulong)(back.Placed.Length + back.Blocked.Length) == left, "it is rock again");
-        VoxelDensitySample sample = engine.Voxel.ReadDensities(new(rock, back.Placed.Span[0].Address, 1, 1, 1)).Samples.Span[0];
+        VoxelDensitySample sample = engine.Voxel.ReadDensities(new(rock, back.Placed.Span[0].Address, 1, 1, 1)).Span[0];
         Check.That(sample.Density < 0 && sample.Density != -0.5f, "with a surface between its voxels");
     }
 
