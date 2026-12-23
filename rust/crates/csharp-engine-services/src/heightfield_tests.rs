@@ -97,6 +97,7 @@ fn material_from(
         billboard: Default::default(),
         wind_bend: 0.0,
         wind_flutter: 0.0,
+        wind_bow: 0.0,
         water: Default::default(),
         translucent_shadow: false,
         screen_reflection: 0.0,

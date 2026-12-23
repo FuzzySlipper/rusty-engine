@@ -749,14 +749,20 @@ impl Renderer {
         // What the whole card takes from the materials it shows: the most
         // any of them has.
         let mut transmission = [0f32; 3];
-        let mut bend = 0f32;
+        let mut wind: Option<MaterialWindDescriptor> = None;
         for (row, _, _) in &rows {
             if let Some(foliage) = row.descriptor.foliage {
                 for (most, own) in transmission.iter_mut().zip(foliage.transmission) {
                     *most = most.max(own);
                 }
             }
-            bend = bend.max(row.descriptor.wind.map_or(0.0, |wind| wind.bend));
+            let own = row.descriptor.wind.map(|own| MaterialWindDescriptor {
+                flutter: 0.0,
+                ..own
+            });
+            wind = own
+                .filter(|own| own.bend > wind.map_or(0.0, |most| most.bend))
+                .or(wind);
         }
         let most = transmission.iter().sum::<f32>();
         let any = |held: fn(&RenderMaterialDescriptor) -> bool| {
@@ -777,7 +783,7 @@ impl Renderer {
                 roughness_metalness: false,
             }),
             foliage: (most > 0.0).then_some(MaterialFoliageDescriptor { transmission }),
-            wind: (bend != 0.0).then_some(MaterialWindDescriptor { bend, flutter: 0.0 }),
+            wind,
             sinks_under_snow: any(|material| material.sinks_under_snow),
             keep_dry: !rows.is_empty() && !any(|material| !material.keep_dry),
             ..RenderMaterialDescriptor::plain(key.to_owned())

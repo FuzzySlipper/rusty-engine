@@ -22,9 +22,7 @@
 #import rusty::eye::projection_eye
 #import rusty::card::{card_vertex, card_surface}
 #import rusty::lighting::{normal_accord, spread_roughness}
-#ifdef WIND
-#import rusty::wind::wind_shear
-#endif
+#import rusty::wind::{CardLean, wind_card}
 #endif
 #ifdef MORPH
 #import rusty::terrain::{morph_share, morphed}
@@ -33,7 +31,7 @@
 #import rusty::terrain::{terrain_vertex, terrain_color, terrain_weights, terrain_bed, terrain_data}
 #endif
 #ifdef WIND
-#import rusty::wind::{wind_displace, billboard_lean, billboard_row_uv, billboard_off_frame, billboard_whole_texels}
+#import rusty::wind::{wind_sway, billboard_lean, billboard_row_uv, billboard_off_frame, billboard_whole_texels}
 #endif
 #ifdef MOTION
 #ifdef MORPH
@@ -42,7 +40,7 @@
 #import rusty::motion::{previous_pixel, previous_model, previous_copy_model, motion_output, surface_motion_output, reactive_motion_output}
 #import rusty::types::REACTIVE_WATER
 #ifdef WIND
-#import rusty::wind::wind_displace_at
+#import rusty::wind::wind_sway_at
 #import rusty::motion::previous_time
 #endif
 #endif
@@ -177,10 +175,10 @@ struct VsOut {
 #endif
 #ifdef IMPOSTOR
     // The card's ray and its views (`rusty::card::CardVertex`).
-    @location(5) card_point: vec3<f32>,
+    @location(5) card_point: vec4<f32>,
     @location(6) @interpolate(flat) card_eye: vec4<f32>,
-    @location(7) @interpolate(flat) card_cell: vec3<f32>,
-    @location(8) @interpolate(flat) card_shares: vec3<f32>,
+    @location(7) @interpolate(flat) card_cell: vec4<f32>,
+    @location(8) @interpolate(flat) card_shares: vec4<f32>,
 #endif
 #ifdef TRIPLANAR
     // Texture-space position and normal, which the planes project.
@@ -330,9 +328,9 @@ fn vs_world(
     var eye = projection_eye(frame.relative_view_proj, true);
     eye = vec4<f32>(eye.xyz + (frame.camera.xyz - row.model[3].xyz) * eye.w, eye.w);
 #ifdef WIND
-    let lean = wind_shear(row.model[3].xyz);
+    let lean = wind_card(row);
 #else
-    let lean = vec3<f32>(0.0);
+    let lean = CardLean(vec3<f32>(0.0), 0.0);
 #endif
     let card = card_vertex(row, mesh_position.xy * 2.0, eye, lean, fade_keep(row));
     let position = mesh_position;
@@ -372,10 +370,14 @@ fn vs_world(
     let unswayed = world;
 #ifdef BILLBOARD
     if !billboard_whole_texels() {
-        world = wind_displace(world, row.model[3].xyz, wind_weight);
+        world = wind_sway(world, row.model, wind_weight);
     }
 #else
-    world = wind_displace(world, row.model[3].xyz, wind_weight);
+#ifdef IMPOSTOR
+    world += card.leaned;
+#else
+    world = wind_sway(world, row.model, wind_weight);
+#endif
 #endif
 #endif
 #ifdef SCATTER
@@ -442,8 +444,8 @@ fn vs_world(
     // The wind swayed the point where it stood then, about its part's
     // origin then, at the previous time: the sway is position-dependent.
     let unswayed_then = unswayed + moved;
-    previous += (wind_displace_at(unswayed_then, earlier[3].xyz, wind_weight, previous_time()) - unswayed_then)
-        - (wind_displace(unswayed, row.model[3].xyz, wind_weight) - unswayed);
+    previous += (wind_sway_at(unswayed_then, earlier, wind_weight, previous_time()) - unswayed_then)
+        - (wind_sway(unswayed, row.model, wind_weight) - unswayed);
 #endif
     out.previous = previous_pixel(previous);
 #endif
@@ -727,7 +729,7 @@ fn layer_framed_normal(geometric: vec3<f32>, frame: UvFrame, layer: u32, at: Lay
 // A card's surface: the mesh its fragment's ray meets, as it was baked.
 fn standard_surface(in: VsOut, front: bool) -> Surface {
     let row = parts[in.part];
-    let pixel = max(length(dpdx(in.card_point)), length(dpdy(in.card_point)));
+    let pixel = max(length(dpdx(in.card_point.xyz)), length(dpdy(in.card_point.xyz)));
     let card = card_surface(in.card_point, in.card_eye, in.card_cell, in.card_shares, pixel);
     let turn = mat3x3<f32>(in.turn_x, in.turn_y, in.turn_z);
     var surface: Surface;

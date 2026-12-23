@@ -205,6 +205,7 @@ pub fn define(
             wind: Some(MaterialWindDescriptor {
                 bend: look.bend,
                 flutter: 0.0,
+                bow: 0.0,
             }),
             ..RenderMaterialDescriptor::plain(format!("material/{name}-bark"))
         },
@@ -222,6 +223,7 @@ pub fn define(
             wind: Some(MaterialWindDescriptor {
                 bend: look.bend,
                 flutter: look.flutter,
+                bow: 0.0,
             }),
             ..RenderMaterialDescriptor::plain(format!("material/{name}-leaves"))
         },

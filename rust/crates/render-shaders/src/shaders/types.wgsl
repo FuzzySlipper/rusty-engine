@@ -362,7 +362,8 @@ struct MaterialUniform {
     parameters: array<vec4<f32>, 8>,
     // The wind feature (WIND): x how far the part leans per metre above its
     // origin at unit wind, y how far a vertex flutters at unit wind, by its
-    // colour's alpha.
+    // colour's alpha, z the height below which the part is stiff (its bow, of
+    // its mesh's metres; 0: it leans straight).
     wind: vec4<f32>,
     // The water feature (WATER, `world.wgsl` water_surface): the shallow
     // colour and w the depth over which it turns deep; the deep colour and

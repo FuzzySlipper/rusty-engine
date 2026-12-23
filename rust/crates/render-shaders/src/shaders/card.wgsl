@@ -33,6 +33,7 @@
 //    level is read than the pixel's size asks for
 
 #import rusty::types::Part
+#import rusty::wind::CardLean
 #import rusty::material::{material, albedo, albedo_sampler, normal_map, normal_sampler, occlusion_map, occlusion_sampler}
 
 // How far the mesh reaches from its middle along `axis` (of unit length):
@@ -76,32 +77,57 @@ fn card_direction(place: vec2<f32>) -> vec3<f32> {
 }
 
 struct CardVertex {
-    // The corner, in the world before the wind.
+    // The corner, in the world before the wind, and how far the wind moves it:
+    // by the straight lean the rays take.
     world: vec3<f32>,
+    leaned: vec3<f32>,
     // The corner and the eye (`rusty::eye::projection_eye`), in the mesh's
     // space as it stands before the wind leans it: a lean is the same shear
-    // of the mesh and of the rays that see it.
-    point: vec3<f32>,
+    // of the mesh and of the rays that see it. And the bow of what the wind
+    // moves (`rusty::wind::CardLean`), of the mesh's metres: `point.w`.
+    point: vec4<f32>,
     eye: vec4<f32>,
     // The mesh's space to the world, without the wind.
     turn: mat3x3<f32>,
     // The three views around the eye's direction: the lower corner of their
-    // cell in the grid, 1 for its upper triangle; and their shares.
-    cell: vec3<f32>,
-    shares: vec3<f32>,
+    // cell in the grid, 1 for its upper triangle; and the first two's shares.
+    // Then `card_bowed`'s scale, in the mesh's space: `cell.w`, `shares.zw`.
+    // Packed, as a fragment stage takes no more inputs than the world pass's
+    // cards have.
+    cell: vec4<f32>,
+    shares: vec4<f32>,
 };
+
+// How far a mesh with a bow of `bow.w` stands, at `height`, from the straight
+// lean the card's rays take: the bow's tangent at the middle of the mesh.
+// `bow.xyz`: how far the wind moves the straight lean's each metre, times
+// `bow.w² / (middle + bow.w)²`.
+fn card_bowed(bow: vec4<f32>, height: f32) -> vec3<f32> {
+    let up = max(height, 0.0);
+    let away = up - max(material.parameters[0].y, 0.0);
+    return bow.xyz * (away * away / max(up + bow.w, 1e-6));
+}
 
 // The quad's `corner` (-1 to 1 each way) of a copy placed by `row` and drawn
 // at `keep` of its size, for the eye at `eye` from the copy's origin, in the
-// world. `lean`: how far the wind moves each metre of its height.
-fn card_vertex(row: Part, corner: vec2<f32>, eye: vec4<f32>, lean: vec3<f32>, keep: f32) -> CardVertex {
+// world. `lean`: how the wind has the mesh. The rays take a straight lean,
+// one shear of the whole mesh, and `card_layer` the rest of a bow.
+fn card_vertex(row: Part, corner: vec2<f32>, eye: vec4<f32>, lean: CardLean, keep: f32) -> CardVertex {
     let size = length(row.model[0].xyz);
     let turn = mat3x3<f32>(row.model[0].xyz / size, row.model[1].xyz / size, row.model[2].xyz / size);
     let drawn = size * max(keep, 1e-3);
     var out: CardVertex;
     out.turn = mat3x3<f32>(turn[0] * drawn, turn[1] * drawn, turn[2] * drawn);
-    out.eye = vec4<f32>(transpose(turn) * (eye.xyz - lean * eye.y) / select(1.0, drawn, eye.w > 0.0), eye.w);
     let middle = material.parameters[0].xyz;
+    // A copy its distance fade shrinks bows as it did at its size.
+    let bow = lean.bow / max(keep, 1e-3);
+    // The tangent of `rusty::wind::wind_reach` at the middle: its value at
+    // the ground (x) and its rise (y).
+    let share = max(middle.y, 0.0) / max(max(middle.y, 0.0) + bow, 1e-6);
+    let line = vec2<f32>(-share * share * bow, share * (2.0 - share));
+    let bowed = transpose(turn) * lean.along * ((1.0 - share) * (1.0 - share));
+    out.eye = vec4<f32>(transpose(turn) * (eye.xyz - lean.along * (line.x * drawn * eye.w + line.y * eye.y))
+        / select(1.0, drawn, eye.w > 0.0), eye.w);
     let offset_from_middle = out.eye.xyz - middle * eye.w;
     let away = length(offset_from_middle);
     let toward = offset_from_middle / max(away, 1e-6);
@@ -113,23 +139,26 @@ fn card_vertex(row: Part, corner: vec2<f32>, eye: vec4<f32>, lean: vec3<f32>, ke
         widened = away / max(away - card_reach(toward), away * 0.2);
     }
     let offset = (right * corner.x * card_reach(right) + up * corner.y * card_reach(up)) * widened;
-    out.point = middle + offset;
-    out.world = row.model[3].xyz + out.turn * out.point;
+    out.point = vec4<f32>(middle + offset, bow);
+    let placed = out.turn * out.point.xyz;
+    out.world = row.model[3].xyz + placed;
+    out.leaned = lean.along * (line.x * drawn + line.y * placed.y);
 
     let steps = max(material.parameters[2].x - 1.0, 1.0);
     let place = card_place(toward) * steps;
     let cell = clamp(floor(place), vec2<f32>(0.0), vec2<f32>(steps - 1.0));
     let within = place - cell;
     let upper = within.x + within.y > 1.0;
-    out.cell = vec3<f32>(cell, select(0.0, 1.0, upper));
-    out.shares = select(vec3<f32>(1.0 - within.x - within.y, within.x, within.y),
+    out.cell = vec4<f32>(cell, select(0.0, 1.0, upper), bowed.x);
+    var shares = select(vec3<f32>(1.0 - within.x - within.y, within.x, within.y),
         vec3<f32>(within.x + within.y - 1.0, 1.0 - within.x, 1.0 - within.y), upper);
     if material.parameters[3].x < 2.0 {
-        let most = max(out.shares.x, max(out.shares.y, out.shares.z));
-        out.shares = select(vec3<f32>(0.0, 0.0, 1.0),
-            select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), out.shares.x == most),
-            max(out.shares.x, out.shares.y) == most);
+        let most = max(shares.x, max(shares.y, shares.z));
+        shares = select(vec3<f32>(0.0, 0.0, 1.0),
+            select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), shares.x == most),
+            max(shares.x, shares.y) == most);
     }
+    out.shares = vec4<f32>(shares.xy, bowed.yz);
     return out;
 }
 
@@ -142,8 +171,9 @@ struct CardLayer {
 };
 
 // What the view at `grid` shows a ray through `point` along `ray`, with
-// `pixel` the mesh's metres a pixel spans there.
-fn card_layer(grid: vec2<f32>, point: vec3<f32>, ray: vec3<f32>, pixel: f32) -> CardLayer {
+// `pixel` the mesh's metres a pixel spans there. A bowed mesh is looked up
+// from where the wind has it at the height the ray is at.
+fn card_layer(grid: vec2<f32>, point: vec3<f32>, ray: vec3<f32>, pixel: f32, bow: vec4<f32>) -> CardLayer {
     let grid_shape = material.parameters[2];
     let toward = card_direction(grid / max(grid_shape.x - 1.0, 1.0));
     let right = card_right(toward);
@@ -159,7 +189,9 @@ fn card_layer(grid: vec2<f32>, point: vec3<f32>, ray: vec3<f32>, pixel: f32) -> 
     let finest = log2(max(pixel * texels * 0.5 / sqrt(reach.x * reach.y), 1e-3)) - material.parameters[3].z;
     let level = clamp(finest, 0.0, grid_shape.w);
     var depth = 0.0;
-    var at = start.xy + slope * (depth - start.z);
+    let across = mat2x3<f32>(right / reach.x, up / reach.y);
+    let climb = ray.y / run.z;
+    var at = start.xy + slope * (depth - start.z) - card_bowed(bow, point.y + climb * (depth - start.z)) * across;
     let looks = i32(material.parameters[3].y);
     for (var look = 0; look < looks; look++) {
         // First over a wide patch, which has a depth beside a thin branch
@@ -169,7 +201,7 @@ fn card_layer(grid: vec2<f32>, point: vec3<f32>, ray: vec3<f32>, pixel: f32) -> 
         if met.a > 0.02 {
             depth = clamp(met.r / met.a, 0.0, 1.0) * 2.0 - 1.0;
         }
-        at = start.xy + slope * (depth - start.z);
+        at = start.xy + slope * (depth - start.z) - card_bowed(bow, point.y + climb * (depth - start.z)) * across;
     }
     let uv = card_uv(grid, at, level);
     var layer: CardLayer;
@@ -210,22 +242,28 @@ const CARD_APART: f32 = 0.06;
 
 // The view of a triangle's corner: `corner` in the lower triangle of a cell,
 // the opposite corner in the upper; nothing where it has no share.
-fn card_shared_layer(cell: vec3<f32>, corner: vec2<f32>, share: f32, point: vec3<f32>, ray: vec3<f32>, pixel: f32) -> CardLayer {
+fn card_shared_layer(cell: vec3<f32>, corner: vec2<f32>, share: f32, point: vec3<f32>, ray: vec3<f32>, pixel: f32,
+    bow: vec4<f32>) -> CardLayer {
     if share <= 0.0 {
         return CardLayer(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), 1e6);
     }
-    return card_layer(cell.xy + select(corner, 1.0 - corner, cell.z > 0.5), point, ray, pixel);
+    return card_layer(cell.xy + select(corner, 1.0 - corner, cell.z > 0.5), point, ray, pixel, bow);
 }
 
-// The mesh along the ray from `eye` through `point`. `pixel`: how far `point`
-// moves in a pixel. The three views are written out, never looped over in an
-// array: drivers keep those in memory.
-fn card_surface(point: vec3<f32>, eye: vec4<f32>, cell: vec3<f32>, shares: vec3<f32>, pixel: f32) -> CardSurface {
+// The mesh along the ray from the eye through a card's point (`CardVertex`).
+// `pixel`: how far the point moves in a pixel. The three views are written
+// out, never looped over in an array: drivers keep those in memory.
+fn card_surface(card_point: vec4<f32>, eye: vec4<f32>, card_cell: vec4<f32>, card_shares: vec4<f32>, pixel: f32)
+    -> CardSurface {
+    let point = card_point.xyz;
+    let cell = card_cell.xyz;
+    let shares = vec3<f32>(card_shares.xy, 1.0 - card_shares.x - card_shares.y);
+    let bow = vec4<f32>(card_cell.w, card_shares.zw, card_point.w);
     let ray = point * eye.w - eye.xyz;
     let apart = CARD_APART * (material.parameters[1].y + material.parameters[1].w) / length(ray);
-    let a = card_shared_layer(cell, vec2<f32>(0.0, 0.0), shares.x, point, ray, pixel);
-    let b = card_shared_layer(cell, vec2<f32>(1.0, 0.0), shares.y, point, ray, pixel);
-    let c = card_shared_layer(cell, vec2<f32>(0.0, 1.0), shares.z, point, ray, pixel);
+    let a = card_shared_layer(cell, vec2<f32>(0.0, 0.0), shares.x, point, ray, pixel, bow);
+    let b = card_shared_layer(cell, vec2<f32>(1.0, 0.0), shares.y, point, ray, pixel, bow);
+    let c = card_shared_layer(cell, vec2<f32>(0.0, 1.0), shares.z, point, ray, pixel, bow);
     let covers = vec3<f32>(a.color.a, b.color.a, c.color.a);
     let along = vec3<f32>(a.along, b.along, c.along);
     let met = select(vec3<f32>(1e6), along, covers > vec3<f32>(0.1));

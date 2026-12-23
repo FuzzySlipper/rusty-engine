@@ -238,6 +238,7 @@ fn a_swaying_card_casts_whole(gpu: &Gpu, whole: usize) {
                 wind: Some(MaterialWindDescriptor {
                     bend: 0.0,
                     flutter: 0.1,
+                    bow: 0.0,
                 }),
                 ..material("material/blade", [0.9, 0.9, 0.9, 1.0], None)
             },

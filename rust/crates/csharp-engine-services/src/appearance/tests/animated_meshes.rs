@@ -803,6 +803,7 @@ fn animated_mesh_material_bindings_retain_selected_material_handles() {
             billboard: Default::default(),
             wind_bend: 0.0,
             wind_flutter: 0.0,
+            wind_bow: 0.0,
             water: Default::default(),
             translucent_shadow: false,
             screen_reflection: 0.0,

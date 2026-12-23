@@ -637,6 +637,7 @@ fn commit_voxel_presentation_for_recovery(
                     billboard: Default::default(),
                     wind_bend: 0.0,
                     wind_flutter: 0.0,
+                    wind_bow: 0.0,
                     water: Default::default(),
                     translucent_shadow: false,
                     screen_reflection: 0.0,

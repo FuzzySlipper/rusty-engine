@@ -3720,6 +3720,7 @@ pub(crate) fn material_bind_group(
     if let Some(wind) = &params.wind {
         floats[WIND] = wind.bend;
         floats[WIND + 1] = wind.flutter;
+        floats[WIND + 2] = wind.bow;
     }
     if let Some(water) = &params.water {
         // Which maps the water reads: 1 foam (`product_map_a`), 2 a second

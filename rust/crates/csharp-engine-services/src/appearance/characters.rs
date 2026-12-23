@@ -878,6 +878,7 @@ fn default_material_request(
         keep_dry: false,
         wind_bend: 0.0,
         wind_flutter: 0.0,
+        wind_bow: 0.0,
         water: Default::default(),
         translucent_shadow: false,
         sinks_under_snow: false,

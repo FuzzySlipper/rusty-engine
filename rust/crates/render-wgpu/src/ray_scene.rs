@@ -1225,7 +1225,7 @@ impl Renderer {
                 part: id as PartId,
                 transform: rows_of(model),
                 mask,
-                bend: self.wind_bend(&part.material, state.class.features),
+                bend: self.wind_bend(&part.material, state),
             });
         }
         let unbuilt: Vec<BlasKey> = wanted.iter().map(|((key, ..), ..)| key.clone()).collect();
@@ -1262,13 +1262,22 @@ impl Renderer {
         builds
     }
 
-    /// A part's material's wind bend, when it sways (`rusty::wind`).
-    fn wind_bend(&self, material: &MaterialRef, features: crate::shaders::Features) -> f32 {
-        if !features.contains(crate::shaders::Features::WIND) {
+    /// A part's material's wind bend, when it sways (`rusty::wind`): an
+    /// instance can only be sheared, so one with a bow leans straight to the
+    /// same top.
+    fn wind_bend(&self, material: &MaterialRef, state: &crate::tables::PartState) -> f32 {
+        if !state
+            .class
+            .features
+            .contains(crate::shaders::Features::WIND)
+        {
             return 0.0;
         }
         match material {
-            MaterialRef::Retained(_, row) => row.descriptor.wind.map_or(0.0, |wind| wind.bend),
+            MaterialRef::Retained(_, row) => row
+                .descriptor
+                .wind
+                .map_or(0.0, |wind| wind.straight(state.local_bounds.max.y)),
             _ => 0.0,
         }
     }
@@ -1757,8 +1766,7 @@ impl Renderer {
                         address as u32,
                         (address >> 32) as u32,
                         id | (u32::from(mask) << 24),
-                        self.wind_bend(&part.material, state.class.features)
-                            .to_bits(),
+                        self.wind_bend(&part.material, state).to_bits(),
                     ]);
                     level_count[level] += 1;
                 }

@@ -23,7 +23,7 @@ internal sealed class Species
     internal Appearance Middle { get; }
     internal Appearance Shadow { get; }
 
-    private Species(IEngineContext engine, uint key, string name, string leaves, string bark, bool normalMapped, float bend, float flutter,
+    private Species(IEngineContext engine, uint key, string name, string leaves, string bark, bool normalMapped, float bend, float bow, float flutter,
         Vector3 transmission, float cover)
     {
         (Key, Name) = (key, name);
@@ -36,17 +36,19 @@ internal sealed class Species
                 NormalMap = Image($"{bark}-normal", TextureWrap.Repeat, TextureColorSpace.Linear),
                 NormalScale = 1,
                 WindBend = bend,
+                WindBow = bow,
             });
         MaterialRequest leafPaint = new MaterialRequest(white, Image(leaves, TextureWrap.Clamp, TextureColorSpace.Srgb), LeafRoughness, white,
             Vector3.Zero, 0, true, MaterialAlphaMode.Mask, LeafCutoff) with
         {
             WindBend = bend,
+            WindBow = bow,
             WindFlutter = flutter,
             Foliage = new(true, transmission),
         };
         if (normalMapped)
             leafPaint = leafPaint with { NormalMap = Image($"{leaves}-normal", TextureWrap.Clamp, TextureColorSpace.Linear), NormalScale = 1 };
-        Material opaque = engine.Graphics.CreateMaterial(new MaterialRequest(white, default, 1, white, Vector3.Zero, 0, true) with { WindBend = bend });
+        Material opaque = engine.Graphics.CreateMaterial(new MaterialRequest(white, default, 1, white, Vector3.Zero, 0, true) with { WindBend = bend, WindBow = bow });
         MeshResource own = engine.Graphics.CreateMeshResource(Read(engine, $"{name}.mesh", barkPaint, engine.Graphics.CreateMaterial(leafPaint)));
         Own = engine.Graphics.CreateMeshAppearance(own);
         Middle = engine.Graphics.CreateMeshAppearance(engine.Graphics.CreateFoliageMesh(FoliageMeshRequest.Middle(own, Leaves)));
@@ -58,10 +60,10 @@ internal sealed class Species
 
     internal static Species[] All(IEngineContext engine) =>
     [
-        new(engine, Land.Oak, "oak", "oak-leaves", "oak-bark", true, .012f, .05f, new(.75f, .85f, .35f), .32f),
-        new(engine, Land.Pine, "pine", "pine-needles", "pine-bark", false, .018f, .03f, new(.3f, .4f, .2f), .44f),
-        new(engine, Land.Birch, "birch", "birch-leaves", "birch-bark", false, .035f, .07f, new(.95f, 1, .45f), .23f),
-        new(engine, Land.Shrub, "shrub", "shrub-leaves", "oak-bark", false, .03f, .03f, new(.5f, .6f, .35f), .39f),
+        new(engine, Land.Oak, "oak", "oak-leaves", "oak-bark", true, .024f, 15, .05f, new(.75f, .85f, .35f), .32f),
+        new(engine, Land.Pine, "pine", "pine-needles", "pine-bark", false, .036f, 20, .03f, new(.3f, .4f, .2f), .44f),
+        new(engine, Land.Birch, "birch", "birch-leaves", "birch-bark", false, .07f, 14, .07f, new(.95f, 1, .45f), .23f),
+        new(engine, Land.Shrub, "shrub", "shrub-leaves", "oak-bark", false, .03f, 0, .03f, new(.5f, .6f, .35f), .39f),
     ];
 
     /// <summary>A <c>.mesh</c> file: counts, vertices, then the bark's indices and the leaves'.</summary>

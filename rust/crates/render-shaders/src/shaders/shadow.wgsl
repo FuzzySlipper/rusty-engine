@@ -19,12 +19,10 @@
 #ifdef IMPOSTOR
 #import rusty::eye::projection_eye
 #import rusty::card::{card_vertex, card_surface}
-#ifdef WIND
-#import rusty::wind::wind_shear
-#endif
+#import rusty::wind::{CardLean, wind_card}
 #endif
 #ifdef WIND
-#import rusty::wind::{wind_displace, billboard_lean, billboard_row_uv, billboard_off_frame, billboard_whole_texels}
+#import rusty::wind::{wind_sway, billboard_lean, billboard_row_uv, billboard_off_frame, billboard_whole_texels}
 #endif
 #ifdef SCATTER
 #import rusty::lighting::snow_sunk
@@ -55,10 +53,10 @@ struct VsOut {
 #ifdef IMPOSTOR
     // The card's ray and its views (`rusty::card::CardVertex`), and its
     // mesh's space to the world.
-    @location(6) card_point: vec3<f32>,
+    @location(6) card_point: vec4<f32>,
     @location(7) @interpolate(flat) card_eye: vec4<f32>,
-    @location(8) @interpolate(flat) card_cell: vec3<f32>,
-    @location(9) @interpolate(flat) card_shares: vec3<f32>,
+    @location(8) @interpolate(flat) card_cell: vec4<f32>,
+    @location(9) @interpolate(flat) card_shares: vec4<f32>,
     @location(10) @interpolate(flat) turn_x: vec3<f32>,
     @location(11) @interpolate(flat) turn_y: vec3<f32>,
     @location(12) @interpolate(flat) turn_z: vec3<f32>,
@@ -125,9 +123,9 @@ fn vs_shadow(
     var eye = projection_eye(shadow_views[layer.index].view_proj, caster_is_view(layer.index));
     eye = vec4<f32>(eye.xyz + (shadow_views[layer.index].origin.xyz - row.model[3].xyz) * eye.w, eye.w);
 #ifdef WIND
-    let lean = wind_shear(row.model[3].xyz);
+    let lean = wind_card(row);
 #else
-    let lean = vec3<f32>(0.0);
+    let lean = CardLean(vec3<f32>(0.0), 0.0);
 #endif
     let card = card_vertex(row, mesh_position.xy * 2.0, eye, lean, fade_keep(row));
     let position = mesh_position;
@@ -163,10 +161,14 @@ fn vs_shadow(
 #ifdef WIND
 #ifdef BILLBOARD
     if !billboard_whole_texels() {
-        world = wind_displace(world, row.model[3].xyz, alpha);
+        world = wind_sway(world, row.model, alpha);
     }
 #else
-    world = wind_displace(world, row.model[3].xyz, alpha);
+#ifdef IMPOSTOR
+    world += card.leaned;
+#else
+    world = wind_sway(world, row.model, alpha);
+#endif
 #endif
 #endif
 #ifdef SCATTER
@@ -250,12 +252,12 @@ const CARD_BIAS: f32 = 1.5;
 // A card casts what its mesh shows the light, at the mesh's depth.
 @fragment
 fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
-    let pixel = max(length(dpdx(in.card_point)), length(dpdy(in.card_point)));
+    let pixel = max(length(dpdx(in.card_point.xyz)), length(dpdy(in.card_point.xyz)));
     let card = card_surface(in.card_point, in.card_eye, in.card_cell, in.card_shares, pixel);
     if card.coverage <= dither(in.clip.xy) {
         discard;
     }
-    let ray = in.card_point * in.card_eye.w - in.card_eye.xyz;
+    let ray = in.card_point.xyz * in.card_eye.w - in.card_eye.xyz;
     let offset = mat3x3<f32>(in.turn_x, in.turn_y, in.turn_z) * (card.offset + normalize(ray) * pixel * CARD_BIAS);
     return depth_written(caster_clip(layer.index, in.world_position + offset));
 }

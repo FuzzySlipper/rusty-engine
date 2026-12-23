@@ -824,6 +824,7 @@ fn a_texture_opened_deferred_is_published_in_its_call_before_any_material_sample
         billboard: Default::default(),
         wind_bend: 0.0,
         wind_flutter: 0.0,
+        wind_bow: 0.0,
         water: Default::default(),
         translucent_shadow: false,
         screen_reflection: 0.0,

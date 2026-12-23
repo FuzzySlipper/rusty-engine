@@ -2637,6 +2637,7 @@ fn look_in(
             paint.wind = (material.wind_bend > 0.0).then_some(MaterialWindDescriptor {
                 bend: material.wind_bend,
                 flutter: 0.0,
+                bow: 0.0,
             });
             paint.billboard = Some(MaterialBillboardDescriptor {
                 lighting,

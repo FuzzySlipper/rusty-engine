@@ -43,7 +43,11 @@ fn scene_in(harness: &mut Harness, strength: Option<f32>, bend: f32) {
         color: [0.0, 0.0, 0.0, 1.0],
     }));
     if let Some(RenderDiff::DefineMaterial { material }) = ops.first_mut() {
-        material.wind = Some(MaterialWindDescriptor { bend, flutter: 0.0 });
+        material.wind = Some(MaterialWindDescriptor {
+            bend,
+            flutter: 0.0,
+            bow: 0.0,
+        });
     }
     ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
         wind: strength.map(|strength| WindDescriptor {

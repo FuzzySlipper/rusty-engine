@@ -341,6 +341,7 @@ fn render_resource_release_counts_owners_guards_live_materials_and_reopens_fresh
             billboard: Default::default(),
             wind_bend: 0.0,
             wind_flutter: 0.0,
+            wind_bow: 0.0,
             water: Default::default(),
             translucent_shadow: false,
             screen_reflection: 0.0,
@@ -465,6 +466,7 @@ fn material_updates_hold_exactly_the_textures_the_material_names() {
         billboard: Default::default(),
         wind_bend: 0.0,
         wind_flutter: 0.0,
+        wind_bow: 0.0,
         water: NativeMaterialWater {
             shallow_color: white,
             deep_color: white,

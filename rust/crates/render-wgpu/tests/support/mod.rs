@@ -772,6 +772,40 @@ pub fn post() -> MeshPayloadDescriptor {
     payload
 }
 
+/// A post 2 m tall in sixteen rings, so that it can bow.
+pub fn ringed_post() -> MeshPayloadDescriptor {
+    const RINGS: usize = 16;
+    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for (across, toward) in [
+        ([0.0, 1.0], [1.0, 0.0]),
+        ([1.0, 0.0], [0.0, -1.0]),
+        ([0.0, -1.0], [-1.0, 0.0]),
+        ([-1.0, 0.0], [0.0, 1.0]),
+    ] {
+        let first = positions.len() as u32 / 3;
+        for ring in 0..=RINGS {
+            for side in [-0.15, 0.15] {
+                positions.extend([
+                    toward[0] * 0.15 - across[0] * side,
+                    2.0 * ring as f32 / RINGS as f32,
+                    toward[1] * 0.15 - across[1] * side,
+                ]);
+                normals.extend([toward[0], 0.0, toward[1]]);
+            }
+        }
+        for ring in 0..RINGS as u32 {
+            let at = first + ring * 2;
+            indices.extend([at, at + 1, at + 3, at, at + 3, at + 2]);
+        }
+    }
+    let mut payload = plain_payload(positions, normals, indices);
+    payload.bounds = MeshBoundsDescriptor {
+        min: [-0.15, 0.0, -0.15],
+        max: [0.15, 2.0, 0.15],
+    };
+    payload
+}
+
 pub fn material(id: &str, color: [f32; 4], texture: Option<&str>) -> RenderMaterialDescriptor {
     RenderMaterialDescriptor {
         color,

@@ -754,6 +754,7 @@ pub(super) fn material_descriptor(
             render_model::MaterialWindDescriptor {
                 bend: request.wind_bend,
                 flutter: request.wind_flutter,
+                bow: request.wind_bow,
             },
         ),
         foliage: request

@@ -313,8 +313,8 @@ thinning; setting the layer again keeps them.
   choices; for the same memory more views do better than sharper ones.
   - *What is baked.* Colour and coverage, normals (normal maps included),
     how much light its leaves let through, roughness, occlusion and depth, so
-    a card is lit as its mesh is, from behind too, and leans in the wind with
-    it; it does not flutter. Each view has its own smaller levels that keep
+    a card is lit as its mesh is, from behind too, and leans or bows in the
+    wind with it; it does not flutter. Each view has its own smaller levels that keep
     its coverage, and shares no texel with its neighbours.
   - *Memory.* `Views` × `Texels`, squared, × 16 bytes, once for each
     distinct mesh and set of materials, however many copies draw it. The

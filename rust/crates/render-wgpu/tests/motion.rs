@@ -346,6 +346,13 @@ fn the_viewmodel_moves_with_the_camera() {
 
 #[test]
 fn swaying_vegetation_moves_by_the_wind_between_frames() {
+    // Leaning straight, and bowed.
+    for bow in [0.0, 1.0] {
+        sways_between_frames(bow);
+    }
+}
+
+fn sways_between_frames(bow: f32) {
     let mut harness = harness();
     let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
@@ -369,6 +376,7 @@ fn swaying_vegetation_moves_by_the_wind_between_frames() {
         material.wind = Some(MaterialWindDescriptor {
             bend: 0.25,
             flutter: 0.0,
+            bow,
         });
     }
     ops.extend(swaying);
@@ -433,7 +441,11 @@ fn swaying_post(width: f32, height: f32, bend: f32, at: [f32; 3]) -> Vec<RenderD
     let mut swaying = coloured_mesh("post", post, [1.0, 1.0, 1.0, 1.0]);
     if let RenderDiff::DefineMaterial { material } = &mut swaying[0] {
         material.unlit = true;
-        material.wind = Some(MaterialWindDescriptor { bend, flutter: 0.0 });
+        material.wind = Some(MaterialWindDescriptor {
+            bend,
+            flutter: 0.0,
+            bow: 0.0,
+        });
     }
     ops.extend(swaying);
     ops.push(instance(6, None, "mesh/post", transform(at, 0.0, [1.0; 3])));
@@ -497,6 +509,86 @@ fn a_moved_swaying_post_moves_from_where_the_wind_swayed_it() {
             (found - expected).abs() < 0.5,
             "row {y}: motion {found}, the pictures moved {expected}"
         );
+    }
+}
+
+#[test]
+fn a_bowed_post_and_its_card_move_as_their_pictures_do() {
+    // A card's motion is straight between its foot and its top, so a fifth of
+    // a second's sway is up to a pixel off at its middle.
+    for (carded, near) in [(false, 0.5), (true, 1.0)] {
+        let ops = || {
+            let mut ops = swaying_post(0.3, 2.0, 0.3, [0.0, -50.0, 0.0]);
+            let mut own = coloured_mesh("post", ringed_post(), [1.0, 1.0, 1.0, 1.0]);
+            if let RenderDiff::DefineMaterial { material } = &mut own[0] {
+                material.unlit = true;
+                material.double_sided = true;
+                material.wind = Some(MaterialWindDescriptor {
+                    bend: 0.3,
+                    flutter: 0.0,
+                    bow: 1.0,
+                });
+            }
+            ops.extend(own);
+            ops.push(RenderDiff::CreateScatterPatch {
+                handle: RenderHandle::new(7),
+                parent: None,
+                patch: ScatterPatchDescriptor {
+                    asset: "mesh/post".to_owned(),
+                    material_overrides: Vec::new(),
+                    instances: vec![ScatterInstance {
+                        translation: [0.0, -1.0, -4.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        scale: 1.0,
+                        tint: [1.0; 3],
+                        rank: 0.5,
+                    }],
+                    fade: ScatterFade::default(),
+                    shadow_casting: ShadowCasting::None,
+                    lods: if carded {
+                        vec![ScatterLod {
+                            asset: "mesh/post".to_owned(),
+                            material_overrides: Vec::new(),
+                            start: 1.0,
+                            size: 0.0,
+                            impostor: Some(ScatterImpostor {
+                                texels: 256,
+                                ..ScatterImpostor::default()
+                            }),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    lod_band: 0.0,
+                    lod_size_band: 0.0,
+                    casters: Vec::new(),
+                    thinning: Default::default(),
+                },
+            });
+            ops
+        };
+        let view = eye(0.0);
+        let [pictures, motions] =
+            [Harness::new(RendererOptions::default()), harness()].map(|mut harness| {
+                harness.apply(ops());
+                [3.0, 3.2].map(|time| {
+                    harness.renderer.set_animation_time(time);
+                    draw(&mut harness, &view).1
+                })
+            });
+        let mut most = 0f32;
+        for height in [0.3, 1.0, 1.8] {
+            let y = (CENTRE.1 as f32 + FOCAL_PIXELS * (1.0 - height) / 4.0) as u32;
+            let now = centroid(&pictures[1], y);
+            let expected = now - centroid(&pictures[0], y);
+            let found = motion(&motions[1], now.round() as u32, y)[0];
+            assert!(
+                (found - expected).abs() < near,
+                "carded {carded}, {height} m up: motion {found}, the pictures moved {expected}"
+            );
+            most = most.max(expected.abs());
+        }
+        assert!(most > 1.0, "the wind moved the post {most} pixels");
     }
 }
 

@@ -117,6 +117,7 @@ fn a_bending_material_leans_with_the_wind_by_its_height() {
     let bend = Some(MaterialWindDescriptor {
         bend: 0.25,
         flutter: 0.0,
+        bow: 0.0,
     });
     let blowing = Some(WindDescriptor {
         direction: [1.0, 0.0],
@@ -161,6 +162,7 @@ fn a_gusting_lean_moves_with_time_and_its_shadow_follows() {
         Some(MaterialWindDescriptor {
             bend: 0.4,
             flutter: 0.0,
+            bow: 0.0,
         }),
         post(0.3, 2.0),
         true,
@@ -206,6 +208,7 @@ fn time_redraws_only_the_swaying_caster_over_the_cascades_static_depth() {
             Some(MaterialWindDescriptor {
                 bend: 0.4,
                 flutter: 0.0,
+                bow: 0.0,
             }),
             post(0.3, 2.0),
             true,
@@ -279,6 +282,7 @@ fn a_flutter_moves_vertices_by_their_colour_alpha() {
         Some(MaterialWindDescriptor {
             bend: 0.0,
             flutter: 0.3,
+            bow: 0.0,
         }),
         card(1.5),
         false,

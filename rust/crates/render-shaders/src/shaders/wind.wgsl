@@ -1,11 +1,12 @@
 #define_import_path rusty::wind
 
 // The scene's wind over a vertex (the WIND feature, `lib.rs`): the part
-// leans with the wind by its height above its origin, as a trunk bends, and
-// each vertex flutters by its colour's alpha, as leaves and grass tips do.
-// Both move with presentation time (`frame.time`), the lean phased by where
-// the part stands so neighbours differ, the flutter by where the vertex is.
-// The world and shadow passes call it alike, so shadows follow.
+// leans with the wind by its height above its origin, straight as a stalk or
+// bowed as a trunk (`wind_reach`), and each vertex flutters by its colour's
+// alpha, as leaves and grass tips do. Both move with presentation time
+// (`frame.time`), the lean phased by where the part stands so neighbours
+// differ, the flutter by where the vertex is. The world and shadow passes call
+// it alike, so shadows follow.
 
 #import rusty::types::Part
 #import rusty::view::{frame, wind_lean}
@@ -71,28 +72,54 @@ fn billboard_off_frame(uv: vec2<f32>, share: f32) -> bool {
     return share != 0.0 && (across < 0.0 || across > 1.0);
 }
 
-// How far the wind now moves each metre of height of what stands at
-// `origin`: a card's rays lean with the mesh it shows.
-fn wind_shear(origin: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(frame.wind.x, 0.0, frame.wind.y) * (wind_lean(origin, frame.time.x) * material.wind.x);
+// How far up a part the wind has it at `height` metres above its origin, in
+// metres of straight lean: all of the height, or with a bow (the material's
+// `wind.z`, `bow` here in the world's metres) little of it below about the bow
+// and evenly more above, as a trunk stiff at its foot bends toward its top.
+fn wind_reach(height: f32, bow: f32) -> f32 {
+    let up = max(height, 0.0);
+    return up * up / max(up + bow, 1e-6);
+}
+
+// How the wind has the mesh a card shows, whose origin is `row`'s.
+struct CardLean {
+    // How far the wind moves the straight lean's each metre, in the world.
+    along: vec3<f32>,
+    // The material's bow, of the mesh's metres.
+    bow: f32,
+};
+
+fn wind_card(row: Part) -> CardLean {
+    return CardLean(vec3<f32>(frame.wind.x, 0.0, frame.wind.y)
+        * (wind_lean(row.model[3].xyz, frame.time.x) * material.wind.x), material.wind.z);
 }
 
 // The world position displaced: `world` after the part's transform,
 // `origin` the part's origin in the world, `weight` the vertex colour's
-// alpha (1 without vertex colours).
+// alpha (1 without vertex colours). For a part at its mesh's own size.
 fn wind_displace(world: vec3<f32>, origin: vec3<f32>, weight: f32) -> vec3<f32> {
-    return wind_displace_at(world, origin, weight, frame.time.x);
+    return wind_moved(world, origin, material.wind.z, weight, frame.time.x);
 }
 
-// `wind_displace` at presentation time `time`: a motion vector's previous
-// frame (`rusty::motion::previous_time`) sways where it swayed then.
-fn wind_displace_at(world: vec3<f32>, origin: vec3<f32>, weight: f32, time: f32) -> vec3<f32> {
+// `wind_displace` of a part placed by `model`, whose bow is its mesh's at its
+// size.
+fn wind_sway(world: vec3<f32>, model: mat4x4<f32>, weight: f32) -> vec3<f32> {
+    return wind_sway_at(world, model, weight, frame.time.x);
+}
+
+// `wind_sway` at presentation time `time`: a motion vector's previous frame
+// (`rusty::motion::previous_time`) sways where it swayed then.
+fn wind_sway_at(world: vec3<f32>, model: mat4x4<f32>, weight: f32, time: f32) -> vec3<f32> {
+    return wind_moved(world, model[3].xyz, material.wind.z * length(model[1].xyz), weight, time);
+}
+
+fn wind_moved(world: vec3<f32>, origin: vec3<f32>, bow: f32, weight: f32, time: f32) -> vec3<f32> {
     let strength = frame.wind.z;
     if strength <= 0.0 {
         return world;
     }
     let direction = vec3<f32>(frame.wind.x, 0.0, frame.wind.y);
-    let lean = wind_lean(origin, time) * material.wind.x * max(world.y - origin.y, 0.0);
+    let lean = wind_lean(origin, time) * material.wind.x * wind_reach(world.y - origin.y, bow);
     // The flutter: a small circling motion, phased by where the vertex is,
     // of world metres (in a backdrop pass, `Frame.backdrop`, its units).
     let phase = dot(world, vec3<f32>(1.3, 0.7, 1.9));

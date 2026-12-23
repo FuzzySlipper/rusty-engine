@@ -216,6 +216,7 @@ fn an_image_effect_with_a_shader_the_product_does_not_hold_is_off_with_one_warni
         billboard: Default::default(),
         wind_bend: 0.0,
         wind_flutter: 0.0,
+        wind_bow: 0.0,
         water: Default::default(),
         translucent_shadow: false,
         screen_reflection: 0.0,

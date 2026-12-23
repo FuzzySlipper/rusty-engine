@@ -446,21 +446,39 @@ pub struct MaterialTerrainLayerDescriptor {
 
 /// How a material moves in the wind: `bend` is how far each metre of a
 /// vertex's height above the part's origin leans with the wind at unit
-/// strength, in metres (a trunk, a stalk); `flutter` is how far a vertex
+/// strength, in metres (a trunk, a stalk); `bow` is the height in metres, of
+/// the mesh's own, below which it holds stiff, the lean growing with
+/// `height² / (height + bow)` as a trunk bends (0, the default: it leans
+/// straight, as a stalk); `flutter` is how far a vertex
 /// circles at unit strength, in metres, times its colour's alpha (leaves,
-/// grass tips; the whole mesh without vertex colours). Both finite and
+/// grass tips; the whole mesh without vertex colours). All finite and
 /// non-negative.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaterialWindDescriptor {
     pub bend: f32,
     pub flutter: f32,
+    #[serde(default)]
+    pub bow: f32,
+}
+
+impl MaterialWindDescriptor {
+    /// The straight lean, a metre, that stands a part `top` metres high where
+    /// the bend and the bow have its top: what a shear alone can follow.
+    pub fn straight(&self, top: f32) -> f32 {
+        if self.bow > 0.0 {
+            let top = top.max(0.0);
+            self.bend * top / (top + self.bow)
+        } else {
+            self.bend
+        }
+    }
 }
 
 impl MaterialWindDescriptor {
     pub fn valid(&self) -> bool {
         let non_negative = |value: f32| value.is_finite() && value >= 0.0;
-        non_negative(self.bend) && non_negative(self.flutter)
+        non_negative(self.bend) && non_negative(self.flutter) && non_negative(self.bow)
     }
 }
 

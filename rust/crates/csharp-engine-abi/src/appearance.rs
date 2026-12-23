@@ -859,6 +859,11 @@ pub struct NativeMaterialRequest {
     /// colour's alpha (leaves, grass tips; the whole mesh without vertex
     /// colours).
     pub wind_flutter: f32,
+    /// The height, in metres of the mesh's own, below which the part holds
+    /// stiff: its lean grows with `height * height / (height + wind_bow)`, as
+    /// a trunk bows. A tree's height suits it. 0 (the default) leans it
+    /// straight, as a stalk of grass.
+    pub wind_bow: f32,
     /// A water surface; needs `MaterialAlphaMode.Blend`.
     pub water: NativeMaterialWater,
     /// A blended material casts no shadow unless this is set: then its

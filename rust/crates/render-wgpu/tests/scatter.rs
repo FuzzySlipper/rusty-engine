@@ -903,6 +903,7 @@ fn a_copy_shades_and_shadows_as_an_instance_standing_there_would() {
                     material.wind = Some(MaterialWindDescriptor {
                         bend: 0.0,
                         flutter: 0.0,
+                        bow: 0.0,
                     });
                 }
             }
@@ -1085,6 +1086,105 @@ fn an_impostor_level_draws_the_posts_baked_views_as_cards() {
         agree as u32 > WIDTH * 9 / 10,
         "{agree} of {WIDTH} columns agree"
     );
+}
+
+/// A bow holds a part stiff at its foot and bends it toward its top, by its
+/// mesh's own height at any size, and its card shows the same curve.
+#[test]
+fn a_bowed_post_bends_toward_its_top_and_its_card_bends_alike() {
+    // The post's middle at each of `heights` metres up, in pixels.
+    let heights = [0.2f32, 1.0, 1.8];
+    let middles = |bow: f32, blows: bool, scale: f32, carded: bool| {
+        let mut harness = harness(false);
+        let mut ops = stage(false);
+        let mut own = coloured_mesh(POST, ringed_post(), [0.9, 0.9, 0.9, 1.0]);
+        if let RenderDiff::DefineMaterial { material } = &mut own[0] {
+            material.double_sided = true;
+            material.wind = Some(MaterialWindDescriptor {
+                bend: 0.4,
+                flutter: 0.0,
+                bow,
+            });
+        }
+        ops.extend(own);
+        // The post alone against black.
+        ops.push(RenderDiff::Destroy {
+            handle: RenderHandle::new(2),
+        });
+        ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
+            wind: blows.then_some(WindDescriptor {
+                direction: [1.0, 0.0],
+                strength: 1.0,
+                gust: 0.0,
+            }),
+        }));
+        let mut created = patch(
+            20,
+            5,
+            vec![ScatterInstance {
+                scale,
+                ..copy([-0.3, 0.0, 0.0], [1.0; 3])
+            }],
+            ScatterFade::default(),
+            true,
+        );
+        if let (RenderDiff::CreateScatterPatch { patch, .. }, true) = (&mut created, carded) {
+            patch.lods = vec![ScatterLod {
+                asset: format!("mesh/{POST}"),
+                material_overrides: Vec::new(),
+                start: 1.0,
+                size: 0.0,
+                impostor: Some(ScatterImpostor {
+                    texels: 256,
+                    ..ScatterImpostor::default()
+                }),
+            }];
+        }
+        ops.push(created);
+        harness.apply(ops);
+        let (_, frame) = render(&mut harness);
+        let readout = harness.renderer.gpu_readout();
+        assert_eq!(
+            readout.impostors.impostors,
+            u32::from(carded && readout.scatter_selection.enabled)
+        );
+        // The post's foot is 1 m below the eye and 4 m off.
+        let metre = HEIGHT as f32 / (2.0 * 4.0 * 30.0f32.to_radians().tan());
+        heights.map(|height| {
+            let y = HEIGHT as f32 / 2.0 + (1.0 - height * scale) * metre;
+            let lit: Vec<u32> = (0..WIDTH)
+                .filter(|&x| pixel(&frame, WIDTH, x, y as u32)[1] > 60)
+                .collect();
+            assert!(!lit.is_empty(), "the post is in view at {height} m");
+            lit.iter().sum::<u32>() as f32 / lit.len() as f32 / metre
+        })
+    };
+    let still = middles(1.0, false, 1.0, false);
+    let moved = |own: [f32; 3]| [0, 1, 2].map(|at| own[at] - still[at]);
+    let straight = moved(middles(0.0, true, 1.0, false));
+    let bowed = moved(middles(1.0, true, 1.0, false));
+    for (height, (straight, bowed)) in heights.iter().zip(straight.iter().zip(&bowed)) {
+        assert!(
+            (straight - 0.4 * height).abs() < 0.03,
+            "{straight} at {height}"
+        );
+        let curve = 0.4 * height * height / (height + 1.0);
+        assert!(
+            (bowed - curve).abs() < 0.03,
+            "{bowed} for {curve} at {height}"
+        );
+    }
+    let half = moved(middles(1.0, true, 0.5, false));
+    for (whole, half) in bowed.iter().zip(&half) {
+        assert!((whole * 0.5 - half).abs() < 0.03, "{half} is half {whole}");
+    }
+    let card = moved(middles(1.0, true, 1.0, true));
+    for (mesh, card) in bowed.iter().zip(&card) {
+        assert!(
+            (mesh - card).abs() < 0.03,
+            "the card's {card}, the mesh's {mesh}"
+        );
+    }
 }
 
 /// An opaque wall 5 m wide and 2 m tall across the view, 3 m off.
@@ -1590,6 +1690,7 @@ fn copies_shadows_move_with_the_wind_as_an_instances_do() {
             material.wind = Some(MaterialWindDescriptor {
                 bend: 0.3,
                 flutter: 0.0,
+                bow: 0.0,
             });
         }
         ops.extend(tree_ops);
@@ -2011,6 +2112,7 @@ fn wind_material_copies_in_still_air_leave_the_shadow_maps_alone() {
         material.wind = Some(MaterialWindDescriptor {
             bend: 0.3,
             flutter: 0.1,
+            bow: 0.0,
         });
     }
     ops.extend(tree_ops);
@@ -2427,6 +2529,7 @@ fn the_wind_leans_a_billboard_copy() {
                 material.wind = Some(MaterialWindDescriptor {
                     bend: 0.2,
                     flutter: 0.0,
+                    bow: 0.0,
                 });
             }
         }
