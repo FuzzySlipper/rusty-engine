@@ -325,7 +325,8 @@ thinning; setting the layer again keeps them.
     it; after a mesh or material is defined anew, the cards baked before go
     on drawing until the new ones are ready, and a change during a bake
     starts it again. A capture or a snapshot's render waits for them.
-    Releasing the mesh or a material releases them.
+    Releasing the mesh or a material releases them, and so does changing
+    every layer that draws the mesh to other cards or to none, baked or not.
   - *Readout.* `engine.renderer`'s `gpu.impostors` reports the cards and
     their bytes, the bakes pending, the peak bytes, and how long the last one
     took to be ready; the `impostor-bake` pass is timed with the others.

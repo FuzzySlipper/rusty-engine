@@ -1189,6 +1189,9 @@ impl Renderer {
                 }
                 _ => Vec::new(),
             };
+        // Named whether they are baked or not: a grid no patch names is let
+        // go of (`Renderer::retire_impostors`).
+        used.extend((impostor_levels.iter()).map(|card| self.tables.names.id(card)));
         let Some(node) = self.tables.nodes.get_mut(&handle) else {
             return;
         };
@@ -4295,6 +4298,20 @@ fn scatter_meshes(
         impostor: caster.impostor,
     });
     std::iter::once(own).chain(lods).chain(casters)
+}
+
+/// Whether `patch` scatters `asset` with `overrides`, as itself or as cards.
+pub(crate) fn scatters(
+    patch: &render_model::ScatterPatchDescriptor,
+    asset: &str,
+    overrides: &[(u16, String)],
+) -> bool {
+    scatter_meshes(patch).any(|mesh| {
+        mesh.asset == asset
+            && (mesh.overrides.iter())
+                .map(|slot| (slot.slot, &slot.material))
+                .eq(overrides.iter().map(|(slot, material)| (*slot, material)))
+    })
 }
 
 #[cfg(test)]

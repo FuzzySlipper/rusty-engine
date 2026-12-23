@@ -11,10 +11,12 @@
 //!
 //! A bake is spread over frames, as many views each as the GPU draws in
 //! [`BUDGET_MS`], or in [`BUDGET_SHARE`] of the frame before where that is
-//! more, the smallest cards first. Until it is done, copies at that distance go on drawing the
-//! level before, and after a change to the mesh or its materials the cards
-//! baked before it. A change during a bake starts it again. What the atlases
-//! hold is derived from the mesh and its materials alone.
+//! more, the smallest cards first. Until it is done, copies at that distance
+//! go on drawing the level before, and after a change to the mesh or its
+//! materials the cards baked before it. A change during a bake starts it
+//! again. Cards the patches ask for no more, having changed to another grid
+//! or to none, are let go of, a bake of them included. What the atlases hold
+//! is derived from the mesh and its materials alone.
 
 use crate::Instant;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -28,7 +30,7 @@ use render_model::{
 
 use crate::apply::MaterialParams;
 use crate::shaders::{Entry, Features};
-use crate::tables::{GpuMesh, GpuTexture};
+use crate::tables::{GpuMesh, GpuTexture, NodeKind};
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Renderer;
 
@@ -631,9 +633,36 @@ impl Renderer {
             .collect()
     }
 
+    /// Let go of the cards, baked or on their way, that no patch asks for
+    /// while patches still scatter their mesh: those drew it from another
+    /// grid. A mesh no patch scatters just now keeps its cards until it is
+    /// released, for the patches a field makes when its trees come back.
+    fn retire_impostors(&mut self) {
+        let unused: Vec<String> = (self.impostors.cards.iter())
+            .filter(|(key, card)| {
+                let users = |name: &str| {
+                    (self.tables.names.get(name)).map_or_else(Vec::new, |id| self.users_of(id))
+                };
+                (card.drawn.iter()).all(|drawn| users(&Card::material(key, *drawn)).is_empty())
+                    && users(&card.asset).into_iter().any(|user| {
+                        matches!(
+                            self.tables.nodes.get(&user).map(|node| &node.kind),
+                            Some(NodeKind::Scatter(patch))
+                                if crate::apply::scatters(patch, &card.asset, &card.overrides)
+                        )
+                    })
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in unused {
+            self.release_card(&key);
+        }
+    }
+
     /// Bake the frame's share of the cards asked for; with `all`, every one
     /// of them. Those done draw from this frame on.
     pub(crate) fn advance_impostors(&mut self, all: bool) {
+        self.retire_impostors();
         self.impostors.collect(&self.gpu);
         let mut share = if all {
             u32::MAX
@@ -1048,30 +1077,12 @@ impl Renderer {
         card.sources = bake.sources;
         card.extent = Some(bake.extent);
         let drawn = card.drawn.clone();
-        let (asset, overrides) = (card.asset.clone(), card.overrides.clone());
         let readout = &mut self.impostors.readout;
         readout.ready_ms = ready.map_or(0.0, |ready| ready.as_secs_f64() * 1e3);
         readout.frames = bake.frames;
         readout.bakes += 1;
         for drawn in drawn {
             self.insert_card_material(&bake.key, drawn, bake.descriptor.clone(), bake.grid);
-        }
-        // The mesh's cards from another grid, which nothing draws any more.
-        let obsolete: Vec<String> = (self.impostors.cards.iter())
-            .filter(|(key, card)| {
-                **key != bake.key
-                    && card.asset == asset
-                    && card.overrides == overrides
-                    && !card.sources.is_empty()
-                    && !(card.drawn.iter()).any(|drawn| {
-                        (self.tables.names.get(&Card::material(key, *drawn)))
-                            .is_some_and(|id| !self.users_of(id).is_empty())
-                    })
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in obsolete {
-            self.release_card(&key);
         }
     }
 

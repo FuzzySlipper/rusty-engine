@@ -1415,6 +1415,81 @@ fn a_released_meshs_impostor_releases_its_atlases_and_material() {
     assert_eq!(harness.renderer.gpu_readout().impostors.impostors, 0);
 }
 
+/// A patch of the posts, as cards from two metres seen from `views` a side,
+/// or as posts at every distance.
+fn carded(handle: u64, views: Option<u16>) -> RenderDiff {
+    let mut created = patch(handle, 5, whole(), ScatterFade::default(), false);
+    if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+        patch.lods = (views.into_iter())
+            .map(|views| ScatterLod {
+                asset: format!("mesh/{POST}"),
+                material_overrides: Vec::new(),
+                start: 2.0,
+                size: 0.0,
+                impostor: Some(ScatterImpostor {
+                    views,
+                    texels: 16,
+                    ..Default::default()
+                }),
+            })
+            .collect();
+    }
+    created
+}
+
+#[test]
+fn cards_no_patch_asks_for_any_more_are_let_go_of() {
+    // A wood's quality changes from one grid of views to another it has
+    // baked already: no bake runs, and the first grid's cards go all the
+    // same (#12192).
+    let mut harness = harness(false);
+    let mut ops = stage(false);
+    ops.extend([carded(20, Some(4)), carded(21, Some(6))]);
+    harness.apply(ops);
+    render(&mut harness);
+    if !harness.renderer.gpu_readout().scatter_selection.enabled {
+        return;
+    }
+    let change = |harness: &mut Harness, handle, views: Option<u16>| {
+        let gone = RenderDiff::Destroy {
+            handle: RenderHandle::new(handle),
+        };
+        harness.apply(vec![gone, carded(handle, views)]);
+        render(harness);
+        harness.renderer.gpu_readout().impostors
+    };
+    let both = harness.renderer.gpu_readout().impostors;
+    assert_eq!((both.impostors, both.bakes), (2, 2), "{both:?}");
+    let counts = harness.renderer.table_counts();
+    let one = change(&mut harness, 21, Some(4));
+    assert_eq!((one.impostors, one.bakes), (1, 2), "{one:?}");
+    let after = harness.renderer.table_counts();
+    assert_eq!(after.textures, counts.textures - 3, "its three atlases");
+    assert_eq!(after.materials, counts.materials - 1, "its material");
+
+    // To another grid and back while that is baked: the bake stops, and the
+    // grid the other patch still draws was never given up.
+    harness.settle = false;
+    let begun = change(&mut harness, 21, Some(32));
+    assert_eq!((begun.impostors, begun.pending), (1, 1), "{begun:?}");
+    let back = change(&mut harness, 21, Some(4));
+    assert_eq!((back.impostors, back.pending), (1, 0), "{back:?}");
+    assert_eq!(back.bakes, 2, "{back:?}");
+
+    // A wood gone altogether may come back, and finds its cards; one that
+    // draws its posts at every distance has no use for them.
+    let gone = |handle| RenderDiff::Destroy {
+        handle: RenderHandle::new(handle),
+    };
+    harness.apply(vec![gone(20), gone(21)]);
+    render(&mut harness);
+    assert_eq!(harness.renderer.gpu_readout().impostors.impostors, 1);
+    harness.apply(vec![carded(20, None)]);
+    render(&mut harness);
+    let none = harness.renderer.gpu_readout().impostors;
+    assert_eq!((none.impostors, none.bytes), (0, 0), "{none:?}");
+}
+
 #[test]
 fn copies_shadows_move_with_the_wind_as_an_instances_do() {
     // A tree bending in a gusting wind under the sun, the camera and light
