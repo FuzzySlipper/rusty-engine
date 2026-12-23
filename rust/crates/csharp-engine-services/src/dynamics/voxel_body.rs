@@ -3,8 +3,11 @@
 //! world the product disposed leaves its last pose in
 //! `RuntimeDynamicsBridge::parted_voxel_bodies` for that bridge to take.
 
+use std::sync::Arc;
+
 use engine_spatial::{
-    DynamicsRayFilter, DynamicsVoxelBodyInput, VoxelBodies, VoxelBody, VoxelBodyEdit,
+    edited_voxel_body_surface, voxel_body_surface, DynamicsRayFilter, DynamicsVoxelBodyInput,
+    SurfaceMeshError, SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyEdit,
 };
 
 use super::*;
@@ -32,22 +35,35 @@ impl BoundVoxelBody {
     }
 }
 
+fn not_meshed(error: SurfaceMeshError) -> CsharpEngineServicesError {
+    CsharpEngineServicesError::new(CODE, format!("a voxel body was not meshed: {error}"))
+}
+
 impl RuntimeDynamicsBridge {
-    /// Put a voxel body into a world where it stands. Returns its body handle.
+    /// Put a voxel body into a world where it stands, on the `surface` it is
+    /// drawn with if it has one. Returns its body handle.
     pub(crate) fn bind_voxel_body(
         &mut self,
         world: u64,
         id: VoxelBodyId,
         body: &VoxelBody,
+        surface: Option<&Arc<SurfaceMeshOptions>>,
         properties: &NativeVoxelBodyProperties,
     ) -> Result<u64, CsharpEngineServicesError> {
         self.active_world(world)?;
+        let blocks = surface.map(|surface| voxel_body_surface(body, surface));
+        let blocks = blocks.transpose().map_err(not_meshed)?;
         let handle = self.bodies.allocate();
         let bound = self.active_world_mut(world)?;
         let perceived = bound
             .solver
             .insert_voxel_body(voxel_body_input(handle, properties), body)
             .map_err(solver_error(CODE))?;
+        if let Some(blocks) = blocks {
+            let id = DynamicsBodyId(handle);
+            let shaped = bound.solver.set_voxel_body_surface(id, blocks);
+            shaped.map_err(solver_error(CODE))?;
+        }
         bound
             .voxel_bodies
             .insert(handle, BoundVoxelBody::new(id, body));
@@ -127,12 +143,13 @@ impl RuntimeDynamicsBridge {
 
     /// Carry out an edit that `bodies` committed. Returns the body handles of
     /// its children, in order. A body that lost its last cell is removed, as
-    /// disposing it would.
+    /// disposing it would. `surfaces` are how those with a surface are drawn.
     pub(crate) fn edit_voxel_body(
         &mut self,
         handle: u64,
         edit: &VoxelBodyEdit,
         bodies: &VoxelBodies,
+        surfaces: &BTreeMap<VoxelBodyId, Arc<SurfaceMeshOptions>>,
     ) -> Result<Vec<u64>, CsharpEngineServicesError> {
         let world_handle = self.active_body(handle)?;
         let children: Vec<u64> = edit
@@ -155,6 +172,18 @@ impl RuntimeDynamicsBridge {
             .chain([(handle, edit.body)])
         {
             if let Some(body) = bodies.get(id) {
+                if let Some(surface) = surfaces.get(&id) {
+                    let blocks = if id == edit.body {
+                        edited_voxel_body_surface(body, edit, surface)
+                    } else {
+                        voxel_body_surface(body, surface)
+                    };
+                    let shaped = world.solver.set_voxel_body_surface(
+                        DynamicsBodyId(handle),
+                        blocks.map_err(not_meshed)?,
+                    );
+                    shaped.map_err(solver_error(CODE))?;
+                }
                 world
                     .voxel_bodies
                     .insert(handle, BoundVoxelBody::new(id, body));

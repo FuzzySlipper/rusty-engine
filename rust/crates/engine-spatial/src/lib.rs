@@ -48,6 +48,7 @@ mod transform;
 pub use transform::{EntityTransform, Quat};
 mod trigger;
 mod voxel_body;
+mod voxel_body_surface;
 mod voxel_density;
 mod voxel_edit;
 mod voxel_picking;
@@ -141,6 +142,7 @@ pub use svc_volume::{
     VoxelPieces, VoxelScorch, BROKEN_SURFACE_REACH, DEFAULT_DENSITY_MAGNITUDE,
 };
 pub use voxel_body::{DetachedVoxels, SettledCell, VoxelBodySettling};
+pub use voxel_body_surface::{edited_voxel_body_surface, voxel_body_surface};
 pub use voxel_density::{
     density_stamp_box, density_voxel_center, voxel_count, EdgeCrossing, StampCrossing,
     VoxelDensityApplyError, VoxelDensityEdit, VoxelDensityEditService, VoxelDensityOperation,

@@ -137,19 +137,22 @@ impl RuntimeVoxelBodiesBridge {
         let settled = settling.blocked.is_empty() || request.drop_blocked;
         let mut receipt = NativeVoxelEditReceipt::default();
         if settled {
-            let edits: Vec<_> = settling
-                .free
-                .iter()
-                .map(|settled| {
-                    let value = native_value(settled.value);
-                    VoxelEdit::SetState {
-                        address: settled.address,
-                        material_slot: value.material_slot as u16,
-                        state: value.state as u16,
-                    }
-                })
-                .collect();
-            receipt = spatial.apply_scene_edits(request.session, &edits)?;
+            receipt = match settling.surface {
+                Some(surface) => spatial.apply_scene_surface(request.session, surface)?,
+                None => {
+                    let edits: Vec<_> = (settling.free.iter())
+                        .map(|settled| {
+                            let value = native_value(settled.value);
+                            VoxelEdit::SetState {
+                                address: settled.address,
+                                material_slot: value.material_slot as u16,
+                                state: value.state as u16,
+                            }
+                        })
+                        .collect();
+                    spatial.apply_scene_edits(request.session, &edits)?
+                }
+            };
             self.destroy(NativeVoxelBodyHandle { value: id.0 })?;
         }
         let rows = |cells: Vec<SettledCell>| cells.into_iter().map(native_scene_cell).collect();

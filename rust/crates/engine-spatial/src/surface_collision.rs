@@ -56,21 +56,21 @@ pub(crate) fn in_parallel<T: Send>(
     in_parallel_by(CHUNKS_PER_THREAD, coordinates, build)
 }
 
-/// [`in_parallel`] with a thread for as few as `chunks_per_thread`, the
+/// [`in_parallel`] with a thread for as few as `per_thread`, the
 /// calling thread one of them.
-pub(crate) fn in_parallel_by<T: Send>(
-    chunks_per_thread: usize,
-    coordinates: &[ChunkCoord],
-    build: impl Fn(ChunkCoord) -> T + Sync,
+pub(crate) fn in_parallel_by<I: Copy + Sync, T: Send>(
+    per_thread: usize,
+    items: &[I],
+    build: impl Fn(I) -> T + Sync,
 ) -> Vec<T> {
-    let build_slice = |slice: &[ChunkCoord]| slice.iter().map(|c| build(*c)).collect::<Vec<_>>();
+    let build_slice = |slice: &[I]| slice.iter().map(|item| build(*item)).collect::<Vec<_>>();
     let threads = std::thread::available_parallelism()
         .map_or(1, |threads| threads.get())
-        .min(coordinates.len() / chunks_per_thread);
+        .min(items.len() / per_thread);
     if threads <= 1 {
-        return build_slice(coordinates);
+        return build_slice(items);
     }
-    let (first, rest) = coordinates.split_at(coordinates.len().div_ceil(threads));
+    let (first, rest) = items.split_at(items.len().div_ceil(threads));
     std::thread::scope(|scope| {
         let handles: Vec<_> = rest
             .chunks(first.len())
@@ -78,7 +78,7 @@ pub(crate) fn in_parallel_by<T: Send>(
             .collect();
         let mut built = build_slice(first);
         for handle in handles {
-            built.extend(handle.join().expect("chunk meshing does not panic"));
+            built.extend(handle.join().expect("meshing does not panic"));
         }
         built
     })

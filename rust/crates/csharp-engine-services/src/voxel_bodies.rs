@@ -209,8 +209,14 @@ impl RuntimeVoxelBodiesBridge {
         let (Some(body), Some(dynamics)) = (self.bodies.get(id), sibling(self.dynamics)) else {
             return Err(refused("the host has no Dynamics"));
         };
-        let handle =
-            dynamics.bind_voxel_body(request.world.value, id, body, &request.properties)?;
+        let surface = self.surfaces.get(&id);
+        let handle = dynamics.bind_voxel_body(
+            request.world.value,
+            id,
+            body,
+            surface,
+            &request.properties,
+        )?;
         self.bound.insert(id, handle);
         Ok(NativeDynamicsBodyHandle { value: handle })
     }
@@ -406,7 +412,8 @@ impl RuntimeVoxelBodiesBridge {
                     let local = stands.to_local(rubble.center);
                     row.velocity = narrow(dynamics.velocity_at(handle, local));
                 }
-                let children = dynamics.edit_voxel_body(handle, edit, &self.bodies)?;
+                let children =
+                    dynamics.edit_voxel_body(handle, edit, &self.bodies, &self.surfaces)?;
                 for (row, handle) in rows.pieces.iter_mut().zip(children) {
                     row.dynamics_body.value = handle;
                     reached.push((VoxelBodyId(row.body.value), handle));

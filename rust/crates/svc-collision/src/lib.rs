@@ -50,6 +50,7 @@ mod tether;
 #[cfg(not(target_family = "wasm"))]
 mod threads;
 mod voxel_body;
+mod voxel_surface;
 mod water;
 mod wind;
 
@@ -62,6 +63,7 @@ pub use inspection::{
     CUBOID_LINES, TRIANGLE_LINES,
 };
 pub use voxel_body::{DynamicsRayFilter, DynamicsRayHit, DynamicsVoxelBodyInput, DynamicsVoxelHit};
+pub use voxel_surface::{VoxelBodyBlock, VOXEL_BODY_BLOCK};
 pub use water::{
     shape_volume, submerged, submerged_under, DynamicsFluid, DynamicsWaterPlane,
     DynamicsWaterReadout, DynamicsWave, DynamicsWaves, Submerged, WaterSurface,

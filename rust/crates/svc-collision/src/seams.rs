@@ -256,8 +256,12 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneContac
         }
         DefaultQueryDispatcher
             .contact_manifolds(pos12, g1, g2, prediction, manifolds, workspace)?;
-        // Nothing but a chunk is a compound in the solver.
-        let (boxes, first) = match (g1.as_compound(), g2.as_compound()) {
+        // A compound of boxes is a chunk, one of hulls a voxel body's surface.
+        fn chunk(shape: &dyn Shape) -> Option<&Compound> {
+            let boxes = shape.as_compound()?;
+            boxes.shapes()[0].1.as_cuboid().map(|_| boxes)
+        }
+        let (boxes, first) = match (chunk(g1), chunk(g2)) {
             (Some(boxes), _) => (boxes, true),
             (_, Some(boxes)) => (boxes, false),
             _ => return Ok(()),

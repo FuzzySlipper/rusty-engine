@@ -23,6 +23,8 @@
 //! survivor keeps its rigid body, so its joints, ropes and identity hold, and
 //! every piece moves on as the matter in it was moving: a point of the body
 //! has the same velocity just before and just after the cut.
+//!
+//! A body with a surface collides as that ([`crate::voxel_surface`]).
 
 use core_space::{LocalVoxelCoord, WorldPos};
 use parry3d_f64::math::{IVector, Matrix, Vector as LocalVector};
@@ -38,6 +40,7 @@ use crate::dynamics::{
     admit_body, apply_sleep, collision_groups, contact_material, mask_locked_axes, rigid_builder,
     vector,
 };
+use crate::voxel_surface::BodySurface;
 use crate::water::{Submerged, WaterSurface};
 use crate::wind::Face;
 use crate::{
@@ -170,6 +173,8 @@ pub(crate) struct SolverVoxelBody {
     /// The cells block by block, summed when the water first asks after an
     /// edit.
     blocks: Option<Vec<CellBlock>>,
+    /// What it collides as in its cells' place.
+    pub(crate) surface: Option<BodySurface>,
 }
 
 /// Cells along a [`CellBlock`]'s edge.
@@ -204,7 +209,7 @@ impl SolverVoxelBody {
     }
 
     /// None for a fixed body, which has no use for it.
-    fn mass_properties(&self) -> MassProperties {
+    pub(crate) fn mass_properties(&self) -> MassProperties {
         match self.motion {
             VoxelBodyMotion::Fixed => MassProperties::default(),
             VoxelBodyMotion::Moving => self
@@ -223,7 +228,7 @@ impl SolverVoxelBody {
         pose: Pose,
         surface: &WaterSurface,
     ) -> Submerged {
-        let voxels = voxels(world, handle);
+        let voxels = voxels(&self.surface, world, handle);
         let blocks = self.blocks.get_or_insert_with(|| cell_blocks(voxels));
         let up = pose.rotation.inverse() * surface.normal;
         // A cell's half height along the surface's normal, however it is turned.
@@ -261,7 +266,7 @@ impl SolverVoxelBody {
     /// the air goes through a hole.
     pub(crate) fn face(&mut self, world: &PhysicsWorld, handle: RigidBodyHandle) -> Face {
         let seen = *self.silhouette.get_or_insert_with(|| {
-            let voxels = voxels(world, handle);
+            let voxels = voxels(&self.surface, world, handle);
             let [min, max] = voxels.domain();
             let size = [max.x - min.x, max.y - min.y, max.z - min.z];
             // The other two axes of each.
@@ -282,12 +287,19 @@ impl SolverVoxelBody {
     }
 }
 
-fn voxels(world: &PhysicsWorld, handle: RigidBodyHandle) -> &Voxels {
+fn voxels<'a>(
+    surface: &'a Option<BodySurface>,
+    world: &'a PhysicsWorld,
+    handle: RigidBodyHandle,
+) -> &'a Voxels {
+    if let Some(surface) = surface {
+        return &surface.cells;
+    }
     let collider = world.bodies[handle].colliders()[0];
     world.colliders[collider]
         .shape()
         .as_voxels()
-        .expect("a voxel body's collider is its voxels")
+        .expect("the collider of a body without a surface is its voxels")
 }
 
 fn cell_blocks(voxels: &Voxels) -> Vec<CellBlock> {
@@ -306,7 +318,7 @@ fn cell_blocks(voxels: &Voxels) -> Vec<CellBlock> {
     blocks.into_values().collect()
 }
 
-fn key(cell: LocalVoxelCoord) -> IVector {
+pub(crate) fn key(cell: LocalVoxelCoord) -> IVector {
     IVector::new(i64::from(cell.x), i64::from(cell.y), i64::from(cell.z))
 }
 
@@ -476,6 +488,7 @@ impl DynamicsSolver {
             motion,
             silhouette: None,
             blocks: None,
+            surface: None,
         };
         let mut builder = rigid_builder(settings);
         builder.body_type = voxels.body_type();
@@ -542,7 +555,9 @@ impl DynamicsSolver {
         } else {
             self.world.wake_up(handle, true);
         }
-        look_ahead(&mut self.world, handle, &input);
+        if self.voxels[&id].surface.is_none() {
+            look_ahead(&mut self.world, handle, &input);
+        }
         Ok(perceived)
     }
 
@@ -642,12 +657,18 @@ impl DynamicsSolver {
             voxels.motion = edit.after.map_or(voxels.motion, |after| after.motion());
             let body = &mut self.world.bodies[handle];
             let collider = &mut self.world.colliders[body.colliders()[0]];
-            let shape = collider
-                .shape_mut()
-                .as_voxels_mut()
-                .expect("a voxel body's collider is its voxels");
-            for vacated in &edit.vacated {
-                shape.set_voxel(key(vacated.cell), false);
+            if let Some(surface) = &mut voxels.surface {
+                for vacated in &edit.vacated {
+                    surface.clear(vacated.cell);
+                }
+            } else {
+                let shape = collider
+                    .shape_mut()
+                    .as_voxels_mut()
+                    .expect("the collider of a body without a surface is its voxels");
+                for vacated in &edit.vacated {
+                    shape.set_voxel(key(vacated.cell), false);
+                }
             }
             collider.set_mass_properties(voxels.mass_properties());
             body.recompute_mass_properties_from_colliders(&self.world.colliders);
@@ -718,6 +739,23 @@ impl DynamicsSolver {
                     .compute_bounding_sphere(pose)
                     .intersects_local_ray(&ray, reach)
             {
+                continue;
+            }
+            let surface = self.voxels.get(&id).and_then(|body| body.surface.as_ref());
+            if let Some(surface) = surface {
+                let local = ray.inverse_transform_by(pose);
+                if let Some(hit) = surface.cast_ray(&local, reach) {
+                    nearest = Some(DynamicsRayHit {
+                        body: id,
+                        distance: hit.distance,
+                        point: ray.point_at(hit.distance).to_array(),
+                        normal: pose.transform_vector(hit.normal).to_array(),
+                        voxel: Some(DynamicsVoxelHit {
+                            cell: hit.cell,
+                            local_point: local.point_at(hit.distance).to_array(),
+                        }),
+                    });
+                }
                 continue;
             }
             let Some(hit) = collider
@@ -910,7 +948,7 @@ mod tests {
             for step in 0..60 {
                 let surface = -4.0 + 0.1 * f64::from(step);
                 let (mut cells, mut sum) = (0.0, Vector::ZERO);
-                for voxel in voxels(&solver.world, handle).voxels() {
+                for voxel in voxels(&None, &solver.world, handle).voxels() {
                     let at = solver.world.bodies[handle]
                         .position()
                         .transform_point(voxel.center);

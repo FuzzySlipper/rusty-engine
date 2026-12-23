@@ -3,7 +3,7 @@
 
 use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, VoxelRegion, WorldPos};
 use core_voxel::{VoxelState, VoxelValue};
-use svc_volume::{BreakSide, SurfaceBreak, SurfaceSample, VoxelBody, VoxelBodyPose};
+use svc_volume::{BreakSide, EdgeCrossing, SurfaceBreak, SurfaceSample, VoxelBody, VoxelBodyPose};
 
 use crate::density_batch::Batch;
 use crate::{VoxelCollisionScene, VoxelDensityEdit, VoxelSample};
@@ -36,6 +36,10 @@ pub struct VoxelBodySettling {
     pub free: Vec<SettledCell>,
     /// The cells whose place the scene has a voxel in.
     pub blocked: Vec<SettledCell>,
+    /// What puts the free cells into the scene with the surface they have,
+    /// grown together with the scene's own where the two meet; `None` for a
+    /// body that has none, whose cells are set as they are.
+    pub surface: Option<VoxelDensityEdit>,
 }
 
 /// The 24 ways a cube fits a grid, as unit quaternions, each with its quarter
@@ -64,6 +68,17 @@ fn grid_rotations() -> impl Iterator<Item = ([f64; 4], Option<u16>)> {
                 (up == 0).then_some(turns),
             )
         })
+    })
+}
+
+/// A voxel and the 26 that share a corner with it.
+fn around(at: [i64; 3]) -> impl Iterator<Item = [i64; 3]> {
+    (0..27).map(move |near| {
+        [
+            at[0] + near % 3 - 1,
+            at[1] + near / 3 % 3 - 1,
+            at[2] + near / 9 - 1,
+        ]
     })
 }
 
@@ -110,7 +125,9 @@ impl VoxelCollisionScene {
     ///
     /// A body that stands upright takes its quarter turns along into its cells'
     /// states. A cell state cannot say that a voxel lies on its side, so the
-    /// cells of one that fell keep the state they had.
+    /// cells of one that fell keep the state they had. A surface goes along
+    /// whichever way it turns: it is the one the body had, as far from where
+    /// it lay as the turn and the move to the grid take it.
     pub fn settle_voxel_body(&self, body: &VoxelBody) -> VoxelBodySettling {
         let grid = self.voxel_world.grid();
         let pose = body.pose();
@@ -151,17 +168,21 @@ impl VoxelCollisionScene {
             },
             free: Vec::new(),
             blocked: Vec::new(),
+            surface: None,
         };
-        for cell in body.solid().iter() {
+        let address = |cell: LocalVoxelCoord| -> [i64; 3] {
             let at = cell.to_array().map(i64::from);
-            let address = std::array::from_fn(|to| {
+            std::array::from_fn(|to| {
                 let along = (0..3).map(|from| match axes[from][to] {
                     0 => 0,
                     1 => at[from],
                     _ => -at[from] - 1,
                 });
                 corner[to] + along.sum::<i64>()
-            });
+            })
+        };
+        for cell in body.solid().iter() {
+            let address = address(cell);
             let mut value = body.value(cell);
             if let (VoxelValue::Solid { state, .. }, Some(turns)) = (&mut value, turns) {
                 let raw = state.raw() & !3 | (state.raw() + turns) & 3;
@@ -178,7 +199,96 @@ impl VoxelCollisionScene {
                 value,
             });
         }
+        let smooth = |cell| {
+            let slot = body.value(cell).material();
+            slot.is_some_and(|slot| !self.draws_cubes(slot.raw()))
+        };
+        if body.has_surface() && body.solid().iter().any(smooth) {
+            let axes = axes.map(|axis| axis.map(|part| part as f32));
+            settling.surface = Some(self.settled_surface(body, &settling.free, address, axes));
+        }
         settling
+    }
+
+    /// Both surfaces as one: what is inside either is inside it.
+    fn settled_surface(
+        &self,
+        body: &VoxelBody,
+        free: &[SettledCell],
+        address: impl Fn(LocalVoxelCoord) -> [i64; 3],
+        axes: [[f32; 3]; 3],
+    ) -> VoxelDensityEdit {
+        let scene = Batch::new(&self.voxel_world);
+        let cells = body.cells();
+        let density = |cell| cells.density(cell).expect("a cell of the body");
+        // Whether a cell is as the body has it once both are one. The density
+        // of air counts only where it shares a corner with something solid.
+        let is_own = |cell: LocalVoxelCoord, at: [i64; 3]| {
+            let before = scene.read(at);
+            if before.material.is_some_and(|slot| self.draws_cubes(slot)) {
+                return false;
+            }
+            if before.material.is_some() || body.solid().contains(cell) {
+                return density(cell) < before.density;
+            }
+            let own = || {
+                around(cell.to_array().map(i64::from)).any(|near| {
+                    let [x, y, z] = near.map(|at| u32::try_from(at).unwrap_or(u32::MAX));
+                    body.solid().contains(LocalVoxelCoord::new(x, y, z))
+                })
+            };
+            let scenes = || around(at).any(|near| scene.read(near).material.is_some());
+            own() && (density(cell) < before.density || !scenes())
+        };
+        let mut placed = free.iter().peekable();
+        let (mut voxels, mut crossings) = (Vec::new(), Vec::new());
+        for (cell, _) in cells.iter() {
+            let at = address(cell);
+            let settled = placed.next_if(|settled| settled.cell == cell);
+            if !is_own(cell, at) {
+                continue;
+            }
+            let before = scene.read(at);
+            voxels.push(VoxelSample {
+                address: at,
+                value: match (settled, before.material) {
+                    (Some(settled), _) => settled.value,
+                    (None, Some(slot)) => VoxelValue::solid_raw(slot).with_state(before.state),
+                    (None, None) => VoxelValue::EMPTY,
+                },
+                density: density(cell),
+            });
+            for axis in 0..3 {
+                let Some(crossing) = cells.edge_crossing(cell, axis) else {
+                    continue;
+                };
+                let mut upper = cell.to_array();
+                upper[axis] += 1;
+                let [x, y, z] = upper;
+                let upper = LocalVoxelCoord::new(x, y, z);
+                let to = address(upper);
+                if !is_own(upper, to) {
+                    continue;
+                }
+                let along = (0..3).find(|axis| to[*axis] != at[*axis]);
+                let along = along.expect("neighbours stay neighbours");
+                let forward = to[along] > at[along];
+                let normal = crossing.normal;
+                let part = |to: usize| (0..3).map(move |from| axes[from][to] * normal[from]);
+                crossings.push((
+                    if forward { at } else { to },
+                    along,
+                    EdgeCrossing {
+                        at: match forward {
+                            true => crossing.at,
+                            false => 1.0 - crossing.at,
+                        },
+                        normal: std::array::from_fn(|to| part(to).sum()),
+                    },
+                ));
+            }
+        }
+        VoxelDensityEdit::Voxels { voxels, crossings }
     }
 
     /// The solid voxels among `addresses` as a body standing where they stand,

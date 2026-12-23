@@ -261,3 +261,47 @@ fn a_hit_piece_is_closed_and_so_is_every_piece_it_splits_into() {
     assert!(far.len() > 40);
     assert!(far.iter().all(|place| after.has(*place)));
 }
+
+#[test]
+fn a_settled_piece_is_drawn_as_it_was_turned_to_the_grid_and_grown_on_to_the_scene() {
+    let before = scene_triangles(&rock());
+    // Back where it was, nothing outside shows that it was ever gone.
+    let (mut scene, body) = broken(7.0);
+    let settling = scene.settle_voxel_body(&body);
+    assert!(settling.blocked.is_empty());
+    VoxelDensityEditService::apply(&mut scene, &[settling.surface.unwrap()]).unwrap();
+    let healed = scene_triangles(&scene);
+    assert_closed(&healed, "the healed rock");
+    assert_eq!(healed.len(), before.len());
+    let places = Places::new(healed.iter().map(middle));
+    let off = before
+        .iter()
+        .filter(|triangle| !places.has(middle(triangle)));
+    assert!(off.count() < before.len() / 10);
+
+    // On its side in open air, a little askew: the same surface, turned.
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let askew = VoxelBodyPose {
+        translation: core_space::WorldPos::new(3.24, 3.27, 4.4),
+        rotation: [half * 0.998, 0.03, 0.04, half * 1.0],
+    };
+    let (mut scene, body) = broken(7.0);
+    let body = body.with_pose(askew);
+    let settling = scene.settle_voxel_body(&body);
+    let laid = body.clone().with_pose(settling.pose);
+    let alone = scene_triangles(&scene).len();
+    VoxelDensityEditService::apply(&mut scene, &[settling.surface.unwrap()]).unwrap();
+    let mesh = body_mesh(&body);
+    let drawn = triangles(&mesh, [0.0; 3]).into_iter().map(|corners| {
+        corners.map(|at| {
+            let at = laid.pose().to_world(at);
+            [at.x, at.y, at.z]
+        })
+    });
+    let after = scene_triangles(&scene);
+    assert_closed(&after, "the rock and the piece");
+    assert_eq!(after.len(), alone + body_triangles(&body).len());
+    let corners = Places::new(after.iter().flatten().copied());
+    let missing = drawn.flatten().filter(|at| !corners.has(*at)).count();
+    assert_eq!(missing, 0);
+}
