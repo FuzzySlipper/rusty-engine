@@ -102,6 +102,7 @@ use core_voxel::VoxelValue;
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
+use parry3d_f64::bounding_volume::Aabb;
 use parry3d_f64::math::{Pose, Real, Vector};
 use parry3d_f64::query::{
     cast_shapes, contact, intersection_test, Contact, PointQueryWithLocation, Ray as ParryRay,
@@ -1421,12 +1422,12 @@ impl CollisionProjection {
         let chunk = self.grid.voxel_to_chunk(voxel);
         let point = self.shape_point(p);
         if let Some(cubes) = self.chunks.get(&chunk).and_then(|c| c.cubes.as_ref()) {
-            // Each part is already world-positioned; test against the part transforms.
-            if cubes
-                .shapes()
-                .iter()
-                .any(|(pose, shape)| shape.contains_point(pose, point))
-            {
+            let part_contains = |part: u32| {
+                let (pose, shape) = &cubes.shapes()[part as usize];
+                shape.contains_point(pose, point)
+            };
+            let at = Aabb::new(point, point);
+            if cubes.bvh().intersect_aabb(&at).any(part_contains) {
                 return true;
             }
         }
