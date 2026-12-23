@@ -1888,8 +1888,10 @@ fn an_edited_volume_stays_in_its_lights_cached_shadows() {
             metadata: None,
         }]);
         let picture = shown.harness.render(&view).1;
-        let fresh = shown.harness.render_fresh(&view).1;
-        assert_eq!(differing_pixels(&fresh, &picture), 0, "at {y}");
+        let (fresh, _) = shown.harness.fresh(&view);
+        let anew = shown.harness.target.read_rgba(&shown.harness.gpu);
+        assert_eq!(differing_pixels(&anew, &picture), 0, "at {y}");
+        (shown.harness).assert_shadow_maps(&fresh, &format!("at {y}"));
         shown.harness.renderer.shadow_report()
     };
     fall(&mut shown, 0.4);

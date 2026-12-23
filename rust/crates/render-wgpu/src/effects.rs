@@ -2935,7 +2935,7 @@ impl Renderer {
                 }
             }
             if layer.sprite_signature != signature {
-                layer.stale = true;
+                layer.stale = crate::shadow_area::Stale::Whole;
                 layer.sprite_signature = signature;
             }
             layer.sprites = casters;

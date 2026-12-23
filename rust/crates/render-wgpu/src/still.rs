@@ -48,7 +48,7 @@ impl Renderer {
         let building = self.sky_light_unfinished()
             || self.probes.readout().pending
             || self.impostors.readout().pending > 0
-// A frame without a world view draws none of these maps.
+            // A frame without a world view draws none of these maps.
             || (self.horizon_followed && self.terrain_horizon.unfinished())
             || self.squares_wait
             || tracing;

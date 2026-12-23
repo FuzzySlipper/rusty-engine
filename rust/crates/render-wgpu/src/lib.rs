@@ -78,6 +78,8 @@ mod resources;
 mod scatter;
 mod scatter_select;
 mod shaders;
+mod shadow_area;
+mod shadow_readback;
 mod shadow_readers;
 mod shadows;
 mod skin;
@@ -166,6 +168,7 @@ pub use ray_reference::{
 };
 pub use ray_scene::{ProbeHit, ProbeRay, RaySceneReadout};
 pub use scatter_select::ScatterSelectionReadout;
+pub use shadow_readback::ShadowMap;
 pub use shadow_readers::{ShadowReader, ShadowReads};
 pub use splats::SplatReadout;
 pub use terrain_horizon::TerrainShadowReadout;
@@ -1954,7 +1957,7 @@ impl Renderer {
     /// stale: an offline run measures the uncached cost with it.
     pub fn rerender_shadows(&mut self) {
         for layer in &mut self.shadows.layers {
-            layer.stale = true;
+            layer.stale = shadow_area::Stale::Whole;
             layer.cached = None;
         }
     }

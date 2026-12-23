@@ -2169,7 +2169,7 @@ impl Renderer {
                 hasher.finish() | 1
             };
             if layer.splat_signature != signature {
-                layer.stale = true;
+                layer.stale = crate::shadow_area::Stale::Whole;
                 layer.splat_signature = signature;
             }
             layer.splat_casters = !instances.is_empty();

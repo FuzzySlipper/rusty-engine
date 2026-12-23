@@ -110,7 +110,10 @@ copies change, restores that depth and redraws just them: one walking
 resident among thirty props draws one caster per face, not thirty-one, and
 a swaying tree among a town's houses redraws the tree, with the same
 shadows. A static caster that moves, joins or leaves, or a voxel volume that
-is edited, renders the static depth once more. Only the parts that changed are
+is edited, renders the static depth once more. Both redraw only the rectangle
+of the map that may have changed: what the caster shaded and shades now, or
+the edited cells alone, with the casters that reach into it. A caster the wind
+or its own stage moves redraws the whole map. Only the parts that changed are
 weighed against each layer, so a layer that none of them is in costs next to
 nothing, whatever the scene holds; a layer whose view changed is listed from
 every caster. The cache holds a 16 MiB page

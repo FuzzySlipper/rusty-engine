@@ -389,12 +389,33 @@ impl Harness {
     /// whole, draws on the same target: what the changes applied one by one
     /// must draw too.
     pub fn render_fresh(&self, camera: &RendererCompositionCamera) -> (FrameStats, Vec<u8>) {
+        let (_, stats) = self.fresh(camera);
+        (stats, self.target.read_rgba(&self.gpu))
+    }
+
+    /// That new renderer, once it has drawn.
+    pub fn fresh(&self, camera: &RendererCompositionCamera) -> (Renderer, FrameStats) {
         let mut renderer = Renderer::new(&self.gpu, self.renderer.options());
         let mut issues = renderer.apply(&self.world.snapshot().frame, &self.resources);
         issues.extend(renderer.settle_prepared());
         assert!(issues.is_empty(), "the snapshot applies: {issues:?}");
         let stats = renderer.render_offscreen(camera, &self.target);
-        (stats, self.target.read_rgba(&self.gpu))
+        (renderer, stats)
+    }
+
+    /// The shadow maps are, texel by texel, what `drawn` holds of the same
+    /// scene from the same view.
+    pub fn assert_shadow_maps(&self, drawn: &Renderer, what: &str) {
+        let (maps, others) = (self.renderer.read_shadow_maps(), drawn.read_shadow_maps());
+        assert_eq!(maps.len(), others.len(), "{what}: layers");
+        for (layer, (map, other)) in maps.iter().zip(&others).enumerate() {
+            assert_eq!(map.size, other.size, "{what}: layer {layer}");
+            let off: Vec<usize> = (0..map.depths.len())
+                .filter(|&texel| map.depths[texel].to_bits() != other.depths[texel].to_bits())
+                .collect();
+            let first = (off.first()).map(|at| (at % map.size as usize, at / map.size as usize));
+            assert_eq!(off.len(), 0, "{what}: layer {layer} from {first:?}");
+        }
     }
 }
 

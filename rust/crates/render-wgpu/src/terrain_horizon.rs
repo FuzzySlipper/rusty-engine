@@ -28,6 +28,7 @@ use std::sync::Arc;
 use glam::{Mat4, Vec2, Vec3};
 
 use crate::depth;
+use crate::shadow_area::Stale;
 use crate::shadows::{LayerSource, ShadowMaps, Tile};
 use crate::tables::{PartId, PartRow};
 use crate::target::DEPTH_FORMAT;
@@ -372,7 +373,9 @@ impl TerrainHorizon {
         let maps = first..first + LEVELS + 1;
         let wanted = Key::new(ground, sun, eye);
         // Another place in the atlas, or another atlas, holds nothing.
-        let lost = shadows.layers[maps.clone()].iter().any(|map| map.stale);
+        let lost = shadows.layers[maps.clone()]
+            .iter()
+            .any(|map| map.stale.any());
         let useless = lost
             || self.drawn.as_ref().is_none_or(|drawn| {
                 let [x, z, texel, across] = drawn.windows[0];
@@ -461,7 +464,7 @@ impl TerrainHorizon {
             let mut into = |map: usize, slot: usize, end: bool| {
                 let layer = &mut shadows.layers[first + map];
                 layer.map = cycle.key.view(level);
-                layer.stale = false;
+                layer.stale = Stale::No;
                 let tile = layer.tile;
                 groups.shade(
                     &mut encoder,
@@ -481,7 +484,7 @@ impl TerrainHorizon {
         }
         // Maps the ground does not need have nothing to draw.
         for layer in &mut shadows.layers[first..first + LEVELS] {
-            layer.stale = false;
+            layer.stale = Stale::No;
         }
         if let Some(timer) = &mut self.timer {
             timer.resolve(&mut encoder);
@@ -744,7 +747,7 @@ impl Groups {
         slot: usize,
         stamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        let mut pass = crate::frame::tile_pass(encoder, page, tile, stamps);
+        let mut pass = crate::frame::tile_pass(encoder, page, tile, Stale::Whole, stamps);
         pass.set_pipeline(&pipelines.shadow);
         pass.set_bind_group(0, &self.shadow, &[(slot as u64 * PARAMS_STRIDE) as u32]);
         pass.draw(0..3, 0..1);

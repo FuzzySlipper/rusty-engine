@@ -7,8 +7,8 @@
 //!     [--frames FROM..TO [--every N] [--camera NAME|walk]]
 //!     [--crowd 4,32,128,384,768] [--stress 0,500] [--replay FILE]
 //!     [--draw chunks|volumes|meshes|automatic|volumes+meshes|meshes+volumes]
-//!     [--budget MICROSECONDS] [--time STILL] [--wait yes] [--region CELLS]
-//!     [--shadows raster|traced] [--shadowed N]
+//!     [--budget MICROSECONDS] [--time STILL] [--maps EVERY] [--wait yes] [--region CELLS]
+//!     [--shadows raster|traced] [--steady yes] [--shadowed N]
 //!     [--antialiasing off|2x|4x|temporal|dlss] [--render-scale S]
 //!     [--glass NAME,...|all] [--grates NAME,...|all] [--polished NAME,...|all]
 //!     [--shaded NAME,...|all] [--occlusion yes] [--gpu-culling yes]
@@ -30,6 +30,7 @@
 //!   that is `automatic`.
 //! - `--region`: the edge of those blocks.
 //! - `--shadows`: the sun's shadows from its cascades or traced as rays.
+//! - `--steady yes`: the sun's shadows from squares held to the world.
 //! - `--shadowed`: how many of the scene's lights that cast shadows do, the
 //!   sun first; the rest light without.
 //! - `--glass`, `--grates`: the materials of the bodies that light goes
@@ -47,6 +48,9 @@
 //!   it starts to move, moving, and as it comes to rest again.
 //! - `--wait yes`: with `--time`, waits for the GPU after every frame, so
 //!   `frame` is what each one took from its events to its last pixel.
+//! - `--maps EVERY`: draws no pictures but every tick of the run, and after each
+//!   EVERYth one compares the shadow maps, texel by texel, with those a new
+//!   renderer draws of the scene.
 //! - `--replay`: plays a run recorded as JSON instead of the fixture's own.
 //! - `--antialiasing`: with a temporal stage, `--frames` draws every frame
 //!   from FROM on and writes each `--every`th.
@@ -93,9 +97,11 @@ struct Arguments {
     draw: String,
     budget: Option<Duration>,
     time: Option<u32>,
+    maps: Option<usize>,
     wait: bool,
     region: u32,
     traced: bool,
+    steady: bool,
     shadowed: usize,
     antialiasing: Antialiasing,
     render_scale: f32,
@@ -125,9 +131,11 @@ fn arguments() -> Arguments {
         draw: "chunks".to_owned(),
         budget: None,
         time: None,
+        maps: None,
         wait: false,
         region: VOXEL_BODY_REGION_EDGE,
         traced: false,
+        steady: false,
         shadowed: usize::MAX,
         antialiasing: Antialiasing::Off,
         render_scale: 1.0,
@@ -169,9 +177,11 @@ fn arguments() -> Arguments {
             "--shaded" => parsed.shaded = value,
             "--budget" => parsed.budget = Some(Duration::from_micros(number(&value).into())),
             "--time" => parsed.time = Some(number(&value)),
+            "--maps" => parsed.maps = Some(number(&value) as usize),
             "--wait" => parsed.wait = value == "yes",
             "--region" => parsed.region = number(&value),
             "--shadows" => parsed.traced = value == "traced",
+            "--steady" => parsed.steady = value == "yes",
             "--shadowed" => parsed.shadowed = number(&value) as usize,
             "--stress" => parsed.stress = value.split(',').map(number).collect(),
             "--antialiasing" => {
@@ -194,7 +204,7 @@ fn arguments() -> Arguments {
     }
     parsed.ticks.sort_unstable();
     assert!(
-        parsed.time.is_some() || !parsed.out.as_os_str().is_empty(),
+        parsed.time.is_some() || parsed.maps.is_some() || !parsed.out.as_os_str().is_empty(),
         "--out is required"
     );
     parsed
@@ -218,6 +228,7 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
             default_world_lights: false,
             settings: RendererSettingsDescriptor {
                 ray_traced_shadows: a.traced,
+                steady_sun_shadows: a.steady,
                 occlusion_culling: a.occlusion,
                 gpu_culling: a.gpu_culling,
                 antialiasing: a.antialiasing,
@@ -658,6 +669,25 @@ fn main() {
                 }
             }
         }
+        return;
+    }
+    if let Some(every) = a.maps {
+        let (mut harness, mut drawing) = harness(&a, &LIGHTS, true);
+        let (camera, mut stage) = (named(&a.camera), Stage::default());
+        drawing.watch(&camera);
+        let view = camera_of(&camera);
+        let ticks = hero_replay().ticks;
+        for (tick, events) in ticks.iter().enumerate() {
+            play(&mut harness, drawing.as_mut(), &mut stage, events);
+            (harness.renderer).render_offscreen(&view, &harness.target);
+            if tick % every == 0 {
+                harness.assert_shadow_maps(&harness.fresh(&view).0, &format!("tick {tick}"));
+            }
+        }
+        println!(
+            "{} ticks, compared every {every}: the same maps",
+            ticks.len()
+        );
         return;
     }
     std::fs::create_dir_all(&a.out).expect("create the output directory");

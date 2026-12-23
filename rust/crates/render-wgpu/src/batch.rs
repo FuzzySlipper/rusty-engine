@@ -99,6 +99,41 @@ impl DrawList {
     }
 }
 
+impl DrawList {
+    /// The batches of those of its parts and scatter runs that are inside
+    /// `frustum`, out of the ids it has in the instance buffer.
+    pub fn batches_within(&self, parts: &Parts, frustum: &Frustum) -> Vec<Batch> {
+        let inside = |id: PartId| frustum.intersects(parts.cull_bounds(id));
+        let mut within: Vec<Batch> = Vec::new();
+        let mut listed = 0;
+        for batch in &self.batches {
+            if parts.state[batch.part as usize].copies.is_some() {
+                within.extend(inside(batch.part).then_some(*batch));
+                continue;
+            }
+            let ids = &self.ids[listed..listed + batch.instances as usize];
+            listed += ids.len();
+            let mut run: Option<Batch> = None;
+            for (instance, &id) in (batch.first_instance..).zip(ids) {
+                match &mut run {
+                    Some(run) if inside(id) => run.instances += 1,
+                    _ => {
+                        within.extend(run.take());
+                        run = inside(id).then_some(Batch {
+                            part: id,
+                            first_instance: instance,
+                            instances: 1,
+                            ..*batch
+                        });
+                    }
+                }
+            }
+            within.extend(run);
+        }
+        within
+    }
+}
+
 /// View frustum planes for wgpu clip space (depth 0..1), pointing inward.
 pub(crate) struct Frustum([Vec4; 6]);
 
@@ -119,6 +154,11 @@ impl Frustum {
         Self([r3 + r0, r3 - r0, r3 + r1, r3 - r1, near, far])
     }
 
+    /// The planes at a view's sides, by its clip x, y and w rows.
+    pub fn sides(r0: Vec4, r1: Vec4, r3: Vec4) -> [Vec4; 4] {
+        [r3 + r0, r3 - r0, r3 + r1, r3 - r1]
+    }
+
     /// The planes, for a GPU cull.
     pub fn planes(&self) -> &[Vec4; 6] {
         &self.0
@@ -136,12 +176,15 @@ impl Frustum {
         if bounds.is_empty() {
             return false;
         }
-        self.0.iter().all(|plane| {
-            let normal = plane.truncate();
-            let farthest = Vec3::select(normal.cmpge(Vec3::ZERO), bounds.max, bounds.min);
-            normal.dot(farthest) + plane.w >= 0.0
-        })
+        self.0.iter().all(|plane| reaches(plane, bounds))
     }
+}
+
+/// Whether any part of the box is on a plane's inner side.
+pub(crate) fn reaches(plane: &Vec4, bounds: &Aabb) -> bool {
+    let normal = plane.truncate();
+    let farthest = Vec3::select(normal.cmpge(Vec3::ZERO), bounds.max, bounds.min);
+    normal.dot(farthest) + plane.w >= 0.0
 }
 
 /// The parts a view pass sees: shown, in its view layer (`ViewLayer::of`),
@@ -552,17 +595,6 @@ impl Casters {
 
     pub fn instances(&self) -> u32 {
         self.own.instances() + self.near.instances()
-    }
-
-    pub fn drawn(&self) -> u32 {
-        self.own.drawn() + self.near.drawn()
-    }
-
-    /// Whether they draw what `other` does, wherever in the buffer.
-    pub fn same_parts(&self, other: &Self) -> bool {
-        self.own.ids == other.own.ids
-            && self.near.ids == other.near.ids
-            && self.own.runs == other.own.runs
     }
 }
 

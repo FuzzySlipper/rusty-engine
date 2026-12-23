@@ -51,7 +51,8 @@
 //! A layer is re-rendered only when its view changed or a caster in it was
 //! added, removed, moved or posed; a light changing colour or intensity
 //! re-renders nothing. Cascades change view as the camera moves, squares now
-//! and then.
+//! and then. Under a view that holds, only the rectangle a caster's change
+//! reaches is drawn again (`shadow_area.rs`).
 //!
 //! Past the layers' capacity the views buffer and layer uniform hold the
 //! camera slot, which the ambient occlusion pre-pass writes a view's camera
@@ -69,7 +70,9 @@ use render_model::{
 use crate::batch::Casters;
 use crate::camera::CameraMatrices;
 use crate::depth;
+use crate::shadow_area::Stale;
 use crate::shadow_readers::Readers;
+use crate::tables::{Aabb, PartId, Parts};
 use crate::target::DEPTH_FORMAT;
 
 /// The atlas page side: every layer is a square tile of a page.
@@ -628,9 +631,6 @@ pub(crate) struct ShadowLayer {
     /// added), in `dynamic`, after these in the buffer.
     pub casters: Casters,
     pub dynamic: Casters,
-    /// Counts changes to what `casters` draws: a different list, or one of
-    /// its casters moved. The static cache names the count it holds.
-    pub casters_revision: u64,
     /// The view the layer was last rendered with: a cascade keeps its
     /// static casters' depth in the cache only while its view holds still.
     pub drawn_view: Mat4,
@@ -642,13 +642,15 @@ pub(crate) struct ShadowLayer {
     /// those that moved, by the frame they last did (`Renderer::shadow_frame`),
     /// which stay dynamic while they are within the light's reach, and those
     /// whose stage reads time.
-    pub moving: HashMap<crate::tables::PartId, u64>,
-    pub timed_parts: HashSet<crate::tables::PartId>,
+    pub moving: HashMap<PartId, u64>,
+    pub timed_parts: HashSet<PartId>,
     /// What the static cache holds for this layer: its static casters'
     /// depth, rendered for this tile, view and list.
     pub cached: Option<CachedStatic>,
-    /// The view, tile or a caster changed since the layer was rendered.
-    pub stale: bool,
+    /// Where the static casters are no longer as the cache holds them.
+    pub recast: Stale,
+    /// Where the view, tile or a caster changed since the layer was rendered.
+    pub stale: Stale,
     /// A caster's stage reads time (a product caster stage, wind): the
     /// layer redraws as presentation time moves. Set with its lists.
     pub timed: bool,
@@ -682,13 +684,12 @@ pub(crate) struct ShadowLayer {
 pub(crate) const UNDRAWN_SPLATS: u64 = 2;
 
 /// The static casters' depth a layer's tile in the static cache holds, by
-/// what it was rendered from. A layer whose static casters (by
-/// `casters_revision`), view or tile differ renders it again.
+/// where it was rendered and from what view: a layer with another renders it
+/// again whole, and else what of it is out of date (`ShadowLayer::recast`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CachedStatic {
     pub tile: Tile,
     pub view_proj: Mat4,
-    pub casters: u64,
 }
 
 /// A page of the static cache, laid out as its page of the atlas: each layer
@@ -739,14 +740,14 @@ impl ShadowLayer {
             tile: Tile::default(),
             casters: Casters::default(),
             dynamic: Casters::default(),
-            casters_revision: 0,
             drawn_view: Mat4::ZERO,
             casters_base: 0,
             refit: true,
             moving: HashMap::new(),
             timed_parts: HashSet::new(),
             cached: None,
-            stale: true,
+            recast: Stale::Whole,
+            stale: Stale::Whole,
             timed: false,
             sprites: Vec::new(),
             sprite_signature: Vec::new(),
@@ -828,7 +829,7 @@ impl ShadowLayer {
     }
 
     /// The parts of its lists in the instance buffer.
-    pub fn listed(&self) -> impl Iterator<Item = crate::tables::PartId> + '_ {
+    pub fn listed(&self) -> impl Iterator<Item = PartId> + '_ {
         self.casters.ids().chain(self.dynamic.ids())
     }
 
@@ -892,6 +893,11 @@ impl ShadowLayer {
     /// its view spreads.
     fn texels_a_metre(&self) -> f32 {
         0.5 * self.tile.size as f32 * self.view_proj.row(0).truncate().length()
+    }
+
+    /// Where on its map `bounds` may shade.
+    pub fn under(&self, bounds: &Aabb) -> Stale {
+        Stale::under(bounds, &self.view_proj, self.tile.size)
     }
 
     /// The render layer whose parts cast into it.
@@ -1172,7 +1178,7 @@ impl ShadowMaps {
         let mut layers = std::mem::take(&mut self.layers);
         // A new texture holds nothing.
         for layer in &mut layers {
-            layer.stale = true;
+            layer.stale = Stale::Whole;
             layer.cached = None;
         }
         *self = Self {
@@ -1204,15 +1210,18 @@ impl ShadowMaps {
 
     /// The layers `parts` cast into draw them again: their surfaces moved
     /// within their bounds, so no list differs.
-    pub fn recast(&mut self, parts: &HashSet<crate::tables::PartId>) {
-        if parts.is_empty() {
-            return;
-        }
+    pub fn recast(&mut self, parts: &Parts, surfaces: &HashSet<PartId>) {
         for layer in &mut self.layers {
-            let holds = |list: &Casters| list.ids().any(|id| parts.contains(&id));
-            let cast = holds(&layer.casters);
-            layer.casters_revision += u64::from(cast);
-            layer.stale |= cast || holds(&layer.dynamic);
+            for &id in surfaces {
+                let cast = layer.casters.holds(id);
+                if cast || layer.dynamic.holds(id) {
+                    let under = layer.under(parts.cull_bounds(id));
+                    layer.stale.add(under);
+                    if cast {
+                        layer.recast.add(under);
+                    }
+                }
+            }
         }
     }
 
@@ -1223,8 +1232,10 @@ impl ShadowMaps {
             if layer.is_backdrop() || layer.is_horizon() {
                 continue;
             }
-            layer.stale = true;
-            layer.casters_revision += u64::from(layer.is_square());
+            layer.stale = Stale::Whole;
+            if layer.is_square() {
+                layer.recast = Stale::Whole;
+            }
         }
     }
 
@@ -1413,7 +1424,7 @@ fn place(layers: &mut [ShadowLayer], page_sizes: &mut Vec<u32>) -> bool {
             y: tile.2,
             size,
         };
-        layer.stale = true;
+        layer.stale = Stale::Whole;
         // Another layer may take the old tile's place in the static cache.
         layer.cached = None;
         changed = true;
@@ -1602,10 +1613,10 @@ mod tests {
         assert!(layers[17].tile.is_page());
         // Placing again moves nothing and leaves the layers clean.
         for layer in &mut layers {
-            layer.stale = false;
+            layer.stale = Stale::No;
         }
         assert!(!place(&mut layers, &mut pages));
-        assert!(layers.iter().all(|layer| !layer.stale));
+        assert!(layers.iter().all(|layer| !layer.stale.any()));
         // A layer that grows moves alone; the page the big layer leaves is
         // recut for the next size that needs one.
         layers[3] = layer(1024);
@@ -1616,7 +1627,7 @@ mod tests {
         assert!(layers
             .iter()
             .enumerate()
-            .all(|(index, layer)| layer.stale == (index == 3)));
+            .all(|(index, layer)| layer.stale.any() == (index == 3)));
         assert_eq!(pages.len(), 3, "the freed page was reused: {pages:?}");
     }
 

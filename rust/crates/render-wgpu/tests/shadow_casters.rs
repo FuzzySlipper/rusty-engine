@@ -1,6 +1,7 @@
 //! Casters that move, come, go and hide while a sun and a lamp cast: every
-//! frame shows what a new renderer draws of the scene, and a layer nothing
-//! changed in keeps its map (`frame/casters.rs`).
+//! frame shows what a new renderer draws of the scene, from the same shadow
+//! maps texel by texel, and a layer nothing changed in keeps its map
+//! (`frame/casters.rs`, `shadow_area.rs`).
 
 mod support;
 
@@ -24,11 +25,12 @@ const LAMP_LAYERS: u32 = 6;
 const LAMP_AT: [f32; 3] = [-4.0, 3.0, -12.0];
 const LAMP_RANGE: f32 = 12.0;
 
-fn harness() -> Harness {
+fn harness(steady_sun_shadows: bool) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
         settings: RendererSettingsDescriptor {
             shadows: true,
+            steady_sun_shadows,
             ..RendererSettingsDescriptor::DEFAULT
         },
         ..RendererOptions::default()
@@ -135,8 +137,10 @@ fn follow(harness: &mut Harness, steps: Vec<(Vec<RenderDiff>, bool)>, eye: impl 
         harness.apply(ops);
         let view = view(eye(step + 1));
         let (drawn, picture) = harness.render(&view);
-        let off = differing_pixels(&picture, &harness.render_fresh(&view).1);
-        assert_eq!(off, 0, "step {step}");
+        let (fresh, _) = harness.fresh(&view);
+        let anew = harness.target.read_rgba(&harness.gpu);
+        assert_eq!(differing_pixels(&picture, &anew), 0, "step {step}");
+        harness.assert_shadow_maps(&fresh, &format!("step {step}"));
         let most = SUN_LAYERS + if reaches { LAMP_LAYERS } else { 0 };
         assert!(drawn.shadow_layers <= most, "step {step}: {drawn:?}");
     }
@@ -150,8 +154,14 @@ fn follow(harness: &mut Harness, steps: Vec<(Vec<RenderDiff>, bool)>, eye: impl 
 fn a_moving_caster_draws_as_a_scene_drawn_anew() {
     let slide = [-24.0, -20.0, -14.0, -9.0, -6.5, -5.0, -1.5, 2.0, 7.0, 12.0];
     let jumps = [-6.0, 20.0, -6.0, 21.0];
-    for (path, pace) in [(&slide[..], 0.0), (&jumps, 0.0), (&slide, 0.7)] {
-        let mut harness = harness();
+    for (path, pace, steady) in [
+        (&slide[..], 0.0, false),
+        (&jumps, 0.0, false),
+        (&slide, 0.7, false),
+        (&slide, 0.0, true),
+        (&jumps, 0.0, true),
+    ] {
+        let mut harness = harness(steady);
         harness.apply(scene(path[0]));
         harness.render(&view(-4.0));
         let near = |x: f32| (-16.5..8.5).contains(&x);
@@ -169,22 +179,24 @@ fn a_moving_caster_draws_as_a_scene_drawn_anew() {
 /// moves.
 #[test]
 fn parts_that_come_and_go_draw_as_a_scene_drawn_anew() {
-    let mut harness = harness();
-    harness.apply(scene(-6.0));
-    harness.render(&view(-4.0));
-    let (post, crate_) = ("mesh/post", "mesh/crate");
-    let to = |x| update(CRATE, Some(x), None);
-    let show = |handle, visible| update(handle, None, Some(visible));
-    let steps = vec![
-        (vec![stands(60, crate_, -2.0)], true),
-        (vec![stands(61, post, 20.0)], false),
-        (vec![to(-5.5), show(60, false)], true),
-        (vec![show(60, true), gone(61)], true),
-        (vec![gone(60), stands(62, post, -1.0)], true),
-        (vec![gone(62), stands(63, crate_, 21.0)], true),
-        (vec![gone(63), stands(64, post, 22.0)], false),
-        (vec![gone(CRATE), stands(CRATE, crate_, -5.0)], true),
-        (vec![to(-4.6), gone(64)], true),
-    ];
-    follow(&mut harness, steps, |_| -4.0);
+    for steady in [false, true] {
+        let mut harness = harness(steady);
+        harness.apply(scene(-6.0));
+        harness.render(&view(-4.0));
+        let (post, crate_) = ("mesh/post", "mesh/crate");
+        let to = |x| update(CRATE, Some(x), None);
+        let show = |handle, visible| update(handle, None, Some(visible));
+        let steps = vec![
+            (vec![stands(60, crate_, -2.0)], true),
+            (vec![stands(61, post, 20.0)], false),
+            (vec![to(-5.5), show(60, false)], true),
+            (vec![show(60, true), gone(61)], true),
+            (vec![gone(60), stands(62, post, -1.0)], true),
+            (vec![gone(62), stands(63, crate_, 21.0)], true),
+            (vec![gone(63), stands(64, post, 22.0)], false),
+            (vec![gone(CRATE), stands(CRATE, crate_, -5.0)], true),
+            (vec![to(-4.6), gone(64)], true),
+        ];
+        follow(&mut harness, steps, |_| -4.0);
+    }
 }

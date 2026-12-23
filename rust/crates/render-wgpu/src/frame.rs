@@ -9,6 +9,7 @@
 //! depth-only and computes the occlusion (`ambient_occlusion.rs`), in the
 //! same encoder before its render pass.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::{Add, AddAssign, Range};
 use std::sync::Arc;
@@ -35,9 +36,10 @@ use crate::finish::{FinishPost, HDR_FORMAT};
 use crate::light_clusters::{ClusterUniform, CLUSTER_CAPACITY};
 use crate::pipelines::CastFaces;
 use crate::shaders::Features;
+use crate::shadow_area::Stale;
 use crate::shadows::{self, ShadowMaps};
 use crate::tables::{
-    Builtin, GpuMesh, MaterialRef, MeshRef, NodeKind, Part, PartId, PART_ROW_FLOATS,
+    Builtin, GpuMesh, MaterialRef, MeshRef, NodeKind, Part, PartId, Parts, PART_ROW_FLOATS,
 };
 use crate::target::{ColorTarget, TargetView};
 use crate::water;
@@ -322,6 +324,13 @@ struct ShadowsEncoded {
     casters: u32,
     /// Caster pipelines compiled for them.
     pipelines_created: u32,
+}
+
+impl AddAssign<(Encoded, u32)> for ShadowsEncoded {
+    fn add_assign(&mut self, (encoded, casters): (Encoded, u32)) {
+        self.encoded += encoded;
+        self.casters += casters;
+    }
 }
 
 /// The draw list a view layer last used, kept while nothing changed. Each
@@ -814,7 +823,8 @@ impl Renderer {
         if layers_changed || !changes.is_empty() {
             self.cull_casters(&changes);
         }
-        self.shadows.recast(&resurfaced);
+        self.tables.parts.note_listed(changes.iter());
+        self.shadows.recast(&self.tables.parts, &resurfaced);
         self.tables.parts.reshaped.clear();
         self.prepare_ray_scene(regrouped || runs_changed || shown_moved);
         uploaded
@@ -1085,7 +1095,7 @@ impl Renderer {
             layer.end = splits[cascade];
             if layer.view_proj != view_proj {
                 layer.view_proj = view_proj;
-                layer.stale = true;
+                layer.stale = Stale::Whole;
                 layer.refit = true;
                 self.shadows.write_view(&self.gpu.queue, index);
                 fitted = true;
@@ -2258,7 +2268,7 @@ impl Renderer {
                 .shadows
                 .layers
                 .iter()
-                .all(|layer| !ours(layer) || !layer.stale)
+                .all(|layer| !ours(layer) || !layer.stale.any())
         {
             return Default::default();
         }
@@ -2273,11 +2283,16 @@ impl Renderer {
             pipelines_created: self.layouts.start_casters(&self.gpu.device),
             ..ShadowsEncoded::default()
         };
-        // As time moves, only a layer with timed casters (or the timed
-        // selected copies) redraws.
-        let redraws = |layer: &shadows::ShadowLayer| {
+        // What of a layer is drawn again. As time moves, a layer with timed
+        // casters or the timed selected copies all is: the wind bends them
+        // past their bounds.
+        let stale = |layer: &shadows::ShadowLayer| {
             let sways = selected_timed && !layer.keeps_copies(true);
-            ours(layer) && (layer.stale || (retimed && (layer.timed || sways)))
+            match ours(layer) {
+                false => Stale::No,
+                true if retimed && (layer.timed || sways) => Stale::Whole,
+                true => layer.stale,
+            }
         };
         // A layer with dynamic casters (timed or moved) keeps its static
         // casters' depth in the static cache; so does a layer the selected
@@ -2300,7 +2315,7 @@ impl Renderer {
         // and all of them at once took 9 ms to get on an RTX 3080. Until a
         // layer's page is there it draws all its casters.
         let missing = (self.shadows.layers.iter())
-            .filter(|layer| redraws(layer) && cached_path(layer))
+            .filter(|layer| stale(layer).any() && cached_path(layer))
             .map(|layer| layer.tile.page)
             .find(|&page| self.shadows.cache_page(page).is_none());
         if let Some(page) = missing {
@@ -2310,7 +2325,7 @@ impl Renderer {
         // The frame's first pass and last pass carry the shadows timer's
         // stamps.
         let rendered: Vec<usize> = (0..self.shadows.layers.len())
-            .filter(|&index| redraws(&self.shadows.layers[index]))
+            .filter(|&index| stale(&self.shadows.layers[index]).any())
             .collect();
         let last = rendered.last().copied();
         let mut begun = false;
@@ -2329,8 +2344,8 @@ impl Renderer {
             let token = shadows::CachedStatic {
                 tile,
                 view_proj: layer.view_proj,
-                casters: layer.casters_revision,
             };
+            let stale = stale(layer);
             // One pass into a tile of the atlas or of the static cache.
             let timer = if backdrop {
                 self.backdrop_shadow_timer.as_ref()
@@ -2342,30 +2357,37 @@ impl Renderer {
                 timer.and_then(|timer| timer.render_writes_between(begin, end))
             };
             let list_into =
-                |pass: &mut wgpu::RenderPass<'_>, list: &batch::DrawList, slot: u32, faces| {
+                |pass: &mut wgpu::RenderPass<'_>, batches: &[batch::Batch], slot: u32, faces| {
                     pass.set_bind_group(0, &self.caster_bind_group, &[]);
                     pass.set_bind_group(
                         2,
                         &self.shadows.layer_bind_group,
                         &[ShadowMaps::layer_offset(slot)],
                     );
-                    self.draw_depth(pass, &list.batches, |pass, features| {
+                    self.draw_depth(pass, batches, |pass, features| {
                         self.layouts.shadow.get(pass, features, faces)
                     })
                 };
             // What stands right by a lamp first, at the map's nearest depth.
-            let casters_into = |pass: &mut wgpu::RenderPass<'_>, casters: &batch::Casters| {
-                let mut encoded = Encoded::default();
-                if !casters.near.batches.is_empty() {
-                    let (x, y, size) = (tile.x as f32, tile.y as f32, tile.size as f32);
-                    pass.set_viewport(x, y, size, size, 0.0, 0.0);
-                    let slot = self.shadows.near_slot(layer_index);
-                    encoded += list_into(pass, &casters.near, slot, CastFaces::Toward);
-                    pass.set_viewport(x, y, size, size, 0.0, 1.0);
-                }
-                encoded += list_into(pass, &casters.own, layer_index, faces);
-                encoded
-            };
+            // Of them, where only an area is drawn, those that shade there.
+            let casters_into =
+                |pass: &mut wgpu::RenderPass<'_>, casters: &batch::Casters, stale: Stale| {
+                    let mut encoded = Encoded::default();
+                    let within =
+                        |list, view| list_within(&self.tables.parts, list, view, tile.size, stale);
+                    let near = within(&casters.near, layer.near_view());
+                    let own = within(&casters.own, Some(layer.view_proj));
+                    if !near.is_empty() {
+                        let (x, y, size) = (tile.x as f32, tile.y as f32, tile.size as f32);
+                        pass.set_viewport(x, y, size, size, 0.0, 0.0);
+                        let slot = self.shadows.near_slot(layer_index);
+                        encoded += list_into(pass, &near, slot, CastFaces::Toward);
+                        pass.set_viewport(x, y, size, size, 0.0, 1.0);
+                    }
+                    encoded += list_into(pass, &own, layer_index, faces);
+                    let batches = near.iter().chain(own.iter());
+                    (encoded, batches.map(|batch| batch.instances).sum())
+                };
             // Every world layer takes the selected scatter copies that cast,
             // after `casters_into` (whose bindings they draw with); they
             // follow the camera, so into a square's static cache alone.
@@ -2401,16 +2423,17 @@ impl Renderer {
             };
             let ends_frame = last == Some(index);
             let keeps_copies = layer.keeps_copies(selected_timed);
+            let tile_view = self.shadows.page_view(tile.page);
             if let Some(cache) = cache {
-                if layer.cached != Some(token) {
+                let recast = match layer.cached {
+                    Some(held) if held == token => layer.recast,
+                    _ => Stale::Whole,
+                };
+                if recast.any() {
                     // The static casters alone, into the layer's cache tile.
-                    let mut pass = tile_pass(encoder, &cache.view, tile, stamps(false));
-                    if !tile.is_page() {
-                        pass.set_pipeline(&self.layouts.shadow_clear);
-                        pass.draw(0..3, 0..1);
-                    }
-                    drawn.encoded += casters_into(&mut pass, &layer.casters);
-                    drawn.casters += layer.casters.drawn();
+                    let mut pass = tile_pass(encoder, &cache.view, tile, recast, stamps(false));
+                    self.clear_tile(&mut pass, tile, recast);
+                    drawn += casters_into(&mut pass, &layer.casters, recast);
                     if keeps_copies {
                         drawn.encoded += selected_into(&mut pass);
                     }
@@ -2421,37 +2444,23 @@ impl Renderer {
                 if splats {
                     self.splats.project_casters(encoder, index);
                 }
-                let mut pass = tile_pass(
-                    encoder,
-                    self.shadows.page_view(tile.page),
-                    tile,
-                    stamps(ends_frame),
-                );
+                let mut pass = tile_pass(encoder, tile_view, tile, stale, stamps(ends_frame));
                 pass.set_pipeline(&self.layouts.shadow_restore);
                 pass.set_bind_group(0, &cache.bind_group, &[]);
                 pass.draw(0..3, 0..1);
-                drawn.encoded += casters_into(&mut pass, &layer.dynamic);
+                drawn += casters_into(&mut pass, &layer.dynamic, stale);
                 if !keeps_copies {
                     drawn.encoded += selected_into(&mut pass);
                 }
-                drawn.casters += layer.dynamic.drawn() + sprites_into(&mut pass);
+                drawn.casters += sprites_into(&mut pass);
             } else {
                 if splats {
                     self.splats.project_casters(encoder, index);
                 }
-                let mut pass = tile_pass(
-                    encoder,
-                    self.shadows.page_view(tile.page),
-                    tile,
-                    stamps(ends_frame),
-                );
-                if !tile.is_page() {
-                    pass.set_pipeline(&self.layouts.shadow_clear);
-                    pass.draw(0..3, 0..1);
-                }
-                drawn.encoded += casters_into(&mut pass, &layer.casters);
-                drawn.encoded += casters_into(&mut pass, &layer.dynamic);
-                drawn.casters += layer.casters.drawn() + layer.dynamic.drawn();
+                let mut pass = tile_pass(encoder, tile_view, tile, stale, stamps(ends_frame));
+                self.clear_tile(&mut pass, tile, stale);
+                drawn += casters_into(&mut pass, &layer.casters, stale);
+                drawn += casters_into(&mut pass, &layer.dynamic, stale);
                 drawn.encoded += selected_into(&mut pass);
                 drawn.casters += sprites_into(&mut pass);
             }
@@ -2462,13 +2471,17 @@ impl Renderer {
             }
             if layer.readers.is_empty() {
                 // Time moved on past what it holds.
-                layer.stale |= retimed && (layer.timed || selected_timed);
+                let sways = selected_timed && !layer.keeps_copies(true);
+                if retimed && (layer.timed || sways) {
+                    layer.stale = Stale::Whole;
+                }
                 continue;
             }
-            layer.stale = false;
+            layer.stale = Stale::No;
             layer.drawn_view = layer.view_proj;
             if let Some((_, token)) = cached.iter().find(|(at, _)| *at == index) {
                 layer.cached = Some(*token);
+                layer.recast = Stale::No;
             }
         }
         if drawn.layers > 0 {
@@ -2484,6 +2497,14 @@ impl Renderer {
         self.shadows_rendered.0 += drawn.layers;
         self.shadows_rendered.1 += drawn.casters;
         drawn
+    }
+
+    /// Clear what of a shadow tile is `drawn` again, unless its pass did.
+    fn clear_tile(&self, pass: &mut wgpu::RenderPass<'_>, tile: shadows::Tile, drawn: Stale) {
+        if !tile.is_page() || drawn != Stale::Whole {
+            pass.set_pipeline(&self.layouts.shadow_clear);
+            pass.draw(0..3, 0..1);
+        }
     }
 
     /// Where a part's mesh is in the static pool (`mesh_pool.rs`): its base
@@ -4463,6 +4484,7 @@ pub(crate) fn tile_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     tile: shadows::Tile,
+    drawn: Stale,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4471,7 +4493,7 @@ pub(crate) fn tile_pass<'e>(
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view,
             depth_ops: Some(wgpu::Operations {
-                load: if tile.is_page() {
+                load: if tile.is_page() && drawn == Stale::Whole {
                     depth::shadow::CLEAR
                 } else {
                     wgpu::LoadOp::Load
@@ -4486,8 +4508,33 @@ pub(crate) fn tile_pass<'e>(
     });
     let size = tile.size as f32;
     pass.set_viewport(tile.x as f32, tile.y as f32, size, size, 0.0, 1.0);
-    pass.set_scissor_rect(tile.x, tile.y, tile.size, tile.size);
+    match drawn {
+        Stale::Within(area) => {
+            let [across, down] = area.size();
+            pass.set_scissor_rect(tile.x + area.min[0], tile.y + area.min[1], across, down);
+        }
+        Stale::Whole | Stale::No => {
+            pass.set_scissor_rect(tile.x, tile.y, tile.size, tile.size);
+        }
+    }
     pass
+}
+
+/// The batches of a layer's list drawn with `view_proj` that shade what of it
+/// is `drawn`.
+fn list_within<'a>(
+    parts: &Parts,
+    list: &'a batch::DrawList,
+    view_proj: Option<Mat4>,
+    side: u32,
+    drawn: Stale,
+) -> Cow<'a, [batch::Batch]> {
+    match (drawn, view_proj) {
+        (Stale::Within(area), Some(view_proj)) if !list.batches.is_empty() => {
+            Cow::Owned(list.batches_within(parts, &area.frustum(&view_proj, side)))
+        }
+        _ => Cow::Borrowed(&list.batches),
+    }
 }
 
 #[cfg(test)]

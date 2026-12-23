@@ -9,6 +9,7 @@ use crate::ambient_occlusion::ViewOcclusion;
 use crate::effects::SeaOver;
 use crate::finish::HdrViews;
 use crate::pipelines::{is_volume, keeps_faces, reads_faces, reflects};
+use crate::shadow_area::Stale;
 use crate::shadow_readers::ViewReaders;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::target::depth_attachment;
@@ -1340,7 +1341,7 @@ impl Renderer {
         if self.scatter_select.eye_moved() && self.scatter_select.casts() {
             for layer in &mut self.shadows.layers {
                 if !layer.is_cascade() {
-                    layer.stale = true;
+                    layer.stale = Stale::Whole;
                 }
             }
         }

@@ -15,6 +15,7 @@
 use glam::{Mat4, Vec3};
 
 use crate::frame::casters::Changes;
+use crate::shadow_area::Stale;
 use crate::shadows::{self, Fit, LayerSource};
 use crate::Renderer;
 
@@ -153,7 +154,7 @@ impl Renderer {
             let layer = &mut self.shadows.layers[index];
             layer.view_proj = wanted(&layer.source, layer.tile.size).expect("a square");
             layer.waits_since = None;
-            layer.stale = true;
+            layer.stale = Stale::Whole;
             layer.refit = true;
             self.shadows.write_view(&self.gpu.queue, index);
         }

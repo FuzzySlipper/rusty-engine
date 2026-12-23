@@ -11,6 +11,7 @@ use render_model::RenderLayer;
 
 use super::{Renderer, VIEW_REGIONS};
 use crate::batch::{self, Casters, NearView};
+use crate::shadow_area::Stale;
 use crate::shadows::ShadowLayer;
 use crate::tables::{PartId, Parts};
 use crate::volumes::Volumes;
@@ -45,7 +46,7 @@ impl Changes {
         self.moved.is_empty() && self.relisted.is_empty()
     }
 
-    fn iter(&self) -> impl Iterator<Item = PartId> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = PartId> + '_ {
         self.moved.union(&self.relisted).copied()
     }
 }
@@ -186,7 +187,7 @@ impl ShadowLayer {
         // Only a caster the layer already drew: a part arriving (or every
         // part, at the first upload) is not moving.
         for &id in &changes.moved {
-            if !parts.reshaped.contains(&id) && self.holds(id) {
+            if !parts.reshaped.contains_key(&id) && self.holds(id) {
                 self.moving.insert(id, frame);
             }
         }
@@ -212,15 +213,9 @@ impl ShadowLayer {
             |ids: &[PartId], base| Casters::new(parts, ids, &self.view_proj, near.as_ref(), base);
         let casters = list(&statics, self.casters_base);
         let dynamic = list(&dynamics, self.casters_base + casters.instances());
-        let moved = |casters: &Casters| changes.iter().any(|id| casters.holds(id));
-        let moved_static = moved(&casters);
-        self.stale |= moved_static
-            || moved(&dynamic)
-            || !casters.same_parts(&self.casters)
-            || !dynamic.same_parts(&self.dynamic);
-        let differs = casters != self.casters;
-        self.casters_revision += u64::from(moved_static || differs);
-        let changed = differs || dynamic != self.dynamic;
+        self.stale = Stale::Whole;
+        self.recast = Stale::Whole;
+        let changed = casters != self.casters || dynamic != self.dynamic;
         self.casters = casters;
         self.set_dynamic(parts, dynamic);
         changed
@@ -251,6 +246,8 @@ impl ShadowLayer {
                 && reach.is_none_or(|reach| batch::touches(parts, id, reach));
             let still = self.casters.holds(id);
             let held = still || self.dynamic.holds(id);
+            // The wind, or its own stage, moves it past its bounds.
+            let sways = timed(parts, id) || self.timed_parts.contains(&id);
             if !inside {
                 // Its id may be another part's next.
                 self.moving.remove(&id);
@@ -260,6 +257,24 @@ impl ShadowLayer {
                 continue;
             }
             touched = true;
+            // Where it shaded and does now, or what an edit in place changed.
+            let mut under = Stale::No;
+            if sways {
+                under = Stale::Whole;
+            } else if let Some(cut) = parts.cut(id).filter(|_| still && inside) {
+                under.add(self.under(&cut));
+            } else {
+                if held {
+                    under.add(self.under(&parts.state[id as usize].listed_bounds));
+                }
+                if inside {
+                    under.add(self.under(parts.cull_bounds(id)));
+                }
+            }
+            self.stale.add(under);
+            if still {
+                self.recast.add(under);
+            }
             if !inside {
                 leaves.extend(still.then_some(id));
             } else if timed(parts, id) {
@@ -268,7 +283,7 @@ impl ShadowLayer {
                 leaves.extend(still.then_some(id));
             } else if self.moving.contains_key(&id)
                 || (changes.moved.contains(&id)
-                    && !parts.reshaped.contains(&id)
+                    && !parts.reshaped.contains_key(&id)
                     && (held || !changes.relisted.contains(&id)))
             {
                 self.moving.insert(id, frame);
@@ -277,13 +292,13 @@ impl ShadowLayer {
             } else {
                 self.timed_parts.remove(&id);
                 recast = true;
+                self.recast.add(under);
                 joins.extend((!still).then_some(id));
             }
         }
         if !touched {
             return false;
         }
-        self.stale = true;
         let list =
             |ids: &[PartId], base| Casters::new(parts, ids, &self.view_proj, near.as_ref(), base);
         let mut changed = false;
@@ -294,7 +309,6 @@ impl ShadowLayer {
             ids.sort_unstable();
             ids.dedup();
             let casters = list(&ids, self.casters_base);
-            self.casters_revision += 1;
             changed = casters != self.casters;
             self.casters = casters;
         }

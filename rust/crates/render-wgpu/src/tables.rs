@@ -1178,6 +1178,9 @@ pub(crate) struct PartState {
     pub material: u32,
     pub local_bounds: Aabb,
     pub world_bounds: Aabb,
+    /// Its world bounds when the shadow layers were last listed, or those of
+    /// the part that had its id: what it shaded there is drawn again.
+    pub listed_bounds: Aabb,
     /// How far its material's displace stage may move a vertex, in metres
     /// (`MaterialShaderDescriptor::displacement_bound`): the world bounds
     /// grow this far.
@@ -1311,7 +1314,9 @@ pub(crate) struct Parts {
     pub moved: HashSet<PartId>,
     /// The parts among them given another shape in place (`reshape`): they
     /// are written, but need not have moved.
-    pub reshaped: HashSet<PartId>,
+    /// Each with the box in its own space that holds all that changed, if
+    /// that is known.
+    pub reshaped: HashMap<PartId, Option<Aabb>>,
     /// Parts whose morph changed since the last frame: their vertices move
     /// though their model does not (`motion.rs`).
     pub morphed: HashSet<PartId>,
@@ -1401,6 +1406,7 @@ impl Parts {
             material: part.material.order(),
             local_bounds: bounds,
             world_bounds: Aabb::EMPTY,
+            listed_bounds: Aabb::EMPTY,
             displacement,
             mirrored: false,
             local: None,
@@ -1413,7 +1419,10 @@ impl Parts {
         let id = if let Some(id) = self.free.pop() {
             self.meta[id as usize] = Some(part);
             self.rows[id as usize] = row;
-            self.state[id as usize] = state;
+            self.state[id as usize] = PartState {
+                listed_bounds: self.state[id as usize].listed_bounds,
+                ..state
+            };
             id
         } else {
             self.meta.push(Some(part));
@@ -1633,19 +1642,26 @@ impl Parts {
         self.morphed.insert(id);
     }
 
-    /// Give a part another shape in place: a volume's, after an edit or by
-    /// another volume of its id. Its next write uploads it.
+    /// Give a part another shape in place: a volume's, after an edit within
+    /// the boxes `carved` (`Self::carve`), or where there are none, of its
+    /// look or by another volume of its id. Its next write uploads it.
     pub fn reshape(
         &mut self,
         id: PartId,
         palette: [u32; 4],
         texture_space: [f32; 4],
         bounds: Aabb,
+        carved: &[(Aabb, f32)],
     ) {
+        let all = (carved.iter().map(|(at, _)| *at)).reduce(|all, at| all.union(&at));
+        let cut = match self.reshaped.get(&id) {
+            Some(before) => before.zip(all).map(|(before, all)| before.union(&all)),
+            None => all,
+        };
         let row = &mut self.rows[id as usize];
         (row.palette, row.texture_space) = (palette, texture_space);
         self.state[id as usize].local_bounds = bounds;
-        self.reshaped.insert(id);
+        self.reshaped.insert(id, cut);
     }
 
     /// Write a part's world state into its GPU row and mark it for upload.
@@ -1666,7 +1682,12 @@ impl Parts {
         let normal = glam::Mat3::from_mat4(*world).inverse().transpose();
         let start = id as usize * PART_ROW_FLOATS;
         let out = &mut self.gpu[start..start + PART_ROW_FLOATS];
-        out[..16].copy_from_slice(&world.to_cols_array());
+        let model = world.to_cols_array();
+        if let Some(cut) = self.reshaped.get_mut(&id).filter(|_| out[..16] != model) {
+            // It is elsewhere as well.
+            *cut = None;
+        }
+        out[..16].copy_from_slice(&model);
         for (column, values) in [normal.x_axis, normal.y_axis, normal.z_axis]
             .iter()
             .enumerate()
@@ -1748,6 +1769,22 @@ impl Parts {
     pub fn whole(&self, class: PartClass, layer: RenderLayer) -> bool {
         let layer = crate::frame::ViewLayer::of(layer);
         !self.selecting || class.blend || layer == crate::frame::ViewLayer::Viewmodel
+    }
+
+    /// The shadow layers were listed with `parts` as they stand now.
+    pub fn note_listed(&mut self, parts: impl Iterator<Item = PartId>) {
+        for id in parts {
+            let state = &mut self.state[id as usize];
+            state.listed_bounds = state.world_bounds;
+        }
+    }
+
+    /// What of the world a part given another shape in place changed in.
+    pub fn cut(&self, id: PartId) -> Option<Aabb> {
+        let cut = self.reshaped.get(&id)?.as_ref()?;
+        let start = id as usize * PART_ROW_FLOATS;
+        let model = Mat4::from_cols_slice(&self.gpu[start..start + 16]);
+        Some(cut.transformed(&model))
     }
 
     /// The bounds the CPU lists cull a part by.

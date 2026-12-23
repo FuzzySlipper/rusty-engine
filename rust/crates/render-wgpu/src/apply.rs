@@ -234,7 +234,7 @@ impl Renderer {
                         .any(|row| row.descriptor.sinks_under_snow)
                 {
                     for layer in &mut self.shadows.layers {
-                        layer.stale = true;
+                        layer.stale = crate::shadow_area::Stale::Whole;
                         layer.cached = None;
                     }
                 }
@@ -1112,7 +1112,13 @@ impl Renderer {
             };
             let parts = &mut self.tables.parts;
             for &part in &node.parts {
-                parts.reshape(part, volume.words, volume.texture_space, volume.bounds);
+                parts.reshape(
+                    part,
+                    volume.words,
+                    volume.texture_space,
+                    volume.bounds,
+                    carved,
+                );
             }
             self.tables.dirty_nodes.insert(handle);
             let drawn = (node.parts.iter()).filter_map(|&part| {
