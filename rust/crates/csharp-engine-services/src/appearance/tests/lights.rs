@@ -440,9 +440,9 @@ fn a_hemisphere_light_round_trips_its_sky_and_ground_colours() {
 
 #[test]
 fn an_ambient_light_range_is_its_sky_square_and_reads_back() {
-    let light = native_light_descriptor(native(NativeLightKind::Ambient))
-        .unwrap()
-        .0;
+    let mut following = native(NativeLightKind::Ambient);
+    following.position.x = 300.0;
+    let light = native_light_descriptor(following).unwrap().0;
     assert!(matches!(
         light,
         LightDescriptor::Ambient {
@@ -458,6 +458,7 @@ fn an_ambient_light_range_is_its_sky_square_and_reads_back() {
     });
     assert!(readout.descriptor.has_range);
     assert_eq!(readout.descriptor.range, 80.0);
+    assert_eq!(readout.descriptor.position.x, 300.0);
 
     let mut unranged = native(NativeLightKind::Ambient);
     unranged.has_range = false;

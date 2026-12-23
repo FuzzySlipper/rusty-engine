@@ -468,6 +468,7 @@ impl Lighting {
             resolution: texels,
             priority: 0,
             soft,
+            ..Default::default()
         };
         (LightShadowIntent::Requested, shadow)
     }

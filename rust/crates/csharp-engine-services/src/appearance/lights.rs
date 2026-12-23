@@ -31,6 +31,10 @@ pub(crate) fn native_light_descriptor(
         resolution: descriptor.shadow_resolution,
         priority: descriptor.shadow_priority,
         soft: descriptor.shadow_soft,
+        sky_centre: match descriptor.kind {
+            NativeLightKind::Ambient => position,
+            _ => [0.0; 3],
+        },
     };
     let light = match descriptor.kind {
         NativeLightKind::Ambient => LightDescriptor::Ambient {
@@ -326,13 +330,13 @@ pub(super) fn native_light_readout(fact: &RuntimeLightFact) -> NativeLightReadou
             enabled,
             range,
             shadow_intent,
-            ..
+            shadow,
         } => (
             NativeLightKind::Ambient,
             *color,
             *intensity,
             *enabled,
-            [0.0; 3],
+            shadow.sky_centre,
             [0.0; 3],
             *range,
             0.0,

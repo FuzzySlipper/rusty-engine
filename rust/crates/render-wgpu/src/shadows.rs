@@ -41,7 +41,7 @@
 //! last tenth of each; past the last there is no shadow.
 //!
 //! An ambient light that requests shadows casts one sky layer: straight down
-//! from 250 above its object position over a ±32 box, snapped to its texels
+//! from 250 above its place over a ±32 box, snapped to its texels
 //! so a light that follows the player does not shimmer. Its light reaches a
 //! fragment as the sky does, scaled by a wider 5×5 PCF, so ground under rock
 //! (a cave, an overhang, a roofed room) loses it and open ground keeps it.
@@ -86,7 +86,7 @@ pub(crate) const DIRECTIONAL_SHADOW_DISTANCE: f32 = 100.0;
 /// Split placement between logarithmic (1) and uniform (0).
 const CASCADE_SPLIT_LAMBDA: f32 = 0.75;
 const SKY_HALF_EXTENT: f32 = 32.0;
-/// How far above its object position an ambient light's sky layer looks
+/// How far above its place an ambient light's sky layer looks
 /// down from; it sees as far below.
 const SKY_HEIGHT: f32 = 250.0;
 /// Dynamic uniform offsets must be 256-byte aligned.
@@ -221,14 +221,15 @@ pub(crate) fn light_layers(light: &LightDescriptor, world: &Mat4, row: u32) -> V
         | LightDescriptor::Directional { enabled: false, .. }
         | LightDescriptor::Point { enabled: false, .. }
         | LightDescriptor::Spot { enabled: false, .. } => Vec::new(),
-        LightDescriptor::Ambient { range, .. } => {
+        LightDescriptor::Ambient { range, shadow, .. } => {
             // The light's range is the square's half extent; the layer
             // looks down from a height in the same proportion, so a wider
             // sky keeps the default's depth range per metre.
             let half_extent = range.unwrap_or(SKY_HALF_EXTENT);
             let height = SKY_HEIGHT * half_extent / SKY_HALF_EXTENT;
             let texel = 2.0 * half_extent / settings.size as f32;
-            let centre = (world.transform_point3(Vec3::ZERO) / texel).round() * texel;
+            let centre = world.transform_point3(crate::convert::vec3(shadow.sky_centre));
+            let centre = (centre / texel).round() * texel;
             let projection = directx::orthographic(
                 -half_extent,
                 half_extent,
@@ -1241,6 +1242,7 @@ fn place(layers: &mut [ShadowLayer], page_sizes: &mut Vec<u32>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use render_model::LightShadowSettings;
 
     fn directional(direction: [f32; 3], intent: LightShadowIntent) -> LightDescriptor {
         LightDescriptor::Directional {
@@ -1324,7 +1326,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ambient_sky_layer_looks_down_over_its_object_position_snapped_to_texels() {
+    fn an_ambient_sky_layer_looks_down_over_its_place_snapped_to_texels() {
         let ambient = LightDescriptor::Ambient {
             color: [1.0; 3],
             intensity: 1.0,
@@ -1348,6 +1350,22 @@ mod tests {
         assert!(edge.x.abs().max(edge.y.abs()) < 1.0);
         // Moving less than half a texel (1/8) keeps the same layer.
         assert_eq!(at(10.0), at(10.05));
+        // A light without a parent says itself where its sky is.
+        let placed = LightDescriptor::Ambient {
+            color: [1.0; 3],
+            intensity: 1.0,
+            enabled: true,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: LightShadowSettings {
+                sky_centre: [10.0, 4.0, 0.0],
+                ..Default::default()
+            },
+            range: None,
+        };
+        assert_eq!(
+            fixed_view(&light_layers(&placed, &Mat4::IDENTITY, 0)[0]),
+            view
+        );
     }
 
     fn camera(position: Vec3, yaw: f32) -> CameraMatrices {

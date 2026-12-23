@@ -10,7 +10,7 @@ pub enum LightShadowIntent {
 
 /// How a light's requested shadow renders (render-wgpu `shadows.rs`); the
 /// default leaves every choice to the renderer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LightShadowSettings {
     /// Texels on a side of each of the light's shadow layers: 256, 512,
@@ -22,6 +22,10 @@ pub struct LightShadowSettings {
     pub priority: i32,
     /// A wider, softer filter: 5×5 samples rather than 3×3.
     pub soft: bool,
+    /// What an ambient light's square of sky is centred on, relative to the
+    /// light's parent. Other kinds take their place from their descriptor.
+    #[serde(default)]
+    pub sky_centre: [f32; 3],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,7 +142,8 @@ impl LightDescriptor {
             perceived.get_or_insert(LightDescriptorError::InvalidIntensity);
         }
         match self {
-            Self::Ambient { range, .. } => {
+            Self::Ambient { range, shadow, .. } => {
+                validate_position(shadow.sky_centre)?;
                 if range.is_some_and(|value| !value.is_finite() || value <= 0.0) {
                     return Err(LightDescriptorError::InvalidRange);
                 }
@@ -209,6 +214,7 @@ impl LightDescriptor {
                 resolution: 0,
                 priority: 0,
                 soft: false,
+                sky_centre: [0.0; 3],
             },
         }
     }
