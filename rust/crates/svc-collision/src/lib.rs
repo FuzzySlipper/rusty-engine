@@ -36,6 +36,7 @@
 
 mod contacts;
 mod dynamics;
+mod hull;
 mod inspection;
 mod joint;
 mod model_surface;
@@ -51,12 +52,16 @@ mod wind;
 pub use contacts::{
     ContactPose, ContactQueryError, ContactShape, ContactSource, ContactTarget, ShapeContact,
 };
+pub use hull::{DynamicsHull, DynamicsHullCell, DynamicsHullDrag};
 pub use inspection::{
     CollisionBox, CollisionParts, CollisionTriangle, InspectedCollider, InspectedColliderSource,
     CUBOID_LINES, TRIANGLE_LINES,
 };
 pub use voxel_body::{DynamicsRayFilter, DynamicsRayHit, DynamicsVoxelBodyInput, DynamicsVoxelHit};
-pub use water::{shape_volume, submerged, DynamicsWaterPlane, DynamicsWaterReadout, Submerged};
+pub use water::{
+    shape_volume, submerged, submerged_under, DynamicsFluid, DynamicsWaterPlane,
+    DynamicsWaterReadout, DynamicsWave, DynamicsWaves, Submerged, WaterSurface,
+};
 pub use wind::DynamicsWind;
 
 pub use tether::{

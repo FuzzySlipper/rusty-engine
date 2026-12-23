@@ -8,6 +8,11 @@
 //! velocity toward the current and slows its spin, both in proportion to the
 //! submerged fraction. The water does not feel the body.
 //!
+//! Water that moves while the solver steps ([`DynamicsWaves`]) is asked at
+//! every substep instead. A small body takes the plane through the water at
+//! four places across it, so waves longer than itself tilt it and shorter ones
+//! even out. A body with a [hull](crate::DynamicsHull) floats by that.
+//!
 //! Submerged volumes: a sphere's cap and a box's clipped tetrahedra are exact.
 //! A capsule is its cylinder and two hemispheres: exact when upright or level,
 //! otherwise each integrated by piecewise Gauss-Legendre in slices cut exactly
@@ -78,6 +83,74 @@ impl DynamicsWaterPlane {
     }
 }
 
+/// The water's surface where a body floats: a plane, leaning as waves do.
+/// The water is on the side its unit normal points away from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterSurface {
+    pub normal: Vector,
+    /// `normal · p` for a point `p` on the surface.
+    pub offset: f64,
+}
+
+impl WaterSurface {
+    pub fn level(height: f64) -> Self {
+        Self {
+            normal: Vector::Y,
+            offset: height,
+        }
+    }
+
+    /// Through `point`, rising by `slope` for a metre along x and z.
+    pub fn sloping(point: Vector, slope: [f64; 2]) -> Self {
+        let normal = Vector::new(-slope[0], 1.0, -slope[1]).normalize();
+        Self {
+            normal,
+            offset: normal.dot(point),
+        }
+    }
+}
+
+/// What a body is up against in the water it floats in.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DynamicsFluid {
+    /// Mass per unit volume (1025 for sea water in kilograms and metres).
+    pub density: f64,
+    /// Rates, per second at full immersion, at which a body's velocity
+    /// past the water and its spin decay. A hull has its own drag instead.
+    pub linear_drag: f64,
+    pub angular_drag: f64,
+}
+
+/// Water whose surface moves while the solver steps: waves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DynamicsWave {
+    /// The surface's height over the place asked for.
+    pub surface: f64,
+    /// The surface's unit normal there.
+    pub normal: [f64; 3],
+    /// The water's velocity at the place, or at the surface over it.
+    pub velocity: [f64; 3],
+}
+
+/// The solver's view of water that moves while it steps. It asks at each
+/// substep, at every place something floats.
+pub trait DynamicsWaves {
+    /// The solver is now `seconds` into the step it was called for.
+    fn advance(&mut self, seconds: f64);
+
+    /// The water of the world's moving water `index` over `place`, or `None`
+    /// where it has none. Waves shorter than twice `span` do not matter to
+    /// what floats there. `rest` is what the last answer for the same thing
+    /// left, for the search to start at.
+    fn water(
+        &self,
+        index: usize,
+        place: [f64; 3],
+        span: f64,
+        rest: &mut Option<[f64; 2]>,
+    ) -> Option<DynamicsWave>;
+}
+
 /// What the water did to one body over the latest step, averaged over its
 /// substeps.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -138,6 +211,44 @@ pub fn submerged(
             half_height,
             radius,
         } => capsule(translation, rotation, half_height, radius, surface),
+    }
+}
+
+/// [`submerged`] under a surface that may lean.
+pub fn submerged_under(
+    shape: DynamicsShape,
+    translation: Vector,
+    rotation: Rotation,
+    surface: &WaterSurface,
+) -> Submerged {
+    let WaterSurface { normal, offset } = *surface;
+    if let DynamicsShape::Cuboid { half_extents } = shape {
+        // Most of a hull is wholly under or over the water.
+        let reach: f64 = [Vector::X, Vector::Y, Vector::Z]
+            .into_iter()
+            .zip(half_extents)
+            .map(|(axis, half)| (rotation * axis).dot(normal).abs() * half)
+            .sum();
+        let depth = offset - normal.dot(translation);
+        if depth <= -reach {
+            return Submerged::NONE;
+        }
+        if depth >= reach {
+            return Submerged {
+                volume: shape_volume(shape),
+                centroid: translation,
+            };
+        }
+    }
+    if normal == Vector::Y {
+        return submerged(shape, translation, rotation, offset);
+    }
+    // Turned so that the surface lies level.
+    let level = Rotation::from_rotation_arc(normal, Vector::Y);
+    let part = submerged(shape, level * translation, level * rotation, offset);
+    Submerged {
+        volume: part.volume,
+        centroid: level.inverse() * part.centroid,
     }
 }
 

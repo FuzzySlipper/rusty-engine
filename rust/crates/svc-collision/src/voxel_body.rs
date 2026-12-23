@@ -38,7 +38,7 @@ use crate::dynamics::{
     admit_body, apply_sleep, collision_groups, contact_material, mask_locked_axes, rigid_builder,
     vector,
 };
-use crate::water::Submerged;
+use crate::water::{Submerged, WaterSurface};
 use crate::wind::Face;
 use crate::{
     DynamicsBodyId, DynamicsBodyInput, DynamicsError, DynamicsMassProperties, DynamicsPerceived,
@@ -204,22 +204,23 @@ impl SolverVoxelBody {
         }
     }
 
-    /// The part of the body below the horizontal plane `y = surface`. Water
-    /// stands in its holes and hollows. A cell the surface crosses counts by
-    /// how much of its height is under.
+    /// The part of the body under the water's surface. Water stands in its
+    /// holes and hollows. A cell the surface crosses counts by how much of its
+    /// height is under.
     pub(crate) fn submerged(
         &mut self,
         world: &PhysicsWorld,
         handle: RigidBodyHandle,
-        surface: f64,
+        surface: &WaterSurface,
     ) -> Submerged {
         let voxels = voxels(world, handle);
         let blocks = self.blocks.get_or_insert_with(|| cell_blocks(voxels));
         let pose = *world.bodies[handle].position();
-        let up = pose.rotation.inverse() * Vector::Y;
-        // A cell's half height along the world's Y, however it is turned.
+        let up = pose.rotation.inverse() * surface.normal;
+        // A cell's half height along the surface's normal, however it is turned.
         let half = 0.5 * self.cell_size * (up.x.abs() + up.y.abs() + up.z.abs());
-        let depth = |at: Vector| surface - pose.translation.y - up.dot(at);
+        let origin = surface.normal.dot(pose.translation);
+        let depth = |at: Vector| surface.offset - origin - up.dot(at);
         let (mut cells, mut sum) = (0.0, Vector::ZERO);
         for block in blocks {
             let low = Vector::new(block.min.x as f64, block.min.y as f64, block.min.z as f64);
@@ -899,7 +900,8 @@ mod tests {
                     sum += at * under;
                 }
                 let voxel_body = solver.voxels.get_mut(&id).unwrap();
-                let read = voxel_body.submerged(&solver.world, handle, surface);
+                let read =
+                    voxel_body.submerged(&solver.world, handle, &WaterSurface::level(surface));
                 assert!((read.volume - cells * 0.125_f64.powi(3)).abs() < 1e-9);
                 assert!(cells == 0.0 || (read.centroid - sum / cells).length() < 1e-9);
             }
