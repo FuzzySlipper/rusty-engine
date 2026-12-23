@@ -826,6 +826,14 @@ mod tests {
                 false,
             ),
             (
+                "traced reflections, 4x",
+                RendererSettingsDescriptor {
+                    ray_traced_reflections: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                false,
+            ),
+            (
                 "traced occlusion",
                 RendererSettingsDescriptor {
                     ambient_occlusion: AmbientOcclusionMode::RayTraced,
@@ -897,6 +905,10 @@ mod tests {
                 (
                     renderer.ray_direct_drawn(),
                     renderer.pipelines.iter().any(|set| set.target.ray_direct),
+                ),
+                (
+                    renderer.ray_reflections_drawn(),
+                    (renderer.pipelines.iter()).any(|set| set.target.ray_reflections),
                 ),
             ] {
                 assert_eq!(named, traces, "{case}: the world's traced target is named");

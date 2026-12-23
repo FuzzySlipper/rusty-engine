@@ -410,6 +410,7 @@ impl Scene {
             ("screenReflections", settings.screen_reflections),
             ("rayTracedShadows", settings.ray_traced_shadows),
             ("rayTracedDirectLight", settings.ray_traced_direct_light),
+            ("rayTracedReflections", settings.ray_traced_reflections),
             ("globalIllumination", settings.global_illumination),
             ("anisotropicFiltering", settings.anisotropic_filtering),
         ]

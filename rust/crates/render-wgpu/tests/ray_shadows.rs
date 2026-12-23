@@ -503,9 +503,9 @@ fn a_temporal_stage_gathers_a_penumbra(gpu: &Gpu) {
     );
 }
 
-/// A plank thinner than the 2 cm a ray starts clear of its surface still
+/// A plank thinner than the 3 mm a ray starts clear of its surface still
 /// casts its shadow, on the ground and on glass, as the reference has it: the
-/// ray goes those 2 cm along its way to the sun, not up past the plank.
+/// ray goes those 3 mm along its way to the sun, not up past the plank.
 fn a_plank_on_the_ground_casts_its_shadow(gpu: &Gpu) {
     for on_glass in [false, true] {
         let mut harness = Harness::on(gpu.clone(), options(true));

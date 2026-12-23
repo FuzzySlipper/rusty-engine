@@ -29,9 +29,12 @@ pub(crate) struct ColorTarget {
     /// Opaque pipelines shade the direct light rays brought (`RAY_DIRECT`,
     /// `ray_direct.rs`, group 4).
     pub ray_direct: bool,
-    /// Reflecting opaque materials march the view's copy of the opaque
-    /// scene (`SCREEN_REFLECTION`, `water.rs`): the view's screen
-    /// reflections are on and the device binds the copy.
+    /// What reflects the scene sends a ray where its march of the view is
+    /// unsure (`RAY_REFLECTION`, group 4).
+    pub ray_reflections: bool,
+    /// Reflecting materials reflect the scene (`SCREEN_REFLECTION`,
+    /// `water.rs`): the view's screen reflections or its traced ones are on
+    /// and the device binds the copy.
     pub screen_reflections: bool,
     /// World pipelines write the surfaces of the offline reference
     /// (`REFERENCE`, `ray_reference.rs`) in place of a colour, blended ones
@@ -54,6 +57,7 @@ impl ColorTarget {
             ray_shadows: false,
             ray_gi: false,
             ray_direct: false,
+            ray_reflections: false,
             screen_reflections: false,
             reference: false,
             submerged: false,
@@ -76,6 +80,7 @@ impl ColorTarget {
             motion: false,
             guides: false,
             screen_reflections: false,
+            ray_reflections: false,
             submerged: true,
             ..self
         }
@@ -84,7 +89,7 @@ impl ColorTarget {
     /// Whether the world pipelines bind the ray scene, and what rays traced
     /// against it for the view, as group 4.
     pub fn binds_rays(self) -> bool {
-        self.ray_shadows || self.ray_direct
+        self.ray_shadows || self.ray_direct || self.ray_reflections
     }
 
     pub fn multisample(self) -> wgpu::MultisampleState {

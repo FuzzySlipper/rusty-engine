@@ -16,7 +16,7 @@ enable wgpu_binding_array;
 // The mask pass (`ray_mask.wgsl`) traces one ray per pixel from the view's
 // opaque depth; the world pass reads it (`ray_sun_shadow`) where its
 // fragment is that surface, hidden behind it or beside it; only a blended
-// part, which the mask does not hold, traces its own ray (RAY_TRACE).
+// part, which the mask does not hold, traces its own ray (OWN_SUN_RAY).
 
 #import rusty::surface::voxel_uv
 #ifdef RAY_DIRECT
@@ -417,13 +417,13 @@ fn mask_beside(at: u32) -> vec2<i32> {
 
 // How much of the sun reaches the world pass's fragment at `position`. A
 // blended part is not in the mask, and shallow water lies within a match of
-// the bed under it, so it always traces its own ray (RAY_TRACE). An opaque
+// the bed under it, so it always traces its own ray (OWN_SUN_RAY). An opaque
 // fragment takes the mask's ray where it is the mask's surface or behind it;
 // in front of it, a neighbouring pixel's where one holds its surface (the
 // mask reads a pixel's centre, a cut leaf's edge covers samples beside it),
 // or else its own pixel's.
 fn ray_sun_shadow(position: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>, away: f32) -> f32 {
-#ifdef RAY_TRACE
+#ifdef OWN_SUN_RAY
     return ray_sun_visibility(ray_pixel, position, normal, toward, ray_lift(away), 0.0);
 #else
     let stored = textureLoad(ray_mask, ray_pixel, 0).x;

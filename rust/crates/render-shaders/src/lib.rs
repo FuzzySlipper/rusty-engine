@@ -171,12 +171,12 @@ impl Features {
     /// small far from the world origin (`texture_period`), not from the uv
     /// stream's absolute values.
     pub const PLANE_UVS: Self = Self::bit(536870912);
-    /// An opaque or masked material reflects what the view shows
-    /// (`rusty::scene_reflection`): its pass draws after a copy of the
-    /// opaque scene (render-wgpu `water.rs`), bound after the view's
-    /// occlusion in group 2, and `standard_radiance` marches its reflected
-    /// ray across that copy (SCENE_COLOR). render-wgpu compiles it only
-    /// while the view's screen reflections are on.
+    /// A material reflects what the view shows (`rusty::scene_reflection`):
+    /// its pass draws after a copy of the opaque scene (render-wgpu
+    /// `water.rs`), bound after the view's occlusion in group 2, and
+    /// `standard_radiance` marches its reflected ray across that copy
+    /// (SCENE_COLOR). render-wgpu compiles it only while the view's
+    /// reflections are on.
     pub const SCREEN_REFLECTION: Self = Self::bit(1073741824);
     /// A heightfield's water channel (a mesh feature, not a material one;
     /// render-model `MeshPayloadDescriptor::water_bed`): a further stream
@@ -249,13 +249,19 @@ impl Features {
     /// faces draws of their own shade (`volume_product.wgsl`): this one
     /// leaves them out. Only with VOLUME, and no such draw's own.
     pub const PRODUCT_CELLS: Self = Self::bit(1 << 43);
+    /// What reflects the scene (WATER and SCREEN_REFLECTION) sends a ray
+    /// against the ray scene where its march of the view found nothing or is
+    /// unsure (`rusty::lighting::scene_along`): a target's feature, as
+    /// RAY_SHADOWS, on the pipelines of those.
+    pub const RAY_REFLECTION: Self = Self::bit(1 << 44);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
-    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, REFERENCE, EARLY_DEPTH,
-    /// SUBMERGED, VOLUME_FACES, REFLECTS_APART and PRODUCT_CELLS.
+    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
+    /// EARLY_DEPTH, SUBMERGED, VOLUME_FACES, REFLECTS_APART and
+    /// PRODUCT_CELLS.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 44] = [
+    const DEFS: [(Self, &'static str); 45] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -300,6 +306,7 @@ impl Features {
         (Self::REFLECTS_APART, "REFLECTS_APART"),
         (Self::RAY_DIRECT, "RAY_DIRECT"),
         (Self::PRODUCT_CELLS, "PRODUCT_CELLS"),
+        (Self::RAY_REFLECTION, "RAY_REFLECTION"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -458,7 +465,7 @@ impl Features {
             excluded(Self::WATER, Self::MASK | Self::NORMAL_MAP),
             // Leaves are lit, dry-land surfaces.
             excluded(Self::FOLIAGE, Self::UNLIT | Self::WATER),
-            // A reflecting material is lit and opaque or masked.
+            // A reflecting material is lit, and water reflects as itself.
             excluded(Self::SCREEN_REFLECTION, Self::UNLIT | Self::WATER),
             self.contains(Self::WATER_SCENE) && !self.contains(Self::WATER),
             excluded(Self::MORPH, Self::VERTEX_TANGENTS | Self::VERTEX_OCCLUSION),
@@ -563,6 +570,15 @@ impl Features {
         // reflecting material.
         if self.contains(Self::WATER) || self.contains(Self::SCREEN_REFLECTION) {
             defs.insert("SCENE_COLOR".to_string(), ShaderDefValue::Bool(true));
+        }
+        // A pass that traces the sun's shadow itself (`rusty::ray`
+        // `ray_sun_shadow`); one that traces reflections alone reads the
+        // mask's.
+        if self.contains(Self::RAY_TRACE) {
+            defs.insert("OWN_SUN_RAY".to_string(), ShaderDefValue::Bool(true));
+        }
+        if self.contains(Self::RAY_REFLECTION) {
+            defs.insert("RAY_TRACE".to_string(), ShaderDefValue::Bool(true));
         }
         // What a volume's walk meets: cells that can be seen through, read
         // through stochastic tiles, and leaves. A draw of one material's
@@ -732,11 +748,12 @@ const PRODUCT_FLAGS: u32 = PRODUCT_CASTS
     | PRODUCT_STANDARD;
 
 /// Shader defs a product keyword may not take.
-const RESERVED_DEFS: [&str; 16] = [
+const RESERVED_DEFS: [&str; 17] = [
     "CELLS_APART",
     "CELLS_LEAVES",
     "CELLS_TILED",
     "CUT_OUT",
+    "OWN_SUN_RAY",
     "DIFFUSE_WRAP",
     "FACES_APART",
     "FACES_REFLECT",
@@ -1639,6 +1656,37 @@ mod tests {
             );
             compose_case(&mut shaders, Entry::Shadow, features.caster());
         }
+        // What reflects by rays, opaque or blended, beside each way its view
+        // has its shadows and its light.
+        for features in [
+            Features::SCREEN_REFLECTION,
+            Features::SCREEN_REFLECTION | Features::NORMAL_MAP | Features::MASK,
+            Features::VOLUME | Features::VOLUME_FACES | Features::SCREEN_REFLECTION,
+            Features::VOLUME
+                | Features::MASK
+                | Features::VOLUME_FACES
+                | Features::SCREEN_REFLECTION,
+            Features::WATER,
+            Features::WATER
+                | Features::WATER_SCENE
+                | Features::WATER_BED
+                | Features::PLANE_UVS
+                | Features::MORPH,
+        ] {
+            for target in [
+                Features::default(),
+                Features::MOTION,
+                Features::MOTION | Features::GUIDES | Features::RAY_DIRECT,
+                Features::RAY_SHADOWS,
+                Features::RAY_SHADOWS | Features::RAY_TRACE,
+            ] {
+                compose_case(
+                    &mut shaders,
+                    Entry::World,
+                    features | target | Features::RAY_REFLECTION,
+                );
+            }
+        }
         for entry in [
             Entry::Sky,
             Entry::Stars,
@@ -1701,6 +1749,7 @@ mod tests {
             Features::WATER | Features::MOTION,
             Features::WATER | Features::MOTION | Features::GUIDES,
             Features::WATER | Features::MOTION | Features::RAY_SHADOWS | Features::RAY_TRACE,
+            Features::WATER | Features::MOTION | Features::RAY_REFLECTION,
         ] {
             compose_case(&mut shaders, Entry::OceanSurface, features);
         }

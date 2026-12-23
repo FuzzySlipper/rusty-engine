@@ -1,0 +1,415 @@
+//! Reflections traced as rays (`RendererSettingsDescriptor::
+//! ray_traced_reflections`, `rusty::lighting::scene_along`) where the march of
+//! the view finds nothing: water, a glossy floor and a pane keep what they
+//! mirror when it leaves the frame, thinned by Fresnel once, and a mirror
+//! shows a lit scene as an eye at the mirror's other side sees it.
+
+mod support;
+
+use render_model::*;
+use render_wgpu::{Gpu, OffscreenTarget, ReferencePart, RendererOptions, SettingRefusal};
+use support::*;
+
+const SURFACE: u64 = 1;
+const TOWER: u64 = 2;
+const LIGHTS: u64 = 1000;
+/// What the tower sends out, seen by nothing but its glow.
+const GLOW: [f32; 3] = [3.0, 0.3, 0.3];
+/// As smooth as the standard shader draws (`world.wgsl`).
+const SMOOTH: f32 = 0.0525;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Surface {
+    Water,
+    Glossy,
+    Pane,
+}
+
+fn harness(gpu: &Gpu, settings: RendererSettingsDescriptor) -> Harness {
+    let mut harness = Harness::on(
+        gpu.clone(),
+        RendererOptions {
+            default_world_lights: false,
+            settings: RendererSettingsDescriptor {
+                antialiasing: Antialiasing::Off,
+                specular_antialiasing: false,
+                ..settings
+            },
+            ..RendererOptions::default()
+        },
+    );
+    harness.target = OffscreenTarget::new(gpu, WIDTH, HEIGHT, harness.renderer.samples());
+    harness
+}
+
+/// A black, smooth sheet at the eye's feet and a tower that glows beyond it,
+/// in a scene with no other light.
+fn tower_over(surface: Surface) -> Vec<RenderDiff> {
+    let mut ops = coloured_mesh("sheet", floor(12.0), [0.0, 0.0, 0.0, 1.0]);
+    if let RenderDiff::DefineMaterial { material } = &mut ops[0] {
+        material.roughness = SMOOTH;
+        match surface {
+            Surface::Water => {
+                material.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+                material.water = Some(MaterialWaterDescriptor {
+                    shallow_color: [0.0; 3],
+                    deep_color: [0.0; 3],
+                    depth_scale: 2.0,
+                    shoreline_width: 0.01,
+                    foam_texture: None,
+                    foam_scroll: [0.0; 2],
+                    foam_threshold: 2.0,
+                    ripple_texture: None,
+                    normal_scroll_a: [0.0; 2],
+                    normal_scroll_b: [0.0; 2],
+                    ripple_scale: 0.0,
+                    wave_scale: 1.0,
+                    absorption_color: [1.0; 3],
+                    absorption_distance: 0.0,
+                    refraction: 0.0,
+                });
+            }
+            Surface::Glossy => material.screen_reflection = 0.4,
+            Surface::Pane => {
+                material.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+                material.color[3] = 0.1;
+                material.screen_reflection = 0.4;
+            }
+        }
+    }
+    ops.extend(coloured_mesh(
+        "tower",
+        box_mesh([-2.0, 0.0, -0.5], [2.0, 8.0, 0.5], |_| 0),
+        [0.0, 0.0, 0.0, 1.0],
+    ));
+    ops.push(glow(GLOW));
+    ops.push(instance(
+        SURFACE,
+        None,
+        "mesh/sheet",
+        transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
+    ));
+    ops.push(instance(
+        TOWER,
+        None,
+        "mesh/tower",
+        transform([0.0, 0.0, -9.0], 0.0, [1.0; 3]),
+    ));
+    ops
+}
+
+fn glow(color: [f32; 3]) -> RenderDiff {
+    RenderDiff::DefineMaterial {
+        material: RenderMaterialDescriptor {
+            emission_color: color,
+            emission_intensity: 1.0,
+            roughness: 1.0,
+            ..material("material/tower", [0.0, 0.0, 0.0, 1.0], None)
+        },
+    }
+}
+
+/// An eye a metre over the sheet, looking so far up or down.
+fn eye(pitch: f64) -> render_host_contracts::RendererCompositionCamera {
+    camera([0.0, 1.0, 0.0], 0.0, pitch)
+}
+
+/// The mean light of the pixels around the sheet's point `ahead` metres from
+/// the eye's foot, as `light` was seen by `eye(pitch)`.
+fn at(light: &[[f32; 3]], ahead: f64, pitch: f64) -> [f32; 3] {
+    let up = (-1.0f64 / ahead).atan() - pitch.to_radians();
+    let half = f64::from(HEIGHT) / 2.0;
+    let row = half - half * up.tan() / 30.0f64.to_radians().tan();
+    assert!(
+        (2.0..f64::from(HEIGHT) - 2.0).contains(&row),
+        "in the frame"
+    );
+    let mut sum = [0.0; 3];
+    for y in row as u32 - 1..=row as u32 + 1 {
+        for x in WIDTH / 2 - 4..WIDTH / 2 + 4 {
+            for (sum, light) in sum.iter_mut().zip(light[(y * WIDTH + x) as usize]) {
+                *sum += light / 24.0;
+            }
+        }
+    }
+    sum
+}
+
+/// `rusty::lighting::environment_brdf` of a dielectric.
+fn fresnel(roughness: f32, n_dot_v: f32) -> f32 {
+    let r = [-1.0, -0.0275, -0.572, 0.022]
+        .into_iter()
+        .zip([1.0, 0.0425, 1.04, -0.04])
+        .map(|(a, b)| roughness * a + b)
+        .collect::<Vec<f32>>();
+    let a004 = (r[0] * r[0]).min((-9.28 * n_dot_v).exp2()) * r[0] + r[1];
+    0.04 * (-1.04 * a004 + r[2]) + 1.04 * a004 + r[3]
+}
+
+#[test]
+fn rays_reflect_what_the_view_does_not_show() {
+    let (_turn, gpu) = ray_gpu();
+    let traced = RendererSettingsDescriptor {
+        ray_traced_reflections: true,
+        ..RendererSettingsDescriptor::DEFAULT
+    };
+    if gpu.is_software() {
+        let mut harness = harness(&gpu, traced);
+        harness.apply(tower_over(Surface::Water));
+        harness.render(&eye(-8.0));
+        assert_eq!(
+            harness.renderer.settings_readout().ray_traced_reflections,
+            Some(SettingRefusal::SoftwareAdapter)
+        );
+        return;
+    }
+    for screen_reflections in [ScreenReflectionsQuality::Low, ScreenReflectionsQuality::Off] {
+        for surface in [Surface::Water, Surface::Glossy, Surface::Pane] {
+            a_tower_stays_when_it_leaves_the_frame(
+                &gpu,
+                surface,
+                RendererSettingsDescriptor {
+                    screen_reflections,
+                    ..traced
+                },
+            );
+        }
+    }
+    a_part_that_fades_takes_its_reflection_with_it(&gpu, traced);
+    a_mirror_shows_what_is_lit_as_it_is_lit(&gpu, traced);
+}
+
+fn a_tower_stays_when_it_leaves_the_frame(
+    gpu: &Gpu,
+    surface: Surface,
+    settings: RendererSettingsDescriptor,
+) {
+    /// The tower stands in the first view and is above the second.
+    const VIEWS: [f64; 2] = [-8.0, -50.0];
+    const AHEAD: f64 = 2.0;
+    let case = format!("{surface:?}, {:?} march", settings.screen_reflections);
+    let mut on = harness(gpu, settings);
+    let mut off = harness(
+        gpu,
+        RendererSettingsDescriptor {
+            ray_traced_reflections: false,
+            ..settings
+        },
+    );
+    for harness in [&mut on, &mut off] {
+        harness.apply(tower_over(surface));
+        // The first frame builds the ray scene.
+        harness.render(&eye(VIEWS[0]));
+    }
+    let [seen, gone] = VIEWS.map(|pitch| at(&on.world_light(&eye(pitch)), AHEAD, pitch));
+    let without = at(&off.world_light(&eye(VIEWS[1])), AHEAD, VIEWS[1]);
+    assert!(
+        without[0] < 0.1 * gone[0],
+        "{case}: the march alone loses it, {without:?} against {gone:?}"
+    );
+    assert!(
+        (seen[0] / gone[0] - 1.0).abs() < 0.05,
+        "{case}: it is as bright in the frame as out of it, {seen:?} and {gone:?}"
+    );
+    if surface != Surface::Water {
+        let wanted = GLOW[0] * fresnel(SMOOTH, (1.0 / (1.0 + AHEAD * AHEAD).sqrt()) as f32);
+        assert!(
+            (gone[0] / wanted - 1.0).abs() < 0.05,
+            "{case}: its light by Fresnel, once: {gone:?} against {wanted}"
+        );
+    }
+    // As the reference has it, whose lobe is a little wider than a mirror.
+    let reference = on
+        .parts_reference(&eye(VIEWS[1]), 256, &[ReferencePart::Area])
+        .expect("a device with rays");
+    let wanted = at(&reference, AHEAD, VIEWS[1])[0];
+    println!("{case}: {} of the reference's light", gone[0] / wanted);
+    assert!(
+        (gone[0] / wanted - 1.0).abs() < 0.12,
+        "{case}: {gone:?} where the reference has {wanted}"
+    );
+    // The light goes out, in the frame or not.
+    on.apply(vec![glow([0.0; 3])]);
+    let dark = at(&on.world_light(&eye(VIEWS[1])), AHEAD, VIEWS[1]);
+    assert!(dark[0] < 0.01 * gone[0], "{case}: out, {dark:?}");
+}
+
+fn a_part_that_fades_takes_its_reflection_with_it(gpu: &Gpu, settings: RendererSettingsDescriptor) {
+    for surface in [Surface::Glossy, Surface::Pane] {
+        let mut harness = harness(gpu, settings);
+        harness.apply(tower_over(surface));
+        harness.render(&eye(-50.0));
+        let whole = at(&harness.world_light(&eye(-50.0)), 2.0, -50.0)[0];
+        let own = if surface == Surface::Pane { 0.1 } else { 1.0 };
+        for shown in [0.5, 0.01] {
+            harness.apply(vec![RenderDiff::SetMaterialInstanceParameters {
+                handle: RenderHandle::new(SURFACE),
+                slot: 0,
+                parameters: Some(MaterialInstanceParameters {
+                    base_color: Some([0.0, 0.0, 0.0, own * shown]),
+                    texture_tint: [1.0; 4],
+                    emission: None,
+                }),
+            }]);
+            let faded = at(&harness.world_light(&eye(-50.0)), 2.0, -50.0)[0];
+            assert!(
+                (faded / whole - shown).abs() < 0.05,
+                "{surface:?} shown {shown}: {faded} of {whole}"
+            );
+        }
+    }
+}
+
+/// A coloured wall with posts before it, lit by the sun and lamps, all
+/// casting.
+fn lit_scene() -> Vec<RenderDiff> {
+    let mut ops = coloured_mesh(
+        "wall",
+        box_mesh([-12.0, 0.0, -13.0], [12.0, 6.0, -12.0], |_| 0),
+        [0.7, 0.5, 0.3, 1.0],
+    );
+    ops.extend(coloured_mesh(
+        "post",
+        box_mesh([-0.3, 0.0, -0.3], [0.3, 2.5, 0.3], |_| 0),
+        [0.3, 0.5, 0.7, 1.0],
+    ));
+    for op in &mut ops {
+        if let RenderDiff::DefineMaterial { material } = op {
+            material.roughness = 1.0;
+        }
+    }
+    ops.push(instance(
+        TOWER,
+        None,
+        "mesh/wall",
+        transform([0.0; 3], 0.0, [1.0; 3]),
+    ));
+    for post in 0..5 {
+        ops.push(instance(
+            TOWER + 1 + post,
+            None,
+            "mesh/post",
+            transform([post as f32 * 2.5 - 5.0, 0.0, -10.0], 20.0, [1.0; 3]),
+        ));
+    }
+    let lamp = |position, color, range, casts| LightDescriptor::Point {
+        color,
+        intensity: 8.0,
+        enabled: true,
+        position,
+        range,
+        decay: 2.0,
+        shadow_intent: if casts {
+            LightShadowIntent::Requested
+        } else {
+            LightShadowIntent::Disabled
+        },
+        shadow: Default::default(),
+    };
+    let lights = [
+        LightDescriptor::Directional {
+            color: [1.0, 0.9, 0.8],
+            intensity: 1.5,
+            enabled: true,
+            direction: [0.6, -1.0, -0.8],
+            range: None,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+        },
+        LightDescriptor::Ambient {
+            color: [0.2, 0.3, 0.4],
+            intensity: 0.5,
+            enabled: true,
+            range: None,
+            shadow_intent: LightShadowIntent::Disabled,
+            shadow: Default::default(),
+        },
+        lamp([-3.0, 2.0, -8.0], [1.0, 0.5, 0.2], Some(12.0), true),
+        lamp([4.0, 3.0, -8.0], [0.2, 0.5, 1.0], None, true),
+        lamp([0.0, 1.0, -9.0], [0.5, 1.0, 0.5], Some(6.0), false),
+    ];
+    ops.extend(
+        (LIGHTS..)
+            .zip(lights)
+            .map(|(handle, light)| RenderDiff::CreateLight {
+                handle: RenderHandle::new(handle),
+                parent: None,
+                light,
+            }),
+    );
+    ops
+}
+
+/// The lit scene in a mirror at the eye's feet, and seen from under it, the
+/// mirror gone.
+fn a_mirror_shows_what_is_lit_as_it_is_lit(gpu: &Gpu, settings: RendererSettingsDescriptor) {
+    let settings = RendererSettingsDescriptor {
+        shadows: true,
+        ray_traced_direct_light: true,
+        // Rays alone, for every pixel of the mirror.
+        screen_reflections: ScreenReflectionsQuality::Off,
+        ..settings
+    };
+    let picture = |mirror: bool| {
+        let mut harness = harness(gpu, settings);
+        harness.apply(lit_scene());
+        if mirror {
+            let mut ops = coloured_mesh("mirror", floor(12.0), [1.0, 1.0, 1.0, 1.0]);
+            if let RenderDiff::DefineMaterial { material } = &mut ops[0] {
+                material.roughness = SMOOTH;
+                material.metalness = 1.0;
+                material.screen_reflection = 0.4;
+            }
+            ops.push(instance(
+                SURFACE,
+                None,
+                "mesh/mirror",
+                transform([0.0, 0.0, -3.5], 0.0, [1.0; 3]),
+            ));
+            harness.apply(ops);
+        }
+        let eye = if mirror {
+            camera([0.0, 1.5, 0.0], 0.0, -20.0)
+        } else {
+            camera([0.0, -1.5, 0.0], 0.0, 20.0)
+        };
+        harness.render(&eye);
+        harness.world_light(&eye)
+    };
+    let (mirrored, direct) = (picture(true), picture(false));
+    for (name, light) in [("mirrored", &mirrored), ("direct", &direct)] {
+        let picture: Vec<u8> = (light.iter())
+            .flat_map(|[r, g, b]| [linear_srgb(*r), linear_srgb(*g), linear_srgb(*b), 255])
+            .collect();
+        keep(&format!("ray-reflections-{name}"), &picture);
+    }
+    /// The share of light a white metal as smooth sends on.
+    const WHITE_METAL: f32 = 1.0 - 0.55 * SMOOTH;
+    // Where the scene stands in the mirror; past it the ambient light does.
+    let (mut off, mut whole) = (Vec::new(), 0.0);
+    for y in 60..HEIGHT {
+        for x in 60..WIDTH - 60 {
+            let seen = mirrored[(y * WIDTH + x) as usize];
+            let wanted = direct[((HEIGHT - 1 - y) * WIDTH + x) as usize].map(|c| c * WHITE_METAL);
+            if wanted[0] > 0.0 {
+                off.push((0..3).map(|c| (seen[c] - wanted[c]).abs()).sum::<f32>());
+                whole += wanted.iter().sum::<f32>();
+            }
+        }
+    }
+    assert!(
+        off.len() > 3000,
+        "the scene is in the mirror: {}",
+        off.len()
+    );
+    // A shadow's edge falls a pixel to either side, and the mirror has the
+    // lamps' own highlights too.
+    off.sort_by(f32::total_cmp);
+    let kept = off.len() * 97 / 100;
+    let apart = off[..kept].iter().sum::<f32>() / whole;
+    assert!(whole / off.len() as f32 > 0.1, "something is lit: {whole}");
+    assert!(
+        apart < 0.03,
+        "the mirror's picture is {apart} from the scene's"
+    );
+}

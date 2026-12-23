@@ -321,12 +321,13 @@ pub struct RenderMaterialDescriptor {
     #[serde(default, skip_serializing_if = "is_false")]
     pub translucent_shadow: bool,
     /// Reflect what the view shows (the standard shader's
-    /// `SCREEN_REFLECTION`): the roughness up to which an opaque or masked
-    /// surface mirrors the opaque scene by the view's screen-space march
-    /// (`RendererSettingsDescriptor::screen_reflections`), fully below half
-    /// of it and fading out toward it. 0 (the default) reflects only the
-    /// sky and probes; blended materials take none (water reflects through
-    /// its own stage).
+    /// `SCREEN_REFLECTION`): the roughness up to which a surface mirrors the
+    /// opaque scene, by the view's screen-space march
+    /// (`RendererSettingsDescriptor::screen_reflections`) and its rays
+    /// (`ray_traced_reflections`), fully below half of it and fading out
+    /// toward it. 0 (the default) reflects only the sky and probes. A
+    /// blended material's alpha does not thin its reflection, as in glass;
+    /// water reflects through its own stage.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub screen_reflection: f32,
     /// Multiplies the emission colour and intensity, read through the same
@@ -899,7 +900,7 @@ impl RenderMaterialDescriptor {
             return Err(MaterialDescriptorError::InvalidScreenReflection);
         }
         if self.screen_reflection != 0.0
-            && (blended || !(0.0..=1.0).contains(&self.screen_reflection))
+            && (self.water.is_some() || !(0.0..=1.0).contains(&self.screen_reflection))
         {
             perceive(MaterialDescriptorError::InvalidScreenReflection);
         }
@@ -1014,8 +1015,8 @@ pub enum MaterialDescriptorError {
     /// the blend pass), with finite values and an absorption colour of at
     /// most 1 (a deeper view raises it to a power).
     InvalidWater,
-    /// A screen reflection's roughness must be within 0 to 1, on an opaque
-    /// or masked material.
+    /// A screen reflection's roughness must be within 0 to 1, and water
+    /// takes none.
     InvalidScreenReflection,
     InvalidTextureTransform,
     InvalidStochasticTiling,
@@ -2163,21 +2164,13 @@ mod tests {
         let mut reflecting = material.clone();
         reflecting.screen_reflection = 0.3;
         assert_eq!(reflecting.validate(), Ok(None));
-        for (alpha_mode, limit) in [
-            (MaterialAlphaModeDescriptor::Blend, 0.3),
-            (MaterialAlphaModeDescriptor::Opaque, 1.5),
-        ] {
-            let perceived = RenderMaterialDescriptor {
-                alpha_mode,
-                screen_reflection: limit,
-                ..material.clone()
-            };
-            assert_eq!(
-                perceived.validate(),
-                Ok(Some(MaterialDescriptorError::InvalidScreenReflection)),
-                "{alpha_mode:?} reflecting to {limit}"
-            );
-        }
+        reflecting.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+        assert_eq!(reflecting.validate(), Ok(None));
+        reflecting.screen_reflection = 1.5;
+        assert_eq!(
+            reflecting.validate(),
+            Ok(Some(MaterialDescriptorError::InvalidScreenReflection))
+        );
         let non_finite = RenderMaterialDescriptor {
             screen_reflection: f32::NAN,
             ..material.clone()

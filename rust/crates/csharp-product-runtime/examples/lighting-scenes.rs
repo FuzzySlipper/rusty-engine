@@ -11,8 +11,8 @@
 //!   whose light arrives by bounces alone.
 //! - `colour-room`: a white room with a red and a green wall whose only light
 //!   is a glowing ceiling panel, with matt, glossy and metal things in it.
-//! - `reflecting-pond`: still water under the sun and the sky, reflecting a
-//!   bright tower that stands above the picture.
+//! - `reflecting-pond`: still water and a glass table under the sun and the
+//!   sky, reflecting a bright tower that stands above the picture.
 //! - `night-market`: a square of stalls under the moon, lit by 72 lanterns
 //!   whose reaches cross, four floodlights that reach without end, and
 //!   glowing signs that no lamp stands for.
@@ -810,6 +810,33 @@ fn reflecting_pond() -> Scene {
         turned_block(&mut rocks, 0, [x, z], turn, [size, 0.9 * size, 0.8 * size]);
     }
     scene.show("rocks", rocks, &["rock"]);
+
+    // A glass table in the shallows, which has the tower in it too.
+    const TABLE: ([f32; 3], [f32; 3]) = ([-1.3, 0.85, -1.9], [0.1, 0.87, -0.8]);
+    let mut legs = Mesh::default();
+    for x in [TABLE.0[0] + 0.1, TABLE.1[0] - 0.1] {
+        for z in [TABLE.0[2] + 0.1, TABLE.1[2] - 0.1] {
+            legs.boxed(
+                [x - 0.03, -1.0, z - 0.03],
+                [x + 0.03, TABLE.0[1], z + 0.03],
+                false,
+                |_| 0,
+            );
+        }
+    }
+    scene.show("legs", legs, &["tiles"]);
+    scene.material(
+        "glass",
+        RenderMaterialDescriptor {
+            color: [0.5, 0.7, 0.65, 0.12],
+            alpha_mode: MaterialAlphaModeDescriptor::Blend,
+            screen_reflection: 0.4,
+            ..matt([0.0; 3], 0.05)
+        },
+    );
+    let mut glass = Mesh::default();
+    glass.boxed(TABLE.0, TABLE.1, false, |_| 0);
+    scene.show("glass", glass, &["glass"]);
 
     let mut tower = Mesh::default();
     tower.boxed([-1.5, 0.0, -17.0], [1.5, 11.5, -14.0], false, |_| 0);

@@ -335,18 +335,20 @@ pub(crate) fn keeps_faces(target: ColorTarget, features: Features) -> bool {
 }
 
 /// Whether what `features` draws in `pass` on `target` reflects the opaque
-/// scene, and so draws after the rest of it, over a copy (`water.rs`). A
-/// material does only in an opaque pass while the target's screen reflections
-/// are on, and not under ray-traced indirect light, whose rays bring the
-/// reflection.
+/// scene, and so draws after the rest of it, over a copy (`water.rs`): a
+/// material that asks for it, while the target's reflections are on. An opaque
+/// one does not under ray-traced indirect light, whose rays bring the
+/// reflection, and the blended faces of a voxel volume reflect nothing.
 pub(crate) fn reflects(target: ColorTarget, features: Features, pass: Pass) -> bool {
     features.contains(Features::SCREEN_REFLECTION)
         && target.screen_reflections
-        && !pass.blends()
-        && !target.ray_gi
-        // A selected scatter copy (`draw_selected`) draws with the opaque
-        // pass's other parts, before the copy.
-        && !features.contains(Features::SCATTER_SELECTED)
+        && if pass.blends() {
+            !features.contains(Features::VOLUME)
+        } else {
+            // A selected scatter copy (`draw_selected`) draws with the opaque
+            // pass's other parts, before the copy.
+            !target.ray_gi && !features.contains(Features::SCATTER_SELECTED)
+        }
 }
 
 /// What of a surface a world pipeline draws.
@@ -1624,6 +1626,12 @@ pub(crate) fn compiled(
     .with(Features::RAY_DIRECT, target.ray_direct && !pass.blends())
     .with(Features::RAY_GI, target.ray_gi && !pass.blends())
     .with(Features::RAY_TRACE, target.ray_shadows && pass.blends())
+    .with(
+        Features::RAY_REFLECTION,
+        target.ray_reflections
+            && (features.contains(Features::SCREEN_REFLECTION)
+                || features.contains(Features::WATER)),
+    )
     .with(Features::REFERENCE, target.reference)
     .with(Features::SUBMERGED, target.submerged)
     .with(Features::VOLUME_FACES, reads_faces)

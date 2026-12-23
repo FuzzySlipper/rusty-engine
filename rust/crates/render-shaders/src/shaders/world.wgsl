@@ -100,10 +100,14 @@
 #import rusty::scene_reflection::scene_depth
 #endif
 #ifdef SCENE_COLOR
-#import rusty::scene_reflection::{scene_reflection, scene_reflection_of, viewport_of, target_pixel, scene_point, scene_color, scene_sampler}
+#import rusty::scene_reflection::{scene_reflection, viewport_of, target_pixel, scene_point, scene_color, scene_sampler}
+#ifdef WATER
+#import rusty::lighting::scene_along
+#endif
 #endif
 #ifdef SCREEN_REFLECTION
-#import rusty::scene_reflection::{reflection_viewport, reflection_pixel}
+#import rusty::scene_reflection::{reflection_viewport, reflection_pixel, reflection_face}
+#import rusty::lighting::mirrored
 #endif
 #ifdef RAY_SHADOWS
 #import rusty::ray::ray_pixel
@@ -1064,12 +1068,13 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
     surface.base = vec4<f32>(base.rgb, max(base.a, fresnel));
 #ifdef SCENE_COLOR
     let viewport = viewport_of(ndc, in.clip.xy);
-    if frame.water.y > 0.0 {
-        // A ripple tilted far enough reflects the ray under the surface,
-        // where it would find the bed: only rays above it reflect.
-        let reflected = reflect(-view, surface.normal);
-        scene_reflection = scene_reflection_of(in.world_position, reflected, viewport, in.clip.xy)
-            * smoothstep(0.0, WATER_REFLECTION_ABOVE, dot(reflected, flat));
+    // A ripple tilted far enough reflects the ray under the surface,
+    // where it would find the bed: only rays above it reflect.
+    let reflected = reflect(-view, surface.normal);
+    let above = smoothstep(0.0, WATER_REFLECTION_ABOVE, dot(reflected, flat));
+    if above > 0.0 {
+        scene_reflection = scene_along(in.world_position, flat, reflected, viewport, in.clip.xy)
+            * vec4<f32>(1.0, 1.0, 1.0, above);
     }
 #endif
 #ifdef WATER_SCENE
@@ -1218,6 +1223,18 @@ fn cut_out_samples(in: VsOut, alpha: f32) -> u32 {
 }
 #endif
 
+#ifdef SCREEN_REFLECTION
+// A reflecting surface that blends, such as a pane: its alpha thins its own
+// colour, and not what it reflects, which covers what is behind it by its
+// Fresnel share. `faded` is how much of the part shows, 1 for all of it.
+fn glass(shaded: vec4<f32>, faded: f32) -> vec4<f32> {
+    let share = mirrored.a * faded;
+    let alpha = 1.0 - (1.0 - shaded.a) * (1.0 - share);
+    let color = (shaded.rgb - mirrored.rgb) * shaded.a + mirrored.rgb * faded;
+    return vec4<f32>(color / max(alpha, 1e-4), alpha);
+}
+#endif
+
 // `opaque`: the part draws in an opaque pass, so decals lay over it.
 fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f32> {
 #ifdef BILLBOARD
@@ -1239,6 +1256,10 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     reflection_pixel = vec3<f32>(in.clip.xy, material.weather.z);
 #endif
     var surface = standard_surface(in, front);
+#ifdef SCREEN_REFLECTION
+    let turned = cross(dpdx(in.world_position), dpdy(in.world_position));
+    reflection_face = normalize(turned * sign(dot(turned, frame.camera.xyz - in.world_position)));
+#endif
 #ifdef IMPOSTOR_DEPTH
     card_depth = depth_written(projected(surface.world_position));
 #endif
@@ -1310,9 +1331,15 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     guided = surface;
 #endif
 #ifdef PRODUCT_SHADER
-    let shaded = shade(surface);
+    var shaded = shade(surface);
 #else
-    let shaded = standard_shade(surface);
+    var shaded = standard_shade(surface);
+#endif
+#ifdef SCREEN_REFLECTION
+    if !opaque {
+        let own = material.weather.w;
+        shaded = glass(shaded, select(clamp(parts[in.part].color.a / max(own, 1e-4), 0.0, 1.0), 1.0, own <= 0.0));
+    }
 #endif
 #ifdef REFERENCE
 #ifdef WATER_SCENE
@@ -1550,12 +1577,31 @@ fn fs_reference(in: VsOut, @builtin(front_facing) front: bool) -> ReferenceOut {
 
 // A blended fragment covers its pixel in the share of the samples its alpha
 // is, each chosen apart from every other fragment's, and the nearest chosen
-// one shows: over many samples, the blend of them all in depth order.
+// one shows: over many samples, the blend of them all in depth order. What
+// reflects the scene (`glass`) keeps its reflection from its alpha.
 @fragment
 fn fs_reference_blended(in: VsOut, @builtin(front_facing) front: bool) -> ReferenceOut {
     let color = world_color(in, front, true, false);
     var out = reference_surface(color);
-    if reference_chance(in) >= color.a {
+    let chance = reference_chance(in);
+    if chance >= color.a {
+#ifndef WATER
+#ifndef UNLIT
+        // Of the samples that pass a pane, its Fresnel share are reflected.
+        if material.weather.z > 0.0 {
+            let cosine = clamp(dot(guided.normal, normalize(frame.camera.xyz - in.world_position)), 0.0, 1.0);
+            let head_on = mix(vec3<f32>(0.04), guided.base.rgb, guided.metalness);
+            let share = head_on + (1.0 - head_on) * pow(1.0 - cosine, 5.0);
+            let most = max(max(share.r, share.g), share.b);
+            let faded = select(clamp(parts[in.part].color.a / material.weather.w, 0.0, 1.0), 1.0, material.weather.w <= 0.0);
+            if chance - color.a < (1.0 - color.a) * most * faded {
+                out.base = vec4<f32>(share / most, REFERENCE_SURFACE);
+                out.emission = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+                return out;
+            }
+        }
+#endif
+#endif
 #ifdef WATER_SCENE
         // Water draws what shows through it itself, over the scene's own.
         if water_behind.a > 0.0 {

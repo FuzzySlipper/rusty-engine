@@ -210,6 +210,41 @@ Each light has one owner in the picture:
 The rays meet the same scene as the sun's, and it is refused as they are. A
 view with more than 65,534 lights draws with maps.
 
+### Ray-traced reflections
+
+`RayTracedReflections` (`RustyEngineProductRayTracedReflections`) sends a ray
+wherever water, the sea, glass or a glossy material
+([screen reflections](materials-and-shaders.md#screen-reflections)) mirrors
+something the view does not show, so a tower stays in the pond when it leaves
+the screen. What a pixel reflects comes from the first of these that has it:
+
+1. the march of the view, as `ScreenReflections` sets it (with `Off`, every
+   reflecting pixel sends a ray);
+2. a ray, where the march finds nothing or is unsure;
+3. the probes and the sky, where the ray meets nothing.
+
+- **What a ray meets** shows its own colour, texture and glow, lit where it
+  is by every light of the view: the sun and the four strongest lamps that
+  cast shadows take a shadow ray each, and the other lamps are dimmed by the
+  share of those four that got through. Ambient light, probes and the sky
+  light it as they light the world, but nothing it reflects is itself lit by
+  reflections.
+- **It is sharp** and without noise, as the march is: the roughness weights
+  it and does not blur it.
+- **What it misses:** blended parts, sprites, splats and particles are not in
+  the ray scene. Fog is not drawn over what is reflected. The march's view and
+  a ray's agree on a surface's colour, not on its highlights.
+- **What it costs:** a ray for each pixel that reflects something the view
+  does not show, up to five shadow rays where it hits, and a look at every
+  light row there. There are no passes or targets of its own: `gpu.passes` has it in
+  `world`. Where nothing reflects it costs only the ray scene, and with the
+  setting off nothing at all.
+
+The rays meet the same scene as the sun's, and it is refused as they are.
+Refused, or until the ray scene is ready, the march and the probes reflect
+alone. Under global illumination opaque materials take their reflections from
+its paths, and water and glass from these rays.
+
 ## Dark caves: an ambient light's sky
 
 An ambient light reaches every surface alike, so on its own a cave is as
@@ -276,7 +311,10 @@ its nearest way out faces.
 Where the volume covers a surface the standard shader samples it trilinearly
 (offset along the normal) in place of the ambient and hemisphere rows and
 the sky's light, fading back to them over the last cell before the ground
-without probes; metals reflect it. With `IndirectAmbient.Sky` an enclosed room gets only what its
+without probes; metals reflect it. Opaque and blended parts, lit splats,
+sprites and particles, and [volumetric fog](weather.md#volumetric-fog) all read
+it, so a figure and the mist beside it take on the same bounced colour and lose
+it together. With `IndirectAmbient.Sky` an enclosed room gets only what its
 torches bounce and what comes in through its openings, so a cave is dark by
 itself and a doorway spills daylight a few metres in. With
 `IndirectAmbient.Floor` the ambient light stays everywhere and the probes
@@ -421,8 +459,9 @@ and guides, in a checkerboard that turns each frame, the others taking their
 neighbours' light, and a smooth surface's pixels all trace. A surface's diffuse
 and specular light are scaled by their albedos and added to the HDR picture,
 and DLSS Ray Reconstruction denoises it in place of super resolution. Blended
-parts and the viewmodel keep the probes and the
-sky's light. It is a port of Bevy's Solari without its ReSTIR.
+parts, splats, sprites, fog and the viewmodel keep the probe volume and the
+sky's light: set a volume (`SetIndirectLight`) for them to take on bounced
+colour. It is a port of Bevy's Solari without its ReSTIR.
 
 - **Where it is refused** (a GPU without ray queries, or no DLSS), the world
   draws with whatever the product set besides: the probe volume, the ambient
@@ -478,6 +517,7 @@ pond, cave and lamp views, but for direct light:
 | The ray scene | 34–39 ms for its first build, then 0.5–0.8 ms a frame |
 | [Ray-traced shadows](#ray-traced-sun-shadows) | Moving frames 0.5–3.3 ms shorter than the cascades', still frames 3.5–7 ms longer, 1–4 ms more CPU to draw |
 | [Ray-traced direct light](#ray-traced-direct-light) | At 1920×1080 on a Radeon 8060S, 2.7 ms for glowing panels alone, 5.9 ms in a cave with torches and 7.4 ms in a market of 77 lamps, whose world pass falls from 4.0 to 1.2 ms and whose 512 MiB of shadow maps go. Moving frames there take 9.5 ms against 6.1, still ones 8.8 against 4.0, as maps that have not moved cost nothing. With global illumination and Ray Reconstruction on an RTX 4090, a moving view of the market takes 6.0 ms against 6.3 with maps, a still one 5.7 against 5.5 |
+| [Ray-traced reflections](#ray-traced-reflections) | At 1920×1080 on a Radeon 8060S, 0.8 ms in the world pass for a pond that fills the view, with 4× multisampling too, and 3.3 ms for wet paving under a market's 77 lamps, besides 0.1 ms for the ray scene |
 | [Ray-traced occlusion](#contact-darkening-ray-traced-ambient-occlusion) | 0.7–2.2 ms, against 0.1 ms screen-space and 0.2–0.3 ms distance field |
 | Ray Reconstruction | 4 ms at 1080p quality, 6.8 ms at 1440p quality, 7.7 ms at 1080p DLAA, 13.5 ms at 1440p DLAA |
 | [Global illumination](#indirect-light-ray-traced-global-illumination) | 9–15 ms over a TAAU frame at DLSS quality, most among foliage: Ray Reconstruction 6.8 ms, paths 2.4–7.5 ms, world cache 0.6–0.9 ms |
@@ -528,6 +568,8 @@ rusty-scene-render scenes/colour-room.rscene frame.png --frames 240 --variance-f
   ambient rows, straight on a surface) and `indirect` its parts.
   `--reference-direct` stops at the first surface. A PNG beside it is for
   looking at only.
+- **Panes:** a blended material that [reflects the scene](materials-and-shaders.md#screen-reflections)
+  keeps its reflection from its alpha here too.
 - **What the comparison says:** `meanFrame` is what stays when the measured
   frames are averaged (bias, and the root mean square error, which says
   nothing below `referenceError`), `singleFrame` and `worstFrame` what one

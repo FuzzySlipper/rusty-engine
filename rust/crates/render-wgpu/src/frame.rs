@@ -1280,8 +1280,10 @@ impl Renderer {
         // sun's shadows draw as cascades (`traced_world_ready`).
         self.traced_waits = false;
         let traces =
-            (self.ray_shadows_drawn() || self.ray_direct_drawn()) && self.traced_world_ready();
+            (self.ray_shadows_drawn() || self.ray_direct_drawn() || self.ray_reflections_drawn())
+                && self.traced_world_ready();
         self.traces_direct = traces && self.ray_direct_drawn();
+        self.traces_reflections = traces && self.ray_reflections_drawn();
         if traces && self.ray_shadows_drawn() {
             // Rays trace the brightest casting sun's shadows in the world
             // in place of its cascades; its backdrop cascades stay.
@@ -3479,6 +3481,7 @@ impl Renderer {
                     ray_shadows: false,
                     ray_gi: false,
                     ray_direct: false,
+                    ray_reflections: false,
                     screen_reflections: false,
                     reference: false,
                     submerged: false,

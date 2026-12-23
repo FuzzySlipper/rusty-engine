@@ -1393,6 +1393,11 @@ start, so a player choosing it later takes effect after a restart.
 in place of shadow maps, on the same GPUs and from the next start
 ([ray-traced direct light](lighting.md#ray-traced-direct-light)).
 
+`RustyEngineProductRayTracedReflections`, `disabled` (the default) or
+`enabled`, sends a ray wherever water, glass or a glossy material mirrors what
+the view does not show, on the same GPUs and from the next start
+([ray-traced reflections](lighting.md#ray-traced-reflections)).
+
 `RustyEngineProductGlobalIllumination`, `off` (the default) or `rayTraced`,
 traces the world's indirect light in
 place of the probe volume and the sky's light, under `Dlss` antialiasing on a

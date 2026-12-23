@@ -931,8 +931,9 @@ impl Renderer {
     /// beside it, as they and the tools ask.
     fn keep_ray_scene(&mut self) {
         let lit = self.ray_gi_wanted();
-        // The offline reference's paths read what global illumination's do.
-        let pooled = lit || self.ray_reference_wanted;
+        // A reflection shades what it meets, and the offline reference's
+        // paths read what global illumination's do.
+        let pooled = lit || self.ray_reference_wanted || self.ray_reflections_drawn();
         let direct = self.ray_direct_drawn();
         let traced = self.ray_shadows_drawn() || direct || self.ray_occlusion_drawn() || pooled;
         if !(self.ray_scene_wanted || traced) {
@@ -996,6 +997,7 @@ impl Renderer {
             || self.ray_reference_wanted
             || self.ray_shadows_drawn()
             || self.ray_direct_drawn()
+            || self.ray_reflections_drawn()
             || self.ray_occlusion_drawn())
         {
             return None;

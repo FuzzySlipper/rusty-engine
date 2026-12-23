@@ -38,6 +38,8 @@
 // the fragment's target pixel in xy, and z the material's roughness limit.
 var<private> reflection_viewport: vec4<f32>;
 var<private> reflection_pixel: vec3<f32>;
+// The way its face looks, whatever its normal map says.
+var<private> reflection_face: vec3<f32>;
 #endif
 
 #ifdef SCENE_COLOR
@@ -177,19 +179,4 @@ const REFLECTION_THICKNESS: f32 = 0.3;
 // The nearest a reflected ray is followed toward the camera's plane, in
 // clip w.
 const REFLECTION_NEAR: f32 = 1e-3;
-#endif
-
-#ifdef SCREEN_REFLECTION
-// A reflecting opaque surface's reflection of the scene (SCREEN_REFLECTION),
-// from `origin` along `direction`, for a surface of `roughness`: the march
-// in full below half the material's roughness limit, fading out toward it,
-// and none at or past the limit or while the view's march is off.
-fn screen_reflection(origin: vec3<f32>, direction: vec3<f32>, roughness: f32) -> vec4<f32> {
-    let limit = reflection_pixel.z;
-    if frame.water.y <= 0.0 || roughness >= limit {
-        return vec4<f32>(0.0);
-    }
-    return scene_reflection_of(origin, direction, reflection_viewport, reflection_pixel.xy)
-        * (1.0 - smoothstep(0.5 * limit, limit, roughness));
-}
 #endif

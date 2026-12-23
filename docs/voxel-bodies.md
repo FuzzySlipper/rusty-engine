@@ -258,7 +258,7 @@ pixels. A material with terrain layers shows its first in both: cells have no we
 ### Polished cells
 
 A cell of a material with a [`ScreenReflection`](materials-and-shaders.md#screen-reflections)
-limit reflects what the view shows, in a volume as in a mesh. The one difference is
+limit reflects in a volume as in a mesh. The one difference is
 what hides behind a polished cell: a mesh is left out of the picture it reflects, so
 other polished cells see past it, and a volume keeps only the first cell in a pixel,
 so they see the sky there.

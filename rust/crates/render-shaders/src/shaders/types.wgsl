@@ -384,7 +384,8 @@ struct MaterialUniform {
     // (`rusty::lighting::wetted` passes it by); y: 1 when its scatter
     // copies sink and pale under snow (`world.wgsl` `snow_sunk`); z: the
     // roughness up to which it reflects the scene (SCREEN_REFLECTION,
-    // `rusty::scene_reflection`).
+    // `rusty::scene_reflection`); w: its own alpha, 1 for one that does not
+    // blend, for a part of it that fades (`world.wgsl` `glass`).
     weather: vec4<f32>,
     // rgb: the share of the light on a leaf's far side that comes through it
     // (FOLIAGE), times its base colour.

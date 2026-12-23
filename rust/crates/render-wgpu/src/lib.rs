@@ -652,6 +652,8 @@ pub struct Renderer {
     /// so (`ray_direct.rs`), and whether this frame's world views may.
     ray_direct: Option<ray_direct::RayDirect>,
     traces_direct: bool,
+    /// And whether what reflects sends rays into the scene.
+    traces_reflections: bool,
     /// Ray-traced global illumination, while it is selected and nothing
     /// refuses it, and the tools' asking for it without its denoiser.
     ray_gi: Option<ray_gi::RayGi>,
@@ -960,6 +962,7 @@ impl Renderer {
             ray_shadows: None,
             ray_direct: None,
             traces_direct: false,
+            traces_reflections: false,
             ray_sun_toward: None,
             preparation: prepare::Preparation::default(),
             waiting_for_variants: std::collections::BTreeSet::new(),
@@ -1253,7 +1256,10 @@ impl Renderer {
             guides,
             ..plain(samples)
         };
+        let ray_reflections = self.ray_reflections_drawn();
         let world = target::ColorTarget {
+            screen_reflections: screen_reflections || ray_reflections,
+            ray_reflections,
             ray_shadows: self.ray_shadows_drawn() && self.world_sun_casts(),
             ray_direct: self.ray_direct_drawn(),
             ray_gi: lit && samples == 1 && (reconstruct || self.ray_gi_without_denoiser),
@@ -1568,6 +1574,11 @@ impl Renderer {
                 effective.ray_traced_direct_light = false;
                 refusal
             });
+        let ray_traced_reflections = requested
+            .ray_traced_reflections
+            .then(|| self.ray_reflections_refusal())
+            .flatten()
+            .inspect(|_| effective.ray_traced_reflections = false);
         let global_illumination = (requested.global_illumination
             != render_model::GlobalIllumination::Off)
             .then(|| self.ray_gi_refusal())
@@ -1595,6 +1606,7 @@ impl Renderer {
             screen_reflections,
             ray_traced_shadows,
             ray_traced_direct_light,
+            ray_traced_reflections,
             global_illumination,
             anisotropic_filtering: self
                 .gpu
@@ -1626,6 +1638,19 @@ impl Renderer {
         self.options.settings.ray_traced_shadows
             && self.options.settings.shadows
             && ray_scene::refusal(&self.gpu).is_none()
+    }
+
+    /// Whether what reflects the scene sends rays into it
+    /// (`rusty::lighting::scene_along`): asked for, on a device that can.
+    pub(crate) fn ray_reflections_drawn(&self) -> bool {
+        self.options.settings.ray_traced_reflections && self.ray_reflections_refusal().is_none()
+    }
+
+    /// Why reflections cannot be traced on this device, if they cannot.
+    fn ray_reflections_refusal(&self) -> Option<SettingRefusal> {
+        ray_scene::refusal(&self.gpu)
+            .map(|(refusal, _)| refusal)
+            .or_else(|| self.screen_reflections_refusal())
     }
 
     /// Why water and reflecting materials cannot reflect the view on this

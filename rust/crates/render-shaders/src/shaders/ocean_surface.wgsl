@@ -12,9 +12,9 @@
 #import rusty::types::{PI, Light, REACTIVE_WATER, REACTIVE_JITTERED}
 #import rusty::submerged::{submerged_depth, submerged_undimmed}
 #import rusty::view::{frame, lights, clusters, sky_specular, sky_sampler}
-#import rusty::lighting::{add_light, add_ranged_light, fragment_cluster, sky_irradiance_along, CLUSTER_STRIDE}
+#import rusty::lighting::{add_light, add_ranged_light, fragment_cluster, scene_along, sky_irradiance_along, CLUSTER_STRIDE}
 #import rusty::depth::{DEPTH_LAST, depth_behind, depth_empty}
-#import rusty::scene_reflection::{scene_reflection, scene_reflection_of, viewport_of, target_pixel, scene_point, point_at, scene_depth, scene_color, scene_sampler}
+#import rusty::scene_reflection::{viewport_of, target_pixel, scene_point, point_at, scene_depth, scene_color, scene_sampler}
 #ifdef MOTION
 #import rusty::motion::{previous_pixel_from, reactive_motion_output}
 #endif
@@ -327,8 +327,8 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     let mirror = fresnel(seen_facing);
     let lit = sea_lights(world, normal, view, reflected, roughness);
     var sky = sea_sky(reflected, roughness, lit);
-    if frame.water.y > 0.0 && roughness < 0.55 {
-        let met = scene_reflection_of(world, normalize(vec3<f32>(reflected.x, max(reflected.y, 0.01), reflected.z)),
+    if roughness < 0.55 {
+        let met = scene_along(world, normal, normalize(vec3<f32>(reflected.x, max(reflected.y, 0.01), reflected.z)),
             viewport, in.clip.xy);
         sky = mix(sky, met.rgb, met.a * (1.0 - smoothstep(0.3, 0.55, roughness)));
     }

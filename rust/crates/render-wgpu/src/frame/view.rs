@@ -70,6 +70,8 @@ struct ViewPlan<'a> {
     /// `water_color` of the opaque colour.
     water: bool,
     water_color: bool,
+    /// Whether something else that blends reflects the opaque scene.
+    panes: bool,
     /// The scene has a sea (`ocean.rs`).
     ocean: bool,
     /// The view's eye is in the sea, whose light and haze stand in for the
@@ -188,6 +190,8 @@ struct ViewRays {
     /// The direct light of its opaque surfaces, from their depth drawn as
     /// the view draws them (`ray_direct.rs`).
     direct: bool,
+    /// What reflects the scene traces rays of its own.
+    reflections: bool,
     /// The ray scene and what was traced, which the world pipelines read.
     group: Option<wgpu::BindGroup>,
     /// The view's global illumination: its pass draws direct light alone,
@@ -595,13 +599,14 @@ impl Renderer {
                     .motion
                     .as_ref()
                     .is_some_and(|motion| motion.guides.is_some()),
-                ray_shadows: self.ray_sun_toward.is_some() && rays.group.is_some(),
+                ray_shadows: self.ray_sun_toward.is_some() && (rays.mask || rays.direct),
                 ray_direct: rays.direct,
+                ray_reflections: rays.reflections,
                 ray_gi: rays.gi,
                 // Reflecting materials march the view's copy of the opaque
                 // scene (`water.rs`) where the device binds it.
-                screen_reflections: self.screen_reflection_march().is_some()
-                    && self.layouts.reflect.is_some(),
+                screen_reflections: rays.reflections
+                    || self.screen_reflection_march().is_some() && self.layouts.reflect.is_some(),
                 reference: false,
                 submerged: false,
             }
@@ -735,6 +740,9 @@ impl Renderer {
                 .iter()
                 .map(|batch| self.tables.parts.state[batch.part as usize].class.features),
         );
+        let panes = (blended_batches.iter())
+            .any(|batch| reflects(hdr_format, self.features_of(batch), batch.pass));
+        let water = water || panes;
         let mut blended = self.blended_order(blended_batches, &effects, eye, &splats);
         if reference {
             let set = &self.pipelines[pipelines];
@@ -821,8 +829,9 @@ impl Renderer {
             reflecting,
             water,
             // The opaque colour too where a water reads it or the view
-            // reflects in its water.
-            water_color: water && (reads_scene || self.screen_reflection_march().is_some()),
+            // reflects in what blends.
+            water_color: water && (reads_scene || hdr_format.screen_reflections),
+            panes,
             ocean,
             wet,
             submerged,
@@ -916,9 +925,16 @@ impl Renderer {
                 .and_then(|shadows| shadows.world_group(size))
                 .cloned();
         }
+        // Rays that a fragment sends itself need no pass before it.
+        if group.is_none() && self.traces_reflections && self.refresh_ray_trace_group() {
+            group = (self.ray_shadows.as_ref())
+                .and_then(crate::ray_shadows::RayShadows::trace_group)
+                .cloned();
+        }
         ViewRays {
             mask,
             direct,
+            reflections: self.traces_reflections && group.is_some(),
             group,
             gi,
         }
@@ -2055,13 +2071,15 @@ impl Renderer {
     }
 
     /// Bind in group 2 what a blended draw of `features` reads of the opaque
-    /// scene: a volume's faces their own of `faces`, water its copies, and the
-    /// others the occlusion off, which stands unless one of those draws.
+    /// scene: a volume's faces their own of `faces`, water its copies, what
+    /// reflects it `panes`, and the others the occlusion off, which stands
+    /// unless one of those draws.
     fn bind_scene_of(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         plan: &ViewPlan<'_>,
         faces: &FacesGroups,
+        panes: Option<&wgpu::BindGroup>,
         features: Features,
     ) {
         if !plan.water {
@@ -2070,7 +2088,9 @@ impl Renderer {
         let scene = match faces.of(plan.hdr_format, features) {
             Some(faces) => faces,
             _ if features.contains(Features::WATER) => self.water.bind_group(),
-            _ => self.ambient_occlusion.apply_bind_group(None),
+            _ => panes
+                .filter(|_| reflects(plan.hdr_format, features, batch::Pass::Blend))
+                .unwrap_or_else(|| self.ambient_occlusion.apply_bind_group(None)),
         };
         pass.set_bind_group(2, scene, &[]);
     }
@@ -2085,6 +2105,13 @@ impl Renderer {
     ) -> Encoded {
         let pipelines = &self.pipelines[plan.pipelines];
         let faces = self.blended_cells(plan);
+        let panes = plan.panes.then(|| {
+            self.water.reflect_bind_group(
+                &self.gpu,
+                (self.layouts.reflect.as_ref()).expect("a reflecting device's layout"),
+                self.ambient_occlusion.apply_entries(None),
+            )
+        });
         let mut encoded = self.draw_blended(
             pass,
             plan.hdr_format,
@@ -2093,7 +2120,7 @@ impl Renderer {
             &plan.blended.order,
             |pass, features| pipelines.get(pass, features),
             |pass, features| {
-                self.bind_scene_of(pass, plan, &faces, features);
+                self.bind_scene_of(pass, plan, &faces, panes.as_ref(), features);
             },
         );
         self.effects.draw_particles(
@@ -2250,7 +2277,7 @@ impl Renderer {
             &submerged.order,
             |pass, features| pipelines.get(pass, features),
             |pass, features| {
-                self.bind_scene_of(pass, plan, &faces, features);
+                self.bind_scene_of(pass, plan, &faces, None, features);
             },
         );
         self.effects.draw_particles(

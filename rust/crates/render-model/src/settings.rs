@@ -139,6 +139,10 @@ renderer_settings! {
     /// without global illumination, emissive parts' too. Takes effect on a
     /// device made while it is on (a GPU with ray queries).
     ray_traced_direct_light: bool = false,
+    /// What reflects the scene, water, glass and the materials that ask for
+    /// it, sends a ray where the view does not show what it mirrors. Takes
+    /// effect on a device made while it is on (a GPU with ray queries).
+    ray_traced_reflections: bool = false,
     /// Trace the world's indirect light in place of the probe volume and
     /// the sky's light. Takes effect on a device made while it is on, in
     /// frames DLSS Ray Reconstruction can denoise.
@@ -167,6 +171,7 @@ impl RendererSettingsDescriptor {
     pub fn ray_traced(&self) -> bool {
         self.ray_traced_shadows
             || self.ray_traced_direct_light
+            || self.ray_traced_reflections
             || self.ambient_occlusion == AmbientOcclusionMode::RayTraced
             || self.global_illumination != GlobalIllumination::Off
     }

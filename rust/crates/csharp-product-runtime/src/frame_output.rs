@@ -929,6 +929,7 @@ fn settings_statistics(
         ("screenReflections", readout.screen_reflections),
         ("rayTracedShadows", readout.ray_traced_shadows),
         ("rayTracedDirectLight", readout.ray_traced_direct_light),
+        ("rayTracedReflections", readout.ray_traced_reflections),
         ("globalIllumination", readout.global_illumination),
         ("anisotropicFiltering", readout.anisotropic_filtering),
         ("voxelVolumes", readout.voxel_volumes),

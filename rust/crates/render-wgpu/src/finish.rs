@@ -763,6 +763,7 @@ impl Finish {
                                 ray_shadows: false,
                                 ray_gi: false,
                                 ray_direct: false,
+                                ray_reflections: false,
                                 screen_reflections: false,
                                 reference: false,
                                 submerged: false,

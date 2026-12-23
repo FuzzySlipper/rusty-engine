@@ -692,7 +692,8 @@ impl Ocean {
             .with(Features::MOTION, target.motion)
             .with(Features::GUIDES, target.guides)
             .with(Features::RAY_SHADOWS, target.ray_shadows)
-            .with(Features::RAY_TRACE, target.ray_shadows);
+            .with(Features::RAY_TRACE, target.ray_shadows)
+            .with(Features::RAY_REFLECTION, target.ray_reflections);
         if !self.shaders.iter().any(|(key, _)| *key == features) {
             let module = standard(shaders.module(&gpu.device, Entry::OceanSurface, features));
             self.shaders.push((features, module));

@@ -37,7 +37,7 @@
 #import rusty::volume_material::volume_surface
 #ifdef SCREEN_REFLECTION
 #import rusty::view::projected
-#import rusty::scene_reflection::{reflection_viewport, reflection_pixel, viewport_of}
+#import rusty::scene_reflection::{reflection_viewport, reflection_pixel, reflection_face, viewport_of}
 #endif
 #ifdef SEEN_THROUGH
 #import rusty::volume_material::{face_seen, SEES_SHOWN, FACE_STOPS, FACE_BLENDED}
@@ -304,6 +304,7 @@ fn fs_world_opaque(in: VolumeFragment) -> VolumeOut {
         let shown = shown_surface(in, grid, hit, rays.right, rays.below);
 #ifdef SCREEN_REFLECTION
         reflection_pixel = vec3<f32>(in.clip.xy, shown.reflects);
+        reflection_face = normalize((model * vec4<f32>(volume_normal(hit), 0.0)).xyz);
 #endif
         color += shaded(shown) * f32(countOneBits(these));
 #ifdef GUIDES

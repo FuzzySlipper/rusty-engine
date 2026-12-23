@@ -876,14 +876,16 @@ pub struct NativeMaterialRequest {
     /// How copies of a billboard mesh drawn with it shade and sway as a
     /// sprite does; none (the default) for any other material.
     pub billboard: NativeMaterialBillboard,
-    /// Reflect what the view shows: the roughness (0 to 1) up to which an
-    /// opaque or masked surface mirrors the opaque scene by the renderer's
-    /// screen-space march (`RendererSettings` `ScreenReflections`), fully
-    /// below half of it and fading out toward it, so a roughness map limits
-    /// it to the glossy texels. 0 (the default) reflects the sky and probes
-    /// alone. A blended material is refused; water reflects through its own
-    /// stage. Off-screen scenery, what lies behind the camera or the far side
-    /// of things, blended parts and other reflecting surfaces do not reflect.
+    /// Reflect the scene: the roughness (0 to 1) up to which a surface
+    /// mirrors the opaque scene by the renderer's screen-space march
+    /// (`RendererSettings` `ScreenReflections`), fully below half of it and
+    /// fading out toward it, so a roughness map limits it to the glossy
+    /// texels. 0 (the default) reflects the sky and probes alone. A blended
+    /// material with it is glass: its alpha does not thin what it reflects.
+    /// Water reflects through its own stage. The march finds what the view
+    /// shows; with `RayTracedReflections` a ray finds the rest, off-screen,
+    /// behind the camera or on the far side of things. Blended parts do not
+    /// reflect.
     pub screen_reflection: f32,
     /// A leaf or needle surface; none (the default) for anything else.
     pub foliage: NativeMaterialFoliage,

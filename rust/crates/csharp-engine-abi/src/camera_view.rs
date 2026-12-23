@@ -669,7 +669,8 @@ pub struct NativeCloudRegionRemoval {
 /// metres up (0: one density everywhere); `albedo` is the colour it
 /// scatters; `anisotropy` (-1 to 1) scatters forward when positive, so
 /// it glows toward the sun; `distance` (above 0, in metres) is how far the
-/// fog grid reaches; `ambient` scales the ambient and sky light it scatters.
+/// fog grid reaches; `ambient` scales the ambient, sky and
+/// indirect light it scatters.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVolumetricFogRequest {

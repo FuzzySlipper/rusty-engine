@@ -14,10 +14,14 @@
 #import rusty::clouds::{cloud_light, cloud_noise}
 #import rusty::types::Surface
 #ifdef SCENE_COLOR
-#import rusty::scene_reflection::scene_reflection
+#import rusty::scene_reflection::{scene_reflection, scene_reflection_of}
 #endif
 #ifdef SCREEN_REFLECTION
-#import rusty::scene_reflection::screen_reflection
+#import rusty::scene_reflection::{reflection_viewport, reflection_pixel, reflection_face}
+#endif
+#ifdef RAY_REFLECTION
+#import rusty::ray::{ray_clear, ray_closest, ray_lamp_clear, ray_lift, RAY_FAR}
+#import rusty::ray_hit::{resolve_hit, SurfaceHit}
 #endif
 #import rusty::view::{frame, world_equivalent, lights, shadow_maps, shadow_sampler, shadow_views, clusters, sky_specular, sky_sampler, sky_irradiance, probes, probes_sampler}
 
@@ -757,6 +761,186 @@ const MIRRORS_ENVIRONMENT: f32 = 1.0;
 const MIRRORS_ENVIRONMENT: f32 = 0.0;
 #endif
 
+#ifdef RAY_REFLECTION
+// The most lamps a surface seen in a reflection sends a ray to: the strongest
+// there, by one ray each. The rest light it by the share of those that got
+// through.
+const REFLECTED_LAMPS: u32 = 4u;
+
+// What a lamp (a point or spot light) gives a surface at `position` that
+// nothing hides it from.
+fn lamp_irradiance(light: Light, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let to_light = light.position_range.xyz - position;
+    let distance = length(to_light);
+    let direction = to_light / max(distance, 1e-6);
+    var attenuation = distance_attenuation(distance, light.position_range.w, light.direction_decay.w);
+    if u32(light.color_kind.w) == 4u {
+        attenuation *= smoothstep(light.extra.x, light.extra.y, dot(-direction, normalize(light.direction_decay.xyz)));
+    }
+    return light.color_kind.rgb * attenuation * max(dot(normal, direction), 0.0);
+}
+
+// The light the surface a ray met sends back along it, toward `view`: its
+// own, and what the pass's lights, the probes and the sky give it. It may
+// stand anywhere, outside the view too, where the cascades and the clusters
+// say nothing: every light is looked at, and rays tell which reach it. Its
+// shine is of the sky and the probes alone.
+fn hit_radiance(hit: SurfaceHit, view: vec3<f32>) -> vec3<f32> {
+    let position = hit.position;
+    let normal = hit.normal;
+    let start = position + hit.geometric_normal * ray_lift(distance(position, frame.camera.xyz));
+    let along = reflect(-view, normal);
+    let probe = probe_light(position, normal, along, true);
+    var irradiance = vec3<f32>(0.0);
+    var environment = vec3<f32>(0.0);
+    var open = 1.0;
+    // The strongest lamps, and what the others give.
+    var rows = vec4<u32>(0u);
+    var strengths = vec4<f32>(0.0);
+    var others = vec3<f32>(0.0);
+    for (var index = frame.counts.y; index < frame.counts.y + frame.counts.x; index++) {
+        let light = lights[index];
+        let kind = u32(light.color_kind.w);
+        let color = light.color_kind.rgb;
+        if kind == 0u {
+            let layer = u32(light.extra.w);
+            var sky = 1.0;
+            if layer > 0u {
+                sky = sky_visibility(layer - 1u, position, normal);
+                open = min(open, sky);
+            }
+            irradiance += color * sky * probe.ambient;
+            environment += color * sky * probe.ambient;
+        } else if kind == 1u {
+            irradiance += mix(light.extra.rgb, color, 0.5 * normal.y + 0.5) * probe.outside;
+            environment += mix(light.extra.rgb, color, 0.5 * along.y + 0.5) * probe.outside;
+        } else if kind == 2u {
+            let direction = -normalize(light.direction_decay.xyz);
+            let facing = max(dot(normal, direction), 0.0);
+            if facing > 0.0 && (light.extra.w <= 0.0 || ray_clear(start, direction, RAY_FAR)) {
+                irradiance += color * facing * cloud_light(world_equivalent(position), direction);
+            }
+        } else {
+            let given = lamp_irradiance(light, position, normal);
+            var strength = given.x + given.y + given.z;
+            if light.extra.w <= 0.0 {
+                // It casts nothing, so nothing hides it.
+                irradiance += given;
+            } else if strength > 0.0 {
+                others += given;
+                // It takes the place of the first weaker one, that one of the next.
+                var row = index + 1u;
+                for (var slot = 0u; slot < REFLECTED_LAMPS; slot++) {
+                    if strength > strengths[slot] {
+                        let weaker = strengths[slot];
+                        let its = rows[slot];
+                        strengths[slot] = strength;
+                        rows[slot] = row;
+                        strength = weaker;
+                        row = its;
+                    }
+                }
+            }
+        }
+    }
+    var reached = 0.0;
+    var looked = 0.0;
+    for (var slot = 0u; slot < REFLECTED_LAMPS; slot++) {
+        if rows[slot] == 0u {
+            break;
+        }
+        let light = lights[rows[slot] - 1u];
+        let given = lamp_irradiance(light, position, normal);
+        others -= given;
+        looked += strengths[slot];
+        if ray_lamp_clear(start, light.position_range.xyz) {
+            irradiance += given;
+            reached += strengths[slot];
+        }
+    }
+    irradiance += max(others, vec3<f32>(0.0)) * (reached / max(looked, 1e-9));
+    irradiance += probe.diffuse * probe.coverage;
+    let material = hit.material;
+    let f0 = mix(vec3<f32>(0.04), material.base_color, material.metallic);
+    var shine = material.metallic * (environment + probe.reflected * probe.coverage);
+    let sky_intensity = frame.sky_light.x;
+    if sky_intensity > 0.0 {
+        let sky = sky_intensity * open * probe.outside;
+        irradiance += max(sky_irradiance_along(normal), vec3<f32>(0.0)) * sky;
+        shine = textureSampleLevel(sky_specular, sky_sampler, along, material.roughness * frame.sky_light.y).rgb * sky
+            + probe.reflected / PI * probe.coverage;
+    }
+    return hit.emission + material.base_color * (1.0 - material.metallic) * irradiance / PI
+        + shine * environment_brdf(f0, material.roughness, clamp(dot(normal, view), 0.0, 1.0));
+}
+
+// What a ray from the surface at `position` along `direction` meets: rgb the
+// light it sends back, a 1; all 0 where it meets nothing. `normal` is the
+// side of the surface it leaves by.
+fn traced_reflection(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
+    let origin = position + normal * ray_lift(distance(position, frame.camera.xyz));
+    let met = ray_closest(origin, direction, RAY_FAR);
+    if !met.hit {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(hit_radiance(resolve_hit(met, origin, direction), -direction), 1.0);
+}
+#endif
+
+#ifdef SCENE_COLOR
+// The scene a surface at `position` reflects along `direction`, leaving it by
+// its side `normal`: rgb its light, a the share of the reflection it stands
+// for, the environment taking the rest. First what the view shows of it
+// (`scene_reflection_of`), then, for as much as that is unsure of, what a ray
+// meets (RAY_REFLECTION, the view's traced reflections).
+fn scene_along(
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    direction: vec3<f32>,
+    viewport: vec4<f32>,
+    pixel: vec2<f32>,
+) -> vec4<f32> {
+    var found = vec4<f32>(0.0);
+    if frame.water.y > 0.0 {
+        found = scene_reflection_of(position, direction, viewport, pixel);
+    }
+#ifdef RAY_REFLECTION
+    if found.a < 1.0 {
+        let traced = traced_reflection(position, normal, direction);
+        let share = (1.0 - found.a) * traced.a;
+        let whole = found.a + share;
+        found = vec4<f32>((found.rgb * found.a + traced.rgb * share) / max(whole, 1e-4), whole);
+    }
+#endif
+    return found;
+}
+#endif
+
+#ifdef SCREEN_REFLECTION
+// How far above its face (the cosine to it) a normal map's reflected ray is
+// kept: one that went under it would meet the surface it leaves.
+const REFLECTION_ABOVE: f32 = 0.01;
+
+// How much of a surface's colour is not thinned by its alpha: its shine and
+// its reflection, and the share of what is behind it that they take
+// (`world.wgsl` `glass`).
+var<private> mirrored: vec4<f32>;
+
+// A reflecting material's reflection of the scene, from `position` along
+// `direction`, for a surface of `roughness`: in full below half the
+// material's roughness limit, fading out toward it, and none at or past it.
+fn screen_reflection(position: vec3<f32>, direction: vec3<f32>, roughness: f32) -> vec4<f32> {
+    let limit = reflection_pixel.z;
+    if roughness >= limit {
+        return vec4<f32>(0.0);
+    }
+    let under = max(REFLECTION_ABOVE - dot(direction, reflection_face), 0.0);
+    let kept = normalize(direction + reflection_face * under);
+    return scene_along(position, reflection_face, kept, reflection_viewport, reflection_pixel.xy)
+        * vec4<f32>(1.0, 1.0, 1.0, 1.0 - smoothstep(0.5 * limit, limit, roughness));
+}
+#endif
+
 // Diffuse plus GGX specular from every light row of the pass, before
 // emission. `occlusion` scales the ambient and hemisphere (indirect) light
 // only, as does an ambient light's sky layer. Metals tint specular and lose
@@ -893,6 +1077,10 @@ fn standard_radiance(
     // The scene's reflection where water's stage or the march found it.
     reflection = mix(reflection, scene_reflection.rgb * environment_brdf(f0, roughness, n_dot_v),
         scene_reflection.a);
+#endif
+#ifdef SCREEN_REFLECTION
+    let mirror = environment_brdf(f0, roughness, n_dot_v);
+    mirrored = vec4<f32>(specular + reflection, max(max(mirror.x, mirror.y), mirror.z));
 #endif
 #ifdef FOLIAGE
     irradiance += transmitted * transmission;

@@ -3329,6 +3329,8 @@ pub(crate) struct MaterialParams {
     /// The roughness up to which it reflects the scene (`SCREEN_REFLECTION`,
     /// `MaterialUniform.weather`); 0 for none.
     pub screen_reflection: f32,
+    /// Its own alpha, 1 for one that does not blend.
+    pub alpha: f32,
     /// A leaf surface (`FOLIAGE`).
     pub foliage: Option<render_model::MaterialFoliageDescriptor>,
     /// Sway in the scene's wind (`rusty::wind`).
@@ -3466,6 +3468,11 @@ impl MaterialParams {
             keep_dry: descriptor.keep_dry,
             sinks_under_snow: descriptor.sinks_under_snow,
             screen_reflection: descriptor.screen_reflection,
+            alpha: if blends(descriptor) {
+                descriptor.color[3] * descriptor.texture_tint[3]
+            } else {
+                1.0
+            },
             foliage: descriptor.foliage,
             wind: descriptor.wind,
             water: descriptor.water.clone(),
@@ -3736,6 +3743,7 @@ pub(crate) fn material_bind_group(
     floats[WEATHER] = if params.keep_dry { 1.0 } else { 0.0 };
     floats[WEATHER + 1] = if params.sinks_under_snow { 1.0 } else { 0.0 };
     floats[WEATHER + 2] = params.screen_reflection;
+    floats[WEATHER + 3] = params.alpha;
     if let Some(foliage) = &params.foliage {
         floats[FOLIAGE..FOLIAGE + 3].copy_from_slice(&foliage.transmission);
     }
@@ -3840,6 +3848,7 @@ pub(crate) fn builtin_materials(
                 keep_dry: false,
                 sinks_under_snow: false,
                 screen_reflection: 0.0,
+                alpha: 1.0,
                 foliage: None,
                 wind: None,
                 water: None,
@@ -3874,6 +3883,7 @@ pub(crate) fn builtin_materials(
                 keep_dry: false,
                 sinks_under_snow: false,
                 screen_reflection: 0.0,
+                alpha: 1.0,
                 foliage: None,
                 wind: None,
                 water: None,

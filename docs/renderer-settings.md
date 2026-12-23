@@ -19,7 +19,7 @@ same one the Engine's [video options](#video-options) panel draws. Each
   (`true`, `4x`, `none`, `0.75`);
 - its refusal;
 - whether a change needs a restart (only `RayTracedShadows`,
-  `RayTracedDirectLight` and `GlobalIllumination` do);
+  `RayTracedDirectLight`, `RayTracedReflections` and `GlobalIllumination` do);
 - its measured cost.
 
 `Choices` lists each choice setting's values and labels by option id.
@@ -311,14 +311,15 @@ shadows, their budget, the occlusion mode, and volumetric fog, clouds and
 screen reflections (off, off, low, high), over the player's other choices. A setting the device refuses is shown with the reason, from the
 same refusals the readout carries, and a refused toggle is disabled. A
 ray-traced choice (`rayTracedShadows`, `rayTracedDirectLight`,
-`globalIllumination`, `rayTraced` occlusion) refused `NoRayQueries` on a GPU that traces rays on Vulkan,
+`rayTracedReflections`, `globalIllumination`, `rayTraced` occlusion) refused `NoRayQueries` on a GPU that traces rays on Vulkan,
 whose device was made before a ray-traced setting was selected, is not
 refused but `pending`: "Takes effect when the game restarts.", shown as a
 note with the toggle still offered. The panel's route,
 `/__rusty/product/runtime/video-options`, answers `GET` with the catalogue
 (each option's `value` drawn, `requested`, `gameDefault`, `chosen`,
 `refused` and `pending`, whether a change needs a `restart` (only
-`rayTracedShadows`, `rayTracedDirectLight` and `globalIllumination` do) and its measured
+`rayTracedShadows`, `rayTracedDirectLight`, `rayTracedReflections` and
+`globalIllumination` do) and its measured
 `cost`, which the panel shows under the description) and `POST` with one change: `{"choose": {"id", "value"}}`,
 `{"forget": id}`, `{"forget": null}` for every choice, or
 `{"preset": id}`. A scene snapshot records the player's choices, and

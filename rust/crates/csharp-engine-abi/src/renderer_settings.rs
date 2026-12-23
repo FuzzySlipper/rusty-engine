@@ -168,6 +168,10 @@ pub struct NativeRendererSettingsRequest {
     /// opaque surfaces, each reached by rays in place of its shadow map, on
     /// a device made while it is on (a GPU with ray queries).
     pub ray_traced_direct_light: bool,
+    /// What reflects the scene (water, and a material's
+    /// `screen_reflection`) sends a ray where the view does not show what it
+    /// mirrors, on a device made while it is on (a GPU with ray queries).
+    pub ray_traced_reflections: bool,
 }
 
 /// Why the device draws a setting differently from the request.
@@ -221,6 +225,7 @@ pub struct NativeRendererSettingsReadout {
     pub ray_traced_shadows_refusal: NativeRendererSettingRefusal,
     pub global_illumination_refusal: NativeRendererSettingRefusal,
     pub ray_traced_direct_light_refusal: NativeRendererSettingRefusal,
+    pub ray_traced_reflections_refusal: NativeRendererSettingRefusal,
     /// Voxel volumes, which no setting asks for: `SoftwareAdapter` where walking
     /// their cells costs several times what a mesh does. Bodies drawn
     /// `VoxelBodyDrawing::Automatic` are all meshes there; one drawn `Volume`

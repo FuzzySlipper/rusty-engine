@@ -199,7 +199,8 @@ draws the same sea, foam included, also while a change is yet to begin.
 - **Light.** The sea takes the scene's directional and sky light with its
   shadows, and reflects the sky. With
   [screen reflections](renderer-settings.md) on, it reflects what stands on it
-  too.
+  too, and with [ray-traced ones](lighting.md#ray-traced-reflections) what the
+  view does not show.
 - **Foam** forms where waves crush the surface, drifts with the wind and
   fades over about twelve seconds. A held world holds it. After a jump in time
   the renderer runs the last twelve seconds again, so the foam is what it

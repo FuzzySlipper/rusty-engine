@@ -94,6 +94,7 @@ pub fn native_settings_readout(
         ray_traced_shadows_refusal: refusal(readout.ray_traced_shadows),
         global_illumination_refusal: refusal(readout.global_illumination),
         ray_traced_direct_light_refusal: refusal(readout.ray_traced_direct_light),
+        ray_traced_reflections_refusal: refusal(readout.ray_traced_reflections),
         voxel_volumes_refusal: refusal(readout.voxel_volumes),
         voxel_volume_shaders_refusal: refusal(readout.voxel_volume_shaders),
     }
@@ -266,6 +267,7 @@ fn device_refusal(readout: &RendererSettingsReadout, id: &str) -> Option<Setting
         "rayTracedShadows" => readout.ray_traced_shadows,
         "globalIllumination" => readout.global_illumination,
         "rayTracedDirectLight" => readout.ray_traced_direct_light,
+        "rayTracedReflections" => readout.ray_traced_reflections,
         _ => None,
     }
 }
@@ -506,6 +508,7 @@ mod tests {
             screen_reflections: None,
             ray_traced_shadows: None,
             ray_traced_direct_light: None,
+            ray_traced_reflections: None,
             global_illumination: None,
             anisotropic_filtering: None,
             voxel_volumes: None,
@@ -588,6 +591,7 @@ mod tests {
                 screen_reflections: None,
                 ray_traced_shadows: None,
                 ray_traced_direct_light: None,
+                ray_traced_reflections: None,
                 global_illumination: None,
                 anisotropic_filtering: None,
                 voxel_volumes: None,
@@ -661,6 +665,7 @@ mod tests {
             screen_reflections: None,
             ray_traced_shadows: Some(SettingRefusal::NoRayQueries),
             ray_traced_direct_light: Some(SettingRefusal::NoRayQueries),
+            ray_traced_reflections: Some(SettingRefusal::NoRayQueries),
             global_illumination: Some(SettingRefusal::NoRayQueries),
             anisotropic_filtering: None,
             voxel_volumes: None,
