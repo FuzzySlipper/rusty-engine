@@ -23,6 +23,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `forest` | thousands of trees, their cards and shadows, long views | [csharp-forest](../fixtures/csharp-forest/README.md) |
 | `corridor` | voxel bodies breaking and falling, as meshes or volumes | [csharp-voxel-bodies](../fixtures/csharp-voxel-bodies/README.md) |
 | `city` | 47,000 parts in few materials, 1,200 lamps by day and lit, a sun that turns, things that move without a shadow | [csharp-city](../fixtures/csharp-city/README.md) |
+| `townsfolk` | splat characters: many at once, on a pixel grid, lit, close up and far, coming and going | [csharp-townsfolk](../fixtures/csharp-townsfolk/README.md) |
 | `lighting` | lamps, shadows, indirect light, sky, clouds, fog, water, weather | [csharp-lighting-sky](../fixtures/csharp-lighting-sky/README.md) |
 | `heightfield` | terrain streaming in under a flight, layers, snow, decals, the backdrop | [csharp-heightfield](../fixtures/csharp-heightfield/README.md) |
 | `river` | simulated water rising and falling | [csharp-water-field](../fixtures/csharp-water-field/README.md) |
@@ -90,5 +91,5 @@ These still need a game:
 
 | To see | Game |
 | --- | --- |
-| A town of splat characters: crowds, their paging, arriving again and again | Rusty Dagger |
+| Splat characters by the dozen, each its own asset, opened and let go as they are met | Rusty Dagger |
 | A game's own mix: its update, its UI and its sounds beside the frame | both |

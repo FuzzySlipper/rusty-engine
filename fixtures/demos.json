@@ -350,6 +350,137 @@
       ]
     },
     {
+      "name": "townsfolk",
+      "shows": "a market full of people drawn as Gaussian splats, by day, by lamplight and close up",
+      "project": "fixtures/csharp-townsfolk/CsharpTownsfolk.csproj",
+      "plays": [
+        {
+          "name": "six",
+          "setup": [
+            "folk.view row"
+          ],
+          "settle": 2,
+          "cues": [
+            {
+              "at": 14,
+              "say": [
+                "folk.grid 0"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "blocks",
+              "at": 14
+            },
+            {
+              "name": "smooth",
+              "at": 26
+            }
+          ]
+        },
+        {
+          "name": "market",
+          "setup": [
+            "folk.view market"
+          ],
+          "settle": 2,
+          "cues": [
+            {
+              "at": 6,
+              "say": [
+                "folk.view far"
+              ]
+            },
+            {
+              "at": 10,
+              "say": [
+                "folk.view row"
+              ]
+            },
+            {
+              "at": 14,
+              "say": [
+                "folk.night true",
+                "folk.view market"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "among",
+              "at": 6
+            },
+            {
+              "name": "above",
+              "at": 10
+            },
+            {
+              "name": "close",
+              "at": 14
+            },
+            {
+              "name": "lamplight",
+              "at": 18
+            }
+          ]
+        },
+        {
+          "name": "crowd",
+          "setup": [
+            "folk.count 200",
+            "folk.view market"
+          ],
+          "settle": 2,
+          "cues": [
+            {
+              "at": 6,
+              "say": [
+                "folk.view far"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "among",
+              "at": 6
+            },
+            {
+              "name": "above",
+              "at": 10
+            }
+          ]
+        },
+        {
+          "name": "walk",
+          "setup": [
+            "folk.count 200",
+            "folk.walk"
+          ],
+          "frameMs": 200,
+          "settle": 2,
+          "moments": [
+            {
+              "name": "street",
+              "at": 10
+            },
+            {
+              "name": "market",
+              "at": 28
+            },
+            {
+              "name": "away",
+              "at": 60
+            },
+            {
+              "name": "lane",
+              "at": 90
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "lighting",
       "shows": "a lit room, a cave, sky, clouds, fog, water and a corridor of 50 lamps",
       "project": "fixtures/csharp-lighting-sky/CsharpLightingSky.csproj",
