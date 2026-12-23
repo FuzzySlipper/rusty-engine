@@ -8,7 +8,7 @@
 // maps a world cell (one chunk's box) to its brick, or 0 for no field. A
 // point in a cell without a field reads as open space.
 
-#import rusty::depth_texels::{region_depth, region_position, reconstruct_normal}
+#import rusty::depth_texels::{depth_beside, region_depth, region_position, reconstruct_normal}
 
 struct FieldParams {
     // View space from NDC, and world from view.
@@ -41,6 +41,11 @@ const WORKGROUP: u32 = 16u;
 
 fn view_position(texel: vec2<f32>, depth: f32) -> vec3<f32> {
     return region_position(params.region, params.inv_projection, texel, depth);
+}
+
+// Where the surface at `texel`, beside the one shaded, is seen.
+fn beside(position: vec2<f32>, texel: vec2<i32>, depth: f32) -> vec3<f32> {
+    return view_position(position, depth_beside(params.region, texel, depth));
 }
 
 fn load_depth(texel: vec2<i32>) -> f32 {
@@ -113,10 +118,10 @@ fn cs_field_occlusion(@builtin(global_invocation_id) global: vec3<u32>) {
     let centre = view_position(position, depth);
     let normal_view = reconstruct_normal(
         centre,
-        view_position(position - vec2<f32>(1.0, 0.0), load_depth(texel - vec2<i32>(1, 0))),
-        view_position(position + vec2<f32>(1.0, 0.0), load_depth(texel + vec2<i32>(1, 0))),
-        view_position(position - vec2<f32>(0.0, 1.0), load_depth(texel - vec2<i32>(0, 1))),
-        view_position(position + vec2<f32>(0.0, 1.0), load_depth(texel + vec2<i32>(0, 1))),
+        beside(position - vec2<f32>(1.0, 0.0), texel - vec2<i32>(1, 0), load_depth(texel - vec2<i32>(1, 0))),
+        beside(position + vec2<f32>(1.0, 0.0), texel + vec2<i32>(1, 0), load_depth(texel + vec2<i32>(1, 0))),
+        beside(position - vec2<f32>(0.0, 1.0), texel - vec2<i32>(0, 1), load_depth(texel - vec2<i32>(0, 1))),
+        beside(position + vec2<f32>(0.0, 1.0), texel + vec2<i32>(0, 1), load_depth(texel + vec2<i32>(0, 1))),
     );
     let world = (params.inv_view * vec4<f32>(centre, 1.0)).xyz;
     let normal = normalize((params.inv_view * vec4<f32>(normal_view, 0.0)).xyz);

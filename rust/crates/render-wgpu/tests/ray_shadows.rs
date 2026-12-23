@@ -207,6 +207,7 @@ fn rays_trace_the_suns_shadows_through_masked_texels_in_place_of_its_cascades() 
     masks_sample_as_their_materials_do(&gpu, none);
     blended_parts_trace_their_own_shadow(&gpu);
     a_view_of_part_of_its_target_finds_its_surfaces(&gpu);
+    a_sunlit_floor_is_lit_to_the_pictures_edges(&gpu);
     a_temporal_stage_gathers_a_penumbra(&gpu);
     refused_without_ray_queries();
 }
@@ -384,6 +385,38 @@ fn a_view_of_part_of_its_target_finds_its_surfaces(gpu: &Gpu) {
         shadow > 200 && apart * 8 < shadow,
         "{apart} pixels differ of {shadow} in shadow"
     );
+}
+
+/// A sunlit floor seen at a shallow angle is as light in the picture's outer
+/// rows and columns as beside them: the mask finds the surface's normal there
+/// from the one neighbour the view holds.
+fn a_sunlit_floor_is_lit_to_the_pictures_edges(gpu: &Gpu) {
+    let mut harness = Harness::on(gpu.clone(), options(true));
+    scene(&mut harness, None);
+    harness.apply(vec![RenderDiff::Destroy {
+        handle: RenderHandle::new(BOX),
+    }]);
+    for (height, pitch) in [(0.3, -34.0), (1.0, -34.0), (4.0, -50.0)] {
+        // Turned both ways, for the floor to lean along the rows too.
+        for yaw in [-20.0, 0.0, 35.0] {
+            let view = camera([0.0, height, 0.0], yaw, pitch);
+            harness.render(&view);
+            let rgba = harness.render(&view).1;
+            let level = |x: u32, y: u32| u32::from(pixel(&rgba, WIDTH, x, y)[1]);
+            let lit = level(WIDTH / 2, HEIGHT / 2);
+            assert!(lit > 100, "the floor is sunlit: {lit}");
+            let columns = (0..HEIGHT).flat_map(|y| [(0, y), (WIDTH - 1, y)]);
+            let rows = (0..WIDTH).flat_map(|x| [(x, 0), (x, HEIGHT - 1)]);
+            let dark = columns
+                .chain(rows)
+                .filter(|&(x, y)| level(x, y) + 8 < lit)
+                .count();
+            assert_eq!(
+                dark, 0,
+                "dark pixels along the edges of the view from {height} m at {yaw} degrees"
+            );
+        }
+    }
 }
 
 /// Under a temporal stage each ray leans within the sun's disc, so a wide

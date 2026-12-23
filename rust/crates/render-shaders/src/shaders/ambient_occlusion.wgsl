@@ -11,7 +11,7 @@
 // along each axis (`BLUR_AXIS`).
 
 #import rusty::types::PI
-#import rusty::depth_texels::{region_texel, region_depth, region_position, reconstruct_normal}
+#import rusty::depth_texels::{depth_beside, region_texel, region_depth, region_position, reconstruct_normal}
 
 struct AoParams {
     // View space from NDC (depth 0..1), and back.
@@ -51,6 +51,11 @@ fn load_depth(texel: vec2<i32>) -> f32 {
 
 fn view_position(texel: vec2<f32>, depth: f32) -> vec3<f32> {
     return region_position(params.region, params.inv_projection, texel, depth);
+}
+
+// Where the surface at `texel`, beside the one shaded, is seen.
+fn beside(position: vec2<f32>, texel: vec2<i32>, depth: f32) -> vec3<f32> {
+    return view_position(position, depth_beside(params.region, texel, depth));
 }
 
 // View-space depth (negative z) at `depth`, without the x and y terms a
@@ -143,10 +148,10 @@ fn cs_occlusion(
     let centre = view_position(position, depth);
     let normal = reconstruct_normal(
         centre,
-        view_position(position - vec2<f32>(1.0, 0.0), tile_depth(texel - vec2<i32>(1, 0), origin)),
-        view_position(position + vec2<f32>(1.0, 0.0), tile_depth(texel + vec2<i32>(1, 0), origin)),
-        view_position(position - vec2<f32>(0.0, 1.0), tile_depth(texel - vec2<i32>(0, 1), origin)),
-        view_position(position + vec2<f32>(0.0, 1.0), tile_depth(texel + vec2<i32>(0, 1), origin)),
+        beside(position - vec2<f32>(1.0, 0.0), texel - vec2<i32>(1, 0), tile_depth(texel - vec2<i32>(1, 0), origin)),
+        beside(position + vec2<f32>(1.0, 0.0), texel + vec2<i32>(1, 0), tile_depth(texel + vec2<i32>(1, 0), origin)),
+        beside(position - vec2<f32>(0.0, 1.0), texel - vec2<i32>(0, 1), tile_depth(texel - vec2<i32>(0, 1), origin)),
+        beside(position + vec2<f32>(0.0, 1.0), texel + vec2<i32>(0, 1), tile_depth(texel + vec2<i32>(0, 1), origin)),
     );
     let radius = disc_radius(centre.z);
     let phase = spiral_phase(position);
@@ -179,10 +184,10 @@ fn fs_occlusion(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     let centre = view_position(position, depth);
     let normal = reconstruct_normal(
         centre,
-        view_position(position - vec2<f32>(1.0, 0.0), load_depth(texel - vec2<i32>(1, 0))),
-        view_position(position + vec2<f32>(1.0, 0.0), load_depth(texel + vec2<i32>(1, 0))),
-        view_position(position - vec2<f32>(0.0, 1.0), load_depth(texel - vec2<i32>(0, 1))),
-        view_position(position + vec2<f32>(0.0, 1.0), load_depth(texel + vec2<i32>(0, 1))),
+        beside(position - vec2<f32>(1.0, 0.0), texel - vec2<i32>(1, 0), load_depth(texel - vec2<i32>(1, 0))),
+        beside(position + vec2<f32>(1.0, 0.0), texel + vec2<i32>(1, 0), load_depth(texel + vec2<i32>(1, 0))),
+        beside(position - vec2<f32>(0.0, 1.0), texel - vec2<i32>(0, 1), load_depth(texel - vec2<i32>(0, 1))),
+        beside(position + vec2<f32>(0.0, 1.0), texel + vec2<i32>(0, 1), load_depth(texel + vec2<i32>(0, 1))),
     );
     let radius = disc_radius(centre.z);
     let phase = spiral_phase(position);

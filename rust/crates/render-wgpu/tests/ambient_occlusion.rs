@@ -171,6 +171,45 @@ fn both_paths_darken_the_corners_and_agree_with_each_other() {
     assert_screenshot("ambient-occlusion", &compute);
 }
 
+/// Open ground takes no more occlusion in the picture's outer rows and
+/// columns than beside them, on either path: the neighbour a texel lacks
+/// there says nothing of its surface's normal.
+#[test]
+fn open_ground_is_as_light_at_the_pictures_edges() {
+    let mut harness = Harness::new(options(AmbientOcclusionPath::Off, 1.0));
+    harness.apply(vec![
+        RenderDiff::DefineMaterial {
+            material: material(MATERIAL, [0.45, 0.42, 0.4, 1.0], None),
+        },
+        static_mesh(
+            FLOOR,
+            box_mesh([-60.0, -0.2, -60.0], [60.0, 0.0, 60.0], |_| 0),
+            MATERIAL,
+        ),
+        instance(10, None, FLOOR, transform([0.0; 3], 0.0, [1.0; 3])),
+    ]);
+    for (height, pitch) in [(0.2, -34.0), (4.0, -50.0)] {
+        let view = camera([0.0, height, 0.0], 25.0, pitch);
+        harness
+            .renderer
+            .set_options(options(AmbientOcclusionPath::Off, 1.0));
+        let open = harness.render(&view).1;
+        for path in [AmbientOcclusionPath::Compute, AmbientOcclusionPath::Raster] {
+            harness.renderer.set_options(options(path, 1.0));
+            let shaded = harness.render(&view).1;
+            let most = open
+                .iter()
+                .zip(&shaded)
+                .map(|(open, shaded)| open.abs_diff(*shaded))
+                .max();
+            assert!(
+                most <= Some(1),
+                "{path:?}: open ground {height} m below darkens by up to {most:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn strength_scales_the_occlusion_and_zero_is_off() {
     let mut harness = corner_scene();

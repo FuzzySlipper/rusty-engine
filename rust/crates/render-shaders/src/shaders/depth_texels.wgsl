@@ -14,6 +14,13 @@ fn region_depth(depth_map: texture_depth_2d, region: vec4<u32>, texel: vec2<i32>
     return textureLoad(depth_map, region_texel(region, texel), 0);
 }
 
+// `depth`, read for the texel beside another, or the far plane's where the
+// region ends before it: `region_depth` gives the texel's own depth there, and
+// a neighbour as deep as it stands for a surface facing the camera.
+fn depth_beside(region: vec4<u32>, texel: vec2<i32>, depth: f32) -> f32 {
+    return select(depth, 1.0, any(region_texel(region, texel) != texel));
+}
+
 // View-space position of a texel centre of the region at `depth`.
 fn region_position(region: vec4<u32>, inv_projection: mat4x4<f32>, texel: vec2<f32>, depth: f32) -> vec3<f32> {
     let uv = (texel + 0.5 - vec2<f32>(region.xy)) / vec2<f32>(region.zw);
