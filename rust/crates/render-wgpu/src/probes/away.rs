@@ -25,7 +25,9 @@ use crate::Instant;
 use super::bake::{ms, Block, BrickBaked, Field, Fill, Settled};
 use super::cells::{Cells, Head};
 use super::trace::{MeshTree, MeshTrees, Placed, Scene, Sky, Solid};
-use super::{cells_in, Batch, BrickResult, Bricks, Form, Grid, MeshRange, MeshSource, Run, Source};
+use super::{
+    cells_in, Batch, BatchEnd, BrickResult, Bricks, Form, Grid, MeshRange, MeshSource, Run, Source,
+};
 
 /// How long a frame hands a batch's meshes over for; the next frame goes on.
 const HAND_OVER: Duration = Duration::from_millis(2);
@@ -56,9 +58,6 @@ const TILES_TOGETHER: usize = 32;
 /// Probes a message of them carries: a few hundred kilobytes, so that the
 /// hand-over can stop between two. A test's small volume crosses in several.
 const PIECE: usize = if cfg!(test) { 100 } else { 8192 };
-// What a message from it starts with, after its batch's number.
-const BAKED: u32 = 0;
-const DONE: u32 = 1;
 
 /// The renderer's side: the worker, and the batch it was last given.
 pub(super) struct Away {
@@ -274,16 +273,15 @@ impl Away {
     }
 
     fn result(&mut self, read: &mut Read) -> BrickResult {
-        match read.u32() {
-            BAKED => BrickResult::Baked(read.settled(&self.bricks)),
-            _ => {
-                // The renderer follows every brick it took.
-                self.held = true;
-                BrickResult::Done {
-                    ms: self.collect_ms + f64::from(read.f32()),
-                    triangles: read.u32(),
-                }
-            }
+        // The renderer follows every brick it takes.
+        self.held = read.flag();
+        let end = self.held.then(|| BatchEnd {
+            ms: self.collect_ms + f64::from(read.f32()),
+            triangles: read.u32(),
+        });
+        BrickResult {
+            settled: read.settled(&self.bricks),
+            end,
         }
     }
 }
@@ -399,8 +397,8 @@ impl Baker {
         });
     }
 
-    /// The batch's next bricks, or its end, as the message that says so;
-    /// `None` when there is nothing to do.
+    /// The batch's next bricks as the message that carries them, with its end
+    /// before the last; `None` when there is nothing to do.
     pub fn step(&mut self) -> Option<Vec<u32>> {
         let Running {
             number,
@@ -408,15 +406,15 @@ impl Baker {
             scene,
             started,
         } = self.batch.as_mut()?;
+        let settled = run.next(scene)?;
         let mut words = Words(vec![*number]);
-        if let Some(settled) = run.next(scene) {
-            words.0.push(BAKED);
-            words.settled(&settled);
-        } else {
+        words.flags(&[run.over()]);
+        if run.over() {
             let triangles = scene.triangles() as u32;
-            words.u32s(&[DONE, (ms(*started) as f32).to_bits(), triangles]);
+            words.u32s(&[(ms(*started) as f32).to_bits(), triangles]);
             self.held = self.batch.take().map(|running| running.run.field);
         }
+        words.settled(&settled);
         Some(words.0)
     }
 }
@@ -836,20 +834,16 @@ mod tests {
         let mut field = Field::clone(&batch.snapshot);
         let mut bricks = Vec::new();
         let mut ended = None;
-        for result in results {
+        for BrickResult { settled, end } in results {
             assert!(ended.is_none());
-            match result {
-                BrickResult::Baked(settled) => {
-                    field.follow(&batch.bricks, &settled);
-                    for Block { range, texels } in &settled.blocks {
-                        // Not their values: the field may hold later ones,
-                        // of a brick beside these.
-                        assert_eq!(texels.len(), cells_in(*range).len() * 16);
-                    }
-                    bricks.extend(settled.bricks.iter().map(|(brick, _)| *brick));
-                }
-                BrickResult::Done { triangles, .. } => ended = Some(triangles),
+            field.follow(&batch.bricks, &settled);
+            for Block { range, texels } in &settled.blocks {
+                // Not their values: the field may hold later ones, of a brick
+                // beside these.
+                assert_eq!(texels.len(), cells_in(*range).len() * 16);
             }
+            bricks.extend(settled.bricks.iter().map(|(brick, _)| *brick));
+            ended = end.map(|end| end.triangles);
         }
         let mut words = Words::default();
         words.floats(bytemuck::cast_slice(field.sh.as_flattened()));
@@ -882,7 +876,7 @@ mod tests {
         std::iter::from_fn(move || {
             (!ended).then(|| {
                 let result = next(away);
-                ended = matches!(result, BrickResult::Done { .. });
+                ended = result.end.is_some();
                 result
             })
         })
@@ -1178,7 +1172,7 @@ mod tests {
             ..lit.clone()
         };
         renderer.start(relit.clone());
-        assert!(matches!(next(&mut renderer), BrickResult::Baked(_)));
+        assert!(next(&mut renderer).end.is_none());
         assert_eq!(worker.pieces(), pieces);
         assert_eq!(away(&mut renderer, relit.clone()), on_threads(relit));
         assert_eq!(worker.pieces(), 2 * pieces);

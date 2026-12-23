@@ -13,16 +13,21 @@ use support::*;
 /// What the workers sent back so far.
 static ANSWERS: AtomicUsize = AtomicUsize::new(0);
 
+/// One answer a frame, so frames stop between any two of a batch.
 #[derive(Default)]
-struct Worker(Baker);
+struct Worker {
+    baker: Baker,
+    answered: bool,
+}
 
 impl BakeWorker for Worker {
     fn send(&mut self, message: &[u32]) {
-        self.0.tell(message);
+        self.baker.tell(message);
     }
 
     fn take(&mut self) -> Option<Vec<u32>> {
-        let answer = self.0.step();
+        self.answered = !self.answered;
+        let answer = self.answered.then(|| self.baker.step()).flatten();
         ANSWERS.fetch_add(usize::from(answer.is_some()), Ordering::Relaxed);
         answer
     }
@@ -56,9 +61,8 @@ fn baked_now(harness: &mut Harness) {
         .expect("a volume is requested");
 }
 
-/// Open ground with a lamp over it, baked in the worker; the lamp goes,
-/// baked now; then a crate comes, baked by `last`.
-fn after_the_lamp(last: fn(&mut Harness)) -> Vec<u8> {
+/// Open ground with a lamp over it, whose volume bakes in the worker.
+fn under_the_lamp() -> Harness {
     bake_indirect_light_in(|| Box::<Worker>::default());
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
@@ -110,6 +114,13 @@ fn after_the_lamp(last: fn(&mut Harness)) -> Vec<u8> {
             }),
         }),
     ]);
+    harness
+}
+
+/// The lamp's ground, baked in the worker; the lamp goes, baked now; then a
+/// crate comes, baked by `last`.
+fn after_the_lamp(last: fn(&mut Harness)) -> Vec<u8> {
+    let mut harness = under_the_lamp();
     baked_by_frames(&mut harness);
 
     harness.apply(vec![RenderDiff::Destroy {
@@ -140,4 +151,34 @@ fn a_worker_starts_from_the_light_a_bake_asked_for_now_left() {
         .map(|(a, b)| a.abs_diff(*b))
         .max();
     assert_eq!(most, Some(0), "the most a channel differs");
+}
+
+/// The frames took the batch's last bricks and drew no further when the
+/// volume is asked for now: it is there, and the batch is the last one.
+#[test]
+fn a_bake_asked_for_now_finishes_one_whose_bricks_all_came() {
+    let mut fresh = under_the_lamp();
+    baked_now(&mut fresh);
+    let whole = fresh.renderer.indirect_light_readout();
+    let mut harness = under_the_lamp();
+    let started = std::time::Instant::now();
+    loop {
+        harness.render(&view());
+        let readout = harness.renderer.indirect_light_readout();
+        if readout.probes > 0 && readout.bricks_pending == 0 {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 60, "the bricks come");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let readout = harness
+        .renderer
+        .bake_indirect_light_now()
+        .expect("a volume is requested");
+    assert!(!readout.pending, "{readout:?}");
+    assert_eq!(
+        (readout.bakes, readout.last_batch_bricks, readout.triangles),
+        (whole.bakes, whole.last_batch_bricks, whole.triangles)
+    );
+    assert!(harness.render(&view()).1 == fresh.render(&view()).1);
 }

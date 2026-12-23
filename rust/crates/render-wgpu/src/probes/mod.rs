@@ -102,8 +102,8 @@ const LEAF: usize = 4;
 /// Light rows are 16 floats (`frame.rs`).
 const LIGHT_ROW: usize = 16;
 /// Bricks a batch sends at a time: few enough that a frame takes them in its
-/// share.
-const TOGETHER: usize = 8;
+/// share. A test's small volume comes in several.
+const TOGETHER: usize = if cfg!(test) { 3 } else { 8 };
 /// Probes baked at a time: a full brick's at the finest spacing. Each keeps
 /// the records of its rays until its brick is done.
 const PROBES_TOGETHER: u32 = 32 * 32 * 32;
@@ -820,14 +820,18 @@ impl Batch {
     }
 }
 
-/// What a batch sends back, a few bricks at a time.
-enum BrickResult {
-    Baked(Settled),
-    Done {
-        ms: f64,
-        /// Triangles of the parts the batch traced.
-        triangles: u32,
-    },
+/// What a batch sends back, a few bricks at a time. The last of them carry
+/// its end: a batch whose bricks have all come is over, wherever a frame
+/// stopped taking them.
+struct BrickResult {
+    settled: Settled,
+    end: Option<BatchEnd>,
+}
+
+struct BatchEnd {
+    ms: f64,
+    /// Triangles of the parts the batch traced.
+    triangles: u32,
 }
 
 /// How many of the bricks of these `ranges` bake next: the first, and those
@@ -891,6 +895,11 @@ impl Run {
         let some = self.baked.drain(..self.baked.len().min(TOGETHER)).collect();
         Some(self.field.settle(&batch.bricks, some, batch.compact))
     }
+
+    /// Whether `next` gave the batch's last bricks.
+    fn over(&self) -> bool {
+        self.baked.is_empty() && self.done == self.batch.bake.len()
+    }
 }
 
 /// Run a batch: build the trees of the meshes `trees` does not have, then
@@ -906,15 +915,21 @@ fn run_batch(mut batch: Batch, solids: &Mutex<Solids>, emit: &mut dyn FnMut(Bric
         solids.scene(&run.batch.sources, volumes)
     };
     while let Some(settled) = run.next(&scene) {
-        if !emit(BrickResult::Baked(settled)) {
+        if run.over() {
+            let end = Some(BatchEnd {
+                ms: run.batch.collect_ms + ms(started),
+                triangles: scene.triangles() as u32,
+            });
+            // The parts are the render thread's alone again when it hears of
+            // it.
+            drop(run);
+            emit(BrickResult { settled, end });
+            return;
+        }
+        if !emit(BrickResult { settled, end: None }) {
             return;
         }
     }
-    let ms = run.batch.collect_ms + ms(started);
-    let triangles = scene.triangles() as u32;
-    // The parts are the render thread's alone again when it hears of it.
-    drop(run);
-    emit(BrickResult::Done { ms, triangles });
 }
 
 /// The meshes' trees and the volumes' cells, which the batches' threads keep
@@ -1323,41 +1338,36 @@ impl ProbeVolume {
         }
     }
 
-    fn absorb(&mut self, gpu: &Gpu, result: BrickResult) {
+    fn absorb(&mut self, gpu: &Gpu, BrickResult { settled, end }: BrickResult) {
         let Some(volume) = self.volume.as_mut() else {
             return;
         };
-        match result {
-            BrickResult::Baked(settled) => {
-                Arc::make_mut(&mut volume.field).follow(&volume.bricks, &settled);
-                for (brick, baked) in &settled.bricks {
-                    let state = &mut volume.states[*brick];
-                    state.baked = true;
-                    state.in_flight = false;
-                    state.ms = baked.ms;
-                    self.readout.brick_ms = baked.ms;
-                    self.readout.brick_ms_max = self.readout.brick_ms_max.max(baked.ms);
-                    self.batch_bricks += 1;
-                }
-                for block in &settled.blocks {
-                    self.upload(gpu, block);
-                }
-            }
-            BrickResult::Done { ms, triangles } => {
-                self.job = None;
-                let volume = self.volume.as_mut().expect("checked above");
-                volume.complete = volume.states.iter().all(|state| state.baked);
-                self.readout.bake_ms = ms;
-                self.readout.bakes += 1;
-                self.readout.last_batch_bricks = self.batch_bricks;
-                self.readout.invalid = volume
-                    .field
-                    .raw_valid
-                    .iter()
-                    .filter(|valid| !**valid)
-                    .count() as u32;
-                self.readout.triangles = triangles;
-            }
+        Arc::make_mut(&mut volume.field).follow(&volume.bricks, &settled);
+        for (brick, baked) in &settled.bricks {
+            let state = &mut volume.states[*brick];
+            state.baked = true;
+            state.in_flight = false;
+            state.ms = baked.ms;
+            self.readout.brick_ms = baked.ms;
+            self.readout.brick_ms_max = self.readout.brick_ms_max.max(baked.ms);
+            self.batch_bricks += 1;
+        }
+        if let Some(BatchEnd { ms, triangles }) = end {
+            self.job = None;
+            volume.complete = volume.states.iter().all(|state| state.baked);
+            self.readout.bake_ms = ms;
+            self.readout.bakes += 1;
+            self.readout.last_batch_bricks = self.batch_bricks;
+            self.readout.invalid = volume
+                .field
+                .raw_valid
+                .iter()
+                .filter(|valid| !**valid)
+                .count() as u32;
+            self.readout.triangles = triangles;
+        }
+        for block in &settled.blocks {
+            self.upload(gpu, block);
         }
     }
 
