@@ -451,7 +451,8 @@ impl VoxelBodyDrawings {
 
     /// Change how the bodies left to it are drawn, as far as there is time: once
     /// a frame, after the frame's edits and moves. Those that gain most come
-    /// first, a body half done before them.
+    /// first, a body half done before them. A volume that no longer shows its
+    /// body as it is gives way in this call, time or not.
     pub fn choose<'m>(
         &mut self,
         bodies: &VoxelBodies,
@@ -496,8 +497,10 @@ impl VoxelBodyDrawings {
                 }
                 continue;
             }
-            let gain = if only_meshes || shown.building {
+            let gain = if shown.beyond_volumes {
                 f64::INFINITY
+            } else if only_meshes || shown.building {
+                f64::MAX
             } else if shown.rested >= RESTED_CALLS {
                 let eye = match shown.look.layer {
                     RenderLayer::Backdrop => conditions.backdrop,
@@ -533,8 +536,10 @@ impl VoxelBodyDrawings {
         }
         resting.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut unready = resting.len();
-        for (_, id) in resting {
-            if !std::mem::take(&mut first) && !(conditions.more)(Duration::ZERO) {
+        for (gain, id) in resting {
+            let at_once = gain == f64::INFINITY;
+            let free = std::mem::take(&mut first) || at_once;
+            if !free && !(conditions.more)(Duration::ZERO) {
                 break;
             }
             let node = self.volumes.handle(id).expect("a volume's node");
@@ -545,7 +550,7 @@ impl VoxelBodyDrawings {
                 let place = in_place_of(node);
                 ops.push(self.meshes.show(id, body, &shown.look, place, true));
             }
-            let more = &mut || (conditions.more)(Duration::ZERO);
+            let more = &mut || at_once || (conditions.more)(Duration::ZERO);
             shown.ready = (self.meshes).build(id, body, &material, ops, meshed, more)?;
             if !shown.ready {
                 break;

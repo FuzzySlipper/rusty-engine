@@ -623,7 +623,7 @@ fn a_body_changes_to_meshes_where_it_has_moved_to() {
     let id = scene.show(pillar([24, 24, 24], 5.0, false));
     scene.awake.insert(id);
     scene.settle();
-    scene.materials.insert("stone".to_owned(), shaded("stone"));
+    scene.volumes = false;
     scene.time = 2;
     let mut calls = 0;
     while !scene.meshed(id) {
@@ -634,6 +634,41 @@ fn a_body_changes_to_meshes_where_it_has_moved_to() {
         assert_eq!(scene.retained.picture(), scene.afresh(), "call {calls}");
     }
     assert!(calls > 10);
+}
+
+/// A volume shows the shader of a product nowhere, so there is no frame to wait
+/// for time in, however little there is and whatever else is being made.
+#[test]
+fn what_comes_to_need_meshes_has_them_in_that_call() {
+    let mut scene = Scene::new();
+    scene.materials.insert("glass".to_owned(), shaded("glass"));
+    scene.time = 1;
+    let half_done = scene.show(pillar([32, 32, 32], 2.0, false));
+    scene.settle_for(LONG / 2 + 5);
+    let [scorched, other] = [5.0, 6.0].map(|away| scene.show(pillar([24, 24, 24], away, false)));
+    scene.awake.extend([scorched, other]);
+    scene.settle();
+    assert!(scene.drawings.waits(half_done));
+    let all = [half_done, scorched, other];
+    assert!(all.iter().all(|id| !scene.meshed(*id)));
+    // Hit as it moves, and scorched to the shader where it was hit.
+    let plan = VoxelBodyPlan {
+        destroyed: rows(&scene, scorched, 23..24),
+        repainted: (rows(&scene, scorched, 22..23).into_iter())
+            .map(|cell| (cell, VoxelValue::solid_raw(GLASS)))
+            .collect(),
+        ..VoxelBodyPlan::default()
+    };
+    scene.commit(scorched, plan);
+    scene.place(scorched, VoxelBodyPose::at(WorldPos::new(1.0, 0.0, -5.0)));
+    scene.settle();
+    assert_eq!(all.map(|id| scene.meshed(id)), [false, true, false]);
+    assert_eq!(scene.retained.picture(), scene.afresh());
+    // The material the others are of takes the shader, one of them half done.
+    scene.materials.insert("stone".to_owned(), shaded("stone"));
+    scene.settle();
+    assert_eq!(all.map(|id| scene.meshed(id)), [true; 3]);
+    assert_eq!(scene.retained.picture(), scene.afresh());
 }
 
 #[test]
@@ -660,9 +695,11 @@ fn every_body_is_on_the_screen_once_through_every_change() {
         (random % count as u64) as usize
     };
     let mut scene = Scene::new();
+    // A hit may scorch what is left to this.
+    scene.materials.insert("glass".to_owned(), shaded("glass"));
     let mut hidden = BTreeSet::new();
     // To volumes, to meshes.
-    let (mut changes, mut hit_waiting) = ([0, 0], 0);
+    let (mut changes, mut hit_waiting, mut scorched) = ([0, 0], 0, 0);
     let ways = |scene: &Scene| -> BTreeMap<_, _> {
         let all = scene.bodies.iter();
         all.map(|(id, _)| (id, scene.meshed(id))).collect()
@@ -713,11 +750,16 @@ fn every_body_is_on_the_screen_once_through_every_change() {
                     if destroyed.is_empty() {
                         continue;
                     }
-                    let plan = VoxelBodyPlan {
+                    let mut plan = VoxelBodyPlan {
                         destroyed,
                         children: [above].into_iter().filter(|cut| !cut.is_empty()).collect(),
                         ..VoxelBodyPlan::default()
                     };
+                    if at > 0 && below(3) == 0 {
+                        let paint = VoxelValue::solid_raw([STONE, GLASS][below(2)]);
+                        let left = rows(&scene, id, 0..1).into_iter();
+                        plan.repainted = left.map(|cell| (cell, paint)).collect();
+                    }
                     hit_waiting += u32::from(scene.drawings.waits(id));
                     let pieces = scene.commit(id, plan);
                     if hidden.contains(&id) {
@@ -734,8 +776,13 @@ fn every_body_is_on_the_screen_once_through_every_change() {
         }
         scene.settle();
         for (id, meshed) in ways(&scene) {
-            if before.get(&id).is_some_and(|before| *before != meshed) {
-                changes[usize::from(meshed)] += 1;
+            let changed = before.get(&id).is_some_and(|before| *before != meshed);
+            changes[usize::from(meshed)] += u32::from(changed);
+            let solid = scene.bodies.get(id).unwrap();
+            let glass = VoxelValue::solid_raw(GLASS);
+            if solid.cells().iter().any(|(_, value)| value == glass) {
+                assert!(meshed || hidden.contains(&id), "step {step}");
+                scorched += u32::from(changed);
             }
         }
         let visible = scene.bodies.iter().filter(|(id, _)| !hidden.contains(id));
@@ -750,6 +797,9 @@ fn every_body_is_on_the_screen_once_through_every_change() {
         let volumes = scene.bodies.iter().filter(|(id, _)| !scene.meshed(*id));
         assert_eq!(scene.retained.volumes.len(), volumes.count(), "step {step}");
     }
-    let covered = changes.iter().all(|&changes| changes > 20) && hit_waiting > 0;
-    assert!(covered, "{changes:?}, {hit_waiting} hit as they waited");
+    let covered = changes.iter().all(|&changes| changes > 20) && hit_waiting > 0 && scorched > 0;
+    assert!(
+        covered,
+        "{changes:?}, {hit_waiting} hit as they waited, {scorched} scorched"
+    );
 }

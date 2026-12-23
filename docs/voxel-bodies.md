@@ -275,16 +275,17 @@ The product shows a structure once and the Engine does the rest:
   that rests on it and changes nothing.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
   cell of a material that is more than a standard surface (water, foliage, wind, a
-  product shader, terrain layers, triplanar or stochastic tiling).
+  product shader, terrain layers, triplanar or stochastic tiling). One that comes
+  to have such a cell as it moves, scorched say, is meshes in that frame.
 
-The changes are spread over updates, about half a millisecond of work in each, so a
-roomful of debris that falls asleep together is not meshed in one. A body stays on
-the screen as it was until the last of its meshes is made, and the two change places
-in one frame. Bodies that are ready within a quarter of a second do so together: the
-shadow maps around them are drawn again once, and not for each. A cut, a move or a
-disposal in the meantime is drawn at once. A heap that is knocked over is given more
-than that half millisecond, as its meshes cost more to draw in every frame they move
-than to replace.
+The other changes are spread over updates, about half a millisecond of work in each,
+so a roomful of debris that falls asleep together is not meshed in one. A body stays
+on the screen as it was until the last of its meshes is made, and the two change
+places in one frame. Bodies that are ready within a quarter of a second do so
+together: the shadow maps around them are drawn again once, and not for each. A cut,
+a move or a disposal in the meantime is drawn at once. A heap that is knocked over is
+given more than that half millisecond, as its meshes cost more to draw in every frame
+they move than to replace.
 
 **Only the drawing changes.** The body, its cells, its place and its Dynamics body
 are what they were, asleep or awake. `Settle` is something else: it ends the body and

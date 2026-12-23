@@ -1490,6 +1490,170 @@ mod tests {
         assert_eq!(built, 26);
     }
 
+    /// A moving volume that comes to have a cell of a product's shader is meshes
+    /// with it in that picture, where the look had the shader made. One new to
+    /// the renderer is made by the workers, and until then the meshes draw with
+    /// the material as it was: the body is in every picture.
+    #[test]
+    fn a_volume_that_comes_to_need_a_product_shader_never_leaves_the_picture() {
+        use std::collections::BTreeMap;
+
+        use core_space::{ChunkDims, LocalVoxelCoord};
+        use core_voxel::VoxelValue;
+        use engine_spatial::{SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyPlan};
+        use render_model::{
+            MaterialAlphaModeDescriptor, MaterialShaderDescriptor, RenderMaterialDescriptor,
+            ShaderDescriptor,
+        };
+        use render_projection::{
+            VoxelBodyConditions, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook,
+            VoxelBodyMeshReadout,
+        };
+
+        const SIDE: u32 = 24;
+        let green = |id: &str| MaterialShaderDescriptor {
+            shader: id.to_owned(),
+            parameters: Default::default(),
+            textures: [None, None],
+            displacement_bound: 0.0,
+            skinned: false,
+        };
+        let named = |id: &str, shader| RenderMaterialDescriptor {
+            id: id.to_owned(),
+            shader,
+            ..material(MaterialAlphaModeDescriptor::Opaque)
+        };
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        for case in ["scorched", "its shader", "a new shader"] {
+            let mut materials = BTreeMap::from([
+                ("stone", named("stone", None)),
+                ("ash", named("ash", Some(green("shader/one")))),
+            ]);
+            let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+            renderer.name_world_targets();
+            let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+            let mut bodies = VoxelBodies::default();
+            let values = vec![VoxelValue::solid_raw(1); (SIDE * SIDE * SIDE) as usize];
+            let body = VoxelBody::new(ChunkDims::cubic(SIDE).unwrap(), 0.04, &values);
+            let id = bodies.insert(body.unwrap());
+            let look = VoxelBodyLook {
+                materials: [(1, "stone".to_owned()), (2, "ash".to_owned())].into(),
+                ..VoxelBodyLook::default()
+            };
+            let swatch = bodies.insert(look.swatch().unwrap());
+            let mut drawings = VoxelBodyDrawings::new("test", 8, SurfaceMeshOptions::default());
+            let define = |id: &str| RenderDiff::DefineShader {
+                shader: ShaderDescriptor {
+                    id: id.to_owned(),
+                    path: format!("{id}.wgsl"),
+                    source: "#import rusty::types::Surface
+#import rusty::finish::finish
+
+fn shade(surface: Surface) -> vec4<f32> {
+    return finish(vec4<f32>(0.0, 1.0, 0.0, 1.0), surface.world_position);
+}
+"
+                    .to_owned(),
+                    keywords: Vec::new(),
+                },
+            };
+            let mut ops = ["shader/one", "shader/two"].map(define).to_vec();
+            ops.extend(
+                materials
+                    .values()
+                    .map(|material| RenderDiff::DefineMaterial {
+                        material: material.clone(),
+                    }),
+            );
+            for (id, way) in [
+                (id, VoxelBodyDrawing::Automatic),
+                (swatch, VoxelBodyDrawing::Meshes),
+            ] {
+                let (body, look) = (bodies.get(id).unwrap(), look.clone());
+                let get = |id: &str| materials.get(id);
+                ops.extend(drawings.show(id, body, look, way, None, get));
+            }
+            ops.extend(drawings.set_visible(swatch, false));
+            let call = |renderer: &mut Renderer,
+                        drawings: &mut VoxelBodyDrawings,
+                        bodies: &VoxelBodies,
+                        materials: &BTreeMap<&str, RenderMaterialDescriptor>,
+                        mut ops: Vec<RenderDiff>| {
+                let conditions = VoxelBodyConditions {
+                    scene: None,
+                    backdrop: None,
+                    volumes: true,
+                    asleep: &|_| false,
+                    more: &mut |_| false,
+                };
+                let mut readout = VoxelBodyMeshReadout::default();
+                let get = |id: &str| materials.get(id);
+                (drawings.choose(bodies, get, conditions, &mut ops, &mut readout)).unwrap();
+                ops.extend(drawings.draw(bodies, get).unwrap().0);
+                assert!(renderer.take_prepared().is_empty());
+                let issues = renderer.apply(&RenderFrameDiff { ops }, &NoResources);
+                assert!(issues.is_empty(), "{issues:?}");
+                let drawn = renderer.render_offscreen(&camera(), &target).instances;
+                let picture = target.read_rgba(&gpu);
+                let pixels = picture.as_chunks::<4>().0.iter();
+                let is_green = |pixel: &&[u8; 4]| pixel[1] > 100 && pixel[0] < 50;
+                (drawn, pixels.filter(is_green).count())
+            };
+            call(&mut renderer, &mut drawings, &bodies, &materials, ops);
+            assert!(renderer.settle_prepared().is_empty());
+            let (drawn, green_pixels) = call(
+                &mut renderer,
+                &mut drawings,
+                &bodies,
+                &materials,
+                Vec::new(),
+            );
+            assert!(drawn > 0 && green_pixels == 0);
+            assert_eq!(drawings.is_meshed(id), Some(false));
+
+            let mut ops = Vec::new();
+            if case == "scorched" {
+                let front = (0..SIDE * SIDE)
+                    .map(|at| LocalVoxelCoord::new(at % SIDE, at / SIDE, SIDE - 1))
+                    .map(|cell| (cell, VoxelValue::solid_raw(2)));
+                let plan = VoxelBodyPlan {
+                    repainted: front.collect(),
+                    ..VoxelBodyPlan::default()
+                };
+                let edit = bodies.commit(id, &plan).unwrap();
+                ops.extend(drawings.edit(&edit, &bodies));
+            } else {
+                let shader = match case {
+                    "its shader" => "shader/one",
+                    _ => "shader/two",
+                };
+                let stone = named("stone", Some(green(shader)));
+                ops.push(RenderDiff::DefineMaterial {
+                    material: stone.clone(),
+                });
+                materials.insert("stone", stone);
+            }
+            let mut calls = 0;
+            loop {
+                let (drawn, green_pixels) = call(
+                    &mut renderer,
+                    &mut drawings,
+                    &bodies,
+                    &materials,
+                    std::mem::take(&mut ops),
+                );
+                assert!(drawn > 0, "{case}, call {calls}");
+                if green_pixels > 0 {
+                    break;
+                }
+                assert_eq!(case, "a new shader");
+                calls += 1;
+                assert!(calls < 2000, "its shader is made");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
     /// Only a part that may cast has a caster pipeline made for it: one in
     /// the viewmodel, or on a node that casts no shadow, gets the pipelines
     /// it draws with and no caster, whether casters are made with the
