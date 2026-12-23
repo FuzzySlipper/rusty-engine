@@ -70,7 +70,8 @@ fn pixel(pixels: &[u8], x: u32, y: u32) -> [u8; 3] {
     [pixels[at], pixels[at + 1], pixels[at + 2]]
 }
 
-/// An open box whose floor lies 2 m under the sea, with its space kept dry.
+/// An open box whose floor lies 2 m under the sea, with its space kept dry to
+/// within a hair of its planks.
 fn hull(harness: &mut Harness, dry: bool) {
     let wall = |name: &str, min, max| {
         [static_mesh(
@@ -104,7 +105,7 @@ fn hull(harness: &mut Harness, dry: bool) {
             volume: OceanDryVolumeDescriptor {
                 node: Some(RenderHandle::new(HULL)),
                 center: [0.0, 0.5, 0.0],
-                half_extents: [3.05, 2.55, 3.05],
+                half_extents: [2.98, 2.48, 2.98],
                 ..OceanDryVolumeDescriptor::default()
             },
         }));

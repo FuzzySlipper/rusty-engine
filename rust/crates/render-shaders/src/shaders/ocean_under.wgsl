@@ -63,7 +63,11 @@ fn way(ndc: vec2<f32>, depth: f32) -> Way {
     if out.enters > 0.0 {
         out.wet = step(above, 0.0);
     }
-    if out.length < 0.01 || ocean_shore(start.xz).sea < 0.5 || (out.enters == 0.0 && ocean_dry(near)) {
+    if out.length < 0.01 || ocean_shore(start.xz).sea < 0.5 || (out.enters == 0.0 && ocean_dry(near, 0.0)) {
+        out.wet = 0.0;
+    }
+    // Seen from a hold, what is this close to it is the hull's planking.
+    if out.enters > 0.0 && !out.open && ocean_dry(out.end, 0.3) {
         out.wet = 0.0;
     }
     return out;

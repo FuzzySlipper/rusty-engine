@@ -214,7 +214,7 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     let ndc = ndc_clip.xy / ndc_clip.w;
     let viewport = viewport_of(ndc, in.clip.xy);
     let shore = ocean_shore(in.flat);
-    if ocean_dry(in.offset) || shore.sea < mingling(in.flat, across, down, shore.sea, in.clip.xy) {
+    if ocean_dry(in.offset, 0.02) || shore.sea < mingling(in.flat, across, down, shore.sea, in.clip.xy) {
         discard;
     }
 #ifdef RAY_SHADOWS

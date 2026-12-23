@@ -194,11 +194,14 @@ fn ocean_dry_width(index: u32, y: f32, z: f32) -> f32 {
     return (1.0 - (1.0 - end) * z * z) * mix(shape.z, 1.0, 0.5 * y + 0.5);
 }
 
-// Whether `offset` from the camera is in a space the sea stays out of.
-fn ocean_dry(offset: vec3<f32>) -> bool {
+// Whether `offset` from the camera is in a space the sea stays out of, or
+// within `margin` metres of its sides. A hull's planks may lie on them.
+fn ocean_dry(offset: vec3<f32>, margin: f32) -> bool {
     for (var index = 0u; index < u32(ocean.moved.w); index++) {
         let at = ocean_dry_place(index, offset);
-        if all(abs(at) <= vec3<f32>(1.0)) && abs(at.x) <= ocean_dry_width(index, at.y, at.z) {
+        let row = ocean.dry[index];
+        let past = margin * vec3<f32>(length(row.x.xyz), length(row.y.xyz), length(row.z.xyz));
+        if all(abs(at) <= 1.0 + past) && abs(at.x) <= ocean_dry_width(index, at.y, at.z) + past.x {
             return true;
         }
     }
