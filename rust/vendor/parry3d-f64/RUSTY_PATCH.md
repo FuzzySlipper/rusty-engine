@@ -72,6 +72,29 @@ In `src/shape/voxels/voxels_neighborhood.rs`:
   third of the time, and clearing a voxel half
   (`a_shape_knows_the_free_faces_of_its_cells_through_edits` checks the result).
 
+## Voxels on triangles (Engine #12298)
+
+Voxel bodies sank half a voxel into smooth ground and fell through it where it is
+thin. `voxel_bodies_on_smooth_ground.rs` in `engine-spatial` holds them to what
+they do on boxes. In 3D:
+
+- **The pair is dispatched.** `default_query_dispatcher.rs` tried a mesh against
+  the voxels as if those were convex, before it came to what compares voxels with
+  the parts of a shape.
+- **A triangle's front.** In `contact_manifolds_voxels_composite_shape.rs` a voxel
+  drops a contact that is shorter the other way, which tells the sides of a box
+  apart. A surface has no thickness, so a voxel past it by half its size went on
+  through. A contact out of a triangle's front is kept.
+- **Edges between triangles.** The same file did not hand on the normals a mesh
+  limits its contacts to, and bodies caught on the edges in flat ground: thrown at
+  6 m/s they slid 0.03 to 2.8 m, not 4.3, and jumped.
+- **`TriMeshFlags::FIX_INTERNAL_EDGES_ONCE_TOUCHED`,** in `shape/trimesh.rs`, makes
+  those normals when the first contact asks. A chunk's surface is built again with
+  every edit and mostly not touched before the next. `FIX_INTERNAL_EDGES` makes
+  building it three times as slow; this costs nothing until then, and under a third
+  of the difference after. They are the same normals
+  (`edge_normals_once_touched_are_those_made_at_once` in `svc-collision`).
+
 ## Casts at voxels (Engine #12187)
 
 `shape_cast_voxels_shape.rs` and `nonlinear_shape_cast_voxels_shape.rs` in

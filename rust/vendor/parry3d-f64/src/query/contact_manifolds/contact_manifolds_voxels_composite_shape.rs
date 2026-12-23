@@ -173,7 +173,7 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                  */
                 let manifold = &mut manifolds[sub_detector.manifold_id];
 
-                shape2.map_part_at(leaf2, &mut |part_pos2, part_shape2, _| {
+                shape2.map_part_at(leaf2, &mut |part_pos2, part_shape2, normals2| {
                     let relative_pos12 = part_pos2.prepend_to(&canonical_pose12);
 
                     if deformable {
@@ -219,7 +219,7 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                             &relative_pos12.inverse(),
                             part_shape2,
                             &canonical_shape1,
-                            None,
+                            normals2,
                             None,
                             prediction,
                             manifold,
@@ -232,7 +232,7 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                             &canonical_shape1,
                             part_shape2,
                             None,
-                            None,
+                            normals2,
                             prediction,
                             manifold,
                         );
@@ -255,6 +255,13 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                             .support_point(&relative_pos12, penetration_dir1);
                         (sp2 + canonical_center1 - sp1 - center).dot(-penetration_dir1)
                     };
+                    // A surface has no thickness to tell which way is out, but its front does.
+                    let out_of_front = part_shape2.as_triangle().is_some_and(|triangle| {
+                        triangle.normal().is_some_and(|front| {
+                            let front1 = relative_pos12.rotation * front;
+                            front1.dot(penetration_dir1) < -FRONT
+                        })
+                    });
                     let subshape1 = if flipped {
                         manifold.subshape_pos2().copied()
                     } else {
@@ -267,7 +274,7 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                             // If this is a penetration, double-check that we are not hitting the
                             // interior of the infinitely expanded canonical shape by checking if
                             // the opposite normal had led to a better vector.
-                            pt.dist >= 0.0 || other_way(center) < pt.dist
+                            pt.dist >= 0.0 || out_of_front || other_way(center) < pt.dist
                         })
                     });
                 });
@@ -339,3 +346,7 @@ pub(super) const NEAR_VOXELS: Real = 4.0;
 pub(super) fn point_slack(radius: Vector) -> Vector {
     Vector::splat(1.0e-2).min(radius * 0.5)
 }
+
+/// How far a contact normal leans to a triangle's front, as the cosine between them, for the
+/// contact to come out of the front. One along the surface comes out of neither side.
+const FRONT: Real = 1.0e-3;

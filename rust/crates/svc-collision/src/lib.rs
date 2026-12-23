@@ -119,7 +119,7 @@ use parry3d_f64::query::{
     RayCast, ShapeCastHit, ShapeCastOptions, ShapeCastStatus,
 };
 use parry3d_f64::shape::{
-    Ball, Capsule, CompositeShapeRef, Compound, Cuboid, Shape, SharedShape, TriMesh,
+    Ball, Capsule, CompositeShapeRef, Compound, Cuboid, Shape, SharedShape, TriMesh, TriMeshFlags,
 };
 
 /// How a voxel value participates in collision. Derived from the value/material;
@@ -1416,9 +1416,12 @@ impl CollisionProjection {
             .iter()
             .map(|p| Vector::new(p[0] + offset.x, p[1] + offset.y, p[2] + offset.z))
             .collect();
-        // Containment reads the nearest triangle's own normal, so the
-        // mesh needs no merged topology or pseudo-normals.
-        let shape = TriMesh::new(vertices, surface.triangles).ok()?;
+        // Containment reads the nearest triangle's own normal, so the mesh
+        // needs no merged topology. What slides over it would catch on the
+        // edges between its triangles without their normals, but few parts
+        // are ever touched.
+        let flags = TriMeshFlags::FIX_INTERNAL_EDGES_ONCE_TOUCHED;
+        let shape = TriMesh::with_flags(vertices, surface.triangles, flags).ok()?;
         debug_assert_eq!(shape.indices().len(), surface.owners.len());
         Some(ChunkSurfacePart {
             part,

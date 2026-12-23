@@ -510,8 +510,17 @@ bitflags::bitflags! {
         /// coming from the back of a triangle is kept and its normal is constrained by the
         /// mirrored pseudo-normal cone instead of being discarded.
         const FIX_INTERNAL_EDGES_TWO_SIDED = (1 << 9) | Self::FIX_INTERNAL_EDGES.bits();
+        /// Does what [`Self::FIX_INTERNAL_EDGES`] does, but works out the normals of the edges
+        /// when the first contact asks for them, and leaves the vertices as they are. For meshes
+        /// that are made often and seldom touched.
+        #[cfg(all(feature = "dim3", feature = "std"))]
+        const FIX_INTERNAL_EDGES_ONCE_TOUCHED = 1 << 10;
     }
 }
+
+/// For each triangle the normals of its edges, of [`TriMeshFlags::FIX_INTERNAL_EDGES_ONCE_TOUCHED`].
+#[cfg(all(feature = "dim3", feature = "std"))]
+type EdgeNormals = std::sync::OnceLock<Vec<[Vector; 3]>>;
 
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[cfg_attr(
@@ -527,6 +536,10 @@ pub struct TriMesh {
     indices: Vec<[u32; 3]>,
     #[cfg(feature = "dim3")]
     pub(crate) pseudo_normals: Option<TriMeshPseudoNormals>,
+    #[cfg(all(feature = "dim3", feature = "std"))]
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    #[cfg_attr(feature = "rkyv", rkyv(with = rkyv::with::Skip))]
+    edge_normals: EdgeNormals,
     topology: Option<TriMeshTopology>,
     connected_components: Option<TriMeshConnectedComponents>,
     flags: TriMeshFlags,
@@ -749,6 +762,8 @@ impl TriMesh {
             indices,
             #[cfg(feature = "dim3")]
             pseudo_normals: None,
+            #[cfg(all(feature = "dim3", feature = "std"))]
+            edge_normals: EdgeNormals::default(),
             topology: None,
             connected_components: None,
             flags: TriMeshFlags::empty(),
@@ -768,6 +783,7 @@ impl TriMesh {
     pub fn set_flags(&mut self, flags: TriMeshFlags) -> Result<(), TopologyError> {
         let mut result = Ok(());
         let prev_indices_len = self.indices.len();
+        self.forget_edge_normals();
 
         if !flags.contains(TriMeshFlags::HALF_EDGE_TOPOLOGY) {
             self.topology = None;
@@ -839,8 +855,16 @@ impl TriMesh {
             flags: _,
             #[cfg(feature = "dim3")]
             pseudo_normals,
+            #[cfg(all(feature = "dim3", feature = "std"))]
+            edge_normals,
         } = self;
         let sz_bvh = bvh.heap_memory_size();
+        #[cfg(all(feature = "dim3", feature = "std"))]
+        let sz_edge_normals = edge_normals
+            .get()
+            .map_or(0, |normals| normals.capacity() * size_of::<[Vector; 3]>());
+        #[cfg(not(all(feature = "dim3", feature = "std")))]
+        let sz_edge_normals = 0;
         let sz_vertices = vertices.capacity() * size_of::<Vector>();
         let sz_indices = indices.capacity() * size_of::<[u32; 3]>();
         #[cfg(feature = "dim3")]
@@ -874,6 +898,7 @@ impl TriMesh {
             + sz_vertices
             + sz_indices
             + sz_pseudo_normals
+            + sz_edge_normals
             + sz_topology
             + sz_connected_components
     }
@@ -923,6 +948,7 @@ impl TriMesh {
             .iter_mut()
             .for_each(|pt| *pt = transform * *pt);
         self.rebuild_bvh();
+        self.forget_edge_normals();
 
         // The pseudo-normals must be rotated too.
         #[cfg(feature = "dim3")]
@@ -990,6 +1016,7 @@ impl TriMesh {
     pub fn update_vertices(&mut self, f: impl FnOnce(&mut [Vector])) {
         f(&mut self.vertices);
         self.refit_bvh();
+        self.forget_edge_normals();
 
         #[cfg(feature = "dim3")]
         if self.pseudo_normals.is_some() {
@@ -1082,6 +1109,8 @@ impl TriMesh {
             indices: self.indices,
             #[cfg(feature = "dim3")]
             pseudo_normals: self.pseudo_normals,
+            #[cfg(all(feature = "dim3", feature = "std"))]
+            edge_normals: EdgeNormals::default(),
             topology: self.topology,
             connected_components: self.connected_components,
             flags: self.flags,
@@ -1305,6 +1334,7 @@ impl TriMesh {
     /// ```
     pub fn reverse(&mut self) {
         self.indices.iter_mut().for_each(|idx| idx.swap(0, 1));
+        self.forget_edge_normals();
 
         // NOTE: the BVH, and connected components are not changed by this operation.
         //       The pseudo-normals just have to be flipped.
@@ -1491,6 +1521,77 @@ impl TriMesh {
             vertices_pseudo_normal,
             edges_pseudo_normal,
         })
+    }
+
+    /// The mesh is another one from here on.
+    fn forget_edge_normals(&mut self) {
+        #[cfg(all(feature = "dim3", feature = "std"))]
+        {
+            self.edge_normals = EdgeNormals::default();
+        }
+    }
+
+    /// For each edge of each triangle the middle between the normals of the triangles it has.
+    #[cfg(all(feature = "dim3", feature = "std"))]
+    fn edge_normals(&self) -> Vec<[Vector; 3]> {
+        const NONE: u32 = u32::MAX;
+        struct Edge {
+            to: u32,
+            normal: Vector,
+            /// The next edge of the same first vertex.
+            next: u32,
+        }
+        let mut places = HashMap::default();
+        let merged: Vec<u32> = self
+            .vertices
+            .iter()
+            .enumerate()
+            // Adding zero makes one of the two zeros there are.
+            .map(|(id, at)| {
+                *places
+                    .entry(HashablePartialEq::new(*at + Vector::ZERO))
+                    .or_insert(id as u32)
+            })
+            .collect();
+        let mut first = vec![NONE; self.vertices.len()];
+        let mut edges: Vec<Edge> = Vec::with_capacity(self.indices.len() * 2);
+        let of_triangles: Vec<(Vector, [u32; 3])> = (0..self.indices.len())
+            .map(|triangle| {
+                let normal = self.triangle(triangle as u32).normal();
+                let normal = normal.unwrap_or(Vector::ZERO);
+                let [a, b, c] = self.indices[triangle].map(|id| merged[id as usize]);
+                let own = [(a, b), (b, c), (c, a)].map(|(from, to)| {
+                    let (from, to) = (from.min(to), from.max(to));
+                    let mut at = first[from as usize];
+                    while at != NONE && edges[at as usize].to != to {
+                        at = edges[at as usize].next;
+                    }
+                    if at == NONE {
+                        at = edges.len() as u32;
+                        edges.push(Edge {
+                            to,
+                            normal: Vector::ZERO,
+                            next: first[from as usize],
+                        });
+                        first[from as usize] = at;
+                    }
+                    edges[at as usize].normal += normal;
+                    at
+                });
+                (normal, own)
+            })
+            .collect();
+        of_triangles
+            .into_iter()
+            .map(|(normal, own)| {
+                own.map(|edge| {
+                    edges[edge as usize]
+                        .normal
+                        .try_normalize()
+                        .unwrap_or(normal)
+                })
+            })
+            .collect()
     }
 
     fn delete_bad_topology_triangles(&mut self) {
@@ -1990,6 +2091,18 @@ impl TriMesh {
     /// they contain the [`TriMeshFlags::FIX_INTERNAL_EDGES`] flag.
     #[cfg(feature = "dim3")]
     pub fn triangle_normal_constraints(&self, i: u32) -> Option<TrianglePseudoNormals> {
+        #[cfg(feature = "std")]
+        if self
+            .flags
+            .contains(TriMeshFlags::FIX_INTERNAL_EDGES_ONCE_TOUCHED)
+        {
+            let edges = self.edge_normals.get_or_init(|| self.edge_normals());
+            return Some(TrianglePseudoNormals {
+                face: self.triangle(i).normal()?,
+                edges: edges[i as usize],
+                two_sided: false,
+            });
+        }
         if self.flags.contains(TriMeshFlags::FIX_INTERNAL_EDGES) {
             let triangle = self.triangle(i);
             let pseudo_normals = self.pseudo_normals.as_ref()?;

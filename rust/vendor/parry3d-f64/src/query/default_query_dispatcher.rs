@@ -640,6 +640,12 @@ where
         }
 
         match (shape1.shape_type(), shape2.shape_type()) {
+            // Voxels are no convex shape, which is what a mesh is tested with below.
+            (ShapeType::TriMesh, ShapeType::Voxels) | (ShapeType::Voxels, ShapeType::TriMesh) => {
+                contact_manifolds_voxels_composite_shape_shapes(
+                    self, pos12, shape1, shape2, prediction, manifolds, workspace,
+                )
+            }
             (ShapeType::TriMesh, _) | (_, ShapeType::TriMesh) => {
                 contact_manifolds_trimesh_shape_shapes(
                     self, pos12, shape1, shape2, prediction, manifolds, workspace,

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use parry3d_f64::math::{IVector, Pose, Vector};
 use parry3d_f64::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
-use parry3d_f64::shape::{Compound, SharedShape, Voxels};
+use parry3d_f64::shape::{Compound, SharedShape, TriMesh, TriMeshFlags, Voxels};
 
 const CELL: f64 = 0.0625;
 /// How many columns of cells a pillar is each way, and how high its cut goes
@@ -106,4 +106,39 @@ fn two_studded_plates_touch_once_at_each_corner_of_a_stud() {
     let studded = (PLATE + 1) * (PLATE + 1) - 2;
     assert_eq!(corners.len() as i64, studded, "corners touched");
     assert_eq!(points().count() as i64, studded, "points");
+}
+
+/// Bumpy ground with its vertices listed once, and once more for every
+/// triangle that has them, as Parry merges them for the first of the flags.
+#[test]
+fn edge_normals_once_touched_are_those_made_at_once() {
+    const WIDE: u32 = 12;
+    let at = |x: u32, z: u32| {
+        let (x, z) = (f64::from(x), f64::from(z));
+        Vector::new(x, (x * 1.3).sin() + (z * 0.9).cos(), z) * CELL
+    };
+    let squares = (0..WIDE).flat_map(|z| (0..WIDE).map(move |x| (x, z)));
+    let vertices: Vec<_> = squares
+        .flat_map(|(x, z)| {
+            let [a, b, c, d] = [at(x, z), at(x, z + 1), at(x + 1, z), at(x + 1, z + 1)];
+            [a, b, c, c, b, d]
+        })
+        .collect();
+    let triangles: Vec<_> = (0..WIDE * WIDE * 2)
+        .map(|triangle| [0, 1, 2].map(|corner| triangle * 3 + corner))
+        .collect();
+    let mesh = |flags| TriMesh::with_flags(vertices.clone(), triangles.clone(), flags).unwrap();
+    let at_once = mesh(TriMeshFlags::FIX_INTERNAL_EDGES);
+    let once_touched = mesh(TriMeshFlags::FIX_INTERNAL_EDGES_ONCE_TOUCHED);
+    for triangle in 0..triangles.len() as u32 {
+        let [expected, found] = [&at_once, &once_touched]
+            .map(|mesh| mesh.triangle_normal_constraints(triangle).unwrap());
+        assert_eq!(expected.face, found.face);
+        for (expected, found) in expected.edges.iter().zip(&found.edges) {
+            assert!(
+                (expected - found).length() < 1.0e-9,
+                "triangle {triangle}: {found:?}, not {expected:?}"
+            );
+        }
+    }
 }
