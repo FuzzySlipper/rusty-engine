@@ -368,6 +368,25 @@ fn a_long_swell_carries_the_barge_and_a_short_chop_passes_under_it() {
     assert!(heave < 0.05 && pitch < 0.01, "{heave} {pitch}");
 }
 
+/// Waves push a hull along a little with every one that passes, and how far
+/// that carries it is the sea's doing and not the step's.
+#[test]
+fn a_chop_carries_the_barge_as_far_at_any_step() {
+    let carried = |finer: u32| {
+        let mut barge = Barge::new(cut([2, 1, 12]), [0.0, -0.5, 0.0], [0.0, 0.5, 0.0]).at_sea();
+        let mut chop = Swell::new(0.5, 4.0);
+        let dt = STEP / f64::from(finer);
+        while chop.began < 60.0 {
+            barge.solver.step_on(dt, 1, &[], Some(&mut chop)).unwrap();
+            chop.began += dt;
+        }
+        barge.body().translation[2]
+    };
+    let (coarse, fine) = (carried(1), carried(8));
+    println!("carried {coarse:.3} m in a minute, {fine:.3} m at an eighth of the step");
+    assert!((coarse / fine - 1.0).abs() < 0.02, "{coarse} m, {fine} m");
+}
+
 /// A swell much slower than its roll takes a ship with it: the push of the
 /// water on a wave's face is square to that face, so a ship leans as far as
 /// the wave does, stiff or tender.

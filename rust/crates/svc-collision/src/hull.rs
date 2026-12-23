@@ -25,7 +25,7 @@ use rapier3d_f64::prelude::{RigidBody, Rotation, Vector};
 
 use crate::{
     dynamics::{rotation, vector},
-    water::{submerged_under, LocalWater},
+    water::{submerged_under, LocalWater, Substep},
     DynamicsShape,
 };
 
@@ -163,21 +163,19 @@ impl SolverHull {
         self.cells.len()
     }
 
-    /// One substep of water on the hull's body, `since` seconds into its step.
-    /// As a step begins `water` answers for a cell's centre in the world, the
-    /// span waves must exceed to matter to it, and where its water was last
-    /// found.
+    /// One substep of water on the hull's body. As a step begins `water`
+    /// answers for a cell's centre in the world, the span waves must exceed to
+    /// matter to it, and where its water was last found.
     pub(crate) fn float(
         &mut self,
         body: &RigidBody,
         gravity: Vector,
         density: f64,
-        dt: f64,
-        since: f64,
+        substep: Substep,
         mut water: impl FnMut(Vector, f64, &mut Option<[f64; 2]>) -> Option<LocalWater>,
     ) -> WaterLoad {
-        let pose = *body.position();
-        let com = body.center_of_mass();
+        let dt = substep.dt;
+        let (pose, com) = substep.place(body);
         // Everything about drag is in the body's own axes.
         let into = pose.rotation.inverse();
         let (velocity, spin) = (into * body.linvel(), into * body.angvel());
@@ -185,13 +183,13 @@ impl SolverHull {
         let (mut under, mut buoyancy, mut moment) = (0.0, Vector::ZERO, Vector::ZERO);
         for cell in &mut self.cells {
             let center = pose.transform_point(cell.center);
-            if since == 0.0 {
+            if substep.since == 0.0 {
                 cell.over = water(center, cell.span, &mut cell.rest);
             }
             let Some(over) = cell.over else {
                 continue;
             };
-            let surface = over.after(since);
+            let surface = over.after(substep.since);
             let part = submerged_under(
                 DynamicsShape::Cuboid {
                     half_extents: cell.half,
@@ -248,10 +246,10 @@ impl SolverHull {
             properties.principal_inertia().to_array(),
         );
         // The velocity the substep would end with but for drag: a hull at rest
-        // has its weight and its buoyancy cancel, and no drag.
-        let falling = gravity * body.gravity_scale() + buoyancy / mass;
+        // has its weight, its load and its buoyancy cancel, and no drag.
+        let falling = gravity * body.gravity_scale() + (buoyancy + body.user_force()) / mass;
         let velocity = velocity + into * falling * dt;
-        let spin = spin + against_inertia(&inertia, into * moment) * dt;
+        let spin = spin + against_inertia(&inertia, into * (moment + body.user_torque())) * dt;
         let (push, turn) = resistance.solve(mass, &inertia, (velocity, spin), dt);
         load.drag = pose.rotation * push;
         load.torque += pose.rotation * turn;
@@ -289,16 +287,6 @@ fn turning_mass(frame: Rotation, principal: [f64; 3]) -> [[f64; 3]; 3] {
 /// The turning a torque speeds up by, a second.
 fn against_inertia(inertia: &[[f64; 3]; 3], torque: Vector) -> Vector {
     vector(cholesky(*inertia, torque.to_array()))
-}
-
-/// Which way is up, and gravity's size.
-pub(crate) fn against(gravity: Vector) -> (Vector, f64) {
-    let weight = gravity.length();
-    if weight > 0.0 {
-        (-gravity / weight, weight)
-    } else {
-        (Vector::Y, 0.0)
-    }
 }
 
 /// The water's resistance to a body's six ways of moving: the force and torque

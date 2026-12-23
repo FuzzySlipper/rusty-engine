@@ -206,18 +206,18 @@ impl SolverVoxelBody {
         }
     }
 
-    /// The part of the body under the water's surface. Water stands in its
-    /// holes and hollows. A cell the surface crosses counts by how much of its
-    /// height is under.
+    /// The part of the body, posed at `pose`, under the water's surface. Water
+    /// stands in its holes and hollows. A cell the surface crosses counts by
+    /// how much of its height is under.
     pub(crate) fn submerged(
         &mut self,
         world: &PhysicsWorld,
         handle: RigidBodyHandle,
+        pose: Pose,
         surface: &WaterSurface,
     ) -> Submerged {
         let voxels = voxels(world, handle);
         let blocks = self.blocks.get_or_insert_with(|| cell_blocks(voxels));
-        let pose = *world.bodies[handle].position();
         let up = pose.rotation.inverse() * surface.normal;
         // A cell's half height along the surface's normal, however it is turned.
         let half = 0.5 * self.cell_size * (up.x.abs() + up.y.abs() + up.z.abs());
@@ -902,8 +902,9 @@ mod tests {
                     sum += at * under;
                 }
                 let voxel_body = solver.voxels.get_mut(&id).unwrap();
-                let read =
-                    voxel_body.submerged(&solver.world, handle, &WaterSurface::level(surface));
+                let pose = *solver.world.bodies[handle].position();
+                let surface = WaterSurface::level(surface);
+                let read = voxel_body.submerged(&solver.world, handle, pose, &surface);
                 assert!((read.volume - cells * 0.125_f64.powi(3)).abs() < 1e-9);
                 assert!(cells == 0.0 || (read.centroid - sum / cells).length() < 1e-9);
             }

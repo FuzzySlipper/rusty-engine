@@ -9,7 +9,7 @@ use rapier3d_f64::prelude::{
     Vector,
 };
 
-use crate::hull::{against, DynamicsHull, SolverHull, WaterLoad};
+use crate::hull::{DynamicsHull, SolverHull, WaterLoad};
 use crate::joint::{DynamicsJoint, DynamicsJointError, DynamicsJointMotor, SolverJoint};
 use crate::soft_body::{
     soft_id, DynamicsSoftBodyError, DynamicsSoftBodyId, DynamicsSoftBodySettings, SolverSoftBody,
@@ -21,8 +21,8 @@ use crate::tether::{
 };
 use crate::voxel_body::SolverVoxelBody;
 use crate::water::{
-    shape_volume, submerged, submerged_under, DynamicsFluid, DynamicsWaterPlane,
-    DynamicsWaterReadout, DynamicsWave, DynamicsWaves, LocalWater, Submerged, WaterSurface,
+    shape_volume, submerged_under, DynamicsFluid, DynamicsWaterPlane, DynamicsWaterReadout,
+    DynamicsWave, DynamicsWaves, LocalWater, Submerged, Substep, WaterSurface,
 };
 use crate::wind::{DynamicsWind, Face};
 use crate::{ChunkCollider, CollisionProjection};
@@ -941,22 +941,21 @@ impl DynamicsSolver {
         self.floating.get(&id).map(|floating| floating.readout)
     }
 
-    /// One substep of water on every floating body, `since` seconds into its
-    /// step: buoyancy at the submerged centroid, drag toward the current. What
-    /// a body floats in is settled as the step begins. In flat water they are impulses. On
-    /// a hull or in moving water they are forces for this substep, left in
-    /// `forces` to take back after it. Adds to `sums`, one entry per floating
-    /// body in order.
+    /// One substep of water on every floating body: buoyancy at the submerged
+    /// centroid, drag toward the current. What a body floats in is settled as
+    /// the step begins. Both are forces for this substep, left in `forces` to
+    /// take back after it. The solver spreads them over its small steps as it
+    /// does gravity, so a body at rest is carried throughout and floats at its
+    /// true draft. Adds to `sums`, one entry per floating body in order.
     fn apply_water(
         &mut self,
-        dt: f64,
-        since: f64,
+        substep: Substep,
         waves: Option<&dyn DynamicsWaves>,
         sums: &mut [DynamicsWaterReadout],
         forces: &mut Vec<(RigidBodyHandle, Vector, Vector)>,
     ) {
         let gravity = self.world.gravity;
-        let (up, weight) = against(gravity);
+        let Substep { dt, since, .. } = substep;
         for ((id, floating), sum) in self.floating.iter_mut().zip(sums.iter_mut()) {
             let last = &mut floating.readout;
             let Some(&handle) = self.bodies.get(id) else {
@@ -968,9 +967,10 @@ impl DynamicsSolver {
                 continue;
             }
             // A voxel body's own origin is a corner of its grid.
+            let (pose, com) = substep.place(body);
             let centre = match shape {
-                Some(_) => body.translation(),
-                None => body.center_of_mass(),
+                Some(_) => pose.translation,
+                None => com,
             };
             let hull = self.hulls.get_mut(id);
             // Moving water a body stands in, by its index: any at its centre.
@@ -1007,9 +1007,7 @@ impl DynamicsSolver {
                         speed: 0.0,
                         velocity: Vector::new(plane.current[0], 0.0, plane.current[1]),
                     };
-                    hull.float(body, gravity, plane.density, dt, since, |_, _, _| {
-                        Some(level)
-                    })
+                    hull.float(body, gravity, plane.density, substep, |_, _, _| Some(level))
                 }
                 (Some(hull), Water::Moving(index, fluid)) => {
                     let Some(waves) = waves else { continue };
@@ -1017,8 +1015,7 @@ impl DynamicsSolver {
                         body,
                         gravity,
                         fluid.density,
-                        dt,
-                        since,
+                        substep,
                         |place, span, rest| {
                             let wave = waves.water(index, place.to_array(), span, rest)?;
                             Some(LocalWater::of(&wave, place))
@@ -1043,17 +1040,18 @@ impl DynamicsSolver {
                     let surface = over.after(since);
                     let (part, volume) = match (shape, self.voxels.get_mut(id)) {
                         (Some(&shape), _) => (
-                            submerged_under(shape, centre, *body.rotation(), &surface),
+                            submerged_under(shape, centre, pose.rotation, &surface),
                             shape_volume(shape),
                         ),
                         (None, Some(voxels)) => (
-                            voxels.submerged(&self.world, handle, &surface),
+                            voxels.submerged(&self.world, handle, pose, &surface),
                             voxels.volume(),
                         ),
                         (None, None) => continue,
                     };
                     afloat(
                         body,
+                        com,
                         gravity,
                         (part, volume),
                         (surface, over.velocity),
@@ -1062,43 +1060,33 @@ impl DynamicsSolver {
                     )
                 }
                 (None, Water::Flat(plane)) => {
+                    let surface = WaterSurface::level(plane.surface);
                     let (part, volume) = match (shape, self.voxels.get_mut(id)) {
                         (Some(&shape), _) => (
-                            submerged(shape, centre, *body.rotation(), plane.surface),
+                            submerged_under(shape, centre, pose.rotation, &surface),
                             shape_volume(shape),
                         ),
-                        (None, Some(voxels)) => {
-                            let surface = WaterSurface::level(plane.surface);
-                            (
-                                voxels.submerged(&self.world, handle, &surface),
-                                voxels.volume(),
-                            )
-                        }
+                        (None, Some(voxels)) => (
+                            voxels.submerged(&self.world, handle, pose, &surface),
+                            voxels.volume(),
+                        ),
                         (None, None) => continue,
                     };
-                    let fraction = (part.volume / volume).min(1.0);
-                    last.submerged_fraction = fraction;
-                    if fraction <= 0.0 {
-                        continue;
-                    }
-                    let buoyancy = up * (plane.density * weight * part.volume);
-                    let body = &mut self.world.bodies[handle];
-                    let com = body.center_of_mass();
-                    body.apply_impulse_at_point(buoyancy * dt, part.centroid, true);
                     let current = Vector::new(plane.current[0], 0.0, plane.current[1]);
-                    let relative = body.linvel() - current;
-                    let change = relative * ((-plane.linear_drag * fraction * dt).exp() - 1.0);
-                    let drag = change * (body.mass() / dt);
-                    body.apply_impulse(drag * dt, true);
-                    let spin = body.angvel();
-                    let slowed = spin * (-plane.angular_drag * fraction * dt).exp();
-                    body.set_angvel(slowed, true);
-                    sum.buoyancy = add(sum.buoyancy, buoyancy.to_array());
-                    sum.drag = add(sum.drag, drag.to_array());
-                    let torque = (part.centroid - com).cross(buoyancy)
-                        + turning_torque(body, slowed - spin, dt);
-                    sum.torque = add(sum.torque, torque.to_array());
-                    continue;
+                    let fluid = DynamicsFluid {
+                        density: plane.density,
+                        linear_drag: plane.linear_drag,
+                        angular_drag: plane.angular_drag,
+                    };
+                    afloat(
+                        body,
+                        com,
+                        gravity,
+                        (part, volume),
+                        (surface, current),
+                        fluid,
+                        dt,
+                    )
                 }
             };
             last.submerged_fraction = load.fraction;
@@ -1216,10 +1204,12 @@ impl DynamicsSolver {
             if !self.floating.is_empty() {
                 // The step this substep is of, and how far into it.
                 let since = (substep % subdivisions) as f64 * dt;
+                let iterations = self.world.integration_parameters.num_solver_iterations;
+                let reading = Substep::new(dt, since, iterations);
                 if let Some(waves) = waves.as_mut().filter(|_| since == 0.0) {
-                    waves.advance(substep as f64 * dt);
+                    waves.advance(substep as f64 * dt + reading.ahead);
                 }
-                self.apply_water(dt, since, waves.as_deref(), &mut water, &mut wet);
+                self.apply_water(reading, waves.as_deref(), &mut water, &mut wet);
             }
             if !self.blown.is_empty() {
                 self.apply_wind(dt);
@@ -1689,10 +1679,11 @@ fn turning_torque(body: &RigidBody, change: Vector, dt: f64) -> Vector {
     frame * ((frame.inverse() * change) * mass.principal_inertia()) / dt
 }
 
-/// The load on a body whose shape floats in moving water: `part` of its
-/// `volume` under `surface`, in water moving at `flow`.
+/// The load on a body that floats by its shape, with its centre of mass at
+/// `com`: `part` of its `volume` under `surface`, in water moving at `flow`.
 fn afloat(
     body: &RigidBody,
+    com: Vector,
     gravity: Vector,
     (part, volume): (Submerged, f64),
     (surface, flow): (WaterSurface, Vector),
@@ -1706,10 +1697,10 @@ fn afloat(
     let buoyancy = surface.lift(gravity) * (fluid.density * part.volume);
     let lost = |rate: f64| (-rate * fraction * dt).exp() - 1.0;
     // Drag slows what the substep would end with but for it, so a body whose
-    // weight the water carries has none.
-    let falling = gravity * body.gravity_scale() + buoyancy / body.mass();
+    // weight and load the water carries has none.
+    let falling = gravity * body.gravity_scale() + (buoyancy + body.user_force()) / body.mass();
     let past = body.linvel() + falling * dt - flow;
-    let moment = (part.centroid - body.center_of_mass()).cross(buoyancy);
+    let moment = (part.centroid - com).cross(buoyancy);
     WaterLoad {
         fraction,
         buoyancy,

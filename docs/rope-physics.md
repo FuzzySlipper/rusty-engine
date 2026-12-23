@@ -163,7 +163,8 @@ itself when the load goes. Drag moves the body's velocity toward the current
 and slows its spin, at the plane's rates per second scaled by the submerged
 fraction. A light body on a stiff waterline bobs quickly; its drag settles it
 (`DynamicsWaterPlane.SettlingDrag`, 3 a second, settles a 180 kg raft within a
-few seconds).
+few seconds). It comes to rest at the draft its mass, its shape and the
+density give, whatever the drag, and with no drag it bobs on as it began.
 
 - Submerged volumes and centres of buoyancy are exact for spheres and boxes,
   and for capsules upright or lying down; a tilted capsule's cylinder and

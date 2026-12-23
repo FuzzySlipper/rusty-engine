@@ -3,8 +3,9 @@
 
 use std::f64::consts::PI;
 use svc_collision::{
-    DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsShape, DynamicsSolver,
-    DynamicsWaterPlane,
+    DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsFluid, DynamicsHull,
+    DynamicsHullCell, DynamicsHullDrag, DynamicsShape, DynamicsSolver, DynamicsTether,
+    DynamicsTetherEndpoint, DynamicsWaterPlane, DynamicsWave, DynamicsWaves,
 };
 
 const GRAVITY: f64 = 9.81;
@@ -333,4 +334,195 @@ fn angular_drag_shows_in_the_water_torque() {
         "{water:?} against {expected}"
     );
     assert!(water.torque[0].abs() < 1.0e-9 && water.torque[2].abs() < 1.0e-9);
+}
+
+/// A sea with no waves, at the lake's level.
+struct Calm;
+
+impl DynamicsWaves for Calm {
+    fn advance(&mut self, _seconds: f64) {}
+
+    fn water(
+        &self,
+        _index: usize,
+        _place: [f64; 3],
+        _span: f64,
+        _rest: &mut Option<[f64; 2]>,
+    ) -> Option<DynamicsWave> {
+        Some(DynamicsWave {
+            surface: SURFACE,
+            normal: [0.0, 1.0, 0.0],
+            velocity: [0.0; 3],
+            surface_speed: 0.0,
+        })
+    }
+}
+
+/// The ways a box can float: by its shape or as a hull, in a lake or at sea,
+/// alone or in a world that steps finely for a tether elsewhere.
+#[derive(Debug, Clone, Copy)]
+struct Way {
+    hull: bool,
+    sea: bool,
+    tethered: bool,
+}
+
+const WAYS: [Way; 8] = {
+    let mut ways = [Way {
+        hull: false,
+        sea: false,
+        tethered: false,
+    }; 8];
+    let mut at = 0;
+    while at < 8 {
+        ways[at] = Way {
+            hull: at & 1 != 0,
+            sea: at & 2 != 0,
+            tethered: at & 4 != 0,
+        };
+        at += 1;
+    }
+    ways
+};
+
+/// A box that floats one way, with this much drag.
+struct Floats {
+    solver: DynamicsSolver,
+    half: [f64; 3],
+    draft: f64,
+    /// A force held on it, in newtons downward.
+    load: f64,
+}
+
+impl Floats {
+    fn new(way: Way, half: [f64; 3], mass: f64, drag: f64, above_draft: f64) -> Self {
+        let id = DynamicsBodyId(1);
+        let shape = DynamicsShape::Cuboid { half_extents: half };
+        let draft = mass / (WATER_DENSITY * 4.0 * half[0] * half[2]);
+        let start = [0.0, SURFACE + half[1] - draft + above_draft, 0.0];
+        let mut solver = DynamicsSolver::new([0.0, -GRAVITY, 0.0]);
+        solver.insert_body(body(1, shape, mass, start)).unwrap();
+        if way.hull {
+            let cell = DynamicsHullCell {
+                center: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                half_extents: half,
+            };
+            let drag = DynamicsHullDrag {
+                linear: [drag; 3],
+                quadratic: [0.0; 3],
+            };
+            let cells = vec![cell];
+            solver
+                .set_body_hull(id, Some(DynamicsHull { cells, drag }))
+                .unwrap();
+        }
+        if way.tethered {
+            let ball = DynamicsShape::Sphere { radius: 0.3 };
+            solver
+                .insert_body(body(2, ball, 10.0, [500.0, 50.0, 0.0]))
+                .unwrap();
+            let rope = DynamicsTether {
+                id: 1,
+                first: DynamicsTetherEndpoint::Fixed([500.0, 60.0, 0.0]),
+                second: DynamicsTetherEndpoint::Body {
+                    body: DynamicsBodyId(2),
+                    local_anchor: [0.0; 3],
+                },
+                maximum_length: 12.0,
+                target_length: 12.0,
+                reel_speed: 0.0,
+                contacts_enabled: false,
+            };
+            solver.set_tether(rope).unwrap();
+        }
+        let lake = DynamicsWaterPlane {
+            linear_drag: drag,
+            angular_drag: drag,
+            ..lake([0.0; 2])
+        };
+        let planes = if way.sea { Vec::new() } else { vec![lake] };
+        solver.set_water(planes, [id]).unwrap();
+        if way.sea {
+            let sea = DynamicsFluid {
+                density: WATER_DENSITY,
+                linear_drag: drag,
+                angular_drag: drag,
+            };
+            solver.set_moving_water(&[], &[sea]);
+        }
+        Self {
+            solver,
+            half,
+            draft,
+            load: 0.0,
+        }
+    }
+
+    /// The same box under a load of this many kilograms.
+    fn loaded(self, mass: f64) -> Self {
+        let deeper = mass / (WATER_DENSITY * 4.0 * self.half[0] * self.half[2]);
+        Self {
+            draft: self.draft + deeper,
+            load: mass * GRAVITY,
+            ..self
+        }
+    }
+
+    /// The most it lies off its draft over so long, in drafts.
+    fn heave(&mut self, seconds: f64) -> f64 {
+        let mut most = 0.0_f64;
+        let load = DynamicsAction {
+            body: DynamicsBodyId(1),
+            force: [0.0, -self.load, 0.0],
+            torque: [0.0; 3],
+            impulse: [0.0; 3],
+            torque_impulse: [0.0; 3],
+            wake: true,
+        };
+        for _ in 0..(seconds / STEP).round() as usize {
+            self.solver
+                .step_on(STEP, 1, &[load], Some(&mut Calm))
+                .unwrap();
+            let y = self.solver.body(DynamicsBodyId(1)).unwrap().translation[1];
+            most = most.max((SURFACE + self.half[1] - y - self.draft).abs() / self.draft);
+        }
+        most
+    }
+}
+
+#[test]
+fn a_box_comes_to_rest_at_its_draft_whatever_slows_it() {
+    for way in WAYS {
+        for drag in [1.0, 3.0, 4.0, 10.0] {
+            for load in [0.0, 400.0] {
+                let floats = Floats::new(way, [1.0, 0.5, 1.0], 1600.0, drag, 0.1);
+                let mut floats = floats.loaded(load);
+                floats.heave(60.0);
+                let off = floats.heave(1.0);
+                assert!(off < 1.0e-5, "{way:?}, drag {drag}, {load} kg on it: {off}");
+            }
+        }
+    }
+}
+
+/// How the solver steps neither feeds a bob nor eats it: with nothing to slow
+/// it, it goes on as it began, however light the box and stiff its waterline.
+#[test]
+fn a_bob_goes_on_as_it_began_until_drag_ends_it() {
+    let (raft, plank) = ([1.0, 0.15, 0.75], [0.6, 0.025, 0.15]);
+    for way in WAYS {
+        for (half, mass) in [([1.0, 0.5, 1.0], 1600.0), (raft, 180.0), (plank, 9.0)] {
+            let draft = mass / (WATER_DENSITY * 4.0 * half[0] * half[2]);
+            let mut free = Floats::new(way, half, mass, 0.0, 0.2 * draft);
+            free.heave(60.0);
+            let later = free.heave(5.0);
+            assert!((later - 0.2).abs() < 0.005, "{way:?}, {mass} kg: {later}");
+
+            let mut slowed = Floats::new(way, half, mass, 3.0, 0.2 * draft);
+            slowed.heave(30.0);
+            let later = slowed.heave(5.0);
+            assert!(later < 1.0e-3, "{way:?}, {mass} kg with drag: {later}");
+        }
+    }
 }

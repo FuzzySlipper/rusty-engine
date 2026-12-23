@@ -19,7 +19,7 @@
 //! by the surface, split where the surface is tangent to a slice, to within
 //! 1e-6 of the submerged volume.
 
-use rapier3d_f64::prelude::{Rotation, Vector};
+use rapier3d_f64::prelude::{Pose, RigidBody, Rotation, Vector};
 
 use crate::DynamicsShape;
 
@@ -181,10 +181,47 @@ impl LocalWater {
     }
 }
 
+/// One substep, as the water sees it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Substep {
+    pub(crate) dt: f64,
+    /// Seconds into its step at which it begins.
+    pub(crate) since: f64,
+    /// Seconds into it at which the water is read.
+    pub(crate) ahead: f64,
+}
+
+impl Substep {
+    /// The solver moves a body in `iterations` small steps and spreads a force
+    /// over them, so within the substep the force moves the body only part of
+    /// the way its whole push would. Buoyancy read where a body is as the
+    /// substep begins would come late for that, and feed its bobbing until a
+    /// light raft leapt out of the water. Read this far on, a body with
+    /// nothing to slow it bobs as high for ever, and one at rest is where it
+    /// was.
+    pub(crate) fn new(dt: f64, since: f64, iterations: usize) -> Self {
+        let small = iterations.max(1) as f64;
+        Self {
+            dt,
+            since,
+            ahead: dt * (small - 1.0) / (2.0 * small),
+        }
+    }
+
+    /// Where `body` and its centre of mass are when the water is read.
+    pub(crate) fn place(&self, body: &RigidBody) -> (Pose, Vector) {
+        (
+            body.predict_position_using_velocity(self.ahead),
+            body.center_of_mass() + body.linvel() * self.ahead,
+        )
+    }
+}
+
 /// The solver's view of water that moves while it steps. It asks as each step
 /// begins, at every place something floats.
 pub trait DynamicsWaves {
-    /// The solver is now `seconds` into the steps it was called for.
+    /// The solver now reads the water `seconds` into the steps it was called
+    /// for: early in each step, where its bodies will be by then.
     fn advance(&mut self, seconds: f64);
 
     /// The water of the world's moving water `index` over `place`, or `None`
