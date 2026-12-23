@@ -788,7 +788,8 @@ impl Renderer {
                     || batch::casts(parts, id, RenderLayer::Backdrop)
             });
         if regrouped || caster_moved || layers_changed {
-            self.cull_casters(&moved, false);
+            let moves_only = !regrouped && !layers_changed;
+            self.cull_casters(&moved, false, moves_only);
         }
         self.prepare_ray_scene(regrouped || runs_changed || shown_moved);
         uploaded
@@ -842,7 +843,7 @@ impl Renderer {
     /// those whose place in the instance buffer that changed. A layer whose
     /// casters differ, or hold a moved part, is stale; the others keep their
     /// maps.
-    fn cull_casters(&mut self, moved: &HashSet<PartId>, cascades_only: bool) {
+    fn cull_casters(&mut self, moved: &HashSet<PartId>, cascades_only: bool, moves_only: bool) {
         if self.shadows.layers.is_empty() {
             return;
         }
@@ -857,7 +858,14 @@ impl Renderer {
             backdrop_candidates
                 .get_or_init(|| batch::caster_candidates(parts, RenderLayer::Backdrop))
         };
-        let levels = self.options.trial.sun_levels.is_some();
+        let trial = &self.options.trial;
+        let levels = trial.sun_levels.is_some();
+        // The trial: where parts only moved, a layer they do not touch keeps
+        // its lists, and one that holds them as dynamic lists only those.
+        let quick = moves_only && (levels || trial.lamp_floor.is_some());
+        let movers: Vec<PartId> = (moved.iter().copied())
+            .filter(|id| quick && batch::casts(parts, *id, RenderLayer::Scene))
+            .collect();
         // A point light's six faces share one reach.
         let mut reached: Option<((Vec3, f32), Vec<PartId>)> = None;
         // Casters follow the world and viewmodel lists in the instance
@@ -873,6 +881,43 @@ impl Renderer {
                 if cascades_only && (!cascades || (!layer.refit && layer.casters_base == base)) {
                     base += layer.casters.instances() + layer.dynamic.instances();
                     continue;
+                }
+                if quick && !layer.refit && layer.casters_base == base && !layer.is_backdrop() {
+                    let holds = |id: &PartId| {
+                        let [casters, dynamic] = [&layer.casters, &layer.dynamic];
+                        [&casters.ids, &casters.runs, &dynamic.ids, &dynamic.runs]
+                            .iter()
+                            .any(|ids| ids.contains(id))
+                    };
+                    let kept = match layer.reach() {
+                        Some(reach) => {
+                            batch::within_reach(parts, &movers, reach).is_empty()
+                                && !movers.iter().any(holds)
+                        }
+                        None => false,
+                    };
+                    if kept {
+                        base += layer.casters.instances() + layer.dynamic.instances();
+                        continue;
+                    }
+                    let level = cascades && levels;
+                    if level && movers.iter().all(|id| layer.dynamic_ids.contains(id)) {
+                        let from = base + layer.casters.instances();
+                        let frustum = Frustum::new(&layer.view_proj);
+                        let dynamic = batch::caster_list(parts, &layer.dynamic_ids, &frustum, from);
+                        let shows = dynamic.ids.iter().chain(&dynamic.runs);
+                        if dynamic != layer.dynamic
+                            || shows.into_iter().any(|id| moved.contains(id))
+                        {
+                            layer.stale = true;
+                        }
+                        if dynamic != layer.dynamic {
+                            layer.dynamic = dynamic;
+                            changed = true;
+                        }
+                        base = from + layer.dynamic.instances();
+                        continue;
+                    }
                 }
                 layer.refit = false;
                 layer.casters_base = base;
@@ -907,7 +952,7 @@ impl Renderer {
                     };
                     let moving: Vec<PartId> = inside
                         .iter()
-                        .filter(|id| moves(id) && drew(id))
+                        .filter(|id| moves(id) && (drew(id) || (cascades && quick)))
                         .copied()
                         .collect();
                     for id in &moving {
@@ -923,6 +968,9 @@ impl Renderer {
                 let (dynamic_ids, static_ids): (Vec<PartId>, Vec<PartId>) = inside
                     .iter()
                     .partition(|&&id| timed(id) || layer.dynamic_parts.contains(&id));
+                if levels {
+                    layer.dynamic_ids.clone_from(&dynamic_ids);
+                }
                 let frustum = Frustum::new(&layer.view_proj);
                 let list = batch::caster_list(parts, &static_ids, &frustum, base);
                 base += list.instances();
@@ -1215,7 +1263,7 @@ impl Renderer {
             }
         }
         if fitted {
-            self.cull_casters(&HashSet::new(), true);
+            self.cull_casters(&HashSet::new(), true, false);
         }
     }
 

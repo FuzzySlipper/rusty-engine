@@ -420,7 +420,7 @@ impl Renderer {
             self.shadows_chosen = true;
             self.shadow_eye = view.camera.eye;
             if self.choose_shadows(None) {
-                self.cull_casters(&HashSet::new(), false);
+                self.cull_casters(&HashSet::new(), false, false);
             }
         }
         if self.ray_reference.is_some() {

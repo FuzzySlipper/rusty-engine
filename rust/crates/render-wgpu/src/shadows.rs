@@ -611,6 +611,9 @@ pub(crate) struct ShadowLayer {
     /// The caster candidates `dynamic` holds: once a caster moves it stays
     /// dynamic while it is inside the layer's reach.
     pub dynamic_parts: Vec<crate::tables::PartId>,
+    /// What `dynamic` was listed from: those, and the casters whose stage
+    /// reads time.
+    pub dynamic_ids: Vec<crate::tables::PartId>,
     /// What the static cache holds for this layer: its static casters'
     /// depth, rendered for this tile, view and list.
     pub cached: Option<CachedStatic>,
@@ -708,6 +711,7 @@ impl ShadowLayer {
             casters_base: 0,
             refit: false,
             dynamic_parts: Vec::new(),
+            dynamic_ids: Vec::new(),
             cached: None,
             stale: true,
             timed: false,
