@@ -25,6 +25,10 @@ pub struct LighterFoliage {
 const MOST_GROWTH: f32 = 2.5;
 /// Most of the branches' surface that goes with the twigs dropped.
 const TWIGS_DROPPED: f32 = 0.12;
+/// How far a branch's surface may stray, in heights of the plant: under a
+/// pixel at the sizes a lighter mesh draws at, so a trunk keeps its girth and
+/// a twig is free to lose its sides.
+const MOST_OFF: f64 = 1.0 / 500.0;
 /// The cells that each keep a card, in widths of a usual card.
 const CELL_CARDS: f32 = 2.5;
 
@@ -289,9 +293,10 @@ fn kept_cards(
     kept
 }
 
-/// The squared distance to planes, summed by their triangles' area.
+/// The squared distance to planes, summed by their triangles' area, and that
+/// area last.
 #[derive(Clone, Copy, Default)]
-struct Quadric([f64; 10]);
+struct Quadric([f64; 11]);
 
 impl Quadric {
     fn plane(normal: [f64; 3], point: [f32; 3], weight: f64) -> Self {
@@ -309,6 +314,7 @@ impl Quadric {
                 c * c,
                 c * d,
                 d * d,
+                1.0,
             ]
             .map(|v| v * weight),
         )
@@ -320,9 +326,14 @@ impl Quadric {
         }
     }
 
+    /// How far `point` lies from the planes: the root of the mean square.
+    fn off(&self, point: [f32; 3]) -> f64 {
+        (self.at(point).max(0.0) / self.0[10].max(1e-12)).sqrt()
+    }
+
     fn at(&self, point: [f32; 3]) -> f64 {
         let [x, y, z] = point.map(f64::from);
-        let [aa, ab, ac, ad, bb, bc, bd, cc, cd, dd] = self.0;
+        let [aa, ab, ac, ad, bb, bc, bd, cc, cd, dd, _] = self.0;
         (aa * x * x + bb * y * y + cc * z * z + dd)
             + 2.0 * (ab * x * y + ac * x * z + bc * y * z + ad * x + bd * y + cd * z)
     }
@@ -344,7 +355,7 @@ impl Ord for Cost {
 }
 
 /// `triangles` with edges collapsed, cheapest first, until `share` of them is
-/// left or no more can go. A collapse moves one corner onto its neighbour, so
+/// left or no more can go without straying [`MOST_OFF`]. A collapse moves one corner onto its neighbour, so
 /// every vertex left is one of the mesh's own; it never turns a triangle over
 /// nor flattens a tube below three sides. Then the smallest pieces go.
 fn simplified(
@@ -421,6 +432,12 @@ fn simplified(
             open[*b] = true;
         }
     }
+    let (low, high) = points
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(low, high), point| {
+            (low.min(point[1]), high.max(point[1]))
+        });
+    let most = f64::from(high - low) * MOST_OFF;
     let mut stamps = vec![0u32; points.len()];
     let mut heap = BinaryHeap::new();
     let cost = |quadrics: &[Quadric], from: usize, onto: usize| {
@@ -452,6 +469,11 @@ fn simplified(
             break;
         };
         if stamps[from] != from_stamp || stamps[onto] != onto_stamp {
+            continue;
+        }
+        let mut both = quadrics[from];
+        both.add(&quadrics[onto]);
+        if both.off(points[onto]) > most {
             continue;
         }
         let of = neighbours(&around, &live, from);

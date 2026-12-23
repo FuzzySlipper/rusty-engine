@@ -95,7 +95,9 @@ fn plant(sides: u32, rings: u32, spots: &[[f32; 3]]) -> MeshPayloadDescriptor {
     }
 }
 
-fn triangles(mesh: &MeshPayloadDescriptor, slot: u16) -> Vec<[[f32; 3]; 3]> {
+type Corners = [[f32; 3]; 3];
+
+fn triangles(mesh: &MeshPayloadDescriptor, slot: u16) -> Vec<Corners> {
     let MeshPayloadSource::Inline {
         positions, indices, ..
     } = &mesh.source
@@ -115,7 +117,7 @@ fn triangles(mesh: &MeshPayloadDescriptor, slot: u16) -> Vec<[[f32; 3]; 3]> {
         .collect()
 }
 
-fn covered(triangles: &[[[f32; 3]; 3]]) -> f64 {
+fn covered(triangles: &[Corners]) -> f64 {
     (triangles.iter())
         .map(|corners| {
             let normal = facing(*corners);
@@ -178,30 +180,40 @@ fn an_opaque_stand_in_shrinks_its_leaves_to_what_they_cover_in_one_group() {
     assert!((leaves / all - 0.5).abs() < 0.01, "{leaves} of {all}");
 }
 
-#[test]
-fn a_straight_trunk_loses_its_joints_and_keeps_a_closed_side() {
-    let mesh = plant(8, 9, &[[2.0, 2.0, 0.0]]);
-    let light = |branches: f32| {
-        let lighter = LighterFoliage {
-            leaves: 1.0,
-            branches,
-            cover: 0.0,
-        };
-        triangles(&lighter_foliage(&mesh, &[LEAVES], lighter).unwrap(), BARK)
+/// The trunk of a plant `rings` rings high, keeping `branches` of it.
+fn lighter_trunk(rings: u32, branches: f32) -> (Vec<Corners>, Vec<Corners>) {
+    let mesh = plant(8, rings, &[[2.0, 2.0, 0.0]]);
+    let lighter = LighterFoliage {
+        leaves: 1.0,
+        branches,
+        cover: 0.0,
     };
-    let whole = triangles(&mesh, BARK);
-    // Its seven inner rings lie on its sides: they go without a trace.
-    let straight = light(0.125);
-    assert_eq!(straight.len(), whole.len() / 8);
-    assert!((covered(&straight) / covered(&whole) - 1.0).abs() < 1e-3);
-    // As far as it goes it is still a tube, not a ribbon, from end to end.
-    let least = light(0.0);
-    assert!(least.len() >= 6, "{} triangles", least.len());
+    let light = lighter_foliage(&mesh, &[LEAVES], lighter).unwrap();
+    (triangles(&mesh, BARK), triangles(&light, BARK))
+}
+
+#[test]
+fn a_trunk_loses_its_joints_and_keeps_its_girth() {
+    // Its seven inner rings lie on its sides: they go without a trace, and
+    // its sides stay, whatever is asked, for a tree as high as this shows
+    // them.
+    for branches in [0.125, 0.0] {
+        let (whole, light) = lighter_trunk(9, branches);
+        assert_eq!(light.len(), whole.len() / 8);
+        assert!((covered(&light) / covered(&whole) - 1.0).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn a_twig_loses_its_sides_and_stays_a_closed_tube() {
+    // As thick as that trunk, on a plant fifty times as high.
+    let (_, least) = lighter_trunk(401, 0.0);
+    assert!((6..16).contains(&least.len()), "{} triangles", least.len());
     let heights = least.iter().flatten().map(|at| at[1]);
     let (low, high) = heights.fold((f32::MAX, f32::MIN), |(low, high), y| {
         (low.min(y), high.max(y))
     });
-    assert_eq!((low, high), (0.0, 4.0));
+    assert_eq!((low, high), (0.0, 200.0));
     let mut edges: HashMap<_, i32> = HashMap::new();
     for corners in &least {
         for side in 0..3 {

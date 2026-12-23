@@ -357,7 +357,9 @@ dropped around them, so a sparse crown keeps its outline. That is enough for
 a shadow; as a level of detail a thinned crown changes shape where it takes
 over, more than cards of the whole tree do. Branches keep their
 courses: joints and sides go first, never below three sides, then the
-smallest twigs. `Leaves`, `Branches` and `Cover` can be set apart from these.
+smallest twigs, and no surface strays more than about a five-hundredth of the
+plant's height, so a trunk keeps its girth and more triangles than asked may
+stay. `Leaves`, `Branches` and `Cover` can be set apart from these.
 The mesh is made in the call, about 2 ms for each thousand of the plant's
 triangles, so make it while loading.
 
