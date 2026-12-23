@@ -85,6 +85,8 @@ mod timing;
 mod upscale;
 mod variants;
 mod video;
+mod volume_materials;
+mod volumes;
 mod volumetric_fog;
 mod voxel;
 mod water;
@@ -146,6 +148,7 @@ pub use ray_gi::RayGiReadout;
 pub use ray_scene::{ProbeHit, ProbeRay, RaySceneReadout};
 pub use scatter_select::ScatterSelectionReadout;
 pub use splats::SplatReadout;
+pub use volumes::VolumeReadout;
 
 /// Scatter patches taken in since the renderer was made (cumulative: read
 /// twice and subtract): the patches and copies created, the CPU time
@@ -237,6 +240,8 @@ pub struct GpuReadout {
     pub ambient_occlusion: AmbientOcclusionReadout,
     /// The chunk field atlas the `DistanceField` occlusion path traces.
     pub distance_fields: DistanceFieldReadout,
+    /// The voxel volumes drawn from their cells.
+    pub volumes: VolumeReadout,
     pub light_clusters: LightClusterReadout,
     pub gpu_culling: GpuCullingReadout,
     /// The per-copy selection of scatter runs (`scatter_select.rs`): the
@@ -538,6 +543,7 @@ pub struct Renderer {
     /// The world's HDR targets and the finish pass.
     finish: finish::Finish,
     distance_fields: distance_fields::DistanceFields,
+    volumes: volumes::Volumes,
     /// The world boxes of the resident distance fields, at the scene
     /// generation they were gathered at (`frame.rs` `gather_field_entries`).
     field_entries: Option<(u64, Vec<distance_fields::FieldEntry>)>,
@@ -714,6 +720,7 @@ impl Renderer {
         let white = white_texture(gpu);
         let decals = decals::Decals::new(gpu, &layouts.decals, &white);
         let layer_builder = layers::LayerBuilder::new(device, &gpu.queue);
+        let volumes = volumes::Volumes::new(gpu, &layouts.volumes, &layer_builder.defaults);
         let (unlit_material, lit_fallback_material) =
             apply::builtin_materials(device, &layouts.material, &white, &layer_builder.defaults);
         let finish = finish::Finish::new(gpu, &mut layouts.shaders);
@@ -900,6 +907,7 @@ impl Renderer {
             ambient_occlusion,
             finish,
             distance_fields,
+            volumes,
             field_entries: None,
             light_clusters,
             culling,
@@ -1587,6 +1595,7 @@ impl Renderer {
                 .collect(),
             ambient_occlusion: self.ambient_occlusion.readout(),
             distance_fields: self.distance_fields.readout(),
+            volumes: self.volumes.readout(),
             light_clusters: self.light_clusters.readout(),
             gpu_culling: self.culling.readout(),
             scatter_selection: self.scatter_select.readout(self.scatter_copies.refused),

@@ -271,6 +271,7 @@ impl Renderer {
                 gone.released.extend(
                     (self.tables.names.get(id)).filter(|id| self.tables.materials.remove(*id)),
                 );
+                self.volumes.material_changed(id);
             }
             RenderDiff::DefineStaticMesh { asset } => self.define_static_mesh(asset, resources)?,
             RenderDiff::ReleaseStaticMesh { asset } => {
@@ -308,6 +309,40 @@ impl Renderer {
                 if let Some(id) = self.tables.names.get(asset) {
                     self.tables.parts_rigs.remove(id);
                 }
+            }
+            RenderDiff::DefineVoxelVolume { volume } => {
+                self.volumes.define(&self.gpu, volume);
+                self.volume_changed(&volume.id);
+            }
+            RenderDiff::UpdateVoxelVolume { volume, edit } => {
+                if !self.volumes.update(&self.gpu, volume, edit) {
+                    return Err(format!("{volume} is not defined"));
+                }
+                self.volume_changed(volume);
+            }
+            RenderDiff::ReleaseVoxelVolume { volume } => {
+                self.volumes.release(volume);
+                self.volume_changed(volume);
+            }
+            RenderDiff::CreateVoxelVolumeInstance {
+                handle,
+                parent,
+                instance,
+            } => {
+                self.volumes.draw_with(&instance.volume, *handle);
+                self.insert_node(
+                    gone,
+                    *handle,
+                    *parent,
+                    NodePlacement {
+                        local: crate::convert::transform_matrix(&instance.transform),
+                        visible: instance.visible,
+                        layer: instance.layer,
+                        shadow_casting: instance.shadow_casting,
+                        entity: instance.metadata.source_entity,
+                    },
+                    NodeKind::VoxelVolume(instance.volume.clone()),
+                );
             }
             RenderDiff::Environment(change) => self.change_environment(change, resources)?,
             RenderDiff::SetOverlaySet { name, set } => self.overlays.set(name, set),
@@ -947,6 +982,9 @@ impl Renderer {
                 self.tables.parts.remove(part);
             }
             unlink_users(&mut self.tables.users, handle, &node.names);
+            if let NodeKind::VoxelVolume(volume) = &node.kind {
+                self.volumes.drawn_no_more(volume, handle);
+            }
             if matches!(node.kind, NodeKind::Light(_)) {
                 self.tables.lights_dirty = true;
                 self.tables.changed_lights.insert(handle);
@@ -968,6 +1006,25 @@ impl Renderer {
             self.tables.dirty_nodes.remove(&handle);
             if self.tables.scatter_runs.remove(&handle).is_some() {
                 self.tables.scatter_runs_changed = true;
+            }
+        }
+    }
+
+    /// Volume `id` is not what it was: the nodes drawing it draw it as it is
+    /// now. A part stays through an edit, so its motion history does too, and
+    /// is written again, which redraws the shadows it casts.
+    fn volume_changed(&mut self, id: &str) {
+        let part = self.volumes.part(id);
+        for handle in self.volumes.drawn_by(id) {
+            let Some(node) = self.tables.nodes.get(&handle) else {
+                continue;
+            };
+            match (&part, node.parts.as_slice()) {
+                (Some(volume), &[part]) => {
+                    self.tables.parts.reshape(part, volume.words, volume.bounds);
+                    self.tables.dirty_nodes.insert(handle);
+                }
+                _ => self.rebuild_parts(handle),
             }
         }
     }
@@ -1063,6 +1120,8 @@ impl Renderer {
         // (`SplatShadowCaster::Core` casts them).
         let mut part_cores: Vec<bool> = Vec::new();
         let mut last_mesh_level = 0u8;
+        // A voxel volume's box, which its part draws in place of its mesh's.
+        let mut volume_bounds: Option<Aabb> = None;
         match &node.kind {
             NodeKind::Primitive {
                 geometry,
@@ -1377,6 +1436,34 @@ impl Renderer {
                     }
                 }
             }
+            NodeKind::VoxelVolume(id) => {
+                // Its materials are rows its fragments read (`volumes.rs`),
+                // so only one still on its way is named here, to wait for.
+                for material in self.volumes.materials(id) {
+                    if let Some(id) = names.get(material) {
+                        if drawn_material(materials, &mut waits, id).is_none() {
+                            used.push(id);
+                        }
+                    }
+                }
+                if let Some(volume) = self.volumes.part(id) {
+                    let mut row = PartRow::new([1.0; 4], [0.0; 3]);
+                    row.palette = volume.words;
+                    row.texture_space = volume.texture_space;
+                    volume_bounds = Some(volume.bounds);
+                    parts.push((
+                        Part {
+                            mesh: MeshRef::Builtin(Builtin::Cube),
+                            held: None,
+                            first_index: 0,
+                            index_count: 0,
+                            material: MaterialRef::Volume,
+                            wireframe: false,
+                        },
+                        row,
+                    ));
+                }
+            }
             NodeKind::Group | NodeKind::Light(_) | NodeKind::Sprite(_) | NodeKind::PartsRig(_) => {}
         }
         // A node draws nothing new until each of its materials has a
@@ -1427,7 +1514,9 @@ impl Renderer {
             if let Some(morph) = mesh.morph.as_ref() {
                 row.fade = self.morph_fade(handle, morph);
             }
-            row.palette = mesh.layer_palette;
+            if volume_bounds.is_none() {
+                row.palette = mesh.layer_palette;
+            }
             let bounds = match &scattered {
                 Some((copies, _)) => {
                     match scattered_bounds.iter().find(|(seen, _)| *seen == part.mesh) {
@@ -1444,7 +1533,7 @@ impl Renderer {
                         }
                     }
                 }
-                None => mesh.bounds,
+                None => volume_bounds.unwrap_or(mesh.bounds),
             };
             // Edges the device has no room for (twice the indices): the part
             // draws its triangles.
@@ -1462,6 +1551,7 @@ impl Renderer {
                 MaterialRef::Retained(_, row) => (Some(&row.descriptor), row.features, row.mean),
                 MaterialRef::Unlit => (None, Features::UNLIT, None),
                 MaterialRef::LitFallback => (None, Features::default(), None),
+                MaterialRef::Volume => (None, Features::VOLUME, None),
             };
             let impostor = part_impostors.get(index).copied().unwrap_or(false);
             let core = part_cores.get(index).copied().unwrap_or(false);
@@ -1492,7 +1582,9 @@ impl Renderer {
                 features.without(Features::LAYER_WEIGHTS)
             };
             let mean = mean.unwrap_or(crate::probes::MaterialMean::WHITE);
-            let surface = (mesh.topology == Topology::Triangles).then(|| Surface {
+            // A volume has no triangles for the indirect light's bake.
+            let bakes = mesh.topology == Topology::Triangles && volume_bounds.is_none();
+            let surface = bakes.then(|| Surface {
                 geometry: mesh.cpu.clone(),
                 mean: Vec3::from(mean.albedo),
                 glow: Vec3::from(mean.emission),
@@ -1511,7 +1603,9 @@ impl Renderer {
                     && descriptor.is_none_or(|descriptor| {
                         !blends(descriptor) || descriptor.translucent_shadow
                     }),
-                double_sided: descriptor.is_some_and(|descriptor| descriptor.double_sided),
+                // A volume's vertex stage picks the faces of its box.
+                double_sided: volume_bounds.is_some()
+                    || descriptor.is_some_and(|descriptor| descriptor.double_sided),
                 lines: part.wireframe || mesh.topology == Topology::Lines,
                 features,
             };
@@ -2163,6 +2257,7 @@ impl Renderer {
         // rows, parts waiting for it draw the fallback, and impostors baked
         // with it bake again: re-derive the nodes that name it.
         let name = self.tables.names.name(id).to_owned();
+        self.volumes.material_changed(&name);
         let mut rebuilt = self.forget_impostors(&name);
         rebuilt.push(id);
         self.rebuild_users(&rebuilt);
@@ -3679,7 +3774,7 @@ fn emission(color: [f32; 3], intensity: f32) -> [f32; 3] {
 
 /// A part's colour and emission: its material's, with a node's instance
 /// parameters for the slot over them.
-fn instance_colors(
+pub(crate) fn instance_colors(
     descriptor: &RenderMaterialDescriptor,
     parameters: Option<&render_model::MaterialInstanceParameters>,
 ) -> ([f32; 4], [f32; 3]) {
@@ -3775,6 +3870,10 @@ fn op_name(op: &RenderDiff) -> &'static str {
         RenderDiff::SetMorphFocus { .. } => "setMorphFocus",
         RenderDiff::Create { .. } => "create",
         RenderDiff::CreateSpriteBatch { .. } => "createSpriteBatch",
+        RenderDiff::DefineVoxelVolume { .. } => "defineVoxelVolume",
+        RenderDiff::UpdateVoxelVolume { .. } => "updateVoxelVolume",
+        RenderDiff::ReleaseVoxelVolume { .. } => "releaseVoxelVolume",
+        RenderDiff::CreateVoxelVolumeInstance { .. } => "createVoxelVolumeInstance",
         RenderDiff::DefinePartsRig { .. } => "definePartsRig",
         RenderDiff::ReleasePartsRig { .. } => "releasePartsRig",
         RenderDiff::CreatePartsRig { .. } => "createPartsRig",

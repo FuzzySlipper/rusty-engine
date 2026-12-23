@@ -441,6 +441,8 @@ pub(crate) enum MaterialRef {
     Unlit,
     /// Payload groups with no `voxel-material/<slot>` descriptor: lit, untextured.
     LitFallback,
+    /// A voxel volume's box: every volume's materials at once (`volumes.rs`).
+    Volume,
 }
 
 impl MaterialRef {
@@ -456,6 +458,7 @@ impl MaterialRef {
             Self::Retained(id, row) => (*id, Arc::as_ptr(row) as usize),
             Self::Unlit => (u32::MAX, 0),
             Self::LitFallback => (u32::MAX - 1, 0),
+            Self::Volume => (u32::MAX - 2, 0),
         }
     }
 }
@@ -495,6 +498,8 @@ pub(crate) enum NodeKind {
     PartsRig(Box<crate::parts_rigs::PartsRigRow>),
     /// Scattered copies of a static mesh (`render_model::scatter`).
     Scatter(Box<render_model::ScatterPatchDescriptor>),
+    /// An instance of the voxel volume it names (`volumes.rs`).
+    VoxelVolume(String),
 }
 
 /// One node's GPU-side row: a derived twin of `PresentationWorld`'s node,
@@ -922,7 +927,8 @@ pub(crate) struct PartState {
 /// (rgb, alpha), emission (rgb pre-multiplied by intensity), the distance
 /// fade (start, end), or a morphing part's morph (start, end, focus x, z),
 /// an animated instance's product shader value, and a layered mesh's
-/// palette.
+/// palette, or a voxel volume's place in the volumes' textures
+/// (`volumes::VolumePart`).
 pub(crate) const PART_ROW_FLOATS: usize = 16 + 12 + 4 + 4 + 4 + 4 + 4;
 
 /// The palette of a mesh without one: its sixteen weights are layers 0 to
@@ -958,8 +964,8 @@ pub(crate) struct PartRow {
     /// Its animated instance's product shader value
     /// (`Surface.instance_parameter`); zero for any other part.
     pub instance: [f32; 4],
-    /// Its layered mesh's palette (`GpuMesh::layer_palette`). Set from its
-    /// mesh.
+    /// Its layered mesh's palette (`GpuMesh::layer_palette`), set from its
+    /// mesh, or its volume's place (`volumes::VolumePart`).
     pub palette: [u32; 4],
 }
 
@@ -1163,7 +1169,7 @@ impl Parts {
         let emission = Vec3::from_slice(&row[32..35]);
         let (albedo, emission) = match part.material {
             MaterialRef::Unlit => (Vec3::ZERO, color),
-            MaterialRef::LitFallback => (color, emission),
+            MaterialRef::LitFallback | MaterialRef::Volume => (color, emission),
             MaterialRef::Retained(..) => (color * surface.mean, emission * surface.glow),
         };
         Some(Reading {
@@ -1193,6 +1199,13 @@ impl Parts {
         let start = id as usize * PART_ROW_FLOATS + 40;
         self.gpu[start..start + 4].copy_from_slice(&instance);
         self.dirty.insert(id);
+    }
+
+    /// Give a part another shape in place: a volume's, after an edit. Its next
+    /// write uploads it.
+    pub fn reshape(&mut self, id: PartId, palette: [u32; 4], bounds: Aabb) {
+        self.rows[id as usize].palette = palette;
+        self.state[id as usize].local_bounds = bounds;
     }
 
     /// Write a part's world state into its GPU row and mark it for upload.

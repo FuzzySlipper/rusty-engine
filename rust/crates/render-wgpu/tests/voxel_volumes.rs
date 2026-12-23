@@ -1,0 +1,496 @@
+//! Voxel volumes (`volumes.rs`): bodies drawn by walking their cells, against
+//! the same cells drawn as cube meshes, and their edits against the volume
+//! defined as they left it.
+
+mod support;
+
+use std::collections::BTreeMap;
+
+use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
+use core_voxel::{VoxelState, VoxelValue};
+use engine_spatial::{
+    MaterialVoxel, SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyId, VoxelBodyPlan,
+    VoxelBodyPose, VoxelCollisionScene,
+};
+use render_host_contracts::RendererCompositionCamera;
+use render_model::*;
+use render_projection::{
+    VoxelProjectionInstance, VoxelRenderProjector, VoxelVolumeLook, VoxelVolumeProjector,
+};
+use render_wgpu::{OffscreenTarget, RendererOptions};
+use support::*;
+
+const CELL: f64 = 0.125;
+const MARKED: u16 = 1;
+const PLAIN: u16 = 2;
+const GLOWING: u16 = 3;
+
+/// A cell's material and its quarter turns; none for an empty one.
+type Cell = Option<(u16, u16)>;
+
+struct Cells {
+    dims: [u32; 3],
+    cells: Vec<Cell>,
+}
+
+impl Cells {
+    fn new(dims: [u32; 3], cell: impl Fn([u32; 3]) -> Cell) -> Self {
+        let mut cells = Vec::new();
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    cells.push(cell([x, y, z]));
+                }
+            }
+        }
+        Self { dims, cells }
+    }
+
+    fn body(&self) -> VoxelBody {
+        let [x, y, z] = self.dims;
+        let values: Vec<_> = self
+            .cells
+            .iter()
+            .map(|cell| match cell {
+                Some((slot, state)) => VoxelValue::solid_raw(*slot)
+                    .with_state(VoxelState::from_raw(*state).expect("a state")),
+                None => VoxelValue::EMPTY,
+            })
+            .collect();
+        VoxelBody::new(ChunkDims::new(x, y, z).expect("a grid"), CELL, &values).expect("a body")
+    }
+}
+
+/// The body as a scene of cubes at the same addresses.
+fn cubes(body: &VoxelBody) -> VoxelCollisionScene {
+    let solids = body.cells().iter().filter_map(|(cell, value)| {
+        Some(MaterialVoxel {
+            address: cell.to_array().map(i64::from),
+            material_slot: value.material()?.raw(),
+            state: value.state().raw(),
+        })
+    });
+    VoxelCollisionScene::from_material_voxels_with_mesh_options(
+        CELL,
+        32,
+        solids,
+        SurfaceMeshOptions::default(),
+    )
+    .expect("a scene of cubes")
+}
+
+/// A tile no quarter turn or mirror maps to itself.
+fn marked_tile() -> Vec<u8> {
+    let size = 32;
+    (0..size)
+        .flat_map(|y| (0..size).map(move |x| (x, y)))
+        .flat_map(|(x, y)| match (x < size / 2, y < size / 2) {
+            _ if x < 3 => [255, 240, 80, 255],
+            (true, true) => [200, 40, 40, 255],
+            (false, true) => [40, 170, 60, 255],
+            (true, false) => [40, 70, 200, 255],
+            (false, false) => [170, 170, 180, 255],
+        })
+        .collect()
+}
+
+/// The materials, a floor to be shadowed, a tilted sun and a lamp.
+fn stage(harness: &mut Harness) {
+    let texture = harness.resources.filtered_texture(
+        "texture/marked",
+        [32, 32],
+        &marked_tile(),
+        TextureFilter::Linear,
+        TextureWrap::Repeat,
+    );
+    let mut marked = material("voxel-material/1", [1.0; 4], Some(texture.id.as_str()));
+    marked.roughness = 0.6;
+    marked.voxel_surface = Some(VoxelSurfaceDescriptor {
+        schema_version: 1,
+        filter: TextureFilter::Linear,
+        wrap: TextureWrap::Repeat,
+        alpha_mode: VoxelSurfaceAlphaModeDescriptor::Opaque,
+        mapping: VoxelSurfaceMappingDescriptor::Repeat {
+            texture: texture.id.clone(),
+            texture_version: texture.version,
+            texture_identity: texture.identity.clone().expect("admitted"),
+            tile_scale_cells: [2.0, 3.0],
+            tile_origin_cells: [1.0, 0.0],
+        },
+    });
+    let plain = material("voxel-material/2", [0.8, 0.5, 0.3, 1.0], None);
+    let mut glowing = material("voxel-material/3", [0.1, 0.1, 0.1, 1.0], None);
+    glowing.emission_color = [0.2, 0.8, 1.0];
+    glowing.emission_intensity = 0.8;
+    let mut lamp = directional([-0.4, -1.0, -0.3], true);
+    if let RenderDiff::CreateLight { handle, .. } = &mut lamp {
+        *handle = RenderHandle::new(1);
+    }
+    harness.apply(vec![
+        RenderDiff::DefineTexture { texture },
+        RenderDiff::DefineMaterial { material: marked },
+        RenderDiff::DefineMaterial { material: plain },
+        RenderDiff::DefineMaterial { material: glowing },
+        RenderDiff::DefineMaterial {
+            material: material("material/floor", [0.6, 0.6, 0.6, 1.0], None),
+        },
+        static_mesh(
+            "static-mesh/floor",
+            box_mesh([-8.0, -1.2, -8.0], [8.0, -1.0, 8.0], |_| 0),
+            "material/floor",
+        ),
+        instance(
+            2,
+            None,
+            "static-mesh/floor",
+            transform([0.0; 3], 0.0, [1.0; 3]),
+        ),
+        lamp,
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.1, 0.2, 0.5, 1.0],
+        }),
+    ]);
+}
+
+/// A stage without multisampling: a volume's edges are smoothed only where
+/// its box's are.
+fn staged() -> Harness {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 1);
+    stage(&mut harness);
+    harness
+}
+
+fn tilted() -> VoxelBodyPose {
+    // 25° about (1, 2, 0.5).
+    let axis = [1.0f64, 2.0, 0.5];
+    let length = axis.iter().map(|part| part * part).sum::<f64>().sqrt();
+    let (sin, cos) = 12.5f64.to_radians().sin_cos();
+    let [x, y, z] = axis.map(|part| part / length * sin);
+    VoxelBodyPose {
+        translation: WorldPos::new(-1.1, -0.9, -1.3),
+        rotation: [x, y, z, cos],
+    }
+}
+
+fn transform_of(pose: VoxelBodyPose) -> Transform {
+    let at = pose.translation;
+    Transform {
+        translation: [at.x as f32, at.y as f32, at.z as f32],
+        rotation: pose.rotation.map(|part| part as f32),
+        ..Transform::IDENTITY
+    }
+}
+
+/// `body` drawn from each camera as cube meshes.
+fn drawn_as_cubes(body: &VoxelBody, cameras: &[RendererCompositionCamera]) -> Vec<Vec<u8>> {
+    let mut harness = staged();
+    let scene = cubes(body);
+    let mut projector = VoxelRenderProjector::default();
+    let instances = [VoxelProjectionInstance {
+        instance_id: "body".to_owned(),
+        asset_id: "body".to_owned(),
+        transform: transform_of(body.pose()),
+        scene: &scene,
+    }];
+    let result = projector.project(&instances, &BTreeMap::new());
+    harness.apply(result.frame.ops);
+    cameras
+        .iter()
+        .map(|camera| harness.render(camera).1)
+        .collect()
+}
+
+struct Shown {
+    harness: Harness,
+    bodies: VoxelBodies,
+    projector: VoxelVolumeProjector,
+    id: VoxelBodyId,
+}
+
+impl Shown {
+    fn new(body: VoxelBody) -> Self {
+        let mut harness = staged();
+        let mut bodies = VoxelBodies::default();
+        let mut projector = VoxelVolumeProjector::new("body");
+        let id = bodies.insert(body);
+        let shown = bodies.get(id).expect("inserted");
+        harness.apply(projector.show(id, shown, VoxelVolumeLook::default(), None));
+        Self {
+            harness,
+            bodies,
+            projector,
+            id,
+        }
+    }
+
+    fn commit(&mut self, plan: VoxelBodyPlan) {
+        let edit = self.bodies.commit(self.id, &plan).expect("an edit");
+        let ops = self.projector.edit(&edit, &self.bodies);
+        self.harness.apply(ops);
+    }
+
+    fn body(&self) -> &VoxelBody {
+        self.bodies.get(self.id).expect("the body")
+    }
+}
+
+/// A corridor along z with a door in its cross wall, one cell thick
+/// throughout, its marked cells turned every way, over a grid that ends
+/// within a brick.
+fn corridor() -> Cells {
+    Cells::new([18, 17, 35], |[x, y, z]| {
+        let shell = x == 0 || x == 17 || y == 0;
+        let wall = z == 20 && !((6..12).contains(&x) && y < 11);
+        let turned = ((x + y * 3 + z) % 4) as u16;
+        match (shell, wall) {
+            (true, _) => Some((MARKED, turned)),
+            (_, true) if y == 12 => Some((GLOWING, 0)),
+            (_, true) => Some((PLAIN, 0)),
+            _ if y == 5 && x == z => Some((PLAIN, 0)),
+            _ => None,
+        }
+    })
+}
+
+fn views() -> Vec<RendererCompositionCamera> {
+    vec![
+        camera([1.2, 1.6, 4.6], 10.0, -14.0),
+        camera([4.5, 0.4, 1.0], -80.0, -6.0),
+        camera([-3.0, 2.8, -1.8], 100.0, -40.0),
+        // Inside, looking through the door both ways, and along the floor.
+        camera([0.35, 0.1, 0.0], 170.0, 0.0),
+        camera([0.35, 0.3, 2.6], 8.0, -8.0),
+        camera([0.2, -0.55, 1.6], -15.0, -3.0),
+    ]
+}
+
+/// The largest share of pixels two drawings of one shape may differ in: edges
+/// a rounding apart.
+const EDGES: f64 = 0.004;
+
+#[test]
+fn a_volume_draws_what_its_cube_mesh_does() {
+    let body = corridor().body().with_pose(tilted());
+    let views = views();
+    let mut shown = Shown::new(body);
+    let meshes = drawn_as_cubes(shown.body(), &views);
+    for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
+        let (_, volume) = shown.harness.render(view);
+        keep(&format!("volume-{index}"), &volume);
+        keep(&format!("cubes-{index}"), mesh);
+        let differing = differing_fraction(mesh, &volume);
+        assert!(differing < EDGES, "view {index} differs in {differing}");
+    }
+}
+
+#[test]
+fn a_carved_volume_draws_as_its_cells_now_are() {
+    let mut shown = Shown::new(corridor().body().with_pose(tilted()));
+    let views = views();
+    // Drawn whole first, so what is kept from frame to frame is stale.
+    for view in &views {
+        shown.harness.render(view);
+    }
+    let before = shown.harness.render(&views[0]).1;
+    let hole = |cell: &LocalVoxelCoord| {
+        let [x, y, z] = cell.to_array();
+        (x == 17 && (4..13).contains(&y) && (3..11).contains(&z)) || (z == 20 && x < 5 && y > 2)
+    };
+    let destroyed: Vec<_> = shown.body().solid().iter().filter(hole).collect();
+    let repainted = shown
+        .body()
+        .solid()
+        .iter()
+        .filter(|cell| cell.to_array()[1] == 0 && cell.to_array()[2] == 22)
+        .map(|cell| (cell, VoxelValue::solid_raw(GLOWING)))
+        .collect();
+    let bounds = shown.body().occupied();
+    shown.commit(VoxelBodyPlan {
+        destroyed,
+        repainted,
+        ..VoxelBodyPlan::default()
+    });
+    assert_eq!(shown.body().occupied(), bounds, "the box stays");
+    let meshes = drawn_as_cubes(shown.body(), &views);
+    for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
+        let (_, volume) = shown.harness.render(view);
+        let (_, fresh) = shown.harness.render_fresh(view);
+        keep(&format!("carved-{index}"), &volume);
+        keep(&format!("carved-cubes-{index}"), mesh);
+        let differing = differing_fraction(mesh, &volume);
+        assert!(differing < EDGES, "view {index} differs in {differing}");
+        assert_eq!(
+            differing_pixels(&fresh, &volume),
+            0,
+            "a renderer given the scene now draws view {index} as the running one"
+        );
+    }
+    let after = shown.harness.render(&views[0]).1;
+    assert!(differing_fraction(&before, &after) > 0.01);
+}
+
+/// Pixels a frame shows something but the background in.
+fn covered(frame: &[u8], background: &[u8]) -> Vec<bool> {
+    frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(background.as_chunks::<4>().0)
+        .map(|(pixel, background)| {
+            (0..3).any(|channel| pixel[channel].abs_diff(background[channel]) > 24)
+        })
+        .collect()
+}
+
+#[test]
+fn a_wall_one_cell_thick_never_opens_as_it_turns() {
+    let slab = Cells::new([40, 24, 1], |_| Some((GLOWING, 0)));
+    let mut shown = Shown::new(slab.body());
+    let node = shown.projector.handle(shown.id).expect("shown");
+    let mut mesh = staged();
+    let scene = cubes(shown.body());
+    let result = VoxelRenderProjector::default().project(
+        &[VoxelProjectionInstance {
+            instance_id: "slab".to_owned(),
+            asset_id: "slab".to_owned(),
+            transform: Transform::IDENTITY,
+            scene: &scene,
+        }],
+        &BTreeMap::new(),
+    );
+    let root = result
+        .frame
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            RenderDiff::Create {
+                handle,
+                parent: None,
+                ..
+            } => Some(*handle),
+            _ => None,
+        })
+        .expect("the slab's node");
+    mesh.apply(result.frame.ops);
+    let place = |handle, transform| RenderDiff::Update {
+        handle,
+        transform: Some(transform),
+        material: None,
+        visible: None,
+        metadata: None,
+    };
+    let mut seen = 0;
+    for step in 0..48 {
+        // Through edge-on both ways, the eye moving past it.
+        let yaw = step as f32 * 7.5 + 0.13;
+        let at = transform([-2.0, 0.2, -1.0], yaw, [1.0; 3]);
+        shown.harness.apply(vec![place(node, at)]);
+        mesh.apply(vec![place(root, at)]);
+        let view = camera([step as f64 * 0.05 - 1.2, 1.4, 4.0], 0.0, 2.0);
+        let (_, volume) = shown.harness.render(&view);
+        let (_, cubes) = mesh.render(&view);
+        shown.harness.apply(vec![RenderDiff::Update {
+            handle: node,
+            transform: None,
+            material: None,
+            visible: Some(false),
+            metadata: None,
+        }]);
+        let (_, background) = shown.harness.render(&view);
+        shown.harness.apply(vec![RenderDiff::Update {
+            handle: node,
+            transform: None,
+            material: None,
+            visible: Some(true),
+            metadata: None,
+        }]);
+        let (volume, cubes) = (covered(&volume, &background), covered(&cubes, &background));
+        let width = WIDTH as usize;
+        for at in width + 1..volume.len() - width - 1 {
+            // Off the slab's outline by a pixel, both cover it.
+            let around = [
+                at - width - 1,
+                at - width,
+                at - width + 1,
+                at - 1,
+                at,
+                at + 1,
+            ]
+            .into_iter()
+            .chain([at + width - 1, at + width, at + width + 1]);
+            if around.clone().all(|at| cubes[at]) {
+                assert!(
+                    volume[at],
+                    "step {step} shows through at {}, {}",
+                    at % width,
+                    at / width
+                );
+                seen += 1;
+            }
+            if around.clone().all(|at| !cubes[at]) {
+                assert!(
+                    !volume[at],
+                    "step {step} draws past it at {}, {}",
+                    at % width,
+                    at / width
+                );
+            }
+        }
+    }
+    assert!(seen > 100_000, "{seen} pixels of the slab seen");
+}
+
+#[test]
+fn a_volume_gives_back_what_it_held() {
+    let mut shown = Shown::new(corridor().body());
+    let view = camera([1.2, 1.6, 4.6], 10.0, -14.0);
+    shown.harness.render(&view);
+    let held = shown.harness.renderer.gpu_readout().volumes;
+    // Two tiles along x and y and three along z, the last thin, and the
+    // passage's middle tiles hold a floor at least.
+    assert_eq!(held.volumes, 1);
+    assert!((6..=12).contains(&held.slots_used), "{held:?}");
+    assert_eq!(held.edits, 0);
+
+    // One cell changes one brick of one tile.
+    shown.commit(VoxelBodyPlan {
+        destroyed: vec![LocalVoxelCoord::new(0, 3, 3)],
+        ..VoxelBodyPlan::default()
+    });
+    let edited = shown.harness.renderer.gpu_readout().volumes;
+    assert_eq!(edited.edits, 1);
+    // Its cells, its bits and its tile's row.
+    assert_eq!(edited.edited_bytes, 64 + 8 + 16);
+    assert_eq!(edited.slots_used, held.slots_used);
+
+    // A move is the node's alone.
+    let id = shown.id;
+    let moved = shown.projector.place(id, tilted()).expect("shown");
+    shown.harness.apply(vec![moved]);
+    shown.harness.render(&view);
+    let after = shown.harness.renderer.gpu_readout().volumes;
+    assert_eq!(after, edited);
+
+    // The top half goes: its tiles give their slots back.
+    let destroyed = shown
+        .body()
+        .solid()
+        .iter()
+        .filter(|cell| cell.to_array()[1] == 16)
+        .collect();
+    shown.commit(VoxelBodyPlan {
+        destroyed,
+        ..VoxelBodyPlan::default()
+    });
+    let lowered = shown.harness.renderer.gpu_readout().volumes;
+    assert!(lowered.slots_used < held.slots_used, "{lowered:?}");
+
+    let ops = shown.projector.release(id);
+    shown.harness.apply(ops);
+    let empty = shown.harness.renderer.gpu_readout().volumes;
+    assert_eq!((empty.volumes, empty.slots_used), (0, 0));
+}

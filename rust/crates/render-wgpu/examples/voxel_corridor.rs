@@ -5,7 +5,7 @@
 //! cargo run --release -p render-wgpu --example voxel_corridor -- --out DIR
 //!     [--size 1920x1080] [--ticks 0,600] [--cameras wide,crater,...]
 //!     [--frames FROM..TO [--every N] [--camera NAME|walk]]
-//!     [--crowd 4,32,128,384,768] [--replay FILE]
+//!     [--crowd 4,32,128,384,768] [--replay FILE] [--draw chunks|volumes]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -15,6 +15,8 @@
 //! - `--crowd`: draws the crowd of `stress` at those counts and each coverage
 //!   instead, as `crowd-<count>-<coverage>.png`.
 //! - `--replay`: plays a run recorded as JSON instead of the fixture's own.
+//! - `--draw`: how the bodies are drawn: as meshes of their chunks (the
+//!   default), or as volumes walked cell by cell.
 
 #[path = "../tests/support/mod.rs"]
 mod support;
@@ -23,7 +25,7 @@ mod voxel_bodies;
 
 use render_wgpu::{encode_png, OffscreenTarget, RendererOptions};
 use support::Harness;
-use voxel_bodies::{camera_of, dress, play, settings, ChunkMeshes};
+use voxel_bodies::{camera_of, dress, play, settings, BodyDrawing, ChunkMeshes, Volumes};
 use voxel_bodies_fixture::{
     replay::{hero_replay, Stage},
     staging::{walk, Camera, Light, CAMERAS, LIGHTS},
@@ -41,6 +43,7 @@ struct Arguments {
     camera: String,
     crowd: Vec<u32>,
     replay: Option<std::path::PathBuf>,
+    draw: String,
 }
 
 fn arguments() -> Arguments {
@@ -54,6 +57,7 @@ fn arguments() -> Arguments {
         camera: "wide".to_owned(),
         crowd: Vec::new(),
         replay: None,
+        draw: "chunks".to_owned(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -76,6 +80,7 @@ fn arguments() -> Arguments {
             "--every" => parsed.every = number(&value),
             "--camera" => parsed.camera = value,
             "--replay" => parsed.replay = Some(value.into()),
+            "--draw" => parsed.draw = value,
             "--crowd" => parsed.crowd = value.split(',').map(number).collect(),
             _ => panic!("unknown flag {flag}"),
         }
@@ -88,6 +93,14 @@ fn arguments() -> Arguments {
 fn named(name: &str) -> Camera {
     let camera = CAMERAS.into_iter().find(|camera| camera.name == name);
     camera.unwrap_or_else(|| panic!("no camera {name}"))
+}
+
+fn drawing(a: &Arguments) -> Box<dyn BodyDrawing> {
+    match a.draw.as_str() {
+        "chunks" => Box::new(ChunkMeshes::default()),
+        "volumes" => Box::new(Volumes::default()),
+        other => panic!("no way to draw {other}"),
+    }
 }
 
 /// A renderer dressed for the scene under `lights`.
@@ -117,9 +130,9 @@ fn main() {
         for coverage in COVERAGES {
             for &count in &a.crowd {
                 let mut harness = harness(&a, &CROWD_LIGHTS, false);
-                let (mut drawing, mut stage) = (ChunkMeshes::default(), Stage::default());
+                let (mut drawing, mut stage) = (drawing(&a), Stage::default());
                 let events = crowd(count, coverage);
-                play(&mut harness, &mut drawing, &mut stage, &events);
+                play(&mut harness, &mut *drawing, &mut stage, &events);
                 let name = format!("crowd-{count}-{}.png", coverage.name);
                 save(&a, &mut harness, &CROWD_VIEW, name);
             }
@@ -132,13 +145,13 @@ fn main() {
         let recorded = std::fs::read(path).expect("read the replay");
         serde_json::from_slice(&recorded).expect("a replay")
     });
-    let mut drawing = ChunkMeshes::default();
+    let mut drawing = drawing(&a);
     let mut stage = Stage::default();
     let mut done = 0;
     let mut advance = |harness: &mut Harness, to: u32| {
         while done < to && (done as usize) < replay.ticks.len() {
             let events = &replay.ticks[done as usize];
-            play(harness, &mut drawing, &mut stage, events);
+            play(harness, &mut *drawing, &mut stage, events);
             done += 1;
         }
     };

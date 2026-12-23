@@ -156,6 +156,9 @@ pub(crate) struct Layouts {
     /// What world, caster and pre-pass pipelines are made with, here and
     /// on the workers making a product shader's (`variants.rs`).
     pub variant_layouts: VariantLayouts,
+    /// Group 1 of a voxel volume's pipelines, in place of a material
+    /// (`volumes.rs`).
+    pub volumes: wgpu::BindGroupLayout,
     /// Group 4 of the world pipelines that trace the sun's shadows
     /// (`RAY_SHADOWS`, `ray_scene.rs`); none on a device without ray
     /// queries.
@@ -550,6 +553,7 @@ impl Layouts {
                 sampler_entry(4),
             ],
         });
+        let volumes = crate::volumes::layout(device);
         let ambient_occlusion = crate::ambient_occlusion::apply_layout(device);
         let decals = crate::decals::layout(device);
         let world = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -583,6 +587,25 @@ impl Layouts {
             [
                 Some(&frame),
                 Some(&material),
+                Some(&ambient_occlusion),
+                Some(&decals),
+            ],
+        );
+        let volume = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("render-wgpu volume"),
+            bind_group_layouts: &[
+                Some(&frame),
+                Some(&volumes),
+                Some(&ambient_occlusion),
+                Some(&decals),
+            ],
+            immediate_size: 0,
+        });
+        let volume_ray = with_ray(
+            "render-wgpu volume ray",
+            [
+                Some(&frame),
+                Some(&volumes),
                 Some(&ambient_occlusion),
                 Some(&decals),
             ],
@@ -682,6 +705,11 @@ impl Layouts {
         let shadow_pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu shadow"),
             bind_group_layouts: &[Some(&casters), Some(&material), Some(&shadow_layer)],
+            immediate_size: 0,
+        });
+        let volume_shadow = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("render-wgpu volume shadow"),
+            bind_group_layouts: &[Some(&casters), Some(&volumes), Some(&shadow_layer)],
             immediate_size: 0,
         });
         let mut shaders = Shaders::new();
@@ -833,7 +861,11 @@ impl Layouts {
                 reflecting,
                 reflecting_ray,
                 shadow: shadow_pipeline,
+                volume,
+                volume_ray,
+                volume_shadow,
             },
+            volumes,
             ray,
             reflect,
             sky_pipeline,
@@ -1374,9 +1406,23 @@ pub(crate) struct VariantLayouts {
     reflecting_ray: Option<wgpu::PipelineLayout>,
     /// Shadow casters and the pre-pass: parts, instances, shadow views.
     shadow: wgpu::PipelineLayout,
+    /// The same three with a voxel volume's group in place of the material
+    /// (VOLUME): the world's, traced or not, and the casters'.
+    volume: wgpu::PipelineLayout,
+    volume_ray: Option<wgpu::PipelineLayout>,
+    volume_shadow: wgpu::PipelineLayout,
 }
 
 impl VariantLayouts {
+    /// The caster layout for caster features `features`.
+    fn casting(&self, features: Features) -> &wgpu::PipelineLayout {
+        if features.contains(Features::VOLUME) {
+            &self.volume_shadow
+        } else {
+            &self.shadow
+        }
+    }
+
     /// The world pipeline drawing `features` in `pass` on `target`, with
     /// `shader`: the world entry compiled as `compiled` says.
     pub fn world_pipeline(
@@ -1425,6 +1471,10 @@ impl VariantLayouts {
                     compiled.contains(Features::SCREEN_REFLECTION),
                     target.ray_shadows,
                 ) {
+                    (_, _, false) if features.contains(Features::VOLUME) => &self.volume,
+                    (_, _, true) if features.contains(Features::VOLUME) => {
+                        self.volume_ray.as_ref().expect("a ray device's layout")
+                    }
                     (true, _, false) => &self.water,
                     (false, false, false) => &self.world,
                     (false, true, false) => self
@@ -1524,7 +1574,7 @@ impl VariantLayouts {
         let buffers = mesh_buffers(features, false);
         make(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu shadow"),
-            layout: Some(&self.shadow),
+            layout: Some(self.casting(features)),
             vertex: wgpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_shadow"),
@@ -1594,7 +1644,7 @@ impl VariantLayouts {
         let buffers = mesh_buffers(features, false);
         make(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu ambient occlusion pre-pass"),
-            layout: Some(&self.shadow),
+            layout: Some(self.casting(features)),
             vertex: wgpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_shadow"),
@@ -1619,7 +1669,12 @@ impl VariantLayouts {
             },
             fragment: features.caster_fragment().then(|| wgpu::FragmentState {
                 module: shader,
-                entry_point: Some("fs_shadow"),
+                // A volume writes its own depth, here without a caster's bias.
+                entry_point: Some(if features.contains(Features::VOLUME) {
+                    "fs_depth"
+                } else {
+                    "fs_shadow"
+                }),
                 compilation_options: Default::default(),
                 targets: &[],
             }),

@@ -655,6 +655,8 @@ impl Renderer {
             &self.tables.textures,
             &self.white,
         );
+        self.volumes
+            .prepare(&self.gpu, &self.layer_builder, &self.tables);
         let regrouped = std::mem::take(&mut self.tables.parts.regrouped);
         let moved = std::mem::take(&mut self.tables.parts.moved);
         let created = std::mem::take(&mut self.tables.parts.created);
@@ -2365,6 +2367,7 @@ impl Renderer {
             MaterialRef::Retained(_, row) => &row.bind_group,
             MaterialRef::Unlit => &self.unlit_material,
             MaterialRef::LitFallback => &self.lit_fallback_material,
+            MaterialRef::Volume => self.volumes.bind_group(),
         };
         let features = self.tables.parts.state[part as usize].class.features;
         (meta, mesh, material, features)

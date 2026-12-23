@@ -957,6 +957,11 @@ impl Renderer {
                     .class
                     .features
                     .contains(crate::shaders::Features::BILLBOARD)
+                // A volume's part is the box around its cells.
+                || state
+                    .class
+                    .features
+                    .contains(crate::shaders::Features::VOLUME)
                 || (scattered && state.class.blend)
                 || part.wireframe
                 || part.index_count < 3

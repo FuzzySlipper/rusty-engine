@@ -741,8 +741,9 @@ impl Renderer {
                         .unwrap_or([1.0; 3]);
                     (row_words, mean)
                 }
-                // Lit but untextured, or flat: no texture, full roughness.
-                MaterialRef::LitFallback | MaterialRef::Unlit => {
+                // Lit but untextured, or flat: no texture, full roughness. The
+                // ray scene holds no volume.
+                MaterialRef::LitFallback | MaterialRef::Unlit | MaterialRef::Volume => {
                     let mut row_words = [0u32; PART_WORDS];
                     row_words[..4].copy_from_slice(&[first_index, first_vertex, NO_TEXTURE, 0]);
                     row_words[23] = 1.0f32.to_bits();

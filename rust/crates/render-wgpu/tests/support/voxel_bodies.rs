@@ -149,6 +149,148 @@ impl BodyDrawing for ChunkMeshes {
     }
 }
 
+/// A volume a body, drawn from its cells (`render-shaders` `rusty::volume`).
+/// Palette entry `n` is material `n` on every face.
+#[derive(Default)]
+pub struct Volumes {
+    ops: Vec<RenderDiff>,
+}
+
+/// Volume nodes, above the scene's own.
+const FIRST_VOLUME: u64 = 10_000;
+
+impl Volumes {
+    fn volume(body: u32) -> String {
+        format!("body-{body}")
+    }
+
+    fn handle(body: u32) -> RenderHandle {
+        RenderHandle::new(FIRST_VOLUME + u64::from(body))
+    }
+}
+
+/// The box around a grid's solid cells.
+fn occupied(grid: &Grid) -> Option<VolumeBox> {
+    let mut held: Option<VolumeBox> = None;
+    for index in (0..grid.cells.len()).filter(|&index| grid.cells[index] != 0) {
+        around(&mut held, grid.cell(index));
+    }
+    held
+}
+
+fn around(held: &mut Option<VolumeBox>, cell: [u32; 3]) {
+    let held = held.get_or_insert(VolumeBox {
+        min: cell,
+        max: cell,
+    });
+    for axis in 0..3 {
+        held.min[axis] = held.min[axis].min(cell[axis]);
+        held.max[axis] = held.max[axis].max(cell[axis] + 1);
+    }
+}
+
+impl BodyDrawing for Volumes {
+    fn create(&mut self, body: u32, grid: &Grid, pose: &Pose) {
+        let last = palette().map(|(id, _)| id).max().unwrap_or(0);
+        self.ops.push(RenderDiff::DefineVoxelVolume {
+            volume: VoxelVolume {
+                id: Self::volume(body),
+                cell_size: VOXEL_SIZE as f32,
+                texture_origin: [0; 3],
+                materials: (0..=last)
+                    .map(|id| voxel_material_id(u16::from(id)))
+                    .collect(),
+                palette: (0..=u16::from(last))
+                    .map(|id| VolumePaletteEntry {
+                        faces: [id; 6],
+                        turns: 0,
+                    })
+                    .collect(),
+                occupied: occupied(grid),
+                cells: VolumeCells::from_fn(grid.dims, |cell| u16::from(grid.get(cell))),
+            },
+        });
+        self.ops.push(RenderDiff::CreateVoxelVolumeInstance {
+            handle: Self::handle(body),
+            parent: None,
+            instance: VoxelVolumeInstanceDescriptor {
+                volume: Self::volume(body),
+                transform: transform_of(pose),
+                visible: true,
+                layer: RenderLayer::Scene,
+                shadow_casting: ShadowCasting::Cast,
+                metadata: RenderMetadata::default(),
+                split_from: None,
+            },
+        });
+    }
+
+    fn edit(&mut self, body: u32, edit: &Edit, grid: &Grid) {
+        // The changed cells of each tile, as one box of bricks.
+        let mut changed: BTreeMap<[u32; 3], Option<VolumeBox>> = BTreeMap::new();
+        for &index in edit
+            .removed
+            .iter()
+            .chain(edit.painted.iter().map(|(index, _)| index))
+        {
+            let cell = grid.cell(index as usize);
+            let tile = cell.map(|at| at / VOLUME_TILE_CELLS);
+            around(changed.entry(tile).or_default(), cell);
+        }
+        let patches = changed
+            .into_values()
+            .flatten()
+            .map(|cells| {
+                let region = cells.bricks(grid.dims);
+                let mut entries = Vec::with_capacity(region.cells());
+                for z in region.min[2]..region.max[2] {
+                    for y in region.min[1]..region.max[1] {
+                        for x in region.min[0]..region.max[0] {
+                            entries.push(u16::from(grid.get([x, y, z])));
+                        }
+                    }
+                }
+                VolumePatch {
+                    region,
+                    cells: entries,
+                }
+            })
+            .collect();
+        self.ops.push(RenderDiff::UpdateVoxelVolume {
+            volume: Self::volume(body),
+            edit: VolumeEdit {
+                occupied: occupied(grid),
+                patches,
+                palette: Vec::new(),
+                materials: Vec::new(),
+            },
+        });
+    }
+
+    fn place(&mut self, body: u32, pose: &Pose) {
+        self.ops.push(RenderDiff::Update {
+            handle: Self::handle(body),
+            transform: Some(transform_of(pose)),
+            material: None,
+            visible: None,
+            metadata: None,
+        });
+    }
+
+    fn destroy(&mut self, body: u32) {
+        self.ops.push(RenderDiff::Destroy {
+            handle: Self::handle(body),
+        });
+        self.ops.push(RenderDiff::ReleaseVoxelVolume {
+            volume: Self::volume(body),
+        });
+    }
+
+    fn publish(&mut self) -> Vec<RenderDiff> {
+        std::mem::take(&mut self.ops)
+    }
+}
+
 /// The scene's palette, lights, props and environment: everything but the
 /// voxel bodies, the same for every drawing method.
 pub fn dress(resources: &mut Resources, lights: &[Light], props: bool) -> Vec<RenderDiff> {
