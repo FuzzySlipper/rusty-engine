@@ -176,7 +176,7 @@ engine.CameraView.RemoveFogVolume(new(1));
   drawn clamped to it) scatters forward when positive, so fog glows
   looking toward a light;
   `Distance` (above 0, in metres; 96 by default) how far the fog grid
-  reaches; `Ambient` how much ambient and sky light it scatters.
+  reaches; `Ambient` how much ambient, sky and indirect light it scatters.
 - **Fog volumes.** `SetFogVolume` places or replaces a box or ellipsoid by
   `Id` (the 64 lowest ids draw): `Density` at its heart, fading to nothing over `Edge` (0
   to 1, clamped) of its half extent; `Emission` light it gives off per unit of
@@ -186,7 +186,9 @@ engine.CameraView.RemoveFogVolume(new(1));
   `RemoveFogVolume` takes one away.
 - **The light.** Every light of the view lights it through its shadows
   (sun cascades, point and spot shadows), the sun and moon through the cloud
-  layer, plus the ambient and hemisphere lights and the sky's light. Light
+  layer, plus the ambient and hemisphere lights and the sky's light, or in their
+  place an [indirect light volume](lighting.md#indirect-light-the-probe-volume)
+  where one covers it, so mist in a cave takes on what its walls send back. Light
   shafts come from the shadows: fog in a wall's shadow stays dark.
 - **How it draws.** A froxel grid over each world view (`Low` 96×54×48 cells,
   `High` 160×90×64, spaced quadratically in distance out to `Distance`) is

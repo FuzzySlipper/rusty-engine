@@ -18,7 +18,7 @@
 
 #import rusty::types::PI
 #import rusty::view::{frame, lights}
-#import rusty::lighting::{cascade_visibility, shadow_visibility, sky_visibility, distance_attenuation, point_face, sky_irradiance_along}
+#import rusty::lighting::{cascade_visibility, shadow_visibility, sky_visibility, distance_attenuation, point_face, probe_light, sky_irradiance_along}
 #import rusty::clouds::cloud_light
 
 struct FogParams {
@@ -30,7 +30,7 @@ struct FogParams {
     medium: vec4<f32>,
     // rgb: the medium's albedo; w: the phase's anisotropy.
     albedo: vec4<f32>,
-    // x: the share of ambient and sky light scattered; y: the Engine's
+    // x: the share of ambient, sky and indirect light scattered; y: the Engine's
     // presentation time, seconds; z: fog regions.
     extra: vec4<f32>,
     // The previous frame's view-projection and eye, for reprojection.
@@ -235,12 +235,15 @@ const UP: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
 
 // The light the fog at `p` scatters toward the camera along `ray`, per unit
 // of scattering: each light row through its shadows and phase, plus the
-// ambient and sky light (radiance from all round, so its phase integrates
-// to one).
+// ambient, sky and indirect light (radiance from all round, so its phase
+// integrates to one). The indirect light volume, where it covers the fog,
+// takes the place of the ambient and sky light as it does on a surface: its
+// mean over every way a surface may face.
 fn in_scattered(p: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let g = fog.albedo.w;
     var direct = vec3<f32>(0.0);
-    var ambient = vec3<f32>(0.0);
+    let probe = probe_light(p, vec3<f32>(0.0), vec3<f32>(0.0), false);
+    var ambient = probe.diffuse * probe.coverage;
     for (var index = frame.counts.y; index < frame.counts.y + frame.counts.x; index = index + 1u) {
         let light = lights[index];
         let kind = u32(light.color_kind.w);
@@ -251,9 +254,9 @@ fn in_scattered(p: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
             if shadow > 0u {
                 sky = sky_visibility(shadow - 1u, p, UP);
             }
-            ambient += color * sky;
+            ambient += color * sky * probe.ambient;
         } else if kind == 1u {
-            ambient += 0.5 * (light.extra.rgb + color);
+            ambient += 0.5 * (light.extra.rgb + color) * probe.outside;
         } else {
             var toward = -normalize(light.direction_decay.xyz);
             var attenuation = 1.0;
@@ -290,7 +293,7 @@ fn in_scattered(p: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     }
     if frame.sky_light.x > 0.0 {
         let sky = 0.5 * (sky_irradiance_along(UP) + sky_irradiance_along(-UP));
-        ambient += max(sky, vec3<f32>(0.0)) * frame.sky_light.x;
+        ambient += max(sky, vec3<f32>(0.0)) * frame.sky_light.x * probe.outside;
     }
     // Irradiance from all round over pi is the radiance of a uniform sky.
     return direct + ambient / PI * fog.extra.x;
