@@ -885,6 +885,21 @@ pub struct NativeMaterialRequest {
     /// stage. Off-screen scenery, what lies behind the camera or the far side
     /// of things, blended parts and other reflecting surfaces do not reflect.
     pub screen_reflection: f32,
+    /// A leaf or needle surface; none (the default) for anything else.
+    pub foliage: NativeMaterialFoliage,
+}
+
+/// Marks a leaf or needle surface: `leaves` true, and `transmission` the
+/// share of the light falling on its far side that comes through, a channel
+/// each (0 to 1), times the base colour. Sun behind a crown then glows
+/// through it. A masked leaf keeps the share of a pixel it covers as it
+/// shrinks with distance, where another masked surface loses its thin parts
+/// to the cutoff.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeMaterialFoliage {
+    pub leaves: bool,
+    pub transmission: NativeVec3,
 }
 
 /// How a billboard copy lights: none (the default) makes the material no

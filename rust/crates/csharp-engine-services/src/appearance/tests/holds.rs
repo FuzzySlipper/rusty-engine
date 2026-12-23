@@ -344,6 +344,7 @@ fn render_resource_release_counts_owners_guards_live_materials_and_reopens_fresh
             water: Default::default(),
             translucent_shadow: false,
             screen_reflection: 0.0,
+            foliage: Default::default(),
         })
         .unwrap();
     // Released while its material holds it: the caller's ownership ends,
@@ -478,6 +479,7 @@ fn material_updates_hold_exactly_the_textures_the_material_names() {
         },
         translucent_shadow: false,
         screen_reflection: 0.0,
+        foliage: Default::default(),
     };
     let material = bridge.create_material(water(0, 0)).unwrap();
     // Updated to name a foam texture and an emission map, twice: each

@@ -69,7 +69,7 @@ pub struct ApplyIssue {
 /// product shader's eight parameter vectors; terrain layers 1 to 3's tilings, sample
 /// rects and normal scales, and the layer contrast; the wind; the water
 /// feature's six rows; whether the surface keeps dry.
-pub(crate) const MATERIAL_UNIFORM_BYTES: usize = 464;
+pub(crate) const MATERIAL_UNIFORM_BYTES: usize = 480;
 /// Where `MaterialUniform`'s members start, in floats.
 pub(crate) mod material_float {
     pub const ROUGHNESS: usize = 0;
@@ -91,6 +91,7 @@ pub(crate) mod material_float {
     pub const WATER_ABSORPTION: usize = 104;
     pub const WATER_REFRACTION: usize = 108;
     pub const WEATHER: usize = 112;
+    pub const FOLIAGE: usize = 116;
 }
 /// Anisotropic filtering of mipmapped material textures on a GPU. A software
 /// adapter samples them trilinear: the filter is a GPU look feature and
@@ -3070,6 +3071,8 @@ pub(crate) struct MaterialParams {
     /// The roughness up to which it reflects the scene (`SCREEN_REFLECTION`,
     /// `MaterialUniform.weather`); 0 for none.
     pub screen_reflection: f32,
+    /// A leaf surface (`FOLIAGE`).
+    pub foliage: Option<render_model::MaterialFoliageDescriptor>,
     /// Sway in the scene's wind (`rusty::wind`).
     pub wind: Option<render_model::MaterialWindDescriptor>,
     /// A water surface (`world.wgsl` `water_surface`); its textures are in
@@ -3198,6 +3201,7 @@ impl MaterialParams {
             keep_dry: descriptor.keep_dry,
             sinks_under_snow: descriptor.sinks_under_snow,
             screen_reflection: descriptor.screen_reflection,
+            foliage: descriptor.foliage,
             wind: descriptor.wind,
             water: descriptor.water.clone(),
             // Metalness outside 0 to 1 would turn a lobe's weight negative.
@@ -3306,6 +3310,10 @@ impl MaterialParams {
                 && (self.maps.normal.is_some() || layer_normals),
         )
         .with(Features::FLAT_SHADING, self.flat_shading)
+        .with(
+            Features::FOLIAGE,
+            self.foliage.is_some() && self.water.is_none(),
+        )
         .with(Features::EMISSIVE_MAP, self.maps.emissive.is_some())
         .with(
             Features::OCCLUSION_MAP,
@@ -3454,6 +3462,9 @@ pub(crate) fn material_bind_group(
     floats[WEATHER] = if params.keep_dry { 1.0 } else { 0.0 };
     floats[WEATHER + 1] = if params.sinks_under_snow { 1.0 } else { 0.0 };
     floats[WEATHER + 2] = params.screen_reflection;
+    if let Some(foliage) = &params.foliage {
+        floats[FOLIAGE..FOLIAGE + 3].copy_from_slice(&foliage.transmission);
+    }
     let uniform: &[u8] = bytemuck::cast_slice(&floats);
     let buffer = crate::gpu::buffer_init(
         device,
@@ -3555,6 +3566,7 @@ pub(crate) fn builtin_materials(
                 keep_dry: false,
                 sinks_under_snow: false,
                 screen_reflection: 0.0,
+                foliage: None,
                 wind: None,
                 water: None,
                 metalness: 0.0,
@@ -3588,6 +3600,7 @@ pub(crate) fn builtin_materials(
                 keep_dry: false,
                 sinks_under_snow: false,
                 screen_reflection: 0.0,
+                foliage: None,
                 wind: None,
                 water: None,
                 metalness: 0.0,

@@ -640,6 +640,7 @@ fn commit_voxel_presentation_for_recovery(
                     water: Default::default(),
                     translucent_shadow: false,
                     screen_reflection: 0.0,
+                    foliage: Default::default(),
                 },
                 &mut material,
                 std::ptr::null_mut(),

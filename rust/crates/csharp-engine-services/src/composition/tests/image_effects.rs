@@ -219,6 +219,7 @@ fn an_image_effect_with_a_shader_the_product_does_not_hold_is_off_with_one_warni
         water: Default::default(),
         translucent_shadow: false,
         screen_reflection: 0.0,
+        foliage: Default::default(),
     };
     let api = scene.services.api();
     let mut material = NativeMaterialHandle::default();

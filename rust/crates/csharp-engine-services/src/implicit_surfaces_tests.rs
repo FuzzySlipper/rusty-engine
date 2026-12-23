@@ -51,6 +51,7 @@ fn opaque_material() -> NativeMaterialRequest {
         water: Default::default(),
         translucent_shadow: false,
         screen_reflection: 0.0,
+        foliage: Default::default(),
     }
 }
 

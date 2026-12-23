@@ -101,6 +101,7 @@ fn material_from(
         water: Default::default(),
         translucent_shadow: false,
         screen_reflection: 0.0,
+        foliage: Default::default(),
     };
     edit(&mut request);
     let graphics = &api.graphics;

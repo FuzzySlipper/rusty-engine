@@ -67,6 +67,7 @@ fn static_mesh_instances_take_per_slot_factors_over_one_material() {
         water: Default::default(),
         translucent_shadow: false,
         screen_reflection: 0.0,
+        foliage: Default::default(),
     };
     let material = bridge.create_material(material_request).unwrap();
     let bindings = [NativeMeshMaterialBinding {
@@ -277,6 +278,7 @@ fn mesh_partition_transfers_parts_and_retains_materials_independently() {
             water: Default::default(),
             translucent_shadow: false,
             screen_reflection: 0.0,
+            foliage: Default::default(),
         })
         .unwrap();
     let positions = [
@@ -792,6 +794,7 @@ fn generated_mesh_appearance_projects_copied_streams_and_releases_exactly() {
             water: Default::default(),
             translucent_shadow: false,
             screen_reflection: 0.0,
+            foliage: Default::default(),
         })
         .unwrap();
     let mut positions = [

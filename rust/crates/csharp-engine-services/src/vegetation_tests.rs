@@ -69,6 +69,7 @@ fn material(api: &NativeEngineApi) -> NativeMaterialHandle {
         water: Default::default(),
         translucent_shadow: false,
         screen_reflection: 0.0,
+        foliage: Default::default(),
     };
     let mut handle = NativeMaterialHandle::default();
     let graphics = &api.graphics;

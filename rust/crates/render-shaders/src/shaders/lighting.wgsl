@@ -353,6 +353,14 @@ fn probe_light(position: vec3<f32>, normal: vec3<f32>, reflected: vec3<f32>, wan
 var<private> diffuse_wrap: f32;
 #endif
 
+// A leaf (FOLIAGE): the share of the light on its far side that comes through
+// (`rusty::shade` sets it from the surface), and that light, summed as the
+// near side's irradiance is.
+#ifdef FOLIAGE
+var<private> transmission: vec3<f32>;
+var<private> transmitted: vec3<f32>;
+#endif
+
 // What a light of `color` arriving along `direction` adds: `facing` is the
 // share its angle to the surface lets in.
 fn add_incident(
@@ -369,6 +377,9 @@ fn add_incident(
 ) {
     let incident = color * attenuation * facing;
     *irradiance += incident;
+#ifdef FOLIAGE
+    transmitted += color * attenuation * clamp(-dot(normal, direction), 0.0, 1.0);
+#endif
 #ifdef DIFFUSE_WRAP
     // Only the diffuse wraps: a highlight needs the light in front.
     let lit = color * attenuation * clamp(dot(normal, direction), 0.0, 1.0);
@@ -385,6 +396,24 @@ fn light_facing(normal: vec3<f32>, direction: vec3<f32>) -> f32 {
 #else
     return clamp(dot(normal, direction), 0.0, 1.0);
 #endif
+}
+
+// The normal of the side a light along `direction` falls on, and the share it
+// takes there: the near side, or a leaf's far one. What a light reaches and
+// where its shadow is looked up go by it.
+struct LitSide {
+    normal: vec3<f32>,
+    facing: f32,
+};
+
+fn lit_side(normal: vec3<f32>, direction: vec3<f32>, facing: f32) -> LitSide {
+#ifdef FOLIAGE
+    let behind = -dot(normal, direction);
+    if behind > 0.0 {
+        return LitSide(-normal, behind);
+    }
+#endif
+    return LitSide(normal, facing);
 }
 
 // A point (`kind` 3) or spot (4) light. A cluster names no other kind
@@ -414,12 +443,13 @@ fn add_ranged_light(
     let facing = light_facing(normal, direction);
     // A light that cannot reach the fragment needs no shadow lookup.
     let shadow = u32(light.extra.w);
-    if shadow > 0u && attenuation * facing > 0.0 {
+    let lit = lit_side(normal, direction, facing);
+    if shadow > 0u && attenuation * lit.facing > 0.0 {
         var layer = shadow - 1u;
         if kind == 3u {
             layer += point_face(world_position - light.position_range.xyz);
         }
-        attenuation = attenuation * shadow_visibility(layer, world_position, normal);
+        attenuation = attenuation * shadow_visibility(layer, world_position, lit.normal);
     }
     add_incident(light.color_kind.rgb, attenuation, facing, direction, f0, view, normal, roughness,
         irradiance, specular);
@@ -452,6 +482,9 @@ fn add_light(
             sky = sky_visibility(sky_layer - 1u, world_position, normal);
         }
         *irradiance += color * occlusion * sky * probe_ambient;
+#ifdef FOLIAGE
+        transmitted += color * occlusion * sky * probe_ambient;
+#endif
         *environment += color * occlusion * sky * probe_ambient;
         if sky_layer > 0u {
             *sky_open = min(*sky_open, sky);
@@ -460,6 +493,9 @@ fn add_light(
     } else if kind == 1u {
 #ifndef RAY_GI
         *irradiance += mix(light.extra.rgb, color, 0.5 * normal.y + 0.5) * occlusion * probe_outside;
+#ifdef FOLIAGE
+        transmitted += mix(light.extra.rgb, color, 0.5 - 0.5 * normal.y) * occlusion * probe_outside;
+#endif
         *environment += mix(light.extra.rgb, color, 0.5 * reflected.y + 0.5) * occlusion * probe_outside;
 #endif
     } else if kind == 2u {
@@ -468,21 +504,22 @@ fn add_light(
         let facing = light_facing(normal, direction);
         // A light that cannot reach the fragment needs no shadow lookup.
         let shadow = u32(light.extra.w);
-        if shadow > 0u && attenuation * facing > 0.0 {
+        let lit = lit_side(normal, direction, facing);
+        if shadow > 0u && attenuation * lit.facing > 0.0 {
             if shadow == RAY_SUN {
                 // The sun whose shadows are traced as rays: its
                 // cascades are not drawn. A pass that does not trace
                 // (`RAY_SHADOWS`) sees it unshadowed.
 #ifdef RAY_SHADOWS
                 attenuation = attenuation
-                    * ray_sun_shadow(world_position, normal, direction, distance(world_position, frame.camera.xyz));
+                    * ray_sun_shadow(world_position, lit.normal, direction, distance(world_position, frame.camera.xyz));
 #endif
             } else {
                 attenuation = attenuation
-                    * cascade_visibility(shadow - 1u, world_position, normal, light.position_range, light.extra.xyz);
+                    * cascade_visibility(shadow - 1u, world_position, lit.normal, light.position_range, light.extra.xyz);
             }
         }
-        if attenuation * facing > 0.0 {
+        if attenuation * lit.facing > 0.0 {
             // The cloud layer shades the sun and moon, drifting with it.
             attenuation = attenuation * cloud_light(world_equivalent(world_position), direction);
         }
@@ -588,9 +625,16 @@ fn standard_radiance(
         }
     }
 #ifdef RAY_GI
+#ifdef FOLIAGE
+    irradiance += transmitted * transmission;
+#endif
     return albedo * (1.0 - metalness) * irradiance / PI + specular;
 #else
     irradiance += probe.diffuse * occlusion * probe.coverage;
+#ifdef FOLIAGE
+    // The near side's probe light stands for the far side's.
+    transmitted += probe.diffuse * occlusion * probe.coverage;
+#endif
     environment += probe.reflected * occlusion * probe.coverage;
     let n_dot_v = clamp(dot(normal, view), 0.0, 1.0);
     var reflection = environment_share * environment * environment_brdf(f0, roughness, n_dot_v);
@@ -598,6 +642,9 @@ fn standard_radiance(
     if sky_intensity > 0.0 {
         let sky = sky_intensity * occlusion * sky_open * probe.outside;
         irradiance += max(sky_irradiance_along(normal), vec3<f32>(0.0)) * sky;
+#ifdef FOLIAGE
+        transmitted += max(sky_irradiance_along(-normal), vec3<f32>(0.0)) * sky;
+#endif
         let prefiltered = textureSampleLevel(sky_specular, sky_sampler, reflected, roughness * frame.sky_light.y).rgb;
         reflection = (prefiltered * sky + probe.reflected / PI * occlusion * probe.coverage)
             * environment_brdf(f0, roughness, n_dot_v);
@@ -611,6 +658,9 @@ fn standard_radiance(
     // The scene's reflection where water's stage or the march found it.
     reflection = mix(reflection, scene_reflection.rgb * environment_brdf(f0, roughness, n_dot_v),
         scene_reflection.a);
+#endif
+#ifdef FOLIAGE
+    irradiance += transmitted * transmission;
 #endif
     return albedo * (1.0 - metalness) * irradiance / PI + specular + reflection;
 #endif

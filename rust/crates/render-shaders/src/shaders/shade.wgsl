@@ -11,6 +11,9 @@
 
 #import rusty::types::Surface
 #import rusty::lighting::{standard_radiance, filtered_roughness}
+#ifdef FOLIAGE
+#import rusty::lighting::transmission
+#endif
 #import rusty::finish::finish
 
 #ifdef GUIDES
@@ -28,6 +31,9 @@ fn standard_shade(surface: Surface) -> vec4<f32> {
 #ifdef UNLIT
     return finish(surface.base, surface.world_position);
 #else
+#ifdef FOLIAGE
+    transmission = surface.transmission;
+#endif
     let roughness = filtered_roughness(surface.normal, surface.roughness);
     let radiance = standard_radiance(surface.base.rgb, surface.normal, surface.world_position,
         roughness, surface.metalness, surface.occlusion) + surface.emission;

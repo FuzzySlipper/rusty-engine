@@ -305,6 +305,12 @@ pub struct RenderMaterialDescriptor {
     /// flutter by their colour's alpha, in the shadow maps too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind: Option<MaterialWindDescriptor>,
+    /// A leaf or needle surface (the standard shader's `FOLIAGE`): light on
+    /// its far side comes through, a masked one keeps the share of a pixel
+    /// its texels cover as it shrinks with distance, and lighter meshes and
+    /// cards made of the mesh thin these parts and not its branches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foliage: Option<MaterialFoliageDescriptor>,
     /// A water surface (the standard shader's `WATER`): a blended material
     /// tinted by the depth of the scene behind it, with foam along the
     /// shore, rippling normals and a Fresnel alpha.
@@ -455,6 +461,14 @@ impl MaterialWindDescriptor {
         let non_negative = |value: f32| value.is_finite() && value >= 0.0;
         non_negative(self.bend) && non_negative(self.flutter)
     }
+}
+
+/// A leaf's `transmission`: the share of the light falling on its far side
+/// that comes through, a channel each, times its base colour.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MaterialFoliageDescriptor {
+    pub transmission: [f32; 3],
 }
 
 /// How a water material draws: the view through it turns from
@@ -745,6 +759,7 @@ impl RenderMaterialDescriptor {
             sinks_under_snow: false,
             billboard: None,
             wind: None,
+            foliage: None,
             water: None,
             translucent_shadow: false,
             screen_reflection: 0.0,

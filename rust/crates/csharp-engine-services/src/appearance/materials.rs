@@ -744,6 +744,12 @@ pub(super) fn material_descriptor(
                 flutter: request.wind_flutter,
             },
         ),
+        foliage: request
+            .foliage
+            .leaves
+            .then(|| render_model::MaterialFoliageDescriptor {
+                transmission: native_vec3_array(request.foliage.transmission),
+            }),
         water: water_descriptor(resources, request.water, request.normal_scale)?,
         translucent_shadow: request.translucent_shadow,
         screen_reflection: request.screen_reflection,

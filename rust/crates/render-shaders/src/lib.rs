@@ -182,12 +182,19 @@ impl Features {
     /// rows it reads for each fragment, so it has no other material or mesh
     /// feature.
     pub const VOLUME: Self = Self::bit(1 << 32);
+    /// A leaf or needle surface: light falling on its far side comes through
+    /// (`rusty::lighting` `transmitted`), and a masked one keeps the share
+    /// of the pixel its texels cover as they shrink below it
+    /// (`rusty::view::foliage_coverage`) instead of losing its thin parts to
+    /// the cutoff. An impostor's card has it when a material it was baked
+    /// from does.
+    pub const FOLIAGE: Self = Self::bit(1 << 33);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE and RAY_GI.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 33] = [
+    const DEFS: [(Self, &'static str); 34] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -221,6 +228,7 @@ impl Features {
         (Self::SCREEN_REFLECTION, "SCREEN_REFLECTION"),
         (Self::WATER_BED, "WATER_BED"),
         (Self::VOLUME, "VOLUME"),
+        (Self::FOLIAGE, "FOLIAGE"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -336,6 +344,8 @@ impl Features {
             self.contains(Self::LAYER_WEIGHTS) && !self.contains(Self::TERRAIN_LAYERS),
             excluded(Self::LAYER_WEIGHTS, Self::WATER | Self::STOCHASTIC_TILING),
             excluded(Self::WATER, Self::MASK | Self::NORMAL_MAP),
+            // Leaves are lit, dry-land surfaces.
+            excluded(Self::FOLIAGE, Self::UNLIT | Self::WATER),
             // A reflecting material is lit and opaque or masked.
             excluded(Self::SCREEN_REFLECTION, Self::UNLIT | Self::WATER),
             self.contains(Self::WATER_SCENE) && !self.contains(Self::WATER),
@@ -1095,6 +1105,25 @@ mod tests {
                 cases.push(FeatureCase::Caster(features.caster()));
             }
         }
+        // Leaves past the bits above, planted alone or scattered.
+        for material in [
+            Features::default(),
+            Features::MASK,
+            Features::MASK | Features::NORMAL_MAP | Features::ORM_MAP | Features::WIND,
+            Features::MASK | Features::NORMAL_MAP | Features::VERTEX_TANGENTS,
+            Features::MASK | Features::OCCLUSION_MAP | Features::VERTEX_OCCLUSION,
+            Features::MASK | Features::FLAT_SHADING | Features::WIND,
+        ] {
+            for copies in [
+                Features::default(),
+                Features::SCATTER,
+                Features::SCATTER | Features::SCATTER_SELECTED,
+            ] {
+                let features = material | copies | Features::FOLIAGE;
+                assert!(features.occurs(), "{features:?}");
+                cases.push(FeatureCase::Material(features));
+            }
+        }
         cases
     }
 
@@ -1148,6 +1177,7 @@ mod tests {
             Features::default(),
             Features::NORMAL_MAP,
             Features::MASK | Features::WIND,
+            Features::MASK | Features::WIND | Features::FOLIAGE,
             Features::WATER,
             Features::SCREEN_REFLECTION | Features::NORMAL_MAP,
             Features::VOLUME,

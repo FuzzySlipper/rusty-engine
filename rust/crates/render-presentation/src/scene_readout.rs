@@ -552,6 +552,7 @@ fn material_features(material: &RenderMaterialDescriptor) -> Vec<&'static str> {
         (material.keep_dry, "KEEP_DRY"),
         (material.sinks_under_snow, "SINKS_UNDER_SNOW"),
         (material.wind.is_some(), "WIND"),
+        (material.foliage.is_some(), "FOLIAGE"),
         (material.water.is_some(), "WATER"),
         (material.normal_map.is_some(), "NORMAL_MAP"),
         (material.emission_map.is_some(), "EMISSION_MAP"),

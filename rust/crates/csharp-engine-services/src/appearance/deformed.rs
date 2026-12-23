@@ -207,6 +207,7 @@ pub(crate) fn material_for_test(bridge: &mut RuntimeAppearanceBridge) -> NativeM
             water: Default::default(),
             translucent_shadow: false,
             screen_reflection: 0.0,
+            foliage: Default::default(),
         })
         .expect("material")
 }

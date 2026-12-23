@@ -883,6 +883,7 @@ fn default_material_request(
         sinks_under_snow: false,
         billboard: Default::default(),
         screen_reflection: 0.0,
+        foliage: Default::default(),
     }
 }
 

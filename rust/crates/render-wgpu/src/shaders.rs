@@ -171,6 +171,7 @@ mod tests {
             ("water_absorption", material_float::WATER_ABSORPTION),
             ("water_refraction", material_float::WATER_REFRACTION),
             ("weather", material_float::WEATHER),
+            ("foliage", material_float::FOLIAGE),
         ];
         assert_eq!(
             members,

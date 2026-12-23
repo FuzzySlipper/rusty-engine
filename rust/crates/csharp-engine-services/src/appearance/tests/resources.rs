@@ -382,6 +382,7 @@ fn reopened_content_resources_realize_without_rehashing() {
         water: Default::default(),
         translucent_shadow: false,
         screen_reflection: 0.0,
+        foliage: Default::default(),
     };
     for texture in [first.handle, first.handle, repeat.handle] {
         bridge.create_material(material(texture)).unwrap();
@@ -539,6 +540,7 @@ fn texture_sampling_variants_share_pixels_but_retain_distinct_handles_and_materi
                 water: Default::default(),
                 translucent_shadow: false,
                 screen_reflection: 0.0,
+                foliage: Default::default(),
             })
             .unwrap();
     }
@@ -906,6 +908,7 @@ fn presentation_material_and_animation_calls_read_only_the_resources_they_name()
         water: Default::default(),
         translucent_shadow: false,
         screen_reflection: 0.0,
+        foliage: Default::default(),
     };
     let material = bridge.create_material(material_request(0.5)).unwrap();
     bridge

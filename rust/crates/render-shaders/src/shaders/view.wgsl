@@ -312,6 +312,37 @@ fn morph_normal(goal: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(goal.y, sqrt(max(1.0 - goal.y * goal.y - goal.z * goal.z, 0.0)), goal.z);
 }
 
+// A pixel's place in an ordered 4x4 dither, 0 to 1.
+fn dither(pixel: vec2<f32>) -> f32 {
+    let p = vec2<u32>(pixel) & vec2<u32>(3u);
+    let bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    return (bayer[p.y * 4u + p.x] + 0.5) / 16.0;
+}
+
+// The samples a surface covering `share` of the pixel takes, the remainder
+// spread over pixels by a dither. Which samples follows from where it stands
+// (`world`), so surfaces behind each other cover the pixel together rather
+// than hide in the same samples.
+fn coverage_samples(share: f32, pixel: vec2<f32>, world: vec3<f32>) -> u32 {
+    let samples = max(frame.counts.z, 1u);
+    let cell = vec3<i32>(floor(world * 4.0));
+    let hash = (bitcast<u32>(cell.x) * 73856093u) ^ (bitcast<u32>(cell.y) * 19349663u) ^ (bitcast<u32>(cell.z) * 83492791u);
+    let turn = (hash >> 7u) % samples;
+    let place = fract(dither(pixel) + f32((hash >> 13u) & 15u) / 16.0);
+    let covered = min(u32(floor(share * f32(samples) + place)), samples);
+    let low = (1u << covered) - 1u;
+    return ((low << turn) | (low >> (samples - turn))) & ((1u << samples) - 1u);
+}
+
+// Coverage for a masked leaf's pixel (FOLIAGE): its sharpened edge while its
+// texels are larger than the pixel, and where `texels` of them fall in one
+// (their mean alpha being the share of it they cover) that share, so a crown
+// keeps its leaves as it shrinks.
+fn foliage_coverage(alpha: f32, cutoff: f32, texels: f32, pixel: vec2<f32>, world: vec3<f32>) -> u32 {
+    let sharpened = clamp((alpha - cutoff) / max(fwidth(alpha), 1e-5) + 0.5, 0.0, 1.0);
+    return coverage_samples(mix(sharpened, alpha, clamp(log2(max(texels, 1.0)), 0.0, 1.0)), pixel, world);
+}
+
 fn mask_coverage(alpha: f32, cutoff: f32) -> u32 {
     let sharpened = clamp((alpha - cutoff) / max(fwidth(alpha), 1e-5) + 0.5, 0.0, 1.0);
     let samples = max(frame.counts.z, 1u);

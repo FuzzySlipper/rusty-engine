@@ -16,21 +16,47 @@ struct Look {
     normal_mapped_leaves: bool,
     bend: f32,
     flutter: f32,
+    transmission: [f32; 3],
 }
 
 fn look(species: &str) -> Look {
-    let look = |leaves, bark, normal_mapped_leaves, bend, flutter| Look {
+    let look = |leaves, bark, normal_mapped_leaves, [bend, flutter]: [f32; 2], transmission| Look {
         leaves,
         bark,
         normal_mapped_leaves,
         bend,
         flutter,
+        transmission,
     };
     match species {
-        "oak" => look("oak-leaves", "oak-bark", true, 0.012, 0.05),
-        "pine" => look("pine-needles", "pine-bark", false, 0.018, 0.03),
-        "birch" => look("birch-leaves", "birch-bark", false, 0.035, 0.07),
-        "shrub" => look("shrub-leaves", "oak-bark", false, 0.03, 0.03),
+        "oak" => look(
+            "oak-leaves",
+            "oak-bark",
+            true,
+            [0.012, 0.05],
+            [0.75, 0.85, 0.35],
+        ),
+        "pine" => look(
+            "pine-needles",
+            "pine-bark",
+            false,
+            [0.018, 0.03],
+            [0.3, 0.4, 0.2],
+        ),
+        "birch" => look(
+            "birch-leaves",
+            "birch-bark",
+            false,
+            [0.035, 0.07],
+            [0.95, 1.0, 0.45],
+        ),
+        "shrub" => look(
+            "shrub-leaves",
+            "oak-bark",
+            false,
+            [0.03, 0.03],
+            [0.5, 0.6, 0.35],
+        ),
         other => panic!("no species {other}"),
     }
 }
@@ -173,6 +199,9 @@ pub fn define(
             roughness: 0.75,
             alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
             double_sided: true,
+            foliage: Some(MaterialFoliageDescriptor {
+                transmission: look.transmission,
+            }),
             wind: Some(MaterialWindDescriptor {
                 bend: look.bend,
                 flutter: look.flutter,

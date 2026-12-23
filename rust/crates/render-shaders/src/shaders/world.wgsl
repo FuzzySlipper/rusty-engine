@@ -15,7 +15,7 @@
 // (`OpaqueOut`).
 
 #import rusty::types::{texture_space_position, Vertex}
-#import rusty::view::{frame, parts, instances, copies, copy_row, selected_copy, impostor_card, billboard, wind_lean, fade_mask, mask_coverage, fade_toward_origin, morph_share, morph_normal, projected}
+#import rusty::view::{frame, parts, instances, copies, copy_row, selected_copy, impostor_card, billboard, wind_lean, fade_mask, mask_coverage, foliage_coverage, fade_toward_origin, morph_share, morph_normal, projected}
 #ifdef WIND
 #import rusty::wind::{wind_displace, billboard_lean, billboard_row_uv, billboard_off_frame, billboard_whole_texels}
 #endif
@@ -708,6 +708,9 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
     surface.occlusion = 1.0;
 #endif
     surface.emission = vec3<f32>(0.0);
+#ifdef FOLIAGE
+    surface.transmission = material.foliage.rgb;
+#endif
 #ifdef FLAT_SHADING
     // The triangle's own plane, turned to face the way the mesh's normal
     // does, so a mirrored part keeps its outside.
@@ -1213,9 +1216,17 @@ fn fs_world_opaque(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
 #endif
     var out: OpaqueOut;
 #ifdef MASK
+#ifdef FOLIAGE
+    let across = fwidth(in.uv) * vec2<f32>(textureDimensions(albedo));
+#endif
     let color = world_color(in, front, false, true);
     out.color = vec4<f32>(color.rgb, 1.0);
+#ifdef FOLIAGE
+    out.mask = foliage_coverage(color.a, material.alpha_cutoff, max(across.x, across.y), in.clip.xy, in.world_position)
+        & selected;
+#else
     out.mask = mask_coverage(color.a, material.alpha_cutoff) & selected;
+#endif
 #else
     out.color = vec4<f32>(world_color(in, front, true, true).rgb, 1.0);
     out.mask = selected;

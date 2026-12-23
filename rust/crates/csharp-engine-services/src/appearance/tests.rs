@@ -235,6 +235,7 @@ pub(crate) fn plain_material(bridge: &mut RuntimeAppearanceBridge) -> NativeMate
             water: Default::default(),
             translucent_shadow: false,
             screen_reflection: 0.0,
+            foliage: Default::default(),
         })
         .unwrap()
 }

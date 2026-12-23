@@ -302,6 +302,9 @@ struct MaterialUniform {
     // roughness up to which it reflects the scene (SCREEN_REFLECTION,
     // `rusty::scene_reflection`).
     weather: vec4<f32>,
+    // rgb: the share of the light on a leaf's far side that comes through it
+    // (FOLIAGE), times its base colour.
+    foliage: vec4<f32>,
 };
 
 // What the standard surface stages make of a world fragment, which the shade
@@ -324,6 +327,9 @@ struct Surface {
     occlusion: f32,
     // Emitted light: the part's emission times the emissive map.
     emission: vec3<f32>,
+    // The share of the light on the far side that comes through (a leaf's;
+    // zero for anything else), times the base colour.
+    transmission: vec3<f32>,
     // The mesh's product data, interpolated: values the Engine never reads,
     // for a product shader. Zero for a mesh without.
     product_data: vec4<f32>,
