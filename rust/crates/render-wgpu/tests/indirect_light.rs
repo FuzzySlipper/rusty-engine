@@ -243,9 +243,15 @@ fn a_sky_that_changes_as_a_bake_starts_lights_the_volume() {
             // As long as a scene that keeps changing holds a bake off.
             std::thread::sleep(std::time::Duration::from_millis(2100));
             harness.apply(vec![sky(last)]);
+            // The sky's light is built over a few frames, and between two of
+            // them nothing may be pending.
             let started = std::time::Instant::now();
-            while started.elapsed().as_secs() < 2 {
+            let mut still = 0;
+            while still < 10 {
                 harness.render(&at_the_divider());
+                let pending = harness.renderer.indirect_light_readout().pending;
+                still = if pending { 0 } else { still + 1 };
+                assert!(started.elapsed().as_secs() < 60, "the volume bakes");
             }
         }
         rgb(&harness.render(&at_the_divider()).1, DIVIDER)
@@ -523,6 +529,9 @@ fn bricks_that_rebake_while_the_sky_changes_slowly_keep_the_light_of_the_others(
         harness.apply(lit_sky(0.5));
         harness.apply(vec![torch_at(3, None, CORNER)]);
         let first = bake(&mut harness);
+        // The first frame makes the pipelines, which may take a busy machine
+        // the seconds after which what drifted is baked (`DRIFT_OVER`).
+        harness.render(&over_the_ground());
         harness.apply(lit_sky(level));
         harness.apply(vec![torch_burning(3, [-19.0, 2.0, -20.0], 1.0)]);
         let started = std::time::Instant::now();
