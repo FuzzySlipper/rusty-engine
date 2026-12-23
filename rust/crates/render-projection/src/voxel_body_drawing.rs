@@ -25,6 +25,7 @@ use engine_spatial::{
 };
 use render_model::{
     InPlaceOf, RenderDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor, Transform,
+    MAX_VOLUME_CELLS,
 };
 use svc_mesh::{MeshError, SurfaceMeshOptions};
 
@@ -37,6 +38,7 @@ use crate::{
 /// How a body is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum VoxelBodyDrawing {
+    /// But for a body of more cells along an edge than a volume holds.
     #[default]
     Volume,
     Meshes,
@@ -134,7 +136,7 @@ struct Shown {
     lay: VoxelBodyPose,
     /// Its support holds it where it is.
     stands: bool,
-    /// Only meshes show it as it is.
+    /// Only meshes show it as it is, or at all.
     beyond_volumes: bool,
     /// The middle of its cells in its frame, and how far they reach from it.
     middle: [f64; 3],
@@ -156,9 +158,10 @@ impl Shown {
         let has = |slot: Option<u16>| slot.is_some_and(|slot| beyond.contains(&slot));
         // A piece has its parent's palette, and not every value in it.
         let slot = |value: core_voxel::VoxelValue| value.material().map(|material| material.raw());
-        self.beyond_volumes = !beyond.is_empty()
-            && (body.palette().values().iter()).any(|value| has(slot(*value)))
-            && (body.solid().iter()).any(|cell| has(slot(body.value(cell))));
+        self.beyond_volumes = !fits_a_volume(body)
+            || (!beyond.is_empty()
+                && (body.palette().values().iter()).any(|value| has(slot(*value)))
+                && (body.solid().iter()).any(|cell| has(slot(body.value(cell)))));
     }
 
     /// Whether any of its cells has left where it lay.
@@ -180,6 +183,14 @@ impl Shown {
             (self.radius / (eye.half_height * far.max(self.radius))).min(1.0)
         })
     }
+}
+
+/// Whether a volume holds as many cells along an edge as the body has.
+fn fits_a_volume(body: &VoxelBody) -> bool {
+    let dims = body.dims();
+    [dims.x(), dims.y(), dims.z()]
+        .into_iter()
+        .all(|edge| edge <= MAX_VOLUME_CELLS)
 }
 
 /// What [`VoxelBodyDrawings::choose`] did, beside the meshes.
@@ -310,7 +321,7 @@ impl VoxelBodyDrawings {
             radius: 0.0,
         };
         shown.meshed = match choice {
-            VoxelBodyDrawing::Volume => false,
+            VoxelBodyDrawing::Volume => !fits_a_volume(body),
             VoxelBodyDrawing::Meshes => true,
             VoxelBodyDrawing::Automatic => {
                 shown.measure(body, self.beyond_volumes(&shown.look));

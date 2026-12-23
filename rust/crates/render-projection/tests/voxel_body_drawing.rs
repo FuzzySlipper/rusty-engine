@@ -11,7 +11,7 @@ use engine_spatial::{
 };
 use render_model::{
     InPlaceOf, MaterialAlphaModeDescriptor, MaterialShaderDescriptor, MeshPayloadDescriptor,
-    RenderDiff, RenderHandle, RenderMaterialDescriptor, Transform, VoxelVolume,
+    RenderDiff, RenderHandle, RenderMaterialDescriptor, Transform, VoxelVolume, MAX_VOLUME_CELLS,
 };
 use render_projection::{
     VoxelBodyConditions, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyEye, VoxelBodyLook,
@@ -677,6 +677,34 @@ fn what_comes_to_need_meshes_has_them_in_that_call() {
     scene.settle();
     assert_eq!(all.map(|id| scene.meshed(id)), [true; 3]);
     assert_eq!(scene.retained.picture(), scene.afresh());
+}
+
+/// A body of more cells along an edge than a volume holds is meshes however it
+/// is to be drawn; one of as many is not, nor is what breaks off the longer.
+#[test]
+fn a_body_longer_than_a_volume_is_meshes() {
+    for choice in [VoxelBodyDrawing::Volume, VoxelBodyDrawing::Automatic] {
+        let mut scene = Scene::new();
+        scene.choice = choice;
+        let [longest, longer] = [MAX_VOLUME_CELLS, MAX_VOLUME_CELLS + 1]
+            .map(|length| scene.show(pillar([length, 4, 1], 5.0, false)));
+        scene.awake = [longest, longer].into();
+        scene.settle_for(LONG);
+        assert!(!scene.meshed(longest) && scene.meshed(longer), "{choice:?}");
+        assert_eq!(scene.retained.picture(), scene.afresh());
+
+        let solid = scene.bodies.get(longer).unwrap().solid();
+        let end = solid.iter().filter(|cell| cell.x > 1000).collect();
+        let plan = VoxelBodyPlan {
+            children: vec![end],
+            ..VoxelBodyPlan::default()
+        };
+        let end = scene.commit(longer, plan)[0];
+        scene.awake.insert(end);
+        scene.settle();
+        assert!(scene.meshed(longer) && !scene.meshed(end), "{choice:?}");
+        assert_eq!(scene.retained.picture(), scene.afresh());
+    }
 }
 
 #[test]

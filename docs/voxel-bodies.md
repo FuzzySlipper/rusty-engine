@@ -181,7 +181,8 @@ cast and receive shadows and take decals. `Automatic` gives each body the one th
 is cheaper for what it is doing:
 
 - **`Volume`** puts the cells themselves on the GPU and walks rays through them.
-  An edit uploads the cells it changed and builds no mesh.
+  An edit uploads the cells it changed and builds no mesh. A body of more than 1024
+  cells along an edge is meshes all the same.
 - **`Meshes`** merges the cells' faces into one mesh for each block of 16 cells a
   side, or one for all of a body of 32 or fewer a side. An edit meshes the blocks
   it reached, once for a whole call.

@@ -1616,6 +1616,104 @@ fn a_carved_volume_draws_as_its_cells_now_are() {
     assert!(differing_fraction(&before, &after) > 0.01);
 }
 
+/// A volume defined again as another of its id, larger and with its textures
+/// elsewhere, is drawn as that by the nodes that draw it, as a renderer given
+/// the scene now does, cells of a product's shader too.
+#[test]
+fn a_volume_in_place_of_another_draws_as_itself() {
+    replaced(false);
+    replaced(true);
+}
+
+/// A row of blocks with a corner off, `across` cells long, of the material of
+/// `slot`.
+fn stands(
+    id: &str,
+    slot: u16,
+    across: u32,
+    cell_size: f32,
+    texture_origin: [i32; 3],
+) -> RenderDiff {
+    let RenderDiff::DefineVoxelVolume { mut volume } =
+        volume(id, [across, 4, 4], |[x, y, z]| x % 5 + y + z < 8)
+    else {
+        unreachable!("it is defined")
+    };
+    (volume.cell_size, volume.texture_origin) = (cell_size, texture_origin);
+    volume.materials = vec![format!("voxel-material/{slot}")];
+    RenderDiff::DefineVoxelVolume { volume }
+}
+
+/// A volume in place of another whose cells have the first of a product's
+/// shader draws whole while the shader is made, by the standard one, though
+/// another now has the rows of the one it replaced.
+#[test]
+fn a_volume_in_place_of_another_is_whole_while_its_shader_is_made() {
+    const STANDS: u64 = 60;
+    let view = camera([0.4, 1.2, 1.6], 0.0, -45.0);
+    let stage = || {
+        let mut harness = staged(true);
+        harness.apply(vec![
+            stands("volume/stands", PLAIN, 4, 0.15, [0; 3]),
+            volume_instance(STANDS, "volume/stands", [-0.6, FLOOR, -0.8], None),
+            stands("volume/beside", PLAIN, 4, 0.15, [0; 3]),
+        ]);
+        harness.render(&view);
+        harness
+    };
+    let another = vec![
+        stands("volume/stands", MARKED, 60, 0.04, [0; 3]),
+        stands("volume/other", GLOWING, 4, 0.1, [0; 3]),
+    ];
+    let mut standard = stage();
+    standard.apply(another.clone());
+    let standard = standard.render(&view).1;
+
+    let mut harness = stage();
+    drawn_by_a_product(&mut harness, &[MARKED], false);
+    harness.settle = false;
+    harness.apply(another);
+    assert!(harness.renderer.preparation_readout().pending > 0);
+    let waiting = harness.render(&view).1;
+    keep("in-place-waiting", &waiting);
+    assert_eq!(differing_pixels(&standard, &waiting), 0);
+    harness.renderer.settle_prepared();
+    let shaded = harness.render(&view).1;
+    assert!(differing_fraction(&standard, &shaded) > 0.01);
+    let fresh = harness.render_fresh(&view).1;
+    assert_eq!(differing_pixels(&fresh, &shaded), 0);
+}
+
+fn replaced(shaded: bool) {
+    const STANDS: u64 = 60;
+    let view = camera([0.4, 1.2, 1.6], 0.0, -45.0);
+    let mut harness = staged(true);
+    if shaded {
+        drawn_by_a_product(&mut harness, &[MARKED], false);
+    }
+    let defined = |size, origin| stands("volume/stands", MARKED, 4, size, origin);
+    harness.apply(vec![
+        defined(0.15, [0; 3]),
+        volume_instance(STANDS, "volume/stands", [0.0, FLOOR, -0.8], None),
+    ]);
+    let mut before = harness.render(&view).1;
+    for (what, size, origin) in [
+        ("larger", 0.3, [0; 3]),
+        ("elsewhere", 0.3, [1, 0, 1]),
+        ("as it was", 0.15, [0; 3]),
+    ] {
+        harness.apply(vec![defined(size, origin)]);
+        let (_, now) = harness.render(&view);
+        let (_, fresh) = harness.render_fresh(&view);
+        keep(&format!("in-place-{shaded}-{what}"), &now);
+        let differing = differing_pixels(&fresh, &now);
+        assert_eq!(differing, 0, "{what}, a product's shader: {shaded}");
+        let changed = differing_fraction(&before, &now);
+        assert!(changed > 0.01, "{what}: {changed} of the picture changes");
+        before = now;
+    }
+}
+
 /// Whether a solid cell of `body` stands between two points, a hair from
 /// either aside.
 fn between(body: &VoxelBody, from: Vec3, to: Vec3) -> bool {

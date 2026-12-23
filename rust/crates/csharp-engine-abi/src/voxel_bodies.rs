@@ -476,7 +476,8 @@ pub struct NativeVoxelBodyPresentationHandle {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeVoxelBodyDrawing {
     /// The cells themselves are on the GPU and rays walk through them. An edit
-    /// uploads the cells it changed and builds no mesh.
+    /// uploads the cells it changed and builds no mesh. A body of more than 1024
+    /// cells along an edge is drawn as `Meshes`.
     #[default]
     Volume = 0,
     /// The cells' faces, merged into a static mesh for each block of the body.

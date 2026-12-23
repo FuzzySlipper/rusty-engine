@@ -1455,6 +1455,7 @@ impl Parts {
         state.shown = false;
         self.freed_copies.extend(state.copies.take());
         self.dirty.remove(&id);
+        self.reshaped.remove(&id);
         self.free.push(id);
         self.regrouped = true;
         self.relisted.insert(id);
@@ -1629,10 +1630,17 @@ impl Parts {
         self.morphed.insert(id);
     }
 
-    /// Give a part another shape in place: a volume's, after an edit. Its next
-    /// write uploads it.
-    pub fn reshape(&mut self, id: PartId, palette: [u32; 4], bounds: Aabb) {
-        self.rows[id as usize].palette = palette;
+    /// Give a part another shape in place: a volume's, after an edit or by
+    /// another volume of its id. Its next write uploads it.
+    pub fn reshape(
+        &mut self,
+        id: PartId,
+        palette: [u32; 4],
+        texture_space: [f32; 4],
+        bounds: Aabb,
+    ) {
+        let row = &mut self.rows[id as usize];
+        (row.palette, row.texture_space) = (palette, texture_space);
         self.state[id as usize].local_bounds = bounds;
         self.reshaped.insert(id);
     }

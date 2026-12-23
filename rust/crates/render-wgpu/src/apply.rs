@@ -1097,7 +1097,8 @@ impl Renderer {
     /// edited (`Volumes::update`): the nodes drawing it draw it as it is now.
     /// Its parts stay through an edit, so their motion history does too, and
     /// are written again, which redraws the shadows they cast; but one that is
-    /// now seen through another way has others.
+    /// now seen through another way, or has cells of another product shader,
+    /// has others. While those wait, what drew it draws it as it is.
     fn volume_changed(&mut self, id: &str, carved: &[(Aabb, f32)]) {
         let part = self.volumes.part(id);
         let surface = self.volumes.surface(id);
@@ -1105,25 +1106,33 @@ impl Renderer {
             let Some(node) = self.tables.nodes.get(&handle) else {
                 continue;
             };
+            let (Some(volume), Some(surface)) = (&part, &surface) else {
+                self.rebuild_parts(handle);
+                continue;
+            };
             let parts = &mut self.tables.parts;
-            let drawn = (node.parts.iter())
-                .filter_map(|&part| Some(&parts.meta[part as usize].as_ref()?.material));
-            match (&part, &surface) {
-                (Some(volume), Some(surface))
-                    if drawn.eq(volume_draws(volume).iter().map(|(material, _)| material)) =>
-                {
-                    for &part in &node.parts {
-                        parts.reshape(part, volume.words, volume.bounds);
-                        let class = parts.state[part as usize].class;
-                        if !class.features.is_material_cells() {
-                            parts.set_surface(part, Surface::Volume(surface.clone()));
-                            parts.carve(part, carved);
-                        }
-                    }
-                    self.tables.dirty_nodes.insert(handle);
-                }
-                _ => self.rebuild_parts(handle),
+            for &part in &node.parts {
+                parts.reshape(part, volume.words, volume.texture_space, volume.bounds);
             }
+            self.tables.dirty_nodes.insert(handle);
+            let drawn = (node.parts.iter()).filter_map(|&part| {
+                let material = &parts.meta[part as usize].as_ref()?.material;
+                Some((material, parts.rows[part as usize].instance[1] as u32))
+            });
+            let draws = volume_draws(volume);
+            if !drawn.eq(draws.iter().map(|(material, place)| (material, *place))) {
+                self.rebuild_parts(handle);
+                continue;
+            }
+            for &part in &node.parts {
+                let class = parts.state[part as usize].class;
+                if !class.features.is_material_cells() {
+                    parts.set_surface(part, Surface::Volume(surface.clone()));
+                    parts.carve(part, carved);
+                }
+            }
+            // A volume in place of another has none that do yet.
+            self.volumes.draw_apart(&self.gpu, id, &volume.products);
         }
     }
 

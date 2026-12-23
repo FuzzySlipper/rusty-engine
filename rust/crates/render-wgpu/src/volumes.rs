@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use render_model::{
     RenderHandle, VolumeBox, VolumeEdit, VolumePaletteEntry, VolumePatch, VoxelVolume,
-    VOLUME_BRICK_CELLS, VOLUME_TILE_CELLS,
+    MAX_VOLUME_CELLS, VOLUME_BRICK_CELLS, VOLUME_TILE_CELLS,
 };
 
 use crate::shaders::Features;
@@ -744,7 +744,8 @@ pub struct VolumeReadout {
     /// atlases and rows, which `defined_bytes` and `edited_bytes` leave out.
     pub grown: u32,
     pub grown_bytes: u64,
-    /// Tiles that draw empty for want of room, and why there is none.
+    /// Tiles that draw empty, for want of room or of a volume larger than one
+    /// may be, and why the last of them do.
     pub tiles_refused: u64,
     pub refused: Option<String>,
 }
@@ -756,6 +757,8 @@ pub(crate) struct Volumes {
     /// The nodes drawing each, whether it is defined or not.
     drawn: HashMap<String, BTreeSet<RenderHandle>>,
     materials: VolumeMaterials,
+    /// The last volume that has no tiles here, while it is defined, and why.
+    unstored: Option<(String, String)>,
     layout: wgpu::BindGroupLayout,
     /// The rows', brick atlas's and cell atlas's textures as bound.
     views: [wgpu::TextureView; 3],
@@ -881,6 +884,7 @@ impl Volumes {
             volumes: HashMap::new(),
             drawn: HashMap::new(),
             materials: VolumeMaterials::new(gpu, defaults),
+            unstored: None,
             layout: layout.clone(),
             bind_group: None,
             bound: 0,
@@ -895,7 +899,8 @@ impl Volumes {
         let dims = volume.cells.dims();
         let across = dims.map(|edge| edge.div_ceil(VOLUME_TILE_CELLS));
         let count: u32 = across.iter().product();
-        let tiles = self.rows.take(gpu, count);
+        let fits = dims.iter().all(|&edge| edge <= MAX_VOLUME_CELLS);
+        let tiles = fits.then(|| self.rows.take(gpu, count)).flatten();
         let mut stored = Stored {
             across,
             tiles,
@@ -939,10 +944,16 @@ impl Volumes {
             run.write(gpu, &mut self.atlas);
             self.rows.write(gpu, tiles, &rows);
         } else {
-            crate::gpu::report(&format!(
-                "render-wgpu: voxel volume {} draws nothing: there is no room for the rows of its {count} tiles",
-                volume.id
-            ));
+            // A part and a kept face have ten bits for a cell along each axis.
+            let why = match fits {
+                true => format!("there is no room for the rows of its {count} tiles"),
+                false => {
+                    format!("its {dims:?} cells are more than {MAX_VOLUME_CELLS} along an edge")
+                }
+            };
+            let why = format!("voxel volume {} draws nothing: {why}", volume.id);
+            crate::gpu::report(&format!("render-wgpu: {why}"));
+            self.unstored = Some((volume.id.clone(), why));
             self.readout.tiles_refused += u64::from(count);
         }
         self.volumes.insert(volume.id.clone(), stored);
@@ -1236,6 +1247,7 @@ impl Volumes {
         let Some(stored) = self.volumes.remove(id) else {
             return;
         };
+        self.unstored.take_if(|(volume, _)| volume == id);
         if let Some(tiles) = stored.tiles {
             let count: u32 = stored.across.iter().product();
             for at in tiles..tiles + count {
@@ -1417,7 +1429,8 @@ impl Volumes {
             row_bytes: size_of_val(self.rows.copy.as_slice()) as u64,
             map_bytes: self.materials.map_bytes(),
             grown_bytes: self.rows.moved + self.atlas.moved,
-            refused: self.atlas.full.clone(),
+            refused: (self.atlas.full.clone())
+                .or_else(|| self.unstored.as_ref().map(|(_, why)| why.clone())),
             ..self.readout.clone()
         }
     }
@@ -2129,6 +2142,57 @@ mod tests {
         let again = fixture.volumes.readout();
         assert_eq!((again.refused, again.slots), (None, full.slots));
         assert_eq!(read(&mut fixture, "again", 2), [Some(2), Some(3)]);
+    }
+
+    /// A volume as long as one may be is met at its far end; a cell longer, it
+    /// draws nothing and says so, for as long as it is there.
+    #[test]
+    fn a_volume_longer_than_one_may_be_draws_nothing_and_says_so() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut fixture = Fixture::new(&gpu, Default::default());
+        let wall = |length| volume("wall", VolumeCells::from_fn([length, 16, 1], |_| 1));
+        let along = [0, 15, 16, 512, 1022, 1023].map(|x| Ray {
+            point: [x as f32 + 0.5, 0.5, -1.0],
+            start: 0.0,
+            direction: [0.0, 0.0, 1.0],
+            sees_out: true,
+            face: 0,
+        });
+        for axis in 0..2 {
+            let mut dims = [16, 16, 1];
+            dims[axis] = MAX_VOLUME_CELLS;
+            let last = |cell: [u32; 3]| 1 + u16::from(cell[axis] == MAX_VOLUME_CELLS - 1);
+            let longest = volume("wall", VolumeCells::from_fn(dims, last));
+            fixture.volumes.define(&gpu, &fixture.tables, &longest);
+            assert_eq!(fixture.volumes.readout().refused, None);
+            let rays = along.map(|mut ray| {
+                ray.point.swap(0, axis);
+                ray
+            });
+            let met = fixture.walk("wall", &rays);
+            let entries: Vec<_> = met.iter().map(|hit| hit.map(|hit| hit.entry)).collect();
+            assert_eq!(entries, [1, 1, 1, 1, 1, 2].map(Some), "along axis {axis}");
+        }
+
+        let refused = fixture.volumes.readout().tiles_refused;
+        let longer = wall(MAX_VOLUME_CELLS + 1);
+        fixture.volumes.define(&gpu, &fixture.tables, &longer);
+        let readout = fixture.volumes.readout();
+        assert_eq!(readout.tiles_refused, refused + 65);
+        assert!(readout.refused.is_some_and(|why| why.contains("1025")));
+        assert!(fixture.volumes.part("wall").is_none());
+        // Its edits find nothing to change.
+        let mut held = longer;
+        let end = VolumeBox {
+            min: [1020, 0, 0],
+            max: [1024, 4, 1],
+        };
+        let cleared = edit(&mut held, end, 0);
+        (fixture.volumes).update(&gpu, &fixture.tables, "wall", &cleared);
+        assert!(fixture.volumes.part("wall").is_none());
+        fixture.volumes.define(&gpu, &fixture.tables, &wall(32));
+        assert_eq!(fixture.volumes.readout().refused, None);
+        assert!(fixture.volumes.part("wall").is_some());
     }
 
     /// Boxes of cells written over each other, some of which give off light by
