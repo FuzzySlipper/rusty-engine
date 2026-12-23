@@ -23,7 +23,9 @@ foreach (VoxelBodyPiece piece in hit.Pieces.Span)
 ```
 
 [`csharp/Rusty.Engine.VoxelBodies.Example`](../csharp/Rusty.Engine.VoxelBodies.Example/Program.cs)
-runs the service through the Engine's real services without a window.
+runs the service through the Engine's real services without a window: it cuts a
+pillar, follows its top as it falls onto a box and the ground, and shoots it again
+where it lies.
 
 ## The grid
 
@@ -68,6 +70,9 @@ together costs less than one at a time, and gives the same result in any order:
    than `RubbleBelow` cells. With `Split` false, loose cells stay where they are
    until a batch that splits.
 
+The result times the two parts of the work: `EditMicroseconds` for the cells and
+`PhysicsMicroseconds` for the bodies in a Dynamics world.
+
 Brushes are placed in the world unless `InBody()` says otherwise, so a hit found
 on a body that has moved or turned needs no conversion.
 
@@ -76,6 +81,57 @@ body, `Pieces` lists the new bodies, `Rubble` the fragments with their materials
 and middle, and `Destroyed` what was removed, by material. `Regions` are the
 changed parts of the grid by 16-cell block. A batch that changes nothing returns
 `Changed` false and raises no revision.
+
+## In a Dynamics world
+
+`Bind` puts a body into a Dynamics world where it stands. It collides as the
+cells it has, so its holes let things through, and it weighs what its solid
+cells do at `VoxelBodyProperties.Density` (kilograms per cubic metre of cell).
+
+```csharp
+DynamicsBody body = engine.VoxelBodies.Bind(new VoxelBodyBindRequest(pillar, world, density: 2000));
+
+DynamicsRayHit aimed = engine.Dynamics.CastRay(new DynamicsRayCastRequest(world, muzzle, aim, 100));
+if (aimed.VoxelBody != default)
+    engine.VoxelBodies.Edit(new VoxelBodyEditRequest(aimed.VoxelBody, VoxelBodyBrush.Sphere(aimed.Point, 0.3f)) with
+    {
+        Impulses = new[] { new VoxelBodyImpulse(aimed.Point, aim * 400) },
+    });
+```
+
+It is an ordinary `DynamicsBody` from there: `Dynamics.Read` and `ReadWorld` tell
+its motion and contacts, and joints, ropes, water and `MoveBodyKinematic` work on
+it. Its Dynamics position is the grid's corner, as the body's own is. Only
+`UpdateBody` does not apply, since the mass is the cells'; `SetProperties` changes
+the rest. A body that support holds does not move, whatever pushes it, until its
+last support cell goes.
+
+**Following it.** `Read` gives the place the solver has now, and an edit starts
+from there, so nothing has to be copied across. `SetPose` moves the body that
+collides and keeps its velocity.
+
+**Cutting it.** An edit changes the shape, mass and balance at once, without a
+step. Each piece is a body in the same world from the moment it comes loose, with
+the parent's properties and moving as its cells were: `VoxelBodyPiece.DynamicsBody`
+names it in contacts, and `TakeDynamicsBody` gives the product its handle. Rubble
+says how fast it was moving, for debris to go on from. A joint or rope stays with
+the body that keeps the identity, even when the cell it was fixed to left with a
+piece.
+
+**Pushing it.** `Impulses` go in once the cut is made. Each goes to the body or
+piece with a cell nearest its point, and between a stump and what was cut off it,
+to the loose one. Without a Dynamics world they do nothing.
+
+**Aiming.** `Dynamics.CastRay` meets every enabled body as it is now, cuts since
+the last step included, and names the voxel body, the cell and the point in the
+body's own frame. It does not meet the static environment: when a wall may be in
+the way, compare `Distance` with a `Spatial.CastRay` along the same line.
+
+`ContinuousCollision`, on in the short constructor, keeps a piece that is thrown
+fast from passing through a thin wall.
+
+Disposing the `DynamicsBody` takes the body out of the world and leaves it where
+it last stood. Disposing the `VoxelBody`, or cutting its last cell, removes both.
 
 ## Handles
 

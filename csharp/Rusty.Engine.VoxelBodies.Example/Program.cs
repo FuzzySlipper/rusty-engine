@@ -5,7 +5,8 @@ using Rusty.Engine.Testing;
 using EngineTestHost host = EngineTestHost.Create();
 host.Call(Carving.Run);
 host.Call(Carving.Shatter);
-Console.WriteLine("Voxel bodies were carved, split and disposed.");
+host.Call(Falling.Run);
+Console.WriteLine("Voxel bodies were carved, split, dropped and disposed.");
 
 /// <summary>A standing pillar shot through, and the piece that comes off it.</summary>
 internal static class Carving
@@ -134,6 +135,9 @@ internal static class Check
     {
         if (!holds) throw new InvalidOperationException($"Not so: {what}.");
     }
+
+    public static void Near(float value, float expected, string what) =>
+        That(MathF.Abs(value - expected) <= 1e-3f * MathF.Max(1, MathF.Abs(expected)), $"{what}: {value}, not {expected}");
 
     public static void Refused(Action call, string what)
     {

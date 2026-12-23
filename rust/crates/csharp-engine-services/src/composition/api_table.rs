@@ -54,6 +54,7 @@ pub(super) fn engine_api(
     spatial_bridge.bind_appearance(appearance_bridge);
     dynamics_bridge.bind_appearance(appearance_bridge);
     dynamics_bridge.bind_water_fields(water_field_bridge);
+    voxel_bodies_bridge.bind_dynamics(dynamics_bridge);
     spatial_bridge.bind_implicit(implicit_bridge);
     voxel_scene_presentation_bridge.bind_spatial(spatial_bridge);
     NativeEngineApi {

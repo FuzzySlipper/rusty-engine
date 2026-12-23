@@ -76,12 +76,59 @@ pub struct NativeVoxelBodyCreateRequest {
     pub texture_origin: NativeVoxelAddress,
 }
 
-/// Moves a body to `transform`, which has no scale.
+/// Moves a body to `transform`, which has no scale. One in a Dynamics world
+/// keeps the velocity it has.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeVoxelBodyPoseRequest {
     pub body: NativeVoxelBodyReference,
     pub transform: NativeTransform,
+}
+
+/// How a voxel body behaves in a Dynamics world. Its mass is that of its solid
+/// cells at `density`, in kilograms per cubic metre of cell, and its centre of
+/// mass is wherever they are; both follow every cut. Its pieces take all of
+/// this over but the velocities, which each has from how its cells were moving.
+///
+/// `linear_velocity` is that of the centre of mass. While support holds the
+/// body it has no velocity. `continuous_collision` keeps a fast piece from
+/// passing through something thin and costs nothing while it is slow.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyProperties {
+    pub density: f32,
+    pub linear_velocity: NativeVec3,
+    pub angular_velocity: NativeVec3,
+    pub axis_locks: NativeAxisLocks,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub gravity_scale: f32,
+    pub friction: f32,
+    pub restitution: f32,
+    pub collision_groups: u32,
+    pub collision_mask: u32,
+    pub enabled: bool,
+    pub sleeping: bool,
+    pub continuous_collision: bool,
+    pub sleep: NativeDynamicsSleepThresholds,
+}
+
+/// Puts a body into a Dynamics world where it stands, colliding as the cells it
+/// has. The pieces that come off it later are in that world from the start.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyBindRequest {
+    pub body: NativeVoxelBodyReference,
+    pub world: NativeDynamicsWorldHandle,
+    pub properties: NativeVoxelBodyProperties,
+}
+
+/// Changes how a body in a Dynamics world behaves, and its velocities.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyPropertiesRequest {
+    pub body: NativeVoxelBodyReference,
+    pub properties: NativeVoxelBodyProperties,
 }
 
 /// What a brush's position and rotation are given in.
@@ -145,6 +192,14 @@ pub struct NativeVoxelBodyScorch {
     pub to_variant: u32,
 }
 
+/// A push in newton seconds at a point of the world.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVoxelBodyImpulse {
+    pub point: NativeVec3,
+    pub impulse: NativeVec3,
+}
+
 /// Every hit that lands on a body at once, with the product's rules for them.
 ///
 /// All the brushes cut against the body as it was, so their order does not
@@ -154,6 +209,11 @@ pub struct NativeVoxelBodyScorch {
 /// left its largest piece stays, and the others become bodies of their own, or
 /// rubble when they have fewer than `rubble_below` cells. Without `split` loose
 /// cells stay in the body until a batch that splits.
+///
+/// The impulses push what is left, once the cut is made, of a body that is in a
+/// Dynamics world. Each goes to whichever of the body and its new pieces has a
+/// cell nearest its point, a free one before one that support holds when both
+/// are about as near.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelBodyEditRequest {
@@ -164,6 +224,8 @@ pub struct NativeVoxelBodyEditRequest {
     pub resistances_len: usize,
     pub scorches: *const NativeVoxelBodyScorch,
     pub scorches_len: usize,
+    pub impulses: *const NativeVoxelBodyImpulse,
+    pub impulses_len: usize,
     pub split: bool,
     pub rubble_below: u32,
 }
@@ -198,6 +260,9 @@ pub struct NativeVoxelBodyPiece {
     pub size: NativeVoxelBodyCell,
     pub transform: NativeTransform,
     pub state: NativeVoxelBodyState,
+    /// Its body in its parent's Dynamics world; zero when the parent is in
+    /// none.
+    pub dynamics_body: NativeDynamicsBodyReference,
 }
 
 /// How many cells of one value left.
@@ -210,13 +275,15 @@ pub struct NativeVoxelBodyMaterialCount {
 
 /// A fragment too small to be a body. It is gone from the Engine; the product
 /// decides what becomes of it. `center` is the middle of its cells in the
-/// world, `occupied` the region they had in the body, and its materials are the
+/// world, `velocity` how fast that point was moving with the body before the
+/// cut, `occupied` the region they had in the body, and its materials are the
 /// `material_count` rows of the result's `rubble_materials` from
 /// `first_material`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeVoxelBodyRubble {
     pub center: NativeVec3,
+    pub velocity: NativeVec3,
     pub occupied: NativeVoxelBodyRegion,
     pub solid_count: u32,
     pub first_material: u32,
@@ -250,6 +317,8 @@ pub struct NativeVoxelBodyEditResult {
     pub scorched_count: u32,
     /// Time spent deciding the edit and changing the bodies' cells.
     pub edit_microseconds: f32,
+    /// Time spent on their shapes, mass and motion in the Dynamics world.
+    pub physics_microseconds: f32,
 }
 
 #[repr(C)]
@@ -258,8 +327,11 @@ pub struct NativeVoxelBodyReadout {
     pub state: NativeVoxelBodyState,
     pub size: NativeVoxelBodyCell,
     pub cell_size: f64,
+    /// Where it stands now, in a Dynamics world where that has moved it.
     pub transform: NativeTransform,
     pub texture_origin: NativeVoxelAddress,
+    /// Its body in a Dynamics world; zero when it is in none.
+    pub dynamics_body: NativeDynamicsBodyReference,
 }
 
 /// Every cell of a body's grid, x fastest, then y, then z; none for a body that
@@ -298,6 +370,26 @@ pub type NativeSetVoxelBodyPose = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeBindVoxelBody = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyBindRequest,
+    result: *mut NativeDynamicsBodyHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeTakeVoxelDynamicsBody = unsafe extern "C" fn(
+    context: *mut c_void,
+    body: NativeVoxelBodyReference,
+    result: *mut NativeDynamicsBodyHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeSetVoxelBodyProperties = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyPropertiesRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeEditVoxelBody = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeVoxelBodyEditRequest,
@@ -332,6 +424,14 @@ pub struct NativeVoxelBodiesApi {
     pub take: NativeTakeVoxelBody,
     pub destroy: NativeDestroyVoxelBody,
     pub set_pose: NativeSetVoxelBodyPose,
+    /// The body's handle in the world: an ordinary Dynamics body for contacts,
+    /// readouts, joints, ropes, water, kinematic moves and impulses. Disposing
+    /// it takes the voxel body out of the world and leaves it where it last
+    /// stood. Disposing the voxel body disposes both.
+    pub bind: NativeBindVoxelBody,
+    /// Gives the product the Dynamics handle of a piece an edit made.
+    pub take_dynamics_body: NativeTakeVoxelDynamicsBody,
+    pub set_properties: NativeSetVoxelBodyProperties,
     pub edit: NativeEditVoxelBody,
     pub read: NativeReadVoxelBody,
     pub read_cells: NativeReadVoxelBodyCells,

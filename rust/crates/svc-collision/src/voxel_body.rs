@@ -41,8 +41,8 @@ use crate::dynamics::{
 use crate::water::Submerged;
 use crate::wind::Face;
 use crate::{
-    DynamicsBodyId, DynamicsBodyInput, DynamicsError, DynamicsPerceived, DynamicsShape,
-    DynamicsSleep, DynamicsSolver,
+    DynamicsBodyId, DynamicsBodyInput, DynamicsError, DynamicsMassProperties, DynamicsPerceived,
+    DynamicsShape, DynamicsSleep, DynamicsSolver,
 };
 
 /// How a voxel body behaves in the solver. Its cells, pose and whether it is
@@ -487,6 +487,23 @@ impl DynamicsSolver {
     /// Whether the solver holds `id` as a voxel body.
     pub fn is_voxel_body(&self, id: DynamicsBodyId) -> bool {
         self.voxels.contains_key(&id)
+    }
+
+    /// What a voxel body's solid cells weigh, and how that is spread about its
+    /// origin: the same whether support holds it now or not.
+    pub fn voxel_body_mass(&self, id: DynamicsBodyId) -> Option<(f64, DynamicsMassProperties)> {
+        let voxels = self.voxels.get(&id)?;
+        let mass = voxels
+            .moments
+            .mass_properties(voxels.input.density, voxels.cell_size);
+        Some((
+            mass.mass(),
+            DynamicsMassProperties {
+                center_of_mass: mass.local_com.to_array(),
+                principal_inertia: mass.principal_inertia().to_array(),
+                principal_inertia_local_frame: mass.principal_inertia_local_frame.to_array(),
+            },
+        ))
     }
 
     /// Where a body stands, as a [`VoxelBody`] says it.

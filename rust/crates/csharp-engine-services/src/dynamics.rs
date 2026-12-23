@@ -3,6 +3,7 @@ mod chain;
 mod ragdoll;
 mod severed;
 mod soft_body;
+mod voxel_body;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,7 +17,7 @@ use engine_spatial::{
     DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsBodyOutput, DynamicsError,
     DynamicsMassProperties, DynamicsShape, DynamicsSleep, DynamicsSolver, DynamicsTether,
     DynamicsTetherEndpoint, DynamicsWaterPlane, EntityTransform, Quat, RigidBody,
-    RigidBodyInertiaPolicy, RigidBodyShape, VoxelCollisionScene,
+    RigidBodyInertiaPolicy, RigidBodyShape, VoxelBodyId, VoxelBodyPose, VoxelCollisionScene,
 };
 
 use crate::composition::{
@@ -53,6 +54,9 @@ pub(crate) struct RuntimeDynamicsBridge {
     /// The sibling WaterField bridge water field entries sample
     /// (`bind_water_fields`).
     water_fields: Option<*mut crate::water_field::RuntimeWaterFieldBridge>,
+    /// Where each voxel body last stood that left its world on the Dynamics
+    /// side, until the VoxelBodies bridge takes it.
+    parted_voxel_bodies: BTreeMap<VoxelBodyId, VoxelBodyPose>,
     /// What requests perceived and went on past.
     warnings: crate::diagnostics::RequestWarnings,
 }
@@ -122,6 +126,9 @@ struct DynamicsWorld {
     /// Authored shape, mass and material per body; pose and velocity live in
     /// the solver.
     bodies: BTreeMap<u64, RigidBody>,
+    /// The bodies that are voxel bodies; the solver knows how they behave, and
+    /// the VoxelBodies bridge what they are made of.
+    voxel_bodies: BTreeMap<u64, voxel_body::BoundVoxelBody>,
     contacts: BTreeMap<u64, BodyContactSummary>,
     invalidated_tethers: BTreeSet<u64>,
     chains: BTreeMap<u64, chain::DynamicsChain>,
@@ -153,6 +160,7 @@ impl RuntimeDynamicsBridge {
     ) {
         use crate::collision_inspection::{turned_bounds, CollisionLineKind, CollisionSource};
         for (&world_id, world) in &self.worlds.live {
+            world.inspect_voxel_bodies(world_id, region, wires);
             for (&body, component) in &world.bodies {
                 let Some(pose) = world.solver.body(DynamicsBodyId(body)) else {
                     continue;
@@ -333,6 +341,7 @@ impl RuntimeDynamicsBridge {
             soft_particles: Vec::new(),
             appearance: None,
             water_fields: None,
+            parted_voxel_bodies: BTreeMap::new(),
             warnings: Default::default(),
         }
     }
@@ -379,6 +388,7 @@ impl RuntimeDynamicsBridge {
                 solver: DynamicsSolver::new(vec3_f64(gravity)),
                 bound_scene: None,
                 bodies: BTreeMap::new(),
+                voxel_bodies: BTreeMap::new(),
                 contacts: BTreeMap::new(),
                 invalidated_tethers: BTreeSet::new(),
                 chains: BTreeMap::new(),
@@ -408,8 +418,10 @@ impl RuntimeDynamicsBridge {
             self.release_soft_body(soft_body);
         }
         if let Some(world) = self.worlds.live.remove(&handle.value) {
-            for body in world.bodies.keys() {
-                self.bodies.live.remove(body);
+            for body in world.handles() {
+                self.bodies.live.remove(&body);
+                self.parted_voxel_bodies
+                    .extend(world.voxel_body_stands(body));
             }
         }
         Ok(())
@@ -547,14 +559,17 @@ impl RuntimeDynamicsBridge {
             released.extend(world.remove_chain_bodies(&chain));
             world.invalidated_chains.insert(id);
         }
+        let parted = world.voxel_body_stands(handle);
         let ropes = world.solver.remove_body(DynamicsBodyId(handle));
         world.invalidated_tethers.extend(ropes);
         world.bodies.remove(&handle);
+        world.voxel_bodies.remove(&handle);
         world.contacts.remove(&handle);
         released.push(handle);
         for handle in released {
             self.bodies.live.remove(&handle);
         }
+        self.parted_voxel_bodies.extend(parted);
         Ok(())
     }
 
@@ -932,7 +947,12 @@ impl RuntimeDynamicsBridge {
         let world = self.active_body(request.body.value)?;
         let world = self.active_world_mut(world)?;
         let handle = request.body.value;
-        let shape = world.bodies[&handle].shape;
+        let Some(shape) = world.bodies.get(&handle).map(|body| body.shape) else {
+            return Err(CsharpEngineServicesError::new(
+                "CSHARP_DYNAMICS_UPDATE",
+                "a voxel body's mass is that of its cells; VoxelBodies.SetProperties changes how it behaves",
+            ));
+        };
         let body = body_with_properties(shape, request.properties)?;
         let pose = world
             .solver
@@ -963,7 +983,7 @@ impl RuntimeDynamicsBridge {
         let world = self.worlds.get(request.world.value)?;
         self.body_facts.clear();
         self.body_facts
-            .extend(world.bodies.keys().map(|&body| NativeDynamicsBodyFact {
+            .extend(world.handles().map(|body| NativeDynamicsBodyFact {
                 body: NativeDynamicsBodyReference { value: body },
                 readout: world.readout(body),
             }));
@@ -1042,9 +1062,15 @@ impl DynamicsWorld {
             .expect("a live body handle has a solver body")
     }
 
-    fn readout(&self, handle: u64) -> NativeDynamicsReadout {
-        let output = self.body_output(handle);
-        let body = &self.bodies[&handle];
+    /// Every body a product's handle names.
+    fn handles(&self) -> impl Iterator<Item = u64> + '_ {
+        self.bodies.keys().chain(self.voxel_bodies.keys()).copied()
+    }
+
+    fn mass_properties(&self, handle: u64) -> NativeMassProperties {
+        let Some(body) = self.bodies.get(&handle) else {
+            return self.voxel_body_mass(handle);
+        };
         let properties = body.mass_properties();
         let policy = match body.inertia {
             RigidBodyInertiaPolicy::DeriveFromShapeAndMass => {
@@ -1052,26 +1078,31 @@ impl DynamicsWorld {
             }
             RigidBodyInertiaPolicy::Explicit { .. } => NativeDynamicsMassPolicyKind::Explicit,
         };
+        NativeMassProperties {
+            available: properties.is_some(),
+            mass: body.mass,
+            principal_inertia: properties.map_or(NativeVec3::default(), |value| {
+                native_vec3(value.principal_inertia)
+            }),
+            policy,
+            center_of_mass: properties.map_or(NativeVec3::default(), |value| {
+                native_vec3(value.center_of_mass)
+            }),
+            principal_inertia_local_frame: properties.map_or(NativeQuat::default(), |value| {
+                native_quat(value.principal_inertia_local_frame)
+            }),
+        }
+    }
+
+    fn readout(&self, handle: u64) -> NativeDynamicsReadout {
+        let output = self.body_output(handle);
         let contact = self.contacts.get(&handle).copied().unwrap_or_default();
         NativeDynamicsReadout {
             transform: native_transform(output_transform(&output)),
             linear_velocity: native_vec3(vec3_f32(output.linear_velocity)),
             angular_velocity: native_vec3(vec3_f32(output.angular_velocity)),
             sleeping: output.sleeping,
-            mass_properties: NativeMassProperties {
-                available: properties.is_some(),
-                mass: body.mass,
-                principal_inertia: properties.map_or(NativeVec3::default(), |value| {
-                    native_vec3(value.principal_inertia)
-                }),
-                policy,
-                center_of_mass: properties.map_or(NativeVec3::default(), |value| {
-                    native_vec3(value.center_of_mass)
-                }),
-                principal_inertia_local_frame: properties.map_or(NativeQuat::default(), |value| {
-                    native_quat(value.principal_inertia_local_frame)
-                }),
-            },
+            mass_properties: self.mass_properties(handle),
             contact_count: contact.count,
             first_contact: contact.latest,
             water: self
@@ -1730,6 +1761,7 @@ pub(crate) fn api(bridge: &mut RuntimeDynamicsBridge) -> NativeDynamicsApi {
         release_body_kinematic,
         update_body,
         read_world,
+        cast_ray: voxel_body::cast_ray,
         replace_body,
         replace_cuboid_body,
         replace_sphere_body,

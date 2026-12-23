@@ -42,6 +42,45 @@ public readonly partial record struct VoxelBodyCreateRequest
     }
 }
 
+public readonly partial record struct VoxelBodyProperties
+{
+    /// <summary>
+    /// A body at rest whose cells weigh <paramref name="Density"/> kilograms per cubic metre, that
+    /// nothing slows, that meets everything, and that no thin thing lets through when it is fast.
+    /// </summary>
+    public VoxelBodyProperties(float Density)
+        : this(Density, Vector3.Zero, Vector3.Zero, default, 0, 0, 1, 0.5f, 0, uint.MaxValue, uint.MaxValue,
+            true, false, true, DynamicsSleepThresholds.Default)
+    {
+    }
+}
+
+public readonly partial record struct VoxelBodyBindRequest
+{
+    /// <summary>A body that weighs <paramref name="Density"/> kilograms per cubic metre of cell.</summary>
+    public VoxelBodyBindRequest(VoxelBodyReference Body, DynamicsWorld World, float Density)
+        : this(Body, World, new VoxelBodyProperties(Density))
+    {
+    }
+}
+
+public readonly partial record struct DynamicsBodyReference
+{
+    public DynamicsBodyReference(DynamicsBody body) : this(body.Handle.Value) { }
+
+    /// <summary>A handle names its body wherever a reference is taken.</summary>
+    public static implicit operator DynamicsBodyReference(DynamicsBody body) => new(body);
+}
+
+public readonly partial record struct DynamicsRayCastRequest
+{
+    /// <summary>A ray that meets every body.</summary>
+    public DynamicsRayCastRequest(DynamicsWorld World, Vector3 Origin, Vector3 Direction, float Distance)
+        : this(World, Origin, Direction, Distance, uint.MaxValue, default)
+    {
+    }
+}
+
 public readonly partial record struct VoxelBodyBrush
 {
     /// <summary>
@@ -77,11 +116,11 @@ public readonly partial record struct VoxelBodyEditRequest
 {
     /// <summary>
     /// Lands <paramref name="Brushes"/> together and sets loose the pieces they cut off. Use
-    /// <c>with</c> to say what each material resists and how it scorches, and to return small
-    /// pieces as rubble.
+    /// <c>with</c> to say what each material resists and how it scorches, to push what is left, and
+    /// to return small pieces as rubble.
     /// </summary>
     public VoxelBodyEditRequest(VoxelBodyReference Body, ReadOnlyMemory<VoxelBodyBrush> Brushes)
-        : this(Body, Brushes, default, default, true, 0)
+        : this(Body, Brushes, default, default, default, true, 0)
     {
     }
 

@@ -1,0 +1,326 @@
+//! Voxel bodies in a Dynamics world. The VoxelBodies bridge owns their cells
+//! and calls in here; nothing here calls back. A body whose Dynamics handle or
+//! world the product disposed leaves its last pose in
+//! `RuntimeDynamicsBridge::parted_voxel_bodies` for that bridge to take.
+
+use engine_spatial::{
+    DynamicsRayFilter, DynamicsVoxelBodyInput, VoxelBodies, VoxelBody, VoxelBodyEdit,
+};
+
+use super::*;
+
+const CODE: &str = "CSHARP_VOXEL_BODY";
+
+pub(super) struct BoundVoxelBody {
+    body: VoxelBodyId,
+    /// The box about its solid cells, in its own frame, for the inspection of
+    /// collision.
+    center: [f64; 3],
+    half: [f64; 3],
+}
+
+impl BoundVoxelBody {
+    fn new(id: VoxelBodyId, body: &VoxelBody) -> Self {
+        let (min, max) = body.occupied().map_or_else(Default::default, |occupied| {
+            (body.cell_min(occupied.min), body.cell_min(occupied.max))
+        });
+        Self {
+            body: id,
+            center: std::array::from_fn(|axis| 0.5 * (min[axis] + max[axis])),
+            half: std::array::from_fn(|axis| 0.5 * (max[axis] - min[axis])),
+        }
+    }
+}
+
+impl RuntimeDynamicsBridge {
+    /// Put a voxel body into a world where it stands. Returns its body handle.
+    pub(crate) fn bind_voxel_body(
+        &mut self,
+        world: u64,
+        id: VoxelBodyId,
+        body: &VoxelBody,
+        properties: &NativeVoxelBodyProperties,
+    ) -> Result<u64, CsharpEngineServicesError> {
+        self.active_world(world)?;
+        let handle = self.bodies.allocate();
+        let bound = self.active_world_mut(world)?;
+        let perceived = bound
+            .solver
+            .insert_voxel_body(voxel_body_input(handle, properties), body)
+            .map_err(solver_error(CODE))?;
+        bound
+            .voxel_bodies
+            .insert(handle, BoundVoxelBody::new(id, body));
+        self.bodies.live.insert(handle, world);
+        self.warn(CODE, perceived);
+        Ok(handle)
+    }
+
+    /// Where a voxel body's Dynamics body stands; `None` once that is gone.
+    pub(crate) fn voxel_body_pose(&self, handle: u64) -> Option<VoxelBodyPose> {
+        let world = self.bodies.live.get(&handle)?;
+        self.worlds.live[world]
+            .solver
+            .voxel_body_pose(DynamicsBodyId(handle))
+    }
+
+    /// Where a voxel body stood when its Dynamics body went, told once.
+    pub(crate) fn take_parted_voxel_body(&mut self, id: VoxelBodyId) -> Option<VoxelBodyPose> {
+        self.parted_voxel_bodies.remove(&id)
+    }
+
+    /// Move a voxel body to `pose` with the velocity it has.
+    pub(crate) fn move_voxel_body(
+        &mut self,
+        handle: u64,
+        pose: VoxelBodyPose,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let world = self.active_body(handle)?;
+        let world = self.active_world_mut(world)?;
+        let moving = world.body_output(handle);
+        let at = pose.translation;
+        world
+            .solver
+            .set_body_motion(
+                DynamicsBodyId(handle),
+                [at.x, at.y, at.z],
+                pose.rotation,
+                moving.linear_velocity,
+                moving.angular_velocity,
+                false,
+            )
+            .map_err(solver_error(CODE))
+    }
+
+    pub(crate) fn set_voxel_body_properties(
+        &mut self,
+        handle: u64,
+        properties: &NativeVoxelBodyProperties,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let world = self.active_body(handle)?;
+        let perceived = self
+            .active_world_mut(world)?
+            .solver
+            .set_voxel_body_properties(voxel_body_input(handle, properties))
+            .map_err(solver_error(CODE))?;
+        self.warn(CODE, perceived);
+        Ok(())
+    }
+
+    /// How fast the matter of a body at a point of its own frame is moving.
+    pub(crate) fn velocity_at(&self, handle: u64, local: [f64; 3]) -> [f64; 3] {
+        let world = self.bodies.live.get(&handle);
+        world
+            .and_then(|world| {
+                self.worlds.live[world]
+                    .solver
+                    .observe_anchor(DynamicsBodyId(handle), local)
+            })
+            .map_or([0.0; 3], |seen| seen.point_velocity)
+    }
+
+    /// Carry out an edit that `bodies` committed. Returns the body handles of
+    /// its children, in order. A body that lost its last cell is removed, as
+    /// disposing it would.
+    pub(crate) fn edit_voxel_body(
+        &mut self,
+        handle: u64,
+        edit: &VoxelBodyEdit,
+        bodies: &VoxelBodies,
+    ) -> Result<Vec<u64>, CsharpEngineServicesError> {
+        let world_handle = self.active_body(handle)?;
+        let children: Vec<u64> = edit
+            .children
+            .iter()
+            .map(|_| self.bodies.allocate())
+            .collect();
+        let identities: Vec<_> = children.iter().copied().map(DynamicsBodyId).collect();
+        let world = self.active_world_mut(world_handle)?;
+        let ropes = world
+            .solver
+            .edit_voxel_body(DynamicsBodyId(handle), edit, &identities)
+            .map_err(solver_error(CODE))?;
+        world.invalidated_tethers.extend(ropes);
+        let named = edit.children.iter().map(|child| child.id);
+        for (handle, id) in children
+            .iter()
+            .copied()
+            .zip(named)
+            .chain([(handle, edit.body)])
+        {
+            if let Some(body) = bodies.get(id) {
+                world
+                    .voxel_bodies
+                    .insert(handle, BoundVoxelBody::new(id, body));
+            }
+        }
+        for &child in &children {
+            self.bodies.live.insert(child, world_handle);
+        }
+        if edit.after.is_none() {
+            self.remove_body(world_handle, handle)?;
+        }
+        Ok(children)
+    }
+
+    /// Take a voxel body that is itself going out of its world.
+    pub(crate) fn release_voxel_body(
+        &mut self,
+        handle: u64,
+        id: VoxelBodyId,
+    ) -> Result<(), CsharpEngineServicesError> {
+        if let Some(&world) = self.bodies.live.get(&handle) {
+            self.remove_body(world, handle)?;
+        }
+        self.parted_voxel_bodies.remove(&id);
+        Ok(())
+    }
+
+    pub(crate) fn push_voxel_body(
+        &mut self,
+        handle: u64,
+        impulse: &NativeVoxelBodyImpulse,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let world = self.active_body(handle)?;
+        self.active_world_mut(world)?
+            .solver
+            .apply_impulse_at_point(
+                DynamicsBodyId(handle),
+                vec3_f64(native_vec3_value(impulse.point)),
+                vec3_f64(native_vec3_value(impulse.impulse)),
+            )
+            .map_err(solver_error(CODE))
+    }
+
+    fn cast_ray(
+        &self,
+        request: &NativeDynamicsRayCastRequest,
+    ) -> Result<NativeDynamicsRayHit, CsharpEngineServicesError> {
+        let world = self.active_world(request.world.value)?;
+        let filter = DynamicsRayFilter {
+            collision_mask: request.collision_mask,
+            ignore: Some(request.ignore.value)
+                .filter(|&body| body != 0)
+                .map(DynamicsBodyId),
+        };
+        let Some(hit) = world.solver.cast_ray(
+            vec3_f64(native_vec3_value(request.origin)),
+            vec3_f64(native_vec3_value(request.direction)),
+            f64::from(request.distance),
+            filter,
+        ) else {
+            return Ok(NativeDynamicsRayHit::default());
+        };
+        let mut result = NativeDynamicsRayHit {
+            hit: true,
+            body: NativeDynamicsBodyReference { value: hit.body.0 },
+            distance: hit.distance as f32,
+            point: native_vec3(vec3_f32(hit.point)),
+            normal: native_vec3(vec3_f32(hit.normal)),
+            ..Default::default()
+        };
+        if let (Some(voxel), Some(bound)) = (hit.voxel, world.voxel_bodies.get(&hit.body.0)) {
+            result.voxel_body.value = bound.body.0;
+            result.cell = NativeVoxelBodyCell {
+                x: voxel.cell.x,
+                y: voxel.cell.y,
+                z: voxel.cell.z,
+            };
+            result.local_point = native_vec3(vec3_f32(voxel.local_point));
+        }
+        Ok(result)
+    }
+}
+
+impl DynamicsWorld {
+    /// The voxel body behind a handle and where it stands now.
+    pub(super) fn voxel_body_stands(&self, handle: u64) -> Option<(VoxelBodyId, VoxelBodyPose)> {
+        let body = self.voxel_bodies.get(&handle)?.body;
+        Some((body, self.solver.voxel_body_pose(DynamicsBodyId(handle))?))
+    }
+
+    pub(super) fn voxel_body_mass(&self, handle: u64) -> NativeMassProperties {
+        let Some((mass, properties)) = self.solver.voxel_body_mass(DynamicsBodyId(handle)) else {
+            return NativeMassProperties::default();
+        };
+        let [x, y, z, w] = properties
+            .principal_inertia_local_frame
+            .map(|part| part as f32);
+        NativeMassProperties {
+            available: true,
+            mass: mass as f32,
+            principal_inertia: native_vec3(vec3_f32(properties.principal_inertia)),
+            policy: NativeDynamicsMassPolicyKind::DeriveFromShapeAndMass,
+            center_of_mass: native_vec3(vec3_f32(properties.center_of_mass)),
+            principal_inertia_local_frame: NativeQuat { x, y, z, w },
+        }
+    }
+
+    /// A box about each voxel body's cells that meets `region`.
+    pub(super) fn inspect_voxel_bodies(
+        &self,
+        world: u64,
+        region: crate::collision_inspection::Region,
+        wires: &mut crate::collision_inspection::Wires,
+    ) {
+        use crate::collision_inspection::{turned_bounds, CollisionLineKind, CollisionSource};
+        for (&body, bound) in &self.voxel_bodies {
+            let Some((_, pose)) = self.voxel_body_stands(body) else {
+                continue;
+            };
+            let center = pose.to_world(bound.center);
+            let center = [center.x, center.y, center.z];
+            let bounds = turned_bounds(pose.rotation, bound.half, center);
+            if region.meets(bounds.0, bounds.1) {
+                wires.primitive(
+                    None,
+                    CollisionSource::Body { world, body },
+                    bounds,
+                    CollisionLineKind::Body,
+                    |pen| pen.oriented_box([0.0; 3], pose.rotation, bound.half, center),
+                );
+            }
+        }
+    }
+}
+
+fn voxel_body_input(handle: u64, value: &NativeVoxelBodyProperties) -> DynamicsVoxelBodyInput {
+    let locks = value.axis_locks;
+    DynamicsVoxelBodyInput {
+        id: DynamicsBodyId(handle),
+        density: f64::from(value.density),
+        linear_velocity: vec3_f64(native_vec3_value(value.linear_velocity)),
+        angular_velocity: vec3_f64(native_vec3_value(value.angular_velocity)),
+        locked_translation_axes: [
+            locks.translation_x,
+            locks.translation_y,
+            locks.translation_z,
+        ],
+        locked_rotation_axes: [locks.rotation_x, locks.rotation_y, locks.rotation_z],
+        linear_damping: f64::from(value.linear_damping),
+        angular_damping: f64::from(value.angular_damping),
+        gravity_scale: f64::from(value.gravity_scale),
+        friction: f64::from(value.friction),
+        restitution: f64::from(value.restitution),
+        collision_groups: value.collision_groups,
+        collision_mask: value.collision_mask,
+        enabled: value.enabled,
+        sleeping: value.sleeping,
+        continuous_collision: value.continuous_collision,
+        sleep: sleep(value.sleep),
+    }
+}
+
+pub(super) unsafe extern "C" fn cast_ray(
+    context: *mut c_void,
+    request: *const NativeDynamicsRayCastRequest,
+    result: *mut NativeDynamicsRayHit,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.cast_ray(&*request),
+    )
+}

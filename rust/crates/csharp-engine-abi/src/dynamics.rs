@@ -533,6 +533,41 @@ pub struct NativeDynamicsUpdateBodyRequest {
     pub properties: NativeDynamicsBodyProperties,
 }
 
+/// Asks what a straight line through a world first meets: `direction` in any
+/// length, `distance` in metres. It meets enabled bodies in any of the groups in
+/// `collision_mask`, except `ignore` (the one that shoots; zero for none), where
+/// they are now: a body moved or cut since the last step is met as it is. The
+/// static environment is not in it; compare `Spatial`'s own ray by distance.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeDynamicsRayCastRequest {
+    pub world: NativeDynamicsWorldHandle,
+    pub origin: NativeVec3,
+    pub direction: NativeVec3,
+    pub distance: f32,
+    pub collision_mask: u32,
+    pub ignore: NativeDynamicsBodyReference,
+}
+
+/// The nearest body on a ray. `normal` points out of its surface, and is zero
+/// with a zero `distance` when the ray starts inside it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeDynamicsRayHit {
+    /// False when the ray meets nothing; the rest is zero.
+    pub hit: bool,
+    pub body: NativeDynamicsBodyReference,
+    pub distance: f32,
+    pub point: NativeVec3,
+    pub normal: NativeVec3,
+    /// The voxel body hit, for the edit that follows; zero for any other.
+    pub voxel_body: NativeVoxelBodyReference,
+    /// The solid cell of it the ray meets.
+    pub cell: NativeVoxelBodyCell,
+    /// `point` in the voxel body's own frame.
+    pub local_point: NativeVec3,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeDynamicsWorldReadRequest {

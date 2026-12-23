@@ -7,6 +7,9 @@
 //! reference to a body that is gone is still understood: reading it says that
 //! it is not present, and a hit that arrives after the shot that finished it
 //! changes nothing.
+//!
+//! A body the product bound to a Dynamics world has its place from the solver.
+//! It is read here when something asks for it, and an edit starts from it.
 
 use std::{collections::BTreeMap, ffi::c_void, time::Instant};
 
@@ -20,12 +23,21 @@ use engine_spatial::{
 
 use crate::{
     composition::borrowed_slice,
+    dynamics::RuntimeDynamicsBridge,
     operation_diagnostics::{serve, BorrowedResult},
     CsharpEngineServicesError,
 };
 
 /// The block of cells a receipt reports changed bounds in.
 const REGION_CELLS: u32 = 16;
+
+/// Another bridge of the same EngineServiceSet, for the length of one call.
+fn sibling<'a, T>(bridge: Option<*mut T>) -> Option<&'a mut T> {
+    // SAFETY: each `bind_` method points at a sibling owner retained by
+    // EngineServiceSet, whose bridges are called one at a time and never call
+    // back into this one.
+    bridge.map(|bridge| unsafe { &mut *bridge })
+}
 
 fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
     CsharpEngineServicesError::new("CSHARP_VOXEL_BODY", message)
@@ -34,10 +46,38 @@ fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
 #[derive(Default)]
 pub(crate) struct RuntimeVoxelBodiesBridge {
     bodies: VoxelBodies,
+    /// The Dynamics body of each that has one, as last heard: the product may
+    /// have disposed it since ([`Self::follow`]).
+    bound: BTreeMap<VoxelBodyId, u64>,
+    /// The sibling Dynamics bridge (`bind_dynamics`).
+    dynamics: Option<*mut RuntimeDynamicsBridge>,
     result: BorrowedResult,
 }
 
 impl RuntimeVoxelBodiesBridge {
+    pub(crate) fn bind_dynamics(&mut self, dynamics: &mut RuntimeDynamicsBridge) {
+        // The sibling bridge is retained by EngineServiceSet; the pointer is
+        // refreshed while assembling the call table and used only during a
+        // synchronous callback.
+        self.dynamics = Some(dynamics as *mut RuntimeDynamicsBridge);
+    }
+
+    /// Bring a body to where the solver has it now. Returns its Dynamics body,
+    /// if it still has one.
+    fn follow(&mut self, id: VoxelBodyId) -> Option<u64> {
+        let handle = *self.bound.get(&id)?;
+        let dynamics = sibling(self.dynamics)?;
+        let live = dynamics.voxel_body_pose(handle);
+        let pose = live.or_else(|| dynamics.take_parted_voxel_body(id));
+        if let (Some(pose), Some(body)) = (pose, self.bodies.get_mut(id)) {
+            body.set_pose(pose);
+        }
+        if live.is_none() {
+            self.bound.remove(&id);
+        }
+        live.map(|_| handle)
+    }
+
     /// The body a handle or reference names, unless it is gone. Refuses one
     /// that never named any.
     fn named(&self, value: u64) -> Result<Option<VoxelBodyId>, CsharpEngineServicesError> {
@@ -130,8 +170,69 @@ impl RuntimeVoxelBodiesBridge {
     fn destroy(&mut self, body: NativeVoxelBodyHandle) -> Result<(), CsharpEngineServicesError> {
         if let Some(id) = self.named(body.value)? {
             self.bodies.remove(id);
+            if let (Some(handle), Some(dynamics)) = (self.bound.remove(&id), sibling(self.dynamics))
+            {
+                dynamics.release_voxel_body(handle, id)?;
+            }
         }
         Ok(())
+    }
+
+    fn bind(
+        &mut self,
+        request: &NativeVoxelBodyBindRequest,
+    ) -> Result<NativeDynamicsBodyHandle, CsharpEngineServicesError> {
+        let id = self.living(request.body)?;
+        if self.follow(id).is_some() {
+            return Err(refused(
+                "the body is already in a Dynamics world; dispose its DynamicsBody to take it out",
+            ));
+        }
+        let (Some(body), Some(dynamics)) = (self.bodies.get(id), sibling(self.dynamics)) else {
+            return Err(refused("the host has no Dynamics"));
+        };
+        let handle =
+            dynamics.bind_voxel_body(request.world.value, id, body, &request.properties)?;
+        self.bound.insert(id, handle);
+        Ok(NativeDynamicsBodyHandle { value: handle })
+    }
+
+    fn take_dynamics_body(
+        &mut self,
+        body: NativeVoxelBodyReference,
+    ) -> Result<NativeDynamicsBodyHandle, CsharpEngineServicesError> {
+        self.living(body)
+            .and_then(|id| self.in_a_world(id))
+            .map(|value| NativeDynamicsBodyHandle { value })
+    }
+
+    fn set_properties(
+        &mut self,
+        request: &NativeVoxelBodyPropertiesRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let id = self.living(request.body)?;
+        let handle = self.in_a_world(id)?;
+        sibling(self.dynamics).map_or(Ok(()), |dynamics| {
+            dynamics.set_voxel_body_properties(handle, &request.properties)
+        })
+    }
+
+    /// The body a reference names, which has to be there still.
+    fn living(
+        &self,
+        body: NativeVoxelBodyReference,
+    ) -> Result<VoxelBodyId, CsharpEngineServicesError> {
+        self.named(body.value)?
+            .ok_or_else(|| refused(format!("voxel body {} is gone", body.value)))
+    }
+
+    fn in_a_world(&mut self, id: VoxelBodyId) -> Result<u64, CsharpEngineServicesError> {
+        self.follow(id).ok_or_else(|| {
+            refused(format!(
+                "voxel body {} is in no Dynamics world; bind it first",
+                id.0
+            ))
+        })
     }
 
     fn set_pose(
@@ -139,11 +240,15 @@ impl RuntimeVoxelBodiesBridge {
         request: NativeVoxelBodyPoseRequest,
     ) -> Result<NativeVoxelBodyReadout, CsharpEngineServicesError> {
         let pose = pose(request.transform)?;
-        if let Some(body) = self
-            .named(request.body.value)?
-            .and_then(|id| self.bodies.get_mut(id))
-        {
-            body.set_pose(pose);
+        if let Some(id) = self.named(request.body.value)? {
+            match (self.follow(id), sibling(self.dynamics)) {
+                (Some(handle), Some(dynamics)) => dynamics.move_voxel_body(handle, pose)?,
+                _ => self
+                    .bodies
+                    .get_mut(id)
+                    .into_iter()
+                    .for_each(|body| body.set_pose(pose)),
+            }
         }
         self.read(request.body)
     }
@@ -152,7 +257,13 @@ impl RuntimeVoxelBodiesBridge {
         &mut self,
         body: NativeVoxelBodyReference,
     ) -> Result<NativeVoxelBodyReadout, CsharpEngineServicesError> {
-        let Some(body) = self.named(body.value)?.and_then(|id| self.bodies.get(id)) else {
+        let Some(id) = self.named(body.value)? else {
+            return Ok(NativeVoxelBodyReadout::default());
+        };
+        let dynamics_body = NativeDynamicsBodyReference {
+            value: self.follow(id).unwrap_or(0),
+        };
+        let Some(body) = self.bodies.get(id) else {
             return Ok(NativeVoxelBodyReadout::default());
         };
         let origin = body.texture_origin();
@@ -166,6 +277,7 @@ impl RuntimeVoxelBodiesBridge {
                 y: origin.y,
                 z: origin.z,
             },
+            dynamics_body,
         })
     }
 
@@ -192,7 +304,7 @@ impl RuntimeVoxelBodiesBridge {
         request: &NativeVoxelBodyEditRequest,
     ) -> Result<NativeVoxelBodyEditResult, CsharpEngineServicesError> {
         // SAFETY: the generated caller keeps the request's arrays for the call.
-        let (brushes, resistances, scorches) = unsafe {
+        let (brushes, resistances, scorches, impulses) = unsafe {
             (
                 borrowed_slice(request.brushes, request.brushes_len, "voxel body brushes")?,
                 borrowed_slice(
@@ -205,11 +317,22 @@ impl RuntimeVoxelBodiesBridge {
                     request.scorches_len,
                     "voxel body scorches",
                 )?,
+                borrowed_slice(
+                    request.impulses,
+                    request.impulses_len,
+                    "voxel body impulses",
+                )?,
             )
         };
-        let named = self.named(request.body.value)?;
-        let Some(body) = named.and_then(|id| self.bodies.get(id)) else {
-            return Ok(self.receipt(request.body, NativeVoxelBodyState::default(), None, 0.0));
+        let Some(id) = self.named(request.body.value)? else {
+            return Ok(NativeVoxelBodyEditResult {
+                body: request.body,
+                ..self.receipt(None)
+            });
+        };
+        let handle = self.follow(id);
+        let Some(body) = self.bodies.get(id) else {
+            return Err(refused("a voxel body went while it was being hit"));
         };
         let (stands, before) = (body.pose(), native_state(body.state()));
         let resistances = resistances
@@ -230,7 +353,7 @@ impl RuntimeVoxelBodiesBridge {
         let started = Instant::now();
         let brushes: Vec<_> = brushes.iter().map(|row| brush(row, stands)).collect();
         let edit = self.bodies.edit(
-            VoxelBodyId(request.body.value),
+            id,
             &VoxelBodyBatch {
                 brushes: &brushes,
                 resistances: &resistances,
@@ -244,20 +367,81 @@ impl RuntimeVoxelBodiesBridge {
                 },
             },
         );
-        let microseconds = started.elapsed().as_secs_f32() * 1e6;
-        Ok(self.receipt(request.body, before, edit.as_ref(), microseconds))
+        let edited = Instant::now();
+        let mut rows = edit.as_ref().map(Receipt::new);
+        if let (Some(handle), Some(dynamics)) = (handle, sibling(self.dynamics)) {
+            let mut reached = vec![(id, handle)];
+            if let (Some(edit), Some(rows)) = (&edit, &mut rows) {
+                for (row, rubble) in rows.rubble.iter_mut().zip(&edit.rubble) {
+                    let local = stands.to_local(rubble.center);
+                    row.velocity = narrow(dynamics.velocity_at(handle, local));
+                }
+                let children = dynamics.edit_voxel_body(handle, edit, &self.bodies)?;
+                for (row, handle) in rows.pieces.iter_mut().zip(children) {
+                    row.dynamics_body.value = handle;
+                    reached.push((VoxelBodyId(row.body.value), handle));
+                }
+                self.bound.extend(reached.iter().copied());
+                if edit.after.is_none() {
+                    self.bound.remove(&id);
+                    reached.remove(0);
+                }
+            }
+            for impulse in impulses {
+                if let Some(handle) = self.pushed(&reached, impulse) {
+                    dynamics.push_voxel_body(handle, impulse)?;
+                }
+            }
+        }
+        let physics = edited.elapsed();
+        let receipt = self.receipt(rows);
+        Ok(NativeVoxelBodyEditResult {
+            body: request.body,
+            changed: edit.is_some(),
+            before,
+            after: edit.as_ref().map_or(before, |edit| {
+                edit.after
+                    .map_or_else(NativeVoxelBodyState::default, native_state)
+            }),
+            scorched_count: edit.map_or(0, |edit| edit.repainted.len() as u32),
+            edit_microseconds: (edited - started).as_secs_f32() * 1e6,
+            physics_microseconds: physics.as_secs_f32() * 1e6,
+            ..receipt
+        })
     }
 
-    /// The product's receipt for an edit of a body that was at `before`, or
-    /// for a batch that changed nothing.
-    fn receipt(
-        &mut self,
-        body: NativeVoxelBodyReference,
-        before: NativeVoxelBodyState,
-        edit: Option<&VoxelBodyEdit>,
-        edit_microseconds: f32,
-    ) -> NativeVoxelBodyEditResult {
-        let rows = edit.map_or_else(Receipt::default, Receipt::new);
+    /// Which of the bodies an edit left takes an impulse: the one with a cell
+    /// nearest its point. One that support holds has to be a cell nearer than a
+    /// free one, so a shot between a stump and the piece it cut off moves the
+    /// piece.
+    fn pushed(
+        &self,
+        reached: &[(VoxelBodyId, u64)],
+        impulse: &NativeVoxelBodyImpulse,
+    ) -> Option<u64> {
+        if let &[(_, only)] = reached {
+            return Some(only);
+        }
+        let [x, y, z] = wide(impulse.point);
+        let apart = |&(id, handle): &(VoxelBodyId, u64)| {
+            let body = self.bodies.get(id)?;
+            let (_, apart) = body.nearest_cell(body.pose().to_local(WorldPos::new(x, y, z)))?;
+            let held = match body.state().motion() {
+                VoxelBodyMotion::Fixed => body.cell_size(),
+                VoxelBodyMotion::Moving => 0.0,
+            };
+            Some((apart + held, handle))
+        };
+        reached
+            .iter()
+            .filter_map(apart)
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, handle)| handle)
+    }
+
+    /// Lends `rows` to the product; none for a batch that changed nothing.
+    fn receipt(&mut self, rows: Option<Receipt>) -> NativeVoxelBodyEditResult {
+        let rows = rows.unwrap_or_default();
         let result = NativeVoxelBodyEditResult {
             pieces: rows.pieces.as_ptr(),
             pieces_len: rows.pieces.len(),
@@ -269,16 +453,14 @@ impl RuntimeVoxelBodiesBridge {
             destroyed_len: rows.destroyed.len(),
             regions: rows.regions.as_ptr(),
             regions_len: rows.regions.len(),
-            body,
-            changed: edit.is_some(),
-            before,
-            after: edit.map_or(before, |edit| {
-                edit.after
-                    .map_or_else(NativeVoxelBodyState::default, native_state)
-            }),
+            body: NativeVoxelBodyReference::default(),
+            changed: false,
+            before: NativeVoxelBodyState::default(),
+            after: NativeVoxelBodyState::default(),
             destroyed_count: rows.destroyed.iter().map(|row| row.count).sum(),
-            scorched_count: edit.map_or(0, |edit| edit.repainted.len() as u32),
-            edit_microseconds,
+            scorched_count: 0,
+            edit_microseconds: 0.0,
+            physics_microseconds: 0.0,
         };
         self.result.hold(rows);
         result
@@ -316,6 +498,7 @@ impl Receipt {
                 rubble_materials.extend(rubble.materials.iter().copied().map(count));
                 NativeVoxelBodyRubble {
                     center: point(rubble.center),
+                    velocity: NativeVec3::default(),
                     occupied: native_region(rubble.occupied),
                     solid_count: rubble.solid_count,
                     first_material: first,
@@ -333,6 +516,7 @@ impl Receipt {
                     size: native_size(child.dims),
                     transform: native_pose(child.pose),
                     state: native_state(child.state),
+                    dynamics_body: NativeDynamicsBodyReference::default(),
                 })
                 .collect(),
             rubble,
@@ -432,12 +616,16 @@ fn wide(value: NativeVec3) -> [f64; 3] {
     [value.x, value.y, value.z].map(f64::from)
 }
 
-fn point(value: WorldPos) -> NativeVec3 {
+fn narrow([x, y, z]: [f64; 3]) -> NativeVec3 {
     NativeVec3 {
-        x: value.x as f32,
-        y: value.y as f32,
-        z: value.z as f32,
+        x: x as f32,
+        y: y as f32,
+        z: z as f32,
     }
+}
+
+fn point(value: WorldPos) -> NativeVec3 {
+    narrow([value.x, value.y, value.z])
 }
 
 /// A rotation of unit length; a zero one is no rotation.
@@ -511,6 +699,9 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelBodiesBridge) -> NativeVoxelBodiesApi
         take,
         destroy,
         set_pose,
+        bind,
+        take_dynamics_body,
+        set_properties,
         edit,
         read,
         read_cells,
@@ -569,6 +760,47 @@ unsafe extern "C" fn set_pose(
         readout,
         error,
         |bridge: &mut RuntimeVoxelBodiesBridge| bridge.set_pose(request),
+    )
+}
+
+unsafe extern "C" fn bind(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyBindRequest,
+    result: *mut NativeDynamicsBodyHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.bind(&*request),
+    )
+}
+
+unsafe extern "C" fn take_dynamics_body(
+    context: *mut c_void,
+    body: NativeVoxelBodyReference,
+    result: *mut NativeDynamicsBodyHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.take_dynamics_body(body),
+    )
+}
+
+unsafe extern "C" fn set_properties(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyPropertiesRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.set_properties(&*request),
     )
 }
 

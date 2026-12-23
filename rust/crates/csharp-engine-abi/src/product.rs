@@ -271,6 +271,12 @@ pub type NativeReadDynamicsWorld = unsafe extern "C" fn(
     *mut NativeDynamicsWorldResult,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeCastDynamicsRay = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeDynamicsRayCastRequest,
+    *mut NativeDynamicsRayHit,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReplaceDynamicsBody = unsafe extern "C" fn(
     *mut c_void,
     NativeDynamicsReplaceBodyRequest,
@@ -1747,6 +1753,7 @@ pub struct NativeDynamicsApi {
     pub release_body_kinematic: NativeReleaseDynamicsBodyKinematic,
     pub update_body: NativeUpdateDynamicsBody,
     pub read_world: NativeReadDynamicsWorld,
+    pub cast_ray: NativeCastDynamicsRay,
     pub replace_body: NativeReplaceDynamicsBody,
     pub replace_cuboid_body: NativeReplaceDynamicsCuboidBody,
     pub replace_sphere_body: NativeReplaceDynamicsSphereBody,
