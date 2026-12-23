@@ -85,7 +85,7 @@ impl Resources {
         rgba: &[u8],
         wrap: TextureWrap,
     ) -> TextureDescriptor {
-        self.admit_texture(id, [width, height], rgba, TextureFilter::Nearest, wrap)
+        self.filtered_texture(id, [width, height], rgba, TextureFilter::Nearest, wrap)
     }
 
     /// The same, clamped and read with `filter`: the op defining it and its
@@ -98,13 +98,14 @@ impl Resources {
         rgba: &[u8],
         filter: TextureFilter,
     ) -> (RenderDiff, String) {
-        let texture = self.admit_texture(id, [width, height], rgba, filter, TextureWrap::Clamp);
+        let texture = self.filtered_texture(id, [width, height], rgba, filter, TextureWrap::Clamp);
         let payload = texture.payload.as_ref().expect("resource payload");
         let identity = payload.identity.clone();
         (RenderDiff::DefineTexture { texture }, identity)
     }
 
-    fn admit_texture(
+    /// The same, read with `filter` and `wrap`.
+    pub fn filtered_texture(
         &mut self,
         id: &str,
         [width, height]: [u32; 2],

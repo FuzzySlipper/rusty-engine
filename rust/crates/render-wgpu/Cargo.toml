@@ -109,6 +109,8 @@ asset-import.workspace = true
 # Parts rig fixtures: rigs posed as the services pose them.
 animation-parts-rig.workspace = true
 serde_json.workspace = true
+# The shared voxel bodies scene (`tests/support/voxel_bodies.rs`).
+voxel-bodies-fixture.workspace = true
 # Window for the surface presentation example only; the desktop shell owns
 # the real window.
 winit = "0.30"

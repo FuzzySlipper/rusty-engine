@@ -8652,6 +8652,7 @@ dependencies = [
  "svc-mesh",
  "url",
  "uuid 1.28.0",
+ "voxel-bodies-fixture",
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
@@ -12867,6 +12868,10 @@ dependencies = [
 [[package]]
 name = "voxel-bodies-fixture"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "walkdir"
