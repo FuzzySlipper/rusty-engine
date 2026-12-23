@@ -7,9 +7,10 @@
 //! with and what is dry inside it are said elsewhere.
 //!
 //! Every solver substep each cell takes the water over its own centre, as a
-//! plane. The part of the box under that plane pushes up at its centroid with
-//! the weight of the water it displaces, so a hull in still water displaces
-//! exactly what its cells hold however finely it is cut.
+//! plane. The part of the box under that plane pushes at its centroid along the
+//! plane's normal, and upward with the weight of the water it displaces. A
+//! hull in still water therefore displaces exactly what its cells hold however
+//! finely it is cut, and one on a wave is pushed as the water there is.
 //!
 //! Drag is the water's resistance to the hull's own axes, for each kilogram of
 //! water displaced: a rate (per second) and, for a speed squared, a rate per
@@ -177,7 +178,6 @@ impl SolverHull {
         dt: f64,
         mut water: impl FnMut(Vector, f64, &mut Option<[f64; 2]>) -> Option<CellWater>,
     ) -> WaterLoad {
-        let (up, weight) = against(gravity);
         let pose = *body.position();
         let com = body.center_of_mass();
         // Everything about drag is in the body's own axes.
@@ -202,7 +202,7 @@ impl SolverHull {
                 continue;
             }
             under += part.volume;
-            let push = up * (density * weight * part.volume);
+            let push = over.surface.lift(gravity) * (density * part.volume);
             buoyancy += push;
             let arm = part.centroid - com;
             moment += arm.cross(push);

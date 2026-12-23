@@ -108,7 +108,22 @@ impl WaterSurface {
             offset: normal.dot(point),
         }
     }
+
+    /// The push of each kilogram of displaced water, for each second. Where
+    /// water moves, its pressure rises away from its own surface and not from
+    /// the level: it holds up what gravity pulls down, and pushes down a
+    /// wave's face what it would push the water there. A ship therefore
+    /// leans with a long wave, however little stiffness it has. Past
+    /// [`STEEPEST`] the surface is breaking and the push grows no more.
+    pub(crate) fn lift(&self, gravity: Vector) -> Vector {
+        let along = self.normal / self.normal.y.max(STEEPEST);
+        (along - Vector::Y) * gravity.length() - gravity
+    }
 }
+
+/// The upright share of the normal of the steepest surface that pushes with
+/// all its slope: 60 degrees.
+const STEEPEST: f64 = 0.5;
 
 /// What a body is up against in the water it floats in.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

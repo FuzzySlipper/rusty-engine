@@ -795,11 +795,10 @@ impl DynamicsSolver {
     }
 
     /// Replace the world's flat water and the bodies all water acts on. A body
-    /// takes the first of: its own plane ([`Self::set_body_water`]), the
-    /// moving water that comes ahead of the planes, the first plane whose
-    /// rectangle holds its centre, the other moving water
-    /// ([`Self::set_moving_water`]). Out of them all, or above the surface,
-    /// nothing acts on it.
+    /// takes the first of: its own plane ([`Self::set_body_water`]), the first
+    /// plane whose rectangle holds its centre, the moving water that comes
+    /// after the planes ([`Self::set_moving_water`]). Out of them all, or
+    /// above the surface, nothing acts on it.
     ///
     /// Returns the documented rule a plane broke and went on past
     /// ([`DynamicsWaterPlane::admit`]).
@@ -836,9 +835,10 @@ impl DynamicsSolver {
     }
 
     /// Replace the water that moves while the solver steps, which
-    /// [`Self::step_on`] is given to ask. `ahead` comes before the planes for
-    /// a body over both, `after` where no plane is. The rates are the caller's,
-    /// finite and not negative.
+    /// [`Self::step_on`] is given to ask, `ahead` first and `after` next.
+    /// `after` is where no plane is. `ahead` is water a body's own plane is
+    /// taken from: a hull asks it cell by cell instead. The rates are the
+    /// caller's, finite and not negative.
     pub fn set_moving_water(&mut self, ahead: &[DynamicsFluid], after: &[DynamicsFluid]) {
         self.moving = [ahead, after].concat();
         self.ahead = ahead.len();
@@ -983,10 +983,10 @@ impl DynamicsSolver {
             };
             let ahead = self.ahead.min(self.moving.len());
             let moving = |index: usize| Water::Moving(index, self.moving[index]);
-            let water = floating
-                .local
-                .map(Water::Flat)
-                .or_else(|| stands(0..ahead).map(moving))
+            let cells = hull.as_ref().and_then(|_| stands(0..ahead));
+            let water = cells
+                .map(moving)
+                .or_else(|| floating.local.map(Water::Flat))
                 .or_else(|| {
                     let plane = self.water.iter().find(|plane| plane.holds(centre));
                     plane.copied().map(Water::Flat)
@@ -1041,7 +1041,14 @@ impl DynamicsSolver {
                         ),
                         (None, None) => continue,
                     };
-                    afloat(body, gravity, (part, volume), velocity, fluid, dt)
+                    afloat(
+                        body,
+                        gravity,
+                        (part, volume),
+                        (surface, velocity),
+                        fluid,
+                        dt,
+                    )
                 }
                 (None, Water::Flat(plane)) => {
                     let (part, volume) = match (shape, self.voxels.get_mut(id)) {
@@ -1634,12 +1641,12 @@ fn turning_torque(body: &RigidBody, change: Vector, dt: f64) -> Vector {
 }
 
 /// The load on a body whose shape floats in moving water: `part` of its
-/// `volume` under it, in water moving at `flow`.
+/// `volume` under `surface`, in water moving at `flow`.
 fn afloat(
     body: &RigidBody,
     gravity: Vector,
     (part, volume): (Submerged, f64),
-    flow: Vector,
+    (surface, flow): (WaterSurface, Vector),
     fluid: DynamicsFluid,
     dt: f64,
 ) -> WaterLoad {
@@ -1647,8 +1654,7 @@ fn afloat(
     if fraction <= 0.0 {
         return WaterLoad::default();
     }
-    let (up, weight) = against(gravity);
-    let buoyancy = up * (fluid.density * weight * part.volume);
+    let buoyancy = surface.lift(gravity) * (fluid.density * part.volume);
     let lost = |rate: f64| (-rate * fraction * dt).exp() - 1.0;
     // Drag slows what the substep would end with but for it, so a body whose
     // weight the water carries has none.

@@ -1,7 +1,7 @@
 //! Hulls made of displacement cells (#12190): a barge against the textbook's
 //! hydrostatics, in still water and in waves.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 use svc_collision::{
     DynamicsBodyId, DynamicsBodyInput, DynamicsBodyOutput, DynamicsFluid, DynamicsHull,
     DynamicsHullCell, DynamicsHullDrag, DynamicsMassProperties, DynamicsShape, DynamicsSolver,
@@ -362,6 +362,43 @@ fn a_long_swell_carries_the_barge_and_a_short_chop_passes_under_it() {
 /// Upside down the barge displaces what it did, and stays that way: a box is
 /// as steady on its deck. Its low cargo is now high, so from on its side it
 /// comes to rest upright instead.
+/// A swell much slower than its roll takes a ship with it: the push of the
+/// water on a wave's face is square to that face, so a ship leans as far as
+/// the wave does, stiff or tender.
+#[test]
+fn a_beam_swell_leans_a_tender_ship_no_further_than_a_stiff_one() {
+    for com in [-1.0, 0.5, 1.3] {
+        let mut swell = Swell::new(4.0, 500.0);
+        let slope = swell.height / 2.0 * swell.number();
+        let mut barge = Barge::turned(
+            cut([6, 1, 1]),
+            [0.0, com, 0.0],
+            [0.0, SIZE[1] / 2.0 - DRAFT, 0.0],
+            [0.0, FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2],
+        )
+        .at_sea();
+        let turning = (SIZE[0] * SIZE[0] + SIZE[1] * SIZE[1]) / 12.0;
+        let own = (GRAVITY * metacentric_height(com) / turning).sqrt();
+        let expected = slope / (1.0 - (swell.frequency() / own).powi(2));
+        let mut most = 0.0_f64;
+        while swell.began < 160.0 {
+            barge
+                .solver
+                .step_on(STEP, 1, &[], Some(&mut swell))
+                .unwrap();
+            swell.began += STEP;
+            if swell.began > 100.0 {
+                most = most.max(barge.list().abs());
+            }
+        }
+        println!(
+            "metacentre {:.2} m up: leans {most:.4} on a slope of {slope:.4}, {expected:.4} expected",
+            metacentric_height(com)
+        );
+        assert!((most / expected - 1.0).abs() < 0.1, "{most} of {expected}");
+    }
+}
+
 #[test]
 fn an_inverted_hull_floats_and_one_on_its_side_comes_back_to_its_keel() {
     let (over, side) = (std::f64::consts::PI, 1.45);
