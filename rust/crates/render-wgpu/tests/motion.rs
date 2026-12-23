@@ -768,3 +768,168 @@ fn drawing_motion_leaves_the_picture_and_nothing_draws_it_unasked() {
     assert_eq!(stats.motion, None);
     assert_eq!(again, picture, "the picture is as it was");
 }
+
+/// Cells an edge of the volume tests' body: a metre.
+const EDGE: u32 = 8;
+const CELL: f32 = 0.125;
+const BODY: u64 = 20;
+const PIECE: u64 = 21;
+
+/// A volume of cells for which `solid` holds.
+fn volume(id: &str, dims: [u32; 3], solid: impl Fn([u32; 3]) -> bool) -> RenderDiff {
+    RenderDiff::DefineVoxelVolume {
+        volume: VoxelVolume {
+            id: id.to_owned(),
+            cell_size: CELL,
+            texture_origin: [0; 3],
+            corner_occlusion: 0.0,
+            materials: vec!["material/none".to_owned()],
+            palette: vec![VolumePaletteEntry::default(); 2],
+            occupied: Some(VolumeBox {
+                min: [0; 3],
+                max: dims,
+            }),
+            cells: VolumeCells::from_fn(dims, |cell| u16::from(solid(cell))),
+        },
+    }
+}
+
+fn volume_instance(
+    handle: u64,
+    volume: &str,
+    at: [f32; 3],
+    split_from: Option<VolumeSplit>,
+) -> RenderDiff {
+    RenderDiff::CreateVoxelVolumeInstance {
+        handle: RenderHandle::new(handle),
+        parent: None,
+        instance: VoxelVolumeInstanceDescriptor {
+            volume: volume.to_owned(),
+            transform: transform(at, 0.0, [1.0; 3]),
+            visible: true,
+            layer: RenderLayer::Scene,
+            shadow_casting: ShadowCasting::Cast,
+            metadata: RenderMetadata::default(),
+            split_from,
+        },
+    }
+}
+
+fn place(handle: u64, at: [f32; 3]) -> RenderDiff {
+    RenderDiff::Update {
+        handle: RenderHandle::new(handle),
+        transform: Some(transform(at, 0.0, [1.0; 3])),
+        material: None,
+        visible: None,
+        metadata: None,
+    }
+}
+
+#[test]
+fn a_volumes_cells_move_as_far_as_each_is_from_the_eye() {
+    let mut harness = harness();
+    // A metre across, its front face 3 m ahead; the right half ends a cell
+    // before the back.
+    let step = |cell: [u32; 3]| cell[0] < EDGE / 2 || cell[2] == 0;
+    let at = |x: f32| [x - 0.5, -0.5, -4.0];
+    harness.apply(vec![
+        volume("volume/step", [EDGE; 3], step),
+        volume_instance(BODY, "volume/step", at(0.0), None),
+    ]);
+    let (near, far) = ((CENTRE.0 - 10, CENTRE.1), (CENTRE.0 + 10, CENTRE.1));
+    let still = draw(&mut harness, &eye(0.0)).1;
+    assert_close(motion(&still, near.0, near.1), [0.0; 2], 0.1, "at rest");
+    let expected = |distance: f32| [0.1 * FOCAL_PIXELS / distance, 0.0];
+    let check = |rgba: &[u8], what: &str| {
+        assert_close(motion(rgba, near.0, near.1), expected(3.0), 0.15, what);
+        assert_close(motion(rgba, far.0, far.1), expected(3.875), 0.15, what);
+    };
+    harness.apply(vec![place(BODY, at(0.1))]);
+    check(&draw(&mut harness, &eye(0.0)).1, "moved");
+    // An edit in the same change keeps its motion: a cell far from both.
+    let edit = RenderDiff::UpdateVoxelVolume {
+        volume: "volume/step".to_owned(),
+        edit: VolumeEdit {
+            occupied: Some(VolumeBox {
+                min: [0; 3],
+                max: [EDGE; 3],
+            }),
+            patches: vec![VolumePatch {
+                region: VolumeBox {
+                    min: [0, 4, 4],
+                    max: [4, 8, 8],
+                },
+                cells: (0..64).map(|cell| u16::from(cell != 63)).collect(),
+            }],
+            palette: Vec::new(),
+            materials: Vec::new(),
+        },
+    };
+    harness.apply(vec![edit, place(BODY, at(0.2))]);
+    check(&draw(&mut harness, &eye(0.0)).1, "moved and edited");
+    let settled = draw(&mut harness, &eye(0.0)).1;
+    assert_close(
+        motion(&settled, near.0, near.1),
+        [0.0; 2],
+        0.1,
+        "at rest again",
+    );
+}
+
+#[test]
+fn a_piece_moves_from_where_it_was_part_of_its_body() {
+    let mut harness = harness();
+    // A post two metres tall about the eye's height, moving to the right; its
+    // top comes off and is thrown to the left.
+    const TALL: [u32; 3] = [EDGE, EDGE * 2, 2];
+    let at = |x: f32| [x - 0.5, -1.0, -4.0];
+    harness.apply(vec![
+        volume("volume/post", TALL, |_| true),
+        volume_instance(BODY, "volume/post", at(0.0), None),
+    ]);
+    draw(&mut harness, &eye(0.0));
+    harness.apply(vec![place(BODY, at(0.1))]);
+    draw(&mut harness, &eye(0.0));
+    let whole = [EDGE, EDGE, 2];
+    harness.apply(vec![
+        RenderDiff::UpdateVoxelVolume {
+            volume: "volume/post".to_owned(),
+            edit: VolumeEdit {
+                occupied: Some(VolumeBox {
+                    min: [0; 3],
+                    max: whole,
+                }),
+                patches: vec![VolumePatch {
+                    region: VolumeBox {
+                        min: [0, EDGE, 0],
+                        max: TALL,
+                    },
+                    cells: vec![0; (EDGE * EDGE * 2) as usize],
+                }],
+                palette: Vec::new(),
+                materials: Vec::new(),
+            },
+        },
+        volume("volume/top", whole, |_| true),
+        volume_instance(
+            PIECE,
+            "volume/top",
+            [-0.4 - 0.05, 0.0, -4.0],
+            Some(VolumeSplit {
+                node: RenderHandle::new(BODY),
+                offset: [0.0, 1.0, 0.0],
+            }),
+        ),
+        place(BODY, at(0.2)),
+    ]);
+    let cut = draw(&mut harness, &eye(0.0)).1;
+    let pixels = |metres: f32| [metres * FOCAL_PIXELS / 3.75, 0.0];
+    let (top, bottom) = ((CENTRE.0, CENTRE.1 - 20), (CENTRE.0, CENTRE.1 + 20));
+    assert_close(
+        motion(&cut, bottom.0, bottom.1),
+        pixels(0.1),
+        0.15,
+        "the body",
+    );
+    assert_close(motion(&cut, top.0, top.1), pixels(-0.05), 0.15, "the piece");
+}
