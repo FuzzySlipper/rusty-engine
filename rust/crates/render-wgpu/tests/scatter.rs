@@ -489,7 +489,15 @@ fn a_crossfade_settles_to_one_colour_under_a_temporal_stage() {
         ..RendererOptions::default()
     });
     let (_, selection) = levels(&mut harness, 5.0, 2.0);
-    if !selection.enabled || harness.renderer.samples() > 1 {
+    if harness.gpu.is_software() {
+        // It refuses the stage, so no frames are averaged.
+        assert_eq!(
+            harness.renderer.settings_readout().antialiasing,
+            Some(render_wgpu::SettingRefusal::SoftwareAdapter)
+        );
+        return;
+    }
+    if !selection.enabled {
         return;
     }
     let mut frame = Vec::new();
