@@ -5,7 +5,7 @@
 //! beyond the thresholds is flagged for review; timings flag and never fail.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -221,10 +221,29 @@ pub struct RenderReadout {
 
 /// What one render reported.
 #[derive(Debug, Clone, PartialEq)]
-struct RenderRun {
-    readout: RenderReadout,
-    frame_ms: f64,
-    passes: BTreeMap<String, f64>,
+pub(crate) struct RenderRun {
+    pub readout: RenderReadout,
+    pub frame_ms: f64,
+    /// Other timings on the CPU's clock, judged as the frame is.
+    pub timings: BTreeMap<String, f64>,
+    pub passes: BTreeMap<String, f64>,
+}
+
+/// The passes of a renderer readout that ran, with their median GPU
+/// milliseconds.
+pub(crate) fn pass_medians(gpu: &serde_json::Value) -> BTreeMap<String, f64> {
+    gpu["passes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|pass| pass["timedFrames"].as_u64().unwrap_or(0) > 0)
+        .filter_map(|pass| {
+            Some((
+                pass["pass"].as_str()?.to_owned(),
+                pass["medianGpuMs"].as_f64()?,
+            ))
+        })
+        .collect()
 }
 
 fn render(
@@ -257,15 +276,6 @@ fn render(
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("{}: report: {error}", renderer.display()))?;
     let frame_ms = report["timing"]["medianMs"].as_f64().unwrap_or(0.0);
-    let mut passes = BTreeMap::new();
-    for pass in report["gpu"]["passes"].as_array().into_iter().flatten() {
-        if pass["timedFrames"].as_u64().unwrap_or(0) == 0 {
-            continue;
-        }
-        if let (Some(name), Some(ms)) = (pass["pass"].as_str(), pass["medianGpuMs"].as_f64()) {
-            passes.insert(name.to_owned(), ms);
-        }
-    }
     Ok(RenderRun {
         readout: RenderReadout {
             adapter: report["adapter"].as_str().unwrap_or("unknown").to_owned(),
@@ -278,11 +288,12 @@ fn render(
                 .map(str::to_owned),
         },
         frame_ms,
-        passes,
+        timings: BTreeMap::new(),
+        passes: pass_medians(&report["gpu"]),
     })
 }
 
-fn median(values: &mut [f64]) -> f64 {
+pub(crate) fn median(values: &mut [f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
@@ -372,6 +383,9 @@ pub struct SceneResult {
     /// non-deterministic scene, judged above that noise.
     pub self_noise_share: f64,
     pub frame: Option<TimingDelta>,
+    /// Other timings on the CPU's clock, judged as the frame is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub timings: Vec<TimingDelta>,
     pub passes: Vec<TimingDelta>,
     pub baseline_image: String,
     pub candidate_image: String,
@@ -523,15 +537,52 @@ fn run_scene(
             }
         }
     }
+    judge(
+        Judged {
+            name: &scene.name,
+            file: &scene.file,
+            args: &scene.args,
+            notes: &scene.notes,
+        },
+        settings,
+        &directory,
+        &runs,
+        &images,
+        failed,
+        reasons,
+    )
+}
+
+/// What is judged, as the report names it.
+pub(crate) struct Judged<'a> {
+    pub name: &'a str,
+    pub file: &'a str,
+    pub args: &'a [String],
+    pub notes: &'a str,
+}
+
+/// Compares the baseline's repeats (index 0) with the candidate's (1): the
+/// first picture of each, above the noise between a side's own repeats, and
+/// every timing. Leaves `baseline.png`, `candidate.png` and `diff.png` in
+/// `directory` and removes the repeats' pictures.
+pub(crate) fn judge(
+    scene: Judged<'_>,
+    settings: &LaneSettings,
+    directory: &Path,
+    runs: &[Vec<RenderRun>; 2],
+    images: &[Vec<PathBuf>; 2],
+    failed: [bool; 2],
+    mut reasons: Vec<String>,
+) -> Result<SceneResult, String> {
     let path_text = |path: &Path| path.display().to_string();
     let baseline_image = directory.join("baseline.png");
     let candidate_image = directory.join("candidate.png");
     let diff_image = directory.join("diff.png");
     let mut result = SceneResult {
-        name: scene.name.clone(),
-        file: scene.file.clone(),
-        args: scene.args.clone(),
-        notes: scene.notes.clone(),
+        name: scene.name.to_owned(),
+        file: scene.file.to_owned(),
+        args: scene.args.to_vec(),
+        notes: scene.notes.to_owned(),
         verdict: Verdict::Pass,
         reasons: Vec::new(),
         image: None,
@@ -539,6 +590,7 @@ fn run_scene(
         candidate_readout: runs[1].first().map(|run| run.readout.clone()),
         self_noise_share: 0.0,
         frame: None,
+        timings: Vec::new(),
         passes: Vec::new(),
         baseline_image: path_text(&baseline_image),
         candidate_image: path_text(&candidate_image),
@@ -624,40 +676,30 @@ fn run_scene(
             frame.baseline_ms, frame.candidate_ms
         ));
     }
-    let mut names: Vec<String> = runs
-        .iter()
-        .flatten()
-        .flat_map(|run| run.passes.keys().cloned())
-        .collect();
-    names.sort();
-    names.dedup();
-    let mut passes = Vec::new();
-    for name in names {
-        let samples = |which: usize| {
-            runs[which]
-                .iter()
-                .map(|run| run.passes.get(&name).copied().unwrap_or(0.0))
-                .collect::<Vec<_>>()
-        };
-        let delta = TimingDelta::new(
-            &name,
-            &samples(0),
-            &samples(1),
-            settings.pass_ratio_flag,
-            settings.pass_delta_flag_ms,
-        );
-        if delta.flagged {
+    let timings = compare_timings(
+        runs,
+        |run| &run.timings,
+        settings.frame_ratio_flag,
+        settings.frame_delta_flag_ms,
+    );
+    let passes = compare_timings(
+        runs,
+        |run| &run.passes,
+        settings.pass_ratio_flag,
+        settings.pass_delta_flag_ms,
+    );
+    for (kind, deltas) in [("", &timings), ("pass ", &passes)] {
+        for delta in deltas.iter().filter(|delta| delta.flagged) {
             reasons.push(format!(
-                "pass {name} {:.3} -> {:.3} ms",
-                delta.baseline_ms, delta.candidate_ms
+                "{kind}{} {:.3} -> {:.3} ms",
+                delta.name, delta.baseline_ms, delta.candidate_ms
             ));
         }
-        passes.push(delta);
     }
     let image_flagged = diff.size_mismatch
         || diff.changed_share > share_flag
         || (diff.ssim < settings.ssim_flag && self_noise == 0.0);
-    let timing_flagged = frame.flagged || passes.iter().any(|pass| pass.flagged);
+    let timing_flagged = frame.flagged || timings.iter().chain(&passes).any(|delta| delta.flagged);
     result.verdict = if image_flagged || timing_flagged {
         Verdict::Flagged
     } else {
@@ -667,8 +709,35 @@ fn run_scene(
     result.image = Some(diff);
     result.self_noise_share = self_noise;
     result.frame = Some(frame);
+    result.timings = timings;
     result.passes = passes;
     Ok(result)
+}
+
+/// Every timing either side reported, by name; one a run lacks counts as 0.
+fn compare_timings(
+    runs: &[Vec<RenderRun>; 2],
+    of: impl Fn(&RenderRun) -> &BTreeMap<String, f64>,
+    ratio_flag: f64,
+    delta_flag: f64,
+) -> Vec<TimingDelta> {
+    let names: BTreeSet<&String> = runs
+        .iter()
+        .flatten()
+        .flat_map(|run| of(run).keys())
+        .collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let samples = |which: usize| -> Vec<f64> {
+                runs[which]
+                    .iter()
+                    .map(|run| of(run).get(name).copied().unwrap_or(0.0))
+                    .collect()
+            };
+            TimingDelta::new(name, &samples(0), &samples(1), ratio_flag, delta_flag)
+        })
+        .collect()
 }
 
 fn write_reports(report: &RunReport, out: &Path) -> Result<(), String> {
@@ -763,7 +832,7 @@ pub fn markdown(report: &RunReport) -> String {
     text
 }
 
-fn review_prompt(report: &RunReport, flagged: &[&SceneResult]) -> String {
+pub(crate) fn review_prompt(report: &RunReport, flagged: &[&SceneResult]) -> String {
     let mut text = format!(
         "# Review GPU lane differences\n\n\
          The GPU verification lane on {machine} ({adapter}) rendered each scene with the machine's \

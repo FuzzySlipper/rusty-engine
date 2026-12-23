@@ -29,7 +29,7 @@ const LISTENING: &str = "listening at ";
 /// How long a product may take to stage and start before the capture fails.
 const START_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long the host takes to finish once asked to stop.
-const STOP_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Seconds a product settles after it serves and before the first step,
 /// unless its recipe says otherwise.
 const DEFAULT_SETTLE_SECONDS: f64 = 3.0;
@@ -81,12 +81,32 @@ impl Pair {
         })
     }
 
+    /// The pair at a directory, or the installed one of a version
+    /// (`rusty demo <name> --pair <version>` installs one).
+    pub fn named(name: &str) -> Result<Self, String> {
+        if Path::new(name).is_dir() {
+            return Self::open(Path::new(name));
+        }
+        let set = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
+        let cache = set("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                set("HOME")
+                    .or_else(|| set("USERPROFILE"))
+                    .map(|home| PathBuf::from(home).join(".cache"))
+            })
+            .ok_or("set HOME or XDG_CACHE_HOME")?;
+        Self::open(&cache.join("rusty-engine").join("pairs").join(name)).map_err(|error| {
+            format!("no pair {name}: {error}; `rusty demo voyage --pair {name}` installs a published one")
+        })
+    }
+
     pub fn tool(&self, name: &str) -> PathBuf {
         self.runtime_bin.join(executable(name))
     }
 }
 
-fn executable(name: &str) -> String {
+pub(crate) fn executable(name: &str) -> String {
     if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -483,7 +503,7 @@ fn wait_until(pair: &Pair, origin: &str, wait: &WaitFor) -> Result<(), String> {
 /// Builds and stages `project` on the pair's SDK, live debug admitted, into
 /// `staged`. Packages restore into the work directory, so the pair's SDK is
 /// the one used.
-fn stage(
+pub(crate) fn stage(
     pair: &Pair,
     project: &Path,
     staged: &Path,
@@ -535,11 +555,15 @@ fn stage(
             .map_err(|error| format!("dotnet: {error}"))?;
         if !output.status.success() {
             let text = String::from_utf8_lossy(&output.stdout);
-            let errors: Vec<&str> = text
+            // MSBuild ends each error with its project, and repeats them.
+            let mut errors: Vec<&str> = text
                 .lines()
                 .filter(|line| line.contains("error"))
-                .take(4)
+                .map(|line| line.split(" [").next().unwrap_or(line).trim())
                 .collect();
+            errors.sort_unstable();
+            errors.dedup();
+            errors.truncate(3);
             return Err(format!(
                 "staging {} failed: {}",
                 project.display(),
@@ -554,7 +578,7 @@ fn stage(
 }
 
 /// The directory of the `dotnet` on PATH, for the host's CoreCLR loader.
-fn dotnet_root() -> Option<PathBuf> {
+pub(crate) fn dotnet_root() -> Option<PathBuf> {
     if let Ok(root) = std::env::var("DOTNET_ROOT") {
         return Some(PathBuf::from(root));
     }
@@ -567,7 +591,7 @@ fn dotnet_root() -> Option<PathBuf> {
 }
 
 /// Reads the host's output into `log` until it says where it serves.
-fn wait_for_origin(child: &mut Child, log: &Path) -> Result<String, String> {
+pub(crate) fn wait_for_origin(child: &mut Child, log: &Path) -> Result<String, String> {
     let (sender, receiver) = mpsc::channel::<String>();
     for stream in [
         child

@@ -1,7 +1,9 @@
 //! `rusty demo <name>`: starts one of the Engine repository's rendering demos
 //! (`fixtures/demos.json`, docs/demos.md) in a window. The demo's project is
 //! the checkout's; the SDK and the runtime are the newest published pair's,
-//! whose own `rusty dev` runs it.
+//! whose own `rusty dev` runs it. A demo changed since that pair was built may
+//! use what the pair does not have, so it runs as it stood at the pair's
+//! commit.
 
 use std::{
     env,
@@ -26,6 +28,7 @@ const DEMOS_FILE: &str = "fixtures/demos.json";
 struct Demo {
     name: String,
     shows: String,
+    /// Relative to the checkout.
     project: PathBuf,
 }
 
@@ -53,12 +56,18 @@ pub fn run(options: &DemoOptions) -> Result<ExitCode, String> {
         None => newest_pair()?,
     };
     eprintln!("rusty: {} on Engine pair {}", demo.name, pair.version);
+    let source = if options.here {
+        None
+    } else {
+        source_at_pair(&checkout, &demo.project, &pair.version)?
+    };
+    let project = checkout.join(source.as_deref().unwrap_or(&demo.project));
     let cli = pair
         .runtime_pack()
         .join(format!("bin/rusty{}", env::consts::EXE_SUFFIX));
     let error = replace_process(
         Command::new(&cli)
-            .args(dev_arguments(&demo.project, &options.dev))
+            .args(dev_arguments(&project, &options.dev))
             .env("RustyEngineFixtureSdkVersion", &pair.version)
             .env("RestoreAdditionalProjectSources", pair.sdk_feed()),
     );
@@ -80,6 +89,66 @@ fn dev_arguments(project: &Path, given: &[String]) -> Vec<OsString> {
     }
     arguments.extend(given.iter().map(OsString::from));
     arguments
+}
+
+/// The demo's project as it stood at the pair's commit, when its directory
+/// has a commit the pair lacks and nothing uncommitted; else `None`, for the
+/// checkout's own. A pair commit this checkout has not fetched is newer.
+fn source_at_pair(
+    checkout: &Path,
+    project: &Path,
+    version: &str,
+) -> Result<Option<PathBuf>, String> {
+    let git = |arguments: &[&str]| -> Option<String> {
+        let output = Command::new("git")
+            .current_dir(checkout)
+            .args(arguments)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let commit = version.rsplit('.').next().unwrap_or_default();
+    let directory = project.parent().and_then(Path::to_str).unwrap_or_default();
+    let known = git(&["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_some();
+    let edited = git(&["status", "--porcelain", "--", directory]).is_none_or(|it| !it.is_empty());
+    let changed = git(&[
+        "log",
+        "-1",
+        "--format=%h",
+        &format!("{commit}..HEAD"),
+        "--",
+        directory,
+    ])
+    .filter(|change| !change.is_empty());
+    let (true, false, Some(change)) = (known, edited, changed) else {
+        return Ok(None);
+    };
+    let at = Path::new("target/demos").join(version);
+    let place = checkout.join(&at);
+    fs::create_dir_all(&place)
+        .map_err(|error| format!("RUSTY_DEMO: `{}`: {error}", place.display()))?;
+    // Its own index leaves the checkout's alone.
+    let output = Command::new("git")
+        .current_dir(checkout)
+        .env("GIT_INDEX_FILE", place.join("index"))
+        .arg("--work-tree")
+        .arg(&place)
+        .args(["checkout", "--force", commit, "--", directory])
+        .output()
+        .map_err(|error| format!("RUSTY_DEMO: git: {error}"))?;
+    if !output.status.success() || !place.join(project).is_file() {
+        return Err(format!(
+            "RUSTY_DEMO: `{directory}` is newer than pair {version}: wait for the next pair, or try the checkout's with --here {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    eprintln!(
+        "rusty: the demo changed after that pair was built ({change}): starting it as it stood then; --here starts the checkout's"
+    );
+    Ok(Some(at.join(project)))
 }
 
 /// The newest published pair, installed if it is not yet. Without a network
@@ -136,7 +205,7 @@ fn read(checkout: &Path) -> Result<Vec<Demo>, String> {
             Ok(Demo {
                 name: text("name")?.to_owned(),
                 shows: text("shows")?.to_owned(),
-                project: checkout.join(text("project")?),
+                project: text("project")?.into(),
             })
         })
         .collect()
@@ -163,7 +232,8 @@ mod tests {
         let demos = read(&checkout_root()).unwrap();
         assert!(!demos.is_empty());
         for (index, demo) in demos.iter().enumerate() {
-            assert!(demo.project.is_file(), "{}", demo.project.display());
+            let project = checkout_root().join(&demo.project);
+            assert!(project.is_file(), "{}", project.display());
             assert!(!demos[..index].iter().any(|other| other.name == demo.name));
         }
     }

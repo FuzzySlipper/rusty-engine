@@ -3,47 +3,481 @@
     {
       "name": "voyage",
       "shows": "a 30 m coaster sails from a cove at noon into a storm at sunset; hull, hold and keel",
-      "project": "fixtures/csharp-voyage/CsharpVoyage.csproj"
+      "project": "fixtures/csharp-voyage/CsharpVoyage.csproj",
+      "plays": [
+        {
+          "name": "passage",
+          "setup": [
+            "voyage.play passage"
+          ],
+          "frameMs": 400,
+          "settle": 2,
+          "moments": [
+            {
+              "name": "cove",
+              "at": 14
+            },
+            {
+              "name": "channel",
+              "at": 34
+            },
+            {
+              "name": "noon",
+              "at": 60
+            },
+            {
+              "name": "bow",
+              "at": 80
+            },
+            {
+              "name": "wind",
+              "at": 104
+            },
+            {
+              "name": "storm",
+              "at": 130
+            },
+            {
+              "name": "wheel",
+              "at": 156
+            }
+          ]
+        },
+        {
+          "name": "ship",
+          "setup": [
+            "voyage.play ship"
+          ],
+          "frameMs": 300,
+          "settle": 2,
+          "moments": [
+            {
+              "name": "outside",
+              "at": 18
+            },
+            {
+              "name": "deck",
+              "at": 34
+            },
+            {
+              "name": "hold",
+              "at": 58
+            },
+            {
+              "name": "waterline",
+              "at": 78
+            },
+            {
+              "name": "keel",
+              "at": 104
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "ocean",
       "shows": "the sea measured against buoys: shore, deck, half under water, inside a ship",
-      "project": "fixtures/csharp-ocean/CsharpOcean.csproj"
+      "project": "fixtures/csharp-ocean/CsharpOcean.csproj",
+      "plays": [
+        {
+          "name": "views",
+          "setup": [
+            "ocean.view shore"
+          ],
+          "frameMs": 200,
+          "settle": 1,
+          "cues": [
+            {
+              "at": 4,
+              "say": [
+                "ocean.view deck"
+              ]
+            },
+            {
+              "at": 8,
+              "say": [
+                "ocean.view lens"
+              ]
+            },
+            {
+              "at": 12,
+              "say": [
+                "ocean.view under"
+              ]
+            },
+            {
+              "at": 16,
+              "say": [
+                "ocean.view hold"
+              ]
+            },
+            {
+              "at": 20,
+              "say": [
+                "ocean.sea RoughSea",
+                "ocean.view high"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "shore",
+              "at": 4
+            },
+            {
+              "name": "deck",
+              "at": 8
+            },
+            {
+              "name": "lens",
+              "at": 12
+            },
+            {
+              "name": "under",
+              "at": 16
+            },
+            {
+              "name": "hold",
+              "at": 20
+            },
+            {
+              "name": "rough",
+              "at": 44
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "forest",
       "shows": "a wooded valley of thousands of trees, near meshes to far cards",
-      "project": "fixtures/csharp-forest/CsharpForest.csproj"
+      "project": "fixtures/csharp-forest/CsharpForest.csproj",
+      "plays": [
+        {
+          "name": "walk",
+          "setup": [
+            "forest.route walk"
+          ],
+          "frameMs": 150,
+          "settle": 4,
+          "moments": [
+            {
+              "name": "trees",
+              "at": 10
+            },
+            {
+              "name": "uphill",
+              "at": 30
+            },
+            {
+              "name": "ridge",
+              "at": 50
+            }
+          ]
+        },
+        {
+          "name": "fly",
+          "setup": [
+            "forest.route fly"
+          ],
+          "settle": 4,
+          "moments": [
+            {
+              "name": "meadow",
+              "at": 10
+            },
+            {
+              "name": "canopy",
+              "at": 25
+            },
+            {
+              "name": "far-side",
+              "at": 40
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "corridor",
       "shows": "a voxel corridor shot to pieces, as meshes or volumes, with falling bodies",
-      "project": "fixtures/csharp-voxel-bodies/CsharpVoxelBodies.csproj"
+      "project": "fixtures/csharp-voxel-bodies/CsharpVoxelBodies.csproj",
+      "plays": [
+        {
+          "name": "meshes",
+          "setup": [
+            "bodies.drawing meshes",
+            "bodies.hero"
+          ],
+          "frameMs": 50,
+          "moments": [
+            {
+              "name": "standing",
+              "at": 0.4
+            },
+            {
+              "name": "rounds",
+              "at": 3
+            },
+            {
+              "name": "charges",
+              "at": 5
+            },
+            {
+              "name": "fallen",
+              "at": 9.5
+            }
+          ]
+        },
+        {
+          "name": "volumes",
+          "setup": [
+            "bodies.drawing volume",
+            "bodies.hero"
+          ],
+          "frameMs": 50,
+          "moments": [
+            {
+              "name": "standing",
+              "at": 0.4
+            },
+            {
+              "name": "rounds",
+              "at": 3
+            },
+            {
+              "name": "charges",
+              "at": 5
+            },
+            {
+              "name": "fallen",
+              "at": 9.5
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "lighting",
       "shows": "a lit room, a cave, sky, clouds, fog, water and a corridor of 50 lamps",
-      "project": "fixtures/csharp-lighting-sky/CsharpLightingSky.csproj"
+      "project": "fixtures/csharp-lighting-sky/CsharpLightingSky.csproj",
+      "plays": [
+        {
+          "name": "lamps",
+          "setup": [
+            "lighting.corridor true"
+          ],
+          "settle": 1,
+          "moments": [
+            {
+              "name": "corridor",
+              "at": 6
+            }
+          ]
+        },
+        {
+          "name": "cave",
+          "setup": [
+            "lighting.cave",
+            "lighting.shadows true 0",
+            "lighting.skyextent 0",
+            "lighting.indirect sky"
+          ],
+          "settle": 4,
+          "moments": [
+            {
+              "name": "inside",
+              "at": 8
+            }
+          ]
+        },
+        {
+          "name": "sky",
+          "setup": [
+            "lighting.sky 0",
+            "lighting.clouds 0.6"
+          ],
+          "settle": 1,
+          "cues": [
+            {
+              "at": 5,
+              "say": [
+                "lighting.sky 1"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "noon",
+              "at": 5
+            },
+            {
+              "name": "dusk",
+              "at": 10
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "heightfield",
       "shows": "a flight over kilometres of hills and ranges with a lake",
-      "project": "fixtures/csharp-heightfield/CsharpHeightfield.csproj"
+      "project": "fixtures/csharp-heightfield/CsharpHeightfield.csproj",
+      "plays": [
+        {
+          "name": "flight",
+          "setup": [
+            "heightfield.layers 1",
+            "heightfield.angle 0",
+            "heightfield.speed 60"
+          ],
+          "settle": 4,
+          "cues": [
+            {
+              "at": 16,
+              "say": [
+                "heightfield.fly 0"
+              ]
+            },
+            {
+              "at": 20,
+              "say": [
+                "heightfield.fly 1"
+              ]
+            },
+            {
+              "at": 36,
+              "say": [
+                "heightfield.fly 0"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "hills",
+              "at": 20
+            },
+            {
+              "name": "ranges",
+              "at": 40
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "river",
       "shows": "a river valley that floods, with a swimmer in it",
-      "project": "fixtures/csharp-water-field/CsharpWaterField.csproj"
+      "project": "fixtures/csharp-water-field/CsharpWaterField.csproj",
+      "plays": [
+        {
+          "name": "flood",
+          "setup": [
+            "water.camera overview",
+            "water.storm"
+          ],
+          "frameMs": 400,
+          "settle": 1,
+          "cues": [
+            {
+              "at": 40,
+              "say": [
+                "water.dam"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "rising",
+              "at": 10
+            },
+            {
+              "name": "over-the-banks",
+              "at": 40
+            },
+            {
+              "name": "dammed",
+              "at": 80
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "meadow",
       "shows": "grass and bushes in the wind on voxel ground, and a canyon in clear air or rain",
-      "project": "fixtures/csharp-voxel-scatter/CsharpVoxelScatter.csproj"
+      "project": "fixtures/csharp-voxel-scatter/CsharpVoxelScatter.csproj",
+      "plays": [
+        {
+          "name": "clear",
+          "setup": [
+            "scatter.canyon false"
+          ],
+          "settle": 5,
+          "moments": [
+            {
+              "name": "canyon",
+              "at": 10
+            }
+          ]
+        },
+        {
+          "name": "rain",
+          "setup": [
+            "scatter.canyon true"
+          ],
+          "settle": 5,
+          "moments": [
+            {
+              "name": "canyon",
+              "at": 10
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "distance",
       "shows": "a voxel landscape drawn with coarser meshes farther away",
-      "project": "fixtures/csharp-voxel-lod/CsharpVoxelLod.csproj"
+      "project": "fixtures/csharp-voxel-lod/CsharpVoxelLod.csproj",
+      "plays": [
+        {
+          "name": "views",
+          "setup": [
+            "lod.camera 10 46 10 200 18 200"
+          ],
+          "settle": 2,
+          "cues": [
+            {
+              "at": 4,
+              "say": [
+                "lod.camera 120 30 120 200 18 200"
+              ]
+            },
+            {
+              "at": 8,
+              "say": [
+                "lod.distance 0"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "far",
+              "at": 4
+            },
+            {
+              "name": "near",
+              "at": 8
+            },
+            {
+              "name": "all-fine",
+              "at": 12
+            }
+          ]
+        }
+      ]
     }
   ]
 }

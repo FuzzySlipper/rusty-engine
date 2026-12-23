@@ -29,3 +29,44 @@ that has the command ([installing it](csharp-distribution.md)).
 | `distance` | coarse meshes of far voxel chunks | [csharp-voxel-lod](../fixtures/csharp-voxel-lod/README.md) |
 
 Each demo's README lists its keys and live-debug commands.
+
+While `main` is ahead of the newest pair, a demo may use what that pair lacks.
+One changed since the pair was built then runs as it stood at the pair's
+commit, which the command says; `--here` runs the checkout's all the same.
+
+## Comparing two Engine versions
+
+```bash
+cargo run --release -p render-verify --bin rusty-gpu-lane -- demos \
+  --baseline <pair> --candidate <pair> --out <directory>
+```
+
+A pair is an installed version (`rusty demo voyage --pair <version>` installs a
+published one) or a directory from `scripts/gpu-lane-pair.sh`, for a commit that
+is not published. `--demo voyage` or `--demo voyage/ship` (repeatable) plays
+some of them, and `--repeats N` sets how often each side plays, 3 by default.
+
+Every demo has plays in `fixtures/demos.json`: the commands that start one,
+cues along the way, and the moments whose pictures are compared. A play runs
+on [held time](playtest-inspection.md) from the same step, and each of its
+frames is one tool capture at 1920×1080, so both versions show the same
+moments. `report.md` first says what got slower or looks different, then gives
+for every moment:
+
+- **Changed**: the share of pixels that differ. A play that does not repeat
+  exactly is judged above its own noise, as in
+  [the GPU lane](verification.md#the-gpu-lane).
+- **Frame** and **update**: wall milliseconds to draw a frame and to advance the
+  world to it, medians since the moment before; and the **slowest** of each.
+  The slowest frame is the one that is slow in every repeat, so a stall that
+  one run had is not it. `report.json` says how far into the play it was.
+- **GPU**: the renderer's pass medians. Every pass is in `report.json`, and one
+  that got slower is named at the top.
+
+Wall times need a machine with nothing else on it. The GPU times and the
+pictures hold on a busy one.
+
+It exits 0 when nothing got slower or looks different, 1 when something did
+(with `review-prompt.md`, as the lane writes) and 2 when the candidate could
+not play. A pair too old to build a demo plays it as it stood at its own
+commit, which the report says: then a difference may be the demo's.

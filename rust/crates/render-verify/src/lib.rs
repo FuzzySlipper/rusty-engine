@@ -2,6 +2,7 @@
 //! GPU verification lane built on it (`rusty-gpu-lane`, docs/verification.md).
 
 pub mod capture;
+pub mod demos;
 pub mod font;
 pub mod gallery;
 pub mod image;

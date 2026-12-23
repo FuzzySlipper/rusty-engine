@@ -5,6 +5,7 @@
 //! rusty-gpu-lane accept  --root DIR --renderer RENDERER --source TEXT --reason TEXT [--machine NAME]
 //! rusty-gpu-lane status  --run DIR --repo OWNER/NAME --sha SHA [--review FILE] [--conclusion success|failure|neutral]
 //! rusty-gpu-lane capture --root DIR --pair DIR [--checkout DIR] [--scene NAME]... [--work DIR]
+//! rusty-gpu-lane demos   --baseline PAIR --candidate PAIR --out DIR [--checkout DIR] [--demo NAME]... [--repeats N] [--work DIR] [--machine NAME]
 //! ```
 //!
 //! `run` renders every scene in `DIR/scenes.json` with this machine's accepted
@@ -17,7 +18,9 @@
 //! through the `gpu-lane-status` workflow (a check run needs the Actions
 //! token). `capture` recaptures the scene files from a pair by their recipes
 //! in `DIR/captures.json` (`render_verify::capture`); it exits 0 when every
-//! selected scene was captured, 2 when one failed.
+//! selected scene was captured, 2 when one failed. `demos` plays the
+//! rendering demos on two pairs, each a directory or an installed version, and
+//! compares them (`render_verify::demos`); it exits as `run` does.
 
 use std::{
     path::{Path, PathBuf},
@@ -26,6 +29,7 @@ use std::{
 
 use render_verify::{
     capture::{self, CaptureRequest, Pair},
+    demos::{self, DemosRequest},
     lane::{self, RunRequest, Verdict},
 };
 
@@ -33,7 +37,8 @@ const USAGE: &str = "usage: rusty-gpu-lane run --root DIR --candidate RENDERER -
 [--machine NAME] [--scene NAME]... [--repeats N] [--checkout DIR]\n       rusty-gpu-lane accept --root DIR --renderer RENDERER \
 --source TEXT --reason TEXT [--machine NAME]\n       rusty-gpu-lane status --run DIR --repo OWNER/NAME --sha SHA \
 [--review FILE] [--conclusion success|failure|neutral]\n       rusty-gpu-lane capture --root DIR --pair DIR \
-[--checkout DIR] [--scene NAME]... [--work DIR]";
+[--checkout DIR] [--scene NAME]... [--work DIR]\n       rusty-gpu-lane demos --baseline PAIR --candidate PAIR --out DIR \
+[--checkout DIR] [--demo NAME[/PLAY]]... [--repeats N] [--work DIR] [--machine NAME]";
 
 /// The check-run summary GitHub accepts through a workflow input is bounded;
 /// the report is cut to this many characters.
@@ -133,14 +138,7 @@ fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
             let out = PathBuf::from(options.require("out")?);
             let only = options.all("scene");
             let checkout = options.get("checkout").map(PathBuf::from);
-            let repeats = options
-                .get("repeats")
-                .map(|value| {
-                    value
-                        .parse::<u32>()
-                        .map_err(|_| format!("--repeats {value}: not a count"))
-                })
-                .transpose()?;
+            let repeats = repeats(&options)?;
             let report = lane::run(&RunRequest {
                 root: &root,
                 machine: &machine,
@@ -156,11 +154,31 @@ fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
             if report.verdict != Verdict::Pass {
                 println!("review prompt: {}", out.join("review-prompt.md").display());
             }
-            Ok(ExitCode::from(match report.verdict {
-                Verdict::Pass => 0,
-                Verdict::Flagged => 1,
-                Verdict::Failed => 2,
-            }))
+            Ok(verdict_code(report.verdict))
+        }
+        "demos" => {
+            let machine = machine_name(&options);
+            let baseline = Pair::named(options.require("baseline")?)?;
+            let candidate = Pair::named(options.require("candidate")?)?;
+            let out = absolute(options.require("out")?)?;
+            let checkout = absolute(options.get("checkout").unwrap_or("."))?;
+            let work = match options.get("work") {
+                Some(work) => absolute(work)?,
+                None => std::env::temp_dir().join("rusty-gpu-lane-demos"),
+            };
+            let report = demos::run(&DemosRequest {
+                checkout: &checkout,
+                machine: &machine,
+                baseline: &baseline,
+                candidate: &candidate,
+                out: &out,
+                work: &work,
+                only: &options.all("demo"),
+                repeats: repeats(&options)?.unwrap_or(3),
+            })?;
+            println!("{}", demos::markdown(&report));
+            println!("report: {}", out.join("report.md").display());
+            Ok(verdict_code(report.verdict))
         }
         "accept" => {
             let root = PathBuf::from(options.require("root")?);
@@ -225,6 +243,29 @@ fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
         }
         _ => Err(USAGE.to_owned()),
     }
+}
+
+fn verdict_code(verdict: Verdict) -> ExitCode {
+    ExitCode::from(match verdict {
+        Verdict::Pass => 0,
+        Verdict::Flagged => 1,
+        Verdict::Failed => 2,
+    })
+}
+
+fn repeats(options: &Options) -> Result<Option<u32>, String> {
+    options
+        .get("repeats")
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .map_err(|_| format!("--repeats {value}: not a count"))
+        })
+        .transpose()
+}
+
+fn absolute(path: &str) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|error| format!("{path}: {error}"))
 }
 
 fn post_status(options: &Options, run: &Path, report: &serde_json::Value) -> Result<(), String> {

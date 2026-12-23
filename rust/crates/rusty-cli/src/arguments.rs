@@ -53,6 +53,8 @@ pub struct DemoOptions {
     pub name: Option<String>,
     /// A published pair to run on instead of the newest.
     pub pair: Option<String>,
+    /// The checkout's demo even when it changed after the pair was built.
+    pub here: bool,
     /// Passed on to the pair's `rusty dev`.
     pub dev: Vec<String>,
 }
@@ -469,11 +471,15 @@ fn parse_demo(values: Vec<String>) -> Result<DemoOptions, String> {
     while let Some(value) = values.next() {
         if value == "--pair" {
             options.pair = Some(required_value(&mut values, "--pair")?);
+        } else if value == "--here" {
+            options.here = true;
         } else {
             options.dev.push(value);
         }
     }
-    if options.name.is_none() && !(options.dev.is_empty() && options.pair.is_none()) {
+    if options.name.is_none()
+        && !(options.dev.is_empty() && options.pair.is_none() && !options.here)
+    {
         return Err(format!(
             "RUSTY_ARGUMENT: rusty demo needs the demo's name before its options\n\n{}",
             demo_usage()
@@ -943,7 +949,7 @@ Examples:
 }
 
 fn demo_usage() -> String {
-    "usage: rusty demo [<name> [--pair <version>] [any `rusty dev` option]]
+    "usage: rusty demo [<name> [--pair <version>] [--here] [any `rusty dev` option]]
 
 Without a name, lists the rendering demos of the Engine checkout around the current directory
 (its fixtures/demos.json).
@@ -953,6 +959,8 @@ a window, with live debug on. The pair and its desktop pack are downloaded the f
 a network the newest pair installed here is used. Ctrl+C, or closing the window, stops it.
 
   --pair       run on this published pair instead
+  --here       run the checkout's demo even when it changed after the pair was built; without it
+               the demo then runs as it stood at the pair's commit
   other options go to `rusty dev`, as --output stream --headless
 
 Examples:
@@ -1267,6 +1275,7 @@ mod tests {
         assert_eq!(options.name.as_deref(), Some("voyage"));
         assert_eq!(options.pair.as_deref(), Some("0.1.0-dev.a"));
         assert_eq!(options.dev, ["--output", "stream"]);
+        assert!(!options.here && parse(&["voyage", "--here"]).unwrap().here);
         assert!(parse(&["--pair", "0.1.0-dev.a"]).is_err());
     }
 
