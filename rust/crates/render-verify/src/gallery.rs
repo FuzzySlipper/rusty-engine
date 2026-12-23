@@ -578,6 +578,7 @@ mod tests {
                 "volumetricFog-low",
                 "volumetricClouds-low",
                 "screenReflections-low",
+                "rayTracedReflections-true",
                 "globalIllumination-rayTraced",
                 "clusteredLighting-true",
                 "gpuCulling-true",
