@@ -335,6 +335,12 @@ impl EngineServiceSet {
     pub(crate) fn wait_for_vegetation_placement(&mut self) -> bool {
         self.vegetation.wait_for_placement()
     }
+
+    /// Wait until the ocean's worker has made every keyframe asked of it.
+    #[cfg(test)]
+    pub(crate) fn wait_for_ocean_keyframes(&self) {
+        self.ocean.wait_for_keyframes();
+    }
 }
 
 /// Admits the optional retained-appearance catalog carried by product content.

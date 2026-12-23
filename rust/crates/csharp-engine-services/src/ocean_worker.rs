@@ -41,7 +41,7 @@ pub(super) struct Stretch {
 }
 
 /// A keyframe, once somebody has evaluated it, and the sea it is of.
-struct Slot {
+pub(super) struct Slot {
     stretch: Arc<Stretch>,
     frame: OnceLock<Arc<Keyframe>>,
 }
@@ -182,8 +182,8 @@ impl Evaluation {
         }
     }
 
-    /// The earliest keyframe nobody has started on or finished.
-    fn next(&self) -> Option<(i64, Arc<Slot>)> {
+    /// The earliest keyframe nobody has finished.
+    pub(super) fn next(&self) -> Option<(i64, Arc<Slot>)> {
         (self.held().frames.iter())
             .find(|(_, slot)| slot.frame.get().is_none())
             .map(|(index, slot)| (*index, slot.clone()))

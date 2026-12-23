@@ -195,6 +195,14 @@ impl RuntimeOceanBridge {
         }
     }
 
+    /// Wait until the worker has made every keyframe asked of it.
+    #[cfg(test)]
+    pub(crate) fn wait_for_keyframes(&self) {
+        while (self.oceans.values()).any(|ocean| ocean.evaluation.next().is_some()) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// Whether an ocean lives, for Dynamics water.
     pub(crate) fn lives(&self, ocean: u64) -> bool {
         self.oceans.contains_key(&ocean)

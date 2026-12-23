@@ -227,14 +227,9 @@ fn a_held_world_holds_the_sea_and_a_stepped_one_does_not_wait() {
     let before = sailing.update(5, |api| sample(api, ocean, &POINTS, 0.0));
     let held = sailing.update(0, |api| sample(api, ocean, &POINTS, 0.0));
     assert_eq!(before[1].surface, held[1].surface);
-    // Give the worker its head start, as a realtime host does.
-    for _ in 0..120 {
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        sailing.update(1, |_| ());
-    }
     let waited = sailing.read().waited_keyframes;
-    for _ in 0..60 {
-        std::thread::sleep(std::time::Duration::from_millis(4));
+    for _ in 0..180 {
+        sailing.services.wait_for_ocean_keyframes();
         sailing.update(1, |api| sample(api, ocean, &POINTS, 0.0));
     }
     let readout = sailing.read();
@@ -290,13 +285,14 @@ fn conditions_change_over_their_time_and_the_waves_stay_in_step() {
 }
 
 /// Weather that turns while a game runs costs no step the making of the new
-/// waves, and the sea it hands over has no seam in it.
+/// waves, given a worker that is done with one call's keyframes by the next,
+/// which has a head start on them. The sea it hands over has no seam in it.
 #[test]
 fn a_running_sea_changes_without_a_wait_or_a_seam() {
     let mut sailing = Sailing::new(preset(NativeOceanPreset::ShelteredBay));
     let ocean = sailing.ocean;
     let mut step = |ask: Option<NativeOceanPreset>| {
-        std::thread::sleep(std::time::Duration::from_millis(8));
+        sailing.services.wait_for_ocean_keyframes();
         sailing.update(1, |api| {
             if let Some(ask) = ask {
                 let request = NativeOceanConditionsRequest {
@@ -315,12 +311,22 @@ fn a_running_sea_changes_without_a_wait_or_a_seam() {
     };
     let mut last = (0..60).map(|_| step(None)).last().expect("a start");
     let waited = last.0.waited_keyframes;
+    // Calls read the first of the new waves two keyframes before they show.
+    let head_start = 0.25 + 2.0 * svc_ocean::waves::KEYFRAME_SECONDS;
+    let mut asked = 0;
     for at in 0..240 {
         let now = step(match at {
             0 => Some(NativeOceanPreset::RoughSea),
             100 => Some(NativeOceanPreset::OpenSwell),
             _ => None,
         });
+        if matches!(at, 0 | 100) {
+            asked = at;
+        }
+        assert!(
+            now.0.change == 0.0 || f64::from(at - asked) >= head_start * f64::from(STEP_HZ),
+            "the change asked for at step {asked} shows at {at}"
+        );
         // The surface at a place moves as its water does and no faster.
         let speed = (now.1.surface - last.1.surface) * 60.0;
         let way = |sample: &NativeOceanSample| {
