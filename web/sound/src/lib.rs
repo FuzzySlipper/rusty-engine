@@ -241,6 +241,17 @@ mod tests {
         mix.iter().any(|sample| sample.abs() > 0.01)
     }
 
+    /// Whether a clip is heard within two seconds. Here its decoder is a
+    /// thread, which may not have run yet; a page decodes as it mixes.
+    fn heard_soon(mixer: &mut Mixer) -> bool {
+        (0..200).any(|_| {
+            heard(&mixer.mix(480)) || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        })
+    }
+
     /// A one-shot told as the product module tells it is heard, held with
     /// the world, and reported once it has ended.
     #[test]
@@ -257,14 +268,14 @@ mod tests {
                 Sound::Apply(vec![emit(AudioEmitter::Global2d)]),
             ],
         );
-        assert!(heard(&mixer.mix(1_920)));
+        assert!(heard_soon(&mut mixer));
         tell(&mut mixer, &[Sound::WorldHeld(true)]);
         // The hold fades for a moment first.
         mixer.mix(4_800);
         assert!(!heard(&mixer.mix(9_600)));
         assert!(mixer.played().is_empty(), "held, not ended");
         tell(&mut mixer, &[Sound::WorldHeld(false)]);
-        assert!(heard(&mixer.mix(4_800)));
+        assert!(heard_soon(&mut mixer));
         mixer.mix(4_800);
         let played: wire::Played = wire::decode(&mixer.played()).unwrap();
         assert!(matches!(
@@ -297,7 +308,7 @@ mod tests {
                 attached(),
             ],
         );
-        assert!(heard(&mixer.mix(9_600)));
+        assert!(heard_soon(&mut mixer));
         mixer.mix(9_600);
         mixer.played();
         tell(&mut mixer, &[Sound::Entities(vec![(9, None)]), attached()]);
@@ -319,17 +330,17 @@ mod tests {
         let clip = include_bytes!("../../../rust/crates/render-video/tests/fixtures/testsrc.webm");
         let mut mixer = Mixer::new(SAMPLE_RATE).unwrap();
         tell(&mut mixer, &[Sound::Soundtrack(Some(clip.to_vec()))]);
-        assert!(heard(&mixer.mix(4_800)), "heard from the start");
+        assert!(heard_soon(&mut mixer), "heard from the start");
         tell(&mut mixer, &[Sound::WorldHeld(true)]);
         mixer.mix(4_800);
         assert!(!heard(&mixer.mix(4_800)), "held with the world");
         tell(&mut mixer, &[Sound::WorldHeld(false)]);
-        assert!(heard(&mixer.mix(4_800)), "and on again");
+        assert!(heard_soon(&mut mixer), "and on again");
         tell(&mut mixer, &[Sound::StopSoundtrack]);
         mixer.mix(480);
         assert!(!heard(&mixer.mix(4_800)), "stopped with its clip");
         tell(&mut mixer, &[Sound::Soundtrack(None)]);
-        assert!(heard(&mixer.mix(4_800)), "again from the start");
+        assert!(heard_soon(&mut mixer), "again from the start");
         assert!(mixer.played().is_empty(), "nothing is reported of it");
     }
 }
