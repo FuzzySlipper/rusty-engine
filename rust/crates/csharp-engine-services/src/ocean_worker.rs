@@ -103,6 +103,13 @@ impl Evaluation {
         self.held().stretch(time).clone()
     }
 
+    /// The sea now, or lately, and what it becomes by each change it knows of.
+    pub(super) fn course(&self) -> (SeaState, Vec<SeaState>) {
+        let held = self.held();
+        let mut seas = held.stretches.iter().map(|stretch| stretch.state.clone());
+        (seas.next().expect("a sea"), seas.collect())
+    }
+
     /// The sea after every change it knows of.
     pub(super) fn newest(&self) -> Arc<Stretch> {
         self.held().stretches.last().expect("a sea").clone()

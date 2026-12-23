@@ -61,13 +61,6 @@ impl SeaState {
         true
     }
 
-    /// Whether this is what `earlier` becomes by a change at
-    /// [`SeaState::start`]: until then the sea is `earlier`.
-    pub fn continues(&self, earlier: &Self) -> bool {
-        let mut next = earlier.clone();
-        next.change(self.to, self.start, self.duration) && next == *self
-    }
-
     /// Whether its change has begun at sea time `t`. With nothing to come
     /// from it always has.
     pub fn begun(&self, t: f64) -> bool {

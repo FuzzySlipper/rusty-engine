@@ -182,7 +182,7 @@ scene shows one ocean at a time: showing another replaces it, `Hide` takes it
 away, and calling `Show` again changes its look. A product shows an ocean
 once. The renderer works out the same waves gameplay samples, at the time each
 frame is drawn, so nothing is sent for a frame. A renderer that starts later
-draws the same sea, foam included.
+draws the same sea, foam included, also while a change is yet to begin.
 
 `OceanLook` is the water's colours, per channel and linear:
 

@@ -29,6 +29,7 @@ fn sea_at(anchor: [f64; 3], conditions: SeaConditions) -> RenderDiff {
                 },
                 conditions,
             ),
+            coming: Vec::new(),
             epoch: 0.0,
             anchor,
             look: OceanLook::default(),
@@ -289,13 +290,15 @@ fn a_renderer_that_joins_shows_the_current_sea() {
 }
 
 /// The scene is told of a change of conditions before it starts. Up to then
-/// the sea is the one it was, and from then on the one that changes.
+/// the sea is the one it was, and from then on the one that changes, also
+/// for a renderer that first hears of it between the two.
 #[test]
 fn a_change_of_conditions_shows_from_its_start() {
-    let sea = |state: &SeaState| {
+    let sea = |state: &SeaState, coming: &[SeaState]| {
         environment(EnvironmentOp::SetOcean {
             ocean: Some(OceanDescriptor {
                 sea: state.clone(),
+                coming: coming.to_vec(),
                 epoch: 0.0,
                 anchor: [0.0; 3],
                 look: OceanLook::default(),
@@ -310,24 +313,36 @@ fn a_change_of_conditions_shows_from_its_start() {
     assert!(before.change(SeaConditions::open_swell(), 296.0, 6.0));
     let mut after = before.clone();
     assert!(after.change(SeaConditions::rough_sea(), 300.5, 2.0));
-    let picture = |states: &[&SeaState], time: f64| {
+    // What a renderer draws at `time` that was told `early` before, one after
+    // the other, and `late` at that moment.
+    let picture = |early: &[RenderDiff], late: Option<RenderDiff>, time: f64| {
         let mut harness = voyage(SeaConditions::sheltered_bay());
+        harness.apply(vec![environment(EnvironmentOp::SetOcean { ocean: None })]);
         harness.at(290.0);
-        for state in states {
-            harness.apply(vec![sea(state)]);
+        harness.render(&deck());
+        for told in early {
+            harness.apply(vec![told.clone()]);
             harness.render(&deck());
         }
         // The foam is found again for this one moment, whatever went before.
         harness.at(time);
+        harness.apply(late.into_iter().collect());
         harness.render(&deck()).1
     };
+    let changing = sea(&before, std::slice::from_ref(&after));
     for time in [300.25, 300.5, 301.5] {
-        let told = picture(&[&before, &after], time);
-        let sea = if time < 300.5 { &before } else { &after };
-        assert_eq!(apart(&told, &picture(&[sea], time)), 0.0, "at {time}");
+        let now = if time < 300.5 { &before } else { &after };
+        let alone = picture(&[sea(now, &[])], None, time);
+        let on = picture(&[sea(&before, &[]), changing.clone()], None, time);
+        assert_eq!(apart(&on, &alone), 0.0, "going on, at {time}");
+        let first = picture(&[], Some(changing.clone()), time);
+        assert_eq!(apart(&first, &alone), 0.0, "first shown at {time}");
     }
-    let changed = apart(&picture(&[&before], 301.5), &picture(&[&after], 301.5));
-    assert!(changed > 1.0, "{changed}");
+    // The two are not alike, before the change or in it.
+    for time in [300.25, 301.5] {
+        let [was, is] = [&before, &after].map(|state| picture(&[sea(state, &[])], None, time));
+        assert!(apart(&was, &is) > 1.0, "at {time}: {}", apart(&was, &is));
+    }
 }
 
 /// Under the sea the view takes the water's light, not the air's fog, and

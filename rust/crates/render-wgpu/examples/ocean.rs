@@ -795,6 +795,7 @@ fn main() {
         RenderDiff::Environment(EnvironmentOp::SetOcean {
             ocean: Some(OceanDescriptor {
                 sea: state.clone(),
+                coming: Vec::new(),
                 epoch: 0.0,
                 anchor,
                 look,

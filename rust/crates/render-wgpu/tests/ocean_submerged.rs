@@ -47,6 +47,7 @@ fn bay(options: RendererOptions) -> Harness {
                     },
                     SeaConditions::sheltered_bay(),
                 ),
+                coming: Vec::new(),
                 epoch: 0.0,
                 anchor: [0.0; 3],
                 look: OceanLook::default(),

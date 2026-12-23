@@ -335,8 +335,6 @@ fn a_change_too_many_is_not_taken_until_the_running_one_ends() {
     assert_eq!(state.from, [(blowing(25.0), 1.0)]);
     assert!(SeaState::new(sea, blowing(1.0)).begun(-60.0));
     assert!(!state.begun(24.9) && state.begun(25.0));
-    assert!(state.continues(&full) && !full.continues(&state));
-    assert!(!state.continues(&SeaState::new(sea, blowing(30.0))));
     // At once is at once, however much is going on.
     assert!(state.change(blowing(5.0), 26.0, 0.0));
     assert_eq!((state.blend(26.0), state.from.len()), (1.0, 0));

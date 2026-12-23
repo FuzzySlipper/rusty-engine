@@ -371,43 +371,34 @@ impl Ocean {
         }
     }
 
-    /// Draws the scene's `sea`. When its conditions change, the sea drawn so
-    /// far goes on up to the moment the change starts.
+    /// Draws the scene's `sea` as it is at `presentation`, and starts on the
+    /// waves of what it becomes next.
     fn follow(&mut self, gpu: &Gpu, sea: &OceanDescriptor, presentation: f64) {
-        let known = (self.coming.as_ref().map(|coming| &coming.sea))
-            .or(self.sea.as_ref().map(|drawn| &drawn.sea));
-        if known != Some(&sea.sea) {
-            // The one before it, if it goes on from that.
-            if let Some(coming) = self.coming.take_if(|had| sea.sea.continues(&had.sea)) {
-                self.turn_to(gpu, coming, sea);
-            }
-            let size = if gpu.is_software() {
-                SOFTWARE_SIZE
-            } else {
-                SIZE
-            };
-            self.coming = Some(Coming::new(sea.sea.clone(), size));
-        }
-        let begins = |coming: &mut Coming, drawn: Option<&OceanDescriptor>| {
-            coming.sea.begun(presentation + sea.epoch)
-                || drawn.is_none_or(|drawn| !coming.sea.continues(&drawn.sea))
+        let size = if gpu.is_software() {
+            SOFTWARE_SIZE
+        } else {
+            SIZE
         };
-        let drawn = self.sea.as_ref();
-        if let Some(coming) = self.coming.take_if(|coming| begins(coming, drawn)) {
-            self.turn_to(gpu, coming, sea);
+        let (now, next) = sea.at(presentation + sea.epoch);
+        match &mut self.sea {
+            Some(drawn) if drawn.sea == *now => {
+                (drawn.epoch, drawn.anchor, drawn.look) = (sea.epoch, sea.anchor, sea.look);
+            }
+            _ => {
+                let made = self.coming.take_if(|coming| coming.sea == *now);
+                let made = made.unwrap_or_else(|| Coming::new(now.clone(), size));
+                self.sea = Some(OceanDescriptor {
+                    sea: now.clone(),
+                    coming: Vec::new(),
+                    ..*sea
+                });
+                self.spread = self.waves.set_sea(gpu, made.amplitudes());
+                self.bind_group = None;
+            }
         }
-        if let Some(drawn) = &mut self.sea {
-            (drawn.epoch, drawn.anchor, drawn.look) = (sea.epoch, sea.anchor, sea.look);
+        if self.coming.as_ref().map(|coming| &coming.sea) != next {
+            self.coming = next.map(|next| Coming::new(next.clone(), size));
         }
-    }
-
-    fn turn_to(&mut self, gpu: &Gpu, coming: Coming, sea: &OceanDescriptor) {
-        self.sea = Some(OceanDescriptor {
-            sea: coming.sea.clone(),
-            ..sea.clone()
-        });
-        self.spread = self.waves.set_sea(gpu, coming.amplitudes());
-        self.bind_group = None;
     }
 
     /// Whether there is a sea to draw.

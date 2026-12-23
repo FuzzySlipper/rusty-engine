@@ -14,6 +14,10 @@ use crate::RenderHandle;
 pub struct OceanDescriptor {
     /// The waves (`svc-ocean`), the same ones gameplay floats boats on.
     pub sea: SeaState,
+    /// What it becomes by the changes that had not begun when it was sent,
+    /// in the order they begin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coming: Vec<SeaState>,
     /// The sea's time when the presentation time is 0, seconds. The two run
     /// together, so it stays as the sea was created with.
     pub epoch: f64,
@@ -21,6 +25,17 @@ pub struct OceanDescriptor {
     /// scene. A world-origin rebase moves it with everything else.
     pub anchor: [f64; 3],
     pub look: OceanLook,
+}
+
+impl OceanDescriptor {
+    /// The sea at sea time `time`, and what it becomes next.
+    pub fn at(&self, time: f64) -> (&SeaState, Option<&SeaState>) {
+        let begun = (self.coming.iter())
+            .take_while(|sea| sea.begun(time))
+            .count();
+        let now = begun.checked_sub(1).map_or(&self.sea, |i| &self.coming[i]);
+        (now, self.coming.get(begun))
+    }
 }
 
 /// What the sea's water looks like. Colours are linear.

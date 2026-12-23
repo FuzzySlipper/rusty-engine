@@ -52,11 +52,15 @@ impl RuntimeOceanBridge {
             (Some(sent), Some(coast)) => Arc::ptr_eq(sent, coast),
             _ => false,
         };
-        let sea = shown.map(|(ocean, look)| OceanDescriptor {
-            sea: ocean.evaluation.newest().state.clone(),
-            epoch: ocean.epoch,
-            anchor: ocean.placement(&self.spatial),
-            look,
+        let sea = shown.map(|(ocean, look)| {
+            let (sea, coming) = ocean.evaluation.course();
+            OceanDescriptor {
+                sea,
+                coming,
+                epoch: ocean.epoch,
+                anchor: ocean.placement(&self.spatial),
+                look,
+            }
         });
         if !same {
             ops.push(EnvironmentOp::SetOceanCoast {
@@ -329,6 +333,81 @@ mod tests {
                 EnvironmentOp::SetOceanCoast { coast: None },
                 EnvironmentOp::SetOcean { ocean: None }
             ]
+        );
+    }
+
+    /// A sea first shown while one change runs and the next is yet to begin
+    /// stands where gameplay's does, up to the next one's start and past it.
+    #[test]
+    fn a_sea_shown_between_two_changes_is_the_sea_of_the_moment() {
+        let null = std::ptr::null_mut();
+        let mut services = services();
+        let mut ocean = NativeOceanHandle::default();
+        let mut conditions = unsafe { std::mem::zeroed::<NativeOceanConditions>() };
+        told(&mut services, 1, |api| unsafe {
+            let kind = NativeOceanPreset::ShelteredBay;
+            assert_eq!(
+                (api.preset_conditions)(api.context, kind, &mut conditions, null),
+                ABI_OK
+            );
+            let request = create_request(conditions);
+            assert_eq!(
+                (api.create)(api.context, &request, &mut ocean, null),
+                ABI_OK
+            );
+        });
+        let rise = |api: &NativeOceanApi, level| unsafe {
+            let request = NativeOceanConditionsRequest {
+                ocean,
+                conditions: NativeOceanConditions {
+                    level,
+                    ..conditions
+                },
+                seconds: 2.0,
+            };
+            let mut readout = NativeOceanReadout::default();
+            assert_eq!(
+                (api.set_conditions)(api.context, request, &mut readout, null),
+                ABI_OK
+            );
+        };
+        told(&mut services, 2, |api| rise(api, 2.0));
+        for step in 3..75 {
+            assert_eq!(told(&mut services, step, |_| ()), []);
+        }
+        let (mut shown, mut sent) = (None, Vec::new());
+        for step in 75..240 {
+            let mut readout = NativeOceanReadout::default();
+            let ops = told(&mut services, step, |api| unsafe {
+                if step == 75 {
+                    rise(api, -1.0);
+                    let request = NativeOceanShowRequest {
+                        ocean,
+                        look: preset(NativeOceanWater::Temperate),
+                    };
+                    assert_eq!((api.show)(api.context, &request, null), ABI_OK);
+                }
+                assert_eq!((api.read)(api.context, ocean, &mut readout, null), ABI_OK);
+            });
+            for op in ops {
+                let EnvironmentOp::SetOcean { ocean: Some(sea) } = op else {
+                    panic!("{op:?}");
+                };
+                sent.push((step, sea.coming.len()));
+                shown = Some(sea);
+            }
+            let shown: &OceanDescriptor = shown.as_ref().expect("the sea is shown");
+            let level = shown.anchor[1] + shown.at(readout.time).0.level(readout.time);
+            assert!(
+                (level - f64::from(readout.level)).abs() < 1e-5,
+                "step {step}: {level} and {}",
+                readout.level
+            );
+        }
+        // Once with both, and once when the first is over for good.
+        assert!(
+            matches!(sent.as_slice(), [(75, 1), (over, 0)] if *over > 110),
+            "{sent:?}"
         );
     }
 
