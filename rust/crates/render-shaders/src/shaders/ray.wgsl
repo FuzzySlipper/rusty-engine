@@ -21,8 +21,8 @@ enable wgpu_binding_array;
 #import rusty::surface::voxel_uv
 #ifdef RAY_TRACE
 #import rusty::terrain_ray::{terrain_alpha, terrain_block_hit, terrain_uv}
-#import rusty::volume::{volume_grid, volume_trace, VolumeHit}
-#import rusty::volume_material::{volume_see, PixelRays, SEES_OPAQUE, SEES_CASTERS, SEES_SOLID}
+#import rusty::volume::{volume_grid, volume_trace, PixelRays, VolumeHit}
+#import rusty::volume_material::{volume_see, SEES_OPAQUE, SEES_CASTERS, SEES_SOLID}
 #endif
 
 // A part a ray may hit, by part id (the instance's custom data). Only a

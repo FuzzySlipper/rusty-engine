@@ -1204,7 +1204,8 @@ pub(crate) struct PartRow {
     pub fade: [f32; 4],
     /// Its animated instance's product shader value
     /// (`Surface.instance_parameter`), or what a scatter node's copies are
-    /// measured by (`scatter::CopyMeasure`); zero for any other part.
+    /// measured by (`scatter::CopyMeasure`), or before a volume's blended
+    /// faces its opaque part's id; zero for any other part.
     pub instance: [f32; 4],
     /// Its layered mesh's palette (`GpuMesh::layer_palette`), set from its
     /// mesh, or its volume's place (`volumes::VolumePart`).

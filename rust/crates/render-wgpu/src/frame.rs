@@ -2198,6 +2198,7 @@ impl Renderer {
         occluders: bool,
         keep: impl Fn(Features) -> bool,
         pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
+        bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
     ) -> (Encoded, u32) {
         let args = self.culling.args(layer);
         let batches = &candidates.list.batches;
@@ -2261,6 +2262,7 @@ impl Renderer {
             if current.is_none_or(|current| current != selected) {
                 pass.set_pipeline(selected);
                 current = Some(selected);
+                bind(pass, features);
                 material_bound = None;
                 encoded.pipeline_binds += 1;
             }

@@ -211,6 +211,9 @@ struct VolumeHit {
     entry: u32,
     // It met the face from inside the cell, on its way out (`volume_next`).
     back: bool,
+    // It went on through a blended face before (`rusty::volume_material`
+    // `volume_see`), whether it then met one that stops it or not.
+    through: bool,
 };
 
 // A ray ready to be walked: `inverse` is one over its direction, and `ahead`
@@ -582,6 +585,90 @@ fn volume_next(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, sight: 
     return nothing;
 }
 
+// Faces kept ----------------------------------------------------------------
+//
+// The opaque face each pixel's own ray meets, which a view finds once and
+// keeps (render-wgpu `volume_faces.rs`), in two words: one more than the
+// part's index in the low 22 bits, 8 of the cell's palette entry, whether the
+// ray went through a blended face before, and whether it met this one from
+// inside; then the cell, 10 bits an axis, and the face's axis, NO_AXIS where
+// only blended faces were met. Both are 0 where nothing was.
+
+const KEPT_PART: u32 = 0x3fffffu;
+const KEPT_THROUGH: u32 = 0x40000000u;
+const KEPT_BACK: u32 = 0x80000000u;
+
+fn kept_face(part: u32, hit: VolumeHit) -> vec2<u32> {
+    let cell = vec3<u32>(hit.cell);
+    let first = (part + 1u) | select(0u, KEPT_THROUGH, hit.through);
+    if !hit.found {
+        return vec2<u32>(first, NO_AXIS << 30u);
+    }
+    return vec2<u32>(
+        first | ((hit.entry & 0xffu) << 22u) | select(0u, KEPT_BACK, hit.back),
+        cell.x | (cell.y << 10u) | (cell.z << 20u) | (hit.axis << 30u),
+    );
+}
+
+// Whether what is kept says what the ray met of `part`, and whether that was
+// an opaque face.
+fn is_kept_by(face: vec2<u32>, part: u32) -> bool {
+    return (face.x & KEPT_PART) == part + 1u;
+}
+
+fn is_kept_of(face: vec2<u32>, part: u32) -> bool {
+    return is_kept_by(face, part) && (face.y >> 30u) != NO_AXIS;
+}
+
+// Whether the ray of a kept face went through a blended one of `part`: known
+// where nothing is kept, or something by `part`.
+fn kept_through(face: vec2<u32>, part: u32) -> bool {
+    return is_kept_by(face, part) && (face.x & KEPT_THROUGH) != 0u;
+}
+
+fn kept_clear(face: vec2<u32>, part: u32) -> bool {
+    return face.x == 0u || (is_kept_by(face, part) && (face.x & KEPT_THROUGH) == 0u);
+}
+
+// The bits of a kept face's second word that say which plane it is in.
+fn plane_bits(cell: u32) -> u32 {
+    return 0xc0000000u | (0x3ffu << ((cell >> 30u) * 10u));
+}
+
+// Whether two kept faces are of one surface: in one plane, and of cells that
+// look alike.
+fn is_one_surface(a: vec2<u32>, b: vec2<u32>) -> bool {
+    return ((a.x ^ b.x) & ~KEPT_THROUGH) == 0u && ((a.y ^ b.y) & plane_bits(a.y)) == 0u;
+}
+
+// When the ray through `point` along `direction` meets the plane of a kept
+// face.
+fn kept_time(face: vec2<u32>, point: vec3<f32>, direction: vec3<f32>) -> f32 {
+    let axis = face.y >> 30u;
+    let climbs = direction[axis] >= 0.0;
+    let back = (face.x & KEPT_BACK) != 0u;
+    let plane = unpack_cell(face.y)[axis] + select(1, 0, climbs != back);
+    return (f32(plane) - point[axis]) / direction[axis];
+}
+
+// Where the ray through `point` along `direction` meets a kept face, or its
+// plane.
+fn kept_hit(grid: VolumeGrid, face: vec2<u32>, point: vec3<f32>, direction: vec3<f32>) -> VolumeHit {
+    let walk = walk_along(point, direction);
+    var at: Entered;
+    at.walk = walk;
+    at.axis = face.y >> 30u;
+    at.cell = unpack_cell(face.y);
+    let back = (face.x & KEPT_BACK) != 0u;
+    let entry = cell_entry(tile_row(grid, at.cell), at.cell);
+    if back {
+        // The cell it goes on into.
+        at.cell[at.axis] += walk.step[at.axis];
+    }
+    at.time = crossing(walk, at.cell + 1 - walk.ahead)[at.axis];
+    return volume_met(at, point, direction, entry, back);
+}
+
 // Where the ray through `point` from `eye` meets the plane of `hit`'s face,
 // whether or not it would hit there: how the surface runs on beside the
 // fragment, for the texture level and the slope of its depth. The hit itself
@@ -596,6 +683,67 @@ fn volume_beside(hit: VolumeHit, point: vec3<f32>, eye: vec4<f32>) -> vec3<f32> 
     var met = point + direction * ((hit.point[hit.axis] - point[hit.axis]) / along);
     met[hit.axis] = hit.point[hit.axis];
     return met;
+}
+
+// The rays of a pixel, by a point on each and their eye (`VolumeCorner`): its
+// own, and its right and lower neighbours', which say how a surface runs on
+// beside it. All one ray where nothing is beside it: maps are then read at
+// their largest.
+struct PixelRays {
+    point: vec3<f32>,
+    right: vec3<f32>,
+    below: vec3<f32>,
+    eye: vec4<f32>,
+};
+
+// The box over a pixel and beside it: its point there (`VolumeCorner`) and
+// one, both over the clip-space w, which run straight across the screen.
+struct Across {
+    middle: vec4<f32>,
+    right: vec4<f32>,
+    below: vec4<f32>,
+};
+
+// Of the fragment whose ray passes through `point`; `clip_w` is the last row
+// of cells to clip space.
+fn box_across(point: vec3<f32>, clip_w: vec4<f32>) -> Across {
+    let middle = vec4<f32>(point, 1.0) / dot(clip_w, vec4<f32>(point, 1.0));
+    return Across(middle, dpdx(middle), dpdy(middle));
+}
+
+// The point `at` so many pixels from the pixel's middle.
+fn point_across(box: Across, at: vec2<f32>) -> vec3<f32> {
+    let there = box.middle + box.right * at.x + box.below * at.y;
+    return there.xyz / there.w;
+}
+
+fn rays_across(box: Across, at: vec2<f32>, eye: vec4<f32>) -> PixelRays {
+    return PixelRays(point_across(box, at), point_across(box, at + vec2<f32>(1.0, 0.0)),
+        point_across(box, at + vec2<f32>(0.0, 1.0)), eye);
+}
+
+// How many cells in front of the nearest face seen in and beside a pixel its
+// samples' rays start.
+const CELLS_BEFORE: f32 = 2.0;
+
+// Where a sample of a pixel of two or of four is from its middle, in pixels:
+// the same place on every device.
+fn sample_place(index: u32, samples: u32) -> vec2<f32> {
+    if samples == 2u {
+        return vec2<f32>(select(-0.25, 0.25, index == 0u));
+    }
+    let across = vec2<u32>((0x4062u >> (index * 4u)) & 7u, index * 2u);
+    return (vec2<f32>(across) - 3.0) * 0.125;
+}
+
+// The palette entry of `cell`, which may lie outside the grid: 0 for an empty
+// one.
+fn entry_at(grid: VolumeGrid, cell: vec3<i32>) -> u32 {
+    if any(cell < grid.low) || any(cell >= grid.high)
+        || !has_bit(solid_around(grid, cell), bit_of(cell & vec3<i32>(3))) {
+        return 0u;
+    }
+    return cell_entry(tile_row(grid, cell), cell);
 }
 
 // How light a corner closed on every side is (svc-mesh

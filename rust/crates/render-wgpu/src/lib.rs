@@ -94,6 +94,7 @@ mod timing;
 mod upscale;
 mod variants;
 mod video;
+mod volume_faces;
 mod volume_materials;
 mod volumes;
 mod volumetric_fog;
@@ -586,6 +587,7 @@ pub struct Renderer {
     /// The ground's shadow past the sun's cascades, brought up to date once
     /// a frame, by its first world view.
     terrain_horizon: terrain_horizon::TerrainHorizon,
+    volume_faces: volume_faces::VolumeFaces,
     horizon_followed: bool,
     /// The world boxes of the resident distance fields, at the scene
     /// generation they were gathered at (`frame.rs` `gather_field_entries`).
@@ -985,6 +987,7 @@ impl Renderer {
             volumes,
             terrain_pages,
             terrain_horizon: Default::default(),
+            volume_faces: volume_faces::VolumeFaces::new(gpu),
             horizon_followed: false,
             field_entries: None,
             light_clusters,
@@ -1671,6 +1674,7 @@ impl Renderer {
                     self.impostors.timing(),
                     self.terrain_pages.timing(),
                     self.terrain_horizon.timing(),
+                    self.volume_faces.timing(),
                 ])
                 .chain(self.ocean.iter().flat_map(ocean::Ocean::timings))
                 .chain(

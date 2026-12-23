@@ -228,12 +228,19 @@ impl Features {
     /// that its ray meets in front of the opaque scene, whose depth it reads
     /// as WATER does. Only with VOLUME and MASK, in a blended pass.
     pub const BLENDED_CELLS: Self = Self::bit(1 << 39);
+    /// The view kept what faces it sees of its voxel volumes
+    /// (`volume_world.wgsl` `fs_faces`, render-wgpu `volume_faces.rs`): the
+    /// volume's opaque faces are lit from there and its blended ones looked
+    /// for where there are some, at each sample where pixels beside each
+    /// other see different ones. Only with VOLUME.
+    pub const VOLUME_FACES: Self = Self::bit(1 << 40);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
-    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, REFERENCE, EARLY_DEPTH and SUBMERGED.
+    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, REFERENCE, EARLY_DEPTH, SUBMERGED and
+    /// VOLUME_FACES.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 40] = [
+    const DEFS: [(Self, &'static str); 41] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -274,6 +281,7 @@ impl Features {
         (Self::EARLY_DEPTH, "EARLY_DEPTH"),
         (Self::SUBMERGED, "SUBMERGED"),
         (Self::BLENDED_CELLS, "BLENDED_CELLS"),
+        (Self::VOLUME_FACES, "VOLUME_FACES"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -1244,6 +1252,7 @@ mod tests {
             for volume in [Features::VOLUME, Features::VOLUME | Features::MASK] {
                 let features = volume.with(Features::EARLY_DEPTH, early);
                 cases.push(FeatureCase::Material(features));
+                cases.push(FeatureCase::Material(features | Features::VOLUME_FACES));
                 if include_casters {
                     cases.push(FeatureCase::Caster(features));
                 }
@@ -1251,6 +1260,7 @@ mod tests {
             let blended = Features::VOLUME | Features::MASK | Features::BLENDED_CELLS;
             let features = blended.with(Features::EARLY_DEPTH, early);
             cases.push(FeatureCase::Material(features));
+            cases.push(FeatureCase::Material(features | Features::VOLUME_FACES));
         }
         // Reflecting materials past the bits above: opaque and masked
         // surfaces of every kind that may gloss.
@@ -1402,7 +1412,9 @@ mod tests {
             Features::VOLUME,
             Features::VOLUME | Features::EARLY_DEPTH,
             Features::VOLUME | Features::MASK,
-            Features::VOLUME | Features::MASK | Features::BLENDED_CELLS,
+            Features::VOLUME | Features::VOLUME_FACES,
+            Features::VOLUME | Features::MASK | Features::VOLUME_FACES,
+            Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | Features::VOLUME_FACES,
             Features::WATER
                 | Features::WATER_SCENE
                 | Features::WATER_BED

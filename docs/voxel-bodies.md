@@ -208,6 +208,14 @@ strength the scene has from `Voxel.ConfigureVertexOcclusion`, a section taken ou
 of it keeps its shade. The cells of a body shade each other, not the scene around
 them: where the section met the rest, the shade goes with the contact.
 
+MSAA smooths the edges of a volume's cells and panes as it does a mesh's: a pixel
+that sees one face is lit once, and one on an edge follows a ray for each sample.
+The edges of the holes in a grate are smoothed too, which a mesh's are not. What
+stays stepped is the line where a volume and something else cut into each other,
+since a volume has one depth in a pixel. At 1920×1080 on a Radeon 8060S, 4× MSAA
+adds 1 ms to the 2 ms the fixture's corridor takes, and to its meshes next to none;
+the temporal modes smooth both for the same.
+
 `SeeThroughSlots` names the materials that do not hide the cell behind them, such
 as glass or a grate: those a scene has from `Voxel.ConfigureMaterialOcclusion`.
 Two cells of one such slot still hide their shared face. A material that blends or

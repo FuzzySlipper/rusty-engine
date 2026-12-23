@@ -6,7 +6,7 @@
 
 #import rusty::types::Surface
 #import rusty::surface::{voxel_uv, mapped_normal}
-#import rusty::volume::{volume_row, volume_direction, volume_sight, volume_next, volume_beside, volume_normal, VolumeGrid, VolumeHit, NO_AXIS, NO_SLOT}
+#import rusty::volume::{volume_row, volume_direction, volume_sight, volume_next, volume_beside, volume_normal, PixelRays, VolumeGrid, VolumeHit, NO_AXIS, NO_SLOT}
 
 // The groups are `rusty::volume`'s.
 #ifdef RAY_TRACE
@@ -327,17 +327,6 @@ const FACE_UNSEEN: u32 = 0u;
 const FACE_BLENDED: u32 = 1u;
 const FACE_STOPS: u32 = 2u;
 
-// The rays of a pixel, by a point on each and their eye (`VolumeCorner`): its
-// own, and its right and lower neighbours', which say how a surface runs on
-// beside it. All one ray where nothing is beside it: maps are then read at
-// their largest.
-struct PixelRays {
-    point: vec3<f32>,
-    right: vec3<f32>,
-    below: vec3<f32>,
-    eye: vec4<f32>,
-};
-
 // What `hit` is to a ray that stops at what `sees` says.
 fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32>, sees: u32) -> u32 {
     let palette = volume_row(grid.palette + hit.entry);
@@ -371,16 +360,29 @@ fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32
     return FACE_BLENDED;
 }
 
+// Whether the face with `normal` of a cell of `entry` stops every ray.
+fn is_whole(grid: VolumeGrid, entry: u32, normal: vec3<f32>) -> bool {
+    let index = face_material(volume_row(grid.palette + entry), face_of(normal));
+    return (volume_row(material_row(index)).w & (MATERIAL_MASKED | MATERIAL_BLENDED)) == 0u;
+}
+
 // The first face that stops the ray, as `rusty::volume` `volume_trace` finds
 // the first of a volume no ray goes through.
 fn volume_see(grid: VolumeGrid, rays: PixelRays, origin: vec3<f32>, start: f32, sees_out: bool, sees: u32) -> VolumeHit {
     let direction = volume_direction(rays.point, rays.eye);
     var sight = volume_sight(grid, rays.point, direction, start, sees_out);
+    var through = false;
     loop {
-        let hit = volume_next(grid, rays.point, direction, &sight);
-        if !hit.found || hit.axis == NO_AXIS || face_seen(grid, hit, rays, origin, sees) == FACE_STOPS {
+        var hit = volume_next(grid, rays.point, direction, &sight);
+        hit.through = through;
+        if !hit.found || hit.axis == NO_AXIS {
             return hit;
         }
+        let seen = face_seen(grid, hit, rays, origin, sees);
+        if seen == FACE_STOPS {
+            return hit;
+        }
+        through |= seen == FACE_BLENDED;
     }
     return VolumeHit();
 }

@@ -24,7 +24,7 @@ use std::cell::RefCell;
 use crate::batch::Pass;
 use crate::frame::ViewLayer;
 use crate::pipelines::{
-    compiled, depth_first, CastFaces, Drawn, Layouts, Pipelines, ShadowPipelines, VariantLayouts,
+    compiled, CastFaces, Drawn, Layouts, Pipelines, ShadowPipelines, VariantLayouts,
 };
 use crate::shaders::{Entry, Features, ProductShader, Shaders};
 use crate::target::ColorTarget;
@@ -146,19 +146,14 @@ impl Layouts {
                     && pipelines.takes(features, pass)
                     && !pipelines.world.contains_key(&(features, pass))
                 {
-                    let mut need = |drawn| {
-                        needs.push(Need::World {
-                            set,
-                            target: pipelines.target,
-                            features,
-                            pass,
-                            drawn,
-                        });
-                    };
-                    need(Drawn::Light);
-                    if depth_first(pipelines.target, features, pass) {
-                        need(Drawn::Depth);
-                    }
+                    let target = pipelines.target;
+                    needs.extend(Drawn::all(target, features, pass).map(|drawn| Need::World {
+                        set,
+                        target,
+                        features,
+                        pass,
+                        drawn,
+                    }));
                 }
             }
             let caster = features.caster();
@@ -262,12 +257,7 @@ impl Layouts {
                 continue;
             };
             if let Some(pipelines) = sets.get_mut(set).filter(|set| set.target == target) {
-                match drawn {
-                    Drawn::Light => &mut pipelines.world,
-                    Drawn::Depth => &mut pipelines.cut_out,
-                }
-                .entry((features, pass))
-                .or_insert(pipeline);
+                (pipelines.held(drawn).entry((features, pass))).or_insert(pipeline);
             }
         }
         for (key, pipeline) in made.casters {

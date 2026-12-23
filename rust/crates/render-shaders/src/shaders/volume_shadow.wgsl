@@ -3,11 +3,11 @@
 // the first solid cell on its ray, found as the world pass finds it
 // (`volume_world.wgsl`).
 
-#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, SHADOW_FAR, SHADOW_NEAR, near_plane}
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, SHADOW_FAR, SHADOW_NEAR, depth_farther, near_plane}
 #import rusty::view::{parts, instances, shadow_views, caster_is_view}
-#import rusty::volume::{volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside}
+#import rusty::volume::{NEVER, CELLS_BEFORE, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside, volume_normal, entry_at, box_across, rays_across, sample_place, PixelRays, VolumeHit}
 #ifdef MASK
-#import rusty::volume_material::{volume_see, PixelRays, SEES_SHOWN, SEES_CASTERS, SEES_TOWARD}
+#import rusty::volume_material::{volume_see, is_whole, SEES_SHOWN, SEES_CASTERS, SEES_TOWARD}
 #endif
 
 struct Layer {
@@ -67,19 +67,24 @@ fn depth_of(in: VsOut, point: vec3<f32>) -> f32 {
     return dot(in.clip_z, place) / dot(in.clip_w, place);
 }
 
-// `sees_out`: a ray that starts in solid cells leaves them first, an eye's or
-// that of a lamp's near view. `casts`: it is a light's.
+// The first face that stops `rays` from the time `start` on. `sees_out`: one
+// that starts in solid cells leaves them first, an eye's or that of a lamp's
+// near view. `casts`: it is a light's.
+fn first_met(in: VsOut, rays: PixelRays, start: f32, sees_out: bool, casts: bool) -> VolumeHit {
+    let direction = volume_direction(rays.point, rays.eye);
+    let near = max(near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w, !casts)), start);
+#ifdef MASK
+    return volume_see(volume_grid(in.grid), rays, in.origin, near, sees_out,
+        select(SEES_SHOWN, select(SEES_CASTERS, SEES_TOWARD, sees_out), casts));
+#else
+    return volume_trace(volume_grid(in.grid), rays.point, direction, near, sees_out);
+#endif
+}
+
 fn met(in: VsOut, sees_out: bool, casts: bool) -> Met {
     let right = in.point + dpdx(in.point);
     let below = in.point + dpdy(in.point);
-    let direction = volume_direction(in.point, in.eye);
-    let start = near_crossing(in.point, direction, near_plane(in.clip_z, in.clip_w, !casts));
-#ifdef MASK
-    let hit = volume_see(volume_grid(in.grid), PixelRays(in.point, right, below, in.eye), in.origin, start, sees_out,
-        select(SEES_SHOWN, select(SEES_CASTERS, SEES_TOWARD, sees_out), casts));
-#else
-    let hit = volume_trace(volume_grid(in.grid), in.point, direction, start, sees_out);
-#endif
+    let hit = first_met(in, PixelRays(in.point, right, below, in.eye), -NEVER, sees_out, casts);
     if !hit.found {
         return Met(false, 0.0, 0.0);
     }
@@ -123,4 +128,79 @@ fn fs_depth(in: VsOut) -> @builtin(frag_depth) f32 {
         discard;
     }
     return min(met.depth, DEPTH_NEAR);
+}
+
+struct Covered {
+    @builtin(frag_depth) depth: f32,
+    @builtin(sample_mask) covers: u32,
+};
+
+// Into a depth pre-pass of several samples to a pixel, from which it is told
+// what the view cannot see (render-wgpu `occlusion.rs`): only those samples
+// that the world pass covers, where a pixel shows several faces, and at the
+// depth of the farthest.
+fn covered(in: VsOut, samples: u32) -> Covered {
+    let box = box_across(in.point, in.clip_w);
+    let own = first_met(in, rays_across(box, vec2<f32>(0.0), in.eye), -NEVER, true, false);
+    var out: Covered;
+    out.depth = DEPTH_NEAR;
+    if !own.found {
+        return out;
+    }
+    let grid = volume_grid(in.grid);
+#ifdef MASK
+    // As a mesh with holes hides nothing.
+    if !is_whole(grid, own.entry, volume_normal(own)) {
+        return out;
+    }
+#endif
+    // What stops a sample's ray is hardly nearer than what stops the pixel's.
+    let start = own.time - CELLS_BEFORE / length(volume_direction(in.point, in.eye));
+    for (var index = 0u; index < samples; index++) {
+        let rays = rays_across(box, sample_place(index, samples), in.eye);
+        // Most end at the plane of the face that the pixel's own does.
+        var point = volume_beside(own, rays.point, in.eye);
+        var cell = vec3<i32>(floor(point));
+        cell[own.axis] = own.cell[own.axis];
+        let entry = entry_at(grid, cell);
+        var ends = !own.back && entry != 0u;
+#ifdef MASK
+        ends = ends && is_whole(grid, entry, volume_normal(own));
+#endif
+        if !ends {
+            let hit = first_met(in, rays, start, true, false);
+            ends = hit.found;
+            point = hit.point;
+        }
+        let depth = depth_of(in, point);
+        if ends && depth >= DEPTH_FAR {
+            out.covers |= 1u << index;
+            out.depth = depth_farther(out.depth, depth);
+        }
+    }
+    return out;
+}
+
+@fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(less_equal)
+#endif
+fn fs_depth_2(in: VsOut) -> Covered {
+    let covered = covered(in, 2u);
+    if covered.covers == 0u {
+        discard;
+    }
+    return covered;
+}
+
+@fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(less_equal)
+#endif
+fn fs_depth_4(in: VsOut) -> Covered {
+    let covered = covered(in, 4u);
+    if covered.covers == 0u {
+        discard;
+    }
+    return covered;
 }

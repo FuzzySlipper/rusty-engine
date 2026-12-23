@@ -7,6 +7,12 @@
 // holes and blended faces to what draws opaque. The blended faces are a
 // second part of the volume, over the opaque world (BLENDED_CELLS): each
 // fragment draws all of them its ray meets in front of it.
+//
+// Of such a volume, and of any into a multisampled target, a view first keeps
+// the face each pixel's own ray meets (`fs_faces`), and both parts read them
+// (VOLUME_FACES): no ray is followed twice, nor where nothing is blended. A
+// multisampled pixel whose neighbours see what it does is lit as it is kept,
+// and one where they do not follows a ray through each of its samples.
 
 #import rusty::types::Surface
 #ifdef REFERENCE
@@ -16,11 +22,19 @@
 #ifdef MOTION
 #import rusty::motion::{motion as drawn_motion, previous_model, surface_motion_output, motion_output}
 #endif
-#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, depth_behind, near_plane}
-#import rusty::volume::{volume_grid, cells_from, volume_corner, volume_direction, volume_trace, volume_sight, volume_next, near_crossing, volume_beside, volume_normal, volume_corner_light, VolumeGrid, VolumeHit}
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, depth_behind, depth_nearer, near_plane}
+#import rusty::volume::{NEVER, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, volume_sight, volume_next, near_crossing, volume_beside, volume_normal, volume_corner_light, PixelRays, VolumeGrid, VolumeHit}
+#ifdef VOLUME_FACES
+#import rusty::volume::{box_across, point_across, rays_across, sample_place, Across}
+#ifdef BLENDED_CELLS
+#import rusty::volume::{DEPTH_HAIR, DEPTH_HAIR_SHARE, kept_hit, is_kept_of, kept_through, kept_clear}
+#else
+#import rusty::volume::{kept_face, kept_hit, kept_time, CELLS_BEFORE, is_kept_of, is_one_surface}
+#endif
+#endif
 #import rusty::volume_material::volume_surface
 #ifdef MASK
-#import rusty::volume_material::{volume_see, face_seen, PixelRays, SEES_SHOWN, FACE_STOPS, FACE_BLENDED}
+#import rusty::volume_material::{volume_see, face_seen, SEES_SHOWN, FACE_STOPS, FACE_BLENDED}
 #endif
 #import rusty::lighting::{weathered, standard_radiance}
 #ifdef GUIDES
@@ -52,6 +66,10 @@ struct AmbientOcclusion {
 @group(2) @binding(0) var ambient_occlusion_map: texture_2d<f32>;
 @group(2) @binding(1) var ambient_occlusion_sampler: sampler;
 @group(2) @binding(2) var<uniform> ambient_occlusion: AmbientOcclusion;
+#endif
+#ifdef VOLUME_FACES
+// The view's kept faces, by target pixel (`rusty::volume` `kept_face`).
+@group(2) @binding(6) var volume_faces: texture_2d<u32>;
 #endif
 
 struct VsOut {
@@ -188,6 +206,13 @@ fn reference_surface(shown: Shown, depth: f32) -> ReferenceOut {
 }
 #endif
 
+#ifdef VOLUME_FACES
+fn kept_at(pixel: vec2<i32>) -> vec2<u32> {
+    return textureLoad(volume_faces, pixel, 0).xy;
+}
+
+#endif
+
 #ifndef BLENDED_CELLS
 struct VolumeOut {
     @location(0) color: vec4<f32>,
@@ -201,7 +226,38 @@ struct VolumeOut {
     @location(4) normal_roughness: vec4<f32>,
 #endif
     @builtin(frag_depth) depth: f32,
+#ifdef VOLUME_FACES
+    @builtin(sample_mask) covers: u32,
+#endif
 };
+
+#ifdef GUIDES
+fn guided(drawn: VolumeOut, shown: Shown) -> VolumeOut {
+    var out = drawn;
+    let surface = shown.surface;
+    out.normal_roughness = vec4<f32>(surface.normal, surface.roughness);
+    if !shown.unlit {
+        let f0 = mix(vec3<f32>(0.04), surface.base.rgb, surface.metalness);
+        let n_dot_v = max(dot(surface.normal, normalize(frame.camera.xyz - surface.world_position)), 1e-4);
+        out.diffuse_albedo = vec4<f32>(surface.base.rgb * (1.0 - surface.metalness), 1.0);
+        out.specular_albedo = vec4<f32>(environment_brdf(f0, surface.roughness, n_dot_v), 1.0);
+    }
+    return out;
+}
+#endif
+
+// The first opaque face that `rays`, a pixel's or a sample's, meet from the
+// time `start` on.
+fn first_face(in: VsOut, grid: VolumeGrid, rays: PixelRays, start: f32) -> VolumeHit {
+    let direction = volume_direction(rays.point, rays.eye);
+    let near = max(near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w, true)), start);
+#ifdef MASK
+    let row = parts[in.part];
+    return volume_see(grid, rays, vec3<f32>(row.normal_x.w, row.normal_y.w, row.normal_z.w), near, true, SEES_SHOWN);
+#else
+    return volume_trace(grid, rays.point, direction, near, true);
+#endif
+}
 
 // What a fragment of the box shows.
 struct Drawn {
@@ -214,19 +270,10 @@ struct Drawn {
 };
 
 fn drawn_surface(in: VsOut) -> Drawn {
-    let right = in.point + dpdx(in.point);
-    let below = in.point + dpdy(in.point);
+    let rays = PixelRays(in.point, in.point + dpdx(in.point), in.point + dpdy(in.point), in.eye);
+    let grid = volume_grid(parts[in.part].palette);
+    let hit = first_face(in, grid, rays, -NEVER);
     var out: Drawn;
-    let row = parts[in.part];
-    let grid = volume_grid(row.palette);
-    let direction = volume_direction(in.point, in.eye);
-    let start = near_crossing(in.point, direction, near_plane(in.clip_z, in.clip_w, true));
-#ifdef MASK
-    let hit = volume_see(grid, PixelRays(in.point, right, below, in.eye),
-        vec3<f32>(row.normal_x.w, row.normal_y.w, row.normal_z.w), start, true, SEES_SHOWN);
-#else
-    let hit = volume_trace(grid, in.point, direction, start, true);
-#endif
     out.place = vec4<f32>(hit.point, 1.0);
     out.depth = depth_of(in, out.place);
     if !hit.found || out.depth < DEPTH_FAR {
@@ -234,10 +281,146 @@ fn drawn_surface(in: VsOut) -> Drawn {
     }
     out.found = true;
     out.depth = min(out.depth, DEPTH_NEAR);
-    out.shown = shown_surface(in, grid, hit, right, below);
+    out.shown = shown_surface(in, grid, hit, rays.right, rays.below);
     return out;
 }
 
+#ifdef VOLUME_FACES
+struct FaceOut {
+    @location(0) face: vec2<u32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+// Keeps the face the pixel's own ray meets, and whether it went through a
+// blended one.
+@fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(less_equal)
+#endif
+fn fs_faces(in: VsOut) -> FaceOut {
+    let rays = PixelRays(in.point, in.point + dpdx(in.point), in.point + dpdy(in.point), in.eye);
+    var hit = first_face(in, volume_grid(parts[in.part].palette), rays, -NEVER);
+    var depth = depth_of(in, vec4<f32>(hit.point, 1.0));
+    if !hit.found || depth < DEPTH_FAR {
+        // Behind every opaque face there is.
+        depth = DEPTH_FAR;
+        hit.found = false;
+    }
+    if !hit.found && !hit.through {
+        discard;
+    }
+    return FaceOut(kept_face(in.part, hit), min(depth, DEPTH_NEAR));
+}
+
+// When the ray `at` so many pixels from the pixel's middle meets the face kept
+// there, if that is of this volume.
+fn kept_start(in: VsOut, box: Across, face: vec2<u32>, at: vec2<f32>) -> f32 {
+    let point = point_across(box, at);
+    return select(NEVER, kept_time(face, point, volume_direction(point, in.eye)), is_kept_of(face, in.part));
+}
+
+@fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(less_equal)
+#endif
+fn fs_world_opaque(in: VsOut) -> VolumeOut {
+    let box = box_across(in.point, in.clip_w);
+    let pixel = vec2<i32>(in.clip.xy);
+    let own = kept_at(pixel);
+    let is_own = is_kept_of(own, in.part);
+    // What a pixel of one sample sees is known.
+    let samples = frame.counts.z;
+    var right = own;
+    var left = own;
+    var below = own;
+    var above = own;
+    if samples > 1u {
+        right = kept_at(pixel + vec2<i32>(1, 0));
+        left = kept_at(pixel - vec2<i32>(1, 0));
+        below = kept_at(pixel + vec2<i32>(0, 1));
+        above = kept_at(pixel - vec2<i32>(0, 1));
+    }
+    var out: VolumeOut;
+    if !is_own && !is_kept_of(right, in.part) && !is_kept_of(left, in.part) && !is_kept_of(below, in.part)
+        && !is_kept_of(above, in.part) {
+        discard;
+        return out;
+    }
+    let grid = volume_grid(parts[in.part].palette);
+
+    // The faces the samples see, and which samples see one.
+    var words = vec4<u32>(own.x);
+    var cells = vec4<u32>(own.y);
+    out.covers = (1u << samples) - 1u;
+    if !(is_one_surface(own, right) && is_one_surface(own, left) && is_one_surface(own, below)
+        && is_one_surface(own, above)) {
+        out.covers = 0u;
+        // What a sample sees is hardly in front of all that is seen beside
+        // it: its ray starts there.
+        var start = min(kept_start(in, box, own, vec2<f32>(0.0)), kept_start(in, box, right, vec2<f32>(1.0, 0.0)));
+        start = min(start, kept_start(in, box, left, vec2<f32>(-1.0, 0.0)));
+        start = min(start, kept_start(in, box, below, vec2<f32>(0.0, 1.0)));
+        start = min(start, kept_start(in, box, above, vec2<f32>(0.0, -1.0)));
+        start -= CELLS_BEFORE / length(volume_direction(in.point, in.eye));
+        for (var index = 0u; index < samples; index++) {
+            let hit = first_face(in, grid, rays_across(box, sample_place(index, samples), in.eye), start);
+            if hit.found && depth_of(in, vec4<f32>(hit.point, 1.0)) >= DEPTH_FAR {
+                let face = kept_face(in.part, hit);
+                words[index] = face.x;
+                cells[index] = face.y;
+                out.covers |= 1u << index;
+            }
+        }
+    }
+    if out.covers == 0u {
+        discard;
+        return out;
+    }
+
+    // The pixel's depth is where its own ray ends, or the nearest of its
+    // samples' if that misses.
+    var place = vec4<f32>(0.0);
+    out.depth = DEPTH_FAR;
+    if is_own {
+        place = vec4<f32>(kept_hit(grid, own, in.point, volume_direction(in.point, in.eye)).point, 1.0);
+        out.depth = depth_of(in, place);
+    }
+    // Each surface is lit once, for all the samples that see it.
+    var color = vec3<f32>(0.0);
+    var remain = out.covers;
+    loop {
+        if remain == 0u {
+            break;
+        }
+        let first = countTrailingZeros(remain);
+        let face = vec2<u32>(words[first], cells[first]);
+        var seen = 0u;
+        for (var index = first; index < samples; index++) {
+            seen |= u32(is_one_surface(face, vec2<u32>(words[index], cells[index]))) << index;
+        }
+        seen &= remain;
+        remain &= ~seen;
+        let at = select(sample_place(first, samples), vec2<f32>(0.0), is_own && is_one_surface(face, own));
+        let rays = rays_across(box, at, in.eye);
+        let hit = kept_hit(grid, face, rays.point, volume_direction(rays.point, rays.eye));
+        if !is_own && depth_behind(out.depth, depth_of(in, vec4<f32>(hit.point, 1.0))) {
+            place = vec4<f32>(hit.point, 1.0);
+            out.depth = depth_of(in, place);
+        }
+        let shown = shown_surface(in, grid, hit, rays.right, rays.below);
+        color += shaded(shown) * f32(countOneBits(seen));
+#ifdef GUIDES
+        out = guided(out, shown);
+#endif
+    }
+    out.depth = clamp(out.depth, 0.0, 1.0);
+    out.color = vec4<f32>(color / f32(countOneBits(out.covers)), 1.0);
+#ifdef MOTION
+    out.motion = surface_motion_output(in.clip, previous_of(in, place));
+#endif
+    return out;
+}
+#else
 @fragment
 #ifdef EARLY_DEPTH
 @early_depth_test(less_equal)
@@ -255,17 +438,11 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
     out.motion = surface_motion_output(in.clip, previous_of(in, drawn.place));
 #endif
 #ifdef GUIDES
-    let surface = drawn.shown.surface;
-    out.normal_roughness = vec4<f32>(surface.normal, surface.roughness);
-    if !drawn.shown.unlit {
-        let f0 = mix(vec3<f32>(0.04), surface.base.rgb, surface.metalness);
-        let n_dot_v = max(dot(surface.normal, normalize(frame.camera.xyz - surface.world_position)), 1e-4);
-        out.diffuse_albedo = vec4<f32>(surface.base.rgb * (1.0 - surface.metalness), 1.0);
-        out.specular_albedo = vec4<f32>(environment_brdf(f0, surface.roughness, n_dot_v), 1.0);
-    }
+    out = guided(out, drawn.shown);
 #endif
     return out;
 }
+#endif
 
 #ifdef REFERENCE
 @fragment
@@ -296,68 +473,123 @@ struct BlendedOut {
 #endif
 };
 
+#ifdef VOLUME_FACES
 // The share of the light behind them that the faces drawn so far may leave
 // before what is behind them no longer shows.
 const NOTHING_THROUGH: f32 = 0.002;
 
-@fragment
-fn fs_world(in: VsOut) -> BlendedOut {
-    let right = in.point + dpdx(in.point);
-    let below = in.point + dpdy(in.point);
+// The blended faces a ray meets: their light, each one's by what of it
+// reaches the eye, and how much they cover together.
+struct Blended {
+    light: vec3<f32>,
+    covers: f32,
+    // Where the nearest is, in cells.
+    nearest: vec4<f32>,
+};
+
+// Those `rays` meet in front of `behind`.
+fn blended_faces(in: VsOut, rays: PixelRays, behind: f32) -> Blended {
     let row = parts[in.part];
     let grid = volume_grid(row.palette);
     let origin = vec3<f32>(row.normal_x.w, row.normal_y.w, row.normal_z.w);
-    let direction = volume_direction(in.point, in.eye);
-    let behind = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
-    let start = near_crossing(in.point, direction, near_plane(in.clip_z, in.clip_w, true));
-    var sight = volume_sight(grid, in.point, direction, start, true);
-    var out: BlendedOut;
+    let direction = volume_direction(rays.point, rays.eye);
+    let start = near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w, true));
+    var sight = volume_sight(grid, rays.point, direction, start, true);
+    var out: Blended;
     // Nearest first, each through those before it: what blending them the
     // other way about, one by one, comes to.
-    var color = vec3<f32>(0.0);
     var through = 1.0;
-    var nearest = vec4<f32>(0.0);
     loop {
-        let hit = volume_next(grid, in.point, direction, &sight);
+        let hit = volume_next(grid, rays.point, direction, &sight);
         let place = vec4<f32>(hit.point, 1.0);
         if !hit.found || depth_behind(depth_of(in, place), behind) {
             break;
         }
-        let seen = face_seen(grid, hit, PixelRays(in.point, right, below, in.eye), origin, SEES_SHOWN);
+        let seen = face_seen(grid, hit, rays, origin, SEES_SHOWN);
         if seen == FACE_STOPS {
             break;
         }
         if seen != FACE_BLENDED {
             continue;
         }
-        let shown = shown_surface(in, grid, hit, right, below);
+        let shown = shown_surface(in, grid, hit, rays.right, rays.below);
         let alpha = saturate(shown.surface.base.a);
-        nearest = select(nearest, place, through == 1.0);
-        var face = shaded(shown);
+        out.nearest = select(out.nearest, place, through == 1.0);
+        var light = shaded(shown);
 #ifdef SUBMERGED
-        face *= submerged_light(shown.surface.world_position - frame.camera.xyz);
+        light *= submerged_light(shown.surface.world_position - frame.camera.xyz);
 #endif
-        color += face * (through * alpha);
+        out.light += light * (through * alpha);
         through *= 1.0 - alpha;
         if through < NOTHING_THROUGH {
             break;
         }
     }
-    let covers = 1.0 - through;
+    out.covers = 1.0 - through;
+    return out;
+}
+
+@fragment
+fn fs_world(in: VsOut) -> BlendedOut {
+    let box = box_across(in.point, in.clip_w);
+    let pixel = vec2<i32>(in.clip.xy);
+    let own = kept_at(pixel);
+    // The part that kept what the volume's rays met.
+    let kept_by = u32(parts[in.part].instance.x);
+    var out: BlendedOut;
+    // The edge of what is blended: every sample has a ray.
+    var samples = 1u;
+    if frame.counts.z > 1u {
+        let right = kept_at(pixel + vec2<i32>(1, 0));
+        let left = kept_at(pixel - vec2<i32>(1, 0));
+        let below = kept_at(pixel + vec2<i32>(0, 1));
+        let above = kept_at(pixel - vec2<i32>(0, 1));
+        let starts = kept_through(right, kept_by) || kept_through(left, kept_by)
+            || kept_through(below, kept_by) || kept_through(above, kept_by);
+        let ends = kept_clear(right, kept_by) || kept_clear(left, kept_by)
+            || kept_clear(below, kept_by) || kept_clear(above, kept_by);
+        if (starts && kept_clear(own, kept_by)) || (ends && kept_through(own, kept_by)) {
+            samples = frame.counts.z;
+        }
+    }
+    if samples == 1u && kept_clear(own, kept_by) {
+        discard;
+        return out;
+    }
+    var behind = textureLoad(scene_depth, pixel, 0);
+    if samples > 1u && is_kept_of(own, kept_by) {
+        // The volume's own cells end each sample's ray where they do; the
+        // pixel's one depth may be of a cell the others see past.
+        let hit = kept_hit(volume_grid(parts[in.part].palette), own, in.point, volume_direction(in.point, in.eye));
+        let ends = depth_of(in, vec4<f32>(hit.point, 1.0));
+        let hair = select(DEPTH_HAIR, ends * DEPTH_HAIR_SHARE, in.eye.w > 0.0);
+        behind = select(behind, DEPTH_FAR, !depth_behind(ends + hair, behind));
+    }
+    var light = vec3<f32>(0.0);
+    var covers = 0.0;
+    var nearest = vec4<f32>(0.0);
+    for (var index = 0u; index < samples; index++) {
+        let at = select(sample_place(index, samples), vec2<f32>(0.0), samples == 1u);
+        let faces = blended_faces(in, rays_across(box, at, in.eye), behind);
+        nearest = select(nearest, faces.nearest, covers == 0.0);
+        light += faces.light;
+        covers += faces.covers;
+    }
     if covers <= 0.0 {
         discard;
         return out;
     }
-    out.color = vec4<f32>(color / covers, covers);
+    out.color = vec4<f32>(light / covers, covers / f32(samples));
 #ifdef MOTION
     // The nearest one's, by how much they all cover.
-    out.motion = motion_output(in.clip, previous_of(in, nearest), covers);
+    out.motion = motion_output(in.clip, previous_of(in, nearest), out.color.a);
 #endif
 #ifdef SUBMERGED
-    out.surface = submerged_surface(min(depth_of(in, nearest), DEPTH_NEAR), covers);
+    out.surface = submerged_surface(min(depth_of(in, nearest), DEPTH_NEAR), out.color.a);
 #endif
     return out;
 }
+#endif
 
 #ifdef REFERENCE
 // One of the blended faces a sample, each by its share of what the eye sees

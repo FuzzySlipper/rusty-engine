@@ -681,11 +681,54 @@ fn cells_seen_through_look_as_they_do_on_a_mesh() {
             keep(&format!("glass-{samples}-{index}"), &volume);
             keep(&format!("glass-cubes-{samples}-{index}"), mesh);
             let differing = differing_fraction(mesh, &volume);
-            println!("{samples} samples, {index}: {differing}");
+            // A mesh's holes have stepped edges on any target.
             assert!(
                 differing < if samples == 1 { 3.0 } else { 30.0 } * EDGES,
                 "view {index} differs in {differing}"
             );
+        }
+    }
+}
+
+/// On a multisampled target the outlines of a volume's cells and of its glass
+/// are as smooth as those of the cells' mesh.
+#[test]
+fn a_volumes_edges_are_as_smooth_as_its_meshs() {
+    /// How far apart, in a channel, an edge stepped in one picture and smooth
+    /// in the other leaves its pixels.
+    const STEPPED: u8 = 32;
+    /// The share of such pixels allowed: with one ray a pixel most views have
+    /// 0.01 to 0.02 of them.
+    const SMOOTH: f64 = 0.0025;
+    let mut cells = greenhouse();
+    for (slot, _) in cells.cells.iter_mut().flatten() {
+        if [GRATE, MESHWORK].contains(slot) {
+            *slot = GLASS;
+        }
+    }
+    // A software adapter has no targets of two.
+    let software = staged(false).gpu.is_software();
+    for samples in if software { vec![4] } else { vec![2, 4] } {
+        let body = cells.body().with_pose(tilted());
+        let views = views();
+        let stage = || {
+            let mut harness = staged(false);
+            harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+            glazed(&mut harness, true);
+            harness
+        };
+        let meshes = cubes_on(stage(), &body, &views);
+        let mut shown = Shown::on(stage(), body);
+        for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
+            let (_, volume) = shown.harness.render(view);
+            keep(&format!("edges-{samples}-{index}"), &volume);
+            keep(&format!("edges-cubes-{samples}-{index}"), mesh);
+            let stepped = (volume.as_chunks::<4>().0.iter())
+                .zip(mesh.as_chunks::<4>().0)
+                .filter(|(a, b)| (0..3).any(|channel| a[channel].abs_diff(b[channel]) > STEPPED))
+                .count() as f64
+                / f64::from(WIDTH * HEIGHT);
+            assert!(stepped < SMOOTH, "view {index} differs in {stepped}");
         }
     }
 }
@@ -1321,6 +1364,64 @@ fn a_volume_casts_right_by_a_lamp_as_the_faces_of_its_cells_do() {
         cell[0] * 2 > grate[0] * 3,
         "{cell:?} under a cell, {grate:?} under a grate"
     );
+}
+
+/// A slit narrower than a pixel, which a sample of it sees through and its
+/// middle does not, shows what is behind it: the volume hides nothing there.
+#[test]
+fn a_volume_does_not_hide_what_a_sample_sees_past_it() {
+    const PANEL: &str = "static-mesh/volume-panel";
+    const PANELS: u32 = 9;
+    /// Cells from one slit to the next.
+    const APART: u32 = 11;
+    let slitted = Cells::new([PANELS * APART + 1, 40, 1], |[x, _, _]| {
+        (x % APART != APART / 2).then_some((PLAIN, 0))
+    });
+    // From here a cell is a third of a pixel wide.
+    let view = camera([6.2, 2.5, 60.0], 0.0, 0.0);
+    let frames = [false, true].map(|occlusion| {
+        let mut harness = Harness::new(options(RendererSettingsDescriptor {
+            occlusion_culling: occlusion,
+            ..RendererSettingsDescriptor::DEFAULT
+        }));
+        harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 4);
+        stage(&mut harness);
+        let mut glowing = material("material/panel", [1.0, 0.1, 0.1, 1.0], None);
+        glowing.unlit = true;
+        let mut ops = vec![
+            RenderDiff::DefineMaterial { material: glowing },
+            static_mesh(
+                PANEL,
+                box_mesh([-0.3, -1.5, -0.1], [0.3, 1.5, 0.1], |_| 0),
+                "material/panel",
+            ),
+        ];
+        ops.extend((0..PANELS).map(|index| {
+            let slit = f64::from(index * APART + APART / 2) + 0.5;
+            let at = [(slit * CELL) as f32, 2.5, -1.0];
+            instance(
+                900 + u64::from(index),
+                None,
+                PANEL,
+                transform(at, 0.0, [1.0; 3]),
+            )
+        }));
+        harness.apply(ops);
+        let mut shown = Shown::on(harness, slitted.body());
+        for _ in 0..3 {
+            shown.harness.render(&view);
+        }
+        let frame = shown.harness.render(&view).1;
+        keep(&format!("slits-{occlusion}"), &frame);
+        frame
+    });
+    let red = |frame: &[u8]| {
+        (frame.as_chunks::<4>().0.iter())
+            .filter(|pixel| pixel[0] > pixel[1] + 20)
+            .count()
+    };
+    assert!(red(&frames[0]) > 0, "no sample sees through a slit");
+    assert_eq!(differing_fraction(&frames[0], &frames[1]), 0.0);
 }
 
 /// Pixels a frame shows something but the background in.

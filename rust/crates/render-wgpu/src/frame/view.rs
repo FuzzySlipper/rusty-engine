@@ -8,6 +8,7 @@ use super::*;
 use crate::ambient_occlusion::ViewOcclusion;
 use crate::effects::SeaOver;
 use crate::finish::HdrViews;
+use crate::pipelines::reads_faces;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::volumetric_fog::{FogLookup, FogView};
 
@@ -45,6 +46,9 @@ struct ViewPlan<'a> {
     /// The CPU list's opaque batches, for the passes that draw the view's
     /// opaque depth: the occlusion's pre-pass and the ray mask's.
     prepass: Vec<batch::Batch>,
+    /// The view keeps the faces of its voxel volumes before it lights them
+    /// (`volume_faces.rs`).
+    volume_faces: bool,
     occlusion: Option<ViewOcclusion>,
     rays: ViewRays,
     /// The background draws in the view's own encoder.
@@ -280,6 +284,7 @@ impl Renderer {
             .finish
             .target(&self.gpu, width, height, samples, resolved);
         let clustered = self.encode_light_clusters(&mut encoder, view, &plan);
+        self.encode_volume_faces(&mut encoder, view, &plan);
         // Grid rigs draw smooth into their scratch regions, lit as the
         // world pass lights them, before it cuts them into blocks.
         self.effects.encode_grid(
@@ -383,7 +388,7 @@ impl Renderer {
                 |pass, features| pipelines.get(pass, features),
                 |pass, features| {
                     if plan.water {
-                        let group = if features.reads_scene_depth() {
+                        let group = if features.contains(Features::WATER) {
                             self.water.bind_group()
                         } else {
                             occlusion_off
@@ -615,6 +620,13 @@ impl Renderer {
         } else {
             Vec::new()
         };
+        let cache = self.view_cache(view.layer);
+        let volume_faces = (cache.list.batches.iter())
+            .chain((cache.candidates.iter()).flat_map(|candidates| &candidates.list.batches))
+            .any(|draw| reads_faces(hdr_format, self.features_of(draw)));
+        if volume_faces {
+            self.volume_faces.prepare(&self.gpu, size);
+        }
         if world && !reference {
             // Ghost plates snap per view; a view is known by its viewport.
             let area = view.viewport;
@@ -709,6 +721,7 @@ impl Renderer {
             selected,
             occluding,
             prepass,
+            volume_faces,
             occlusion,
             rays,
             background: world && !backdrop && view.reconstruct.is_none(),
@@ -1011,6 +1024,10 @@ impl Renderer {
             .collect()
     }
 
+    fn features_of(&self, draw: &batch::Batch) -> Features {
+        self.tables.parts.state[draw.part as usize].class.features
+    }
+
     /// The uniforms the view's stages share.
     fn write_view(&mut self, view: &ViewPass<'_>, plan: &ViewPlan<'_>) {
         let mut bytes = self.frame_uniform(
@@ -1092,6 +1109,7 @@ impl Renderer {
                     true,
                     |_| true,
                     |pass, features| self.layouts.prepass.sampled(pass, features, samples),
+                    |_, _| {},
                 );
             });
             self.occlusion
@@ -1227,6 +1245,7 @@ impl Renderer {
                 false,
                 |_| true,
                 pipeline,
+                |_, _| {},
             );
         }
         self.draw_depth(pass, &plan.prepass, pipeline);
@@ -1522,6 +1541,36 @@ impl Renderer {
         pass
     }
 
+    /// What the view sees of its voxel volumes, for its world pass to light
+    /// (`volume_faces.rs`).
+    fn encode_volume_faces(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        if !plan.volume_faces {
+            return;
+        }
+        self.volume_faces.encode(encoder, view.viewport, |pass| {
+            self.bind_parts(pass, plan, self.ambient_occlusion.apply_bind_group(None));
+            let pipelines = &self.pipelines[plan.pipelines].faces;
+            let pipeline = |pass, features| &pipelines[&(features, pass)];
+            let kept = |features: Features| reads_faces(plan.hdr_format, features);
+            if plan.culled {
+                let candidates = self.view_candidates(view.layer);
+                let bind = |_: &mut wgpu::RenderPass<'_>, _| {};
+                self.draw_batches_indirect(
+                    pass, view.layer, candidates, false, false, kept, pipeline, bind,
+                );
+            }
+            let mut volumes = self.opaque_batches(view.layer);
+            volumes.retain(|draw| kept(self.features_of(draw)));
+            self.draw_batches(pass, &volumes, pipeline);
+        });
+        self.volume_faces.resolve(encoder);
+    }
+
     /// The opaque parts but the reflecting ones, the selected copies, the
     /// ghost plates, the sky's motion and the solid sprites. Leaves the
     /// occlusion off.
@@ -1532,13 +1581,23 @@ impl Renderer {
         plan: &ViewPlan<'_>,
     ) -> PartsDrawn {
         let occlusion = &self.ambient_occlusion;
-        self.bind_parts(
-            pass,
-            plan,
-            occlusion.apply_bind_group(plan.occlusion.as_ref()),
-        );
+        let scene = occlusion.apply_bind_group(plan.occlusion.as_ref());
+        self.bind_parts(pass, plan, scene);
         let pipelines = &self.pipelines[plan.pipelines];
         let pipeline = |pass, features| pipelines.get(pass, features);
+        let faces = plan.volume_faces.then(|| {
+            self.volume_faces.bind_group(
+                &self.gpu,
+                &self.layouts.volume_faces,
+                occlusion.apply_entries(plan.occlusion.as_ref()),
+            )
+        });
+        let bind = |pass: &mut wgpu::RenderPass<'_>, features: Features| {
+            if let Some(faces) = &faces {
+                let reads = reads_faces(plan.hdr_format, features);
+                pass.set_bind_group(2, if reads { faces } else { scene }, &[]);
+            }
+        };
         let mut drawn = PartsDrawn::default();
         if plan.culled {
             (drawn.encoded, drawn.multi_draws) = self.draw_batches_indirect(
@@ -1549,6 +1608,7 @@ impl Renderer {
                 false,
                 |features| plan.reflecting.is_none() || !reflects(plan.hdr_format, features),
                 pipeline,
+                bind,
             );
         }
         // With GPU culling, the scatter runs the CPU lists beside the
@@ -1557,7 +1617,11 @@ impl Renderer {
             Some((others, _)) => others,
             None => &self.view_cache(view.layer).list.batches[..plan.blend_start],
         };
-        drawn.encoded += self.draw_batches(pass, opaque, pipeline);
+        drawn.encoded +=
+            self.draw_batches_bound(pass, opaque, pipeline, bind, &mut Bound::default());
+        if faces.is_some() {
+            pass.set_bind_group(2, scene, &[]);
+        }
         if plan.selected {
             // Leaves lie many deep: the nearest is found before any is lit
             // (`pipelines::depth_first`).
@@ -1644,6 +1708,7 @@ impl Renderer {
                 false,
                 |features| reflects(plan.hdr_format, features),
                 pipeline,
+                |_, _| {},
             );
         }
         drawn.encoded += self.draw_batches(&mut pass, reflecting, pipeline);
@@ -1769,6 +1834,39 @@ impl Renderer {
             .drew_instances(plan.blended.runs.iter().map(Vec::len).sum::<usize>() as u32);
     }
 
+    /// Group 2 of the view's blended volume faces, once the opaque scene's
+    /// depth is copied.
+    fn blended_cells(&self, plan: &ViewPlan<'_>) -> Option<wgpu::BindGroup> {
+        (plan.water && plan.volume_faces).then(|| {
+            self.volume_faces.blended_bind_group(
+                &self.gpu,
+                &self.layouts.blended_cells,
+                self.water.depth(),
+            )
+        })
+    }
+
+    /// Bind in group 2 what a blended draw of `features` reads of the opaque
+    /// scene: a volume's faces `cells`, water its copies, and the others the
+    /// occlusion off, which stands unless one of those draws.
+    fn bind_scene_of(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        plan: &ViewPlan<'_>,
+        cells: Option<&wgpu::BindGroup>,
+        features: Features,
+    ) {
+        if !plan.water {
+            return;
+        }
+        let scene = match cells {
+            Some(cells) if features.contains(Features::BLENDED_CELLS) => cells,
+            _ if features.contains(Features::WATER) => self.water.bind_group(),
+            _ => self.ambient_occlusion.apply_bind_group(None),
+        };
+        pass.set_bind_group(2, scene, &[]);
+    }
+
     /// The blended draws, the particles and the overlay lines, over the
     /// opaque ones.
     fn draw_over(
@@ -1778,9 +1876,7 @@ impl Renderer {
         plan: &ViewPlan<'_>,
     ) -> Encoded {
         let pipelines = &self.pipelines[plan.pipelines];
-        // A water batch and a volume's blended faces take the depth copy in
-        // group 2; the others the occlusion off.
-        let occlusion_off = self.ambient_occlusion.apply_bind_group(None);
+        let cells = self.blended_cells(plan);
         let mut encoded = self.draw_blended(
             pass,
             plan.hdr_format,
@@ -1789,17 +1885,7 @@ impl Renderer {
             &plan.blended.order,
             |pass, features| pipelines.get(pass, features),
             |pass, features| {
-                if plan.water {
-                    pass.set_bind_group(
-                        2,
-                        if features.reads_scene_depth() {
-                            self.water.bind_group()
-                        } else {
-                            occlusion_off
-                        },
-                        &[],
-                    );
-                }
+                self.bind_scene_of(pass, plan, cells.as_ref(), features);
             },
         );
         self.effects.draw_particles(
@@ -1947,6 +2033,7 @@ impl Renderer {
             self.ambient_occlusion.apply_bind_group(None),
         );
         let pipelines = &self.pipelines[submerged.pipelines];
+        let cells = self.blended_cells(plan);
         self.draw_blended(
             &mut pass,
             submerged.format,
@@ -1955,13 +2042,7 @@ impl Renderer {
             &submerged.order,
             |pass, features| pipelines.get(pass, features),
             |pass, features| {
-                if plan.water {
-                    let scene = match features.reads_scene_depth() {
-                        true => self.water.bind_group(),
-                        false => self.ambient_occlusion.apply_bind_group(None),
-                    };
-                    pass.set_bind_group(2, scene, &[]);
-                }
+                self.bind_scene_of(pass, plan, cells.as_ref(), features);
             },
         );
         self.effects.draw_particles(
@@ -2237,6 +2318,9 @@ impl Renderer {
         }
         if plan.occlusion.is_some() {
             self.ambient_occlusion.submitted();
+        }
+        if plan.volume_faces {
+            self.volume_faces.submitted();
         }
         if encoded.shadow_layers > 0 {
             let timer = match view.layer {

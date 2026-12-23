@@ -1838,6 +1838,11 @@ impl Renderer {
             if let Some((_, _, measure)) = &scattered {
                 row.instance = *measure;
             }
+            if let (true, Some(&opaque)) =
+                (class.features.contains(Features::BLENDED_CELLS), ids.last())
+            {
+                row.instance[0] = opaque as f32;
+            }
             let id = self
                 .tables
                 .parts

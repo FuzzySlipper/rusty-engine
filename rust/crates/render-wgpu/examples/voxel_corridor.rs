@@ -9,7 +9,7 @@
 //!     [--draw chunks|volumes|meshes|automatic|volumes+meshes|meshes+volumes]
 //!     [--budget MICROSECONDS] [--time STILL] [--wait yes] [--region CELLS]
 //!     [--shadows raster|traced] [--shadowed N]
-//!     [--antialiasing off|temporal|dlss] [--render-scale S]
+//!     [--antialiasing off|2x|4x|temporal|dlss] [--render-scale S]
 //!     [--glass NAME,...|all] [--grates NAME,...|all] [--occlusion yes]
 //!     [--gpu-culling yes]
 //! ```
@@ -167,6 +167,8 @@ fn arguments() -> Arguments {
             "--antialiasing" => {
                 parsed.antialiasing = match value.as_str() {
                     "off" => Antialiasing::Off,
+                    "2x" => Antialiasing::Msaa2,
+                    "4x" => Antialiasing::Msaa4,
                     "temporal" => Antialiasing::Temporal,
                     "dlss" => Antialiasing::Dlss,
                     _ => panic!("no antialiasing {value}"),
@@ -215,7 +217,8 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
             ..RendererOptions::default()
         },
     );
-    harness.target = OffscreenTarget::new(&harness.gpu, a.size.0, a.size.1, 1);
+    let samples = a.antialiasing.samples();
+    harness.target = OffscreenTarget::new(&harness.gpu, a.size.0, a.size.1, samples);
     let mut lights = lights.to_vec();
     for light in (lights.iter_mut().filter(|light| light.shadow)).skip(a.shadowed) {
         light.shadow = false;
@@ -634,7 +637,7 @@ fn main() {
     };
 
     if let Some((from, to)) = a.frames {
-        let skips = a.antialiasing == Antialiasing::Off;
+        let skips = !matches!(a.antialiasing, Antialiasing::Temporal | Antialiasing::Dlss);
         for tick in from..to {
             let saved = (tick - from).is_multiple_of(a.every);
             if !saved && skips {

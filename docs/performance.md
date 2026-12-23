@@ -111,6 +111,10 @@ compute limits are beside the passes. The passes are:
   palette;
 - the occluder depth pass, `occlusion-depth`
   ([occlusion culling](#occlusion-culling));
+- `volume-faces`, which finds the face each pixel sees of the
+  [voxel volumes](voxel-bodies.md#on-the-screen) for the world pass to light:
+  of every volume under MSAA, and otherwise of those with cells that can be
+  seen through;
 - the frame's shadow-layer passes together (`shadows`, and `backdrop-shadows`
   for [the backdrop](skies.md#the-backdrop)'s cascades);
 - a shown sea's `ocean-waves`, `ocean-submerged`, `ocean-surface` and
@@ -272,8 +276,8 @@ steps before its world pass:
    never does, since the world pass may share its samples out differently,
    nor does one with a product shader, whose shade stage may discard.
    Lines, wireframes and scattered copies never occlude. A
-   [voxel volume](voxel-bodies.md#on-the-screen) does, holes and all, and
-   its rays are walked once more for it.
+   [voxel volume](voxel-bodies.md#on-the-screen) does, but for its cells
+   with holes under MSAA, and its rays are walked once more for it.
 2. That depth, each pixel's farthest sample, is reduced to a farthest-depth
    pyramid. Sampling as the world pass does, it keeps every opening a
    world-pass sample sees through, however narrow.

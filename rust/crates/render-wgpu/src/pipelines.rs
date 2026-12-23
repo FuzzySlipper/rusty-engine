@@ -172,6 +172,12 @@ pub(crate) struct Layouts {
     /// (`SCREEN_REFLECTION`, `water.rs`): the view's occlusion and the
     /// opaque scene's copies; none on a device that cannot bind them.
     pub reflect: Option<wgpu::BindGroupLayout>,
+    /// Group 2 of the pipelines of voxel volumes whose faces the view keeps
+    /// (`VOLUME_FACES`, `volume_faces.rs`).
+    pub volume_faces: wgpu::BindGroupLayout,
+    /// Group 2 of a volume's blended faces: the opaque scene's depth and the
+    /// kept faces.
+    pub blended_cells: wgpu::BindGroupLayout,
     sky_pipeline: wgpu::PipelineLayout,
     /// The volumetric clouds' reduced march (`cloud_march.rs`): its group 2
     /// holds the view's history, and its pipeline draws into the reduced
@@ -269,6 +275,9 @@ pub(crate) struct Pipelines {
     /// The depth of the variants in `world` that draw it first
     /// (`depth_first`).
     pub(crate) cut_out: HashMap<(Features, Pass), wgpu::RenderPipeline>,
+    /// What keeps the faces of the voxel volumes in `world` that read them
+    /// (`reads_faces`).
+    pub(crate) faces: HashMap<(Features, Pass), wgpu::RenderPipeline>,
     /// The view layers whose passes draw into this target
     /// (`ViewLayer::bit`): it holds every known variant of their parts,
     /// and of no other layer's.
@@ -293,6 +302,15 @@ pub(crate) fn depth_first(target: ColorTarget, features: Features, pass: Pass) -
         && !target.reference
 }
 
+/// Whether a view into `target` keeps the faces it sees of a voxel volume
+/// before it draws `features` of it (`volume_faces.rs`): where a pixel has
+/// several samples, and of a volume that can be seen through.
+pub(crate) fn reads_faces(target: ColorTarget, features: Features) -> bool {
+    features.contains(Features::VOLUME)
+        && (target.samples > 1 || features.contains(Features::MASK))
+        && !target.reference
+}
+
 /// What of a surface a world pipeline draws.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Drawn {
@@ -300,6 +318,21 @@ pub(crate) enum Drawn {
     Light,
     /// The depth of a `depth_first` one, and nothing on any other target.
     Depth,
+    /// The faces of an opaque one that `reads_faces`, on their own target.
+    Faces,
+}
+
+impl Drawn {
+    /// What `features` draws in `pass` on `target`, a pipeline each.
+    pub fn all(target: ColorTarget, features: Features, pass: Pass) -> impl Iterator<Item = Self> {
+        [
+            Some(Self::Light),
+            depth_first(target, features, pass).then_some(Self::Depth),
+            (reads_faces(target, features) && !pass.blends()).then_some(Self::Faces),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 impl Pipelines {
@@ -312,6 +345,15 @@ impl Pipelines {
     /// A pipeline `Layouts::prepare` made before the pass was encoded.
     pub fn get(&self, pass: Pass, features: Features) -> &wgpu::RenderPipeline {
         &self.world[&(features, pass)]
+    }
+
+    /// Where the pipelines that draw `drawn` are held.
+    pub fn held(&mut self, drawn: Drawn) -> &mut HashMap<(Features, Pass), wgpu::RenderPipeline> {
+        match drawn {
+            Drawn::Light => &mut self.world,
+            Drawn::Depth => &mut self.cut_out,
+            Drawn::Faces => &mut self.faces,
+        }
     }
 
     /// The sky's motion through `clouds` (`SkyClouds::index`), once
@@ -706,14 +748,37 @@ impl Layouts {
                 Some(&decals),
             ],
         );
-        let blended_cells = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("render-wgpu blended cells"),
-            bind_group_layouts: &[Some(&frame), Some(&volumes), Some(&water_depth)],
-            immediate_size: 0,
-        });
+        let volume_faces = crate::volume_faces::layout(device);
+        let volume_faces_pipeline =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("render-wgpu volume faces"),
+                bind_group_layouts: &[
+                    Some(&frame),
+                    Some(&volumes),
+                    Some(&volume_faces),
+                    Some(&decals),
+                ],
+                immediate_size: 0,
+            });
+        let volume_faces_ray = with_ray(
+            "render-wgpu volume faces ray",
+            [
+                Some(&frame),
+                Some(&volumes),
+                Some(&volume_faces),
+                Some(&decals),
+            ],
+        );
+        let blended_cells = crate::volume_faces::blended_layout(device);
+        let blended_cells_pipeline =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("render-wgpu blended cells"),
+                bind_group_layouts: &[Some(&frame), Some(&volumes), Some(&blended_cells)],
+                immediate_size: 0,
+            });
         let blended_cells_ray = with_ray(
             "render-wgpu blended cells ray",
-            [Some(&frame), Some(&volumes), Some(&water_depth), None],
+            [Some(&frame), Some(&volumes), Some(&blended_cells), None],
         );
         let water_ray = with_ray(
             "render-wgpu water ray",
@@ -967,13 +1032,17 @@ impl Layouts {
                 shadow: shadow_pipeline,
                 volume,
                 volume_ray,
-                blended_cells,
+                volume_faces: volume_faces_pipeline,
+                volume_faces_ray,
+                blended_cells: blended_cells_pipeline,
                 blended_cells_ray,
                 volume_shadow,
             },
             volumes,
             ray,
             reflect,
+            volume_faces,
+            blended_cells,
             sky_pipeline,
             cloud_march,
             cloud_march_pipeline,
@@ -1176,6 +1245,7 @@ impl Layouts {
             sky_motion: [None, None, None],
             world: HashMap::new(),
             cut_out: HashMap::new(),
+            faces: HashMap::new(),
             layers: 0,
         }
     }
@@ -1374,24 +1444,15 @@ impl Layouts {
         if pipelines.world.contains_key(&(features, pass)) {
             return false;
         }
-        let compiled = compiled(pipelines.target, features, pass);
+        let target = pipelines.target;
+        let compiled = compiled(target, features, pass);
         self.world_shader(device, compiled);
-        let make = |drawn| {
-            self.variant_layouts.world_pipeline(
-                device,
-                pipelines.target,
-                &self.world_shaders[&compiled],
-                features,
-                pass,
-                drawn,
-            )
-        };
-        let pipeline = make(Drawn::Light);
-        if depth_first(pipelines.target, features, pass) {
-            let depth = make(Drawn::Depth);
-            pipelines.cut_out.insert((features, pass), depth);
+        let shader = &self.world_shaders[&compiled];
+        for drawn in Drawn::all(target, features, pass) {
+            let pipeline = (self.variant_layouts)
+                .world_pipeline(device, target, shader, features, pass, drawn);
+            pipelines.held(drawn).insert((features, pass), pipeline);
         }
-        pipelines.world.insert((features, pass), pipeline);
         true
     }
 
@@ -1505,6 +1566,7 @@ pub(crate) fn compiled(target: ColorTarget, features: Features, pass: Pass) -> F
     .with(Features::RAY_TRACE, target.ray_shadows && pass.blends())
     .with(Features::REFERENCE, target.reference)
     .with(Features::SUBMERGED, target.submerged)
+    .with(Features::VOLUME_FACES, reads_faces(target, features))
 }
 
 /// The pipeline layouts world, caster and pre-pass pipelines are made with,
@@ -1528,10 +1590,14 @@ pub(crate) struct VariantLayouts {
     /// Shadow casters and the pre-pass: parts, instances, shadow views.
     shadow: wgpu::PipelineLayout,
     /// The same with a voxel volume's group in place of the material
-    /// (VOLUME): the world's, and water's for its blended faces
-    /// (BLENDED_CELLS), each traced or not, and the casters'.
+    /// (VOLUME): the world's, traced or not, and the casters'.
     volume: wgpu::PipelineLayout,
     volume_ray: Option<wgpu::PipelineLayout>,
+    /// The world's again for one that reads the faces the view kept
+    /// (VOLUME_FACES).
+    volume_faces: wgpu::PipelineLayout,
+    volume_faces_ray: Option<wgpu::PipelineLayout>,
+    /// And for its blended faces (BLENDED_CELLS).
     blended_cells: wgpu::PipelineLayout,
     blended_cells_ray: Option<wgpu::PipelineLayout>,
     volume_shadow: wgpu::PipelineLayout,
@@ -1618,6 +1684,11 @@ impl VariantLayouts {
                 target.write_mask = wgpu::ColorWrites::empty();
             }
         }
+        let mut multisample = target.multisample();
+        if drawn == Drawn::Faces {
+            targets = vec![Some(crate::volume_faces::FACES_FORMAT.into())];
+            multisample.count = 1;
+        }
         let buffers = mesh_buffers(compiled, true);
         make(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu world"),
@@ -1627,11 +1698,18 @@ impl VariantLayouts {
                     compiled.contains(Features::SCREEN_REFLECTION),
                     target.ray_shadows,
                 ) {
-                    (_, _, false) if features.contains(Features::BLENDED_CELLS) => {
-                        &self.blended_cells
-                    }
-                    (_, _, true) if features.contains(Features::BLENDED_CELLS) => {
-                        (self.blended_cells_ray.as_ref()).expect("a ray device's layout")
+                    // Keeping them reads none.
+                    _ if drawn == Drawn::Faces => &self.volume,
+                    (_, _, ray) if compiled.contains(Features::VOLUME_FACES) => {
+                        let (plain, traced) = if compiled.contains(Features::BLENDED_CELLS) {
+                            (&self.blended_cells, &self.blended_cells_ray)
+                        } else {
+                            (&self.volume_faces, &self.volume_faces_ray)
+                        };
+                        match ray {
+                            true => traced.as_ref().expect("a ray device's layout"),
+                            false => plain,
+                        }
                     }
                     (_, _, false) if features.contains(Features::VOLUME) => &self.volume,
                     (_, _, true) if features.contains(Features::VOLUME) => {
@@ -1676,12 +1754,13 @@ impl VariantLayouts {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: target.multisample(),
+            multisample,
             fragment: Some(wgpu::FragmentState {
                 module: shader,
                 // Opaque passes cover their pixel (`finish.rs`).
                 entry_point: Some(match (target.reference, blend) {
                     _ if drawn == Drawn::Depth => "fs_world_cut_out",
+                    _ if drawn == Drawn::Faces => "fs_faces",
                     (false, true) => "fs_world",
                     (false, false) => "fs_world_opaque",
                     (true, true) => "fs_reference_blended",
@@ -1821,11 +1900,13 @@ impl VariantLayouts {
             },
             fragment: features.caster_fragment().then(|| wgpu::FragmentState {
                 module: shader,
-                // A volume writes its own depth, here without a caster's bias.
-                entry_point: Some(if features.contains(Features::VOLUME) {
-                    "fs_depth"
-                } else {
-                    "fs_shadow"
+                // A volume writes its own depth, here without a caster's bias,
+                // and finds which of a pixel's samples have it.
+                entry_point: Some(match (features.contains(Features::VOLUME), samples) {
+                    (false, _) => "fs_shadow",
+                    (true, 1) => "fs_depth",
+                    (true, 2) => "fs_depth_2",
+                    (true, _) => "fs_depth_4",
                 }),
                 compilation_options: Default::default(),
                 targets: &[],
