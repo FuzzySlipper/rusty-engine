@@ -1982,7 +1982,14 @@ impl RebuildSource<'_> {
     ) -> Result<ChunkRebuild, CollisionSceneError> {
         let greedy = self.options.all_greedy();
         let coordinates: Vec<_> = dirty.iter().copied().collect();
-        let built = surface_collision::in_parallel(&coordinates, |coordinate| {
+        // Of a reconstructed session, a chunk's surface and collider take
+        // over a millisecond, many times what starting a thread does.
+        let chunks_per_thread = if greedy {
+            surface_collision::CHUNKS_PER_THREAD
+        } else {
+            1
+        };
+        let build = |coordinate| {
             let part = parts.get(&coordinate).copied();
             let started = Instant::now();
             let mesh = match self.world.get(coordinate) {
@@ -2009,7 +2016,8 @@ impl RebuildSource<'_> {
                 (collider, started.elapsed().as_micros() as u64)
             });
             Ok::<_, CollisionSceneError>((mesh, meshing, collider))
-        });
+        };
+        let built = surface_collision::in_parallel_by(chunks_per_thread, &coordinates, build);
         let mut rebuild = ChunkRebuild {
             meshes: BTreeMap::new(),
             fields: Vec::new(),

@@ -52,6 +52,9 @@ const CLEARED: u32 = 1;
 /// One chunk's share of the batch. The arrays start as untouched zeroed
 /// memory, so a page costs what the batch visits of it.
 struct Page {
+    /// The voxels written or with an edge touched lie in this range of
+    /// storage indices.
+    touched: std::ops::Range<usize>,
     /// Whether the batch wrote each voxel.
     written: Vec<u8>,
     /// Each written voxel's material slot plus one, 0 when empty.
@@ -68,6 +71,7 @@ struct Page {
 impl Page {
     fn new(voxels: usize) -> Self {
         Self {
+            touched: voxels..0,
             written: vec![0; voxels],
             materials: vec![0; voxels],
             densities: vec![0.0; voxels],
@@ -75,6 +79,10 @@ impl Page {
             edges: vec![0; voxels * 3],
             crossings: Vec::new(),
         }
+    }
+
+    fn touch(&mut self, index: usize) {
+        self.touched = self.touched.start.min(index)..self.touched.end.max(index + 1);
     }
 }
 
@@ -195,6 +203,7 @@ impl<'a> Batch<'a> {
         let (chunk, local) = self.locate(address);
         let index = self.index(local);
         let page = self.page_mut(chunk);
+        page.touch(index);
         page.written[index] = 1;
         page.materials[index] = after.material.map_or(0, |slot| u32::from(slot) + 1);
         page.densities[index] = after.density;
@@ -208,8 +217,10 @@ impl<'a> Batch<'a> {
 
     fn set_edge(&mut self, lower: [i64; 3], axis: usize, state: u32) {
         let (chunk, local) = self.locate(lower);
-        let index = self.index(local) * 3 + axis;
-        self.page_mut(chunk).edges[index] = state;
+        let index = self.index(local);
+        let page = self.page_mut(chunk);
+        page.touch(index);
+        page.edges[index * 3 + axis] = state;
     }
 
     /// Note that edit `number`, from 1, set the density at `address`.
@@ -259,7 +270,10 @@ impl<'a> Batch<'a> {
                 let page = &self.pages[*place];
                 let resident = self.world.get(*chunk);
                 let mut voxels = Vec::new();
-                for (index, _) in page.written.iter().enumerate().filter(|(_, at)| **at != 0) {
+                for index in page.touched.clone() {
+                    if page.written[index] == 0 {
+                        continue;
+                    }
                     let local = local_at(index);
                     let before = sample(resident, local);
                     let after = Sample {
@@ -276,8 +290,9 @@ impl<'a> Batch<'a> {
                     }
                 }
                 let mut edges = Vec::new();
-                for (index, state) in page.edges.iter().enumerate() {
-                    if *state == UNTOUCHED {
+                for index in page.touched.start * 3..page.touched.end * 3 {
+                    let state = page.edges[index];
+                    if state == UNTOUCHED {
                         continue;
                     }
                     let (local, axis) = (local_at(index / 3), index % 3);

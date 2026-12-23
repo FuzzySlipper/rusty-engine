@@ -111,6 +111,9 @@ fn reach_of(options: &SurfaceMeshOptions, change: VoxelChange) -> i64 {
     }
 }
 
+/// A changed voxel and how far its change reaches.
+type Seed = ([i64; 3], i64);
+
 /// Which chunks `changes` reach, resident or not, and which of their voxels.
 /// `changes` may name a voxel more than once.
 pub fn reached_chunks(
@@ -119,9 +122,9 @@ pub fn reached_chunks(
     changes: impl IntoIterator<Item = (VoxelCoord, VoxelChange)>,
 ) -> BTreeMap<ChunkCoord, ChunkReach> {
     let size = spec.chunk_dims().to_array().map(i64::from);
-    let mut seeds = BTreeMap::<ChunkCoord, Vec<([i64; 3], i64)>>::new();
+    let mut seeds = BTreeMap::<ChunkCoord, Vec<Seed>>::new();
     // Changes come in runs of one chunk.
-    let mut run: Option<(ChunkCoord, Vec<([i64; 3], i64)>)> = None;
+    let mut run: Option<(ChunkCoord, Vec<Seed>)> = None;
     for (voxel, change) in changes {
         let reach = reach_of(options, change);
         let (owner, local) = spec.voxel_to_chunk_local(voxel);
@@ -165,7 +168,7 @@ pub fn reached_chunks(
         .collect()
 }
 
-fn chunk_reach(origin: [i64; 3], size: [i64; 3], seeds: &[([i64; 3], i64)]) -> ChunkReach {
+fn chunk_reach(origin: [i64; 3], size: [i64; 3], seeds: &[Seed]) -> ChunkReach {
     let furthest = seeds.iter().map(|(_, reach)| *reach).max().unwrap_or(1);
     let mut low = [i64::MAX; 3];
     let mut high = [i64::MIN; 3];

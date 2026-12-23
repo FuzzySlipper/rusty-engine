@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use core_space::{ChunkCoord, LocalVoxelCoord, VoxelCoord};
+use core_space::{ChunkCoord, VoxelCoord};
+use core_voxel::VoxelValue;
 use svc_collision::{ChunkSurfaceCollider, VoxelBox};
 use svc_mesh::{ChunkReach, SurfaceMeshOptions};
 use svc_spatial::VoxelWorld;
@@ -19,9 +20,9 @@ use svc_spatial::VoxelWorld;
 use crate::{build_mesh_chunk, CollisionSceneError, VoxelMeshChunk};
 
 /// Below this many chunks per thread, a rebuild stays on the calling thread.
-/// A chunk's mesh and collider together take a few hundred microseconds, so
-/// two of them outweigh starting a thread.
-const CHUNKS_PER_THREAD: usize = 2;
+/// The mesh and collider of a chunk of cubes together take a few hundred
+/// microseconds, so two of them outweigh starting a thread.
+pub(crate) const CHUNKS_PER_THREAD: usize = 2;
 
 /// Mesh `coordinates` (all resident and non-empty), in parallel when there
 /// are enough of them. Returns the meshes in input order and the summed
@@ -52,23 +53,34 @@ pub(crate) fn in_parallel<T: Send>(
     coordinates: &[ChunkCoord],
     build: impl Fn(ChunkCoord) -> T + Sync,
 ) -> Vec<T> {
+    in_parallel_by(CHUNKS_PER_THREAD, coordinates, build)
+}
+
+/// [`in_parallel`] with a thread for as few as `chunks_per_thread`, the
+/// calling thread one of them.
+pub(crate) fn in_parallel_by<T: Send>(
+    chunks_per_thread: usize,
+    coordinates: &[ChunkCoord],
+    build: impl Fn(ChunkCoord) -> T + Sync,
+) -> Vec<T> {
     let build_slice = |slice: &[ChunkCoord]| slice.iter().map(|c| build(*c)).collect::<Vec<_>>();
     let threads = std::thread::available_parallelism()
         .map_or(1, |threads| threads.get())
-        .min(coordinates.len() / CHUNKS_PER_THREAD);
+        .min(coordinates.len() / chunks_per_thread);
     if threads <= 1 {
         return build_slice(coordinates);
     }
-    let per_thread = coordinates.len().div_ceil(threads);
+    let (first, rest) = coordinates.split_at(coordinates.len().div_ceil(threads));
     std::thread::scope(|scope| {
-        let handles: Vec<_> = coordinates
-            .chunks(per_thread)
+        let handles: Vec<_> = rest
+            .chunks(first.len())
             .map(|slice| scope.spawn(|| build_slice(slice)))
             .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| handle.join().expect("chunk meshing does not panic"))
-            .collect()
+        let mut built = build_slice(first);
+        for handle in handles {
+            built.extend(handle.join().expect("chunk meshing does not panic"));
+        }
+        built
     })
 }
 
@@ -90,11 +102,94 @@ pub(crate) fn collider_cubes(
     };
     let size = grid.chunk_dims().to_array().map(|value| value as usize);
     let origin = grid.chunk_origin_voxel(coordinate);
-    // Materials of the chunk and a one-voxel halo; `None` is empty. Every u16
-    // is a material slot, so none can stand for empty.
     let halo = size.map(|value| value + 2);
-    let mut materials: Vec<Option<u16>> = vec![None; halo[0] * halo[1] * halo[2]];
+    let mut solid = vec![0_u8; halo[0] * halo[1] * halo[2]];
+    // Voxels come in runs of one material.
+    let mut last = VoxelValue::EMPTY;
+    let mut special = false;
+    halo_rows(world, coordinate, |first, row| {
+        for (solid, value) in solid[first..].iter_mut().zip(row) {
+            *solid = u8::from(!value.is_empty());
+            if *value != last {
+                last = *value;
+                special |= value.material().is_some_and(|material| {
+                    options.non_occluding.contains(&material.raw())
+                        || noncollidable.contains(&material.raw())
+                });
+            }
+        }
+    });
+    // Neither kind of material whose neighbours need more than being solid.
+    if !special {
+        erode(&mut solid, halo);
+    }
+    let materials = if special {
+        let mut materials = vec![None; solid.len()];
+        halo_rows(world, coordinate, |first, row| {
+            for (material, value) in materials[first..].iter_mut().zip(row) {
+                *material = value.material().map(|material| material.raw());
+            }
+        });
+        materials
+    } else {
+        Vec::new()
+    };
     let index = |x: usize, y: usize, z: usize| (z * halo[1] + y) * halo[0] + x;
+    let mut cubes = Vec::with_capacity(size[0] * size[1] * size[2]);
+    let mut last = None;
+    for z in 0..size[2] {
+        for y in 0..size[1] {
+            let row = chunk.row(y as u32, z as u32);
+            let first = index(1, y + 1, z + 1);
+            for (x, value) in row.iter().enumerate() {
+                let Some(material) = value.material() else {
+                    continue;
+                };
+                let slot = material.raw();
+                let (_, collides, reconstructed) = match last {
+                    Some(last @ (at, _, _)) if at == slot => last,
+                    _ => *last.insert((
+                        slot,
+                        !noncollidable.contains(&slot),
+                        options.surface(slot).mode.is_reconstructed(),
+                    )),
+                };
+                let cuboid = !reconstructed
+                    || if special {
+                        inside(&materials, first + x, halo, slot, noncollidable, options)
+                    } else {
+                        solid[first + x] != 0
+                    };
+                if collides && cuboid {
+                    cubes.push(VoxelCoord::new(
+                        origin.x + x as i64,
+                        origin.y + y as i64,
+                        origin.z + z as i64,
+                    ));
+                }
+            }
+        }
+    }
+    cubes
+}
+
+/// Every row of the voxels of a chunk and one voxel around it, with where
+/// the row starts in a box of them (x-fastest).
+fn halo_rows(
+    world: &VoxelWorld,
+    coordinate: ChunkCoord,
+    mut row: impl FnMut(usize, &[VoxelValue]),
+) {
+    let size = world.grid().chunk_dims().to_array();
+    let halo = size.map(|extent| extent as usize + 2);
+    // Each neighbour's voxels within one of this chunk, and where they start
+    // in the box.
+    let span = |offset: i64, extent: u32| match offset {
+        -1 => (extent - 1..extent, 0),
+        0 => (0..extent, 1),
+        _ => (0..1, extent as usize + 1),
+    };
+    let columns = |xs: std::ops::Range<u32>| xs.start as usize..xs.end as usize;
     for dz in -1..=1_i64 {
         for dy in -1..=1_i64 {
             for dx in -1..=1_i64 {
@@ -103,81 +198,67 @@ pub(crate) fn collider_cubes(
                 let Some(source) = world.get(neighbour) else {
                     continue;
                 };
-                // The neighbour's voxels within one voxel of this chunk.
-                let range = |offset: i64, extent: usize| match offset {
-                    -1 => (extent as u32 - 1)..extent as u32,
-                    0 => 0..extent as u32,
-                    _ => 0..1,
-                };
-                let at = |offset: i64, local: u32, extent: usize| {
-                    (offset * extent as i64 + i64::from(local) + 1) as usize
-                };
-                for lz in range(dz, size[2]) {
-                    for ly in range(dy, size[1]) {
-                        for lx in range(dx, size[0]) {
-                            let local = LocalVoxelCoord::new(lx, ly, lz);
-                            if let Some(material) =
-                                source.get(local).and_then(|value| value.material())
-                            {
-                                materials[index(
-                                    at(dx, lx, size[0]),
-                                    at(dy, ly, size[1]),
-                                    at(dz, lz, size[2]),
-                                )] = Some(material.raw());
-                            }
-                        }
+                let (xs, first_x) = span(dx, size[0]);
+                let (ys, first_y) = span(dy, size[1]);
+                let (zs, first_z) = span(dz, size[2]);
+                for (z, at_z) in zs.zip(first_z..) {
+                    for (y, at_y) in ys.clone().zip(first_y..) {
+                        row(
+                            (at_z * halo[1] + at_y) * halo[0] + first_x,
+                            &source.row(y, z)[columns(xs.clone())],
+                        );
                     }
                 }
             }
         }
     }
-    let mut cubes = Vec::new();
-    for (local, value) in chunk.iter() {
-        let Some(material) = value.material() else {
-            continue;
-        };
-        let slot = material.raw();
-        if noncollidable.contains(&slot) {
-            continue;
+}
+
+/// Leave set the voxels of a box of `size` set with the 26 around them, one
+/// axis at a time. The box's outermost voxels are left meaningless.
+fn erode(solid: &mut [u8], size: [usize; 3]) {
+    for stride in [1, size[0], size[0] * size[1]] {
+        let end = solid.len() - 2 * stride;
+        // A result stands one stride back until its pass is done, where
+        // none after it reads it.
+        for at in 0..end {
+            solid[at] &= solid[at + stride] & solid[at + 2 * stride];
         }
-        let voxel = VoxelCoord::new(
-            origin.x + i64::from(local.x),
-            origin.y + i64::from(local.y),
-            origin.z + i64::from(local.z),
-        );
-        if !options.surface(slot).mode.is_reconstructed() {
-            cubes.push(voxel);
-            continue;
-        }
-        let [x, y, z] = [local.x, local.y, local.z].map(|value| value as usize + 1);
-        let mut interior = true;
-        let mut beside_noncollidable = false;
-        for dz in 0..3 {
-            for dy in 0..3 {
-                for dx in 0..3 {
-                    let Some(neighbour) = materials[index(x + dx - 1, y + dy - 1, z + dz - 1)]
-                    else {
-                        interior = false;
-                        continue;
-                    };
-                    // The surface also meets a different non-occluding material.
-                    let see_through =
-                        neighbour != slot && options.non_occluding.contains(&neighbour);
-                    if see_through {
-                        interior = false;
-                    } else if noncollidable.contains(&neighbour)
-                        && [dx, dy, dz].iter().filter(|offset| **offset != 1).count() == 1
-                    {
-                        beside_noncollidable = true;
-                    }
+        solid.copy_within(0..end, stride);
+    }
+}
+
+/// Whether the reconstructed voxel of `slot` at `at` of a box of `size`
+/// keeps its cuboid where see-through or noncollidable materials are about.
+fn inside(
+    materials: &[Option<u16>],
+    at: usize,
+    size: [usize; 3],
+    slot: u16,
+    noncollidable: &BTreeSet<u16>,
+    options: &SurfaceMeshOptions,
+) -> bool {
+    let corner = at - 1 - size[0] - size[0] * size[1];
+    let mut interior = true;
+    for dz in 0..3 {
+        for dy in 0..3 {
+            for dx in 0..3 {
+                let Some(neighbour) = materials[corner + (dz * size[1] + dy) * size[0] + dx] else {
+                    interior = false;
+                    continue;
+                };
+                // The surface also meets a different non-occluding material.
+                if neighbour != slot && options.non_occluding.contains(&neighbour) {
+                    interior = false;
+                } else if noncollidable.contains(&neighbour)
+                    && [dx, dy, dz].iter().filter(|offset| **offset != 1).count() == 1
+                {
+                    return true;
                 }
             }
         }
-        if interior || beside_noncollidable {
-            cubes.push(voxel);
-        }
     }
-    cubes
+    interior
 }
 
 /// The voxels along each edge of the cubes a chunk's surface collider is
@@ -306,4 +387,39 @@ pub(crate) fn noncollidable_key(materials: &BTreeSet<u16>) -> u64 {
     materials.iter().fold(0, |key, material| {
         (key ^ u64::from(*material).wrapping_add(1)).wrapping_mul(0x100000001b3)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erosion_leaves_the_voxels_with_no_empty_neighbour() {
+        let size = [9, 7, 8];
+        let index = |x: usize, y: usize, z: usize| (z * size[1] + y) * size[0] + x;
+        let mut state = 12177_u64;
+        let before: Vec<u8> = (0..size.iter().product())
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                u8::from(state >> 40 & 31 != 0)
+            })
+            .collect();
+        let mut eroded = before.clone();
+        erode(&mut eroded, size);
+        let mut counts = [0, 0];
+        for z in 1..size[2] - 1 {
+            for y in 1..size[1] - 1 {
+                for x in 1..size[0] - 1 {
+                    let all = (0..27).all(|at| {
+                        before[index(x + at % 3 - 1, y + at / 3 % 3 - 1, z + at / 9 - 1)] != 0
+                    });
+                    assert_eq!(eroded[index(x, y, z)] != 0, all, "{x} {y} {z}");
+                    counts[usize::from(all)] += 1;
+                }
+            }
+        }
+        assert!(counts[0] > 0 && counts[1] > 0, "{counts:?}");
+    }
 }

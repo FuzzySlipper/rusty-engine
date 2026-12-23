@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use core_space::ChunkCoord;
 use rapier3d_f64::prelude::{
     ColliderBuilder, ColliderHandle, Group, IntegrationParameters, InteractionGroups,
     InteractionTestMode, LockedAxes, MassProperties, PhysicsWorld, Pose, RigidBody,
@@ -19,7 +20,7 @@ use crate::tether::{
 use crate::voxel_body::SolverVoxelBody;
 use crate::water::{shape_volume, submerged, DynamicsWaterPlane, DynamicsWaterReadout};
 use crate::wind::{DynamicsWind, Face};
-use crate::CollisionProjection;
+use crate::{ChunkCollider, CollisionProjection};
 
 const MASS_PROPERTIES_FRAME_NORMALIZATION_TOLERANCE: f64 = 1.0e-3;
 /// Rolling resistance as a share of gravity (`DynamicsSolver::resist_rolling`):
@@ -222,9 +223,7 @@ pub struct DynamicsAnchorObservation {
 pub struct DynamicsSolver {
     pub(crate) world: PhysicsWorld,
     pub(crate) bodies: BTreeMap<DynamicsBodyId, RigidBodyHandle>,
-    /// Static colliders keyed by the address of their shared shape, so a
-    /// rebind replaces only the chunks and mesh instances that changed.
-    environment: BTreeMap<usize, (SharedShape, ColliderHandle)>,
+    environment: Environment,
     tethers: BTreeMap<u64, SolverTether>,
     joints: BTreeMap<u64, SolverJoint>,
     rope_solver: DynamicsRopeSolverConfig,
@@ -254,7 +253,7 @@ impl DynamicsSolver {
                 ..PhysicsWorld::default()
             },
             bodies: BTreeMap::new(),
-            environment: BTreeMap::new(),
+            environment: Environment::default(),
             tethers: BTreeMap::new(),
             joints: BTreeMap::new(),
             rope_solver: DynamicsRopeSolverConfig::default(),
@@ -297,41 +296,57 @@ impl DynamicsSolver {
         projection: &CollisionProjection,
     ) -> DynamicsEnvironmentReceipt {
         let mut receipt = DynamicsEnvironmentReceipt::default();
-        let mut next = BTreeMap::new();
-        for (shape, at) in projection.dynamics_shapes() {
-            let key = shape_key(&shape);
-            if next.contains_key(&key) {
+        let mut removed = Vec::new();
+        let chunks_at = projection.shape_pose().translation;
+        // A world-origin rebase keeps the shapes and moves them.
+        let moved = std::mem::replace(&mut self.environment.chunks_at, chunks_at) != chunks_at;
+        self.environment.chunks.retain(|chunk, bound| {
+            let kept = projection.chunks.contains_key(chunk);
+            if !kept {
+                removed.extend(bound.shapes.values().map(|(_, collider)| *collider));
+            }
+            kept
+        });
+        for (chunk, collider) in &projection.chunks {
+            let bound = self.environment.chunks.get(chunk);
+            if let Some(bound) = bound.filter(|bound| bound.collider.shares_shapes(collider)) {
+                receipt.retained += bound.shapes.len();
+                if moved {
+                    place(&mut self.world, &bound.shapes, chunks_at);
+                }
                 continue;
             }
-            let entry = match self.environment.remove(&key) {
-                Some(entry) => {
-                    receipt.retained += 1;
-                    // A world-origin rebase keeps the shapes and moves them.
-                    if let Some(collider) = self.world.colliders.get_mut(entry.1) {
-                        if collider.translation() != at {
-                            collider.set_translation(at);
-                        }
-                    }
-                    entry
-                }
-                None => {
-                    receipt.inserted += 1;
-                    let collider = self.world.insert_collider(
-                        ColliderBuilder::new(shape.clone())
-                            .translation(at)
-                            // Fixed terrain contributes no dynamic mass. Avoid
-                            // walking every voxel child to derive its inertia.
-                            .mass_properties(MassProperties::default())
-                            .collision_groups(InteractionGroups::all())
-                            .user_data(0),
-                        None,
-                    );
-                    (shape, collider)
-                }
-            };
-            next.insert(key, entry);
+            let mut previous = self
+                .environment
+                .chunks
+                .remove(chunk)
+                .map_or_else(BTreeMap::new, |bound| bound.shapes);
+            let shapes = bind_shapes(
+                &mut self.world,
+                &mut previous,
+                collider.shared_shapes(),
+                chunks_at,
+                &mut receipt,
+            );
+            removed.extend(previous.into_values().map(|(_, collider)| collider));
+            self.environment.chunks.insert(
+                *chunk,
+                BoundChunk {
+                    collider: collider.clone(),
+                    shapes,
+                },
+            );
         }
-        for (_, (_, collider)) in std::mem::replace(&mut self.environment, next) {
+        let mut previous = std::mem::take(&mut self.environment.static_meshes);
+        self.environment.static_meshes = bind_shapes(
+            &mut self.world,
+            &mut previous,
+            projection.static_meshes.dynamics_shapes(),
+            projection.static_meshes.shape_pose().translation,
+            &mut receipt,
+        );
+        removed.extend(previous.into_values().map(|(_, collider)| collider));
+        for collider in removed {
             receipt.removed += 1;
             let touching = self
                 .world
@@ -1460,27 +1475,104 @@ fn dynamic_id(user_data: u128) -> Option<DynamicsBodyId> {
     (user_data != 0 && soft_id(user_data).is_none()).then(|| DynamicsBodyId((user_data - 1) as u64))
 }
 
-impl CollisionProjection {
-    /// Each static shape and where it sits.
-    fn dynamics_shapes(&self) -> Vec<(SharedShape, Vector)> {
-        let mut shapes =
-            Vec::with_capacity(self.chunks.len() + self.static_meshes.instance_count());
-        let at = self.shape_pose().translation;
-        for chunk in self.chunks.values() {
-            if let Some(cubes) = &chunk.cubes {
-                shapes.push((SharedShape(cubes.clone()), at));
-            }
-            for part in chunk.surfaces() {
-                shapes.push((SharedShape(part.shape.clone()), at));
+/// The static colliders in the world, held so a rebind changes only what
+/// differs: a chunk whose shapes are the same ones is passed over whole.
+#[derive(Default)]
+struct Environment {
+    chunks: BTreeMap<ChunkCoord, BoundChunk>,
+    /// Where every chunk's shapes sit.
+    chunks_at: Vector,
+    static_meshes: BoundShapes,
+}
+
+/// A chunk's collider as it was bound, and the world's collider for each of
+/// its shapes.
+struct BoundChunk {
+    collider: ChunkCollider,
+    shapes: BoundShapes,
+}
+
+/// Shapes in the world, by [`shape_key`].
+type BoundShapes = BTreeMap<usize, (SharedShape, ColliderHandle)>;
+
+/// The world's colliders for `shapes` at `at`: those `previous` has, taken
+/// from it, and new ones for the rest.
+fn bind_shapes(
+    world: &mut PhysicsWorld,
+    previous: &mut BoundShapes,
+    shapes: impl Iterator<Item = SharedShape>,
+    at: Vector,
+    receipt: &mut DynamicsEnvironmentReceipt,
+) -> BoundShapes {
+    let mut bound = BoundShapes::new();
+    let mut kept = BoundShapes::new();
+    for shape in shapes {
+        let key = shape_key(&shape);
+        if bound.contains_key(&key) || kept.contains_key(&key) {
+            continue;
+        }
+        if let Some(entry) = previous.remove(&key) {
+            receipt.retained += 1;
+            kept.insert(key, entry);
+            continue;
+        }
+        receipt.inserted += 1;
+        let collider = world.insert_collider(
+            ColliderBuilder::new(shape.clone())
+                .translation(at)
+                // Fixed terrain contributes no dynamic mass. Avoid
+                // walking every voxel child to derive its inertia.
+                .mass_properties(MassProperties::default())
+                .collision_groups(InteractionGroups::all())
+                .user_data(0),
+            None,
+        );
+        bound.insert(key, (shape, collider));
+    }
+    place(world, &kept, at);
+    bound.append(&mut kept);
+    bound
+}
+
+/// Move the colliders of `shapes` that are elsewhere to `at`.
+fn place(world: &mut PhysicsWorld, shapes: &BoundShapes, at: Vector) {
+    for (_, handle) in shapes.values() {
+        // Asked first: reaching for one to write marks it changed.
+        let elsewhere = world
+            .colliders
+            .get(*handle)
+            .is_some_and(|collider| collider.translation() != at);
+        if elsewhere {
+            if let Some(collider) = world.colliders.get_mut(*handle) {
+                collider.set_translation(at);
             }
         }
-        let at = self.static_meshes.shape_pose().translation;
-        shapes.extend(
-            self.static_meshes
-                .dynamics_shapes()
-                .map(|shape| (shape, at)),
-        );
-        shapes
+    }
+}
+
+impl ChunkCollider {
+    /// Whether both hold the very same shapes.
+    fn shares_shapes(&self, other: &Self) -> bool {
+        let cubes = match (&self.cubes, &other.cubes) {
+            (Some(own), Some(other)) => Arc::ptr_eq(own, other),
+            (own, other) => own.is_none() && other.is_none(),
+        };
+        cubes
+            && match (&self.surface, &other.surface) {
+                (Some(own), Some(other)) => Arc::ptr_eq(&own.parts, &other.parts),
+                (own, other) => own.is_none() && other.is_none(),
+            }
+    }
+
+    fn shared_shapes(&self) -> impl Iterator<Item = SharedShape> + '_ {
+        self.cubes
+            .iter()
+            .map(|cubes| SharedShape(cubes.clone()))
+            .chain(
+                self.surfaces()
+                    .iter()
+                    .map(|part| SharedShape(part.shape.clone())),
+            )
     }
 }
 

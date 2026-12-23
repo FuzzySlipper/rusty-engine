@@ -331,9 +331,8 @@ fn splice(
         let surface_mode = old.or(*new).expect("a lane has a side").surface_mode;
         let contoured = surface_mode == SurfaceMode::DualContouring;
         let start = mesh.indices.len() as u32;
-        let mut emit = |corners: &[u32], vertex: &dyn Fn(u32) -> u32, owner, source| {
-            for corner in corners {
-                let vertex = vertex(*corner);
+        let mut emit = |corners: [u32; 3], owner, source| {
+            for vertex in corners {
                 let place = &mut place[vertex as usize];
                 if *place == u32::MAX {
                     *place = order.len() as u32;
@@ -346,27 +345,16 @@ fn splice(
         };
         let mut arriving = triangles(*new)
             .map(|triangle| {
-                let (owner, source) = (
+                let corners = std::array::from_fn(|corner| {
+                    same_as[patch.indices[triangle * 3 + corner] as usize]
+                });
+                (
+                    corners,
                     patch.triangle_owners[triangle],
                     patch.triangle_sources[triangle],
-                );
-                (source.order(contoured, owner, origin), triangle)
+                )
             })
             .peekable();
-        let arrive = |triangle: usize,
-                      emit: &mut dyn FnMut(
-            &[u32],
-            &dyn Fn(u32) -> u32,
-            [i64; 3],
-            TriangleSource,
-        )| {
-            emit(
-                &patch.indices[triangle * 3..triangle * 3 + 3],
-                &|vertex| same_as[vertex as usize],
-                patch.triangle_owners[triangle],
-                patch.triangle_sources[triangle],
-            );
-        };
         for triangle in triangles(*old).filter(|triangle| !gone(*triangle)) {
             let (owner, source) = (
                 owner_at(before.triangle_owners[triangle]),
@@ -374,19 +362,17 @@ fn splice(
             );
             if arriving.peek().is_some() {
                 let order = source.order(contoured, owner, origin);
-                while let Some((_, new)) = arriving.next_if(|(new, _)| *new < order) {
-                    arrive(new, &mut emit);
+                while let Some((corners, owner, source)) = arriving
+                    .next_if(|(_, owner, source)| source.order(contoured, *owner, origin) < order)
+                {
+                    emit(corners, owner, source);
                 }
             }
-            emit(
-                &before.indices[triangle * 3..triangle * 3 + 3],
-                &|vertex| vertex,
-                owner,
-                source,
-            );
+            let corners = std::array::from_fn(|corner| before.indices[triangle * 3 + corner]);
+            emit(corners, owner, source);
         }
-        for (_, new) in arriving {
-            arrive(new, &mut emit);
+        for (corners, owner, source) in arriving {
+            emit(corners, owner, source);
         }
         let count = mesh.indices.len() as u32 - start;
         if count > 0 {
@@ -452,7 +438,7 @@ fn splice(
             CHUNK_TERRAIN_LAYERS,
         );
         let mut kept = [false; CHUNK_TERRAIN_LAYERS];
-        for vertex in mesh.layer_weights.chunks_exact(CHUNK_TERRAIN_LAYERS) {
+        for vertex in mesh.layer_weights.as_chunks::<CHUNK_TERRAIN_LAYERS>().0 {
             for (kept, weight) in kept.iter_mut().zip(vertex) {
                 *kept |= *weight > 0;
             }

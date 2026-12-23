@@ -6,14 +6,15 @@
 //!
 //! `cargo run --release -p render-projection --example density_edit_cost`
 //! prints one row per case. `wall` is apply plus refresh; `mesh` and
-//! `collider` are summed over chunks, which may build in parallel.
+//! `collider` are summed over chunks, which may build in parallel; `bind`
+//! gives a dynamics solver the changed scene, apart from `wall`.
 
 use std::{collections::BTreeMap, time::Instant};
 
 use engine_spatial::{
-    MaterialSurface, MaterialVoxel, SurfaceCharacter, SurfaceMaterials, SurfaceMeshOptions,
-    SurfaceMode, VertexPlacement, VoxelCollisionScene, VoxelDensityEdit, VoxelDensityEditService,
-    VoxelDensityOperation, VoxelDensityShape,
+    DynamicsSolver, MaterialSurface, MaterialVoxel, SurfaceCharacter, SurfaceMaterials,
+    SurfaceMeshOptions, SurfaceMode, VertexPlacement, VoxelCollisionScene, VoxelDensityEdit,
+    VoxelDensityEditService, VoxelDensityOperation, VoxelDensityShape,
 };
 use render_model::{MeshPayloadSource, RenderDiff, RenderMaterialDescriptor, Transform};
 use render_projection::{voxel_material_id, VoxelProjectionInstance, VoxelRenderProjector};
@@ -288,7 +289,7 @@ fn main() {
         base.solid_voxel_count()
     );
     println!(
-        "{:<20} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>6} {:>6} {:>8}",
+        "{:<20} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>6} {:>6} {:>8}",
         "case",
         "wall50",
         "wall95",
@@ -297,6 +298,7 @@ fn main() {
         "mesh50",
         "coll50",
         "proj50",
+        "bind50",
         "chunks",
         "changed",
         "KiB"
@@ -310,11 +312,14 @@ fn main() {
         let mut current = start.clone();
         let mut projector = VoxelRenderProjector::new();
         project(&mut projector, &current);
+        let mut solver = DynamicsSolver::new([0.0, -9.81, 0.0]);
+        current.bind_dynamics_environment(&mut solver);
         for batch in &case.batches {
             if case.fresh {
                 current = start.clone();
                 projector = VoxelRenderProjector::new();
                 project(&mut projector, &current);
+                current.bind_dynamics_environment(&mut solver);
             }
             let started = Instant::now();
             let Ok(receipt) = VoxelDensityEditService::apply(&mut current, batch) else {
@@ -324,6 +329,9 @@ fn main() {
             let refresh = Instant::now();
             let result = project(&mut projector, &current);
             let refreshed = refresh.elapsed().as_secs_f64() * 1e3;
+            let bind = Instant::now();
+            current.bind_dynamics_environment(&mut solver);
+            samples.add("bind", bind.elapsed().as_secs_f64() * 1e3);
             let update = current.mesh_update();
             let (bytes, _) = payload_bytes(&result.frame);
             samples.add("wall", applied + refreshed);
@@ -336,7 +344,7 @@ fn main() {
             samples.add("bytes", bytes as f64 / 1024.0);
         }
         println!(
-            "{:<20} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>6} {:>6} {:>8.0}",
+            "{:<20} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>6} {:>6} {:>8.0}",
             case.name,
             samples.at("wall", 0.5),
             samples.at("wall", 0.95),
@@ -345,6 +353,7 @@ fn main() {
             samples.at("mesh", 0.5),
             samples.at("collider", 0.5),
             samples.at("project", 0.5),
+            samples.at("bind", 0.5),
             samples.at("chunks", 0.5),
             samples.at("changed", 0.5),
             samples.at("bytes", 0.5),
