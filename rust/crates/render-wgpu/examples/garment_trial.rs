@@ -602,6 +602,15 @@ fn main() {
         ..RendererOptions::default()
     });
     harness.target = OffscreenTarget::new(&harness.gpu, width, height, 1);
+    // The motion vectors in place of the picture.
+    if options.text("motion").is_some() {
+        harness
+            .renderer
+            .set_overlay_shown(render_wgpu::OverlayShown {
+                motion: true,
+                ..Default::default()
+            });
+    }
     println!("{:?}", harness.gpu.adapter_summary());
     let mut walkers = stage(&mut harness, &body, &bytes, &pack, &legs, count, seated);
     let mut clock = 0.0;
