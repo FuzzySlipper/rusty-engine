@@ -270,4 +270,7 @@ pub struct NativeOceanApi {
     pub sample: NativeSampleOcean,
     pub cast_ray: NativeCastOceanRay,
     pub read: NativeReadOcean,
+    pub preset_look: NativeOceanPresetLook,
+    pub show: NativeShowOcean,
+    pub hide: NativeHideOcean,
 }

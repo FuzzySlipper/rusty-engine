@@ -43,13 +43,13 @@ use product_host_contracts::{
     ProductHostDrawingMode, ProductHostDrawnFrame, ProductHostGpuCullingStatistics,
     ProductHostGpuPass, ProductHostGpuStatistics, ProductHostImpostorStatistics,
     ProductHostIndirectLightStatistics, ProductHostLightClusterStatistics,
-    ProductHostOcclusionStatistics, ProductHostPartsRigGridStatistics, ProductHostPresentedFrame,
-    ProductHostRendererInspection, ProductHostRendererSettings, ProductHostRendererStatistics,
-    ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
-    ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
-    ProductHostStreamStatistics, ProductHostTimedStep, ProductHostUiRepaints,
-    ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics, ProductHostWetnessStatistics,
-    ProductHostWindowMedians, ProductHostWindowStatistics,
+    ProductHostOcclusionStatistics, ProductHostOceanStatistics, ProductHostPartsRigGridStatistics,
+    ProductHostPresentedFrame, ProductHostRendererInspection, ProductHostRendererSettings,
+    ProductHostRendererStatistics, ProductHostScatterSelectionStatistics,
+    ProductHostScatterStatistics, ProductHostShadowStatistics, ProductHostSnowStatistics,
+    ProductHostStreamMedians, ProductHostStreamStatistics, ProductHostTimedStep,
+    ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics,
+    ProductHostWetnessStatistics, ProductHostWindowMedians, ProductHostWindowStatistics,
 };
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewTarget};
 use render_stream::{DrawnFrame, FrameStreamer, StreamStats};
@@ -930,6 +930,7 @@ fn settings_statistics(
         ("globalIllumination", readout.global_illumination),
         ("anisotropicFiltering", readout.anisotropic_filtering),
         ("voxelVolumes", readout.voxel_volumes),
+        ("ocean", readout.ocean),
     ] {
         if let Some(refusal) = refusal {
             refused.insert(setting.to_owned(), reason(refusal).to_owned());
@@ -1117,6 +1118,13 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             wetness: wetness.wetness,
             puddles: wetness.puddles,
             frozen: wetness.frozen,
+        }),
+        ocean: readout.ocean.map(|ocean| ProductHostOceanStatistics {
+            refused: ocean.refused,
+            size: ocean.size,
+            patches: ocean.patches,
+            foam_steps: ocean.foam_steps,
+            bytes: ocean.bytes,
         }),
         snow: readout.snow.map(|snow| ProductHostSnowStatistics {
             amount: snow.amount,

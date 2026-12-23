@@ -161,6 +161,8 @@ pub struct ProductHostGpuStatistics {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snow: Option<ProductHostSnowStatistics>,
+    /// The sea drawn; none without one.
+    pub ocean: Option<ProductHostOceanStatistics>,
     pub decals: ProductHostDecalStatistics,
     pub parts_rig_grid: ProductHostPartsRigGridStatistics,
     pub upscale: ProductHostUpscaleStatistics,
@@ -250,6 +252,26 @@ pub struct ProductHostWetnessStatistics {
     pub puddles: f32,
     /// How far the puddles are frozen, 0 (water) to 1 (ice).
     pub frozen: f32,
+}
+
+/// The sea as the last frame drew it (`Ocean.Show`).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostOceanStatistics {
+    /// Why the device draws no sea; the rest is 0 then.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    /// Texels along a wave band's map.
+    pub size: u32,
+    /// Patches of 512 triangles the last view drew.
+    pub patches: u32,
+    /// Moments of the sea the last frame worked out: 1 in a running one,
+    /// more where it found the foam again after a start or a jump in time.
+    pub foam_steps: u32,
+    /// What the sea keeps on the GPU.
+    #[ts(type = "number")]
+    pub bytes: u64,
 }
 
 /// The snow lying on the scene's lit surfaces, as the world pass draws it.

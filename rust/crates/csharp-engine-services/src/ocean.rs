@@ -26,6 +26,8 @@ use crate::{
     CsharpEngineServicesError,
 };
 
+#[path = "ocean_show.rs"]
+mod show;
 #[path = "ocean_worker.rs"]
 mod worker;
 use worker::{Costs, Evaluation, Worker};
@@ -80,6 +82,7 @@ pub(crate) struct RuntimeOceanBridge {
     oceans: BTreeMap<u64, Ocean>,
     next: u64,
     worker: Option<Worker>,
+    shown: show::Shown,
     /// World time as this call began, and as it commits.
     began: f64,
     commits: f64,
@@ -94,6 +97,7 @@ impl RuntimeOceanBridge {
             oceans: BTreeMap::new(),
             next: 1,
             worker: None,
+            shown: show::Shown::default(),
             began: 0.0,
             commits: 0.0,
             warnings: RequestWarnings::default(),
@@ -525,6 +529,9 @@ pub(crate) fn api(bridge: &mut RuntimeOceanBridge) -> NativeOceanApi {
         sample,
         cast_ray,
         read,
+        preset_look: show::preset_look,
+        show: show::show,
+        hide: show::hide,
     }
 }
 

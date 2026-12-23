@@ -82,6 +82,9 @@ pub struct RendererSettingsReadout {
     /// (`SoftwareAdapter`), so what chooses how a voxel body draws gives it
     /// a mesh there. A volume it is given still draws.
     pub voxel_volumes: Option<SettingRefusal>,
+    /// The sea (`SetOcean`), which no setting asks for: its waves need
+    /// compute shaders.
+    pub ocean: Option<SettingRefusal>,
     /// The fog regions' cells read back (`render_wgpu`'s `Renderer::read_fog_field`), which
     /// no setting asks for: refused, a renderer rebuilt for a rebaseline
     /// and a snapshot start their regions at rest.

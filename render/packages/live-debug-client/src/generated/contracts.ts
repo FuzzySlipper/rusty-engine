@@ -204,7 +204,11 @@ wetness?: ProductHostWetnessStatistics,
 /**
  * The snow in force (`CameraView.SetSnow`); absent without snow.
  */
-snow?: ProductHostSnowStatistics, decals: ProductHostDecalStatistics, partsRigGrid: ProductHostPartsRigGridStatistics, upscale: ProductHostUpscaleStatistics, };
+snow?: ProductHostSnowStatistics, 
+/**
+ * The sea drawn; none without one.
+ */
+ocean: ProductHostOceanStatistics | null, decals: ProductHostDecalStatistics, partsRigGrid: ProductHostPartsRigGridStatistics, upscale: ProductHostUpscaleStatistics, };
 
 /**
  * The impostor levels' baked views: how many meshes are baked, their
@@ -322,6 +326,32 @@ overflowedClusters: number, };
  * world pass's).
  */
 export type ProductHostOcclusionStatistics = { enabled: boolean, parts: boolean, refused: string | null, size: [number, number], levels: number, samples: number, };
+
+/**
+ * The sea as the last frame drew it (`Ocean.Show`).
+ */
+export type ProductHostOceanStatistics = { 
+/**
+ * Why the device draws no sea; the rest is 0 then.
+ */
+refused?: string, 
+/**
+ * Texels along a wave band's map.
+ */
+size: number, 
+/**
+ * Patches of 512 triangles the last view drew.
+ */
+patches: number, 
+/**
+ * Moments of the sea the last frame worked out: 1 in a running one,
+ * more where it found the foam again after a start or a jump in time.
+ */
+foamSteps: number, 
+/**
+ * What the sea keeps on the GPU.
+ */
+bytes: number, };
 
 /**
  * Closed operation identities returned by direct runtime calls.

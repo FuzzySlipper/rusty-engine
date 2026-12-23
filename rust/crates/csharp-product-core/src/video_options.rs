@@ -504,6 +504,7 @@ mod tests {
             global_illumination: None,
             anisotropic_filtering: None,
             voxel_volumes: None,
+            ocean: None,
             fog_field_readback: None,
             ray_queries_after_restart: false,
         };
@@ -583,6 +584,7 @@ mod tests {
                 global_illumination: None,
                 anisotropic_filtering: None,
                 voxel_volumes: None,
+                ocean: None,
                 fog_field_readback: None,
                 ray_queries_after_restart: false,
             }
@@ -653,6 +655,7 @@ mod tests {
             global_illumination: Some(SettingRefusal::NoRayQueries),
             anisotropic_filtering: None,
             voxel_volumes: None,
+            ocean: None,
             fog_field_readback: None,
             ray_queries_after_restart: after_restart,
         };
