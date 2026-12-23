@@ -6,7 +6,7 @@
 #import rusty::types::Surface
 #import rusty::view::{frame, parts, instances}
 #ifdef MOTION
-#import rusty::motion::{motion as drawn_motion, previous_model, motion_output}
+#import rusty::motion::{motion as drawn_motion, previous_model, surface_motion_output}
 #endif
 #import rusty::volume::{volume_grid, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside, volume_normal, volume_corner_light}
 #import rusty::volume_material::volume_surface
@@ -40,10 +40,11 @@ struct VsOut {
     @location(4) @interpolate(flat) clip_w: vec4<f32>,
 #ifdef MOTION
     // Cells to where they stood in the previous frame, as homogeneous target
-    // pixels (`rusty::motion::target_pixel_of`): its rows but the third.
+    // pixels (`rusty::motion::target_pixel_of`): its rows.
     @location(5) @interpolate(flat) previous_x: vec4<f32>,
     @location(6) @interpolate(flat) previous_y: vec4<f32>,
-    @location(7) @interpolate(flat) previous_w: vec4<f32>,
+    @location(7) @interpolate(flat) previous_z: vec4<f32>,
+    @location(8) @interpolate(flat) previous_w: vec4<f32>,
 #endif
 };
 
@@ -77,6 +78,7 @@ fn vs_world(
         * cells_from(previous_model(part), size, drawn_motion.previous_camera.xyz));
     out.previous_x = previous[0];
     out.previous_y = previous[1];
+    out.previous_z = previous[2];
     out.previous_w = previous[3];
 #endif
     return out;
@@ -145,8 +147,9 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
     }
     out.color = vec4<f32>(finish(vec4<f32>(shaded, 1.0), surface.world_position).rgb, 1.0);
 #ifdef MOTION
-    let previous = vec4<f32>(dot(in.previous_x, place), dot(in.previous_y, place), 0.0, dot(in.previous_w, place));
-    out.motion = motion_output(in.clip, previous, 1.0);
+    let previous = vec4<f32>(dot(in.previous_x, place), dot(in.previous_y, place), dot(in.previous_z, place),
+        dot(in.previous_w, place));
+    out.motion = surface_motion_output(in.clip, previous);
 #endif
 #ifdef GUIDES
     out.normal_roughness = vec4<f32>(surface.normal, surface.roughness);

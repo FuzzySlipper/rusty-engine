@@ -13,6 +13,10 @@
 // - samples the history there (a sharp bicubic), and clips it towards the
 //   mean to the neighbourhood's colour box in YCoCg, so what the history
 //   holds that this frame no longer shows does not linger;
+// - drops the history where what it shows now was hidden then: behind a wall
+//   until a hole opened in it, or behind whatever moved off. The surface
+//   stood deeper in the previous frame than anything that frame saw around
+//   there (`seen`);
 // - blends the two by how much history the pixel has gathered and how well
 //   this frame sampled it, keeping fewer frames while it moves and fewest
 //   where it lands between the history's texels (each such resampling
@@ -50,6 +54,10 @@ struct Params {
 // The viewmodel passes' own depth (far where they drew nothing): the world's
 // depth survives them in `picture_depth`.
 @group(0) @binding(6) var viewmodel_depth: texture_depth_2d;
+// The deepest the previous frame saw within the render pixels around each
+// output pixel, as `rusty::motion::surface_motion_output` measures nearness:
+// 1 less the depth, and more than 1 on the viewmodel.
+@group(0) @binding(7) var seen: texture_2d<f32>;
 
 // The most frames' worth of samples the history holds: its share of a still
 // pixel is at least 1 - 1/16.
@@ -74,6 +82,9 @@ const NO_MOTION_SHARE: f32 = 0.5;
 // How far the clip box reaches beyond the neighbourhood's mean, in its
 // standard deviations.
 const BOX_DEVIATIONS: f32 = 1.25;
+// How much less near than all that was seen a surface must have stood to
+// count as hidden: its share of the distance, above the rounding of both.
+const HIDDEN: f32 = 0.01;
 
 struct FullscreenOut {
     @builtin(position) clip: vec4<f32>,
@@ -149,8 +160,14 @@ fn no_motion(value: vec2<f32>) -> bool {
     return max(abs(value.x), abs(value.y)) >= NO_MOTION_AT_LEAST;
 }
 
-// The new history at an output pixel: its colour and its frames.
-fn resolve(in: FullscreenOut) -> vec4<f32> {
+struct Resolved {
+    // The new history: its colour and its frames.
+    @location(0) history: vec4<f32>,
+    // What the next frame reads as `seen`.
+    @location(1) seen: f32,
+};
+
+fn resolve(in: FullscreenOut) -> Resolved {
     let render_size = params.sizes.xy;
     let output_size = params.sizes.zw;
     let scale = output_size / render_size;
@@ -176,6 +193,8 @@ fn resolve(in: FullscreenOut) -> vec4<f32> {
     var depth = 2.0;
     var moved = vec2<f32>(0.0);
     var moved_length = -1.0;
+    var stood = 1.0;
+    var deepest = 2.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let texel = clamp(nearest + vec2<i32>(x, y), vec2<i32>(0), last);
@@ -196,12 +215,15 @@ fn resolve(in: FullscreenOut) -> vec4<f32> {
             // among equal depths (the sky), the longest motion.
             let viewmodel = textureLoad(viewmodel_depth, texel, 0);
             let at = select(textureLoad(picture_depth, texel, 0), viewmodel - 1.0, viewmodel < 1.0);
-            let value = textureLoad(motion, texel, 0).xy;
+            deepest = min(deepest, 1.0 - at);
+            let texel_motion = textureLoad(motion, texel, 0);
+            let value = texel_motion.xy;
             let length = select(dot(value, value), -1.0, no_motion(value));
             if at < depth - 1e-6 || (at <= depth + 1e-6 && length > moved_length) {
                 depth = at;
                 moved = value;
                 moved_length = length;
+                stood = texel_motion.w;
             }
         }
     }
@@ -233,6 +255,7 @@ fn resolve(in: FullscreenOut) -> vec4<f32> {
     }
     if no_motion(moved) {
         moved = vec2<f32>(0.0);
+        stood = 1.0;
     }
     let previous_uv = in.uv - moved / render_size;
     let moved_pixels = length(moved * scale);
@@ -240,7 +263,10 @@ fn resolve(in: FullscreenOut) -> vec4<f32> {
     var frames = 0.0;
     var held = current;
     let inside = all(previous_uv >= vec2<f32>(0.0)) && all(previous_uv <= vec2<f32>(1.0));
-    if params.frame.z < 0.5 && inside {
+    let there = clamp(vec2<i32>(previous_uv * output_size), vec2<i32>(0), vec2<i32>(output_size) - 1);
+    // The viewmodel (`depth` below 0) is before everything.
+    let hidden = depth >= 0.0 && stood < textureLoad(seen, there, 0).r * (1.0 - HIDDEN);
+    if params.frame.z < 0.5 && inside && !hidden {
         let previous = history_at(previous_uv);
         let extent = deviation * BOX_DEVIATIONS;
         let box_low = max(mean - extent, low);
@@ -263,12 +289,12 @@ fn resolve(in: FullscreenOut) -> vec4<f32> {
         gathered = min(gathered, 1.0 / reactive);
     }
     let color = rgb_of(mix(held, current, share));
-    return vec4<f32>(max(color, vec3<f32>(0.0)), gathered);
+    return Resolved(vec4<f32>(max(color, vec3<f32>(0.0)), gathered), deepest);
 }
 
 // The history, which `fs_sharpen` brings to the output.
 @fragment
-fn fs_resolve(in: FullscreenOut) -> @location(0) vec4<f32> {
+fn fs_resolve(in: FullscreenOut) -> Resolved {
     return resolve(in);
 }
 

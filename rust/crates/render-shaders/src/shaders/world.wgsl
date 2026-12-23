@@ -20,7 +20,7 @@
 #import rusty::wind::{wind_displace, billboard_lean, billboard_row_uv, billboard_off_frame, billboard_whole_texels}
 #endif
 #ifdef MOTION
-#import rusty::motion::{previous_pixel, previous_model, previous_copy_model, motion_output, reactive_motion_output}
+#import rusty::motion::{previous_pixel, previous_model, previous_copy_model, motion_output, surface_motion_output, reactive_motion_output}
 #import rusty::types::REACTIVE_WATER
 #ifdef WIND
 #import rusty::wind::wind_displace_at
@@ -1234,7 +1234,7 @@ fn fs_world_opaque(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
     out.mask = selected;
 #endif
 #ifdef MOTION
-    out.motion = motion_output(in.clip, in.previous, 1.0);
+    out.motion = surface_motion_output(in.clip, in.previous);
 #endif
 #ifdef GUIDES
     write_guides(&out);

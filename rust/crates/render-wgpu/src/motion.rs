@@ -58,6 +58,11 @@
 //!   `Output`). Whatever covers a pixel later writes its own: the
 //!   viewmodel over a depth-layer label, an on-top label over the
 //!   viewmodel.
+//! - **What was hidden.** An opaque surface's fourth channel is how near its
+//!   point stood to the previous camera, and the sky's is 0. TAAU drops its
+//!   history where the previous frame saw nothing as deep there
+//!   (`upscale.wgsl`): in a hole just opened, or where something moved off.
+//!   DLSS finds that itself, from the depth.
 //! - **No motion of their own:** a viewport's clear writes
 //!   `rusty::types::NO_MOTION` before anything draws, which a temporal
 //!   stage takes as still and leans on the current frame for. Sprites and
@@ -92,8 +97,9 @@ use crate::tables::{PartId, Parts, PART_ROW_FLOATS};
 use crate::upscale::FrameResolution;
 use crate::{Gpu, RendererOptions};
 
-/// The motion target's format: x and y in render pixels, and the reactive
-/// mask (`rusty::motion`).
+/// The motion target's format: x and y in render pixels, the reactive mask,
+/// and how near an opaque surface stood in the previous frame
+/// (`rusty::motion`).
 pub(crate) const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The guide targets' formats, after the motion target: diffuse albedo,

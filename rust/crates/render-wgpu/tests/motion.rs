@@ -771,49 +771,8 @@ fn drawing_motion_leaves_the_picture_and_nothing_draws_it_unasked() {
 
 /// Cells an edge of the volume tests' body: a metre.
 const EDGE: u32 = 8;
-const CELL: f32 = 0.125;
 const BODY: u64 = 20;
 const PIECE: u64 = 21;
-
-/// A volume of cells for which `solid` holds.
-fn volume(id: &str, dims: [u32; 3], solid: impl Fn([u32; 3]) -> bool) -> RenderDiff {
-    RenderDiff::DefineVoxelVolume {
-        volume: VoxelVolume {
-            id: id.to_owned(),
-            cell_size: CELL,
-            texture_origin: [0; 3],
-            corner_occlusion: 0.0,
-            materials: vec!["material/none".to_owned()],
-            palette: vec![VolumePaletteEntry::default(); 2],
-            occupied: Some(VolumeBox {
-                min: [0; 3],
-                max: dims,
-            }),
-            cells: VolumeCells::from_fn(dims, |cell| u16::from(solid(cell))),
-        },
-    }
-}
-
-fn volume_instance(
-    handle: u64,
-    volume: &str,
-    at: [f32; 3],
-    split_from: Option<VolumeSplit>,
-) -> RenderDiff {
-    RenderDiff::CreateVoxelVolumeInstance {
-        handle: RenderHandle::new(handle),
-        parent: None,
-        instance: VoxelVolumeInstanceDescriptor {
-            volume: volume.to_owned(),
-            transform: transform(at, 0.0, [1.0; 3]),
-            visible: true,
-            layer: RenderLayer::Scene,
-            shadow_casting: ShadowCasting::Cast,
-            metadata: RenderMetadata::default(),
-            split_from,
-        },
-    }
-}
 
 fn place(handle: u64, at: [f32; 3]) -> RenderDiff {
     RenderDiff::Update {

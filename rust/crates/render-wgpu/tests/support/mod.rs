@@ -1108,3 +1108,47 @@ pub fn output_frames_around_captures(
     }
     frames
 }
+
+/// A cell of [`volume`]'s, in metres, and what it is made of.
+pub const CELL: f32 = 0.125;
+pub const VOLUME_MATERIAL: &str = "material/volume";
+
+/// A volume of cells for which `solid` holds.
+pub fn volume(id: &str, dims: [u32; 3], solid: impl Fn([u32; 3]) -> bool) -> RenderDiff {
+    RenderDiff::DefineVoxelVolume {
+        volume: VoxelVolume {
+            id: id.to_owned(),
+            cell_size: CELL,
+            texture_origin: [0; 3],
+            corner_occlusion: 0.0,
+            materials: vec![VOLUME_MATERIAL.to_owned()],
+            palette: vec![VolumePaletteEntry::default(); 2],
+            occupied: Some(VolumeBox {
+                min: [0; 3],
+                max: dims,
+            }),
+            cells: VolumeCells::from_fn(dims, |cell| u16::from(solid(cell))),
+        },
+    }
+}
+
+pub fn volume_instance(
+    handle: u64,
+    volume: &str,
+    at: [f32; 3],
+    split_from: Option<VolumeSplit>,
+) -> RenderDiff {
+    RenderDiff::CreateVoxelVolumeInstance {
+        handle: RenderHandle::new(handle),
+        parent: None,
+        instance: VoxelVolumeInstanceDescriptor {
+            volume: volume.to_owned(),
+            transform: transform(at, 0.0, [1.0; 3]),
+            visible: true,
+            layer: RenderLayer::Scene,
+            shadow_casting: ShadowCasting::Cast,
+            metadata: RenderMetadata::default(),
+            split_from,
+        },
+    }
+}

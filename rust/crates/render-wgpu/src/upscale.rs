@@ -42,8 +42,9 @@
 //!   `render_model::TEMPORAL_MODES`). The views jitter, and each output
 //!   pixel gathers their frames into a history at output resolution: the
 //!   previous history reprojected by the motion target (dilated to the
-//!   nearest depth), clipped to this frame's neighbourhood in YCoCg, and
-//!   blended by how many frames it holds (fewer the more it moves and the
+//!   nearest depth), clipped to this frame's neighbourhood in YCoCg, dropped
+//!   where the previous frame saw nothing as deep as the surface now shown
+//!   (a hole opened, or something moved off it), and blended by how many frames it holds (fewer the more it moves and the
 //!   further between the history's texels it lands) and how near this
 //!   frame's samples fall. Pixels with no motion of their own (water,
 //!   `motion.rs`) lean on the current frame. The history is lightly
@@ -79,6 +80,9 @@ const RECONSTRUCTION_PASS: &str = "ray-reconstruction";
 
 /// The history's format: colour and its frames.
 const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// The deepest each frame saw around a pixel (`seen` in `upscale.wgsl`).
+const SEEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 
 /// `Params` in `upscale.wgsl`: sizes, then jitter, reset and sharpening.
 const UNIFORM_FLOATS: usize = 8;
@@ -178,13 +182,14 @@ impl UpscaleMethod {
 struct History {
     size: (u32, u32),
     textures: [wgpu::TextureView; 2],
+    seen: [wgpu::TextureView; 2],
     /// Which texture the last frame wrote.
     last: usize,
 }
 
 impl History {
     fn new(gpu: &Gpu, (width, height): (u32, u32)) -> Self {
-        let texture = || {
+        let texture = |format| {
             gpu.device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("render-wgpu upscale history"),
@@ -192,7 +197,7 @@ impl History {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: HISTORY_FORMAT,
+                    format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
@@ -201,7 +206,8 @@ impl History {
         };
         Self {
             size: (width, height),
-            textures: [texture(), texture()],
+            textures: [texture(HISTORY_FORMAT), texture(HISTORY_FORMAT)],
+            seen: [texture(SEEN_FORMAT), texture(SEEN_FORMAT)],
             last: 0,
         }
     }
@@ -261,6 +267,7 @@ impl Taau {
                     count: None,
                 },
                 texture(6, wgpu::TextureSampleType::Depth),
+                texture(7, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -273,7 +280,7 @@ impl Taau {
             &pipeline_layout,
             &module,
             "fs_resolve",
-            &[Some(HISTORY_FORMAT.into())],
+            &[Some(HISTORY_FORMAT.into()), Some(SEEN_FORMAT.into())],
         );
         Self {
             module,
@@ -606,6 +613,10 @@ impl Upscale {
                             picture.viewmodel_depth().unwrap_or(picture.depth()),
                         ),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&history.seen[read]),
+                    },
                 ],
             })
         };
@@ -629,7 +640,10 @@ impl Upscale {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("render-wgpu upscale taau"),
-                color_attachments: &[attachment(&history.textures[write])],
+                color_attachments: &[
+                    attachment(&history.textures[write]),
+                    attachment(&history.seen[write]),
+                ],
                 depth_stencil_attachment: None,
                 timestamp_writes: self
                     .timer

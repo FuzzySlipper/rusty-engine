@@ -9,7 +9,8 @@
 // third channel is the reactive mask: how much of the current frame a
 // temporal stage must take there, 0 where the surface's detail moves as its
 // motion says, up to 1 where its history is no use (`REACTIVE_*` in
-// `rusty::types`).
+// `rusty::types`). An opaque surface's fourth channel is how deep its point
+// stood then (`surface_motion_output`).
 //
 // Group 0 binds these beside `rusty::view` (render-wgpu `Layouts::frame`);
 // outside MOTION they hold nothing a pass reads.
@@ -91,9 +92,22 @@ fn motion_at(position: vec4<f32>, previous: vec4<f32>) -> vec2<f32> {
     return position.xy - previous.xy / previous.w;
 }
 
-// What a pass writes to the motion target: the motion, no reactive mask,
-// and in `w` whether it covers what lies behind, which a blended pass
-// blends it by. A blended fragment's motion covers where it is at least
+// What an opaque surface's pass writes to the motion target: the motion, no
+// reactive mask, and in `w` how near its point stood to the previous camera,
+// as 1 less its depth: 1 at the near plane, 0 infinitely far. A temporal
+// stage finds by it what that frame did not see (`upscale.wgsl`). A point
+// that was behind the previous camera writes 1.
+fn surface_motion_output(position: vec4<f32>, previous: vec4<f32>) -> vec4<f32> {
+    var near = 1.0;
+    if previous.w > 1e-6 {
+        near = clamp(1.0 - previous.z / previous.w, 0.0, 1.0);
+    }
+    return vec4<f32>(motion_at(position, previous), 0.0, near);
+}
+
+// What a blended pass writes to the motion target: the motion, no reactive
+// mask, and in `w` whether it covers what lies behind, which it blends by.
+// Where it covers, that leaves 1: as near as can be, so never uncovered. A blended fragment's motion covers where it is at least
 // half opaque and leaves what lies behind otherwise, so motion never mixes
 // with `NO_MOTION`.
 fn motion_output(position: vec4<f32>, previous: vec4<f32>, coverage: f32) -> vec4<f32> {

@@ -233,6 +233,108 @@ fn a_moved_part_leaves_no_trail() {
     assert!(trail < 2.0, "a hidden crate's trail: {trail:.3}");
 }
 
+/// A hole shot in a wall shows what lies behind it at once: those pixels had
+/// the wall in the frame before, and none of its red stays, though the colour
+/// box about the stripes now seen would let much of it.
+#[test]
+#[ignore = "hardware-only visual sequence; run with WGPU_ADAPTER_NAME=<adapter> cargo test -p render-wgpu --test taau -- --ignored"]
+fn a_hole_shows_nothing_of_the_wall_that_was_there() {
+    const DIMS: [u32; 3] = [32, 24, 2];
+    // A metre square in the middle of a wall of 4 m by 3.
+    const HOLE: VolumeBox = VolumeBox {
+        min: [12, 8, 0],
+        max: [20, 16, 2],
+    };
+    let inside = |cell: [u32; 3]| (0..2).all(|a| (HOLE.min[a]..HOLE.max[a]).contains(&cell[a]));
+    let drawn = |shot_at: Option<usize>| {
+        let mut harness = Harness::new(RendererOptions::default());
+        require_hardware_adapter(&harness.gpu, "TAAU history in a new hole");
+        let mut ops = vec![
+            RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+                color: [0.02, 0.03, 0.4, 1.0],
+            }),
+            RenderDiff::DefineMaterial {
+                material: material("material/taau-stripe", [0.9, 0.9, 0.2, 1.0], None),
+            },
+            RenderDiff::DefineMaterial {
+                material: material(VOLUME_MATERIAL, [0.9, 0.1, 0.1, 1.0], None),
+            },
+            static_mesh(
+                "static-mesh/taau-stripe",
+                box_mesh([-0.05, -4.0, -0.1], [0.05, 4.0, 0.1], |_| 0),
+                "material/taau-stripe",
+            ),
+            volume("volume/wall", DIMS, |cell| {
+                shot_at.is_some() || !inside(cell)
+            }),
+            volume_instance(1, "volume/wall", [-2.0, -1.5, -4.0], None),
+        ];
+        for stripe in 0..80_u64 {
+            let x = stripe as f32 * 0.2 - 8.0;
+            ops.push(instance(
+                100 + stripe,
+                None,
+                "static-mesh/taau-stripe",
+                transform([x, 0.0, -9.0], 0.0, [1.0; 3]),
+            ));
+        }
+        ops.push(RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Temporal,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+            },
+        ));
+        harness.apply(ops);
+        harness.target =
+            OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, harness.renderer.samples());
+        let mut last = Vec::new();
+        for frame in 0..33 {
+            if shot_at == Some(frame) {
+                let cells = (HOLE.max[0] - HOLE.min[0]) * (HOLE.max[1] - HOLE.min[1]) * DIMS[2];
+                harness.apply(vec![RenderDiff::UpdateVoxelVolume {
+                    volume: "volume/wall".to_owned(),
+                    edit: VolumeEdit {
+                        occupied: Some(VolumeBox {
+                            min: [0; 3],
+                            max: DIMS,
+                        }),
+                        patches: vec![VolumePatch {
+                            region: HOLE,
+                            cells: vec![0; cells as usize],
+                        }],
+                        palette: Vec::new(),
+                        materials: Vec::new(),
+                    },
+                }]);
+            }
+            last = harness.render(&camera([0.0; 3], 0.0, 0.0)).1;
+        }
+        last
+    };
+    let (always, shot) = (drawn(None), drawn(Some(32)));
+    keep("taau-hole-always", &always);
+    keep("taau-hole-shot", &shot);
+    // Clear of the hole's rim, about 39 pixels across.
+    const REACH: u32 = 14;
+    let red = |rgba: &[u8]| {
+        let mut sum = 0;
+        for y in HEIGHT / 2 - REACH..HEIGHT / 2 + REACH {
+            for x in WIDTH / 2 - REACH..WIDTH / 2 + REACH {
+                let [r, g, _] = rgb(rgba, (x, y));
+                sum += (r - g).max(0);
+            }
+        }
+        f64::from(sum) / f64::from(4 * REACH * REACH)
+    };
+    let (settled, first) = (red(&always), red(&shot));
+    assert!(
+        first < settled + 2.0,
+        "the wall's red over what the hole shows: {first:.1}, {settled:.1} without the wall"
+    );
+}
+
 #[test]
 fn a_software_adapter_refuses_the_temporal_stage_and_still_draws() {
     let mut harness = scene();

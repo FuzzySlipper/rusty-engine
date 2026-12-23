@@ -611,7 +611,8 @@ fn fs_sun_glow_marched(in: SkyOut) -> @location(0) vec4<f32> {
 // and drift: where they cover the sky, their motion is the cloud's own,
 // from where it stood a frame ago (drifted back, seen by the previous
 // camera), over the sky's by their coverage (`fs_sky_motion_flat`,
-// `fs_sky_motion_marched`).
+// `fs_sky_motion_marched`). It stood infinitely far then too: `w` is 0
+// (`rusty::motion::surface_motion_output`).
 struct SkyMotionOut {
     @location(1) motion: vec4<f32>,
 };
@@ -619,7 +620,7 @@ struct SkyMotionOut {
 @fragment
 fn fs_sky_motion(in: SkyOut) -> SkyMotionOut {
     let previous = previous_pixel_toward(view_direction(in.ndc));
-    return SkyMotionOut(vec4<f32>(motion_at(in.clip, previous), 0.0, 1.0));
+    return SkyMotionOut(vec4<f32>(motion_at(in.clip, previous), 0.0, 0.0));
 }
 
 // The motion at a fragment of the sky seen along `direction` with a cloud
@@ -628,11 +629,11 @@ fn fs_sky_motion(in: SkyOut) -> SkyMotionOut {
 fn sky_and_cloud_motion(clip: vec4<f32>, direction: vec3<f32>, distance: f32, drift: vec2<f32>, coverage: f32) -> vec4<f32> {
     let turned = motion_at(clip, previous_pixel_toward(direction));
     if coverage <= 0.0 {
-        return vec4<f32>(turned, 0.0, 1.0);
+        return vec4<f32>(turned, 0.0, 0.0);
     }
     let drifted = vec3<f32>(drift.x, 0.0, drift.y) * (frame.time.x - previous_time());
     let cloud = motion_at(clip, previous_pixel_from(frame.camera.xyz, direction * distance - drifted));
-    return vec4<f32>(mix(turned, cloud, coverage), 0.0, 1.0);
+    return vec4<f32>(mix(turned, cloud, coverage), 0.0, 0.0);
 }
 
 @fragment
