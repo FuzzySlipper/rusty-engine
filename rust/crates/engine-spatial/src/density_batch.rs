@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use core_space::{ChunkCoord, LocalVoxelCoord, VoxelCoord, VoxelGridSpec};
+use core_voxel::VoxelState;
 use svc_spatial::VoxelWorld;
 use svc_volume::{EdgeCrossing, VoxelChunk, DEFAULT_DENSITY_MAGNITUDE};
 
@@ -14,24 +15,43 @@ use svc_volume::{EdgeCrossing, VoxelChunk, DEFAULT_DENSITY_MAGNITUDE};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Sample {
     pub material: Option<u16>,
+    /// The state of a solid voxel, which only cube faces read.
+    pub state: VoxelState,
     pub density: f32,
+}
+
+impl Sample {
+    /// This voxel with another density and material. One that keeps its
+    /// material keeps its state.
+    pub fn with(self, material: Option<u16>, density: f32) -> Self {
+        Self {
+            material,
+            state: match material == self.material {
+                true => self.state,
+                false => VoxelState::default(),
+            },
+            density,
+        }
+    }
 }
 
 /// The current material and signed density of a chunk's voxel. Voxels
 /// outside the resident chunks read as empty with the default magnitude.
 fn sample(chunk: Option<&VoxelChunk>, local: LocalVoxelCoord) -> Sample {
     match chunk {
-        Some(chunk) => Sample {
-            material: chunk
-                .get(local)
-                .and_then(|value| value.material())
-                .map(|material| material.raw()),
-            density: chunk
-                .density(local)
-                .expect("local coordinate from the grid"),
-        },
+        Some(chunk) => {
+            let value = chunk.get(local).unwrap_or_default();
+            Sample {
+                material: value.material().map(|material| material.raw()),
+                state: value.state(),
+                density: chunk
+                    .density(local)
+                    .expect("local coordinate from the grid"),
+            }
+        }
         None => Sample {
             material: None,
+            state: VoxelState::default(),
             density: DEFAULT_DENSITY_MAGNITUDE,
         },
     }
@@ -41,6 +61,7 @@ fn sample(chunk: Option<&VoxelChunk>, local: LocalVoxelCoord) -> Sample {
 /// follows the material.
 fn differs(before: Sample, after: Sample) -> bool {
     before.material != after.material
+        || before.state != after.state
         || before.density.abs().to_bits() != after.density.abs().to_bits()
 }
 
@@ -59,6 +80,8 @@ struct Page {
     written: Vec<u8>,
     /// Each written voxel's material slot plus one, 0 when empty.
     materials: Vec<u32>,
+    /// Each written voxel's raw state.
+    states: Vec<u16>,
     densities: Vec<f32>,
     /// The number of the last edit whose brush set each voxel's density.
     winners: Vec<u32>,
@@ -74,6 +97,7 @@ impl Page {
             touched: voxels..0,
             written: vec![0; voxels],
             materials: vec![0; voxels],
+            states: vec![0; voxels],
             densities: vec![0.0; voxels],
             winners: vec![0; voxels],
             edges: vec![0; voxels * 3],
@@ -189,6 +213,7 @@ impl<'a> Batch<'a> {
             if page.written[index] != 0 {
                 return Sample {
                     material: page.materials[index].checked_sub(1).map(|slot| slot as u16),
+                    state: VoxelState::from_raw(page.states[index]).unwrap_or_default(),
                     density: page.densities[index],
                 };
             }
@@ -206,6 +231,7 @@ impl<'a> Batch<'a> {
         page.touch(index);
         page.written[index] = 1;
         page.materials[index] = after.material.map_or(0, |slot| u32::from(slot) + 1);
+        page.states[index] = after.state.raw();
         page.densities[index] = after.density;
         if changed {
             for (edge, axis) in voxel_edges(address) {
@@ -278,6 +304,7 @@ impl<'a> Batch<'a> {
                     let before = sample(resident, local);
                     let after = Sample {
                         material: page.materials[index].checked_sub(1).map(|slot| slot as u16),
+                        state: VoxelState::from_raw(page.states[index]).unwrap_or_default(),
                         density: page.densities[index],
                     };
                     if differs(before, after) {

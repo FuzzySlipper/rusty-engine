@@ -169,6 +169,22 @@ pub enum VoxelDensityEdit {
         operation: VoxelDensityOperation,
         material_slot: u16,
     },
+    /// Voxels and the crossings between them as they are to be: what a body
+    /// leaves or brings ([`VoxelCollisionScene::detach_voxels`]).
+    Voxels {
+        voxels: Vec<VoxelSample>,
+        /// By the edge's lower voxel and axis.
+        crossings: Vec<([i64; 3], usize, EdgeCrossing)>,
+    },
+}
+
+/// One voxel of [`VoxelDensityEdit::Voxels`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VoxelSample {
+    pub address: [i64; 3],
+    pub value: VoxelValue,
+    /// Its magnitude is kept; its sign follows the value.
+    pub density: f32,
 }
 
 /// How far past its shape a stamp's box reaches for Add and Subtract, in
@@ -385,7 +401,7 @@ impl VoxelDensityEditService {
                                 };
                                 // An earlier edit's crossings on this voxel no
                                 // longer describe its surface.
-                                batch.write(address, Sample { material, density });
+                                batch.write(address, before.with(material, density));
                             }
                         }
                     }
@@ -464,6 +480,22 @@ impl VoxelDensityEditService {
                     let normal_at =
                         |address: [i64; 3], axis: usize| known.get(&(address, axis)).copied();
                     record_edits(&mut batch, number, updates, *operation, normal_at);
+                }
+                VoxelDensityEdit::Voxels { voxels, crossings } => {
+                    for voxel in voxels {
+                        let after = Sample {
+                            material: voxel.value.material().map(VoxelMaterialId::raw),
+                            state: voxel.value.state(),
+                            density: match voxel.value.is_solid() {
+                                true => -voxel.density.abs(),
+                                false => voxel.density.abs(),
+                            },
+                        };
+                        batch.write(voxel.address, after);
+                    }
+                    for &(lower, axis, crossing) in crossings {
+                        batch.set_crossing(lower, axis, crossing);
+                    }
                 }
             }
         }
@@ -628,21 +660,12 @@ fn operate(
     Some(match operation {
         VoxelDensityOperation::Add => {
             let density = before.density.min(distance);
-            Sample {
-                density,
-                material: if density < 0.0 {
-                    before.material.or(Some(material_slot))
-                } else {
-                    None
-                },
-            }
+            let solid = before.material.or(Some(material_slot));
+            before.with(solid.filter(|_| density < 0.0), density)
         }
         VoxelDensityOperation::Subtract => {
             let density = before.density.max(-distance);
-            Sample {
-                density,
-                material: if density < 0.0 { before.material } else { None },
-            }
+            before.with(before.material.filter(|_| density < 0.0), density)
         }
         VoxelDensityOperation::Smooth { strength } => {
             if distance >= 0.0 {
@@ -659,16 +682,13 @@ fn operate(
             } else {
                 None
             };
-            Sample { density, material }
+            before.with(material, density)
         }
         VoxelDensityOperation::Paint => {
             if distance >= 0.0 || before.material.is_none() {
                 return None;
             }
-            Sample {
-                material: Some(material_slot),
-                ..before
-            }
+            before.with(Some(material_slot), before.density)
         }
     })
 }
@@ -946,13 +966,15 @@ fn validate(
             let high: [i64; 3] = std::array::from_fn(|axis| min[axis] + i64::from(size[axis]) - 1);
             check_range(*min, high)
         }
+        VoxelDensityEdit::Voxels { voxels, .. } => Ok(voxels.len() as u64),
     }
 }
 
 fn write(chunk: &mut VoxelChunk, local: LocalVoxelCoord, sample: Sample) {
     let value = match sample.material {
-        // Density voxels carry no orientation state.
-        Some(material_slot) => VoxelValue::solid(VoxelMaterialId::new(material_slot)),
+        Some(material_slot) => {
+            VoxelValue::solid(VoxelMaterialId::new(material_slot)).with_state(sample.state)
+        }
         None => VoxelValue::EMPTY,
     };
     chunk

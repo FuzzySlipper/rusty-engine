@@ -21,15 +21,25 @@
 //! which holds the quarter turns and the variant that a presentation's face
 //! bindings are looked up by. Nothing in a body narrows it. [`VoxelPalette`] is
 //! the separate, smaller encoding a renderer may upload.
+//!
+//! # Surfaces
+//!
+//! A body taken from a reconstructed surface keeps it
+//! ([`VoxelBody::with_surface`]): its cells have the scene's densities and
+//! crossings, and its grid an empty cell on every side, which the surface
+//! reads. An edit breaks that surface as the scene's broke
+//! ([`crate::SurfaceBreak`]), in the body and in every piece. A body without
+//! one is made of cubes.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use core_space::{
     ChunkDims, GridId, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, WorldPos, WorldVec,
 };
 use core_voxel::VoxelValue;
 
-use crate::{VolumeError, VoxelChunk};
+use crate::{BrokenSurface, EdgeCrossing, VolumeError, VoxelChunk};
 
 /// One body's identity, kept by the surviving piece through every edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -346,7 +356,8 @@ impl VoxelPalette {
 /// materials.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoxelBody {
-    cells: VoxelChunk,
+    /// Shared with whoever meshes them.
+    cells: Arc<VoxelChunk>,
     cell_size: f64,
     texture_origin: VoxelCoord,
     pub(crate) palette: VoxelPalette,
@@ -383,7 +394,7 @@ impl VoxelBody {
             }
         }
         Ok(Self {
-            cells,
+            cells: Arc::new(cells),
             cell_size,
             texture_origin: VoxelCoord::ORIGIN,
             palette,
@@ -435,6 +446,34 @@ impl VoxelBody {
         self
     }
 
+    /// The same body on a reconstructed surface: a signed density for every
+    /// cell, X-fastest, and the crossings known of the edges between them, each
+    /// by its lower cell and axis. The cells on the sides of the grid are empty.
+    pub fn with_surface(
+        mut self,
+        densities: &[f32],
+        crossings: impl IntoIterator<Item = (LocalVoxelCoord, usize, EdgeCrossing)>,
+    ) -> Result<Self, VolumeError> {
+        let cells = Arc::make_mut(&mut self.cells);
+        cells.set_densities(Some(densities))?;
+        for (cell, axis, crossing) in crossings {
+            cells.set_edge_crossing(cell, axis, Some(crossing))?;
+        }
+        Ok(self)
+    }
+
+    /// The same body with its surface broken where its cells were taken from
+    /// others, by a break at texture addresses.
+    pub fn with_break(mut self, broken: &BrokenSurface) -> Self {
+        self.break_surface(std::iter::empty(), broken);
+        self
+    }
+
+    /// Whether the body has a reconstructed surface; else it is made of cubes.
+    pub fn has_surface(&self) -> bool {
+        self.cells.has_densities()
+    }
+
     pub fn dims(&self) -> ChunkDims {
         self.cells.dims()
     }
@@ -445,7 +484,7 @@ impl VoxelBody {
     }
 
     /// The value of every cell.
-    pub fn cells(&self) -> &VoxelChunk {
+    pub fn cells(&self) -> &Arc<VoxelChunk> {
         &self.cells
     }
 
@@ -605,9 +644,47 @@ impl VoxelBody {
     }
 
     fn write(&mut self, cell: LocalVoxelCoord, value: VoxelValue) {
-        self.cells
+        Arc::make_mut(&mut self.cells)
             .set(cell, value)
             .expect("a solid cell is inside the grid");
+    }
+
+    /// Break the surface where the `vacated` cells left it, by a break at
+    /// texture addresses.
+    pub(crate) fn break_surface(
+        &mut self,
+        vacated: impl Iterator<Item = LocalVoxelCoord>,
+        broken: &BrokenSurface,
+    ) {
+        const INSIDE: &str = "a surface's cells are inside its grid";
+        let origin = self.texture_origin.to_array();
+        let local = |at: [i64; 3]| {
+            let [x, y, z] = std::array::from_fn(|axis| (at[axis] - origin[axis]) as u32);
+            LocalVoxelCoord::new(x, y, z)
+        };
+        let cells = Arc::make_mut(&mut self.cells);
+        for cell in vacated {
+            for axis in 0..3 {
+                let mut lower = cell.to_array();
+                lower[axis] -= 1;
+                for [x, y, z] in [cell.to_array(), lower] {
+                    let edge = LocalVoxelCoord::new(x, y, z);
+                    cells.set_edge_crossing(edge, axis, None).expect(INSIDE);
+                }
+            }
+        }
+        for &(at, density) in &broken.densities {
+            // Those past the grid touch no cell of the body.
+            if cells.in_bounds(local(at)) {
+                cells.set_density(local(at), density).expect(INSIDE);
+            }
+        }
+        for &(at, axis, crossing) in &broken.crossings {
+            let crossing = Some(crossing);
+            cells
+                .set_edge_crossing(local(at), axis, crossing)
+                .expect(INSIDE);
+        }
     }
 }
 

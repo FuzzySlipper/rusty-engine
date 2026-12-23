@@ -28,6 +28,7 @@ mod body;
 mod body_cut;
 mod body_edit;
 mod body_pieces;
+mod surface_break;
 
 pub use body::{
     CellMask, VoxelBody, VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyRevisions,
@@ -38,6 +39,7 @@ pub use body_edit::{
     RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBodyChild, VoxelBodyEdit,
     VoxelBodyPlan, VoxelBodyRubble,
 };
+pub use surface_break::{BreakSide, BrokenSurface, SurfaceBreak, SurfaceSample};
 
 use core_space::{ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec};
 use core_voxel::VoxelValue;

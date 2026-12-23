@@ -15,7 +15,10 @@ use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, World
 use core_voxel::VoxelValue;
 
 use crate::body_cut::{CutScratch, VoxelBodyBatch};
-use crate::{CellMask, VoxelBody, VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyState};
+use crate::{
+    BreakSide, BrokenSurface, CellMask, SurfaceBreak, SurfaceSample, VoxelBody, VoxelBodyId,
+    VoxelBodyMotion, VoxelBodyPose, VoxelBodyState,
+};
 
 /// What one edit does to a body, decided against its cells as they are.
 ///
@@ -241,6 +244,8 @@ impl VoxelBodies {
     pub fn commit(&mut self, id: VoxelBodyId, plan: &VoxelBodyPlan) -> Option<VoxelBodyEdit> {
         let body = self.bodies.get_mut(&id)?;
         let before = body.state();
+        // Read while every cell is still there.
+        let breaks = body.has_surface().then(|| Breaks::new(body, plan));
         let mut vacated = Vec::new();
         take(body, &plan.destroyed, VacatedTo::Destroyed, &mut vacated);
         let mut repainted: Vec<_> = plan
@@ -261,10 +266,16 @@ impl VoxelBodies {
             // pieces look their own up here.
             let support = body.support().clone();
             let protected = body.protected().clone();
-            for cells in &plan.children {
+            for (at, cells) in plan.children.iter().enumerate() {
                 let to = VacatedTo::Child(pieces.len() as u32);
                 let taken = take(body, cells, to, &mut vacated);
-                pieces.extend(piece(body, [&support, &protected], &vacated[taken..]));
+                let broken = breaks.as_ref().map(|breaks| &breaks.children[at]);
+                pieces.extend(piece(
+                    body,
+                    [&support, &protected],
+                    &vacated[taken..],
+                    broken,
+                ));
             }
         }
         let mut rubble = Vec::new();
@@ -272,6 +283,9 @@ impl VoxelBodies {
             let to = VacatedTo::Rubble(rubble.len() as u32);
             let taken = take(body, cells, to, &mut vacated);
             rubble.extend(fragment(body, &vacated[taken..]));
+        }
+        if let Some(breaks) = &breaks {
+            body.break_surface(vacated.iter().map(|vacated| vacated.cell), &breaks.rest);
         }
 
         // Paint on a cell that then left went with it.
@@ -314,6 +328,71 @@ impl VoxelBodies {
     }
 }
 
+/// How the surface of a body breaks in an edit.
+struct Breaks {
+    /// In what stays.
+    rest: BrokenSurface,
+    /// In each child of the plan.
+    children: Vec<BrokenSurface>,
+}
+
+impl Breaks {
+    fn new(body: &VoxelBody, plan: &VoxelBodyPlan) -> Self {
+        let lists = std::iter::once(&plan.destroyed)
+            .chain(&plan.children)
+            .chain(&plan.rubble);
+        let left = lists.flatten().copied();
+        Self {
+            rest: broken(body, left, BreakSide::Rest),
+            children: (plan.children.iter())
+                .map(|cells| broken(body, cells.iter().copied(), BreakSide::Piece))
+                .collect(),
+        }
+    }
+}
+
+/// How the surface of `body` breaks on one side when its solid cells among
+/// `cells` leave, at texture addresses.
+fn broken(
+    body: &VoxelBody,
+    cells: impl Iterator<Item = LocalVoxelCoord>,
+    side: BreakSide,
+) -> BrokenSurface {
+    let mut leaves = CellMask::new(body.dims());
+    let mut bounds: Option<LocalVoxelRegion> = None;
+    for cell in cells.filter(|&cell| body.solid().contains(cell)) {
+        leaves.insert(cell);
+        bounds = Some(bounds.map_or(LocalVoxelRegion::of(cell), |bounds| bounds.including(cell)));
+    }
+    let Some(bounds) = bounds else {
+        return BrokenSurface::default();
+    };
+    let origin = body.texture_origin().to_array();
+    let address = |cell: LocalVoxelCoord| {
+        let cell = cell.to_array();
+        std::array::from_fn(|axis| origin[axis] + i64::from(cell[axis]))
+    };
+    let local = |at: [i64; 3]| {
+        let cell = std::array::from_fn(|axis| u32::try_from(at[axis] - origin[axis]).ok());
+        let [Some(x), Some(y), Some(z)] = cell else {
+            return None;
+        };
+        Some(LocalVoxelCoord::new(x, y, z))
+    };
+    let sample = |at| {
+        let density = local(at).and_then(|cell| body.cells().density(cell));
+        density.map_or(SurfaceSample::AIR, |density| SurfaceSample {
+            solid: density.is_sign_negative(),
+            density,
+        })
+    };
+    let leaves = |at| local(at).is_some_and(|cell| leaves.contains(cell));
+    SurfaceBreak::new(address(bounds.min), address(bounds.max), sample, leaves)
+        .side(side, |at, axis| {
+            body.cells().edge_crossing(local(at)?, axis)
+        })
+}
+
 /// Empty the solid cells among `cells` onto the end of `vacated`. Returns where
 /// they start there.
 fn take(
@@ -341,15 +420,19 @@ fn region(cells: &[VacatedCell]) -> Option<LocalVoxelRegion> {
 }
 
 /// The body `cells` make on their own, cropped to them, and the parent cell its
-/// grid starts at.
+/// grid starts at. One with a surface has `broken` in it, and the empty cells
+/// about it that its parent had.
 fn piece(
     parent: &VoxelBody,
     [support, protected]: [&CellMask; 2],
     cells: &[VacatedCell],
+    broken: Option<&BrokenSurface>,
 ) -> Option<(LocalVoxelCoord, VoxelBody)> {
     let region = region(cells)?;
-    let offset = region.min;
-    let [x, y, z] = region.size();
+    let margin = u32::from(broken.is_some());
+    let [x, y, z] = region.min.to_array().map(|at| at - margin);
+    let offset = LocalVoxelCoord::new(x, y, z);
+    let [x, y, z] = region.size().map(|cells| cells + 2 * margin);
     let dims = ChunkDims::new(x, y, z)?;
     let local = |cell: LocalVoxelCoord| {
         LocalVoxelCoord::new(cell.x - offset.x, cell.y - offset.y, cell.z - offset.z)
@@ -381,6 +464,33 @@ fn piece(
             origin.z + i64::from(offset.z),
         ));
     child.palette = parent.palette().clone();
+    if let Some(broken) = broken {
+        let from = offset.to_array();
+        let to = [from[0] + x, from[1] + y, from[2] + z];
+        let mut densities = Vec::with_capacity(values.len());
+        for z in from[2]..to[2] {
+            for y in from[1]..to[1] {
+                let row = (from[0]..to[0]).map(|x| LocalVoxelCoord::new(x, y, z));
+                densities.extend(row.filter_map(|cell| parent.cells().density(cell)));
+            }
+        }
+        let mut crossings = Vec::new();
+        (parent.cells()).edge_crossings_within(from, to, |cell, axis, crossing| {
+            let mut upper = cell.to_array();
+            upper[axis] += 1;
+            let holds = |[x, y, z]: [u32; 3]| {
+                let cell = local(LocalVoxelCoord::new(x, y, z));
+                child.solid().contains(cell)
+            };
+            if holds(cell.to_array()) != holds(upper) {
+                crossings.push((local(cell), axis, crossing));
+            }
+        });
+        child = child
+            .with_surface(&densities, crossings)
+            .expect("the parent's grid holds the child's")
+            .with_break(broken);
+    }
     Some((offset, child))
 }
 

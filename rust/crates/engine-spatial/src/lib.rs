@@ -140,12 +140,12 @@ pub use svc_volume::{
     VoxelBodyRevisions, VoxelBodyRubble, VoxelBodyState, VoxelBrush, VoxelBrushShape, VoxelPalette,
     VoxelPieces, VoxelScorch, DEFAULT_DENSITY_MAGNITUDE,
 };
-pub use voxel_body::{SettledCell, VoxelBodySettling};
+pub use voxel_body::{DetachedVoxels, SettledCell, VoxelBodySettling};
 pub use voxel_density::{
     density_stamp_box, density_voxel_center, voxel_count, EdgeCrossing, StampCrossing,
     VoxelDensityApplyError, VoxelDensityEdit, VoxelDensityEditService, VoxelDensityOperation,
-    VoxelDensityReceipt, VoxelDensityRejection, VoxelDensityShape, MAX_DENSITY_EDIT_VOXELS,
-    STAMP_MARGIN_VOXELS,
+    VoxelDensityReceipt, VoxelDensityRejection, VoxelDensityShape, VoxelSample,
+    MAX_DENSITY_EDIT_VOXELS, STAMP_MARGIN_VOXELS,
 };
 pub use voxel_edit::{
     validate_voxel_address, validate_voxel_material_slot, VoxelAuthorityValidationError, VoxelEdit,

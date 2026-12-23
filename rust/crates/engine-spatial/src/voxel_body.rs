@@ -3,9 +3,20 @@
 
 use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, VoxelRegion, WorldPos};
 use core_voxel::{VoxelState, VoxelValue};
-use svc_volume::{VoxelBody, VoxelBodyPose};
+use svc_volume::{BreakSide, SurfaceBreak, SurfaceSample, VoxelBody, VoxelBodyPose};
 
-use crate::VoxelCollisionScene;
+use crate::density_batch::Batch;
+use crate::{VoxelCollisionScene, VoxelDensityEdit, VoxelSample};
+
+/// Voxels taken out of a scene as a body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetachedVoxels {
+    pub body: VoxelBody,
+    /// What takes them out of the scene and breaks its surface where they
+    /// were; `None` for a body of cubes, which leaves as its voxels are
+    /// cleared.
+    pub broken: Option<VoxelDensityEdit>,
+}
 
 /// A cell of a body and its place in a scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,15 +184,18 @@ impl VoxelCollisionScene {
     /// The solid voxels among `addresses` as a body standing where they stand,
     /// or `None` when none is solid. The scene keeps its voxels.
     ///
-    /// The body is cropped to them and starts at the least address on each
-    /// axis. Each cell keeps its slot and state, so the scene's face bindings
-    /// and quarter turns still apply to it, and its texture origin is that
-    /// least address, so its textures stay where the scene drew them.
+    /// The body is cropped to them. Each cell keeps its slot and state, so the
+    /// scene's face bindings and quarter turns still apply to it, and its
+    /// texture origin is the address its first cell has, so its textures stay
+    /// where the scene drew them.
     ///
-    /// Voxels are cubes in a body. A slot the scene draws as cubes moves
-    /// without loss; one it reconstructs loses its densities and crossing
-    /// normals, and shows as the blocks it was sampled from.
-    pub fn voxel_body(&self, addresses: impl IntoIterator<Item = [i64; 3]>) -> Option<VoxelBody> {
+    /// A body with a voxel the scene does not draw as cubes has the scene's
+    /// surface ([`VoxelBody::with_surface`]), one empty cell around its voxels,
+    /// and a face where it broke off that the scene's `broken` edit fits.
+    pub fn detach_voxels(
+        &self,
+        addresses: impl IntoIterator<Item = [i64; 3]>,
+    ) -> Option<DetachedVoxels> {
         let grid = self.voxel_world.grid();
         let mut region: Option<VoxelRegion> = None;
         let mut voxels = Vec::new();
@@ -214,6 +228,22 @@ impl VoxelCollisionScene {
             }));
         }
         let VoxelRegion { min, max } = region?;
+        let slot = |value: VoxelValue| value.material().map(|slot| slot.raw());
+        let mut drawn: Option<(u16, bool)> = None;
+        let reconstructed = voxels
+            .iter()
+            .filter_map(|(_, value)| slot(*value))
+            .any(|slot| {
+                let (_, cubes) = *drawn.insert(
+                    drawn
+                        .filter(|(last, _)| *last == slot)
+                        .unwrap_or_else(|| (slot, self.draws_cubes(slot))),
+                );
+                !cubes
+            });
+        let margin = i64::from(reconstructed);
+        let min = VoxelCoord::new(min.x - margin, min.y - margin, min.z - margin);
+        let max = VoxelCoord::new(max.x + margin, max.y + margin, max.z + margin);
         let dims = ChunkDims::new(
             (max.x - min.x) as u32,
             (max.y - min.y) as u32,
@@ -225,12 +255,104 @@ impl VoxelCollisionScene {
             let index = x + i64::from(dims.x()) * (y + i64::from(dims.y()) * z);
             values[index as usize] = value;
         }
-        Some(
-            VoxelBody::new(dims, self.voxel_size, &values)
-                .expect("a value for every cell")
-                .with_pose(VoxelBodyPose::at(grid.voxel_min_world(min)))
-                .with_texture_origin(min),
-        )
+        let body = VoxelBody::new(dims, self.voxel_size, &values)
+            .expect("a value for every cell")
+            .with_pose(VoxelBodyPose::at(grid.voxel_min_world(min)))
+            .with_texture_origin(min);
+        Some(match reconstructed {
+            true => self.break_surface(body),
+            false => DetachedVoxels { body, broken: None },
+        })
+    }
+
+    /// Give a body cut from the scene the surface it has there, broken where it
+    /// was held.
+    fn break_surface(&self, body: VoxelBody) -> DetachedVoxels {
+        let scene = Batch::new(&self.voxel_world);
+        let (min, size) = (body.texture_origin().to_array(), body.dims().to_array());
+        let max: [i64; 3] = std::array::from_fn(|axis| min[axis] + i64::from(size[axis]));
+        let see_through = &self.mesh_options.non_occluding;
+        // A surface meets what is see-through as it meets air.
+        let sample = |at| {
+            let voxel = scene.read(at);
+            let slot = voxel.material.filter(|slot| !see_through.contains(slot));
+            SurfaceSample {
+                solid: slot.is_some(),
+                density: match slot {
+                    Some(_) => voxel.density,
+                    None => voxel.density.abs(),
+                },
+            }
+        };
+        let leaves = |at: [i64; 3]| {
+            let cell = std::array::from_fn(|axis| u32::try_from(at[axis] - min[axis]).ok());
+            let [Some(x), Some(y), Some(z)] = cell else {
+                return false;
+            };
+            body.solid().contains(LocalVoxelCoord::new(x, y, z))
+        };
+        let crossing = |lower: [i64; 3], axis: usize| {
+            let [x, y, z] = lower;
+            let (chunk, local) =
+                (self.voxel_world.grid()).voxel_to_chunk_local(VoxelCoord::new(x, y, z));
+            self.voxel_world.get(chunk)?.edge_crossing(local, axis)
+        };
+        // The body's own cells: all but the empty ones around them.
+        let (first, end) = (min.map(|at| at + 1), max.map(|at| at - 1));
+        let cut = SurfaceBreak::new(first, end, sample, leaves);
+        let [piece, rest] =
+            [BreakSide::Piece, BreakSide::Rest].map(|side| cut.side(side, crossing));
+
+        let mut densities = Vec::with_capacity(body.dims().volume() as usize);
+        let mut crossings = Vec::new();
+        let mut voxels = Vec::with_capacity(body.solid().count() as usize + rest.densities.len());
+        for (cell, value) in body.cells().iter() {
+            let offset = cell.to_array().map(i64::from);
+            let at: [i64; 3] = std::array::from_fn(|axis| min[axis] + offset[axis]);
+            let density = scene.read(at).density;
+            densities.push(density);
+            if value.is_solid() {
+                voxels.push(VoxelSample {
+                    address: at,
+                    value: VoxelValue::EMPTY,
+                    density,
+                });
+            }
+            for axis in 0..3 {
+                let mut upper = at;
+                upper[axis] += 1;
+                if leaves(at) != leaves(upper) {
+                    crossings.extend(crossing(at, axis).map(|crossing| (cell, axis, crossing)));
+                }
+            }
+        }
+        for (address, density) in rest.densities {
+            let voxel = scene.read(address);
+            let stays = !leaves(address);
+            // Cubes have no use for a density.
+            if stays && voxel.material.is_some_and(|slot| self.draws_cubes(slot)) {
+                continue;
+            }
+            voxels.push(VoxelSample {
+                address,
+                value: match voxel.material.filter(|_| stays) {
+                    Some(slot) => VoxelValue::solid_raw(slot).with_state(voxel.state),
+                    None => VoxelValue::EMPTY,
+                },
+                density,
+            });
+        }
+        let body = body
+            .with_surface(&densities, crossings)
+            .expect("a density for every cell")
+            .with_break(&piece);
+        DetachedVoxels {
+            body,
+            broken: Some(VoxelDensityEdit::Voxels {
+                voxels,
+                crossings: rest.crossings,
+            }),
+        }
     }
 }
 
@@ -336,11 +458,14 @@ mod tests {
             ));
         }
 
-        let body = scene.voxel_body(voxels.iter().map(|v| v.address)).unwrap();
+        let body = scene
+            .detach_voxels(voxels.iter().map(|v| v.address))
+            .unwrap()
+            .body;
         // The body meshed as the one chunk of a world of its own.
         let grid = VoxelGridSpec::new(GridId::new(0), body.cell_size(), body.dims()).unwrap();
         let mut world = VoxelWorld::new(grid);
-        world.insert(ChunkCoord::ORIGIN, body.cells().clone());
+        world.insert_shared(ChunkCoord::ORIGIN, body.cells().clone());
         let options = SurfaceMeshOptions::default();
         let mesh = mesh_chunk_in_world_with_options(&world, ChunkCoord::ORIGIN, &options)
             .unwrap()
@@ -363,9 +488,9 @@ mod tests {
     fn a_body_is_cropped_to_the_solid_voxels_named_and_keeps_their_values() {
         let voxels = scene_voxels();
         let scene = scene(voxels.clone());
-        assert!(scene.voxel_body([[100, 0, 0], [1, 7, 7]]).is_none());
+        assert!(scene.detach_voxels([[100, 0, 0], [1, 7, 7]]).is_none());
         let named = voxels.iter().map(|v| v.address).chain([[40, 40, 40]]);
-        let body = scene.voxel_body(named).unwrap();
+        let body = scene.detach_voxels(named).unwrap().body;
         assert_eq!(body.dims().to_array(), [3, 2, 2]);
         assert_eq!(body.texture_origin(), VoxelCoord::new(-2, 7, 7));
         assert_eq!(
@@ -413,7 +538,10 @@ mod tests {
     fn a_body_settles_onto_the_nearest_cells_of_the_grid() {
         let voxels = scene_voxels();
         let scene = scene(voxels.clone());
-        let taken = scene.voxel_body(voxels.iter().map(|v| v.address)).unwrap();
+        let taken = scene
+            .detach_voxels(voxels.iter().map(|v| v.address))
+            .unwrap()
+            .body;
         let empty = VoxelCollisionScene::from_material_voxels(0.5, 8, []).unwrap();
         // The direction a cell's own texture has for a direction of the grid.
         let authored = |state: VoxelState, mut to: [i64; 3]| {
@@ -472,7 +600,10 @@ mod tests {
     fn a_body_settles_back_where_it_was_taken_from_and_names_what_is_in_its_way() {
         let voxels = scene_voxels();
         let scene = scene(voxels.clone());
-        let body = scene.voxel_body(voxels.iter().map(|v| v.address)).unwrap();
+        let body = scene
+            .detach_voxels(voxels.iter().map(|v| v.address))
+            .unwrap()
+            .body;
         let settling = scene.settle_voxel_body(&body);
         assert!(settling.free.is_empty(), "every voxel is still there");
         assert_eq!(settling.pose, body.pose());
@@ -488,7 +619,7 @@ mod tests {
     fn a_body_from_a_rebased_scene_stands_in_the_moved_frame() {
         let address = [-2, 7, 7];
         let mut scene = scene(scene_voxels());
-        let before = scene.voxel_body([address]).unwrap();
+        let before = scene.detach_voxels([address]).unwrap().body;
         let mut origin = WorldOriginState::default();
         let request = WorldOriginRebaseRequest {
             target_origin: WorldOrigin::new([4, 0, -2]),
@@ -499,7 +630,7 @@ mod tests {
         (scene, _) = WorldOriginRebaseService
             .commit(&mut origin, &scene, &prepared)
             .unwrap();
-        let after = scene.voxel_body([address]).unwrap();
+        let after = scene.detach_voxels([address]).unwrap().body;
         assert_eq!(
             after.pose().translation,
             before.pose().translation - WorldVec::new(4.0, 0.0, -2.0)
