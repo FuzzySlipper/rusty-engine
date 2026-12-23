@@ -140,6 +140,10 @@ const MIRROR_ROUGHNESS_THRESHOLD: f32 = 0.0028;
 const MAX_BOUNCES: u32 = 3u;
 const PRIMARY_DI_SAMPLES: u32 = 8u;
 const SECONDARY_DI_SAMPLES: u32 = 4u;
+// The least chance a path has to start on a primary surface's specular lobe.
+// What it finds counts by one over that: at a matt green's own share of an
+// eighth, a bright place met there stands out as a white pixel.
+const LEAST_SPECULAR_SHARE: f32 = 0.25;
 const CACHE_TERMINATION_MIN_SOLID_ANGLE: f32 = PI;
 
 // What a pixel's guide record holds.
@@ -1271,7 +1275,10 @@ fn trace_pixel(at: vec2<u32>, traced: bool, workgroup_id: vec2<u32>) {
     let normal = normalize(normal_roughness.xyz);
     let lift = ray_lift_at_depth(place, normal, d, params.inverse_view_proj);
     var rng = at.x + at.y * params.viewport.z + params.state.x;
-    let share = specular_lobe_probability(specular_weight, diffuse_weight, normal_roughness.w);
+    let share = max(
+        specular_lobe_probability(specular_weight, diffuse_weight, normal_roughness.w),
+        LEAST_SPECULAR_SHARE,
+    );
     let fraction = specular_weight / max(specular_weight + diffuse_weight, 0.0001);
     let path = trace_path(position, normal, lift, wo, share, normal_roughness.w, fraction, guides, pixel, workgroup_id, &rng);
     let light = vec4<f32>(path.radiance, 1.0);

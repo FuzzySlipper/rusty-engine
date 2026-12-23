@@ -910,7 +910,7 @@ fn a_closed_room_keeps_its_light_from_bounce_to_bounce() {
 /// white pixels those leave are ones Ray Reconstruction keeps.
 #[test]
 fn a_small_lamp_leaves_no_white_pixels_on_a_matt_wall() {
-    const FRAMES: usize = 16;
+    const FRAMES: usize = 64;
     let (_turn, gpu) = ray_gpu();
     if render_wgpu_cannot_trace(&gpu) {
         return;
@@ -949,18 +949,27 @@ fn a_small_lamp_leaves_no_white_pixels_on_a_matt_wall() {
     for _ in 0..SETTLING_FRAMES {
         harness.render(&view);
     }
-    let mut white = 0;
-    let mut pixels = 0;
-    for _ in 0..FRAMES {
-        let light: Vec<f32> = harness
-            .world_light(&view)
-            .iter()
-            .map(|[r, g, b]| 0.2126 * r + 0.7152 * g + 0.0722 * b)
-            .collect();
-        let mean = light.iter().sum::<f32>() / light.len() as f32;
-        white += light.iter().filter(|&&pixel| pixel > 8.0 * mean).count();
-        pixels += light.len();
-    }
+    let frames: Vec<Vec<f32>> = (0..FRAMES)
+        .map(|_| {
+            harness
+                .world_light(&view)
+                .iter()
+                .map(|[r, g, b]| 0.2126 * r + 0.7152 * g + 0.0722 * b)
+                .collect()
+        })
+        .collect();
+    // Against the light of the same pixel over all frames: the wall beside the
+    // lamp is far lighter than the rest of it.
+    let white = (0..frames[0].len())
+        .map(|pixel| {
+            let mean = frames.iter().map(|light| light[pixel]).sum::<f32>() / FRAMES as f32;
+            frames
+                .iter()
+                .filter(|light| light[pixel] > 8.0 * mean)
+                .count()
+        })
+        .sum::<usize>();
+    let pixels = FRAMES * frames[0].len();
     println!("{white} of {pixels} pixels are white");
     assert!(white * 20_000 < pixels, "{white} of {pixels} are white");
 }
