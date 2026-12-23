@@ -1448,7 +1448,7 @@ fn brick_mask(bricks: &[u64; SLOT_BRICKS]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use render_model::VolumeCells;
+    use render_model::{RenderDiff, RenderFrameDiff, RenderMaterialDescriptor, VolumeCells};
 
     /// A ray through `point`, in cells, from the time `start` along
     /// `direction`.
@@ -2193,6 +2193,85 @@ mod tests {
         fixture.volumes.define(&gpu, &fixture.tables, &wall(32));
         assert_eq!(fixture.volumes.readout().refused, None);
         assert!(fixture.volumes.part("wall").is_some());
+    }
+
+    /// Edits that bring a volume its first glowing entry and use it, and that
+    /// fill a tile there was nothing in, leave the light of a volume defined
+    /// so.
+    #[test]
+    fn an_edits_glowing_cells_are_those_of_a_volume_defined_so() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = crate::Renderer::new(&gpu, crate::RendererOptions::default());
+        let material = |(id, emission)| RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                emission_color: [1.0; 3],
+                emission_intensity: emission,
+                ..RenderMaterialDescriptor::plain(id)
+            },
+        };
+        let ops = [("dull", 0.0), ("lamp", 2.0)].map(material).into();
+        let nothing = crate::resources::NoResources;
+        let issues = renderer.apply(&RenderFrameDiff { ops }, &nothing);
+        assert!(issues.is_empty(), "{issues:?}");
+        let crate::Renderer {
+            volumes, tables, ..
+        } = &mut renderer;
+        let faces = |material| VolumePaletteEntry {
+            faces: [material; 6],
+            ..VolumePaletteEntry::default()
+        };
+        let mut held = volume(
+            "volume/lit",
+            VolumeCells::from_fn([48, 16, 16], |cell| u16::from(cell == [1, 1, 1])),
+        );
+        held.materials = vec!["dull".to_owned()];
+        held.palette = vec![faces(0); 2];
+        volumes.define(&gpu, tables, &held);
+
+        let brick = |min: [u32; 3]| VolumeBox {
+            min,
+            max: min.map(|at| at + VOLUME_BRICK_CELLS),
+        };
+        let one = |region: VolumeBox, entry: u16| {
+            let mut cells = vec![0; region.size().iter().product::<u32>() as usize];
+            cells[1 + (1 + 4) * 4] = entry;
+            VolumePatch { region, cells }
+        };
+        let face = 2.0 * held.cell_size * held.cell_size;
+        // The one cell comes to glow by an entry of the same edit; one in the
+        // empty second tile does; it goes; and the first is dull again.
+        let edits = [
+            (vec![one(brick([0; 3]), 2)], 6.0),
+            (vec![one(brick([20, 4, 4]), 2)], 6.0),
+            (vec![one(brick([20, 4, 4]), 0)], 6.0),
+            (vec![one(brick([0; 3]), 1)], 6.0),
+        ];
+        for (index, (patches, changed)) in edits.into_iter().enumerate() {
+            let first = index == 0;
+            let edit = VolumeEdit {
+                palette: Vec::from_iter(first.then(|| faces(1))),
+                materials: Vec::from_iter(first.then(|| "lamp".to_owned())),
+                occupied: Some(brick([0; 3])),
+                patches,
+            };
+            held.apply(&edit);
+            let carved = volumes.update(&gpu, tables, &held.id, &edit);
+            let carved = carved.expect("it is defined");
+            assert_eq!(carved.len(), 1);
+            let faces = carved[0].1 / face;
+            assert!(
+                (faces - changed).abs() < 1e-3,
+                "edit {index}: {faces} faces"
+            );
+            let fresh = VoxelVolume {
+                id: "volume/fresh".to_owned(),
+                ..held.clone()
+            };
+            volumes.define(&gpu, tables, &fresh);
+            let [now, fresh] = [&held.id, &fresh.id].map(|id| &volumes.volumes[id]);
+            assert_eq!(now.glowing, fresh.glowing, "edit {index}");
+            assert_eq!(now.faces, fresh.faces, "edit {index}");
+        }
     }
 
     /// Boxes of cells written over each other, some of which give off light by
