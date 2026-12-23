@@ -55,8 +55,10 @@ window mode are moot) and
 `VsyncOnly` (the window's display has no immediate or mailbox present mode,
 so frames wait for its refresh with vsync off), `SoftwareAdapter` (a
 GPU-only feature on a software adapter, the temporal stage among them,
-and `anisotropicFiltering`, which no setting asks for: material textures
-sample trilinear there),
+and two no setting asks for: `anisotropicFiltering`, where material textures
+sample trilinear, and `voxelVolumes`, where a voxel body shown as a
+[volume](voxel-bodies.md#on-the-screen) still draws but costs the processor
+more than twice its meshes),
 `TooFewTextureBindings` (screen reflections on a device that binds fewer
 than 17 sampled textures per shader stage), `NoRayQueries` (a ray-traced setting on a device made without ray
 queries, or not on Vulkan), `NeedsDlss` (global illumination without `Dlss`
@@ -92,6 +94,11 @@ included, and what hangs from a joint moves with it; projected decals take the
 motion of the surface under them, and blended parts and particles cover
 it with theirs where they are at least half opaque. A product shader's
 displacement moves with its part, not on its own.
+
+Beside the motion each opaque pixel keeps the depth its point had in that
+frame, which tells a stage what was hidden then ([TAAU](#temporal-upscaling-taau)).
+A voxel volume's cells each move by where the ray met them, and a piece that
+comes off a body moves from where it was drawn as part of it.
 
 Where the world leaves the sky open, the sky moves as the camera turns and
 holds as it moves: it, the sun, the moon, the stars and a backdrop stand at
@@ -159,7 +166,9 @@ edge carries its own; the viewmodel draws against a depth of its own while
 the stage draws, so the world's depth still decides), clips it to the colours this frame shows around it,
 and blends in this frame by how near its jittered samples fall, and by the
 reactive mask where a surface marks it, so water's ripples cannot trail
-far. A moving pixel keeps fewer frames, fewest where its history lands
+far. A pixel whose point stood behind what was drawn there last frame has no
+history: what a shot opened a hole onto, or what a door moved off, starts from
+this frame alone. A moving pixel keeps fewer frames, fewest where its history lands
 between the history's pixels, since each such resampling softens it: grass
 and leaves swaying in the wind would otherwise blur frame after frame. The
 result is lightly sharpened, more below render scale 1. The stage reads

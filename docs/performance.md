@@ -138,6 +138,13 @@ shading is part of the `world` pass. `gpu.indirectLight`
 is [the probe volume](lighting.md#indirect-light-the-probe-volume):
 its probes, bricks and bricks pending, triangles, the last brick's and
 batch's bake times, the last frame's upload bytes and the texture's bytes.
+`gpu.voxelVolumes` is the store of the [voxel bodies](voxel-bodies.md#on-the-screen)
+drawn as volumes: the volumes, the places in use (one for each 16-cell tile
+with a solid cell) of those there are, and the bytes of the cells, the rows and
+the materials' textures; the volumes defined and edits applied since the
+renderer was made with the bytes each sent; the times the store grew with the
+bytes it moved; and the tiles that draw empty because the device allows no
+larger store, with what stopped it (`refused`).
 
 To measure the renderer's frame cost without the product, take a scene
 snapshot on the running product (`engine.renderer.snapshot <path>`, see
