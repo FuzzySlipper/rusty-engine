@@ -19,6 +19,7 @@ pub(crate) use presentation::Surroundings;
 use std::{
     collections::BTreeMap,
     ffi::c_void,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -26,8 +27,9 @@ use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, World
 use core_voxel::{VoxelMaterialId, VoxelState, VoxelValue};
 use csharp_engine_abi::*;
 use engine_spatial::{
-    VacatedTo, VoxelBodies, VoxelBody, VoxelBodyBatch, VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion,
-    VoxelBodyPose, VoxelBodyState, VoxelBrush, VoxelBrushShape, VoxelPieces, VoxelScorch,
+    SurfaceMeshOptions, VacatedTo, VoxelBodies, VoxelBody, VoxelBodyBatch, VoxelBodyEdit,
+    VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyState, VoxelBrush, VoxelBrushShape,
+    VoxelPieces, VoxelScorch,
 };
 
 use crate::{
@@ -56,6 +58,8 @@ fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
 #[derive(Default)]
 pub(crate) struct RuntimeVoxelBodiesBridge {
     bodies: VoxelBodies,
+    /// How the scene a body came from draws its surface, for each that has one.
+    surfaces: BTreeMap<VoxelBodyId, Arc<SurfaceMeshOptions>>,
     /// The Dynamics body of each that has one, as last heard: the product may
     /// have disposed it since ([`Self::follow`]).
     bound: BTreeMap<VoxelBodyId, u64>,
@@ -183,6 +187,7 @@ impl RuntimeVoxelBodiesBridge {
     fn destroy(&mut self, body: NativeVoxelBodyHandle) -> Result<(), CsharpEngineServicesError> {
         if let Some(id) = self.named(body.value)? {
             self.bodies.remove(id);
+            self.surfaces.remove(&id);
             if let (Some(handle), Some(dynamics)) = (self.bound.remove(&id), sibling(self.dynamics))
             {
                 dynamics.release_voxel_body(handle, id)?;
@@ -381,6 +386,16 @@ impl RuntimeVoxelBodiesBridge {
             },
         );
         let deciding = started.elapsed();
+        if let Some((edit, surface)) = edit.as_ref().zip(self.surfaces.get(&id).cloned()) {
+            let pieces = edit
+                .children
+                .iter()
+                .map(|child| (child.id, surface.clone()));
+            self.surfaces.extend(pieces);
+            if edit.after.is_none() {
+                self.surfaces.remove(&id);
+            }
+        }
         let mut rows = edit.as_ref().map(Receipt::new);
         let mut physics = Duration::ZERO;
         if let (Some(handle), Some(dynamics)) = (handle, sibling(self.dynamics)) {

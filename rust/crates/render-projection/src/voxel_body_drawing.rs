@@ -38,7 +38,8 @@ use crate::{
 /// How a body is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum VoxelBodyDrawing {
-    /// But for a body of more cells along an edge than a volume holds.
+    /// But for a body with a surface, or of more cells along an edge than a
+    /// volume holds.
     #[default]
     Volume,
     Meshes,
@@ -185,12 +186,14 @@ impl Shown {
     }
 }
 
-/// Whether a volume holds as many cells along an edge as the body has.
+/// Whether a volume shows the body: its walk ends at the sides of cells, not at
+/// a surface, and it holds only so many cells along an edge.
 fn fits_a_volume(body: &VoxelBody) -> bool {
     let dims = body.dims();
-    [dims.x(), dims.y(), dims.z()]
-        .into_iter()
-        .all(|edge| edge <= MAX_VOLUME_CELLS)
+    !body.has_surface()
+        && [dims.x(), dims.y(), dims.z()]
+            .into_iter()
+            .all(|edge| edge <= MAX_VOLUME_CELLS)
 }
 
 /// What [`VoxelBodyDrawings::choose`] did, beside the meshes.

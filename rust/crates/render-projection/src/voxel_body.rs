@@ -1,11 +1,13 @@
 //! How a voxel body is shown, whichever way it is drawn.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use core_space::{ChunkDims, Direction6};
 use core_voxel::{VoxelState, VoxelValue};
 use engine_spatial::VoxelBody;
 use render_model::{RenderLayer, RenderMetadata, ShadowCasting};
+use svc_mesh::SurfaceMeshOptions;
 
 /// What a body's cells are drawn with. The pieces that come off a body are
 /// shown the same way.
@@ -26,6 +28,10 @@ pub struct VoxelBodyLook {
     /// The slots that do not hide the face of a cell beside them, such as
     /// glass: what `svc_mesh::SurfaceMeshOptions::non_occluding` is to a scene.
     pub see_through: BTreeSet<u16>,
+    /// How a body that has a surface ([`VoxelBody::has_surface`]) draws it: as
+    /// the scene did that it came from. Its limits and corner shade are not
+    /// read.
+    pub surface: Option<Arc<SurfaceMeshOptions>>,
     pub layer: RenderLayer,
     pub shadow_casting: ShadowCasting,
     pub metadata: RenderMetadata,

@@ -39,7 +39,9 @@ pub use body_edit::{
     RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBodyChild, VoxelBodyEdit,
     VoxelBodyPlan, VoxelBodyRubble,
 };
-pub use surface_break::{BreakSide, BrokenSurface, SurfaceBreak, SurfaceSample};
+pub use surface_break::{
+    BreakSide, BrokenSurface, SurfaceBreak, SurfaceSample, BROKEN_SURFACE_REACH,
+};
 
 use core_space::{ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec};
 use core_voxel::VoxelValue;

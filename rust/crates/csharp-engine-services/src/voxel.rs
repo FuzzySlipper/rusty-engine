@@ -468,47 +468,89 @@ impl RuntimeSpatialBridge {
         session: NativeSpatialSessionHandle,
         edits: &[engine_spatial::VoxelEdit],
     ) -> Result<NativeVoxelEditReceipt, CsharpEngineServicesError> {
+        self.apply_to_scene(
+            session,
+            |scene| match engine_spatial::VoxelEditService::apply(scene, edits) {
+                Ok(receipt) => Ok(Some(native_edit_receipt(&receipt))),
+                Err(VoxelEditApplyError::Rejected(VoxelEditRejection::NoChanges)) => Ok(None),
+                Err(error) => Err(voxel_error("CSHARP_VOXEL_EDIT", error.to_string())),
+            },
+        )
+    }
+
+    /// As [`Self::apply_scene_edits`], for voxels on the scene's surface.
+    pub(crate) fn apply_scene_surface(
+        &mut self,
+        session: NativeSpatialSessionHandle,
+        edit: VoxelDensityEdit,
+    ) -> Result<NativeVoxelEditReceipt, CsharpEngineServicesError> {
+        self.apply_to_scene(session, |scene| {
+            match VoxelDensityEditService::apply(scene, &[edit]) {
+                Ok(receipt) => {
+                    let native = native_density_receipt(scene, &receipt);
+                    Ok(Some(NativeVoxelEditReceipt {
+                        status: native.status,
+                        revision_before: native.revision_before,
+                        accepted_revision: native.accepted_revision,
+                        solid_voxel_count: native.solid_voxel_count,
+                        collision_revision: native.collision_revision,
+                        mesh_revision: native.mesh_revision,
+                        changed_voxels: native.changed_voxels,
+                        changed_min: native.changed_min,
+                        changed_max_inclusive: native.changed_max_inclusive,
+                        dirty_chunk_count: native.dirty_chunk_count,
+                        rebuilt_mesh_chunks: native.rebuilt_mesh_chunks,
+                        reused_mesh_chunks: native.reused_mesh_chunks,
+                        removed_mesh_chunks: native.removed_mesh_chunks,
+                        ..Default::default()
+                    }))
+                }
+                Err(VoxelDensityApplyError::Rejected(VoxelDensityRejection::NoChanges)) => Ok(None),
+                Err(error) => Err(voxel_error("CSHARP_VOXEL_DENSITY_EDIT", error.to_string())),
+            }
+        })
+    }
+
+    /// Change a session's scene by an edit that says what it changed, `None`
+    /// for nothing.
+    fn apply_to_scene(
+        &mut self,
+        session: NativeSpatialSessionHandle,
+        apply: impl FnOnce(
+            &mut engine_spatial::VoxelCollisionScene,
+        ) -> Result<Option<NativeVoxelEditReceipt>, CsharpEngineServicesError>,
+    ) -> Result<NativeVoxelEditReceipt, CsharpEngineServicesError> {
         self.edit_scene_deferring(session, |session| {
             let started = Instant::now();
             session.settle();
-            let settle_microseconds =
-                started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-            session.change_collision(|scene| {
-                match engine_spatial::VoxelEditService::apply(scene, edits) {
-                    Ok(receipt) => {
-                        let changed = collision_reach(
-                            scene,
-                            voxel_box(
-                                scene,
-                                receipt.fact.changed_min,
-                                receipt.fact.changed_max_inclusive,
-                            ),
-                        );
-                        let update = scene.mesh_update();
-                        let native = NativeVoxelEditReceipt {
-                            mesh_microseconds: update.mesh_microseconds,
-                            collider_microseconds: update.collider_microseconds,
-                            settle_microseconds,
-                            ..native_edit_receipt(&receipt)
-                        };
-                        (Ok(native), vec![changed])
-                    }
-                    Err(VoxelEditApplyError::Rejected(VoxelEditRejection::NoChanges)) => {
-                        let revision = scene.source_revision().raw();
-                        let receipt = NativeVoxelEditReceipt {
-                            status: NativeVoxelEditStatus::NoChanges,
-                            revision_before: revision,
-                            accepted_revision: revision,
-                            settle_microseconds,
-                            ..Default::default()
-                        };
-                        (Ok(receipt), Vec::new())
-                    }
-                    Err(error) => (
-                        Err(voxel_error("CSHARP_VOXEL_EDIT", error.to_string())),
-                        Vec::new(),
-                    ),
+            let settle_microseconds = microseconds_since(started);
+            session.change_collision(|scene| match apply(scene) {
+                Ok(Some(receipt)) => {
+                    let address = |at: NativeVoxelAddress| [at.x, at.y, at.z];
+                    let (min, max) = (receipt.changed_min, receipt.changed_max_inclusive);
+                    let changed =
+                        collision_reach(scene, voxel_box(scene, address(min), address(max)));
+                    let update = scene.mesh_update();
+                    let receipt = NativeVoxelEditReceipt {
+                        mesh_microseconds: update.mesh_microseconds,
+                        collider_microseconds: update.collider_microseconds,
+                        settle_microseconds,
+                        ..receipt
+                    };
+                    (Ok(receipt), vec![changed])
                 }
+                Ok(None) => {
+                    let revision = scene.source_revision().raw();
+                    let receipt = NativeVoxelEditReceipt {
+                        status: NativeVoxelEditStatus::NoChanges,
+                        revision_before: revision,
+                        accepted_revision: revision,
+                        settle_microseconds,
+                        ..Default::default()
+                    };
+                    (Ok(receipt), Vec::new())
+                }
+                Err(error) => (Err(error), Vec::new()),
             })
         })?
     }

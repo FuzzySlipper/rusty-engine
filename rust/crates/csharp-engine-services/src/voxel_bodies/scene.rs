@@ -64,9 +64,13 @@ impl RuntimeVoxelBodiesBridge {
             let voxels = scene.solid_voxels_within(scene_region(region));
             voxels.filter_map(|(address, value)| wanted(value).then_some(address))
         });
-        let Some(body) = scene.voxel_body(named.chain(boxed)) else {
+        let Some(detached) = scene.detach_voxels(named.chain(boxed)) else {
             return Ok(NativeVoxelBodyDetachReceipt::default());
         };
+        let body = detached.body;
+        let surface = body
+            .has_surface()
+            .then(|| Arc::new(scene.mesh_options().clone()));
         let origin = body.texture_origin();
         let address = |cell: LocalVoxelCoord| {
             let [x, y, z] = cell.to_array().map(i64::from);
@@ -85,17 +89,21 @@ impl RuntimeVoxelBodiesBridge {
             slot.is_some_and(|slot| !scene.draws_cubes(slot.raw()))
         });
         let reconstructed_count = reconstructed.count() as u32;
-        let cleared: Vec<_> = body
-            .solid()
-            .iter()
-            .map(|cell| VoxelEdit::Clear {
-                address: address(cell).to_array(),
-            })
-            .collect();
-        let scene = spatial.apply_scene_edits(request.session, &cleared)?;
+        let scene = match detached.broken {
+            Some(broken) => spatial.apply_scene_surface(request.session, broken)?,
+            None => {
+                let cleared: Vec<_> = (body.solid().iter())
+                    .map(|cell| VoxelEdit::Clear {
+                        address: address(cell).to_array(),
+                    })
+                    .collect();
+                spatial.apply_scene_edits(request.session, &cleared)?
+            }
+        };
         let body = body.with_support(support).with_protected(protected);
         let state = native_state(body.state());
         let id = self.bodies.insert(body);
+        self.surfaces.extend(surface.map(|surface| (id, surface)));
         self.presentations.detached(id);
         Ok(NativeVoxelBodyDetachReceipt {
             body: NativeVoxelBodyReference { value: id.0 },

@@ -192,3 +192,72 @@ fn a_piece_keeps_the_scenes_outside_and_both_sides_have_one_break() {
     assert!(deep().count() > 50);
     assert!(deep().all(|at| there.has(*at)));
 }
+
+/// The cells of a body as a scene's voxels: the scene its pieces were in.
+fn all_solid(bodies: &VoxelBodies) -> u32 {
+    bodies.iter().map(|(_, body)| body.solid().count()).sum()
+}
+
+#[test]
+fn a_hit_piece_is_closed_and_so_is_every_piece_it_splits_into() {
+    let (_, body) = broken(8.0);
+    let (untouched, count) = (body_triangles(&body), body.solid().count());
+    let middle_of = body.pose().to_world(
+        body.cells()
+            .dims()
+            .to_array()
+            .map(|at| f64::from(at) * 0.5 * VOXEL),
+    );
+    let mut bodies = VoxelBodies::default();
+    let id = bodies.insert(body);
+    // A slab through its middle, and a shot beside that.
+    let at = [middle_of.x, middle_of.y, middle_of.z];
+    let slab = VoxelBrush {
+        center: at,
+        shape: VoxelBrushShape::Box {
+            half_extents: [0.15, 2.0, 2.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        },
+        power: Some(1.0),
+        scorch: None,
+    };
+    let shot = VoxelBrush {
+        center: [at[0] + 0.5, at[1], at[2] + 0.4],
+        shape: VoxelBrushShape::Sphere { radius: 0.25 },
+        ..slab
+    };
+    let pose = bodies.get(id).unwrap().pose();
+    let brushes = [slab, shot].map(|brush| brush.into_body(pose));
+    let edit = bodies
+        .edit(
+            id,
+            &VoxelBodyBatch {
+                brushes: &brushes,
+                pieces: VoxelPieces::Split { rubble_below: 4 },
+                ..VoxelBodyBatch::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(edit.children.len(), 1);
+    let gone = edit
+        .vacated
+        .iter()
+        .filter(|cell| !matches!(cell.to, VacatedTo::Child(_)));
+    assert_eq!(all_solid(&bodies) + gone.count() as u32, count);
+    let mut drawn = Vec::new();
+    for (_, body) in bodies.iter() {
+        assert!(body.has_surface());
+        let solid = body.occupied().unwrap();
+        assert!(solid.min.to_array().iter().all(|at| *at > 0));
+        let piece = body_triangles(body);
+        assert_closed(&piece, "a piece");
+        drawn.extend(piece);
+    }
+    // What the slab did not reach is where it was.
+    let after = Places::new(drawn.iter().map(middle));
+    let far: Vec<_> = (untouched.iter().map(middle))
+        .filter(|place| place[0] - at[0] < -0.45)
+        .collect();
+    assert!(far.len() > 40);
+    assert!(far.iter().all(|place| after.has(*place)));
+}

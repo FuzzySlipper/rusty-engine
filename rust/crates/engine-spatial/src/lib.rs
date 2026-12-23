@@ -138,7 +138,7 @@ pub use svc_volume::{
     CellMask, RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBody, VoxelBodyBatch,
     VoxelBodyChild, VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion, VoxelBodyPlan, VoxelBodyPose,
     VoxelBodyRevisions, VoxelBodyRubble, VoxelBodyState, VoxelBrush, VoxelBrushShape, VoxelPalette,
-    VoxelPieces, VoxelScorch, DEFAULT_DENSITY_MAGNITUDE,
+    VoxelPieces, VoxelScorch, BROKEN_SURFACE_REACH, DEFAULT_DENSITY_MAGNITUDE,
 };
 pub use voxel_body::{DetachedVoxels, SettledCell, VoxelBodySettling};
 pub use voxel_density::{

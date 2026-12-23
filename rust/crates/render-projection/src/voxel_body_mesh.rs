@@ -1,16 +1,17 @@
-//! Voxel bodies drawn as cube meshes.
+//! Voxel bodies drawn as meshes, of cubes or on the surface they have.
 //!
 //! A body has one root at its pose and a mesh for each block of its grid that
 //! shows a face; a small body is one block. Moving a body updates its root
 //! alone. An edit builds again only the blocks that read a changed cell, one
-//! cell away ([`VoxelBodyEdit::tiles_reading`]), and a block without a face
-//! left loses its mesh.
+//! cell away or [`BROKEN_SURFACE_REACH`] for a surface
+//! ([`VoxelBodyEdit::tiles_reading`]), and a block without a face left loses
+//! its mesh.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use core_space::{LocalVoxelCoord, LocalVoxelRegion};
-use engine_spatial::{VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId};
+use engine_spatial::{VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, BROKEN_SURFACE_REACH};
 use render_model::{
     Geometry, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
     MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
@@ -19,7 +20,8 @@ use render_model::{
     StaticMeshInstanceDescriptor, Transform,
 };
 use svc_mesh::{
-    mesh_cube_region, MeshError, MeshGroup, MeshPayload, SurfaceMeshOptions, CUBE_REGION_MAX_EDGE,
+    mesh_surface_region, MeshError, MeshGroup, MeshPayload, SurfaceMeshOptions,
+    CUBE_REGION_MAX_EDGE,
 };
 
 use crate::voxel::{draw_groups, placed_tile_coordinates, TiledGroup};
@@ -135,6 +137,8 @@ struct DrawnBody {
     look: Arc<BoundLook>,
     /// The edge of its blocks, in cells.
     edge: u32,
+    /// How far a block reads a changed cell from.
+    reach: u32,
     /// The blocks that have a mesh.
     regions: BTreeSet<[u32; 3]>,
     stale: Stale,
@@ -142,7 +146,7 @@ struct DrawnBody {
     building: bool,
 }
 
-/// Retained voxel bodies drawn as cube meshes. [`Self::draw`] meshes what
+/// Retained voxel bodies drawn as meshes. [`Self::draw`] meshes what
 /// changed, so a block that several edits reached is meshed once.
 #[derive(Debug, Clone)]
 pub(crate) struct Meshes {
@@ -219,6 +223,10 @@ impl Meshes {
                 root,
                 look: bound,
                 edge: self.edge_of(body),
+                reach: match body.has_surface() {
+                    true => BROKEN_SURFACE_REACH,
+                    false => 1,
+                },
                 regions: BTreeSet::new(),
                 stale: Stale::All,
                 building,
@@ -243,7 +251,7 @@ impl Meshes {
             return;
         };
         if let Stale::Regions(regions) = &mut drawn.stale {
-            regions.extend(edit.tiles_reading(drawn.edge, 1));
+            regions.extend(edit.tiles_reading(drawn.edge, drawn.reach));
         }
         self.changed.insert(edit.body);
     }
@@ -346,11 +354,19 @@ impl Meshes {
         let shared = self.looks.iter().find(|(look, _)| Arc::ptr_eq(look, bound));
         let (_, periods) = shared.expect("a drawn body's look is kept");
         let (dims, edge) = (body.dims().to_array(), drawn.edge);
-        let options = SurfaceMeshOptions {
+        let mut options = SurfaceMeshOptions {
             vertex_occlusion: bound.look.corner_occlusion,
             non_occluding: bound.look.see_through.clone(),
             ..self.options.clone()
         };
+        if let Some(surface) = (bound.look.surface.as_deref()).filter(|_| body.has_surface()) {
+            options = SurfaceMeshOptions {
+                limits: options.limits,
+                vertex_occlusion: options.vertex_occlusion,
+                distance_fields: false,
+                ..surface.clone()
+            };
+        }
         let regions: Vec<[u32; 3]> =
             match std::mem::replace(&mut drawn.stale, Stale::Regions(BTreeSet::new())) {
                 Stale::Regions(regions) => regions.into_iter().collect(),
@@ -373,7 +389,7 @@ impl Meshes {
             let min = region.map(|at| at * edge);
             let max: [u32; 3] = std::array::from_fn(|axis| (min[axis] + edge).min(dims[axis]));
             let corner = |[x, y, z]: [u32; 3]| LocalVoxelCoord::new(x, y, z);
-            let mesh = mesh_cube_region(
+            let mesh = mesh_surface_region(
                 body.cells(),
                 LocalVoxelRegion::new(corner(min), corner(max)),
                 body.cell_size(),
@@ -543,8 +559,8 @@ fn region_payload(
             indices: mesh.indices.into(),
         },
         provenance: MeshProvenance::VoxelChunk,
-        layer_weights: None,
-        layer_palette: Vec::new(),
+        layer_weights: (!mesh.layer_weights.is_empty()).then(|| mesh.layer_weights.into()),
+        layer_palette: mesh.layer_palette,
         billboard: false,
         vertex_occlusion: shaded,
         texture_space: Some(MeshTextureSpace {

@@ -265,6 +265,7 @@ impl Presentations {
     fn settle(
         &mut self,
         bodies: &VoxelBodies,
+        surfaces: &BTreeMap<VoxelBodyId, Arc<SurfaceMeshOptions>>,
         surroundings: &Surroundings,
         asleep: &dyn Fn(VoxelBodyId) -> bool,
     ) -> Result<(), CsharpEngineServicesError> {
@@ -346,6 +347,7 @@ impl Presentations {
                 let drawing = swatch.copied().unwrap_or(drawing);
                 let in_place_of = on_screen.contains(&id).then_some(InPlaceOf::Scene);
                 let mut look = presentation.look.clone();
+                look.surface = surfaces.get(&id).cloned();
                 if swatch.is_some() {
                     look.metadata.label = Some(SWATCH_LABEL.to_owned());
                 }
@@ -448,7 +450,7 @@ impl RuntimeVoxelBodiesBridge {
             world.is_none_or(|(dynamics, handle)| dynamics.voxel_body_rests(*handle))
         };
         self.presentations
-            .settle(&self.bodies, surroundings, &asleep)
+            .settle(&self.bodies, &self.surfaces, surroundings, &asleep)
     }
 
     /// The call's removals ahead of its Graphics work, and its frames after.

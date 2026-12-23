@@ -27,6 +27,12 @@ const CLEAR: f32 = 0.12;
 /// Voxels about those that leave whose samples can change or are read.
 const READ: usize = 5;
 
+/// How far from a voxel that left a body's surface can change, in voxels: two
+/// for the densities that place it, one for the cells that read them, and one
+/// for the faces those belong to. A corner's shade reads three about its
+/// vertex, which is as far.
+pub const BROKEN_SURFACE_REACH: u32 = 4;
+
 /// A voxel as it was before the break.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceSample {
