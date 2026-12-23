@@ -16,6 +16,8 @@
 //! Modes:
 //! - `stills`: a picture from each `--stand` distance along the way in, its
 //!   indirect light settled.
+//! - `reference`: what `stills` draws and measures, by the offline reference's
+//!   independent paths (a GPU with ray queries).
 //! - `sweep`: the way in as a video whose every frame is settled, so what
 //!   changes is the distance's doing alone, and `sweep.csv`.
 //! - `walk`: the last 90 m in and back out at a run in real time, indirect
@@ -44,9 +46,11 @@ use render_host_contracts::{
     RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
 };
 use render_model::{AmbientOcclusionMode, Antialiasing, RendererSettingsDescriptor};
-use render_wgpu::{encode_png, Gpu, LightTrial, OffscreenTarget, RendererOptions};
+use render_wgpu::{
+    encode_png, Gpu, LightTrial, OffscreenTarget, ReferencePart, ReferenceRequest, RendererOptions,
+};
 use scene::{Hour, Lighting};
-use support::Harness;
+use support::{composition_of, Harness};
 use watch::{Eye, Solids, PATCHES};
 
 struct Arguments {
@@ -71,7 +75,7 @@ fn arguments() -> Arguments {
     let mut parsed = Arguments {
         mode: args
             .next()
-            .expect("a mode: stills, sweep, walk, breach, cost"),
+            .expect("a mode: stills, reference, sweep, walk, breach, cost"),
         out: PathBuf::new(),
         size: [1920, 1080],
         open: false,
@@ -177,6 +181,7 @@ fn arguments() -> Arguments {
             "--sun-levels" => parsed.trial.sun_levels = Some(number()),
             "--lamp-floor" => parsed.trial.lamp_floor = Some(number() as u32),
             "--trees" => light.trees = number() as usize,
+            "--cast" => parsed.trial.cast_both_faces = value == "both",
             "--probe-wait" => {
                 parsed.trial.probe_wait = Some(Duration::from_millis(number() as u64));
             }
@@ -238,7 +243,8 @@ struct Stage {
 
 impl Stage {
     fn new(a: &Arguments) -> Self {
-        let rays = a.traced || a.occlusion == AmbientOcclusionMode::RayTraced;
+        let rays =
+            a.traced || a.occlusion == AmbientOcclusionMode::RayTraced || a.mode == "reference";
         let gpu = if rays {
             Gpu::headless_with_ray_queries().expect("a device that traces rays")
         } else {
@@ -496,6 +502,52 @@ fn stills(a: &Arguments) {
     std::fs::write(a.out.join("stills.csv"), recorder.finish()).expect("write the measurements");
 }
 
+/// Samples a pixel of the reference takes a batch, and its batches: a patch
+/// is some hundreds of pixels.
+const REFERENCE: [u32; 2] = [16, 16];
+
+fn reference(a: &Arguments) {
+    let mut stage = Stage::new(a);
+    let mut recorder = Recorder::new(a.size, None);
+    for &z in &a.stands {
+        let camera = camera(z);
+        stage.follow(&camera);
+        let renderer = &mut stage.harness.renderer;
+        renderer.set_view_composition(&composition_of(camera.clone()), 0.0);
+        let request = ReferenceRequest {
+            width: a.size[0],
+            height: a.size[1],
+            samples: REFERENCE[0],
+            batches: REFERENCE[1],
+            ..ReferenceRequest::default()
+        };
+        let light = renderer
+            .render_reference(request, 0.0, |_| {})
+            .expect("the reference renders");
+        let error = light.progress.last().expect("batches").halves_rms;
+        println!("at {z} m: a pixel's error {error:.4}");
+        stage.rgba = (light.light(ReferencePart::Total).iter())
+            .flat_map(|[r, g, b]| [encoded(*r), encoded(*g), encoded(*b), u8::MAX])
+            .collect();
+        let frame = stage.frame(0.0, z, &camera);
+        recorder.take(&frame);
+        let png = encode_png(a.size[0], a.size[1], &frame.rgba).expect("encode the frame");
+        std::fs::write(a.out.join(format!("at-{z:.0}.png")), png).expect("write the frame");
+    }
+    std::fs::write(a.out.join("reference.csv"), recorder.finish()).expect("write the measurements");
+}
+
+/// Linear light as a frame of the renderer's holds it.
+fn encoded(linear: f32) -> u8 {
+    let linear = linear.clamp(0.0, 1.0);
+    let curved = if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (curved * 255.0).round() as u8
+}
+
 /// Where the sweep's camera is at `share` of the way in: its distance falls
 /// by a like share a second until 16 m, then evenly.
 fn sweep_at(share: f64) -> f64 {
@@ -740,6 +792,7 @@ fn main() {
     }
     match a.mode.as_str() {
         "stills" => stills(&a),
+        "reference" => reference(&a),
         "sweep" => sweep(&a),
         "walk" => walk(&a),
         "breach" => breach(&a),

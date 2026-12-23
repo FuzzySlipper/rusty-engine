@@ -299,10 +299,15 @@ pub(crate) struct ShadowPipelines {
     pub(crate) pipelines: HashMap<(Features, Option<wgpu::Face>), wgpu::RenderPipeline>,
 }
 
+/// `LightTrial::cast_both_faces`, for every renderer of the process.
+pub(crate) static CAST_BOTH_FACES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 impl ShadowPipelines {
     /// Caster lists only hold the opaque passes.
     pub(crate) fn cull(pass: Pass) -> Option<wgpu::Face> {
         match pass {
+            _ if CAST_BOTH_FACES.load(std::sync::atomic::Ordering::Relaxed) => None,
             Pass::OpaqueMirrored | Pass::BlendMirrored => Some(wgpu::Face::Back),
             Pass::OpaqueDoubleSided | Pass::BlendDoubleSided => None,
             Pass::Opaque | Pass::Blend | Pass::Lines => Some(wgpu::Face::Front),

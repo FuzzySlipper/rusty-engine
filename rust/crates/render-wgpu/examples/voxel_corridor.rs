@@ -9,6 +9,7 @@
 //!     [--draw chunks|volumes|meshes|volumes+meshes|meshes+volumes]
 //!     [--time STILL] [--wait yes] [--region CELLS] [--shadows raster|traced]
 //!     [--antialiasing off|temporal|dlss] [--render-scale S]
+//!     [--probes SPACING] [--sun-texels N] [--occlusion off|screen|traced]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -43,8 +44,8 @@ mod voxel_bodies;
 use std::time::Instant;
 
 use render_model::{
-    Antialiasing, EnvironmentOp, IndirectAmbient, IndirectLightDescriptor, RenderDiff,
-    RendererSettingsDescriptor,
+    AmbientOcclusionMode, Antialiasing, EnvironmentOp, IndirectAmbient, IndirectLightDescriptor,
+    LightDescriptor, RenderDiff, RendererSettingsDescriptor,
 };
 use render_projection::VOXEL_BODY_REGION_EDGE;
 use render_wgpu::{encode_png, Gpu, OffscreenTarget, RendererOptions};
@@ -83,6 +84,9 @@ struct Arguments {
     /// A probe volume over the corridor at this spacing, the ambient light
     /// its sky.
     probes: Option<f32>,
+    /// Texels across each of the sun's cascades.
+    sun_texels: u32,
+    occlusion: AmbientOcclusionMode,
 }
 
 fn arguments() -> Arguments {
@@ -105,6 +109,8 @@ fn arguments() -> Arguments {
         antialiasing: Antialiasing::Off,
         render_scale: 1.0,
         probes: None,
+        sun_texels: 2048,
+        occlusion: settings().ambient_occlusion,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -141,6 +147,15 @@ fn arguments() -> Arguments {
                     _ => panic!("no antialiasing {value}"),
                 }
             }
+            "--sun-texels" => parsed.sun_texels = number(&value),
+            "--occlusion" => {
+                parsed.occlusion = match value.as_str() {
+                    "off" => AmbientOcclusionMode::Disabled,
+                    "screen" => AmbientOcclusionMode::ScreenSpace,
+                    "traced" => AmbientOcclusionMode::RayTraced,
+                    _ => panic!("no occlusion {value}"),
+                }
+            }
             "--probes" => parsed.probes = Some(value.parse().expect("--probes is metres")),
             "--render-scale" => {
                 parsed.render_scale = value.parse().expect("--render-scale is a number");
@@ -164,7 +179,7 @@ fn named(name: &str) -> Camera {
 
 /// A renderer dressed for the scene under `lights`, and the drawing asked for.
 fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn BodyDrawing>) {
-    let gpu = if a.traced {
+    let gpu = if a.traced || a.occlusion == AmbientOcclusionMode::RayTraced {
         Gpu::headless_with_ray_queries().expect("a device that traces rays")
     } else {
         support::gpu()
@@ -175,6 +190,7 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
             default_world_lights: false,
             settings: RendererSettingsDescriptor {
                 ray_traced_shadows: a.traced,
+                ambient_occlusion: a.occlusion,
                 antialiasing: a.antialiasing,
                 render_scale: a.render_scale,
                 ..settings()
@@ -183,7 +199,16 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
         },
     );
     harness.target = OffscreenTarget::new(&harness.gpu, a.size.0, a.size.1, 1);
-    let ops = dress(&mut harness.resources, lights, props);
+    let mut ops = dress(&mut harness.resources, lights, props);
+    for op in &mut ops {
+        if let RenderDiff::CreateLight {
+            light: LightDescriptor::Directional { shadow, .. },
+            ..
+        } = op
+        {
+            shadow.resolution = a.sun_texels;
+        }
+    }
     let drawing: Box<dyn BodyDrawing> = match a.draw.as_str() {
         "chunks" => Box::new(ChunkMeshes::default()),
         names => {

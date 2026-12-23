@@ -384,6 +384,9 @@ pub struct LightTrial {
     /// How long the probes' light takes to settle to what they baked (the
     /// time to 1 - 1/e of it), in place of at once.
     pub probe_fade: Option<std::time::Duration>,
+    /// Single-sided parts cast their front faces too, not their back faces
+    /// alone. The whole process's, once a renderer is made with it.
+    pub cast_both_faces: bool,
 }
 
 impl Default for RendererOptions {
@@ -721,6 +724,9 @@ impl Renderer {
         let shadow_timer = timing::PassTimer::new(gpu, "shadows");
         let backdrop_shadow_timer = timing::PassTimer::new(gpu, "backdrop-shadows");
         let mut probes = probes::ProbeVolume::new(gpu);
+        if options.trial.cast_both_faces {
+            pipelines::CAST_BOTH_FACES.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         (probes.wait, probes.fade) = (options.trial.probe_wait, options.trial.probe_fade);
         let scatter_copies = scatter::ScatterCopies::new(gpu);
         let light_clusters = light_clusters::LightClusters::new(
