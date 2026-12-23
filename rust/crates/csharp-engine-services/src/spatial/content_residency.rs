@@ -328,9 +328,10 @@ impl SpatialSession {
             collision,
             baked,
         } = admission;
-        if let Err(error) =
-            Arc::make_mut(&mut self.scene).install_static_mesh_residency(collision, baked)
-        {
+        let installed = self.change_static_meshes(|session| {
+            Arc::make_mut(&mut session.scene).install_static_mesh_residency(collision, baked)
+        });
+        if let Err(error) = installed {
             // The worker changed the cells it took; the layers are as they
             // were.
             self.content.recompose_cells(self.content_grid_spec());
@@ -635,9 +636,11 @@ impl RuntimeSpatialBridge {
         let baked = collision
             .bake(&AtomicUsize::new(0))
             .map_err(content_collision_error)?;
-        let receipt = source
-            .change_scene(request.session, &mut session.scene, |scene| {
-                scene.install_static_mesh_residency(collision, baked)
+        let receipt = session
+            .change_static_meshes(|session| {
+                source.change_scene(request.session, &mut session.scene, |scene| {
+                    scene.install_static_mesh_residency(collision, baked)
+                })
             })
             .map_err(content_collision_error)?;
         let former = session.take_content_grid(config.grid_id);

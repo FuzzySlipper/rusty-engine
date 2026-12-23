@@ -1152,7 +1152,8 @@ so floors inside an enclosed volume (rooms stacked in rock) are found. On a
 slope the capsule's feet rest above the surface, by `(radius + skin) × (1/cos
 θ − 1)`, so any slope up to the maximum is a support. A riser up to the step
 height is climbed when the headroom above it fits the body, as the character
-controller climbs it. A slope up to the maximum is walked up and down whatever
+controller climbs it. On cells narrower than the body, one beside a riser
+stands on the riser's edge, higher than its floor. A slope up to the maximum is walked up and down whatever
 the step height and drop: an edge steeper than a step or longer than a drop is
 admitted when the ground between rises or falls no more than such a slope over
 any short stretch, so a riser or a cliff of the same grade is still refused. A
@@ -1229,10 +1230,10 @@ makes the jump.
 Republishing is incremental. The session keeps the previous collision-derived
 publication's columns and connections, and a new one derives only the X/Z
 columns that are new to the box or lie within one cell of collision that
-changed since: voxel edits and voxel chunk residency record where they
-changed, and a world-origin rebase by a whole number of cells moves the kept
-columns with the grid. Any other collision change (static-mesh residency,
-collidable materials, content artifacts), a different policy, or a different
+changed since: voxel edits, voxel chunk residency and static meshes that come,
+move or go record where they changed, and a world-origin rebase by a whole
+number of cells moves the kept columns with the grid. Any other collision
+change (such as collidable materials), a different policy, or a different
 `WorldMin.Y`/`WorldMax.Y` derives the whole box. So keep the vertical range
 fixed, or snap it to a coarse step, when the box follows a moving point. The
 receipt's `DerivedColumnCount` and `ReusedColumnCount` show which path ran;

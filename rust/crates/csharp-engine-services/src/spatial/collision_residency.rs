@@ -1,5 +1,8 @@
 use super::*;
 
+/// What a static mesh collider is, and the world box it fills where known.
+type MeshFootprint = (u64, Option<([f64; 3], [f64; 3])>);
+
 impl SpatialSession {
     /// Install the deferred static collision and content batches, with the
     /// heightfield tiles sampled so far, waiting for those still baking.
@@ -67,8 +70,10 @@ impl SpatialSession {
             baked,
         } = taken;
         let installed = match baked {
-            Ok(static_deferred::Prepared::Collision(plan, baked)) => Arc::make_mut(&mut self.scene)
-                .install_static_mesh_residency(plan, baked)
+            Ok(static_deferred::Prepared::Collision(plan, baked)) => self
+                .change_static_meshes(|session| {
+                    Arc::make_mut(&mut session.scene).install_static_mesh_residency(plan, baked)
+                })
                 .map(drop)
                 .map_err(|error| format!("{error:?}")),
             Ok(static_deferred::Prepared::Content(admission)) => self.install_content(*admission),
@@ -104,6 +109,48 @@ impl SpatialSession {
     ) -> R {
         let before = SceneRevisions::of(&self.scene);
         let (result, regions) = change(Arc::make_mut(&mut self.scene));
+        self.record_change(before, regions);
+        result
+    }
+
+    /// [`Self::change_collision`] for a change of the static mesh colliders:
+    /// the world boxes of those it placed, moved or removed, read before and
+    /// after it.
+    pub(super) fn change_static_meshes<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> R {
+        let before = SceneRevisions::of(&self.scene);
+        let mut stood = self.mesh_footprints();
+        let result = change(self);
+        let mut regions = Vec::new();
+        for (id, (identity, bounds)) in self.mesh_footprints() {
+            match stood.remove(&id) {
+                Some((same, _)) if same == identity => {}
+                Some((_, former)) => regions.extend([former, bounds]),
+                None => regions.push(bounds),
+            }
+        }
+        regions.extend(stood.into_values().map(|(_, former)| former));
+        // A mesh whose bounds are unknown may have changed anything, which
+        // unrecorded makes the next publication derive everything.
+        if let Some(regions) = regions.into_iter().collect() {
+            self.record_change(before, regions);
+        }
+        result
+    }
+
+    /// The static mesh colliders as [`Self::change_static_meshes`] compares
+    /// them, or none while no navigation is derived from them.
+    fn mesh_footprints(&self) -> BTreeMap<StaticMeshInstanceId, MeshFootprint> {
+        if self.derivations.is_empty() && self.grids.values().all(|grid| grid.cache.is_none()) {
+            return BTreeMap::new();
+        }
+        self.scene
+            .static_mesh_projection()
+            .instance_footprints()
+            .map(|(id, identity, bounds)| (id, (identity, bounds)))
+            .collect()
+    }
+
+    fn record_change(&mut self, before: SceneRevisions, regions: Vec<([f64; 3], [f64; 3])>) {
         let after = SceneRevisions::of(&self.scene);
         for cache in self
             .grids
@@ -117,7 +164,6 @@ impl SpatialSession {
                 .changes
                 .record_change(before, after, regions.clone());
         }
-        result
     }
 }
 
@@ -408,22 +454,24 @@ impl RuntimeSpatialBridge {
                     }),
             );
         }
-        let receipt = source
-            .change_scene(request.session, &mut session.scene, |scene| {
-                if let Some((removed_assets, removed_instances)) = removed {
-                    scene.apply_static_mesh_residency(
-                        admitted,
-                        instances,
-                        removed_assets
-                            .iter()
-                            .copied()
-                            .map(StaticMeshAssetId)
-                            .chain(released_assets),
-                        removed_instances.iter().copied().map(StaticMeshInstanceId),
-                    )
-                } else {
-                    scene.replace_static_mesh_colliders(admitted, instances)
-                }
+        let receipt = session
+            .change_static_meshes(|session| {
+                source.change_scene(request.session, &mut session.scene, |scene| {
+                    if let Some((removed_assets, removed_instances)) = removed {
+                        scene.apply_static_mesh_residency(
+                            admitted,
+                            instances,
+                            removed_assets
+                                .iter()
+                                .copied()
+                                .map(StaticMeshAssetId)
+                                .chain(released_assets),
+                            removed_instances.iter().copied().map(StaticMeshInstanceId),
+                        )
+                    } else {
+                        scene.replace_static_mesh_colliders(admitted, instances)
+                    }
+                })
             })
             .map_err(|error| {
                 CsharpEngineServicesError::new("CSHARP_COLLISION_REPLACE", format!("{error:?}"))

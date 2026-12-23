@@ -15,6 +15,10 @@ use super::*;
 fn dirty_margin(cell_size: f64, radius: f64) -> f64 {
     cell_size + (radius - cell_size * 0.5).max(0.0)
 }
+/// How far a downward probe stands aside of the point it asks about. A cell's
+/// middle can lie in the plane of a voxel's side, where the ray would run down
+/// the side and meet it again and again before the floor.
+const PROBE_ASIDE: f64 = 1.0e-4;
 /// Beyond this many recorded changes the next publication derives everything.
 const MAX_DIRTY_REGIONS: usize = 256;
 
@@ -937,7 +941,11 @@ pub(super) fn sample_column(
     let cast_at = |at: core_space::WorldPos, origin_y: f64, floor_y: f64| {
         let maximum_distance = origin_y - floor_y + COLLISION_NAVIGATION_EPSILON;
         scene
-            .raycast_world([at.x, origin_y, at.z], [0.0, -1.0, 0.0], maximum_distance)
+            .raycast_world(
+                [at.x + PROBE_ASIDE, origin_y, at.z + PROBE_ASIDE],
+                [0.0, -1.0, 0.0],
+                maximum_distance,
+            )
             .map(collision_navigation_support)
             .filter(|&(support_y, _, _)| support_y >= floor_y - COLLISION_NAVIGATION_EPSILON)
     };
@@ -980,7 +988,10 @@ pub(super) fn sample_column(
         // hit again at once; continue from the air below the solid run.
         let below = support_y - COLLISION_NAVIGATION_EPSILON;
         origin_y = scene
-            .collidable_voxel_run_bottom([center.x, below, center.z], world_y[0])
+            .collidable_voxel_run_bottom(
+                [center.x + PROBE_ASIDE, below, center.z + PROBE_ASIDE],
+                world_y[0],
+            )
             .map_or(below, |bottom| bottom - COLLISION_NAVIGATION_EPSILON);
         let standing_y = standing_on(support_y, normal_y);
         let cell = grid.world_to_voxel(core_space::WorldPos::new(center.x, standing_y, center.z));
@@ -1274,18 +1285,18 @@ pub(super) fn edge_outcome(
 }
 
 /// Where a standing capsule above `standing_y` comes to rest when lowered
-/// onto the surface, searching up to one step height above it; `None` when it
-/// rests no higher than `standing_y` or is blocked from above.
+/// onto the surface, searching up to one step height above it or as high as
+/// the ceiling lets it; `None` when it rests no higher than `standing_y` or
+/// something is in its way at every height.
 fn rest_height(
     scene: &VoxelCollisionScene,
     center: core_space::WorldPos,
     standing_y: f64,
     config: &CharacterControllerConfig,
 ) -> Result<Option<f64>, CharacterControllerError> {
-    let lift = f64::from(config.surface.maximum_step_height);
-    if lift <= 0.0 {
+    let Some(lift) = headroom(scene, center, standing_y, config)? else {
         return Ok(None);
-    }
+    };
     let start = collision_navigation_capsule(center, standing_y + lift, config);
     if scene.character_capsule_intersects(start)? {
         return Ok(None);
@@ -1300,6 +1311,40 @@ fn rest_height(
     };
     let rest = standing_y + lift * (1.0 - hit.time_of_impact);
     Ok((rest > standing_y).then_some(rest))
+}
+
+/// How far up to one step height a capsule standing at `standing_y` rises
+/// clear of the ceiling, or `None` when it stands against something it cannot
+/// step over. Found by raising the part of it above the step height, which no
+/// riser it could step onto touches.
+fn headroom(
+    scene: &VoxelCollisionScene,
+    center: core_space::WorldPos,
+    standing_y: f64,
+    config: &CharacterControllerConfig,
+) -> Result<Option<f64>, CharacterControllerError> {
+    let step = f64::from(config.surface.maximum_step_height);
+    if step <= 0.0 {
+        return Ok(None);
+    }
+    let skin = f64::from(config.shape.contact_skin);
+    let radius = f64::from(config.shape.radius);
+    let half_height = ((f64::from(config.shape.standing_height) - step) * 0.5 - radius).max(0.0);
+    let top = standing_y + skin + f64::from(config.shape.standing_height);
+    let upper = CharacterCapsule {
+        center: core_space::WorldPos::new(center.x, top - radius - half_height, center.z),
+        half_height,
+        radius,
+    };
+    if scene.character_capsule_intersects(upper)? {
+        return Ok(None);
+    }
+    let rise = scene
+        .cast_character_capsule(upper, core_space::WorldVec::new(0.0, step, 0.0), skin)?
+        .map_or(step, |hit| {
+            step * hit.time_of_impact - f64::from(config.recovery.normal_nudge)
+        });
+    Ok((rise > 0.0).then_some(rise))
 }
 
 fn collision_navigation_capsule(
@@ -3744,6 +3789,183 @@ mod tests {
             step(&bridge, at(0.5, 1.0), at(8.2, 1.0)),
             NativeNavigationPathOutcome::Reached
         );
+    }
+
+    /// How many voxels of the small-voxel scenes make one unit.
+    const SMALL: i64 = 16;
+
+    /// A person of 1.65 by 0.34 stepping about 0.85 high, over cells some
+    /// voxels of 1/16 across.
+    fn person(cell_voxels: i64) -> NativeCollisionNavigationConfig {
+        let cell_size = cell_voxels as f64 / SMALL as f64;
+        let mut config = flat_config(cell_size, (0.85 / cell_size) as u32, 0.34, 1.65, 45.0);
+        config.character.surface.maximum_step_height = 0.85;
+        config.maximum_cells = 65_536;
+        config
+    }
+
+    /// A room four units by two of voxels 1/16 across: a floor at 0.125 that
+    /// `solid` raises, and a ceiling as many voxels over it as given.
+    fn small_room(headroom: i64, solid: impl Fn(i64, i64, i64) -> bool) -> VoxelCollisionScene {
+        let mut voxels = Vec::new();
+        for x in 0..4 * SMALL {
+            for z in 0..2 * SMALL {
+                for y in 0..2 + headroom {
+                    if y < 2 || solid(x, y - 2, z) {
+                        voxels.push([x, y, z]);
+                    }
+                }
+                voxels.push([x, 2 + headroom, z]);
+            }
+        }
+        VoxelCollisionScene::from_solid_voxels(1.0 / SMALL as f64, 16, voxels).unwrap()
+    }
+
+    fn crosses_small_room(scene: VoxelCollisionScene, cell_voxels: i64, target_y: f32) -> bool {
+        let (bridge, session) =
+            publish_over(scene, person(cell_voxels), [0.0, 0.0, 0.0], [4.0, 4.0, 2.0]);
+        let at = |x, y| NativeVec3 { x, y, z: 1.0 };
+        let (step, _) = evaluate_navigation_step_facts(
+            bridge.sessions[&session.value].grid(0).unwrap(),
+            NativeNavigationStepRequest {
+                session,
+                from: at(0.6, 0.125),
+                target: at(3.4, target_y),
+                max_step_units: 1.0,
+                max_visited: 4096,
+                grid_id: 0,
+            },
+        );
+        step.outcome == NativeNavigationPathOutcome::Reached
+    }
+
+    /// Cells narrower than the body have no place to stand flat beside a
+    /// riser: the body rests on its edge, under a ceiling that leaves no room
+    /// for the whole step height.
+    #[test]
+    fn a_low_riser_is_crossed_with_headroom_for_it_and_not_for_the_whole_step() {
+        for cell_voxels in [4, 5, 6] {
+            for riser in [1, 2, 4, 6] {
+                let scene = |headroom| small_room(headroom, |x, y, _| x >= 2 * SMALL && y < riser);
+                let tread = 0.125 + riser as f32 / SMALL as f32;
+                // A body of 26.4 voxels, and one more for its skin, up to past
+                // one whole step higher, where it just touches the ceiling.
+                for headroom in 28 + riser..=43 {
+                    assert!(
+                        crosses_small_room(scene(headroom), cell_voxels, tread),
+                        "a riser of {riser} voxels under {headroom}, cells of {cell_voxels}"
+                    );
+                }
+                // A lintel that begins at the riser: the body rises beside its
+                // edge. Nearer its head than this, the step cannot lift it.
+                for headroom in 31 + riser..=43 {
+                    let lintel =
+                        small_room(48, |x, y, _| x >= 2 * SMALL && (y < riser || y >= headroom));
+                    assert!(
+                        crosses_small_room(lintel, cell_voxels, tread),
+                        "a riser of {riser} voxels, a lintel at {headroom}, cells of {cell_voxels}"
+                    );
+                }
+                assert!(
+                    !crosses_small_room(scene(25 + riser), cell_voxels, tread),
+                    "no headroom over a riser of {riser} voxels, cells of {cell_voxels}"
+                );
+            }
+        }
+    }
+
+    /// A wall with a hole through it. Where a cell's middle lies in the
+    /// plane of the wall's side, the probe finds the floor in the hole and
+    /// not the side over it.
+    #[test]
+    fn a_hole_is_crossed_wherever_its_wall_stands_between_cells() {
+        for cell_voxels in [4, 5, 6] {
+            for wall in 28..28 + cell_voxels {
+                let scene = small_room(48, |x, y, _| (wall..wall + 4).contains(&x) && y >= 32);
+                assert!(
+                    crosses_small_room(scene, cell_voxels, 0.125),
+                    "a wall from voxel {wall}, cells of {cell_voxels}"
+                );
+            }
+        }
+    }
+
+    /// A mesh collider that arrives, moves or goes re-derives only the
+    /// columns near where it stood and stands.
+    #[test]
+    fn a_changed_mesh_collider_rederives_only_nearby_columns() {
+        let mut voxels = Vec::new();
+        for x in 0..WIDTH {
+            for z in 0..WIDTH {
+                voxels.push([x, 0, z]);
+            }
+        }
+        let (mut bridge, session) = bridge_with(Arc::new(
+            VoxelCollisionScene::from_solid_voxels(1.0, 16, voxels).unwrap(),
+        ));
+        let publish = request(session, 0.0);
+        let first = bridge.replace_collision_navigation(&publish).unwrap();
+        assert_eq!(first.derived_column_count, (WIDTH * WIDTH) as u64);
+        let block = |x: f32| {
+            let corner = |i: u32| NativeVec3 {
+                x: if i & 1 == 0 { 0.0 } else { 1.0 },
+                y: if i & 2 == 0 { 0.0 } else { 2.0 },
+                z: if i & 4 == 0 { 0.0 } else { 1.0 },
+            };
+            let positions: Vec<NativeVec3> = (0..8).map(corner).collect();
+            let indices: Vec<u32> = vec![
+                0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2,
+                4, 6, 1, 3, 5, 3, 7, 5,
+            ];
+            (positions, indices, x)
+        };
+        let change = |bridge: &mut RuntimeSpatialBridge, at: Option<f32>| {
+            let scene = bridge.sessions.get_mut(&session.value).unwrap();
+            let id = engine_spatial::StaticMeshInstanceId(9);
+            let asset = engine_spatial::StaticMeshAssetId(9);
+            let (positions, indices, x) = block(at.unwrap_or(0.0));
+            let mesh = engine_spatial::StaticMeshColliderAsset::new(
+                asset,
+                positions
+                    .iter()
+                    .map(|at| [f64::from(at.x), f64::from(at.y), f64::from(at.z)])
+                    .collect(),
+                indices.chunks(3).map(|t| [t[0], t[1], t[2]]).collect(),
+            )
+            .unwrap();
+            let stands = at.is_some();
+            scene
+                .change_static_meshes(|session| {
+                    Arc::make_mut(&mut session.scene).apply_static_mesh_residency(
+                        stands.then_some(mesh),
+                        stands.then(|| engine_spatial::StaticMeshColliderInstance {
+                            id,
+                            asset,
+                            transform: engine_spatial::StaticMeshTransform {
+                                translation: [f64::from(x), 1.0, 8.0],
+                                ..Default::default()
+                            },
+                        }),
+                        (!stands).then_some(asset),
+                        (!stands).then_some(id),
+                    )
+                })
+                .unwrap();
+            let edited = bridge.replace_collision_navigation(&publish).unwrap();
+            assert!(
+                (1..=50).contains(&edited.derived_column_count),
+                "{at:?} re-derived {} of {} columns",
+                edited.derived_column_count,
+                WIDTH * WIDTH
+            );
+            assert_eq!(
+                published(bridge, session),
+                from_scratch(bridge, session, publish)
+            );
+        };
+        change(&mut bridge, Some(4.0));
+        change(&mut bridge, Some(12.0));
+        change(&mut bridge, None);
     }
 
     fn session_of(bridge: &RuntimeSpatialBridge) -> u64 {

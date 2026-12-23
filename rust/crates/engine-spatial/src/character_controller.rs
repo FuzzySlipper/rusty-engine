@@ -1034,9 +1034,13 @@ fn edge_outcome(
         config,
         &mut stats,
     )?;
+    // Beside a riser the step lands level with its tread, and the capsule then
+    // settles to where it rests against the edge. Settling no farther than its
+    // cylinder is long, it passes only through where it landed and rests.
+    let settles = 2.0 * capsule(end).half_height;
     let landed = landing.is_some_and(|landing| {
         (landing.center.x - end.x).abs() <= tolerance
-            && (landing.center.y - end.y).abs() <= tolerance
+            && (-tolerance..=settles.max(tolerance)).contains(&(landing.center.y - end.y))
             && (landing.center.z - end.z).abs() <= tolerance
     });
     if landed && !over_step {
@@ -1421,9 +1425,9 @@ enum Flight {
 /// Walk a capsule from `start` to `end` (centres) over ground the way the
 /// controller slides along a walkable slope: in segments up to the capsule's
 /// width long, each sweeping forward while rising what a slope at the maximum
-/// rises over it, then landing on standable ground no farther down than such
-/// a slope falls. A riser higher than that blocks the sweep,
-/// and a cliff or gap leaves nothing to land on.
+/// rises over it, or as far as the ceiling lets it, then landing on standable
+/// ground no farther down than such a slope falls. A riser higher than that
+/// blocks the sweep, and a cliff or gap leaves nothing to land on.
 fn walk_slope(
     projection: &svc_collision::CollisionProjection,
     capsule: &impl Fn(WorldPos) -> CharacterCapsule,
@@ -1451,12 +1455,16 @@ fn walk_slope(
     let allowance =
         run / segments * grade + skin / f64::from(config.surface.maximum_slope_radians).cos();
     let up = WorldVec::new(0.0, allowance, 0.0);
-    let down = WorldVec::new(0.0, -2.0 * allowance, 0.0);
     let mut center = start;
     // Each segment rises and moves forward in one sweep, as along a slope at
     // the maximum grade, then lands.
-    let rise_ahead = WorldVec::new(advance.x, up.y, advance.z);
     for _ in 0..segments as u32 {
+        let rise = match cast_world(projection, &[], capsule(center), up, 0.0, stats)? {
+            Some(ceiling) => (allowance * ceiling.time_of_impact - skin).max(0.0),
+            None => allowance,
+        };
+        let rise_ahead = WorldVec::new(advance.x, rise, advance.z);
+        let down = WorldVec::new(0.0, -rise - allowance, 0.0);
         if cast_world(projection, &[], capsule(center), rise_ahead, 0.0, stats)?.is_some() {
             return Ok(false);
         }
