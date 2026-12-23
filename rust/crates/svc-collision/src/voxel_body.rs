@@ -164,6 +164,21 @@ pub(crate) struct SolverVoxelBody {
     /// Cells seen along each axis, counted when the wind first asks after an
     /// edit.
     silhouette: Option<[u32; 3]>,
+    /// The cells block by block, summed when the water first asks after an
+    /// edit.
+    blocks: Option<Vec<CellBlock>>,
+}
+
+/// Cells along a [`CellBlock`]'s edge.
+const BLOCK: i64 = 8;
+
+/// The solid cells of one block of a body's grid.
+struct CellBlock {
+    /// Its lowest cell.
+    min: IVector,
+    count: f64,
+    /// The sum of its solid cells' centres.
+    sum: Vector,
 }
 
 impl SolverVoxelBody {
@@ -193,21 +208,35 @@ impl SolverVoxelBody {
     /// stands in its holes and hollows. A cell the surface crosses counts by
     /// how much of its height is under.
     pub(crate) fn submerged(
-        &self,
+        &mut self,
         world: &PhysicsWorld,
         handle: RigidBodyHandle,
         surface: f64,
     ) -> Submerged {
+        let voxels = voxels(world, handle);
+        let blocks = self.blocks.get_or_insert_with(|| cell_blocks(voxels));
         let pose = *world.bodies[handle].position();
         let up = pose.rotation.inverse() * Vector::Y;
         // A cell's half height along the world's Y, however it is turned.
         let half = 0.5 * self.cell_size * (up.x.abs() + up.y.abs() + up.z.abs());
+        let depth = |at: Vector| surface - pose.translation.y - up.dot(at);
         let (mut cells, mut sum) = (0.0, Vector::ZERO);
-        for voxel in voxels(world, handle).voxels() {
-            let depth = surface - pose.translation.y - up.dot(voxel.center);
-            let under = (0.5 + 0.5 * depth / half).clamp(0.0, 1.0);
-            cells += under;
-            sum += voxel.center * under;
+        for block in blocks {
+            let low = Vector::new(block.min.x as f64, block.min.y as f64, block.min.z as f64);
+            let middle = (low + Vector::splat(0.5 * BLOCK as f64)) * self.cell_size;
+            let reach = BLOCK as f64 * half;
+            if depth(middle) >= reach {
+                cells += block.count;
+                sum += block.sum;
+            } else if depth(middle) > -reach {
+                // Only a block the surface crosses is read cell by cell.
+                let max = block.min + IVector::splat(BLOCK);
+                for voxel in voxels.voxels_in_range(block.min, max) {
+                    let under = (0.5 + 0.5 * depth(voxel.center) / half).clamp(0.0, 1.0);
+                    cells += under;
+                    sum += voxel.center * under;
+                }
+            }
         }
         if cells <= 0.0 {
             return Submerged::NONE;
@@ -222,14 +251,20 @@ impl SolverVoxelBody {
     /// the air goes through a hole.
     pub(crate) fn face(&mut self, world: &PhysicsWorld, handle: RigidBodyHandle) -> Face {
         let seen = *self.silhouette.get_or_insert_with(|| {
-            let mut seen: [std::collections::BTreeSet<[i64; 2]>; 3] = Default::default();
-            for voxel in voxels(world, handle).voxels() {
-                let at = voxel.grid_coords;
-                seen[0].insert([at.y, at.z]);
-                seen[1].insert([at.x, at.z]);
-                seen[2].insert([at.x, at.y]);
+            let voxels = voxels(world, handle);
+            let [min, max] = voxels.domain();
+            let size = [max.x - min.x, max.y - min.y, max.z - min.z];
+            // The other two axes of each.
+            let sides = [[1, 2], [0, 2], [0, 1]];
+            let mut seen = sides.map(|[a, b]| vec![false; (size[a] * size[b]) as usize]);
+            for voxel in voxels.voxels() {
+                let at = voxel.grid_coords - min;
+                let at = [at.x, at.y, at.z];
+                for (seen, [a, b]) in seen.iter_mut().zip(sides) {
+                    seen[(at[a] + size[a] * at[b]) as usize] = true;
+                }
             }
-            seen.map(|cells| cells.len() as u32)
+            seen.map(|cells| cells.into_iter().filter(|seen| *seen).count() as u32)
         });
         Face::Block {
             areas: seen.map(|cells| f64::from(cells) * self.cell_size * self.cell_size),
@@ -243,6 +278,22 @@ fn voxels(world: &PhysicsWorld, handle: RigidBodyHandle) -> &Voxels {
         .shape()
         .as_voxels()
         .expect("a voxel body's collider is its voxels")
+}
+
+fn cell_blocks(voxels: &Voxels) -> Vec<CellBlock> {
+    let mut blocks = std::collections::BTreeMap::<[i64; 3], CellBlock>::new();
+    for voxel in voxels.voxels() {
+        let at = voxel.grid_coords;
+        let min = [at.x, at.y, at.z].map(|at| at.div_euclid(BLOCK) * BLOCK);
+        let block = blocks.entry(min).or_insert_with(|| CellBlock {
+            min: IVector::from(min),
+            count: 0.0,
+            sum: Vector::ZERO,
+        });
+        block.count += 1.0;
+        block.sum += voxel.center;
+    }
+    blocks.into_values().collect()
 }
 
 fn key(cell: LocalVoxelCoord) -> IVector {
@@ -414,6 +465,7 @@ impl DynamicsSolver {
             moments,
             motion,
             silhouette: None,
+            blocks: None,
         };
         let mut builder = rigid_builder(settings);
         builder.body_type = voxels.body_type();
@@ -576,6 +628,7 @@ impl DynamicsSolver {
             self.remove_body(id)
         } else {
             voxels.silhouette = None;
+            voxels.blocks = None;
             voxels.motion = edit.after.map_or(voxels.motion, |after| after.motion());
             let body = &mut self.world.bodies[handle];
             let collider = &mut self.world.colliders[body.colliders()[0]];
@@ -695,6 +748,7 @@ fn look_ahead(world: &mut PhysicsWorld, handle: RigidBodyHandle, input: &Dynamic
 #[cfg(test)]
 mod tests {
     use super::*;
+    use parry3d_f64::shape::AxisMask;
 
     /// Moments kept through additions and removals give Parry's own answer for
     /// the cells that are left, wherever they are in the grid.
@@ -739,6 +793,116 @@ mod tests {
         for column in 0..3 {
             let apart = (actual.col(column) - expected.col(column)).length();
             assert!(apart < 1e-9 * expected.col(column).length(), "{apart}");
+        }
+    }
+
+    /// The shape knows which faces of every cell are free, however it came to
+    /// have these cells: contacts leave the covered ones out. Two shapes side
+    /// by side told of each other's changes know it of each other's cells too.
+    #[test]
+    fn a_shape_knows_the_free_faces_of_its_cells_through_edits() {
+        const ROUNDS: [i64; 9] = [0, 1, 2, 4, 6, 5, 3, 1, 0];
+        let solid = |round: i64, [x, y, z]: [i64; 3]| {
+            (0..19).contains(&x)
+                && (0..17).contains(&y)
+                && (0..9).contains(&z)
+                && (x * 7 + y * 3 + z * 5 + x * y) % 6 >= round
+        };
+        let cells =
+            || (0..19).flat_map(|x| (0..17).flat_map(move |y| (0..9).map(move |z| [x, y, z])));
+        let check = |shape: &Voxels, round: i64, cell: [i64; 3]| {
+            let state = shape.voxel_state(IVector::from(cell));
+            if !solid(round, cell) {
+                assert!(state.is_none_or(|state| state.is_empty()));
+                return;
+            }
+            let mut free = AxisMask::empty();
+            for (axis, up, down) in [
+                (0, AxisMask::X_POS, AxisMask::X_NEG),
+                (1, AxisMask::Y_POS, AxisMask::Y_NEG),
+                (2, AxisMask::Z_POS, AxisMask::Z_NEG),
+            ] {
+                for (step, face) in [(1, up), (-1, down)] {
+                    let mut beside = cell;
+                    beside[axis] += step;
+                    free.set(face, !solid(round, beside));
+                }
+            }
+            assert_eq!(state.unwrap().free_faces(), free, "round {round}, {cell:?}");
+        };
+        let size = Vector::splat(0.125);
+        let whole: Vec<_> = cells()
+            .filter(|cell| solid(0, *cell))
+            .map(IVector::from)
+            .collect();
+        let mut one = Voxels::new(size, &whole);
+        // The same cells with every other chunk in the second of two shapes.
+        let second = |[x, y, z]: [i64; 3]| (x / 8 + y / 8 + z / 8) % 2 == 1;
+        let mut two = [Voxels::new(size, &[]), Voxels::new(size, &[])];
+        for round in ROUNDS {
+            for cell in cells() {
+                let (key, fill) = (IVector::from(cell), solid(round, cell));
+                one.set_voxel(key, fill);
+                let [first, other] = &mut two;
+                let (mine, its) = if second(cell) {
+                    (other, first)
+                } else {
+                    (first, other)
+                };
+                if mine.set_voxel(key, fill).is_empty() == fill {
+                    mine.propagate_voxel_change(its, key, IVector::ZERO);
+                }
+            }
+            for cell in cells() {
+                check(&one, round, cell);
+                check(&two[usize::from(second(cell))], round, cell);
+            }
+        }
+    }
+
+    /// Reading only the blocks the surface crosses cell by cell gives what
+    /// reading every cell does, at any depth and turn.
+    #[test]
+    fn water_reads_the_same_block_by_block() {
+        let dims = core_space::ChunkDims::new(20, 13, 9).unwrap();
+        let mut values = vec![core_voxel::VoxelValue::solid_raw(1); dims.volume() as usize];
+        for (at, value) in values.iter_mut().enumerate() {
+            if (at * 7 + at / 20) % 5 == 0 {
+                *value = core_voxel::VoxelValue::EMPTY;
+            }
+        }
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        for rotation in [[0.0, 0.0, 0.0, 1.0], [0.6 * half, 0.0, 0.8 * half, half]] {
+            let pose = VoxelBodyPose {
+                translation: WorldPos::new(3.0, -1.0, 2.0),
+                rotation,
+            };
+            let body = VoxelBody::new(dims, 0.125, &values)
+                .unwrap()
+                .with_pose(pose);
+            let id = DynamicsBodyId(1);
+            let mut solver = DynamicsSolver::new([0.0; 3]);
+            let input = DynamicsVoxelBodyInput::new(id, 500.0);
+            solver.insert_voxel_body(input, &body).unwrap();
+            let handle = solver.bodies[&id];
+            for step in 0..60 {
+                let surface = -4.0 + 0.1 * f64::from(step);
+                let (mut cells, mut sum) = (0.0, Vector::ZERO);
+                for voxel in voxels(&solver.world, handle).voxels() {
+                    let at = solver.world.bodies[handle]
+                        .position()
+                        .transform_point(voxel.center);
+                    let up = solver.world.bodies[handle].rotation().inverse() * Vector::Y;
+                    let reach = 0.0625 * (up.x.abs() + up.y.abs() + up.z.abs());
+                    let under = ((surface - at.y + reach) / (2.0 * reach)).clamp(0.0, 1.0);
+                    cells += under;
+                    sum += at * under;
+                }
+                let voxel_body = solver.voxels.get_mut(&id).unwrap();
+                let read = voxel_body.submerged(&solver.world, handle, surface);
+                assert!((read.volume - cells * 0.125_f64.powi(3)).abs() < 1e-9);
+                assert!(cells == 0.0 || (read.centroid - sum / cells).length() < 1e-9);
+            }
         }
     }
 }

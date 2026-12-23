@@ -1,3 +1,4 @@
+use super::contact_manifolds_voxels_composite_shape::NEAR_VOXELS;
 use crate::bounding_volume::{Aabb, BoundingVolume};
 use crate::math::{IVector, IVectorExt, Int, Pose, Real, Vector, VectorExt, DIM};
 use crate::query::{
@@ -147,7 +148,18 @@ pub fn contact_manifolds_voxels_shape<ManifoldData, ContactData>(
     };
 
     if let Some(intersection_aabb1) = aabb1.intersection(&aabb2_1) {
-        for vox1 in voxels1.voxels_intersecting_local_aabb(&intersection_aabb1) {
+        // Only the chunks of voxels that `shape2` is near, seen along its own axes too. The far
+        // end of a face that slaps down counts as near before `prediction` reaches it.
+        let [mins, maxs] = voxels1.voxel_range_intersecting_local_aabb(&intersection_aabb1);
+        let pos21 = pos12.inverse();
+        let near_by = prediction + voxels1.voxel_size().max_element() * NEAR_VOXELS;
+        let aabb2 = shape2.compute_local_aabb().loosened(near_by);
+        let near = voxels1
+            .chunk_bvh()
+            .leaves(|node| node.aabb().intersects(&intersection_aabb1))
+            .map(|chunk_id| voxels1.chunk_ref(chunk_id))
+            .filter(|chunk| chunk.local_aabb().transform_by(&pos21).intersects(&aabb2));
+        for vox1 in near.flat_map(|chunk| chunk.voxels_in_range(mins, maxs)) {
             let vox_type1 = vox1.state.voxel_type();
 
             // TODO: would be nice to have a strategy to handle interior voxels for depenetration.

@@ -1,4 +1,4 @@
-use super::VoxelsChunk;
+use super::{VoxelIndex, VoxelsChunk};
 use crate::math::{ivect_to_vect, IVector, IVectorExt, DIM};
 use crate::shape::{VoxelState, Voxels};
 
@@ -14,17 +14,10 @@ impl Voxels {
         center_is_empty: bool,
     ) -> VoxelState {
         let mut key_data = 0;
+        let id = self.linear_index(key);
 
         for k in 0..DIM {
-            let mut left = key;
-            let mut right = key;
-            left.ivset(k, left.ivget(k) - 1);
-            right.ivset(k, right.ivget(k) + 1);
-
-            // TODO PERF: all the calls to `linear_index` result in a hashmap lookup each time.
-            //            We should instead be smarter and detect if left/right are in the same chunk
-            //            to only look it up once.
-            if let Some(left_id) = self.linear_index(left) {
+            if let Some(left_id) = self.neighbor_index(key, id, k, false) {
                 let left_state = &mut self.chunks[left_id.chunk_id].states[left_id.id_in_chunk];
                 if !left_state.is_empty() {
                     if center_is_empty {
@@ -36,7 +29,7 @@ impl Voxels {
                 }
             }
 
-            if let Some(right_id) = self.linear_index(right) {
+            if let Some(right_id) = self.neighbor_index(key, id, k, true) {
                 let right_state = &mut self.chunks[right_id.chunk_id].states[right_id.id_in_chunk];
                 if !right_state.is_empty() {
                     if center_is_empty {
@@ -60,22 +53,59 @@ impl Voxels {
         for (chunk_key, chunk_header) in self.chunk_headers.iter() {
             for id_in_chunk in 0..VoxelsChunk::VOXELS_PER_CHUNK {
                 let voxel_key = VoxelsChunk::voxel_key_at_id(*chunk_key, id_in_chunk as u32);
+                let id = VoxelIndex {
+                    chunk_id: chunk_header.id,
+                    id_in_chunk,
+                };
                 self.chunks[chunk_header.id].states[id_in_chunk] =
-                    self.compute_voxel_state(voxel_key);
+                    self.compute_voxel_state(voxel_key, id);
             }
         }
     }
 
-    fn compute_voxel_state(&self, key: IVector) -> VoxelState {
-        let Some(id) = self.linear_index(key) else {
-            return VoxelState::EMPTY;
-        };
+    /// The voxel beside the one at `key` along axis `k`. With `id`, where `key`
+    /// is if its chunk exists, only one in another chunk is looked up.
+    fn neighbor_index(
+        &self,
+        key: IVector,
+        id: Option<VoxelIndex>,
+        k: usize,
+        up: bool,
+    ) -> Option<VoxelIndex> {
+        if let Some(id) = id {
+            let row = VoxelsChunk::VOXELS_PER_CHUNK_DIM;
+            let stride = row.pow(k as u32);
+            let at = id.id_in_chunk / stride % row;
+            if up && at + 1 < row {
+                let id_in_chunk = id.id_in_chunk + stride;
+                return Some(VoxelIndex { id_in_chunk, ..id });
+            }
+            if !up && at > 0 {
+                let id_in_chunk = id.id_in_chunk - stride;
+                return Some(VoxelIndex { id_in_chunk, ..id });
+            }
+        }
+        let mut beside = key;
+        beside.ivset(k, key.ivget(k) + if up { 1 } else { -1 });
+        self.linear_index(beside)
+    }
 
+    fn compute_voxel_state(&self, key: IVector, id: VoxelIndex) -> VoxelState {
         if self.chunks[id.chunk_id].states[id.id_in_chunk].is_empty() {
             return VoxelState::EMPTY;
         }
 
-        self.compute_voxel_neighborhood_bits(key)
+        let mut occupied_faces = 0;
+        for k in 0..DIM {
+            for (up, face) in [(true, k * 2), (false, k * 2 + 1)] {
+                if let Some(beside) = self.neighbor_index(key, Some(id), k, up) {
+                    let state = self.chunks[beside.chunk_id].states[beside.id_in_chunk];
+                    occupied_faces |= u8::from(!state.is_empty()) << face;
+                }
+            }
+        }
+
+        VoxelState::new(occupied_faces)
     }
 
     pub(super) fn compute_voxel_neighborhood_bits(&self, key: IVector) -> VoxelState {

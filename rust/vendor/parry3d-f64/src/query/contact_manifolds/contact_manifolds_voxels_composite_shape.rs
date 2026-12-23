@@ -82,14 +82,20 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
     let radius1 = voxels1.voxel_size() / 2.0;
 
     let aabb1 = voxels1.local_aabb();
-    let aabb2_1 = shape2.bvh().root_aabb().transform_by(pos12).loosened(prediction);
+    let aabb2_1 = shape2
+        .bvh()
+        .root_aabb()
+        .transform_by(pos12)
+        .loosened(prediction);
     let domain2_1 = Aabb {
         mins: aabb2_1.mins - radius1 * 10.0,
         maxs: aabb2_1.maxs + radius1 * 10.0,
     };
 
     if let Some(intersection_aabb1) = aabb1.intersection(&aabb2_1) {
-        // Only the chunks of voxels that some part of `shape2` is near.
+        // Only the chunks of voxels that some part of `shape2` is near. The far end of a face that
+        // slaps down counts as near before `prediction` reaches it.
+        let near_by = prediction + voxels1.voxel_size().max_element() * NEAR_VOXELS;
         let [mins, maxs] = voxels1.voxel_range_intersecting_local_aabb(&intersection_aabb1);
         let pos21 = pos12.inverse();
         let near = voxels1
@@ -98,7 +104,7 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
             .map(|chunk_id| voxels1.chunk_ref(chunk_id))
             .filter(|chunk| {
                 let chunk_aabb = chunk.local_aabb().transform_by(&pos21);
-                bvh2.intersect_aabb(&chunk_aabb.loosened(prediction))
+                bvh2.intersect_aabb(&chunk_aabb.loosened(near_by))
                     .next()
                     .is_some()
             });
@@ -296,7 +302,9 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                 });
             };
 
-            let canon_aabb1_2 = canonical_shape1.compute_aabb(&canonical_pose12.inverse()).loosened(prediction);
+            let canon_aabb1_2 = canonical_shape1
+                .compute_aabb(&canonical_pose12.inverse())
+                .loosened(prediction);
 
             for leaf_id in bvh2.intersect_aabb(&canon_aabb1_2) {
                 detect_hit(leaf_id);
@@ -322,6 +330,9 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
         .sub_detectors
         .retain(|_, detector| detector.timestamp == new_timestamp);
 }
+
+/// How many voxels away the other shape may be from a chunk that is looked at.
+pub(super) const NEAR_VOXELS: Real = 4.0;
 
 /// How much of a voxel and a box must lie side by side, across a contact's
 /// normal, for the contact to be one.

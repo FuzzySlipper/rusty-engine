@@ -903,7 +903,7 @@ impl DynamicsSolver {
                 last.submerged_fraction = 0.0;
                 continue;
             };
-            let (part, volume) = match (shape, self.voxels.get(id)) {
+            let (part, volume) = match (shape, self.voxels.get_mut(id)) {
                 (Some(&shape), _) => (
                     submerged(shape, centre, *body.rotation(), plane.surface),
                     shape_volume(shape),

@@ -936,3 +936,37 @@ fn fast_pieces_stop_at_the_scene_from_any_side() {
         assert!(now.linear_velocity[0] < 4.0, "{now:?}");
     }
 }
+
+/// A long wall that lands on one end slaps down over its whole length. The end
+/// still in the air is stopped by the same contact as the end on the ground.
+#[test]
+fn a_wall_that_slaps_down_stays_out_of_the_ground() {
+    let mut solver = DynamicsSolver::new(GRAVITY);
+    let ground = DynamicsShape::Cuboid {
+        half_extents: [20.0, 1.0, 20.0],
+    };
+    let ground = DynamicsBodyInput {
+        locked_translation_axes: [true; 3],
+        locked_rotation_axes: [true; 3],
+        ..solid_body(OTHER, ground, [0.0, -1.0, 0.0])
+    };
+    solver.insert_body(ground).unwrap();
+    let (sin, cos) = 0.35_f64.sin_cos();
+    let pose = VoxelBodyPose {
+        translation: WorldPos::new(-3.0, 0.02, 0.0),
+        rotation: [0.0, 0.0, sin, cos],
+    };
+    let input = DynamicsVoxelBodyInput::new(BODY, PILLAR.density);
+    let mut wall = block([64, 8, 32], pose);
+    solver.insert_voxel_body(input, &wall).unwrap();
+    let mut deepest = 0.0_f64;
+    for _ in 0..90 {
+        step(&mut solver, 1);
+        wall.set_pose(solver.voxel_body_pose(BODY).unwrap());
+        for corner in [[0.0; 3], [8.0, 0.0, 0.0]] {
+            deepest = deepest.max(-world_of(&wall, corner)[1]);
+        }
+    }
+    assert!(deepest < 0.01, "{deepest}");
+    assert!(world_of(&wall, [8.0, 0.0, 0.0])[1] < 0.01, "it lies down");
+}
