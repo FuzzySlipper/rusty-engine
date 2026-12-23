@@ -9,7 +9,8 @@ pub struct Node {
     pub index: u16,
 }
 
-/// Air connected by whole voxel faces inside one cell.
+/// Air connected by whole voxel faces inside one cell, up to where it narrows:
+/// the two sides of a small hole are two pockets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pocket {
     /// Its volume in fine voxels.
@@ -29,11 +30,15 @@ pub struct Part {
     pub middle: [f32; 3],
 }
 
-/// Where a pocket meets a pocket of the next cell along an axis.
+/// Where a pocket meets another across a plane: a pocket of the next cell, or
+/// one of the same cell where the air between them narrows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Opening {
     /// The axis it is crossed along; 1 is up.
     pub axis: u8,
+    /// Where the plane is along the axis, in fine voxels from the space's
+    /// corner.
+    pub plane: f32,
     /// The pocket on its low side, none beyond the space's edge.
     pub low: Option<Node>,
     pub high: Option<Node>,
@@ -92,7 +97,8 @@ pub(crate) struct Cell {
     /// Each fine voxel's node: a pocket by its index, a part by its index
     /// from the top down. None when the whole cell is one node.
     pub labels: Option<Box<[u16]>>,
-    /// Contacts between this cell's own nodes.
+    /// Openings and contacts between this cell's own nodes.
+    pub openings: Vec<Opening>,
     pub contacts: Vec<Contact>,
 }
 
@@ -108,6 +114,8 @@ pub(crate) struct Face {
 pub struct Pockets {
     pub(crate) side: usize,
     pub(crate) dims: [usize; 3],
+    /// Air is parted where it narrows inside a cell.
+    pub(crate) parted: bool,
     pub(crate) cells: Vec<Cell>,
     /// By axis, the faces low to high: one more along the axis than cells.
     pub(crate) faces: [Vec<Face>; 3],
@@ -173,7 +181,10 @@ impl Pockets {
 
     /// Every opening between two pockets, or from one to beyond the space.
     pub fn openings(&self) -> impl Iterator<Item = &Opening> {
-        self.faces.iter().flatten().flat_map(|face| &face.openings)
+        self.cells
+            .iter()
+            .flat_map(|cell| &cell.openings)
+            .chain(self.faces.iter().flatten().flat_map(|face| &face.openings))
     }
 
     /// Every contact of a part.
@@ -184,16 +195,17 @@ impl Pockets {
             .chain(self.faces.iter().flatten().flat_map(|face| &face.contacts))
     }
 
-    /// The openings of one cell's six faces.
+    /// The openings inside one cell and in its six faces.
     pub fn openings_of(&self, cell: u32) -> impl Iterator<Item = &Opening> {
         let at = self.cell_place(cell);
-        (0..3)
+        let faces = (0..3)
             .flat_map(move |axis| {
                 let mut next = at;
                 next[axis] += 1;
                 [(axis, at), (axis, next)]
             })
-            .flat_map(|(axis, at)| &self.faces[axis][self.face_index(axis, at)].openings)
+            .flat_map(|(axis, at)| &self.faces[axis][self.face_index(axis, at)].openings);
+        self.cells[cell as usize].openings.iter().chain(faces)
     }
 
     /// The bytes the facts hold.
@@ -206,6 +218,7 @@ impl Pockets {
                 size_of::<Cell>()
                     + size_of_val(cell.pockets.as_slice())
                     + size_of_val(cell.parts.as_slice())
+                    + size_of_val(cell.openings.as_slice())
                     + size_of_val(cell.contacts.as_slice())
                     + cell
                         .labels

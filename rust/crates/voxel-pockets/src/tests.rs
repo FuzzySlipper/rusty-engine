@@ -193,9 +193,18 @@ fn an_edit_reads_what_a_fresh_reading_does_and_shares_every_voxel() {
         assert_eq!(pockets.parts(1), fresh.parts(1));
         assert!(pockets.openings().eq(fresh.openings()));
         assert!(pockets.contacts().eq(fresh.contacts()));
-        let joined = material == AIR;
-        assert_eq!(pockets.pockets(1).len(), if joined { 1 } else { 2 });
-        assert_eq!(reaches_far_end(&pockets), joined);
+        // The hole is small: its two sides stay apart, with an opening of its
+        // size between them.
+        assert_eq!(pockets.pockets(1).len(), 2);
+        assert_eq!(reaches_far_end(&pockets), material == AIR);
+        let within: Vec<u32> = pockets
+            .openings()
+            .filter(|opening| opening.low.map(|n| n.cell) == opening.high.map(|n| n.cell))
+            .map(|opening| opening.faces)
+            .collect();
+        assert_eq!(within, if material == AIR { vec![9] } else { vec![] });
+        let whole = Pockets::read_joined(&voxels, SIDE);
+        assert_eq!(whole.pockets(1).len(), if material == AIR { 1 } else { 2 });
         // Nine voxels changed between air and solid.
         let turned: u32 = change
             .pockets
@@ -205,4 +214,28 @@ fn an_edit_reads_what_a_fresh_reading_does_and_shares_every_voxel() {
             .sum();
         assert_eq!(turned, 9);
     }
+}
+
+#[test]
+fn a_hole_in_a_floor_parts_what_is_above_from_what_is_below() {
+    let mut voxels = Voxels::filled([SIDE; 3], AIR);
+    voxels.fill([0, 3, 0], [SIDE, 5, SIDE], STONE);
+    voxels.fill([2, 3, 2], [5, 5, 5], AIR);
+    let pockets = Pockets::read(&voxels, SIDE);
+    // The hole's own nine columns belong to one of the two.
+    assert_eq!(pockets.pockets(0).len(), 2);
+    let inside: Vec<_> = pockets
+        .openings_of(0)
+        .filter(|open| open.high.is_some_and(|_| open.low.is_some()))
+        .collect();
+    assert_eq!(inside.len(), 1);
+    assert_eq!((inside[0].axis, inside[0].faces), (1, 9));
+    assert!((3.0..=5.0).contains(&inside[0].plane));
+}
+
+#[test]
+fn a_doorway_as_wide_as_most_of_a_cell_parts_nothing() {
+    let mut voxels = Voxels::filled([SIDE; 3], AIR);
+    voxels.fill([4, 0, 0], [5, SIDE, 1], STONE);
+    assert_eq!(Pockets::read(&voxels, SIDE).pockets(0).len(), 1);
 }

@@ -4,11 +4,23 @@ use crate::facts::{Cell, Change, Contact, Face, Label, Moved, Node, Opening, Par
 use crate::{Pockets, Voxels, AIR, MAX_SIDE};
 
 impl Pockets {
-    /// Reads every cell of `voxels`, `side` fine voxels along each edge.
+    /// Reads every cell of `voxels`, `side` fine voxels along each edge, and
+    /// parts the air where it narrows inside a cell.
     ///
     /// # Panics
     /// If `side` is 0 or over [`MAX_SIDE`], or does not divide the box.
     pub fn read(voxels: &Voxels, side: usize) -> Self {
+        Self::read_with(voxels, side, true)
+    }
+
+    /// The same without parting: all the air that is connected inside a cell
+    /// is one pocket, however narrow the way. For comparison: a small hole in
+    /// a wall that stands inside a cell is then as wide as the cell.
+    pub fn read_joined(voxels: &Voxels, side: usize) -> Self {
+        Self::read_with(voxels, side, false)
+    }
+
+    fn read_with(voxels: &Voxels, side: usize, parted: bool) -> Self {
         assert!((1..=MAX_SIDE).contains(&side), "a side of {side} voxels");
         let size = voxels.size();
         assert!(
@@ -19,6 +31,7 @@ impl Pockets {
         let mut space = Self {
             side,
             dims,
+            parted,
             cells: Vec::new(),
             faces: [0, 1, 2].map(|axis| {
                 let mut faces = dims;
@@ -107,71 +120,92 @@ impl Pockets {
         let materials = &materials[..count];
 
         let mut read = Cell::default();
-        let whole = materials.iter().all(|material| *material == materials[0]);
-        let mut labels = vec![UNREAD; if whole { 0 } else { count }];
-        let mut stack = Vec::new();
-        for seed in 0..if whole { 1 } else { count } {
-            if !whole && labels[seed] != UNREAD {
-                continue;
+        if materials.iter().all(|material| *material == materials[0]) {
+            let middle = corner.map(|along| along as f32 + side as f32 * 0.5);
+            let mut by_layer = [0; MAX_SIDE];
+            by_layer[..side].fill((side * side) as u16);
+            let voxels = count as u32;
+            if materials[0] == AIR {
+                read.pockets.push(Pocket {
+                    voxels,
+                    by_layer,
+                    middle,
+                });
+            } else {
+                read.parts.push(Part {
+                    material: materials[0],
+                    voxels,
+                    middle,
+                });
             }
-            let material = materials[seed];
+            return read;
+        }
+
+        // Which body each voxel is in, first as connected, then as parted.
+        let mut bodies = Bodies {
+            side,
+            of: vec![UNREAD; count],
+            count: 0,
+        };
+        let all: Vec<u16> = (0..count as u16).collect();
+        let mut found = bodies.connect(&all, |a, b| materials[a] == materials[b]);
+        let mut whole = Vec::with_capacity(found.len());
+        while let Some(body) = found.pop() {
+            let cut = (self.parted && materials[usize::from(body[0])] == AIR)
+                .then(|| bodies.narrows(&body))
+                .flatten();
+            let Some((axis, plane)) = cut else {
+                whole.push(body);
+                continue;
+            };
+            let along = |voxel: usize| voxel / side.pow(axis as u32) % side;
+            for voxel in &body {
+                bodies.of[usize::from(*voxel)] = UNREAD;
+            }
+            let (low, high): (Vec<u16>, Vec<u16>) = body
+                .iter()
+                .partition(|voxel| along(usize::from(**voxel)) < plane);
+            found.extend(bodies.connect(&low, |_, _| true));
+            found.extend(bodies.connect(&high, |_, _| true));
+        }
+        // In the order of their first voxels, whatever the order of finding.
+        for body in &mut whole {
+            body.sort_unstable();
+        }
+        whole.sort_unstable_by_key(|body| body[0]);
+        let mut labels = vec![0; count];
+        for body in &whole {
+            let material = materials[usize::from(body[0])];
             let label = if material == AIR {
                 Label::Pocket(read.pockets.len() as u16)
             } else {
                 Label::Part(read.parts.len() as u16)
             };
-            let mut found = Sum::default();
-            if whole {
-                found.by_layer[..side].fill((side * side) as u16);
-                found.voxels = count as u32;
-                found.places = [count as f32 * (side - 1) as f32 * 0.5; 3];
-            } else {
-                labels[seed] = label.pack();
-                stack.push(seed);
-                while let Some(voxel) = stack.pop() {
-                    let at = [voxel % side, voxel / side % side, voxel / (side * side)];
-                    found.add(at);
-                    for (axis, stride) in [1, side, side * side].into_iter().enumerate() {
-                        if at[axis] > 0 {
-                            visit(
-                                voxel - stride,
-                                material,
-                                materials,
-                                &mut labels,
-                                label,
-                                &mut stack,
-                            );
-                        }
-                        if at[axis] + 1 < side {
-                            visit(
-                                voxel + stride,
-                                material,
-                                materials,
-                                &mut labels,
-                                label,
-                                &mut stack,
-                            );
-                        }
-                    }
+            let mut by_layer = [0; MAX_SIDE];
+            let mut places = [0.0_f32; 3];
+            for voxel in body.iter().map(|voxel| usize::from(*voxel)) {
+                labels[voxel] = label.pack();
+                let at = [voxel % side, voxel / side % side, voxel / (side * side)];
+                by_layer[at[1]] += 1;
+                for (sum, along) in places.iter_mut().zip(at) {
+                    *sum += along as f32;
                 }
             }
-            let middle = [0, 1, 2]
-                .map(|axis| corner[axis] as f32 + 0.5 + found.places[axis] / found.voxels as f32);
+            let voxels = body.len() as u32;
+            let middle =
+                [0, 1, 2].map(|axis| corner[axis] as f32 + 0.5 + places[axis] / voxels as f32);
             match label {
                 Label::Pocket(_) => read.pockets.push(Pocket {
-                    voxels: found.voxels,
-                    by_layer: found.by_layer,
+                    voxels,
+                    by_layer,
                     middle,
                 }),
                 Label::Part(_) => read.parts.push(Part {
                     material,
-                    voxels: found.voxels,
+                    voxels,
                     middle,
                 }),
             }
-        }
-        if whole {
-            return read;
         }
         read.labels = Some(labels.into_boxed_slice());
         let mut met = Meetings::default();
@@ -182,14 +216,15 @@ impl Pockets {
                     continue;
                 }
                 let (low, high) = (read.label(voxel), read.label(voxel + stride));
-                if low != high {
-                    met.add(
-                        low,
-                        high,
-                        axis,
-                        (corner[axis] + along + 1) as f32,
-                        [&read, &read],
-                    );
+                let plane = (corner[axis] + along + 1) as f32;
+                if let (Label::Pocket(low), Label::Pocket(high)) = (low, high) {
+                    if low != high {
+                        let [low, high] = [low, high].map(|index| Some(Node { cell, index }));
+                        let layer = (axis != 1).then_some(voxel / side % side);
+                        open(&mut read.openings, axis, plane, [low, high], layer);
+                    }
+                } else if low != high {
+                    met.add(low, high, axis, plane, [&read, &read]);
                 }
             }
         }
@@ -217,12 +252,12 @@ impl Pockets {
                 continue;
             }
             // A side face's layer is its height; a floor has none.
-            let layer = if axis == 1 { 0 } else { voxel / side % side };
+            let layer = (axis != 1).then_some(voxel / side % side);
             let labels = [
                 low.map(|_| sides[0].label(voxel + stride * (side - 1))),
                 high.map(|_| sides[1].label(voxel)),
             ];
-            let open = labels.map(|label| match label {
+            let air = labels.map(|label| match label {
                 Some(Label::Pocket(index)) => Some(index),
                 _ => None,
             });
@@ -235,32 +270,13 @@ impl Pockets {
                 }
                 continue;
             }
-            let [low, high] = [(low, open[0]), (high, open[1])].map(|(cell, index)| {
+            let [low, high] = [(low, air[0]), (high, air[1])].map(|(cell, index)| {
                 Some(Node {
                     cell: cell?,
                     index: index?,
                 })
             });
-            let opening = match openings
-                .iter_mut()
-                .position(|opening| opening.low == low && opening.high == high)
-            {
-                Some(found) => &mut openings[found],
-                None => {
-                    openings.push(Opening {
-                        axis: axis as u8,
-                        low,
-                        high,
-                        faces: 0,
-                        by_layer: [0; MAX_SIDE],
-                    });
-                    openings.last_mut().expect("one was pushed")
-                }
-            };
-            opening.faces += 1;
-            if axis != 1 {
-                opening.by_layer[layer] += 1;
-            }
+            open(&mut openings, axis, plane, [low, high], layer);
         }
         let contacts = match (low, high) {
             (Some(low), Some(high)) => met.contacts([low, high]),
@@ -271,36 +287,130 @@ impl Pockets {
     }
 }
 
-const UNREAD: u16 = u16::MAX / 2;
+const UNREAD: u16 = u16::MAX;
 
-fn visit(
-    next: usize,
-    material: u8,
-    materials: &[u8],
-    labels: &mut [u16],
-    label: Label,
-    stack: &mut Vec<usize>,
+/// Air is parted where a plane between two layers of voxels is open for at
+/// most this share of what is open somewhere on either side of it.
+const NARROW: f32 = 0.75;
+/// And only between bodies this wide, as a share of the cell's face: the
+/// crannies of a heap of rubble are not rooms.
+const WIDE: f32 = 0.125;
+
+/// Adds one fine face to the opening between two pockets.
+fn open(
+    openings: &mut Vec<Opening>,
+    axis: usize,
+    plane: f32,
+    [low, high]: [Option<Node>; 2],
+    layer: Option<usize>,
 ) {
-    if labels[next] == UNREAD && materials[next] == material {
-        labels[next] = label.pack();
-        stack.push(next);
+    let found = openings.iter_mut().position(|opening| {
+        opening.low == low && opening.high == high && usize::from(opening.axis) == axis
+    });
+    let opening = match found {
+        Some(found) => &mut openings[found],
+        None => {
+            openings.push(Opening {
+                axis: axis as u8,
+                plane,
+                low,
+                high,
+                faces: 0,
+                by_layer: [0; MAX_SIDE],
+            });
+            openings.last_mut().expect("one was pushed")
+        }
+    };
+    opening.faces += 1;
+    if let Some(layer) = layer {
+        opening.by_layer[layer] += 1;
     }
 }
 
-#[derive(Default)]
-struct Sum {
-    voxels: u32,
-    by_layer: [u16; MAX_SIDE],
-    places: [f32; 3],
+/// The bodies of a cell's voxels while they are found.
+struct Bodies {
+    side: usize,
+    /// Each voxel's body, or [`UNREAD`].
+    of: Vec<u16>,
+    count: u16,
 }
 
-impl Sum {
-    fn add(&mut self, at: [usize; 3]) {
-        self.voxels += 1;
-        self.by_layer[at[1]] += 1;
-        for (sum, along) in self.places.iter_mut().zip(at) {
-            *sum += along as f32;
+impl Bodies {
+    /// Splits some voxels, all unread, into connected bodies.
+    fn connect(&mut self, voxels: &[u16], same: impl Fn(usize, usize) -> bool) -> Vec<Vec<u16>> {
+        // Marks the voxels that may be reached, so a body stays among them.
+        const OURS: u16 = UNREAD - 1;
+        for voxel in voxels {
+            self.of[usize::from(*voxel)] = OURS;
         }
+        let side = self.side;
+        let mut bodies = Vec::new();
+        for &seed in voxels {
+            if self.of[usize::from(seed)] != OURS {
+                continue;
+            }
+            let body = self.count;
+            self.count += 1;
+            self.of[usize::from(seed)] = body;
+            let mut found = vec![seed];
+            let mut next = 0;
+            while let Some(&voxel) = found.get(next) {
+                next += 1;
+                let voxel = usize::from(voxel);
+                for stride in [1, side, side * side] {
+                    let along = voxel / stride % side;
+                    for to in [
+                        (along > 0).then(|| voxel - stride),
+                        (along + 1 < side).then(|| voxel + stride),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if self.of[to] == OURS && same(voxel, to) {
+                            self.of[to] = body;
+                            found.push(to as u16);
+                        }
+                    }
+                }
+            }
+            bodies.push(found);
+        }
+        bodies
+    }
+
+    /// The axis and plane where a body of air is narrowest, if it is narrow
+    /// there: the first layer past the plane.
+    fn narrows(&self, body: &[u16]) -> Option<(usize, usize)> {
+        let side = self.side;
+        let own = self.of[usize::from(body[0])];
+        let mut best = None;
+        let mut least = NARROW;
+        for (axis, stride) in [1, side, side * side].into_iter().enumerate() {
+            // The body's cross-section in each layer, and the faces it has
+            // open from each layer to the next.
+            let mut wide = [0_u16; MAX_SIDE];
+            let mut faces = [0_u16; MAX_SIDE];
+            for voxel in body.iter().map(|voxel| usize::from(*voxel)) {
+                let along = voxel / stride % side;
+                wide[along] += 1;
+                if along + 1 < side && self.of[voxel + stride] == own {
+                    faces[along] += 1;
+                }
+            }
+            for plane in 1..side {
+                let most = |layers: &[u16]| layers.iter().copied().max().unwrap_or(0);
+                let around = most(&wide[..plane]).min(most(&wide[plane..side]));
+                if f32::from(around) < WIDE * (side * side) as f32 {
+                    continue;
+                }
+                let share = f32::from(faces[plane - 1]) / f32::from(around);
+                if share < least || (share == least && best.is_none()) {
+                    least = share;
+                    best = Some((axis, plane));
+                }
+            }
+        }
+        best
     }
 }
 

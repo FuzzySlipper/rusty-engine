@@ -7,9 +7,11 @@
 //!
 //! - a cell's **pockets**: its air, connected by whole voxel faces inside the
 //!   cell, each with its volume, by layer from the floor up. Water fills that
-//!   table from the bottom, smoke under a ceiling from the top;
-//! - the **openings** between pockets across a cell's faces, by layer for a
-//!   side face: area, sill and lintel in one;
+//!   table from the bottom, smoke under a ceiling from the top. Air that
+//!   narrows inside the cell is parted there, or a small hole in a wall that
+//!   stands inside a cell would make one pocket of the two rooms beside it;
+//! - the **openings** between pockets, across a cell's faces and where one was
+//!   parted, by layer for an upright one: area, sill and lintel in one;
 //! - its **parts**: solid of one material, connected inside the cell, and the
 //!   **contacts** of parts with pockets and with each other, which is what
 //!   heat crosses.
