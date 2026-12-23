@@ -211,10 +211,16 @@ impl Ocean {
             Some(surface_layout(None)),
             layouts.ray.as_ref().map(|ray| surface_layout(Some(ray))),
         ];
+        let submerged = Submerged::new(gpu);
         let under_layouts = depth_layouts.map(|depth| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("render-wgpu ocean under"),
-                bind_group_layouts: &[Some(&layouts.frame), Some(&layout), Some(depth)],
+                bind_group_layouts: &[
+                    Some(&layouts.frame),
+                    Some(&layout),
+                    Some(depth),
+                    Some(&submerged.layout),
+                ],
                 immediate_size: 0,
             })
         });
@@ -257,7 +263,7 @@ impl Ocean {
             waves,
             layout,
             scene_layout,
-            submerged: Submerged::new(gpu),
+            submerged,
             surface_layouts,
             under_layouts,
             under_shader,
@@ -364,6 +370,11 @@ impl Ocean {
         };
         let deviation = self.spread.deviation(sea.sea.blend(time));
         (sea.anchor[1] + sea.sea.level(time) + HIGHEST * deviation) as f32
+    }
+
+    /// The share of the light a metre of the water takes, by colour.
+    pub fn absorption(&self) -> [f32; 3] {
+        (self.sea.as_ref()).map_or([0.0; 3], |sea| sea.look.absorption)
     }
 
     /// Whether an eye at `eye` is in the water at sea time `time`: under the waves
@@ -781,7 +792,8 @@ impl Ocean {
     }
 
     /// Draw the water between the eye and the scene, with the frame in group
-    /// 0 and the view's depth in group 2.
+    /// 0, the view's depth in group 2 and what blended in the water
+    /// (`Submerged::bind_group`) in group 3.
     pub fn draw_under(&self, pass: &mut wgpu::RenderPass<'_>, target: ColorTarget) {
         let pipelines = self
             .under_pipelines

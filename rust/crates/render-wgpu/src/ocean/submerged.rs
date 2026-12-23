@@ -1,8 +1,8 @@
 //! What blends under the sea: a layer the sea's surface reads.
 //!
 //! The surface writes depth over a copy of the opaque scene, so what blends
-//! after it is hidden wherever it lies below. A view that looks down on the
-//! sea draws what may lie there first, into a layer of its own at one sample
+//! after it is hidden wherever it lies below. A view draws what may lie
+//! there first, into a layer of its own at one sample
 //! a pixel, tested against the opaque depth: its colour, premultiplied, and
 //! where it stands (`rusty::submerged`). The surface then shows the layer as
 //! it shows the bed, each thing bent, lit and dimmed by the water over it
@@ -11,6 +11,10 @@
 //! The same things draw again after the sea, which hides what of them is
 //! under it: a mast of weed that stands out of the water shows below it
 //! through the layer and above it as ever.
+//!
+//! From inside the water those later draws are what shows, over no depth of
+//! their own, and the water between them and the eye is taken from the layer
+//! (`ocean_under.wgsl`).
 //!
 //! A texel keeps one depth, the mean of what it shows. Coarser levels of the
 //! depths are what a bent line of sight is looked along, so that a few looks
@@ -42,6 +46,8 @@ pub(crate) struct Submerged {
     layer: Option<Layer>,
     /// One empty texel, where nothing lies in the water.
     nothing: wgpu::TextureView,
+    /// Group 3 of the water's own passes: the colour and the depths.
+    pub layout: wgpu::BindGroupLayout,
     coarsen: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     timer: Option<PassTimer>,
@@ -73,6 +79,21 @@ impl Submerged {
             .device
             .create_shader_module(wgpu::include_wgsl!("submerged_coarse.wgsl"));
         Self {
+            layout: gpu
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("render-wgpu ocean submerged"),
+                    entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+                        binding,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    }),
+                }),
             coarsen: gpu
                 .device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -266,6 +287,20 @@ impl Submerged {
             Some(layer) if drew => layer.views.each_ref(),
             _ => [&self.nothing; 2],
         }
+    }
+
+    /// The same for the water's own passes, in `layout`.
+    pub fn bind_group(&self, gpu: &Gpu, drew: bool) -> wgpu::BindGroup {
+        let [color, surface] = self.views(drew);
+        let texture = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu ocean submerged"),
+            layout: &self.layout,
+            entries: &[texture(0, color), texture(1, surface)],
+        })
     }
 
     pub fn timing(&self) -> GpuPassTiming {

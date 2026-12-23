@@ -9,7 +9,7 @@
 #import rusty::types::REACTIVE_OVERLAY
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #ifdef SUBMERGED
-#import rusty::submerged::submerged_surface
+#import rusty::submerged::{submerged_surface, submerged_light}
 #endif
 #ifdef MOTION
 #import rusty::motion::{previous_clip, target_pixel_of, previous_pixel, motion_output}
@@ -369,10 +369,11 @@ struct SpriteColor {
 #endif
 };
 
-fn sprite_out(color: vec4<f32>, z: f32) -> SpriteColor {
+fn sprite_out(color: vec4<f32>, z: f32, place: vec3<f32>) -> SpriteColor {
     var out: SpriteColor;
     out.color = color;
 #ifdef SUBMERGED
+    out.color = vec4<f32>(color.rgb * submerged_light(place - frame.camera.xyz), color.a);
     out.surface = submerged_surface(z, color.a);
 #endif
     return out;
@@ -381,7 +382,7 @@ fn sprite_out(color: vec4<f32>, z: f32) -> SpriteColor {
 // Blended sprites: the colour and its alpha, blended over (or added to) the world.
 @fragment
 fn fs_sprite(in: SpriteOut, @builtin(front_facing) front: bool) -> SpriteColor {
-    return sprite_out(faded_sprite(in, front, 1.0), in.clip.z);
+    return sprite_out(faded_sprite(in, front, 1.0), in.clip.z, in.world_position);
 }
 
 struct OpaqueSpriteOut {
@@ -392,10 +393,11 @@ struct OpaqueSpriteOut {
     @builtin(sample_mask) mask: u32,
 };
 
-fn opaque_sprite_out(color: vec3<f32>, z: f32, mask: u32) -> OpaqueSpriteOut {
+fn opaque_sprite_out(color: vec3<f32>, z: f32, place: vec3<f32>, mask: u32) -> OpaqueSpriteOut {
     var out: OpaqueSpriteOut;
     out.color = vec4<f32>(color, 1.0);
 #ifdef SUBMERGED
+    out.color = vec4<f32>(color * submerged_light(place - frame.camera.xyz), 1.0);
     out.surface = submerged_surface(z, 1.0);
 #endif
     out.mask = mask;
@@ -413,7 +415,7 @@ fn fs_sprite_opaque(in: SpriteOut, @builtin(front_facing) front: bool) -> Opaque
     if cutoff > 0.0 {
         mask = mask_coverage(color.a, cutoff);
     }
-    return opaque_sprite_out(color.rgb, in.clip.z, mask);
+    return opaque_sprite_out(color.rgb, in.clip.z, in.world_position, mask);
 }
 
 // Parts rig: a posed figure's pieces on one plane, placed per view by a
@@ -568,7 +570,7 @@ fn shaded_parts_rig(in: PartsRigOut, masked: bool) -> vec4<f32> {
 @fragment
 fn fs_parts_rig(in: PartsRigOut) -> SpriteColor {
     let color = shaded_parts_rig(in, true);
-    return sprite_out(vec4<f32>(color.rgb * color.a, color.a), in.clip.z);
+    return sprite_out(vec4<f32>(color.rgb * color.a, color.a), in.clip.z, in.world_position);
 }
 
 // Solid pieces, as solid sprites are drawn. A texel-snapped rig's alpha
@@ -583,7 +585,7 @@ fn fs_parts_rig_opaque(in: PartsRigOut) -> OpaqueSpriteOut {
     if cutoff > 0.0 {
         mask = select(edge, select(0u, 0xffffffffu, color.a >= cutoff), in.snap.x > 0.0);
     }
-    return opaque_sprite_out(color.rgb, in.clip.z, mask);
+    return opaque_sprite_out(color.rgb, in.clip.z, in.world_position, mask);
 }
 
 // A rig placed in the viewport draws after its view's finish, into the
@@ -946,6 +948,7 @@ fn fs_particle(in: ParticleOut) -> ParticleColor {
     out.motion = motion_output(in.clip, in.previous, color.a);
 #endif
 #ifdef SUBMERGED
+    out.color = vec4<f32>(out.color.rgb * submerged_light(in.world_position - frame.camera.xyz), out.color.a);
     out.surface = submerged_surface(in.clip.z, color.a);
 #endif
     return out;
@@ -967,6 +970,7 @@ fn fs_particle_soft(in: ParticleOut) -> ParticleColor {
     out.motion = motion_output(in.clip, in.previous, color.a);
 #endif
 #ifdef SUBMERGED
+    out.color = vec4<f32>(out.color.rgb * submerged_light(in.world_position - frame.camera.xyz), out.color.a);
     out.surface = submerged_surface(in.clip.z, color.a);
 #endif
     return out;
@@ -1030,7 +1034,7 @@ fn fs_sprite_soft(in: SpriteOut, @builtin(front_facing) front: bool) -> SpriteCo
     if fade <= 0.0 || color.a <= 0.001 {
         discard;
     }
-    return sprite_out(color, in.clip.z);
+    return sprite_out(color, in.clip.z, in.world_position);
 }
 
 @fragment
@@ -1105,6 +1109,7 @@ fn fs_particle_cube(in: CubeParticleOut) -> ParticleColor {
     out.motion = motion_output(in.clip, in.previous, in.color.a);
 #endif
 #ifdef SUBMERGED
+    out.color = vec4<f32>(out.color.rgb * submerged_light(in.world_position - frame.camera.xyz), out.color.a);
     out.surface = submerged_surface(in.clip.z, in.color.a);
 #endif
     return out;

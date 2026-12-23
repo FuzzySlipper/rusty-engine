@@ -546,10 +546,6 @@ const MODULES: [(&str, &str); 33] = [
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     ("shaders/random.wgsl", include_str!("shaders/random.wgsl")),
     (
-        "shaders/submerged.wgsl",
-        include_str!("shaders/submerged.wgsl"),
-    ),
-    (
         "shaders/depth_texels.wgsl",
         include_str!("shaders/depth_texels.wgsl"),
     ),
@@ -563,6 +559,10 @@ const MODULES: [(&str, &str); 33] = [
     ),
     ("shaders/terrain.wgsl", include_str!("shaders/terrain.wgsl")),
     ("shaders/view.wgsl", include_str!("shaders/view.wgsl")),
+    (
+        "shaders/submerged.wgsl",
+        include_str!("shaders/submerged.wgsl"),
+    ),
     ("shaders/motion.wgsl", include_str!("shaders/motion.wgsl")),
     ("shaders/clouds.wgsl", include_str!("shaders/clouds.wgsl")),
     (

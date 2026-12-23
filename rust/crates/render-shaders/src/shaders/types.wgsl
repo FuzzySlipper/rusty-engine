@@ -116,6 +116,9 @@ struct Frame {
     // backdrop units: a backdrop point p stands at xyz + p * w in the world
     // (`rusty::view::world_equivalent`). w is 0 in every other pass.
     backdrop: vec4<f32>,
+    // rgb: what a metre of the sea the eye is in takes of the light
+    // (`rusty::submerged`); 0 for an eye in the air.
+    sea: vec4<f32>,
     // Clustered lighting (`light_clusters.wgsl`): xyz: tiles across, tiles
     // down, depth slices; w: 1 when this pass's lights are read from the
     // clusters, 0 when they are looped over.

@@ -138,6 +138,7 @@ mod tests {
             ("snow_color", frame_float::SNOW_COLOR),
             ("water", frame_float::WATER),
             ("backdrop", frame_float::BACKDROP),
+            ("sea", frame_float::SEA),
             ("cluster_grid", frame_float::CLUSTER_GRID),
             ("cluster_depth", frame_float::CLUSTER_DEPTH),
         ];

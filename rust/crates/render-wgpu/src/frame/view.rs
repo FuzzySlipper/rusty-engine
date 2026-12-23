@@ -546,9 +546,8 @@ impl Renderer {
         };
         let sea = self.ocean.as_ref().filter(|_| ocean).zip(sea_time);
         let wet = sea.is_some_and(|(sea, time)| sea.wets(eye, time, &self.ocean_dry_volumes()));
-        // Under a sea seen from the air, what blends draws into the sea's
-        // layer first.
-        let sea_over = sea.filter(|_| !wet).map(|(sea, time)| SeaOver {
+        // What blends under a sea draws into the sea's layer first.
+        let sea_over = sea.map(|(sea, time)| SeaOver {
             crest: sea.crest(time),
             layer: hdr_format.submerged(),
         });
@@ -1022,8 +1021,10 @@ impl Renderer {
             view.backdrop,
         );
         if plan.wet {
-            // No distance fog in the water.
+            // No distance fog in the water, which takes the light instead.
             bytes[4 * (frame_float::MODES + 1)..][..4].fill(0);
+            let taken = self.ocean.as_ref().map_or([0.0; 3], |sea| sea.absorption());
+            bytes[4 * frame_float::SEA..][..12].copy_from_slice(bytemuck::cast_slice(&taken));
         }
         let phase = (self.temporal.frame())
             .filter(|_| view.jitter.is_some())
@@ -2050,6 +2051,10 @@ impl Renderer {
             ocean.under_writes(),
         );
         self.bind_scene_depth(&mut pass, view);
+        let submerged = ocean
+            .submerged
+            .bind_group(&self.gpu, plan.submerged.is_some());
+        pass.set_bind_group(3, &submerged, &[]);
         ocean.draw_under(&mut pass, plan.hdr_format);
         drop(pass);
         if let Some(ocean) = &mut self.ocean {

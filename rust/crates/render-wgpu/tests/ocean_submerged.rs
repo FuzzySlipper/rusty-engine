@@ -1,6 +1,6 @@
 //! What blends under the sea (`ocean/submerged.rs`): parts, sprites,
 //! particles and splats show through its surface from the air, dimmed by the
-//! water over them, and nowhere else does anything change.
+//! water over them, and from inside it by the water before them.
 
 mod support;
 
@@ -409,16 +409,69 @@ fn a_thing_half_in_the_water_shows_on_both_sides_of_its_line() {
     );
 }
 
-/// An eye in the water sees what blends there as ever, with no layer.
+/// An eye in the water sees each kind through the water before it, not that
+/// of the bed or the open sea behind it.
 #[test]
-fn an_eye_in_the_water_draws_no_layer() {
+fn an_eye_in_the_water_sees_what_blends_through_its_own_distance() {
+    let mut harness = bay(RendererOptions::default());
+    // Level into open water, and down at the bed.
+    for (pitch, ahead) in [(0.0, [0.0, 0.0, -1.0]), (-40.0, [0.0, -0.643, -0.766])] {
+        let below = camera([0.0, -3.0, 2.0], 0.0, pitch);
+        let bare = red(&harness.render(&below).1);
+        for (kind, put) in KINDS {
+            // A level sheet is seen edge on from beside it.
+            let put = if kind == "part" && pitch == 0.0 {
+                |harness: &mut Harness, at: [f32; 3]| sheet(harness, at, true)
+            } else {
+                put
+            };
+            let [near, far] = [2.0, 7.0].map(|away| {
+                let at = [0.0, -3.0 + away * ahead[1], 2.0 + away * ahead[2]];
+                put(&mut harness, at);
+                let shown = red(&harness.render(&below).1);
+                clear(&mut harness, kind);
+                shown - bare
+            });
+            assert!(
+                far > 4.0 && near > 1.5 * far,
+                "{kind} at {pitch}: {near} two metres off, {far} seven, over {bare}"
+            );
+        }
+        let after = red(&harness.render(&below).1);
+        assert_eq!(after, bare, "nothing is left of what went");
+    }
+}
+
+/// A far thing seen through a faint near one keeps the haze of its own
+/// distance: the pixel's one depth lies between the two.
+#[test]
+fn a_faint_leaf_does_not_clear_the_water_before_a_fish() {
+    // The middle's red, whatever else is there.
+    let reddest =
+        |picture: &[u8]| f32::from(picture[4 * (HEIGHT / 2 * WIDTH + WIDTH / 2) as usize]);
     let mut harness = bay(RendererOptions::default());
     let below = camera([0.0, -3.0, 2.0], 0.0, 0.0);
-    let bare = harness.render(&below).1;
-    let bytes = harness.renderer.gpu_readout().ocean.expect("a sea").bytes;
-    splat(&mut harness, [0.0, -3.0, 0.0]);
-    let shown = harness.render(&below).1;
-    assert_ne!(shown, bare);
-    let ocean = harness.renderer.gpu_readout().ocean.expect("a sea");
-    assert_eq!(ocean.bytes, bytes);
+    sheet(&mut harness, [0.0, -3.0, -6.0], true);
+    let alone = reddest(&harness.render(&below).1);
+    harness.apply(vec![
+        RenderDiff::DefineMaterial {
+            material: blended("material/leaf", [0.0, 0.2, 0.0, 0.2]),
+        },
+        static_mesh(
+            "mesh/leaf",
+            box_mesh([-0.5; 3], [0.5; 3], |_| 0),
+            "material/leaf",
+        ),
+        instance(
+            THING + 1,
+            None,
+            "mesh/leaf",
+            transform([0.0, -3.0, 0.5], 0.0, [1.0; 3]),
+        ),
+    ]);
+    let behind = reddest(&harness.render(&below).1);
+    assert!(
+        behind < alone + 2.0,
+        "red {behind} through a green leaf, {alone} without it"
+    );
 }

@@ -88,7 +88,8 @@ pub(crate) mod frame_float {
     pub const SNOW_COLOR: usize = WEATHER + 4;
     pub const WATER: usize = SNOW_COLOR + 4;
     pub const BACKDROP: usize = WATER + 4;
-    pub const CLUSTER_GRID: usize = BACKDROP + 4;
+    pub const SEA: usize = BACKDROP + 4;
+    pub const CLUSTER_GRID: usize = SEA + 4;
     pub const CLUSTER_DEPTH: usize = CLUSTER_GRID + 4;
     pub const END: usize = CLUSTER_DEPTH + 4;
 }

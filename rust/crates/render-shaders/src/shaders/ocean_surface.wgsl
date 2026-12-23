@@ -10,7 +10,7 @@
 // nothing shimmers there.
 
 #import rusty::types::{PI, Light, REACTIVE_WATER, REACTIVE_JITTERED}
-#import rusty::submerged::submerged_depth
+#import rusty::submerged::{submerged_depth, submerged_undimmed}
 #import rusty::view::{frame, lights, clusters, sky_specular, sky_sampler}
 #import rusty::lighting::{add_light, add_ranged_light, fragment_cluster, sky_irradiance_along, CLUSTER_STRIDE}
 #import rusty::depth::{DEPTH_LAST, depth_behind, depth_empty}
@@ -546,8 +546,10 @@ fn submerged_along(
         return thing;
     }
     thing.found = true;
-    thing.color = textureSampleLevel(submerged_color, scene_sampler, uv, 0.0);
     thing.place = point_at(at, submerged_depth(surface), viewport);
+    // A lens at the waterline sees some from the air with the eye in the water.
+    let color = textureSampleLevel(submerged_color, scene_sampler, uv, 0.0);
+    thing.color = submerged_undimmed(color, thing.place - frame.camera.xyz);
     return thing;
 }
 

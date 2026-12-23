@@ -35,7 +35,7 @@
 #import rusty::random::random_unit
 #endif
 #ifdef SUBMERGED
-#import rusty::submerged::submerged_surface
+#import rusty::submerged::{submerged_surface, submerged_light}
 #endif
 
 // The opaque world's depth, as a water material binds it
@@ -333,7 +333,11 @@ fn fs_world(in: VsOut) -> BlendedOut {
         let shown = shown_surface(in, grid, hit, right, below);
         let alpha = saturate(shown.surface.base.a);
         nearest = select(nearest, place, through == 1.0);
-        color += shaded(shown) * (through * alpha);
+        var face = shaded(shown);
+#ifdef SUBMERGED
+        face *= submerged_light(shown.surface.world_position - frame.camera.xyz);
+#endif
+        color += face * (through * alpha);
         through *= 1.0 - alpha;
         if through < NOTHING_THROUGH {
             break;

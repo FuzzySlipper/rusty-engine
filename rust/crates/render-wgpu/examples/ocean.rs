@@ -15,8 +15,9 @@
 //!   (over its side), `high` (60 m up), `top` (420 m up), `low` (1 m up),
 //!   `line` (the lens half under), `under` (6 m down), `up` (from below,
 //!   looking up), `far` (a long lens on the horizon), and at a shore with a
-//!   river's mouth `bay`, `bayhigh`, `baywash` and `bayriver`, and over a
-//!   shoal of splat fish, blended weed and bubbles `bayreef` and `bayover`.
+//!   river's mouth `bay`, `bayhigh`, `baywash` and `bayriver`, over a shoal
+//!   of splat fish, blended weed and bubbles `bayreef` and `bayover`, and
+//!   among them `baydive` (toward the beach) and `bayopen` (out to sea).
 //! - `--video`: writes `SHOT.mp4` with ffmpeg; `--save` names the frames
 //!   written as PNG (the last by default).
 //! - `--rebase`: moves the world's origin under the eye every 40 frames.
@@ -929,7 +930,12 @@ fn main() {
         ]);
     }
     harness.apply(ops);
-    let alive = bay && !arguments.bare && matches!(arguments.shot.as_str(), "bayreef" | "bayover");
+    let alive = bay
+        && !arguments.bare
+        && matches!(
+            arguments.shot.as_str(),
+            "bayreef" | "bayover" | "baydive" | "bayopen"
+        );
     if alive {
         life(&mut harness);
     }
@@ -1033,6 +1039,8 @@ fn main() {
             "bayriver" => eye([44.0, 9.0, 76.0 + run * 0.3], 155.0, -24.0, 60.0),
             "bayreef" => eye([-1.5 + run * 0.1, 3.2, 0.5], 176.0, -30.0, 60.0),
             "bayover" => eye([0.0, 7.0, 7.0 + run * 0.05], 180.0, -82.0, 55.0),
+            "baydive" => eye([-7.5 + run * 0.1, -1.7, 3.0], 122.0, -8.0, 65.0),
+            "bayopen" => eye([0.5, -1.9, 14.5 - run * 0.1], 0.0, 2.0, 65.0),
             other => panic!("no shot {other}"),
         };
         for axis in 0..3 {

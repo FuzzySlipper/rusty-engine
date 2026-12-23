@@ -29,8 +29,8 @@
 
 #import rusty::depth::depth_at_share
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
-#import rusty::submerged::submerged_surface
-#import rusty::splat_layer::{layer, surface_layer, grid, block_sums, snapped, layer_opacity}
+#import rusty::submerged::{submerged_surface, submerged_light_at}
+#import rusty::splat_layer::{layer, surface_layer, grid, block_sums, snapped, layer_opacity, layer_ndc}
 #import rusty::splat_common::{project, project_keys, project_values, draw_args, palettes, skin_of, surface_of, CULLED, ALPHA_MIN, rotation_matrix, half_float, blended_rows, blended_turn, moved, cull, octahedral, group_tint, color_set, keep, hidden}
 
 // One Gaussian of a splat resource, two words of four:
@@ -765,7 +765,9 @@ struct SubmergedComposite {
 @fragment
 fn fs_composite_submerged(in: CompositeVarying) -> SubmergedComposite {
     let color = composited(in.position);
-    return SubmergedComposite(color, submerged_surface(mean_depth(in.position), color.a));
+    let depth = mean_depth(in.position);
+    let light = submerged_light_at(layer_ndc(in.position.xy), depth);
+    return SubmergedComposite(vec4<f32>(color.rgb * light, color.a), submerged_surface(depth, color.a));
 }
 
 // The layer's depth at the fragment, where it covers any of it.
@@ -862,7 +864,8 @@ struct SubmergedBlock {
 fn fs_composite_grid_submerged(in: CompositeVarying) -> SubmergedBlock {
     let block = grid_block(in.position);
     let opacity = layer_opacity();
-    return SubmergedBlock(block.depth, vec4<f32>(block.color, 1.0) * opacity,
+    let light = submerged_light_at(layer_ndc(in.position.xy), block.depth);
+    return SubmergedBlock(block.depth, vec4<f32>(block.color * light, 1.0) * opacity,
         submerged_surface(block.depth, opacity));
 }
 

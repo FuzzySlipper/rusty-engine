@@ -17,11 +17,10 @@
 // the far edges exclusive); `origin` where its page's layer starts in the
 // target (xy, target pixels): a gridded page's layer covers only its runs'
 // blocks; for every run, its z the bits of the opacity its layer is
-// composited at (`layer_opacity`). `cutoff`: x the share of a block the figure
+// composited at (`layer_opacity`), `viewport` the
+// view's (x, y, width, height in target pixels). `cutoff`: x the share of a block the figure
 // must cover; y a lit run's light floor; z 1 when its normal is in the
-// normal target rather than the surface; w a lit run's diffuse wrap. For a lit run: `viewport` the
-// view's (x, y, width, height in target pixels) and `view_to_world` the
-// view's rotation (rows of view space to world). `colours` holds each
+// normal target rather than the surface; w a lit run's diffuse wrap. For a lit run: `view_to_world` the view's rotation (rows of view space to world). `colours` holds each
 // palette colour as its linear value, then its sRGB one.
 struct Grid {
     block: vec4<i32>,
@@ -37,6 +36,12 @@ struct Grid {
 @group(1) @binding(33) var normal_layer: texture_2d<f32>;
 // A lit run's roughness and metalness, weighted by alpha (#11211 experiment).
 @group(1) @binding(34) var material_layer: texture_2d<f32>;
+
+// The view's normalized device coordinates at target pixel `pixel`.
+fn layer_ndc(pixel: vec2<f32>) -> vec2<f32> {
+    let uv = (pixel - grid.viewport.xy) / grid.viewport.zw;
+    return vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+}
 
 // How opaque the run's finished layer is composited over the world: 1 but
 // for a see-through figure's (`SplatAppearance::transparency`).

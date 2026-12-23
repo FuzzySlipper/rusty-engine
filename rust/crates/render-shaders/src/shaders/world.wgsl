@@ -109,7 +109,7 @@
 #endif
 #import rusty::decals::decaled
 #ifdef SUBMERGED
-#import rusty::submerged::submerged_surface
+#import rusty::submerged::{submerged_surface, submerged_light}
 #endif
 #ifdef PRODUCT_SHADER
 #import rusty::product::shade
@@ -1350,6 +1350,7 @@ fn fs_world(in: VsOut, @builtin(front_facing) front: bool) -> BlendedOut {
 #endif
 #endif
 #ifdef SUBMERGED
+    out.color = vec4<f32>(out.color.rgb * submerged_light(in.world_position - frame.camera.xyz), out.color.a);
     out.surface = submerged_surface(in.clip.z, out.color.a);
 #endif
     return out;

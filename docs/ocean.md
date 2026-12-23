@@ -98,8 +98,6 @@ or an earlier moment.
 A swimmer takes its water from a sample
 (`sample.Swimming(position, ...)` is the step's movement request, and
 `sample.Velocity` its external velocity), and a camera asks `IsUnderwater`.
-Give the controller's `ExternalMotion` an `ExternalDecayPerSecond`: at its
-default of 0 a swimmer who wades out keeps the last wave's push.
 
 An ocean never decides over other water. Where a sea, a river and a lake
 meet, the coast's `Share` says whose the surface is, and the product's own
@@ -204,23 +202,21 @@ draws the same sea, foam included.
 - **What lives in it** shows through from above: solid parts, and blended
   materials, sprites, particles and splats too, each bent, lit and tinted by
   the water over it. What stands half out of the water shows on both sides of
-  the waterline. Where blended things overlap in a pixel, the water takes
-  them at one distance, the mean of theirs.
+  the waterline. From inside the water each takes the haze of its own
+  distance, before open water too. Where blended things overlap in a pixel,
+  the water's own colour before them is that of one distance, the mean of
+  theirs, and from above so is what it takes of their light.
 
 Other [water materials](materials-and-shaders.md#water) that lie under the sea
-do not show through it. Seen from inside the water, blended materials, sprites
-and particles take the haze of the solid scene behind them, so they fade over
-open water. A splat does too where nothing else reads its depth (fog, a
-temporal stage, particles).
+do not show through it.
 
 ## What drawing costs
 
 `gpu.passes` times `ocean-waves` (the wave maps, once a frame however many
 views there are), `ocean-surface`, `ocean-submerged` while something blended
-may lie in the water of a view from above, and `ocean-under` while the camera
-is in or near the water. `ocean-submerged` draws those things a second time,
-so it costs what they cost, and holds 13 bytes a pixel once there is
-something to draw. Splats are drawn once and only laid over the view twice.
+may lie in the water, and `ocean-under` while the camera is in or near the
+water. `ocean-submerged` draws those things a second time, so it costs what
+they cost, and holds 13 bytes a pixel once there is something to draw. Splats are drawn once and only laid over the view twice.
 `gpu.ocean` reports the maps' size, the patches drawn and the bytes held. The
 first frame after a start or a jump costs several milliseconds more, for its
 foam.

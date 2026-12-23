@@ -12,8 +12,8 @@
 #import rusty::lighting::{standard_radiance, diffuse_wrap}
 #import rusty::types::REACTIVE_OVERLAY
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
-#import rusty::submerged::submerged_surface
-#import rusty::splat_layer::{layer, surface_layer, grid, normal_at, material_at, facing_normal, block_sums, snapped, layer_opacity}
+#import rusty::submerged::{submerged_surface, submerged_light_at}
+#import rusty::splat_layer::{layer, surface_layer, grid, normal_at, material_at, facing_normal, block_sums, snapped, layer_opacity, layer_ndc}
 
 struct CompositeVarying {
     @builtin(position) position: vec4<f32>,
@@ -21,8 +21,7 @@ struct CompositeVarying {
 
 // The world position at target pixel `pixel` (its centre) and NDC depth.
 fn world_at(pixel: vec2<f32>, depth: f32) -> vec3<f32> {
-    let uv = (pixel - grid.viewport.xy) / grid.viewport.zw;
-    let world = frame.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    let world = frame.inv_view_proj * vec4<f32>(layer_ndc(pixel), depth, 1.0);
     return world.xyz / world.w;
 }
 
@@ -90,7 +89,9 @@ struct SubmergedComposite {
 @fragment
 fn fs_composite_lit_submerged(in: CompositeVarying) -> SubmergedComposite {
     let color = lit_composite(in.position);
-    return SubmergedComposite(color, submerged_surface(mean_depth(in.position), color.a));
+    let depth = mean_depth(in.position);
+    let light = submerged_light_at(layer_ndc(in.position.xy), depth);
+    return SubmergedComposite(vec4<f32>(color.rgb * light, color.a), submerged_surface(depth, color.a));
 }
 
 // As `splats.wgsl` `fs_composite_tested`, lit.
@@ -151,7 +152,8 @@ struct SubmergedBlock {
 fn fs_composite_grid_lit_submerged(in: CompositeVarying) -> SubmergedBlock {
     let block = lit_block(in.position);
     let opacity = layer_opacity();
-    return SubmergedBlock(block.depth, vec4<f32>(block.color, 1.0) * opacity,
+    let light = submerged_light_at(layer_ndc(in.position.xy), block.depth);
+    return SubmergedBlock(block.depth, vec4<f32>(block.color * light, 1.0) * opacity,
         submerged_surface(block.depth, opacity));
 }
 
