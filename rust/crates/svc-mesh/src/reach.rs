@@ -143,8 +143,9 @@ pub fn reached_chunks(
                 }
             }
         }
-        let low: [i64; 3] = std::array::from_fn(|axis| -i64::from(at[axis] < reach));
-        let high: [i64; 3] = std::array::from_fn(|axis| i64::from(at[axis] + reach >= size[axis]));
+        // More than one chunk away where chunks are smaller than the reach.
+        let low: [i64; 3] = std::array::from_fn(|axis| (at[axis] - reach).div_euclid(size[axis]));
+        let high: [i64; 3] = std::array::from_fn(|axis| (at[axis] + reach).div_euclid(size[axis]));
         if low == [0; 3] && high == [0; 3] {
             continue;
         }

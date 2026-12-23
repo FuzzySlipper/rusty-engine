@@ -439,3 +439,112 @@ fn a_hit_leaves_the_chunks_it_does_not_reach() {
         );
     }
 }
+
+/// A flat face at x = 2.3 in chunks of two voxels, with an empty third chunk
+/// along x whose near voxels its occlusion still reads.
+fn face_two_chunks_from_empty() -> VoxelCollisionScene {
+    let options = SurfaceMeshOptions {
+        mode: SurfaceMode::DualContouring,
+        vertex_occlusion: 0.42,
+        materials: SurfaceMaterials::new([(
+            PANEL,
+            MaterialSurface {
+                mode: SurfaceMode::DualContouring,
+                character: SurfaceCharacter {
+                    placement: VertexPlacement::Sharp,
+                    crease_angle_degrees: 180.0,
+                    roughness: 0.0,
+                },
+            },
+        )])
+        .unwrap(),
+        ..SurfaceMeshOptions::default()
+    };
+    let mut scene =
+        VoxelCollisionScene::from_material_voxels_with_mesh_options(VOXEL, 2, [], options).unwrap();
+    let mut wall = VoxelChunkPayload::new([2; 3], [0, PANEL].repeat(4));
+    wall.densities = [0.5, -2.0].repeat(4);
+    let empty = VoxelChunkPayload::new([2; 3], vec![0; 8]);
+    let admit = |x, payload| VoxelChunkResidencyOperation::Admit {
+        chunk: VoxelChunkIdentity::new(x, 0, 0),
+        payload,
+    };
+    VoxelChunkResidencyService::apply(
+        &mut scene,
+        &[admit(0, wall), admit(1, empty.clone()), admit(2, empty)],
+    )
+    .unwrap();
+    scene
+}
+
+fn shade_of_first_chunk(scene: &VoxelCollisionScene) -> Vec<u32> {
+    let mesh = scene.mesh_chunks().next().unwrap();
+    assert_eq!(mesh.chunk, [0; 3]);
+    bits(&mesh.occlusion)
+}
+
+#[test]
+fn a_voxel_shades_a_face_two_small_chunks_away() {
+    let mut scene = face_two_chunks_from_empty();
+    let open = shade_of_first_chunk(&scene);
+    let edit = VoxelEdit::Set {
+        address: [4, 1, 1],
+        material_slot: PANEL,
+    };
+    VoxelEditService::apply(&mut scene, &[edit]).unwrap();
+    assert_ne!(open, shade_of_first_chunk(&reconstructed(&scene)));
+    assert_matches_reconstruction(&scene, "voxel two chunks away");
+}
+
+#[test]
+fn an_admitted_chunk_shades_a_face_two_small_chunks_away() {
+    let mut scene = face_two_chunks_from_empty();
+    let open = shade_of_first_chunk(&scene);
+    let replace = VoxelChunkResidencyOperation::Replace {
+        chunk: VoxelChunkIdentity::new(2, 0, 0),
+        payload: VoxelChunkPayload::new([2; 3], vec![PANEL; 8]),
+    };
+    VoxelChunkResidencyService::apply(&mut scene, &[replace]).unwrap();
+    assert_ne!(open, shade_of_first_chunk(&reconstructed(&scene)));
+    assert_matches_reconstruction(&scene, "chunk two chunks away");
+}
+
+/// Chunks smaller than an edit's reach: it passes over whole chunks.
+#[test]
+fn random_batches_in_small_chunks_match_a_full_reconstruction() {
+    for chunk in 1..=3 {
+        let voxels = (0..10).flat_map(|z| {
+            (0..10).flat_map(move |y| {
+                (0..12)
+                    .filter(move |x| y < 2 || (4..7).contains(x))
+                    .map(move |x| MaterialVoxel {
+                        state: 0,
+                        address: [x, y, z],
+                        material_slot: if y < 2 { FLOOR } else { PANEL },
+                    })
+            })
+        });
+        let mut scene = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+            VOXEL,
+            chunk,
+            voxels,
+            options(),
+        )
+        .unwrap();
+        let mut random = Lcg(12177);
+        for step in 0..8 {
+            let center = [
+                random.within(3.0, 8.0),
+                random.within(1.0, 9.0),
+                random.within(1.0, 9.0),
+            ];
+            let radius = random.within(0.6, 2.0);
+            let batch = match step % 4 {
+                3 => vec![sphere(center, radius, VoxelDensityOperation::Add, PANEL)],
+                _ => shot(center, radius).into(),
+            };
+            apply(&mut scene, &batch);
+            assert_matches_reconstruction(&scene, &format!("chunks of {chunk}, step {step}"));
+        }
+    }
+}

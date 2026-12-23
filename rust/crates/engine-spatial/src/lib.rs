@@ -603,8 +603,8 @@ impl VoxelCollisionScene {
         let grid = voxel_world.grid();
         debug_assert_eq!(grid.voxel_size(), voxel_size);
         debug_assert_eq!(grid.chunk_dims().to_array(), [chunk_size; 3]);
-        // An edit remeshes only the chunks next to its own, so a transition
-        // must stay within one chunk.
+        // A chunk that changes remeshes only the chunks next to it for their
+        // layers, so a transition must stay within one chunk.
         if mesh_options
             .terrain_layers
             .as_ref()
@@ -1529,8 +1529,8 @@ impl VoxelCollisionScene {
     }
 
     /// Chunks whose mesh depends on voxels in `owner`: the owner and its
-    /// resident face neighbours, or all 26 where meshes read across edges and
-    /// corners ([`Self::meshes_read_diagonally`]).
+    /// resident face neighbours, or all those around it where meshes read
+    /// across edges and corners ([`Self::meshes_read_diagonally`]).
     pub(crate) fn mesh_neighbourhood(&self, owner: ChunkCoord) -> Vec<ChunkCoord> {
         const FACES: [(i64, i64, i64); 6] = [
             (-1, 0, 0),
@@ -1550,15 +1550,27 @@ impl VoxelCollisionScene {
         if !self.meshes_read_diagonally() {
             FACES.into_iter().for_each(&mut consider);
         } else {
-            for x in -1..=1 {
-                for y in -1..=1 {
-                    for z in -1..=1 {
+            let reach = self.mesh_reach_chunks();
+            for x in -reach..=reach {
+                for y in -reach..=reach {
+                    for z in -reach..=reach {
                         consider((x, y, z));
                     }
                 }
             }
         }
         chunks
+    }
+
+    /// How many chunks away a chunk's mesh reads voxels: one, unless chunks
+    /// are smaller than the reach of a reconstructed surface's occlusion.
+    fn mesh_reach_chunks(&self) -> i64 {
+        let occluded = !self.mesh_options.all_greedy() && self.mesh_options.vertex_occlusion > 0.0;
+        if occluded {
+            i64::from(svc_mesh::VERTEX_OCCLUSION_REACH.div_ceil(self.chunk_size))
+        } else {
+            1
+        }
     }
 
     /// Whether a chunk's mesh reads the cells diagonal to its own: the samples
