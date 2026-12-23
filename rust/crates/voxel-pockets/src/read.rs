@@ -1,26 +1,21 @@
 //! Reading cells and the faces between them from the fine voxels.
 
 use crate::facts::{Cell, Change, Contact, Face, Label, Moved, Node, Opening, Part, Pocket};
-use crate::{Pockets, Voxels, AIR, MAX_SIDE};
+use crate::rooms::rooms;
+use crate::{Parting, Pockets, Voxels, AIR, MAX_SIDE};
 
 impl Pockets {
     /// Reads every cell of `voxels`, `side` fine voxels along each edge, and
-    /// parts the air where it narrows inside a cell.
+    /// parts the air where it narrows, whichever way the walls run.
     ///
     /// # Panics
     /// If `side` is 0 or over [`MAX_SIDE`], or does not divide the box.
     pub fn read(voxels: &Voxels, side: usize) -> Self {
-        Self::read_with(voxels, side, true)
+        Self::read_by(voxels, side, Parting::Rooms)
     }
 
-    /// The same without parting: all the air that is connected inside a cell
-    /// is one pocket, however narrow the way. For comparison: a small hole in
-    /// a wall that stands inside a cell is then as wide as the cell.
-    pub fn read_joined(voxels: &Voxels, side: usize) -> Self {
-        Self::read_with(voxels, side, false)
-    }
-
-    fn read_with(voxels: &Voxels, side: usize, parted: bool) -> Self {
+    /// The same with the air of a cell parted by less. For comparison.
+    pub fn read_by(voxels: &Voxels, side: usize, parting: Parting) -> Self {
         assert!((1..=MAX_SIDE).contains(&side), "a side of {side} voxels");
         let size = voxels.size();
         assert!(
@@ -31,7 +26,7 @@ impl Pockets {
         let mut space = Self {
             side,
             dims,
-            parted,
+            parting,
             cells: Vec::new(),
             faces: [0, 1, 2].map(|axis| {
                 let mut faces = dims;
@@ -57,9 +52,21 @@ impl Pockets {
     }
 
     /// Reads the cells an edit touched again, with their faces, and says how
-    /// their old pockets and parts are shared among the new.
+    /// their old pockets and parts are shared among the new. Rooms are told
+    /// apart with the cells about their own, so those are read again too.
     pub fn edit(&mut self, voxels: &Voxels, touched: impl IntoIterator<Item = u32>) -> Change {
         let mut cells: Vec<u32> = touched.into_iter().collect();
+        if self.parting == Parting::Rooms {
+            let own = cells.clone();
+            for cell in own {
+                let place = self.cell_place(cell);
+                let low = place.map(|along| along.saturating_sub(1));
+                let high = [0, 1, 2].map(|axis| (place[axis] + 2).min(self.dims[axis]));
+                // A cell of one material is what it is.
+                let about = self.cells_in(low, high).into_iter();
+                cells.extend(about.filter(|about| self.cells[*about as usize].labels.is_some()));
+            }
+        }
         cells.sort_unstable();
         cells.dedup();
         let mut change = Change {
@@ -93,11 +100,17 @@ impl Pockets {
     /// The cells whose voxels the box from `min` up to but not with `max`
     /// reaches: what to pass to [`Self::edit`] after changing it.
     pub fn cells_of(&self, min: [usize; 3], max: [usize; 3]) -> Vec<u32> {
+        self.cells_in(
+            min.map(|along| along / self.side),
+            max.map(|along| along.div_ceil(self.side)),
+        )
+    }
+
+    fn cells_in(&self, min: [usize; 3], max: [usize; 3]) -> Vec<u32> {
         let mut cells = Vec::new();
-        let range = |axis: usize| min[axis] / self.side..max[axis].div_ceil(self.side);
-        for z in range(2) {
-            for y in range(1) {
-                for x in range(0) {
+        for z in min[2]..max[2] {
+            for y in min[1]..max[1] {
+                for x in min[0]..max[0] {
                     cells.push(self.cell_at([x, y, z]));
                 }
             }
@@ -148,10 +161,26 @@ impl Pockets {
             count: 0,
         };
         let all: Vec<u16> = (0..count as u16).collect();
-        let mut found = bodies.connect(&all, |a, b| materials[a] == materials[b]);
+        let rooms = (self.parting == Parting::Rooms).then(|| {
+            // Walls that reach the space's edge go on beyond it.
+            let size = voxels.size();
+            let inside = |axis: usize, along: i64| {
+                (along + corner[axis] as i64).clamp(0, size[axis] as i64 - 1) as usize
+            };
+            let across = -(side as i64)..2 * side as i64;
+            rooms(side, |y, z| {
+                let row = voxels.index([0, inside(1, y), inside(2, z)]);
+                let row = &voxels.materials()[row..row + size[0]];
+                (across.clone().enumerate()).fold(0, |open, (bit, x)| {
+                    open | u64::from(row[inside(0, x)] == AIR) << bit
+                })
+            })
+        });
+        let one_room = |a: usize, b: usize| rooms.as_ref().is_none_or(|rooms| rooms[a] == rooms[b]);
+        let mut found = bodies.connect(&all, |a, b| materials[a] == materials[b] && one_room(a, b));
         let mut whole = Vec::with_capacity(found.len());
         while let Some(body) = found.pop() {
-            let cut = (self.parted && materials[usize::from(body[0])] == AIR)
+            let cut = (self.parting != Parting::Joined && materials[usize::from(body[0])] == AIR)
                 .then(|| bodies.narrows(&body))
                 .flatten();
             let Some((axis, plane)) = cut else {
@@ -229,6 +258,7 @@ impl Pockets {
             }
         }
         read.contacts = met.contacts([cell, cell]);
+        face_squarely(&mut read.openings);
         read
     }
 
@@ -316,12 +346,15 @@ fn open(
                 low,
                 high,
                 faces: 0,
+                area: 0.0,
                 by_layer: [0; MAX_SIDE],
             });
             openings.last_mut().expect("one was pushed")
         }
     };
     opening.faces += 1;
+    opening.area += 1.0;
+    opening.plane += (plane - opening.plane) / opening.faces as f32;
     if let Some(layer) = layer {
         opening.by_layer[layer] += 1;
     }
@@ -411,6 +444,27 @@ impl Bodies {
             }
         }
         best
+    }
+}
+
+/// Gives the openings between two pockets of a cell the area they have
+/// together: one that runs askew shows its faces along more than one axis.
+fn face_squarely(openings: &mut [Opening]) {
+    for index in 0..openings.len() {
+        let pair = [openings[index].low, openings[index].high];
+        let mut faces = [0.0_f32; 3];
+        let mut all = 0.0;
+        for opening in openings.iter() {
+            let sign = match [opening.low, opening.high] {
+                same if same == pair => 1.0,
+                [low, high] if [high, low] == pair => -1.0,
+                _ => continue,
+            };
+            faces[usize::from(opening.axis)] += sign * opening.faces as f32;
+            all += opening.faces as f32;
+        }
+        let across = faces.iter().map(|along| along * along).sum::<f32>().sqrt();
+        openings[index].area = openings[index].faces as f32 * across / all;
     }
 }
 

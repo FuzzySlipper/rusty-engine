@@ -30,6 +30,24 @@ pub struct Part {
     pub middle: [f32; 3],
 }
 
+/// Where the air of a cell is parted beyond where solid parts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Parting {
+    /// Nowhere: all the air connected inside a cell is one pocket, however
+    /// narrow the way. A small hole in a wall that stands inside a cell is
+    /// then as wide as the cell.
+    Joined,
+    /// At a plane across the cell that is open for much less than what lies
+    /// on both sides of it. Both sides of a wall that runs askew are still
+    /// one pocket once there is a hole in it.
+    Planes,
+    /// Where it is narrower than on both sides, whichever way the wall runs,
+    /// and then by planes: a doorway is no narrower than the space beside a
+    /// wall in the middle of a cell.
+    #[default]
+    Rooms,
+}
+
 /// Where a pocket meets another across a plane: a pocket of the next cell, or
 /// one of the same cell where the air between them narrows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,13 +55,17 @@ pub struct Opening {
     /// The axis it is crossed along; 1 is up.
     pub axis: u8,
     /// Where the plane is along the axis, in fine voxels from the space's
-    /// corner.
+    /// corner; the middle of its faces where it runs askew inside a cell.
     pub plane: f32,
     /// The pocket on its low side, none beyond the space's edge.
     pub low: Option<Node>,
     pub high: Option<Node>,
-    /// Its area in fine faces.
+    /// The fine faces it is made of.
     pub faces: u32,
+    /// Its area, a fine face being 1. Two pockets of one cell that meet askew
+    /// have an opening along each axis the way between them leans to, and
+    /// these share the area across it, which is less than their faces.
+    pub area: f32,
     /// For a side face, its fine faces in each layer of the cell, from the
     /// floor up. For a floor or a ceiling, nothing.
     pub by_layer: [u16; MAX_SIDE],
@@ -114,8 +136,7 @@ pub(crate) struct Face {
 pub struct Pockets {
     pub(crate) side: usize,
     pub(crate) dims: [usize; 3],
-    /// Air is parted where it narrows inside a cell.
-    pub(crate) parted: bool,
+    pub(crate) parting: Parting,
     pub(crate) cells: Vec<Cell>,
     /// By axis, the faces low to high: one more along the axis than cells.
     pub(crate) faces: [Vec<Face>; 3],

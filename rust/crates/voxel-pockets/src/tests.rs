@@ -1,4 +1,4 @@
-use crate::{Change, Moved, Node, Pockets, Voxels, AIR};
+use crate::{Change, Moved, Node, Parting, Pockets, Voxels, AIR};
 
 const SIDE: usize = 8;
 const STONE: u8 = 1;
@@ -203,7 +203,7 @@ fn an_edit_reads_what_a_fresh_reading_does_and_shares_every_voxel() {
             .map(|opening| opening.faces)
             .collect();
         assert_eq!(within, if material == AIR { vec![9] } else { vec![] });
-        let whole = Pockets::read_joined(&voxels, SIDE);
+        let whole = Pockets::read_by(&voxels, SIDE, Parting::Joined);
         assert_eq!(whole.pockets(1).len(), if material == AIR { 1 } else { 2 });
         // Nine voxels changed between air and solid.
         let turned: u32 = change
@@ -214,6 +214,45 @@ fn an_edit_reads_what_a_fresh_reading_does_and_shares_every_voxel() {
             .sum();
         assert_eq!(turned, 9);
     }
+}
+
+/// A wall one voxel thick at 45 degrees to the cells, and a small hole in it:
+/// no plane along an axis is narrow there.
+#[test]
+fn a_hole_in_an_askew_wall_keeps_its_size() {
+    let mut voxels = Voxels::filled([3 * SIDE, SIDE, 3 * SIDE], AIR);
+    let hole = |z: usize| (11..13).contains(&z);
+    for z in 0..3 * SIDE {
+        voxels.fill([z, 0, z], [z + 1, SIDE, z + 1], STONE);
+        if hole(z) {
+            voxels.fill([z, 3, z], [z + 1, 5, z + 1], AIR);
+        }
+    }
+    let middle = |parting| {
+        let pockets = Pockets::read_by(&voxels, SIDE, parting);
+        let cell = pockets.cell_at([1, 0, 1]);
+        assert_eq!(
+            pockets.openings_of(cell).count(),
+            pockets
+                .openings_of(cell)
+                .filter(|open| open.area > 0.0)
+                .count()
+        );
+        let inside: Vec<_> = pockets
+            .openings_of(cell)
+            .filter(|open| open.low.map(|n| n.cell) == open.high.map(|n| n.cell))
+            .copied()
+            .collect();
+        (pockets.pockets(cell).len(), inside)
+    };
+    assert_eq!(middle(Parting::Planes).0, 1);
+    let (pockets, inside) = middle(Parting::Rooms);
+    assert_eq!(pockets, 2);
+    // Two columns two voxels high show four faces along x and four along z,
+    // and are the root of two times two by two across.
+    assert_eq!(inside.iter().map(|open| open.faces).sum::<u32>(), 8);
+    let area: f32 = inside.iter().map(|open| open.area).sum();
+    assert!((area - 4.0 * 2.0_f32.sqrt()).abs() < 1e-3, "{inside:?}");
 }
 
 #[test]

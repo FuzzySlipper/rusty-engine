@@ -1,5 +1,5 @@
 use super::{rooms::rooms, Mask, CELL_VOXELS};
-use voxel_pockets::{Pockets, Voxels, AIR};
+use voxel_pockets::{Parting, Pockets, Voxels, AIR};
 
 const N: usize = CELL_VOXELS;
 /// The voxels of a layer at x = 0, and those at z = 0.
@@ -21,8 +21,8 @@ pub enum Split {
     Blocks(u8),
     /// A node for each set of voxels the cell itself joins by their faces.
     Pockets,
-    /// The pockets the smoke runs on (`voxel_pockets`): cut again by a plane
-    /// where a quarter or more of the way through a cell is closed.
+    /// The pockets of `voxel_pockets` parted by planes alone: cut again by a
+    /// plane where a quarter or more of the way through a cell is closed.
     Parted,
     /// Rooms, told apart by how wide it is around each voxel and wherever the
     /// wall between them runs, and cut again where they stand on several legs.
@@ -108,7 +108,7 @@ fn parted(open: &Mask) -> Vec<Mask> {
             voxels.set(at, AIR);
         }
     }
-    let read = Pockets::read(&voxels, N);
+    let read = Pockets::read_by(&voxels, N, Parting::Planes);
     let mut nodes = vec![[0; N]; read.pockets(0).len()];
     for (y, &word) in open.iter().enumerate() {
         for (bit, at) in places(y, word) {

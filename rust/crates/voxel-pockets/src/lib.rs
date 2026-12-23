@@ -16,7 +16,8 @@
 //!   **contacts** of parts with pockets and with each other, which is what
 //!   heat crosses.
 //!
-//! [`Pockets::edit`] reads again only the cells an edit touched, and says how
+//! [`Pockets::edit`] reads again only the cells an edit touched and those
+//! about them, and says how
 //! the voxels of the old pockets and parts are shared among the new
 //! ([`Change`]), so each simulation can move its own amounts along. What is
 //! beyond the space's edge, and what an unloaded cell does, is each
@@ -26,9 +27,10 @@
 
 mod facts;
 mod read;
+mod rooms;
 mod voxels;
 
-pub use facts::{Change, Contact, Moved, Node, Opening, Part, Pocket, Pockets};
+pub use facts::{Change, Contact, Moved, Node, Opening, Part, Parting, Pocket, Pockets};
 pub use voxels::Voxels;
 
 /// The most fine voxels along a coarse cell's side.
