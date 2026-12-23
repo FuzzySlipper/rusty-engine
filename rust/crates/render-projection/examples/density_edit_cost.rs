@@ -95,16 +95,28 @@ fn at_rest() {
         met += usize::from(hit.is_ok_and(|hit| hit.is_some()));
     }
     let sweeps = started.elapsed();
+    let started = Instant::now();
+    for (origin, _) in &probes {
+        let hit = scenes[0].character_capsule_overlap(CharacterCapsule {
+            center: WorldPos::new(origin[0], origin[1], origin[2]),
+            half_height: 0.5,
+            radius: 0.3,
+        });
+        met += usize::from(hit.is_ok_and(|hit| hit.is_some()));
+    }
+    let overlaps = started.elapsed();
     let each = |time: std::time::Duration| time.as_secs_f64() * 1e6 / QUERIES as f64;
     println!(
-        "at rest: a ray {:.2} us, a character sweep {:.2} us ({met} met)",
+        "at rest: a ray {:.2} us, a character sweep {:.2} us, its overlap {:.2} us ({met} met)",
         each(rays),
-        each(sweeps)
+        each(sweeps),
+        each(overlaps)
     );
 }
 
 /// How meshing the part of a chunk a sphere reaches compares with meshing it
-/// whole, as the sphere grows to reach all of it.
+/// whole, as the sphere grows to reach all of it; `reach` finds what it
+/// reaches of every chunk, whichever way they are meshed.
 fn part_and_whole() {
     let before = scene();
     let coord = ChunkCoord::new(1, 0, 2);
@@ -127,10 +139,10 @@ fn part_and_whole() {
         .collect();
     println!("a chunk's mesh in part and whole:");
     println!(
-        "{:>7} {:>8} {:>8} {:>8}",
-        "radius", "changed", "part ms", "whole ms"
+        "{:>7} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "radius", "changed", "reached", "reach ms", "part ms", "whole ms"
     );
-    for radius in [1.0, 2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0] {
+    for radius in [1.0, 2.0, 4.0, 8.0, 10.0, 12.0, 14.0, 16.0, 24.0] {
         let mut after = before.clone();
         VoxelDensityEditService::apply(&mut after, &shot([52.0, 14.0, 80.0], radius))
             .expect("the edit applies");
@@ -164,10 +176,14 @@ fn part_and_whole() {
             triangle_sources: &old.triangle_sources,
             multi_loop_cells: &old.multi_loop_cells,
         };
-        let (mut parts, mut wholes) = (Vec::new(), Vec::new());
+        let mut reached = 0;
+        let (mut reaches, mut parts, mut wholes) = (Vec::new(), Vec::new(), Vec::new());
         for _ in 0..15 {
             let started = Instant::now();
             let reach = reached_chunks(&grid, &options, changes.iter().copied());
+            reaches.push(started.elapsed().as_secs_f64() * 1e3);
+            reached = reach[&coord].box_voxels() * 100 / (CHUNK as usize).pow(3);
+            let started = Instant::now();
             let remeshed =
                 remesh_chunk_in_world(after.voxel_world(), coord, &options, &part, &reach[&coord]);
             parts.push(started.elapsed().as_secs_f64() * 1e3);
@@ -181,8 +197,9 @@ fn part_and_whole() {
             times[times.len() / 2]
         };
         println!(
-            "{radius:>7} {:>8} {:>8.2} {:>8.2}",
+            "{radius:>7} {:>8} {reached:>7}% {:>8.2} {:>8.2} {:>8.2}",
             changes.len(),
+            median(reaches),
             median(parts),
             median(wholes)
         );

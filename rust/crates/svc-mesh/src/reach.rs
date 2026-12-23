@@ -42,6 +42,11 @@ pub struct ChunkReach {
 }
 
 impl ChunkReach {
+    /// How many voxels the box holding those reached has.
+    pub fn box_voxels(&self) -> usize {
+        self.flags.len()
+    }
+
     fn at(&self, voxel: [i64; 3]) -> u8 {
         let mut index = 0;
         for axis in [2, 1, 0] {

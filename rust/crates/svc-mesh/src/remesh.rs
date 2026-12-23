@@ -49,7 +49,8 @@ pub enum Remesh {
 }
 
 /// The mesh of `coord` after an edit that reached `reach` of it, from its
-/// mesh before. `None` when the chunk must be meshed whole: an exact block's
+/// mesh before. `None` when the chunk is to be meshed whole: the edit reached
+/// from one end of it to the other along every axis, an exact block's
 /// faces merge across the chunk ([`crate::VertexPlacement::Blocky`] without
 /// roughness), a terrain layer came or went, cubes share the chunk with
 /// terrain layers, or the mesh is past a limit.
@@ -61,6 +62,10 @@ pub fn remesh_chunk_in_world(
     reach: &ChunkReach,
 ) -> Option<Result<Remesh, MeshError>> {
     let chunk = world.get(coord)?;
+    // Nothing would be kept, and finding that out costs more than meshing.
+    if reach.box_voxels() == world.grid().chunk_dims().volume() as usize {
+        return None;
+    }
     let exact_blocks = |groups: &[MeshGroup]| {
         groups
             .iter()
