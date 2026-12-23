@@ -3,8 +3,9 @@
 
 use voxel_pockets::{Voxels, AIR};
 use voxel_smoke_fixture::network::{Border, Facts};
-use voxel_smoke_fixture::run::Coarse;
+use voxel_smoke_fixture::run::{Coarse, Player};
 use voxel_smoke_fixture::scene::{Act, Scene, Span, Variant, BEND, FIRE_SMOKE, FIRE_WATTS, VOXEL};
+use voxel_smoke_fixture::transport::AIR_CAPACITY;
 
 const STEP: f64 = 0.1;
 const FACTS: Facts = Facts::Rooms;
@@ -64,6 +65,74 @@ fn a_sealed_pocket_that_shrinks_keeps_its_smoke_and_its_warmth() {
         (after.warmth - before.warmth).abs() < 1e-9,
         "{before:?} {after:?}"
     );
+}
+
+#[test]
+fn air_pressed_into_half_its_room_is_as_warm_to_a_wall_as_it_says() {
+    let inner = Span([9, 9, 9], [15, 15, 15]);
+    let mut coarse = sealed(inner);
+    let left = Span([9, 9, 9], [15, 12, 15]);
+    coarse.fill(Span([9, 12, 9], [15, 15, 15]), 1);
+    let player = Player::Coarse(Box::new(coarse));
+    let (smoke, heat) = player.within_box(&[left]);
+    assert!((smoke - 0.2).abs() < 1e-12, "{smoke} g in all of it");
+    assert!((heat - 6000.0).abs() < 1e-9, "{heat} J in all of it");
+    let Player::Coarse(mut coarse) = player else {
+        unreachable!()
+    };
+    // Walls as warm as the air says it is take nothing from it.
+    let warmth = coarse.read(left.0).warmth;
+    for (held, solid) in (coarse.transport.solid_heat.iter_mut()).zip(&coarse.network.solid) {
+        *held = warmth * solid.capacity;
+    }
+    for _ in 0..100 {
+        coarse.step(STEP);
+    }
+    let (_, air, _) = coarse.held();
+    assert!((air - 6000.0).abs() < 1e-6, "{air} J of 6000 J left");
+    assert!((coarse.read(left.0).warmth - warmth).abs() < 1e-9);
+}
+
+/// Wherever the place stands in the cells, a wall in the middle of one
+/// included.
+#[test]
+fn what_goes_through_the_door_is_seen_and_what_goes_round_the_place_is_not() {
+    for facts in [Facts::Faces, Facts::Pockets, FACTS] {
+        for x in 0..8 {
+            let variant = Variant {
+                offset: [x, 3, 3],
+                ..Variant::default()
+            };
+            let mut coarse = Coarse::new(Scene::still(variant), facts, 8);
+            // Warm air outside, along one side of the place, and none inside.
+            for voxel in Span([0, 0, 56], [104, 16, 64]).voxels() {
+                let air = coarse.air_at(voxel).expect("air") as usize;
+                coarse.transport.heat[air] = 20.0 * AIR_CAPACITY * coarse.transport.air[air];
+            }
+            for _ in 0..20 {
+                coarse.step(STEP);
+            }
+            assert!(coarse.fastest() > 0.1, "the air outside moves");
+            if facts != Facts::Faces {
+                assert_eq!(coarse.through_partition(), [0.0; 2], "{facts:?} at {x}");
+            }
+            let mut coarse = Coarse::new(Scene::still(variant), facts, 8);
+            coarse.act(Act::Door(8));
+            coarse.act(Act::Fire {
+                watts: FIRE_WATTS,
+                smoke: FIRE_SMOKE,
+            });
+            for _ in 0..600 {
+                coarse.step(STEP);
+            }
+            let flows = coarse.through_partition();
+            println!("{facts:?} at {x}: {flows:.3?} m³/s");
+            // Cells that are one body of air let it through one way only.
+            let ways = if facts == Facts::Faces { 1 } else { 2 };
+            let seen = flows.iter().filter(|flow| **flow > 0.05).count();
+            assert!(seen >= ways, "{facts:?} at {x}: {flows:?}");
+        }
+    }
 }
 
 #[test]

@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use voxel_pockets::{Node, Pockets};
 
-use crate::network::{Border, Facts, Network, OUTSIDE};
+use crate::network::{Border, Facts, Network};
 use crate::reference::Reference;
-use crate::scene::{Act, Scene, Span, VOXEL};
+use crate::scene::{Act, Scene, Span, BEND, PASSAGE, ROOM, VOXEL, WALL};
 use crate::transport::{Accounts, Source, Transport, AIR_CAPACITY};
 
 /// Air, smoke and heat at one place.
@@ -17,6 +17,9 @@ pub struct Reading {
     pub smoke: f64,
     /// Kelvin over the outside.
     pub warmth: f64,
+    /// Joules over the outside in a cubic metre of room. Air pressed into
+    /// less room has more than its warmth says.
+    pub heat: f64,
 }
 
 /// What an edit cost: finding the facts again, and moving the amounts over.
@@ -198,6 +201,7 @@ impl Coarse {
                 // In the room there is: air pressed into less has more in it.
                 smoke: self.transport.smoke[air] / self.network.air[air].volume,
                 warmth: self.transport.warmth(air),
+                heat: self.transport.heat[air] / self.network.air[air].volume,
             }
         })
     }
@@ -255,20 +259,36 @@ impl Coarse {
             .fold(0.0, |most, speed| speed.abs().max(most))
     }
 
-    /// Cubic metres a second that cross a plane of the partition, each way:
-    /// out of the room and into it.
+    /// Cubic metres a second between the room's air and that beyond the
+    /// partition, out of the room and into it. A node that holds some of both
+    /// is on the side it has more of, so the cut may lie to one side of the
+    /// partition and never through a node.
     pub fn through_partition(&self) -> [f64; 2] {
-        let plane = (self.scene.variant.offset[0] + 34) as f64 * VOXEL;
+        let mut sides = vec![[0_u32; 2]; self.network.air.len()];
+        let offset = self.scene.variant.offset;
+        for (side, spans) in [&[ROOM][..], &[WALL, PASSAGE, BEND]]
+            .into_iter()
+            .enumerate()
+        {
+            for voxel in spans.iter().flat_map(|span| span.moved(offset).voxels()) {
+                if let Some(air) = self.air_at(voxel) {
+                    sides[air as usize][side] += 1;
+                }
+            }
+        }
+        // Neither for the air around the place.
+        let room = |end: u32| {
+            let [room, beyond] = *sides.get(end as usize)?;
+            (room + beyond > 0).then_some(room > beyond)
+        };
         let mut flows = [0.0; 2];
         for (link, speed) in self.network.links.iter().zip(&self.transport.speed) {
-            if link.axis != 0 || link.low == OUTSIDE || link.high == OUTSIDE {
-                continue;
-            }
-            let ends = [link.low, link.high].map(|end| self.network.air[end as usize].middle[0]);
-            if ends[0] < plane && ends[1] > plane {
-                let flow = speed * link.area;
-                flows[usize::from(flow < 0.0)] += flow.abs();
-            }
+            let out = match (room(link.low), room(link.high)) {
+                (Some(true), Some(false)) => speed * link.area,
+                (Some(false), Some(true)) => -speed * link.area,
+                _ => continue,
+            };
+            flows[usize::from(out < 0.0)] += out.abs();
         }
         flows
     }
@@ -300,7 +320,11 @@ impl Player {
             Self::Coarse(coarse) => coarse.read(voxel),
             Self::Reference(reference) => {
                 let (smoke, warmth) = reference.read(voxel);
-                Reading { smoke, warmth }
+                Reading {
+                    smoke,
+                    warmth,
+                    heat: warmth * AIR_CAPACITY,
+                }
             }
         }
     }
@@ -308,11 +332,17 @@ impl Player {
     /// Grams of smoke and joules in the air of some of the place's voxels.
     pub fn within(&self, spans: &[Span]) -> (f64, f64) {
         let offset = self.scene().variant.offset;
+        let moved: Vec<Span> = spans.iter().map(|span| span.moved(offset)).collect();
+        self.within_box(&moved)
+    }
+
+    /// The same for voxels of the box, wherever the place stands in it.
+    pub fn within_box(&self, spans: &[Span]) -> (f64, f64) {
         let mut sums = (0.0, 0.0);
-        for voxel in spans.iter().flat_map(|span| span.moved(offset).voxels()) {
+        for voxel in spans.iter().flat_map(|span| span.voxels()) {
             let reading = self.read(voxel);
             sums.0 += reading.smoke * VOXEL.powi(3);
-            sums.1 += reading.warmth * VOXEL.powi(3) * AIR_CAPACITY;
+            sums.1 += reading.heat * VOXEL.powi(3);
         }
         sums
     }

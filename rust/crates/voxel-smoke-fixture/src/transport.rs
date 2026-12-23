@@ -525,8 +525,9 @@ impl Transport {
         };
         for skin in &network.skins {
             let (air, solid) = (skin.air as usize, skin.solid as usize);
+            // All the air that is in there, pressed or not, as `warmth` says.
             let held = [
-                AIR_CAPACITY * network.air[air].volume,
+                AIR_CAPACITY * self.air[air].max(1e-9),
                 network.solid[solid].capacity,
             ];
             let conductance = skin.area / (1.0 / SURFACE + skin.resistance);
