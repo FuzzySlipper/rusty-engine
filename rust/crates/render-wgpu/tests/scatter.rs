@@ -183,6 +183,41 @@ fn a_patch_draws_its_copies_as_one_draw_where_instances_would_stand() {
     }
 }
 
+#[test]
+fn a_tall_copy_standing_below_the_view_shows_its_top() {
+    let tall = [0.0, -4.5, 0.0];
+    // The floor would hide it.
+    let stage = || {
+        let mut ops = stage(false);
+        ops.push(RenderDiff::Destroy {
+            handle: RenderHandle::new(2),
+        });
+        ops
+    };
+    let mut separate = harness(false);
+    let mut ops = stage();
+    ops.push(instance(
+        10,
+        Some(5),
+        &format!("mesh/{POST}"),
+        transform(tall, 0.0, [4.0; 3]),
+    ));
+    separate.apply(ops);
+    let (_, expected) = render(&mut separate);
+    assert!(bright(&expected) > 100, "the post's top is in view");
+
+    let mut scattered = harness(false);
+    let mut ops = stage();
+    let post = ScatterInstance {
+        scale: 4.0,
+        ..copy(tall, [1.0; 3])
+    };
+    ops.push(patch(20, 5, vec![post], ScatterFade::default(), true));
+    scattered.apply(ops);
+    let (_, drawn) = render(&mut scattered);
+    assert_eq!(drawn, expected, "the copy draws where the instance would");
+}
+
 /// The selection's counts once they have read back.
 fn selection_counts(harness: &mut Harness) -> render_wgpu::ScatterSelectionReadout {
     for _ in 0..3 {
