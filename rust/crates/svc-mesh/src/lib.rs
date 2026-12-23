@@ -16,6 +16,7 @@ use std::sync::Arc;
 use core_space::{
     ChunkCoord, Direction6, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, VoxelGridSpec,
 };
+use core_voxel::VoxelValue;
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 use texture_mapping::project_voxel_surface_tile_point;
@@ -1453,7 +1454,7 @@ fn mesh_greedy_chunk_by_cell(
     mesh_core(
         spec,
         coord,
-        chunk,
+        chunk.iter(),
         |_| true,
         |slot, voxel, _| around.slot(voxel).is_some_and(|n| options.hides(slot, n)),
         field.as_ref(),
@@ -1467,25 +1468,65 @@ fn mesh_chunk_reconstructed(
     options: &SurfaceMeshOptions,
 ) -> Result<MeshPayload, MeshError> {
     let spec = world.grid();
-    let origin = spec.chunk_origin_voxel(coord).to_array();
+    let min = spec.chunk_origin_voxel(coord).to_array();
     let size = spec.chunk_dims().to_array().map(i64::from);
-    let mut lattice = chunk_lattice(world, coord, 1, options.limits)?;
+    let occlusion = occlusion_field(world, &spec, options, min, size);
+    let owned = OwnedBox {
+        coord,
+        min,
+        size,
+        reach: None,
+    };
+    let smooth = reconstructed_box(world, options, owned, occlusion.as_ref())?;
+    let cubes = (coord, chunk.iter());
+    with_cube_faces(world, cubes, options, smooth, occlusion.as_ref())
+}
+
+/// Voxels of one chunk whose reconstructed surface is wanted.
+#[derive(Clone, Copy)]
+struct OwnedBox<'a> {
+    coord: ChunkCoord,
+    /// The first voxel, absolute, and how many along each axis.
+    min: [i64; 3],
+    size: [i64; 3],
+    /// Only what an edit reached of them.
+    reach: Option<&'a ChunkReach>,
+}
+
+/// The reconstructed surface of a box of a chunk's voxels, from the chunk's
+/// origin, its terrain layer weights still wide. Boxes that share a side meet
+/// as chunks do.
+fn reconstructed_box(
+    world: &VoxelWorld,
+    options: &SurfaceMeshOptions,
+    OwnedBox {
+        coord,
+        min,
+        size,
+        reach,
+    }: OwnedBox<'_>,
+    occlusion: Option<&occlusion::OcclusionField>,
+) -> Result<MeshPayload, MeshError> {
+    let spec = world.grid();
+    let origin = spec.chunk_origin_voxel(coord).to_array();
+    let mut lattice = box_lattice(world, min, size, 1, options.limits)?;
     if options.ignore_stored_normals {
         lattice.clear_edge_crossings();
     }
     let owner = surface::Owner {
-        min: origin,
-        max: std::array::from_fn(|axis| origin[axis] + size[axis]),
-        reach: None,
+        min,
+        max: std::array::from_fn(|axis| min[axis] + size[axis]),
+        reach,
     };
     let field = options
         .terrain_layers
         .as_ref()
-        .map(|layers| terrain_layers::LayerField::around_chunk(world, &spec, layers, origin, size));
-    let occlusion = occlusion_field(world, &spec, options, origin, size);
+        .map(|layers| terrain_layers::LayerField::around_chunk(world, &spec, layers, min, size));
     let mut reconstruction = reconstruction(lattice, options, owner)?;
-    reconstruction.chunk_region = Some((owner.min, owner.max));
-    let smooth = surface::voxel_payload(
+    if reach.is_none() {
+        reconstruction.chunk_region = Some((owner.min, owner.max));
+    }
+    surface::voxel_payload(
         reconstruction,
         options.characters(),
         spec.voxel_size(),
@@ -1494,9 +1535,57 @@ fn mesh_chunk_reconstructed(
         1.0,
         options.limits,
         field.as_ref(),
-        occlusion.as_ref(),
-    )?;
-    with_cube_faces(world, coord, chunk, options, smooth, occlusion.as_ref())
+        occlusion,
+    )
+}
+
+/// Mesh the cells of one region of a dense grid with nothing beyond it, as
+/// [`mesh_cube_region`] does, with each material on the surface `options`
+/// gives it: what [`mesh_chunk_in_world_with_options`] draws of the same
+/// voxels in a scene. `None` when nothing of it shows.
+///
+/// A reconstructed surface lies up to a cell outside its solid cells and reads
+/// the densities there, so a grid keeps an empty cell around them. A region
+/// reads one cell around itself for the surface, and three when `options`
+/// shades corners.
+pub fn mesh_surface_region(
+    cells: &Arc<VoxelChunk>,
+    region: LocalVoxelRegion,
+    cell_size: f64,
+    options: &SurfaceMeshOptions,
+) -> Result<Option<MeshPayload>, MeshError> {
+    if options.all_greedy() {
+        return mesh_cube_region(cells, region, cell_size, options);
+    }
+    let size = region.size().map(i64::from);
+    if size.contains(&0) {
+        return Ok(None);
+    }
+    // The grid is a scene of one chunk.
+    let spec = VoxelGridSpec::new(cells.grid_id(), cell_size, cells.dims())
+        .ok_or(MeshError::CoordinateRangeTooLarge)?;
+    let mut world = VoxelWorld::new(spec);
+    let coord = ChunkCoord::new(0, 0, 0);
+    world.insert_shared(coord, cells.clone());
+    let min = region.min.to_array().map(i64::from);
+    let occlusion = occlusion_field(&world, &spec, options, min, size);
+    let owned = OwnedBox {
+        coord,
+        min,
+        size,
+        reach: None,
+    };
+    let smooth = reconstructed_box(&world, options, owned, occlusion.as_ref())?;
+    let within = (region.min.z..region.max.z).flat_map(|z| {
+        (region.min.y..region.max.y).flat_map(move |y| {
+            let row = &cells.row(y, z)[region.min.x as usize..region.max.x as usize];
+            let cell = move |x| LocalVoxelCoord::new(x, y, z);
+            (region.min.x..).map(cell).zip(row.iter().copied())
+        })
+    });
+    let mut mesh = with_cube_faces(&world, (coord, within), options, smooth, occlusion.as_ref())?;
+    narrow_layer_weights(&mut mesh, options);
+    Ok((!mesh.indices.is_empty()).then_some(mesh))
 }
 
 /// Mesh one resident chunk's reconstructed materials from a lattice twice as
@@ -1553,7 +1642,7 @@ pub fn mesh_chunk_coarse_in_world(
             field.as_ref(),
             None,
         )?;
-        let mut payload = with_cube_faces(world, coord, chunk, options, smooth, None)?;
+        let mut payload = with_cube_faces(world, (coord, chunk.iter()), options, smooth, None)?;
         narrow_layer_weights(&mut payload, options);
         Ok(payload)
     })())
@@ -1652,12 +1741,14 @@ fn box_lattice(
     Ok(lattice)
 }
 
-/// Add the greedy faces of the chunk's cube materials, if any, to its
-/// reconstructed surface.
+/// Add the greedy faces of a chunk's `voxels` of cube materials, if any, to
+/// their reconstructed surface.
 fn with_cube_faces(
     world: &VoxelWorld,
-    coord: ChunkCoord,
-    chunk: &VoxelChunk,
+    (coord, voxels): (
+        ChunkCoord,
+        impl Iterator<Item = (LocalVoxelCoord, VoxelValue)>,
+    ),
     options: &SurfaceMeshOptions,
     smooth: MeshPayload,
     occlusion: Option<&occlusion::OcclusionField>,
@@ -1671,7 +1762,7 @@ fn with_cube_faces(
     let mut cubes = mesh_core(
         &spec,
         coord,
-        chunk,
+        voxels,
         greedy,
         |slot, voxel, dir| {
             around.slot(voxel).is_some_and(|n| {
@@ -1765,7 +1856,7 @@ fn cube_layer_weights(cubes: &mut MeshPayload, layers: &TerrainLayers) {
 fn mesh_core(
     spec: &VoxelGridSpec,
     coord: ChunkCoord,
-    chunk: &VoxelChunk,
+    voxels: impl Iterator<Item = (LocalVoxelCoord, VoxelValue)>,
     include: impl Fn(u16) -> bool,
     hides: impl Fn(u16, VoxelCoord, Direction6) -> bool,
     occlusion: Option<&occlusion::OcclusionField>,
@@ -1773,7 +1864,7 @@ fn mesh_core(
     // Collect visible faces in deterministic order, with culling stats.
     let mut faces: Vec<Face> = Vec::new();
     let mut faces_culled = 0u32;
-    for (local, value) in chunk.iter() {
+    for (local, value) in voxels {
         let Some(material) = value.material() else {
             continue;
         };

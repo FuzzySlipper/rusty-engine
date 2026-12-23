@@ -15,10 +15,10 @@ use std::collections::BTreeMap;
 use core_space::{ChunkCoord, Direction6, VoxelGridSpec};
 use svc_spatial::VoxelWorld;
 
-use crate::terrain_layers::{self, LayerField, CHUNK_TERRAIN_LAYERS};
+use crate::terrain_layers::{self, CHUNK_TERRAIN_LAYERS};
 use crate::{
-    box_lattice, occlusion_field, reconstruction, surface, with_cube_faces, ChunkReach, MeshBounds,
-    MeshError, MeshGroup, MeshPayload, MeshStats, SurfaceMeshOptions, SurfaceMode, TriangleSource,
+    occlusion_field, reconstructed_box, with_cube_faces, ChunkReach, MeshBounds, MeshError,
+    MeshGroup, MeshPayload, MeshStats, OwnedBox, SurfaceMeshOptions, SurfaceMode, TriangleSource,
 };
 
 /// A chunk's mesh as it stood before an edit, from the voxels before it.
@@ -110,7 +110,8 @@ pub fn remesh_chunk_in_world(
         spec.chunk_origin_voxel(coord).to_array(),
         spec.chunk_dims().to_array().map(i64::from),
     );
-    let mesh = with_cube_faces(world, coord, chunk, options, *smooth, field.as_ref());
+    let cubes = (coord, chunk.iter());
+    let mesh = with_cube_faces(world, cubes, options, *smooth, field.as_ref());
     Some(mesh.map(|mesh| Remesh::Mesh(Box::new(mesh))))
 }
 
@@ -123,33 +124,15 @@ fn patch(
     options: &SurfaceMeshOptions,
     reach: &ChunkReach,
 ) -> Result<MeshPayload, MeshError> {
-    let origin = spec.chunk_origin_voxel(coord).to_array();
     let (min, size) = (reach.min, reach.dims.map(|extent| extent as i64));
-    let mut lattice = box_lattice(world, min, size, 1, options.limits)?;
-    if options.ignore_stored_normals {
-        lattice.clear_edge_crossings();
-    }
-    let owner = surface::Owner {
+    let occlusion = occlusion_field(world, spec, options, min, size);
+    let owned = OwnedBox {
+        coord,
         min,
-        max: std::array::from_fn(|axis| min[axis] + size[axis]),
+        size,
         reach: Some(reach),
     };
-    let field = options
-        .terrain_layers
-        .as_ref()
-        .map(|layers| LayerField::around_chunk(world, spec, layers, min, size));
-    let occlusion = occlusion_field(world, spec, options, min, size);
-    surface::voxel_payload(
-        reconstruction(lattice, options, owner)?,
-        options.characters(),
-        spec.voxel_size(),
-        origin.map(|value| value as f64),
-        origin.map(|value| value as f64),
-        1.0,
-        options.limits,
-        field.as_ref(),
-        occlusion.as_ref(),
-    )
+    reconstructed_box(world, options, owned, occlusion.as_ref())
 }
 
 /// The old triangles of a voxel the edit reached go.
