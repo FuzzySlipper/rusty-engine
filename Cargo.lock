@@ -11552,6 +11552,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "svc-ocean"
+version = "0.1.0"
+dependencies = [
+ "svc-rng",
+]
+
+[[package]]
 name = "svc-pathfinding"
 version = "0.1.0"
 dependencies = [

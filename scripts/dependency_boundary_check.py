@@ -44,6 +44,7 @@ RENDER_WGPU_WORKSPACE_DEPENDENCIES = frozenset(
         "render-presentation",
         "render-shaders",
         "render-video",
+        "svc-ocean",
     }
 )
 # External crates that only the named workspace crates may depend on, so a

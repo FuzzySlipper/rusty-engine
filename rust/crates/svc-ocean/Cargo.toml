@@ -1,0 +1,10 @@
+[package]
+name    = "svc-ocean"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+svc-rng.workspace = true
