@@ -93,20 +93,27 @@ impl Renderer {
         stats
     }
 
-    /// Draws one inspection view over the whole of `target`, for a capture.
+    /// Draws one inspection view over the whole of `target`, for a capture; a
+    /// `still` is settled first (`still.rs`).
     /// `None` when there is no such view.
     pub fn render_inspection_view(
         &mut self,
         target: &OffscreenTarget,
         id: &str,
         time_seconds: f64,
+        still: bool,
     ) -> Option<FrameStats> {
         let view = self
             .inspection_views
             .iter()
             .find(|view| view.id == id)?
             .clone();
-        let uploaded = self.prepare();
+        self.still = still;
+        let uploaded = if still {
+            self.settle(time_seconds, target.size())
+        } else {
+            self.prepare()
+        };
         let primary_camera = self.primary_overlay_camera(time_seconds, target.size());
         self.resolve_overlays(primary_camera);
         let target_view = target.view();
@@ -126,6 +133,7 @@ impl Renderer {
         };
         stats += self.draw_inspection_view(destination, &view, primary_camera);
         self.reading = false;
+        self.still = false;
         stats.parts_uploaded = uploaded;
         Some(stats)
     }

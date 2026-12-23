@@ -391,16 +391,24 @@ impl Renderer {
     /// state to the output: under a temporal stage it draws without one
     /// (no jitter or motion, bilinear at the render scale), and the output
     /// frames before and after it measure their motion against each other
-    /// (`PrimaryDraw::Reading`).
+    /// (`PrimaryDraw::Reading`). A `still` stands alone and is settled first
+    /// (`still.rs`).
     pub fn capture_view_composition(
         &mut self,
         target: &OffscreenTarget,
         time_seconds: f64,
+        still: bool,
     ) -> FrameStats {
-        let uploaded = self.prepare();
+        self.still = still;
+        let uploaded = if still {
+            self.settle(time_seconds, target.size())
+        } else {
+            self.prepare()
+        };
         let mut stats = self.draw_primary(target.view(), PrimaryDraw::Reading, |renderer, view| {
             renderer.render_composition(view, time_seconds)
         });
+        self.still = false;
         stats.video = self.draw_video(&target.view());
         stats.parts_uploaded = uploaded;
         stats
@@ -420,7 +428,7 @@ impl Renderer {
     /// neither the output's picture nor its readout. The output's next
     /// frame measures its motion against the output's last. Its views read
     /// the clouds', fog's and auto exposure's histories and keep none
-    /// (`Renderer::reading`).
+    /// (`Renderer::reading`); a still is `still.rs`'s.
     pub(crate) fn draw_primary(
         &mut self,
         output: TargetView<'_>,
@@ -428,7 +436,10 @@ impl Renderer {
         draw: impl FnOnce(&mut Self, TargetView<'_>) -> FrameStats,
     ) -> FrameStats {
         let reading = kind == PrimaryDraw::Reading;
-        self.reading = reading;
+        // A still that nobody's output frames follow does an output frame's
+        // part for the views' histories.
+        self.reading = reading && !(self.still && self.undrawn);
+        self.undrawn &= reading;
         self.reconstructed = false;
         // An image effect reads the whole picture, so the views draw into a
         // picture of their own first, as an upscale stage's do.
@@ -1129,6 +1140,16 @@ impl Renderer {
             })
             .collect();
         first_primary_camera(composition, &state.plan, &poses, size)
+    }
+
+    /// The id of the camera of the composition's first primary view.
+    pub(crate) fn first_primary_camera_id(&self) -> Option<String> {
+        let state = &self.composition;
+        let camera = state.plan.steps.iter().find_map(|step| match step {
+            PrimaryStep::View { camera, .. } => Some(*camera),
+            PrimaryStep::Presentation { .. } => None,
+        })?;
+        Some(state.composition.as_ref()?.cameras[camera].id.clone())
     }
 
     /// The pose that replaces the primary views' cameras, while one does.

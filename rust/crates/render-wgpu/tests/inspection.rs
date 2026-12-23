@@ -156,7 +156,7 @@ fn the_viewmodel_stays_at_the_primary_camera_as_an_inspection_camera_moves() {
             .set_inspection_views(vec![looking_at_eye("orbit", position, None)]);
         harness
             .renderer
-            .render_inspection_view(&target, "orbit", 0.0)
+            .render_inspection_view(&target, "orbit", 0.0, false)
             .expect("the view exists");
         red(&target.read_rgba(&harness.gpu), WIDTH)
     };
@@ -174,7 +174,7 @@ fn the_viewmodel_stays_at_the_primary_camera_as_an_inspection_camera_moves() {
     assert!(
         harness
             .renderer
-            .render_inspection_view(&target, "missing", 0.0)
+            .render_inspection_view(&target, "missing", 0.0, false)
             .is_none(),
         "no view, no capture"
     );

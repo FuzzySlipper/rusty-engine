@@ -82,6 +82,7 @@ mod skin;
 mod sky_light;
 mod splats;
 mod stars;
+mod still;
 mod surface;
 mod tables;
 mod target;
@@ -488,6 +489,12 @@ pub struct Renderer {
     /// capture): views read the histories the output's frames keep (the
     /// volumetric clouds', the fog's, auto exposure's) and keep none.
     reading: bool,
+    /// A still draws (`still.rs`): the views take nothing from the filters'
+    /// frames before it.
+    still: bool,
+    /// No output frame has drawn the last changes, or any at all: what is
+    /// captured now is all that is drawn.
+    undrawn: bool,
     frame_bind_group: wgpu::BindGroup,
     caster_bind_group: wgpu::BindGroup,
     /// The panorama and the cloud layer's uniform, or with clouds over a clear
@@ -915,6 +922,8 @@ impl Renderer {
             backdrop_shadow_timer,
             exposure_adapted: false,
             reading: false,
+            still: false,
+            undrawn: true,
             frame_bind_group,
             caster_bind_group,
             sky_bind_group: None,
@@ -1798,12 +1807,17 @@ impl Renderer {
         self.propagate_transforms();
         self.settle_sky(Instant::now(), std::time::Duration::ZERO);
         self.progress_sky_light();
+        self.bake_dirty_bricks();
+        Some(self.probes.readout())
+    }
+
+    /// Bake what is dirty of the volume now, with none of its bake under way.
+    fn bake_dirty_bricks(&mut self) {
         match self.probe_batch() {
             Poll::Ready(Some(batch)) => self.probes.bake_now(&self.gpu, batch),
             Poll::Ready(None) => self.probes.settle(),
             Poll::Pending => {}
         }
-        Some(self.probes.readout())
     }
 
     pub fn indirect_light_readout(&self) -> IndirectLightReadout {

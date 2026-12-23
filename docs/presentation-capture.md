@@ -79,10 +79,18 @@ Three captures are available, and they show different things:
     the frame header carries its step and held flag as for any capture.
   - **Window output.** A window capture holds the world only; the UI
     overlay is not in it.
-  - **With no viewer** the captures are the only frames drawn. What the
-    renderer spreads over frames, such as the sky's light after the sky has
-    changed, is then as old as the last capture: keep a viewer attached, or
-    capture several times and keep the last.
+  - **Held or unwatched.** While time is held, or no viewer has drawn the
+    last changes, a capture stands alone. It first finishes what the renderer
+    spreads over frames: the sky's light, the indirect light volume, the cards
+    of scatter copies and the ray scene. It takes nothing from the clouds' and
+    fog's histories, which may show the scene as it was last watched. With no
+    viewer it also moves on what an output's frame would: auto exposure, fog
+    regions and the sea's foam. So the first capture after a change is right,
+    and costs that work when there is some.
+  - **What it does not wait for.** Deferred textures and meshes show once the
+    workers have made them. A sun or sky that has only drifted a little
+    rebakes the light volume when it would for a viewer
+    ([what rebakes](lighting.md#indirect-light-the-probe-volume)).
   - **Tying a capture to a step.** Hold time with `engine.time.mode manual`,
     advance it with `engine.time.advance`, and capture: the header's step is
     the one `engine.time` reports.

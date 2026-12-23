@@ -1033,7 +1033,11 @@ fn crate_frames_around_captures(
         let composition = composition_of(camera([0.0, 2.0, 5.0], frame as f64, -15.0));
         harness.renderer.set_view_composition(&composition, 0.0);
         if let (Some(capture), true) = (&capture, frame > 0) {
-            captures.push(harness.renderer.capture_view_composition(capture, 0.0));
+            captures.push(
+                harness
+                    .renderer
+                    .capture_view_composition(capture, 0.0, false),
+            );
             assert!(
                 capture
                     .read_rgba(&harness.gpu)

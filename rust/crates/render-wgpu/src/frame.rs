@@ -3369,9 +3369,9 @@ impl Renderer {
         camera: &CameraMatrices,
         camera_id: Option<&str>,
         clear: [f32; 4],
-    ) {
+    ) -> bool {
         if std::mem::replace(&mut self.sky_captured, true) {
-            return;
+            return false;
         }
         use crate::sky_light::{
             CaptureState, CAPTURE_FACES, CAPTURE_FORMAT, CAPTURE_SIZE, CAPTURE_VIEWS,
@@ -3388,7 +3388,7 @@ impl Renderer {
         .is_some();
         let wanted = on && (clouds || self.backdrop_shown(camera, camera_id));
         if wanted && !self.sky_capture_ready() {
-            return;
+            return false;
         }
         let moving = clouds
             || self
@@ -3406,7 +3406,7 @@ impl Renderer {
             .sky_light
             .capture_faces(&self.gpu, wanted, state, self.sky_source());
         if faces.is_empty() {
-            return;
+            return false;
         }
         self.sky_light.begin_capture(&self.gpu);
         let (near, far, _) = depth::near_far(&camera.projection);
@@ -3451,6 +3451,7 @@ impl Renderer {
         }
         self.sky_light
             .captured_faces(&self.gpu, &mut self.layouts.shaders, faces.end);
+        true
     }
 
     /// Ray Reconstruction over a world view's `hdr` (`dlss.rs`), through
@@ -3710,6 +3711,7 @@ impl Renderer {
                     self.options.settings.volumetric_clouds,
                     self.presentation_time,
                     self.reading,
+                    self.still,
                 )
             });
             if let Some(frame) = &reduced {

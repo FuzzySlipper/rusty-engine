@@ -15,7 +15,8 @@
 //! grid or reach that changed, or a camera that jumped resets it: that frame
 //! samples cell centres with no history. A reading beside the output's
 //! frames (a tool's capture, `FogView::reading`) lights against a matching
-//! view's history but keeps nothing.
+//! view's history but keeps nothing; a still (`still.rs`) samples cell centres
+//! with no history.
 //!
 //! Fog regions (`fog_regions.rs`) add to the medium like fog volumes; the
 //! light pass reads their cells from the same row buffer as the volumes,
@@ -80,6 +81,8 @@ pub(crate) struct FogView<'a> {
     /// A reading (`Renderer::reading`): it reads the view's history and
     /// leaves it as it was.
     pub reading: bool,
+    /// A still (`still.rs`): it takes nothing from the history.
+    pub still: bool,
 }
 
 /// The scene's fog: its medium, fog volumes, fog regions and the stirrers
@@ -430,7 +433,8 @@ impl VolumetricFog {
 
     /// The history of the view drawn by `camera` in `viewport`, made (empty)
     /// if new, and the frames it holds to reproject: none after a new grid
-    /// or reach, or a camera that jumped. A `reading` leaves it as it was.
+    /// or reach, a camera that jumped, or for a `still`. A `reading` leaves it
+    /// as it was.
     #[allow(clippy::too_many_arguments)]
     fn history_for(
         &mut self,
@@ -440,7 +444,7 @@ impl VolumetricFog {
         size: [u32; 3],
         reach: f32,
         eye: Vec3,
-        reading: bool,
+        (reading, still): (bool, bool),
     ) -> (usize, u32) {
         self.views_drawn += 1;
         let drawn = self.views_drawn;
@@ -507,7 +511,7 @@ impl VolumetricFog {
         };
         let history = &mut self.histories[index];
         history.used = drawn;
-        let cut = history.reach != reach || history.eye.distance(eye) > reach * CUT_SHARE;
+        let cut = still || history.reach != reach || history.eye.distance(eye) > reach * CUT_SHARE;
         let frames = if cut { 0 } else { history.frames };
         if !reading {
             history.frames = frames;
@@ -688,7 +692,7 @@ impl VolumetricFog {
             size,
             medium.distance,
             view.matrices.eye,
-            view.reading,
+            (view.reading, view.still),
         );
         // The temporal row: the history's weight (0: none to reproject) and
         // the frame's jitter within each cell (the centre without history).

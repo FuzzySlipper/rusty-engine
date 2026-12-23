@@ -1174,7 +1174,9 @@ pub fn output_frames_around_captures(
             .renderer
             .set_view_composition(&composition_of(camera.clone()), *time);
         if let (Some(capture), true) = (&capture, index > 0) {
-            harness.renderer.capture_view_composition(capture, *time);
+            harness
+                .renderer
+                .capture_view_composition(capture, *time, false);
         }
         harness
             .renderer

@@ -1304,6 +1304,48 @@ fn an_impostor_bakes_again_when_its_material_is_defined_anew() {
     assert_eq!(harness.renderer.gpu_readout().impostors.impostors, 1);
 }
 
+/// A capture that stands alone (`still.rs`) has no frames after it to bake
+/// the cards of a changed material over.
+#[test]
+fn a_still_bakes_the_cards_it_draws() {
+    let mut harness = harness(false);
+    let mut ops = stage(false);
+    let mut created = patch(20, 5, whole(), ScatterFade::default(), false);
+    if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+        patch.lods = vec![ScatterLod {
+            asset: format!("mesh/{POST}"),
+            material_overrides: Vec::new(),
+            start: 0.5,
+            size: 0.0,
+            impostor: Some(ScatterImpostor {
+                views: 16,
+                texels: 16,
+                ..Default::default()
+            }),
+        }];
+    }
+    ops.push(created);
+    harness.apply(ops);
+    harness
+        .renderer
+        .set_view_composition(&composition_of(eye()), 0.0);
+    harness.composition(0.0);
+    if !harness.renderer.gpu_readout().scatter_selection.enabled {
+        return;
+    }
+    harness.settle = false;
+    harness.apply(vec![
+        coloured_mesh(POST, post(), [0.1, 0.2, 0.9, 1.0])[0].clone()
+    ]);
+    (harness.renderer).capture_view_composition(&harness.target, 0.0, true);
+    let still = harness.target.read_rgba(&harness.gpu);
+    assert_eq!(harness.renderer.gpu_readout().impostors.pending, 0);
+    let blue = (still.as_chunks::<4>().0.iter())
+        .filter(|p| p[2] > 120 && u16::from(p[2]) > u16::from(p[0]) + 60)
+        .count();
+    assert!(blue > 100, "{blue} blue card pixels");
+}
+
 #[test]
 fn copies_draw_the_level_before_until_their_cards_are_baked_over_frames() {
     // Nothing waits for a bake here, as the runtime does not: the posts draw

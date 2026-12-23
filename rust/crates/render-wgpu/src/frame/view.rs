@@ -274,7 +274,7 @@ impl Renderer {
         // moves their passes' cost.
         let (width, height, samples) = plan.size;
         // The tap reads a frame's output, not the readings beside it.
-        let tapped = plan.world && self.linear_tap.is_some() && !self.reading;
+        let tapped = plan.world && self.linear_tap.is_some() && !self.reading && !self.still;
         let resolved = plan.post.reads_resolved() || tapped;
         let hdr = &self
             .finish
@@ -2095,6 +2095,7 @@ impl Renderer {
                 viewport: [area.x, area.y, area.width, area.height],
                 matrices: &view.camera,
                 reading: self.reading,
+                still: self.still,
             },
             self.options.settings.volumetric_fog,
             crate::volumetric_fog::FogScene {

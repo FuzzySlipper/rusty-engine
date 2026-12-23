@@ -1,0 +1,329 @@
+//! Stills (`still.rs`): a tool's capture of a scene that nobody watches, or
+//! whose time is held, shows what an output's frames would have settled to,
+//! from the first one on: whatever the renderer spreads over frames is
+//! finished, and nothing is left in it of the scene as it was last watched.
+//! A capture beside an output that is watched as time runs shows what the
+//! output shows.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use render_model::*;
+use render_wgpu::{
+    Gpu, NoResources, OffscreenTarget, RendererOptions, SceneCall, SceneChange, SceneDriver,
+    SceneState,
+};
+use support::*;
+
+const BLUE: [f32; 4] = [0.2, 0.4, 0.8, 1.0];
+const RED: [f32; 4] = [0.5, 0.1, 0.05, 1.0];
+const SUN: RenderHandle = RenderHandle::new(10);
+
+fn environment(op: EnvironmentOp) -> RenderDiff {
+    RenderDiff::Environment(op)
+}
+
+fn sky(color: [f32; 4]) -> RenderDiff {
+    environment(EnvironmentOp::SetBackgroundColor { color })
+}
+
+fn sun(intensity: f32) -> LightDescriptor {
+    LightDescriptor::Directional {
+        color: [1.0, 0.95, 0.85],
+        intensity,
+        enabled: true,
+        direction: [0.0, -0.35, 1.0],
+        range: None,
+        shadow_intent: LightShadowIntent::Disabled,
+        shadow: Default::default(),
+    }
+}
+
+/// A sun, half a sky of clouds, and a grey wall on a grey ground.
+fn scene() -> Vec<RenderDiff> {
+    vec![
+        RenderDiff::DefineMaterial {
+            material: material("material/grey", [0.5, 0.5, 0.5, 1.0], None),
+        },
+        static_mesh(
+            "mesh/ground",
+            box_mesh([-60.0, -1.0, -60.0], [60.0, 0.0, 60.0], |_| 0),
+            "material/grey",
+        ),
+        instance(1, None, "mesh/ground", transform([0.0; 3], 0.0, [1.0; 3])),
+        static_mesh(
+            "mesh/wall",
+            box_mesh([-4.0, 0.0, -6.0], [4.0, 3.0, -5.8], |_| 0),
+            "material/grey",
+        ),
+        instance(2, None, "mesh/wall", transform([0.0; 3], 0.0, [1.0; 3])),
+        RenderDiff::CreateLight {
+            handle: SUN,
+            parent: None,
+            light: sun(1.0),
+        },
+        sky(BLUE),
+        environment(EnvironmentOp::SetClouds {
+            clouds: Some(CloudsDescriptor {
+                coverage: 0.5,
+                drift: [0.0; 2],
+                altitude: 1500.0,
+                scale: 600.0,
+                color: [1.0; 3],
+                thickness: 0.0,
+                kind: CloudKind::Cumulus,
+                twilight_degrees: 0.0,
+                pixel_metres: 0.0,
+                shade_steps: 0,
+                edge_sharpness: 0.0,
+                detail_erosion: 0.0,
+            }),
+        }),
+    ]
+}
+
+fn sky_light() -> RenderDiff {
+    environment(EnvironmentOp::SetSkyLight {
+        sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+    })
+}
+
+/// A driver, and an output's target that a test draws or leaves.
+struct Stage {
+    gpu: Gpu,
+    driver: std::sync::Arc<SceneDriver>,
+    target: OffscreenTarget,
+    step: u64,
+    seconds: f64,
+    held: bool,
+}
+
+impl Stage {
+    fn new(settings: RendererSettingsDescriptor, added: Vec<RenderDiff>) -> Self {
+        let gpu = gpu();
+        let driver = SceneDriver::new(
+            gpu.clone(),
+            RendererOptions {
+                default_world_lights: false,
+                settings,
+                ..RendererOptions::default()
+            },
+        );
+        let target = OffscreenTarget::new(&gpu, WIDTH, HEIGHT, driver.primary_samples());
+        let mut stage = Self {
+            gpu,
+            driver,
+            target,
+            step: 0,
+            seconds: 0.0,
+            held: false,
+        };
+        let looking = composition_of(camera([0.0, 1.7, 0.0], 0.0, 5.0));
+        stage.call(vec![
+            SceneChange::ViewComposition(looking),
+            SceneChange::Frame(RenderFrameDiff {
+                ops: [scene(), added].concat(),
+            }),
+        ]);
+        stage.driver.settle_prepared();
+        stage
+    }
+
+    fn call(&mut self, changes: Vec<SceneChange>) {
+        self.step += 1;
+        let state = SceneState {
+            elapsed_seconds: self.seconds,
+            world_revision: self.step,
+            step: self.step,
+            held: self.held,
+            lead: None,
+            preparation_batch: 0,
+        };
+        self.driver.apply(
+            SceneCall {
+                changes,
+                entities: Default::default(),
+                state,
+            },
+            NoResources,
+        );
+    }
+
+    fn change(&mut self, ops: Vec<RenderDiff>) {
+        self.call(vec![SceneChange::Frame(RenderFrameDiff { ops })]);
+    }
+
+    /// The output draws a frame.
+    fn output(&self) -> Vec<u8> {
+        self.driver.draw(|renderer, now| {
+            renderer.render_view_composition(&self.target, now);
+        });
+        self.target.read_rgba(&self.gpu)
+    }
+
+    /// The output's frames until nothing they are drawn from changes: the
+    /// filters forget a scene over some fifty, and a volume bakes on a
+    /// thread once the scene has kept still.
+    fn settled(&self) -> Vec<u8> {
+        let started = Instant::now();
+        let mut still = 0;
+        while still < 60 {
+            self.output();
+            let pending = (self.driver)
+                .draw(|renderer, _| renderer.indirect_light_readout().pending)
+                .0;
+            still = if pending { 0 } else { still + 1 };
+            assert!(started.elapsed() < Duration::from_secs(60), "it settles");
+        }
+        self.output()
+    }
+
+    fn capture(&self) -> Vec<u8> {
+        self.driver.capture(Some((WIDTH, HEIGHT)), false).rgba
+    }
+}
+
+/// Captures after `change` that no output frame drew, of a scene watched
+/// until then and of one never watched, against the output frames of one
+/// watched all along.
+fn captures_alone_show_what_frames_settle_to(
+    settings: RendererSettingsDescriptor,
+    added: &[RenderDiff],
+    change: &[RenderDiff],
+) {
+    let mut watched = Stage::new(settings, added.to_vec());
+    let before = watched.settled();
+    watched.seconds = 30.0;
+    watched.change(change.to_vec());
+    let expected = watched.settled();
+    assert!(
+        mean_difference(&before, &expected) > 10.0,
+        "the change shows"
+    );
+    for seen in [true, false] {
+        let mut alone = Stage::new(settings, added.to_vec());
+        if seen {
+            alone.settled();
+        }
+        alone.seconds = 30.0;
+        alone.change(change.to_vec());
+        // As an output does that nobody watches.
+        alone.driver.advance_undrawn();
+        for capture in 1..=2 {
+            let off = mean_difference(&expected, &alone.capture());
+            // A filter over frames smooths a little that one picture cannot.
+            assert!(
+                off < 0.2,
+                "seen before {seen}: capture {capture} is {off:.2} levels off"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_capture_nobody_watched_is_lit_by_the_sky_it_shows() {
+    let volume = environment(EnvironmentOp::SetIndirectLight {
+        indirect_light: Some(IndirectLightDescriptor {
+            center: [0.0, 2.0, -3.0],
+            extent: [5.0, 2.0, 5.0],
+            spacing: 1.0,
+            bounces: 1,
+            ambient: IndirectAmbient::Sky,
+        }),
+    });
+    for added in [vec![sky_light()], vec![sky_light(), volume]] {
+        captures_alone_show_what_frames_settle_to(
+            RendererSettingsDescriptor::DEFAULT,
+            &added,
+            &[sky(RED)],
+        );
+    }
+}
+
+/// On a software adapter, which refuses both filters, the same holds of the
+/// plain clouds and fog.
+#[test]
+fn a_capture_nobody_watched_keeps_no_fog_or_cloud_of_the_scene_before() {
+    let fog = environment(EnvironmentOp::SetVolumetricFog {
+        fog: VolumetricFogDescriptor {
+            density: 0.02,
+            albedo: [0.9; 3],
+            anisotropy: 0.6,
+            base_height: 0.0,
+            falloff_height: 0.0,
+            distance: 60.0,
+            ambient: 1.0,
+        },
+    });
+    captures_alone_show_what_frames_settle_to(
+        RendererSettingsDescriptor {
+            volumetric_fog: VolumetricFogQuality::High,
+            volumetric_clouds: VolumetricCloudsQuality::High,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        &[fog],
+        &[
+            RenderDiff::UpdateLight {
+                handle: SUN,
+                light: sun(0.2),
+            },
+            sky(RED),
+        ],
+    );
+}
+
+#[test]
+fn a_capture_nobody_watched_is_exposed_for_what_it_shows() {
+    let exposure = environment(EnvironmentOp::SetAutoExposure {
+        auto_exposure: Some(AutoExposureDescriptor {
+            speed: 1.5,
+            min_exposure: 0.1,
+            max_exposure: 8.0,
+            target_luminance: AutoExposureDescriptor::MIDDLE_GREY,
+        }),
+    });
+    captures_alone_show_what_frames_settle_to(
+        RendererSettingsDescriptor::DEFAULT,
+        &[exposure],
+        &[
+            RenderDiff::UpdateLight {
+                handle: SUN,
+                light: sun(8.0),
+            },
+            sky([0.9, 0.9, 0.9, 1.0]),
+        ],
+    );
+}
+
+/// The output draws the frame after a change, then another tool captures.
+/// Held, the capture shows the light the change settles to. As time runs, it
+/// shows what the output's frame did, whose light is still on its way, and
+/// takes that no further.
+#[test]
+fn a_capture_beside_a_watched_output_settles_only_a_held_scene() {
+    let settled = {
+        let mut stage = Stage::new(RendererSettingsDescriptor::DEFAULT, vec![sky_light()]);
+        stage.settled();
+        stage.change(vec![sky(RED)]);
+        stage.settled()
+    };
+    for held in [true, false] {
+        let mut stage = Stage::new(RendererSettingsDescriptor::DEFAULT, vec![sky_light()]);
+        stage.settled();
+        stage.held = held;
+        stage.change(vec![sky(RED)]);
+        let output = stage.output();
+        assert!(
+            mean_difference(&settled, &output) > 5.0,
+            "spread over frames"
+        );
+        let captured = stage.capture();
+        let expected = if held { &settled } else { &output };
+        assert!(
+            &captured == expected,
+            "held {held}: {:.2} levels off",
+            mean_difference(expected, &captured)
+        );
+    }
+}

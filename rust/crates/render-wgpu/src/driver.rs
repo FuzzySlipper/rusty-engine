@@ -502,7 +502,10 @@ impl SceneDriver {
                 .set_overlay_shown(crate::OverlayShown::default());
         }
         scene.present_at(now);
-        scene.renderer.render_inspection_view(&target, id, now);
+        let still = scene.stands_still();
+        scene
+            .renderer
+            .render_inspection_view(&target, id, now, still);
         // Only the sets this view shows.
         let drawn_overlays =
             (overlays && shown.any()).then(|| scene.renderer.overlay_revisions(&[id]));
@@ -664,6 +667,9 @@ impl SceneDriver {
     /// still end on Engine time, and their facts reach the runtime.
     pub fn advance_undrawn(&self) {
         let mut scene = self.scene();
+        if scene.changed || self.beside().changed {
+            scene.renderer.passed_over();
+        }
         if scene.realized_seconds != scene.elapsed_seconds {
             scene.realized_seconds = scene.elapsed_seconds;
             scene.renderer.advance_undrawn();
@@ -693,7 +699,9 @@ impl SceneDriver {
     /// output's frame size or pixel ratio and draws into no output; its
     /// facts are reported like a drawn frame's. It is a reading
     /// ([`Renderer::capture_view_composition`]): under a temporal stage it
-    /// draws without one, and leaves the outputs' history alone.
+    /// draws without one, and leaves the outputs' history alone. While time
+    /// is held or nobody watches the output it is a still, which shows the
+    /// scene as an output would have settled to it (`still.rs`).
     pub fn capture(&self, size: Option<(u32, u32)>, overlays: bool) -> Capture {
         let now = self.now();
         let mut scene = self.scene();
@@ -713,7 +721,11 @@ impl SceneDriver {
         let (width, height) = target.size();
         scene.present_at(now);
         scene.renderer.set_pixel_ratio(fitted_ratio);
-        let video = scene.renderer.capture_view_composition(&target, now).video;
+        let still = scene.stands_still();
+        let video = scene
+            .renderer
+            .capture_view_composition(&target, now, still)
+            .video;
         scene.renderer.set_pixel_ratio(ratio);
         // The sets the player view and the inspection views it drew show.
         let drawn_overlays = (overlays && shown.any()).then(|| {
@@ -1026,6 +1038,12 @@ impl Scene {
         self.collect_facts();
         self.changed |= applied;
         applied
+    }
+
+    /// Whether a capture now is a still (`still.rs`): no output's frames
+    /// bring the renderer up to the scene.
+    fn stands_still(&self) -> bool {
+        self.held || self.renderer.undrawn()
     }
 
     /// Takes in what the workers have prepared, with `take`; the scene

@@ -442,6 +442,11 @@ impl SkyLight {
         self.copies[self.front].source.is_some()
     }
 
+    /// Which copy the shader samples: it changes as a build is finished.
+    pub fn front(&self) -> usize {
+        self.front
+    }
+
     /// Whether a build is under way that a later frame finishes.
     pub fn building(&self) -> bool {
         self.building.is_some()

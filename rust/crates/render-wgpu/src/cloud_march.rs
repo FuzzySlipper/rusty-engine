@@ -19,7 +19,8 @@
 //!
 //! A reading beside the output's frames (a tool's capture,
 //! `Renderer::reading`) marches against a matching view's history but keeps
-//! nothing: no history, camera, time or count of its own frames.
+//! nothing: no history, camera, time or count of its own frames. A still
+//! (`still.rs`) marches with no history.
 
 use glam::{Mat4, Vec3};
 use render_model::VolumetricCloudsQuality;
@@ -93,7 +94,7 @@ impl CloudMarch {
     /// Ready the view's reduced target and write its march parameters;
     /// the march and composite passes then draw with `target_view` and
     /// the bind groups. A `reading` reads the view's history and leaves it
-    /// as it was (and does not `keep`).
+    /// as it was (and does not `keep`); a `still` starts afresh.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
@@ -106,6 +107,7 @@ impl CloudMarch {
         quality: VolumetricCloudsQuality,
         time: f64,
         reading: bool,
+        still: bool,
     ) -> CloudFrame {
         self.views_drawn += 1;
         let drawn = self.views_drawn;
@@ -132,7 +134,7 @@ impl CloudMarch {
         };
         let history = &mut self.histories[index];
         history.used = drawn;
-        let cut = history.eye.distance(matrices.eye) > CUT_DISTANCE || time < history.time;
+        let cut = still || history.eye.distance(matrices.eye) > CUT_DISTANCE || time < history.time;
         let frames = if cut { 0 } else { history.frames };
         if !reading {
             history.frames = frames;

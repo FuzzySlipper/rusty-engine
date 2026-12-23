@@ -1139,7 +1139,7 @@ fn an_inspection_capture_leaves_the_primary_motion_target_alone() {
         let target = OffscreenTarget::new(&harness.gpu, width, height, 1);
         harness
             .renderer
-            .render_inspection_view(&target, "capture", 0.0)
+            .render_inspection_view(&target, "capture", 0.0, false)
             .expect("the capture draws");
         let pixels = target.read_rgba(&harness.gpu);
         assert!(

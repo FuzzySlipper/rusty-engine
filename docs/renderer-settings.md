@@ -154,7 +154,9 @@ output's frames: it draws without the stage, jitter or motion, at the render
 scale through the bilinear stage, and leaves every temporal input to the
 output, so the output's frames before and after it measure their motion
 against each other and its history holds. It reads the volumetric clouds',
-the volumetric fog's and auto exposure's histories and keeps none of them.
+the volumetric fog's and auto exposure's histories and keeps none of them. A
+capture while time is held or nobody watches
+[stands alone](presentation-capture.md#captures) instead.
 
 ### Temporal upscaling (TAAU)
 
