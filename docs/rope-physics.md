@@ -141,11 +141,14 @@ Dynamics itself.
 `Dynamics.SetWater` gives a world water and names the bodies it acts on; it
 replaces both each time and holds until replaced. Water is flat planes
 (`DynamicsWaterPlane`: a horizontal surface over a rectangle of x and z, a
-horizontal current, a density, and linear and angular drag rates) and
-[water fields](water-fields.md) (`DynamicsWaterFieldEntry`). A floating body
-takes the first field whose wet cells lie under its centre (the surface and
-current that field's latest snapshot reports there, read as each step begins),
-else the first plane whose rectangle holds its centre.
+horizontal current, a density, and linear and angular drag rates),
+[water fields](water-fields.md) (`DynamicsWaterFieldEntry`) and
+[oceans](ocean.md) (`DynamicsOceanEntry`). A floating body takes the first
+field whose wet cells lie under its centre (the surface and current that
+field's latest snapshot reports there, read as each step begins), else the
+first plane whose rectangle holds its centre, else the first ocean with water
+there. It floats in that one alone, so a river boat that passes the mouth goes
+from the river to the sea and is never carried by both.
 
 ```csharp
 engine.Dynamics.SetWater(new DynamicsWaterRequest(world,
@@ -178,6 +181,62 @@ few seconds).
 their Archimedes drafts, tips the raft under a load, and holds a raft in a
 river current on a tether.
 
+### On waves
+
+An ocean's waves move under a body at every solver substep. The water a small
+body floats in is a plane fitted to the waves over its footprint, which leaves
+out waves shorter than the body. The water pushes square to that plane, as its
+pressure does under a wave, and upward with the weight of the water displaced.
+A body therefore leans with a long swell, slides down its face and moves with
+the water in it.
+
+The waves keep the world's own time. They advance by the steps the product
+takes and stay by the presentation time the sea is drawn at, so a world that
+steps at 60 a second under updates at 144 still rides an even sea. After a jump
+in time the next call's step takes the waves there. A step's `WaterAhead` says
+how far past the time the call commits those waves are, for
+`OceanSampleRequest.Ahead`. It is about 0 for a world stepped with the
+product's updates.
+
+### Hulls
+
+A ship is not its collision box. `Dynamics.SetHull(body, cells, drag)` floats a
+body by a hull instead: boxes in the body's own space that together fill the
+space water stays out of. Each takes the water over its own centre at every
+substep, so a ship pitches over a swell shorter than itself and bridges a chop.
+
+```csharp
+HullForm form = new(Center: default, HalfExtents: new(4, 2.2f, 15), Bow: 0.1f, Stern: 0.75f, Floor: 0.6f);
+HullDisplacement laden = form.At(draft: 1.8f);           // its weight in water, and where to centre it
+engine.Dynamics.SetHull(ship, form.Cells(along: 12, up: 2, across: 3), DynamicsHullDrag.Ship);
+engine.Dynamics.SetWater(new DynamicsWaterRequest(world, ocean, new[] { ship }));
+engine.Ocean.SetDryVolumes(shipObjectId, form.Inside(planking: 0.2f));
+```
+
+Three things are the product's to say, each on its own:
+
+- **What it weighs.** The body's mass, centre of mass and inertia. A ship floats
+  level when its mass is that of the water it displaces at its draft
+  (`HullForm.At`) and its centre of mass is straight over or under the centre
+  of that water. The lower the mass, the stiffer it is.
+- **What it displaces.** The cells, up to the edge water would pour in over. An
+  open hold is part of that space, so an open boat does not fill. Cells must
+  not overlap. How finely a hull is cut changes neither its draft nor its
+  damping, only how short a wave it feels.
+- **What is dry inside it.** The [dry volumes](ocean.md#dry-spaces) of its
+  drawn object.
+
+`DynamicsHullDrag` is the water's resistance along each of the body's own axes,
+for each kilogram of water displaced: `Linear` per second, and `Quadratic` per
+metre for a force that grows with speed squared. A keel is a high x and a low
+z. Turning meets the same resistance through how fast each cell turns past the
+water, so the y value settles a roll and the x value a yaw. The drag a water
+entry names is for bodies without a hull.
+
+`DynamicsReadout.Water` reports a hull as it does a shape. A hull holds until
+replaced, `SetHull` without cells takes it away, and a replaced body needs its
+hull set again. Flooding, bending and wakes are not simulated.
+
 ## Tests
 
 - `svc-collision` solver tests cover:
@@ -203,6 +262,14 @@ river current on a tether.
   and a kinematic capsule walking at 1.5 m/s through a hanging chain: the
   beads part without passing into it, it ends where it was placed, released
   it keeps walking, and the chain settles back.
+- `svc-collision` hull tests hold a barge to the textbook: its draft and its
+  list under cargo moved aside, however it is cut; its roll's period and
+  damping; a long swell it rides, a chop it bridges, and a beam swell that
+  leans it no further when it is tender; righting from its side, floating
+  upside down, and slipping along its keel and not across it.
+- The bridge's ocean tests moor a buoy where an analytic crest passes, and sail
+  a vessel through a jump in time, a moved world origin and a lock over the
+  sea.
 - `svc-collision` floating tests cover box, sphere and lying-capsule drafts
   against Archimedes, capsule ends against closed forms and fine sampling,
   angular drag in the reported torque, tipping under an offset load against hydrostatics and

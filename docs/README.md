@@ -94,8 +94,8 @@ The root [README](../README.md) is the repository landing page and
   update checks.
 - [Multiplayer sessions](multiplayer-sessions.md): hosting and joining by
   invitation, delivery guarantees, chat, and running a relay.
-- [Rope physics](rope-physics.md): Dynamics tethers, character coupling and
-  bodies floating in water.
+- [Rope physics](rope-physics.md): Dynamics tethers, character coupling,
+  bodies floating in water and on waves, and ships' hulls.
 - [Limited joints and ragdolls](ragdolls.md): hinges and cones between
   Dynamics bodies, animated characters that fall as ragdolls, and simulated
   bones (a cape, a tail) hanging from bones that follow the pose.

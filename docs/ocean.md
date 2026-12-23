@@ -15,8 +15,9 @@ bool underwater = engine.Ocean.IsUnderwater(ocean, cameraPosition);
 engine.Ocean.Show(ocean);
 ```
 
-[`csharp/Rusty.Engine.Ocean.Example`](../csharp/Rusty.Engine.Ocean.Example/Shore.cs)
-is a cove with a swimmer, a camera and a storm, run headless.
+[`csharp/Rusty.Engine.Ocean.Example`](../csharp/Rusty.Engine.Ocean.Example) runs
+headless: a cove with a swimmer, a camera and a storm, without a Dynamics
+world, and a 30 m coaster that rides out a gale.
 
 For rivers, floods and lakes that fill and drain, use a
 [water field](water-fields.md). An ocean's water does not flow anywhere.
@@ -60,6 +61,11 @@ another one starts from the sea as it is at that moment.
 from 0 (open) to 1 (behind complete shelter). Waves shrink as the water gets
 shallow and behind shelter, long ones first. Past the grid the sea is open.
 
+Where a river or a lake has the surface, give the grid the sea's `Share` of the
+water: 1 at sea, 0 above a river's mouth or in a lake, and between them where
+the two mingle. The sea's waves die out toward 0, so it meets the other water
+level, and it has no water at 0. A sample reports its place's `Share`.
+
 Low ground is the sea's only where the sea can get to it. Water spreads in
 from the grid's edge over the lowest ground, so a marsh behind a bank stays
 dry until the mean level rises over the lowest gap in the bank. The mean
@@ -93,7 +99,33 @@ A swimmer takes its water from a sample
 `sample.Velocity` its external velocity), and a camera asks `IsUnderwater`.
 
 An ocean never decides over other water. Where a sea, a river and a lake
-meet, the product's own water owner asks each and chooses.
+meet, the coast's `Share` says whose the surface is, and the product's own
+water owner asks each for its samples.
+
+## Floating bodies
+
+An ocean is water for a [Dynamics world](rope-physics.md#floating-bodies): name
+it in `Dynamics.SetWater`, and rafts and barrels ride it by their shapes and
+ships by their [hulls](rope-physics.md#hulls).
+
+```csharp
+engine.Dynamics.SetWater(new DynamicsWaterRequest(world, ocean, new[] { ship, raft }));
+```
+
+## Dry spaces
+
+`SetDryVolumes(objectId, volumes)` keeps the sea out of the inside of a ship.
+Each `OceanDryVolume` is a box in the space of the published appearance object
+that draws the hull, and may narrow toward its ends and its floor to lie inside
+the planking. It moves with that object, and is nowhere while the object is not
+published. Without an object it stands in the scene, as a dry dock does.
+
+The sea is not drawn there, and a camera inside sees air even below the waves.
+A sample inside is `Dry` and neither `Wet` nor `Submerged`, whatever the waves
+do outside; its other values are the sea's beside the hull. A ray passes
+through. The renderer draws eight dry volumes at once.
+
+A dry volume is not what floats the ship. `HullForm` makes both from one shape.
 
 ## World origin
 
