@@ -236,3 +236,8 @@ A body whose last cell goes is gone, and its handle has nothing left to dispose.
 Identities are never used again. A reference to a body that is gone reads as not
 `Present`, and a hit on it changes nothing, so a shot may arrive after the one
 that finished its target.
+
+## The fixture
+
+[`csharp-voxel-bodies`](../fixtures/csharp-voxel-bodies/README.md) is a hall to walk
+through and shoot to pieces, with every way of drawing behind the same calls.
