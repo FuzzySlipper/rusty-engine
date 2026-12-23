@@ -45,8 +45,13 @@ internal sealed class SceneLook : IDisposable
         })];
         foreach (VoxelBodyDrawing drawing in Enum.GetValues<VoxelBodyDrawing>())
         {
-            presentations[drawing] = Keep(engine.VoxelBodies.CreatePresentation(
+            VoxelBodyPresentation presentation = presentations[drawing] = Keep(engine.VoxelBodies.CreatePresentation(
                 new VoxelBodyPresentationCreateRequest(bindings) with { Drawing = drawing }));
+            // Never seen: it has the drawing's shaders made now, so the first piece drawn this way
+            // does not miss its first frames.
+            VoxelBody first = Keep(engine.VoxelBodies.Create(new VoxelBodyCreateRequest(
+                new VoxelBodyCell(1, 1, 1), scene.CellSize, Vector3.Zero, new uint[] { scene.Materials[0].Slot })));
+            engine.VoxelBodies.Show(new VoxelBodyShowRequest(presentation, first) with { Visible = false });
         }
         for (int index = 0; index < scene.Lights.Length; index++)
             Keep(engine.Graphics.CreateLight(new(FirstLight + (ulong)index, false, 0, Light(scene.Lights[index]))));
