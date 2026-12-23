@@ -592,6 +592,17 @@ fn a_cell_without_a_material_is_drawn() {
     assert_eq!(game.volumes().iter().map(solid).sum::<usize>(), 48);
 }
 
+/// What the new bodies among `ops` take the place of.
+fn in_place(ops: &[RenderDiff]) -> Vec<InPlaceOf> {
+    ops.iter()
+        .filter_map(|op| match op {
+            RenderDiff::Create { node, .. } => node.in_place_of,
+            RenderDiff::CreateVoxelVolumeInstance { instance, .. } => instance.in_place_of,
+            _ => None,
+        })
+        .collect()
+}
+
 /// A post on a floor, in a scene the game draws: taken out it is a volume and
 /// nothing of it is left in the scene's meshes, and put back it is the other way
 /// round. Each happens within one call.
@@ -662,16 +673,13 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
     };
     assert_eq!(on_screen(&game), (TOP as f32, 0));
 
-    let (body, (_, late)) = game.call(|game| {
-        let post = NativeVoxelBodySceneRegion {
-            min: NativeVoxelAddress { x: 1, y: 1, z: 1 },
-            max: NativeVoxelAddress { x: 2, y: TOP, z: 2 },
-        };
+    let detach = |game: &Game, min, max| {
+        let region = NativeVoxelBodySceneRegion { min, max };
         let request = NativeVoxelBodyDetachRequest {
             session,
             addresses: null(),
             addresses_len: 0,
-            regions: &post,
+            regions: &region,
             regions_len: 1,
             material_slots: null(),
             material_slots_len: 0,
@@ -684,16 +692,17 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
         let mut receipt = NativeVoxelBodyDetachReceipt::default();
         let code = unsafe { (bodies.detach)(bodies.context, &request, &mut receipt, null_mut()) };
         assert_eq!(code, ABI_OK);
-        game.show(presentation, receipt.body.value, true);
         refresh(game);
         receipt.body
+    };
+    let at = |x, y, z| NativeVoxelAddress { x, y, z };
+    let (body, (_, late)) = game.call(|game| {
+        let body = detach(game, at(1, 1, 1), at(2, TOP, 2));
+        game.show(presentation, body.value, true);
+        body
     });
     // The scene drew it until now, so it is not to wait for its shaders.
-    let in_place = late.iter().find_map(|op| match op {
-        RenderDiff::CreateVoxelVolumeInstance { instance, .. } => instance.in_place_of,
-        _ => None,
-    });
-    assert_eq!(in_place, Some(InPlaceOf::Scene));
+    assert_eq!(in_place(&late), [InPlaceOf::Scene]);
     assert_eq!(on_screen(&game), (1.0, 3));
 
     game.call(|game| {
@@ -714,6 +723,16 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
         refresh(game);
     });
     assert_eq!(on_screen(&game), (TOP as f32, 0));
+
+    // A row of the floor, cut as it is taken out: the scene drew both ends.
+    let (_, (_, late)) = game.call(|game| {
+        let row = detach(game, at(0, 0, 0), at(4, 1, 1));
+        game.show(presentation, row.value, true);
+        let end = game.cut(row.value, 1.5 - 0.5 * CELL, 0..1);
+        game.show(game.presentation(game.material()), end[0], true);
+    });
+    assert_eq!(in_place(&late), [InPlaceOf::Scene; 2]);
+    assert_eq!(on_screen(&game), (TOP as f32, 3));
 }
 
 /// The shaders a presentation's bodies draw with are asked for as it is made,
@@ -778,15 +797,6 @@ fn a_body_drawn_anew_is_drawn_in_place_of_what_it_was() {
         game.show(presentation, body.value, true);
         (body, material, presentation)
     });
-    let in_place = |ops: &[RenderDiff]| -> Vec<_> {
-        ops.iter()
-            .filter_map(|op| match op {
-                RenderDiff::Create { node, .. } => node.in_place_of,
-                RenderDiff::CreateVoxelVolumeInstance { instance, .. } => instance.in_place_of,
-                _ => None,
-            })
-            .collect()
-    };
     assert_eq!(in_place(&late), [], "a new body");
     let (_, (_, late)) =
         game.call(|game| game.update(presentation, material, NativeVoxelBodyDrawing::Meshes));
@@ -812,4 +822,17 @@ fn a_body_drawn_anew_is_drawn_in_place_of_what_it_was() {
         [InPlaceOf::Scene],
         "the piece, and not the hidden beam"
     );
+
+    // Drawn another way and cut in one call.
+    let (body, _) = game.call(|game| {
+        let body = game.beam();
+        game.show(presentation, body.value, true);
+        body
+    });
+    let (_, (_, late)) = game.call(|game| {
+        game.cut(body.value, 0.0, 4..5);
+        game.update(presentation, material, NativeVoxelBodyDrawing::Volume);
+        game.cut(body.value, 0.0, 6..7);
+    });
+    assert_eq!(in_place(&late), [InPlaceOf::Scene; 3]);
 }

@@ -221,8 +221,9 @@ impl Presentations {
             let children = edit.children.iter();
             self.wanted.extend(children.map(|child| (child.id, wanted)));
         }
-        // One this call cut off a drawn body is drawn once that edit is.
-        if !self.drawn.is_empty() {
+        // One this call cut off a drawn body is drawn once that edit is, and one
+        // off a body from a scene takes the scene's place as that does.
+        if !self.drawn.is_empty() || !self.detached.is_empty() {
             self.edits.push(edit);
         }
     }
@@ -260,8 +261,12 @@ impl Presentations {
             stays
         });
         for edit in std::mem::take(&mut self.edits) {
-            // One that is not drawn yet is shown below as the edits left it.
+            // One that is not drawn yet is shown below as the edits left it. If
+            // it was on the screen, so were its pieces.
             let Some(&parent) = self.drawn.get(&edit.body) else {
+                if on_screen.contains(&edit.body) {
+                    on_screen.extend(edit.children.iter().map(|child| child.id));
+                }
                 continue;
             };
             late.extend(drawings.edit(&edit, bodies));
