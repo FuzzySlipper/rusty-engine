@@ -259,6 +259,97 @@
       ]
     },
     {
+      "name": "city",
+      "shows": "a town of 47,000 parts under 1,200 lamps, by day and by lamplight",
+      "project": "fixtures/csharp-city/CsharpCity.csproj",
+      "plays": [
+        {
+          "name": "noon",
+          "setup": [
+            "city.hour 12",
+            "city.view street"
+          ],
+          "settle": 2,
+          "cues": [
+            {
+              "at": 5,
+              "say": [
+                "city.view market"
+              ]
+            },
+            {
+              "at": 9,
+              "say": [
+                "city.view roofs"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "street",
+              "at": 5
+            },
+            {
+              "name": "market",
+              "at": 9
+            },
+            {
+              "name": "roofs",
+              "at": 13
+            }
+          ]
+        },
+        {
+          "name": "night",
+          "setup": [
+            "city.hour 22",
+            "city.view street"
+          ],
+          "settle": 2,
+          "cues": [
+            {
+              "at": 5,
+              "say": [
+                "city.view market"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "street",
+              "at": 5
+            },
+            {
+              "name": "market",
+              "at": 9
+            }
+          ]
+        },
+        {
+          "name": "walk",
+          "setup": [
+            "city.hour 9",
+            "city.walk"
+          ],
+          "settle": 1,
+          "moments": [
+            {
+              "name": "street",
+              "at": 18
+            },
+            {
+              "name": "market",
+              "at": 42
+            },
+            {
+              "name": "lane",
+              "at": 70
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "lighting",
       "shows": "a lit room, a cave, sky, clouds, fog, water and a corridor of 50 lamps",
       "project": "fixtures/csharp-lighting-sky/CsharpLightingSky.csproj",

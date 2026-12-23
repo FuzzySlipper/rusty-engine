@@ -22,6 +22,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `ocean` | the drawn sea against the sampled one; the shore, half under water, dry inside a hull | [csharp-ocean](../fixtures/csharp-ocean/README.md) |
 | `forest` | thousands of trees, their cards and shadows, long views | [csharp-forest](../fixtures/csharp-forest/README.md) |
 | `corridor` | voxel bodies breaking and falling, as meshes or volumes | [csharp-voxel-bodies](../fixtures/csharp-voxel-bodies/README.md) |
+| `city` | 47,000 parts in few materials, 1,200 lamps by day and lit, a sun that turns, things that move without a shadow | [csharp-city](../fixtures/csharp-city/README.md) |
 | `lighting` | lamps, shadows, indirect light, sky, clouds, fog, water, weather | [csharp-lighting-sky](../fixtures/csharp-lighting-sky/README.md) |
 | `heightfield` | terrain streaming in under a flight, layers, snow, decals, the backdrop | [csharp-heightfield](../fixtures/csharp-heightfield/README.md) |
 | `river` | simulated water rising and falling | [csharp-water-field](../fixtures/csharp-water-field/README.md) |

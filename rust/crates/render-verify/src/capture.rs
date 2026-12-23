@@ -639,20 +639,16 @@ pub(crate) fn wait_for_origin(child: &mut Child, log: &Path) -> Result<String, S
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            let _ = fs::write(log, lines.join("\n"));
-            return Err(format!(
-                "the host exited {status} before serving: {}",
-                lines
-                    .iter()
-                    .rev()
-                    .take(4)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            ));
+            // It closes its output as it exits, having said why.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let status = child.wait().map_err(|error| error.to_string())?;
+                let _ = fs::write(log, lines.join("\n"));
+                let last: Vec<&str> = lines.iter().rev().take(4).map(String::as_str).collect();
+                return Err(format!(
+                    "the host exited {status} before serving: {}",
+                    last.join(" | ")
+                ));
+            }
         }
     }
     let _ = fs::write(log, lines.join("\n"));
