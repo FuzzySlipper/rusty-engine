@@ -21,13 +21,14 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::sync::Arc;
 
 use render_model::{
     RenderHandle, VolumeBox, VolumeEdit, VolumePaletteEntry, VolumePatch, VoxelVolume,
     VOLUME_BRICK_CELLS, VOLUME_TILE_CELLS,
 };
 
-use crate::tables::Aabb;
+use crate::tables::{Aabb, Look, Tables, VolumeSurface};
 use crate::volume_materials::VolumeMaterials;
 use crate::Gpu;
 
@@ -456,10 +457,85 @@ struct Stored {
     held: u32,
     /// The table's place for each of its materials.
     materials: Vec<u32>,
-    occupied: Option<VolumeBox>,
-    cell_size: f32,
-    texture_origin: [i32; 3],
-    corner_occlusion: f32,
+    /// The volume as it now is, its tiles shared with whoever else holds it.
+    volume: Arc<VoxelVolume>,
+    /// Its number among all that were defined.
+    number: u64,
+    /// The light of each of its materials.
+    looks: Arc<[Look]>,
+    /// The luminance a cell of each entry gives off times the area that gives
+    /// it, or more.
+    glows: Vec<f32>,
+    /// How many cells are of each entry, once one of them glows.
+    counts: Vec<u32>,
+}
+
+/// A cell gives light by at most this many of its faces to one place.
+const FACES_SEEN: f32 = 3.0;
+
+impl Stored {
+    /// Read the light of its materials. Whether it is not what it was.
+    fn look(&mut self, materials: &VolumeMaterials, tables: &Tables) -> bool {
+        let looks: Arc<[Look]> = (self.materials.iter())
+            .map(|&place| materials.mean(place, tables))
+            .collect();
+        let anew = looks != self.looks;
+        self.looks = looks;
+        let area = FACES_SEEN * self.volume.cell_size * self.volume.cell_size;
+        self.glows = (self.volume.palette.iter().enumerate())
+            .map(|(entry, look)| {
+                let faces = look.faces.iter().filter(|_| entry != 0);
+                faces
+                    .filter_map(|&face| self.looks.get(usize::from(face)))
+                    .map(|look| crate::probes::luminance_of(look.emission) * area)
+                    .fold(0.0, f32::max)
+            })
+            .collect();
+        if self.counts.is_empty() && self.glows.iter().any(|&glow| glow > 0.0) {
+            self.counts = vec![0; self.glows.len()];
+            for tile in self.volume.cells.tiles().iter().flatten() {
+                for &entry in tile.iter() {
+                    self.counts[usize::from(entry)] += 1;
+                }
+            }
+        }
+        anew
+    }
+
+    /// The light all of its cells give off, as `glows`.
+    fn glow(&self) -> f32 {
+        (self.counts.iter().zip(&self.glows))
+            .map(|(&count, glow)| count as f32 * glow)
+            .sum()
+    }
+
+    /// The box of a patch whose cells were `old`, and the light of those that
+    /// are others now, before and after; and count the new ones.
+    fn carved(&mut self, patch: &VolumePatch, old: &[u16]) -> (Aabb, f32) {
+        let mut glow = 0.0;
+        if !self.counts.is_empty() {
+            self.counts.resize(self.glows.len(), 0);
+            for (&old, &new) in old.iter().zip(&patch.cells) {
+                if old != new {
+                    let (old, new) = (usize::from(old), usize::from(new));
+                    glow += self.glows[old] + self.glows[new];
+                    self.counts[old] -= 1;
+                    self.counts[new] += 1;
+                }
+            }
+        }
+        (self.metres(patch.region), glow)
+    }
+
+    /// A box of cells in the volume's own space.
+    fn metres(&self, VolumeBox { min, max }: VolumeBox) -> Aabb {
+        let metres =
+            |corner: [u32; 3]| glam::Vec3::from(corner.map(|at| at as f32)) * self.volume.cell_size;
+        Aabb {
+            min: metres(min),
+            max: metres(max),
+        }
+    }
 }
 
 /// What a volume's part says of it: its row's `palette`
@@ -609,7 +685,7 @@ impl Volumes {
     }
 
     /// Store a volume, in place of one with its id.
-    pub fn define(&mut self, gpu: &Gpu, volume: &VoxelVolume) {
+    pub fn define(&mut self, gpu: &Gpu, tables: &Tables, volume: &VoxelVolume) {
         self.release(&volume.id);
         let before = self.written();
         let dims = volume.cells.dims();
@@ -623,12 +699,14 @@ impl Volumes {
             entries: 0,
             held: 0,
             materials: Vec::new(),
-            occupied: volume.occupied,
-            cell_size: volume.cell_size,
-            texture_origin: volume.texture_origin,
-            corner_occlusion: volume.corner_occlusion,
+            volume: Arc::new(volume.clone()),
+            number: self.readout.defined,
+            looks: Arc::default(),
+            glows: Vec::new(),
+            counts: Vec::new(),
         };
         self.extend_look(gpu, &mut stored, &volume.palette, &volume.materials);
+        stored.look(&self.materials, tables);
         if let Some(tiles) = tiles {
             let mut rows = Vec::with_capacity(count as usize);
             let mut run = Run::default();
@@ -756,22 +834,36 @@ impl Volumes {
         stored.entries = entries;
     }
 
-    /// Bring a stored volume to where `edit` left it. False for one that is
-    /// not stored.
-    pub fn update(&mut self, gpu: &Gpu, id: &str, edit: &VolumeEdit) -> bool {
-        let Some(mut stored) = self.volumes.remove(id) else {
-            return false;
-        };
+    /// Bring a stored volume to where `edit` left it: the boxes whose cells
+    /// changed, in its own space, and the light their cells gave or give off
+    /// (`Parts::carve`). None for one that is not stored.
+    pub fn update(
+        &mut self,
+        gpu: &Gpu,
+        tables: &Tables,
+        id: &str,
+        edit: &VolumeEdit,
+    ) -> Option<Vec<(Aabb, f32)>> {
+        let mut stored = self.volumes.remove(id)?;
         let before = self.written();
         self.extend_look(gpu, &mut stored, &edit.palette, &edit.materials);
         for patch in &edit.patches {
             self.patch(gpu, &stored, patch);
         }
-        stored.occupied = edit.occupied;
+        let old: Vec<_> = (edit.patches.iter())
+            .map(|patch| stored.volume.cells.region(patch.region))
+            .collect();
+        Arc::make_mut(&mut stored.volume).apply(edit);
+        if !(edit.palette.is_empty() && edit.materials.is_empty()) {
+            stored.look(&self.materials, tables);
+        }
+        let carved = (edit.patches.iter().zip(&old))
+            .map(|(patch, old)| stored.carved(patch, old))
+            .collect();
         self.volumes.insert(id.to_owned(), stored);
         self.readout.edits += 1;
         self.readout.edited_bytes += self.written() - before;
-        true
+        Some(carved)
     }
 
     /// Write the bricks a patch covers, a tile at a time.
@@ -940,25 +1032,38 @@ impl Volumes {
     /// cell, or one the renderer had no room for.
     pub fn part(&self, id: &str) -> Option<VolumePart> {
         let stored = self.volumes.get(id)?;
-        let occupied = stored.occupied?;
+        let volume = &stored.volume;
+        let occupied = volume.occupied?;
         let (tiles, palette) = (stored.tiles?, stored.palette?);
-        let metres =
-            |corner: [u32; 3]| glam::Vec3::from(corner.map(|at| at as f32)) * stored.cell_size;
-        let [x, y, z] = stored.texture_origin.map(|at| at as f32);
+        let [x, y, z] = volume.texture_origin.map(|at| at as f32);
         Some(VolumePart {
             words: [
                 tiles | (stored.across[0] - 1) << 20 | (stored.across[1] - 1) << 26,
                 // In steps of 1/255, over the most rows there are.
-                palette | ((stored.corner_occlusion.clamp(0.0, 1.0) * 255.0).round() as u32) << 24,
+                palette | ((volume.corner_occlusion.clamp(0.0, 1.0) * 255.0).round() as u32) << 24,
                 packed_cell(occupied.min),
                 packed_cell(occupied.max.map(|at| at - 1)),
             ],
-            texture_space: [x, y, z, 1.0 / stored.cell_size],
-            bounds: Aabb {
-                min: metres(occupied.min),
-                max: metres(occupied.max),
-            },
+            texture_space: [x, y, z, 1.0 / volume.cell_size],
+            bounds: stored.metres(occupied),
         })
+    }
+
+    /// A stored volume as the indirect light's bake reads it.
+    pub fn surface(&self, id: &str) -> Option<VolumeSurface> {
+        let stored = self.volumes.get(id)?;
+        Some(VolumeSurface {
+            number: stored.number,
+            looks: stored.looks.clone(),
+            glow: stored.glow(),
+        })
+    }
+
+    /// Every stored volume as it now is, by its number.
+    pub fn held(&self) -> Vec<(u64, Arc<VoxelVolume>)> {
+        (self.volumes.values())
+            .map(|stored| (stored.number, stored.volume.clone()))
+            .collect()
     }
 
     /// The materials of a stored volume's cells.
@@ -992,9 +1097,16 @@ impl Volumes {
             .unwrap_or_default()
     }
 
-    /// Material `id` was defined, defined again or released.
-    pub fn material_changed(&mut self, id: &str) {
-        self.materials.changed(id);
+    /// Material `id` was defined, defined again or released. The volumes that
+    /// have another light for it.
+    pub fn material_changed(&mut self, id: &str, tables: &Tables) -> Vec<String> {
+        let Some(place) = self.materials.changed(id) else {
+            return Vec::new();
+        };
+        (self.volumes.iter_mut())
+            .filter(|(_, stored)| stored.materials.contains(&place))
+            .filter_map(|(id, stored)| stored.look(&self.materials, tables).then(|| id.clone()))
+            .collect()
     }
 
     /// Bring the materials' rows and maps to where `tables` has them, and the
@@ -1376,7 +1488,7 @@ mod tests {
         let cells = corridor();
         fixture
             .volumes
-            .define(&gpu, &volume("corridor", cells.clone()));
+            .define(&gpu, &fixture.tables, &volume("corridor", cells.clone()));
         let mut random = Random(99);
         let mut rays = Vec::new();
         let mut expected = Vec::new();
@@ -1517,7 +1629,7 @@ mod tests {
             VolumeCells::from_fn([39, 22, 35], |_| u16::from(random.next().is_multiple_of(5)));
         let mut drawn = volume("crumbs", cells.clone());
         drawn.corner_occlusion = STRENGTH;
-        fixture.volumes.define(&gpu, &drawn);
+        fixture.volumes.define(&gpu, &fixture.tables, &drawn);
         let rays: Vec<_> = (0..6000)
             .map(|_| {
                 let mut random = || ((random.next() >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0;
@@ -1608,7 +1720,7 @@ mod tests {
         let volumes = first / 64 + 1;
         for index in 0..volumes {
             let volume = beads(&format!("beads/{index}"), 64, entries(index));
-            fixture.volumes.define(&gpu, &volume);
+            fixture.volumes.define(&gpu, &fixture.tables, &volume);
         }
         let readout = fixture.volumes.readout();
         assert!(
@@ -1628,9 +1740,11 @@ mod tests {
         fixture.volumes.atlas.most_layers = fixture.volumes.atlas.layers;
         let free = (readout.slots - readout.slots_used) / 64;
         for index in 0..=free {
-            fixture
-                .volumes
-                .define(&gpu, &beads(&format!("more/{index}"), 64, |_| 1));
+            fixture.volumes.define(
+                &gpu,
+                &fixture.tables,
+                &beads(&format!("more/{index}"), 64, |_| 1),
+            );
         }
         let full = fixture.volumes.readout();
         assert!(full.refused.is_some());
@@ -1643,9 +1757,11 @@ mod tests {
         );
         assert_eq!(read(&mut fixture, "beads/0", 1), [Some(1)]);
         fixture.volumes.release("more/0");
-        fixture
-            .volumes
-            .define(&gpu, &beads("again", 64, |tile| tile as u16 + 2));
+        fixture.volumes.define(
+            &gpu,
+            &fixture.tables,
+            &beads("again", 64, |tile| tile as u16 + 2),
+        );
         let again = fixture.volumes.readout();
         assert_eq!((again.refused, again.slots), (None, full.slots));
         assert_eq!(read(&mut fixture, "again", 2), [Some(2), Some(3)]);
@@ -1656,7 +1772,7 @@ mod tests {
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let mut fixture = Fixture::new(&gpu);
         let mut held = beads("beads", 3, |_| 7);
-        fixture.volumes.define(&gpu, &held);
+        fixture.volumes.define(&gpu, &fixture.tables, &held);
         let defined = fixture.volumes.readout();
         let brick_of = |tile: u32| {
             let [x, y, z] = bead(tile);
@@ -1668,7 +1784,8 @@ mod tests {
         };
         let apply = |fixture: &mut Fixture, held: &mut VoxelVolume, region, entry| {
             let edit = edit(held, region, entry);
-            assert!(fixture.volumes.update(&gpu, "beads", &edit));
+            let tables = &fixture.tables;
+            assert!((fixture.volumes.update(&gpu, tables, "beads", &edit)).is_some());
             fixture.volumes.readout()
         };
 

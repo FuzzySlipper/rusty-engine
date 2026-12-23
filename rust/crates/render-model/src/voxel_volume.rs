@@ -74,6 +74,9 @@ pub struct VolumePaletteEntry {
     pub turns: u8,
 }
 
+/// The entries of a tile's cells, X-fastest.
+pub type VolumeTile = [u16; TILE_VOLUME];
+
 /// The cells of a volume, as palette entries.
 ///
 /// Kept in tiles the copies of a volume share, so an edit copies the tiles it
@@ -83,7 +86,7 @@ pub struct VolumeCells {
     dims: [u32; 3],
     /// X-fastest, each tile's cells X-fastest within it. A tile past the
     /// grid's edge holds empty cells there.
-    tiles: Vec<Option<Arc<[u16; TILE_VOLUME]>>>,
+    tiles: Vec<Option<Arc<VolumeTile>>>,
 }
 
 impl VolumeCells {
@@ -122,6 +125,12 @@ impl VolumeCells {
 
     pub fn dims(&self) -> [u32; 3] {
         self.dims
+    }
+
+    /// Its tiles, X-fastest; none for one without a solid cell. An edit
+    /// leaves those it does not touch as they are, shared.
+    pub fn tiles(&self) -> &[Option<Arc<VolumeTile>>] {
+        &self.tiles
     }
 
     /// The tile holding `cell`, and its place there.

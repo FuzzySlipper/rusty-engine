@@ -232,13 +232,15 @@ fn save(a: &Arguments, harness: &mut Harness, camera: &Camera, name: String) {
         sum as f64 / (rgba.len() / 4) as f64
     };
     println!(
-        "mean {:.1} {:.1} {:.1}; {} probes, {} inside geometry, {} triangles, {:.0} ms",
+        "mean {:.1} {:.1} {:.1}; {} probes, {} inside geometry, {} triangles, \
+         {} bricks in {:.1} ms",
         mean(0),
         mean(1),
         mean(2),
         readout.probes,
         readout.invalid,
         readout.triangles,
+        readout.last_batch_bricks,
         readout.bake_ms
     );
     let png = encode_png(a.size.0, a.size.1, &rgba).expect("encode the frame");

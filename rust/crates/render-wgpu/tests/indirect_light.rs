@@ -6,7 +6,7 @@ mod support;
 
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
-use render_wgpu::RendererOptions;
+use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
 
 /// The scene's own lights only.
@@ -1611,4 +1611,333 @@ fn an_option_change_marks_only_the_rig_lights_it_changes() {
     harness.render(&over_the_ground());
     let rigged = bake(&mut harness);
     assert_eq!(rigged.last_batch_bricks, 32, "{rigged:?}");
+}
+
+/// Cells of half a metre: `entry` of each names its material, one past its
+/// place in `materials`.
+fn cells(
+    id: &str,
+    dims: [u32; 3],
+    materials: &[&str],
+    entry: impl FnMut([u32; 3]) -> u16,
+) -> VoxelVolume {
+    let mut palette = vec![VolumePaletteEntry::default()];
+    palette.extend((0..materials.len() as u16).map(|face| VolumePaletteEntry {
+        faces: [face; 6],
+        turns: 0,
+    }));
+    let cells = VolumeCells::from_fn(dims, entry);
+    VoxelVolume {
+        id: id.to_owned(),
+        cell_size: 0.5,
+        texture_origin: [0; 3],
+        corner_occlusion: 0.0,
+        materials: materials.iter().map(|&id| id.to_owned()).collect(),
+        palette,
+        occupied: occupied(&cells),
+        cells,
+    }
+}
+
+/// The smallest box holding every solid cell.
+fn occupied(cells: &VolumeCells) -> Option<VolumeBox> {
+    let [width, height, _] = cells.dims();
+    let entries = cells.region(cells.bounds());
+    (0u32..)
+        .zip(entries)
+        .filter(|(_, entry)| *entry != 0)
+        .map(|(at, _)| [at % width, at / width % height, at / width / height])
+        .fold(None, |held: Option<VolumeBox>, cell| {
+            let VolumeBox { min, max } = held.unwrap_or(VolumeBox {
+                min: cell,
+                max: cell,
+            });
+            Some(VolumeBox {
+                min: [0, 1, 2].map(|axis| min[axis].min(cell[axis])),
+                max: [0, 1, 2].map(|axis| max[axis].max(cell[axis] + 1)),
+            })
+        })
+}
+
+fn cells_at(handle: u64, volume: &VoxelVolume, transform: Transform) -> Vec<RenderDiff> {
+    vec![
+        RenderDiff::DefineVoxelVolume {
+            volume: volume.clone(),
+        },
+        RenderDiff::CreateVoxelVolumeInstance {
+            handle: RenderHandle::new(handle),
+            parent: None,
+            instance: VoxelVolumeInstanceDescriptor {
+                volume: volume.id.clone(),
+                transform,
+                visible: true,
+                layer: RenderLayer::Scene,
+                shadow_casting: Default::default(),
+                metadata: RenderMetadata::default(),
+                in_place_of: None,
+            },
+        },
+    ]
+}
+
+/// Fill the cells from `min` to `max`, which are whole bricks, with `entry`.
+fn fill(volume: &mut VoxelVolume, min: [u32; 3], max: [u32; 3], entry: u16) -> RenderDiff {
+    let region = VolumeBox { min, max };
+    let patch = VolumePatch {
+        region,
+        cells: vec![entry; region.cells()],
+    };
+    volume.cells.apply(&patch);
+    volume.occupied = occupied(&volume.cells);
+    RenderDiff::UpdateVoxelVolume {
+        volume: volume.id.clone(),
+        edit: VolumeEdit {
+            occupied: volume.occupied,
+            patches: vec![patch],
+            palette: Vec::new(),
+            materials: Vec::new(),
+        },
+    }
+}
+
+/// A box of the closed room below, in cells.
+type Block = ([u32; 3], [u32; 3]);
+
+/// The room of [`room`] with its roof, in cells of half a metre: its corner
+/// is 5 m out and 1 m down.
+const BLOCKS: [Block; 7] = [
+    ([0, 0, 0], [20, 2, 20]),
+    ([0, 10, 0], [20, 12, 20]),
+    ([0, 2, 0], [2, 10, 20]),
+    ([18, 2, 0], [20, 10, 20]),
+    ([2, 2, 0], [18, 10, 2]),
+    ([2, 2, 18], [18, 10, 20]),
+    ([4, 2, 10], [16, 6, 11]),
+];
+/// Its roof with a hole of 2 m square in it, over the near half.
+const BREACHED: [Block; 4] = [
+    ([0, 10, 0], [20, 12, 4]),
+    ([0, 10, 8], [20, 12, 20]),
+    ([0, 10, 4], [8, 12, 8]),
+    ([12, 10, 4], [20, 12, 8]),
+];
+
+/// The closed room as meshes, or its roof breached.
+fn blocks(first: u64, blocks: &[Block]) -> Vec<RenderDiff> {
+    let metres = |[x, y, z]: [u32; 3]| {
+        let [x, y, z] = [x, y, z].map(|at| at as f32 * 0.5);
+        [x - 5.0, y - 1.0, z - 5.0]
+    };
+    (first..)
+        .zip(blocks)
+        .flat_map(|(handle, &(min, max))| {
+            let asset = format!("mesh/block{handle}");
+            [
+                static_mesh(
+                    &asset,
+                    box_mesh(metres(min), metres(max), |_| 0),
+                    "material/stone",
+                ),
+                instance(handle, None, &asset, transform([0.0; 3], 0.0, [1.0; 3])),
+            ]
+        })
+        .collect()
+}
+
+fn stone() -> RenderDiff {
+    let mut stone = material("material/stone", [0.7, 0.7, 0.7, 1.0], None);
+    stone.roughness = 1.0;
+    RenderDiff::DefineMaterial { material: stone }
+}
+
+/// A voxel volume blocks the sky and bounces what comes in as the same room
+/// of meshes does: closed it is dark, and a hole broken in its roof lights it.
+#[test]
+fn a_room_of_cells_is_dark_until_its_roof_is_breached_as_one_of_meshes_is() {
+    let inside = |cell: [u32; 3], (min, max): &Block| {
+        (0..3).all(|axis| (min[axis]..max[axis]).contains(&cell[axis]))
+    };
+    let mut walls = cells("volume/room", [20, 12, 20], &["material/stone"], |cell| {
+        u16::from(BLOCKS.iter().any(|block| inside(cell, block)))
+    });
+    let mut of_cells = vec![stone()];
+    of_cells.extend(cells_at(
+        10,
+        &walls,
+        transform([-5.0, -1.0, -5.0], 0.0, [1.0; 3]),
+    ));
+    let mut of_meshes = vec![stone()];
+    of_meshes.extend(blocks(10, &BLOCKS));
+    let breach = fill(&mut walls, [8, 8, 4], [12, 12, 8], 0);
+    // The roof is the second of the blocks.
+    let mut reroofed = vec![RenderDiff::Destroy {
+        handle: RenderHandle::new(11),
+    }];
+    reroofed.extend(blocks(20, &BREACHED));
+
+    let [cells, meshes] =
+        [(of_cells, vec![breach]), (of_meshes, reroofed)].map(|(room, breach)| {
+            let mut harness = own_lights();
+            // A volume's edges are not multisampled.
+            harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 1);
+            harness.apply(room);
+            harness.apply(vec![ambient(0.6), volume(IndirectAmbient::Sky, 2)]);
+            bake(&mut harness);
+            let (_, closed) = harness.render(&at_the_divider());
+            harness.apply(breach);
+            harness.render(&at_the_divider());
+            let rebaked = bake(&mut harness);
+            assert_eq!(rebaked.bakes, 2, "{rebaked:?}");
+            let (_, open) = harness.render(&at_the_divider());
+            (closed, open)
+        });
+    for (what, cells, meshes) in [
+        ("closed", &cells.0, &meshes.0),
+        ("breached", &cells.1, &meshes.1),
+    ] {
+        let apart = (cells.iter().zip(meshes))
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(apart <= Some(1), "{what}: {apart:?} levels apart");
+    }
+    let dark = rgb(&cells.0, DIVIDER);
+    assert!(dark.iter().all(|c| *c <= 4), "a closed room: {dark:?}");
+    let lit = rgb(&cells.1, DIVIDER);
+    assert!(lit[0] >= dark[0] + 8, "through the breach: {lit:?}");
+}
+
+/// A wall of cells across the ground, at the edge of the bricks over it.
+fn wall_of_cells(materials: &[&str], entry: impl FnMut([u32; 3]) -> u16) -> VoxelVolume {
+    cells("volume/wall", [80, 4, 4], materials, entry)
+}
+
+const ALONG_THE_EDGE: [f32; 3] = [-20.0, 0.0, 19.0];
+
+/// An edit rebakes the bricks around the cells it changed and not those
+/// around all of the volume, though the volume's box shrinks with it, and
+/// leaves the light a bake of the volume as it now is does.
+#[test]
+fn an_edit_of_a_volume_rebakes_the_bricks_around_its_cells_alone() {
+    let place = || transform(ALONG_THE_EDGE, 0.0, [1.0; 3]);
+    let mut wall = wall_of_cells(&["material/ground"], |_| 1);
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    harness.apply(cells_at(31, &wall, place()));
+    let first = bake(&mut harness);
+    harness.render(&beside_the_crate());
+
+    // Two metres off its end in the corner: 2 × 2 × 2 of the 4 × 2 × 4.
+    harness.apply(vec![fill(&mut wall, [76, 0, 0], [80, 4, 4], 0)]);
+    harness.render(&beside_the_crate());
+    let edited = bake(&mut harness);
+    assert_eq!(edited.bakes, first.bakes + 1, "{edited:?}");
+    assert_eq!(edited.last_batch_bricks, 8, "{edited:?}");
+    let mut fresh = own_lights();
+    ground_with_bricks(&mut fresh);
+    fresh.apply(cells_at(31, &wall, place()));
+    bake(&mut fresh);
+    assert_eq!(
+        harness.render(&beside_the_crate()).1,
+        fresh.render(&beside_the_crate()).1
+    );
+
+    // Moved a quarter of a metre, it rebakes along all of it; and gone, too.
+    harness.apply(vec![RenderDiff::Update {
+        handle: RenderHandle::new(31),
+        transform: Some(transform([-20.0, 0.25, 19.0], 0.0, [1.0; 3])),
+        material: None,
+        visible: None,
+        metadata: None,
+    }]);
+    harness.render(&beside_the_crate());
+    assert_eq!(bake(&mut harness).last_batch_bricks, 16);
+    harness.apply(vec![RenderDiff::Destroy {
+        handle: RenderHandle::new(31),
+    }]);
+    harness.render(&beside_the_crate());
+    assert_eq!(bake(&mut harness).last_batch_bricks, 16);
+}
+
+/// A volume's light follows its materials, and a change of one the bake does
+/// not read is none to it.
+#[test]
+fn a_volumes_material_rebakes_the_volume_as_its_light_changes() {
+    let paint = |color: [f32; 3], emission: f32, roughness: f32| {
+        let [r, g, b] = color;
+        let mut paint = material("material/paint", [r, g, b, 1.0], None);
+        paint.emission_color = [1.0, 0.6, 0.2];
+        paint.emission_intensity = emission;
+        paint.roughness = roughness;
+        RenderDiff::DefineMaterial { material: paint }
+    };
+    // Its last two metres are of the paint.
+    let materials = ["material/ground", "material/paint"];
+    let wall = wall_of_cells(&materials, |[x, ..]| if x < 76 { 1 } else { 2 });
+    let start = |painted: RenderDiff| {
+        let mut harness = own_lights();
+        ground_with_bricks(&mut harness);
+        harness.apply(vec![painted]);
+        harness.apply(cells_at(
+            31,
+            &wall,
+            transform(ALONG_THE_EDGE, 0.0, [1.0; 3]),
+        ));
+        bake(&mut harness);
+        harness.render(&beside_the_crate());
+        harness
+    };
+    let mut harness = start(paint([0.6; 3], 0.0, 1.0));
+    let grey = harness.render(&beside_the_crate()).1;
+    harness.apply(vec![paint([0.6; 3], 0.0, 0.5)]);
+    harness.render(&beside_the_crate());
+    let readout = harness.renderer.indirect_light_readout();
+    assert!(!readout.pending, "smoother: {readout:?}");
+    for (what, painted) in [
+        ("red", paint([0.9, 0.1, 0.1], 0.0, 1.0)),
+        ("glowing", paint([0.9, 0.1, 0.1], 4.0, 1.0)),
+    ] {
+        harness.apply(vec![painted.clone()]);
+        harness.render(&beside_the_crate());
+        let bricks = bake(&mut harness).last_batch_bricks;
+        assert!(bricks >= 16, "{what}: {bricks} bricks");
+        let now = harness.render(&beside_the_crate()).1;
+        assert_ne!(now, grey, "{what}");
+        let fresh = start(painted).render(&beside_the_crate()).1;
+        assert_eq!(now, fresh, "{what}");
+    }
+}
+
+/// Glowing cells light far ground, so their going rebakes far bricks; stone
+/// carved from the same volume rebakes those around it.
+#[test]
+fn glowing_cells_that_go_rebake_as_far_as_they_lit() {
+    let mut glow = material("material/glow", [0.1, 0.1, 0.1, 1.0], None);
+    glow.emission_color = [1.0, 0.6, 0.2];
+    glow.emission_intensity = 40.0;
+    let mut wall = wall_of_cells(&["material/ground", "material/glow"], |[x, ..]| {
+        if x < 76 {
+            1
+        } else {
+            2
+        }
+    });
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    harness.apply(vec![RenderDiff::DefineMaterial { material: glow }]);
+    harness.apply(cells_at(
+        31,
+        &wall,
+        transform(ALONG_THE_EDGE, 0.0, [1.0; 3]),
+    ));
+    harness.render(&beside_the_crate());
+    bake(&mut harness);
+    let mut bricks_of = |change: RenderDiff| {
+        harness.apply(vec![change]);
+        harness.render(&beside_the_crate());
+        bake(&mut harness).last_batch_bricks
+    };
+    assert_eq!(bricks_of(fill(&mut wall, [0, 0, 0], [4, 4, 4], 0)), 8);
+    assert_eq!(bricks_of(fill(&mut wall, [76, 0, 0], [80, 4, 4], 0)), 32);
+    // What replaced it is dark.
+    assert_eq!(bricks_of(fill(&mut wall, [76, 0, 0], [80, 4, 4], 1)), 8);
 }

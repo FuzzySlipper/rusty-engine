@@ -27,7 +27,7 @@ use crate::shaders::Features;
 use crate::tables::{
     Aabb, Builtin, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshField, MeshRef, NodeKind,
     NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, StaticMeshRow, Surface,
-    Topology, CASTER_LEVELS,
+    Topology, VolumeSurface, CASTER_LEVELS,
 };
 use crate::voxel::VoxelSurfaceUniform;
 use crate::Renderer;
@@ -287,7 +287,7 @@ impl Renderer {
                 gone.released.extend(
                     (self.tables.names.get(id)).filter(|id| self.tables.materials.remove(*id)),
                 );
-                self.volumes.material_changed(id);
+                self.volumes_material_changed(id);
             }
             RenderDiff::DefineStaticMesh { asset } => self.define_static_mesh(asset, resources)?,
             RenderDiff::ReleaseStaticMesh { asset } => {
@@ -327,18 +327,18 @@ impl Renderer {
                 }
             }
             RenderDiff::DefineVoxelVolume { volume } => {
-                self.volumes.define(&self.gpu, volume);
-                self.volume_changed(&volume.id);
+                self.volumes.define(&self.gpu, &self.tables, volume);
+                self.volume_changed(&volume.id, &[]);
             }
             RenderDiff::UpdateVoxelVolume { volume, edit } => {
-                if !self.volumes.update(&self.gpu, volume, edit) {
-                    return Err(format!("{volume} is not defined"));
-                }
-                self.volume_changed(volume);
+                let carved = (self.volumes)
+                    .update(&self.gpu, &self.tables, volume, edit)
+                    .ok_or_else(|| format!("{volume} is not defined"))?;
+                self.volume_changed(volume, &carved);
             }
             RenderDiff::ReleaseVoxelVolume { volume } => {
                 self.volumes.release(volume);
-                self.volume_changed(volume);
+                self.volume_changed(volume, &[]);
             }
             RenderDiff::CreateVoxelVolumeInstance {
                 handle,
@@ -1085,21 +1085,43 @@ impl Renderer {
         }
     }
 
-    /// Volume `id` is not what it was: the nodes drawing it draw it as it is
-    /// now. A part stays through an edit, so its motion history does too, and
-    /// is written again, which redraws the shadows it casts.
-    fn volume_changed(&mut self, id: &str) {
+    /// Volume `id` is not what it was, within the boxes `carved` when it was
+    /// edited (`Volumes::update`): the nodes drawing it draw it as it is now.
+    /// A part stays through an edit, so its motion history does too, and is
+    /// written again, which redraws the shadows it casts.
+    fn volume_changed(&mut self, id: &str, carved: &[(Aabb, f32)]) {
         let part = self.volumes.part(id);
+        let surface = self.volumes.surface(id);
         for handle in self.volumes.drawn_by(id) {
             let Some(node) = self.tables.nodes.get(&handle) else {
                 continue;
             };
-            match (&part, node.parts.as_slice()) {
-                (Some(volume), &[part]) => {
-                    self.tables.parts.reshape(part, volume.words, volume.bounds);
+            match (&part, &surface, node.parts.as_slice()) {
+                (Some(volume), Some(surface), &[part]) => {
+                    let parts = &mut self.tables.parts;
+                    parts.reshape(part, volume.words, volume.bounds);
+                    parts.set_surface(part, Surface::Volume(surface.clone()));
+                    parts.carve(part, carved);
                     self.tables.dirty_nodes.insert(handle);
                 }
                 _ => self.rebuild_parts(handle),
+            }
+        }
+    }
+
+    /// Material `id` was defined, defined again or released: the volumes of
+    /// it draw it as it is now, and light the indirect light's bake so.
+    fn volumes_material_changed(&mut self, id: &str) {
+        for volume in self.volumes.material_changed(id, &self.tables) {
+            let Some(surface) = self.volumes.surface(&volume) else {
+                continue;
+            };
+            for handle in self.volumes.drawn_by(&volume) {
+                let parts = (self.tables.nodes.get(&handle)).map(|node| node.parts.clone());
+                for part in parts.into_iter().flatten() {
+                    let surface = Surface::Volume(surface.clone());
+                    self.tables.parts.set_surface(part, surface);
+                }
             }
         }
     }
@@ -1194,8 +1216,10 @@ impl Renderer {
         let mut last_mesh_level = 0u8;
         // The texels each caster of the node starts at (`ScatterCaster`).
         let mut caster_texels: Vec<f32> = Vec::new();
-        // A voxel volume's box, which its part draws in place of its mesh's.
+        // A voxel volume's box, which its part draws in place of its mesh's,
+        // and what the indirect light's bake reads in place of that.
         let mut volume_bounds: Option<Aabb> = None;
+        let mut volume_surface: Option<VolumeSurface> = None;
         match &node.kind {
             NodeKind::Primitive {
                 geometry,
@@ -1556,6 +1580,7 @@ impl Renderer {
                     row.palette = volume.words;
                     row.texture_space = volume.texture_space;
                     volume_bounds = Some(volume.bounds);
+                    volume_surface = self.volumes.surface(id);
                     parts.push((
                         Part {
                             mesh: MeshRef::Builtin(Builtin::Cube),
@@ -1699,13 +1724,14 @@ impl Renderer {
                 features.without(Features::LAYER_WEIGHTS)
             };
             let mean = mean.unwrap_or(crate::probes::MaterialMean::WHITE);
-            // A volume has no triangles for the indirect light's bake.
-            let bakes = mesh.topology == Topology::Triangles && volume_bounds.is_none();
-            let surface = bakes.then(|| Surface {
-                geometry: mesh.cpu.clone(),
-                mean: Vec3::from(mean.albedo),
-                glow: Vec3::from(mean.emission),
-            });
+            let surface = match volume_surface.take() {
+                Some(volume) => Some(Surface::Volume(volume)),
+                None => (mesh.topology == Topology::Triangles).then(|| Surface::Mesh {
+                    geometry: mesh.cpu.clone(),
+                    mean: Vec3::from(mean.albedo),
+                    glow: Vec3::from(mean.emission),
+                }),
+            };
             let displacement = descriptor
                 .and_then(|descriptor| descriptor.shader.as_ref())
                 // A negative bound would shrink the culling box; it grows none.
@@ -2386,7 +2412,7 @@ impl Renderer {
         // rows, parts waiting for it draw the fallback, and cards baked with
         // it bake again: re-derive the nodes that name it.
         let name = self.tables.names.name(id).to_owned();
-        self.volumes.material_changed(&name);
+        self.volumes_material_changed(&name);
         self.renew_impostors(&name);
         self.rebuild_users(&[id]);
         error.map_or(Ok(()), Err)

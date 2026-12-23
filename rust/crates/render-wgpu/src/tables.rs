@@ -921,27 +921,92 @@ impl Part {
     }
 }
 
-/// What a part is made of as the indirect light's bake sees it, fixed when
-/// its node's parts are derived.
-pub(crate) struct Surface {
-    pub geometry: std::sync::Arc<CpuGeometry>,
-    /// Its material's mean colour over its texture.
-    pub mean: Vec3,
-    /// Its material's mean colour over its emission map: the share of its
-    /// emission its surface gives on average.
-    pub glow: Vec3,
+/// What a part is made of as the indirect light's bake sees it, besides what
+/// its row says.
+pub(crate) enum Surface {
+    /// A mesh, of one material.
+    Mesh {
+        geometry: std::sync::Arc<CpuGeometry>,
+        /// The material's mean colour over its texture.
+        mean: Vec3,
+        /// Its mean colour over its emission map: the share of its emission
+        /// its surface gives on average.
+        glow: Vec3,
+    },
+    /// A voxel volume's cells (`Volumes::surface`).
+    Volume(VolumeSurface),
+}
+
+/// What the light of a surface is: its colour, and what it gives off, each
+/// the mean over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Look {
+    pub albedo: Vec3,
+    pub emission: Vec3,
+}
+
+/// A voxel volume as the indirect light's bake reads it. Its cells are not
+/// here: an edit says where they changed (`Parts::carve`).
+#[derive(Clone, Debug)]
+pub(crate) struct VolumeSurface {
+    /// The volume's own number: one defined again has another.
+    pub number: u64,
+    /// Its materials', in its order. An edit adds to them at the end.
+    pub looks: std::sync::Arc<[Look]>,
+    /// The luminance its cells give off, times the area that gives it in the
+    /// volume's own space, or more.
+    pub glow: f32,
+}
+
+/// What the bake traces of a part.
+#[derive(Clone)]
+pub(crate) enum Shape {
+    /// The triangles `CpuGeometry::range` takes of a mesh by `first` and
+    /// `count`.
+    Mesh {
+        geometry: std::sync::Arc<CpuGeometry>,
+        first: u32,
+        count: u32,
+        look: Look,
+    },
+    Volume(VolumeSurface),
+}
+
+impl PartialEq for Shape {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Mesh {
+                    geometry,
+                    first,
+                    count,
+                    look,
+                },
+                Self::Mesh {
+                    geometry: others,
+                    first: other_first,
+                    count: other_count,
+                    look: other_look,
+                },
+            ) => {
+                std::sync::Arc::ptr_eq(geometry, others)
+                    && (first, count, look) == (other_first, other_count, other_look)
+            }
+            // What an edit added to one's looks is in the cells it carved.
+            (Self::Volume(own), Self::Volume(other)) => {
+                own.number == other.number
+                    && own.looks.iter().zip(&*other.looks).all(|(a, b)| a == b)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// All the indirect light's bake reads of a part: a write that leaves it as
 /// it was is no change to the volume (`probes`).
 pub(crate) struct Reading {
-    pub geometry: std::sync::Arc<CpuGeometry>,
-    /// The part's range as `CpuGeometry::range` takes it.
-    pub first: u32,
-    pub count: u32,
+    pub shape: Shape,
     pub model: Mat4,
-    pub albedo: Vec3,
-    pub emission: Vec3,
     pub two_sided: bool,
     pub bounds: Aabb,
     /// Everywhere it has been since its bricks were last marked for it: a
@@ -951,10 +1016,8 @@ pub(crate) struct Reading {
 
 impl PartialEq for Reading {
     fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.geometry, &other.geometry)
-            && (self.first, self.count) == (other.first, other.count)
+        self.shape == other.shape
             && self.model == other.model
-            && (self.albedo, self.emission) == (other.albedo, other.emission)
             && self.two_sided == other.two_sided
             && (self.bounds, self.reach) == (other.bounds, other.reach)
     }
@@ -971,25 +1034,22 @@ pub(crate) const STILL: f32 = 0.01;
 impl Reading {
     /// Whether the bake would read `now` as it does this.
     fn still(&self, now: &Self) -> bool {
-        let Self { model, bounds, .. } = *now;
-        self.model.abs_diff_eq(model, STILL)
-            && self.bounds.min.abs_diff_eq(bounds.min, STILL)
-            && self.bounds.max.abs_diff_eq(bounds.max, STILL)
-            && *self
-                == Self {
-                    geometry: now.geometry.clone(),
-                    model: self.model,
-                    bounds: self.bounds,
-                    reach: self.reach,
-                    ..*now
-                }
+        self.model.abs_diff_eq(now.model, STILL)
+            && self.bounds.min.abs_diff_eq(now.bounds.min, STILL)
+            && self.bounds.max.abs_diff_eq(now.bounds.max, STILL)
+            && self.shape == now.shape
+            && self.two_sided == now.two_sided
     }
 }
 
 impl std::hash::Hash for Reading {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::sync::Arc::as_ptr(&self.geometry).hash(state);
-        self.first.hash(state);
+        match &self.shape {
+            Shape::Mesh {
+                geometry, first, ..
+            } => (std::sync::Arc::as_ptr(geometry), first).hash(state),
+            Shape::Volume(volume) => volume.number.hash(state),
+        }
         for lane in self.model.w_axis.to_array() {
             lane.to_bits().hash(state);
         }
@@ -1163,7 +1223,7 @@ pub(crate) struct Parts {
     pub terrain_revision: u64,
     /// What the indirect light's bake reads of each part besides its row.
     surfaces: Vec<Option<Surface>>,
-    /// There is an indirect light volume: the six below are kept for its
+    /// There is an indirect light volume: the seven below are kept for its
     /// dirty bricks (`probes`).
     pub lighting: bool,
     /// What each part's bricks were last marked for: compared with this, not
@@ -1176,6 +1236,9 @@ pub(crate) struct Parts {
     /// reading does not show it.
     pub relit: HashSet<PartId>,
     pub posed: HashSet<PartId>,
+    /// Where cells of voxel volumes changed in the world, and the luminance
+    /// they gave or give off times its area.
+    pub carved: Vec<(Aabb, f32)>,
     /// Parts written since the last batch read them.
     pub written: HashSet<PartId>,
     /// Parts made since the last frame, whose previous model is their first
@@ -1292,13 +1355,51 @@ impl Parts {
         self.former.clear();
         self.relit.clear();
         self.posed.clear();
+        self.carved.clear();
     }
 
     /// What a part is made of, for the indirect light's bake.
     pub fn set_surface(&mut self, id: PartId, surface: Surface) {
         self.surfaces[id as usize] = Some(surface);
-        if self.lighting {
-            self.written.insert(id);
+        self.compare(id);
+    }
+
+    /// The volume a part draws has other cells within `boxes`, in its own
+    /// space, each with the luminance they gave or give off times its area
+    /// there. Nothing else of it is a change to the bake, though the part's
+    /// box follows its cells ([`Self::reshape`]).
+    pub fn carve(&mut self, id: PartId, boxes: &[(Aabb, f32)]) {
+        let Some(marked) = &mut self.marked[id as usize] else {
+            return;
+        };
+        let state = &self.state[id as usize];
+        let model = marked.model;
+        marked.bounds = state.local_bounds.transformed(&model);
+        marked.reach = marked.reach.union(&marked.bounds);
+        let area = model.determinant().abs().powf(2.0 / 3.0);
+        let boxes = boxes.iter();
+        (self.carved).extend(boxes.map(|(at, glow)| (at.transformed(&model), glow * area)));
+    }
+
+    /// Whether the bake reads a part another way than its bricks were last
+    /// marked for.
+    fn compare(&mut self, id: PartId) {
+        if !self.lighting {
+            return;
+        }
+        self.written.insert(id);
+        let now = self.reading(id);
+        let marked = &mut self.marked[id as usize];
+        match (&mut *marked, now) {
+            (Some(marked), Some(now)) if marked.still(&now) => {
+                marked.reach = marked.reach.union(&now.bounds);
+                marked.shape = now.shape;
+            }
+            (None, None) => {}
+            (_, now) => {
+                self.former.extend(std::mem::replace(marked, now));
+                self.relit.insert(id);
+            }
         }
     }
 
@@ -1319,22 +1420,38 @@ impl Parts {
         }
         let surface = self.surfaces[id as usize].as_ref()?;
         let row = &self.gpu[id as usize * PART_ROW_FLOATS..][..PART_ROW_FLOATS];
-        let color = Vec3::from_slice(&row[28..31]);
-        let emission = Vec3::from_slice(&row[32..35]);
-        let (albedo, emission) = match part.material {
-            MaterialRef::Unlit => (Vec3::ZERO, color),
-            MaterialRef::LitFallback | MaterialRef::Volume => (color, emission),
-            MaterialRef::Retained(..) => (color * surface.mean, emission * surface.glow),
+        let shape = match surface {
+            Surface::Volume(volume) => Shape::Volume(volume.clone()),
+            Surface::Mesh {
+                geometry,
+                mean,
+                glow,
+            } => {
+                let color = Vec3::from_slice(&row[28..31]);
+                let emission = Vec3::from_slice(&row[32..35]);
+                let (albedo, emission) = match part.material {
+                    MaterialRef::Unlit => (Vec3::ZERO, color),
+                    MaterialRef::LitFallback | MaterialRef::Volume => (color, emission),
+                    MaterialRef::Retained(..) => (color * *mean, emission * *glow),
+                };
+                Shape::Mesh {
+                    geometry: geometry.clone(),
+                    // A page's part has one of the two.
+                    first: part.first_index + part.owner,
+                    count: part.index_count,
+                    look: Look {
+                        albedo: albedo.min(Vec3::ONE),
+                        emission,
+                    },
+                }
+            }
         };
         Some(Reading {
-            geometry: surface.geometry.clone(),
-            // A page's part has one of the two.
-            first: part.first_index + part.owner,
-            count: part.index_count,
+            // A volume's part is double-sided for its box, which it draws; its
+            // cells have insides.
+            two_sided: state.class.double_sided && matches!(shape, Shape::Mesh { .. }),
+            shape,
             model: Mat4::from_cols_slice(&row[..16]),
-            albedo: albedo.min(Vec3::ONE),
-            emission,
-            two_sided: state.class.double_sided,
             bounds: state.world_bounds,
             reach: state.world_bounds,
         })
@@ -1433,21 +1550,7 @@ impl Parts {
         }
         self.dirty.insert(id);
         self.moved.insert(id);
-        if self.lighting {
-            self.written.insert(id);
-            let now = self.reading(id);
-            let marked = &mut self.marked[id as usize];
-            match (&mut *marked, &now) {
-                (Some(marked), Some(now)) if marked.still(now) => {
-                    marked.reach = marked.reach.union(&now.bounds);
-                }
-                (None, None) => {}
-                _ => {
-                    self.former.extend(std::mem::replace(marked, now));
-                    self.relit.insert(id);
-                }
-            }
-        }
+        self.compare(id);
     }
 
     /// Whether Debug-layer parts draw; their nodes write them again.

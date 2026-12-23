@@ -19,8 +19,9 @@
 //! neighbours, so the shader's trilinear sample never reads a dark hole.
 //!
 //! Rays walk a tree over each mesh's triangles, kept as long as a part draws
-//! the mesh, under a tree over the parts that each batch makes (`trace.rs`):
-//! a part that moves and a volume that does rebuild no mesh's tree. The
+//! the mesh, or a voxel volume's cells (`cells.rs`), of which an edit replaces
+//! the tiles it touched, under a tree over the parts that each batch makes
+//! (`trace.rs`): a part that moves and a volume that does rebuild neither. The
 //! volume is kept in 16 m bricks: a change re-traces the probes of those it
 //! can reach (its own and one around, or a light's range). Those baked
 //! together bounce light between them, and off what the bricks beside them
@@ -34,10 +35,11 @@
 
 mod away;
 mod bake;
+mod cells;
 pub(crate) mod thumb;
 mod trace;
 
-pub(crate) use bake::half_bits;
+pub(crate) use bake::{half_bits, luminance_of};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -50,20 +52,21 @@ use std::time::Duration;
 use crate::Instant;
 
 use glam::{IVec3, Vec3};
-use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle};
+use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle, VoxelVolume};
 
 use crate::animated::SkinnedPose;
 use crate::sky_light::SkySource;
-use crate::tables::{CpuGeometry, PartId, Reading};
+use crate::tables::{CpuGeometry, Look, PartId, Reading, Shape};
 use crate::{Gpu, Renderer};
 use away::Away;
 pub use away::{bake_indirect_light_in, BakeWorker, Baker};
 use bake::{
-    bake_bricks, cells_in, fill, luminance_of, ms, pack_region, Block, BrickBaked, Field, Settled,
-    PLACEHOLDER, RINGS, UNFILLED,
+    bake_bricks, cells_in, fill, ms, pack_region, Block, BrickBaked, Field, Settled, PLACEHOLDER,
+    RINGS, UNFILLED,
 };
+use cells::Cells;
 pub(crate) use thumb::{emission_mean, material_mean, MaterialMean, Thumb};
-use trace::{MeshTree, MeshTrees, Placed, Scene, Sky};
+use trace::{MeshTree, MeshTrees, Placed, Scene, Sky, Solid};
 
 /// Rays per probe: L1 is low-frequency, so few are enough.
 const RAYS: u32 = 64;
@@ -112,17 +115,23 @@ pub(crate) const BRICK: f32 = 16.0;
 /// rebakes probes for: farther off, they keep the light they had from it.
 const FAINTEST: f32 = 0.01;
 
-/// How far from its bounds a part's glow gives a probe [`FAINTEST`] or more:
-/// light of its luminance over at most the area of its bounds' three faces,
-/// falling with the square of the distance.
-fn glow_reach(
-    Reading {
-        emission, bounds, ..
-    }: &Reading,
-) -> f32 {
-    let size = bounds.max - bounds.min;
-    let area = size.x * size.y + size.y * size.z + size.z * size.x;
-    (luminance_of(*emission) * area / FAINTEST).sqrt()
+/// How far a glow gives a probe [`FAINTEST`] or more: its luminance times its
+/// area falls with the square of the distance.
+fn glow_reach(glow: f32) -> f32 {
+    (glow / FAINTEST).sqrt()
+}
+
+/// The luminance a part gives off times the area that gives it: at most that
+/// of its bounds' three faces, or as many of each glowing cell of a volume.
+fn glow_of(reading: &Reading) -> f32 {
+    match &reading.shape {
+        Shape::Mesh { look, .. } => {
+            let size = reading.bounds.max - reading.bounds.min;
+            let area = size.x * size.y + size.y * size.z + size.z * size.x;
+            luminance_of(look.emission) * area
+        }
+        Shape::Volume(volume) => volume.glow * reading.model.determinant().abs().powf(2.0 / 3.0),
+    }
 }
 
 /// What the volume reports through `engine.renderer`.
@@ -709,19 +718,47 @@ impl Hash for MeshRange {
 /// only if a batch still reads it.
 type Sources = Arc<Vec<Option<Source>>>;
 
-/// A part as a batch reads it: its mesh, where it is, and its surface.
+/// A part as a batch reads it: what it is, and where.
 #[derive(Clone)]
 pub(crate) struct Source {
+    form: Form,
+    placed: Placed,
+}
+
+#[derive(Clone)]
+enum Form {
+    Mesh(MeshSource, Look),
+    /// The volume of a number (`Batch::volumes`), and its materials' looks.
+    Volume(u64, Arc<[Look]>),
+}
+
+#[derive(Clone)]
+struct MeshSource {
     cpu: Arc<CpuGeometry>,
     /// What a skinned mesh's positions come from in place of its own.
     pose: Option<Arc<SkinnedPose>>,
     /// `CpuGeometry::range`'s.
     first: u32,
     count: u32,
-    placed: Placed,
 }
 
 impl Source {
+    fn mesh(&self) -> Option<&MeshSource> {
+        match &self.form {
+            Form::Mesh(mesh, _) => Some(mesh),
+            Form::Volume(..) => None,
+        }
+    }
+
+    fn volume(&self) -> Option<u64> {
+        match &self.form {
+            Form::Volume(number, _) => Some(*number),
+            Form::Mesh(..) => None,
+        }
+    }
+}
+
+impl MeshSource {
     fn range(&self) -> MeshRange {
         MeshRange {
             geometry: Arc::downgrade(&self.cpu),
@@ -753,6 +790,8 @@ pub(crate) struct Batch {
     bounces: u32,
     /// The parts there are, inside the volume and beyond it, by their ids.
     sources: Sources,
+    /// The voxel volumes there are, by their numbers.
+    volumes: Vec<(u64, Arc<VoxelVolume>)>,
     /// Bricks to bake.
     bake: Vec<usize>,
     /// The world's light rows (`frame.rs` `light_row`).
@@ -857,19 +896,14 @@ impl Run {
 /// Run a batch: build the trees of the meshes `trees` does not have, then
 /// bake its bricks. `emit` answers whether the batch is still wanted; once it
 /// is not, the batch stops after the bricks it is at.
-fn run_batch(batch: Batch, trees: &Trees, emit: &mut dyn FnMut(BrickResult) -> bool) {
+fn run_batch(mut batch: Batch, solids: &Mutex<Solids>, emit: &mut dyn FnMut(BrickResult) -> bool) {
     let started = Instant::now();
+    // The render thread's alone again before it edits one, or it copies it.
+    let volumes = std::mem::take(&mut batch.volumes);
     let mut run = Run::new(batch);
-    let batch = &run.batch;
     let scene = {
-        let mut trees = trees.lock().unwrap_or_else(PoisonError::into_inner);
-        let missing = trees.keep(batch.sources.iter().flatten(), Source::range);
-        trees.build(missing, |source| MeshTree::over(source.corners()));
-        let scene = Scene::new((batch.sources.iter().flatten()).filter_map(|source| {
-            let tree = trees.get(&source.range())?;
-            Some((tree, source.placed))
-        }));
-        scene
+        let mut solids = solids.lock().unwrap_or_else(PoisonError::into_inner);
+        solids.scene(&run.batch.sources, volumes)
     };
     while let Some(settled) = run.next(&scene) {
         if !emit(BrickResult::Baked(settled)) {
@@ -883,8 +917,44 @@ fn run_batch(batch: Batch, trees: &Trees, emit: &mut dyn FnMut(BrickResult) -> b
     emit(BrickResult::Done { ms, triangles });
 }
 
-/// The meshes' trees, which the batches' threads keep from one to the next.
-type Trees = Mutex<MeshTrees<MeshRange>>;
+/// The meshes' trees and the volumes' cells, which the batches' threads keep
+/// from one to the next.
+#[derive(Default)]
+struct Solids {
+    trees: MeshTrees<MeshRange>,
+    volumes: HashMap<u64, Arc<Cells>>,
+}
+
+impl Solids {
+    /// What rays meet of `sources`, once each mesh of theirs has a tree and
+    /// each volume the cells it has now.
+    fn scene(
+        &mut self,
+        sources: &[Option<Source>],
+        volumes: Vec<(u64, Arc<VoxelVolume>)>,
+    ) -> Scene {
+        let sources = || sources.iter().flatten();
+        let missing = (self.trees).keep(sources().filter_map(Source::mesh), MeshSource::range);
+        (self.trees).build(missing, |mesh| MeshTree::over(mesh.corners()));
+        let drawn: HashSet<u64> = sources().filter_map(Source::volume).collect();
+        self.volumes.retain(|number, _| drawn.contains(number));
+        for (number, volume) in volumes {
+            if drawn.contains(&number) {
+                let cells = self.volumes.entry(number).or_default();
+                Arc::make_mut(cells).follow(&volume);
+            }
+        }
+        Scene::new(sources().filter_map(|source| {
+            let solid = match &source.form {
+                Form::Mesh(mesh, look) => Solid::Mesh(self.trees.get(&mesh.range())?, *look),
+                Form::Volume(number, looks) => {
+                    Solid::Cells(self.volumes.get(number)?.clone(), looks.clone())
+                }
+            };
+            Some((solid, source.placed))
+        }))
+    }
+}
 
 /// Where a batch is being baked; dropping it stops the batch.
 enum Job {
@@ -908,7 +978,7 @@ pub(crate) struct ProbeVolume {
     baked_generation: u64,
     /// The batch being baked.
     job: Option<Job>,
-    trees: Arc<Trees>,
+    solids: Arc<Mutex<Solids>>,
     sources: Sources,
     /// The host's worker that bakes, from the first bake in it on.
     away: Option<Away>,
@@ -951,7 +1021,7 @@ impl ProbeVolume {
             schedule: Schedule::default(),
             baked_generation: 0,
             job: None,
-            trees: Arc::default(),
+            solids: Arc::default(),
             sources: Arc::default(),
             away: None,
             batch_bricks: 0,
@@ -1176,12 +1246,12 @@ impl ProbeVolume {
             return;
         }
         let (sender, receiver) = mpsc::channel();
-        let trees = self.trees.clone();
+        let solids = self.solids.clone();
         self.job = Some(Job::Thread(receiver));
         let spawned = std::thread::Builder::new()
             .name("rusty-probe-bake".to_owned())
             .spawn(move || {
-                run_batch(batch, &trees, &mut |result| sender.send(result).is_ok());
+                run_batch(batch, &solids, &mut |result| sender.send(result).is_ok());
             });
         if spawned.is_err() {
             // The batch is dropped: the volume stays as it was.
@@ -1243,7 +1313,7 @@ impl ProbeVolume {
         self.baked_generation = batch.generation;
         self.batch_bricks = 0;
         let mut results = Vec::new();
-        run_batch(batch, &self.trees, &mut |result| {
+        run_batch(batch, &self.solids, &mut |result| {
             results.push(result);
             true
         });
@@ -1332,7 +1402,7 @@ impl ProbeVolume {
         self.schedule.dirty = None;
         self.job = None;
         self.away = None;
-        self.trees = Arc::default();
+        self.solids = Arc::default();
         self.sources = Arc::default();
         let had = self.volume.take().is_some();
         let rebind = self.ensure_texture(gpu, [1, 1, 1]);
@@ -1552,6 +1622,7 @@ impl Renderer {
             bricks: volume.bricks.clone(),
             bounces: descriptor.bounces.max(1),
             sources,
+            volumes: self.volumes.held(),
             bake,
             rows,
             sky,
@@ -1578,19 +1649,28 @@ impl Renderer {
     fn probe_source(&self, id: PartId) -> Option<Source> {
         let read = self.tables.parts.reading(id)?;
         let part = self.tables.parts.meta[id as usize].as_ref()?;
-        // A mesh skinned on the CPU has new geometry in every pose.
-        let cpu = self
-            .part_mesh(part)
-            .map_or(read.geometry, |mesh| mesh.cpu.clone());
+        let form = match read.shape {
+            Shape::Mesh {
+                geometry,
+                first,
+                count,
+                look,
+            } => {
+                let mesh = MeshSource {
+                    // One skinned on the CPU has new geometry in every pose.
+                    cpu: (self.part_mesh(part)).map_or(geometry, |mesh| mesh.cpu.clone()),
+                    pose: self.skinned_pose(&part.mesh).map(Arc::new),
+                    first,
+                    count,
+                };
+                Form::Mesh(mesh, look)
+            }
+            Shape::Volume(volume) => Form::Volume(volume.number, volume.looks),
+        };
         Some(Source {
-            first: read.first,
-            count: read.count,
-            cpu,
-            pose: self.skinned_pose(&part.mesh).map(Arc::new),
+            form,
             placed: Placed {
                 model: read.model,
-                albedo: read.albedo,
-                emission: read.emission,
                 two_sided: read.two_sided,
             },
         })
@@ -1609,6 +1689,7 @@ impl Renderer {
         let former: HashSet<Reading> = parts.former.drain(..).collect();
         let relit = std::mem::take(&mut parts.relit);
         let posed = std::mem::take(&mut parts.posed);
+        let carved = std::mem::take(&mut parts.carved);
         if !self.probes.stale(self.scene_generation) {
             return false;
         }
@@ -1617,8 +1698,11 @@ impl Renderer {
         let posed: Vec<Reading> = posed.iter().filter_map(|id| parts.reading(*id)).collect();
         let mut marked = false;
         for reading in former.symmetric_difference(&now).chain(&posed) {
-            let (reach, glow) = (reading.reach, glow_reach(reading));
+            let (reach, glow) = (reading.reach, glow_reach(glow_of(reading)));
             marked |= !reach.is_empty() && self.probes.mark_bounds(reach.min, reach.max, glow);
+        }
+        for (at, glow) in carved {
+            marked |= self.probes.mark_bounds(at.min, at.max, glow_reach(glow));
         }
         marked
     }

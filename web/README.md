@@ -550,8 +550,9 @@ What a browser changes is in a few places of that crate:
 - **The indirect light volume bakes in a worker of its own**
   (`renderer/src/bake.js`), which the renderer starts with a volume's first
   bake. It runs a second instance of the renderer module, without a device.
-  The renderer hands it each mesh once, and with each batch where the parts
-  are and the lights, 2 ms or a little more of a frame at a time;
+  The renderer hands it each mesh once, of a voxel volume the tiles that
+  changed, and with each batch where the parts are and the lights, 2 ms or a
+  little more of a frame at a time;
   the worker bakes as the desktop's threads do, on one core, and sends each
   brick back as the texture holds it. It keeps a tree of each mesh that the
   last batch had parts of, and the probes as that batch left them: they

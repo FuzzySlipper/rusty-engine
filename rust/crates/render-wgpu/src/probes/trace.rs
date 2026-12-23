@@ -1,7 +1,7 @@
 //! Ray tracing for the probe bake: a tree over each mesh's triangles in the
-//! mesh's own space, kept while a part draws the mesh, and a tree over the
-//! parts of a batch; the sky a missed ray sees; and the direct light a hit
-//! receives through shadow rays.
+//! mesh's own space, kept while a part draws the mesh, a voxel volume's cells
+//! (`cells.rs`), and a tree over the parts of a batch; the sky a missed ray
+//! sees; and the direct light a hit receives through shadow rays.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -12,7 +12,9 @@ use std::sync::Arc;
 use glam::{Mat3, Mat4, Vec3};
 
 use super::bake::parallel;
+use super::cells::{Cells, Met};
 use super::{LEAF, LIGHT_ROW, SURFACE_OFFSET};
+use crate::tables::Look;
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -268,6 +270,10 @@ impl MeshTree {
     }
 }
 
+/// Nothing nearer to where a ray starts is met: a probe on a surface sees
+/// what lies on either side of it, whichever side it rounds to.
+pub(super) const NEAREST: f32 = 1e-4;
+
 /// Möller–Trumbore, both faces. An edge-on triangle divides by zero, and
 /// what comes of that is within no bounds.
 fn intersect([a, e1, e2]: &Corners, origin: Vec3, direction: Vec3) -> Option<f32> {
@@ -284,7 +290,7 @@ fn intersect([a, e1, e2]: &Corners, origin: Vec3, direction: Vec3) -> Option<f32
         return None;
     }
     let distance = e2.dot(q) * inverse;
-    (distance > 1e-4).then_some(distance)
+    (distance > NEAREST).then_some(distance)
 }
 
 /// The trees of the meshes the last batch read, by what names a mesh's range
@@ -348,53 +354,71 @@ impl<K: Clone + Eq + Hash + Send> MeshTrees<K> {
     }
 }
 
-/// Where a part is and what its surface does to light.
+/// What a ray meets of a part, in the part's own space.
+#[derive(Clone)]
+pub(super) enum Solid {
+    /// Triangles of one look.
+    Mesh(Arc<MeshTree>, Look),
+    /// A voxel volume's cells, and the look of each of its materials.
+    Cells(Arc<Cells>, Arc<[Look]>),
+}
+
+/// Where a part is.
 #[derive(Clone, Copy)]
 pub(super) struct Placed {
     pub model: Mat4,
-    pub albedo: Vec3,
-    pub emission: Vec3,
     pub two_sided: bool,
 }
 
 struct Part {
-    tree: Arc<MeshTree>,
+    solid: Solid,
     placed: Placed,
-    /// From the world into the mesh's space.
+    /// The box around it in its own space.
+    local: (Vec3, Vec3),
+    /// From the world into its own space.
     inverse: Mat4,
     mirrored: bool,
 }
 
+/// What of a part a ray met.
+enum Side<'a> {
+    Triangle(&'a Corners, Look),
+    Cell(Met, Look),
+}
+
 impl Part {
     /// `None` where nothing of it has an area.
-    fn new(tree: Arc<MeshTree>, mut placed: Placed) -> Option<Self> {
-        let inverse = placed.model.inverse();
-        if inverse.is_finite() {
-            let mirrored = placed.model.determinant() < 0.0;
-            return Some(Self {
-                tree,
-                placed,
-                inverse,
-                mirrored,
-            });
+    fn new(solid: Solid, mut placed: Placed) -> Option<Self> {
+        let mut inverse = placed.model.inverse();
+        let mut solid = solid;
+        if !inverse.is_finite() {
+            // A part scaled flat has no way back into its own space: a mesh's
+            // triangles are placed instead. A volume draws nothing then.
+            let Solid::Mesh(tree, look) = solid else {
+                return None;
+            };
+            solid = Solid::Mesh(Arc::new(tree.moved(&placed.model)?), look);
+            placed.model = Mat4::IDENTITY;
+            inverse = Mat4::IDENTITY;
         }
-        // A part scaled flat has no way back into its mesh's space: its
-        // triangles are placed instead.
-        let tree = Arc::new(tree.moved(&placed.model)?);
-        placed.model = Mat4::IDENTITY;
+        let local = match &solid {
+            Solid::Mesh(tree, _) => (tree.nodes[0].min, tree.nodes[0].max),
+            Solid::Cells(cells, _) => cells.bounds()?,
+        };
         Some(Self {
-            tree,
+            mirrored: placed.model.determinant() < 0.0,
+            solid,
             placed,
-            inverse: Mat4::IDENTITY,
-            mirrored: false,
+            local,
+            inverse,
         })
     }
 
     /// Its world box.
     fn bounds(&self) -> (Vec3, Vec3) {
-        let root = &self.tree.nodes[0];
-        let centre = (self.placed.model).transform_point3((root.min + root.max) * 0.5);
-        let half = (root.max - root.min) * 0.5;
+        let (min, max) = self.local;
+        let centre = (self.placed.model).transform_point3((min + max) * 0.5);
+        let half = (max - min) * 0.5;
         let axes = Mat3::from_mat4(self.placed.model);
         let half =
             axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
@@ -407,24 +431,100 @@ impl Part {
     /// a ray can meet.
     fn cmp(&self, other: &Self) -> Ordering {
         let placed = |part: &Self| {
-            let Placed {
-                model,
-                albedo,
-                emission,
-                two_sided,
-            } = part.placed;
+            let Placed { model, two_sided } = part.placed;
+            let looks = match &part.solid {
+                Solid::Mesh(_, look) => std::slice::from_ref(look),
+                Solid::Cells(_, looks) => looks,
+            };
+            let looks: Vec<f32> = (looks.iter())
+                .flat_map(|look| [look.albedo, look.emission])
+                .flat_map(|colour| colour.to_array())
+                .collect();
             (model.to_cols_array().into_iter())
-                .chain(albedo.to_array())
-                .chain(emission.to_array())
-                .chain([f32::from(u8::from(two_sided))])
+                .chain([f32::from(u8::from(two_sided)), looks.len() as f32])
+                .chain(looks)
         };
-        by_value(placed(self), placed(other)).then_with(|| {
-            if Arc::ptr_eq(&self.tree, &other.tree) {
-                return Ordering::Equal;
+        by_value(placed(self), placed(other)).then_with(|| match (&self.solid, &other.solid) {
+            (Solid::Mesh(own, _), Solid::Mesh(others, _)) => {
+                if Arc::ptr_eq(own, others) {
+                    return Ordering::Equal;
+                }
+                let (own, others) = (&own.triangles, &others.triangles);
+                (own.len().cmp(&others.len())).then_with(|| by_value(numbers(own), numbers(others)))
             }
-            let (own, others) = (&self.tree.triangles, &other.tree.triangles);
-            (own.len().cmp(&others.len())).then_with(|| by_value(numbers(own), numbers(others)))
+            (Solid::Cells(own, _), Solid::Cells(others, _)) => {
+                if Arc::ptr_eq(own, others) {
+                    return Ordering::Equal;
+                }
+                own.cmp(others)
+            }
+            (Solid::Mesh(..), Solid::Cells(..)) => Ordering::Less,
+            (Solid::Cells(..), Solid::Mesh(..)) => Ordering::Greater,
         })
+    }
+
+    /// The nearest it is met before `nearest`, which becomes the distance
+    /// there, or with `any` one place.
+    fn trace(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        nearest: &mut f32,
+        any: bool,
+    ) -> Option<Side<'_>> {
+        // Not made a unit vector again, so a distance in its own space is one
+        // in the world.
+        let origin = self.inverse.transform_point3(origin);
+        let direction = self.inverse.transform_vector3(direction);
+        match &self.solid {
+            Solid::Mesh(tree, look) => {
+                let mut best = None;
+                walk(&tree.nodes, origin, direction, nearest, |leaf, nearest| {
+                    for triangle in &tree.triangles[leaf] {
+                        if let Some(distance) = intersect(triangle, origin, direction) {
+                            if distance < *nearest {
+                                *nearest = distance;
+                                best = Some(triangle);
+                                if any {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    false
+                });
+                best.map(|triangle| Side::Triangle(triangle, *look))
+            }
+            Solid::Cells(cells, looks) => {
+                let met = cells.trace(origin, direction, *nearest)?;
+                *nearest = met.distance;
+                let look = looks.get(cells.material(&met)).copied();
+                Some(Side::Cell(met, look.unwrap_or_default()))
+            }
+        }
+    }
+
+    /// Its hit where a ray met `side` of it at `distance`.
+    fn hit(&self, side: &Side, distance: f32) -> Hit {
+        let (normal, look) = match side {
+            Side::Triangle([_, e1, e2], look) => {
+                let model = &self.placed.model;
+                let normal = (model.transform_vector3(*e1)).cross(model.transform_vector3(*e2));
+                // A mirrored part winds the other way.
+                (if self.mirrored { -normal } else { normal }, look)
+            }
+            Side::Cell(met, look) => {
+                let out = Mat3::from_mat4(self.inverse).transpose() * met.normal();
+                (out, look)
+            }
+        };
+        Hit {
+            distance,
+            normal: normal.normalize_or_zero(),
+            albedo: look.albedo,
+            emission: look.emission,
+            two_sided: self.placed.two_sided,
+        }
     }
 }
 
@@ -443,7 +543,7 @@ fn by_value(a: impl Iterator<Item = f32>, b: impl Iterator<Item = f32>) -> Order
 /// What a ray met.
 pub(super) struct Hit {
     pub distance: f32,
-    /// Unit normal of the side the triangle faces.
+    /// Unit normal of the side the surface faces.
     pub normal: Vec3,
     pub albedo: Vec3,
     pub emission: Vec3,
@@ -460,9 +560,9 @@ impl Scene {
     /// The parts may come in any order: of two surfaces in one place the
     /// tree's order decides which a ray meets, and that is by what they are,
     /// so that a scene bakes the same however it was put together.
-    pub fn new(parts: impl Iterator<Item = (Arc<MeshTree>, Placed)>) -> Self {
+    pub fn new(parts: impl Iterator<Item = (Solid, Placed)>) -> Self {
         let mut parts: Vec<Part> = parts
-            .filter_map(|(tree, placed)| Part::new(tree, placed))
+            .filter_map(|(solid, placed)| Part::new(solid, placed))
             .collect();
         parts.sort_unstable_by(Part::cmp);
         let boxes: Vec<_> = parts.iter().map(Part::bounds).collect();
@@ -474,10 +574,13 @@ impl Scene {
         Self { nodes, parts }
     }
 
-    /// The triangles of every part.
+    /// The triangles of every mesh's part.
     pub fn triangles(&self) -> usize {
         (self.parts.iter())
-            .map(|part| part.tree.triangles.len())
+            .map(|part| match &part.solid {
+                Solid::Mesh(tree, _) => tree.triangles.len(),
+                Solid::Cells(..) => 0,
+            })
             .sum()
     }
 
@@ -489,7 +592,7 @@ impl Scene {
     /// The nearest hit along the ray before `limit`, or with `any` one hit.
     pub fn trace(&self, origin: Vec3, direction: Vec3, limit: f32, any: bool) -> Option<Hit> {
         let mut nearest = limit;
-        let mut best: Option<(&Part, &Corners)> = None;
+        let mut best: Option<(&Part, Side)> = None;
         walk(
             &self.nodes,
             origin,
@@ -497,51 +600,17 @@ impl Scene {
             &mut nearest,
             |parts, nearest| {
                 for part in &self.parts[parts] {
-                    // Not made a unit vector again, so a distance in the mesh's
-                    // space is one in the world.
-                    let origin = part.inverse.transform_point3(origin);
-                    let direction = part.inverse.transform_vector3(direction);
-                    let tree = &part.tree;
-                    walk(&tree.nodes, origin, direction, nearest, |leaf, nearest| {
-                        for triangle in &tree.triangles[leaf] {
-                            if let Some(distance) = intersect(triangle, origin, direction) {
-                                if distance < *nearest {
-                                    *nearest = distance;
-                                    best = Some((part, triangle));
-                                    if any {
-                                        return true;
-                                    }
-                                }
-                            }
+                    if let Some(side) = part.trace(origin, direction, nearest, any) {
+                        best = Some((part, side));
+                        if any {
+                            return true;
                         }
-                        false
-                    });
-                    if any && best.is_some() {
-                        return true;
                     }
                 }
                 false
             },
         );
-        best.map(|(part, [_, e1, e2])| {
-            let Placed {
-                model,
-                albedo,
-                emission,
-                two_sided,
-            } = part.placed;
-            let normal = (model.transform_vector3(*e1))
-                .cross(model.transform_vector3(*e2))
-                .normalize_or_zero();
-            Hit {
-                distance: nearest,
-                // A mirrored part winds the other way.
-                normal: if part.mirrored { -normal } else { normal },
-                albedo,
-                emission,
-                two_sided,
-            }
-        })
+        best.map(|(part, side)| part.hit(&side, nearest))
     }
 }
 
@@ -682,13 +751,15 @@ mod tests {
 
     fn scene(triangles: Vec<[Vec3; 3]>, model: Mat4) -> Scene {
         let tree = MeshTree::over(triangles.into_iter()).map(Arc::new);
-        let placed = Placed {
-            model,
+        let look = Look {
             albedo: Vec3::ONE,
             emission: Vec3::ZERO,
+        };
+        let placed = Placed {
+            model,
             two_sided: false,
         };
-        Scene::new(tree.into_iter().map(|tree| (tree, placed)))
+        Scene::new((tree.into_iter()).map(|tree| (Solid::Mesh(tree, look), placed)))
     }
 
     /// Where rays towards the shape from all around it hit, and what they hit
@@ -764,13 +835,15 @@ mod tests {
         let trees = [same.clone(), same, tree(0.0), tree(0.0), tree(0.01)];
         let parts: Vec<_> = (trees.iter().enumerate())
             .flat_map(|(at, tree)| {
-                let placed = move |x: f32| Placed {
-                    model: Mat4::from_translation(Vec3::X * x),
+                let look = Look {
                     albedo: Vec3::splat(if at == 1 || at == 2 { 0.7 } else { 0.2 }),
                     emission: Vec3::X * (at / 4) as f32,
+                };
+                let placed = move |x: f32| Placed {
+                    model: Mat4::from_translation(Vec3::X * x),
                     two_sided: at == 1,
                 };
-                [0.0, 1.0, 5.0].map(|x| (tree.clone(), placed(x)))
+                [0.0, 1.0, 5.0].map(|x| (Solid::Mesh(tree.clone(), look), placed(x)))
             })
             .collect();
         let met = |step: usize, reversed: bool| {
@@ -841,11 +914,13 @@ mod tests {
                     Quat::from_rotation_y(at.x + at.z),
                     at * 2.0,
                 ),
-                albedo: at,
-                emission: Vec3::ZERO,
                 two_sided: false,
             };
-            (tree.clone(), placed)
+            let look = Look {
+                albedo: at,
+                emission: Vec3::ZERO,
+            };
+            (Solid::Mesh(tree.clone(), look), placed)
         });
         let alone: Vec<Scene> = (parts.clone())
             .map(|part| Scene::new(std::iter::once(part)))

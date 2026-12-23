@@ -178,9 +178,10 @@ receive shadows and take decals:
   side, or one for all of a body of 32 or fewer a side. An edit meshes the blocks
   it reached, once for a whole call.
 
-Ray-traced shadows, occlusion and global illumination meet a body either way.
-The [probe volume](lighting.md#indirect-light-the-probe-volume)'s bake traces
-triangles, so it sees a body drawn as meshes and not one drawn as a volume.
+Ray-traced shadows, occlusion and global illumination meet a body either way, and
+so does the [probe volume](lighting.md#indirect-light-the-probe-volume)'s bake:
+a room of either is as dark, and a breach lights it. The bake follows a cut of a
+volume by the cells it changed, and one of a mesh by the block it is in.
 
 Choose `Meshes` for what stands still or fills the view: walls, cover, a heap that
 has come to rest. It costs the GPU least there, but the CPU by the mesh in every

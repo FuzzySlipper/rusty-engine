@@ -181,10 +181,9 @@ actually there. `CameraView.SetIndirectLight(new IndirectLightRequest(center,
 extent, spacing, bounces, ambient))` asks for one volume over the box
 `center ± extent`. The Engine places probes `spacing` apart (0.5 to 8 m, at
 most 262,144 probes) on a world lattice, traces 64 rays from each through
-the world's shown opaque triangles, and keeps what arrives as low-order
-spherical harmonics (four RGB coefficients a probe). A voxel body shown as a
-volume has no triangles, so it takes the probes' light and neither stops nor
-gives any. A ray that leaves the scene sees the sky:
+the world's shown opaque triangles and the cells of voxel bodies shown as
+volumes, and keeps what arrives as low-order
+spherical harmonics (four RGB coefficients a probe). A ray that leaves the scene sees the sky:
 the hemisphere light, the sky's light when it is on, and the ambient light
 when `ambient` is `IndirectAmbient.Sky`. A ray that hits a surface sees its
 emission (times its emission map's mean) and its colour (times its texture's
@@ -212,7 +211,9 @@ draws exactly as before.
   parts, then bakes up to 32,768 probes together, and eight bricks upload at a time
   while the old probes keep drawing. A mesh's tree stays as long as a part draws the
   mesh, so what moves, or a volume that does, costs its bricks and no tree but
-  a pose's. In a browser the skinned meshes are posed on the thread that draws
+  a pose's. A voxel body shown as a volume needs no tree: rays walk its cells,
+  and an edit of it brings the worker the 16-cell tiles it touched and rebakes
+  the bricks around those it changed. In a browser the skinned meshes are posed on the thread that draws
   and that worker is [a module of its own](../web/README.md#the-renderer-module),
   on one core. A retained change rebakes only what it reaches: a part's move,
   mesh, visibility or material rebakes its cells and the ones around them, and
@@ -226,7 +227,8 @@ draws exactly as before.
   lights by an irradiance of 0.01 or more (its emission's luminance times the
   area of its bounds' faces, over the square of the distance): a panel 3 by
   4 m at a luminance of 4 about 70 m, a core of 0.4 m at 2 no farther than
-  any part. Beyond that, a probe one of whose rays happens to meet it keeps
+  any part. Of a voxel volume its glowing cells count, by three faces each.
+  Beyond that, a probe one of whose rays happens to meet it keeps
   that ray's light until its brick rebakes.
 - A flicker rebakes nothing. A point or spot light that only
   changes colour or brightness rebakes once a channel is more than 25 % of
@@ -254,7 +256,7 @@ draws exactly as before.
   than one bounce those beside them too, and until they do they draw the
   nearest old probe's value, which lights nothing else. `engine.renderer` reports
   `gpu.indirectLight`: probes, probes filled from neighbours, triangles of the
-  parts it traced, bricks and bricks pending, the last brick's and the slowest
+  meshes it traced, bricks and bricks pending, the last brick's and the slowest
   brick's milliseconds, the last batch's milliseconds and brick count, the
   bakes so far, the last frame's upload bytes, and the volume's GPU bytes. A
   brick's bake grows with its probes (halving the spacing gives a brick eight

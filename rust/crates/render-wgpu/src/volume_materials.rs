@@ -17,9 +17,12 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
+use glam::Vec3;
+
 use crate::apply::{instance_colors, slot_color, MaterialParams};
 use crate::layers::{array_view, Images, LayerArrays, LayerBuilder, Place};
-use crate::tables::{GpuTexture, Tables};
+use crate::probes::MaterialMean;
+use crate::tables::{GpuTexture, Look as Mean, MaterialRow, Tables};
 use crate::volumes::{Row, Rows, NO_SLOT};
 use crate::Gpu;
 
@@ -143,9 +146,32 @@ impl VolumeMaterials {
         Some(self.named.get(place as usize)?.as_ref()?.id.as_str())
     }
 
-    /// Material `id` is not what it was.
-    pub fn changed(&mut self, id: &str) {
-        self.changed |= self.places.contains_key(id);
+    /// Material `id` is not what it was: its place, if a volume names it.
+    pub fn changed(&mut self, id: &str) -> Option<u32> {
+        let place = self.places.get(id).copied();
+        self.changed |= place.is_some();
+        place
+    }
+
+    /// The light of the material at `place`, over all of it, as the indirect
+    /// light's bake has it of a mesh.
+    pub fn mean(&self, place: u32, tables: &Tables) -> Mean {
+        let Some(named) = &self.named[place as usize] else {
+            return Mean::default();
+        };
+        let Some(row) = named.row(tables) else {
+            let [r, g, b, _] = slot_color(named.fallback);
+            return Mean {
+                albedo: Vec3::new(r, g, b),
+                emission: Vec3::ZERO,
+            };
+        };
+        let mean = row.mean.unwrap_or(MaterialMean::WHITE);
+        let ([r, g, b, _], emission) = instance_colors(&row.descriptor, None);
+        Mean {
+            albedo: (Vec3::new(r, g, b) * Vec3::from(mean.albedo)).min(Vec3::ONE),
+            emission: Vec3::from(emission) * Vec3::from(mean.emission),
+        }
     }
 
     pub fn views(&self) -> [&wgpu::TextureView; 4] {
@@ -415,10 +441,17 @@ struct Look {
     maps: [Option<String>; 4],
 }
 
+impl Named {
+    /// The material, if it is defined.
+    fn row<'a>(&self, tables: &'a Tables) -> Option<&'a MaterialRow> {
+        let id = tables.names.get(&self.id)?;
+        Some(tables.materials.get(id)?)
+    }
+}
+
 impl Look {
     fn of(named: &Named, tables: &Tables) -> Self {
-        let row = (tables.names.get(&named.id)).and_then(|id| tables.materials.get(id));
-        let Some(row) = row else {
+        let Some(row) = named.row(tables) else {
             let [r, g, b, _] = slot_color(named.fallback);
             return Self {
                 color: [r, g, b],

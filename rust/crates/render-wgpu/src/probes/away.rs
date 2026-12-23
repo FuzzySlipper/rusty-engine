@@ -4,25 +4,28 @@
 //! `run_batch` bakes it there.
 //!
 //! The worker keeps the meshes' trees, so a mesh's triangles cross once, and
-//! a batch carries where its parts are and the light rows. A mesh that a
-//! batch has no part of is gone there too. The worker also keeps the probes
+//! the volumes' cells, of which the tiles that changed cross; a batch carries
+//! where its parts are and the light rows. A mesh or a volume that a batch
+//! has no part of is gone there too. The worker also keeps the probes
 //! as its last batch left them, which are the renderer's once it has taken
 //! that batch to its end; otherwise (a new or moved volume, a batch given
 //! up) they cross again, a piece a message. Messages are 32-bit words, the
 //! size of all that is in them.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use glam::{Mat4, Vec3};
-use render_model::IndirectAmbient;
+use render_model::{IndirectAmbient, VolumeBox, VolumeTile};
 
+use crate::tables::Look;
 use crate::Instant;
 
 use super::bake::{ms, Block, BrickBaked, Field, Fill, Settled};
-use super::trace::{MeshTree, MeshTrees, Placed, Scene, Sky};
-use super::{cells_in, Batch, BrickResult, Bricks, Grid, MeshRange, Run, Source};
+use super::cells::{Cells, Head};
+use super::trace::{MeshTree, MeshTrees, Placed, Scene, Sky, Solid};
+use super::{cells_in, Batch, BrickResult, Bricks, Form, Grid, MeshRange, MeshSource, Run, Source};
 
 /// How long a frame hands a batch's meshes over for; the next frame goes on.
 const HAND_OVER: Duration = Duration::from_millis(2);
@@ -47,6 +50,9 @@ pub fn bake_indirect_light_in(start: fn() -> Box<dyn BakeWorker>) {
 const MESH: u32 = 0;
 const BATCH: u32 = 1;
 const PROBES: u32 = 2;
+const TILES: u32 = 3;
+/// Tiles a message of a volume's carries, of 8 KiB each.
+const TILES_TOGETHER: usize = 32;
 /// Probes a message of them carries: a few hundred kilobytes, so that the
 /// hand-over can stop between two. A test's small volume crosses in several.
 const PIECE: usize = if cfg!(test) { 100 } else { 8192 };
@@ -64,9 +70,15 @@ pub(super) struct Away {
     /// next new one will be.
     names: HashMap<MeshRange, u32>,
     next: u32,
-    /// The last batch's messages not sent yet: its meshes, the probes it
-    /// starts from and the first of them to send next, and the batch.
-    meshes: VecDeque<(u32, Source)>,
+    /// The tiles the worker has of each volume, by its number.
+    told: HashMap<u64, Vec<Option<Arc<VolumeTile>>>>,
+    /// The volumes the last batch has parts of.
+    drawn: HashSet<u64>,
+    /// The last batch's messages not sent yet: its meshes, tiles of its
+    /// volumes by their places, the probes it starts from and the first of
+    /// them to send next, and the batch.
+    meshes: VecDeque<(u32, MeshSource)>,
+    tiles: VecDeque<(u64, Vec<PlacedTile>)>,
     probes: Option<(Arc<Field>, usize)>,
     batch: Option<Vec<u32>>,
     /// The worker holds the probes the renderer has: it was told no field
@@ -75,6 +87,9 @@ pub(super) struct Away {
     bricks: Bricks,
     collect_ms: f64,
 }
+
+/// A tile's place among its volume's, and its cells if one is solid.
+type PlacedTile = (usize, Option<Arc<VolumeTile>>);
 
 impl Away {
     /// The worker the host has for bakes, if it has one.
@@ -88,7 +103,10 @@ impl Away {
             number: 0,
             names: HashMap::new(),
             next: 0,
+            told: HashMap::new(),
+            drawn: HashSet::new(),
             meshes: VecDeque::new(),
+            tiles: VecDeque::new(),
             probes: None,
             batch: None,
             held: false,
@@ -113,8 +131,26 @@ impl Away {
         self.number = self.number.wrapping_add(1);
         let mut had = std::mem::take(&mut self.names);
         // The worker never got these.
-        for (_, source) in self.meshes.drain(..) {
-            had.remove(&source.range());
+        for (_, mesh) in self.meshes.drain(..) {
+            had.remove(&mesh.range());
+        }
+        self.drawn = (batch.sources.iter().flatten())
+            .filter_map(Source::volume)
+            .collect();
+        let volumes: Vec<_> = (batch.volumes.iter())
+            .filter(|(number, _)| self.drawn.contains(number))
+            .collect();
+        self.tiles.clear();
+        for (number, volume) in &volumes {
+            let told = self.told.get(number).map_or(&[][..], Vec::as_slice);
+            let has = |tile: usize| told.get(tile).and_then(Option::as_ref).map(Arc::as_ptr);
+            let other: Vec<PlacedTile> = (volume.cells.tiles().iter().enumerate())
+                .filter(|(at, tile)| has(*at) != tile.as_ref().map(Arc::as_ptr))
+                .map(|(at, tile)| (at, tile.clone()))
+                .collect();
+            let pieces = other.chunks(TILES_TOGETHER);
+            self.tiles
+                .extend(pieces.map(|tiles| (*number, tiles.to_vec())));
         }
         let mut words = Words::default();
         words.u32s(&[BATCH, self.number]);
@@ -123,18 +159,35 @@ impl Away {
         words.indices(&batch.bake);
         words.list(&batch.rows);
         words.sky(&batch.sky);
+        words.0.push(volumes.len() as u32);
+        for (number, volume) in volumes {
+            words.number(*number);
+            words.head(&Head::of(volume));
+        }
         let count = batch.sources.iter().flatten().count();
         words.0.push(count as u32);
         for source in batch.sources.iter().flatten() {
-            let range = source.range();
-            let name = *self.names.entry(range).or_insert_with_key(|range| {
-                had.remove(range).unwrap_or_else(|| {
-                    self.next = self.next.wrapping_add(1);
-                    self.meshes.push_back((self.next, source.clone()));
-                    self.next
-                })
-            });
-            words.part(name, &source.placed);
+            match &source.form {
+                Form::Mesh(mesh, look) => {
+                    let name = *self.names.entry(mesh.range()).or_insert_with_key(|range| {
+                        had.remove(range).unwrap_or_else(|| {
+                            self.next = self.next.wrapping_add(1);
+                            self.meshes.push_back((self.next, mesh.clone()));
+                            self.next
+                        })
+                    });
+                    words.flags(&[false]);
+                    words.0.push(name);
+                    words.look(look);
+                }
+                Form::Volume(number, looks) => {
+                    words.flags(&[true]);
+                    words.number(*number);
+                    words.0.push(looks.len() as u32);
+                    looks.iter().for_each(|look| words.look(look));
+                }
+            }
+            words.placed(&source.placed);
         }
         words.0.push(u32::from(batch.compact));
         let held = std::mem::take(&mut self.held);
@@ -150,13 +203,17 @@ impl Away {
     pub fn take(&mut self) -> Option<BrickResult> {
         let started = Instant::now();
         while self.batch.is_some() && started.elapsed() < HAND_OVER {
+            if let Some((number, tiles)) = self.tiles.pop_front() {
+                self.send_tiles(number, tiles);
+                continue;
+            }
             match self.meshes.pop_front() {
-                Some((name, source)) => {
+                Some((name, mesh)) => {
                     let mut words = Words(vec![MESH, name]);
                     words
                         .0
-                        .reserve(source.cpu.range(source.first, source.count).len() * 3);
-                    for corners in source.corners() {
+                        .reserve(mesh.cpu.range(mesh.first, mesh.count).len() * 3);
+                    for corners in mesh.corners() {
                         words.floats(bytemuck::cast_slice(&corners));
                     }
                     self.worker.send(&words.0);
@@ -177,6 +234,8 @@ impl Away {
                     None => {
                         if let Some(batch) = self.batch.take() {
                             self.worker.send(&batch);
+                            // It keeps the volumes the batch has.
+                            self.told.retain(|number, _| self.drawn.contains(number));
                         }
                     }
                 },
@@ -189,6 +248,26 @@ impl Away {
                 return Some(self.result(&mut read));
             }
         }
+    }
+
+    fn send_tiles(&mut self, number: u64, tiles: Vec<PlacedTile>) {
+        let mut words = Words(vec![TILES]);
+        words.number(number);
+        words.0.push(tiles.len() as u32);
+        let told = self.told.entry(number).or_default();
+        for (at, tile) in tiles {
+            words.0.push(at as u32);
+            words.flags(&[tile.is_some()]);
+            if let Some(tile) = &tile {
+                let pairs = tile.as_chunks::<2>().0.iter();
+                (words.0).extend(pairs.map(|pair| bytemuck::cast::<[u16; 2], u32>(*pair)));
+            }
+            if told.len() <= at {
+                told.resize(at + 1, None);
+            }
+            told[at] = tile;
+        }
+        self.worker.send(&words.0);
     }
 
     fn result(&mut self, read: &mut Read) -> BrickResult {
@@ -210,8 +289,10 @@ impl Away {
 /// the worker can take a newer batch in between.
 #[derive(Default)]
 pub struct Baker {
-    /// The trees of the meshes it was told, by their names.
+    /// The trees of the meshes it was told, by their names, and the cells of
+    /// the volumes, by their numbers.
     trees: MeshTrees<u32>,
+    volumes: HashMap<u64, Arc<Cells>>,
     batch: Option<Running>,
     /// The probes as its last batch left them, and those being sent.
     held: Option<Field>,
@@ -246,6 +327,15 @@ impl Baker {
                 read.probes(field, first);
                 return;
             }
+            TILES => {
+                let cells = self.volumes.entry(read.number()).or_default();
+                let cells = Arc::make_mut(cells);
+                for _ in 0..read.u32() {
+                    let at = read.u32() as usize;
+                    cells.set(at, read.flag().then(|| read.tile()));
+                }
+                return;
+            }
             _ => {}
         }
         let started = Instant::now();
@@ -255,11 +345,28 @@ impl Baker {
         let rows = read.u32() as usize;
         let rows = read.values(rows);
         let sky = read.sky();
+        let mut drawn = HashSet::new();
+        for _ in 0..read.u32() {
+            let number = read.number();
+            Arc::make_mut(self.volumes.entry(number).or_default()).begin(read.head());
+            drawn.insert(number);
+        }
+        self.volumes.retain(|number, _| drawn.contains(number));
         let parts: Vec<_> = (0..read.u32()).map(|_| read.part()).collect();
-        self.trees.keep(parts.iter(), |(name, _)| *name);
-        let scene = Scene::new(
-            (parts.iter()).filter_map(|(name, placed)| Some((self.trees.get(name)?, *placed))),
-        );
+        let meshes = parts.iter().filter_map(|(told, _)| match told {
+            Told::Mesh(name, _) => Some(name),
+            Told::Volume(..) => None,
+        });
+        self.trees.keep(meshes, |name| *name);
+        let scene = Scene::new(parts.into_iter().filter_map(|(told, placed)| {
+            let solid = match told {
+                Told::Mesh(name, look) => Solid::Mesh(self.trees.get(&name)?, look),
+                Told::Volume(number, looks) => {
+                    Solid::Cells(self.volumes.get(&number)?.clone(), looks)
+                }
+            };
+            Some((solid, placed))
+        }));
         let compact = read.flag();
         let field = if read.flag() {
             self.held.take()
@@ -276,6 +383,7 @@ impl Baker {
                 bricks: Bricks::of(&grid),
                 bounces,
                 sources: Arc::default(),
+                volumes: Vec::new(),
                 bake,
                 rows,
                 sky,
@@ -308,6 +416,13 @@ impl Baker {
         }
         Some(words.0)
     }
+}
+
+/// What a batch says a part is: a mesh by its name, or a volume by its
+/// number.
+enum Told {
+    Mesh(u32, Look),
+    Volume(u64, Arc<[Look]>),
 }
 
 /// A message being written.
@@ -393,11 +508,31 @@ impl Words {
         self.floats(bytemuck::cast_slice(&sky.harmonics.unwrap_or_default()));
     }
 
-    fn part(&mut self, mesh: u32, placed: &Placed) {
-        self.0.push(mesh);
+    fn number(&mut self, number: u64) {
+        self.u32s(&bytemuck::cast::<u64, [u32; 2]>(number));
+    }
+
+    fn head(&mut self, head: &Head) {
+        self.u32s(&head.dims);
+        self.floats(&[head.cell_size]);
+        self.flags(&[head.occupied.is_some()]);
+        if let Some(VolumeBox { min, max }) = head.occupied {
+            self.u32s(&min);
+            self.u32s(&max);
+        }
+        self.0.push(head.palette.len() as u32);
+        for faces in &head.palette {
+            self.u32s(&bytemuck::cast::<[u16; 6], [u32; 3]>(*faces));
+        }
+    }
+
+    fn look(&mut self, look: &Look) {
+        self.floats(&look.albedo.to_array());
+        self.floats(&look.emission.to_array());
+    }
+
+    fn placed(&mut self, placed: &Placed) {
         self.floats(&placed.model.to_cols_array());
-        self.floats(&placed.albedo.to_array());
-        self.floats(&placed.emission.to_array());
         self.flags(&[placed.two_sided]);
     }
 }
@@ -524,23 +659,62 @@ impl<'a> Read<'a> {
         }
     }
 
-    /// A part: its mesh's name, where it is and its surface.
-    fn part(&mut self) -> (u32, Placed) {
-        let mesh = self.u32();
+    fn number(&mut self) -> u64 {
+        bytemuck::cast([self.u32(), self.u32()])
+    }
+
+    fn head(&mut self) -> Head {
+        let corner = |read: &mut Self| [(); 3].map(|()| read.u32());
+        Head {
+            dims: corner(self),
+            cell_size: self.f32(),
+            occupied: self.flag().then(|| VolumeBox {
+                min: corner(self),
+                max: corner(self),
+            }),
+            palette: (0..self.u32())
+                .map(|_| bytemuck::cast::<[u32; 3], [u16; 6]>(corner(self)))
+                .collect(),
+        }
+    }
+
+    fn tile(&mut self) -> Arc<VolumeTile> {
+        let mut tile: VolumeTile = [0; size_of::<VolumeTile>() / 2];
+        let words = self.words(tile.len() / 2);
+        tile.copy_from_slice(bytemuck::cast_slice(words));
+        Arc::new(tile)
+    }
+
+    fn look(&mut self) -> Look {
+        Look {
+            albedo: self.vec3(),
+            emission: self.vec3(),
+        }
+    }
+
+    /// A part: what it is and where.
+    fn part(&mut self) -> (Told, Placed) {
+        let told = if self.flag() {
+            let number = self.number();
+            Told::Volume(number, (0..self.u32()).map(|_| self.look()).collect())
+        } else {
+            Told::Mesh(self.u32(), self.look())
+        };
         let model = [(); 16].map(|()| self.f32());
         let placed = Placed {
             model: Mat4::from_cols_array(&model),
-            albedo: self.vec3(),
-            emission: self.vec3(),
             two_sided: self.flag(),
         };
-        (mesh, placed)
+        (told, placed)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use render_model::IndirectLightDescriptor;
+    use render_model::{
+        IndirectLightDescriptor, VolumeCells, VolumeEdit, VolumePaletteEntry, VolumePatch,
+        VoxelVolume,
+    };
 
     use std::sync::Mutex;
 
@@ -554,14 +728,17 @@ mod tests {
     /// bricks, and a wall beyond them.
     fn room() -> Batch {
         let quad = |corners: [Vec3; 4], albedo: Vec3, emission: Vec3| Source {
-            cpu: Arc::new(CpuGeometry::new(corners.to_vec(), vec![0, 1, 2, 0, 2, 3])),
-            pose: None,
-            first: 0,
-            count: 6,
+            form: Form::Mesh(
+                MeshSource {
+                    cpu: Arc::new(CpuGeometry::new(corners.to_vec(), vec![0, 1, 2, 0, 2, 3])),
+                    pose: None,
+                    first: 0,
+                    count: 6,
+                },
+                Look { albedo, emission },
+            ),
             placed: Placed {
                 model: Mat4::IDENTITY,
-                albedo,
-                emission,
                 two_sided: false,
             },
         };
@@ -615,6 +792,7 @@ mod tests {
             bricks: volume.bricks.clone(),
             bounces: 2,
             sources: Arc::new(sources.into_iter().map(Some).collect()),
+            volumes: Vec::new(),
             bake,
             rows: lamp.to_vec(),
             sky: Sky {
@@ -699,6 +877,13 @@ mod tests {
             .expect("a wall")
     }
 
+    fn wall_mesh(batch: &mut Batch) -> &mut MeshSource {
+        match &mut wall(batch).form {
+            Form::Mesh(mesh, _) => mesh,
+            Form::Volume(..) => panic!("the wall is a mesh"),
+        }
+    }
+
     fn on_threads(batch: Batch) -> Came {
         let mut results = Vec::new();
         run_batch(batch.clone(), &Mutex::default(), &mut |result| {
@@ -714,17 +899,17 @@ mod tests {
     fn a_skinned_mesh_keeps_its_tree_until_its_pose_changes() {
         let mut batch = room();
         let pose = |batch: &mut Batch, x: f32| {
-            let wall = wall(batch);
+            let wall = wall_mesh(batch);
             let corners = [0, 1, 2, 3].map(|at| wall.cpu.positions[at].to_array());
             let joint = Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
             wall.pose = Some(Arc::new(SkinnedPose::of_square(corners, joint)));
         };
         pose(&mut batch, 0.0);
-        let trees = Mutex::default();
+        let solids = Mutex::default();
         let tree_after = |mut batch: Batch| {
-            let range = wall(&mut batch).range();
-            run_batch(batch, &trees, &mut |_| true);
-            let trees = trees.lock().expect("trees");
+            let range = wall_mesh(&mut batch).range();
+            run_batch(batch, &solids, &mut |_| true);
+            let trees = &solids.lock().expect("solids").trees;
             assert_eq!(trees.len(), 3);
             trees.get(&range).expect("the wall's")
         };
@@ -747,6 +932,7 @@ mod tests {
         baker: Baker,
         meshes: usize,
         pieces: usize,
+        tiles: u32,
     }
 
     impl Seen {
@@ -767,6 +953,7 @@ mod tests {
             let mut told = self.0.lock().expect("told");
             told.meshes += usize::from(message[0] == MESH);
             told.pieces += usize::from(message[0] == PROBES);
+            told.tiles += if message[0] == TILES { message[3] } else { 0 };
             told.baker.tell(message);
         }
 
@@ -807,6 +994,93 @@ mod tests {
         }
     }
 
+    /// The room with a wall of cells between the lamp and the glowing wall,
+    /// and a post of them that glows.
+    fn room_of_cells() -> (Batch, VoxelVolume) {
+        let cells = VolumeCells::from_fn([40, 12, 18], |[x, y, z]| match [x, y, z] {
+            [_, _, 9] => 1,
+            [30, 0..4, 2] => 2,
+            _ => 0,
+        });
+        let entry = |face| VolumePaletteEntry {
+            faces: [face; 6],
+            turns: 0,
+        };
+        let volume = VoxelVolume {
+            id: "wall".to_owned(),
+            cell_size: 0.5,
+            texture_origin: [0; 3],
+            corner_occlusion: 0.0,
+            materials: vec!["stone".to_owned(), "lamp".to_owned()],
+            palette: vec![entry(0), entry(0), entry(1)],
+            occupied: Some(VolumeBox {
+                min: [0; 3],
+                max: [40, 12, 10],
+            }),
+            cells,
+        };
+        let look = |albedo, emission| Look {
+            albedo: Vec3::splat(albedo),
+            emission: Vec3::splat(emission),
+        };
+        let mut batch = room();
+        Arc::make_mut(&mut batch.sources).push(Some(Source {
+            form: Form::Volume(7, [look(0.5, 0.0), look(0.1, 2.0)].into()),
+            placed: Placed {
+                model: Mat4::from_translation(Vec3::new(-10.0, 0.0, -5.0)),
+                two_sided: false,
+            },
+        }));
+        batch.volumes = vec![(7, Arc::new(volume.clone())), (8, Arc::new(volume.clone()))];
+        (batch, volume)
+    }
+
+    /// A volume's tiles cross once, and after an edit those it touched.
+    #[test]
+    fn a_worker_bakes_the_cells_the_threads_do_and_gets_each_tile_once() {
+        let (stood, mut volume) = room_of_cells();
+        let region = VolumeBox {
+            min: [16, 0, 8],
+            max: [24, 8, 12],
+        };
+        volume.apply(&VolumeEdit {
+            occupied: volume.occupied,
+            patches: vec![VolumePatch {
+                region,
+                cells: vec![0; region.cells()],
+            }],
+            palette: Vec::new(),
+            materials: Vec::new(),
+        });
+        let breached = Batch {
+            volumes: vec![(7, Arc::new(volume))],
+            ..stood.clone()
+        };
+        let baked = [&room(), &stood, &breached].map(|batch| on_threads(batch.clone()));
+        assert_ne!(baked[0].1, baked[1].1);
+        assert_ne!(baked[1].1, baked[2].1);
+
+        let worker = Seen::default();
+        let mut renderer = Away::with(Box::new(worker.clone()));
+        let tiles = || worker.0.lock().expect("told").tiles;
+        // The second batch replaces the first before all of it is sent.
+        renderer.start(stood.clone());
+        // Three tiles along x hold the wall and two of them, past z = 16,
+        // nothing.
+        for (batch, baked, sent) in [
+            (&stood, &baked[1], 3),
+            (&stood, &baked[1], 3),
+            (&breached, &baked[2], 4),
+            (&room(), &baked[0], 4),
+            (&breached, &baked[2], 7),
+        ] {
+            renderer.forget();
+            assert_eq!(away(&mut renderer, batch.clone()), *baked);
+            assert_eq!(tiles(), sent);
+        }
+        assert_eq!(worker.0.lock().expect("told").baker.volumes.len(), 1);
+    }
+
     /// A volume baked whole holds the same light whatever it held before: a
     /// room is as bright walked into as it is started in.
     #[test]
@@ -838,7 +1112,7 @@ mod tests {
                 on_threads(batch.clone())
             );
             assert_eq!(worker.counts(), (sent, 3));
-            let wall = wall(&mut batch);
+            let wall = wall_mesh(&mut batch);
             let cpu = &wall.cpu;
             wall.cpu = Arc::new(CpuGeometry::new(cpu.positions.clone(), cpu.indices.clone()));
         }
