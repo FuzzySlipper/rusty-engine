@@ -6,6 +6,9 @@
 
 #import rusty::types::Surface
 #import rusty::surface::{voxel_uv, mapped_normal}
+#ifdef STOCHASTIC_TILING
+#import rusty::surface::{hex_tiles_across, hex_rotate, hex_blend, hex_tilt, HexTiles, HexSample}
+#endif
 #import rusty::volume::{volume_row, volume_direction, volume_sight, volume_next, volume_beside, volume_normal, PixelRays, VolumeGrid, VolumeHit, NO_AXIS, NO_SLOT}
 
 // The groups are `rusty::volume`'s.
@@ -24,7 +27,7 @@
 #endif
 
 // Rows of `volume_rows` a material takes (`VolumeMaterial`).
-const MATERIAL_ROWS: u32 = 7u;
+const MATERIAL_ROWS: u32 = 8u;
 
 const MATERIAL_UNLIT: u32 = 1u;
 const MATERIAL_KEEPS_DRY: u32 = 2u;
@@ -37,12 +40,18 @@ const MATERIAL_BLENDED: u32 = 16u;
 const MATERIAL_CASTS: u32 = 32u;
 // Its faces show from inside their cells too.
 const MATERIAL_TWO_SIDED: u32 = 64u;
+// Its maps lie in the volume, however its cells turn.
+const MATERIAL_TRIPLANAR: u32 = 128u;
 // How each of its maps is sampled, three bits a map from this one on: it
 // repeats, it is magnified to square texels, and it has no smaller levels.
 const MATERIAL_MAP_BITS: u32 = 8u;
 // Where the flags hold the roughness up to which it reflects the scene
 // (`MaterialUniform.weather` z), in 255ths: 0 for one that does not.
 const MATERIAL_REFLECTS_SHIFT: u32 = 24u;
+// Its maps are read through stochastic tiles (STOCHASTIC_TILING), and light
+// comes through it (FOLIAGE), as its last row says (`material_more`).
+const MATERIAL_TILED: u32 = 0x100000u;
+const MATERIAL_FOLIAGE: u32 = 0x200000u;
 const MAP_REPEATS: u32 = 1u;
 const MAP_NEAREST: u32 = 2u;
 const MAP_ONE_LEVEL: u32 = 4u;
@@ -92,6 +101,11 @@ fn volume_material(index: u32) -> VolumeMaterial {
         volume_row(row + 5u),
         volume_row(row + 6u),
     );
+}
+
+// The light a leaf lets through (rgb) and the contrast of stochastic tiles.
+fn material_more(index: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(volume_row(material_row(index) + 7u));
 }
 
 // The face of a cell that looks along `normal`: +X, -X, +Y, -Y, +Z, -Z.
@@ -215,23 +229,38 @@ fn read_map(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, p
 // How a face reads its maps.
 struct FaceMaps {
     basis: FaceBasis,
+    // The basis is back in the volume's space by this many quarter turns.
+    back: u32,
     uv: vec2<f32>,
     read: MapPlace,
 };
 
-// `normal` is the way the hit's face looks and `turns` its cell's; `dx` and
+// Its base map there, and through what it and the maps of its data were read.
+struct FaceBase {
+    color: vec4<f32>,
+#ifdef STOCHASTIC_TILING
+    is_tiled: bool,
+    tiles: HexTiles,
+    shares: vec3<f32>,
+#endif
+};
+
+// `normal` is the way the hit's face looks and `turned_by` its cell's quarter
+// turns; `dx` and
 // `dy` say how the hit moves over the pixel's right and lower neighbour, in
 // cells; `origin` is the texture-space cell of the volume's first.
 fn face_maps(
     material: VolumeMaterial,
-    turns: u32,
+    turned_by: u32,
     point: vec3<f32>,
     normal: vec3<f32>,
     dx: vec3<f32>,
     dy: vec3<f32>,
     origin: vec3<f32>,
 ) -> FaceMaps {
+    let turns = select(turned_by & 3u, 0u, (material.flags & MATERIAL_TRIPLANAR) != 0u);
     var out: FaceMaps;
+    out.back = (4u - turns) & 3u;
     out.basis = face_basis(turned(normal, turns));
     let place = turned(point + origin, turns);
     out.uv = vec2<f32>(dot(place, out.basis.u), dot(place, out.basis.v));
@@ -241,6 +270,70 @@ fn face_maps(
     out.read.dx = vec2<f32>(dot(across, out.basis.u), dot(across, out.basis.v)) / material.tile.xy;
     out.read.dy = vec2<f32>(dot(down, out.basis.u), dot(down, out.basis.v)) / material.tile.xy;
     return out;
+}
+
+#ifdef STOCHASTIC_TILING
+// Patch `i` of a map read through stochastic tiles.
+fn read_patch(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, tiles: HexTiles, i: u32) -> vec4<f32> {
+    let turn = tiles.turn[i];
+    let repeats = ((material.flags >> (MATERIAL_MAP_BITS + map * 3u)) & MAP_REPEATS) != 0u;
+    return read_map(images, map, material, MapPlace(select(tiles.uv[i], fract(tiles.uv[i]), repeats),
+        hex_rotate(turn, tiles.dx), hex_rotate(turn, tiles.dy)));
+}
+#endif
+
+// `index` is the material's.
+fn face_base(material: VolumeMaterial, index: u32, maps: FaceMaps) -> FaceBase {
+    var out: FaceBase;
+    out.color = vec4<f32>(1.0);
+    let has_map = material.maps.x != NO_SLOT;
+#ifdef STOCHASTIC_TILING
+    out.is_tiled = (material.flags & MATERIAL_TILED) != 0u;
+    if out.is_tiled {
+        out.tiles = hex_tiles_across((maps.uv - material.tile.zw) / material.tile.xy, maps.read.dx, maps.read.dy);
+        var patches = array<vec4<f32>, 3>(vec4<f32>(1.0), vec4<f32>(1.0), vec4<f32>(1.0));
+        if has_map {
+            patches[0] = read_patch(volume_base, 0u, material, out.tiles, 0u);
+            patches[1] = read_patch(volume_base, 0u, material, out.tiles, 1u);
+            patches[2] = read_patch(volume_base, 0u, material, out.tiles, 2u);
+        }
+        let blend = hex_blend(patches, out.tiles.corner, material_more(index).w);
+        out.color = blend.color;
+        out.shares = blend.shares;
+        return out;
+    }
+#endif
+    if has_map {
+        out.color = read_map(volume_base, 0u, material, maps.read);
+    }
+    return out;
+}
+
+// A face's sample of its normal map, in the map's own frame.
+fn face_normal_sample(material: VolumeMaterial, maps: FaceMaps, base: FaceBase) -> vec3<f32> {
+#ifdef STOCHASTIC_TILING
+    if base.is_tiled {
+        let tiles = base.tiles;
+        return (hex_tilt(tiles.turn[0], read_patch(volume_normals, 1u, material, tiles, 0u).xyz) * base.shares.x
+            + hex_tilt(tiles.turn[1], read_patch(volume_normals, 1u, material, tiles, 1u).xyz) * base.shares.y
+            + hex_tilt(tiles.turn[2], read_patch(volume_normals, 1u, material, tiles, 2u).xyz) * base.shares.z)
+            * 0.5 + 0.5;
+    }
+#endif
+    return read_map(volume_normals, 1u, material, maps.read).rgb;
+}
+
+// Of its occlusion map, which only with roughness and metalness in it is read
+// through the tiles.
+fn face_orm(material: VolumeMaterial, maps: FaceMaps, base: FaceBase) -> vec3<f32> {
+#ifdef STOCHASTIC_TILING
+    if base.is_tiled && (material.flags & MATERIAL_ORM) != 0u {
+        return read_patch(volume_orm, 2u, material, base.tiles, 0u).rgb * base.shares.x
+            + read_patch(volume_orm, 2u, material, base.tiles, 1u).rgb * base.shares.y
+            + read_patch(volume_orm, 2u, material, base.tiles, 2u).rgb * base.shares.z;
+    }
+#endif
+    return read_map(volume_orm, 2u, material, maps.read).rgb;
 }
 
 struct VolumeSurface {
@@ -266,9 +359,10 @@ fn volume_surface(
     origin: vec3<f32>,
 ) -> VolumeSurface {
     let palette = volume_row(grid.palette + hit.entry);
-    let material = volume_material(face_material(palette, face_of(normal)));
-    let turns = palette.w & 3u;
-    let maps = face_maps(material, turns, hit.point, normal, dx, dy, origin);
+    let index = face_material(palette, face_of(normal));
+    let material = volume_material(index);
+    let maps = face_maps(material, palette.w, hit.point, normal, dx, dy, origin);
+    let base = face_base(material, index, maps);
     let read = maps.read;
 
     var out: VolumeSurface;
@@ -282,10 +376,7 @@ fn volume_surface(
     surface.uv = maps.uv;
     surface.occlusion = 1.0;
     surface.tint = vec4<f32>(material.color, material.alpha);
-    surface.base = surface.tint;
-    if material.maps.x != NO_SLOT {
-        surface.base *= read_map(volume_base, 0u, material, read);
-    }
+    surface.base = surface.tint * base.color;
     surface.emission = material.emission;
     if material.maps.w != NO_SLOT {
         surface.emission *= read_map(volume_emission, 3u, material, read).rgb;
@@ -293,7 +384,7 @@ fn volume_surface(
     var roughness = material.roughness;
     surface.metalness = material.metalness;
     if material.maps.z != NO_SLOT {
-        let orm = read_map(volume_orm, 2u, material, read);
+        let orm = face_orm(material, maps, base);
         surface.occlusion *= 1.0 + material.occlusion * (orm.r - 1.0);
         if (material.flags & MATERIAL_ORM) != 0u {
             roughness *= orm.g;
@@ -302,12 +393,14 @@ fn volume_surface(
     }
     surface.roughness = clamp(roughness, 0.0525, 1.0);
     if material.maps.y != NO_SLOT {
-        // The basis back in the volume's space: a turn less makes up for the
-        // turns before.
-        let back = (4u - turns) & 3u;
-        surface.normal = mapped_normal(normal, turned(maps.basis.u, back), -turned(maps.basis.v, back),
-            read_map(volume_normals, 1u, material, read).rgb, material.normal_scale);
+        surface.normal = mapped_normal(normal, turned(maps.basis.u, maps.back), -turned(maps.basis.v, maps.back),
+            face_normal_sample(material, maps, base), material.normal_scale);
     }
+#ifdef FOLIAGE
+    if (material.flags & MATERIAL_FOLIAGE) != 0u {
+        surface.transmission = material_more(index).rgb;
+    }
+#endif
     if hit.back {
         surface.normal = -surface.normal;
     }
@@ -333,6 +426,30 @@ const FACE_UNSEEN: u32 = 0u;
 const FACE_BLENDED: u32 = 1u;
 const FACE_STOPS: u32 = 2u;
 
+#ifdef FOLIAGE
+// How the ray is taken through leaves: its pixel's place in a dither, which of
+// the pixel's samples it is and of how many. Of none, they stop it where their
+// alpha is not under the cutoff.
+var<private> foliage_ray: vec3<f32>;
+
+// Whether a leaf with `alpha` where the ray meets it stops it: as `rusty::view`
+// `foliage_share` has it cover its pixel, where `texels` of its map fall in
+// one, by as many of the pixel's rays, which ones by its cell.
+fn leaf_stops(alpha: f32, cutoff: f32, texels: f32, cell: vec3<i32>) -> bool {
+    let share = mix(select(0.0, 1.0, alpha >= cutoff), alpha, clamp(log2(max(texels, 1.0)), 0.0, 1.0));
+    let samples = u32(foliage_ray.z);
+    let hash = (bitcast<u32>(cell.x) * 73856093u) ^ (bitcast<u32>(cell.y) * 19349663u) ^ (bitcast<u32>(cell.z) * 83492791u);
+    let place = fract(foliage_ray.x + f32((hash >> 13u) & 15u) / 16.0);
+    let rank = (u32(foliage_ray.y) + (hash >> 7u)) % samples;
+    return share * foliage_ray.z + place >= f32(rank) + 1.0;
+}
+
+fn is_leaf(grid: VolumeGrid, hit: VolumeHit) -> bool {
+    let index = face_material(volume_row(grid.palette + hit.entry), face_of(volume_normal(hit)));
+    return (volume_row(material_row(index)).w & MATERIAL_FOLIAGE) != 0u;
+}
+#endif
+
 // What `hit` is to a ray that stops at what `sees` says.
 fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32>, sees: u32) -> u32 {
     let palette = volume_row(grid.palette + hit.entry);
@@ -340,6 +457,7 @@ fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32
     let index = face_material(palette, face_of(normal));
     let flags = volume_row(material_row(index)).w;
     let one_sided = (flags & MATERIAL_TWO_SIDED) == 0u;
+    let casts = sees == SEES_CASTERS || sees == SEES_TOWARD;
     if hit.back && (sees == SEES_TOWARD || (sees == SEES_SHOWN && one_sided)) {
         return FACE_UNSEEN;
     }
@@ -350,17 +468,31 @@ fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32
         let material = volume_material(index);
         var alpha = material.alpha;
         if material.maps.x != NO_SLOT {
-            let dx = volume_beside(hit, rays.right, rays.eye) - hit.point;
-            let dy = volume_beside(hit, rays.below, rays.eye) - hit.point;
-            let maps = face_maps(material, palette.w & 3u, hit.point, normal, dx, dy, origin);
-            alpha *= read_map(volume_base, 0u, material, maps.read).a;
+            var dx = volume_beside(hit, rays.right, rays.eye) - hit.point;
+            var dy = volume_beside(hit, rays.below, rays.eye) - hit.point;
+            if casts && (flags & MATERIAL_TILED) == 0u {
+                // At the map's largest level, as a mesh's caster reads it.
+                dx = vec3<f32>(0.0);
+                dy = vec3<f32>(0.0);
+            }
+            let maps = face_maps(material, palette.w, hit.point, normal, dx, dy, origin);
+            alpha *= face_base(material, index, maps).color.a;
+#ifdef FOLIAGE
+            if (flags & MATERIAL_FOLIAGE) != 0u && foliage_ray.z > 0.0 {
+                let across = max(abs(maps.read.dx) + abs(maps.read.dy), vec2<f32>(0.0));
+                let texels = across * vec2<f32>(vec2<u32>(material.sizes.x & 0xffffu, material.sizes.x >> 16u));
+                if !leaf_stops(alpha, material.cutoff, max(texels.x, texels.y), hit.cell) {
+                    return FACE_UNSEEN;
+                }
+                alpha = material.cutoff;
+            }
+#endif
         }
         if alpha < material.cutoff {
             return FACE_UNSEEN;
         }
     }
-    let casters = sees == SEES_CASTERS || sees == SEES_TOWARD;
-    if (flags & MATERIAL_BLENDED) == 0u || (casters && (flags & MATERIAL_CASTS) != 0u) {
+    if (flags & MATERIAL_BLENDED) == 0u || (casts && (flags & MATERIAL_CASTS) != 0u) {
         return FACE_STOPS;
     }
     return FACE_BLENDED;

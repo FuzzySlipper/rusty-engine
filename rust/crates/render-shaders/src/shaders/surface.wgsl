@@ -176,6 +176,12 @@ fn hex_rotate(turn: vec2<f32>, v: vec2<f32>) -> vec2<f32> {
 }
 
 fn hex_tiles(uv: vec2<f32>) -> HexTiles {
+    return hex_tiles_across(uv, dpdx(uv), dpdy(uv));
+}
+
+// The same where `uv` moves by `dx` and `dy` to the pixel's right and lower
+// neighbour.
+fn hex_tiles_across(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> HexTiles {
     let grid = uv * HEX_GRID_SCALE;
     let skewed = vec2<f32>(grid.x - 0.57735027 * grid.y, 1.15470054 * grid.y);
     let cell = vec2<i32>(floor(skewed));
@@ -189,8 +195,8 @@ fn hex_tiles(uv: vec2<f32>) -> HexTiles {
     tiles.corner = vec3<f32>(-remaining * flip, upper - local.y * flip, upper - local.x * flip);
     let vertices = array<vec2<i32>, 3>(cell + vec2<i32>(up, up), cell + vec2<i32>(up, 1 - up),
         cell + vec2<i32>(1 - up, up));
-    tiles.dx = dpdx(uv);
-    tiles.dy = dpdy(uv);
+    tiles.dx = dx;
+    tiles.dy = dy;
     for (var i = 0u; i < 3u; i++) {
         let vertex = vec2<f32>(vertices[i]);
         let center = vec2<f32>(vertex.x + 0.5 * vertex.y, vertex.y / 1.15470054) / HEX_GRID_SCALE;
@@ -218,13 +224,16 @@ struct HexSample {
 }
 
 fn hex_texture(map: texture_2d<f32>, map_sampler: sampler, tiles: HexTiles, contrast: f32) -> HexSample {
-    let patches = array<vec4<f32>, 3>(hex_patch(map, map_sampler, tiles, 0u),
-        hex_patch(map, map_sampler, tiles, 1u), hex_patch(map, map_sampler, tiles, 2u));
+    return hex_blend(array<vec4<f32>, 3>(hex_patch(map, map_sampler, tiles, 0u),
+        hex_patch(map, map_sampler, tiles, 1u), hex_patch(map, map_sampler, tiles, 2u)), tiles.corner, contrast);
+}
+
+fn hex_blend(patches: array<vec4<f32>, 3>, corner: vec3<f32>, contrast: f32) -> HexSample {
     let luma = vec3<f32>(0.299, 0.587, 0.114);
     let brightness = vec3<f32>(dot(patches[0].rgb, luma), dot(patches[1].rgb, luma),
         dot(patches[2].rgb, luma));
     let raised = mix(vec3<f32>(1.0), brightness, HEX_LUMINANCE_FALLOFF)
-        * pow(tiles.corner, vec3<f32>(contrast));
+        * pow(corner, vec3<f32>(contrast));
     var sample: HexSample;
     sample.shares = raised / max(raised.x + raised.y + raised.z, 1e-6);
     sample.color = patches[0] * sample.shares.x + patches[1] * sample.shares.y
@@ -240,6 +249,12 @@ fn hex_data(map: texture_2d<f32>, map_sampler: sampler, tiles: HexTiles, shares:
         + hex_patch(map, map_sampler, tiles, 2u).rgb * shares.z;
 }
 
+// A patch's normal map sample turned back into the uv's frame.
+fn hex_tilt(turn: vec2<f32>, sample: vec3<f32>) -> vec3<f32> {
+    let mapped = sample * 2.0 - 1.0;
+    return vec3<f32>(hex_rotate(turn, mapped.xy), mapped.z);
+}
+
 // A tangent-space normal map read through the same patches and shares as a
 // colour, as a map sample (0 to 1): each patch's tilt turned back from its
 // rotation into the uv's frame (y up the image mirrors v, so the turn is the
@@ -247,8 +262,7 @@ fn hex_data(map: texture_2d<f32>, map_sampler: sampler, tiles: HexTiles, shares:
 fn hex_normal(map: texture_2d<f32>, map_sampler: sampler, tiles: HexTiles, shares: vec3<f32>) -> vec3<f32> {
     var blended = vec3<f32>(0.0);
     for (var i = 0u; i < 3u; i++) {
-        let mapped = hex_patch(map, map_sampler, tiles, i).xyz * 2.0 - 1.0;
-        blended += vec3<f32>(hex_rotate(tiles.turn[i], mapped.xy), mapped.z) * shares[i];
+        blended += hex_tilt(tiles.turn[i], hex_patch(map, map_sampler, tiles, i).xyz) * shares[i];
     }
     return blended * 0.5 + 0.5;
 }

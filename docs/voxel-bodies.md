@@ -246,6 +246,13 @@ In the fixture's corridor at 1920×1080 on an RX 9070 XT, the world pass takes 1
 as volumes, and 2.3 ms with panes along both walls and grates in the ceiling. Meshes
 take 0.6 ms for the same windows. A pane that covers little of the view adds little.
 
+### Leaves and laid maps
+
+`Foliage`, `Triplanar` and `StochasticTiling` look the same in a mesh and a volume. A
+triplanar map lies in the body, whichever way its cells turn. Leaves let light through
+and keep their cover where a leaf is smaller than a pixel, though not in the same
+pixels. A material with terrain layers shows its first in both: cells have no weights.
+
 ### Polished cells
 
 A cell of a material with a [`ScreenReflection`](materials-and-shaders.md#screen-reflections)
@@ -274,9 +281,8 @@ The product shows a structure once and the Engine does the rest:
   place where it lay, unless many do at once. A shot at the floor or a wall wakes all
   that rests on it and changes nothing.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
-  cell of a material that is more than a standard surface (water, foliage, wind, a
-  product shader, terrain layers, triplanar or stochastic tiling). One that comes
-  to have such a cell as it moves, scorched say, is meshes in that frame.
+  cell of a material that is water, sways in the wind or has a product shader. One
+  that comes to have such a cell as it moves, scorched say, is meshes in that frame.
 
 The other changes are spread over updates, about half a millisecond of work in each,
 so a roomful of debris that falls asleep together is not meshed in one. A body stays

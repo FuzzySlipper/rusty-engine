@@ -46,8 +46,15 @@
 #endif
 #ifdef MASK
 #import rusty::volume_material::{volume_see, face_seen, SEES_SHOWN, FACE_STOPS, FACE_BLENDED}
+#ifdef FOLIAGE
+#import rusty::view::turned_dither
+#import rusty::volume_material::{foliage_ray, is_leaf}
+#endif
 #endif
 #import rusty::lighting::{weathered, standard_radiance}
+#ifdef FOLIAGE
+#import rusty::lighting::transmission
+#endif
 #ifdef GUIDES
 #import rusty::lighting::environment_brdf
 #endif
@@ -146,6 +153,16 @@ fn previous_of(in: VsOut, place: vec4<f32>) -> vec4<f32> {
 }
 #endif
 
+// The rays that follow are sample `index` of a pixel's `samples`, or its own:
+// which of them its leaves stop.
+fn follow_ray(in: VsOut, index: u32, samples: u32) {
+#ifdef MASK
+#ifdef FOLIAGE
+    foliage_ray = vec3<f32>(turned_dither(in.clip.xy), f32(index), f32(samples));
+#endif
+#endif
+}
+
 // The surface of a face a fragment's ray met.
 struct Shown {
     unlit: bool,
@@ -195,6 +212,9 @@ fn shaded(shown: Shown) -> vec3<f32> {
     let surface = shown.surface;
     var light = surface.base.rgb;
     if !shown.unlit {
+#ifdef FOLIAGE
+        transmission = surface.transmission;
+#endif
         // A cube's faces are flat, so nothing widens the roughness
         // (`rusty::lighting::filtered_roughness`).
         light = standard_radiance(surface.base.rgb, surface.normal, surface.world_position,
@@ -287,6 +307,7 @@ struct Drawn {
 };
 
 fn drawn_surface(in: VsOut) -> Drawn {
+    follow_ray(in, 0u, 1u);
     let rays = PixelRays(in.point, in.point + dpdx(in.point), in.point + dpdy(in.point), in.eye);
     let grid = volume_grid(parts[in.part].palette);
     let hit = first_face(in, grid, rays, -NEVER);
@@ -315,6 +336,7 @@ struct FaceOut {
 @early_depth_test(less_equal)
 #endif
 fn fs_faces(in: VsOut) -> FaceOut {
+    follow_ray(in, 0u, 1u);
     let rays = PixelRays(in.point, in.point + dpdx(in.point), in.point + dpdy(in.point), in.eye);
     var hit = first_face(in, volume_grid(parts[in.part].palette), rays, -NEVER);
     var depth = depth_of(in, vec4<f32>(hit.point, 1.0));
@@ -392,8 +414,15 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
     var words = vec4<u32>(own.x);
     var cells = vec4<u32>(own.y);
     out.covers = (1u << samples) - 1u;
-    if !(is_one_surface(own, right) && is_one_surface(own, left) && is_one_surface(own, below)
-        && is_one_surface(own, above)) {
+    var whole = is_one_surface(own, right) && is_one_surface(own, left) && is_one_surface(own, below)
+        && is_one_surface(own, above);
+#ifdef MASK
+#ifdef FOLIAGE
+    // A leaf may stop some of the samples alone.
+    whole = whole && !(samples > 1u && is_own && is_leaf(grid, kept_hit(grid, own, in.point, volume_direction(in.point, in.eye))));
+#endif
+#endif
+    if !whole {
         out.covers = 0u;
         // What a sample sees is hardly in front of all that is seen beside
         // it: its ray starts there.
@@ -403,6 +432,7 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
         start = min(start, kept_start(in, box, above, vec2<f32>(0.0, -1.0)));
         start -= CELLS_BEFORE / length(volume_direction(in.point, in.eye));
         for (var index = 0u; index < samples; index++) {
+            follow_ray(in, index, samples);
             let hit = first_face(in, grid, rays_across(box, sample_place(index, samples), in.eye), start);
             if hit.found && depth_of(in, vec4<f32>(hit.point, 1.0)) >= DEPTH_FAR {
                 let face = kept_face(in.part, hit, draws_apart(in, hit));
@@ -613,6 +643,7 @@ fn fs_world(in: VsOut) -> BlendedOut {
     var nearest = vec4<f32>(0.0);
     for (var index = 0u; index < samples; index++) {
         let at = select(sample_place(index, samples), vec2<f32>(0.0), samples == 1u);
+        follow_ray(in, index, samples);
         let faces = blended_faces(in, rays_across(box, at, in.eye), behind);
         nearest = select(nearest, faces.nearest, covers == 0.0);
         light += faces.light;
@@ -642,6 +673,7 @@ fn fs_world(in: VsOut) -> BlendedOut {
 @early_depth_test(less_equal)
 #endif
 fn fs_reference_blended(in: VsOut) -> ReferenceOut {
+    follow_ray(in, 0u, 1u);
     let right = in.point + dpdx(in.point);
     let below = in.point + dpdy(in.point);
     let row = parts[in.part];

@@ -8,6 +8,10 @@
 #import rusty::volume::{NEVER, CELLS_BEFORE, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside, volume_normal, entry_at, box_across, rays_across, sample_place, PixelRays, VolumeHit}
 #ifdef MASK
 #import rusty::volume_material::{volume_see, is_whole, SEES_SHOWN, SEES_CASTERS, SEES_TOWARD}
+#ifdef FOLIAGE
+#import rusty::view::turned_dither
+#import rusty::volume_material::foliage_ray
+#endif
 #endif
 
 struct Layer {
@@ -123,6 +127,11 @@ fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
 @early_depth_test(less_equal)
 #endif
 fn fs_depth(in: VsOut) -> @builtin(frag_depth) f32 {
+#ifdef MASK
+#ifdef FOLIAGE
+    foliage_ray = vec3<f32>(turned_dither(in.clip.xy), 0.0, 1.0);
+#endif
+#endif
     let met = met(in, true, false);
     if !met.found {
         discard;

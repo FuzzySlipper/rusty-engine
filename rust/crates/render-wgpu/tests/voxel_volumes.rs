@@ -486,6 +486,229 @@ fn a_map_looks_as_it_does_on_a_mesh_whatever_else_volumes_are_made_of() {
     }
 }
 
+/// The marked material with a bumpy, partly polished surface, read by its
+/// planes, through stochastic tiles, or both; or the first of layers.
+fn read_as(harness: &mut Harness, how: &str) {
+    const SIZE: u32 = 32;
+    let mut data = |id: &str, texel: fn(u32, u32) -> [u8; 4]| {
+        let texels: Vec<u8> = (0..SIZE * SIZE)
+            .flat_map(|at| texel(at % SIZE, at / SIZE))
+            .collect();
+        let mut texture = harness.resources.filtered_texture(
+            id,
+            [SIZE, SIZE],
+            &texels,
+            TextureFilter::Linear,
+            TextureWrap::Repeat,
+        );
+        texture.payload.as_mut().expect("a payload").color_space = TextureColorSpace::Linear;
+        texture
+    };
+    let bumps = data("texture/bumps", |x, y| match (x / 8 % 2, y / 8 % 2) {
+        (0, 0) => [190, 128, 230, 255],
+        (1, 1) => [128, 70, 230, 255],
+        _ => [128, 128, 255, 255],
+    });
+    let polish = data("texture/polish", |x, y| match (x < 16, y < 16) {
+        (true, true) => [120, 90, 0, 255],
+        (false, false) => [255, 160, 200, 255],
+        _ => [255, 255, 0, 255],
+    });
+    let texture = marked_texture(harness);
+    let mut read = marked(&texture);
+    read.normal_map = Some(MaterialNormalMapDescriptor {
+        texture: bumps.id.clone(),
+        scale: 1.0,
+    });
+    read.occlusion_map = Some(MaterialOcclusionMapDescriptor {
+        roughness_metalness: true,
+        ..MaterialOcclusionMapDescriptor::occlusion(polish.id.clone())
+    });
+    if how.contains("planes") {
+        read.triplanar = Some(MaterialTriplanarDescriptor { sharpness: 4.0 });
+    }
+    if how.contains("tiles") {
+        read.voxel_surface = None;
+        read.texture_transform = Some(MaterialTextureTransformDescriptor {
+            scale: [0.21, 0.17],
+            offset: [0.1, 0.3],
+        });
+        read.stochastic_tiling = Some(MaterialStochasticTilingDescriptor { contrast: 4.0 });
+    }
+    if how.contains("layers") {
+        let mut other = marked(&texture).voxel_surface.expect("a voxel surface");
+        let VoxelSurfaceMappingDescriptor::Repeat {
+            tile_scale_cells, ..
+        } = &mut other.mapping
+        else {
+            unreachable!("it repeats")
+        };
+        *tile_scale_cells = [1.0, 1.0];
+        read.terrain_layers = Some(MaterialTerrainLayersDescriptor {
+            layers: vec![MaterialTerrainLayerDescriptor {
+                voxel_surface: other,
+                normal_map: None,
+            }],
+            contrast: 2.0,
+        });
+    }
+    harness.apply(vec![
+        RenderDiff::DefineTexture { texture: bumps },
+        RenderDiff::DefineTexture { texture: polish },
+        RenderDiff::DefineMaterial { material: read },
+    ]);
+}
+
+/// Maps read by planes or through stochastic tiles lie on cells that turn
+/// every way as they do on the cells' mesh, and of a layered material both
+/// show the first layer, there being no weights.
+#[test]
+fn maps_read_by_planes_tiles_or_layers_look_as_they_do_on_a_mesh() {
+    // As in `emission_and_occlusion_maps_follow_the_base_textures_tile`, over
+    // three blended patches and three maps.
+    const BLENDS: f64 = 0.02;
+    let body = corridor().body().with_pose(tilted());
+    let views = views();
+    let mut drawn: Vec<Vec<Vec<u8>>> = Vec::new();
+    for how in ["cells", "layers", "planes", "tiles", "planes-tiles"] {
+        let stage = || {
+            let mut harness = staged(false);
+            read_as(&mut harness, how);
+            harness
+        };
+        let meshes = cubes_on(stage(), &body, &views);
+        let mut shown = Shown::on(stage(), body.clone());
+        let mut volumes = Vec::new();
+        for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
+            let (_, volume) = shown.harness.render(view);
+            keep(&format!("read-{how}-volume-{index}"), &volume);
+            keep(&format!("read-{how}-cubes-{index}"), mesh);
+            let differing = differing_fraction(mesh, &volume);
+            println!("{how} {index}: {differing}");
+            assert!(
+                differing < BLENDS,
+                "{how}, view {index} differs in {differing}"
+            );
+            volumes.push(volume);
+        }
+        // Each way is its own, but for the layers without weights.
+        for (other, before) in drawn.iter().enumerate() {
+            let apart = (before.iter().zip(&volumes))
+                .map(|(a, b)| differing_fraction(a, b))
+                .fold(0.0, f64::max);
+            assert_eq!(apart > 0.01, (how, other) != ("layers", 0), "{how} {other}");
+        }
+        drawn.push(volumes);
+    }
+}
+
+/// Leaves with holes between them, which let `foliage` of the light through.
+fn leafy(harness: &mut Harness, foliage: Option<[f32; 3]>) {
+    const SIZE: u32 = 32;
+    // A leaf in each quarter, over two thirds of it.
+    let leaves: Vec<u8> = (0..SIZE * SIZE)
+        .flat_map(|texel| {
+            let [x, y] = [texel % SIZE, texel / SIZE].map(|at| (at % 16) as f32 - 7.5);
+            let shade = 90 + (x + y) as i32 * 4;
+            [60, shade as u8, 40, if x.hypot(y) < 7.3 { 255 } else { 0 }]
+        })
+        .collect();
+    let texture = harness.resources.filtered_texture(
+        "texture/leaves",
+        [SIZE, SIZE],
+        &leaves,
+        TextureFilter::Linear,
+        TextureWrap::Repeat,
+    );
+    let mut leaf = material(
+        &format!("voxel-material/{MESHWORK}"),
+        [1.0; 4],
+        Some(texture.id.as_str()),
+    );
+    leaf.double_sided = true;
+    leaf.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 };
+    leaf.foliage = foliage.map(|transmission| MaterialFoliageDescriptor { transmission });
+    harness.apply(vec![
+        RenderDiff::DefineTexture { texture },
+        RenderDiff::DefineMaterial { material: leaf },
+    ]);
+}
+
+/// A crown of leaf cells lets the sun through and keeps its leaves far off as
+/// its mesh does: the same light and the same cover over any patch of the
+/// picture, though which pixels a leaf takes is another dither's.
+#[test]
+fn leaf_cells_glow_and_keep_their_cover_as_they_do_on_a_mesh() {
+    /// The side of a patch, in pixels, and how far apart two patches' means
+    /// may be.
+    const PATCH: usize = 80;
+    const APART: f64 = 4.0;
+    let crown = Cells::new([15, 15, 15], |at| {
+        let far: f32 = at.iter().map(|&at| (at as f32 - 7.0).powi(2)).sum();
+        (far < 52.0).then_some((MESHWORK, 0))
+    });
+    let body = crown.body();
+    // Before it, and from where a leaf is a third of a pixel, against the sun
+    // and with it.
+    let views = [
+        camera([1.0, 1.0, 5.0], 0.0, 0.0),
+        camera([1.0, 1.0, 14.0], 0.0, 0.0),
+        camera([1.0, 1.0, -3.0], 180.0, 0.0),
+        camera([1.0, 1.0, -12.0], 180.0, 0.0),
+    ];
+    let patches = |picture: &[u8]| -> Vec<f64> {
+        let (across, down) = (WIDTH as usize / PATCH, HEIGHT as usize / PATCH);
+        let mut means = vec![0.0; across * down * 3];
+        for (at, pixel) in picture.as_chunks::<4>().0.iter().enumerate() {
+            let [x, y] = [at % WIDTH as usize / PATCH, at / WIDTH as usize / PATCH];
+            if x < across && y < down {
+                for channel in 0..3 {
+                    means[(y * across + x) * 3 + channel] +=
+                        f64::from(pixel[channel]) / (PATCH * PATCH) as f64;
+                }
+            }
+        }
+        means
+    };
+    let mut lit = Vec::new();
+    let mut worst = 0.0f64;
+    for (what, foliage, samples) in [
+        ("plain", None, 1),
+        ("dark", Some([0.0; 3]), 1),
+        ("glowing", Some([0.3, 0.6, 0.1]), 1),
+        ("glowing", Some([0.3, 0.6, 0.1]), 4),
+    ] {
+        let stage = || {
+            let mut harness = staged(true);
+            harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+            glazed(&mut harness, true);
+            leafy(&mut harness, foliage);
+            harness
+        };
+        let meshes = cubes_on(stage(), &body, &views);
+        let mut shown = Shown::on(stage(), body.clone());
+        for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
+            let (_, volume) = shown.harness.render(view);
+            keep(&format!("leaves-{what}-{samples}-{index}"), &volume);
+            keep(&format!("leaves-cubes-{what}-{samples}-{index}"), mesh);
+            let (volume, mesh) = (patches(&volume), patches(mesh));
+            let apart = (volume.iter().zip(&mesh))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            println!("{what} {samples} {index}: {apart}");
+            worst = apart.max(worst);
+            lit.push([volume, mesh].map(|means| means.iter().sum::<f64>()));
+        }
+    }
+    assert!(worst < APART, "{worst} apart");
+    // From its shaded side the sun comes through it, as much as through the
+    // mesh.
+    let [dark, glowing] = [&lit[4 + 2], &lit[8 + 2]];
+    let [volume, mesh] = [0, 1].map(|drawn| glowing[drawn] - dark[drawn]);
+    println!("through: {volume} {mesh}");
+    assert!(mesh > 5.0 && (volume - mesh).abs() < 0.2 * mesh);
+}
+
 /// The marked material glowing in one corner of its two-by-three-cell tile and
 /// shaded in another, under ambient light alone.
 fn cornered(harness: &mut Harness) {

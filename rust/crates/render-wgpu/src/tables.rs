@@ -556,6 +556,14 @@ pub(crate) enum MaterialRef {
     Volume(VolumeDraw),
 }
 
+/// What a volume may compile in for the materials of its cells
+/// (`VolumeMaterials::features`).
+const MATERIAL_FEATURES: [Features; 3] = [
+    Features::SCREEN_REFLECTION,
+    Features::STOCHASTIC_TILING,
+    Features::FOLIAGE,
+];
+
 /// What of a voxel volume a part draws (`volumes.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VolumeDraw {
@@ -563,11 +571,11 @@ pub(crate) enum VolumeDraw {
     Opaque {
         /// Past the holes and the blended faces of others.
         through: bool,
-        /// Some of it reflects the scene.
-        reflects: bool,
+        /// What its materials have it compile in.
+        features: Features,
     },
     /// Its blended faces.
-    Blended,
+    Blended { features: Features },
 }
 
 impl VolumeDraw {
@@ -575,34 +583,50 @@ impl VolumeDraw {
     pub fn of(sees: Sees) -> impl Iterator<Item = Self> {
         let opaque = Self::Opaque {
             through: sees.through || sees.blended,
-            reflects: sees.reflects,
+            features: sees.features,
         };
-        std::iter::once(opaque).chain(sees.blended.then_some(Self::Blended))
+        // Its blended faces reflect nothing.
+        let features = sees.features.without(Features::SCREEN_REFLECTION);
+        let blended = Self::Blended { features };
+        std::iter::once(opaque).chain(sees.blended.then_some(blended))
     }
 
     /// The opaque draws of the bodies that may be made of some of its cells.
     pub fn of_pieces(sees: Sees) -> impl Iterator<Item = Self> {
-        let some = |is: bool| [false, true].into_iter().take(1 + usize::from(is));
-        some(sees.reflects).flat_map(move |reflects| {
-            some(sees.through || sees.blended)
-                .map(move |through| Self::Opaque { through, reflects })
+        let subsets = (0..1 << MATERIAL_FEATURES.len()).filter_map(move |some: usize| {
+            (MATERIAL_FEATURES.iter().enumerate())
+                .filter(|(index, _)| some >> index & 1 != 0)
+                .try_fold(Features::default(), |features, (_, &feature)| {
+                    let is = sees.features.contains(feature);
+                    is.then_some(features | feature)
+                })
+        });
+        let through = usize::from(sees.through || sees.blended);
+        subsets.flat_map(move |features| {
+            ([false, true].into_iter().take(1 + through))
+                .map(move |through| Self::Opaque { through, features })
         })
     }
 
     pub fn features(self) -> Features {
         match self {
-            Self::Opaque { through, reflects } => Features::VOLUME
-                .with(Features::MASK, through)
-                .with(Features::SCREEN_REFLECTION, reflects),
-            Self::Blended => Features::VOLUME | Features::MASK | Features::BLENDED_CELLS,
+            Self::Opaque { through, features } => {
+                (Features::VOLUME | features).with(Features::MASK, through)
+            }
+            Self::Blended { features } => {
+                Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | features
+            }
         }
     }
 
     fn order(self) -> usize {
-        match self {
-            Self::Opaque { through, reflects } => usize::from(through) | usize::from(reflects) << 1,
-            Self::Blended => 4,
-        }
+        let (kind, features) = match self {
+            Self::Opaque { through, features } => (usize::from(through), features),
+            Self::Blended { features } => (2, features),
+        };
+        (MATERIAL_FEATURES.iter()).fold(kind, |order, &feature| {
+            order << 1 | usize::from(features.contains(feature))
+        })
     }
 }
 

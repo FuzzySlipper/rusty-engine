@@ -352,7 +352,13 @@ impl Features {
                     | Self::BILLBOARD.bits
                     | Self::PLANE_UVS.bits
                     | Self::VOLUME.bits
-                    | Self::TERRAIN_PAGE.bits),
+                    | Self::TERRAIN_PAGE.bits
+                    // Its pre-pass passes through the leaves its light does.
+                    | if self.contains(Self::VOLUME) {
+                        Self::FOLIAGE.bits
+                    } else {
+                        0
+                    }),
             product: if self.product & (PRODUCT_CASTS | PRODUCT_DISPLACES) != 0 {
                 self.product
             } else {
@@ -414,7 +420,7 @@ impl Features {
                     Self::VOLUME | Self::MASK | Self::SCREEN_REFLECTION,
                     Self::VOLUME | Self::MASK | Self::BLENDED_CELLS,
                 ]
-                .contains(&self),
+                .contains(&self.without(Self::STOCHASTIC_TILING | Self::FOLIAGE)),
             excluded(Self::UNLIT, unlit_never),
             excluded(Self::OCCLUSION_MAP, Self::ORM_MAP),
             excluded(Self::FLAT_SHADING, Self::NORMAL_MAP),
@@ -1283,9 +1289,18 @@ mod tests {
         }
         // A voxel volume, whose materials are data, on a device that tests
         // its depth early or does not.
-        for early in [false, true] {
+        let looks = [
+            Features::default(),
+            Features::STOCHASTIC_TILING,
+            Features::FOLIAGE,
+            Features::STOCHASTIC_TILING | Features::FOLIAGE,
+        ];
+        for (early, look) in [false, true]
+            .into_iter()
+            .flat_map(|early| looks.map(|look| (early, look)))
+        {
             for volume in [Features::VOLUME, Features::VOLUME | Features::MASK] {
-                let features = volume.with(Features::EARLY_DEPTH, early);
+                let features = (volume | look).with(Features::EARLY_DEPTH, early);
                 cases.push(FeatureCase::Material(features));
                 for reflecting in [
                     Features::default(),
@@ -1299,7 +1314,7 @@ mod tests {
                     cases.push(FeatureCase::Caster(features));
                 }
             }
-            let blended = Features::VOLUME | Features::MASK | Features::BLENDED_CELLS;
+            let blended = Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | look;
             let features = blended.with(Features::EARLY_DEPTH, early);
             cases.push(FeatureCase::Material(features));
             cases.push(FeatureCase::Material(features | Features::VOLUME_FACES));
@@ -1459,6 +1474,11 @@ mod tests {
             Features::VOLUME | Features::VOLUME_FACES | Features::REFLECTS_APART,
             Features::VOLUME | Features::VOLUME_FACES | Features::SCREEN_REFLECTION,
             Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | Features::VOLUME_FACES,
+            Features::VOLUME
+                | Features::MASK
+                | Features::STOCHASTIC_TILING
+                | Features::FOLIAGE
+                | Features::VOLUME_FACES,
             Features::WATER
                 | Features::WATER_SCENE
                 | Features::WATER_BED

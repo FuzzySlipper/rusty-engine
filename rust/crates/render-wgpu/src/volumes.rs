@@ -32,6 +32,7 @@ use render_model::{
     VOLUME_BRICK_CELLS, VOLUME_TILE_CELLS,
 };
 
+use crate::shaders::Features;
 use crate::tables::{Aabb, CellLook, Tables, VolumeSurface};
 use crate::volume_materials::VolumeMaterials;
 use crate::Gpu;
@@ -490,8 +491,8 @@ pub(crate) struct Sees {
     pub through: bool,
     /// Some of them have blended faces.
     pub blended: bool,
-    /// Some of them have opaque faces that reflect the scene.
-    pub reflects: bool,
+    /// What their materials have it compile in.
+    pub features: Features,
 }
 
 impl Stored {
@@ -502,10 +503,10 @@ impl Stored {
             .collect();
         let mut anew = looks != self.looks;
         self.looks = looks;
-        let reflects: Vec<bool> = (self.materials.iter())
-            .map(|&place| materials.reflects(place, tables))
+        let features: Vec<Features> = (self.materials.iter())
+            .map(|&place| materials.features(place, tables))
             .collect();
-        let sees = self.seen_through(&reflects);
+        let sees = self.seen_through(&features);
         anew |= sees != self.sees;
         self.sees = sees;
         // A blended face gives no light to aim at, as a blended part does not.
@@ -528,8 +529,8 @@ impl Stored {
         anew
     }
 
-    /// `reflects`: which of its materials do.
-    fn seen_through(&self, reflects: &[bool]) -> Sees {
+    /// `features`: what each of its materials has it compile in.
+    fn seen_through(&self, features: &[Features]) -> Sees {
         let mut sees = Sees::default();
         for look in self.volume.palette.iter().skip(1) {
             sees.through |= look.see_through.is_some();
@@ -537,7 +538,8 @@ impl Stored {
                 let look = self.cell_look(material);
                 sees.through |= look.masked || look.blended;
                 sees.blended |= look.blended;
-                sees.reflects |= reflects.get(usize::from(material)) == Some(&true);
+                let has = features.get(usize::from(material)).copied();
+                sees.features = sees.features | has.unwrap_or_default();
             }
         }
         sees

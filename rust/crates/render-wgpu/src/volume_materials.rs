@@ -22,12 +22,13 @@ use glam::Vec3;
 use crate::apply::{blends, instance_colors, slot_color, MaterialParams};
 use crate::layers::{array_view, Images, LayerArrays, LayerBuilder, Place};
 use crate::probes::MaterialMean;
+use crate::shaders::Features;
 use crate::tables::{CellLook, GpuTexture, Look as Mean, MaterialRow, Tables};
 use crate::volumes::{Row, Rows, NO_SLOT};
 use crate::Gpu;
 
 /// `rusty::volume_material` `MATERIAL_ROWS`.
-const MATERIAL_ROWS: u32 = 7;
+const MATERIAL_ROWS: u32 = 8;
 const MATERIAL_UNLIT: u32 = 1;
 const MATERIAL_KEEPS_DRY: u32 = 2;
 const MATERIAL_ORM: u32 = 4;
@@ -35,10 +36,13 @@ const MATERIAL_MASKED: u32 = 8;
 const MATERIAL_BLENDED: u32 = 16;
 const MATERIAL_CASTS: u32 = 32;
 const MATERIAL_TWO_SIDED: u32 = 64;
+const MATERIAL_TRIPLANAR: u32 = 128;
 const MATERIAL_MAP_BITS: u32 = 8;
 /// Where the flags hold the roughness up to which it reflects the scene, in
 /// 255ths.
 const MATERIAL_REFLECTS_SHIFT: u32 = 24;
+const MATERIAL_TILED: u32 = 1 << 20;
+const MATERIAL_FOLIAGE: u32 = 1 << 21;
 const MAP_REPEATS: u32 = 1;
 const MAP_NEAREST: u32 = 2;
 const MAP_ONE_LEVEL: u32 = 4;
@@ -189,11 +193,18 @@ impl VolumeMaterials {
         }
     }
 
-    /// Whether the material at `place` reflects the scene where it is smooth
-    /// enough, which the bake does not read.
-    pub fn reflects(&self, place: u32, tables: &Tables) -> bool {
-        (self.named[place as usize].as_ref())
-            .is_some_and(|named| Look::of(named, tables).flags >> MATERIAL_REFLECTS_SHIFT != 0)
+    /// What a volume compiles in for the material at `place`, which the bake
+    /// does not read.
+    pub fn features(&self, place: u32, tables: &Tables) -> Features {
+        let flags =
+            (self.named[place as usize].as_ref()).map_or(0, |named| Look::of(named, tables).flags);
+        Features::default()
+            .with(
+                Features::SCREEN_REFLECTION,
+                flags >> MATERIAL_REFLECTS_SHIFT != 0,
+            )
+            .with(Features::STOCHASTIC_TILING, flags & MATERIAL_TILED != 0)
+            .with(Features::FOLIAGE, flags & MATERIAL_FOLIAGE != 0)
     }
 
     pub fn views(&self) -> [&wgpu::TextureView; 4] {
@@ -464,6 +475,8 @@ struct Look {
     tile: [f32; 4],
     rect: [f32; 4],
     maps: [Option<String>; 4],
+    /// The light a leaf lets through, and the contrast of stochastic tiles.
+    more: [f32; 4],
 }
 
 impl Named {
@@ -491,6 +504,7 @@ impl Look {
                 tile: [1.0, 1.0, 0.0, 0.0],
                 rect: [0.0, 0.0, 1.0, 1.0],
                 maps: [None, None, None, None],
+                more: [0.0; 4],
             };
         };
         let descriptor = &row.descriptor;
@@ -521,6 +535,10 @@ impl Look {
             false => (params.screen_reflection.clamp(0.0, 1.0) * 255.0).round() as u32,
         };
         let maps = &params.maps;
+        // Never on a voxel surface, as on a mesh.
+        let tiled = (params.stochastic_tiling).filter(|_| params.voxel_surface.is_none());
+        let foliage = (descriptor.foliage).filter(|_| !params.unlit);
+        let [red, green, blue] = foliage.map_or([0.0; 3], |foliage| foliage.transmission);
         Self {
             color: [r, g, b],
             alpha,
@@ -536,6 +554,9 @@ impl Look {
                     MATERIAL_CASTS,
                 )
                 | flag(descriptor.double_sided, MATERIAL_TWO_SIDED)
+                | flag(descriptor.triplanar.is_some(), MATERIAL_TRIPLANAR)
+                | flag(tiled.is_some(), MATERIAL_TILED)
+                | flag(foliage.is_some(), MATERIAL_FOLIAGE)
                 | reflects << MATERIAL_REFLECTS_SHIFT,
             roughness: params.roughness,
             metalness: params.metalness,
@@ -546,6 +567,7 @@ impl Look {
                 .map_or(0.0, |(_, strength)| *strength),
             tile,
             rect,
+            more: [red, green, blue, tiled.unwrap_or(0.0)],
             maps: if params.unlit {
                 [descriptor.texture.clone(), None, None, None]
             } else {
@@ -599,6 +621,7 @@ impl Look {
             self.rect.map(f32::to_bits),
             places,
             sizes,
+            self.more.map(f32::to_bits),
         ]
     }
 }
