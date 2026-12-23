@@ -678,6 +678,63 @@ impl RuntimeVegetationBridge {
         self.readout(request.field)
     }
 
+    fn remove_copies(
+        &mut self,
+        request: NativeVegetationCopiesRequest,
+    ) -> Result<NativeVegetationCopiesResult, CsharpEngineServicesError> {
+        let (_, tiles) = self.retained(request.field)?;
+        let copies: Vec<NativeVegetationCopy> = tiles
+            .remove_copies(
+                request.field.value,
+                request.layer,
+                [request.x, request.z],
+                request.radius,
+            )
+            .map_err(vegetation_refusal)?
+            .into_iter()
+            .map(|copy| {
+                let [x, y, z] = copy.position;
+                let [qx, qy, qz, qw] = copy.rotation;
+                let [r, g, b] = copy.tint;
+                NativeVegetationCopy {
+                    x,
+                    y,
+                    z,
+                    rotation: NativeQuat {
+                        x: qx,
+                        y: qy,
+                        z: qz,
+                        w: qw,
+                    },
+                    scale: copy.scale,
+                    tint: NativeVec3 { x: r, y: g, z: b },
+                }
+            })
+            .collect();
+        let result = NativeVegetationCopiesResult {
+            copies: copies.as_ptr(),
+            copies_len: copies.len(),
+        };
+        self.borrowed.hold(copies);
+        Ok(result)
+    }
+
+    fn restore_copies(
+        &mut self,
+        request: NativeVegetationCopiesRequest,
+    ) -> Result<NativeVegetationRestoreReceipt, CsharpEngineServicesError> {
+        let (_, tiles) = self.retained(request.field)?;
+        let restored = tiles
+            .restore_copies(
+                request.field.value,
+                request.layer,
+                [request.x, request.z],
+                request.radius,
+            )
+            .map_err(vegetation_refusal)?;
+        Ok(NativeVegetationRestoreReceipt { restored })
+    }
+
     /// Wait for the placements on workers, for a call to take them in;
     /// whether any field had placements waiting.
     #[cfg(test)]
@@ -858,6 +915,8 @@ pub(crate) fn api(
         read_requests,
         commit_tile,
         invalidate,
+        remove_copies,
+        restore_copies,
         read,
     }
 }
@@ -998,6 +1057,34 @@ unsafe extern "C" fn invalidate(
         readout,
         error,
         |bridge: &mut RuntimeVegetationBridge| bridge.invalidate(request),
+    )
+}
+
+unsafe extern "C" fn remove_copies(
+    context: *mut c_void,
+    request: NativeVegetationCopiesRequest,
+    result: *mut NativeVegetationCopiesResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.remove_copies(request),
+    )
+}
+
+unsafe extern "C" fn restore_copies(
+    context: *mut c_void,
+    request: NativeVegetationCopiesRequest,
+    receipt: *mut NativeVegetationRestoreReceipt,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.restore_copies(request),
     )
 }
 

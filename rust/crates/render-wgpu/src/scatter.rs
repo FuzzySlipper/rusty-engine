@@ -358,14 +358,18 @@ mod tests {
             })
             .collect();
         let measure = CopyMeasure::of(&copies);
-        assert_eq!(from_half(measure.row(23.7)[3].to_bits() & 0xffff), 23.703125);
+        assert_eq!(
+            from_half(measure.row(23.7)[3].to_bits() & 0xffff),
+            23.703125
+        );
         for copy in &copies {
             let read = unpacked(copy_row(copy, &measure), measure.row(23.7));
             for axis in 0..3 {
                 let off = (read.translation[axis] - copy.translation[axis]).abs();
                 assert!(off <= 1.0 / 256.0, "{off} m off");
             }
-            let off = Quat::from_array(read.rotation).angle_between(Quat::from_array(copy.rotation));
+            let off =
+                Quat::from_array(read.rotation).angle_between(Quat::from_array(copy.rotation));
             assert!(off.to_degrees() < 0.25, "turned {} off", off.to_degrees());
             assert!((read.scale / copy.scale - 1.0).abs() < 1e-3);
             for (read, tint) in read.tint.iter().zip(copy.tint) {

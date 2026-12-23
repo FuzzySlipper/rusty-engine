@@ -302,6 +302,48 @@ pub struct NativeVegetationInvalidateRequest {
     pub max_z: f64,
 }
 
+/// One layer's copies whose foot is within `radius` of (`x`, `z`), in the
+/// field's metres as `NativeVegetationTileRequest::origin_x` is. A record's
+/// or a grown copy's foot is where it stands; a radius of a few centimetres
+/// about it names one tree.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeVegetationCopiesRequest {
+    pub field: NativeVegetationFieldHandle,
+    pub layer: u32,
+    pub x: f64,
+    pub z: f64,
+    pub radius: f64,
+}
+
+/// A copy as it stood: its foot in the field's metres (`y` the world
+/// height), its turn, its scale and its tint.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVegetationCopy {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub rotation: NativeQuat,
+    pub scale: f32,
+    pub tint: NativeVec3,
+}
+
+/// The copies taken away; borrowed until the next Vegetation call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVegetationCopiesResult {
+    pub copies: *const NativeVegetationCopy,
+    pub copies_len: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeVegetationRestoreReceipt {
+    /// The removals undone.
+    pub restored: u32,
+}
+
 /// A field as the last call left it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -414,6 +456,20 @@ pub type NativeInvalidateVegetation = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeRemoveVegetationCopies = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: NativeVegetationCopiesRequest,
+    result: *mut NativeVegetationCopiesResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeRestoreVegetationCopies = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: NativeVegetationCopiesRequest,
+    receipt: *mut NativeVegetationRestoreReceipt,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadVegetation = unsafe extern "C" fn(
     context: *mut c_void,
     field: NativeVegetationFieldHandle,
@@ -439,5 +495,17 @@ pub struct NativeVegetationApi {
     pub read_requests: NativeReadVegetationRequests,
     pub commit_tile: NativeCommitVegetationTile,
     pub invalidate: NativeInvalidateVegetation,
+    /// Take a layer's copies away for good: they are gone at every distance
+    /// from the frame this call draws, colliders and shadows with them, and
+    /// their ground grows none of that layer again, however often its tiles
+    /// are sampled or leave reach. Gives those that stood there, for what
+    /// falls in their place. The field holds each removal until it is
+    /// restored or the field is destroyed; a product that saves its world
+    /// saves them and makes them again, before the tiles are sampled or
+    /// after.
+    pub remove_copies: NativeRemoveVegetationCopies,
+    /// Undo the removals made about a point within the radius: what they
+    /// took grows again.
+    pub restore_copies: NativeRestoreVegetationCopies,
     pub read: NativeReadVegetation,
 }

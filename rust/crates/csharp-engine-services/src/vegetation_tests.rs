@@ -1011,6 +1011,51 @@ fn a_colliding_layer_stands_its_copies_in_the_fields_session_until_the_field_goe
     assert_eq!(read(&services.api(), field).colliders, 1);
     ops(&mut services);
 
+    // Felled, it is given back and stands in nobody's way; restored, it
+    // does again.
+    let at_the_tree = NativeVegetationCopiesRequest {
+        field,
+        layer: TREES,
+        x: 5.0,
+        z: 6.0,
+        radius: 0.05,
+    };
+    services.begin_call(binding());
+    let vegetation = services.api().vegetation;
+    let mut taken = NativeVegetationCopiesResult {
+        copies: std::ptr::null(),
+        copies_len: 0,
+    };
+    let status = unsafe {
+        (vegetation.remove_copies)(
+            vegetation.context,
+            at_the_tree,
+            &mut taken,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, ABI_OK);
+    let felled = unsafe { std::slice::from_raw_parts(taken.copies, taken.copies_len) };
+    assert_eq!(felled.len(), 1);
+    assert_eq!([felled[0].x, felled[0].y, felled[0].z], [5.0, 2.0, 6.0]);
+    assert_eq!(felled[0].scale, 3.0);
+    ops(&mut services);
+    assert_eq!(standing(&mut services), 0);
+    services.begin_call(binding());
+    let vegetation = services.api().vegetation;
+    let mut receipt = NativeVegetationRestoreReceipt::default();
+    let status = unsafe {
+        (vegetation.restore_copies)(
+            vegetation.context,
+            at_the_tree,
+            &mut receipt,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!((status, receipt.restored), (ABI_OK, 1));
+    ops(&mut services);
+    assert_eq!(standing(&mut services), 1);
+
     services.begin_call(binding());
     let api = services.api();
     assert_eq!(

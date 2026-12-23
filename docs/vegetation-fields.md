@@ -101,7 +101,9 @@ engine.Vegetation.SetLayer(new VegetationLayerRequest(far, Layer: 3, tree.Look,
   GPU pass of its own, `backdrop-scatter-select`; `gpu.scatterSelection`
   stays the world's.
 - **What it leaves out.** Occlusion culling does not test backdrop copies,
-  and shadows from them are not supported: leave `CastsShadows` off.
+  and shadows from them are not supported: leave `CastsShadows` off. A
+  scene layer's copies cast as far as the shadow cascades reach
+  ([casters](#levels-of-detail-and-thinning)), which is the light's own setting.
 
 ## Sampling
 
@@ -145,9 +147,32 @@ reads the first three and four), a collider that is not finite and above
 
 Samples for a revision that is no longer the tile's are ignored
 (`Accepted: false`). `Invalidate(rectangle)` asks again for every held tile
-overlapping it: an edit, a moved sink, a felled forest. Each keeps drawing
+overlapping it: an edit or a moved sink. Each keeps drawing
 its copies until its new samples land, and only those tiles are placed again
 (`InvalidatedTiles`, `ReplacedPatches`).
+
+## Felling and clearing
+
+`RemoveCopies(new VegetationCopiesRequest(field, layer, x, z, radius))` takes
+away the layer's copies whose foot is within `radius` of the point, in the
+field's metres, and gives those that stood there: position, turn, scale and
+tint, for the falling tree, stump or cut stalk the product puts in their
+place. A few centimetres about a copy's foot names one tree; a wider radius
+clears a plot.
+
+- They are gone from the frame the call draws, at every level of detail, with
+  their shadows and colliders, whether or not workers are busy.
+- The field holds each removal. Its tiles may be sampled again, leave reach
+  and come back, or the layer be set anew with other levels: nothing of that
+  layer grows there. Other layers do.
+- `RestoreCopies` with the same request undoes the removals made about points
+  within its radius.
+- Save the points with the product's own state and make the removals again on
+  load, before the tiles are sampled or after.
+
+A removal places the tile layer it touches again within the call and uploads
+its patch: keep the tiles of a layer of a hundred thousand blades small if
+they are cut by the stroke.
 
 **`VegetationStreamer`** (`Rusty.Engine.VegetationTiles`) samples requested
 tiles with an `IVegetationSampler` on the thread pool, at most twice the

@@ -403,7 +403,15 @@ fn landed_placements_are_the_copies_placing_makes_in_order() {
         for (&tile, held) in &retained.tiles {
             let content = held.content.as_ref().unwrap();
             for (&key, patch) in &held.patches {
-                let made = place(&layout(), tile, content, key, &retained.layers[&key].0);
+                let made = place(
+                    &layout(),
+                    tile,
+                    content,
+                    key,
+                    &retained.layers[&key].0,
+                    &[],
+                    None,
+                );
                 let drawn = operations
                     .iter()
                     .find_map(|operation| match operation {
@@ -1493,4 +1501,102 @@ fn a_focus_whose_reach_passes_f64_stands_only_the_tiles_about_it() {
     assert!(tiles
         .keys()
         .all(|&(x, z)| (15..=19).contains(&x) && z.abs() <= 2));
+}
+
+/// Where every drawn copy of `GRASS` stands, by the operations so far.
+fn standing(operations: &[RenderDiff]) -> Vec<[f64; 3]> {
+    let mut nodes = std::collections::HashMap::new();
+    let mut patches = BTreeMap::new();
+    for operation in operations {
+        match operation {
+            RenderDiff::Create { handle, node, .. } => {
+                nodes.insert(*handle, node.transform.translation);
+            }
+            RenderDiff::CreateScatterPatch {
+                handle,
+                parent,
+                patch,
+            } => {
+                patches.insert(*handle, (parent.unwrap(), patch.instances.clone()));
+            }
+            RenderDiff::Destroy { handle } => {
+                patches.retain(|patch, (parent, _)| patch != handle && parent != handle);
+            }
+            _ => {}
+        }
+    }
+    let mut feet = Vec::new();
+    for (parent, copies) in patches.values() {
+        let tile = nodes[parent];
+        feet.extend(copies.iter().map(|copy| {
+            std::array::from_fn(|axis| f64::from(tile[axis]) + f64::from(copy.translation[axis]))
+        }));
+    }
+    feet
+}
+
+#[test]
+fn a_copy_taken_away_goes_with_the_next_settle_and_never_grows_back() {
+    let focus = [8.0, 2.0, 8.0];
+    let mut fields = fields(1_000);
+    let mut operations = fill(&mut fields, focus, |_, _| 2.0);
+    let before = standing(&operations);
+    let felled = *(before.iter())
+        .find(|foot| (0.0..16.0).contains(&foot[0]) && (0.0..16.0).contains(&foot[2]))
+        .unwrap();
+    let at = [felled[0], felled[2]];
+    let taken = fields.remove_copies(FIELD, GRASS, at, 0.01).unwrap();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].position, felled);
+    // One settle, no wait for a worker: only its tile's patch is replaced.
+    let settled = fields.settle(FIELD, [0.0; 3], Some(focus)).unwrap();
+    assert_eq!((patches(&settled).len(), destroyed(&settled)), (1, 1));
+    operations.extend(settled);
+    let after = standing(&operations);
+    assert_eq!(after.len(), before.len() - 1);
+    assert!(!after.contains(&felled));
+    // Nothing there to take twice.
+    assert!(fields
+        .remove_copies(FIELD, GRASS, at, 0.01)
+        .unwrap()
+        .is_empty());
+    // Out of reach and back, sampled again, it is still gone.
+    for focus in [[4_000.0, 2.0, 8.0], focus] {
+        operations.extend(fields.settle(FIELD, [0.0; 3], Some(focus)).unwrap());
+        operations.extend(fill(&mut fields, focus, |_, _| 2.0));
+    }
+    let again = standing(&operations);
+    assert_eq!(again.len(), after.len());
+    assert!(!again.contains(&felled));
+    // Restored, it stands as it did.
+    assert_eq!(fields.restore_copies(FIELD, GRASS, at, 1.0).unwrap(), 2);
+    operations.extend(settle_placed(&mut fields, [0.0; 3], Some(focus)));
+    let mut restored = standing(&operations);
+    let mut first = before;
+    let order = |a: &[f64; 3], b: &[f64; 3]| a.partial_cmp(b).unwrap();
+    restored.sort_by(order);
+    first.sort_by(order);
+    assert_eq!(restored, first);
+}
+
+#[test]
+fn ground_cleared_across_tiles_before_it_is_sampled_grows_nothing_there() {
+    let focus = [8.0, 2.0, 8.0];
+    let mut fields = fields(1_000);
+    // A house's plot over the corner of four tiles, cleared first.
+    assert!(fields
+        .remove_copies(FIELD, GRASS, [16.0, 16.0], 5.0)
+        .unwrap()
+        .is_empty());
+    let operations = fill(&mut fields, focus, |_, _| 2.0);
+    let apart = |foot: &[f64; 3]| (foot[0] - 16.0).hypot(foot[2] - 16.0);
+    let feet = standing(&operations);
+    assert!(feet.iter().all(|foot| apart(foot) > 5.0));
+    assert!(feet.iter().any(|foot| apart(foot) < 6.0));
+    // Cleared again wider, what stood in the ring is given back.
+    let ring = feet.iter().filter(|foot| apart(foot) <= 7.0).count();
+    let taken = fields
+        .remove_copies(FIELD, GRASS, [16.0, 16.0], 7.0)
+        .unwrap();
+    assert_eq!(taken.len(), ring);
 }

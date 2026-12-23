@@ -35,6 +35,11 @@
 //! field. A field keeps its last choice, and a settle that only takes in
 //! placements patches it: the landed counts, the layers whose budgets they
 //! touch, and their patches, drawing what choosing from scratch would.
+//!
+//! Copies are taken away one by one (`remove_copies`): the field holds where,
+//! and no placement puts one of that layer there again, whether its tile is
+//! sampled anew or comes back into reach. The tiles they stood on are placed
+//! again within the call, so they go with the frame it draws.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{mpsc, Arc, Mutex};
@@ -383,6 +388,40 @@ pub struct VegetationReadout {
     pub settles_reselected: u64,
 }
 
+/// A copy taken away (`VegetationFields::remove_copies`): where it stood, in
+/// field units from the field's origin, and how.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VegetationCopy {
+    pub position: [f64; 3],
+    pub rotation: [f32; 4],
+    pub scale: f32,
+    pub tint: [f32; 3],
+}
+
+/// Where a layer's copies are taken away: those whose foot is within
+/// `radius` of (x, z), in field units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Clearing {
+    at: [f64; 2],
+    radius: f64,
+}
+
+impl Clearing {
+    fn holds(&self, foot: [f64; 2]) -> bool {
+        (foot[0] - self.at[0]).hypot(foot[1] - self.at[1]) <= self.radius
+    }
+
+    /// Whether it reaches a tile `size` a side from `origin`.
+    fn meets(&self, origin: [f64; 2], size: f64) -> bool {
+        let nearest = [0, 1].map(|axis| self.at[axis].clamp(origin[axis], origin[axis] + size));
+        self.holds(nearest)
+    }
+}
+
+/// The most tiles one removal places again within the call; workers place
+/// the rest, which draw what they had until then.
+const REPLACED_AT_ONCE: usize = 4;
+
 /// A layer's key and a tile.
 pub type VegetationSlot = (u32, (i64, i64));
 
@@ -427,7 +466,17 @@ struct Tile {
     /// Layers whose copies here the budget left out: their count, for the
     /// generations it was made for.
     bare: BTreeMap<u32, ([u64; 2], u32)>,
+    /// The generation of each layer's last change of clearings here.
+    cleared: BTreeMap<u32, u64>,
     node: Option<RenderHandle>,
+}
+
+impl Tile {
+    /// The generations a layer of `layer` generation is placed for on it.
+    fn generations(&self, key: u32, content: &Content, layer: u64) -> [u64; 2] {
+        let cleared = self.cleared.get(&key).copied().unwrap_or(0);
+        [content.generation.max(cleared), layer]
+    }
 }
 
 /// A placement a worker finished and a settle has not taken in yet.
@@ -565,6 +614,8 @@ struct Field {
     /// The colliders of the layers that have one, by tile and then layer, as
     /// their placements landed: kept while the tile and layer are.
     collision: BTreeMap<(i64, i64), BTreeMap<u32, VegetationColliderTile>>,
+    /// Where each layer's copies were taken away, held while the field is.
+    clearings: BTreeMap<u32, Vec<Clearing>>,
 }
 
 impl Field {
@@ -576,6 +627,67 @@ impl Field {
     fn revision(&mut self) -> u32 {
         self.next_revision = self.next_revision.wrapping_add(1).max(1);
         self.next_revision
+    }
+
+    /// A layer's clearings that reach a tile.
+    fn cleared(&self, key: u32, tile: (i64, i64)) -> Vec<Clearing> {
+        let origin = self.origin(tile);
+        (self.clearings.get(&key).into_iter().flatten())
+            .filter(|clearing| clearing.meets(origin, self.layout.tile_size))
+            .copied()
+            .collect()
+    }
+
+    /// What a worker is given to place a layer's copies on a tile.
+    fn job(
+        &self,
+        field: u64,
+        slot: VegetationSlot,
+        generations: [u64; 2],
+        content: Arc<Content>,
+    ) -> PlacementJob {
+        PlacementJob {
+            field,
+            slot,
+            generations,
+            layout: self.layout,
+            content,
+            layer: self.layers[&slot.0].0.clone(),
+            cleared: self.cleared(slot.0, slot.1),
+        }
+    }
+
+    /// Hold a finished placement for the next settle, and its copies as the
+    /// tile layer's colliders if they were placed for the layer as it is.
+    fn land(&mut self, slot: VegetationSlot, landed: Landed) {
+        let (key, tile) = slot;
+        if let Some(collider) = self
+            .layers
+            .get(&key)
+            .filter(|(_, generation)| *generation == landed.generations[1])
+            .and_then(|(layer, _)| layer.collider)
+        {
+            let copies = landed
+                .instances
+                .iter()
+                .map(|copy| VegetationColliderCopy {
+                    foot: copy.translation,
+                    scale: copy.scale,
+                })
+                .collect();
+            let stamp = self.generation();
+            let origin = self.origin(tile);
+            self.collision.entry(tile).or_default().insert(
+                key,
+                VegetationColliderTile {
+                    stamp,
+                    collider,
+                    origin,
+                    copies,
+                },
+            );
+        }
+        self.landed.insert(slot, landed);
     }
 
     /// Forget a layer's colliders on every tile.
@@ -701,6 +813,7 @@ impl VegetationFields {
                 changed: true,
                 chosen_at: None,
                 collision: BTreeMap::new(),
+                clearings: BTreeMap::new(),
             },
         );
         Ok(
@@ -918,6 +1031,125 @@ impl VegetationFields {
         Ok(())
     }
 
+    /// Take away a layer's copies whose foot is within `radius` of `at`
+    /// (field units), now and wherever that ground is placed again, and give
+    /// those that stood there. A place without samples yet is only kept
+    /// clear. Refused where a value is not finite.
+    pub fn remove_copies(
+        &mut self,
+        field: u64,
+        key: u32,
+        at: [f64; 2],
+        radius: f64,
+    ) -> Result<Vec<VegetationCopy>, VegetationError> {
+        let retained = self.field(field)?;
+        if !(at[0].is_finite() && at[1].is_finite() && radius.is_finite()) {
+            return Err(VegetationError::Value);
+        }
+        let clearing = Clearing { at, radius };
+        let mut taken = Vec::new();
+        let mut changed = Vec::new();
+        if let Some((layer, _)) = retained.layers.get(&key) {
+            for (&tile, held) in &retained.tiles {
+                let origin = retained.origin(tile);
+                let Some(content) = (held.content.as_ref())
+                    .filter(|_| clearing.meets(origin, retained.layout.tile_size))
+                else {
+                    continue;
+                };
+                let cleared = retained.cleared(key, tile);
+                let standing = place(
+                    &retained.layout,
+                    tile,
+                    content,
+                    key,
+                    layer,
+                    &cleared,
+                    Some(clearing),
+                );
+                if standing.is_empty() {
+                    continue;
+                }
+                changed.push(tile);
+                taken.extend(standing.into_iter().map(|copy| {
+                    let [x, y, z] = copy.translation.map(f64::from);
+                    VegetationCopy {
+                        position: [origin[0] + x, y, origin[1] + z],
+                        rotation: copy.rotation,
+                        scale: copy.scale,
+                        tint: copy.tint,
+                    }
+                }));
+            }
+        }
+        retained.clearings.entry(key).or_default().push(clearing);
+        self.clearings_changed(field, key, &changed);
+        Ok(taken)
+    }
+
+    /// Let a layer's copies stand again where `remove_copies` took them away
+    /// about a point within `radius` of `at`; how many of its calls that
+    /// undoes.
+    pub fn restore_copies(
+        &mut self,
+        field: u64,
+        key: u32,
+        at: [f64; 2],
+        radius: f64,
+    ) -> Result<u32, VegetationError> {
+        let retained = self.field(field)?;
+        let restored = Clearing { at, radius };
+        let clearings = retained.clearings.entry(key).or_default();
+        let undone: Vec<Clearing> =
+            (clearings.extract_if(.., |clearing| restored.holds(clearing.at))).collect();
+        let size = retained.layout.tile_size;
+        let changed: Vec<(i64, i64)> = (retained.tiles.keys().copied())
+            .filter(|tile| {
+                let origin = retained.origin(*tile);
+                undone.iter().any(|clearing| clearing.meets(origin, size))
+            })
+            .collect();
+        self.clearings_changed(field, key, &changed);
+        Ok(undone.len() as u32)
+    }
+
+    /// A layer's clearings on `tiles` changed: its copies there are placed
+    /// again, on the first few of them at once.
+    fn clearings_changed(&mut self, field: u64, key: u32, tiles: &[(i64, i64)]) {
+        let Some(retained) = self.fields.get_mut(&field) else {
+            return;
+        };
+        for (index, &tile) in tiles.iter().enumerate() {
+            let generation = retained.generation();
+            let held = retained.tiles.get_mut(&tile).expect("a tile held");
+            held.cleared.insert(key, generation);
+            retained.changed = true;
+            let held = &retained.tiles[&tile];
+            let (Some(content), Some((_, layer))) = (&held.content, retained.layers.get(&key))
+            else {
+                continue;
+            };
+            // Out of the layer's reach it is placed when it comes into it.
+            let shown = held.patches.contains_key(&key) || held.bare.contains_key(&key);
+            if index >= REPLACED_AT_ONCE || !shown {
+                continue;
+            }
+            let started = Instant::now();
+            let generations = held.generations(key, content, *layer);
+            let job = retained.job(field, (key, tile), generations, content.clone());
+            let instances = job.place();
+            retained.placing.remove(&job.slot);
+            retained.land(
+                job.slot,
+                Landed {
+                    generations,
+                    instances,
+                    microseconds: started.elapsed().as_micros() as u64,
+                },
+            );
+        }
+    }
+
     /// The colliders of a drawn field's copies on tiles within each
     /// collider's reach of its focus, by tile layer, and their stamp; none
     /// while it is hidden or has no focus. `None` when they are what `known`
@@ -1044,34 +1276,7 @@ impl VegetationFields {
                 continue;
             }
             retained.placing.remove(&placed.slot);
-            let (key, tile) = placed.slot;
-            if let Some(collider) = retained
-                .layers
-                .get(&key)
-                .filter(|(_, generation)| *generation == placed.generations[1])
-                .and_then(|(layer, _)| layer.collider)
-            {
-                let copies = placed
-                    .instances
-                    .iter()
-                    .map(|copy| VegetationColliderCopy {
-                        foot: copy.translation,
-                        scale: copy.scale,
-                    })
-                    .collect();
-                let stamp = retained.generation();
-                let origin = retained.origin(tile);
-                retained.collision.entry(tile).or_default().insert(
-                    key,
-                    VegetationColliderTile {
-                        stamp,
-                        collider,
-                        origin,
-                        copies,
-                    },
-                );
-            }
-            retained.landed.insert(
+            retained.land(
                 placed.slot,
                 Landed {
                     generations: placed.generations,
@@ -1230,6 +1435,7 @@ impl VegetationFields {
                             current: false,
                             patches: BTreeMap::new(),
                             bare: BTreeMap::new(),
+                            cleared: BTreeMap::new(),
                             node: None,
                         },
                     );
@@ -1283,7 +1489,7 @@ impl VegetationFields {
                 let mut candidate = Candidate {
                     tile: tile_key,
                     rank,
-                    generations: [content.generation, *layer_generation],
+                    generations: tile.generations(key, content, *layer_generation),
                     near,
                     known: None,
                     drawn,
@@ -1470,7 +1676,6 @@ impl VegetationFields {
         operations: &mut Vec<RenderDiff>,
     ) {
         let placements = retained.placements_per_settle as usize;
-        let layout = retained.layout;
         let room = placements.saturating_sub(retained.placing.len());
         let starting: Vec<(usize, u32)> = selection.waiting.iter().take(room).copied().collect();
         for (rank, key) in starting {
@@ -1479,16 +1684,9 @@ impl VegetationFields {
             let candidate = &selection.layers[&key].candidates[index];
             let slot = (key, candidate.tile);
             retained.placing.insert(slot, candidate.generations);
-            self.placer
-                .get_or_insert_with(Placer::new)
-                .start(PlacementJob {
-                    field,
-                    slot,
-                    generations: candidate.generations,
-                    layout,
-                    content: selection.contents[rank].clone(),
-                    layer: retained.layers[&key].0.clone(),
-                });
+            let content = selection.contents[rank].clone();
+            let job = retained.job(field, slot, candidate.generations, content);
+            self.placer.get_or_insert_with(Placer::new).start(job);
         }
 
         // Choosing: within each layer's budget, nearest first. A tile layer
@@ -1577,16 +1775,8 @@ impl VegetationFields {
         for (slot, generations, rank) in late {
             retained.placing.insert(slot, generations);
             waiting.remove(&(rank, slot.0));
-            self.placer
-                .get_or_insert_with(Placer::new)
-                .start(PlacementJob {
-                    field,
-                    slot,
-                    generations,
-                    layout,
-                    content: contents[rank].clone(),
-                    layer: retained.layers[&slot.0].0.clone(),
-                });
+            let job = retained.job(field, slot, generations, contents[rank].clone());
+            self.placer.get_or_insert_with(Placer::new).start(job);
         }
         let selection_time = started.elapsed();
 
@@ -1595,7 +1785,7 @@ impl VegetationFields {
         let publishing = Instant::now();
         let mut publication = Publication {
             field,
-            layout,
+            layout: retained.layout,
             root: retained.root,
             replaced: 0,
             patches: 0,
@@ -1851,6 +2041,22 @@ struct PlacementJob {
     layout: VegetationLayout,
     content: Arc<Content>,
     layer: Arc<VegetationLayer>,
+    cleared: Vec<Clearing>,
+}
+
+impl PlacementJob {
+    fn place(&self) -> Vec<ScatterInstance> {
+        let (key, tile) = self.slot;
+        place(
+            &self.layout,
+            tile,
+            &self.content,
+            key,
+            &self.layer,
+            &self.cleared,
+            None,
+        )
+    }
 }
 
 /// What a worker placed, and its time placing it.
@@ -1924,8 +2130,7 @@ impl Placer {
 
 fn run(job: PlacementJob, finished: &mpsc::Sender<Placed>) {
     let started = Instant::now();
-    let (key, tile) = job.slot;
-    let instances = place(&job.layout, tile, &job.content, key, &job.layer);
+    let instances = job.place();
     // Fields dropped since have no use for it.
     let _ = finished.send(Placed {
         field: job.field,
@@ -1986,15 +2191,22 @@ fn narrow(value: f64) -> f32 {
 
 /// A layer's copies on a tile, x and z from the tile's origin and y the
 /// world height: its spots the ground, slope, class and cover allow, then
-/// its records.
+/// its records, but for those the clearings hold; with `only`, just the ones
+/// it holds.
 fn place(
     layout: &VegetationLayout,
     (x, z): (i64, i64),
     content: &Content,
     key: u32,
     layer: &VegetationLayer,
+    cleared: &[Clearing],
+    only: Option<Clearing>,
 ) -> Vec<ScatterInstance> {
     let mut copies = Vec::new();
+    let stands = |foot: [f64; 2]| {
+        only.is_none_or(|only| only.holds(foot))
+            && !cleared.iter().any(|clearing| clearing.holds(foot))
+    };
     let size = layout.tile_size;
     let origin = [x as f64 * size, z as f64 * size];
     let cells = layout.tile_cells as usize;
@@ -2017,6 +2229,13 @@ fn place(
         let across = (size / spacing).ceil() as i64;
         let last = origin.map(|value| ((value + size) / spacing).floor() as i64);
         let last = [0, 1].map(|axis| last[axis].min(first[axis].saturating_add(across)));
+        let (first, last) = match only {
+            Some(Clearing { at, radius }) => (
+                [0, 1].map(|axis| first[axis].max(((at[axis] - radius) / spacing).floor() as i64)),
+                [0, 1].map(|axis| last[axis].min(((at[axis] + radius) / spacing).floor() as i64)),
+            ),
+            None => (first, last),
+        };
         'cells: for cell_z in first[1]..=last[1] {
             for cell_x in first[0]..=last[0] {
                 let spot = hash(layer.seed, cell_x, cell_z, 0);
@@ -2024,6 +2243,9 @@ fn place(
                 let world_z = (cell_z as f64 + unit(spot >> 32)) * spacing;
                 let (local_x, local_z) = (world_x - origin[0], world_z - origin[1]);
                 if !((0.0..size).contains(&local_x) && (0.0..size).contains(&local_z)) {
+                    continue;
+                }
+                if !stands([world_x, world_z]) {
                     continue;
                 }
                 let Some((height, normal)) = content.surface.surface(local_x, local_z) else {
@@ -2074,6 +2296,9 @@ fn place(
             break;
         }
         let [local_x, _, local_z] = record.position.map(f64::from);
+        if !stands([origin[0] + local_x, origin[1] + local_z]) {
+            continue;
+        }
         let normal = content
             .surface
             .surface(local_x.clamp(0.0, size), local_z.clamp(0.0, size))
