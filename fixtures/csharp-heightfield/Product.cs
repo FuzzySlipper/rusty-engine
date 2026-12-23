@@ -40,7 +40,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private const uint DefaultContinentTileCells = 16;
     // Snow (#10069): the sky's occluded ambient light keeps the ground under trees clear over a
     // square this many metres either side of the camera, and lights it a little.
-    private const ulong SkyLightId = 1;
+    private const ulong SkyLightId = 1, SunId = 2;
+    private const float SunIntensity = 3;
+    private static readonly Vector3 SunColor = new(1, .95f, .85f);
     private const float SkyHalfExtent = 96, SkyIntensity = .05f;
     private static readonly Vector3 SkyColor = new(.6f, .7f, .9f), SnowColor = new(.82f, .86f, .92f);
     // Decals (#10070): marks from the 2x2 `marks.png` atlas scattered on a spiral about where the camera
@@ -88,6 +90,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private double eyeHeight = FlightHeight + 100;
     private Vector3 eye;
     private Light? sky;
+    private Light? sun;
     private RenderResource? marks;
     private ulong decals;
     private ulong imageDecals;
@@ -456,6 +459,26 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             $"amount={snow.Amount:F2} color={snow.Color.X:F2},{snow.Color.Y:F2},{snow.Color.Z:F2} texelsPerMetre={snow.TexelsPerMetre:F0}");
     }
 
+    [DebugCommand("heightfield.sun", Description = "Puts a sun with shadows this many degrees over the horizon, and this many round from +x toward +z; under the horizon removes it. Low, the ridges shade kilometres of ground (the heightfieldShadows setting).")]
+    public string Sun(float up, float round)
+    {
+        if (up < 0)
+        {
+            sun?.Dispose();
+            sun = null;
+            return "no sun";
+        }
+
+        (double sinUp, double cosUp) = Math.SinCos(up * Math.PI / 180);
+        (double sinRound, double cosRound) = Math.SinCos(round * Math.PI / 180);
+        Vector3 travel = new((float)(-cosUp * cosRound), (float)-sinUp, (float)(-cosUp * sinRound));
+        LightRequest request = new(SunId, false, 0,
+            new(LightKind.Directional, SunColor, SunIntensity, true, Vector3.Zero, travel, false, 0, 0, 0, 0, LightShadowIntent.Requested));
+        if (sun is null) sun = engine.Graphics.CreateLight(request);
+        else engine.Graphics.UpdateLight(new(sun, request));
+        return FormattableString.Invariant($"travel={travel.X:F3},{travel.Y:F3},{travel.Z:F3}");
+    }
+
     [DebugCommand("heightfield.height", Description = "Flies this many metres above the ground over the hills (45 by default).")]
     public string Height(float metres)
     {
@@ -594,6 +617,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void Dispose()
     {
         sky?.Dispose();
+        sun?.Dispose();
         if (marks is not null || coalAtlas is not null)
         {
             // The images may not be released while decals sample them.

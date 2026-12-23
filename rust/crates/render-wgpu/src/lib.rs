@@ -82,6 +82,7 @@ mod stars;
 mod surface;
 mod tables;
 mod target;
+mod terrain_horizon;
 mod terrain_pages;
 mod texture_period;
 mod timing;
@@ -153,6 +154,7 @@ pub use ray_gi::RayGiReadout;
 pub use ray_scene::{ProbeHit, ProbeRay, RaySceneReadout};
 pub use scatter_select::ScatterSelectionReadout;
 pub use splats::SplatReadout;
+pub use terrain_horizon::TerrainShadowReadout;
 pub use terrain_pages::TerrainPageReadout;
 pub use volumes::VolumeReadout;
 
@@ -249,6 +251,7 @@ pub struct GpuReadout {
     /// The voxel volumes drawn from their cells.
     pub volumes: VolumeReadout,
     pub terrain_pages: TerrainPageReadout,
+    pub terrain_shadows: TerrainShadowReadout,
     pub light_clusters: LightClusterReadout,
     pub gpu_culling: GpuCullingReadout,
     /// The per-copy selection of scatter runs (`scatter_select.rs`): the
@@ -561,6 +564,10 @@ pub struct Renderer {
     distance_fields: distance_fields::DistanceFields,
     volumes: volumes::Volumes,
     terrain_pages: terrain_pages::TerrainPages,
+    /// The ground's shadow past the sun's cascades, brought up to date once
+    /// a frame, by its first world view.
+    terrain_horizon: terrain_horizon::TerrainHorizon,
+    horizon_followed: bool,
     /// The world boxes of the resident distance fields, at the scene
     /// generation they were gathered at (`frame.rs` `gather_field_entries`).
     field_entries: Option<(u64, Vec<distance_fields::FieldEntry>)>,
@@ -939,6 +946,8 @@ impl Renderer {
             distance_fields,
             volumes,
             terrain_pages,
+            terrain_horizon: Default::default(),
+            horizon_followed: false,
             field_entries: None,
             light_clusters,
             culling,
@@ -1612,6 +1621,7 @@ impl Renderer {
                     self.skinning.timing(),
                     self.impostors.timing(),
                     self.terrain_pages.timing(),
+                    self.terrain_horizon.timing(),
                 ])
                 .chain(self.ocean.iter().flat_map(ocean::Ocean::timings))
                 .chain(
@@ -1638,6 +1648,7 @@ impl Renderer {
             distance_fields: self.distance_fields.readout(),
             volumes: self.volumes.readout(),
             terrain_pages: self.terrain_pages.readout(),
+            terrain_shadows: self.terrain_horizon.readout(),
             light_clusters: self.light_clusters.readout(),
             gpu_culling: self.culling.readout(),
             scatter_selection: self.scatter_select.readout(self.scatter_copies.refused),

@@ -58,6 +58,10 @@ Live debug commands:
   `vegetation.invalidate <metres>`.
 - `heightfield.pick <x> <y> <z> <dx> <dy> <dz>`: pick the drawn ground.
 - `heightfield.height <metres>`: fly this high over the hills.
+- `heightfield.sun <degrees up> <degrees round>`: a sun with shadows there;
+  low over the horizon, the ridges shade kilometres of ground (the
+  `heightfieldShadows` setting, which the project turns on). Under the
+  horizon removes it.
 - `heightfield.measure <0|1>`: 1 starts counting afresh, 0 reports: updates,
   tiles committed, the product's sampling apart from the Engine's work in the
   stream, page making and picks, and the time until ground first drew and

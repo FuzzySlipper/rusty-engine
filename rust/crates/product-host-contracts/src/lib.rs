@@ -31,9 +31,11 @@ pub use engine_debug::{
     ProductHostRendererSettings, ProductHostRendererStatistics, ProductHostRendererStatus,
     ProductHostRendererWidget, ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
     ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
-    ProductHostStreamStatistics, ProductHostTimeAnswer, ProductHostTimeMode, ProductHostTimedStep,
-    ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics,
-    ProductHostWetnessStatistics, ProductHostWindowMedians, ProductHostWindowStatistics,
+    ProductHostStreamStatistics, ProductHostTerrainPageStatistics,
+    ProductHostTerrainShadowStatistics, ProductHostTimeAnswer, ProductHostTimeMode,
+    ProductHostTimedStep, ProductHostUiRepaints, ProductHostUpscaleStatistics,
+    ProductHostVoxelVolumeStatistics, ProductHostWetnessStatistics, ProductHostWindowMedians,
+    ProductHostWindowStatistics,
 };
 pub use error::{ProductHostError, ProductHostRuntimeError};
 pub use log::{

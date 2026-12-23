@@ -676,6 +676,9 @@ pub enum Entry {
     /// A heightfield tile's page made from its samples
     /// (`terrain_derive.wgsl`, compute).
     TerrainDerive,
+    /// How high the ground's shadow stands under a low sun
+    /// (`terrain_horizon.wgsl`).
+    TerrainHorizon,
 }
 
 impl Entry {
@@ -796,6 +799,10 @@ impl Entry {
             Self::OceanMips => (
                 "shaders/ocean_mips.wgsl",
                 include_str!("shaders/ocean_mips.wgsl"),
+            ),
+            Self::TerrainHorizon => (
+                "shaders/terrain_horizon.wgsl",
+                include_str!("shaders/terrain_horizon.wgsl"),
             ),
             Self::TerrainDerive => (
                 "shaders/terrain_derive.wgsl",
@@ -1344,6 +1351,7 @@ mod tests {
             Entry::OceanFoam,
             Entry::OceanMips,
             Entry::TerrainDerive,
+            Entry::TerrainHorizon,
             Entry::OceanUnder,
             Entry::OceanPattern,
         ] {

@@ -1376,7 +1376,10 @@ Engine choose which requesting lights cast, by `ShadowPriority` then distance
 lets the brightest casting sun shadow
 [the backdrop](skies.md#the-backdrop) too. See
 [shadows](lighting.md#shadows) for resolution, softness and the
-budget.
+budget. `RustyEngineProductHeightfieldShadows`, `disabled` (the default) or
+`enabled`, carries the shadows of
+[heightfield terrain](heightfield-terrain.md#long-shadows) past that sun's
+cascades.
 
 `RustyEngineProductRayTracedShadows`, `disabled` (the default) or `enabled`,
 traces the brightest casting sun's

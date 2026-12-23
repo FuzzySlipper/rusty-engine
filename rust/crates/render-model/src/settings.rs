@@ -76,6 +76,11 @@ renderer_settings! {
     /// With `shadows`, the brightest casting sun also shadows the backdrop
     /// (`SetBackdrop`) through cascades of its own.
     backdrop_shadows: bool = true,
+    /// The ground shades what lies past the sun's cascades, and the sun's
+    /// cascades from farther than they reach toward it: a low sun's ridges
+    /// throw shadows as long as the heightfield goes. For heightfields the
+    /// world draws (not the backdrop, whose cascades span it).
+    heightfield_shadows: bool = false,
     /// At most this many shadow layers at once, the requesting lights
     /// chosen by priority then distance from the camera; `None` for no
     /// limit but the device's (its texture array layers bound the atlas).

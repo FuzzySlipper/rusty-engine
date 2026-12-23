@@ -338,6 +338,16 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: Some("shadows"), setup: Some(GallerySetup::Product("a backdrop (CameraView.SetBackdrop)")) },
     },
     RendererSettingOption {
+        id: "heightfieldShadows",
+        label: "Long terrain shadows",
+        group: "Quality",
+        description: "Distant ridges throw their full shadows across the land when the sun is low.",
+        kind: RendererSettingKind::Toggle,
+        restart: false,
+        cost: "At 1920×1080 on a Radeon 8060S, 780 terrain tiles over 5 km: about 0.13 ms while the camera moves (one 512² map a frame), 0.05–0.15 ms to read, and 0.7 ms once when the view cuts to another place. 20 MB of maps. Nothing without a heightfield.",
+        gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: Some("shadows"), setup: Some(GallerySetup::Product("a heightfield (engine.Heightfield) under a shadowed sun")) },
+    },
+    RendererSettingOption {
         id: "shadowBudget",
         label: "Shadow budget",
         group: "Quality",

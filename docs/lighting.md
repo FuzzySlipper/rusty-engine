@@ -37,7 +37,9 @@ A directional light's shadow follows the camera, wherever its node is. Its
 cascades split the view from the camera's near plane out to the light's
 `Range` (set `HasRange`; 100 m by default, never past the camera's far
 plane), each nearer cascade covering less ground in more detail. Receivers
-blend from one cascade into the next, and the shadow fades out at the range.
+blend from one cascade into the next, and the shadow fades out at the range;
+past it a [heightfield's ridges](heightfield-terrain.md#long-shadows) can
+shade the land for kilometres when the sun is low.
 A longer range spreads the same maps over more ground, so near shadows get
 coarser. Each world view, a capture included, fits the cascades to its own
 camera, so a composition that draws several world views a frame renders them

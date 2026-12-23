@@ -15,6 +15,7 @@ fn settings() -> RendererSettingsDescriptor {
     RendererSettingsDescriptor {
         shadows: true,
         backdrop_shadows: true,
+        heightfield_shadows: true,
         shadow_budget: Some(2),
         ambient_occlusion: AmbientOcclusionMode::ScreenSpace,
         ambient_occlusion_strength: 0.5,

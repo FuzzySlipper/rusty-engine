@@ -655,6 +655,7 @@ impl Renderer {
         self.advance_video();
         self.report_pending_bounds();
         self.shadows_chosen = false;
+        self.horizon_followed = false;
         self.sky_captured = false;
         self.shadows_rendered = (0, 0);
         self.finish.begin_frame(&self.gpu);
@@ -1028,6 +1029,108 @@ impl Renderer {
         (self.instance_bytes_limit() / 8).saturating_sub(u64::from(self.selection_base()))
     }
 
+    /// Bring the ground's shadow past the sun's cascades toward the frame's
+    /// first world view (`terrain_horizon.rs`), and tell the cascades how
+    /// many maps stand.
+    pub(crate) fn follow_horizon(&mut self, eye: Vec3) {
+        if std::mem::replace(&mut self.horizon_followed, true) {
+            return;
+        }
+        let Some((first, source)) = self
+            .shadows
+            .layers
+            .iter()
+            .enumerate()
+            .find_map(|(index, layer)| layer.is_horizon().then_some((index, layer.source)))
+        else {
+            self.terrain_horizon.rest();
+            return;
+        };
+        let shadows::LayerSource::Horizon {
+            direction,
+            distance,
+            row,
+            ..
+        } = source
+        else {
+            unreachable!("found as a horizon map");
+        };
+        // Taken out while the scene is read beside it.
+        let mut horizon = std::mem::take(&mut self.terrain_horizon);
+        let revision = self.tables.parts.terrain_revision;
+        let ground = horizon.ground(revision, || self.shown_ground());
+        let maps = horizon.draw(
+            &self.gpu,
+            || {
+                crate::pipelines::standard(self.layouts.shaders.module(
+                    &self.gpu.device,
+                    crate::shaders::Entry::TerrainHorizon,
+                    crate::shaders::Features::default(),
+                ))
+            },
+            self.terrain_pages.view(),
+            &mut self.shadows,
+            first,
+            ground,
+            crate::terrain_horizon::Sun {
+                toward: -direction,
+                distance,
+            },
+            eye,
+        );
+        self.terrain_horizon = horizon;
+        let last = shadows::CASCADES - 1;
+        let told = [first as u32, maps as u32];
+        for index in 0..self.shadows.layers.len() {
+            let layer = &mut self.shadows.layers[index];
+            let sun = matches!(
+                layer.source,
+                shadows::LayerSource::Cascade { index, row: of, backdrop: false, .. }
+                    if index == last && of == row
+            );
+            if sun && layer.horizon != told {
+                layer.horizon = told;
+                self.shadows.write_view(&self.gpu.queue, index);
+            }
+        }
+    }
+
+    /// The heightfield tiles the world shows that cast, by their pages. A
+    /// tile of several materials is several parts of one page.
+    fn shown_ground(&self) -> crate::terrain_horizon::Ground {
+        let parts = &self.tables.parts;
+        let mut ground = crate::terrain_horizon::Ground {
+            min: Vec3::INFINITY,
+            max: Vec3::NEG_INFINITY,
+            ..Default::default()
+        };
+        let mut seen = HashSet::new();
+        for &id in &parts.terrain {
+            let state = &parts.state[id as usize];
+            if !state.shown || !state.casts_shadows || state.layer != RenderLayer::Scene {
+                continue;
+            }
+            let Some(page) = parts.meta[id as usize]
+                .as_ref()
+                .and_then(|part| self.part_mesh(part)?.terrain.clone())
+            else {
+                continue;
+            };
+            if page.is_water() || !seen.insert(page.base) {
+                continue;
+            }
+            let row = id as usize * crate::tables::PART_ROW_FLOATS;
+            let model = &parts.gpu[row..row + 16];
+            ground.min = ground.min.min(state.world_bounds.min);
+            ground.max = ground.max.max(state.world_bounds.max);
+            ground
+                .places
+                .push([model[12], model[13], model[14], model[0]]);
+            ground.pages.push(page);
+        }
+        ground
+    }
+
     /// Fit each directional light's cascades to a world view's camera, or
     /// with `backdrop` (the extent of what it shows) the backdrop cascades
     /// to a backdrop camera, and give the light row the split depths and the
@@ -1318,6 +1421,36 @@ impl Renderer {
             }
         } else {
             self.ray_sun_toward = None;
+        }
+        if self.options.settings.shadows && self.options.settings.heightfield_shadows {
+            // The brightest sun whose cascades the world draws; traced, its
+            // rays cross the whole scene.
+            let sun = candidates
+                .iter_mut()
+                .filter_map(|candidate| {
+                    let cascade = candidate.layers.iter().find_map(|source| match source {
+                        shadows::LayerSource::Cascade {
+                            direction,
+                            distance,
+                            backdrop: false,
+                            ..
+                        } => Some((*direction, *distance)),
+                        _ => None,
+                    })?;
+                    let bright = world_rows[candidate.row as usize][..3]
+                        .iter()
+                        .copied()
+                        .fold(0.0, f32::max);
+                    Some((bright, cascade, candidate))
+                })
+                .reduce(|best, next| if next.0 > best.0 { next } else { best });
+            if let Some((_, (direction, distance), candidate)) = sun {
+                candidate.layers.extend(crate::terrain_horizon::layers(
+                    direction,
+                    distance,
+                    candidate.row,
+                ));
+            }
         }
         rows.extend(backdrop_rows.iter().flatten());
         self.retained_light_rows(&mut rows, ViewLayer::Backdrop, None);
@@ -2150,7 +2283,9 @@ impl Renderer {
             self.prepare_sprite_casters();
             self.prepare_splat_casters();
         }
-        let ours = |layer: &shadows::ShadowLayer| layer.is_backdrop() == backdrop;
+        // The horizon maps draw themselves (`follow_horizon`).
+        let ours =
+            |layer: &shadows::ShadowLayer| layer.is_backdrop() == backdrop && !layer.is_horizon();
         // Without layers the pass is skipped: its readout starts again
         // rather than keep the times of shadows since turned off.
         if !self.shadows.layers.iter().any(ours) {
@@ -4343,7 +4478,7 @@ fn white_balance(temperature: f32, tint: f32) -> [f32; 3] {
 /// A pass into one shadow tile of the atlas or the static cache. A tile shares
 /// its page with others' maps: it clears only its own square, and a whole
 /// page clears its attachment.
-fn tile_pass<'e>(
+pub(crate) fn tile_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     tile: shadows::Tile,

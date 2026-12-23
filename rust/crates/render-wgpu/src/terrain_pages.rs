@@ -149,13 +149,17 @@ impl TerrainPage {
         !self.asked.swap(true, std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Whether it draws a tile's water, not its ground.
+    pub fn is_water(&self) -> bool {
+        matches!(&self.asset.payload.source, MeshPayloadSource::Heightfield(page) if page.water)
+    }
+
     /// What the parts drawing it need of the standard shader.
     pub fn features(&self) -> Features {
-        let water = matches!(&self.asset.payload.source, MeshPayloadSource::Heightfield(page) if page.water);
         Features::TERRAIN_PAGE
             .with(Features::LAYER_WEIGHTS, self.shape & WEIGHTS != 0)
             .with(Features::PRODUCT_DATA, self.shape & DATA != 0)
-            .with(Features::WATER_BED, water)
+            .with(Features::WATER_BED, self.is_water())
     }
 
     /// The job that derives it: the kernel's words, then the samples.

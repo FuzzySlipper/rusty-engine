@@ -23,8 +23,12 @@ const SHADOW_PAGE_SIZE: f32 = 2048.0;
 // A directional light's cascades (`shadows.rs`).
 const CASCADES: u32 = 4u;
 // Over the last tenth of each cascade, blend into the next; past the last,
-// out to no shadow.
+// to the ground's shadow in the horizon maps, or to none.
 const CASCADE_BLEND: f32 = 0.1;
+// The horizon maps (render-wgpu `terrain_horizon.rs` LEVELS; the far ground's
+// follows them), and the texels at a map's edge a lookup keeps off.
+const HORIZON_MAPS: u32 = 8u;
+const HORIZON_EDGE: f32 = 2.0;
 // How far along its normal a receiver looks up a layer, in that layer's
 // texels at the receiver: a texel spans more depth than a surface's offset
 // to its back faces, so without it lit surfaces shadow themselves.
@@ -168,6 +172,45 @@ fn shadow_visibility(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 
     return shadow_filter(lookup, select(1, 2, lookup.soft), 1.0);
 }
 
+// Where `position` looks horizon map `layer` up: seen from above, lit where it
+// stands no lower than the ground's shadow does there. It takes no offset
+// along the normal: under a low sun that would shorten the shadow by many
+// times as much.
+fn horizon_lookup(layer: u32, position: vec3<f32>) -> ShadowLookup {
+    let view = shadow_views[layer];
+    let at = view.view_proj * vec4<f32>(position, 1.0);
+    let local = vec2<f32>(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5);
+    let edge = HORIZON_EDGE / view.params.y;
+    var lookup: ShadowLookup;
+    lookup.valid = all(local >= vec2<f32>(edge)) && all(local <= vec2<f32>(1.0 - edge));
+    lookup.uv = view.tile.xy + local * view.tile.z;
+    lookup.low = view.tile.xy;
+    lookup.high = view.tile.xy + view.tile.z;
+    lookup.page = u32(view.tile.w);
+    lookup.depth = clamp(at.z, 0.0, 1.0);
+    lookup.soft = false;
+    return lookup;
+}
+
+// Fraction of the sun the ground lets through to `position`, by the finest
+// of the `count` horizon maps from layer `first` that holds it; toward the
+// widest one's edge, and past it, all of it.
+fn horizon_visibility(first: u32, count: u32, position: vec3<f32>) -> f32 {
+    for (var index = 0u; index < count; index = index + 1u) {
+        let lookup = horizon_lookup(first + index, position);
+        if lookup.valid {
+            let lit = shadow_filter(lookup, 1, 1.0);
+            if index + 1u < count {
+                return lit;
+            }
+            let view = shadow_views[first + index];
+            let off = abs((lookup.uv - view.tile.xy) / view.tile.z * 2.0 - 1.0);
+            return mix(lit, 1.0, smoothstep(0.85, 0.98, max(off.x, off.y)));
+        }
+    }
+    return 1.0;
+}
+
 // Fraction of a directional light reaching `position` through its cascades
 // from layer `first`, picked by the view depth along `forward` (the axis the
 // cascades were fitted to); `splits` holds each cascade's far depth.
@@ -179,6 +222,9 @@ fn cascade_visibility(
     forward: vec3<f32>,
 ) -> f32 {
     let depth = dot(position - frame.camera.xyz, forward);
+    // The horizon maps' first layer and how many there are, on the last
+    // cascade's row.
+    let horizon = vec2<u32>(shadow_views[first + CASCADES - 1u].params.zw);
     var start = 0.0;
     for (var index = 0u; index < CASCADES; index = index + 1u) {
         let end = splits[index];
@@ -186,17 +232,26 @@ fn cascade_visibility(
             var visibility = shadow_visibility(first + index, position, normal);
             let blend = end - (end - start) * CASCADE_BLEND;
             if depth > blend {
-                var next = 1.0;
+                var next: f32;
                 if index + 1u < CASCADES {
                     next = shadow_visibility(first + index + 1u, position, normal);
+                } else {
+                    next = horizon_visibility(horizon.x, horizon.y, position);
                 }
                 visibility = mix(visibility, next, (depth - blend) / (end - blend));
+            }
+            // Ground farther toward the light than the cascades' casters.
+            if horizon.y > 0u && visibility > 0.0 {
+                let lookup = horizon_lookup(horizon.x + HORIZON_MAPS, position);
+                if lookup.valid {
+                    visibility = min(visibility, shadow_filter(lookup, 1, 1.0));
+                }
             }
             return visibility;
         }
         start = end;
     }
-    return 1.0;
+    return horizon_visibility(horizon.x, horizon.y, position);
 }
 
 // Fraction of an ambient light's sky reaching `position` through its sky

@@ -286,6 +286,7 @@ clamped to their ranges.
 | `windowMode` | Display | `windowed`, `maximized`, `fullscreen` |
 | `shadows` | Quality | on or off |
 | `backdropShadows` | Quality | on or off |
+| `heightfieldShadows` | Quality | on or off |
 | `shadowBudget` | Quality | `4`, `8`, `16`, `32`, `none` |
 | `splatCardLevelBias` | Quality | −2 to 1 in steps of 0.25 |
 | `ambientOcclusion` | Lighting | `disabled`, `screenSpace`, `distanceField` |

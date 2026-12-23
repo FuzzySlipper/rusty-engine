@@ -1150,6 +1150,11 @@ pub(crate) struct Parts {
     /// Parts whose morph changed since the last frame: their vertices move
     /// though their model does not (`motion.rs`).
     pub morphed: HashSet<PartId>,
+    /// The parts drawn from heightfield pages, and a count of the writes to
+    /// any: what is made of the shown ground follows it
+    /// (`terrain_horizon.rs`).
+    pub terrain: BTreeSet<PartId>,
+    pub terrain_revision: u64,
     /// What the indirect light's bake reads of each part besides its row.
     surfaces: Vec<Option<Surface>>,
     /// There is an indirect light volume: the six below are kept for its
@@ -1224,6 +1229,12 @@ impl Parts {
             self.grown = true;
             (self.meta.len() - 1) as PartId
         };
+        if class
+            .features
+            .contains(crate::shaders::Features::TERRAIN_PAGE)
+        {
+            self.terrain.insert(id);
+        }
         self.dirty.insert(id);
         self.created.push(id);
         self.regrouped = true;
@@ -1241,6 +1252,9 @@ impl Parts {
         }
         if let Some(part) = self.meta[id as usize].take() {
             self.release_key(part);
+        }
+        if self.terrain.remove(&id) {
+            self.terrain_revision += 1;
         }
         let state = &mut self.state[id as usize];
         state.shown = false;
@@ -1403,6 +1417,13 @@ impl Parts {
         state.shown = shown;
         state.layer = layer;
         state.casts_shadows = casts_shadows;
+        if state
+            .class
+            .features
+            .contains(crate::shaders::Features::TERRAIN_PAGE)
+        {
+            self.terrain_revision += 1;
+        }
         self.dirty.insert(id);
         self.moved.insert(id);
         if self.lighting {

@@ -237,7 +237,9 @@ struct ShadowView {
     view_proj: mat4x4<f32>,
     // xy: the tile's corner in its page (uv); z: its side (uv); w: the page.
     tile: vec4<f32>,
-    // x: 1 for a soft (5×5) filter; y: the tile's side in texels.
+    // x: 1 for a soft (5×5) filter; y: the tile's side in texels; of the
+    // sun's last cascade, z the layer of its first horizon map and w how
+    // many it has (`rusty::lighting` `horizon_visibility`).
     params: vec4<f32>,
 };
 

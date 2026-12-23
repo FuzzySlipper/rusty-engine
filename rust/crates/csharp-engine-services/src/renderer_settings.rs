@@ -232,6 +232,7 @@ pub fn renderer_settings_descriptor(
     RendererSettingsDescriptor {
         shadows: request.shadows,
         backdrop_shadows: request.backdrop_shadows,
+        heightfield_shadows: request.heightfield_shadows,
         shadow_budget: (request.shadow_budget > 0).then_some(request.shadow_budget),
         ambient_occlusion: match request.ambient_occlusion {
             NativeAmbientOcclusionMode::Disabled => AmbientOcclusionMode::Disabled,
@@ -290,6 +291,7 @@ pub fn renderer_settings_request(
     NativeRendererSettingsRequest {
         shadows: settings.shadows,
         backdrop_shadows: settings.backdrop_shadows,
+        heightfield_shadows: settings.heightfield_shadows,
         shadow_budget: settings.shadow_budget.unwrap_or(0),
         ambient_occlusion: match settings.ambient_occlusion {
             AmbientOcclusionMode::Disabled => NativeAmbientOcclusionMode::Disabled,

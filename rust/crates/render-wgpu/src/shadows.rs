@@ -125,12 +125,25 @@ pub(crate) enum LayerSource {
         settings: LayerSettings,
         backdrop: bool,
     },
+    /// Map `index` of how high the ground's shadow stands under the
+    /// directional light in light row `row`, whose cascades reach `distance`
+    /// (`terrain_horizon.rs` draws it). No caster draws into it.
+    Horizon {
+        direction: Vec3,
+        distance: f32,
+        index: u32,
+        row: u32,
+    },
 }
 
 impl LayerSource {
     pub fn settings(&self) -> LayerSettings {
         match self {
             Self::Fixed { settings, .. } | Self::Cascade { settings, .. } => *settings,
+            Self::Horizon { .. } => LayerSettings {
+                size: crate::terrain_horizon::SIZE,
+                soft: false,
+            },
         }
     }
 
@@ -141,6 +154,9 @@ impl LayerSource {
             (
                 Self::Cascade { index, row, .. },
                 Self::Cascade { index: other_index, row: other_row, .. },
+            ) | (
+                Self::Horizon { index, row, .. },
+                Self::Horizon { index: other_index, row: other_row, .. },
             ) if index == other_index && row == other_row
         )
     }
@@ -410,7 +426,7 @@ fn packed_pages(counts: &SizeCounts) -> u32 {
 
 /// Which candidates cast: those whose layers fit `pages` atlas pages (the
 /// device's texture array layers) packed afresh, and with a budget, at
-/// most that many layers. All of them where they fit; else by priority
+/// most that many layers casters draw into. All of them where they fit; else by priority
 /// (higher first), then distance from `eye` (a light in `casting` counted
 /// CASTING_HYSTERESIS nearer), each while its layers still fit.
 pub(crate) fn choose(
@@ -450,7 +466,11 @@ pub(crate) fn choose(
     let mut chosen = vec![false; candidates.len()];
     let (mut used, mut counts) = (0, SizeCounts::default());
     for index in order {
-        let layers = candidates[index].layers.len() as u32;
+        let layers = candidates[index]
+            .layers
+            .iter()
+            .filter(|layer| !matches!(layer, LayerSource::Horizon { .. }))
+            .count() as u32;
         let mut with = counts;
         count_layers(&mut with, &candidates[index]);
         if used + layers <= budget && packed_pages(&with) <= pages {
@@ -549,6 +569,12 @@ pub(crate) struct ShadowLayer {
     /// draw.
     pub splat_casters: bool,
     pub splat_signature: u64,
+    /// A horizon map's view, from above (`terrain_horizon.rs`); a light's
+    /// casters have none of it, so `view_proj` stays zero.
+    pub map: Mat4,
+    /// The last world cascade's: the first horizon map's layer, and how many
+    /// are drawn.
+    pub horizon: [u32; 2],
 }
 
 /// A splat signature no listing has (they are 0 or odd): the layer is drawn
@@ -609,7 +635,7 @@ impl ShadowLayer {
             source,
             view_proj: match source {
                 LayerSource::Fixed { view_proj, .. } => view_proj,
-                LayerSource::Cascade { .. } => Mat4::ZERO,
+                LayerSource::Cascade { .. } | LayerSource::Horizon { .. } => Mat4::ZERO,
             },
             tile: Tile::default(),
             casters: DrawList::default(),
@@ -626,6 +652,8 @@ impl ShadowLayer {
             sprite_signature: Vec::new(),
             splat_casters: false,
             splat_signature: 0,
+            map: Mat4::ZERO,
+            horizon: [0; 2],
         }
     }
 
@@ -638,7 +666,7 @@ impl ShadowLayer {
         let inverse = self.view_proj.inverse();
         let (eye, forward, projection) = match self.source {
             LayerSource::Cascade { direction, .. } => (Vec3::ZERO, direction, Mat4::IDENTITY),
-            LayerSource::Fixed { .. } => {
+            LayerSource::Fixed { .. } | LayerSource::Horizon { .. } => {
                 // A perspective view's centre maps to clip w = 0.
                 let centre = inverse * glam::Vec4::Z;
                 if centre.w.abs() > 1e-6 {
@@ -670,8 +698,12 @@ impl ShadowLayer {
     pub fn reach(&self) -> Option<(Vec3, f32)> {
         match self.source {
             LayerSource::Fixed { reach, .. } => reach,
-            LayerSource::Cascade { .. } => None,
+            LayerSource::Cascade { .. } | LayerSource::Horizon { .. } => None,
         }
+    }
+
+    pub fn is_horizon(&self) -> bool {
+        matches!(self.source, LayerSource::Horizon { .. })
     }
 
     pub fn is_cascade(&self) -> bool {
@@ -708,7 +740,7 @@ impl ShadowLayer {
                     CopyReach::Sphere(centre, radius)
                 }
             }),
-            LayerSource::Fixed { .. } => None,
+            LayerSource::Fixed { .. } | LayerSource::Horizon { .. } => None,
         }
     }
 
@@ -725,7 +757,12 @@ impl ShadowLayer {
     /// The layer's `rusty::types::ShadowView` row.
     fn row(&self) -> [f32; VIEW_ROW_FLOATS] {
         let mut row = [0.0; VIEW_ROW_FLOATS];
-        row[..16].copy_from_slice(&self.view_proj.to_cols_array());
+        let view = if self.is_horizon() {
+            self.map
+        } else {
+            self.view_proj
+        };
+        row[..16].copy_from_slice(&view.to_cols_array());
         let page = PAGE_SIZE as f32;
         let tile = self.tile;
         row[16..20].copy_from_slice(&[
@@ -739,7 +776,8 @@ impl ShadowLayer {
         } else {
             0.0
         };
-        row[20..24].copy_from_slice(&[soft, tile.size as f32, 0.0, 0.0]);
+        let [first, maps] = self.horizon.map(|value| value as f32);
+        row[20..24].copy_from_slice(&[soft, tile.size as f32, first, maps]);
         row
     }
 }
@@ -1139,7 +1177,7 @@ mod tests {
     fn fixed_view(source: &LayerSource) -> Mat4 {
         match source {
             LayerSource::Fixed { view_proj, .. } => *view_proj,
-            LayerSource::Cascade { .. } => panic!("a fixed layer"),
+            LayerSource::Cascade { .. } | LayerSource::Horizon { .. } => panic!("a fixed layer"),
         }
     }
 

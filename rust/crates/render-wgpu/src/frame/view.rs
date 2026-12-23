@@ -365,6 +365,7 @@ impl Renderer {
             self.submit_background(background);
         }
         self.fit_cascades(&view.camera, None);
+        self.follow_horizon(view.camera.eye);
         // The ray scene's TLAS, from the frame's first world view, and
         // what the traced shadows bind beside it.
         self.build_ray_tlas(view.camera.eye);

@@ -151,6 +151,8 @@ pub struct ProductHostGpuStatistics {
     pub scatter_selection: ProductHostScatterSelectionStatistics,
     pub impostors: ProductHostImpostorStatistics,
     pub voxel_volumes: ProductHostVoxelVolumeStatistics,
+    pub terrain_pages: ProductHostTerrainPageStatistics,
+    pub terrain_shadows: ProductHostTerrainShadowStatistics,
     pub occlusion: ProductHostOcclusionStatistics,
     pub indirect_light: ProductHostIndirectLightStatistics,
     /// The wetness in force (`CameraView.SetWetness`); absent while dry.
@@ -443,6 +445,53 @@ pub struct ProductHostImpostorStatistics {
     pub frames: u32,
     #[ts(type = "number")]
     pub bakes: u64,
+}
+
+/// The heightfield tiles drawn from pages of their samples.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostTerrainPageStatistics {
+    /// Why tiles draw as triangles made on the CPU instead, when they do.
+    pub refused: Option<String>,
+    /// Tiles held as pages (a ground and its water are two), and their bytes
+    /// of the texture's.
+    pub pages: usize,
+    #[ts(type = "number")]
+    pub page_bytes: u64,
+    #[ts(type = "number")]
+    pub texture_bytes: u64,
+    /// Pages derived since the renderer was made, and the sample bytes sent
+    /// for them.
+    #[ts(type = "number")]
+    pub derived: u64,
+    #[ts(type = "number")]
+    pub staged_bytes: u64,
+    /// Tiles no page had room for.
+    #[ts(type = "number")]
+    pub overflowed: u64,
+    /// Pages turned into triangles for the ray scene and baked probes.
+    #[ts(type = "number")]
+    pub expanded: u64,
+}
+
+/// The ground's shadows past the sun's cascades (`heightfieldShadows`).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostTerrainShadowStatistics {
+    /// Why the maps are not drawn, though the setting asks for them.
+    pub refused: Option<String>,
+    /// The maps now looked up, and how far from the camera they reach.
+    pub maps: u32,
+    pub reach: f32,
+    /// The tiles drawn into them, and how far the resident ground stretches
+    /// from the camera: a ridge past it shades nothing.
+    pub tiles: u32,
+    pub ground: f32,
+    /// Maps drawn since the renderer was made.
+    #[ts(type = "number")]
+    pub drawn: u64,
+    #[ts(type = "number")]
+    pub bytes: u64,
 }
 
 /// The voxel bodies drawn from their cells: where the cells are stored, and

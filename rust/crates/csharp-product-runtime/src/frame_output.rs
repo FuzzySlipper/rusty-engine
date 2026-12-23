@@ -47,9 +47,10 @@ use product_host_contracts::{
     ProductHostPresentedFrame, ProductHostRendererInspection, ProductHostRendererSettings,
     ProductHostRendererStatistics, ProductHostScatterSelectionStatistics,
     ProductHostScatterStatistics, ProductHostShadowStatistics, ProductHostSnowStatistics,
-    ProductHostStreamMedians, ProductHostStreamStatistics, ProductHostTimedStep,
-    ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics,
-    ProductHostWetnessStatistics, ProductHostWindowMedians, ProductHostWindowStatistics,
+    ProductHostStreamMedians, ProductHostStreamStatistics, ProductHostTerrainPageStatistics,
+    ProductHostTerrainShadowStatistics, ProductHostTimedStep, ProductHostUiRepaints,
+    ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics, ProductHostWetnessStatistics,
+    ProductHostWindowMedians, ProductHostWindowStatistics,
 };
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewTarget};
 use render_stream::{DrawnFrame, FrameStreamer, StreamStats};
@@ -1089,6 +1090,25 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             page_bytes: readout.decals.page_bytes,
             packs: readout.decals.packs,
             left_out: readout.decals.left_out,
+        },
+        terrain_pages: ProductHostTerrainPageStatistics {
+            refused: readout.terrain_pages.refusal,
+            pages: readout.terrain_pages.pages,
+            page_bytes: readout.terrain_pages.page_bytes,
+            texture_bytes: readout.terrain_pages.texture_bytes,
+            derived: readout.terrain_pages.derived,
+            staged_bytes: readout.terrain_pages.staged_bytes,
+            overflowed: readout.terrain_pages.overflowed,
+            expanded: readout.terrain_pages.expanded,
+        },
+        terrain_shadows: ProductHostTerrainShadowStatistics {
+            refused: readout.terrain_shadows.refusal,
+            maps: readout.terrain_shadows.levels,
+            reach: readout.terrain_shadows.reach,
+            tiles: readout.terrain_shadows.tiles,
+            ground: readout.terrain_shadows.ground,
+            drawn: readout.terrain_shadows.drawn,
+            bytes: readout.terrain_shadows.bytes,
         },
         voxel_volumes: ProductHostVoxelVolumeStatistics {
             volumes: readout.volumes.volumes,

@@ -3,6 +3,7 @@
     <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
     <RustyEngineProductDefaultWorldLights>neutral</RustyEngineProductDefaultWorldLights>
     <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <RustyEngineProductHeightfieldShadows>enabled</RustyEngineProductHeightfieldShadows>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

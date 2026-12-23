@@ -746,6 +746,27 @@ fn run() -> Result<(), String> {
         "levels": gpu_readout.occlusion.levels,
         "samples": gpu_readout.occlusion.samples,
     });
+    let terrain = json!({
+        "pages": {
+            "refusal": gpu_readout.terrain_pages.refusal,
+            "pages": gpu_readout.terrain_pages.pages,
+            "pageBytes": gpu_readout.terrain_pages.page_bytes,
+            "textureBytes": gpu_readout.terrain_pages.texture_bytes,
+            "derived": gpu_readout.terrain_pages.derived,
+            "stagedBytes": gpu_readout.terrain_pages.staged_bytes,
+            "overflowed": gpu_readout.terrain_pages.overflowed,
+            "expanded": gpu_readout.terrain_pages.expanded,
+        },
+        "shadows": {
+            "refusal": gpu_readout.terrain_shadows.refusal,
+            "maps": gpu_readout.terrain_shadows.levels,
+            "reach": gpu_readout.terrain_shadows.reach,
+            "tiles": gpu_readout.terrain_shadows.tiles,
+            "ground": gpu_readout.terrain_shadows.ground,
+            "drawn": gpu_readout.terrain_shadows.drawn,
+            "bytes": gpu_readout.terrain_shadows.bytes,
+        },
+    });
     let report = json!({
         "snapshot": snapshot_path.display().to_string(),
         "product": snapshot.metadata.product,
@@ -819,16 +840,7 @@ fn run() -> Result<(), String> {
                 "atlasBytes": gpu_readout.distance_fields.atlas_bytes,
                 "lookupEntries": gpu_readout.distance_fields.lookup_entries,
             },
-            "terrainPages": {
-                "refusal": gpu_readout.terrain_pages.refusal,
-                "pages": gpu_readout.terrain_pages.pages,
-                "pageBytes": gpu_readout.terrain_pages.page_bytes,
-                "textureBytes": gpu_readout.terrain_pages.texture_bytes,
-                "derived": gpu_readout.terrain_pages.derived,
-                "stagedBytes": gpu_readout.terrain_pages.staged_bytes,
-                "overflowed": gpu_readout.terrain_pages.overflowed,
-                "expanded": gpu_readout.terrain_pages.expanded,
-            },
+            "terrain": terrain,
             "volumetricFog": {
                 "sceneHasFog": has_fog,
                 "refused": gpu_readout.volumetric_fog.refused,

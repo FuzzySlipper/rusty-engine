@@ -149,6 +149,16 @@ and `SampleMilliseconds` report its work.
   leave open. A tile below the coarsest ring has a page once its coarser tile
   has samples; new samples renew the page of the tile and of the finer tiles
   within it, and the old ones draw until then.
+- **On the GPU.** The renderer uploads a page's samples and derives its
+  vertices there, in one compute pass a frame ahead of whatever draws
+  (`terrain_derive.wgsl`); every tile of a size draws one shared grid of
+  indices, whose vertices read the page (`rusty::terrain`), and so does each
+  pass: world, depth, casters, motion and water. The Engine makes no
+  triangles of a tile on the CPU. Two readings need some and make them from
+  the page when they first ask: ray tracing, on workers, and baked probe
+  volumes. `rusty-scene-render --heightfield-triangles` draws a
+  [scene snapshot](presentation-capture.md#scene-snapshots) that way throughout, to compare the two
+  on one adapter.
 - **What draws.** A ring draws the tiles of its region; a coarser tile keeps
   drawing until every finer tile within it has a page, then gives way to them
   all at once where they [would show](#rings), and a finer tile draws only where every coarser tile above it
@@ -170,13 +180,57 @@ and `SampleMilliseconds` report its work.
   does. A backdrop heightfield sampled in metres at 1:1000 takes `Scale`
   0.001; fog and shadows treat it as the backdrop does.
 - **Shadows.** It casts unless made with `ShadowCasting.None`; it always
-  receives.
+  receives. A [sun low over the horizon](#long-shadows) can shade it for
+  kilometres.
 - **Hiding.** `SetVisible(new(heightfield, false))` stops drawing it, its
   shadows included, for instance while the player is away in a separate
   space whose world should not show. A hidden heightfield keeps its tiles and
   a camera focus holds where it was, so `SetVisible(new(heightfield, true))`
   draws it again at once. It is still picked. The readout's `Visible` says
   which.
+
+## Long shadows
+
+The sun's cascades reach a hundred metres or so ([shadows](lighting.md#shadows)),
+and a low sun throws a ridge's shadow over kilometres. With
+`RustyEngineProductHeightfieldShadows` set to `enabled` (the
+`heightfieldShadows` [setting](renderer-settings.md), off by default, which
+needs shadows), scene heightfields shade everything past the cascades:
+
+```xml
+<RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+<RustyEngineProductHeightfieldShadows>enabled</RustyEngineProductHeightfieldShadows>
+```
+
+- **How.** Up to eight square maps about the camera, 512 texels a side and
+  each twice as wide as the last, hold how high the ground's shadow stands
+  over each place: the drawn ground from above, spread away from the sun by
+  the slope of its rays. A fragment under that height is shaded, whatever it
+  belongs to: ground, a tree, a tower whose top is still in the light. The
+  finest map lies over the cascades, and shadows blend from one to the other
+  over the cascades' end.
+- **Within the cascades** a ridge farther toward the sun than their casters
+  reach shades too, from a map of its own.
+- **What casts.** Heightfields of the scene layer made to cast, where their
+  tiles are resident, without their skirts or morph; nothing else casts past
+  the cascades. Ground with no tile, and holes, cast nothing, so a ridge
+  shades only once the coarsest ring reaches it: give that ring the reach of
+  the longest shadow, the tallest relief over the tangent of the sun's
+  height. The readout's `ground` says how far the resident ground reaches.
+- **Which light.** The brightest directional light that casts, as for
+  ray-traced shadows. Traced sun rays (`RayTracedShadows`) cross the whole
+  scene already and need no maps, and a backdrop's cascades span its depth.
+- **When they redraw.** A map redraws when a tile under it comes, goes or
+  changes, the camera has moved an eighth of its width, or the sun has
+  turned, one map a frame; a cut to another place, or a sun that jumped,
+  redraws all of them at once. `engine.renderer`'s `gpu.terrainShadows`
+  gives the maps, their reach and how many have been drawn, and `gpu.passes`
+  times them as `terrain-shadows`.
+- **Soft edges** are a map's texel wide: 0.4 m by the cascades and tens of
+  metres kilometres off.
+
+`fixtures/csharp-heightfield` turns them on; `heightfield.sun 6 240` lowers
+its sun.
 
 ## Water channel
 
@@ -307,13 +361,15 @@ hold beside them (`MeshBytes`), the last call's page making (`MeshMicroseconds`,
 - **Page making.** Pages are made in parallel as a call finishes, and `Read`
   reports the last call's. Sampling is the product's own cost, on its
   workers.
-- **Memory.** A vertex costs 48 bytes on the GPU plus 12 for its morph target
-  (rings with a coarser one), an index 4. The Engine also keeps each tile's
-  samples on the CPU (4 bytes a height, 16 a colour or weight set), for the
-  finer tiles' morph and for picking. A water vertex costs as a
-  ground vertex, plus 8 bytes for its bed and 16 with water data; its
-  samples 4 bytes a water height and 16 a water data value. A tile carries a skirt of
-  `4 × TileCells` quads: small tiles pay proportionally more for it.
+- **Memory.** A page costs 16 bytes a vertex on the GPU, 16 more on a
+  heightfield with colours or several materials and 16 more with layer
+  weights; a water page 16 for its surface, 16 for its bed and 16 with water
+  data. The pages lie in one texture that grows as they come, and
+  `gpu.terrainPages` gives its bytes. The Engine also keeps each tile's
+  samples on the CPU (4 bytes a height or water height, 16 a colour, a set of
+  layer weights or a water data value), for the finer tiles' morph and for
+  picking. A tile draws a skirt of `4 × TileCells` quads: small tiles pay
+  proportionally more for it.
 - **Tile size.** Rings are counted in their coarser ring's tiles, so a ring
   holds more than its reach where the coarser tile is large. Larger tiles
   mean fewer draws and fewer skirts but coarser rounding of every ring.

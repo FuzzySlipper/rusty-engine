@@ -142,6 +142,14 @@ its probes, bricks and bricks pending, triangles, the last brick's and
 batch's bake times, the last frame's upload bytes and the texture's bytes.
 `gpu.ocean` is the [sea](ocean.md#what-drawing-costs): its maps' size, the
 patches drawn, the bytes held, or why the device draws none.
+`gpu.terrainPages` is the [heightfield tiles](heightfield-terrain.md#drawing)
+held on the GPU: the pages and their bytes of the texture's, the pages derived
+and sample bytes sent since the renderer was made, the tiles no page had room
+for, and the pages turned into triangles for rays and baked probes.
+`gpu.terrainShadows` is the ground's
+[long shadows](heightfield-terrain.md#long-shadows): the maps and how far they
+reach, the tiles in them, how far the resident ground stretches, and the maps
+drawn since the renderer was made.
 `gpu.voxelVolumes` is the store of the [voxel bodies](voxel-bodies.md#on-the-screen)
 drawn as volumes: the volumes, the places in use (one for each 16-cell tile
 with a solid cell) of those there are, and the bytes of the cells, the rows and
