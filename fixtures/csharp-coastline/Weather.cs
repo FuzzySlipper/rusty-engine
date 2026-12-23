@@ -19,7 +19,8 @@ internal sealed class Weather
     private const float FairSight = 24_000, StormSight = 2_400;
     private static readonly Vector3 NoonAir = new(0.60f, 0.74f, 0.93f), SunsetAir = new(0.72f, 0.42f, 0.27f), StormGrey = new(0.30f, 0.32f, 0.35f);
     private const float NoonGreying = 0.8f, SunsetGreying = 0.3f, NoonExposure = 1.15f, SunsetExposure = 1.45f;
-    private const float EyeSpeed = 0.9f, EyeLeast = 0.9f, EyeMost = 2.4f;
+    /// <summary>The eye opens in a wood or a hold, and leaves a storm as dark as it is: the brightness it aims at is the open cove's.</summary>
+    private const float EyeSpeed = 0.9f, EyeLeast = 0.9f, EyeMost = 4, EyeAimsAt = 0.05f;
     private const uint Drops = 42_000;
     private const float RainBegins = 0.5f, RainSize = 0.022f, RainStreak = 0.045f, RainRadius = 18, RainHeight = 12, RainFall = -11, RainLean = 0.55f;
     private const float OverheadReach = 40, OverheadLight = 0.02f;
@@ -52,7 +53,7 @@ internal sealed class Weather
         engine.CameraView.SetSkyLight(new(1));
         engine.CameraView.SetBloom(new(1, 0.35f));
         // Eyes open under the trees and in the hold.
-        engine.CameraView.SetAutoExposure(new(true, EyeSpeed, EyeLeast, EyeMost));
+        engine.CameraView.SetAutoExposure(new(true, EyeSpeed, EyeLeast, EyeMost, EyeAimsAt));
     }
 
     internal float Day { get; private set; }
