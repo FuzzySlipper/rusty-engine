@@ -6,7 +6,7 @@
 A broad oak, a tiered pine, a sparse birch and a low shrub, each one mesh of two
 groups: slot 0 its bark, opaque; slot 1 its leaves, masked cards. The same files
 are the reference, the source of the cards and the product's trees
-(render-wgpu `examples/forest_cards.rs`, `Trees.cs`). Needs numpy and Pillow.
+(render-wgpu `examples/forest_cards`, `Species.cs`). Needs numpy and Pillow.
 
 A `.mesh` file, little-endian: u32 vertices, u32 bark indices, u32 leaf indices;
 then per vertex 3 f32 position, 3 f32 normal, 2 f32 uv and 4 u8 colour (rgb a
@@ -382,7 +382,7 @@ def textures():
             at = a + (b - a) * (i / 56) + pine.rng.normal(0, 0.003, 2)
             for s in (-1, 1):
                 pine.leaf(at, heading + s * pine.rng.uniform(0.35, 0.85), pine.rng.uniform(0.085, 0.13),
-                          ovate(1.0, 0.045), (46, 84, 46), fold=0.1)
+                          ovate(1.0, 0.045), (62, 84, 40), fold=0.1)
     pine.save("pine-needles")
 
     birch = Spray(3)
@@ -402,7 +402,7 @@ def textures():
             t = 0.1 + 0.9 * i / 13
             base = np.array([x * t, 0.8 * t])
             shrub.leaf(base, (1 if i % 2 else -1) * shrub.rng.uniform(0.4, 1.2) + x, shrub.rng.uniform(0.17, 0.24),
-                       ovate(0.9, 0.25), (62, 104, 58))
+                       ovate(0.9, 0.25), (80, 106, 46))
     shrub.save("shrub-leaves")
 
     def noise(shape, seed, octaves, stretch):
@@ -440,9 +440,51 @@ def textures():
     bark("birch-bark", 7, (176, 170, 160), (226, 222, 214), 0.5, bands=True)
 
 
+def ground():
+    """The valley's floor: thin grass and litter near white, coloured by the land's vertices."""
+    size, rng = 512, np.random.default_rng(12)
+    freq = np.hypot(np.fft.fftfreq(size)[:, None], np.fft.fftfreq(size)[None, :]) * size
+    soft = np.fft.ifft2(np.fft.fft2(rng.standard_normal((size, size))) / np.maximum(freq, 5) ** 1.1).real
+    image = Image.fromarray((148 + (16 * soft / soft.std())).clip(0, 255).astype(np.uint8), "L")
+    draw = ImageDraw.Draw(image)
+    for _ in range(6_500):
+        x, y = rng.uniform(0, size, 2)
+        turn, length, shade = rng.uniform(0, 2 * np.pi), rng.uniform(5, 26), int(rng.normal(150, 34))
+        bend = turn + rng.normal(0, 0.5)
+        blade = [(0, 0), (np.cos(turn) * length / 2, np.sin(turn) * length / 2)]
+        blade.append((blade[1][0] + (np.cos(bend) * length / 2), blade[1][1] + (np.sin(bend) * length / 2)))
+        # Over the edges too, so it repeats.
+        for across in (-size, 0, size):
+            for down in (-size, 0, size):
+                if -40 < x + across < size + 40 and -40 < y + down < size + 40:
+                    draw.line([(x + across + a, y + down + b) for a, b in blade], fill=int(np.clip(shade, 60, 245)), width=2)
+    shade = np.asarray(image, float)[..., None] / 255 * 1.15
+    warm = np.array([1.0, 0.98, 0.9])
+    Image.fromarray((shade * warm * 255).clip(0, 255).astype(np.uint8), "RGB").save(HERE / "ground.png", optimize=True)
+
+
+def sky():
+    """A clear afternoon with thin high cloud; below the horizon, the light a wooded valley sends back."""
+    wide, high = 1024, 512
+    up = np.sin((0.5 - (np.arange(high) + 0.5) / high) * np.pi)[:, None, None]
+    zenith, horizon, floor = np.array([0.15, 0.30, 0.58]), np.array([0.60, 0.70, 0.80]), np.array([0.13, 0.15, 0.08])
+    clear = zenith + (horizon - zenith) * np.exp(-np.maximum(up, 0) * 4.5)
+    rng = np.random.default_rng(21)
+    freq = np.hypot(np.fft.fftfreq(high)[:, None] * high * 1.8, np.fft.fftfreq(wide)[None, :] * wide)
+    cloud = np.fft.ifft2(np.fft.fft2(rng.standard_normal((high, wide))) / np.maximum(freq, 4) ** 1.5).real
+    cloud = (cloud / cloud.std() * 0.5 - 0.1).clip(0, 1)[..., None] * (up * 3).clip(0, 1) * 0.35
+    light = clear + (np.array([0.85, 0.88, 0.92]) - clear) * cloud
+    light = np.where(up < 0, floor + (horizon - floor) * np.exp(up * 14), light)
+    encoded = np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055) * 255
+    # A little noise hides the steps of eight bits.
+    Image.fromarray((encoded + rng.uniform(0, 1, (high, wide, 1))).clip(0, 255).astype(np.uint8), "RGB").save(HERE / "sky.png", optimize=True)
+
+
 if __name__ == "__main__":
     HERE.mkdir(exist_ok=True)
     textures()
+    ground()
+    sky()
     oak()
     pine()
     birch()
