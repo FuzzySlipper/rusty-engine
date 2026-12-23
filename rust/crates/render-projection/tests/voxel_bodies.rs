@@ -414,6 +414,27 @@ fn the_corners_are_as_dark_as_the_look_says() {
 }
 
 #[test]
+fn a_see_through_cell_does_not_hide_the_face_behind_it() {
+    const GLASS: u16 = 2;
+    let mut bodies = VoxelBodies::default();
+    let cells = [1, GLASS, GLASS].map(VoxelValue::solid_raw);
+    let dims = ChunkDims::new(3, 1, 1).unwrap();
+    let id = bodies.insert(VoxelBody::new(dims, 0.25, &cells).unwrap());
+    let triangles = |see_through: BTreeSet<u16>| {
+        let mut meshes = VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default());
+        let look = VoxelBodyLook {
+            see_through,
+            ..look()
+        };
+        meshes.show(id, bodies.get(id).unwrap(), look, None);
+        meshes.draw(&bodies, |_| None).unwrap().1.triangles
+    };
+    // One more face, the first cell's; none between the two of glass.
+    let hidden = triangles(BTreeSet::new());
+    assert_eq!(triangles(BTreeSet::from([GLASS])), hidden + 2);
+}
+
+#[test]
 fn a_body_of_two_blocks_a_side_is_one_mesh() {
     let materials = materials(4.0);
     for (size, blocks) in [(2 * EDGE, 1), (2 * EDGE + 1, 26)] {

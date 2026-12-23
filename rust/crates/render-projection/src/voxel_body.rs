@@ -1,6 +1,6 @@
 //! How a voxel body is shown, whichever way it is drawn.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use core_space::Direction6;
 use render_model::{RenderLayer, RenderMetadata, ShadowCasting};
@@ -21,6 +21,10 @@ pub struct VoxelBodyLook {
     /// How dark the corners between its cells are, 0 (not, the default) to 1:
     /// what `svc_mesh::SurfaceMeshOptions::vertex_occlusion` is to a scene.
     pub corner_occlusion: f32,
+    /// The slots that do not hide the face of a cell beside them, such as
+    /// glass: what `svc_mesh::SurfaceMeshOptions::non_occluding` is to a scene.
+    /// A volume draws every cell opaque and has no use for them.
+    pub see_through: BTreeSet<u16>,
     pub layer: RenderLayer,
     pub shadow_casting: ShadowCasting,
     pub metadata: RenderMetadata,

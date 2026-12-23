@@ -495,6 +495,11 @@ pub struct NativeVoxelBodyPresentationCreateRequest {
     pub materials_len: usize,
     pub face_materials: *const NativeVoxelSceneFaceMaterialBinding,
     pub face_materials_len: usize,
+    /// The slots that do not hide the face of a cell beside them, such as
+    /// glass: those `Voxel.ConfigureMaterialOcclusion` says do not occlude in a
+    /// scene. For `Meshes`; a `Volume` draws every cell opaque.
+    pub see_through_slots: *const u32,
+    pub see_through_slots_len: usize,
     pub drawing: NativeVoxelBodyDrawing,
     /// Scene or Backdrop.
     pub layer: NativeRenderLayer,
@@ -515,6 +520,11 @@ pub struct NativeVoxelBodyPresentationUpdateRequest {
     pub materials_len: usize,
     pub face_materials: *const NativeVoxelSceneFaceMaterialBinding,
     pub face_materials_len: usize,
+    /// The slots that do not hide the face of a cell beside them, such as
+    /// glass: those `Voxel.ConfigureMaterialOcclusion` says do not occlude in a
+    /// scene. For `Meshes`; a `Volume` draws every cell opaque.
+    pub see_through_slots: *const u32,
+    pub see_through_slots_len: usize,
     pub drawing: NativeVoxelBodyDrawing,
     /// Scene or Backdrop.
     pub layer: NativeRenderLayer,

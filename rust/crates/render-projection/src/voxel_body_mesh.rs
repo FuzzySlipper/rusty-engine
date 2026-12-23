@@ -163,8 +163,8 @@ pub struct VoxelBodyMeshes {
 impl VoxelBodyMeshes {
     /// Meshes of blocks `region_edge` cells long (at most
     /// [`svc_mesh::CUBE_REGION_MAX_EDGE`]), or of the whole body for one no
-    /// longer than two. `options` gives the see-through slots
-    /// ([`mesh_cube_region`]); the corner shade is each look's.
+    /// longer than two. `options` gives the limits ([`mesh_cube_region`]); the
+    /// corner shade and the see-through slots are each look's.
     pub fn new(region_edge: u32, options: SurfaceMeshOptions) -> Self {
         Self {
             region_edge,
@@ -368,6 +368,7 @@ impl VoxelBodyMeshes {
         let (dims, edge) = (body.dims().to_array(), drawn.edge);
         let options = SurfaceMeshOptions {
             vertex_occlusion: bound.look.corner_occlusion,
+            non_occluding: bound.look.see_through.clone(),
             ..self.options.clone()
         };
         let regions: Vec<[u32; 3]> =

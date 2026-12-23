@@ -9,6 +9,7 @@ internal sealed class Showing
 {
     private const uint Plaster = 1;
     private const uint Brick = 2;
+    private const uint Glass = 3;
     private const uint BurntVariant = 1;
     private const double CellSize = 0.125;
     private const float StepSeconds = 1f / 60;
@@ -17,6 +18,7 @@ internal sealed class Showing
     private Material? _plaster;
     private Material? _brick;
     private Material? _soot;
+    private Material? _glass;
     private VoxelBodyPresentation? _presentation;
     private VoxelBody? _wall;
     private DynamicsWorld? _world;
@@ -29,9 +31,12 @@ internal sealed class Showing
         _plaster = engine.Graphics.CreateMaterial(Painted(new Color(0.9f, 0.88f, 0.8f, 1)));
         _brick = engine.Graphics.CreateMaterial(Painted(new Color(0.6f, 0.25f, 0.2f, 1)));
         _soot = engine.Graphics.CreateMaterial(Painted(new Color(0.05f, 0.05f, 0.05f, 1)));
+        _glass = engine.Graphics.CreateMaterial(Painted(new Color(0.7f, 0.85f, 0.9f, 0.3f)) with { AlphaMode = MaterialAlphaMode.Blend });
         uint[] cells = new uint[WallSize.X * WallSize.Y * WallSize.Z];
         for (int index = 0; index < cells.Length; index++)
             cells[index] = index < cells.Length / 2 ? Plaster : Brick;
+        // A pane of glass set into the plaster, with brick behind it.
+        cells[WallSize.X * 5 + 3] = cells[WallSize.X * 5 + 4] = Glass;
         VoxelBodyRegion foot = new(default, WallSize with { Y = 1 });
         _wall = bodies.Create(new(WallSize, CellSize, Vector3.Zero, cells, new[] { foot }));
         _presentation = bodies.CreatePresentation(Look);
@@ -77,16 +82,18 @@ internal sealed class Showing
         _plaster!.Dispose();
         _brick!.Dispose();
         _soot!.Dispose();
+        _glass!.Dispose();
         _wallBody!.Dispose();
         _wall!.Dispose();
         _world!.Dispose();
     }
 
     private VoxelBodyPresentationCreateRequest Look => new VoxelBodyPresentationCreateRequest(
-        new VoxelSceneMaterialBinding[] { new(Plaster, _plaster!), new(Brick, _brick!) }) with
+        new VoxelSceneMaterialBinding[] { new(Plaster, _plaster!), new(Brick, _brick!), new(Glass, _glass!) }) with
     {
         // Burnt plaster is black on the side that faces the room.
         FaceMaterials = new[] { new VoxelSceneFaceMaterialBinding(BurntVariant, Plaster, SpatialFace.NegZ, _soot!) },
+        SeeThroughSlots = new[] { Glass },
         CornerOcclusion = 1,
     };
 

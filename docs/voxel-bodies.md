@@ -183,6 +183,10 @@ strength the scene has from `Voxel.ConfigureVertexOcclusion`, a section taken ou
 of it keeps its shade. The cells of a body shade each other, not the scene around
 them: where the section met the rest, the shade goes with the contact.
 
+`SeeThroughSlots` names the materials that do not hide the cell behind them, such
+as glass: those a scene has from `Voxel.ConfigureMaterialOcclusion`. It is for
+`Meshes`. A volume draws every cell opaque, with the standard surface.
+
 A software adapter draws a volume correctly but slowly, and says so by refusing
 `voxelVolumes` in its [settings readout](renderer-settings.md#renderer-settings).
 `Meshes` costs less than half as much there.
