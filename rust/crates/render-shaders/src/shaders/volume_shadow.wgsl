@@ -3,7 +3,8 @@
 // the first solid cell on its ray, found as the world pass finds it
 // (`volume_world.wgsl`).
 
-#import rusty::view::{parts, instances, shadow_views}
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, SHADOW_FAR, SHADOW_NEAR, near_plane}
+#import rusty::view::{parts, instances, shadow_views, caster_is_view}
 #import rusty::volume::{volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside}
 #ifdef MASK
 #import rusty::volume_material::{volume_see, PixelRays, SEES_SHOWN, SEES_CASTERS, SEES_TOWARD}
@@ -38,7 +39,8 @@ fn vs_shadow(
     let size = 1.0 / row.emission.w;
     let to_clip = shadow_views[layer.index].view_proj
         * cells_from(row.model, size, shadow_views[layer.index].origin.xyz);
-    let placed = volume_corner(volume_grid(row.palette), corner, normal, to_clip);
+    let placed = volume_corner(volume_grid(row.palette), corner, normal, to_clip,
+        caster_is_view(layer.index));
     let rows = transpose(to_clip);
     var out: VsOut;
     out.clip = placed.clip;
@@ -71,20 +73,20 @@ fn met(in: VsOut, sees_out: bool, casts: bool) -> Met {
     let right = in.point + dpdx(in.point);
     let below = in.point + dpdy(in.point);
     let direction = volume_direction(in.point, in.eye);
-    let near = near_crossing(in.point, direction, in.clip_z);
+    let start = near_crossing(in.point, direction, near_plane(in.clip_z, in.clip_w, !casts));
 #ifdef MASK
-    let hit = volume_see(volume_grid(in.grid), PixelRays(in.point, right, below, in.eye), in.origin, near, sees_out,
+    let hit = volume_see(volume_grid(in.grid), PixelRays(in.point, right, below, in.eye), in.origin, start, sees_out,
         select(SEES_SHOWN, select(SEES_CASTERS, SEES_TOWARD, sees_out), casts));
 #else
-    let hit = volume_trace(volume_grid(in.grid), in.point, direction, near, sees_out);
+    let hit = volume_trace(volume_grid(in.grid), in.point, direction, start, sees_out);
 #endif
     if !hit.found {
-        return Met(false, 1.0, 0.0);
+        return Met(false, 0.0, 0.0);
     }
     let depth = depth_of(in, hit.point);
     let slope = max(abs(depth_of(in, volume_beside(hit, right, in.eye)) - depth),
         abs(depth_of(in, volume_beside(hit, below, in.eye)) - depth));
-    return Met(depth <= 1.0, depth, slope);
+    return Met(select(depth >= DEPTH_FAR, depth <= SHADOW_FAR, casts), depth, slope);
 }
 
 // A shadow layer's slope-scaled bias (render-wgpu `CASTER_SLOPE_BIAS`), which
@@ -105,20 +107,20 @@ fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
         discard;
     }
     if near {
-        return 0.0;
+        return SHADOW_NEAR;
     }
-    return clamp(met.depth + met.slope * CASTER_SLOPE_BIAS, 0.0, 1.0);
+    return clamp(met.depth + met.slope * CASTER_SLOPE_BIAS, SHADOW_NEAR, SHADOW_FAR);
 }
 
 // Into a depth pre-pass: the depth the world pass writes.
 @fragment
 #ifdef EARLY_DEPTH
-@early_depth_test(greater_equal)
+@early_depth_test(less_equal)
 #endif
 fn fs_depth(in: VsOut) -> @builtin(frag_depth) f32 {
     let met = met(in, true, false);
     if !met.found {
         discard;
     }
-    return max(met.depth, 0.0);
+    return min(met.depth, DEPTH_NEAR);
 }

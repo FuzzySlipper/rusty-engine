@@ -1303,7 +1303,7 @@ impl Renderer {
             color_attachments: &[],
             depth_stencil_attachment: Some(depth_attachment(
                 shadows.mask_depth(size).expect("the plan prepared it"),
-                wgpu::LoadOp::Clear(1.0),
+                crate::depth::CLEAR,
             )),
             timestamp_writes: shadows
                 .timer()
@@ -1494,7 +1494,7 @@ impl Renderer {
             depth_stencil_attachment: Some(depth_attachment(
                 view.target.depth,
                 if whole {
-                    wgpu::LoadOp::Clear(1.0)
+                    crate::depth::CLEAR
                 } else {
                     wgpu::LoadOp::Load
                 },
@@ -1902,7 +1902,7 @@ impl Renderer {
         let Some(ocean) = self.ocean.as_mut().filter(|_| plan.ocean) else {
             return;
         };
-        let projection = view.camera.projection;
+        let (near, _, _) = crate::depth::near_far(&view.camera.projection);
         let time = ocean.time(self.presentation_time);
         ocean.encode_view(
             &self.gpu,
@@ -1910,7 +1910,7 @@ impl Renderer {
             &crate::ocean::SeaView {
                 eye: view.camera.eye,
                 clip: view.camera.view_proj,
-                near: (projection.w_axis.z / projection.z_axis.z).abs(),
+                near,
                 time,
                 reading: self.reading,
                 dry: &dry,

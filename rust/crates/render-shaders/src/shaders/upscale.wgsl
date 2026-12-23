@@ -35,6 +35,7 @@
 // `fs_sharpen` then lightly sharpens the history into the output, limited
 // by each pixel's neighbours so it never rings.
 
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, depth_behind, depth_empty, depth_farther}
 #import rusty::types::{NO_MOTION_AT_LEAST, REACTIVE_JITTERED}
 
 struct Params {
@@ -56,7 +57,7 @@ struct Params {
 @group(0) @binding(6) var viewmodel_depth: texture_depth_2d;
 // The deepest the previous frame saw within the render pixels around each
 // output pixel, as `rusty::motion::surface_motion_output` measures nearness:
-// 1 less the depth, and more than 1 on the viewmodel.
+// the depth, and more than the near plane's on the viewmodel.
 @group(0) @binding(7) var seen: texture_2d<f32>;
 
 // The most frames' worth of samples the history holds: its share of a still
@@ -190,11 +191,12 @@ fn resolve(in: FullscreenOut) -> Resolved {
     var low = vec3<f32>(1e9);
     var high = vec3<f32>(-1e9);
     var closest = 1e9;
-    var depth = 2.0;
+    // No sample yet: behind every one.
+    var depth = DEPTH_FAR - 1.0;
     var moved = vec2<f32>(0.0);
     var moved_length = -1.0;
     var stood = 1.0;
-    var deepest = 2.0;
+    var deepest = 2.0 * DEPTH_NEAR;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let texel = clamp(nearest + vec2<i32>(x, y), vec2<i32>(0), last);
@@ -214,12 +216,12 @@ fn resolve(in: FullscreenOut) -> Resolved {
             // Nearest depth first, a viewmodel nearer than any world;
             // among equal depths (the sky), the longest motion.
             let viewmodel = textureLoad(viewmodel_depth, texel, 0);
-            let at = select(textureLoad(picture_depth, texel, 0), viewmodel - 1.0, viewmodel < 1.0);
-            deepest = min(deepest, 1.0 - at);
+            let at = select(viewmodel + DEPTH_NEAR, textureLoad(picture_depth, texel, 0), depth_empty(viewmodel));
+            deepest = depth_farther(deepest, at);
             let texel_motion = textureLoad(motion, texel, 0);
             let value = texel_motion.xy;
             let length = select(dot(value, value), -1.0, no_motion(value));
-            if at < depth - 1e-6 || (at <= depth + 1e-6 && length > moved_length) {
+            if depth_behind(depth, at - 1e-6) || (!depth_behind(at, depth - 1e-6) && length > moved_length) {
                 depth = at;
                 moved = value;
                 moved_length = length;
@@ -264,8 +266,8 @@ fn resolve(in: FullscreenOut) -> Resolved {
     var held = current;
     let inside = all(previous_uv >= vec2<f32>(0.0)) && all(previous_uv <= vec2<f32>(1.0));
     let there = clamp(vec2<i32>(previous_uv * output_size), vec2<i32>(0), vec2<i32>(output_size) - 1);
-    // The viewmodel (`depth` below 0) is before everything.
-    let hidden = depth >= 0.0 && stood < textureLoad(seen, there, 0).r * (1.0 - HIDDEN);
+    // The viewmodel is before everything.
+    let hidden = depth <= DEPTH_NEAR && stood < textureLoad(seen, there, 0).r * (1.0 - HIDDEN);
     if params.frame.z < 0.5 && inside && !hidden {
         let previous = history_at(previous_uv);
         let extent = deviation * BOX_DEVIATIONS;

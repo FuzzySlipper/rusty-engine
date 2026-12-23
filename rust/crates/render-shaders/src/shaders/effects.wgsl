@@ -173,8 +173,7 @@ fn vs_sprite_batch(in: SpriteBatchIn) -> SpriteOut {
     var up = in.up.xyz;
     let facing = u32(in.soft.z + 0.5);
     if facing != 0u {
-        // The camera's axes, from a plane between near and far in either
-        // depth convention.
+        // The camera's axes, from a plane between near and far.
         let origin = unproject(vec3<f32>(0.0, 0.0, 0.5));
         let camera_right = normalize(unproject(vec3<f32>(1.0, 0.0, 0.5)) - origin);
         let camera_up = normalize(unproject(vec3<f32>(0.0, 1.0, 0.5)) - origin);

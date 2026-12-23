@@ -7,6 +7,7 @@
 // lens splits the view at its surface.
 
 #import rusty::types::PI
+#import rusty::depth::{DEPTH_NEAR, depth_empty, depth_farther}
 #import rusty::view::{frame, lights, sky_specular, sky_sampler, shadow_views}
 #import rusty::lighting::{sky_irradiance_along, cascade_visibility}
 #import rusty::ocean::{ocean, ocean_over, ocean_shore, ocean_dry, ocean_dry_exit, ocean_caustics, ocean_caustics_over, ocean_depths}
@@ -77,9 +78,9 @@ fn starts_wet(out: Way, above: f32) -> bool {
 
 fn way(ndc: vec2<f32>, depth: f32) -> Way {
     var out: Way;
-    let near = from_camera(ndc, 0.0);
-    out.end = from_camera(ndc, min(depth, 0.999999));
-    out.open = depth >= 1.0;
+    let near = from_camera(ndc, DEPTH_NEAR);
+    out.end = from_camera(ndc, depth);
+    out.open = depth_empty(depth);
     out.ray = normalize(out.end);
     let reach = select(length(out.end), 1e4, out.open);
     out.enters = ocean_dry_exit(out.ray);
@@ -191,9 +192,9 @@ fn added(way: Way) -> vec4<f32> {
 // The farthest of a pixel's samples: an edge's pixel takes the water of what
 // lies behind it, whose light it would otherwise keep whole.
 fn farthest(pixel: vec2<i32>) -> f32 {
-    var depth = 0.0;
+    var depth = DEPTH_NEAR;
     for (var sample = 0u; sample < textureNumSamples(scene_depth_multisampled); sample++) {
-        depth = max(depth, textureLoad(scene_depth_multisampled, pixel, sample));
+        depth = depth_farther(depth, textureLoad(scene_depth_multisampled, pixel, sample));
     }
     return depth;
 }

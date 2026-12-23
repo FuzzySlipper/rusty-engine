@@ -16,6 +16,7 @@
 #ifdef MOTION
 #import rusty::motion::{motion as drawn_motion, previous_model, surface_motion_output, motion_output}
 #endif
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, depth_behind, near_plane}
 #import rusty::volume::{volume_grid, cells_from, volume_corner, volume_direction, volume_trace, volume_sight, volume_next, near_crossing, volume_beside, volume_normal, volume_corner_light, VolumeGrid, VolumeHit}
 #import rusty::volume_material::volume_surface
 #ifdef MASK
@@ -82,7 +83,7 @@ fn vs_world(
     let row = parts[part];
     let size = 1.0 / row.emission.w;
     let to_clip = frame.relative_view_proj * cells_from(row.model, size, frame.camera.xyz);
-    let placed = volume_corner(volume_grid(row.palette), corner, normal, to_clip);
+    let placed = volume_corner(volume_grid(row.palette), corner, normal, to_clip, true);
     let rows = transpose(to_clip);
     var out: VsOut;
     out.clip = placed.clip;
@@ -219,27 +220,27 @@ fn drawn_surface(in: VsOut) -> Drawn {
     let row = parts[in.part];
     let grid = volume_grid(row.palette);
     let direction = volume_direction(in.point, in.eye);
-    let near = near_crossing(in.point, direction, in.clip_z);
+    let start = near_crossing(in.point, direction, near_plane(in.clip_z, in.clip_w, true));
 #ifdef MASK
     let hit = volume_see(grid, PixelRays(in.point, right, below, in.eye),
-        vec3<f32>(row.normal_x.w, row.normal_y.w, row.normal_z.w), near, true, SEES_SHOWN);
+        vec3<f32>(row.normal_x.w, row.normal_y.w, row.normal_z.w), start, true, SEES_SHOWN);
 #else
-    let hit = volume_trace(grid, in.point, direction, near, true);
+    let hit = volume_trace(grid, in.point, direction, start, true);
 #endif
     out.place = vec4<f32>(hit.point, 1.0);
     out.depth = depth_of(in, out.place);
-    if !hit.found || out.depth > 1.0 {
+    if !hit.found || out.depth < DEPTH_FAR {
         return out;
     }
     out.found = true;
-    out.depth = max(out.depth, 0.0);
+    out.depth = min(out.depth, DEPTH_NEAR);
     out.shown = shown_surface(in, grid, hit, right, below);
     return out;
 }
 
 @fragment
 #ifdef EARLY_DEPTH
-@early_depth_test(greater_equal)
+@early_depth_test(less_equal)
 #endif
 fn fs_world_opaque(in: VsOut) -> VolumeOut {
     let drawn = drawn_surface(in);
@@ -269,7 +270,7 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
 #ifdef REFERENCE
 @fragment
 #ifdef EARLY_DEPTH
-@early_depth_test(greater_equal)
+@early_depth_test(less_equal)
 #endif
 fn fs_reference(in: VsOut) -> ReferenceOut {
     let drawn = drawn_surface(in);
@@ -308,7 +309,8 @@ fn fs_world(in: VsOut) -> BlendedOut {
     let origin = vec3<f32>(row.normal_x.w, row.normal_y.w, row.normal_z.w);
     let direction = volume_direction(in.point, in.eye);
     let behind = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
-    var sight = volume_sight(grid, in.point, direction, near_crossing(in.point, direction, in.clip_z), true);
+    let start = near_crossing(in.point, direction, near_plane(in.clip_z, in.clip_w, true));
+    var sight = volume_sight(grid, in.point, direction, start, true);
     var out: BlendedOut;
     // Nearest first, each through those before it: what blending them the
     // other way about, one by one, comes to.
@@ -318,7 +320,7 @@ fn fs_world(in: VsOut) -> BlendedOut {
     loop {
         let hit = volume_next(grid, in.point, direction, &sight);
         let place = vec4<f32>(hit.point, 1.0);
-        if !hit.found || depth_of(in, place) > behind {
+        if !hit.found || depth_behind(depth_of(in, place), behind) {
             break;
         }
         let seen = face_seen(grid, hit, PixelRays(in.point, right, below, in.eye), origin, SEES_SHOWN);
@@ -348,7 +350,7 @@ fn fs_world(in: VsOut) -> BlendedOut {
     out.motion = motion_output(in.clip, previous_of(in, nearest), covers);
 #endif
 #ifdef SUBMERGED
-    out.surface = submerged_surface(max(depth_of(in, nearest), 0.0), covers);
+    out.surface = submerged_surface(min(depth_of(in, nearest), DEPTH_NEAR), covers);
 #endif
     return out;
 }
@@ -358,7 +360,7 @@ fn fs_world(in: VsOut) -> BlendedOut {
 // of them, as `world.wgsl` `fs_reference_blended` chooses.
 @fragment
 #ifdef EARLY_DEPTH
-@early_depth_test(greater_equal)
+@early_depth_test(less_equal)
 #endif
 fn fs_reference_blended(in: VsOut) -> ReferenceOut {
     let right = in.point + dpdx(in.point);
@@ -367,11 +369,12 @@ fn fs_reference_blended(in: VsOut) -> ReferenceOut {
     let grid = volume_grid(row.palette);
     let origin = vec3<f32>(row.normal_x.w, row.normal_y.w, row.normal_z.w);
     let direction = volume_direction(in.point, in.eye);
-    var sight = volume_sight(grid, in.point, direction, near_crossing(in.point, direction, in.clip_z), true);
+    let start = near_crossing(in.point, direction, near_plane(in.clip_z, in.clip_w, true));
+    var sight = volume_sight(grid, in.point, direction, start, true);
     loop {
         let hit = volume_next(grid, in.point, direction, &sight);
         let depth = depth_of(in, vec4<f32>(hit.point, 1.0));
-        if !hit.found || depth > 1.0 {
+        if !hit.found || depth < DEPTH_FAR {
             break;
         }
         let seen = face_seen(grid, hit, PixelRays(in.point, right, below, in.eye), origin, SEES_SHOWN);
@@ -384,7 +387,7 @@ fn fs_reference_blended(in: VsOut) -> ReferenceOut {
         let shown = shown_surface(in, grid, hit, right, below);
         let counters = vec4<u32>(u32(in.clip.x) | (u32(in.clip.y) << 16u), in.part, bitcast<u32>(depth), frame.counts.w);
         if random_unit(counters).x < shown.surface.base.a {
-            return reference_surface(shown, max(depth, 0.0));
+            return reference_surface(shown, min(depth, DEPTH_NEAR));
         }
     }
     discard;

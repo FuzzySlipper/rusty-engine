@@ -1,5 +1,7 @@
 #define_import_path rusty::hiz_common
 
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, depth_behind, depth_nearer}
+
 // A farthest-depth pyramid (`hiz.wgsl`, render-wgpu `occlusion.rs`) in a
 // storage buffer: level 0 `size` texels, each level above half as many each
 // way (at least one), the levels one after another from `starts[level]`,
@@ -58,8 +60,9 @@ fn hiz_box(view_proj: mat4x4<f32>, region: vec4<u32>, low: vec3<f32>, high: vec3
     if region.z == 0u {
         return box;
     }
-    var nearest = vec3<f32>(1e30);
-    var farthest = vec2<f32>(-1e30);
+    var low_xy = vec2<f32>(1e30);
+    var high_xy = vec2<f32>(-1e30);
+    var nearest = DEPTH_FAR;
     for (var corner = 0u; corner < 8u; corner++) {
         let point = select(
             low,
@@ -71,29 +74,29 @@ fn hiz_box(view_proj: mat4x4<f32>, region: vec4<u32>, low: vec3<f32>, high: vec3
             return box;
         }
         let ndc = clip.xyz / clip.w;
-        nearest = min(nearest, ndc);
-        farthest = max(farthest, ndc.xy);
+        low_xy = min(low_xy, ndc.xy);
+        high_xy = max(high_xy, ndc.xy);
+        nearest = depth_nearer(nearest, ndc.z);
     }
-    if nearest.z <= 0.0 {
+    if !depth_behind(nearest, DEPTH_NEAR) {
         return box;
     }
     let size = vec2<f32>(region.xy);
-    let top_left = vec2<f32>(nearest.x, -farthest.y) * 0.5 + 0.5;
-    let bottom_right = vec2<f32>(farthest.x, -nearest.y) * 0.5 + 0.5;
+    let top_left = vec2<f32>(low_xy.x, -high_xy.y) * 0.5 + 0.5;
+    let bottom_right = vec2<f32>(high_xy.x, -low_xy.y) * 0.5 + 0.5;
     let a = clamp(top_left * size - 1.0, vec2<f32>(0.0), size - 1.0);
     let b = clamp(bottom_right * size + 1.0, vec2<f32>(0.0), size - 1.0);
     box.level = u32(ceil(log2(max(max(b.x - a.x, b.y - a.y) / OCCLUSION_SPAN, 1.0))));
     box.first = vec2<u32>(a) >> vec2<u32>(box.level);
     box.last = vec2<u32>(b) >> vec2<u32>(box.level);
-    box.nearest = nearest.z;
+    box.nearest = nearest;
     box.tested = box.level < region.z;
     return box;
 }
 
 // Whether a box whose nearest depth is `nearest` lies wholly behind
-// occluders no farther than `farthest`. In wgpu's depth (0 near, 1 far, far
-// beyond near), 1 - depth falls as one over the distance, so the margin is a
-// share of it.
+// occluders no farther than `farthest`. A depth is as one over the distance
+// (`rusty::depth`), so the margin is a share of it.
 fn hiz_hides(farthest: f32, nearest: f32) -> bool {
-    return nearest > farthest + OCCLUSION_MARGIN * (1.0 - farthest);
+    return depth_behind(nearest, farthest * (1.0 - OCCLUSION_MARGIN));
 }

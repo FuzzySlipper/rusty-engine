@@ -288,9 +288,7 @@ distant ring's cell still draws where it runs.
   water (or stays put where that has none), shows, hides and goes with its
   ground tile, with the ground's morph carried into the bed. It has no
   skirts, casts no shadow and is not picked.
-- **Depth.** The water draws 4 depth steps toward the eye, so ground meeting
-  it at a shallow angle does not flicker through; the bed decides the
-  waterline, not the depth test.
+- **Depth.** The bed decides the waterline, not the depth test.
 - **Displacement.** A product shader's displace stage moves the drawn
   surface, but the cut and the depth read the rest heights. Keep
   displacement out of the variants a far channel draws: a distant ring's

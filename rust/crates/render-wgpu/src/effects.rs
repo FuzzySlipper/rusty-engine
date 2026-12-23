@@ -1513,7 +1513,7 @@ impl Effects {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    depth_compare: Some(crate::depth::shadow::NO_FARTHER),
                     stencil: Default::default(),
                     bias: wgpu::DepthBiasState {
                         constant: 0,
@@ -1751,7 +1751,7 @@ fn depth_state(test: bool, write: bool) -> wgpu::DepthStencilState {
         format: DEPTH_FORMAT,
         depth_write_enabled: Some(write),
         depth_compare: Some(if test {
-            wgpu::CompareFunction::LessEqual
+            crate::depth::NO_FARTHER
         } else {
             wgpu::CompareFunction::Always
         }),
@@ -2737,7 +2737,7 @@ impl Renderer {
             let (mut casters, mut signature) = (Vec::new(), Vec::new());
             if !layer.is_backdrop() && layer.has_view() {
                 let camera = layer.light_camera();
-                let frustum = crate::batch::Frustum::new(&layer.view_proj);
+                let frustum = crate::batch::Frustum::shadow(&layer.view_proj);
                 let reach = layer.reach();
                 for handle in &self.tables.sprites {
                     let Some(node) = self.tables.nodes.get(handle) else {

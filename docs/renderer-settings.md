@@ -506,9 +506,10 @@ The `.wgsl` defines `fn image_effect(pixel: ImagePixel) -> vec4<f32>` and
 imports what it needs from `rusty::image`:
 
 - `ImagePixel` carries `uv` (0 to 1 across and down the picture), `color`
-  (the finished colour there, alpha its coverage), `depth` (the world's
-  depth there, 0 at the near plane, 1 at the far plane and over the sky)
-  and `time` (the presentation time in seconds, modulo a day).
+  (the finished colour there, alpha its coverage), `distance` (how far along
+  the view the world there is, in metres, by the camera of the view the pixel
+  is in; the far plane's over the sky), `sky` (whether nothing of the world is
+  there) and `time` (the presentation time in seconds, modulo a day).
 - `picture_at(uv)` samples the finished picture anywhere, filtered, so an
   effect can refract, shift or blur it. `picture_size()` is its size in
   pixels.
@@ -521,8 +522,8 @@ The result replaces the pixel. The picture is finished first (fog, grade,
 tone mapping, bloom), so the effect works in display values, and the
 product UI draws over it. Under a temporal stage ([TAAU](#temporal-upscaling-taau)
 or [DLSS](#dlss)) the picture is what the stage resolved at the output's
-resolution, anti-aliased, and `depth` is still the render resolution's
-nearest. Otherwise the picture is the render scale's when there is one, and
+resolution, anti-aliased, and `distance` and `sky` are still the render
+resolution's nearest. Otherwise the picture is the render scale's when there is one, and
 the effect upscales it. Under a temporal stage the effect needs a picture
 of the output's size beside the output, 4 bytes a pixel (14.7 MB at
 2560×1440).

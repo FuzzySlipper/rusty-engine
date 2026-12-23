@@ -14,6 +14,7 @@
 // as well, the opaque passes write the surface's guides to locations 2 to 4
 // (`OpaqueOut`).
 
+#import rusty::depth::{depth_behind, depth_empty, depth_written}
 #import rusty::types::{texture_space_position, Vertex}
 #import rusty::view::{frame, parts, instances, whole_copy, copy_row, selected_copy, billboard, wind_lean, fade_mask, fade_samples, mask_coverage, foliage_coverage, foliage_share, fade_toward_origin, fade_keep, coverage_samples, morph_share_at, morph_normal, projected}
 #ifdef IMPOSTOR
@@ -316,7 +317,7 @@ fn vs_world(
 #ifdef IMPOSTOR
     // A card facing the eye, whose fragments look through it into the views
     // baked of the mesh.
-    var eye = projection_eye(frame.relative_view_proj);
+    var eye = projection_eye(frame.relative_view_proj, true);
     eye = vec4<f32>(eye.xyz + (frame.camera.xyz - row.model[3].xyz) * eye.w, eye.w);
 #ifdef WIND
     let lean = wind_shear(row.model[3].xyz);
@@ -1077,7 +1078,7 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
         // Kept where it lands behind the water, on the scene unless the
         // pixel itself shows none.
         let shifted_z = textureLoad(scene_depth, vec2<i32>(shifted), 0);
-        if at.w > 0.0 && shifted_z > in.clip.z && (shifted_z < 1.0 || scene_z >= 1.0) {
+        if at.w > 0.0 && depth_behind(shifted_z, in.clip.z) && (!depth_empty(shifted_z) || depth_empty(scene_z)) {
             seen = shifted;
         }
     }
@@ -1085,7 +1086,7 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
     var shown = textureSampleLevel(scene_color, scene_sampler, seen / vec2<f32>(textureDimensions(scene_color)), 0.0);
 #ifdef REFERENCE
     // No colour copy is taken: the depth's says what the scene covers.
-    shown.a = select(0.0, 1.0, textureLoad(scene_depth, vec2<i32>(seen), 0) < 1.0);
+    shown.a = select(1.0, 0.0, depth_empty(textureLoad(scene_depth, vec2<i32>(seen), 0)));
     water_seen = seen;
     water_kept = vec3<f32>(1.0);
 #endif
@@ -1228,8 +1229,7 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #endif
     var surface = standard_surface(in, front);
 #ifdef IMPOSTOR_DEPTH
-    let met = projected(surface.world_position);
-    card_depth = clamp(met.z / met.w, 0.0, 1.0);
+    card_depth = depth_written(projected(surface.world_position));
 #endif
 #ifdef BILLBOARD
 #ifdef WIND
@@ -1478,8 +1478,7 @@ fn reference_surface(color: vec4<f32>) -> ReferenceOut {
 #endif
     out.mask = 0xffffffffu;
 #ifdef IMPOSTOR
-    let met = projected(guided.world_position);
-    out.depth = clamp(met.z / met.w, 0.0, 1.0);
+    out.depth = depth_written(projected(guided.world_position));
 #endif
     return out;
 }

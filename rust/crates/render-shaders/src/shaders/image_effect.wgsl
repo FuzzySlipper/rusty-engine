@@ -3,6 +3,7 @@
 // output to the product's `image_effect`, with the picture (drawn first
 // into an image of its own) and the world's depth there.
 
+#import rusty::depth::{depth_distance, depth_empty}
 #import rusty::image::{ImagePixel, image_params, picture_at}
 #import rusty::product::image_effect
 
@@ -12,23 +13,27 @@
 struct ImageOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    // The view's `rusty::depth::depth_distance` terms.
+    @location(1) @interpolate(flat) distance: vec4<f32>,
 };
 
 @vertex
-fn vs_image(@builtin(vertex_index) index: u32) -> ImageOut {
+fn vs_image(@builtin(vertex_index) index: u32, @location(0) distance: vec4<f32>) -> ImageOut {
     let xy = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u)) * 2.0 - 1.0;
     var out: ImageOut;
     out.clip = vec4<f32>(xy, 0.0, 1.0);
     out.uv = vec2<f32>(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
+    out.distance = distance;
     return out;
 }
 
-// The pixel at `uv`, with the depth `depth`.
-fn pixel(uv: vec2<f32>, depth: f32) -> ImagePixel {
+// The fragment's pixel, with the depth `depth`.
+fn pixel(in: ImageOut, depth: f32) -> ImagePixel {
     var pixel: ImagePixel;
-    pixel.uv = uv;
-    pixel.color = picture_at(uv);
-    pixel.depth = depth;
+    pixel.uv = in.uv;
+    pixel.color = picture_at(in.uv);
+    pixel.distance = depth_distance(depth, in.distance);
+    pixel.sky = depth_empty(depth);
     pixel.time = image_params.picture.z;
     return pixel;
 }
@@ -42,11 +47,11 @@ fn depth_texel(uv: vec2<f32>, size: vec2<u32>) -> vec2<i32> {
 @fragment
 fn fs_image(in: ImageOut) -> @location(0) vec4<f32> {
     let texel = depth_texel(in.uv, textureDimensions(picture_depth));
-    return image_effect(pixel(in.uv, textureLoad(picture_depth, texel, 0)));
+    return image_effect(pixel(in, textureLoad(picture_depth, texel, 0)));
 }
 
 @fragment
 fn fs_image_multisampled(in: ImageOut) -> @location(0) vec4<f32> {
     let texel = depth_texel(in.uv, textureDimensions(picture_depth_multisampled));
-    return image_effect(pixel(in.uv, textureLoad(picture_depth_multisampled, texel, 0)));
+    return image_effect(pixel(in, textureLoad(picture_depth_multisampled, texel, 0)));
 }

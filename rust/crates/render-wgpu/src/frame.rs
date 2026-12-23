@@ -14,7 +14,7 @@ use std::ops::{Add, AddAssign};
 use std::sync::Arc;
 use std::task::Poll;
 
-use glam::camera::rh::{proj::directx, view::look_to_mat4};
+use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::{
@@ -28,6 +28,7 @@ use crate::batch::{self, DrawList, Frustum};
 use crate::camera::CameraMatrices;
 use crate::composition::PrimaryDraw;
 use crate::culling::CandidateList;
+use crate::depth;
 use crate::distance_fields::{world_box, FieldEntry};
 use crate::effects::EffectsPass;
 use crate::finish::{FinishPost, HDR_FORMAT};
@@ -1131,7 +1132,7 @@ impl Renderer {
     /// view axis receivers pick a cascade by. A cascade whose view changed
     /// is culled again and re-renders.
     fn fit_cascades(&mut self, camera: &CameraMatrices, backdrop: Option<f32>) {
-        let (near, far) = shadows::view_depths(&camera.projection);
+        let (near, far, _) = depth::near_far(&camera.projection);
         let forward = -camera.view.row(2).truncate();
         let mut fitted = false;
         for index in 0..self.shadows.layers.len() {
@@ -2021,7 +2022,7 @@ impl Renderer {
         }
         let base = 2 * slot as u32 * slots;
         let visible_base = base + slots;
-        let frustum = Frustum::new(view_proj);
+        let frustum = Frustum::view(view_proj);
         let previous = self.views[slot].take();
         let (list, candidates, frustum_list) = if from_frustum {
             let started = crate::Instant::now();
@@ -3240,10 +3241,7 @@ impl Renderer {
         }
         let far = farthest * BACKDROP_DEPTH_MARGIN;
         let near = (nearest / BACKDROP_DEPTH_MARGIN).max(far * BACKDROP_NEAR_SHARE);
-        let mut projection = world.projection;
-        let ratio = far / (near - far);
-        projection.z_axis.z = ratio;
-        projection.w_axis.z = ratio * near;
+        let projection = depth::with_planes(world.projection, near, far);
         let scale = link.scale as f32;
         let offset = world.eye - eye * scale;
         Some(BackdropCamera {
@@ -3306,14 +3304,11 @@ impl Renderer {
             return None;
         }
         let backdrop = self.backdrop_camera(&view.camera, view.camera_id)?;
-        // The planes from the projection: z_axis.z is far / (near - far)
-        // and w_axis.z that times near.
-        let projection = backdrop.camera.projection;
-        let (ratio, offset) = (projection.z_axis.z, projection.w_axis.z);
+        let (near, far, _) = depth::near_far(&backdrop.camera.projection);
         self.backdrop = Some(crate::BackdropReadout {
             eye: backdrop.camera.eye.to_array(),
-            near: offset / ratio,
-            far: offset / (ratio + 1.0),
+            near,
+            far,
         });
         self.submit_background(view);
         self.fit_cascades(&backdrop.camera, Some(backdrop.extent));
@@ -3429,8 +3424,8 @@ impl Renderer {
             return;
         }
         self.sky_light.begin_capture(&self.gpu);
-        let (near, far) = shadows::view_depths(&camera.projection);
-        let projection = directx::perspective(std::f32::consts::FRAC_PI_2, 1.0, near, far);
+        let (near, far, _) = depth::near_far(&camera.projection);
+        let projection = depth::perspective(std::f32::consts::FRAC_PI_2, 1.0, near, far);
         for face in faces.clone() {
             let (forward, up) = CAPTURE_FACES[face as usize];
             let look = look_to_mat4(eye, forward, up);
@@ -4507,7 +4502,7 @@ pub(crate) fn tile_pass<'e>(
             view,
             depth_ops: Some(wgpu::Operations {
                 load: if tile.is_page() {
-                    wgpu::LoadOp::Clear(1.0)
+                    depth::shadow::CLEAR
                 } else {
                     wgpu::LoadOp::Load
                 },

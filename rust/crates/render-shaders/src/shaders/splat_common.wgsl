@@ -1,5 +1,6 @@
 #define_import_path rusty::splat_common
 
+#import rusty::depth::{depth_behind, depth_farther}
 #import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index}
 #import rusty::polar::blend_turn
 
@@ -239,17 +240,17 @@ fn hidden(low: vec2<f32>, high: vec2<f32>, nearest: f32) -> bool {
     let a = vec2<u32>(min(vec2<i32>(floor(lo * scale)), last));
     let b = vec2<u32>(min(vec2<i32>(floor(hi * scale)), last));
     let start = hiz.starts[level];
-    let farthest = max(
-        max(
+    let farthest = depth_farther(
+        depth_farther(
             hiz.depth[hiz_index(start, size.x, a)],
             hiz.depth[hiz_index(start, size.x, vec2<u32>(b.x, a.y))],
         ),
-        max(
+        depth_farther(
             hiz.depth[hiz_index(start, size.x, vec2<u32>(a.x, b.y))],
             hiz.depth[hiz_index(start, size.x, b)],
         ),
     );
-    return nearest > farthest;
+    return depth_behind(nearest, farthest);
 }
 
 // A visible splat in `slot` at view depth `depth`, sorted back to front:

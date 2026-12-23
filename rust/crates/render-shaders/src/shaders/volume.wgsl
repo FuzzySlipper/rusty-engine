@@ -17,6 +17,7 @@
 // passes through a cell that touches both sides of it: a wall one cell thick
 // has no holes.
 
+#import rusty::depth::{DEPTH_NEAR, SHADOW_NEAR, near_plane}
 #import rusty::eye::projection_eye
 
 // Rows of four words, ROWS_ACROSS to a line (`volume_row`): a texture, since
@@ -62,8 +63,10 @@ fn volume_row(index: u32) -> vec4<u32> {
 // crosses a face of it.
 const NEVER: f32 = 1e30;
 
-// More than a hit's depth is out by.
+// More than a hit's depth is out by, and the share of it more than it is out
+// by under a view's perspective, whose far depths are fine.
 const DEPTH_HAIR: f32 = 1e-6;
+const DEPTH_HAIR_SHARE: f32 = 1e-5;
 
 // The axis of a hit on the solid cell the ray started inside.
 const NO_AXIS: u32 = 3u;
@@ -134,7 +137,8 @@ struct VolumeCorner {
 };
 
 // A vertex of the unit cube (`corner` within half a unit, `normal` its
-// face's) as a corner of the volume's box, seen through `to_clip`.
+// face's) as a corner of the volume's box, seen through `to_clip`: a view's
+// projection (`view`) or a shadow map's.
 //
 // Each ray must raise one fragment. Where the whole box is in front of the
 // near plane its faces toward the eye do; where the plane cuts it, or the eye
@@ -144,23 +148,32 @@ struct VolumeCorner {
 // neither plane clips the box, and no fragment writes a depth nearer than it
 // was drawn at. That promise (EARLY_DEPTH) lets the GPU drop a fragment
 // behind what is drawn already before it walks.
-fn volume_corner(grid: VolumeGrid, corner: vec3<f32>, normal: vec3<f32>, to_clip: mat4x4<f32>) -> VolumeCorner {
+fn volume_corner(grid: VolumeGrid, corner: vec3<f32>, normal: vec3<f32>, to_clip: mat4x4<f32>, view: bool) -> VolumeCorner {
     let low = vec3<f32>(grid.low);
     let high = vec3<f32>(grid.high);
     var out: VolumeCorner;
     out.point = select(low, high, corner > vec3<f32>(0.0));
-    out.eye = projection_eye(to_clip);
+    out.eye = projection_eye(to_clip, view);
     let rows = transpose(to_clip);
     let middle = vec4<f32>((low + high) * 0.5, 1.0);
     let half = (high - low) * 0.5;
-    let nearest = dot(rows[2], middle) - dot(abs(rows[2].xyz), half);
+    let beyond = near_plane(rows[2], rows[3], view);
+    let nearest = dot(beyond, middle) - dot(abs(beyond.xyz), half);
     let toward_eye = dot(normal, out.eye.xyz - out.eye.w * out.point) > 0.0;
     if toward_eye == (nearest > 0.0) {
         let clip = to_clip * vec4<f32>(out.point, 1.0);
-        var depth = 0.0;
+        var depth = select(SHADOW_NEAR, DEPTH_NEAR, view);
         if nearest > 0.0 {
-            // The nearest corner has the least of both.
-            depth = max(nearest / (dot(rows[3], middle) - dot(abs(rows[3].xyz), half)) - DEPTH_HAIR, 0.0);
+            // The nearest corner has the least w, and with it the most z of a
+            // view, the least of a shadow map.
+            let w = dot(rows[3], middle) - dot(abs(rows[3].xyz), half);
+            if view {
+                let z = dot(rows[2], middle) + dot(abs(rows[2].xyz), half);
+                let hair = select(DEPTH_HAIR, z / w * DEPTH_HAIR_SHARE, out.eye.w > 0.0);
+                depth = min(z / w + hair, DEPTH_NEAR);
+            } else {
+                depth = max(nearest / w - DEPTH_HAIR, SHADOW_NEAR);
+            }
         }
         out.clip = vec4<f32>(clip.xy, depth * clip.w, clip.w);
     } else {
@@ -177,9 +190,9 @@ fn volume_direction(point: vec3<f32>, eye: vec4<f32>) -> vec3<f32> {
 }
 
 // When the ray through `point` along `direction` crosses the near plane, the
-// zero of `depth` (the third row of cells to clip space). It starts there.
-fn near_crossing(point: vec3<f32>, direction: vec3<f32>, depth: vec4<f32>) -> f32 {
-    return -dot(depth, vec4<f32>(point, 1.0)) / dot(depth.xyz, direction);
+// zero of `beyond` (`rusty::depth::near_plane`, from cells). It starts there.
+fn near_crossing(point: vec3<f32>, direction: vec3<f32>, beyond: vec4<f32>) -> f32 {
+    return -dot(beyond, vec4<f32>(point, 1.0)) / dot(beyond.xyz, direction);
 }
 
 struct VolumeHit {

@@ -1,5 +1,7 @@
 #define_import_path rusty::depth_texels
 
+#import rusty::depth::DEPTH_FAR
+
 // A view's surfaces read back from its depth texture, for the passes that
 // shade from depth alone (ambient occlusion). `region` is the view's part
 // of the texture: xy its origin, zw its size, in texels.
@@ -18,7 +20,7 @@ fn region_depth(depth_map: texture_depth_2d, region: vec4<u32>, texel: vec2<i32>
 // region ends before it: `region_depth` gives the texel's own depth there, and
 // a neighbour as deep as it stands for a surface facing the camera.
 fn depth_beside(region: vec4<u32>, texel: vec2<i32>, depth: f32) -> f32 {
-    return select(depth, 1.0, any(region_texel(region, texel) != texel));
+    return select(depth, DEPTH_FAR, any(region_texel(region, texel) != texel));
 }
 
 // View-space position of a texel centre of the region at `depth`.

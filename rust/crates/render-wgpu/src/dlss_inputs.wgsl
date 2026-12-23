@@ -13,7 +13,7 @@
 @group(0) @binding(1) var viewmodel_depth: texture_depth_2d;
 @group(0) @binding(2) var motion: texture_2d<f32>;
 
-// The viewmodel's depth scaled into [0, VIEWMODEL_SPAN): before every world
+// The viewmodel's depth scaled to within VIEWMODEL_SPAN of the near plane's: before every world
 // surface but one within a thousandth of the near plane's depth, and in its
 // own order.
 const VIEWMODEL_SPAN: f32 = 0.001;
@@ -29,7 +29,7 @@ fn fs_depth(@builtin(position) at: vec4<f32>) -> @location(0) f32 {
     let texel = vec2<i32>(at.xy);
     let viewmodel = textureLoad(viewmodel_depth, texel, 0);
     let world = textureLoad(world_depth, texel, 0);
-    return select(world, viewmodel * VIEWMODEL_SPAN, viewmodel < 1.0);
+    return select(DEPTH_NEAR - (DEPTH_NEAR - viewmodel) * VIEWMODEL_SPAN, world, depth_empty(viewmodel));
 }
 
 @fragment

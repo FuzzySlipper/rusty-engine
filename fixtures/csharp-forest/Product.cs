@@ -17,7 +17,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 {
     private const uint GroundCells = 32, GroundIndex = 0;
     private static readonly HeightfieldRing[] Rings = [new(1, 72), new(4, 520), new(16, 2_200), new(64, 9_000)];
-    private const double FieldOfView = 60, NearClip = .3, FarClip = 12_000;
+    private const double FieldOfView = 60, NearClip = .1, FarClip = 12_000;
     private const float GroundTileMetres = 4, GroundRoughness = .95f, GroundTiling = 1;
     private const ulong SunId = 1;
     private const float SunIntensity = 3.4f, SunRange = 420, SkyIntensity = 1, Exposure = 1.1f, SunRadius = .5f, SunHalo = .5f, SunRadiance = 60;

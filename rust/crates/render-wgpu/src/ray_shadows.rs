@@ -1306,9 +1306,8 @@ mod tests {
         for heading in 0..36 {
             let forward = glam::Quat::from_rotation_y((10.0 * heading as f32).to_radians())
                 * glam::Vec3::new(0.0, -0.2, -1.0);
-            let view_proj =
-                glam::camera::rh::proj::directx::perspective(1.0, 16.0 / 9.0, 0.5, 6000.0)
-                    * glam::camera::rh::view::look_to_mat4(eye, forward, glam::Vec3::Y);
+            let view_proj = crate::depth::perspective(1.0, 16.0 / 9.0, 0.5, 6000.0)
+                * glam::camera::rh::view::look_to_mat4(eye, forward, glam::Vec3::Y);
             let places = places_from_clip(&view_proj, eye);
             for away in [100.0, 200.0, 300.0, 450.0f32] {
                 let place = forward.normalize() * away;

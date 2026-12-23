@@ -6,6 +6,7 @@
 // whole disc (`Frame.moon`), its dark part too, hides what lies behind it.
 
 #import rusty::types::{MOON_SLOTS, PI}
+#import rusty::depth::DEPTH_FAR
 #import rusty::view::frame
 
 struct StarParams {
@@ -137,7 +138,7 @@ struct BandOut {
 fn vs_star_band(@builtin(vertex_index) index: u32) -> BandOut {
     let xy = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u)) * 2.0 - 1.0;
     var out: BandOut;
-    out.clip = vec4<f32>(xy, 1.0, 1.0);
+    out.clip = vec4<f32>(xy, DEPTH_FAR, 1.0);
     out.ndc = xy;
     return out;
 }
@@ -146,7 +147,7 @@ fn vs_star_band(@builtin(vertex_index) index: u32) -> BandOut {
 // equirectangular, as the sky panorama), added at its strength.
 @fragment
 fn fs_star_band(in: BandOut) -> @location(0) vec4<f32> {
-    let far = frame.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
+    let far = frame.inv_view_proj * vec4<f32>(in.ndc, DEPTH_FAR, 1.0);
     let direction = normalize(far.xyz / far.w - frame.camera.xyz);
     let inverse = vec4<f32>(-stars.orientation.xyz, stars.orientation.w);
     let local = turned(inverse, direction);

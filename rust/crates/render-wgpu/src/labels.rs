@@ -28,6 +28,7 @@ use render_presentation::{
 };
 
 use crate::camera::CameraMatrices;
+use crate::depth;
 use crate::frame::PixelRect;
 use crate::particles::EntityPositions;
 use crate::resources::{self, DecodedImage, ResourceSource};
@@ -913,7 +914,7 @@ fn project(view_proj: &glam::Mat4, eye: Vec3, point: Vec3, area: [f32; 4]) -> Pr
         x: area[0] + (ndc.x + 1.0) / 2.0 * area[2],
         y: area[1] + (1.0 - ndc.y) / 2.0 * area[3],
         // Behind the camera no scene depth compares: the nearest.
-        depth: if clip.w > 0.0 { ndc.z } else { 0.0 },
+        depth: if clip.w > 0.0 { ndc.z } else { depth::NEAR },
         distance: point.distance(eye),
         inside: clip.w > 0.0
             && (-1.0..=1.0).contains(&ndc.x)
@@ -1196,7 +1197,7 @@ impl LabelGpu {
                 shader: device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("render-wgpu label"),
                     source: wgpu::ShaderSource::Wgsl(
-                        include_str!("labels.wgsl")
+                        render_shaders::with_depth(include_str!("labels.wgsl"))
                             .replace("SCENE_DEPTH", depth_type)
                             .replace("SCENE_SAMPLES", &format!("{samples}u"))
                             .into(),

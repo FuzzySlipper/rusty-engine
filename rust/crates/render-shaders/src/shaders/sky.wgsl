@@ -9,6 +9,7 @@
 // (`fs_sky_motion`).
 
 #import rusty::types::{Moon, MOON_SLOTS, PI}
+#import rusty::depth::DEPTH_FAR
 #import rusty::view::{frame, world_equivalent}
 #import rusty::clouds::{cloud_cover, cloud_coverage, cloud_density, cloud_detail, cloud_hash, cloud_kind_detail, cloud_moonlight, cloud_sunlight, CLOUD_OCTAVES}
 #import rusty::motion::{motion_at, previous_pixel_from, previous_pixel_toward, previous_time}
@@ -48,7 +49,7 @@ struct SkyOut {
 fn sky_triangle(index: u32) -> SkyOut {
     let xy = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u)) * 2.0 - 1.0;
     var out: SkyOut;
-    out.clip = vec4<f32>(xy, 1.0, 1.0);
+    out.clip = vec4<f32>(xy, DEPTH_FAR, 1.0);
     out.ndc = xy;
     return out;
 }
@@ -60,7 +61,7 @@ fn vs_sky(@builtin(vertex_index) index: u32) -> SkyOut {
 
 // The view ray through a point of the screen.
 fn view_direction(ndc: vec2<f32>) -> vec3<f32> {
-    let far = frame.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+    let far = frame.inv_view_proj * vec4<f32>(ndc, DEPTH_FAR, 1.0);
     return normalize(far.xyz / far.w - frame.camera.xyz);
 }
 

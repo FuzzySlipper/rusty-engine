@@ -1119,7 +1119,7 @@ mod tests {
 
     #[test]
     fn a_jittered_projection_moves_every_point_by_the_jitter_and_to_pixels_undoes_it() {
-        let projection = glam::camera::rh::proj::directx::perspective(1.0, 1.5, 0.1, 100.0);
+        let projection = crate::depth::perspective(1.0, 1.5, 0.1, 100.0);
         let size = Vec2::new(300.0, 200.0);
         let viewport = PixelRect {
             x: 20,

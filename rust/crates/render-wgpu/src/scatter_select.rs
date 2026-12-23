@@ -809,7 +809,7 @@ impl ScatterSelect {
         }
         gpu.queue.write_buffer(&self.args, 0, &args);
         let mut params = Vec::with_capacity(PARAMS_BYTES as usize);
-        for plane in Frustum::new(view_proj).planes() {
+        for plane in Frustum::view(view_proj).planes() {
             params.extend_from_slice(bytemuck::cast_slice(&plane.to_array()));
         }
         // The cascades' reach of the eye, and each fixed layer's sphere

@@ -29,9 +29,11 @@ struct ImagePixel {
     uv: vec2<f32>,
     // The finished colour there (display values, alpha its coverage).
     color: vec4<f32>,
-    // The world's depth there, 0 at the near plane to 1 at the far plane
-    // and over the sky.
-    depth: f32,
+    // How far along the view the world there is, in metres; the far plane's
+    // over the sky.
+    distance: f32,
+    // Whether the world shows nothing there but the sky.
+    sky: bool,
     // The presentation time in seconds.
     time: f32,
 };

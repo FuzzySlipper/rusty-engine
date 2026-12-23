@@ -2,7 +2,7 @@
 
 // A splat run's layer as its composite reads it (render-wgpu `splats.rs`):
 // the colour the run's Gaussians blended in display space, premultiplied;
-// beside it the surface (1 − depth, then the motion or, in a lit run without
+// beside it the surface (its depth, then the motion or, in a lit run without
 // motion, the view-space normal's xy, each weighted by alpha as the colour
 // is); in a lit run with motion the normal's xy in a target of its own; and
 // the run's parameters. `splats.wgsl` composites unlit runs and

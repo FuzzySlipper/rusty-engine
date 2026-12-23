@@ -33,6 +33,7 @@ use render_presentation::{
 use crate::camera::{self, CameraPose};
 use crate::capture::{CaptureBackground, CaptureRequest};
 use crate::convert;
+use crate::depth;
 use crate::motion::MotionWrite;
 use crate::pipelines::VERTEX_FLOATS;
 use crate::tables::Aabb;
@@ -43,8 +44,8 @@ use crate::{Renderer, RendererOptions, ResourceSource};
 const CAPTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Studio rig light handles inside a plate's isolated renderer.
 const STUDIO_HANDLES: [u64; 3] = [u64::MAX - 2, u64::MAX - 1, u64::MAX];
-/// `GhostUniform` size (ghost.wgsl): three matrices and two vectors.
-const UNIFORM_BYTES: u64 = (16 * 3 + 8) * 4;
+/// `GhostUniform` size (ghost.wgsl): three matrices and three vectors.
+const UNIFORM_BYTES: u64 = (16 * 3 + 12) * 4;
 
 /// What the host reads back per plate, for the runtime's ghost plate
 /// feedback.
@@ -201,7 +202,7 @@ impl GhostPipelines {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_compare: Some(crate::depth::NO_FARTHER),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -615,10 +616,9 @@ impl GhostPlate {
         let config = &self.descriptor.config;
         let capture = &self.descriptor.capture;
         let plate_world = convert::transform_matrix(&placement.transform);
-        let (near, far) = (capture.near, capture.far);
         // The shell tolerance is widened by half of one 8-bit step of linear
         // depth over [near, far].
-        let half_step = (far - near) / 510.0;
+        let half_step = (capture.far - capture.near) / 510.0;
         for sector in &self.sectors {
             let scale = (placement.width / sector.extent[0].max(1e-6))
                 .min(placement.height / sector.extent[1].max(1e-6));
@@ -635,7 +635,7 @@ impl GhostPlate {
             floats.extend_from_slice(&display.to_cols_array());
             floats.extend_from_slice(&sector.camera_world.inverse().to_cols_array());
             floats.extend_from_slice(&sector.projection.to_cols_array());
-            floats.extend_from_slice(&[anchor, config.depth_retention, near, far]);
+            floats.extend_from_slice(&[anchor, config.depth_retention, 0.0, 0.0]);
             floats.extend_from_slice(&[
                 config.shell_depth_epsilon + half_step,
                 match config.shell_mode {
@@ -649,6 +649,7 @@ impl GhostPlate {
                 },
                 1.0 / f32::from(capture.resolution),
             ]);
+            floats.extend_from_slice(&depth::distance_terms(&sector.projection));
             queue.write_buffer(&sector.uniform, 0, bytemuck::cast_slice(&floats));
         }
     }

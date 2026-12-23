@@ -692,7 +692,7 @@ impl Renderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: crate::depth::CLEAR,
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -862,6 +862,13 @@ impl Renderer {
         let viewmodel_to_world = world_camera.view_proj.inverse() * viewmodel_camera.view_proj;
         self.aim_overlay_labels(crate::overlays::PLAYER_VIEW, Some(viewmodel_to_world));
         let labels = self.place_labels(&world_camera, area);
+        if self.image_effect.active() {
+            self.image_effect.view(
+                area,
+                (target.width, target.height),
+                &world_camera.projection,
+            );
+        }
         // A temporal stage's jitter and motion (`motion.rs`): labels keep
         // the unjittered camera.
         let jitter = self.temporal.frame().and_then(|frame| frame.jitter);
@@ -1226,7 +1233,7 @@ impl Renderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: target.depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: crate::depth::CLEAR,
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,

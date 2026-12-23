@@ -534,7 +534,7 @@ impl Occlusion {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: crate::depth::CLEAR,
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -641,6 +641,7 @@ impl Occlusion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::depth;
     use crate::shaders::{Entry, Features, Shaders};
 
     /// A depth of `size` at `samples` per pixel, each pixel a different
@@ -718,7 +719,7 @@ mod tests {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &view,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: crate::depth::CLEAR,
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -817,13 +818,13 @@ mod tests {
         for y in 0..size.1 {
             for x in 0..size.0 {
                 let (first_x, first_y) = (x * block, y * block);
-                let mut value = 1.0f32;
+                let mut value = depth::FAR;
                 if first_x < region.width && first_y < region.height {
-                    value = 0.0;
+                    value = depth::NEAR;
                     for py in first_y..(first_y + block).min(region.height) {
                         for px in first_x..(first_x + block).min(region.width) {
                             let at = (region.y + py) * width + region.x + px;
-                            value = value.max(depth[at as usize]);
+                            value = value.min(depth[at as usize]);
                         }
                     }
                 }
@@ -846,9 +847,9 @@ mod tests {
                 for x in 0..above_size.0 {
                     above.push(
                         texel(2 * x, 2 * y)
-                            .max(texel(2 * x + 1, 2 * y))
-                            .max(texel(2 * x, 2 * y + 1))
-                            .max(texel(2 * x + 1, 2 * y + 1)),
+                            .min(texel(2 * x + 1, 2 * y))
+                            .min(texel(2 * x, 2 * y + 1))
+                            .min(texel(2 * x + 1, 2 * y + 1)),
                     );
                 }
             }

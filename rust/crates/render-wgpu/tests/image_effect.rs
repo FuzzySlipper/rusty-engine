@@ -7,6 +7,7 @@
 
 mod support;
 
+use render_host_contracts::RendererCameraProjection;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -29,7 +30,7 @@ const SKY: &str = r#"
 #import rusty::image::ImagePixel
 
 fn image_effect(pixel: ImagePixel) -> vec4<f32> {
-    if pixel.depth >= 1.0 {
+    if pixel.sky {
         return vec4<f32>(1.0, 0.0, 0.0, 1.0);
     }
     return pixel.color;
@@ -188,20 +189,62 @@ fn parameters_flash_the_picture_and_it_samples_anywhere() {
 }
 
 #[test]
-fn the_effect_reads_the_worlds_depth() {
+fn the_effect_tells_the_sky_from_the_world() {
     let mut harness = scene();
     harness.apply(vec![effect("shader/sky", 0.0, 0.0)]);
     let marked = look(&mut harness);
     assert_eq!(
         pixel(&marked, WIDTH / 2, 5),
         [255, 0, 0],
-        "over the sky the depth is the far plane"
+        "nothing of the world is over the sky"
     );
     assert_ne!(
         pixel(&marked, WIDTH / 2, HEIGHT - 5),
         [255, 0, 0],
-        "the ground has a depth"
+        "the ground is the world"
     );
+}
+
+/// Red where the world is `effect_parameter(0).x` metres along the view,
+/// green where it is `effect_parameter(0).y`.
+const RANGES: &str = r#"
+#import rusty::image::{ImagePixel, effect_parameter}
+
+fn image_effect(pixel: ImagePixel) -> vec4<f32> {
+    let off = abs(effect_parameter(0u).xy - pixel.distance);
+    return vec4<f32>(step(off, vec2<f32>(0.05)), 0.0, 1.0);
+}
+"#;
+
+#[test]
+fn the_effect_reads_each_views_distances_in_metres() {
+    let mut harness = scene();
+    harness.apply(vec![
+        define("shader/ranges", RANGES),
+        effect("shader/ranges", 6.0, 10.0),
+    ]);
+    // The box's face 6 m from one camera, and 10 m from another without a
+    // perspective.
+    let mut flat = named_camera("flat", [0.0, 1.0, 6.0], 0.0, 0.0);
+    flat.projection = RendererCameraProjection::Orthographic {
+        vertical_size: 4.0,
+        near: 0.5,
+        far: 200.0,
+    };
+    harness.renderer.set_view_composition(
+        &composition(
+            vec![named_camera("deep", [0.0, 1.0, 2.0], 0.0, 0.0), flat],
+            vec![
+                primary_view("left", "deep", viewport(0.0, 0.0, 0.5, 1.0), 0),
+                primary_view("right", "flat", viewport(0.5, 0.0, 0.5, 1.0), 1),
+            ],
+        ),
+        0.0,
+    );
+    let marked = harness.composition(0.0).1;
+    assert_eq!(pixel(&marked, WIDTH / 4, HEIGHT / 2), [255, 0, 0]);
+    assert_eq!(pixel(&marked, WIDTH * 3 / 4, HEIGHT / 2), [0, 255, 0]);
+    assert_eq!(pixel(&marked, 2, HEIGHT / 2), [0, 0, 0]);
 }
 
 /// Draw with `antialiasing` at render scale `scale`, `frames` frames, on a

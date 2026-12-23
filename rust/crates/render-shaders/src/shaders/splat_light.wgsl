@@ -52,7 +52,7 @@ fn lit_composite(position: vec4<f32>) -> vec4<f32> {
         discard;
     }
     let display = clamp(layered.rgb / layered.a, vec3<f32>(0.0), vec3<f32>(1.0));
-    let depth = 1.0 - textureLoad(surface_layer, pixel, 0).x / layered.a;
+    let depth = textureLoad(surface_layer, pixel, 0).x / layered.a;
     let normal = world_normal(facing_normal(normal_at(pixel) / layered.a));
     let material = clamp(material_at(pixel) / layered.a, vec3<f32>(0.0), vec3<f32>(1.0));
     let color = lit(srgb_to_linear(display), normal, world_at(position.xy, depth), material);
@@ -78,7 +78,7 @@ fn fs_composite_lit_reactive(in: CompositeVarying) -> ReactiveComposite {
 // The layer's depth at the fragment, where it covers any of it.
 fn mean_depth(position: vec4<f32>) -> f32 {
     let pixel = vec2<i32>(position.xy);
-    return 1.0 - textureLoad(surface_layer, pixel, 0).x / textureLoad(layer, pixel, 0).a;
+    return textureLoad(surface_layer, pixel, 0).x / textureLoad(layer, pixel, 0).a;
 }
 
 struct SubmergedComposite {
@@ -122,7 +122,7 @@ fn lit_block(position: vec4<f32>) -> Block {
         discard;
     }
     let display = clamp(sums.color.rgb / sums.color.a, vec3<f32>(0.0), vec3<f32>(1.0));
-    let depth = 1.0 - sums.depth / sums.color.a;
+    let depth = sums.depth / sums.color.a;
     let centre = vec2<f32>(sums.corner) + 0.5 * f32(grid.block.z);
     let normal = world_normal(facing_normal(sums.normal / sums.color.a));
     let material = clamp(sums.material / sums.color.a, vec3<f32>(0.0), vec3<f32>(1.0));

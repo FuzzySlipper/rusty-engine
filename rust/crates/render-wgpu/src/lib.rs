@@ -35,6 +35,7 @@ mod composition;
 mod convert;
 mod culling;
 mod decals;
+mod depth;
 mod distance_fields;
 mod dlss;
 mod draw_args;

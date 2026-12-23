@@ -265,7 +265,7 @@ impl WaterScene {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &copy.depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: crate::depth::CLEAR,
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,

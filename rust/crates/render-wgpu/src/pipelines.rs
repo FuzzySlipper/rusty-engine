@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::batch::Pass;
+use crate::depth;
 use crate::frame::ViewLayer;
 use crate::motion::MotionWrite;
 use crate::shaders::{Entry, Features, Shaders};
@@ -820,7 +821,6 @@ impl Layouts {
         let mut shaders = Shaders::new();
         let sky_shader = standard(shaders.module(device, Entry::Sky, Features::default()));
         let stars_shader = standard(shaders.module(device, Entry::Stars, Features::default()));
-        let compose = standard(shaders.module(device, Entry::Compose, Features::default()));
         // The reduced clouds: premultiplied colour and opacity, replaced.
         let cloud_march_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu cloud march"),
@@ -847,6 +847,7 @@ impl Layouts {
             multiview_mask: None,
             cache: None,
         });
+        let restore = standard(shaders.module(device, Entry::ShadowRestore, Features::default()));
         let shadow_clear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu shadow tile clear"),
             layout: Some(
@@ -857,8 +858,8 @@ impl Layouts {
                 }),
             ),
             vertex: wgpu::VertexState {
-                module: &compose,
-                entry_point: Some("vs_fullscreen"),
+                module: &restore,
+                entry_point: Some("vs_clear_tile"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
@@ -889,7 +890,6 @@ impl Layouts {
                     count: None,
                 }],
             });
-        let restore = standard(shaders.module(device, Entry::ShadowRestore, Features::default()));
         let shadow_restore = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu shadow restore"),
             layout: Some(
@@ -1215,7 +1215,7 @@ impl Layouts {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    depth_compare: Some(depth::NO_FARTHER),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -1672,21 +1672,10 @@ impl VariantLayouts {
                 depth_compare: Some(if stands {
                     wgpu::CompareFunction::Equal
                 } else {
-                    wgpu::CompareFunction::LessEqual
+                    depth::NO_FARTHER
                 }),
                 stencil: Default::default(),
-                // A water channel stands a few depth steps toward the eye,
-                // so the bed just under it never wins the depth test where
-                // a step spans more than the water's depth.
-                bias: if compiled.contains(Features::WATER_BED) {
-                    wgpu::DepthBiasState {
-                        constant: -WATER_BED_DEPTH_STEPS,
-                        slope_scale: 0.0,
-                        clamp: 0.0,
-                    }
-                } else {
-                    Default::default()
-                },
+                bias: Default::default(),
             }),
             multisample: target.multisample(),
             fragment: Some(wgpu::FragmentState {
@@ -1747,7 +1736,7 @@ impl VariantLayouts {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_compare: Some(depth::shadow::NO_FARTHER),
                 stencil: Default::default(),
                 // Steeper faces, whose depth changes most across a texel,
                 // cast further back. Receivers also look up from along their
@@ -1823,7 +1812,7 @@ impl VariantLayouts {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_compare: Some(depth::NO_FARTHER),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -1850,9 +1839,5 @@ impl VariantLayouts {
 
 const TRIANGLES: wgpu::PrimitiveTopology = wgpu::PrimitiveTopology::TriangleList;
 const BACK: Option<wgpu::Face> = Some(wgpu::Face::Back);
-/// How many depth steps a water channel is drawn toward the eye: fewer left
-/// its shallow bed covering it in patches at a kilometre on RADV and, more
-/// so, on an RTX 3080 (#11476).
-const WATER_BED_DEPTH_STEPS: i32 = 4;
 const CCW: wgpu::FrontFace = wgpu::FrontFace::Ccw;
 const CW: wgpu::FrontFace = wgpu::FrontFace::Cw;

@@ -10,9 +10,8 @@
 //! slices; a cluster past its capacity keeps the first lights and the readout
 //! counts the overflow.
 
-use glam::Mat4;
-
 use crate::camera::CameraMatrices;
+use crate::depth;
 use crate::frame::LightRange;
 use crate::readback::CounterReadback;
 use crate::timing::{GpuPassTiming, PassTimer};
@@ -89,23 +88,6 @@ impl ClusterUniform {
         grid: [0; 4],
         depth: [0.0; 4],
     };
-}
-
-/// The near and far planes of a projection and whether it is orthographic.
-fn near_far(projection: &Mat4) -> (f32, f32, bool) {
-    let cols = projection.to_cols_array_2d();
-    // In f64: the perspective far plane comes from `1 + m22`, which is
-    // nearly zero.
-    let (m22, m32) = (f64::from(cols[2][2]), f64::from(cols[3][2]));
-    if cols[3][3] == 1.0 {
-        // glam directx::orthographic: m22 = 1 / (near - far), m32 = near * m22.
-        let near = m32 / m22;
-        (near as f32, (near - 1.0 / m22) as f32, true)
-    } else {
-        // glam directx::perspective: m22 = far / (near - far), m32 = near * m22.
-        let near = m32 / m22;
-        (near as f32, (m22 * near / (m22 + 1.0)) as f32, false)
-    }
 }
 
 impl LightClusters {
@@ -258,7 +240,7 @@ impl LightClusters {
                 ],
             })
         });
-        let (near, far, orthographic) = near_far(&camera.projection);
+        let (near, far, orthographic) = depth::near_far(&camera.projection);
         let depth = [
             near,
             far,
@@ -358,25 +340,5 @@ impl LightClusters {
             global_lights: self.global_lights,
             overflowed_clusters: self.overflowed_clusters,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use glam::camera::rh::proj::directx;
-
-    #[test]
-    fn near_and_far_come_back_from_either_projection() {
-        let (near, far, orthographic) = near_far(&directx::perspective(1.0, 1.5, 0.25, 300.0));
-        assert!((near - 0.25).abs() < 1e-4, "{near}");
-        // The far plane comes back through a near-cancelling term: a tenth of
-        // a percent is more than the depth slices need.
-        assert!((far - 300.0).abs() < 0.3, "{far}");
-        assert!(!orthographic);
-        let (near, far, orthographic) =
-            near_far(&directx::orthographic(-2.0, 2.0, -1.0, 1.0, 0.5, 40.0));
-        assert!((near - 0.5).abs() < 1e-4 && (far - 40.0).abs() < 1e-3);
-        assert!(orthographic);
     }
 }

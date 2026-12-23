@@ -3,6 +3,7 @@
 // selected sector's capture by their original capture-space position.
 // Unlit and opaque.
 
+#import rusty::depth::{depth_distance, depth_empty}
 #import rusty::view::{frame, parts}
 
 struct Ghost {
@@ -11,11 +12,13 @@ struct Ghost {
     // Source world to capture camera space.
     capture_view: mat4x4<f32>,
     capture_projection: mat4x4<f32>,
-    // anchor depth, depth retention, capture near, capture far
+    // xy: anchor depth, depth retention
     relief: vec4<f32>,
     // shell tolerance, shell mode (0 whole, 1 strict, 2 repaired),
     // mapping (0 plate-locked, 1 projective), texel size
     shell: vec4<f32>,
+    // The capture's `rusty::depth::depth_distance` terms.
+    distance: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> ghost: Ghost;
@@ -61,9 +64,7 @@ fn captured_depth(uv: vec2<f32>) -> vec2<f32> {
     let size = vec2<i32>(textureDimensions(capture_depth));
     let texel = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1);
     let d = textureLoad(capture_depth, texel, 0);
-    let near = ghost.relief.z;
-    let far = ghost.relief.w;
-    return vec2<f32>(near * far / (far - d * (far - near)), select(0.0, 1.0, d < 0.999999));
+    return vec2<f32>(depth_distance(d, ghost.distance), select(1.0, 0.0, depth_empty(d)));
 }
 
 fn shell_agrees(uv: vec2<f32>, depth: f32) -> bool {

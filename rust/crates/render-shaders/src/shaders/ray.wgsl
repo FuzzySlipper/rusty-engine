@@ -269,21 +269,9 @@ fn ray_noise(pixel: vec2<u32>) -> vec2<f32> {
     return fract(vec2<f32>(f32(texel & 0xffu), f32((texel >> 8u) & 0xffu)) / 256.0 + vec2<f32>(turn) / 65536.0);
 }
 
-// How far apart two depths may be and mean one place: the pre-pass rounds
-// each vertex's own.
-const DEPTH_SLACK: f32 = 4.8e-7;
-
 // A ray's start off a surface `away` metres from the camera.
 fn ray_lift(away: f32) -> f32 {
     return ray_params.shape.z + ray_params.shape.w * away;
-}
-
-// The same off a surface read from the depth buffer, which places it less
-// exactly the farther it is: `place` from the camera, where the depth `d` is
-// and `inverse` turns clip space into places from the camera.
-fn ray_lift_at_depth(place: vec3<f32>, normal: vec3<f32>, d: f32, inverse: mat4x4<f32>) -> f32 {
-    let nearness = inverse[2].w * d + inverse[3].w;
-    return ray_lift(length(place)) + abs(dot(normal, place) * inverse[2].w / nearness) * DEPTH_SLACK;
 }
 
 // How much of the sun reaches `position` (normal `normal`, at `pixel`) along

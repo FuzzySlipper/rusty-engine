@@ -27,7 +27,8 @@
 
 #import rusty::lighting::{brdf_ggx, distance_attenuation, environment_brdf}
 #import rusty::motion::{previous_pixel_from, previous_pixel_toward}
-#import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_lift, ray_lift_at_depth, ray_params, ray_past_leaves, ray_parts, RayHit}
+#import rusty::depth::depth_empty
+#import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_lift, ray_params, ray_past_leaves, ray_parts, RayHit}
 #import rusty::ray_hit::{pooled_vec3, resolve_hit, HitMaterial, SurfaceHit}
 #import rusty::view::{frame, lights, sky_specular, sky_sampler}
 #import rusty::volume::{unpack_cell, volume_grid, VolumeHit}
@@ -1306,7 +1307,7 @@ fn trace_pixel(at: vec2<u32>, traced: bool, workgroup_id: vec2<u32>) {
     var guides = PsrGuides(GUIDE_NONE, vec2<f32>(0.0), 0.0, diffuse, specular, normal_roughness);
     // Nothing there, a surface the guides call unlit, or left to the
     // composite. Alpha 0: nothing a neighbour may borrow.
-    if !traced || d >= 1.0 || diffuse_weight + specular_weight <= 0.0 {
+    if !traced || depth_empty(d) || diffuse_weight + specular_weight <= 0.0 {
         textureStore(irradiance_out, pixel, vec4<f32>(0.0));
         textureStore(specular_out, pixel, vec4<f32>(0.0));
         write_guides(pixel, guides);
@@ -1320,7 +1321,7 @@ fn trace_pixel(at: vec2<u32>, traced: bool, workgroup_id: vec2<u32>) {
     // As the world shaded it, not toward the camera: grass and leaves carry
     // normals that face the sky however they are seen.
     let normal = normalize(normal_roughness.xyz);
-    let lift = ray_lift_at_depth(place, normal, d, params.inverse_view_proj);
+    let lift = ray_lift(length(place));
     var rng = at.x + at.y * params.viewport.z + params.state.x;
     let share = max(
         specular_lobe_probability(specular_weight, diffuse_weight, normal_roughness.w),

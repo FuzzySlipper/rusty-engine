@@ -11,10 +11,11 @@
 // along each axis (`BLUR_AXIS`).
 
 #import rusty::types::PI
+#import rusty::depth::depth_empty
 #import rusty::depth_texels::{depth_beside, region_texel, region_depth, region_position, reconstruct_normal}
 
 struct AoParams {
-    // View space from NDC (depth 0..1), and back.
+    // View space from NDC, and back.
     inv_projection: mat4x4<f32>,
     projection: mat4x4<f32>,
     // The view's region of the AO texture: xy origin, zw size (texels).
@@ -140,7 +141,7 @@ fn cs_occlusion(
         return;
     }
     let depth = tile_depth(texel, origin);
-    if depth >= 1.0 {
+    if depth_empty(depth) {
         textureStore(occlusion_out, texel, vec4<f32>(1.0));
         return;
     }
@@ -177,7 +178,7 @@ fn vs_fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f
 fn fs_occlusion(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = vec2<i32>(clip.xy);
     let depth = load_depth(texel);
-    if depth >= 1.0 {
+    if depth_empty(depth) {
         return vec4<f32>(1.0);
     }
     let position = vec2<f32>(texel);
@@ -206,7 +207,7 @@ fn fs_occlusion(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_blur(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = vec2<i32>(clip.xy);
     let depth = load_depth(texel);
-    if depth >= 1.0 {
+    if depth_empty(depth) {
         return vec4<f32>(1.0);
     }
     let z = view_z(depth);
@@ -221,7 +222,7 @@ fn fs_blur(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
         let sample_depth = load_depth(at);
         let spatial = exp(-f32(tap * tap) / 4.0);
         let weight = spatial
-            * select(0.0, exp(-abs(view_z(sample_depth) - z) / tolerance), sample_depth < 1.0);
+            * select(exp(-abs(view_z(sample_depth) - z) / tolerance), 0.0, depth_empty(sample_depth));
         sum += textureLoad(occlusion_in, at, 0).r * weight;
         weights += weight;
     }

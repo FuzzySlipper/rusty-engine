@@ -8,6 +8,7 @@
 // maps a world cell (one chunk's box) to its brick, or 0 for no field. A
 // point in a cell without a field reads as open space.
 
+#import rusty::depth::depth_empty
 #import rusty::depth_texels::{depth_beside, region_depth, region_position, reconstruct_normal}
 
 struct FieldParams {
@@ -110,7 +111,7 @@ fn cs_field_occlusion(@builtin(global_invocation_id) global: vec3<u32>) {
     }
     let texel = vec2<i32>(params.region.xy + global.xy);
     let depth = load_depth(texel);
-    if depth >= 1.0 {
+    if depth_empty(depth) {
         textureStore(occlusion_out, texel, vec4<f32>(1.0));
         return;
     }

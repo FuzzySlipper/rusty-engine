@@ -10,10 +10,11 @@
 
 use std::collections::VecDeque;
 
-use glam::camera::rh::{proj::directx, view::look_to_mat4};
+use glam::camera::rh::view::look_to_mat4;
 use glam::{DMat4, Mat3, Mat4, Quat, Vec3};
 
 use crate::convert::{world_array, world_vec3};
+use crate::depth;
 use render_host_contracts::{
     RendererCameraBasis, RendererCameraInterpolation, RendererCameraMotion, RendererCameraPose,
     RendererCameraProjection, RendererCompositionCamera,
@@ -99,7 +100,7 @@ pub(crate) fn projection_matrix(projection: &RendererCameraProjection, aspect: f
             fov_y_degrees,
             near,
             far,
-        } => directx::perspective(
+        } => depth::perspective(
             (fov_y_degrees as f32).to_radians(),
             aspect,
             near as f32,
@@ -112,14 +113,7 @@ pub(crate) fn projection_matrix(projection: &RendererCameraProjection, aspect: f
         } => {
             let half_height = vertical_size as f32 * 0.5;
             let half_width = half_height * aspect;
-            directx::orthographic(
-                -half_width,
-                half_width,
-                -half_height,
-                half_height,
-                near as f32,
-                far as f32,
-            )
+            depth::orthographic(half_width, half_height, near as f32, far as f32)
         }
     }
 }

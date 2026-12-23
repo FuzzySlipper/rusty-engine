@@ -63,6 +63,7 @@ use render_model::{LightDescriptor, LightShadowIntent, RenderHandle};
 
 use crate::batch::Casters;
 use crate::camera::CameraMatrices;
+use crate::depth;
 use crate::target::DEPTH_FORMAT;
 
 /// The atlas page side: every layer is a square tile of a page.
@@ -328,13 +329,6 @@ pub(crate) fn backdrop_cascades(layers: &[LayerSource], row: u32) -> Vec<LayerSo
         .collect()
 }
 
-/// The camera's near and far view depths.
-pub(crate) fn view_depths(projection: &Mat4) -> (f32, f32) {
-    let inverse = projection.inverse();
-    let depth = |ndc_z: f32| -inverse.project_point3(Vec3::new(0.0, 0.0, ndc_z)).z;
-    (depth(0.0), depth(1.0))
-}
-
 /// The far view depth of each cascade: a practical split from `near` to
 /// `far`.
 pub(crate) fn cascade_splits(near: f32, far: f32) -> [f32; CASCADES as usize] {
@@ -363,14 +357,14 @@ pub(crate) fn cascade_view(
 ) -> Mat4 {
     // The slice's corners in view space, by depth along each frustum edge.
     let inverse = camera.projection.inverse();
-    let (near, far) = view_depths(&camera.projection);
+    let (near, far, _) = depth::near_far(&camera.projection);
     let radial = |depth: f32| {
         let t = (depth - near) / (far - near);
         [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
             .iter()
             .map(|&(x, y)| {
-                let a = inverse.project_point3(Vec3::new(x, y, 0.0));
-                let b = inverse.project_point3(Vec3::new(x, y, 1.0));
+                let a = inverse.project_point3(Vec3::new(x, y, depth::NEAR));
+                let b = inverse.project_point3(Vec3::new(x, y, depth::FAR));
                 a.lerp(b, t).truncate().length()
             })
             .fold(0.0f32, f32::max)
@@ -949,7 +943,7 @@ impl ShadowMaps {
                 label: Some("render-wgpu shadow comparison"),
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
-                compare: Some(wgpu::CompareFunction::LessEqual),
+                compare: Some(depth::shadow::NO_FARTHER),
                 ..Default::default()
             }),
             views_buffer,
@@ -1156,6 +1150,8 @@ impl ShadowMaps {
         let mut row = [0.0; VIEW_ROW_FLOATS];
         row[..16].copy_from_slice(&camera.relative_view_proj().to_cols_array());
         row[24..27].copy_from_slice(&camera.eye.to_array());
+        // Its depth runs as a view's does (`depth.rs`).
+        row[27] = 1.0;
         queue.write_buffer(
             &self.views_buffer,
             u64::from(self.camera_slot()) * (VIEW_ROW_FLOATS * 4) as u64,
@@ -1536,7 +1532,7 @@ mod tests {
         assert!(splits[0] < 10.0, "{splits:?}");
         // An f32 projection holds its far plane only to about
         // far² / near × f32::EPSILON (0.2 here).
-        let (near, far) = view_depths(&camera(Vec3::ZERO, 0.0).projection);
+        let (near, far, _) = depth::near_far(&camera(Vec3::ZERO, 0.0).projection);
         assert!(
             (near - 0.1).abs() < 1e-4 && (far - 400.0).abs() < 0.5,
             "{near} {far}"
@@ -1551,7 +1547,7 @@ mod tests {
         let cascade = cascade_view(sun, &view, from, to, SIZE, SHADOW_FAR);
         // Every corner of the slice falls inside the box.
         let inverse = view.view_proj.inverse();
-        let (near, far) = view_depths(&view.projection);
+        let (near, far, _) = depth::near_far(&view.projection);
         for depth in [from, to] {
             let ndc_z = view
                 .projection

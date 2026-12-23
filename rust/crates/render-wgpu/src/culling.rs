@@ -618,7 +618,7 @@ impl GpuCulling {
         occluders: Option<&Occluders<'_>>,
     ) {
         let mut params = Vec::with_capacity(PARAMS_BYTES as usize);
-        for plane in Frustum::new(view_proj).planes() {
+        for plane in Frustum::view(view_proj).planes() {
             params.extend_from_slice(bytemuck::cast_slice(&plane.to_array()));
         }
         let counts = [

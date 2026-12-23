@@ -162,7 +162,7 @@ const SORT_SHIFTS: [u32; 2] = [0, 8];
 const BOUNDS_SIGMAS: f32 = 3.0;
 const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// A layer's surface target (`splats.wgsl` `fs_splat`): its Gaussians'
-/// `1 − depth` and, while the view draws motion, their motion,
+/// depth and, while the view draws motion, their motion,
 /// premultiplied and blended as the colour is. Half floats keep a depth's
 /// distance to about a part in 2048.
 /// A layer's run parameters (`splat_layer.wgsl` `Grid`): eight rows of
@@ -1670,7 +1670,7 @@ impl Splats {
             Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_compare: Some(crate::depth::shadow::NO_FARTHER),
                 stencil: Default::default(),
                 bias: wgpu::DepthBiasState {
                     constant: 0,
@@ -1795,7 +1795,7 @@ impl Splats {
         // The submerged layer's composites write where the run stands beside
         // its colour, and no depth.
         let submerged = format.submerged;
-        let smooth_depth = tested.then_some((wgpu::CompareFunction::LessEqual, false));
+        let smooth_depth = tested.then_some((crate::depth::NO_FARTHER, false));
         let own = |entry: &'static str, submerged_entry: &'static str| {
             if submerged {
                 submerged_entry
@@ -1844,7 +1844,7 @@ impl Splats {
                 ("render-wgpu splat depth", &pipelines.module),
                 pick("fs_composite_depth_motion", "fs_composite_depth"),
                 Some(if tested {
-                    (wgpu::CompareFunction::LessEqual, true)
+                    (crate::depth::NO_FARTHER, true)
                 } else {
                     (wgpu::CompareFunction::Always, true)
                 }),
@@ -1864,7 +1864,7 @@ impl Splats {
                     pick("fs_composite_grid_motion", "fs_composite_grid"),
                     "fs_composite_grid_submerged",
                 ),
-                Some((wgpu::CompareFunction::LessEqual, !submerged)),
+                Some((crate::depth::NO_FARTHER, !submerged)),
                 block.clone(),
                 block_write,
             );
@@ -1879,7 +1879,7 @@ impl Splats {
                     pick("fs_composite_grid_motion", "fs_composite_grid"),
                     "fs_composite_grid_submerged",
                 ),
-                Some((wgpu::CompareFunction::LessEqual, false)),
+                Some((crate::depth::NO_FARTHER, false)),
                 blended.clone(),
                 through_write,
             );
@@ -1917,7 +1917,7 @@ impl Splats {
                         pick("fs_composite_grid_lit_motion", "fs_composite_grid_lit"),
                         "fs_composite_grid_lit_submerged",
                     ),
-                    Some((wgpu::CompareFunction::LessEqual, !submerged)),
+                    Some((crate::depth::NO_FARTHER, !submerged)),
                     block.clone(),
                     block_write,
                 );
@@ -1933,7 +1933,7 @@ impl Splats {
                         pick("fs_composite_grid_lit_motion", "fs_composite_grid_lit"),
                         "fs_composite_grid_lit_submerged",
                     ),
-                    Some((wgpu::CompareFunction::LessEqual, false)),
+                    Some((crate::depth::NO_FARTHER, false)),
                     blended.clone(),
                     through_write,
                 );
@@ -2527,7 +2527,7 @@ impl Splats {
                         wgpu::RenderPassDepthStencilAttachment {
                             view: depth,
                             depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(1.0),
+                                load: crate::depth::CLEAR,
                                 store: wgpu::StoreOp::Discard,
                             }),
                             stencil_ops: None,
@@ -3098,7 +3098,7 @@ impl Splats {
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: DEPTH_FORMAT,
                         depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        depth_compare: Some(crate::depth::NO_FARTHER),
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -3193,7 +3193,7 @@ impl Splats {
                     depth_stencil: tested.then(|| wgpu::DepthStencilState {
                         format: DEPTH_FORMAT,
                         depth_write_enabled: Some(false),
-                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        depth_compare: Some(crate::depth::NO_FARTHER),
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -5013,7 +5013,7 @@ mod tests {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let projection = glam::camera::rh::proj::directx::perspective(1.0, 1.0, 0.1, 100.0);
+        let projection = crate::depth::perspective(1.0, 1.0, 0.1, 100.0);
         let camera = crate::camera::CameraMatrices {
             view_proj: projection,
             view: Mat4::IDENTITY,

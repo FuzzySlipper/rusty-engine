@@ -335,7 +335,9 @@ mod built {
         ) -> Self {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("render-wgpu dlss inputs"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("dlss_inputs.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(
+                    render_shaders::with_depth(include_str!("dlss_inputs.wgsl")).into(),
+                ),
             });
             let entries: Vec<wgpu::BindGroupLayoutEntry> = reads
                 .iter()
@@ -499,7 +501,9 @@ mod built {
             Self {
                 module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("render-wgpu dlss output"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("dlss_inputs.wgsl").into()),
+                    source: wgpu::ShaderSource::Wgsl(
+                        render_shaders::with_depth(include_str!("dlss_inputs.wgsl")).into(),
+                    ),
                 }),
                 layout,
                 pipeline_layout,
@@ -710,6 +714,7 @@ mod built {
                     mode,
                     DlssFeatureFlags::HighDynamicRange
                         | DlssFeatureFlags::LowResolutionMotionVectors
+                        | DlssFeatureFlags::InvertedDepth
                         | DlssFeatureFlags::AlphaUpscaling,
                     DlssRayReconstructionRoughnessMode::Packed,
                     DlssRayReconstructionDepthMode::Hardware,
@@ -932,7 +937,7 @@ mod built {
                 let dlss = DlssSuperResolution::new(
                     [size.0, size.1],
                     mode,
-                    DlssFeatureFlags::LowResolutionMotionVectors,
+                    DlssFeatureFlags::LowResolutionMotionVectors | DlssFeatureFlags::InvertedDepth,
                     sdk,
                     &gpu.device,
                     &gpu.queue,

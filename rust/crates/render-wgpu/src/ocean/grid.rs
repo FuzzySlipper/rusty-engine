@@ -300,8 +300,7 @@ mod tests {
             glam::Vec3::NEG_Z,
             glam::Vec3::Y,
         );
-        let clip =
-            glam::camera::rh::proj::directx::perspective(1.0, 16.0 / 9.0, 0.1, 5_000.0) * view;
+        let clip = crate::depth::perspective(1.0, 16.0 / 9.0, 0.1, 5_000.0) * view;
         let mut patches = Vec::new();
         select([10.0, 20.0], 3.0, &clip, [2.0, 2.0], &mut patches);
         let all = selected([10.0, 20.0], 3.0).len();

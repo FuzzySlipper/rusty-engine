@@ -9,6 +9,7 @@
 // it, so it never finds itself in the copy. `Frame.water` y is the march's
 // steps (0: off), z its reach in metres.
 
+#import rusty::depth::depth_behind
 #import rusty::view::{frame, projected}
 
 #ifdef WATER
@@ -117,7 +118,7 @@ fn scene_reflection_of(origin: vec3<f32>, direction: vec3<f32>, viewport: vec4<f
     for (var index = 0u; index < steps; index = index + 1u) {
         let share = leave * (f32(index) + jitter) / f32(steps);
         let at = ray_at(start, end, share, length, viewport);
-        if at.z > textureLoad(scene_depth, vec2<i32>(at.xy), 0) {
+        if depth_behind(at.z, textureLoad(scene_depth, vec2<i32>(at.xy), 0)) {
             // Behind the scene: a hit if within this step of its surface;
             // otherwise the ray went behind something whose far side the
             // view does not show.
@@ -131,7 +132,7 @@ fn scene_reflection_of(origin: vec3<f32>, direction: vec3<f32>, viewport: vec4<f
             for (var refine = 0u; refine < 4u; refine = refine + 1u) {
                 let middle = 0.5 * (below + above);
                 let probe = ray_at(start, end, middle, length, viewport);
-                if probe.z > textureLoad(scene_depth, vec2<i32>(probe.xy), 0) {
+                if depth_behind(probe.z, textureLoad(scene_depth, vec2<i32>(probe.xy), 0)) {
                     above = middle;
                 } else {
                     below = middle;

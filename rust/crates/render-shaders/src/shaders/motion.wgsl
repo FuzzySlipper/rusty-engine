@@ -15,6 +15,7 @@
 // Group 0 binds these beside `rusty::view` (render-wgpu `Layouts::frame`);
 // outside MOTION they hold nothing a pass reads.
 
+#import rusty::depth::{DEPTH_NEAR, depth_written}
 #import rusty::types::ScatterCopy
 #import rusty::types::copy_place
 
@@ -102,13 +103,13 @@ fn motion_at(position: vec4<f32>, previous: vec4<f32>) -> vec2<f32> {
 
 // What an opaque surface's pass writes to the motion target: the motion, no
 // reactive mask, and in `w` how near its point stood to the previous camera,
-// as 1 less its depth: 1 at the near plane, 0 infinitely far. A temporal
+// its depth (`rusty::depth`), as one over its distance. A temporal
 // stage finds by it what that frame did not see (`upscale.wgsl`). A point
 // that was behind the previous camera writes 1.
 fn surface_motion_output(position: vec4<f32>, previous: vec4<f32>) -> vec4<f32> {
-    var near = 1.0;
+    var near = DEPTH_NEAR;
     if previous.w > 1e-6 {
-        near = clamp(1.0 - previous.z / previous.w, 0.0, 1.0);
+        near = depth_written(previous);
     }
     return vec4<f32>(motion_at(position, previous), 0.0, near);
 }

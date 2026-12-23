@@ -5,6 +5,7 @@
 // at the same numbers (`Layouts::casters`).
 
 #import rusty::types::{Frame, Part, Light, ShadowView, CloudRegion, ScatterCopy, copy_turn, copy_place, unpack_copy}
+#import rusty::depth::depth_behind
 #import rusty::terrain::morph_share
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -129,7 +130,7 @@ fn upright_facing(toward: vec3<f32>, authored: vec3<f32>, keep: f32) -> vec3<f32
 const HALF_PI: f32 = 1.5707963;
 
 // The camera's back axis (toward the viewer), of unit length, from a plane
-// between near and far in either depth convention. The plane's spans scale
+// between near and far. The plane's spans scale
 // with the projection (a near plane of 1 cm makes them millimetres), so the
 // axis is normalized before `upright_facing` measures its level part.
 fn view_back() -> vec3<f32> {
@@ -189,10 +190,9 @@ fn fade_samples(fade: f32, rotation: f32) -> u32 {
 
 // The clip position of world point `p`, projected from its offset from the
 // camera (`Frame.relative_view_proj`). Projected whole, a point kilometres
-// from the origin rounds its clip depth and its w apart by about 1e-4 each,
-// and the division of one by the other turns that into centimetres of depth
-// at 20 m: a surface millimetres behind another shows through it in bands.
-// The offset is small where depth needs its precision, near the camera.
+// from the origin rounds its clip position by about 1e-4, centimetres of
+// depth at 20 m: a surface millimetres behind another shows through it in
+// bands. The offset is small where precision is needed, near the camera.
 fn projected(p: vec3<f32>) -> vec4<f32> {
     return frame.relative_view_proj * vec4<f32>(p - frame.camera.xyz, 1.0);
 }
@@ -201,6 +201,11 @@ fn projected(p: vec3<f32>) -> vec4<f32> {
 // layer's, or a depth pre-pass's, where it is `projected`'s.
 fn caster_clip(layer: u32, p: vec3<f32>) -> vec4<f32> {
     return shadow_views[layer].view_proj * vec4<f32>(p - shadow_views[layer].origin.xyz, 1.0);
+}
+
+// Whether caster pass `layer` is a depth pre-pass, not a shadow layer.
+fn caster_is_view(layer: u32) -> bool {
+    return shadow_views[layer].origin.w > 0.5;
 }
 
 // How far gusts shift the wind's lean per second.
@@ -338,7 +343,7 @@ fn depth_point(depth: f32) -> vec3<f32> {
 // it (the depth test the world pass would make), else by the gap, over
 // `softness` metres.
 fn world_fade(depth: f32, scene: f32, softness: f32) -> f32 {
-    if depth > scene {
+    if depth_behind(depth, scene) {
         return 0.0;
     }
     return saturate(distance(depth_point(scene), depth_point(depth)) / softness);

@@ -17,6 +17,7 @@
 // where the first surface is not in it.
 
 #import rusty::clouds::cloud_light
+#import rusty::depth::depth_empty
 #import rusty::lighting::{brdf_ggx, distance_attenuation}
 #import rusty::random::random_unit
 #import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_open, ray_parts, RayHit, PART_MASKED}
@@ -469,7 +470,7 @@ fn first_surface(pixel: vec2<u32>) -> First {
     }
     let base = textureLoad(surface_base, at, layer, 0);
     let depth = textureLoad(surface_depth, at, layer, 0);
-    if base.a < 0.5 * REFERENCE_SURFACE || depth >= 1.0 {
+    if base.a < 0.5 * REFERENCE_SURFACE || depth_empty(depth) {
         return first;
     }
     first.met = true;

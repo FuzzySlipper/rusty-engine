@@ -112,7 +112,7 @@ fn fs_bake(in: VsOut, @builtin(front_facing) front: bool) -> BakeOut {
     }
     out.color = vec4<f32>(texel.rgb * bake.color.rgb * in.color.rgb, 1.0);
     out.normal = vec4<f32>(normal * 0.5 + 0.5, bake.params.y);
-    out.surface = vec4<f32>(1.0 - in.clip.z, clamp(roughness, 0.0, 1.0), clamp(occlusion, 0.0, 1.0), 1.0);
+    out.surface = vec4<f32>(in.clip.z, clamp(roughness, 0.0, 1.0), clamp(occlusion, 0.0, 1.0), 1.0);
     return out;
 }
 

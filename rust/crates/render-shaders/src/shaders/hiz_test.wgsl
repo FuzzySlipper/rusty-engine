@@ -4,6 +4,7 @@
 // pyramid (render-wgpu `occlusion.rs`): the instance cull (`cull.wgsl`) and
 // the scatter selection (`scatter_select.wgsl`).
 
+#import rusty::depth::{DEPTH_NEAR, depth_farther}
 #import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index, hiz_box, hiz_hides}
 
 // The pyramid: level 0 covers the view's region from its top-left texel.
@@ -22,10 +23,10 @@ fn hiz_occluded(view_proj: mat4x4<f32>, region: vec4<u32>, low: vec3<f32>, high:
     }
     let start = occluders.starts[box.level];
     let width = hiz_level_size(occluders.size, box.level).x;
-    var farthest = 0.0;
+    var farthest = DEPTH_NEAR;
     for (var y = box.first.y; y <= box.last.y; y++) {
         for (var x = box.first.x; x <= box.last.x; x++) {
-            farthest = max(farthest, occluders.depth[hiz_index(start, width, vec2<u32>(x, y))]);
+            farthest = depth_farther(farthest, occluders.depth[hiz_index(start, width, vec2<u32>(x, y))]);
         }
     }
     return hiz_hides(farthest, box.nearest);

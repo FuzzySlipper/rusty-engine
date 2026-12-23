@@ -60,13 +60,13 @@ fn display(in: BaseVarying) -> vec4<f32> {
 
 struct BaseOut {
     @location(0) color: vec4<f32>,
-    // 1 − its depth, and no motion: the composite writes the figure's.
+    // Its depth, and no motion: the composite writes the figure's.
     @location(1) surface: vec4<f32>,
 };
 
 @fragment
 fn fs_base(in: BaseVarying) -> BaseOut {
-    return BaseOut(display(in), vec4<f32>(1.0 - in.position.z, 0.0, 0.0, 1.0));
+    return BaseOut(display(in), vec4<f32>(in.position.z, 0.0, 0.0, 1.0));
 }
 
 struct BaseLitOut {
@@ -94,7 +94,7 @@ fn fs_base_lit(in: BaseVarying, @builtin(front_facing) front: bool) -> BaseLitOu
     }
     return BaseLitOut(
         display(in),
-        vec4<f32>(1.0 - in.position.z, 0.0, 0.0, 1.0),
+        vec4<f32>(in.position.z, 0.0, 0.0, 1.0),
         vec4<f32>(normal.xy, occlusion, 1.0),
         vec4<f32>(surface, 0.0, 1.0),
     );

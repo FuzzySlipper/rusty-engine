@@ -13,6 +13,7 @@
 #import rusty::submerged::submerged_depth
 #import rusty::view::{frame, lights, clusters, sky_specular, sky_sampler}
 #import rusty::lighting::{add_light, add_ranged_light, fragment_cluster, sky_irradiance_along, CLUSTER_STRIDE}
+#import rusty::depth::{DEPTH_LAST, depth_behind, depth_empty}
 #import rusty::scene_reflection::{scene_reflection, scene_reflection_of, viewport_of, target_pixel, scene_point, point_at, scene_depth, scene_color, scene_sampler}
 #ifdef MOTION
 #import rusty::motion::{previous_pixel_from, reactive_motion_output}
@@ -122,7 +123,7 @@ fn vs_ocean(in: PatchIn) -> SurfaceOut {
         out.clip.z = nearer.z / nearer.w * out.clip.w;
     }
     // The far plane does not end the sea.
-    out.clip.z = min(out.clip.z, out.clip.w * 0.9999999);
+    out.clip.z = max(out.clip.z, out.clip.w * DEPTH_LAST);
 #ifdef MOTION
     let before = ocean_displaced_before(flat, calm, cell);
     out.previous = previous_pixel_from(frame.camera.xyz,
@@ -347,22 +348,22 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     let through = select(
         min(distance_or_far(straight, world), sunk(straight, world, down_bent, column) / down_bent),
         shore.depth / down_bent,
-        straight_z >= 1.0,
+        depth_empty(straight_z),
     );
     var seen = in.clip.xy;
     let at = target_pixel(world + bent * min(through, BENDS_WITHIN), viewport);
     if at.w > 0.0 {
         let shifted = within(at.xy, in.clip.xy, viewport);
         // What stands out of the water there is not seen through it.
-        if textureLoad(scene_depth, vec2<i32>(shifted), 0) > in.clip.z
+        if depth_behind(textureLoad(scene_depth, vec2<i32>(shifted), 0), in.clip.z)
             && (scene_point(shifted, viewport).y <= world.y || straight.y > world.y) {
             seen = shifted;
         }
     }
     let seen_z = textureLoad(scene_depth, vec2<i32>(seen), 0);
     let bed = scene_point(seen, viewport);
-    let below = select(sunk(bed, world, down_bent, column), 1e5, seen_z >= 1.0);
-    let path = select(min(distance_or_far(bed, world), below / down_bent), 1e5, seen_z >= 1.0);
+    let below = select(sunk(bed, world, down_bent, column), 1e5, depth_empty(seen_z));
+    let path = select(min(distance_or_far(bed, world), below / down_bent), 1e5, depth_empty(seen_z));
     let shown = textureSampleLevel(scene_color, scene_sampler, seen / vec2<f32>(textureDimensions(scene_color)), 0.0);
     // Light is taken on its way down to the bed and on its way back.
     let kept = exp(-ocean.absorption.rgb * (path + below));
@@ -487,7 +488,7 @@ struct SubmergedThing {
 fn submerged_away(at: vec2<f32>, level: f32, world: vec3<f32>, surface_z: f32, viewport: vec4<f32>) -> f32 {
     let uv = at / vec2<f32>(textureDimensions(submerged_surface));
     let surface = textureSampleLevel(submerged_surface, scene_sampler, uv, level);
-    if surface.y <= 0.01 || submerged_depth(surface) <= surface_z {
+    if surface.y <= 0.01 || !depth_behind(submerged_depth(surface), surface_z) {
         return -1.0;
     }
     return distance(point_at(at, submerged_depth(surface), viewport), world);
@@ -541,7 +542,7 @@ fn submerged_along(
     }
     let uv = at / vec2<f32>(textureDimensions(submerged_color));
     let surface = textureSampleLevel(submerged_surface, scene_sampler, uv, 0.0);
-    if surface.y <= 1e-4 || submerged_depth(surface) <= clip.z {
+    if surface.y <= 1e-4 || !depth_behind(submerged_depth(surface), clip.z) {
         return thing;
     }
     thing.found = true;
@@ -658,7 +659,7 @@ fn under_surface(in: SurfaceOut, viewport: vec4<f32>, up: vec3<f32>, view: vec3<
         if at.w > 0.0 {
             let pixel = clamp(at.xy, viewport.xy + 0.5, viewport.xy + viewport.zw - 0.5);
             let scene = textureSampleLevel(scene_color, scene_sampler, pixel / vec2<f32>(textureDimensions(scene_color)), 0.0);
-            if textureLoad(scene_depth, vec2<i32>(pixel), 0) > in.clip.z {
+            if depth_behind(textureLoad(scene_depth, vec2<i32>(pixel), 0), in.clip.z) {
                 seen = mix(seen, scene.rgb / max(scene.a, 1e-4), scene.a);
             }
         }

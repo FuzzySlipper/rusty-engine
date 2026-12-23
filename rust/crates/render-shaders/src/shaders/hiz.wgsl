@@ -11,6 +11,7 @@
 // eight by eight tile of it, and the three above from that tile in workgroup
 // memory.
 
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, depth_farther}
 #import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index}
 
 struct Params {
@@ -63,14 +64,14 @@ fn store_levels(local: vec2<u32>, group: vec2<u32>, value: f32) {
         let last = min(below_size - group * width, vec2<u32>(width)) - 1u;
         width = width / 2u;
         let inside = all(local < vec2<u32>(width));
-        var above = 0.0;
+        var above = DEPTH_NEAR;
         workgroupBarrier();
         if inside {
             let at = min(local * 2u, last);
             let next = min(local * 2u + 1u, last);
-            above = max(
-                max(tile[at.y * TILE + at.x], tile[at.y * TILE + next.x]),
-                max(tile[next.y * TILE + at.x], tile[next.y * TILE + next.x]),
+            above = depth_farther(
+                depth_farther(tile[at.y * TILE + at.x], tile[at.y * TILE + next.x]),
+                depth_farther(tile[next.y * TILE + at.x], tile[next.y * TILE + next.x]),
             );
         }
         workgroupBarrier();
@@ -90,14 +91,14 @@ fn cs_seed(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= pyramid.size) {
         return;
     }
-    var value = 1.0;
+    var value = DEPTH_FAR;
     let first = id.xy * params.block;
     if all(first < params.size) {
-        value = 0.0;
+        value = DEPTH_NEAR;
         let last = min(first + params.block, params.size);
         for (var y = first.y; y < last.y; y++) {
             for (var x = first.x; x < last.x; x++) {
-                value = max(value, textureLoad(depth, params.origin + vec2<u32>(x, y), 0));
+                value = depth_farther(value, textureLoad(depth, params.origin + vec2<u32>(x, y), 0));
             }
         }
     }
@@ -109,15 +110,15 @@ fn cs_seed_samples(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= pyramid.size) {
         return;
     }
-    var value = 1.0;
+    var value = DEPTH_FAR;
     let first = id.xy * params.block;
     if all(first < params.size) {
-        value = 0.0;
+        value = DEPTH_NEAR;
         let last = min(first + params.block, params.size);
         for (var y = first.y; y < last.y; y++) {
             for (var x = first.x; x < last.x; x++) {
                 for (var sample = 0u; sample < textureNumSamples(depth_samples); sample++) {
-                    value = max(
+                    value = depth_farther(
                         value,
                         textureLoad(depth_samples, params.origin + vec2<u32>(x, y), i32(sample)),
                     );
@@ -138,9 +139,9 @@ fn cs_reduce(
     let at = min(id * 2u, last);
     let next = min(id * 2u + 1u, last);
     let below = params.first - 1u;
-    let value = max(
-        max(load(below, at), load(below, vec2<u32>(next.x, at.y))),
-        max(load(below, vec2<u32>(at.x, next.y)), load(below, next)),
+    let value = depth_farther(
+        depth_farther(load(below, at), load(below, vec2<u32>(next.x, at.y))),
+        depth_farther(load(below, vec2<u32>(at.x, next.y)), load(below, next)),
     );
     store_levels(local.xy, group.xy, value);
 }

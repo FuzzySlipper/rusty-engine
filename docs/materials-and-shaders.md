@@ -109,12 +109,13 @@ rough (0.6) one drew the same or within a few levels.
 ### Surfaces close together
 
 The world pass projects each vertex from its offset from the camera, so depth
-resolves as finely kilometres from the world origin as beside it. A surface
-drawn just in front of another (a kit wall over a voxel wall, a panel on a
-wall) shows whole while it stands clear by more than the depth buffer
-resolves: about z² / near × 6·10⁻⁸ m at distance z, which with a 0.05 m near
-plane is 0.4 mm at 18 m and 3 mm at 50 m. Closer than that, or behind, the
-other surface shows through in crisp patches that change as the view turns.
+resolves as finely kilometres from the world origin as beside it, and it is
+finest far off (1 at the near plane, 0 at the far plane), so the near plane
+may be as close as a product likes. A surface drawn just in front of another
+(a kit wall over a voxel wall, a panel on a wall) shows whole while it stands
+clear by more than about a millionth of its distance: 0.1 mm at 100 m, 2 mm at
+2 km. Closer than that, or behind, the other surface shows through in crisp
+patches that change as the view turns.
 A reconstructed voxel surface can stand millimetres off its cell boundary, so
 a piece meant to cover a voxel wall keeps a centimetre or more in front of
 that boundary. Marks laid on a surface are [projected decals](#projected-decals).

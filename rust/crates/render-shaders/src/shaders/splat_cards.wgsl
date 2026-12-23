@@ -29,6 +29,7 @@
 // The atlas holds display-referred colour and straight alpha, as a Gaussian's
 // colour is: the layer blends it as it is and only the composite decodes it.
 
+#import rusty::depth::depth_at_share
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #import rusty::splat_common::{project, draw_args, skin_of, surface_of, ALPHA_MIN, rotation_matrix, half_float, blended_rows, blended_turn, moved, cull, octahedral, group_tint, keep, hidden}
 
@@ -142,8 +143,7 @@ fn cs_project_card(@builtin(global_invocation_id) id: vec3<u32>) {
     let surface_bias = bitcast<f32>(project.groups.w);
     if surface_bias > 0.0 && !ortho {
         let d_biased = max(depth - surface_bias, 1e-4);
-        let ndc_z = clip.z / clip.w;
-        clip.z = clamp(1.0 - (1.0 - ndc_z) * (depth / d_biased), 0.0, 1.0) * clip.w;
+        clip.z = depth_at_share(clip.z / clip.w, d_biased / depth) * clip.w;
     }
     // Minified, it draws its whole tile: where its fragments read smaller
     // levels, whose texels reach past its cut. A fragment's footprint is
@@ -347,7 +347,7 @@ fn card_colour(in: CardVarying) -> vec4<f32> {
 struct CardOut {
     // Premultiplied, in display space.
     @location(0) color: vec4<f32>,
-    // 1 − its depth at the fragment and its centre's motion, premultiplied
+    // Its depth at the fragment and its centre's motion, premultiplied
     // by its alpha as the colour is.
     @location(1) surface: vec4<f32>,
 };
@@ -355,7 +355,7 @@ struct CardOut {
 @fragment
 fn fs_card(in: CardVarying) -> CardOut {
     let color = card_colour(in);
-    return CardOut(color, vec4<f32>(vec3<f32>(1.0 - in.position.z, in.motion) * color.a, color.a));
+    return CardOut(color, vec4<f32>(vec3<f32>(in.position.z, in.motion) * color.a, color.a));
 }
 
 struct CardLitOut {
@@ -371,7 +371,7 @@ fn card_lit_out(in: CardVarying, motion: vec2<f32>) -> CardLitOut {
     let color = card_colour(in);
     return CardLitOut(
         color,
-        vec4<f32>(vec3<f32>(1.0 - in.position.z, motion) * color.a, color.a),
+        vec4<f32>(vec3<f32>(in.position.z, motion) * color.a, color.a),
         vec4<f32>(vec3<f32>(in.normal, 1.0) * color.a, color.a),
         vec4<f32>(color.a, 0.0, 0.0, color.a),
     );

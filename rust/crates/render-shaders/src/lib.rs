@@ -2,7 +2,7 @@
 //! naga_oil, the features a material compiles into its variant, and product
 //! shaders that take over its last stage.
 //!
-//! `types`, `srgb`, `random`, `view`, `motion`, `material`, `surface`, `lighting`, `decals`, `tonemap`, `finish`,
+//! `depth`, `types`, `srgb`, `random`, `view`, `motion`, `material`, `surface`, `lighting`, `decals`, `tonemap`, `finish`,
 //! `shade`, `volume` and `volume_material` are importable modules (`#import rusty::lighting::standard_radiance`);
 //! `world`, `volume_world`, `sky`, `shadow`, `volume_shadow`, `effects`, `ghost`, `compose`,
 //! `ambient_occlusion`, `finish_pass`, `post`, `sky_light`, `light_clusters`,
@@ -33,6 +33,17 @@ use naga_oil::compose::{
     ComposableModuleDescriptor, Composer, NagaModuleDescriptor, ShaderDefValue, ShaderLanguage,
     ShaderType,
 };
+
+const DEPTH: &str = include_str!("shaders/depth.wgsl");
+
+/// `source`, a WGSL module of its own that naga_oil does not compose, with
+/// `rusty::depth`'s names in it.
+pub fn with_depth(source: &str) -> String {
+    let depth = DEPTH
+        .strip_prefix("#define_import_path rusty::depth\n")
+        .expect("depth.wgsl names its path first");
+    format!("{depth}\n{source}")
+}
 
 /// The standard shader features a material compiles in, derived from what it
 /// contains, and the product shader (if any) that shades it.
@@ -172,9 +183,8 @@ impl Features {
     /// gives each vertex its bed depth under the water and that depth's
     /// change over the morph. The fragment is cut where the depth reaches 0,
     /// the WATER look reads its depth and shoreline from it in place of the
-    /// scene's depth, and render-wgpu draws it a few depth steps toward the
-    /// eye. Only with WATER, on plane uvs; it may morph and carry product
-    /// data together.
+    /// scene's depth. Only with WATER, on plane uvs; it may morph and carry
+    /// product data together.
     pub const WATER_BED: Self = Self::bit(2147483648);
     /// The part is a voxel volume: the box around its cells, whose fragments
     /// walk the grid (`rusty::volume`). Its world and caster passes are their
@@ -530,7 +540,8 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 32] = [
+const MODULES: [(&str, &str); 33] = [
+    ("shaders/depth.wgsl", DEPTH),
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     ("shaders/random.wgsl", include_str!("shaders/random.wgsl")),
@@ -1353,7 +1364,16 @@ mod tests {
                     let module = shaders.compose(entry, features).expect("composes");
                     for stage in &module.entry_points {
                         let promises = early && stage.stage == naga::ShaderStage::Fragment;
-                        assert_eq!(stage.early_depth_test.is_some(), promises, "{}", stage.name);
+                        // Farther is less into a view, more into a shadow map.
+                        let farther = if stage.name == "fs_shadow" {
+                            naga::ConservativeDepth::GreaterEqual
+                        } else {
+                            naga::ConservativeDepth::LessEqual
+                        };
+                        let expected = promises.then_some(naga::EarlyDepthTest::Allow {
+                            conservative: farther,
+                        });
+                        assert_eq!(stage.early_depth_test, expected, "{}", stage.name);
                     }
                 }
             }

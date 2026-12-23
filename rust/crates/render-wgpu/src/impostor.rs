@@ -209,7 +209,7 @@ impl Extent {
         Mat4::from_cols(
             row(right, share / self.reach(right), 0.0),
             row(up, share / self.reach(up), 0.0),
-            row(toward, -0.5 / self.reach(toward), 0.5),
+            row(toward, 0.5 / self.reach(toward), 0.5),
             Vec4::W,
         )
         .transpose()
@@ -472,7 +472,7 @@ impl Impostors {
                     depth_stencil: (samples > 1).then_some(wgpu::DepthStencilState {
                         format: DEPTH_FORMAT,
                         depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        depth_compare: Some(crate::depth::NEARER),
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -981,7 +981,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &bake.depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: crate::depth::CLEAR,
                         store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: None,

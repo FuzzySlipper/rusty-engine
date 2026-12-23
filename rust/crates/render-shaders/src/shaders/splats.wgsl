@@ -27,6 +27,7 @@
 // and a temporal stage follows it; elsewhere under the layer it marks the
 // reactive mask.
 
+#import rusty::depth::depth_at_share
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #import rusty::submerged::submerged_surface
 #import rusty::splat_layer::{layer, surface_layer, grid, block_sums, snapped, layer_opacity}
@@ -276,7 +277,7 @@ fn cs_project(@builtin(global_invocation_id) id: vec3<u32>) {
     let surface_bias = bitcast<f32>(project.groups.w);
     if surface_bias > 0.0 && !ortho {
         let d_biased = max(depth - surface_bias, 1e-4);
-        ndc.z = clamp(1.0 - (1.0 - ndc.z) * (depth / d_biased), 0.0, 1.0);
+        ndc.z = depth_at_share(ndc.z, d_biased / depth);
     }
     let cut = alpha_reach(color.a);
     let reach = vec2<f32>(max(l1, l2) * cut) * 2.0 / size;
@@ -640,7 +641,7 @@ fn vs_splat(
 struct SplatOut {
     // Premultiplied, in display space.
     @location(0) color: vec4<f32>,
-    // 1 − its depth (the quad stands at its centre's) and its centre's
+    // Its depth (the quad stands at its centre's) and its centre's
     // motion, premultiplied by its alpha as the colour is: a view that
     // draws no motion keeps only the depth.
     @location(1) surface: vec4<f32>,
@@ -665,7 +666,7 @@ fn fs_splat(in: SplatVarying) -> SplatOut {
     let alpha = splat_alpha(in);
     return SplatOut(
         vec4<f32>(in.color.rgb * alpha, alpha),
-        vec4<f32>(vec3<f32>(1.0 - in.position.z, in.motion) * alpha, alpha),
+        vec4<f32>(vec3<f32>(in.position.z, in.motion) * alpha, alpha),
     );
 }
 
@@ -683,7 +684,7 @@ fn lit_out(in: SplatVarying, motion: vec2<f32>) -> LitOut {
     let alpha = splat_alpha(in);
     return LitOut(
         vec4<f32>(in.color.rgb * alpha, alpha),
-        vec4<f32>(vec3<f32>(1.0 - in.position.z, motion) * alpha, alpha),
+        vec4<f32>(vec3<f32>(in.position.z, motion) * alpha, alpha),
         vec4<f32>(vec3<f32>(in.normal, in.material.x) * alpha, alpha),
         vec4<f32>(in.material.y * alpha, in.material.z * alpha, 0.0, alpha),
     );
@@ -770,7 +771,7 @@ fn fs_composite_submerged(in: CompositeVarying) -> SubmergedComposite {
 // The layer's depth at the fragment, where it covers any of it.
 fn mean_depth(position: vec4<f32>) -> f32 {
     let pixel = vec2<i32>(position.xy);
-    return 1.0 - textureLoad(surface_layer, pixel, 0).x / textureLoad(layer, pixel, 0).a;
+    return textureLoad(surface_layer, pixel, 0).x / textureLoad(layer, pixel, 0).a;
 }
 
 // The composite of a run whose layer was drawn before the sea was, which
@@ -796,8 +797,7 @@ fn surface_at(position: vec4<f32>) -> vec3<f32> {
     if coverage < 0.5 {
         discard;
     }
-    let value = textureLoad(surface_layer, pixel, 0).xyz / coverage;
-    return vec3<f32>(1.0 - value.x, value.yz);
+    return textureLoad(surface_layer, pixel, 0).xyz / coverage;
 }
 
 struct DepthComposite {
@@ -841,7 +841,7 @@ fn grid_block(position: vec4<f32>) -> Block {
         discard;
     }
     let display = clamp(sums.color.rgb / sums.color.a, vec3<f32>(0.0), vec3<f32>(1.0));
-    return Block(snapped(display, srgb_to_linear(display)), 1.0 - sums.depth / sums.color.a);
+    return Block(snapped(display, srgb_to_linear(display)), sums.depth / sums.color.a);
 }
 
 // A block's colour at the run's opacity, premultiplied: opaque but for a

@@ -1,6 +1,7 @@
-//! Depth order far from the origin: the world pass places each vertex
-//! relative to the camera, so two surfaces a few millimetres apart keep their
-//! order kilometres from the origin.
+//! Depth order at a distance: the world pass places each vertex relative to
+//! the camera, so two surfaces a few millimetres apart keep their order
+//! kilometres from the origin; and a depth is finest far off, so they keep it
+//! kilometres from the camera too.
 
 mod support;
 
@@ -149,4 +150,63 @@ fn an_emissive_disc_holds_over_a_wall_just_behind_it_far_from_the_origin() {
         darkened, 0,
         "{darkened} of the disc's {disc} pixels show the wall 2.5 mm behind it"
     );
+}
+
+/// An emissive square two kilometres off, a dark wall five centimetres behind
+/// it, from a near plane of a centimetre: the square draws whole.
+#[test]
+fn a_surface_two_kilometres_off_holds_over_a_wall_just_behind_it() {
+    const AWAY: f32 = 2000.0;
+    let render = |wall: bool| -> Vec<u8> {
+        let mut harness = Harness::new(RendererOptions {
+            default_world_lights: false,
+            ..RendererOptions::default()
+        });
+        let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.0, 0.0, 0.0, 1.0],
+        })];
+        let mut glow = coloured_mesh("glow", square(0.0, 250.0), [0.0, 0.0, 0.0, 1.0]);
+        material(&mut glow, [0.3, 0.9, 1.0]);
+        ops.extend(glow);
+        let mut back = coloured_mesh("wall", square(0.0, 400.0), [0.5, 0.5, 0.5, 1.0]);
+        material(&mut back, [0.0; 3]);
+        ops.extend(back);
+        ops.push(placed(1, "glow", [AWAY, 30.0, 20.0], [1.0; 3]));
+        if wall {
+            ops.push(placed(2, "wall", [AWAY + 0.05, 30.0, 20.0], [1.0; 3]));
+        }
+        harness.apply(ops);
+        harness
+            .render(&RendererCompositionCamera {
+                id: "eye".to_owned(),
+                pose: RendererCameraPose {
+                    position: [0.0; 3],
+                    pitch_degrees: 1.0,
+                    yaw_degrees: 88.0,
+                },
+                basis: None,
+                projection: RendererCameraProjection::Perspective {
+                    fov_y_degrees: 20.0,
+                    near: 0.01,
+                    far: 20_000.0,
+                },
+                motion: None,
+                viewmodel_fov_y_degrees: 0.0,
+            })
+            .1
+    };
+    let alone = render(false);
+    let over_wall = render(true);
+    let bright = |rgba: &[u8], x: u32, y: u32| pixel(rgba, WIDTH, x, y)[2] > 160;
+    let (mut shown, mut hidden) = (0, 0);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            if bright(&alone, x, y) {
+                shown += 1;
+                hidden += u32::from(!bright(&over_wall, x, y));
+            }
+        }
+    }
+    assert!(shown > 5000, "the square covers {shown} pixels");
+    assert_eq!(hidden, 0, "the wall covers {hidden} of its {shown} pixels");
 }

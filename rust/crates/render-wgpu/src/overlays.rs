@@ -21,6 +21,7 @@ use render_model::{
 };
 
 use crate::camera::{self, CameraPose};
+use crate::depth;
 use crate::frame::ViewLayer;
 use crate::target::{ColorTarget, DEPTH_FORMAT};
 use crate::Renderer;
@@ -541,7 +542,7 @@ impl Overlays {
                     depth_compare: Some(if on_top {
                         wgpu::CompareFunction::Always
                     } else {
-                        wgpu::CompareFunction::LessEqual
+                        crate::depth::NO_FARTHER
                     }),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -869,12 +870,15 @@ impl Renderer {
                 to_pass: Mat4::IDENTITY,
                 color: CAMERA_COLOR,
             };
-            // wgpu clip depth runs from 0 (near) to 1 (far).
             pen.frustum(|bits| {
                 let ndc = Vec3::new(
                     if bits & 1 == 0 { -1.0 } else { 1.0 },
                     if bits & 2 == 0 { -1.0 } else { 1.0 },
-                    if bits & 4 == 0 { 0.0 } else { 1.0 },
+                    if bits & 4 == 0 {
+                        depth::NEAR
+                    } else {
+                        depth::FAR
+                    },
                 );
                 to_world.project_point3(ndc)
             });

@@ -18,6 +18,7 @@
 use glam::{Mat4, Vec3, Vec4};
 use render_model::RenderLayer;
 
+use crate::depth;
 use crate::frame::ViewLayer;
 use crate::shaders::Features;
 use crate::tables::{Aabb, PartClass, PartId, PartState, Parts};
@@ -100,14 +101,20 @@ impl DrawList {
 pub(crate) struct Frustum([Vec4; 6]);
 
 impl Frustum {
-    pub fn new(view_proj: &Mat4) -> Self {
-        let (r0, r1, r2, r3) = (
-            view_proj.row(0),
-            view_proj.row(1),
-            view_proj.row(2),
-            view_proj.row(3),
-        );
-        Self([r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2])
+    /// What a view sees.
+    pub fn view(view_proj: &Mat4) -> Self {
+        Self::between(view_proj, depth::near_plane(view_proj), view_proj.row(2))
+    }
+
+    /// What a shadow layer reaches.
+    pub fn shadow(view_proj: &Mat4) -> Self {
+        let near = view_proj.row(2);
+        Self::between(view_proj, near, view_proj.row(3) - near)
+    }
+
+    fn between(view_proj: &Mat4, near: Vec4, far: Vec4) -> Self {
+        let (r0, r1, r3) = (view_proj.row(0), view_proj.row(1), view_proj.row(3));
+        Self([r3 + r0, r3 - r0, r3 + r1, r3 - r1, near, far])
     }
 
     /// The planes, for a GPU cull.
@@ -398,13 +405,13 @@ impl Casters {
         near: Option<&Mat4>,
         base: u32,
     ) -> Self {
-        let own = caster_list(parts, candidates, &Frustum::new(view), base);
+        let own = caster_list(parts, candidates, &Frustum::shadow(view), base);
         let near = near.map_or_else(DrawList::default, |near| {
             let near_ids: Vec<PartId> = (candidates.iter().copied())
                 .filter(|&id| casts_near(parts.state[id as usize].class.features))
                 .collect();
             let base = base + own.instances();
-            caster_list(parts, &near_ids, &Frustum::new(near), base)
+            caster_list(parts, &near_ids, &Frustum::shadow(near), base)
         });
         Self { own, near }
     }
@@ -495,7 +502,7 @@ fn group(parts: &Parts, mut entries: Vec<Entry>, base: u32) -> DrawList {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::camera::rh::{proj::directx, view::look_to_mat4};
+    use glam::camera::rh::view::look_to_mat4;
 
     fn aabb(min: [f32; 3], max: [f32; 3]) -> Aabb {
         Aabb {
@@ -507,8 +514,8 @@ mod tests {
     #[test]
     fn frustum_keeps_boxes_in_front_and_drops_boxes_behind_or_aside() {
         let view = look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
-        let projection = directx::perspective(60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
-        let frustum = Frustum::new(&(projection * view));
+        let projection = depth::perspective(60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
+        let frustum = Frustum::view(&(projection * view));
         assert!(frustum.intersects(&aabb([-0.5, -0.5, -5.5], [0.5, 0.5, -4.5])));
         assert!(!frustum.intersects(&aabb([-0.5, -0.5, 4.5], [0.5, 0.5, 5.5])));
         assert!(!frustum.intersects(&aabb([40.0, -0.5, -5.5], [41.0, 0.5, -4.5])));

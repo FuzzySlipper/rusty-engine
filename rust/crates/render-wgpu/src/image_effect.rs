@@ -13,7 +13,10 @@
 //! scale 1 without one, the effect itself upscales the picture.
 
 use render_shaders::{Entry, Features};
+use wgpu::util::DeviceExt;
 
+use crate::depth;
+use crate::frame::PixelRect;
 use crate::gpu::Gpu;
 use crate::shaders::Shaders;
 use crate::tables::GpuTexture;
@@ -42,7 +45,18 @@ pub(crate) struct ImageEffect {
     /// The output-size picture a temporal stage resolves into for the
     /// effect, while frames draw one.
     resolved: Option<((u32, u32), wgpu::TextureView)>,
+    /// The views drawn into this frame's picture, in order.
+    views: Vec<EffectView>,
     timer: Option<PassTimer>,
+}
+
+/// A view of the picture: how the effect reads distances from its depth.
+struct EffectView {
+    /// Where it lies in the picture, as shares of its size: x, y, width,
+    /// height.
+    area: [f32; 4],
+    /// `depth::distance_terms`.
+    terms: [f32; 4],
 }
 
 fn layout_entries(multisampled: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
@@ -128,6 +142,7 @@ impl ImageEffect {
             builds: (0, 0),
             pipelines: Vec::new(),
             resolved: None,
+            views: Vec::new(),
             timer: PassTimer::new(gpu, PASS),
         }
     }
@@ -204,6 +219,21 @@ impl ImageEffect {
         self.resolved = None;
     }
 
+    /// A view by `projection` draws into `area` of the picture, `size`
+    /// pixels.
+    pub fn view(&mut self, area: PixelRect, size: (u32, u32), projection: &glam::Mat4) {
+        let (width, height) = (size.0 as f32, size.1 as f32);
+        self.views.push(EffectView {
+            area: [
+                area.x as f32 / width,
+                area.y as f32 / height,
+                area.width as f32 / width,
+                area.height as f32 / height,
+            ],
+            terms: depth::distance_terms(projection),
+        });
+    }
+
     /// Run the effect over `picture` into `output`: over its colour, or
     /// over `resolved` (a temporal stage's output-size picture of it) with
     /// its depth.
@@ -218,6 +248,7 @@ impl ImageEffect {
         textures: [&GpuTexture; 2],
         time: f64,
     ) {
+        let views = std::mem::take(&mut self.views);
         let Some(module) = &self.module else {
             return;
         };
@@ -235,7 +266,11 @@ impl ImageEffect {
                             module,
                             entry_point: Some("vs_image"),
                             compilation_options: Default::default(),
-                            buffers: &[],
+                            buffers: &[Some(wgpu::VertexBufferLayout {
+                                array_stride: size_of::<[f32; 4]>() as u64,
+                                step_mode: wgpu::VertexStepMode::Instance,
+                                attributes: &wgpu::vertex_attr_array![0 => Float32x4],
+                            })],
                         },
                         primitive: Default::default(),
                         depth_stencil: None,
@@ -314,6 +349,24 @@ impl ImageEffect {
                 },
             ],
         });
+        // The whole picture by its first view's distances, then each view
+        // that covers less over it by its own.
+        const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        let first = views.first().map_or(depth::NO_DISTANCE, |view| view.terms);
+        let draws: Vec<EffectView> = std::iter::once(EffectView {
+            area: WHOLE,
+            terms: first,
+        })
+        .chain(views.into_iter().filter(|view| view.area != WHOLE))
+        .collect();
+        let terms: Vec<[f32; 4]> = draws.iter().map(|view| view.terms).collect();
+        let terms = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("render-wgpu image effect views"),
+                contents: bytemuck::cast_slice(&terms),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
         if let Some(timer) = &mut self.timer {
             timer.collect(gpu);
         }
@@ -341,7 +394,21 @@ impl ImageEffect {
             });
             pass.set_pipeline(&self.pipelines[index].1);
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            pass.set_vertex_buffer(0, terms.slice(..));
+            let (width, height) = (output.width as f32, output.height as f32);
+            for (instance, view) in (0..).zip(&draws) {
+                let [x, y, across, down] = view.area;
+                let (left, top) = ((x * width).round(), (y * height).round());
+                let right = ((x + across) * width).round().min(width);
+                let bottom = ((y + down) * height).round().min(height);
+                pass.set_scissor_rect(
+                    left as u32,
+                    top as u32,
+                    (right - left).max(0.0) as u32,
+                    (bottom - top).max(0.0) as u32,
+                );
+                pass.draw(0..3, instance..instance + 1);
+            }
         }
         if let Some(timer) = &mut self.timer {
             timer.resolve(&mut encoder);

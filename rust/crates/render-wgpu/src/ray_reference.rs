@@ -434,7 +434,7 @@ impl RayReference {
                     load: if blended {
                         wgpu::LoadOp::Load
                     } else {
-                        wgpu::LoadOp::Clear(1.0)
+                        crate::depth::CLEAR
                     },
                     store: wgpu::StoreOp::Store,
                 }),

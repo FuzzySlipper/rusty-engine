@@ -14,6 +14,7 @@
 // The analytic fog begins where the volumetric fog ends (`params.fog.w`), so
 // a surface is never fogged by both.
 
+#import rusty::depth::{DEPTH_FAR, depth_empty}
 #import rusty::view::{frame, world_equivalent}
 #import rusty::finish::finish_linear
 #import rusty::types::NO_MOTION
@@ -86,7 +87,7 @@ fn finished(color: vec4<f32>, position: vec4<f32>, depth: f32, glow: vec3<f32>, 
     var result = vec4<f32>(0.0);
     if color.a > 0.0 {
         var ray = vec3<f32>(0.0);
-        if depth < 1.0 && (frame.modes.y != 0u || volumetric) {
+        if !depth_empty(depth) && (frame.modes.y != 0u || volumetric) {
             let uv = (position.xy - params.viewport.xy) / params.viewport.zw;
             let world = frame.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
             ray = world.xyz / world.w - frame.camera.xyz;
@@ -96,7 +97,7 @@ fn finished(color: vec4<f32>, position: vec4<f32>, depth: f32, glow: vec3<f32>, 
             ray = world_equivalent(ray) - world_equivalent(vec3<f32>(0.0));
         }
         var linear = color.rgb / color.a + glow;
-        if volumetric && depth < 1.0 {
+        if volumetric && !depth_empty(depth) {
             let fog = fog_at(position, length(ray));
             linear = linear * fog.a + fog.rgb;
         }
@@ -206,7 +207,7 @@ fn fs_finish_multisampled(@builtin(position) position: vec4<f32>) -> @location(0
 @vertex
 fn vs_clear(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     let xy = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u)) * 2.0 - 1.0;
-    return vec4<f32>(xy, 1.0, 1.0);
+    return vec4<f32>(xy, DEPTH_FAR, 1.0);
 }
 
 @fragment

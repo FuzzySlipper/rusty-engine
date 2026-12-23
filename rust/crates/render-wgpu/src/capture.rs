@@ -49,7 +49,7 @@ pub(crate) struct CaptureRequest {
 
 pub(crate) struct Capture {
     pub color: wgpu::Texture,
-    /// Depth32Float, cleared to 1 where nothing drew.
+    /// The view's depth, as `depth.rs` has it: `depth::FAR` where nothing drew.
     pub depth: wgpu::Texture,
 }
 

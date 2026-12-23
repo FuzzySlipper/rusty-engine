@@ -69,8 +69,8 @@ fn vs_label(@builtin(vertex_index) index: u32, instance: LabelInstance) -> Label
         let target_size = vec2<i32>(size);
         let pixel = vec2<i32>(floor(instance.anchor.xy));
         if all(pixel >= vec2<i32>(0)) && all(pixel < target_size)
-            && textureLoad(scene_depth, pixel, 0) < instance.anchor.z {
-            // In front of the near plane: the whole quad clips away.
+            && depth_behind(instance.anchor.z, textureLoad(scene_depth, pixel, 0)) {
+            // Outside the planes: the whole quad clips away.
             out.position = vec4<f32>(0.0, 0.0, -1.0, 1.0);
         }
     }
@@ -85,7 +85,7 @@ fn coverage(in: LabelVarying, depth_tested: bool) -> f32 {
         let at = pixel + sample_position(index);
         var inside = all(at >= in.rect.xy) && all(at < in.rect.zw);
         if inside && depth_tested {
-            inside = in.position.z <= textureLoad(scene_depth, vec2<i32>(pixel), index);
+            inside = !depth_behind(in.position.z, textureLoad(scene_depth, vec2<i32>(pixel), index));
         }
         covered = covered + u32(inside);
     }

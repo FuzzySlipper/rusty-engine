@@ -12,7 +12,8 @@
 // falls short of the radius. The blur and the world pass read the result as
 // they read the other paths'.
 
-#import rusty::ray::{ray_distance, ray_lift_at_depth, ray_noise, ray_sun_visibility}
+#import rusty::depth::{DEPTH_FAR, depth_empty}
+#import rusty::ray::{ray_distance, ray_lift, ray_noise, ray_sun_visibility}
 
 struct MaskParams {
     // Places from the camera, by the pre-pass's clip space.
@@ -50,7 +51,7 @@ fn surface_at(pixel: vec2<u32>, d: f32) -> vec3<f32> {
 fn depth_beside(at: vec2<i32>) -> f32 {
     let low = vec2<i32>(params.viewport.xy);
     if any(at < low) || any(at >= low + vec2<i32>(params.viewport.zw)) {
-        return 2.0;
+        return DEPTH_FAR - 1.0;
     }
     return textureLoad(depth, at, 0);
 }
@@ -63,10 +64,10 @@ fn tangent(pixel: vec2<u32>, centre: vec3<f32>, d: f32, axis: vec2<i32>) -> vec3
     let behind = vec2<i32>(pixel) - axis;
     let d_ahead = depth_beside(ahead);
     let d_behind = depth_beside(behind);
-    if abs(d_ahead - d) <= abs(d_behind - d) && d_ahead < 1.0 {
+    if abs(d_ahead - d) <= abs(d_behind - d) && !depth_empty(d_ahead) {
         return surface_at(vec2<u32>(ahead), d_ahead) - centre;
     }
-    if d_behind < 1.0 {
+    if !depth_empty(d_behind) {
         return centre - surface_at(vec2<u32>(behind), d_behind);
     }
     return vec3<f32>(0.0);
@@ -91,13 +92,13 @@ fn cs_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let pixel = id.xy + params.viewport.xy;
     let d = textureLoad(depth, pixel, 0);
-    if d >= 1.0 {
+    if depth_empty(d) {
         textureStore(mask, pixel, vec4<f32>(NOTHING));
         return;
     }
     let place = surface_at(pixel, d);
     let normal = surface_normal(pixel, place, d, -place);
-    let lift = ray_lift_at_depth(place, normal, d, params.inverse_view_proj);
+    let lift = ray_lift(length(place));
     let visible = ray_sun_visibility(pixel, params.camera.xyz + place, normal, params.toward.xyz, lift);
     let away = length(place);
     textureStore(mask, pixel, vec4<f32>(select(-away, away, visible > 0.5)));
@@ -110,13 +111,13 @@ fn cs_occlusion(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let pixel = id.xy + params.viewport.xy;
     let d = textureLoad(depth, pixel, 0);
-    if d >= 1.0 {
+    if depth_empty(d) {
         textureStore(occlusion_out, pixel, vec4<f32>(1.0));
         return;
     }
     let place = surface_at(pixel, d);
     let normal = surface_normal(pixel, place, d, -place);
-    let lift = ray_lift_at_depth(place, normal, d, params.inverse_view_proj);
+    let lift = ray_lift(length(place));
     let side = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(normal.x) > 0.9);
     let across = normalize(cross(normal, side));
     let up = cross(normal, across);
