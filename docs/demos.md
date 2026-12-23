@@ -19,6 +19,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | Demo | Use it for | Source |
 | --- | --- | --- |
 | `voyage` | the sea and what floats on it, a sky from noon to a storm at sunset, a ship's hold | [csharp-voyage](../fixtures/csharp-voyage/README.md) |
+| `coastline` | sea, ship, terrain, woods and weather in one unbroken trip, with a tree felled into the water | [csharp-coastline](../fixtures/csharp-coastline/README.md) |
 | `ocean` | the drawn sea against the sampled one; the shore, half under water, dry inside a hull | [csharp-ocean](../fixtures/csharp-ocean/README.md) |
 | `forest` | thousands of trees, their cards and shadows, long views | [csharp-forest](../fixtures/csharp-forest/README.md) |
 | `corridor` | voxel bodies breaking and falling, as meshes or volumes | [csharp-voxel-bodies](../fixtures/csharp-voxel-bodies/README.md) |

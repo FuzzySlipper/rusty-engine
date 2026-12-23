@@ -1,0 +1,63 @@
+# C# coastline
+
+One coast with everything outdoors on it at once: a ship runs before a storm
+into the lee of a headland and anchors in a cove; whoever is aboard goes over
+the side, comes up through the surf, fells a tree that rolls into the sea and
+floats out to the ship, and walks through the woods to a bluff that looks back
+over it all.
+
+```bash
+rusty demo coastline
+```
+
+J makes the whole trip by itself, the same way each time, in one shot of some
+five minutes. By hand:
+
+| Where | Key | Does |
+| --- | --- | --- |
+| anywhere | mouse | look about |
+| | J, R | the trip; back to the wheel in the storm |
+| | T | a storm, or a clear evening |
+| at the wheel | W, S and A, D | engine ahead, astern; rudder |
+| | G | let the anchor go, or weigh it |
+| | E | leave the wheel, or take it standing beside it |
+| aboard | W, S | go the way you look: along the deck, down into the hold |
+| | Space | over the side |
+| ashore | W, A, S, D and Space, C | walk and jump; swim, up and down |
+| | F | fell the tree ahead, away from you |
+
+What to look at in the code:
+
+- `Land.cs` is one function of a place. The [drawn ground](../../docs/heightfield-terrain.md),
+  the ground that collides, the [sea's bed and shelter](../../docs/ocean.md)
+  and the [trees](../../docs/vegetation-fields.md) are readings of it, so the
+  waterline lies where the beach meets the sea.
+- `Weather.cs` has one wind. It raises the sea, drives rain and clouds, bends
+  trees and grass, fills the flags and pushes the ship and what floats; all of
+  it turns together as the storm passes.
+- `Timber.cs` turns a tree of the woods into a body: `RemoveCopies` takes the
+  standing one, a tapered bole falls in its place, and it floats at the draft
+  its own density gives.
+- `Chain.cs` and `Helm.cs` hold the ship by the weight of her chain, as an
+  anchor does.
+- `Watcher.cs` walks the deck in the ship's own space, then swims and walks by
+  the Engine's character steps. The eye never jumps.
+- `Journey.cs` is the trip. It goes on when each thing is done, not by the clock.
+- The ship is the [voyage](../csharp-voyage/README.md)'s and the trees are the
+  [forest](../csharp-forest/README.md)'s: the project compiles their files.
+
+Live-debug commands:
+
+- `coastline.inspect` is read-only: the trip, the ship, the felled tree, the
+  weather, the sea at the eye, and how long the last 512 Dynamics steps took.
+- `coastline.journey`, `coastline.restart`.
+- `coastline.feature <name> true|false` switches one feature: Sea, Ground,
+  Trees, Ship, Tower, Flags, Rain, Clouds, Mist, Shadows, Reflections or
+  Occlusion.
+- `coastline.stand <x> <z> <bearing>`, `coastline.walk <x> <z>`,
+  `coastline.fell <x> <z> <radius> <bearing>`, `coastline.anchor`.
+- `coastline.look <x> <y> <z> <atX> <atY> <atZ>` holds the camera, and
+  `coastline.free` lets it go.
+- `coastline.weather <hour 0 to 1> <storm 0 to 1> <windX> <windZ>`.
+
+`generate-ground.py` writes the ground's pictures.

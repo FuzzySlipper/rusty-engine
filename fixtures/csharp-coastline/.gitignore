@@ -1,0 +1,5 @@
+# Copied from the forest, voyage and soft-body fixtures as this one builds.
+/content/*
+!/content/sand*.png
+!/content/turf*.png
+!/content/rock*.png

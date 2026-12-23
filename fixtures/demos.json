@@ -76,6 +76,67 @@
       ]
     },
     {
+      "name": "coastline",
+      "shows": "one unbroken shot: a ship in a storm, a swim ashore, a felled tree that floats out to her, and woods up to a bluff at sunset",
+      "project": "fixtures/csharp-coastline/CsharpCoastline.csproj",
+      "plays": [
+        {
+          "name": "trip",
+          "setup": [
+            "coastline.journey"
+          ],
+          "frameMs": 400,
+          "settle": 2,
+          "moments": [
+            {
+              "name": "storm",
+              "at": 14
+            },
+            {
+              "name": "hold",
+              "at": 44
+            },
+            {
+              "name": "lee",
+              "at": 72
+            },
+            {
+              "name": "cove",
+              "at": 104
+            },
+            {
+              "name": "under-water",
+              "at": 126
+            },
+            {
+              "name": "surf",
+              "at": 141
+            },
+            {
+              "name": "felling",
+              "at": 164
+            },
+            {
+              "name": "afloat",
+              "at": 190
+            },
+            {
+              "name": "woods",
+              "at": 240
+            },
+            {
+              "name": "low-sun",
+              "at": 288
+            },
+            {
+              "name": "bluff",
+              "at": 318
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "ocean",
       "shows": "the sea measured against buoys: shore, deck, half under water, inside a ship",
       "project": "fixtures/csharp-ocean/CsharpOcean.csproj",
