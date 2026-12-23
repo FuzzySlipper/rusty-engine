@@ -40,8 +40,10 @@ into D3D12 only.
   `as_hal::<Dx12>` on Windows only.
 - `Cargo.toml`: wgpu 30 without default features, with `dx12` on Windows
   only, `cef` without `accelerated_osr` (its wgpu import is unused),
-  `grafting` only off Windows, `ash` and the windows crate's `Win32_Security`
-  and `Win32_Graphics_Direct3D12` on Windows.
+  `grafting` only off Windows, `ash` and the windows crate's `Win32_Security`,
+  `Win32_Graphics_Direct3D12` and `Win32_System_LibraryLoader` on Windows.
+  `src/runtime.rs` uses the last, which 0.15.0 has only when wgpu's OpenGL
+  backend asks for it.
 
 The frame type keeps its upstream name, `Dx12SharedTexture`. Upstream, this
 fits as an `InteropBackend::Vulkan` arm beside the DX12 one, with the generic
