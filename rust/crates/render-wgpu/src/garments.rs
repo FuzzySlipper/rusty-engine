@@ -44,9 +44,6 @@ const FRAME_ROWS: usize = 7;
 /// and the cloth's.
 const CELLS: u32 = 16_384;
 const SLOTS: u32 = 32;
-/// Below this many vertices, about one garment, eight lanes share each one's
-/// update; beyond, a lane to a vertex keeps a GPU busy.
-const FEW_VERTICES: u32 = 4_000;
 
 /// One garment of one character to solve.
 #[derive(Clone)]
@@ -94,6 +91,9 @@ pub struct GarmentSettings {
     pub self_contact: Option<f32>,
     /// Substeps between searches for what the cloth touches of itself.
     pub search_every: u32,
+    /// Below this many vertices eight lanes share each one's update; beyond,
+    /// a lane to a vertex keeps a GPU busy.
+    pub share_below: u32,
 }
 
 impl Default for GarmentSettings {
@@ -109,6 +109,7 @@ impl Default for GarmentSettings {
             floor: Some(0.0),
             self_contact: None,
             search_every: 2,
+            share_below: 4_000,
         }
     }
 }
@@ -436,7 +437,7 @@ impl Garments {
         }
 
         let vertices = words.vertices();
-        let few = vertices < FEW_VERTICES;
+        let few = vertices < settings.share_below;
         let pooled = if few { 8 } else { WORKGROUP };
         let source = format!(
             "enable f16;\nalias h = f16;\nconst CELLS: u32 = {cells}u;\n\

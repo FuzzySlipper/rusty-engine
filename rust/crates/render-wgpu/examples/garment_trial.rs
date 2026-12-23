@@ -636,6 +636,7 @@ fn main() {
         iterations: options.number("iterations", 5.0) as u32,
         contact_radius: options.number("radius", 0.005) as f32,
         friction: options.number("friction", 0.55) as f32,
+        share_below: options.number("share", 4000.0) as u32,
         search_every: options.number("search", 2.0) as u32,
         self_contact: options
             .text("self")
