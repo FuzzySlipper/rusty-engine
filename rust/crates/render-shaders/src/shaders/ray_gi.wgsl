@@ -27,7 +27,7 @@
 
 #import rusty::lighting::{brdf_ggx, distance_attenuation, environment_brdf}
 #import rusty::motion::{previous_pixel_from, previous_pixel_toward}
-#import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_params, ray_past_leaves, ray_parts, RayHit}
+#import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_lift, ray_lift_at_depth, ray_params, ray_past_leaves, ray_parts, RayHit}
 #import rusty::ray_hit::{pooled_vec3, resolve_hit, HitMaterial, SurfaceHit}
 #import rusty::view::{frame, lights, sky_specular, sky_sampler}
 
@@ -35,7 +35,7 @@ const PI: f32 = 3.14159265;
 const PI_2: f32 = 6.28318531;
 
 struct GiParams {
-    // The world from the view's clip space, and back.
+    // Places from the camera, by the view's clip space.
     inverse_view_proj: mat4x4<f32>,
     view_proj: mat4x4<f32>,
     // xyz: the camera; w unused.
@@ -233,17 +233,12 @@ fn trace_visibility(origin: vec3<f32>, place: vec4<f32>) -> f32 {
         let away = length(ray);
         direction = ray / max(away, 1e-6);
         // Short of the light: an emissive part must not hide itself.
-        reach = away - ray_offset(0.0);
+        reach = away - ray_lift(0.0);
     }
     if reach <= 0.0 {
         return 0.0;
     }
     return select(0.0, 1.0, ray_clear(origin, direction, reach));
-}
-
-// A ray's start off a surface `away` metres from the camera.
-fn ray_offset(away: f32) -> f32 {
-    return ray_params.shape.z + ray_params.shape.w * away;
 }
 
 // What the ambient and hemisphere rows give a ray along `direction`.
@@ -589,7 +584,7 @@ fn sample_gi(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
         return;
     }
     let direction = sample_cosine_hemisphere(geometry.world_normal, &rng);
-    let origin = geometry.world_position + geometry.world_normal * ray_offset(distance(params.camera.xyz, geometry.world_position));
+    let origin = geometry.world_position + geometry.world_normal * ray_lift(distance(params.camera.xyz, geometry.world_position));
     let ray = ray_closest(origin, direction, WORLD_CACHE_MAX_GI_RAY_DISTANCE);
     if ray.hit {
         let hit = resolve_hit(ray, origin, direction);
@@ -663,7 +658,7 @@ fn sample_random_light_ris(
     if selected_target <= 0.0 {
         return vec3<f32>(0.0);
     }
-    let origin = world_position + world_normal * ray_offset(distance(params.camera.xyz, world_position));
+    let origin = world_position + world_normal * ray_lift(distance(params.camera.xyz, world_position));
     return selected_radiance * (weight_sum / selected_target) * trace_visibility(origin, selected_place);
 }
 
@@ -1054,6 +1049,8 @@ struct GiPath {
 fn trace_path(
     position: vec3<f32>,
     surface_normal: vec3<f32>,
+    // How far along the normal the first ray starts.
+    lift: f32,
     wo: vec3<f32>,
     specular_share: f32,
     roughness: f32,
@@ -1078,7 +1075,7 @@ fn trace_path(
     // lobe was diffuse.
     var reflectance = guides.specular;
     var lobe_diffuse = result.diffuse;
-    var origin = position + surface_normal * ray_offset(distance(params.camera.xyz, position));
+    var origin = position + surface_normal * lift;
     var throughput = vec3<f32>(1.0 / select(specular_share, 1.0 - specular_share, result.diffuse));
     var wi: vec3<f32>;
     var pdf: f32;
@@ -1166,7 +1163,7 @@ fn trace_path(
             break;
         }
         let away = distance(params.camera.xyz, hit.position);
-        origin = hit.position + hit.geometric_normal * ray_offset(away);
+        origin = hit.position + hit.geometric_normal * ray_lift(away);
         result.radiance += throughput
             * nee_radiance(origin, hit.normal, -wi, hit.material, SECONDARY_DI_SAMPLES, false, workgroup_id, bounce + 1u, rng);
         let next = evaluate_and_sample_brdf(-wi, hit.normal, hit.material, rng);
@@ -1232,15 +1229,17 @@ fn trace_pixel(at: vec2<u32>, traced: bool, workgroup_id: vec2<u32>) {
     }
     let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(params.viewport.zw);
     let clip = params.inverse_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    let position = clip.xyz / clip.w;
-    let wo = normalize(params.camera.xyz - position);
+    let place = clip.xyz / clip.w;
+    let position = params.camera.xyz + place;
+    let wo = normalize(-place);
     // As the world shaded it, not toward the camera: grass and leaves carry
     // normals that face the sky however they are seen.
     let normal = normalize(normal_roughness.xyz);
+    let lift = ray_lift_at_depth(place, normal, d, params.inverse_view_proj);
     var rng = at.x + at.y * params.viewport.z + params.state.x;
     let share = specular_lobe_probability(specular_weight, diffuse_weight, normal_roughness.w);
     let fraction = specular_weight / max(specular_weight + diffuse_weight, 0.0001);
-    let path = trace_path(position, normal, wo, share, normal_roughness.w, fraction, guides, pixel, workgroup_id, &rng);
+    let path = trace_path(position, normal, lift, wo, share, normal_roughness.w, fraction, guides, pixel, workgroup_id, &rng);
     let light = vec4<f32>(path.radiance, 1.0);
     let none = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     textureStore(irradiance_out, pixel, select(none, light, path.diffuse));

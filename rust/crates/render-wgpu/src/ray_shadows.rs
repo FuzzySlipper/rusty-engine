@@ -489,6 +489,16 @@ fn occlusion_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+/// What turns the clip space of `view_proj` into places from `eye`, in f64 so
+/// the eye's own large coordinates cancel: a kilometre from the origin they
+/// cost a decimetre a few hundred metres off, and a ray started under the
+/// ground it left.
+pub(crate) fn places_from_clip(view_proj: &glam::Mat4, eye: glam::Vec3) -> glam::Mat4 {
+    (view_proj.as_dmat4() * glam::DMat4::from_translation(eye.as_dvec3()))
+        .inverse()
+        .as_mat4()
+}
+
 /// `MaskParams` in `ray_mask.wgsl`.
 fn mask_params(
     view_proj: &glam::Mat4,
@@ -498,7 +508,11 @@ fn mask_params(
     viewport: crate::frame::PixelRect,
 ) -> [u32; (MASK_PARAMS_BYTES / 4) as usize] {
     let mut params = [0u32; (MASK_PARAMS_BYTES / 4) as usize];
-    params[..16].copy_from_slice(&view_proj.inverse().to_cols_array().map(f32::to_bits));
+    params[..16].copy_from_slice(
+        &places_from_clip(view_proj, eye)
+            .to_cols_array()
+            .map(f32::to_bits),
+    );
     params[16..19].copy_from_slice(&eye.to_array().map(f32::to_bits));
     params[20..23].copy_from_slice(&toward.to_array().map(f32::to_bits));
     params[23] = radius.to_bits();
@@ -1256,6 +1270,30 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A surface read from the depth buffer lies within the lift of the rays
+    /// that leave it, whichever way a camera a kilometre from the
+    /// world's origin looks.
+    #[test]
+    fn a_depth_turns_back_into_its_place() {
+        let eye = glam::Vec3::new(1209.2, 95.7, -887.6);
+        for heading in 0..36 {
+            let forward = glam::Quat::from_rotation_y((10.0 * heading as f32).to_radians())
+                * glam::Vec3::new(0.0, -0.2, -1.0);
+            let view_proj =
+                glam::camera::rh::proj::directx::perspective(1.0, 16.0 / 9.0, 0.5, 6000.0)
+                    * glam::camera::rh::view::look_to_mat4(eye, forward, glam::Vec3::Y);
+            let places = places_from_clip(&view_proj, eye);
+            for away in [100.0, 200.0, 300.0, 450.0f32] {
+                let place = forward.normalize() * away;
+                let clip = view_proj.as_dmat4() * (eye.as_dvec3() + place.as_dvec3()).extend(1.0);
+                let back = places.project_point3((clip.truncate() / clip.w).as_vec3());
+                let off = back.distance(place);
+                let lift = NORMAL_OFFSET + NORMAL_OFFSET_PER_METRE * away;
+                assert!(off < lift, "{heading}: {off} m off, {away} m away");
+            }
+        }
+    }
 
     /// Neighbours of blue noise differ by more than white noise's third of
     /// the range (0.39 here), on both channels, and each channel holds every value

@@ -6,7 +6,7 @@
 mod support;
 mod terrain;
 
-use render_host_contracts::RendererCompositionCamera;
+use render_host_contracts::{RendererCameraProjection, RendererCompositionCamera};
 use render_model::*;
 use render_wgpu::{ProbeRay, RendererOptions};
 use support::*;
@@ -225,6 +225,62 @@ fn nothing_passes_between_cells() {
         .filter(|hit| hit.is_none())
         .count();
     assert_eq!(missed, 0, "of {}", rays.len());
+}
+
+/// A hillside a few hundred metres off, kilometres from the world's origin,
+/// does not shade itself: the rays start off the surface the picture drew, to
+/// its last row and column.
+#[test]
+fn far_ground_does_not_shade_itself() {
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return; // Rays run on GPUs only.
+    }
+    const EYE: [f64; 3] = [2209.2, 95.7, -1887.6];
+    // It rises along the sun's way, so the sun meets all of it.
+    let hill = |x: f64, z: f64| {
+        let along = (x - EYE[0]) * -0.936 + (z - EYE[2]) * 0.351;
+        (50.0 + 0.7 * (along - 60.0).max(0.0)) as f32
+    };
+    let cameras = [-135.0, -120.0, -110.0, -95.0, -80.0].map(|yaw| RendererCompositionCamera {
+        projection: RendererCameraProjection::Perspective {
+            fov_y_degrees: 60.0,
+            near: 0.5,
+            far: 6000.0,
+        },
+        ..camera(EYE, yaw, 4.0)
+    });
+    let pictures = [false, true].map(|traced| {
+        let mut harness = harness(
+            gpu.clone(),
+            RendererSettingsDescriptor {
+                shadows: traced,
+                ray_traced_shadows: traced,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
+        );
+        let terrain = Terrain::rings(hill, 8, &[(4.0, 96.0), (16.0, 700.0)]);
+        harness.apply(painted(terrain).settle([EYE[0], EYE[2]]));
+        build(&mut harness, &cameras[0]);
+        cameras.clone().map(|camera| harness.render(&camera).1)
+    });
+    for (index, (lit, traced)) in pictures[0].iter().zip(&pictures[1]).enumerate() {
+        keep(&format!("ray-far-{index}"), traced);
+        keep(&format!("lit-far-{index}"), lit);
+        let shaded = lit
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(traced.as_chunks::<4>().0)
+            .filter(|(lit, traced)| lit[1].abs_diff(traced[1]) > 4)
+            .count();
+        let pixels = lit.len() / 4;
+        eprintln!("view {index}: shaded {shaded} of {pixels}");
+        assert!(
+            shaded * 10_000 < pixels,
+            "view {index}: {shaded} of {pixels}"
+        );
+    }
 }
 
 /// Traced shadows, occlusion and light over pages, as over the triangles

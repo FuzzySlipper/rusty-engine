@@ -719,7 +719,8 @@ fn params_words(
     lights: &LightRows,
 ) -> [u32; (PARAMS_BYTES / 4) as usize] {
     let mut words = [0u32; (PARAMS_BYTES / 4) as usize];
-    words[..16].copy_from_slice(&view_proj.inverse().to_cols_array().map(f32::to_bits));
+    let places = crate::ray_shadows::places_from_clip(view_proj, eye);
+    words[..16].copy_from_slice(&places.to_cols_array().map(f32::to_bits));
     words[16..32].copy_from_slice(&view_proj.to_cols_array().map(f32::to_bits));
     words[32..35].copy_from_slice(&eye.to_array().map(f32::to_bits));
     words[36..40].copy_from_slice(&[region.x, region.y, region.width, region.height]);

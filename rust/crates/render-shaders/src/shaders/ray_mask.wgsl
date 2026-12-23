@@ -12,10 +12,10 @@
 // falls short of the radius. The blur and the world pass read the result as
 // they read the other paths'.
 
-#import rusty::ray::{ray_distance, ray_noise, ray_params, ray_sun_visibility}
+#import rusty::ray::{ray_distance, ray_lift_at_depth, ray_noise, ray_sun_visibility}
 
 struct MaskParams {
-    // The world from the pre-pass's clip space.
+    // Places from the camera, by the pre-pass's clip space.
     inverse_view_proj: mat4x4<f32>,
     // xyz: the camera; w unused.
     camera: vec4<f32>,
@@ -37,25 +37,32 @@ const OCCLUSION_RAYS: u32 = 2u;
 const OCCLUSION_START: f32 = 0.2;
 const OCCLUSION_RAY_STEP: vec2<u32> = vec2<u32>(23u, 37u);
 
-// The world position of the depth at `pixel`'s centre.
+// Where the depth at `pixel`'s centre is from the camera.
 fn surface_at(pixel: vec2<u32>, d: f32) -> vec3<f32> {
     // Clip space spans the viewport, not the whole target.
     let uv = (vec2<f32>(pixel) + 0.5 - vec2<f32>(params.viewport.xy)) / vec2<f32>(params.viewport.zw);
     let clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    let world = params.inverse_view_proj * clip;
-    return world.xyz / world.w;
+    let place = params.inverse_view_proj * clip;
+    return place.xyz / place.w;
+}
+
+// The depth at `at`; past every other outside the viewport.
+fn depth_beside(at: vec2<i32>) -> f32 {
+    let low = vec2<i32>(params.viewport.xy);
+    if any(at < low) || any(at >= low + vec2<i32>(params.viewport.zw)) {
+        return 2.0;
+    }
+    return textureLoad(depth, at, 0);
 }
 
 // The step from `centre` to the neighbour along `axis` nearer it in depth,
 // facing the positive direction: a step across an edge would bend the
 // normal.
 fn tangent(pixel: vec2<u32>, centre: vec3<f32>, d: f32, axis: vec2<i32>) -> vec3<f32> {
-    let low = vec2<i32>(params.viewport.xy);
-    let high = low + vec2<i32>(params.viewport.zw) - 1;
-    let ahead = clamp(vec2<i32>(pixel) + axis, low, high);
-    let behind = clamp(vec2<i32>(pixel) - axis, low, high);
-    let d_ahead = textureLoad(depth, ahead, 0);
-    let d_behind = textureLoad(depth, behind, 0);
+    let ahead = vec2<i32>(pixel) + axis;
+    let behind = vec2<i32>(pixel) - axis;
+    let d_ahead = depth_beside(ahead);
+    let d_behind = depth_beside(behind);
     if abs(d_ahead - d) <= abs(d_behind - d) && d_ahead < 1.0 {
         return surface_at(vec2<u32>(ahead), d_ahead) - centre;
     }
@@ -88,11 +95,11 @@ fn cs_mask(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(mask, pixel, vec4<f32>(NOTHING));
         return;
     }
-    let position = surface_at(pixel, d);
-    let to_camera = params.camera.xyz - position;
-    let away = length(to_camera);
-    let normal = surface_normal(pixel, position, d, to_camera);
-    let visible = ray_sun_visibility(pixel, position, normal, params.toward.xyz, away);
+    let place = surface_at(pixel, d);
+    let normal = surface_normal(pixel, place, d, -place);
+    let lift = ray_lift_at_depth(place, normal, d, params.inverse_view_proj);
+    let visible = ray_sun_visibility(pixel, params.camera.xyz + place, normal, params.toward.xyz, lift);
+    let away = length(place);
     textureStore(mask, pixel, vec4<f32>(select(-away, away, visible > 0.5)));
 }
 
@@ -107,10 +114,9 @@ fn cs_occlusion(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(occlusion_out, pixel, vec4<f32>(1.0));
         return;
     }
-    let position = surface_at(pixel, d);
-    let to_camera = params.camera.xyz - position;
-    let away = length(to_camera);
-    let normal = surface_normal(pixel, position, d, to_camera);
+    let place = surface_at(pixel, d);
+    let normal = surface_normal(pixel, place, d, -place);
+    let lift = ray_lift_at_depth(place, normal, d, params.inverse_view_proj);
     let side = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(normal.x) > 0.9);
     let across = normalize(cross(normal, side));
     let up = cross(normal, across);
@@ -118,8 +124,8 @@ fn cs_occlusion(@builtin(global_invocation_id) id: vec3<u32>) {
     // Past the surface's own triangles: a thin card's normal, read from
     // half-resolution depth, is rough, and a ray that hits at once counts as
     // full occlusion.
-    let offset = max(ray_params.shape.z + ray_params.shape.w * away, OCCLUSION_START * radius);
-    let origin = position + normal * offset;
+    let offset = max(lift, OCCLUSION_START * radius);
+    let origin = params.camera.xyz + place + normal * offset;
     var open = 0.0;
     for (var ray = 0u; ray < OCCLUSION_RAYS; ray++) {
         // A cosine-weighted direction: the ambient light a surface sees.
