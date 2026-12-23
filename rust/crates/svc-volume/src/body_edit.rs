@@ -113,6 +113,9 @@ pub struct VoxelBodyEdit {
     /// The cells that stayed and changed value, X-fastest. They change drawing
     /// alone.
     pub repainted: Vec<RepaintedCell>,
+    /// How many cells took another value in all: `repainted`, and those that
+    /// left painted, with a child or as rubble.
+    pub painted_count: u32,
     pub children: Vec<VoxelBodyChild>,
     pub rubble: Vec<VoxelBodyRubble>,
 }
@@ -251,6 +254,7 @@ impl VoxelBodies {
                 })
             })
             .collect();
+        let painted_count = repainted.len() as u32;
         let mut pieces = Vec::new();
         if !plan.children.is_empty() {
             // A cell stops being support or protected as it leaves, so the
@@ -303,6 +307,7 @@ impl VoxelBodies {
             after,
             vacated,
             repainted,
+            painted_count,
             children,
             rubble,
         })

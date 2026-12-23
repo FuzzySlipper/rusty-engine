@@ -30,7 +30,7 @@ internal static class Felling
         // Across chunk borders, with some voxels turned and in another variant.
         VoxelBodyDetachReceipt taken = engine.VoxelBodies.Detach(new(scene, new VoxelBodySceneRegion(new(-2, 1, -2), new(2, 3, 2))));
         Check.That(taken.State.SolidCount == 20 && taken.ReconstructedCount == 0, "a slab and what stands on it, all of them cubes");
-        Check.That(engine.Voxel.ReadScene(new(scene)).SolidVoxelCount == built.Length - 20, "they are the scene's no more");
+        Check.That(engine.Voxel.ReadScene(new(scene)).SolidVoxelCount == (ulong)(built.Length - 20), "they are the scene's no more");
         VoxelBodySettleResult back = engine.VoxelBodies.Settle(new(taken.Body, scene));
         Check.That(back.Settled && back.Placed.Length == 20 && back.Blocked.IsEmpty, "all of it is back");
         Check.That(Read().SequenceEqual(before), "and every voxel is what it was");

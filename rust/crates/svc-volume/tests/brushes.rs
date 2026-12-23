@@ -407,6 +407,39 @@ fn a_brush_that_removes_nothing_leaves_scorch_and_no_scorch_leaves_nothing() {
 }
 
 #[test]
+fn a_cell_scorched_as_it_breaks_off_is_counted() {
+    let scorches = [VoxelScorch {
+        slot: 1,
+        variant: 0,
+        to_slot: 1,
+        to_variant: 1,
+    }];
+    // The middle of three is cut, and the last, which nothing holds, painted.
+    let brushes = [
+        cut_box(CellBox::new([1, 0, 0], [2, 1, 1])),
+        VoxelBrush {
+            power: None,
+            scorch: Some(0.0),
+            ..cut_box(CellBox::new([2, 0, 0], [3, 1, 1]))
+        },
+    ];
+    for (rubble_below, pieces) in [(0, (1, 0)), (2, (0, 1))] {
+        let mut bodies = VoxelBodies::default();
+        let id = bodies.insert(body(&Grid::filled([3, 1, 1], 1)).with_support([l([0, 0, 0])]));
+        let batch = VoxelBodyBatch {
+            brushes: &brushes,
+            scorches: &scorches,
+            pieces: VoxelPieces::Split { rubble_below },
+            ..Default::default()
+        };
+        let edit = bodies.edit(id, &batch).unwrap();
+        assert_eq!((edit.children.len(), edit.rubble.len()), pieces);
+        assert!(edit.repainted.is_empty(), "nothing that stayed was painted");
+        assert_eq!(edit.painted_count, 1);
+    }
+}
+
+#[test]
 fn power_leaves_what_resists_it_and_scorch_does_not_weaken_it() {
     // An iron core in concrete, scorched to another look of the same slot.
     let mut grid = Grid::filled([7, 7, 7], 1);

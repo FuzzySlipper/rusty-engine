@@ -14,7 +14,11 @@
 mod presentation;
 mod scene;
 
-use std::{collections::BTreeMap, ffi::c_void, time::Instant};
+use std::{
+    collections::BTreeMap,
+    ffi::c_void,
+    time::{Duration, Instant},
+};
 
 use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, WorldPos};
 use core_voxel::{VoxelMaterialId, VoxelState, VoxelValue};
@@ -374,9 +378,11 @@ impl RuntimeVoxelBodiesBridge {
                 },
             },
         );
-        let edited = Instant::now();
+        let deciding = started.elapsed();
         let mut rows = edit.as_ref().map(Receipt::new);
+        let mut physics = Duration::ZERO;
         if let (Some(handle), Some(dynamics)) = (handle, sibling(self.dynamics)) {
+            let started = Instant::now();
             let mut reached = vec![(id, handle)];
             if let (Some(edit), Some(rows)) = (&edit, &mut rows) {
                 for (row, rubble) in rows.rubble.iter_mut().zip(&edit.rubble) {
@@ -399,8 +405,8 @@ impl RuntimeVoxelBodiesBridge {
                     dynamics.push_voxel_body(handle, impulse)?;
                 }
             }
+            physics = started.elapsed();
         }
-        let physics = edited.elapsed();
         let result = NativeVoxelBodyEditResult {
             body: request.body,
             changed: edit.is_some(),
@@ -409,8 +415,8 @@ impl RuntimeVoxelBodiesBridge {
                 edit.after
                     .map_or_else(NativeVoxelBodyState::default, native_state)
             }),
-            scorched_count: edit.as_ref().map_or(0, |edit| edit.repainted.len() as u32),
-            edit_microseconds: (edited - started).as_secs_f32() * 1e6,
+            scorched_count: edit.as_ref().map_or(0, |edit| edit.painted_count),
+            edit_microseconds: deciding.as_secs_f32() * 1e6,
             physics_microseconds: physics.as_secs_f32() * 1e6,
             ..self.receipt(rows)
         };

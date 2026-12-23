@@ -423,10 +423,13 @@ pub struct NativeVoxelBodyEditResult {
     /// Not present when no cell was left in the body, which is then gone.
     pub after: NativeVoxelBodyState,
     pub destroyed_count: u32,
+    /// How many cells were scorched, those that left with a piece or as rubble
+    /// too.
     pub scorched_count: u32,
     /// Time spent deciding the edit and changing the bodies' cells.
     pub edit_microseconds: f32,
-    /// Time spent on their shapes, mass and motion in the Dynamics world.
+    /// Time spent on their shapes, mass and motion in the Dynamics world. Zero
+    /// for a body in none.
     pub physics_microseconds: f32,
 }
 

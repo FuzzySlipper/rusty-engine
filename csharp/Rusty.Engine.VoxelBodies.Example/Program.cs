@@ -50,6 +50,7 @@ internal static class Carving
             VoxelBodyBrush.Sphere(face, 0.2f, power: -1, scorch: 0)) with { Scorches = scorches });
         Check.That(soot.Changed && soot.ScorchedCount > 0 && soot.DestroyedCount == 0 && soot.Pieces.IsEmpty,
             "a scorch removes nothing");
+        Check.That(soot.EditMicroseconds > 0 && soot.PhysicsMicroseconds == 0, "a body in no world costs no physics");
         Check.That(soot.After.OccupancyRevision == soot.Before.OccupancyRevision
             && soot.After.MaterialRevision == soot.Before.MaterialRevision + 1, "only the look changed");
 
@@ -72,6 +73,8 @@ internal static class Carving
             "two layers went, and the iron held");
         Check.That(cut.Pieces.Length == 1 && cut.After is { Present: true, Moving: false },
             "the top came off and the foot still stands");
+        // No more than a layer of 100 is left scorched below the cut.
+        Check.That(cut.ScorchedCount > 100, "the rim of the piece that left is scorched and counted, too");
         VoxelBodyPiece top = cut.Pieces.Span[0];
         Check.That(cut.After.SolidCount + top.State.SolidCount + cut.DestroyedCount == pillarCells,
             "every cell is somewhere");

@@ -69,11 +69,11 @@ together costs less than one at a time, and gives the same result in any order:
    comes free, however firmly the rest still stands. Without any support left,
    the largest piece stays (of equal ones, the one with the first cell) and keeps
    the body's identity. The pieces that come free become bodies, or rubble when
-   they have fewer than `RubbleBelow` cells. With `Split` false, loose cells stay where they are
-   until a batch that splits.
+   they have fewer than `RubbleBelow` cells. With `Split` false, loose cells stay
+   where they are until a batch that splits.
 
 The result times the two parts of the work: `EditMicroseconds` for the cells and
-`PhysicsMicroseconds` for the bodies in a Dynamics world.
+`PhysicsMicroseconds` for the bodies in a Dynamics world, zero for a body in none.
 
 Brushes are placed in the world unless `InBody()` says otherwise, so a hit found
 on a body that has moved or turned needs no conversion.
