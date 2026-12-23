@@ -20,10 +20,21 @@ rusty demo rockfall
 
 Which voxels come loose, and where they break apart, is the product's. A blast hands
 the Engine one address list, and cuts what comes off along three sets of planes
-(`Rockfall.Joints`) in one edit. That leaves the cliff to be meshed once, however many
-boulders fly. A cliff voxel is 0.2 m, weathered rock outside and
-fresh rock within, both layers of one material that the boulders share.
+(`Rockfall.Joints`) in one edit. That leaves the cliff to be meshed once, however
+many boulders fly. A cliff voxel is 0.2 m, weathered rock outside and fresh rock
+within, both layers of one material that the boulders share.
 
+What a piece costs in the call that takes it out, in milliseconds on a Ryzen AI Max+
+395. The hole costs the same whatever becomes of the voxels.
+
+| Voxels | The hole | The piece: cells, collision, meshes | A hit on it, but for its meshes | Settling at a slant |
+| --- | --- | --- | --- | --- |
+| 500 | 2.3 | 2.2 | 0.9 | 3.6 |
+| 5,000 | 9.3 | 8.5 | 0.8 | 6.4 |
+| 50,000 | 17 | 34 | 0.9 | 29 |
+
+A heap comes to rest slowly: 100 boulders in about 10 seconds, 300 crammed into one
+hollow in 30 or more. Until then the solver steps all of them.
 Live-debug commands: `rockfall.play`, `rockfall.reset`, `rockfall.settle`,
 `rockfall.fire`, `rockfall.blast`, `rockfall.view <wide|foot|hole>`,
 `rockfall.place <x> <y> <z> <targetX> <targetY> <targetZ>`,

@@ -43,15 +43,17 @@ impl VoxelBodyBlock {
         inside: impl IntoIterator<Item = [f64; 3]>,
     ) -> Self {
         let surface: Vec<Vector> = positions
-            .chunks_exact(3)
-            .map(|at| Vector::new(at[0].into(), at[1].into(), at[2].into()))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|at: &[f32; 3]| Vector::from(at.map(f64::from)))
             .collect();
         let points: Vec<_> = (surface.iter().copied())
             .chain(inside.into_iter().map(Vector::from))
             .collect();
         // Cells within a body may lie in one plane; what is around them holds.
         let hull = SharedShape::convex_hull(&points);
-        let triangles = indices.chunks_exact(3).map(|of| [of[0], of[1], of[2]]);
+        let triangles = indices.as_chunks().0.iter().copied();
         let part = (!points.is_empty()).then(|| Part {
             hull,
             surface,
