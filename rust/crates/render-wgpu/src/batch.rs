@@ -100,6 +100,54 @@ impl DrawList {
 }
 
 impl DrawList {
+    /// This list of casters without the parts `gone`, and with those of
+    /// `come` inside `frustum` in their places (`Casters::edited`).
+    fn edited(
+        &self,
+        parts: &Parts,
+        gone: &PartSet,
+        come: &[PartId],
+        frustum: &Frustum,
+        base: u32,
+    ) -> Self {
+        let mut come = caster_entries(parts, come, frustum);
+        come.sort_unstable();
+        let mut grouped = Grouped::new(parts, base, self.ids.len() + come.len());
+        let mut come = come.into_iter().peekable();
+        let mut runs = self.runs.iter().peekable();
+        let (mut listed, mut stay) = (0, Vec::new());
+        for batch in &self.batches {
+            // Not by the part's state: it may be another part's now.
+            let run = runs.next_if_eq(&&batch.part).is_some();
+            let ids = if run {
+                std::slice::from_ref(&batch.part)
+            } else {
+                let ids = &self.ids[listed..][..batch.instances as usize];
+                listed += ids.len();
+                ids
+            };
+            stay.clear();
+            stay.extend(ids.iter().copied().filter(|&id| !gone.holds(id)));
+            let Some(&last) = stay.last() else { continue };
+            let last = caster_entry(parts, last, frustum);
+            if !run && come.peek().is_none_or(|next| *next > last) {
+                grouped.extend(&stay, batch.pass);
+                continue;
+            }
+            for &id in &stay {
+                let here = caster_entry(parts, id, frustum);
+                while let Some((_, _, _, id, pass)) = come.next_if(|next| *next < here) {
+                    grouped.push(id, pass);
+                }
+                grouped.push(id, batch.pass);
+            }
+        }
+        for (_, _, _, id, pass) in come {
+            grouped.push(id, pass);
+        }
+        grouped.list
+    }
+
     /// The batches of those of its parts and scatter runs that are inside
     /// `frustum`, out of the ids it has in the instance buffer.
     pub fn batches_within(&self, parts: &Parts, frustum: &Frustum) -> Vec<Batch> {
@@ -432,35 +480,39 @@ pub(crate) fn meets(bounds: &Aabb, (centre, radius): (Vec3, f32)) -> bool {
         && (bounds.min.max(centre.min(bounds.max))).distance_squared(centre) <= radius * radius
 }
 
-/// One shadow layer's casters: the candidates inside its frustum. A blended
-/// part that casts (`translucent_shadow`) casts as opaque.
+/// One shadow layer's casters: the candidates inside its frustum.
 pub(crate) fn caster_list(
     parts: &Parts,
     candidates: &[PartId],
     frustum: &Frustum,
     base: u32,
 ) -> DrawList {
-    let mut entries: Vec<Entry> = Vec::new();
-    for &id in candidates {
-        let state = &parts.state[id as usize];
-        let bounds = parts.cull_bounds(id);
-        if !frustum.intersects(bounds) {
-            continue;
-        }
-        let opaque = PartClass {
-            blend: false,
-            ..state.class
-        };
-        let pass = Pass::of(opaque, state.mirrored);
-        let features = state.class.features.caster();
-        let order = if features.contains(Features::VOLUME) {
-            nearest_first(frustum.depth(bounds), 0)
-        } else {
-            by_material(state)
-        };
-        entries.push((pass, features, order, id, pass));
-    }
-    group(parts, entries, base)
+    group(parts, caster_entries(parts, candidates, frustum), base)
+}
+
+fn caster_entries(parts: &Parts, candidates: &[PartId], frustum: &Frustum) -> Vec<Entry> {
+    (candidates.iter().copied())
+        .filter(|&id| frustum.intersects(parts.cull_bounds(id)))
+        .map(|id| caster_entry(parts, id, frustum))
+        .collect()
+}
+
+/// A caster's place among those of a layer. A blended part that casts
+/// (`translucent_shadow`) casts as opaque.
+fn caster_entry(parts: &Parts, id: PartId, frustum: &Frustum) -> Entry {
+    let state = &parts.state[id as usize];
+    let opaque = PartClass {
+        blend: false,
+        ..state.class
+    };
+    let pass = Pass::of(opaque, state.mirrored);
+    let features = state.class.features.caster();
+    let order = if features.contains(Features::VOLUME) {
+        nearest_first(frustum.depth(parts.cull_bounds(id)), 0)
+    } else {
+        by_material(state)
+    };
+    (pass, features, order, id, pass)
 }
 
 /// What a shadow layer draws of some casters: those its own view holds, and
@@ -469,8 +521,26 @@ pub(crate) fn caster_list(
 pub(crate) struct Casters {
     pub own: DrawList,
     pub near: DrawList,
-    /// The parts of a long list, a bit each, for `holds`.
-    set: Option<Vec<u64>>,
+    /// The parts of a long list, for `holds`.
+    set: Option<PartSet>,
+}
+
+/// Parts, a bit each.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PartSet(Vec<u64>);
+
+impl PartSet {
+    fn of(parts: &Parts, ids: impl Iterator<Item = PartId>) -> Self {
+        let mut set = vec![0u64; parts.state.len().div_ceil(64)];
+        for id in ids {
+            set[id as usize / 64] |= 1 << (id % 64);
+        }
+        Self(set)
+    }
+
+    fn holds(&self, id: PartId) -> bool {
+        (self.0.get(id as usize / 64)).is_some_and(|bits| bits >> (id % 64) & 1 == 1)
+    }
 }
 
 /// A list this long or shorter is searched.
@@ -496,6 +566,13 @@ impl<'a> NearView<'a> {
             corners: std::array::from_fn(corner),
             volumes,
         }
+    }
+
+    /// The casters among `candidates` that may cast through it.
+    fn of(&self, parts: &Parts, candidates: &[PartId]) -> Vec<PartId> {
+        (candidates.iter().copied())
+            .filter(|&id| self.holds(parts, id))
+            .collect()
     }
 
     /// Whether a caster candidate may cast through it. A lamp in a room is
@@ -545,23 +622,42 @@ impl Casters {
     ) -> Self {
         let own = caster_list(parts, candidates, &Frustum::shadow(view), base);
         let near = near.map_or_else(DrawList::default, |near| {
-            let near_ids: Vec<PartId> = (candidates.iter().copied())
-                .filter(|&id| near.holds(parts, id))
-                .collect();
             let base = base + own.instances();
-            caster_list(parts, &near_ids, &near.frustum, base)
+            caster_list(parts, &near.of(parts, candidates), &near.frustum, base)
         });
+        Self::of(parts, own, near)
+    }
+
+    /// Those without the parts `gone` and with `come`, each of which may be
+    /// of both, seen by the same `views`: what `new` makes of them all, but it
+    /// looks at no part that stays. One of a town's or a forest's thousands
+    /// leaves a list for every step of what moves.
+    pub fn edited(
+        &self,
+        parts: &Parts,
+        gone: &[PartId],
+        come: &[PartId],
+        views: &CasterViews,
+        base: u32,
+    ) -> Self {
+        let gone = PartSet::of(parts, gone.iter().copied());
+        let own = self.own.edited(parts, &gone, come, &views.own, base);
+        let near = views.near.map_or_else(DrawList::default, |near| {
+            let base = base + own.instances();
+            let come = near.of(parts, come);
+            self.near.edited(parts, &gone, &come, &near.frustum, base)
+        });
+        Self::of(parts, own, near)
+    }
+
+    fn of(parts: &Parts, own: DrawList, near: DrawList) -> Self {
         let mut casters = Self {
             own,
             near,
             set: None,
         };
         if casters.parts().count() > SEARCHED {
-            let mut set = vec![0u64; parts.state.len().div_ceil(64)];
-            for id in casters.parts() {
-                set[id as usize / 64] |= 1 << (id % 64);
-            }
-            casters.set = Some(set);
+            casters.set = Some(PartSet::of(parts, casters.parts()));
         }
         casters
     }
@@ -569,7 +665,7 @@ impl Casters {
     /// Whether they draw a part or scatter run.
     pub fn holds(&self, id: PartId) -> bool {
         match &self.set {
-            Some(set) => (set.get(id as usize / 64)).is_some_and(|bits| bits >> (id % 64) & 1 == 1),
+            Some(set) => set.holds(id),
             None => self.parts().any(|part| part == id),
         }
     }
@@ -610,49 +706,77 @@ pub(crate) fn casts_near(features: Features) -> bool {
         && !features.contains(Features::IMPOSTOR)
 }
 
-/// Batch sorted entries into instance runs. A scatter run is a batch of its
-/// own, its instances its copies (`scatter.rs`), not ids.
+/// Batch sorted entries into instance runs.
 fn group(parts: &Parts, mut entries: Vec<Entry>, base: u32) -> DrawList {
     entries.sort_unstable();
-    let mut list = DrawList {
-        batches: Vec::new(),
-        ids: Vec::with_capacity(entries.len()),
-        runs: Vec::new(),
-    };
-    let mut previous: Option<(Pass, u32)> = None;
+    let mut grouped = Grouped::new(parts, base, entries.len());
     for (_, _, _, id, pass) in entries {
-        let key = parts.state[id as usize].key;
-        if let Some(copies) = parts.state[id as usize].copies {
-            // A part without rows (`scatter.rs`) draws nothing.
-            if copies.count == 0 {
-                continue;
-            }
-            list.runs.push(id);
-            list.batches.push(Batch {
-                pass,
-                part: id,
-                first_instance: copies.first / crate::scatter::WHOLE_ROWS,
-                instances: copies.count / crate::scatter::WHOLE_ROWS,
-            });
-            // The next part starts a batch of its own.
-            previous = None;
-            continue;
+        grouped.push(id, pass);
+    }
+    grouped.list
+}
+
+/// A draw list as its parts come, in their order. A scatter run is a batch of
+/// its own, its instances its copies (`scatter.rs`), not ids.
+struct Grouped<'a> {
+    parts: &'a Parts,
+    base: u32,
+    list: DrawList,
+    previous: Option<(Pass, u32)>,
+}
+
+impl<'a> Grouped<'a> {
+    fn new(parts: &'a Parts, base: u32, room: usize) -> Self {
+        let list = DrawList {
+            ids: Vec::with_capacity(room),
+            ..DrawList::default()
+        };
+        Self {
+            parts,
+            base,
+            list,
+            previous: None,
         }
-        match list.batches.last_mut() {
-            Some(batch) if !pass.blends() && previous == Some((pass, key)) => {
-                batch.instances += 1;
+    }
+
+    fn push(&mut self, id: PartId, pass: Pass) {
+        let Some(copies) = self.parts.state[id as usize].copies else {
+            return self.extend(&[id], pass);
+        };
+        // A part without rows (`scatter.rs`) draws nothing.
+        if copies.count == 0 {
+            return;
+        }
+        self.list.runs.push(id);
+        self.list.batches.push(Batch {
+            pass,
+            part: id,
+            first_instance: copies.first / crate::scatter::WHOLE_ROWS,
+            instances: copies.count / crate::scatter::WHOLE_ROWS,
+        });
+        // The next part starts a batch of its own.
+        self.previous = None;
+    }
+
+    /// Parts of one batch key, none a scatter run, and one alone if blended.
+    fn extend(&mut self, ids: &[PartId], pass: Pass) {
+        let Some(&part) = ids.first() else { return };
+        let key = self.parts.state[part as usize].key;
+        let instances = ids.len() as u32;
+        match self.list.batches.last_mut() {
+            Some(batch) if !pass.blends() && self.previous == Some((pass, key)) => {
+                batch.instances += instances;
             }
-            _ => list.batches.push(Batch {
+            _ => self.list.batches.push(Batch {
                 pass,
-                part: id,
-                first_instance: base + list.ids.len() as u32,
-                instances: 1,
+                part,
+                first_instance: self.base + self.list.ids.len() as u32,
+                instances,
             }),
         }
-        previous = Some((pass, key));
-        list.ids.push(id);
+        self.previous = Some((pass, key));
+        self.list.ids.extend_from_slice(ids);
     }
-    list
 }
 
 #[cfg(test)]

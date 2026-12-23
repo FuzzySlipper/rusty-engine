@@ -396,13 +396,7 @@ impl ShadowLayer {
             |ids: &[PartId], base| Casters::new(parts, ids, &self.view_proj, near.as_ref(), base);
         let mut changed = false;
         if !gone.is_empty() || !come.is_empty() {
-            let mut ids: Vec<PartId> = (self.casters.parts())
-                .filter(|id| !gone.contains(id))
-                .chain(come)
-                .collect();
-            ids.sort_unstable();
-            ids.dedup();
-            let casters = list(&ids, self.casters_base);
+            let casters = (self.casters).edited(parts, &gone, &come, &views, self.casters_base);
             changed = casters != self.casters;
             self.casters = casters;
         }
