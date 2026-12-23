@@ -235,7 +235,7 @@ fn ray_noise(pixel: vec2<u32>) -> vec2<f32> {
 }
 
 // How far apart two depths may be and mean one place: the pre-pass rounds
-// each vertex's own, more so far from the world's origin.
+// each vertex's own.
 const DEPTH_SLACK: f32 = 4.8e-7;
 
 // A ray's start off a surface `away` metres from the camera.

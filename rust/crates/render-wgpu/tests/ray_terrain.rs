@@ -236,7 +236,8 @@ fn far_ground_does_not_shade_itself() {
     if gpu.is_software() {
         return; // Rays run on GPUs only.
     }
-    const EYE: [f64; 3] = [2209.2, 95.7, -1887.6];
+    // Nearly six kilometres from the world's origin.
+    const EYE: [f64; 3] = [4418.4, 95.7, -3775.2];
     // It rises along the sun's way, so the sun meets all of it.
     let hill = |x: f64, z: f64| {
         let along = (x - EYE[0]) * -0.936 + (z - EYE[2]) * 0.351;

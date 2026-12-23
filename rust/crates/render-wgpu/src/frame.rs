@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use glam::camera::rh::{proj::directx, view::look_to_mat4};
-use glam::{DMat4, Mat4, Vec3};
+use glam::{Mat4, Vec3};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::{
     AmbientOcclusionMode, AtmosphereDescriptor, ColorGradingDescriptor, FogDescriptor,
@@ -3820,11 +3820,12 @@ impl Renderer {
         put(at::VIEW_PROJ, &view_proj.to_cols_array());
         put(at::INV_VIEW_PROJ, &view_proj.inverse().to_cols_array());
         put(at::CAMERA, &[eye.x, eye.y, eye.z, 1.0]);
-        // `view_proj` after a move by the eye, so the world shader projects
-        // a vertex's offset from the camera (`rusty::view::projected`);
-        // in f64, so the eye's own large coordinates cancel.
-        let relative = view_proj.as_dmat4() * DMat4::from_translation(eye.as_dvec3());
-        put(at::RELATIVE_VIEW_PROJ, &relative.as_mat4().to_cols_array());
+        // The world shader projects a vertex's offset from the camera
+        // (`rusty::view::projected`).
+        put(
+            at::RELATIVE_VIEW_PROJ,
+            &camera.relative_view_proj().to_cols_array(),
+        );
         put(
             at::COUNTS,
             &[lights.count, lights.first, samples, 0].map(f32::from_bits),

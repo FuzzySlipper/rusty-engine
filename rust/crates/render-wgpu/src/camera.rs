@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 
 use glam::camera::rh::{proj::directx, view::look_to_mat4};
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{DMat4, Mat3, Mat4, Quat, Vec3};
 
 use crate::convert::{world_array, world_vec3};
 use render_host_contracts::{
@@ -27,6 +27,15 @@ pub(crate) struct CameraMatrices {
     pub view: Mat4,
     pub projection: Mat4,
     pub eye: Vec3,
+}
+
+impl CameraMatrices {
+    /// The projection of a place's offset from the eye
+    /// (`Frame.relative_view_proj`), in f64 so the eye's own large
+    /// coordinates cancel.
+    pub fn relative_view_proj(&self) -> Mat4 {
+        (self.view_proj.as_dmat4() * DMat4::from_translation(self.eye.as_dvec3())).as_mat4()
+    }
 }
 
 /// Position and orientation of a camera. Orientation maps camera-local axes

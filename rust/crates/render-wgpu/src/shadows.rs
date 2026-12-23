@@ -814,8 +814,9 @@ impl ShadowLayer {
     }
 }
 
-/// Floats per `rusty::types::ShadowView`: the view, the tile, the filter.
-const VIEW_ROW_FLOATS: usize = 16 + 4 + 4;
+/// Floats per `rusty::types::ShadowView`: the view, the tile, the filter,
+/// the origin.
+const VIEW_ROW_FLOATS: usize = 16 + 4 + 4 + 4;
 
 impl ShadowMaps {
     pub fn new(device: &wgpu::Device, layer_layout: &wgpu::BindGroupLayout) -> Self {
@@ -1099,12 +1100,16 @@ impl ShadowMaps {
         self.layer_capacity
     }
 
-    /// Put a view's camera in the camera slot for a depth pre-pass.
-    pub fn write_camera(&self, queue: &wgpu::Queue, view_proj: &Mat4) {
+    /// Put a view's camera in the camera slot for a depth pre-pass, which
+    /// projects from the eye as the world pass does.
+    pub fn write_camera(&self, queue: &wgpu::Queue, camera: &CameraMatrices) {
+        let mut row = [0.0; VIEW_ROW_FLOATS];
+        row[..16].copy_from_slice(&camera.relative_view_proj().to_cols_array());
+        row[24..27].copy_from_slice(&camera.eye.to_array());
         queue.write_buffer(
             &self.views_buffer,
             u64::from(self.camera_slot()) * (VIEW_ROW_FLOATS * 4) as u64,
-            bytemuck::cast_slice(&view_proj.to_cols_array()),
+            bytemuck::cast_slice(&row),
         );
     }
 }

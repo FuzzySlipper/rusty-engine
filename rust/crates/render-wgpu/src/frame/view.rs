@@ -968,8 +968,7 @@ impl Renderer {
                 .write_camera(&self.gpu.queue, &view.camera.view_proj);
         }
         if plan.draws_depth() {
-            self.shadows
-                .write_camera(&self.gpu.queue, &view.camera.view_proj);
+            self.shadows.write_camera(&self.gpu.queue, &view.camera);
         }
     }
 

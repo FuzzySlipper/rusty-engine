@@ -28,10 +28,10 @@ fn hiz_index(start: u32, width: u32, at: vec2<u32>) -> u32 {
 // depth follows what is tested.
 const OCCLUSION_SPAN: f32 = 4.0;
 // How far behind the occluders, as a share of the distance, a box must lie
-// (about 5 cm at 50 m). The occluder depth projects from world positions,
-// the world pass from camera-relative ones, so far from the origin a surface
-// flush with an occluder's face may round in front of or behind it; such a
-// surface stays drawn, as it is drawn without the test.
+// (about 5 cm at 50 m). The box projects from its world corners, the
+// occluder depth from places the camera is taken from first, so far from the
+// origin a surface flush with an occluder's face may round in front of or
+// behind it; such a surface stays drawn, as it is drawn without the test.
 const OCCLUSION_MARGIN: f32 = 1e-3;
 
 // Where a box stands in a view's pyramid.

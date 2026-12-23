@@ -192,6 +192,12 @@ fn projected(p: vec3<f32>) -> vec4<f32> {
     return frame.relative_view_proj * vec4<f32>(p - frame.camera.xyz, 1.0);
 }
 
+// The clip position of world point `p` in caster pass `layer`: a shadow
+// layer's, or a depth pre-pass's, where it is `projected`'s.
+fn caster_clip(layer: u32, p: vec3<f32>) -> vec4<f32> {
+    return shadow_views[layer].view_proj * vec4<f32>(p - shadow_views[layer].origin.xyz, 1.0);
+}
+
 // How far gusts shift the wind's lean per second.
 const GUST_RATE: f32 = 0.9;
 const GUST_RATE_2: f32 = 2.3;

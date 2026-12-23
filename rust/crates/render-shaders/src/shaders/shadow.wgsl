@@ -6,7 +6,7 @@
 // product's `cast_shadow` may discard.
 
 #import rusty::types::{texture_space_position, Caster, Vertex}
-#import rusty::view::{parts, instances, whole_copy, copy_row, selected_copy, billboard, shadow_views, fade_toward_origin, fade_keep, dither, morph_share_at, morph_normal}
+#import rusty::view::{parts, instances, whole_copy, copy_row, selected_copy, billboard, shadow_views, caster_clip, fade_toward_origin, fade_keep, dither, morph_share_at, morph_normal}
 #ifdef MORPH
 #import rusty::terrain::{morph_share, morphed}
 #endif
@@ -122,7 +122,7 @@ fn vs_shadow(
 #ifdef IMPOSTOR
     // A card facing the light.
     var eye = projection_eye(shadow_views[layer.index].view_proj);
-    eye = vec4<f32>(eye.xyz - row.model[3].xyz * eye.w, eye.w);
+    eye = vec4<f32>(eye.xyz + (shadow_views[layer.index].origin.xyz - row.model[3].xyz) * eye.w, eye.w);
 #ifdef WIND
     let lean = wind_shear(row.model[3].xyz);
 #else
@@ -188,7 +188,7 @@ fn vs_shadow(
     world = displace(vertex);
 #endif
     var out: VsOut;
-    out.clip = shadow_views[layer.index].view_proj * vec4<f32>(world, 1.0);
+    out.clip = caster_clip(layer.index, world);
     out.world_position = world;
 #ifdef IMPOSTOR
     out.uv = uv;
@@ -256,7 +256,7 @@ fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
     }
     let ray = in.card_point * in.card_eye.w - in.card_eye.xyz;
     let offset = mat3x3<f32>(in.turn_x, in.turn_y, in.turn_z) * (card.offset + normalize(ray) * pixel * CARD_BIAS);
-    let clip = shadow_views[layer.index].view_proj * vec4<f32>(in.world_position + offset, 1.0);
+    let clip = caster_clip(layer.index, in.world_position + offset);
     return clamp(clip.z / clip.w, 0.0, 1.0);
 }
 #else

@@ -11,7 +11,7 @@
 #ifdef MOTION
 #import rusty::motion::{motion as drawn_motion, previous_model, surface_motion_output}
 #endif
-#import rusty::volume::{volume_grid, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside, volume_normal, volume_corner_light}
+#import rusty::volume::{volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside, volume_normal, volume_corner_light}
 #import rusty::volume_material::volume_surface
 #import rusty::lighting::{weathered, standard_radiance}
 #ifdef GUIDES
@@ -50,12 +50,6 @@ struct VsOut {
     @location(8) @interpolate(flat) previous_w: vec4<f32>,
 #endif
 };
-
-// A model matrix taking cells of `size` to their offset from `eye`: the large
-// coordinates of the two cancel before anything is multiplied by them.
-fn cells_from(model: mat4x4<f32>, size: f32, eye: vec3<f32>) -> mat4x4<f32> {
-    return mat4x4<f32>(model[0] * size, model[1] * size, model[2] * size, vec4<f32>(model[3].xyz - eye, 1.0));
-}
 
 @vertex
 fn vs_world(

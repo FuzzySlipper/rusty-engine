@@ -99,6 +99,12 @@ fn volume_grid(words: vec4<u32>) -> VolumeGrid {
 
 // The box as the rasterizer sees it -----------------------------------------
 
+// A model matrix taking cells of `size` to their offset from `eye`: the large
+// coordinates of the two cancel before anything is multiplied by them.
+fn cells_from(model: mat4x4<f32>, size: f32, eye: vec3<f32>) -> mat4x4<f32> {
+    return mat4x4<f32>(model[0] * size, model[1] * size, model[2] * size, vec4<f32>(model[3].xyz - eye, 1.0));
+}
+
 // A corner of the box a volume draws, and what its fragments need to find
 // their rays.
 struct VolumeCorner {

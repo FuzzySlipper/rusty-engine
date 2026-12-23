@@ -89,7 +89,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use glam::{DMat4, Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 
 use crate::camera::CameraMatrices;
 use crate::frame::{PixelRect, ViewLayer};
@@ -205,13 +205,6 @@ fn to_pixels(viewport: PixelRect, jitter: Vec2) -> Mat4 {
             1.0,
         ),
     )
-}
-
-/// `camera`'s projection of a point's offset from its eye
-/// (`Frame.relative_view_proj`), in f64 so the eye's own large coordinates
-/// cancel.
-fn relative_view_proj(camera: &CameraMatrices) -> Mat4 {
-    (camera.view_proj.as_dmat4() * DMat4::from_translation(camera.eye.as_dvec3())).as_mat4()
 }
 
 /// Where a view's camera stood in the previous frame, unjittered.
@@ -802,7 +795,7 @@ impl Temporal {
         let frame = self.frame.as_ref()?;
         let key = (camera_id.to_owned(), layer);
         let now = PreviousCamera {
-            relative_view_proj: relative_view_proj(camera),
+            relative_view_proj: camera.relative_view_proj(),
             eye: camera.eye,
         };
         let previous = match self.cameras.get(&key) {

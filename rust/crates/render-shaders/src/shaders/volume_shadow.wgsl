@@ -4,7 +4,7 @@
 // (`volume_world.wgsl`).
 
 #import rusty::view::{parts, instances, shadow_views}
-#import rusty::volume::{volume_grid, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside}
+#import rusty::volume::{volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside}
 
 struct Layer {
     index: u32,
@@ -30,7 +30,7 @@ fn vs_shadow(
     let row = parts[instances[instance]];
     let size = 1.0 / row.emission.w;
     let to_clip = shadow_views[layer.index].view_proj
-        * mat4x4<f32>(row.model[0] * size, row.model[1] * size, row.model[2] * size, row.model[3]);
+        * cells_from(row.model, size, shadow_views[layer.index].origin.xyz);
     let placed = volume_corner(volume_grid(row.palette), corner, normal, to_clip);
     let rows = transpose(to_clip);
     return VsOut(placed.clip, placed.point, row.palette, placed.eye, rows[2], rows[3]);

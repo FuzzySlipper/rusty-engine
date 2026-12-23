@@ -297,8 +297,10 @@ struct CloudRegion {
 };
 
 // A shadow layer (render-wgpu `shadows.rs`): its view, and where its map
-// lies in the atlas.
+// lies in the atlas. Or the camera of a view's depth pre-pass, which has no
+// map.
 struct ShadowView {
+    // Takes a place's offset from `origin` (`rusty::view::caster_clip`).
     view_proj: mat4x4<f32>,
     // xy: the tile's corner in its page (uv); z: its side (uv); w: the page.
     tile: vec4<f32>,
@@ -306,6 +308,10 @@ struct ShadowView {
     // sun's last cascade, z the layer of its first horizon map and w how
     // many it has (`rusty::lighting` `horizon_visibility`).
     params: vec4<f32>,
+    // xyz: zero for a shadow layer, whose view takes world positions; the
+    // camera for a pre-pass, so its depth is the world pass's
+    // (`rusty::view::projected`).
+    origin: vec4<f32>,
 };
 
 // A layered material's terrain layers (TERRAIN_LAYERS, `rusty::material`
