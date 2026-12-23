@@ -86,6 +86,7 @@ struct Arguments {
     probes: Option<f32>,
     /// Texels across each of the sun's cascades.
     sun_texels: u32,
+    cast_both: bool,
     occlusion: AmbientOcclusionMode,
 }
 
@@ -110,6 +111,7 @@ fn arguments() -> Arguments {
         render_scale: 1.0,
         probes: None,
         sun_texels: 2048,
+        cast_both: false,
         occlusion: settings().ambient_occlusion,
     };
     let mut args = std::env::args().skip(1);
@@ -147,6 +149,7 @@ fn arguments() -> Arguments {
                     _ => panic!("no antialiasing {value}"),
                 }
             }
+            "--cast" => parsed.cast_both = value == "both",
             "--sun-texels" => parsed.sun_texels = number(&value),
             "--occlusion" => {
                 parsed.occlusion = match value.as_str() {
@@ -194,6 +197,10 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
                 antialiasing: a.antialiasing,
                 render_scale: a.render_scale,
                 ..settings()
+            },
+            trial: render_wgpu::LightTrial {
+                cast_both_faces: a.cast_both,
+                ..Default::default()
             },
             ..RendererOptions::default()
         },
