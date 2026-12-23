@@ -8673,6 +8673,8 @@ dependencies = [
  "url",
  "uuid 1.28.0",
  "voxel-bodies-fixture",
+ "voxel-pockets",
+ "voxel-smoke-fixture",
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
@@ -12914,6 +12916,13 @@ dependencies = [
 [[package]]
 name = "voxel-pockets"
 version = "0.1.0"
+
+[[package]]
+name = "voxel-smoke-fixture"
+version = "0.1.0"
+dependencies = [
+ "voxel-pockets",
+]
 
 [[package]]
 name = "walkdir"
