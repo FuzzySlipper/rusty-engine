@@ -33,7 +33,6 @@ Live debug commands:
   milliseconds (median, 95th percentile, worst) and the median of each phase
   the receipt and readout report: settle, write and rebuild, projection and
   scatter, chunks compared and meshes sent.
-
 - `density.run [batches]`: runs each density case `batches` times (60 by
   default) and reports the median and 95th percentile milliseconds of
   `ApplyDensityEdits`, `RefreshScene` and the two together, with the receipt's
