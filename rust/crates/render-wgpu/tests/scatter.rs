@@ -1092,9 +1092,10 @@ fn an_impostor_level_draws_the_posts_baked_views_as_cards() {
 /// mesh's own height at any size, and its card shows the same curve.
 #[test]
 fn a_bowed_post_bends_toward_its_top_and_its_card_bends_alike() {
-    // The post's middle at each of `heights` metres up, in pixels.
-    let heights = [0.2f32, 1.0, 1.8];
-    let middles = |bow: f32, blows: bool, scale: f32, carded: bool| {
+    // The post's left and right edges at each of `heights` metres up, in
+    // metres. Its foot is where a card sheared alone stands off a bow most.
+    let heights = [0.1f32, 0.3, 1.0, 1.8];
+    let edges = |bow: f32, blows: bool, scale: f32, carded: bool| {
         let mut harness = harness(false);
         let mut ops = stage(false);
         let mut own = coloured_mesh(POST, ringed_post(), [0.9, 0.9, 0.9, 1.0]);
@@ -1156,13 +1157,18 @@ fn a_bowed_post_bends_toward_its_top_and_its_card_bends_alike() {
                 .filter(|&x| pixel(&frame, WIDTH, x, y as u32)[1] > 60)
                 .collect();
             assert!(!lit.is_empty(), "the post is in view at {height} m");
-            lit.iter().sum::<u32>() as f32 / lit.len() as f32 / metre
+            [lit[0], lit[lit.len() - 1] + 1].map(|x| x as f32 / metre)
         })
     };
-    let still = middles(1.0, false, 1.0, false);
-    let moved = |own: [f32; 3]| [0, 1, 2].map(|at| own[at] - still[at]);
-    let straight = moved(middles(0.0, true, 1.0, false));
-    let bowed = moved(middles(1.0, true, 1.0, false));
+    let middles = |edges: [[f32; 2]; 4]| edges.map(|[left, right]| (left + right) / 2.0);
+    let still = middles(edges(1.0, false, 1.0, false));
+    let moved = |own: [[f32; 2]; 4]| {
+        let own = middles(own);
+        [0, 1, 2, 3].map(|at| own[at] - still[at])
+    };
+    let straight = moved(edges(0.0, true, 1.0, false));
+    let mesh = edges(1.0, true, 1.0, false);
+    let bowed = moved(mesh);
     for (height, (straight, bowed)) in heights.iter().zip(straight.iter().zip(&bowed)) {
         assert!(
             (straight - 0.4 * height).abs() < 0.03,
@@ -1174,16 +1180,20 @@ fn a_bowed_post_bends_toward_its_top_and_its_card_bends_alike() {
             "{bowed} for {curve} at {height}"
         );
     }
-    let half = moved(middles(1.0, true, 0.5, false));
+    let half = moved(edges(1.0, true, 0.5, false));
     for (whole, half) in bowed.iter().zip(&half) {
         assert!((whole * 0.5 - half).abs() < 0.03, "{half} is half {whole}");
     }
-    let card = moved(middles(1.0, true, 1.0, true));
-    for (mesh, card) in bowed.iter().zip(&card) {
-        assert!(
-            (mesh - card).abs() < 0.03,
-            "the card's {card}, the mesh's {mesh}"
-        );
+    for (height, (mesh, card)) in heights
+        .iter()
+        .zip(mesh.iter().zip(&edges(1.0, true, 1.0, true)))
+    {
+        for (mesh, card) in mesh.iter().zip(card) {
+            assert!(
+                (mesh - card).abs() < 0.04,
+                "at {height} m the card's edge is at {card}, the mesh's at {mesh}"
+            );
+        }
     }
 }
 
@@ -1191,10 +1201,11 @@ fn a_bowed_post_bends_toward_its_top_and_its_card_bends_alike() {
 fn a_bowed_posts_shadow_bends_as_it_does_cast_as_its_mesh_and_as_its_card() {
     // The sun lays the post's shadow away along the floor, 1.4 m for each
     // metre of its height; an eye 2.5 m over it looks straight down. The
-    // shadow's middle where each of `heights` falls, in metres across.
-    let heights = [0.7f32, 1.2, 1.7];
-    let over = 5.8;
-    let middles = |bow: f32, carded: bool| {
+    // shadow's left and right edges where each of `heights` falls, in metres
+    // across.
+    let heights = [0.2f32, 0.7, 1.2, 1.7];
+    let over = 5.5;
+    let edges = |bow: f32, carded: bool| {
         let mut harness = harness(true);
         let mut ops = stage(false);
         let mut own = coloured_mesh(POST, ringed_post(), [0.9, 0.9, 0.9, 1.0]);
@@ -1252,17 +1263,25 @@ fn a_bowed_posts_shadow_bends_as_it_does_cast_as_its_mesh_and_as_its_card() {
             );
             let half = dark + (light - dark) / 2;
             let shadow: Vec<usize> = (0..row.len()).filter(|&x| row[x] < half).collect();
-            let middle = shadow.iter().sum::<usize>() as f32 / shadow.len() as f32 + 0.5;
-            (middle - WIDTH as f32 / 2.0) / metre
+            [shadow[0], shadow[shadow.len() - 1] + 1]
+                .map(|x| (x as f32 - WIDTH as f32 / 2.0) / metre)
         })
     };
-    for carded in [false, true] {
-        for bow in [0.0, 1.0] {
-            for (height, middle) in heights.iter().zip(middles(bow, carded)) {
-                let leans = 0.4 * height * height / (height + bow);
+    for bow in [0.0, 1.0] {
+        let (mesh, card) = (edges(bow, false), edges(bow, true));
+        for (height, (mesh, card)) in heights.iter().zip(mesh.iter().zip(&card)) {
+            let (leans, middle) = (
+                0.4 * height * height / (height + bow),
+                (mesh[0] + mesh[1]) / 2.0,
+            );
+            assert!(
+                (middle - leans).abs() < 0.04,
+                "{middle} for {leans} at {height} m, bow {bow}"
+            );
+            for (mesh, card) in mesh.iter().zip(card) {
                 assert!(
-                    (middle - leans).abs() < 0.04,
-                    "{middle} for {leans} at {height} m, bow {bow}, as its card: {carded}"
+                    (mesh - card).abs() < 0.025,
+                    "at {height} m, bow {bow}, the card's edge is at {card}, the mesh's at {mesh}"
                 );
             }
         }

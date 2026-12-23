@@ -133,12 +133,20 @@ fn card_vertex(row: Part, corner: vec2<f32>, eye: vec4<f32>, lean: CardLean, kee
     let toward = offset_from_middle / max(away, 1e-6);
     let right = card_right(toward);
     let up = cross(toward, right);
+    // A bow stands off its tangent to one side, most at an end of the mesh:
+    // the quad reaches that much further there.
+    let half_height = material.parameters[1].y;
+    let low = card_bowed(vec4<f32>(bowed, bow), middle.y - half_height);
+    let high = card_bowed(vec4<f32>(bowed, bow), middle.y + half_height);
+    let off = select(low, high, dot(high, high) > dot(low, low));
+    let across = corner.x * card_reach(right) + select(min(dot(off, right), 0.0), max(dot(off, right), 0.0), corner.x > 0.0);
+    let along = corner.y * card_reach(up) + select(min(dot(off, up), 0.0), max(dot(off, up), 0.0), corner.y > 0.0);
     // What stands nearer the eye than the middle shows wider than it is.
     var widened = 1.0;
     if eye.w > 0.0 {
-        widened = away / max(away - card_reach(toward), away * 0.2);
+        widened = away / max(away - card_reach(toward) - max(dot(off, toward), 0.0), away * 0.2);
     }
-    let offset = (right * corner.x * card_reach(right) + up * corner.y * card_reach(up)) * widened;
+    let offset = (right * across + up * along) * widened;
     out.point = vec4<f32>(middle + offset, bow);
     let placed = out.turn * out.point.xyz;
     out.world = row.model[3].xyz + placed;
