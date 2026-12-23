@@ -1,5 +1,5 @@
 use crate::bounding_volume::{Aabb, BoundingVolume};
-use crate::math::{Pose, Real, Vector};
+use crate::math::{Pose, Real, Vector, DIM};
 use crate::query::details::{
     CanonicalVoxelShape, VoxelsShapeContactManifoldsWorkspace, VoxelsShapeSubDetector,
 };
@@ -89,7 +89,20 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
     };
 
     if let Some(intersection_aabb1) = aabb1.intersection(&aabb2_1) {
-        for vox1 in voxels1.voxels_intersecting_local_aabb(&intersection_aabb1) {
+        // Only the chunks of voxels that some part of `shape2` is near.
+        let [mins, maxs] = voxels1.voxel_range_intersecting_local_aabb(&intersection_aabb1);
+        let pos21 = pos12.inverse();
+        let near = voxels1
+            .chunk_bvh()
+            .leaves(|node| node.aabb().intersects(&intersection_aabb1))
+            .map(|chunk_id| voxels1.chunk_ref(chunk_id))
+            .filter(|chunk| {
+                let chunk_aabb = chunk.local_aabb().transform_by(&pos21);
+                bvh2.intersect_aabb(&chunk_aabb.loosened(prediction))
+                    .next()
+                    .is_some()
+            });
+        for vox1 in near.flat_map(|chunk| chunk.voxels_in_range(mins, maxs)) {
             let vox_type1 = vox1.state.voxel_type();
 
             // TODO: would be nice to have a strategy to handle interior voxels for depenetration.
@@ -236,6 +249,20 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                         manifold.local_n1
                     };
 
+                    if grazes_side(
+                        part_shape2,
+                        &relative_pos12.inverse(),
+                        vox1.center - canonical_center1,
+                        radius1,
+                        if flipped {
+                            manifold.local_n1
+                        } else {
+                            manifold.local_n2
+                        },
+                    ) {
+                        return;
+                    }
+
                     for (i, pt) in manifold.points.iter().enumerate() {
                         if pt.dist < 0.0 {
                             // If this is a penetration, double-check that we are not hitting the
@@ -294,4 +321,30 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
     workspace
         .sub_detectors
         .retain(|_, detector| detector.timestamp == new_timestamp);
+}
+
+/// How much of a voxel and a box must lie side by side, across a contact's
+/// normal, for the contact to be one.
+const SIDE_OVERLAP: Real = 1.0e-2;
+
+/// Whether a contact with a box would push a voxel back from a side that it is
+/// passing over. Boxes that lie side by side in a composite shape make one flat
+/// surface, and what slides along it would trip on the side or the edge of each
+/// next box, by the little that it sinks in or hovers above.
+fn grazes_side(
+    part2: &dyn Shape,
+    pos21: &Pose,
+    center1: Vector,
+    radius1: Vector,
+    normal2: Vector,
+) -> bool {
+    let Some(cuboid2) = part2.as_cuboid() else {
+        return false;
+    };
+    let voxel = Cuboid::new(radius1).compute_aabb(&(*pos21 * Pose::from_translation(center1)));
+    (0..DIM).any(|side| {
+        let half = cuboid2.half_extents[side];
+        normal2[side].abs() < 0.5
+            && voxel.maxs[side].min(half) - voxel.mins[side].max(-half) < SIDE_OVERLAP
+    })
 }

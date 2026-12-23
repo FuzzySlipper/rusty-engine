@@ -138,16 +138,26 @@ fn pieces(mut cells: Vec<LocalVoxelCoord>) -> Vec<Vec<LocalVoxelCoord>> {
 
 /// A floor of ordinary scene voxels with its top at y = 0.
 fn floor() -> CollisionProjection {
+    floor_of(1.0, |_, _| false)
+}
+
+/// Four by four chunks of floor, with a second cell below the first where
+/// `under` says: the scene merges such a floor into many boxes.
+fn floor_of(cell_size: f64, under: impl Fn(u32, u32) -> bool) -> CollisionProjection {
     let dims = ChunkDims::cubic(16).unwrap();
-    let mut world = VoxelWorld::new(VoxelGridSpec::new(GridId::new(0), 1.0, dims).unwrap());
+    let grid = VoxelGridSpec::new(GridId::new(0), cell_size, dims).unwrap();
+    let mut world = VoxelWorld::new(grid);
     let mut chunk = VoxelChunk::new(GridId::new(0), dims);
     for z in 0..16 {
         for x in 0..16 {
             chunk.set(l(x, 15, z), STONE).unwrap();
+            if under(x, z) {
+                chunk.set(l(x, 14, z), STONE).unwrap();
+            }
         }
     }
-    for z in -1..1 {
-        for x in -1..1 {
+    for z in -2..2 {
+        for x in -2..2 {
             world.insert(ChunkCoord::new(x, -1, z), chunk.clone());
         }
     }
@@ -835,5 +845,94 @@ fn fast_pieces_stop_at_thin_walls_and_the_scene() {
                 }
             }
         }
+    }
+}
+
+/// A scene is boxes side by side. A piece that slides over them keeps its
+/// height and its way, whatever seams it crosses, straight or askew.
+#[test]
+fn a_piece_slides_over_the_seams_of_the_scene() {
+    let floors = [
+        floor_of(0.125, |_, _| false),
+        floor_of(0.25, |x, z| (x * 7 + z * 13 + x * z) % 5 < 2),
+    ];
+    for floor in &floors {
+        for dims in [[4, 4, 4], [16, 20, 3]] {
+            for turn in [0.0_f64, 0.3] {
+                let (sin, cos) = (0.5 * turn).sin_cos();
+                let pose = VoxelBodyPose {
+                    translation: WorldPos::new(-2.4131, 0.001, 0.0177),
+                    rotation: [0.0, sin, 0.0, cos],
+                };
+                let input = DynamicsVoxelBodyInput {
+                    linear_velocity: [3.0, 0.0, 0.3],
+                    friction: 0.0,
+                    ..DynamicsVoxelBodyInput::new(BODY, PILLAR.density)
+                };
+                let mut solver = DynamicsSolver::new(GRAVITY);
+                solver.bind_environment(floor);
+                solver.insert_voxel_body(input, &block(dims, pose)).unwrap();
+                let mut highest = 0.0_f64;
+                for _ in 0..90 {
+                    step(&mut solver, 1);
+                    highest = highest.max(solver.body(BODY).unwrap().translation[1]);
+                }
+                let end = solver.body(BODY).unwrap().translation;
+                // The floor's own friction, averaged with the piece's none,
+                // stops it in 1.84 m.
+                assert!((end[0] + 2.4131 - 1.84).abs() < 0.05, "{dims:?}: {end:?}");
+                assert!(highest < 0.004, "{dims:?}: {highest}");
+            }
+        }
+    }
+}
+
+/// Thrown at the scene from the side and at its outer edge, fast pieces still
+/// stop: nothing that hits by more than a graze goes through.
+#[test]
+fn fast_pieces_stop_at_the_scene_from_any_side() {
+    let floor = floor_of(0.25, |x, z| (x * 7 + z * 13 + x * z) % 5 < 2);
+    for speed in [20.0, 60.0] {
+        for down in [0.2, 0.5, 1.0] {
+            for part in 0..5 {
+                let along = [1.0, -down, 0.3];
+                let length = (1.0 + down * down + 0.09_f64).sqrt();
+                let height = 0.4 + f64::from(part) / 5.0 * speed * TICK * down / length;
+                let input = DynamicsVoxelBodyInput {
+                    linear_velocity: along.map(|axis| axis * speed / length),
+                    continuous_collision: true,
+                    ..DynamicsVoxelBodyInput::new(BODY, PILLAR.density)
+                };
+                let mut solver = DynamicsSolver::new([0.0; 3]);
+                solver.bind_environment(&floor);
+                solver
+                    .insert_voxel_body(input, &block([4, 4, 4], at(-5.0, height, -1.0)))
+                    .unwrap();
+                for _ in 0..12 {
+                    step(&mut solver, 1);
+                    let now = solver.body(BODY).unwrap().translation;
+                    let over = now[0] > -8.0 && now[0] < 7.0 && now[2].abs() < 7.0;
+                    assert!(!over || now[1] > -0.8, "{speed} m/s, {down} down: {now:?}");
+                }
+            }
+        }
+    }
+    // The floor's rim, a quarter of a metre high, from outside.
+    for part in 0..5 {
+        let away = 1.0 + f64::from(part) / 5.0 * 40.0 * TICK;
+        let input = DynamicsVoxelBodyInput {
+            linear_velocity: [40.0, 0.0, 0.0],
+            continuous_collision: true,
+            ..DynamicsVoxelBodyInput::new(BODY, PILLAR.density)
+        };
+        let mut solver = DynamicsSolver::new([0.0; 3]);
+        solver.bind_environment(&floor);
+        solver
+            .insert_voxel_body(input, &block([4, 4, 4], at(-8.5 - away, -0.375, 0.1)))
+            .unwrap();
+        step(&mut solver, 6);
+        let now = solver.body(BODY).unwrap();
+        // It may tumble over the rim, but not fly on.
+        assert!(now.linear_velocity[0] < 4.0, "{now:?}");
     }
 }
