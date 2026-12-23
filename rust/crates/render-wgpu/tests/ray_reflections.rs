@@ -413,3 +413,114 @@ fn a_mirror_shows_what_is_lit_as_it_is_lit(gpu: &Gpu, settings: RendererSettings
         "the mirror's picture is {apart} from the scene's"
     );
 }
+
+/// A pane and a glossy floor of black that mirror nothing of the scene mirror
+/// what lies past it: the ambient light, and in an indirect light volume the
+/// probes' light, thinned by Fresnel, with rays and without.
+#[test]
+fn what_reflects_nothing_of_the_scene_reflects_its_ambient_and_probe_light() {
+    const AMBIENT: f32 = 2.0;
+    const AHEAD: f64 = 2.0;
+    const PITCH: f64 = -30.0;
+    let (_turn, gpu) = ray_gpu();
+    let fresnel = fresnel(SMOOTH, (1.0 / (1.0 + AHEAD * AHEAD).sqrt()) as f32);
+    // The sheet alone but for walls that glow beside it, which no reflected
+    // ray meets and the probes see; and, to read what the probes hold there, a
+    // small plate of white metal on it, where the eye looks.
+    let scene = |surface: Surface, metal: bool, probes: bool| {
+        let mut ops: Vec<RenderDiff> = tower_over(surface)
+            .into_iter()
+            .filter(|op| !matches!(op, RenderDiff::CreateStaticMeshInstance { handle, .. } if handle.raw() == TOWER))
+            .collect();
+        if metal {
+            let mut plate = coloured_mesh(
+                "plate",
+                box_mesh([-0.12, 0.0, -0.2], [0.12, 0.002, 0.2], |_| 0),
+                [1.0; 4],
+            );
+            if let RenderDiff::DefineMaterial { material } = &mut plate[0] {
+                material.roughness = SMOOTH;
+                material.metalness = 1.0;
+            }
+            ops.extend(plate);
+            ops.push(instance(
+                TOWER + 2,
+                None,
+                "mesh/plate",
+                transform([0.0, 0.0, -AHEAD as f32], 0.0, [1.0; 3]),
+            ));
+        }
+        if probes {
+            for (at, side) in [(TOWER, -3.0), (TOWER + 1, 3.0)] {
+                ops.push(instance(
+                    at,
+                    None,
+                    "mesh/tower",
+                    transform([side, 0.0, -2.0], 90.0, [1.0; 3]),
+                ));
+            }
+            ops.push(RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
+                indirect_light: Some(IndirectLightDescriptor {
+                    center: [0.0, 1.0, -1.0],
+                    extent: [4.0, 3.0, 4.0],
+                    spacing: 1.0,
+                    bounces: 2,
+                    ambient: IndirectAmbient::Sky,
+                    origin: [0; 3],
+                }),
+            }));
+        } else {
+            ops.push(RenderDiff::CreateLight {
+                handle: RenderHandle::new(LIGHTS),
+                parent: None,
+                light: LightDescriptor::Ambient {
+                    color: [1.0; 3],
+                    intensity: AMBIENT,
+                    enabled: true,
+                    range: None,
+                    shadow_intent: LightShadowIntent::Disabled,
+                    shadow: Default::default(),
+                },
+            });
+        }
+        ops
+    };
+    let rays = [false, true];
+    for ray_traced_reflections in rays.into_iter().filter(|rays| !rays || !gpu.is_software()) {
+        let settings = RendererSettingsDescriptor {
+            ray_traced_reflections,
+            ..RendererSettingsDescriptor::DEFAULT
+        };
+        let seen = |surface, metal, probes| {
+            let mut harness = harness(&gpu, settings);
+            harness.apply(scene(surface, metal, probes));
+            harness.render(&eye(PITCH));
+            if probes {
+                (harness.renderer.bake_indirect_light_now()).expect("a volume is requested");
+            }
+            at(&harness.world_light(&eye(PITCH)), AHEAD, PITCH)
+        };
+        for surface in [Surface::Glossy, Surface::Pane] {
+            for probes in [false, true] {
+                let shown = seen(surface, false, probes);
+                // A white metal takes the same light as a uniform
+                // environment of its irradiance.
+                let round = if probes {
+                    seen(surface, true, true)[0] / (1.0 - 0.55 * SMOOTH)
+                } else {
+                    AMBIENT
+                };
+                let wanted = round / std::f32::consts::PI * fresnel;
+                let case = format!(
+                    "{surface:?}, rays {ray_traced_reflections}, probes {probes}: {shown:?}"
+                );
+                println!("{case}, {wanted} wanted");
+                assert!(round > 0.05, "{case}: there is light to mirror: {round}");
+                assert!(
+                    (shown[0] / wanted - 1.0).abs() < 0.06,
+                    "{case}, not {wanted}"
+                );
+            }
+        }
+    }
+}

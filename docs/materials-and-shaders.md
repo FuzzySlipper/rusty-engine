@@ -16,7 +16,9 @@ fog](renderer-settings.md#exposure-tone-mapping-and-fog).
 dielectric, to 1, a metal. A metal has no diffuse; its specular takes the base
 colour, and it reflects ambient light (and a hemisphere light along the
 reflection) as a uniform environment, so its look depends on those lights.
-Dielectrics take ambient light as diffuse only. With [the sky's
+Dielectrics take ambient light as diffuse only, but for one that [reflects
+the scene](#screen-reflections), which mirrors the ambient light and the
+probes where it finds nothing of the scene. With [the sky's
 light](skies.md#the-skys-light) on, every surface reflects the sky instead. A
 material compiles only the features its contents use:
 

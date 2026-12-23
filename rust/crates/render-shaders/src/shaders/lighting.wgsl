@@ -939,18 +939,27 @@ const REFLECTION_ABOVE: f32 = 0.01;
 // (`world.wgsl` `glass`).
 var<private> mirrored: vec4<f32>;
 
-// A reflecting material's reflection of the scene, from `position` along
-// `direction`, for a surface of `roughness`: in full below half the
-// material's roughness limit, fading out toward it, and none at or past it.
-fn screen_reflection(position: vec3<f32>, direction: vec3<f32>, roughness: f32) -> vec4<f32> {
+// How much of its surroundings a reflecting material of `roughness` mirrors:
+// in full below half the material's roughness limit, fading out toward it,
+// and none at or past it.
+fn mirroring(roughness: f32) -> f32 {
     let limit = reflection_pixel.z;
     if roughness >= limit {
+        return 0.0;
+    }
+    return 1.0 - smoothstep(0.5 * limit, limit, roughness);
+}
+
+// A reflecting material's reflection of the scene, from `position` along
+// `direction`, for a surface that mirrors `share` of it.
+fn screen_reflection(position: vec3<f32>, direction: vec3<f32>, share: f32) -> vec4<f32> {
+    if share <= 0.0 {
         return vec4<f32>(0.0);
     }
     let under = max(REFLECTION_ABOVE - dot(direction, reflection_face), 0.0);
     let kept = normalize(direction + reflection_face * under);
     return scene_along(position, reflection_face, kept, reflection_viewport, reflection_pixel.xy)
-        * vec4<f32>(1.0, 1.0, 1.0, 1.0 - smoothstep(0.5 * limit, limit, roughness));
+        * vec4<f32>(1.0, 1.0, 1.0, share);
 }
 #endif
 
@@ -960,7 +969,8 @@ fn screen_reflection(position: vec3<f32>, direction: vec3<f32>, roughness: f32) 
 // diffuse; they reflect ambient and hemisphere light as a uniform
 // environment (the hemisphere along the reflection), while dielectrics take
 // that light as diffuse only (except water, which reflects it by Fresnel
-// too, `MIRRORS_ENVIRONMENT`). With the sky's light on, the sky adds its
+// too, `MIRRORS_ENVIRONMENT`, and a reflecting material where it finds
+// nothing of the scene, `mirroring`). With the sky's light on, the sky adds its
 // irradiance to the diffuse light and every surface reflects the sky,
 // prefiltered by its roughness, in place of that uniform environment; the
 // ambient light's sky layer and `occlusion` scale both, as they scale
@@ -990,7 +1000,13 @@ fn standard_radiance(
     let probe = ProbeLight(vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0.0, 0.0);
 #else
     let environment_share = max(metalness, MIRRORS_ENVIRONMENT);
-    let probe = probe_light(world_position, normal, reflected, environment_share > 0.0 || frame.sky_light.x > 0.0);
+#ifdef SCREEN_REFLECTION
+    let mirrors = mirroring(roughness);
+#else
+    let mirrors = 0.0;
+#endif
+    let probe = probe_light(world_position, normal, reflected,
+        environment_share > 0.0 || mirrors > 0.0 || frame.sky_light.x > 0.0);
 #endif
     // The lights every fragment takes, by one index for all of them: the
     // global list when clustered, every light of the pass otherwise.
@@ -1084,7 +1100,7 @@ fn standard_radiance(
 #ifdef SCREEN_REFLECTION
     // A reflecting opaque material marches its own reflected ray, with the
     // normal and roughness it shades with.
-    scene_reflection = screen_reflection(world_position, reflected, roughness);
+    scene_reflection = screen_reflection(world_position, reflected, mirrors);
 #endif
 #ifdef SCENE_COLOR
     // The scene's reflection where water's stage or the march found it.
@@ -1092,6 +1108,12 @@ fn standard_radiance(
         scene_reflection.a);
 #endif
 #ifdef SCREEN_REFLECTION
+    if sky_intensity <= 0.0 {
+        // A dielectric that mirrors the scene mirrors what lies past it: the
+        // radiance the ambient, hemisphere and probe light stand for.
+        reflection += (1.0 - environment_share) * max(mirrors - scene_reflection.a, 0.0) * environment / PI
+            * environment_brdf(f0, roughness, n_dot_v);
+    }
     let mirror = environment_brdf(f0, roughness, n_dot_v);
     mirrored = vec4<f32>(specular + reflection, max(max(mirror.x, mirror.y), mirror.z));
 #endif
