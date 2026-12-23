@@ -328,17 +328,16 @@ fn a_change_of_conditions_moves_every_wave_without_a_jump() {
 #[test]
 fn a_shore_calms_long_waves_first_and_leaves_open_water_alone() {
     let depth = 40.0;
-    let coast = Coast {
-        origin: [-100.0, -50.0],
-        spacing: 10.0,
-        width: 21,
-        length: 11,
+    let coast = Coast::new(
+        [-100.0, -50.0],
+        10.0,
+        [21, 11],
         // Rises from the sea's bed at x = -100 to 2 m above the level at +100.
-        bed: (0..21 * 11)
+        (0..21 * 11)
             .map(|i| -40.0 + 2.1 * (i % 21) as f32)
             .collect(),
-        shelter: (0..21 * 11).map(|i| (i / 21) as f32 / 10.0).collect(),
-    };
+        (0..21 * 11).map(|i| (i / 21) as f32 / 10.0).collect(),
+    );
     assert!(coast.at([200.0, 0.0]).is_none());
     assert_eq!(coast.calm([500.0, 0.0], 0.0, depth), (depth, [1.0; BANDS]));
     let (water, open) = coast.calm([-100.0, -50.0], 0.0, depth);
@@ -354,6 +353,36 @@ fn a_shore_calms_long_waves_first_and_leaves_open_water_alone() {
     for (left, expected) in behind.iter().zip(coast::SHELTERED) {
         assert!(close(*left, expected, 1e-6));
     }
+}
+
+#[test]
+fn the_sea_stays_out_of_a_hollow_until_it_rises_over_the_ground_around_it() {
+    // A beach along x with a dike 3 m high at i = 6, broken down to 1 m at
+    // one sample, and ground 2 m under the level behind it.
+    let bed = |i: usize, j: usize| match i {
+        0..=5 => -6.0 + i as f32,
+        6 if j == 7 => 1.0,
+        6 => 3.0,
+        _ if i < 11 && j > 0 && j < 10 => -2.0,
+        _ => 5.0,
+    };
+    let coast = Coast::new(
+        [0.0, 0.0],
+        10.0,
+        [12, 11],
+        (0..12 * 11).map(|at| bed(at % 12, at / 12)).collect(),
+        vec![0.0; 12 * 11],
+    );
+    let at = |x: f64, z: f64| coast.at([x, z]).unwrap();
+    // In the sea and on the dike's own top the sill is the bed.
+    assert_eq!(at(20.0, 40.0).sill, at(20.0, 40.0).bed);
+    assert_eq!((at(60.0, 40.0).sill, at(60.0, 70.0).sill), (3.0, 1.0));
+    // Behind it the sill is the breach's.
+    assert_eq!((at(80.0, 40.0).bed, at(80.0, 40.0).sill), (-2.0, 1.0));
+    assert!(at(20.0, 40.0).sea(0.0) && at(60.0, 40.0).sea(0.0));
+    assert!(!at(80.0, 40.0).sea(0.9) && at(80.0, 40.0).sea(1.1));
+    assert_eq!(coast.calm([80.0, 40.0], 0.9, 40.0).0, 0.0);
+    assert!(close(coast.calm([80.0, 40.0], 1.1, 40.0).0, 3.1, 1e-9));
 }
 
 /// Prints the shared sea's surface at the reference places and times:

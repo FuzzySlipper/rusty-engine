@@ -54,6 +54,8 @@ pub struct SeaWaves {
     state: SeaState,
     fft: Fft,
     bands: [BandWaves; BANDS],
+    /// Mean square height of the waves a change starts from, and goes to.
+    variance: [f64; 2],
 }
 
 /// The sea at one instant.
@@ -68,6 +70,16 @@ pub struct Keyframe {
     /// band. A spline never passes its coefficients, so these bound the
     /// surface between keyframes too.
     pub(crate) highest: [[f32; 2]; BANDS],
+}
+
+impl Keyframe {
+    /// Memory the keyframe holds.
+    pub fn bytes(&self) -> usize {
+        self.bands
+            .iter()
+            .map(|band| std::mem::size_of_val(band.as_slice()))
+            .sum()
+    }
 }
 
 /// Working memory for [`SeaWaves::keyframe`].
@@ -144,11 +156,26 @@ impl SeaWaves {
             state: state.clone(),
             fft: Fft::new(GRID),
             bands,
+            variance: [from.unwrap_or(to).variance(), to.variance()],
         }
     }
 
     pub fn state(&self) -> &SeaState {
         &self.state
+    }
+
+    /// Four standard deviations of the open sea's surface at sea time `t`.
+    /// Every wave keeps its phase through a change, so heights mix as the
+    /// waves do.
+    pub fn significant_height(&self, t: f64) -> f64 {
+        let [from, to] = self.variance.map(f64::sqrt);
+        4.0 * (from + (to - from) * self.state.blend(t))
+    }
+
+    /// Memory the waves hold.
+    pub fn bytes(&self) -> usize {
+        // Two texels, turns, two sideways factors and two pairs of amplitudes.
+        self.bands.iter().map(|band| band.at.len() * 52).sum()
     }
 
     /// The sea at `index · KEYFRAME_SECONDS`.

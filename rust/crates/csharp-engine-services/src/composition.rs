@@ -72,6 +72,7 @@ pub struct EngineServiceSet {
     heightfield: crate::heightfield::RuntimeHeightfieldBridge,
     vegetation: crate::vegetation::RuntimeVegetationBridge,
     water_field: crate::water_field::RuntimeWaterFieldBridge,
+    ocean: crate::ocean::RuntimeOceanBridge,
     voxel_bodies: crate::voxel_bodies::RuntimeVoxelBodiesBridge,
     implicit: crate::implicit_surfaces::RuntimeImplicitBridge,
     rng: RuntimeRngBridge,
@@ -187,6 +188,8 @@ impl EngineServiceSet {
             crate::water_field::RuntimeWaterFieldBridge::new(spatial.collision_source());
         let mut voxel_bodies = crate::voxel_bodies::RuntimeVoxelBodiesBridge::default();
         voxel_bodies.bind_diagnostics_sink(diagnostics_sink.clone());
+        let mut ocean = crate::ocean::RuntimeOceanBridge::new(spatial.collision_source());
+        ocean.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut camera_view = Box::new(RuntimeCameraViewBridge::new());
         camera_view.bind_spatial(spatial.collision_source());
         camera_view.bind_diagnostics_sink(diagnostics_sink.clone());
@@ -234,6 +237,7 @@ impl EngineServiceSet {
             vegetation,
             water_field,
             voxel_bodies,
+            ocean,
             implicit: crate::implicit_surfaces::RuntimeImplicitBridge::new(),
             rng: crate::rng::RuntimeRngBridge::new(),
             session: crate::session::RuntimeSessionBridge::new(persistence_root.clone()),
@@ -292,6 +296,7 @@ impl EngineServiceSet {
             &mut self.heightfield,
             &mut self.vegetation,
             &mut self.water_field,
+            &mut self.ocean,
             &mut self.voxel_bodies,
             &mut self.implicit,
             &mut self.rng,

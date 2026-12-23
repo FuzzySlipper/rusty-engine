@@ -214,14 +214,13 @@ fn a_bay_is_calm_and_its_beach_is_dry() {
         },
         SeaConditions::rough_sea(),
     ));
-    let coast = Arc::new(Coast {
-        origin: [0.0, 0.0],
-        spacing: 20.0,
-        width: 21,
-        length: 21,
-        bed: (0..441).map(|i| -40.0 + 2.2 * (i % 21) as f32).collect(),
-        shelter: vec![0.9; 441],
-    });
+    let coast = Arc::new(Coast::new(
+        [0.0, 0.0],
+        20.0,
+        [21, 21],
+        (0..441).map(|i| -40.0 + 2.2 * (i % 21) as f32).collect(),
+        vec![0.9; 441],
+    ));
     let open = moment(&waves, None, 33.0);
     let bay = moment(&waves, Some(coast), 33.0);
     let spread = |moment: &Moment, x: f64| {

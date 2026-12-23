@@ -101,6 +101,10 @@
 //! are added. The scale's own gradient is left out of slopes and compression
 //! by both observers.
 //!
+//! Low ground is the sea's only where the sea can get to it: each sample's
+//! [`Coast::sill`] is the mean level at which it does, and [`coast::Shore::sea`]
+//! the rule both observers read it by.
+//!
 //! # Gameplay's evaluator
 //!
 //! [`waves::SeaWaves`] turns the shared waves into keyframes by inverse FFT,

@@ -26,6 +26,7 @@ mod motion;
 mod no_network;
 #[cfg(target_os = "emscripten")]
 use no_network::{http, session};
+mod ocean;
 mod operation_diagnostics;
 mod perception;
 mod persistence;

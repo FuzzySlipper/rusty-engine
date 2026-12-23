@@ -261,7 +261,8 @@ impl Moment {
             velocity: motion.velocity,
             depth: match &shore {
                 // Past the map's margin the bed is the open sea's.
-                Some(shore) if shore.mapped >= 1.0 => surface - shore.bed,
+                Some(shore) if shore.mapped >= 1.0 && shore.sea(self.level) => surface - shore.bed,
+                Some(shore) if shore.mapped >= 1.0 => 0.0,
                 _ => self.calm(place).0 + surface - self.level,
             },
             bed: shore.filter(|shore| shore.mapped >= 1.0).map(|s| s.bed),

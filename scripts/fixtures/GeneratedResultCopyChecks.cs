@@ -2,7 +2,7 @@ using System;
 using System.Numerics;
 using Rusty.Engine;
 
-// Exercises two generated borrowed-result families through the packaged host.
+// Exercises generated borrowed-result families through the packaged host.
 // The returned ReadOnlyMemory must remain valid across the next call on that
 // service, when its native bridge reuses the borrowed-result storage.
 internal static class GeneratedResultCopyChecks
@@ -52,6 +52,16 @@ internal static class GeneratedResultCopyChecks
         Require(cells.Length == 2 && cells.Span[0].Depth == 1 && cells.Span[0].Surface == 1
             && cells.Span[1].Depth == 2 && cells.Span[1].Surface == 2,
             "water cell readout changed after a later call reused native storage");
+
+        using Ocean ocean = engine.Ocean.Create(
+            new OceanCreateRequest(7, 40, engine.Ocean.PresetConditions(OceanPreset.OpenSwell)));
+        ReadOnlyMemory<OceanSample> sea = engine.Ocean.Sample(new(ocean,
+            new[] { new Vector3(0, -5, 0), new Vector3(30, 60, 0) }, 0));
+        OceanSample first = sea.Span[0];
+        _ = engine.Ocean.Sample(new(ocean, new[] { new Vector3(500, 60, 500) }, 0));
+        Require(sea.Length == 2 && first == sea.Span[0] && first.Submerged && !sea.Span[1].Submerged
+            && first == engine.Ocean.Sample(ocean, new Vector3(0, -5, 0)),
+            "ocean samples changed after a later call reused native storage");
     }
 
     private static void Require(bool condition, string message)

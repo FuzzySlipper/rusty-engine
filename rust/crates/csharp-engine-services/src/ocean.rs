@@ -1,0 +1,632 @@
+//! Oceans (#12190): a sea's identity, conditions and coast as the product set
+//! them, evaluated by `svc_ocean` at the world's own time. A worker prepares
+//! the instants the coming calls will read; samples, rays and floating bodies
+//! read them at the exact time they ask for.
+//!
+//! An ocean's sea time is the committed world's elapsed time, which is also
+//! the Engine's presentation time, plus a constant chosen when it was created.
+//! So it holds when the world is held, slows with it, and the renderer draws
+//! the waves gameplay floats on.
+
+use std::{
+    collections::BTreeMap,
+    ffi::c_void,
+    sync::{atomic::Ordering, Arc},
+};
+
+use csharp_engine_abi::*;
+use runtime_diagnostics::RuntimeDiagnosticsSink;
+use svc_ocean::{Coast, Moment, Sample, Sea, SeaConditions, SeaState};
+
+use crate::{
+    composition::borrowed_slice,
+    diagnostics::RequestWarnings,
+    operation_diagnostics::{serve, BorrowedResult},
+    spatial::SpatialCollisionSource,
+    CsharpEngineServicesError,
+};
+
+#[path = "ocean_worker.rs"]
+mod worker;
+use worker::{Costs, Evaluation, Worker};
+
+/// The shallowest open sea, metres: waves over none at all do not travel.
+const SHALLOWEST: f64 = 0.1;
+
+fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
+    CsharpEngineServicesError::new("CSHARP_OCEAN", message)
+}
+
+struct Ocean {
+    /// The spatial session the anchor resolves in (0: none, `origin` as given).
+    session: u64,
+    anchor: core_space::GlobalPosition,
+    origin: [f64; 3],
+    /// Sea time minus world time.
+    epoch: f64,
+    revision: u64,
+    evaluation: Arc<Evaluation>,
+    coast: Option<Arc<Coast>>,
+    costs: Arc<Costs>,
+}
+
+impl Ocean {
+    /// Where the anchor stands in the scene now.
+    fn placement(&self, spatial: &SpatialCollisionSource) -> [f64; 3] {
+        if self.session == 0 {
+            return self.origin;
+        }
+        let origin = spatial
+            .world_origin(NativeSpatialSessionHandle {
+                value: self.session,
+            })
+            .unwrap_or(core_space::WorldOrigin::ZERO);
+        let cell = origin.cell();
+        std::array::from_fn(|axis| {
+            (i128::from(self.anchor.cell()[axis]) - i128::from(cell[axis])) as f64
+                + self.anchor.offset()[axis]
+        })
+    }
+}
+
+/// An ocean at one time, read in scene coordinates.
+struct OceanMoment {
+    moment: Moment,
+    placement: [f64; 3],
+}
+
+pub(crate) struct RuntimeOceanBridge {
+    spatial: SpatialCollisionSource,
+    oceans: BTreeMap<u64, Ocean>,
+    next: u64,
+    worker: Option<Worker>,
+    /// World time as this call began, and as it commits.
+    began: f64,
+    commits: f64,
+    warnings: RequestWarnings,
+    borrowed: BorrowedResult,
+}
+
+impl RuntimeOceanBridge {
+    pub(crate) fn new(spatial: SpatialCollisionSource) -> Self {
+        Self {
+            spatial,
+            oceans: BTreeMap::new(),
+            next: 1,
+            worker: None,
+            began: 0.0,
+            commits: 0.0,
+            warnings: RequestWarnings::default(),
+            borrowed: BorrowedResult::default(),
+        }
+    }
+
+    pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
+        self.warnings.bind(sink);
+    }
+
+    /// A call begins at world time `began` and admits `seconds`.
+    pub(crate) fn begin_call(&mut self, began: f64, seconds: f64) {
+        self.began = began;
+        self.commits = began + seconds;
+    }
+
+    /// As a call finishes: the worker prepares what the next calls will read.
+    pub(crate) fn settle(&mut self) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        for (&handle, ocean) in &self.oceans {
+            worker.prepare(
+                handle,
+                &ocean.evaluation,
+                self.began + ocean.epoch,
+                self.commits + ocean.epoch,
+            );
+        }
+    }
+
+    /// A live ocean at a world time.
+    fn at(&self, ocean: u64, world_time: f64) -> Option<OceanMoment> {
+        let ocean = self.oceans.get(&ocean)?;
+        Some(OceanMoment {
+            moment: ocean
+                .evaluation
+                .moment(ocean.coast.clone(), world_time + ocean.epoch),
+            placement: ocean.placement(&self.spatial),
+        })
+    }
+
+    fn live(&self, handle: NativeOceanHandle) -> Result<&Ocean, CsharpEngineServicesError> {
+        self.oceans
+            .get(&handle.value)
+            .ok_or_else(|| refused("the ocean does not live"))
+    }
+
+    fn live_mut(
+        &mut self,
+        handle: NativeOceanHandle,
+    ) -> Result<&mut Ocean, CsharpEngineServicesError> {
+        self.oceans
+            .get_mut(&handle.value)
+            .ok_or_else(|| refused("the ocean does not live"))
+    }
+
+    /// The conditions as the sea takes them. A NaN would spread through every
+    /// wave to every body afloat, so it is refused; a value past what it
+    /// documents is brought to the nearest that is not, with one warning.
+    fn admit(
+        &mut self,
+        conditions: &NativeOceanConditions,
+    ) -> Result<SeaConditions, CsharpEngineServicesError> {
+        let NativeOceanConditions {
+            level,
+            wind,
+            fetch,
+            swell_height,
+            swell_period,
+            swell_direction,
+            chop,
+        } = *conditions;
+        let values = [
+            level,
+            wind.x,
+            wind.y,
+            fetch,
+            swell_height,
+            swell_period,
+            swell_direction.x,
+            swell_direction.y,
+            chop,
+        ];
+        if !values.iter().all(|value| value.is_finite()) {
+            return Err(refused("an ocean's conditions are finite"));
+        }
+        if fetch < 0.0
+            || swell_height < 0.0
+            || chop < 0.0
+            || (swell_height > 0.0 && swell_period < 1.0)
+        {
+            self.warnings.warn("CSHARP_OCEAN_CONDITIONS", || {
+                "an ocean's fetch, swell height or chop was negative, or its swell period under a second; it went on with the nearest value it documents".to_owned()
+            });
+        }
+        let wide = f64::from;
+        Ok(SeaConditions {
+            level: wide(level),
+            wind: [wide(wind.x), wide(wind.y)],
+            fetch: wide(fetch.max(0.0)),
+            swell_height: wide(swell_height.max(0.0)),
+            swell_period: wide(swell_period.max(1.0)),
+            swell_direction: [wide(swell_direction.x), wide(swell_direction.y)],
+            chop: wide(chop.max(0.0)),
+        })
+    }
+
+    fn create(
+        &mut self,
+        request: &NativeOceanCreateRequest,
+    ) -> Result<NativeOceanHandle, CsharpEngineServicesError> {
+        let conditions = self.admit(&request.conditions)?;
+        let origin = [request.origin.x, request.origin.y, request.origin.z].map(f64::from);
+        if !(request.depth.is_finite()
+            && request.start_seconds.is_finite()
+            && origin.iter().all(|value| value.is_finite()))
+        {
+            return Err(refused("an ocean's depth, origin and start are finite"));
+        }
+        if f64::from(request.depth) < SHALLOWEST {
+            self.warnings.warn("CSHARP_OCEAN_DEPTH", || {
+                format!("an ocean's depth was under {SHALLOWEST} m; it went on as {SHALLOWEST} m")
+            });
+        }
+        let anchor = core_space::GlobalPosition::new(
+            [
+                request.anchor.cell_x,
+                request.anchor.cell_y,
+                request.anchor.cell_z,
+            ],
+            [
+                request.anchor.offset_x,
+                request.anchor.offset_y,
+                request.anchor.offset_z,
+            ],
+        )
+        .map_err(|_| refused("an ocean's anchor is a finite world position"))?;
+        let session = request.session.session;
+        if session.value != 0 && self.spatial.world_origin(session).is_none() {
+            return Err(refused(
+                "the ocean's anchor names a spatial session that does not live",
+            ));
+        }
+        let sea = Sea {
+            seed: request.seed,
+            depth: f64::from(request.depth).max(SHALLOWEST),
+        };
+        let costs = Arc::new(Costs::default());
+        let ocean = Ocean {
+            session: session.value,
+            anchor,
+            origin,
+            epoch: request.start_seconds - self.commits,
+            revision: 0,
+            evaluation: Arc::new(Evaluation::new(
+                SeaState::new(sea, conditions),
+                costs.clone(),
+            )),
+            coast: None,
+            costs,
+        };
+        let value = self.next;
+        self.next += 1;
+        self.oceans.insert(value, ocean);
+        self.worker.get_or_insert_with(Worker::spawn);
+        self.prepare(value);
+        Ok(NativeOceanHandle { value })
+    }
+
+    /// Starts the worker on an ocean's new waves without waiting for the call
+    /// to finish.
+    fn prepare(&self, handle: u64) {
+        if let (Some(worker), Some(ocean)) = (&self.worker, self.oceans.get(&handle)) {
+            worker.prepare(
+                handle,
+                &ocean.evaluation,
+                self.began + ocean.epoch,
+                self.commits + ocean.epoch,
+            );
+        }
+    }
+
+    fn destroy(&mut self, handle: NativeOceanHandle) -> Result<(), CsharpEngineServicesError> {
+        self.oceans.remove(&handle.value);
+        if let Some(worker) = &self.worker {
+            worker.retire(handle.value);
+        }
+        Ok(())
+    }
+
+    fn set_conditions(
+        &mut self,
+        request: NativeOceanConditionsRequest,
+    ) -> Result<NativeOceanReadout, CsharpEngineServicesError> {
+        let conditions = self.admit(&request.conditions)?;
+        if !request.seconds.is_finite() {
+            return Err(refused("an ocean changes over a finite time"));
+        }
+        let commits = self.commits;
+        let ocean = self.live_mut(request.ocean)?;
+        let mut state = ocean.evaluation.state.clone();
+        state.change(
+            conditions,
+            commits + ocean.epoch,
+            f64::from(request.seconds),
+        );
+        ocean.evaluation = Arc::new(Evaluation::new(state, ocean.costs.clone()));
+        ocean.revision += 1;
+        self.prepare(request.ocean.value);
+        self.readout(request.ocean)
+    }
+
+    fn set_coast(
+        &mut self,
+        request: &NativeOceanCoastRequest,
+    ) -> Result<NativeOceanReadout, CsharpEngineServicesError> {
+        let bed = unsafe { borrowed_slice(request.bed, request.bed_len, "ocean bed")? };
+        let shelter =
+            unsafe { borrowed_slice(request.shelter, request.shelter_len, "ocean shelter")? };
+        let (width, length) = (request.width as usize, request.length as usize);
+        let samples = width * length;
+        let coast = if samples == 0 {
+            None
+        } else {
+            if bed.len() != samples || !(shelter.is_empty() || shelter.len() == samples) {
+                return Err(refused(format!(
+                    "a coast of {width} by {length} samples has {samples} bed heights and as many shelters or none, not {} and {}",
+                    bed.len(),
+                    shelter.len()
+                )));
+            }
+            let place = [request.corner.x, request.corner.y, request.spacing];
+            if !(place.iter().all(|value| value.is_finite()) && request.spacing > 0.0)
+                || !bed.iter().chain(shelter).all(|value| value.is_finite())
+            {
+                return Err(refused(
+                    "a coast's corner, bed and shelter are finite and its spacing above 0",
+                ));
+            }
+            Some(Arc::new(Coast::new(
+                [f64::from(request.corner.x), f64::from(request.corner.y)],
+                f64::from(request.spacing),
+                [width, length],
+                bed.to_vec(),
+                if shelter.is_empty() {
+                    vec![0.0; samples]
+                } else {
+                    shelter.to_vec()
+                },
+            )))
+        };
+        self.live_mut(request.ocean)?.coast = coast;
+        self.readout(request.ocean)
+    }
+
+    fn sample(
+        &mut self,
+        request: &NativeOceanSampleRequest,
+    ) -> Result<NativeOceanSamplesResult, CsharpEngineServicesError> {
+        let points = unsafe { borrowed_slice(request.points, request.points_len, "ocean points")? };
+        let water = self.committed(request.ocean, request.ahead)?;
+        let samples: Vec<NativeOceanSample> = points
+            .iter()
+            .map(|point| water.sample([point.x, point.y, point.z].map(f64::from)))
+            .collect();
+        let result = NativeOceanSamplesResult {
+            samples: samples.as_ptr(),
+            samples_len: samples.len(),
+        };
+        self.borrowed.hold(samples);
+        Ok(result)
+    }
+
+    /// An ocean `ahead` seconds past the time this call commits.
+    fn committed(
+        &self,
+        ocean: NativeOceanHandle,
+        ahead: f32,
+    ) -> Result<OceanMoment, CsharpEngineServicesError> {
+        if !ahead.is_finite() {
+            return Err(refused("an ocean is read at a finite time"));
+        }
+        self.at(ocean.value, self.commits + f64::from(ahead))
+            .ok_or_else(|| refused("the ocean does not live"))
+    }
+
+    fn cast_ray(
+        &self,
+        request: NativeOceanRayRequest,
+    ) -> Result<NativeOceanRayHit, CsharpEngineServicesError> {
+        let water = self.committed(request.ocean, request.ahead)?;
+        let origin = [request.origin.x, request.origin.y, request.origin.z].map(f64::from);
+        let along = [
+            request.direction.x,
+            request.direction.y,
+            request.direction.z,
+        ]
+        .map(f64::from);
+        let length = along.iter().map(|value| value * value).sum::<f64>().sqrt();
+        if !(length.is_finite()
+            && length > 0.0
+            && request.distance.is_finite()
+            && origin.iter().all(|value| value.is_finite()))
+        {
+            return Err(refused(
+                "an ocean ray has a finite origin and distance and a direction",
+            ));
+        }
+        let hit = water.moment.ray(
+            std::array::from_fn(|axis| origin[axis] - water.placement[axis]),
+            along.map(|value| value / length),
+            f64::from(request.distance),
+        );
+        Ok(
+            hit.map_or_else(NativeOceanRayHit::default, |hit| NativeOceanRayHit {
+                hit: true,
+                from_below: hit.from_below,
+                distance: hit.distance as f32,
+                point: vec3(std::array::from_fn(|axis| {
+                    hit.point[axis] + water.placement[axis]
+                })),
+                normal: vec3(hit.sample.normal),
+                velocity: vec3(hit.sample.velocity),
+            }),
+        )
+    }
+
+    fn readout(
+        &self,
+        handle: NativeOceanHandle,
+    ) -> Result<NativeOceanReadout, CsharpEngineServicesError> {
+        let ocean = self.live(handle)?;
+        let placement = ocean.placement(&self.spatial);
+        let time = self.commits + ocean.epoch;
+        let state = &ocean.evaluation.state;
+        let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
+        let coast = ocean
+            .coast
+            .as_ref()
+            .map_or(0, |coast| 3 * coast.bed.len() * std::mem::size_of::<f32>());
+        Ok(NativeOceanReadout {
+            origin: vec3(placement),
+            time,
+            revision: ocean.revision,
+            change: state.blend(time) as f32,
+            level: (placement[1] + state.level(time)) as f32,
+            significant_height: ocean.evaluation.significant_height(time) as f32,
+            keyframes: count(&ocean.costs.keyframes),
+            keyframe_microseconds: count(&ocean.costs.keyframe_microseconds),
+            waited_keyframes: count(&ocean.costs.waited_keyframes),
+            waited_microseconds: count(&ocean.costs.waited_microseconds),
+            resident_bytes: (ocean.evaluation.resident_bytes() + coast) as u64,
+        })
+    }
+}
+
+impl OceanMoment {
+    /// The water at a scene point.
+    fn sample(&self, point: [f64; 3]) -> NativeOceanSample {
+        let lift = self.placement[1];
+        let Sample {
+            surface,
+            normal,
+            velocity,
+            depth,
+            bed,
+            compression,
+            residual,
+            ..
+        } = self.moment.sample(std::array::from_fn(|axis| {
+            point[axis] - self.placement[axis]
+        }));
+        let wet = depth > 0.0;
+        NativeOceanSample {
+            submerged: wet && point[1] - lift < surface && point[1] - lift > surface - depth,
+            wet,
+            bed_known: bed.is_some(),
+            surface: (surface + lift) as f32,
+            bed: (surface - depth + lift) as f32,
+            depth: depth.max(0.0) as f32,
+            normal: vec3(normal),
+            velocity: vec3(velocity),
+            compression: compression as f32,
+            residual: residual as f32,
+            time: self.moment.time,
+        }
+    }
+}
+
+fn vec3(value: [f64; 3]) -> NativeVec3 {
+    NativeVec3 {
+        x: value[0] as f32,
+        y: value[1] as f32,
+        z: value[2] as f32,
+    }
+}
+
+fn preset(preset: NativeOceanPreset) -> NativeOceanConditions {
+    let conditions = match preset {
+        NativeOceanPreset::ShelteredBay => SeaConditions::sheltered_bay(),
+        NativeOceanPreset::OpenSwell => SeaConditions::open_swell(),
+        NativeOceanPreset::RoughSea => SeaConditions::rough_sea(),
+    };
+    let vec2 = |value: [f64; 2]| NativeVec2 {
+        x: value[0] as f32,
+        y: value[1] as f32,
+    };
+    NativeOceanConditions {
+        level: conditions.level as f32,
+        wind: vec2(conditions.wind),
+        fetch: conditions.fetch as f32,
+        swell_height: conditions.swell_height as f32,
+        swell_period: conditions.swell_period as f32,
+        swell_direction: vec2(conditions.swell_direction),
+        chop: conditions.chop as f32,
+    }
+}
+
+pub(crate) fn api(bridge: &mut RuntimeOceanBridge) -> NativeOceanApi {
+    NativeOceanApi {
+        context: (bridge as *mut RuntimeOceanBridge).cast(),
+        preset_conditions,
+        create,
+        destroy,
+        set_conditions,
+        set_coast,
+        sample,
+        cast_ray,
+        read,
+    }
+}
+
+unsafe extern "C" fn preset_conditions(
+    context: *mut c_void,
+    kind: NativeOceanPreset,
+    result: *mut NativeOceanConditions,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, result, error, |_: &mut RuntimeOceanBridge| {
+        Ok::<_, CsharpEngineServicesError>(preset(kind))
+    })
+}
+
+unsafe extern "C" fn create(
+    context: *mut c_void,
+    request: *const NativeOceanCreateRequest,
+    result: *mut NativeOceanHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, result, error, |bridge: &mut RuntimeOceanBridge| {
+        bridge.create(&*request)
+    })
+}
+
+unsafe extern "C" fn destroy(
+    context: *mut c_void,
+    ocean: NativeOceanHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeOceanBridge| bridge.destroy(ocean),
+    )
+}
+
+unsafe extern "C" fn set_conditions(
+    context: *mut c_void,
+    request: NativeOceanConditionsRequest,
+    readout: *mut NativeOceanReadout,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeOceanBridge| bridge.set_conditions(request),
+    )
+}
+
+unsafe extern "C" fn set_coast(
+    context: *mut c_void,
+    request: *const NativeOceanCoastRequest,
+    readout: *mut NativeOceanReadout,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeOceanBridge| bridge.set_coast(&*request),
+    )
+}
+
+unsafe extern "C" fn sample(
+    context: *mut c_void,
+    request: *const NativeOceanSampleRequest,
+    result: *mut NativeOceanSamplesResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, result, error, |bridge: &mut RuntimeOceanBridge| {
+        bridge.sample(&*request)
+    })
+}
+
+unsafe extern "C" fn cast_ray(
+    context: *mut c_void,
+    request: NativeOceanRayRequest,
+    result: *mut NativeOceanRayHit,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, result, error, |bridge: &mut RuntimeOceanBridge| {
+        bridge.cast_ray(request)
+    })
+}
+
+unsafe extern "C" fn read(
+    context: *mut c_void,
+    ocean: NativeOceanHandle,
+    readout: *mut NativeOceanReadout,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeOceanBridge| bridge.readout(ocean),
+    )
+}
+
+#[cfg(test)]
+#[path = "ocean_tests.rs"]
+mod tests;

@@ -151,6 +151,10 @@ impl EngineServiceSet {
         self.vegetation.begin_call();
         self.water_field.begin_call(update);
         self.voxel_bodies.begin_call();
+        self.ocean.begin_call(
+            self.presentation_world.elapsed_seconds(),
+            self.call_elapsed_seconds,
+        );
     }
 
     /// Ends a product call, successful or not. Every service keeps what the
@@ -231,6 +235,7 @@ impl EngineServiceSet {
         self.water_field.settle()?;
         // Voxel bodies draw as the call's edits and the solver left them.
         self.voxel_bodies.settle_drawing();
+        self.ocean.settle();
         let mut output = self.take_raw_outputs(environment);
         // Water surfaces and voxel bodies drawn before this call are removed
         // ahead of its Graphics work, which may release a material they drew

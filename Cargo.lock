@@ -1999,6 +1999,7 @@ dependencies = [
  "svc-http",
  "svc-implicit",
  "svc-mesh",
+ "svc-ocean",
  "svc-pathfinding",
  "svc-rng",
  "svc-session",

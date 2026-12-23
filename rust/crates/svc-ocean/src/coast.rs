@@ -1,5 +1,7 @@
 //! The bed and shelter near a shore, and how much they calm each band.
 
+use std::{cmp::Ordering, collections::BinaryHeap};
+
 use crate::{BANDS, PATCH};
 
 /// The lattice radius in the middle of what a band carries, in `ln k`: its
@@ -25,6 +27,10 @@ pub struct Coast {
     pub bed: Vec<f32>,
     /// 0 is open to the sea, 1 is completely sheltered.
     pub shelter: Vec<f32>,
+    /// The lowest mean level at which the sea gets here from the map's edge
+    /// over the ground between: the bed itself on a sea floor or a beach, the
+    /// height of the lowest pass in a hollow behind higher ground.
+    pub sill: Vec<f32>,
 }
 
 /// What a coast says about one place.
@@ -32,12 +38,48 @@ pub struct Coast {
 pub struct Shore {
     /// Bed height above the anchor.
     pub bed: f64,
+    /// The mean level the sea needs to get here ([`Coast::sill`]).
+    pub sill: f64,
     pub shelter: f64,
     /// 1 on the map, 0 past its margin, where the sea is open.
     pub mapped: f64,
 }
 
+/// How far a place's sill may stand over its bed before it is a hollow the
+/// sea has to rise to, metres.
+pub const HOLLOW: f64 = 1.0e-3;
+
+impl Shore {
+    /// Whether the water here is the sea's, when its mean surface stands at
+    /// `level`. A beach above the level is: waves run up it. A hollow behind
+    /// ground higher than the level is not, however deep it lies.
+    pub fn sea(&self, level: f64) -> bool {
+        level >= self.sill || self.sill - self.bed < HOLLOW
+    }
+}
+
 impl Coast {
+    /// A map of `width` by `length` samples (both at least 1) with as many
+    /// `bed` heights and shelters.
+    pub fn new(
+        origin: [f64; 2],
+        spacing: f64,
+        [width, length]: [usize; 2],
+        bed: Vec<f32>,
+        shelter: Vec<f32>,
+    ) -> Self {
+        let sill = sills(&bed, width, length);
+        Self {
+            origin,
+            spacing,
+            width,
+            length,
+            bed,
+            shelter,
+            sill,
+        }
+    }
+
     /// The bed and shelter at sea coordinate `q`, or `None` past the map's
     /// margin.
     pub fn at(&self, q: [f64; 2]) -> Option<Shore> {
@@ -63,19 +105,24 @@ impl Coast {
         };
         Some(Shore {
             bed: read(&self.bed),
+            sill: read(&self.sill),
             shelter: read(&self.shelter),
             mapped,
         })
     }
 
-    /// Still water over the bed at `q` (0 on dry ground), and what is left of
+    /// Still water over the bed at `q` (0 where the sea has none), and what is left of
     /// each band's waves there. `level` is the mean surface now and `depth`
     /// the sea's.
     pub fn calm(&self, q: [f64; 2], level: f64, depth: f64) -> (f64, [f64; BANDS]) {
         match self.at(q) {
             None => (depth, [1.0; BANDS]),
             Some(shore) => {
-                let here = (level - shore.bed).max(0.0);
+                let here = if shore.sea(level) {
+                    (level - shore.bed).max(0.0)
+                } else {
+                    0.0
+                };
                 let water = depth + (here - depth) * shore.mapped;
                 let shelter = shore.shelter * shore.mapped;
                 (
@@ -85,6 +132,57 @@ impl Coast {
             }
         }
     }
+}
+
+/// Every sample's sill: water poured in at the map's edge spreads over the
+/// lowest ground first, and each sample keeps the highest it had to cross.
+fn sills(bed: &[f32], width: usize, length: usize) -> Vec<f32> {
+    // The next place water reaches is the lowest; heights compare as f32's
+    // total order, turned round for a max-heap.
+    struct Next(f32, usize);
+    impl PartialEq for Next {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other).is_eq()
+        }
+    }
+    impl Eq for Next {}
+    impl PartialOrd for Next {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Next {
+        fn cmp(&self, other: &Self) -> Ordering {
+            other.0.total_cmp(&self.0).then(other.1.cmp(&self.1))
+        }
+    }
+    let mut sill = vec![f32::NAN; bed.len()];
+    let mut next = BinaryHeap::new();
+    for j in 0..length {
+        for i in 0..width {
+            if i == 0 || j == 0 || i + 1 == width || j + 1 == length {
+                let at = j * width + i;
+                sill[at] = bed[at];
+                next.push(Next(bed[at], at));
+            }
+        }
+    }
+    while let Some(Next(height, at)) = next.pop() {
+        let (i, j) = (at % width, at / width);
+        let beside = [
+            (i > 0).then(|| at - 1),
+            (i + 1 < width).then(|| at + 1),
+            (j > 0).then(|| at - width),
+            (j + 1 < length).then(|| at + width),
+        ];
+        for to in beside.into_iter().flatten() {
+            if sill[to].is_nan() {
+                sill[to] = bed[to].max(height);
+                next.push(Next(sill[to], to));
+            }
+        }
+    }
+    sill
 }
 
 /// What is left of a band's waves over `water` metres of still water with
