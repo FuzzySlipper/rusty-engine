@@ -2871,7 +2871,7 @@ mod tests {
     }
 
     #[test]
-    fn wound_greedy_corners_have_nonmirrored_tile_space_on_all_six_faces() {
+    fn wound_greedy_corners_keep_pictures_unmirrored_on_all_six_faces() {
         for dir in Direction6::ALL {
             let quad = Quad {
                 state: 0,
@@ -2891,8 +2891,10 @@ mod tests {
                 .map(|(left, right)| left[0] * right[1] - left[1] * right[0])
                 .sum::<f32>()
                 * 0.5;
+            // The corners run anticlockwise as the face is seen, and V runs
+            // down the picture.
             assert!(
-                signed_area > 0.0,
+                signed_area < 0.0,
                 "tile winding mirrored for {dir:?}: {tiles:?}"
             );
             let u_min = tiles

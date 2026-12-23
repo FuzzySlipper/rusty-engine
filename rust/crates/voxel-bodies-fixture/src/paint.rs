@@ -1,10 +1,6 @@
 //! The base colour pictures, painted here so nothing is read from disk:
 //! [`TEXELS_PER_CELL`] texels a cell, sRGB, every cell bevelled so a voxel's
 //! size reads off any face.
-//!
-//! A voxel face's tile coordinate runs from right to left for someone facing
-//! it (`svc-mesh` `texture_mapping.rs`), so each picture is stored mirrored
-//! and its letters read the right way round in the room.
 
 use crate::staging::SUN;
 
@@ -60,8 +56,7 @@ pub const PATTERNS: [Pattern; 18] = [
     Pattern::Singed,
 ];
 
-/// A painted tile, row by row from its top, each row from the right of the
-/// face it goes on.
+/// A painted tile, row by row from its top, each row from the left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picture {
     pub width: u32,
@@ -125,7 +120,7 @@ impl Pattern {
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
         for y in 0..height {
             for x in 0..width {
-                let texel = Texel::new(self, width - 1 - x, y);
+                let texel = Texel::new(self, x, y);
                 let colour = self.colour(&texel);
                 rgba.extend(colour.map(|channel| channel.clamp(0.0, 255.0) as u8));
                 rgba.push(255);
@@ -274,7 +269,7 @@ impl Pattern {
 
 /// The sky past the window: a low sun in haze over a works' skyline, all
 /// round, in the renderer's panorama layout (+x at the middle, +z three
-/// quarters along). Rows run down and columns are not mirrored.
+/// quarters along).
 pub fn sky() -> Picture {
     let (width, height) = (2048, 1024);
     let sun = SUN.map(|part| -part);

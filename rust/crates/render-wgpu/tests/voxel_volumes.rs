@@ -328,8 +328,9 @@ fn views() -> Vec<RendererCompositionCamera> {
 }
 
 /// The largest share of pixels two drawings of one shape may differ in: edges
-/// a rounding apart.
-const EDGES: f64 = 0.004;
+/// a rounding apart, most of them along a picture's own edges where a hardware
+/// sampler blends two of its levels in coarser steps than a volume does.
+const EDGES: f64 = 0.005;
 
 #[test]
 fn a_volume_draws_what_its_cube_mesh_does() {

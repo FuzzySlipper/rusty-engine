@@ -110,9 +110,9 @@ struct FaceBasis {
 
 fn face_basis(normal: vec3<f32>) -> FaceBasis {
     if normal.y != 0.0 {
-        return FaceBasis(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(normal.y, 0.0, 0.0));
+        return FaceBasis(vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(normal.y, 0.0, 0.0));
     }
-    return FaceBasis(vec3<f32>(-normal.z, 0.0, normal.x), vec3<f32>(0.0, -1.0, 0.0));
+    return FaceBasis(vec3<f32>(normal.z, 0.0, -normal.x), vec3<f32>(0.0, -1.0, 0.0));
 }
 
 // Where a hit's surface reads its maps: the point in the tile, and how the

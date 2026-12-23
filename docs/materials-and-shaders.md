@@ -37,6 +37,13 @@ material compiles only the features its contents use:
 | Leaves | `MaterialRequest.Foliage` has `Leaves` set (lit, not water): `Transmission` is the share of the light on the far side that comes through, a channel each, times the base colour, so a crown glows with the sun behind it; a masked leaf keeps the share of the pixel it covers as it shrinks with distance (dithered over the samples) where another masked surface loses its thin parts to the cutoff |
 | Wind | `MaterialRequest.WindBend` or `WindFlutter` is nonzero (or a static mesh asset's material has `wind`): the part sways in [the scene's wind](weather.md#wind) in the world and shadow passes alike. `WindBend` is how far each metre of a vertex's height above the part's origin leans with the wind at unit strength, in metres, so a trunk or stalk bends from its root; `WindFlutter` is how far a vertex circles at unit strength, in metres, times its colour's alpha, so leaves and grass tips flutter while their roots (alpha 0) hold; a mesh without vertex colours flutters whole, and a masked material's coverage leaves that alpha out. Masked leaves resolve anti-aliased under multisampling: a masked material covers its pixel's samples by its alpha sharpened about the cutoff, and masked sprites do the same |
 
+A picture on a voxel face reads the right way round to someone facing it, on
+all six faces and however the voxels are drawn: chunks, reconstructed
+surfaces, triplanar planes, voxel bodies. The sides hold it upright. On a top
+face its right is −Z and its top −X; on an underside its right is −Z and its
+top +X. A material's tile scale and origin are in cells along the picture's
+right and down it.
+
 Materials with the same features share pipelines and batch together. A new
 feature set, a material's with the mesh's own streams (terrain layer
 weights, vertex occlusion), compiles once for each pass it draws in, on the

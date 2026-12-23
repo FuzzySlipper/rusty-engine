@@ -29,7 +29,7 @@ pub const MAX_TILE_SCALE_CELLS: f64 = 4096.0;
 /// shortest supported 1/256-cell period.
 pub const MAX_TILE_PHASE_RATIO: f64 = (1_u64 << 22) as f64;
 
-/// One signed world/object axis used by the outward-facing texture basis.
+/// One signed world/object axis of a face's texture basis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignedTextureAxis {
     axis: Axis,
@@ -58,44 +58,46 @@ impl SignedTextureAxis {
     }
 }
 
-/// Deterministic face-local U/V basis. In every case `U × V` equals the
-/// outward face normal, so opposite faces do not acquire an implicit mirror.
-/// Vertical faces additionally keep world height on decreasing texture V so
-/// authored images remain upright around all four cardinal directions.
+/// The way a face's picture runs over it: `u` toward the picture's right and
+/// `v` down it. A picture reads the right way round to someone facing the
+/// face from outside, on all six: `u × v` points into the solid, against the
+/// face's normal. The four vertical faces hold it upright, their `v` straight
+/// down. On a top face the picture's right is −Z and its bottom +X; on a
+/// bottom face its right is −Z and its bottom −X.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VoxelSurfaceTextureBasis {
     pub u: SignedTextureAxis,
     pub v: SignedTextureAxis,
 }
 
-/// Return the stable outward-facing tile-space basis for one voxel face.
+/// The tile-space basis of one voxel face.
 pub const fn voxel_surface_texture_basis(direction: Direction6) -> VoxelSurfaceTextureBasis {
     use Axis::{X, Y, Z};
     use Direction6::{NegX, NegY, NegZ, PosX, PosY, PosZ};
 
     match direction {
         PosX => VoxelSurfaceTextureBasis {
-            u: SignedTextureAxis::positive(Z),
-            v: SignedTextureAxis::negative(Y),
-        },
-        NegX => VoxelSurfaceTextureBasis {
             u: SignedTextureAxis::negative(Z),
             v: SignedTextureAxis::negative(Y),
         },
-        PosY => VoxelSurfaceTextureBasis {
+        NegX => VoxelSurfaceTextureBasis {
             u: SignedTextureAxis::positive(Z),
+            v: SignedTextureAxis::negative(Y),
+        },
+        PosY => VoxelSurfaceTextureBasis {
+            u: SignedTextureAxis::negative(Z),
             v: SignedTextureAxis::positive(X),
         },
         NegY => VoxelSurfaceTextureBasis {
-            u: SignedTextureAxis::positive(Z),
+            u: SignedTextureAxis::negative(Z),
             v: SignedTextureAxis::negative(X),
         },
         PosZ => VoxelSurfaceTextureBasis {
-            u: SignedTextureAxis::negative(X),
+            u: SignedTextureAxis::positive(X),
             v: SignedTextureAxis::negative(Y),
         },
         NegZ => VoxelSurfaceTextureBasis {
-            u: SignedTextureAxis::positive(X),
+            u: SignedTextureAxis::negative(X),
             v: SignedTextureAxis::negative(Y),
         },
     }
@@ -217,12 +219,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_face_bases_are_outward_and_not_mirrored() {
+    fn a_picture_reads_the_right_way_round_on_every_face() {
         for direction in Direction6::ALL {
             let basis = voxel_surface_texture_basis(direction);
             let u = signed_vector(basis.u);
             let v = signed_vector(basis.v);
-            assert_eq!(cross(u, v), direction.offset(), "{direction:?}");
+            // Facing it, right × down points away from the viewer.
+            assert_eq!(
+                cross(u, v),
+                direction.offset().map(|part| -part),
+                "{direction:?}"
+            );
         }
     }
 
@@ -290,7 +297,7 @@ mod tests {
     fn coordinate_projection_is_exact_at_limit_and_repeat_rejects_unsupported_mappings() {
         assert_eq!(
             project_voxel_surface_tile_point(
-                Direction6::NegZ,
+                Direction6::PosZ,
                 [MAX_EXACT_TILE_COORDINATE, 0, 0],
                 [0, 0, 0],
             ),

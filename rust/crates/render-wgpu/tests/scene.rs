@@ -1539,11 +1539,11 @@ fn a_voxel_surface_normal_map_follows_its_tiles_without_seams() {
         ];
         ops.extend(project(&mut projector, &floor_only, &materials));
         harness.apply(ops);
-        harness.render(&camera([0.0, 1.5, 1.0], 0.0, -35.0)).1
+        harness.render(&camera([0.0, 1.5, -11.0], 180.0, -35.0)).1
     };
-    // A floor tile's +u runs along +Z, so the map tilts the floor toward +Z.
-    let lit = render([0.0, -0.6, -1.0]);
-    let dim = render([0.0, -0.6, 1.0]);
+    // A floor tile's +u runs along -Z, so the map tilts the floor toward -Z.
+    let lit = render([0.0, -0.6, 1.0]);
+    let dim = render([0.0, -0.6, -1.0]);
     // A block of floor spanning several tile seams in each direction.
     let block = |rgba: &[u8]| -> Vec<u32> {
         (HEIGHT as usize / 3..HEIGHT as usize)

@@ -111,9 +111,9 @@ fn tangent_normal(normal: vec3<f32>, tangent: vec4<f32>, sample: vec3<f32>, scal
 fn triplanar_uvs(p: vec3<f32>, n: vec3<f32>) -> array<vec2<f32>, 3> {
     let side = select(vec3<f32>(-1.0), vec3<f32>(1.0), n >= vec3<f32>(0.0));
     return array<vec2<f32>, 3>(
-        vec2<f32>(p.z * side.x, -p.y),
-        vec2<f32>(p.z, p.x * side.y),
-        vec2<f32>(-p.x * side.z, -p.y),
+        vec2<f32>(-p.z * side.x, -p.y),
+        vec2<f32>(-p.z, p.x * side.y),
+        vec2<f32>(p.x * side.z, -p.y),
     );
 }
 
@@ -128,9 +128,9 @@ fn triplanar_weights(n: vec3<f32>, sharpness: f32) -> vec3<f32> {
 // by the plane weights. A flat map leaves `n`.
 fn triplanar_normal(n: vec3<f32>, samples: array<vec3<f32>, 3>, weights: vec3<f32>, scale: f32) -> vec3<f32> {
     let side = select(vec3<f32>(-1.0), vec3<f32>(1.0), n >= vec3<f32>(0.0));
-    let x = mapped_normal(n, vec3<f32>(0.0, 0.0, side.x), vec3<f32>(0.0, 1.0, 0.0), samples[0], scale);
-    let y = mapped_normal(n, vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-side.y, 0.0, 0.0), samples[1], scale);
-    let z = mapped_normal(n, vec3<f32>(-side.z, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), samples[2], scale);
+    let x = mapped_normal(n, vec3<f32>(0.0, 0.0, -side.x), vec3<f32>(0.0, 1.0, 0.0), samples[0], scale);
+    let y = mapped_normal(n, vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(-side.y, 0.0, 0.0), samples[1], scale);
+    let z = mapped_normal(n, vec3<f32>(side.z, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), samples[2], scale);
     return normalize(x * weights.x + y * weights.y + z * weights.z);
 }
 
