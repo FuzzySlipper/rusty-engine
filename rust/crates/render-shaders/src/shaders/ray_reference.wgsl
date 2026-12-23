@@ -20,7 +20,7 @@
 #import rusty::depth::depth_empty
 #import rusty::lighting::{brdf_ggx, distance_attenuation}
 #import rusty::random::random_unit
-#import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_open, ray_parts, RayHit, PART_MASKED}
+#import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_open, ray_parts, RayHit, PART_MASKED, PART_PAGE}
 #import rusty::ray_hit::{pooled_vec3, resolve_hit}
 #import rusty::types::{REFERENCE_SURFACE, REFERENCE_THROUGH}
 #import rusty::view::{frame, lights, sky_sampler, sky_specular, world_equivalent}
@@ -161,10 +161,25 @@ struct Vertex {
     offset: f32,
 };
 
-// How far off a surface at `position`, met `distance` along a ray, the next
-// ray starts: past what 24 bits of each coordinate leave uncertain.
-fn ray_start(position: vec3<f32>, distance: f32) -> f32 {
-    return 2e-5 + 4e-5 * max(largest(abs(position)), distance);
+// The share of a length that 24 bits leave uncertain, a few roundings on, and
+// the least a ray starts off a surface, in metres.
+const UNCERTAIN: f32 = 1e-6;
+const LEAST_START: f32 = 2e-5;
+
+// How far off the surface a ray hit, `along` it and at `position`, the next
+// ray starts: past what 24 bits leave uncertain of its coordinates, of the
+// way to it, and of its place in its part and between its triangle's corners.
+fn ray_start(hit: RayHit, position: vec3<f32>, along: f32) -> f32 {
+    var reach = largest(abs(hit.object_to_world[3] - position));
+    let part = ray_parts[hit.part];
+    if !hit.in_volume && (part.slots.w & PART_PAGE) == 0u {
+        for (var corner = 0u; corner < 3u; corner++) {
+            let vertex = part.slots.y + ray_indices[part.slots.x + hit.primitive * 3u + corner];
+            let placed = hit.object_to_world * vec4<f32>(pooled_vec3(vertex, 0u), 1.0);
+            reach = max(reach, largest(abs(placed - position)));
+        }
+    }
+    return LEAST_START + UNCERTAIN * max(reach, max(largest(abs(position)), along));
 }
 
 fn origin_of(at: Vertex) -> vec3<f32> {
@@ -500,11 +515,11 @@ fn first_surface(pixel: vec2<u32>) -> First {
         let surface = resolve_hit(hit, start, direction);
         vertex.position = surface.position;
         vertex.plane = surface.geometric_normal;
-        vertex.offset = ray_start(vertex.position, 0.0);
+        vertex.offset = ray_start(hit, vertex.position, 0.0);
     } else {
         vertex.position = seen;
         vertex.plane = vertex.normal;
-        vertex.offset = ray_start(seen, 0.0) + 5e-4 * distance;
+        vertex.offset = LEAST_START + UNCERTAIN * largest(abs(seen)) + 5e-4 * distance;
     }
     // Blended surfaces are not in the ray scene by design.
     first.absent = layer == 0 && !hit.hit;
@@ -579,7 +594,7 @@ fn trace(start: Vertex, random: ptr<function, Random>) -> Gathered {
             at.base = found.material.base_color;
             at.metalness = found.material.metallic;
             at.roughness = max(found.material.roughness, LEAST_ROUGHNESS);
-            at.offset = ray_start(found.position, hit.t);
+            at.offset = ray_start(hit, found.position, hit.t);
         }
         if surface == 0u {
             gathered.area += carried * met;

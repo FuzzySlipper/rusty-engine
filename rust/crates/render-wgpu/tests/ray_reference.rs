@@ -23,6 +23,7 @@ const WIDTH: u32 = 160;
 const HEIGHT: u32 = 90;
 
 type V = [f64; 3];
+type V32 = [f32; 3];
 
 fn add(a: V, b: V) -> V {
     std::array::from_fn(|i| a[i] + b[i])
@@ -439,6 +440,11 @@ fn a_straight_edge_shades_the_lamp_as_the_part_of_it_left_in_sight() {
 
 /// A ball of `rings` flat facets, or with the normals of a round one.
 fn ball(rings: u32, round: bool) -> MeshPayloadDescriptor {
+    ball_at(0.0, rings, round)
+}
+
+/// The same around `[x, 0, 0]`.
+fn ball_at(x: f32, rings: u32, round: bool) -> MeshPayloadDescriptor {
     let around = 2 * rings;
     let at = |ring: u32, step: u32| -> [f32; 3] {
         let (sin_r, cos_r) = (PI * f64::from(ring) / f64::from(rings)).sin_cos();
@@ -462,7 +468,7 @@ fn ball(rings: u32, round: bool) -> MeshPayloadDescriptor {
                     continue;
                 }
                 for corner in corners {
-                    positions.extend(corner);
+                    positions.extend([corner[0] + x, corner[1], corner[2]]);
                     normals.extend(if round {
                         corner
                     } else {
@@ -1052,6 +1058,206 @@ fn batches_that_share_no_sample_agree_within_the_error_they_report() {
         steps.iter().all(|fell| (1.6..2.5).contains(fell)),
         "{steps:?}"
     );
+}
+
+/// A yard at `[at, 0, at]` under the sun and an even sky: boxes, a ball and
+/// steps of voxel cells that stand on the ground.
+fn yard(at: f32) -> Vec<RenderDiff> {
+    let placed = |handle, asset: &str, [x, y, z]: V32, yaw| {
+        instance(
+            handle,
+            None,
+            asset,
+            transform([at + x, y, at + z], yaw, [1.0; 3]),
+        )
+    };
+    let mut scene = even_sky();
+    scene.extend([
+        surface("material/ground", 0.6, 0.9, 0.0),
+        surface("material/box", 0.7, 0.4, 0.0),
+        surface(VOLUME_MATERIAL, 0.5, 0.9, 0.0),
+        static_mesh("mesh/ground", floor(40.0), "material/ground"),
+        static_mesh(
+            "mesh/box",
+            box_mesh([-0.25, 0.0, -0.2], [0.25, 0.3, 0.2], |_| 0),
+            "material/box",
+        ),
+        static_mesh("mesh/ball", ball(16, true), "material/box"),
+        volume("volume/steps", [8, 4, 8], |[x, y, _]| y <= 3 - x / 2),
+        placed(1, "mesh/ground", [0.0; 3], 0.0),
+        placed(2, "mesh/box", [-0.7, 0.0, -2.5], 25.0),
+        placed(3, "mesh/box", [0.1, 0.0, -3.0], -40.0),
+        instance(
+            4,
+            None,
+            "mesh/ball",
+            transform([at + 0.5, 0.25, at - 2.0], 0.0, [0.25; 3]),
+        ),
+        volume_instance(5, "volume/steps", [at + 0.5, 0.0, at - 3.5], None),
+        directional([-1.0, -1.2, -0.5], true),
+    ]);
+    scene
+}
+
+/// Eleven kilometres from the origin a yard is lit as at it: what touches the
+/// ground shades it up to where it stands, and nothing shades itself.
+#[test]
+fn far_from_the_origin_a_yard_is_lit_as_at_it() {
+    let (_turn, gpu) = ray_gpu();
+    let lit = |at: f32| {
+        let view = camera([at.into(), 1.25, at.into()], 0.0, -25.0);
+        reference(&gpu, yard(at), &view, request(ReferenceLobes::Material, 8))
+    };
+    let Some(near) = lit(0.0) else {
+        return;
+    };
+    let far = lit(8192.0).unwrap();
+    let [near_total, far_total] = [&near, &far].map(|light| light.light(ReferencePart::Total));
+    let (mut apart, mut bias, mut sum, mut worst) = (0.0, 0.0, 0.0, 0);
+    for (pixel, (near_light, far_light)) in near_total.iter().zip(&far_total).enumerate() {
+        let error =
+            f64::from(near.total_error[pixel][1]).hypot(f64::from(far.total_error[pixel][1]));
+        let off = f64::from(far_light[1]) - f64::from(near_light[1]);
+        apart += (off / error.max(1e-3 * f64::from(near_light[1])).max(1e-6)).powi(2);
+        bias += off;
+        sum += f64::from(near_light[1]);
+        worst += usize::from(off.abs() > 0.15 * f64::from(near_light[1]));
+    }
+    let sigmas = (apart / near_total.len() as f64).sqrt();
+    println!(
+        "a far yard: {:.4} off, {sigmas:.2} times the error, {worst} pixels far off",
+        bias / sum
+    );
+    // The same samples of the same yard, so nearer than their error.
+    assert!((bias / sum).abs() < 2e-3 && sigmas < 0.6 && worst < 40);
+}
+
+/// A shape that nothing of itself stands over, alone in even light, hides none
+/// of it, be it kilometres off, seen from kilometres away, built far from its
+/// own origin or of triangles kilometres long: no ray that leaves a surface
+/// meets that surface.
+#[test]
+fn nothing_shades_itself_however_far_or_large() {
+    let (_turn, gpu) = ray_gpu();
+    let tilted = |at: V32, degrees: f32| {
+        let half = degrees.to_radians() * 0.5;
+        let about = 0.5f32.sqrt() * half.sin();
+        let turned = Transform {
+            rotation: [about, 0.0, about, half.cos()],
+            ..transform(at, 0.0, [1.0; 3])
+        };
+        instance(1, None, "mesh/shape", turned)
+    };
+    let far = 8192.0;
+    let shape = |mesh, placed| vec![static_mesh("mesh/shape", mesh, "material/shape"), placed];
+    let still_at = |at: V32| instance(1, None, "mesh/shape", transform(at, 30.0, [1.0; 3]));
+    let block = |at: V32| {
+        vec![
+            volume("volume/block", [8, 8, 8], |_| true),
+            volume_instance(1, "volume/block", at, None),
+        ]
+    };
+    let slope = |x: f64, _: f64| (0.2 * x) as f32;
+    let ground = |at: f32| {
+        let mut ground = vec![surface("material/ground", 1.0, 0.9, 0.0)];
+        let rings = terrain::Terrain::rings(slope, 32, &[(16.0, 2000.0)]);
+        ground.extend(rings.placed([at, 0.0, at]).settle([0.0, 0.0]));
+        ground
+    };
+    let cases: [(&str, V, f64, Vec<RenderDiff>); 11] = [
+        (
+            "a slope of 400 m",
+            [0.0, 6.0, 0.0],
+            -60.0,
+            shape(floor(200.0), tilted([0.0; 3], 20.0)),
+        ),
+        (
+            "a slope of 4 km",
+            [0.0, 6.0, 0.0],
+            -60.0,
+            shape(floor(2000.0), tilted([0.0; 3], 20.0)),
+        ),
+        (
+            "a slope far off",
+            [8192.0, 6.0, 8192.0],
+            -60.0,
+            shape(floor(20.0), tilted([far, 0.0, far], 20.0)),
+        ),
+        (
+            "a slope 3 km away",
+            [0.0, 3000.0, 0.0],
+            -80.0,
+            shape(floor(2000.0), tilted([0.0; 3], 10.0)),
+        ),
+        ("ground of 512 m pages", [0.0, 6.0, 0.0], -60.0, ground(0.0)),
+        (
+            "such ground far off",
+            [8192.0, 6.0, 8192.0],
+            -60.0,
+            ground(far),
+        ),
+        (
+            "a ball far from its part's origin",
+            [0.0, 0.0, 3.0],
+            0.0,
+            shape(
+                ball_at(far, 16, false),
+                instance(
+                    1,
+                    None,
+                    "mesh/shape",
+                    transform([-far, 0.0, 0.0], 0.0, [1.0; 3]),
+                ),
+            ),
+        ),
+        (
+            "a ball",
+            [0.0, 0.0, 3.0],
+            0.0,
+            shape(ball(16, false), still_at([0.0; 3])),
+        ),
+        (
+            "a ball far off",
+            [8192.0, 0.0, 8195.0],
+            0.0,
+            shape(ball(16, false), still_at([far, 0.0, far])),
+        ),
+        ("a block", [1.0, 4.0, 5.0], -40.0, block([0.0; 3])),
+        (
+            "a block far off",
+            [8193.0, 4.0, 8197.0],
+            -40.0,
+            block([far, 0.0, far]),
+        ),
+    ];
+    let mut lost = Vec::new();
+    for (name, eye, pitch, shape) in cases {
+        let mut scene = vec![
+            even_light(),
+            surface("material/shape", 1.0, 0.9, 0.0),
+            surface(VOLUME_MATERIAL, 1.0, 0.9, 0.0),
+        ];
+        scene.extend(shape);
+        let mut view = camera(eye, 0.0, pitch);
+        if let RendererCameraProjection::Perspective { far, .. } = &mut view.projection {
+            *far = 10_000.0;
+        }
+        let Some(mut harness) = tracing(&gpu) else {
+            return;
+        };
+        harness.apply(scene);
+        let light = reference_of(&mut harness, &view, request(ReferenceLobes::Diffuse, 1));
+        let pages = harness.renderer.gpu_readout().terrain_pages.pages;
+        assert_eq!(pages > 0, name.contains("ground"), "{name}: {pages} pages");
+        let (mean, _, farthest) = covered_mean(&light);
+        println!(
+            "{name}: {:.1e} of the light lost, {farthest:.1e} at most",
+            1.0 - mean
+        );
+        lost.push((name, 1.0 - mean));
+    }
+    // A sample in ten thousand at a silhouette, whatever a ray starts off by.
+    assert!(lost.iter().all(|(_, lost)| *lost < 2e-4), "{lost:?}");
 }
 
 /// The clouds of a sky that lit the scene go, and the reference that comes
