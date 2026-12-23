@@ -91,8 +91,26 @@ fn dev_arguments(project: &Path, given: &[String]) -> Vec<OsString> {
     arguments
 }
 
-/// The demo's project as it stood at the pair's commit, when its directory
-/// has a commit the pair lacks and nothing uncommitted; else `None`, for the
+/// The demo's directory and those of the demos beside it that its project
+/// takes sources or content from (`../csharp-voyage/Coaster.cs`).
+fn directories(checkout: &Path, project: &Path) -> Result<Vec<String>, String> {
+    let text = fs::read_to_string(checkout.join(project))
+        .map_err(|error| format!("RUSTY_DEMO: `{}`: {error}", project.display()))?;
+    let own = project.parent().and_then(Path::to_str).unwrap_or_default();
+    let beside = own.rsplit_once('/').map_or("", |(beside, _)| beside);
+    let mut all = vec![own.to_owned()];
+    for named in text.split("../").skip(1) {
+        let name = named.split(['/', '"', ';', '*']).next().unwrap_or_default();
+        let directory = format!("{beside}/{name}");
+        if !name.is_empty() && !all.contains(&directory) {
+            all.push(directory);
+        }
+    }
+    Ok(all)
+}
+
+/// The demo's project as it stood at the pair's commit, when its directories
+/// have a commit the pair lacks and nothing uncommitted; else `None`, for the
 /// checkout's own. A pair commit this checkout has not fetched is newer.
 fn source_at_pair(
     checkout: &Path,
@@ -111,18 +129,18 @@ fn source_at_pair(
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
     let commit = version.rsplit('.').next().unwrap_or_default();
-    let directory = project.parent().and_then(Path::to_str).unwrap_or_default();
+    let directories = directories(checkout, project)?;
+    let on = |arguments: &[&str]| {
+        git(&[
+            arguments,
+            &directories.iter().map(String::as_str).collect::<Vec<_>>(),
+        ]
+        .concat())
+    };
     let known = git(&["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_some();
-    let edited = git(&["status", "--porcelain", "--", directory]).is_none_or(|it| !it.is_empty());
-    let changed = git(&[
-        "log",
-        "-1",
-        "--format=%h",
-        &format!("{commit}..HEAD"),
-        "--",
-        directory,
-    ])
-    .filter(|change| !change.is_empty());
+    let edited = on(&["status", "--porcelain", "--"]).is_none_or(|it| !it.is_empty());
+    let changed = on(&["log", "-1", "--format=%h", &format!("{commit}..HEAD"), "--"])
+        .filter(|change| !change.is_empty());
     let (true, false, Some(change)) = (known, edited, changed) else {
         return Ok(None);
     };
@@ -130,18 +148,20 @@ fn source_at_pair(
     let place = checkout.join(&at);
     fs::create_dir_all(&place)
         .map_err(|error| format!("RUSTY_DEMO: `{}`: {error}", place.display()))?;
-    // Its own index leaves the checkout's alone.
+    // All the fixtures, as the demo may have used others then. Its own index
+    // leaves the checkout's alone.
     let output = Command::new("git")
         .current_dir(checkout)
         .env("GIT_INDEX_FILE", place.join("index"))
         .arg("--work-tree")
         .arg(&place)
-        .args(["checkout", "--force", commit, "--", directory])
+        .args(["checkout", "--force", commit, "--", "fixtures"])
         .output()
         .map_err(|error| format!("RUSTY_DEMO: git: {error}"))?;
     if !output.status.success() || !place.join(project).is_file() {
         return Err(format!(
-            "RUSTY_DEMO: `{directory}` is newer than pair {version}: wait for the next pair, or try the checkout's with --here"
+            "RUSTY_DEMO: `{}` is newer than pair {version}: wait for the next pair, or try the checkout's with --here",
+            directories[0]
         ));
     }
     eprintln!(
@@ -235,6 +255,19 @@ mod tests {
             assert!(project.is_file(), "{}", project.display());
             assert!(!demos[..index].iter().any(|other| other.name == demo.name));
         }
+    }
+
+    #[test]
+    fn a_demo_counts_the_directories_its_project_takes_from() {
+        let of = |project: &str| directories(&checkout_root(), Path::new(project)).unwrap();
+        assert_eq!(
+            of("fixtures/csharp-townsfolk/CsharpTownsfolk.csproj"),
+            ["fixtures/csharp-townsfolk", "fixtures/csharp-city"]
+        );
+        assert_eq!(
+            of("fixtures/csharp-ocean/CsharpOcean.csproj"),
+            ["fixtures/csharp-ocean"]
+        );
     }
 
     #[test]
