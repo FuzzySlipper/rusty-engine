@@ -101,6 +101,12 @@
 //! are added. The scale's own gradient is left out of slopes and compression
 //! by both observers.
 //!
+//! # Gameplay's evaluator
+//!
+//! [`waves::SeaWaves`] turns the shared waves into keyframes by inverse FFT,
+//! and [`surface::Moment`] reads the sea at any time between them: the height,
+//! normal and velocity over a world place, and rays.
+//!
 //! # Testing an observer
 //!
 //! [`direct`] adds the waves one by one in f64: the answer both observers are
@@ -111,16 +117,21 @@
 
 pub mod coast;
 pub mod direct;
+mod fft;
 pub mod reference;
 pub mod spectrum;
 pub mod state;
+pub mod surface;
 pub mod table;
+pub mod waves;
 
 pub use coast::Coast;
 pub use direct::Motion;
 pub use spectrum::{SeaConditions, Spectrum};
 pub use state::SeaState;
+pub use surface::{Hit, Moment, Sample};
 pub use table::{BandTable, SeaTable};
+pub use waves::{Keyframe, SeaWaves};
 
 use std::f64::consts::TAU;
 

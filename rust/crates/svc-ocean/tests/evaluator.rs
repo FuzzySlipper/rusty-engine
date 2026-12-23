@@ -1,0 +1,253 @@
+//! The CPU evaluator against the direct sum of the waves.
+
+use std::sync::Arc;
+
+use svc_ocean::{
+    direct,
+    reference::{self, PLACES, SHARED_SEA, TIMES},
+    surface::{first_keyframe, TOLERANCE},
+    waves::Workspace,
+    Coast, Moment, Motion, Sea, SeaConditions, SeaState, SeaTable, SeaWaves, BANDS, SHARED_REACH,
+};
+
+fn moment(waves: &SeaWaves, coast: Option<Arc<Coast>>, t: f64) -> Moment {
+    let mut work = Workspace::default();
+    let first = first_keyframe(t);
+    let frames = std::array::from_fn(|i| Arc::new(waves.keyframe(first + i as i64, &mut work)));
+    Moment::new(waves.state(), coast, t, frames)
+}
+
+/// Root mean square and largest error of displacement, velocity and normal.
+#[derive(Default)]
+struct Errors {
+    sum: [f64; 3],
+    most: [f64; 3],
+    count: f64,
+}
+
+impl Errors {
+    fn add(&mut self, a: &Motion, b: &Motion) {
+        let apart =
+            |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+        let errors = [
+            apart(a.displacement, b.displacement),
+            apart(a.velocity, b.velocity),
+            apart(a.normal(), b.normal()),
+        ];
+        for (i, error) in errors.into_iter().enumerate() {
+            self.sum[i] += error * error;
+            self.most[i] = self.most[i].max(error);
+        }
+        self.count += 1.0;
+    }
+
+    fn rms(&self) -> [f64; 3] {
+        self.sum.map(|sum| (sum / self.count).sqrt())
+    }
+}
+
+#[test]
+fn it_agrees_with_the_sum_of_the_shared_waves() {
+    let state = SeaState::new(SHARED_SEA, reference::shared_conditions());
+    let table = SeaTable::new(SHARED_SEA, &reference::shared_conditions(), 128);
+    let waves = SeaWaves::new(&state);
+    let mut errors = Errors::default();
+    for t in TIMES {
+        let moment = moment(&waves, None, t);
+        for (i, place) in PLACES.into_iter().enumerate() {
+            for step in 0..4 {
+                let q = [
+                    place[0] + f64::from(step) * 1.37,
+                    place[1] - f64::from(step) * 0.71 * i as f64,
+                ];
+                let sum = direct::motion(&table, 0..BANDS, 60.0, 1.0, SHARED_REACH, q, t);
+                errors.add(&moment.motion(q), &sum);
+            }
+        }
+    }
+    let ([place, speed, normal], most) = (errors.rms(), errors.most);
+    println!("rms {place:.5} m, {speed:.5} m/s, {normal:.5}; most {most:?}");
+    // A 5.7 m sea: under 1 % of the surface's own 1.4 m.
+    assert!(place < 0.014 && speed < 0.012 && normal < 0.005);
+}
+
+#[test]
+fn it_agrees_with_the_single_crest() {
+    let state = SeaState::new(reference::CREST_SEA, SeaConditions::default());
+    let waves = SeaWaves::from_tables(&state, None, &reference::crest(128));
+    for t in TIMES.into_iter().chain([reference::CREST_TIME]) {
+        let moment = moment(&waves, None, t);
+        for q in PLACES.into_iter().chain([reference::CREST_PLACE]) {
+            let (read, exact) = (moment.motion(q), reference::crest_motion(q, t));
+            for i in 0..3 {
+                assert!((read.displacement[i] - exact.displacement[i]).abs() < 2e-3);
+                assert!((read.velocity[i] - exact.velocity[i]).abs() < 2e-3);
+                assert!((read.normal()[i] - exact.normal()[i]).abs() < 1e-3);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sample_is_the_water_over_the_place_asked_for() {
+    let state = SeaState::new(SHARED_SEA, reference::shared_conditions());
+    let waves = SeaWaves::new(&state);
+    let (mut worst, mut folded) = (0.0f64, 0);
+    for t in [3.0, 91.7] {
+        let moment = moment(&waves, None, t);
+        for i in 0..4_000 {
+            let place = [f64::from(i % 80) * 1.9, f64::from(i / 80) * 2.3];
+            let sample = moment.sample([place[0], 0.0, place[1]]);
+            let motion = moment.motion(sample.rest);
+            assert!((sample.surface - motion.displacement[1]).abs() < 1e-12);
+            let off = (sample.rest[0] + motion.displacement[0] - place[0])
+                .hypot(sample.rest[1] + motion.displacement[2] - place[1]);
+            assert!((off - sample.residual).abs() < 1e-9);
+            if sample.residual > TOLERANCE {
+                folded += 1;
+            }
+            worst = worst.max(sample.residual);
+        }
+    }
+    println!("worst residual {worst:.5} m, {folded} of 8000 past the tolerance");
+    assert!(folded < 40 && worst < 0.2);
+}
+
+#[test]
+fn deep_water_moves_less_than_the_surface() {
+    let waves = SeaWaves::new(&SeaState::new(SHARED_SEA, reference::shared_conditions()));
+    let moment = moment(&waves, None, 12.0);
+    let speed = |y: f64| {
+        let square: f64 = (0..100)
+            .flat_map(|i| {
+                moment
+                    .sample([f64::from(i % 10) * 31.0, y, f64::from(i / 10) * 27.0])
+                    .velocity
+            })
+            .map(|v| v * v)
+            .sum();
+        (square / 100.0).sqrt()
+    };
+    let (surface, five, thirty) = (speed(20.0), speed(-5.0), speed(-30.0));
+    assert!(surface > five && five > 2.0 * thirty && thirty > 0.0);
+}
+
+#[test]
+fn a_ray_meets_the_surface_the_samples_report() {
+    let waves = SeaWaves::new(&SeaState::new(SHARED_SEA, reference::shared_conditions()));
+    let moment = moment(&waves, None, 40.0);
+    let unit = |v: [f64; 3]| {
+        let length = v.iter().map(|v| v * v).sum::<f64>().sqrt();
+        v.map(|v| v / length)
+    };
+    for i in 0..60 {
+        let angle = f64::from(i) * 0.4;
+        let down = -0.05 - f64::from(i % 7) * 0.2;
+        let direction = unit([angle.cos(), down, angle.sin()]);
+        let hit = moment.ray([3.0, 14.0, -2.0], direction, 2_000.0).unwrap();
+        assert!(!hit.from_below);
+        let surface = moment.sample(hit.point).surface;
+        assert!((surface - hit.point[1]).abs() < 5e-3, "{hit:?}");
+        // Nothing before it.
+        for part in 1..50 {
+            let s = hit.distance * f64::from(part) / 51.0;
+            let y = 14.0 + direction[1] * s;
+            let over = moment
+                .sample([3.0 + direction[0] * s, y, -2.0 + direction[2] * s])
+                .surface;
+            assert!(y > over - 0.02, "ray {i} missed a crest at {s}");
+        }
+    }
+    let up = moment
+        .ray([0.0, -20.0, 0.0], [0.0, 1.0, 0.0], 100.0)
+        .unwrap();
+    assert!(up.from_below);
+    assert!(moment
+        .ray([0.0, 20.0, 0.0], [0.0, 1.0, 0.0], 100.0)
+        .is_none());
+    assert!(moment
+        .ray([0.0, 40.0, 0.0], [0.0, -1.0, 0.0], 5.0)
+        .is_none());
+}
+
+#[test]
+fn a_change_of_conditions_is_read_smoothly() {
+    let mut state = SeaState::new(
+        Sea {
+            seed: 4,
+            depth: 90.0,
+        },
+        SeaConditions::open_swell(),
+    );
+    let before = SeaWaves::new(&state);
+    state.change(
+        SeaConditions {
+            level: 0.5,
+            ..SeaConditions::rough_sea()
+        },
+        20.0,
+        30.0,
+    );
+    let after = SeaWaves::new(&state);
+    let point = [30.0, 0.0, 12.0];
+    let a = moment(&before, None, 20.0).sample(point);
+    let b = moment(&after, None, 20.0).sample(point);
+    assert!((a.surface - b.surface).abs() < 2e-3, "{a:?} {b:?}");
+    // Along the change the surface moves at the speed it says it does.
+    let step = 1.0 / 60.0;
+    for i in 0..100 {
+        let t = 30.0 + f64::from(i) * 0.31;
+        let (a, b) = (moment(&after, None, t), moment(&after, None, t + step));
+        let q = [30.0, 12.0];
+        let rise = (b.motion(q).displacement[1] - a.motion(q).displacement[1]) / step;
+        let said = 0.5 * (a.motion(q).velocity[1] + b.motion(q).velocity[1]);
+        assert!((rise - said).abs() < 5e-3, "{rise} {said}");
+    }
+}
+
+#[test]
+fn a_bay_is_calm_and_its_beach_is_dry() {
+    let waves = SeaWaves::new(&SeaState::new(
+        Sea {
+            seed: 4,
+            depth: 40.0,
+        },
+        SeaConditions::rough_sea(),
+    ));
+    let coast = Arc::new(Coast {
+        origin: [0.0, 0.0],
+        spacing: 20.0,
+        width: 21,
+        length: 21,
+        bed: (0..441).map(|i| -40.0 + 2.2 * (i % 21) as f32).collect(),
+        shelter: vec![0.9; 441],
+    });
+    let open = moment(&waves, None, 33.0);
+    let bay = moment(&waves, Some(coast), 33.0);
+    let spread = |moment: &Moment, x: f64| {
+        (0..200)
+            .map(|i| {
+                moment
+                    .sample([x, 0.0, 20.0 + f64::from(i) * 1.8])
+                    .surface
+                    .powi(2)
+            })
+            .sum::<f64>()
+            .sqrt()
+    };
+    assert!(spread(&bay, 200.0) < 0.3 * spread(&open, 200.0));
+    let beach = bay.sample([399.0, 0.0, 200.0]);
+    assert!(beach.depth < 0.0 && beach.bed.unwrap() > 3.0);
+    let shallows = bay.sample([300.0, 0.0, 200.0]);
+    assert!((shallows.depth - (shallows.surface - shallows.bed.unwrap())).abs() < 1e-9);
+    // Off the map the sea is open again.
+    let away = [-500.0, 0.0, 0.0];
+    assert_eq!(bay.sample(away), open.sample(away));
+    // A ray down onto the beach meets no water.
+    assert!(bay
+        .ray([399.0, 30.0, 200.0], [0.0, -1.0, 0.0], 100.0)
+        .is_none());
+    assert!(bay
+        .ray([300.0, 30.0, 200.0], [0.0, -1.0, 0.0], 100.0)
+        .is_some());
+}

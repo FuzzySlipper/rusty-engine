@@ -162,6 +162,10 @@ opt-level = 3
 [profile.dev.package.aho-corasick]
 opt-level = 3
 
+# A sea is evaluated by inverse FFT, ten times slower without optimization.
+[profile.dev.package.svc-ocean]
+opt-level = 3
+
 [patch.crates-io]
 fidget-mesh = { path = "rust/vendor/fidget-mesh" }
 nethost-sys = { path = "rust/vendor/nethost-sys" }
