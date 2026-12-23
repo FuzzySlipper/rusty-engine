@@ -5,7 +5,9 @@
 //! cargo run --release -p render-wgpu --example voxel_corridor -- --out DIR
 //!     [--size 1920x1080] [--ticks 0,600] [--cameras wide,crater,...]
 //!     [--frames FROM..TO [--every N] [--camera NAME|walk]]
-//!     [--crowd 4,32,128,384,768] [--replay FILE] [--draw chunks|volumes]
+//!     [--crowd 4,32,128,384,768] [--stress 0,500] [--replay FILE]
+//!     [--draw chunks|volumes|meshes]
+//!     [--time STILL] [--region CELLS] [--shadows raster|traced]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -14,23 +16,41 @@
 //!   `frame-<n>.png`. `walk` walks the doorway from FROM on.
 //! - `--crowd`: draws the crowd of `stress` at those counts and each coverage
 //!   instead, as `crowd-<count>-<coverage>.png`.
+//! - `--stress`: draws the room under sustained fire and the perforated block
+//!   after each of those many batches instead, as `<sustained|perforation>-<n>.png`.
+//! - `--draw`: how the bodies are drawn: as scenes of chunks (the default), as
+//!   volumes walked cell by cell, or as meshes of their blocks of cells.
+//! - `--region`: the edge of those blocks.
+//! - `--shadows`: the sun's shadows from its cascades or traced as rays.
+//! - `--time`: draws no pictures but prints a line of JSON for each phase: the
+//!   named camera (`--camera`) on STILL frames of the undamaged corridor, then
+//!   every tick of the run as one frame, then STILL frames of the wreckage,
+//!   then sustained fire on a room and the perforated block, a batch a frame; or,
+//!   with `--crowd`, each count still and then moving for STILL frames.
 //! - `--replay`: plays a run recorded as JSON instead of the fixture's own.
-//! - `--draw`: how the bodies are drawn: as meshes of their chunks (the
-//!   default), or as volumes walked cell by cell.
 
 #[path = "../tests/support/mod.rs"]
 mod support;
 #[path = "../tests/support/voxel_bodies.rs"]
 mod voxel_bodies;
 
-use render_wgpu::{encode_png, OffscreenTarget, RendererOptions};
+use std::time::Instant;
+
+use render_model::RendererSettingsDescriptor;
+use render_projection::VOXEL_BODY_REGION_EDGE;
+use render_wgpu::{encode_png, Gpu, OffscreenTarget, RendererOptions};
 use support::Harness;
-use voxel_bodies::{camera_of, dress, play, settings, BodyDrawing, ChunkMeshes, Volumes};
+use voxel_bodies::{
+    camera_of, dress, play, settings, BodyDrawing, ChunkMeshes, RegionMeshes, Volumes,
+};
 use voxel_bodies_fixture::{
-    replay::{hero_replay, Stage},
+    replay::{hero_replay, Event, Stage},
     staging::{walk, Camera, Light, CAMERAS, LIGHTS},
-    stress::{crowd, COVERAGES, CROWD_LIGHTS, CROWD_VIEW},
-    STEPS_PER_SECOND,
+    stress::{
+        block, crowd, crowd_moves, perforation, struck, sustained, sustained_room, BLOCK,
+        COVERAGES, CROWD_LIGHTS, CROWD_VIEW, SUSTAINED_ROOM,
+    },
+    Pose, STEPS_PER_SECOND, VOXEL_SIZE,
 };
 
 struct Arguments {
@@ -42,8 +62,12 @@ struct Arguments {
     every: u32,
     camera: String,
     crowd: Vec<u32>,
+    stress: Vec<u32>,
     replay: Option<std::path::PathBuf>,
     draw: String,
+    time: Option<u32>,
+    region: u32,
+    traced: bool,
 }
 
 fn arguments() -> Arguments {
@@ -56,8 +80,12 @@ fn arguments() -> Arguments {
         every: 1,
         camera: "wide".to_owned(),
         crowd: Vec::new(),
+        stress: Vec::new(),
         replay: None,
         draw: "chunks".to_owned(),
+        time: None,
+        region: VOXEL_BODY_REGION_EDGE,
+        traced: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -81,12 +109,19 @@ fn arguments() -> Arguments {
             "--camera" => parsed.camera = value,
             "--replay" => parsed.replay = Some(value.into()),
             "--draw" => parsed.draw = value,
+            "--time" => parsed.time = Some(number(&value)),
+            "--region" => parsed.region = number(&value),
+            "--shadows" => parsed.traced = value == "traced",
+            "--stress" => parsed.stress = value.split(',').map(number).collect(),
             "--crowd" => parsed.crowd = value.split(',').map(number).collect(),
             _ => panic!("unknown flag {flag}"),
         }
     }
     parsed.ticks.sort_unstable();
-    assert!(!parsed.out.as_os_str().is_empty(), "--out is required");
+    assert!(
+        parsed.time.is_some() || !parsed.out.as_os_str().is_empty(),
+        "--out is required"
+    );
     parsed
 }
 
@@ -95,25 +130,34 @@ fn named(name: &str) -> Camera {
     camera.unwrap_or_else(|| panic!("no camera {name}"))
 }
 
-fn drawing(a: &Arguments) -> Box<dyn BodyDrawing> {
-    match a.draw.as_str() {
-        "chunks" => Box::new(ChunkMeshes::default()),
-        "volumes" => Box::new(Volumes::default()),
-        other => panic!("no way to draw {other}"),
-    }
-}
-
-/// A renderer dressed for the scene under `lights`.
-fn harness(a: &Arguments, lights: &[Light], props: bool) -> Harness {
-    let mut harness = Harness::new(RendererOptions {
-        default_world_lights: false,
-        settings: settings(),
-        ..RendererOptions::default()
-    });
+/// A renderer dressed for the scene under `lights`, and the drawing asked for.
+fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn BodyDrawing>) {
+    let gpu = if a.traced {
+        Gpu::headless_with_ray_queries().expect("a device that traces rays")
+    } else {
+        support::gpu()
+    };
+    let mut harness = Harness::on(
+        gpu,
+        RendererOptions {
+            default_world_lights: false,
+            settings: RendererSettingsDescriptor {
+                ray_traced_shadows: a.traced,
+                ..settings()
+            },
+            ..RendererOptions::default()
+        },
+    );
     harness.target = OffscreenTarget::new(&harness.gpu, a.size.0, a.size.1, 1);
     let ops = dress(&mut harness.resources, lights, props);
+    let drawing: Box<dyn BodyDrawing> = match a.draw.as_str() {
+        "chunks" => Box::new(ChunkMeshes::default()),
+        "volumes" => Box::new(Volumes::default()),
+        "meshes" => Box::new(RegionMeshes::new(a.region, &ops)),
+        other => panic!("no way to draw {other}"),
+    };
     harness.apply(ops);
-    harness
+    (harness, drawing)
 }
 
 fn save(a: &Arguments, harness: &mut Harness, camera: &Camera, name: String) {
@@ -123,35 +167,228 @@ fn save(a: &Arguments, harness: &mut Harness, camera: &Camera, name: String) {
     println!("{name}: {} draws, {} lights", stats.draws, stats.lights);
 }
 
+/// Seconds of frames drawn untimed before a phase, so the GPU reaches its
+/// clocks.
+const WARM_SECONDS: f64 = 2.0;
+
+/// Draws `frames`, each after the events `change` gives it, and prints what
+/// they cost: `frame_ms` is the loop's time a frame with the GPU kept busy,
+/// `apply` and `draw` the CPU's share, and the passes are the medians of the
+/// last 120 frames each ran in.
+fn time(
+    phase: &str,
+    harness: &mut Harness,
+    drawing: &mut dyn BodyDrawing,
+    stage: &mut Stage,
+    camera: &Camera,
+    frames: u32,
+    change: impl Fn(u32) -> Vec<Event>,
+) {
+    let view = camera_of(camera);
+    let warm = Instant::now();
+    while warm.elapsed().as_secs_f64() < WARM_SECONDS {
+        for _ in 0..30 {
+            harness.renderer.render_offscreen(&view, &harness.target);
+        }
+        // Reading back waits for the GPU, so no queue builds up.
+        let _ = harness.target.read_rgba(&harness.gpu);
+    }
+    let ray_scene = |harness: &Harness| harness.renderer.gpu_readout().ray_scene;
+    let built_before = ray_scene(harness).map_or(0, |rays| rays.blas_builds);
+    let (mut apply, mut draw) = (Vec::new(), Vec::new());
+    let mut draws = 0;
+    let started = Instant::now();
+    for frame in 0..frames {
+        let events = change(frame);
+        let begun = Instant::now();
+        play(harness, drawing, stage, &events);
+        apply.push(begun.elapsed().as_secs_f64() * 1e3);
+        let begun = Instant::now();
+        draws = harness
+            .renderer
+            .render_offscreen(&view, &harness.target)
+            .draws;
+        draw.push(begun.elapsed().as_secs_f64() * 1e3);
+    }
+    let _ = harness.target.read_rgba(&harness.gpu);
+    let frame_ms = started.elapsed().as_secs_f64() * 1e3 / f64::from(frames);
+    let slowest =
+        |values: &[f64]| (0..values.len()).max_by(|a, b| values[*a].total_cmp(&values[*b]));
+    let slowest = [&apply, &draw].map(|values| slowest(values));
+    let spread = |values: &mut Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        let at = |part: f64| values[((values.len() - 1) as f64 * part) as usize];
+        serde_json::json!({ "p50": at(0.5), "p95": at(0.95), "worst": at(1.0) })
+    };
+    let readout = harness.renderer.gpu_readout();
+    let passes: serde_json::Map<_, _> = readout
+        .passes
+        .iter()
+        .filter(|timing| timing.timed_frames > 0)
+        .map(|timing| {
+            let name = match timing.within {
+                Some(within) => format!("{within}/{}", timing.pass),
+                None => timing.pass.to_owned(),
+            };
+            (name, timing.median_gpu_ms.into())
+        })
+        .collect();
+    let rays = readout.ray_scene.map(|rays| {
+        serde_json::json!({
+            "blases": rays.blases, "triangles": rays.triangles, "bytes": rays.blas_bytes,
+            "built": rays.blas_builds - built_before, "waiting": rays.waiting,
+        })
+    });
+    let line = serde_json::json!({
+        "phase": phase, "frames": frames, "frame_ms": frame_ms, "draws": draws,
+        "apply": spread(&mut apply), "draw": spread(&mut draw),
+        "slowest_frames": slowest, "passes": passes, "rays": rays,
+    });
+    println!("{line}");
+}
+
+/// The edits that never stop: the room seen from inside it, about the crowd's
+/// lamp, and the block turned to show two sides behind that lamp.
+fn stresses() -> [(&'static str, Vec<Vec<Event>>, Camera); 2] {
+    let half = |cells: [u32; 3]| cells.map(|edge| f64::from(edge) * VOXEL_SIZE / 2.0);
+    let turned =
+        |cells, centre, radians| Pose::about_centre(centre, half(cells), [0.0, 1.0, 0.0], radians);
+    let room = turned(SUSTAINED_ROOM, [0.0, 0.5, -9.0], 0.0);
+    let inside = Camera {
+        name: "inside",
+        eye: [2.4, 1.2, -11.8],
+        target: [-4.0, 0.2, -8.0],
+        fov_y_degrees: 75.0,
+    };
+    let holes = perforation().into_iter().map(|hit| vec![hit]);
+    let turned_block = turned(BLOCK, [0.0, -0.5, -16.0], 0.6);
+    [
+        (
+            "sustained",
+            struck(sustained_room(), room, sustained()),
+            inside,
+        ),
+        (
+            "perforation",
+            struck(block(), turned_block, holes),
+            CROWD_VIEW,
+        ),
+    ]
+}
+
 fn main() {
     let a = arguments();
+    if let Some(still) = a.time {
+        if a.crowd.is_empty() {
+            let (mut harness, mut drawing) = harness(&a, &LIGHTS, true);
+            let (camera, replay) = (named(&a.camera), hero_replay());
+            let mut stage = Stage::default();
+            play(&mut harness, drawing.as_mut(), &mut stage, &replay.ticks[0]);
+            let mut time = |phase, frames, change: &dyn Fn(u32) -> Vec<Event>| {
+                let drawing = drawing.as_mut();
+                time(
+                    phase,
+                    &mut harness,
+                    drawing,
+                    &mut stage,
+                    &camera,
+                    frames,
+                    change,
+                );
+            };
+            time("intact", still, &|_| Vec::new());
+            time("firefight", replay.ticks.len() as u32 - 1, &|frame| {
+                replay.ticks[frame as usize + 1].clone()
+            });
+            time("wreckage", still, &|_| Vec::new());
+            for (phase, ticks, camera) in stresses() {
+                let (mut harness, mut drawing) = self::harness(&a, &CROWD_LIGHTS, false);
+                let mut stage = Stage::default();
+                play(&mut harness, drawing.as_mut(), &mut stage, &ticks[0]);
+                let frames = ticks.len() as u32 - 1;
+                let drawing = drawing.as_mut();
+                self::time(
+                    phase,
+                    &mut harness,
+                    drawing,
+                    &mut stage,
+                    &camera,
+                    frames,
+                    |tick| ticks[tick as usize + 1].clone(),
+                );
+            }
+        }
+        for &count in &a.crowd {
+            for coverage in COVERAGES {
+                let (mut harness, mut drawing) = harness(&a, &CROWD_LIGHTS, false);
+                let mut stage = Stage::default();
+                play(
+                    &mut harness,
+                    drawing.as_mut(),
+                    &mut stage,
+                    &crowd(count, coverage),
+                );
+                for (phase, moving) in [("still", false), ("moving", true)] {
+                    let name = format!("{count} {} {phase}", coverage.name);
+                    let change = |tick: u32| match moving {
+                        true => crowd_moves(count, tick + 1, coverage),
+                        false => Vec::new(),
+                    };
+                    let drawing = drawing.as_mut();
+                    time(
+                        &name,
+                        &mut harness,
+                        drawing,
+                        &mut stage,
+                        &CROWD_VIEW,
+                        still,
+                        change,
+                    );
+                }
+            }
+        }
+        return;
+    }
     std::fs::create_dir_all(&a.out).expect("create the output directory");
     if !a.crowd.is_empty() {
         for coverage in COVERAGES {
             for &count in &a.crowd {
-                let mut harness = harness(&a, &CROWD_LIGHTS, false);
-                let (mut drawing, mut stage) = (drawing(&a), Stage::default());
+                let (mut harness, mut drawing) = harness(&a, &CROWD_LIGHTS, false);
+                let mut stage = Stage::default();
                 let events = crowd(count, coverage);
-                play(&mut harness, &mut *drawing, &mut stage, &events);
+                play(&mut harness, drawing.as_mut(), &mut stage, &events);
                 let name = format!("crowd-{count}-{}.png", coverage.name);
                 save(&a, &mut harness, &CROWD_VIEW, name);
             }
         }
         return;
     }
-    let mut harness = harness(&a, &LIGHTS, true);
+    if !a.stress.is_empty() {
+        for (name, ticks, camera) in stresses() {
+            for &batches in &a.stress {
+                let (mut harness, mut drawing) = harness(&a, &CROWD_LIGHTS, false);
+                let mut stage = Stage::default();
+                for events in ticks.iter().take(batches as usize + 1) {
+                    play(&mut harness, drawing.as_mut(), &mut stage, events);
+                }
+                let name = format!("{name}-{batches}.png");
+                save(&a, &mut harness, &camera, name);
+            }
+        }
+        return;
+    }
+    let (mut harness, mut drawing) = harness(&a, &LIGHTS, true);
 
     let replay = a.replay.as_ref().map_or_else(hero_replay, |path| {
         let recorded = std::fs::read(path).expect("read the replay");
         serde_json::from_slice(&recorded).expect("a replay")
     });
-    let mut drawing = drawing(&a);
     let mut stage = Stage::default();
     let mut done = 0;
     let mut advance = |harness: &mut Harness, to: u32| {
         while done < to && (done as usize) < replay.ticks.len() {
             let events = &replay.ticks[done as usize];
-            play(harness, &mut *drawing, &mut stage, events);
+            play(harness, drawing.as_mut(), &mut stage, events);
             done += 1;
         }
     };

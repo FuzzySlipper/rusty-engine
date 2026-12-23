@@ -27,6 +27,11 @@ use crate::{voxel_volume::transform, RenderHandleNamespace, StableHandleRegistry
 /// empty one, so a block draws nothing until its own mesh replaces it.
 const EMPTY_ASSET: &str = "mesh/voxel-body-region";
 
+/// The edge of a body's mesh blocks, in cells. A shorter one meshes and sends
+/// less for an edit and draws more meshes: 16 costs a firefight's frame what 32
+/// does, and a constantly perforated block about half.
+pub const VOXEL_BODY_REGION_EDGE: u32 = 16;
+
 /// What one [`VoxelBodyMeshes::draw`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VoxelBodyMeshReadout {

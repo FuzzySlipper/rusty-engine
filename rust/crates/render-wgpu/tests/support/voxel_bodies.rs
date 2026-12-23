@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
+use core_voxel::VoxelValue;
 use engine_spatial::{
     MaterialVoxel, SurfaceMeshOptions, VoxelCollisionScene, VoxelEdit, VoxelEditService,
 };
@@ -12,7 +14,11 @@ use render_host_contracts::{
     RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
 };
 use render_model::*;
-use render_projection::{voxel_material_id, VoxelProjectionInstance, VoxelRenderProjector};
+use render_projection::{
+    voxel_material_id, VoxelBodyLook, VoxelBodyMeshReadout, VoxelBodyMeshes,
+    VoxelProjectionInstance, VoxelRenderProjector,
+};
+use svc_volume::{VoxelBodies, VoxelBody, VoxelBodyId, VoxelBodyPlan, VoxelBodyPose};
 use voxel_bodies_fixture::{
     material::{palette, Material as Entry},
     paint::{sky, PATTERNS},
@@ -288,6 +294,122 @@ impl BodyDrawing for Volumes {
 
     fn publish(&mut self) -> Vec<RenderDiff> {
         std::mem::take(&mut self.ops)
+    }
+}
+
+/// Bodies as cube meshes on a moving root, an edit sending the blocks it
+/// touches.
+pub struct RegionMeshes {
+    bodies: VoxelBodies,
+    ids: BTreeMap<u32, VoxelBodyId>,
+    meshes: VoxelBodyMeshes,
+    look: VoxelBodyLook,
+    ops: Vec<RenderDiff>,
+    materials: BTreeMap<String, RenderMaterialDescriptor>,
+    /// What the last `publish` did.
+    pub readout: VoxelBodyMeshReadout,
+}
+
+impl RegionMeshes {
+    /// `dressed` are the operations of [`dress`], whose palette the bodies draw
+    /// with.
+    pub fn new(region_edge: u32, dressed: &[RenderDiff]) -> Self {
+        let materials = dressed.iter().filter_map(|op| match op {
+            RenderDiff::DefineMaterial { material } => {
+                Some((material.id.clone(), material.clone()))
+            }
+            _ => None,
+        });
+        let options = SurfaceMeshOptions {
+            vertex_occlusion: CORNER_OCCLUSION,
+            ..SurfaceMeshOptions::default()
+        };
+        Self {
+            bodies: VoxelBodies::default(),
+            ids: BTreeMap::new(),
+            meshes: VoxelBodyMeshes::new(region_edge, options),
+            ops: Vec::new(),
+            look: VoxelBodyLook {
+                materials: palette()
+                    .map(|(id, _)| (u16::from(id), voxel_material_id(u16::from(id))))
+                    .collect(),
+                ..VoxelBodyLook::default()
+            },
+            materials: materials.collect(),
+            readout: VoxelBodyMeshReadout::default(),
+        }
+    }
+}
+
+impl BodyDrawing for RegionMeshes {
+    fn create(&mut self, body: u32, grid: &Grid, pose: &Pose) {
+        let [x, y, z] = grid.dims;
+        let dims = ChunkDims::new(x, y, z).expect("a body has cells");
+        let values: Vec<_> = grid
+            .cells
+            .iter()
+            .map(|&material| match material {
+                0 => VoxelValue::EMPTY,
+                _ => VoxelValue::solid_raw(u16::from(material)),
+            })
+            .collect();
+        let made = VoxelBody::new(dims, VOXEL_SIZE, &values).expect("a value for every cell");
+        let id = self.bodies.insert(made.with_pose(body_pose(pose)));
+        self.ids.insert(body, id);
+        let made = self.bodies.get(id).expect("the body just made");
+        self.ops
+            .extend(self.meshes.show(id, made, self.look.clone(), None));
+    }
+
+    fn edit(&mut self, body: u32, edit: &Edit, grid: &Grid) {
+        let cell = |index: u32| {
+            let [x, y, z] = grid.cell(index as usize);
+            LocalVoxelCoord::new(x, y, z)
+        };
+        let paint = |&(index, material): &(u32, u8)| {
+            (cell(index), VoxelValue::solid_raw(u16::from(material)))
+        };
+        let plan = VoxelBodyPlan {
+            destroyed: edit.removed.iter().map(|&index| cell(index)).collect(),
+            repainted: edit.painted.iter().map(paint).collect(),
+            ..VoxelBodyPlan::default()
+        };
+        if let Some(edit) = self.bodies.commit(self.ids[&body], &plan) {
+            self.ops.extend(self.meshes.edit(&edit, &self.bodies));
+        }
+    }
+
+    fn place(&mut self, body: u32, pose: &Pose) {
+        let (id, pose) = (self.ids[&body], body_pose(pose));
+        if let Some(body) = self.bodies.get_mut(id) {
+            body.set_pose(pose);
+            self.ops.extend(self.meshes.place(id, pose));
+        }
+    }
+
+    fn destroy(&mut self, body: u32) {
+        if let Some(id) = self.ids.remove(&body) {
+            self.bodies.remove(id);
+            self.ops.extend(self.meshes.release(id));
+        }
+    }
+
+    fn publish(&mut self) -> Vec<RenderDiff> {
+        let drawn = self
+            .meshes
+            .draw(&self.bodies, |id| self.materials.get(id))
+            .expect("a body's blocks mesh");
+        self.readout = drawn.1;
+        self.ops.extend(drawn.0);
+        std::mem::take(&mut self.ops)
+    }
+}
+
+fn body_pose(pose: &Pose) -> VoxelBodyPose {
+    let [x, y, z] = pose.translation;
+    VoxelBodyPose {
+        translation: WorldPos::new(x, y, z),
+        rotation: pose.rotation,
     }
 }
 

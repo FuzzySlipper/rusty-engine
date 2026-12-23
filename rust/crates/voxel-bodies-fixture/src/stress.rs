@@ -121,6 +121,36 @@ impl Window {
     }
 }
 
+/// `grid` standing at `pose` and struck batch by batch: tick 0 creates it, and
+/// a tick whose hits change nothing is empty.
+pub fn struck(
+    mut grid: Grid,
+    pose: Pose,
+    batches: impl IntoIterator<Item = Vec<Impact>>,
+) -> Vec<Vec<Event>> {
+    let create = Event::Create {
+        body: 0,
+        name: "struck".to_owned(),
+        grid: grid.clone(),
+        pose,
+        fixed: true,
+        parent: None,
+    };
+    let mut ticks = vec![vec![create]];
+    ticks.extend(batches.into_iter().map(|hits| {
+        let edit = strike(&mut grid, &hits, &[]);
+        if edit.is_empty() {
+            return Vec::new();
+        }
+        vec![Event::Edit {
+            body: 0,
+            edit,
+            rubble: 0,
+        }]
+    }));
+    ticks
+}
+
 /// Perforation: a solid block and five hundred hits, every other one cut into
 /// a face and the rest hollowed out inside.
 pub const BLOCK: [u32; 3] = [64; 3];
