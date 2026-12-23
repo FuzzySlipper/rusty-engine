@@ -45,6 +45,7 @@ mod seams;
 mod soft_body;
 mod soft_body_skin;
 mod static_mesh;
+mod sweep;
 mod tether;
 #[cfg(not(target_family = "wasm"))]
 mod threads;
@@ -110,6 +111,7 @@ use core_voxel::VoxelValue;
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
+use crate::sweep::cast_capsule;
 use parry3d_f64::bounding_volume::Aabb;
 use parry3d_f64::math::{Pose, Real, Vector};
 use parry3d_f64::query::{
@@ -894,13 +896,13 @@ impl CollisionProjection {
                 (None, None) => continue,
             };
             stats.voxel_narrow_phase_queries = stats.voxel_narrow_phase_queries.saturating_add(1);
-            let hit = cast_shapes(
+            let hit = cast_capsule(
                 &moving_pose,
                 velocity,
                 &moving_shape,
                 &obstacle_pose,
-                Vector::ZERO,
                 shape,
+                best.as_ref().map_or(1.0, |best| best.time_of_impact),
                 options,
             )
             .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
@@ -913,13 +915,13 @@ impl CollisionProjection {
             stats.static_mesh_candidates = stats.static_mesh_candidates.saturating_add(1);
             stats.static_mesh_narrow_phase_queries =
                 stats.static_mesh_narrow_phase_queries.saturating_add(1);
-            let hit = cast_shapes(
+            let hit = cast_capsule(
                 &moving_pose,
                 velocity,
                 &moving_shape,
                 &static_pose,
-                Vector::ZERO,
                 shape.as_ref(),
+                best.as_ref().map_or(1.0, |best| best.time_of_impact),
                 options,
             )
             .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
