@@ -421,3 +421,122 @@ fn a_cell_without_a_material_is_drawn() {
     });
     assert_eq!(game.volumes().iter().map(solid).sum::<usize>(), 48);
 }
+
+/// A post on a floor, in a scene the game draws: taken out it is a volume and
+/// nothing of it is left in the scene's meshes, and put back it is the other way
+/// round. Each happens within one call.
+#[test]
+fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
+    const TOP: i64 = 4;
+    let mut game = Game::new();
+    let ((session, drawn, presentation), _) = game.call(|game| {
+        let (spatial, voxel) = (&game.api.spatial, &game.api.voxel);
+        let mut session = NativeSpatialSessionHandle::default();
+        let config = NativeSpatialSessionConfig {
+            collision_voxel_size: 1.0,
+            collision_chunk_size: 8,
+            voxel_surface_mode: NativeVoxelSurfaceMode::GreedyCubes,
+        };
+        let code =
+            unsafe { (spatial.create_session)(spatial.context, config, &mut session, null_mut()) };
+        assert_eq!(code, ABI_OK);
+        let set = |x, y, z| NativeVoxelEdit {
+            state: 0,
+            kind: NativeVoxelEditKind::Set,
+            address: NativeVoxelAddress { x, y, z },
+            material_slot: WOOD,
+        };
+        let floor = (0..16).map(|at| set(at % 4, 0, at / 4));
+        let edits: Vec<_> = floor.chain((1..TOP).map(|y| set(1, y, 1))).collect();
+        let request = NativeVoxelEditTransaction {
+            session,
+            edits: edits.as_ptr(),
+            edits_len: edits.len(),
+        };
+        let mut receipt = NativeVoxelEditReceipt::default();
+        let code =
+            unsafe { (voxel.apply_edits)(voxel.context, &request, &mut receipt, null_mut()) };
+        assert_eq!(code, ABI_OK);
+
+        let material = game.material();
+        let bound = [binding(material)];
+        let scenes = &game.api.voxel_scene_presentation;
+        let mut drawn = NativeVoxelScenePresentationHandle::default();
+        let code = unsafe {
+            let request = NativeProjectVoxelSceneRequest {
+                session,
+                materials: bound.as_ptr(),
+                materials_len: bound.len(),
+            };
+            (scenes.project_scene)(scenes.context, &request, &mut drawn, null_mut())
+        };
+        assert_eq!(code, ABI_OK);
+        (session, drawn, game.presentation(material))
+    });
+    let refresh = |game: &Game| {
+        let scenes = &game.api.voxel_scene_presentation;
+        let mut readout = NativeVoxelScenePresentationReadout::default();
+        let code =
+            unsafe { (scenes.refresh_scene)(scenes.context, drawn, &mut readout, null_mut()) };
+        assert_eq!(code, ABI_OK);
+    };
+    // How high the scene's meshes reach, and how many cells volumes draw.
+    let on_screen = |game: &Game| {
+        let snapshot = game.services.presentation_world().snapshot();
+        let ops = snapshot.frame.ops.iter();
+        let height = ops.filter_map(|op| match op {
+            RenderDiff::ReplaceMeshPayload { payload, .. } => Some(payload.bounds.max[1]),
+            _ => None,
+        });
+        let cells: usize = game.volumes().iter().map(solid).sum();
+        (height.fold(0.0, f32::max), cells)
+    };
+    assert_eq!(on_screen(&game), (TOP as f32, 0));
+
+    let (body, _) = game.call(|game| {
+        let post = NativeVoxelBodySceneRegion {
+            min: NativeVoxelAddress { x: 1, y: 1, z: 1 },
+            max: NativeVoxelAddress { x: 2, y: TOP, z: 2 },
+        };
+        let request = NativeVoxelBodyDetachRequest {
+            session,
+            addresses: null(),
+            addresses_len: 0,
+            regions: &post,
+            regions_len: 1,
+            material_slots: null(),
+            material_slots_len: 0,
+            support_regions: null(),
+            support_regions_len: 0,
+            protected_regions: null(),
+            protected_regions_len: 0,
+        };
+        let bodies = game.bodies();
+        let mut receipt = NativeVoxelBodyDetachReceipt::default();
+        let code = unsafe { (bodies.detach)(bodies.context, &request, &mut receipt, null_mut()) };
+        assert_eq!(code, ABI_OK);
+        game.show(presentation, receipt.body.value, true);
+        refresh(game);
+        receipt.body
+    });
+    assert_eq!(on_screen(&game), (1.0, 3));
+
+    game.call(|game| {
+        let request = NativeVoxelBodySettleRequest {
+            body,
+            session,
+            drop_blocked: false,
+        };
+        let bodies = game.bodies();
+        let mut result = std::mem::MaybeUninit::<NativeVoxelBodySettleResult>::zeroed();
+        // SAFETY: a zeroed result is one of null arrays that settled nothing.
+        let result = unsafe {
+            let code = (bodies.settle)(bodies.context, &request, result.as_mut_ptr(), null_mut());
+            assert_eq!(code, ABI_OK);
+            result.assume_init()
+        };
+        assert!(result.settled);
+        refresh(game);
+    });
+    assert_eq!(on_screen(&game), (TOP as f32, 0));
+}
