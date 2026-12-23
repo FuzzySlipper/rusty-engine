@@ -175,7 +175,7 @@ pub(crate) use self::contact_manifolds_voxels_shape::{
     CanonicalVoxelShape, VoxelsShapeSubDetector,
 };
 pub use self::contact_manifolds_voxels_voxels::{
-    contact_manifolds_voxels_voxels, contact_manifolds_voxels_voxels_shapes,
+    contact_manifolds_voxels_voxels, contact_manifolds_voxels_voxels_shapes, VoxelsMotion,
 };
 pub use self::contact_manifolds_workspace::{
     ContactManifoldsWorkspace, TypedWorkspaceData, WorkspaceData,

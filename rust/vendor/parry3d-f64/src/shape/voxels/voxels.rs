@@ -497,10 +497,9 @@ pub struct VoxelData {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 pub struct Voxels {
-    /// A BVH of chunk keys.
+    /// A BVH of chunks.
     ///
-    /// The bounding boxes are the ones of the chunk’s voxels **keys**. This is equivalent to a bvh
-    /// of the chunks with a uniform voxel size of 1.
+    /// The bounding boxes are the ones of the voxels each chunk holds, not of the whole chunk.
     pub(super) chunk_bvh: Bvh,
     pub(super) chunk_headers: HashMap<IVector, VoxelsChunkHeader>,
     pub(super) chunk_keys: Vec<IVector>,
@@ -595,9 +594,10 @@ impl Voxels {
 
         result.chunk_bvh = Bvh::from_iter(
             BvhBuildStrategy::Ploc,
-            result.chunk_headers.iter().map(|(chunk_key, chunk_id)| {
-                (chunk_id.id, VoxelsChunk::aabb(chunk_key, result.voxel_size))
-            }),
+            result
+                .chunk_headers
+                .values()
+                .map(|header| (header.id, result.filled_aabb(header.id))),
         );
 
         result.recompute_all_voxels_states();
@@ -912,11 +912,8 @@ impl Voxels {
     /// The voxel data associated to each center is provided to determine what kind of voxel
     /// it is (in particular, its [`VoxelState`] indicating which of its faces are free).
     pub fn voxels(&self) -> impl Iterator<Item = VoxelData> + '_ {
-        let aabb = self.chunk_bvh.root_aabb();
-        self.voxels_in_range(
-            self.voxel_at_point(aabb.mins),
-            self.voxel_at_point(aabb.maxs),
-        )
+        let [mins, maxs] = self.domain();
+        self.voxels_in_range(mins, maxs)
     }
 
     /// Iterate through the data of all the voxels within the given (semi-open) voxel grid indices.
@@ -936,6 +933,86 @@ impl Voxels {
                 let chunk = self.chunk_ref(chunk_id);
                 chunk.voxels_in_range(mins, maxs)
             })
+    }
+
+    /// The chunks with voxels in the given (semi-open) range of the grid.
+    pub(crate) fn chunks_in_range(&self, mins: IVector, maxs: IVector) -> Vec<u32> {
+        let range = self.voxel_range_aabb(mins, maxs);
+        self.chunk_bvh
+            .leaves(|node: &BvhNode| node.aabb().intersects(&range))
+            .collect()
+    }
+
+    /// Calls `f` with the voxels in the given (semi-open) range of the grid that are in `chunks`
+    /// and have a free face. For many small ranges that share their chunks.
+    #[cfg(feature = "dim3")]
+    pub(crate) fn surface_in_chunks(
+        &self,
+        chunks: &[u32],
+        mins: IVector,
+        maxs: IVector,
+        mut f: impl FnMut(VoxelData),
+    ) {
+        let row = VoxelsChunk::VOXELS_PER_CHUNK_DIM;
+        for &chunk_id in chunks {
+            let chunk_id = chunk_id as usize;
+            let [low, high] = VoxelsChunk::keys_bounds(&self.chunk_keys[chunk_id]);
+            let (mins, maxs) = (mins.max(low), maxs.min(high));
+            let states = &self.chunks[chunk_id].states;
+            for z in mins.z..maxs.z {
+                for y in mins.y..maxs.y {
+                    for x in mins.x..maxs.x {
+                        let grid_coords = IVector::new(x, y, z);
+                        let at = grid_coords - low;
+                        let id_in_chunk =
+                            at.x as usize + (at.y as usize + at.z as usize * row) * row;
+                        let state = states[id_in_chunk];
+                        if !matches!(state.voxel_type(), VoxelType::Empty | VoxelType::Interior) {
+                            f(VoxelData {
+                                linear_id: VoxelIndex {
+                                    chunk_id,
+                                    id_in_chunk,
+                                },
+                                grid_coords,
+                                center: self.voxel_center(grid_coords),
+                                state,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`Self::surface_in_chunks`] in the plane.
+    #[cfg(feature = "dim2")]
+    pub(crate) fn surface_in_chunks(
+        &self,
+        chunks: &[u32],
+        mins: IVector,
+        maxs: IVector,
+        mut f: impl FnMut(VoxelData),
+    ) {
+        for &chunk_id in chunks {
+            for voxel in self.chunk_ref(chunk_id).voxels_in_range(mins, maxs) {
+                if voxel.state.voxel_type() != VoxelType::Interior {
+                    f(voxel);
+                }
+            }
+        }
+    }
+
+    /// The bounds of the voxels that chunk `id` holds.
+    pub(super) fn filled_aabb(&self, id: usize) -> Aabb {
+        let (mut mins, mut maxs) = (IVector::MAX, IVector::MIN);
+        for (at, state) in self.chunks[id].states.iter().enumerate() {
+            if !state.is_empty() {
+                let key = VoxelsChunk::voxel_key_at_id(self.chunk_keys[id], at as u32);
+                mins = mins.min(key);
+                maxs = maxs.max(key);
+            }
+        }
+        self.voxel_range_aabb(mins, maxs + IVector::splat(1))
     }
 
     fn voxel_to_chunk_key(voxel_key: IVector) -> IVector {

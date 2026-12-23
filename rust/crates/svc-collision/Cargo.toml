@@ -17,6 +17,11 @@ svc-spatial = { path = "../svc-spatial" }
 parry3d-f64 = { version = "0.31", features = ["enhanced-determinism"] }
 rapier3d-f64 = { version = "0.36", default-features = false, features = ["dim3", "f64", "std", "enhanced-determinism", "fem"] }
 
+# Steps on several threads. A browser has one.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rapier3d-f64 = { version = "0.36", default-features = false, features = ["parallel"] }
+rayon        = "1.10"
+
 [dev-dependencies]
 serde_json.workspace = true
 voxel-bodies-fixture.workspace = true

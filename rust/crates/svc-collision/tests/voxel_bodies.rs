@@ -1231,3 +1231,30 @@ fn a_turned_wall_of_voxels_stops_what_is_thrown_at_it() {
     let count = through.len();
     assert_eq!(count, 0, "of {throws} throws: {:#?}", through.first());
 }
+
+/// A crowd is stepped on several threads, which finish in another order every
+/// time, and falls the same way every time.
+#[test]
+fn a_crowd_falls_the_same_way_every_time() {
+    const EDGE: u64 = 5;
+    let fall = || {
+        let mut solver = world();
+        for id in 0..EDGE.pow(3) {
+            let cell = [id % EDGE, id / EDGE % EDGE, id / EDGE / EDGE].map(|cell| cell as f64);
+            let [x, y, z] = cell.map(|cell| (cell - 2.0) * 0.5);
+            let mut input = DynamicsVoxelBodyInput::new(DynamicsBodyId(id), 1000.0);
+            input.linear_velocity = [z * 4.0, x, -y * 3.0];
+            input.continuous_collision = true;
+            let body = block([4; 3], at(x, y + 2.0, z));
+            assert_eq!(solver.insert_voxel_body(input, &body), Ok(None));
+        }
+        step(&mut solver, 60);
+        (0..EDGE.pow(3))
+            .map(move |id| solver.body(DynamicsBodyId(id)).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let first = fall();
+    for _ in 0..3 {
+        assert!(fall() == first);
+    }
+}

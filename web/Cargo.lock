@@ -3520,6 +3520,7 @@ dependencies = [
  "num-derive",
  "num-traits",
  "ordered-float",
+ "rayon",
  "rstar",
  "simba",
  "slab",
@@ -3946,6 +3947,7 @@ dependencies = [
  "num-traits",
  "parry3d-f64",
  "profiling",
+ "rayon",
  "serde",
  "simba",
  "static_assertions",
@@ -4900,6 +4902,7 @@ dependencies = [
  "core-voxel",
  "parry3d-f64",
  "rapier3d-f64",
+ "rayon",
  "svc-spatial",
  "svc-volume",
 ]

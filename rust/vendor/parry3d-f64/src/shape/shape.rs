@@ -1530,6 +1530,16 @@ impl Shape for Voxels {
         self.local_aabb()
     }
 
+    /// With as much room around the voxels as Rapier solves contacts across.
+    ///
+    /// It drops the contacts of a pair, one of them a body with soft CCD, whenever these are apart
+    /// by any amount. What it swept up to a voxel body, and left a rounding error away from it,
+    /// went through it in the next step.
+    fn compute_aabb(&self, position: &Pose) -> Aabb {
+        const ROOM: Real = 0.02;
+        self.aabb(position).loosened(ROOM)
+    }
+
     fn compute_local_bounding_sphere(&self) -> BoundingSphere {
         self.local_bounding_sphere()
     }

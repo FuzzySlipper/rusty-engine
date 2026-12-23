@@ -46,6 +46,8 @@ mod soft_body;
 mod soft_body_skin;
 mod static_mesh;
 mod tether;
+#[cfg(not(target_family = "wasm"))]
+mod threads;
 mod voxel_body;
 mod water;
 mod wind;

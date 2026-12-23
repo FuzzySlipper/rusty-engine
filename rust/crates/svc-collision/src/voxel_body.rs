@@ -857,6 +857,18 @@ mod tests {
                     mine.propagate_voxel_change(its, key, IVector::ZERO);
                 }
             }
+            // As well as which chunks they are in, and how much of each.
+            let filled = || {
+                cells()
+                    .filter(|cell| solid(round, *cell))
+                    .map(IVector::from)
+            };
+            assert_eq!(one.voxels().count(), filled().count());
+            if let Some(low) = filled().reduce(|a, b| a.min(b)) {
+                let high = filled().reduce(|a, b| a.max(b)).unwrap() + IVector::ONE;
+                assert_eq!(one.local_aabb().mins, low.as_dvec3() * size);
+                assert_eq!(one.local_aabb().maxs, high.as_dvec3() * size);
+            }
             for cell in cells() {
                 check(&one, round, cell);
                 check(&two[usize::from(second(cell))], round, cell);

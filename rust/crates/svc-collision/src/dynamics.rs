@@ -11,7 +11,7 @@ use rapier3d_f64::prelude::{
 
 use crate::hull::{DynamicsHull, SolverHull, WaterLoad};
 use crate::joint::{DynamicsJoint, DynamicsJointError, DynamicsJointMotor, SolverJoint};
-use crate::seams::{SceneBoxes, SceneContacts};
+use crate::seams::{SceneBoxes, SceneContacts, VoxelMotions};
 use crate::soft_body::{
     soft_id, DynamicsSoftBodyError, DynamicsSoftBodyId, DynamicsSoftBodySettings, SolverSoftBody,
     TearEvents,
@@ -241,6 +241,8 @@ pub struct DynamicsSolver {
     /// `voxels` instead.
     shapes: BTreeMap<DynamicsBodyId, DynamicsShape>,
     pub(crate) voxels: BTreeMap<DynamicsBodyId, SolverVoxelBody>,
+    /// How those move, for the solver's contacts between them.
+    motions: Arc<RwLock<VoxelMotions>>,
     water: Vec<DynamicsWaterPlane>,
     /// The water that moves while the solver steps: first what comes before
     /// the planes, `ahead` of them, then what comes after.
@@ -269,7 +271,11 @@ impl DynamicsSolver {
             gravity: vector(gravity),
             ..PhysicsWorld::default()
         };
-        let contacts = SceneContacts(environment.boxes.clone());
+        let motions = Arc::<RwLock<VoxelMotions>>::default();
+        let contacts = SceneContacts {
+            boxes: environment.boxes.clone(),
+            motions: motions.clone(),
+        };
         world.narrow_phase.set_query_dispatcher(contacts);
         Self {
             world,
@@ -282,6 +288,7 @@ impl DynamicsSolver {
             tether_readouts: Vec::new(),
             shapes: BTreeMap::new(),
             voxels: BTreeMap::new(),
+            motions,
             water: Vec::new(),
             moving: Vec::new(),
             ahead: 0,
@@ -1188,6 +1195,15 @@ impl DynamicsSolver {
             soft_bodies: self.soft_settings.rapier(),
             ..IntegrationParameters::default()
         };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let awake = self.bodies.values().filter(|handle| {
+                let body = &self.world.bodies[**handle];
+                body.is_dynamic() && !body.is_sleeping()
+            });
+            let threads = crate::threads::step_on(awake, soft);
+            self.world.set_thread_pool(threads);
+        }
         self.begin_soft_step();
         for tether in self.tethers.values_mut() {
             tether.begin_step();
@@ -1225,6 +1241,10 @@ impl DynamicsSolver {
             if !self.blown.is_empty() {
                 self.apply_wind(dt);
             }
+            self.motions
+                .write()
+                .expect("the voxel bodies' motions")
+                .follow(&self.world, self.voxels.keys().map(|id| self.bodies[id]));
             if soft {
                 self.soft_substep(along);
                 let tears = TearEvents::default();

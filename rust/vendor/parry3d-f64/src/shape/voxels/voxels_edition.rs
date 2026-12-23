@@ -1,5 +1,5 @@
-use crate::bounding_volume::Aabb;
-use crate::math::{IVector, IVectorExt, Vector, DIM};
+use crate::bounding_volume::{Aabb, BoundingVolume};
+use crate::math::{IVector, IVectorExt, Int, Vector, DIM};
 use crate::shape::voxels::voxels_chunk::{VoxelsChunk, VoxelsChunkHeader};
 use crate::shape::{VoxelState, Voxels};
 use crate::utils::hashmap::Entry;
@@ -133,8 +133,6 @@ impl Voxels {
             });
 
             self.chunk_keys[id] = chunk_key;
-            self.chunk_bvh
-                .insert(VoxelsChunk::aabb(&chunk_key, self.voxel_size), id as u32);
             VoxelsChunkHeader { id, len: 0 }
         });
         let chunk_id = chunk_header.id;
@@ -164,10 +162,50 @@ impl Voxels {
 
                 self.free_chunks.push(chunk_id);
                 self.chunk_keys[chunk_id] = VoxelsChunk::INVALID_CHUNK_KEY;
+            } else {
+                self.fit_chunk(chunk_id, key, is_filled);
             }
         }
 
         prev
+    }
+
+    /// Fits the bounds of chunk `id` to the voxel at `key` having been filled or cleared.
+    fn fit_chunk(&mut self, id: usize, key: IVector, is_filled: bool) {
+        let voxel = self.voxel_range_aabb(key, key + IVector::splat(1));
+        let bounds = self.chunk_bvh.leaf_node(id as u32).map(|leaf| leaf.aabb());
+        let fitted = match bounds {
+            None => voxel,
+            Some(bounds) if is_filled => {
+                if bounds.contains(&voxel) {
+                    return;
+                }
+                bounds.merged(&voxel)
+            }
+            Some(bounds) => {
+                let held_out = |axis: usize| {
+                    voxel.mins[axis] <= bounds.mins[axis] || voxel.maxs[axis] >= bounds.maxs[axis]
+                };
+                // Still held out by the others beside it, or never by this one.
+                if (0..DIM).all(|axis| !held_out(axis) || self.is_layer_filled(id, key, axis)) {
+                    return;
+                }
+                self.filled_aabb(id)
+            }
+        };
+        self.chunk_bvh.insert(fitted, id as u32);
+    }
+
+    /// Whether any voxel of chunk `id` is filled of those with the coordinate of `key` on `axis`.
+    fn is_layer_filled(&self, id: usize, key: IVector, axis: usize) -> bool {
+        let width = VoxelsChunk::VOXELS_PER_CHUNK_DIM;
+        let stride = width.pow(axis as u32);
+        let layer = (key[axis] - self.chunk_keys[id][axis] * width as Int) as usize;
+        self.chunks[id]
+            .states
+            .chunks(stride * width)
+            .flat_map(|block| &block[layer * stride..(layer + 1) * stride])
+            .any(|state| !state.is_empty())
     }
 
     /// Crops the voxel shape in-place to a rectangular region.

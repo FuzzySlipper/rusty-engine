@@ -1,18 +1,25 @@
-//! Contacts of the scene's boxes without those on sides that are not there.
+//! What the solver finds contacts with: Parry's own, told two things more.
 //!
-//! A chunk collides as merged boxes, each on its own, and every chunk as its
-//! own collider. What slides over the floor they make comes to the side of
-//! each next box, which the box before it covers, and would be stopped or
-//! thrown up by it (#12186). [`SceneContacts`] is what the solver finds
-//! contacts with: Parry's, less those.
+//! **Sides that are not there.** A chunk collides as merged boxes, each on its
+//! own, and every chunk as its own collider. What slides over the floor they
+//! make comes to the side of each next box, which the box before it covers, and
+//! would be stopped or thrown up by it (#12186). [`SceneBoxes`] tells which
+//! those are.
+//!
+//! **Which way voxel bodies move.** A fast body looks for contacts as far off
+//! as it moves in the step, and Rapier asks for them on every side: bodies
+//! blown apart look for each other all the way (#12248). [`VoxelMotions`]
+//! tells where one can still matter.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
 
 use core_space::{ChunkCoord, VoxelGridSpec, WorldPos, WorldVec};
 use parry3d_f64::bounding_volume::Aabb;
 use parry3d_f64::math::{Pose, Real, Vector};
-use parry3d_f64::query::details::{NormalConstraints, ShapeCastOptions};
+use parry3d_f64::query::details::{
+    contact_manifolds_voxels_voxels, NormalConstraints, ShapeCastOptions, VoxelsMotion,
+};
 use parry3d_f64::query::{
     ClosestPoints, Contact, ContactManifold, ContactManifoldsWorkspace, DefaultQueryDispatcher,
     NonlinearRigidMotion, PersistentQueryDispatcher, QueryDispatcher, ShapeCastHit, ShapeDistance,
@@ -20,6 +27,7 @@ use parry3d_f64::query::{
 };
 use parry3d_f64::shape::{Compound, Shape};
 use rapier3d_f64::geometry::{ContactData, ContactManifoldData};
+use rapier3d_f64::prelude::{PhysicsWorld, RigidBodyHandle};
 
 use crate::CollisionProjection;
 
@@ -141,8 +149,86 @@ impl SceneBoxes {
     }
 }
 
-/// Parry's own answers, but for contacts with [`SceneBoxes`].
-pub(crate) struct SceneContacts(pub Arc<RwLock<SceneBoxes>>);
+/// How each voxel body is to move in the step, by where its voxels are in
+/// memory: a shape is all the solver's contacts are asked of. Empty where no
+/// voxel body is fast enough for it to matter.
+#[derive(Default)]
+pub(crate) struct VoxelMotions {
+    /// How near Rapier solves a contact, however slow.
+    near: Real,
+    of: HashMap<usize, VoxelMotion>,
+}
+
+/// How far a body moves and turns in the step.
+struct VoxelMotion {
+    pose: Pose,
+    linear: Vector,
+    angular: Vector,
+    /// What it turns about.
+    center: Vector,
+    /// How far the turn takes any part of it at most.
+    swing: Real,
+}
+
+fn address(shape: &dyn Shape) -> usize {
+    std::ptr::from_ref(shape).cast::<()>() as usize
+}
+
+impl VoxelMotions {
+    /// Follow the voxel bodies at `handles` into the next step.
+    pub fn follow(
+        &mut self,
+        world: &PhysicsWorld,
+        handles: impl Iterator<Item = RigidBodyHandle> + Clone,
+    ) {
+        let dt = world.integration_parameters.dt;
+        self.near = world.integration_parameters.prediction_distance();
+        self.of.clear();
+        let bodies = handles.map(|handle| &world.bodies[handle]);
+        // Two of them as fast as this stay near, whichever way they move.
+        let slow = 0.5 * self.near / dt;
+        let mut awake = bodies.clone().filter(|body| !body.is_sleeping());
+        if !awake.any(|body| body.linvel().length() > slow) {
+            return;
+        }
+        for body in bodies.filter(|body| !body.is_kinematic()) {
+            let shape = world.colliders[body.colliders()[0]].shape();
+            let bounds = shape.compute_local_aabb();
+            let center = body.mass_properties().local_mprops.local_com;
+            let far = (bounds.maxs - center).max(center - bounds.mins).length();
+            let motion = VoxelMotion {
+                pose: *body.position(),
+                linear: body.linvel() * dt,
+                angular: body.angvel() * dt,
+                center: body.center_of_mass(),
+                swing: body.angvel().length() * far * dt,
+            };
+            self.of.insert(address(shape), motion);
+        }
+    }
+
+    /// How the second of two voxel bodies moves past the first in this step.
+    fn between(&self, g1: &dyn Shape, g2: &dyn Shape) -> Option<VoxelsMotion> {
+        let one = self.of.get(&address(g1))?;
+        let two = self.of.get(&address(g2))?;
+        let at = one.pose.translation;
+        let moved = |body: &VoxelMotion| body.linear + body.angular.cross(at - body.center);
+        let back = one.pose.rotation.inverse();
+        Some(VoxelsMotion {
+            linear: back * (moved(two) - moved(one)),
+            angular: back * (two.angular - one.angular),
+            swing: one.swing + two.swing,
+            near: self.near,
+        })
+    }
+}
+
+/// Parry's own answers, but for contacts with [`SceneBoxes`] and between voxel
+/// bodies.
+pub(crate) struct SceneContacts {
+    pub boxes: Arc<RwLock<SceneBoxes>>,
+    pub motions: Arc<RwLock<VoxelMotions>>,
+}
 
 impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneContacts {
     fn contact_manifolds(
@@ -154,6 +240,20 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneContac
         manifolds: &mut Vec<ContactManifold<ContactManifoldData, ContactData>>,
         workspace: &mut Option<ContactManifoldsWorkspace>,
     ) -> Result<(), Unsupported> {
+        if let (Some(voxels1), Some(voxels2)) = (g1.as_voxels(), g2.as_voxels()) {
+            let motions = self.motions.read().expect("the voxel bodies' motions");
+            let motion = motions.between(g1, g2);
+            contact_manifolds_voxels_voxels(
+                pos12,
+                voxels1,
+                voxels2,
+                prediction,
+                motion.as_ref(),
+                manifolds,
+                workspace,
+            );
+            return Ok(());
+        }
         DefaultQueryDispatcher
             .contact_manifolds(pos12, g1, g2, prediction, manifolds, workspace)?;
         // Nothing but a chunk is a compound in the solver.
@@ -162,7 +262,7 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneContac
             (_, Some(boxes)) => (boxes, false),
             _ => return Ok(()),
         };
-        let scene = self.0.read().expect("the scene's boxes");
+        let scene = self.boxes.read().expect("the scene's boxes");
         let voxel = scene.voxel_size();
         let hook = (HOOK / voxel).min(HOOK_SHARE);
         for manifold in manifolds {

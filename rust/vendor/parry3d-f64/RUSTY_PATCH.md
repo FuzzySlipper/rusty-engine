@@ -31,21 +31,13 @@ Both there and against a single shape (`contact_manifolds_voxels_shape.rs`):
   the far end of a face that slaps down
   (`a_wall_that_slaps_down_stays_out_of_the_ground`).
 
-There and between two `Voxels` (`contact_manifolds_voxels_voxels.rs`):
+There too:
 
 - **Slack in proportion.** A contact point belonged to a voxel up to a
   centimetre outside it. The shape a voxel is tested as reaches one voxel past
   the grid, so with voxels under 5 mm those points counted too, and a body stood
   a voxel above the floor. The slack is now at most a quarter of a voxel
   (`small_cells_hold_a_body_up`).
-
-Between two `Voxels`:
-
-- **Half the prediction.** Each shape's bounds grew by half of `prediction`, and
-  voxels were looked for only where they overlapped, which between two shapes
-  further apart than that holds none. A block of 2 m that fell 10 m or more ended
-  inside the one it landed on in 8 drops of 168
-  (`a_fast_body_never_ends_inside_another`).
 
 Against a ball (`contact_manifolds_voxels_ball.rs`, and its call in
 `src/query/default_query_dispatcher.rs`), both held by
@@ -90,11 +82,44 @@ fast bodies at a voxel body with the second. Each used to miss
 A voxel is also cast at only up to the earliest hit so far, which halves the
 cost of most casts of a shape many voxels wide.
 
+## Between two `Voxels` (Engine #12248)
+
+`contact_manifolds_voxels_voxels.rs` is written anew, in 3D only. Upstream's tests
+every voxel of one shape near the other with every near voxel of the other, and
+keeps a manifold for each pair with a contact. Four hundred touching pieces of 4
+by 4 by 4 voxels blown apart took 0.2 to 1.8 seconds for the first step, nearly
+all of it here. What differs:
+
+- **Boxes once.** A voxel is tested as a box that reaches on wherever it has a
+  neighbor, so most of a shape's voxels are tested as the same few. Two boxes are
+  tested once a step, and the voxels then share out the points between them.
+- **A manifold for each normal,** not for each pair of voxels. Rapier merges what
+  is alike, and spent as long on that as was spent here. There are never fewer
+  than two, the second one empty: with one, Rapier does not carry its impulses
+  over by where they are.
+- **`VoxelsMotion`.** With it, contacts that the motion does not bring or leave
+  near are left out, and voxels are looked for only where there can be others. A
+  prediction grows with speed whichever way that is.
+- **The whole prediction.** Upstream looks for voxels up to half of it away. A
+  block of 2 m that fell 10 m or more ended inside the one it landed on in 8 drops
+  of 168 (`a_fast_body_never_ends_inside_another`).
+
+In `src/shape/voxels`, the bounds of a chunk in the tree, and so of the shape, are
+those of the voxels it holds. Upstream's are of the whole 8 by 8 by 8, eight times
+the volume of such a piece, and pieces far apart came to be tested. Edits keep
+them (`a_shape_knows_the_free_faces_of_its_cells_through_edits`).
+
+The empty part of a chunk had hidden a fault: Rapier drops the contacts of a pair
+with a body with soft CCD once their bounds are apart at all. What was swept up to
+a wall went through it in the next step
+(`ordinary_bodies_thrown_at_voxels_stop_at_them`). `Voxels::compute_aabb` in
+`src/shape/shape.rs` has 20 mm of room for it, as far as Rapier solves contacts.
+
 ## When the copy goes
 
 When a `parry3d-f64` release finds predicted contacts here, slides over the
-seams of a compound, does not scan the whole shape, gets balls right and passes
-`voxel_casts.rs`.
+seams of a compound, does not scan the whole shape, gets balls right, passes
+`voxel_casts.rs` and is as fast between two voxel shapes.
 Upstream's `master` did none of the first three on 2026-12-23; the ball was
 only read in 0.31.1. Offering
 the changes upstream is Patch's call, and has not been done. Keep the version
