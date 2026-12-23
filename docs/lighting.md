@@ -94,8 +94,8 @@ and, while only dynamic casters, swaying sprites or the selected scatter
 copies change, restores that depth and redraws just them: one walking
 resident among thirty props draws one caster per face, not thirty-one, and
 a swaying tree among a town's houses redraws the tree, with the same
-shadows. A static caster that moves, joins or leaves renders the static
-depth once more. The cache is a depth array the size of the atlas, built
+shadows. A static caster that moves, joins or leaves, or a voxel volume that
+is edited, renders the static depth once more. The cache is a depth array the size of the atlas, built
 the first time a layer has a dynamic caster (`staticCacheBytes`). A cascade
 draws whole in a frame its view changed: the camera moved or the light
 turned. Each turn of a sun culls and redraws its cascades' static casters,
