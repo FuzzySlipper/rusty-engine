@@ -411,7 +411,8 @@ jobs:
           $free = (Get-PSDrive C).Free / 1GB
           if ($free -lt 60 -and (Test-Path $env:CARGO_TARGET_DIR)) {
             "C: has {0:N0} GB free; removing the warm target $env:CARGO_TARGET_DIR" -f $free
-            cmd /c rd /s /q $env:CARGO_TARGET_DIR
+            # rd reads a forward slash as a switch.
+            cmd /c rd /s /q $env:CARGO_TARGET_DIR.Replace('/', '\')
             $free = (Get-PSDrive C).Free / 1GB
           }
           "C: has {0:N0} GB free" -f $free
