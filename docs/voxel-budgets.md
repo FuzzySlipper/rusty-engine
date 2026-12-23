@@ -109,6 +109,11 @@ changed inside it: a solid 16³ chunk's mesh and collider, or a checker chunk's
 `voxel_edit_scaling` clears 1–123 cells inside one chunk of a 16- or 64-chunk
 world.
 
+`cube_world_edits`, an example of `render-projection`, times cube terrain in 16³
+and 32³ chunks from the call to the retained payloads: admitting eight chunks,
+readmitting one, and an edit inside a chunk or where eight meet, with vertex
+occlusion and without.
+
 In a running product, the
 [`csharp-voxel-edit-cost`](../fixtures/csharp-voxel-edit-cost/README.md) fixture
 times `ApplyEdits` and `RefreshScene` for 1, 50 and 256 cells in one chunk,

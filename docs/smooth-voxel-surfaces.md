@@ -232,7 +232,8 @@ do; the sun and lamps are unchanged. Values come from absolute voxel
 positions and the same voxels on both sides of a chunk seam, so neighbouring
 chunks give a shared vertex the same value and a world-origin rebase changes
 none; an edit within three voxels of a neighbouring chunk remeshes it, as a
-terrain transition does. Geometry, material slots and collision are
+terrain transition does (in a scene drawn all as cubes, an edit on the border
+itself, across the chunk's edges and corners too). Geometry, material slots and collision are
 unchanged. With terrain layers, the fourth layer's weight becomes the
 remainder of the first three, so the alpha can carry the occlusion. Coarse
 (distant) chunks draw without it. It adds meshing time to dual contoured
