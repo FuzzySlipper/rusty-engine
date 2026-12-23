@@ -280,8 +280,8 @@ impl Meshes {
     }
 
     /// Mesh blocks of a body shown as `building`, until it has them all or
-    /// `more` says to stop; one at least. With the last it comes into sight.
-    /// Returns whether it has.
+    /// `more` says to stop; one at least. Returns whether it has them all, for
+    /// [`Self::reveal`]; it follows its materials until then.
     pub fn build<'m>(
         &mut self,
         id: VoxelBodyId,
@@ -293,18 +293,20 @@ impl Meshes {
     ) -> Result<bool, MeshError> {
         self.read_materials(material);
         let whole = self.draw_body(id, body, operations, readout, more)?;
-        if whole {
-            let drawn = self.bodies.get_mut(&id).expect("a shown body");
-            drawn.building = false;
-            operations.push(RenderDiff::Update {
-                handle: drawn.root,
-                transform: None,
-                material: None,
-                visible: Some(true),
-                metadata: None,
-            });
-        }
+        let drawn = self.bodies.get_mut(&id).expect("a shown body");
+        drawn.building = !whole;
         Ok(whole)
+    }
+
+    /// Bring a body into sight that was built out of it.
+    pub fn reveal(&self, id: VoxelBodyId) -> Option<RenderDiff> {
+        Some(RenderDiff::Update {
+            handle: self.handle(id)?,
+            transform: None,
+            material: None,
+            visible: Some(true),
+            metadata: None,
+        })
     }
 
     /// Read the tile repeats of the materials of every look. A body whose

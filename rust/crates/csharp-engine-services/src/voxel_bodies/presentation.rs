@@ -361,7 +361,7 @@ impl Presentations {
             backdrop: surroundings.backdrop,
             volumes: surroundings.volumes,
             asleep,
-            more: &mut || choosing.elapsed() < CHOICE_TIME,
+            more: &mut |beyond| choosing.elapsed() < CHOICE_TIME + beyond,
         };
         let mut meshed = VoxelBodyMeshReadout::default();
         drawings

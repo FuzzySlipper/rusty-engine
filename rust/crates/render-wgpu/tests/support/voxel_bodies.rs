@@ -385,7 +385,7 @@ impl BodyDrawing for Projected {
             volumes: true,
             // A body at rest has no more moves in a replay.
             asleep: &|_| true,
-            more: &mut || begun.elapsed() < time,
+            more: &mut |beyond| begun.elapsed() < time + beyond,
         };
         let mut meshed = VoxelBodyMeshReadout::default();
         self.choice = (self.drawings)

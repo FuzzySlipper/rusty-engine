@@ -1482,7 +1482,7 @@ mod tests {
                 backdrop: None,
                 volumes: true,
                 asleep: &|_| true,
-                more: &mut || false,
+                more: &mut |_| false,
             };
             let (mut ops, mut readout) = (Vec::new(), VoxelBodyMeshReadout::default());
             (drawings.choose(&bodies, |_| None, conditions, &mut ops, &mut readout)).unwrap();

@@ -2,6 +2,7 @@
 //! and that a body is on the screen once, as it is, through every change.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
 use core_voxel::VoxelValue;
@@ -185,6 +186,8 @@ struct Scene {
     eye: Option<VoxelBodyEye>,
     /// Pieces of work a call has time for.
     time: u32,
+    /// The most a call was asked for beyond its usual time.
+    beyond: Duration,
     last: VoxelBodyMeshReadout,
 }
 
@@ -205,6 +208,7 @@ impl Scene {
                 half_height: 0.7,
             }),
             time: 100,
+            beyond: Duration::ZERO,
             last: VoxelBodyMeshReadout::default(),
         }
     }
@@ -239,13 +243,14 @@ impl Scene {
     /// The end of a call: what it gives the renderer.
     fn settle(&mut self) -> Vec<RenderDiff> {
         let (awake, materials) = (&self.awake, &self.materials);
-        let mut left = self.time;
+        let (mut left, mut most) = (self.time, Duration::ZERO);
         let conditions = VoxelBodyConditions {
             scene: self.eye,
             backdrop: None,
             volumes: self.volumes,
             asleep: &|id| !awake.contains(&id),
-            more: &mut || {
+            more: &mut |beyond| {
+                most = most.max(beyond);
                 left = left.saturating_sub(1);
                 left > 0
             },
@@ -259,7 +264,7 @@ impl Scene {
         last.meshed_regions += meshed.meshed_regions;
         ops.extend(drawn);
         self.retained.apply(&ops);
-        self.last = last;
+        (self.last, self.beyond) = (last, most);
         ops
     }
 
@@ -358,8 +363,7 @@ fn a_body_that_rests_near_is_given_meshes_and_one_far_away_is_not() {
         .map(|_| scene.settle())
         .find(|ops| !ops.is_empty());
     let swap = swap.expect("meshes");
-    let gone = |op: &RenderDiff| matches!(op, RenderDiff::ReleaseVoxelVolume { .. });
-    assert_eq!(swap.iter().filter(|op| gone(op)).count(), 1);
+    assert_eq!(swaps(&swap), 1);
     assert!(scene.meshed(near) && !scene.meshed(far));
     assert_eq!(scene.retained.picture(), scene.afresh());
     // A nudge changes nothing; a body that goes on moving is a volume again,
@@ -391,18 +395,18 @@ fn a_body_that_rests_near_is_given_meshes_and_one_far_away_is_not() {
 fn a_body_that_is_woken_where_it_lies_keeps_its_meshes() {
     let mut scene = Scene::new();
     let [still, slides, turns] =
-        [3.0, 4.0, 5.0].map(|away| scene.show(pillar([8, 8, 8], away, false)));
+        [2.0, 3.0, 4.0].map(|away| scene.show(pillar([8, 8, 8], away, false)));
     scene.settle_for(LONG);
     assert!([still, slides, turns].iter().all(|id| scene.meshed(*id)));
     scene.awake.extend([still, slides, turns]);
     for call in 1..=LONG {
         // As far to and fro as a solver leaves a body that lies on another.
         let jitter = 0.000_02 * f64::from(call % 2);
-        scene.place(still, VoxelBodyPose::at(WorldPos::new(jitter, 0.0, -3.0)));
+        scene.place(still, VoxelBodyPose::at(WorldPos::new(jitter, 0.0, -2.0)));
         let slid = 0.000_1 * f64::from(call);
-        scene.place(slides, VoxelBodyPose::at(WorldPos::new(slid, 0.0, -4.0)));
+        scene.place(slides, VoxelBodyPose::at(WorldPos::new(slid, 0.0, -3.0)));
         let (sin, cos) = (0.000_2 * f64::from(call)).sin_cos();
-        let mut turned = VoxelBodyPose::at(WorldPos::new(0.0, 0.0, -5.0));
+        let mut turned = VoxelBodyPose::at(WorldPos::new(0.0, 0.0, -4.0));
         turned.rotation = [0.0, sin, 0.0, cos];
         scene.place(turns, turned);
         scene.settle();
@@ -412,23 +416,105 @@ fn a_body_that_is_woken_where_it_lies_keeps_its_meshes() {
     assert!(!scene.meshed(slides) && !scene.meshed(turns));
 }
 
+/// How many bodies' meshes took their volumes' places.
+fn swaps(ops: &[RenderDiff]) -> usize {
+    let gone = |op: &&RenderDiff| matches!(op, RenderDiff::ReleaseVoxelVolume { .. });
+    ops.iter().filter(gone).count()
+}
+
 #[test]
-fn a_room_that_comes_to_rest_is_meshed_over_many_calls_the_nearest_first() {
+fn a_room_that_comes_to_rest_is_meshed_over_many_calls_and_changes_in_one() {
     let mut scene = Scene::new();
-    let distances = [7.0, 3.0, 6.0, 4.0, 5.0];
+    let distances = [4.0, 2.0, 3.5, 2.5, 3.0];
     let ids = distances.map(|away| scene.show(pillar([8, 8, 8], away, false)));
     scene.time = 1;
+    let volumes = scene.retained.picture();
     let mut order = Vec::new();
-    for _ in 0..2 * LONG {
-        scene.settle();
+    while !scene.meshed(ids[0]) {
+        assert_eq!(scene.retained.picture(), volumes);
+        let ops = scene.settle();
         assert!(scene.last.meshed_regions <= 1);
-        for (id, away) in ids.iter().zip(distances) {
-            if scene.meshed(*id) && !order.contains(&away) {
-                order.push(away);
-            }
-        }
+        order.extend(ops.iter().filter_map(|op| match op {
+            RenderDiff::Create { node, .. } => Some(-node.transform.translation[2]),
+            _ => None,
+        }));
+        assert!([0, 5].contains(&swaps(&ops)));
     }
-    assert_eq!(order, [3.0, 4.0, 5.0, 6.0, 7.0]);
+    assert_eq!(order, [2.0, 2.5, 3.0, 3.5, 4.0], "the nearest first");
+    assert_eq!(scene.retained.picture(), scene.afresh());
+}
+
+/// Meshes that wait for others are no part of the scene yet: whatever happens to
+/// their body, it is on the screen once, as it is.
+#[test]
+fn a_body_that_is_ready_changes_when_the_rest_is_or_soon() {
+    let mut scene = Scene::new();
+    let small = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
+    let small = small.map(|away| scene.show(pillar([8, 8, 8], away, false)));
+    let large = scene.show(pillar([32, 32, 32], 17.0, false));
+    scene.time = 1;
+    let made = |scene: &Scene| {
+        let nodes = scene.retained.nodes.values();
+        nodes.filter(|node| node.mesh.is_some()).count()
+    };
+    while made(&scene) < small.len() {
+        assert_eq!(swaps(&scene.settle()), 0);
+    }
+    let [hit, moved, gone, hidden, still, _] = small;
+    let plan = VoxelBodyPlan {
+        destroyed: rows(&scene, hit, 6..8),
+        ..VoxelBodyPlan::default()
+    };
+    scene.commit(hit, plan);
+    scene.place(moved, VoxelBodyPose::at(WorldPos::new(1.0, 0.0, -2.0)));
+    scene.bodies.remove(gone);
+    let ops = scene.drawings.release(gone);
+    scene.retained.apply(&ops);
+    let ops = scene.drawings.set_visible(hidden, false);
+    scene.retained.apply(ops.as_slice());
+    let mut calls = 0;
+    while !scene.meshed(still) {
+        scene.settle();
+        assert_eq!(scene.retained.picture().len(), 5);
+        calls += 1;
+    }
+    assert!(calls < LONG / 2, "it did not wait for the large one");
+    assert!(!scene.meshed(large) && !scene.meshed(hidden));
+    assert!(!scene.meshed(hit) && !scene.meshed(moved));
+    // The one that was out of sight is as it was when it is seen again.
+    let ops = scene.drawings.set_visible(hidden, true);
+    scene.retained.apply(ops.as_slice());
+    assert_eq!(scene.retained.picture(), scene.afresh());
+    scene.settle_for(2 * LONG);
+    assert!([hit, moved, hidden, large]
+        .iter()
+        .all(|id| scene.meshed(*id)));
+    assert_eq!(scene.retained.picture(), scene.afresh());
+}
+
+/// What moves as meshes costs every frame it does, so the more of it there is
+/// the more of it changes in a call.
+#[test]
+fn a_heap_that_is_knocked_over_is_given_more_time() {
+    let mut scene = Scene::new();
+    let ids: Vec<_> = (0..200)
+        .map(|at| scene.show(pillar([8, 8, 8], 2.0 + 0.001 * f64::from(at), false)))
+        .collect();
+    scene.settle_for(LONG);
+    assert!(ids.iter().all(|id| scene.meshed(*id)));
+    scene.awake.extend(ids.iter().copied());
+    for &id in &ids {
+        scene.place(id, VoxelBodyPose::at(WorldPos::new(1.0, 0.0, -2.0)));
+    }
+    scene.settle();
+    let first = scene.beyond;
+    scene.settle();
+    assert!(first > Duration::from_micros(500), "{first:?}");
+    assert!(scene.beyond < first);
+    while scene.drawings.waits(ids[199]) || scene.drawings.waits(ids[0]) {
+        scene.settle();
+    }
+    assert_eq!(scene.retained.picture(), scene.afresh());
 }
 
 #[test]

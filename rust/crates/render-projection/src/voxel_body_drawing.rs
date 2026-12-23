@@ -6,14 +6,17 @@
 //! cells it breaks off with; a resting mesh costs the GPU a fraction of a
 //! volume. So a piece breaks off as a volume, whatever its parent is, and is
 //! given meshes once it has rested, if it is near enough to gain by them. They
-//! are made out of sight, a block at a time, and take the volume's place in the
-//! frame that has the last of them. A body that moves again goes back; one that
-//! is only woken where it lies, by a shot at the floor say, does not.
+//! are made out of sight, a block at a time, and take the volume's place in a
+//! frame that has them all, with those of the other bodies that are ready: each
+//! such frame draws the shadow maps around it again. A body that moves again goes
+//! back; one that is only woken where it lies, by a shot at the floor say, does
+//! not.
 //!
 //! Only the drawing changes: the body, its pose and its physics are not touched.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use core_space::WorldPos;
 use engine_spatial::{
@@ -42,22 +45,22 @@ pub enum VoxelBodyDrawing {
 }
 
 /// How many calls in a row a body rests before it is given meshes. The solver
-/// has seen it still for two seconds by then; this waits for the neighbours
+/// has seen it still for half a second by then; this waits for the neighbours
 /// that will knock it again.
 const RESTED_CALLS: u32 = 30;
 
-/// How many calls in a row a body is awake before its meshes go. A nudge is
-/// over sooner.
-const MOVED_CALLS: u32 = 8;
-
-/// How far it has moved by then from where it lay, in cells. The solver stirs
-/// what it wakes by thousandths of that.
+/// How far a body has moved from where it lay before its meshes go, in cells.
+/// The solver stirs what it wakes by thousandths of that. What has moved this
+/// far is awake for long enough that a change pays, there and back.
 const MOVED_CELLS: f64 = 0.01;
+
+/// How many calls the meshes of a body that is ready wait for others.
+const READY_CALLS: u32 = 15;
 
 /// What a resting body gains by meshes, in microseconds of an RTX 3080 at
 /// 1080p, for each time over it would fill the view from top to bottom: the
 /// walk through its cells, less the triangles' pixels.
-const VOLUME_WALK: f64 = 120.0;
+const VOLUME_WALK: f64 = 40.0;
 
 /// What a mesh costs the CPU a frame at rest, in microseconds.
 const RESTING_MESH: f64 = 2.0;
@@ -65,6 +68,10 @@ const RESTING_MESH: f64 = 2.0;
 /// What a mesh costs the CPU a frame as it moves, shadows included, beyond a
 /// volume.
 const MOVING_MESH: f64 = 23.0;
+
+/// How much of what the waiting meshes cost a frame as they move is spent on
+/// making them volumes, beyond the time there is.
+const RELIEF: f64 = 0.25;
 
 /// Where a view is seen from.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,9 +92,9 @@ pub struct VoxelBodyConditions<'a> {
     pub volumes: bool,
     /// Whether the solver has a loose body at rest. One it does not hold is.
     pub asleep: &'a dyn Fn(VoxelBodyId) -> bool,
-    /// Whether there is time for another piece of work: a volume, or the mesh
-    /// of a block. The first is done without asking.
-    pub more: &'a mut dyn FnMut() -> bool,
+    /// Whether there is time for another piece of work, a volume or the mesh of
+    /// a block, with so much more than usual. The first is done without asking.
+    pub more: &'a mut dyn FnMut(Duration) -> bool,
 }
 
 /// How a body newly shown stands in the scene.
@@ -112,13 +119,14 @@ struct Shown {
     meshed: bool,
     /// Meshes are being made to take the volume's place.
     building: bool,
+    /// It has them all, still out of sight.
+    ready: bool,
     /// It waits for its other drawing, or for the rest of it.
     waits: bool,
     /// It was placed since the last [`VoxelBodyDrawings::choose`].
     placed: bool,
-    /// Whether it rested at that call, and for how many before it.
-    rests: bool,
-    calls: u32,
+    /// For how many of those calls in a row it has rested.
+    rested: u32,
     /// Where it last rested, or was first shown.
     lay: VoxelBodyPose,
     /// Its support holds it where it is.
@@ -194,6 +202,8 @@ pub struct VoxelBodyDrawings {
     looks: Vec<SharedLook>,
     /// As `VoxelBodyConditions::volumes` last said.
     draws_volumes: bool,
+    /// For how many calls some body has been ready.
+    ready_calls: u32,
 }
 
 impl VoxelBodyDrawings {
@@ -210,6 +220,7 @@ impl VoxelBodyDrawings {
             shown: BTreeMap::new(),
             looks: Vec::new(),
             draws_volumes: true,
+            ready_calls: 0,
         }
     }
 
@@ -283,10 +294,10 @@ impl VoxelBodyDrawings {
             visible: place.visible,
             meshed: false,
             building: false,
+            ready: false,
             waits: false,
             placed: false,
-            rests: false,
-            calls: 0,
+            rested: 0,
             lay: body.pose(),
             stands: false,
             beyond_volumes: false,
@@ -338,7 +349,7 @@ impl VoxelBodyDrawings {
         };
         // What was made for the cells it had is no use now.
         self.stop_building(edit.body, &mut shown, &mut ops);
-        shown.calls = 0;
+        shown.rested = 0;
         let was_meshed = shown.meshed;
         let left = bodies.get(edit.body);
         if let Some(body) = left {
@@ -392,6 +403,7 @@ impl VoxelBodyDrawings {
     }
 
     fn stop_building(&mut self, id: VoxelBodyId, shown: &mut Shown, ops: &mut Vec<RenderDiff>) {
+        shown.ready = false;
         if std::mem::take(&mut shown.building) {
             ops.extend(self.meshes.release(id));
         }
@@ -450,18 +462,17 @@ impl VoxelBodyDrawings {
     ) -> Result<VoxelBodyChoiceReadout, MeshError> {
         self.draws_volumes = conditions.volumes;
         self.read_materials(bodies, &material);
-        let mut wanting = Vec::new();
+        let (mut moving, mut resting) = (Vec::new(), Vec::new());
         for (&id, shown) in &mut self.shown {
             if shown.choice != VoxelBodyDrawing::Automatic {
                 continue;
             }
             let placed = std::mem::take(&mut shown.placed);
             let rests = !placed && (shown.stands || (conditions.asleep)(id));
-            shown.calls = match rests == shown.rests {
-                true => shown.calls.saturating_add(1),
-                false => 1,
+            shown.rested = match rests {
+                true => shown.rested.saturating_add(1),
+                false => 0,
             };
-            shown.rests = rests;
             shown.waits = false;
             let only_meshes = shown.beyond_volumes || !self.draws_volumes;
             let Some(body) = bodies.get(id) else {
@@ -472,79 +483,109 @@ impl VoxelBodyDrawings {
             }
             let stays = only_meshes || rests || !shown.left(body);
             if shown.building && !stays {
-                shown.building = false;
+                (shown.building, shown.ready) = (false, false);
                 ops.extend(self.meshes.release(id));
             }
             if !shown.visible {
                 continue;
             }
-            let gain = if shown.meshed {
-                if stays || shown.calls < MOVED_CALLS {
-                    continue;
+            if shown.meshed {
+                if !stays {
+                    shown.waits = true;
+                    moving.push((MOVING_MESH * self.meshes.mesh_count(id) as f64, id));
                 }
-                MOVING_MESH * self.meshes.mesh_count(id) as f64
-            } else if only_meshes || shown.building {
+                continue;
+            }
+            let gain = if only_meshes || shown.building {
                 f64::INFINITY
-            } else if shown.calls >= RESTED_CALLS && rests {
+            } else if shown.rested >= RESTED_CALLS {
                 let eye = match shown.look.layer {
                     RenderLayer::Backdrop => conditions.backdrop,
                     _ => conditions.scene,
                 };
-                let gain = VOLUME_WALK * shown.fills(body.pose(), eye).powi(2) - RESTING_MESH;
-                if gain <= 0.0 && !shown.stands {
-                    continue;
-                }
-                gain
+                VOLUME_WALK * shown.fills(body.pose(), eye).powi(2) - RESTING_MESH
             } else {
                 continue;
             };
-            shown.waits = true;
-            wanting.push((gain, id));
+            if gain > 0.0 || shown.stands {
+                shown.waits = true;
+                resting.extend((!shown.ready).then_some((gain, id)));
+            }
         }
-        wanting.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut readout = VoxelBodyChoiceReadout {
-            waiting: wanting.len() as u32,
-            ..VoxelBodyChoiceReadout::default()
-        };
-        for (turn, (_, id)) in wanting.into_iter().enumerate() {
-            if turn > 0 && !(conditions.more)() {
+        let mut readout = VoxelBodyChoiceReadout::default();
+        let mut first = true;
+        moving.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let cost: f64 = moving.iter().map(|(cost, _)| cost).sum();
+        let relief = Duration::from_secs_f64(1e-6 * RELIEF * cost);
+        for (_, id) in moving {
+            if !std::mem::take(&mut first) && !(conditions.more)(relief) {
                 break;
             }
-            let node = self.handle(id);
-            let (Some(body), Some(shown), Some(node)) =
-                (bodies.get(id), self.shown.get_mut(&id), node)
-            else {
+            let node = self.meshes.handle(id).expect("a meshed body's node");
+            let (Some(body), Some(shown)) = (bodies.get(id), self.shown.get_mut(&id)) else {
                 continue;
             };
-            let place = Place {
-                visible: true,
-                in_place_of: Some(InPlaceOf::Node {
-                    node,
-                    offset: [0.0; 3],
-                }),
-            };
-            if shown.meshed {
-                (self.volumes).show(id, body, shown.look.clone(), place, ops);
-                ops.extend(self.meshes.release(id));
-                readout.to_volumes += 1;
-            } else {
-                if !std::mem::replace(&mut shown.building, true) {
-                    ops.push(self.meshes.show(id, body, &shown.look, place, true));
-                }
-                let whole =
-                    (self.meshes).build(id, body, &material, ops, meshed, conditions.more)?;
-                if !whole {
-                    break;
-                }
-                shown.building = false;
-                ops.extend(self.volumes.release(id));
-                readout.to_meshes += 1;
-            }
-            shown.meshed = !shown.meshed;
-            shown.waits = false;
-            readout.waiting -= 1;
+            let place = in_place_of(node);
+            (self.volumes).show(id, body, shown.look.clone(), place, ops);
+            ops.extend(self.meshes.release(id));
+            (shown.meshed, shown.waits) = (false, false);
+            readout.to_volumes += 1;
         }
+        resting.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut unready = resting.len();
+        for (_, id) in resting {
+            if !std::mem::take(&mut first) && !(conditions.more)(Duration::ZERO) {
+                break;
+            }
+            let node = self.volumes.handle(id).expect("a volume's node");
+            let (Some(body), Some(shown)) = (bodies.get(id), self.shown.get_mut(&id)) else {
+                continue;
+            };
+            if !std::mem::replace(&mut shown.building, true) {
+                let place = in_place_of(node);
+                ops.push(self.meshes.show(id, body, &shown.look, place, true));
+            }
+            let more = &mut || (conditions.more)(Duration::ZERO);
+            shown.ready = (self.meshes).build(id, body, &material, ops, meshed, more)?;
+            if !shown.ready {
+                break;
+            }
+            unready -= 1;
+        }
+        self.reveal(unready > 0, ops, &mut readout);
+        let waiting = self.shown.values().filter(|shown| shown.waits);
+        readout.waiting = waiting.count() as u32;
         Ok(readout)
+    }
+
+    /// Put the meshes that are ready in their volumes' places, all at once,
+    /// unless there are `others` worth waiting for.
+    fn reveal(
+        &mut self,
+        others: bool,
+        ops: &mut Vec<RenderDiff>,
+        readout: &mut VoxelBodyChoiceReadout,
+    ) {
+        let ready = (self.shown.iter_mut()).filter(|(_, shown)| shown.ready && shown.visible);
+        let ready: Vec<_> = ready.collect();
+        // A volume that does not show its body as it is goes at once.
+        let wrong = |shown: &Shown| shown.beyond_volumes || !self.draws_volumes;
+        self.ready_calls = match ready.is_empty() {
+            true => 0,
+            false => self.ready_calls + 1,
+        };
+        if others && self.ready_calls < READY_CALLS && !ready.iter().any(|(_, shown)| wrong(shown))
+        {
+            return;
+        }
+        self.ready_calls = 0;
+        for (&id, shown) in ready {
+            ops.extend(self.meshes.reveal(id));
+            ops.extend(self.volumes.release(id));
+            (shown.building, shown.ready) = (false, false);
+            (shown.meshed, shown.waits) = (true, false);
+            readout.to_meshes += 1;
+        }
     }
 
     /// Find out again which slots only meshes show, and whose bodies have them.
@@ -584,6 +625,17 @@ impl VoxelBodyDrawings {
         let (mut ops, mut readout) = (Vec::new(), VoxelBodyMeshReadout::default());
         (self.meshes).draw(bodies, &material, &mut ops, &mut readout)?;
         Ok((ops, readout))
+    }
+}
+
+/// Where a body's other drawing stands: where the one at `node` does.
+fn in_place_of(node: RenderHandle) -> Place {
+    Place {
+        visible: true,
+        in_place_of: Some(InPlaceOf::Node {
+            node,
+            offset: [0.0; 3],
+        }),
     }
 }
 

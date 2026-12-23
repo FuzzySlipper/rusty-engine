@@ -250,9 +250,9 @@ The product shows a structure once and the Engine does the rest:
   nothing moves it. The wait is half a second or so, and then the bodies with the
   most to gain go first: those that cover the most of the primary view. A small or
   distant piece stays a volume, which is cheaper there.
-- **One that is hit is a volume again** in that frame, and one that moves on from
-  where it lay is within a few. A nudge changes nothing, and neither does a shot at
-  the floor or a wall, which wakes all that rests on it.
+- **One that is hit is a volume again** in that frame, and so is one that leaves the
+  place where it lay, unless many do at once. A shot at the floor or a wall wakes all
+  that rests on it and changes nothing.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
   cell of a material that is more than a standard surface (water, foliage, wind, a
   product shader, terrain layers, triplanar or stochastic tiling, screen
@@ -261,7 +261,11 @@ The product shows a structure once and the Engine does the rest:
 The changes are spread over updates, about half a millisecond of work in each, so a
 roomful of debris that falls asleep together is not meshed in one. A body stays on
 the screen as it was until the last of its meshes is made, and the two change places
-in one frame. A cut, a move or a disposal in the meantime is drawn at once.
+in one frame. Bodies that are ready within a quarter of a second do so together: the
+shadow maps around them are drawn again once, and not for each. A cut, a move or a
+disposal in the meantime is drawn at once. A heap that is knocked over is given more
+than that half millisecond, as its meshes cost more to draw in every frame they move
+than to replace.
 
 **Only the drawing changes.** The body, its cells, its place and its Dynamics body
 are what they were, asleep or awake. `Settle` is something else: it ends the body and
