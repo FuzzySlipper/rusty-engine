@@ -669,7 +669,7 @@ fn with_colors(
 }
 
 #[test]
-fn static_mesh_vertex_colours_multiply_the_material_and_payloads_ignore_them() {
+fn vertex_colours_multiply_the_material_of_static_meshes_and_payloads() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
         ..RendererOptions::default()
@@ -706,7 +706,7 @@ fn static_mesh_vertex_colours_multiply_the_material_and_payloads_ignore_them() {
             },
         },
     ]);
-    // The same colours on an uploaded payload are ignored.
+    // An uploaded payload's do as well.
     let payload = with_colors(panel(0.2), |_| [1.0, 0.0, 0.0, 1.0]);
     let mut node = RenderNode::new(Geometry::Cube);
     node.material = Material {
@@ -747,8 +747,8 @@ fn static_mesh_vertex_colours_multiply_the_material_and_payloads_ignore_them() {
         "right edge is blue: {blue:?}"
     );
     assert!(
-        payload[1] > 100,
-        "the payload ignores its vertex colours: {payload:?}"
+        payload[0] > 200 && payload[1] < 20 && payload[2] < 20,
+        "the payload is red: {payload:?}"
     );
 }
 
