@@ -41,8 +41,8 @@ out of its hole take 2 to 4, or 3 to 8. Here a blast that throws 9 to 24 boulder
 Drawing 91 boulders adds 0.2 ms to a frame at 1920 x 1080 on that machine's Radeon
 and on an RTX 3080, and up to 0.6 while their shadows are drawn again as they move.
 
-A heap comes to rest slowly: 100 boulders in about 10 seconds, 300 crammed into one
-hollow in 30 or more. Until then the solver steps all of them.
+A heap of 100 boulders, or of 300 crammed into one hollow, comes to rest in about 10
+seconds. Until then the solver steps all of them.
 
 Live-debug commands: `rockfall.play`, `rockfall.reset`, `rockfall.settle`,
 `rockfall.fire`, `rockfall.blast`, `rockfall.view <wide|foot|hole>`,

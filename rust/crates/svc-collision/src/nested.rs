@@ -4,10 +4,11 @@
 //! which fills its dents, and the hole a piece came out of has a bump in each
 //! of them. Such a piece starts up to a voxel deep in what it broke from, and
 //! would be thrown out of it, or hook on to every lip on its way out. So where a
-//! new body started, each of its hulls may be as deep in each thing as it was,
-//! and a voxel deeper while the body moves: it crushes what is in its way.
+//! new body started, each of its hulls may stay as deep in each thing as it was.
+//! Once the body is on its way out they may be a voxel deeper in what it started
+//! in, and no more: it crushes the lips in its way.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use parry3d_f64::bounding_volume::{Aabb, BoundingVolume};
 use parry3d_f64::math::{Pose, Real, Vector};
@@ -49,15 +50,16 @@ struct Nested {
     blocks: Vec<Block>,
     /// Nothing until the first step.
     start: Option<Start>,
-    /// Where it is in the next step, and whether it is on its way out.
+    /// Where it is in the next step, and whether it was ever on its way out.
     pose: Pose,
-    moves: bool,
+    pushed: bool,
 }
 
 struct Start {
     /// What it took up, and a voxel around it.
     place: Aabb,
-    /// How deep each block was in what.
+    /// What it was in, and how deep each block was.
+    others: HashSet<Other>,
     depths: HashMap<(Other, Block), Real>,
 }
 
@@ -67,12 +69,12 @@ impl Nested {
         let Some(start) = &self.start else {
             return NOT_KNOWN;
         };
-        if !start.place.contains_local_point(self.pose * point) {
+        if !start.others.contains(&other) || !start.place.contains_local_point(self.pose * point) {
             return 0.0;
         }
         let block = self.blocks[hull as usize];
         let depth = start.depths.get(&(other, block)).copied().unwrap_or(0.0);
-        depth + if self.moves { self.voxel } else { 0.0 }
+        depth + if self.pushed { self.voxel } else { 0.0 }
     }
 }
 
@@ -84,7 +86,7 @@ impl NestedBodies {
             blocks: Vec::new(),
             start: None,
             pose: Pose::IDENTITY,
-            moves: false,
+            pushed: false,
         };
         self.nested.insert(body, nested);
     }
@@ -112,12 +114,7 @@ impl NestedBodies {
             let Some(body) = world.bodies.get(*handle) else {
                 return false;
             };
-            let moves = body.linvel().length() > MOVING;
-            if nested.moves && !moves {
-                // Where it stops on its way out, it starts again.
-                nested.start = None;
-            }
-            nested.moves = moves;
+            nested.pushed |= body.linvel().length() > MOVING;
             nested.pose = *body.position();
             let now = world.colliders[body.colliders()[0]].compute_aabb();
             (nested.start.as_ref()).is_none_or(|start| start.place.intersects(&now))
@@ -152,17 +149,27 @@ impl NestedBodies {
         }
     }
 
-    /// See in the first step of each how deep it starts.
+    /// See in the first step of each how deep it starts, and after it what it
+    /// still touches: what it is clear of it may meet again as anything else.
     pub fn start(&mut self, world: &PhysicsWorld) {
         self.nested.retain(|handle, nested| {
-            if nested.start.is_some() {
-                return true;
-            }
             let body = &world.bodies[*handle];
+            let collider = body.colliders()[0];
+            if let Some(start) = &mut nested.start {
+                if !body.is_sleeping() {
+                    let touched: HashSet<Other> = (world.contact_pairs_with(collider))
+                        .filter(|pair| pair.manifolds().iter().any(|with| !with.points.is_empty()))
+                        .flat_map(|pair| [pair.collider1, pair.collider2])
+                        .filter(|with| *with != collider)
+                        .map(|with| world.colliders[with].parent())
+                        .collect();
+                    start.others.retain(|other| touched.contains(other));
+                }
+                return !start.others.is_empty();
+            }
             if !body.is_dynamic() {
                 return true;
             }
-            let collider = body.colliders()[0];
             let mut depths = HashMap::<(Other, Block), Real>::new();
             for pair in world.contact_pairs_with(collider) {
                 let first = pair.collider1 == collider;
@@ -185,9 +192,11 @@ impl NestedBodies {
                     }
                 }
             }
-            let inside = !depths.is_empty();
+            let others: HashSet<_> = depths.keys().map(|(other, _)| *other).collect();
+            let inside = !others.is_empty();
             nested.start = Some(Start {
                 place: (world.colliders[collider].compute_aabb()).loosened(nested.voxel),
+                others,
                 depths,
             });
             inside

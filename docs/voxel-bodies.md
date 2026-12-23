@@ -408,9 +408,9 @@ the break comes out.
   surface, in blocks of 8 cells that each fill their dents: it lies on the ground
   without a gap, and a dent smaller than a block does not catch on anything. Its
   mass is that of its cells. It lies still in the hole it broke from. Pushed faster
-  than 1 m/s it comes out, over whatever lip of the break is in its way: a product
-  that wants its boulders to fall gives them an impulse. `CastRay` meets the drawn surface itself and names
-  the cell under it.
+  than 1 m/s it comes out, over lips of the break up to a voxel high: a product that
+  wants its boulders to fall gives them an impulse. `CastRay` meets the drawn surface
+  itself and names the cell under it.
 - **Back into the scene.** `Settle` leaves the piece as it lies: the scene's voxels
   take its surface there, and where it meets the scene's the two become one. A piece
   put back where it was heals the break. At a slant, detail smaller than a voxel is

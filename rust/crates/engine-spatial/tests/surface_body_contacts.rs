@@ -171,8 +171,8 @@ fn out_of_a_cliff(mode: SurfaceMode, act: impl Fn(&mut DynamicsSolver)) -> Vec<[
     solver.insert_voxel_body(input, &detached.body).unwrap();
     let surface = voxel_body_surface(&detached.body, &options).unwrap();
     solver.set_voxel_body_surface(BODY, surface).unwrap();
-    act(&mut solver);
     let from = solver.voxel_body_pose(BODY).unwrap().translation;
+    act(&mut solver);
     let mut path = Vec::new();
     for _ in 0..60 {
         solver.step(1.0 / 60.0, 1, &[]).unwrap();
@@ -182,11 +182,11 @@ fn out_of_a_cliff(mode: SurfaceMode, act: impl Fn(&mut DynamicsSolver)) -> Vec<[
     path
 }
 
-fn push(solver: &mut DynamicsSolver, speed: f64) {
+fn push(solver: &mut DynamicsSolver, velocity: [f64; 3]) {
     let (mass, about) = solver.voxel_body_mass(BODY).unwrap();
     let pose = solver.voxel_body_pose(BODY).unwrap();
     let middle = pose.to_world(about.center_of_mass);
-    let impulse = [0.0, 0.0, speed * mass];
+    let impulse = velocity.map(|speed| speed * mass);
     (solver.apply_impulse_at_point(BODY, [middle.x, middle.y, middle.z], impulse)).unwrap();
 }
 
@@ -196,9 +196,18 @@ fn a_smooth_piece_stays_in_its_hole_until_it_is_pushed_out() {
         let far = |at: &[f64; 3]| at.iter().map(|at| at * at).sum::<f64>().sqrt();
         let left_alone = out_of_a_cliff(mode, |_| ());
         let moved = left_alone.iter().map(far).fold(0.0, f64::max);
-        assert!(moved < 0.05, "{mode:?}: {moved} m");
+        assert!(moved < 0.5 * VOXEL, "{mode:?}: {moved} m");
 
-        let pushed = out_of_a_cliff(mode, |solver| push(solver, 6.0));
+        let pushed = out_of_a_cliff(mode, |solver| push(solver, [0.0, 0.0, 6.0]));
         assert!(pushed[59][2] > 4.0, "{mode:?}: {:?}", pushed[59]);
+
+        // Blow upon blow drives it no deeper than the voxel that one may.
+        let beaten = out_of_a_cliff(mode, |solver| {
+            for _ in 0..30 {
+                push(solver, [0.0, 0.0, -2.0]);
+                solver.step(1.0 / 60.0, 10, &[]).unwrap();
+            }
+        });
+        assert!(beaten[59][2] > -1.5 * VOXEL, "{mode:?}: {:?}", beaten[59]);
     }
 }
