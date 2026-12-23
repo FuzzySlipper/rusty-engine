@@ -429,3 +429,53 @@ fn a_page_lights_a_scene_as_its_triangles_do() {
         }
     }
 }
+
+/// Solid ground casts whole beside a cut-out. Without global illumination
+/// its tiles have no material row, and theirs lie past the last cut-out's.
+#[test]
+fn solid_ground_casts_whole_beside_a_cut_out() {
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return; // Rays run on GPUs only.
+    }
+    let draw = |traced, clear_card| {
+        let mut harness = harness(
+            gpu.clone(),
+            RendererSettingsDescriptor {
+                shadows: traced,
+                ray_traced_shadows: traced,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
+        );
+        if clear_card {
+            // The first part of the scene, so the only row.
+            harness.apply(vec![
+                RenderDiff::DefineMaterial {
+                    material: RenderMaterialDescriptor {
+                        alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
+                        double_sided: true,
+                        ..material("material/clear", [1.0, 1.0, 1.0, 0.0], None)
+                    },
+                },
+                static_mesh("mesh/clear", floor(1.0), "material/clear"),
+                instance(
+                    500,
+                    None,
+                    "mesh/clear",
+                    transform([0.0, 6.0, 0.0], 0.0, [1.0; 3]),
+                ),
+            ]);
+        }
+        harness.apply(painted(Terrain::rings(rough, 8, &[(0.5, 32.0)])).settle([0.0, 0.0]));
+        let camera = camera([0.0, 7.0, 13.0], 0.0, -28.0);
+        build(&mut harness, &camera);
+        harness.render(&camera);
+        harness.render(&camera).1
+    };
+    let (alone, beside, lit) = (draw(true, false), draw(true, true), draw(false, false));
+    let shaded = mean_byte_difference(&alone, &lit);
+    let apart = mean_byte_difference(&alone, &beside);
+    eprintln!("the hills' shadows change {shaded:.3}, a clear card {apart:.3}");
+    assert!(shaded > 1.0, "{shaded}");
+    assert!(apart < 0.01, "{apart} of {shaded}");
+}

@@ -155,7 +155,9 @@ fn ray_page_hit(candidate: RayIntersection, origin: vec3<f32>, direction: vec3<f
     let block = candidate.primitive_index;
     let start = candidate.world_to_object * vec4<f32>(origin, 1.0);
     let along = candidate.world_to_object * vec4<f32>(direction, 0.0);
-    let masked = (ray_parts[id].slots.w & PART_MASKED) != 0u;
+    // Where only shadows and occlusion are traced, solid ground has no row, and
+    // its place may lie past the last one's.
+    let masked = id < arrayLength(&ray_parts) && (ray_parts[id].slots.w & PART_MASKED) != 0u;
     var near = 0.0;
     for (var passed = 0u; passed < PAGE_CUTS; passed++) {
         let time = terrain_block_hit(id, block, start, along, near, far);
