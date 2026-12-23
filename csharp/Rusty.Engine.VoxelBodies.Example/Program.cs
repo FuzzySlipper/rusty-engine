@@ -9,7 +9,13 @@ host.Call(Falling.Run);
 host.Call(Felling.Run);
 host.Call(Felling.SettleOntoOthers);
 host.Call(Felling.TakeSculpted);
-Console.WriteLine("Voxel bodies were carved, split, dropped, taken from a scene and put back.");
+Showing showing = new();
+host.Call(showing.Build);
+host.Call(showing.Breach);
+host.Call(showing.Fall);
+host.Call(showing.Repaint);
+host.Call(showing.TakeDown);
+Console.WriteLine("Voxel bodies were carved, split, dropped, shown, taken from a scene and put back.");
 
 /// <summary>A standing pillar shot through, and the piece that comes off it.</summary>
 internal static class Carving

@@ -25,8 +25,8 @@ foreach (VoxelBodyPiece piece in hit.Pieces.Span)
 [`csharp/Rusty.Engine.VoxelBodies.Example`](../csharp/Rusty.Engine.VoxelBodies.Example/Program.cs)
 runs the service through the Engine's real services without a window: it cuts a
 pillar, follows its top as it falls onto a box and the ground, and shoots it again
-where it lies. It also fells a tree of a voxel scene and puts it back as voxels
-where its halves came to rest.
+where it lies. It also shows a wall while it is shot through, and fells a tree of a
+voxel scene and puts it back as voxels where its halves came to rest.
 
 ## The grid
 
@@ -133,6 +133,35 @@ fast from passing through a thin wall.
 
 Disposing the `DynamicsBody` takes the body out of the world and leaves it where
 it last stood. Disposing the `VoxelBody`, or cutting its last cell, removes both.
+
+## On the screen
+
+A presentation holds materials and a way of drawing. Any number of bodies are
+shown in one, and the product shows each body once:
+
+```csharp
+VoxelBodyPresentation debris = engine.VoxelBodies.CreatePresentation(
+    new VoxelBodyPresentationCreateRequest(materials) with { FaceMaterials = faceMaterials });
+engine.VoxelBodies.Show(new(debris, pillar));
+```
+
+From then on the drawing follows by itself. A cut, a scorch, a step of the
+Dynamics world the body is in and `SetPose` all show in the frame of the call that
+made them, however many there were. A piece that comes off is shown as its parent
+is, whether or not the product took its handle, and a body whose last cell went is
+gone from the screen. `Show` with `Visible` false hides one body; disposing the
+presentation takes away the drawing of all of them and leaves the bodies.
+
+The bindings are those of `VoxelScenePresentation`, by slot and by slot, variant
+and face, so a section detached from a scene keeps its look with the same tables.
+The presentation holds its materials while it lives, and a change to one shows on
+every body. A slot without a material draws in the fallback colour and is warned
+about once.
+
+`Drawing` is how the bodies are drawn, and `UpdatePresentation` changes it on a
+running game. `Volume` puts the cells themselves on the GPU and walks rays through
+them, so an edit uploads the cells it changed and builds no mesh. The ways of
+drawing show the same cells and differ in cost.
 
 ## Out of a scene and back
 
