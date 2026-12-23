@@ -8,8 +8,6 @@ edition.workspace = true
 # included, without a second copy of its own types.
 [dependencies]
 serde.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
 
 [lints]

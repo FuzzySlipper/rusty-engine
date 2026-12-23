@@ -168,10 +168,11 @@ pub fn first_hit(grid: &Grid, origin: [f64; 3], direction: [f64; 3]) -> Option<(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Charge {
     pub body: &'static str,
-    /// In the body's own cells.
-    pub cut: Sphere,
+    /// In the body's own cells, as the boxes are.
+    pub cut: Option<Sphere>,
     pub boxes: &'static [CellBox],
-    pub impulse: Impulse,
+    /// On the piece it frees.
+    pub impulse: Option<Impulse>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -193,6 +194,10 @@ pub const PILLAR_TICK: u32 = 330;
 /// When the door comes off: the first frame that daylight enters.
 pub const DOOR_TICK: u32 = 450;
 pub const HERO_TICKS: u32 = 600;
+
+/// Of its control's push: under a ceiling the pillar's top has no room to tip
+/// until it has dropped, and with less it settles upright on its stump.
+const PILLAR_PUSH: f64 = 2.0;
 
 const ROUND: f64 = 2.4;
 const PELLET: f64 = 1.6;
@@ -242,18 +247,30 @@ pub fn hero() -> Vec<(u32, Cue)> {
             cues.push((tick, Cue::Shot(shot)));
         }
     }
-    for (tick, body, control) in [
-        (PILLAR_TICK, "left pillar", controls::PILLAR),
-        (DOOR_TICK, "door", controls::DOOR),
+    for (tick, body, control, push) in [
+        (PILLAR_TICK, "left pillar", controls::PILLAR, PILLAR_PUSH),
+        (DOOR_TICK, "door", controls::DOOR, 1.0),
     ] {
+        let impulse = Impulse {
+            newton_seconds: control.impulse.newton_seconds.map(|part| part * push),
+            ..control.impulse
+        };
         let charge = Charge {
             body,
-            cut: control.cut,
+            cut: Some(control.cut),
             boxes: control.removed_boxes,
-            impulse: control.impulse,
+            impulse: Some(impulse),
         };
         cues.push((tick, Cue::Charge(charge)));
     }
+    // The door's charge takes the frame's lugs with its hinges.
+    let lugs = Charge {
+        body: "shell",
+        cut: None,
+        boxes: LUGS,
+        impulse: None,
+    };
+    cues.push((DOOR_TICK, Cue::Charge(lugs)));
     cues
 }
 

@@ -1,7 +1,10 @@
 //! How the corridor is lit, seen and dressed: the same for every method.
 //! World metres, Y up, linear colours.
 
-use crate::{Pose, STEPS_PER_SECOND, VOXEL_SIZE};
+use crate::{
+    shots::{DOOR_TICK, HERO_TICKS},
+    Pose, STEPS_PER_SECOND, VOXEL_SIZE,
+};
 
 const fn cells(at: [f64; 3]) -> [f64; 3] {
     [at[0] * VOXEL_SIZE, at[1] * VOXEL_SIZE, at[2] * VOXEL_SIZE]
@@ -153,8 +156,8 @@ const fn camera(name: &'static str, eye: [f64; 3], target: [f64; 3], fov_y_degre
 
 /// Eye height just inside the entrance: the before and after view.
 pub const WIDE: Camera = camera("wide", [35.0, 15.0, 2.6], [21.5, 11.0, 40.0], 66.0);
-/// The severed pillar's crater.
-pub const CRATER: Camera = camera("crater", [29.0, 18.5, 14.0], [12.0, 12.5, 27.0], 50.0);
+/// The severed pillar's crater, from the door's side of its fallen top.
+pub const CRATER: Camera = camera("crater", [19.0, 21.5, 43.5], [11.5, 11.0, 27.0], 54.0);
 /// The fallen door before the breach.
 pub const FALLEN_DOOR: Camera = camera("fallen-door", [30.5, 19.5, 28.5], [22.5, 5.0, 46.0], 58.0);
 /// The raked wall and bulkhead, square enough on to read the stencils.
@@ -268,6 +271,31 @@ pub const DRONE: Prop = Prop {
 };
 
 pub const PROPS: [Prop; 2] = [CRATE, DRONE];
+
+/// The drone's way out through the open doorway and over the fallen door: a
+/// tick, a place in room cells and its turn about +Y in degrees.
+const DRONE_WAY: [(u32, [f64; 3], f64); 4] = [
+    (DOOR_TICK + 60, [24.0, 13.0, 59.0], 0.0),
+    (DOOR_TICK + 90, [24.2, 14.2, 55.5], -6.0),
+    (DOOR_TICK + 120, [25.6, 16.6, 50.5], -18.0),
+    (HERO_TICKS - 1, [27.0, 18.6, 47.0], -24.0),
+];
+
+/// Where the drone's centre is at `tick`, held at the ends of its way.
+pub fn drone_pose(tick: u32) -> Pose {
+    let next = DRONE_WAY.iter().position(|key| key.0 > tick);
+    let next = next.unwrap_or(DRONE_WAY.len() - 1).max(1);
+    let ((from, start, turn), (to, end, next_turn)) = (DRONE_WAY[next - 1], DRONE_WAY[next]);
+    let share = f64::from(tick.saturating_sub(from)) / f64::from(to - from);
+    let share = share.min(1.0);
+    let mix = |a: f64, b: f64| a + (b - a) * share;
+    Pose::about_centre(
+        cells(std::array::from_fn(|axis| mix(start[axis], end[axis]))),
+        [0.0; 3],
+        [0.0, 1.0, 0.0],
+        mix(turn, next_turn).to_radians(),
+    )
+}
 
 /// Seconds for the service panel to slide out and back.
 pub const PANEL_SECONDS: f64 = 4.0;

@@ -25,6 +25,14 @@ pub const BARRICADE: [u32; 3] = [7, 2, 13];
 pub const BARRICADE_DIMS: [u32; 3] = [18, 10, 6];
 pub const PANEL_DIMS: [u32; 3] = [2, 10, 10];
 
+/// The frame's lugs, across the gap to the door's four hinges.
+pub const LUGS: &[CellBox] = &[
+    CellBox::new([15, 5, 49], [16, 9, 52]),
+    CellBox::new([32, 5, 49], [33, 9, 52]),
+    CellBox::new([15, 15, 49], [16, 19, 52]),
+    CellBox::new([32, 15, 49], [33, 19, 52]),
+];
+
 /// Where the lamp bars hang under the ceiling, along z.
 pub const LAMP_BARS: [u32; 4] = [12, 28, 44, 58];
 
@@ -150,8 +158,9 @@ fn corridor_shell() -> Grid {
         let bar = |x: [u32; 2]| {
             CellBox::new([x[0], ceiling - 1, middle - 1], [x[1], ceiling, middle + 1])
         };
-        grid.fill(bar([16, 32]), RIB);
-        grid.fill(bar([18, 30]), LIGHT);
+        // Clear of the pillars, so the left one's top can tip.
+        grid.fill(bar([18, 30]), RIB);
+        grid.fill(bar([19, 29]), LIGHT);
     }
 
     // The bulkhead: painted skins about insulation, then a steel surround
@@ -171,12 +180,8 @@ fn corridor_shell() -> Grid {
         HAZARD,
     );
     grid.fill(CellBox::new([x0, y0, front], [x1, y1, back]), 0);
-    // Lugs reach across the gap to the door's four hinges.
-    for y in [y0 + 3, y0 + 13] {
-        for x in [x0, x1 - 1] {
-            let lug = CellBox::new([x, y, front], [x + 1, y + 4, front + 3]);
-            grid.fill(lug, HINGE);
-        }
+    for lug in LUGS {
+        grid.fill(*lug, HINGE);
     }
     // The lock lamps: one over the door and one at each side.
     grid.fill(

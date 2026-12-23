@@ -5,7 +5,7 @@
 //! cargo run --release -p render-wgpu --example voxel_corridor -- --out DIR
 //!     [--size 1920x1080] [--ticks 0,600] [--cameras wide,crater,...]
 //!     [--frames FROM..TO [--every N] [--camera NAME|walk]]
-//!     [--crowd 4,32,128,384,768]
+//!     [--crowd 4,32,128,384,768] [--replay FILE]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -14,6 +14,7 @@
 //!   `frame-<n>.png`. `walk` walks the doorway from FROM on.
 //! - `--crowd`: draws the crowd of `stress` at those counts and each coverage
 //!   instead, as `crowd-<count>-<coverage>.png`.
+//! - `--replay`: plays a run recorded as JSON instead of the fixture's own.
 
 #[path = "../tests/support/mod.rs"]
 mod support;
@@ -39,6 +40,7 @@ struct Arguments {
     every: u32,
     camera: String,
     crowd: Vec<u32>,
+    replay: Option<std::path::PathBuf>,
 }
 
 fn arguments() -> Arguments {
@@ -51,6 +53,7 @@ fn arguments() -> Arguments {
         every: 1,
         camera: "wide".to_owned(),
         crowd: Vec::new(),
+        replay: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -72,6 +75,7 @@ fn arguments() -> Arguments {
             }
             "--every" => parsed.every = number(&value),
             "--camera" => parsed.camera = value,
+            "--replay" => parsed.replay = Some(value.into()),
             "--crowd" => parsed.crowd = value.split(',').map(number).collect(),
             _ => panic!("unknown flag {flag}"),
         }
@@ -124,7 +128,10 @@ fn main() {
     }
     let mut harness = harness(&a, &LIGHTS, true);
 
-    let replay = hero_replay();
+    let replay = a.replay.as_ref().map_or_else(hero_replay, |path| {
+        let recorded = std::fs::read(path).expect("read the replay");
+        serde_json::from_slice(&recorded).expect("a replay")
+    });
     let mut drawing = ChunkMeshes::default();
     let mut stage = Stage::default();
     let mut done = 0;
