@@ -556,6 +556,140 @@
       ]
     },
     {
+      "name": "landscape",
+      "shows": "a voxel country that streams in under a ride of kilometres: gorge, woods and a tunnel",
+      "project": "fixtures/csharp-voxel-landscape/CsharpVoxelLandscape.csproj",
+      "plays": [
+        {
+          "name": "ride",
+          "setup": [
+            "land.go 700",
+            "land.ride 20"
+          ],
+          "frameMs": 100,
+          "settle": 1,
+          "cues": [
+            {
+              "at": 5.0,
+              "say": [
+                "land.ride 0"
+              ]
+            },
+            {
+              "at": 7.0,
+              "say": [
+                "land.ride 20"
+              ]
+            },
+            {
+              "at": 20.0,
+              "say": [
+                "land.ride 0"
+              ]
+            },
+            {
+              "at": 22.0,
+              "say": [
+                "land.ride 20"
+              ]
+            },
+            {
+              "at": 40.5,
+              "say": [
+                "land.ride 0"
+              ]
+            },
+            {
+              "at": 42.5,
+              "say": [
+                "land.ride 20"
+              ]
+            },
+            {
+              "at": 46.0,
+              "say": [
+                "land.ride 0"
+              ]
+            },
+            {
+              "at": 48.0,
+              "say": [
+                "land.ride 20"
+              ]
+            },
+            {
+              "at": 77.0,
+              "say": [
+                "land.ride 0"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "gorge",
+              "at": 7.0
+            },
+            {
+              "name": "origin",
+              "at": 22.0
+            },
+            {
+              "name": "hill",
+              "at": 42.5
+            },
+            {
+              "name": "tunnel",
+              "at": 48.0
+            },
+            {
+              "name": "beyond",
+              "at": 79.0
+            }
+          ]
+        },
+        {
+          "name": "light",
+          "setup": [
+            "land.go 1400",
+            "land.light true",
+            "land.ride 6"
+          ],
+          "frameMs": 100,
+          "settle": 4,
+          "cues": [
+            {
+              "at": 12,
+              "say": [
+                "land.ride 0"
+              ]
+            },
+            {
+              "at": 16,
+              "say": [
+                "land.ride 6"
+              ]
+            },
+            {
+              "at": 24,
+              "say": [
+                "land.ride 0"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "mouth",
+              "at": 16
+            },
+            {
+              "name": "inside",
+              "at": 28
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "distance",
       "shows": "a voxel landscape drawn with coarser meshes farther away",
       "project": "fixtures/csharp-voxel-lod/CsharpVoxelLod.csproj",

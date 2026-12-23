@@ -27,6 +27,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `heightfield` | terrain streaming in under a flight, layers, snow, decals, the backdrop | [csharp-heightfield](../fixtures/csharp-heightfield/README.md) |
 | `river` | simulated water rising and falling | [csharp-water-field](../fixtures/csharp-water-field/README.md) |
 | `meadow` | grass and bushes in wind and rain, smooth voxel ground | [csharp-voxel-scatter](../fixtures/csharp-voxel-scatter/README.md) |
+| `landscape` | voxel ground streaming in for kilometres, the world's origin moving along, bounced light that follows, a tunnel | [csharp-voxel-landscape](../fixtures/csharp-voxel-landscape/README.md) |
 | `distance` | coarse meshes of far voxel chunks | [csharp-voxel-lod](../fixtures/csharp-voxel-lod/README.md) |
 
 Each demo's README lists its keys and live-debug commands.
@@ -90,5 +91,4 @@ These still need a game:
 | To see | Game |
 | --- | --- |
 | A town of splat characters: crowds, their paging, arriving again and again | Rusty Dagger |
-| Voxel terrain streaming in around a player for kilometres, with the world's origin moving along | Rusty Wandering |
 | A game's own mix: its update, its UI and its sounds beside the frame | both |
