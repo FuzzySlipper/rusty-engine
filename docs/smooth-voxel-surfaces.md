@@ -312,6 +312,8 @@ reconstructed material. The chunk's mesh is still sent to the renderer whole.
 
 A chunk an edit reaches is reconstructed whole when it
 
+- is reached from one side to the other along all three axes, where little
+  of its mesh would be kept;
 - draws a Blocky material without roughness, whose faces merge across the chunk;
 - gains or loses a terrain layer, or weighs more than 16 of them;
 - mixes cube materials with terrain layers;
@@ -319,13 +321,14 @@ A chunk an edit reaches is reconstructed whole when it
 
 A failed rebuild restores the scene. Put the edits that belong together, such
 as a crater and its scorch, or a tick's shots, in one transaction and refresh
-once: each transaction gathers and sends the chunk again. The receipt reports changed voxels, solidity changes, rebuilt chunks
-and meshing time. `Voxel.ReadDensities(new(session, min, sizeX, sizeY,
-sizeZ))` reads densities and materials back (borrowed until the next Voxel
-call). Residency operations may carry a chunk's densities through
-`DensityOffset`/`DensityCount` into the transaction's `Densities`, one
-density per slot; as everywhere, the slots decide the sign. A classic
-voxel edit keeps the edited voxel's density magnitude.
+once: each transaction gathers and sends the chunk again. The receipt reports
+changed voxels, solidity changes, rebuilt chunks and meshing time.
+`Voxel.ReadDensities(new(session, min, sizeX, sizeY, sizeZ))` reads densities
+and materials back (borrowed until the next Voxel call). Residency operations
+may carry a chunk's densities through `DensityOffset`/`DensityCount` into the
+transaction's `Densities`, one density per slot; as everywhere, the slots
+decide the sign. A classic voxel edit keeps the edited voxel's density
+magnitude.
 
 ## Collision follows the drawn surface
 
