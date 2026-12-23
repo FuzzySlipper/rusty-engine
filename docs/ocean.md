@@ -17,7 +17,8 @@ engine.Ocean.Show(ocean);
 
 [`csharp/Rusty.Engine.Ocean.Example`](../csharp/Rusty.Engine.Ocean.Example) runs
 headless: a cove with a swimmer, a camera and a storm, without a Dynamics
-world, and a 30 m coaster that rides out a gale.
+world, and a 30 m coaster that rides out a gale. [`fixtures/csharp-voyage`](../fixtures/csharp-voyage)
+is that coaster to sail and to watch, out of a cove and into weather.
 
 For rivers, floods and lakes that fill and drain, use a
 [water field](water-fields.md). An ocean's water does not flow anywhere.

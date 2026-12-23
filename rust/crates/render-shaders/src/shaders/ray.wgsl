@@ -7,10 +7,11 @@ enable wgpu_binding_array;
 // (RAY_SHADOWS). One ray toward the sun, offset along the normal; masked
 // materials pass a candidate loop that reads the hit triangle's uvs from
 // the scene's pooled geometry and its base texture's alpha, against its
-// cutoff, as the shadow pass's `fs_shadow` does. Under a temporal stage the
-// ray leans within the sun's disc by a blue noise that changes each frame,
-// so the stage gathers a soft penumbra; otherwise it aims at the sun's
-// centre.
+// cutoff, as the shadow pass's `fs_shadow` does. A voxel volume is a box in
+// the scene, and the ray that comes to it walks its cells
+// (`rusty::volume`). Under a temporal stage the ray leans within the sun's
+// disc by a blue noise that changes each frame, so the stage gathers a soft
+// penumbra; otherwise it aims at the sun's centre.
 //
 // The mask pass (`ray_mask.wgsl`) traces one ray per pixel from the view's
 // opaque depth; the world pass reads it (`ray_sun_shadow`) where its
@@ -18,16 +19,21 @@ enable wgpu_binding_array;
 // part, which the mask does not hold, traces its own ray (RAY_TRACE).
 
 #import rusty::surface::voxel_uv
+#ifdef RAY_TRACE
+#import rusty::terrain_ray::terrain_block_hit
+#import rusty::volume::{volume_grid, volume_trace, VolumeHit}
+#endif
 
 // A part a ray may hit, by part id (the instance's custom data). Only a
 // masked part's row is read, or under ray-traced global illumination
-// (`ray_gi.wgsl`) every part's.
+// (`ray_gi.wgsl`) every part's, and a voxel volume's.
 struct RayPart {
     // x: the first of its range's indices in `ray_indices`; y: its mesh's
     // first vertex in `ray_vertices`; z: its base texture's slot
     // (`NO_TEXTURE`: none); w: `PART_MASKED` when its material is masked,
     // and `PART_VOXEL` when a voxel surface, which tiles by `tile` and
-    // `sample_rect`.
+    // `sample_rect`, and `PART_PAGE` when a heightfield tile's page, which
+    // has no place in the pools.
     slots: vec4<u32>,
     // The base uv transform's rows (`rusty::surface::transform_uv`), then
     // the alpha cutoff (u.w) and the part's colour alpha (v.w), which
@@ -44,6 +50,9 @@ struct RayPart {
     // x: its triangles when it is a light source, else 0; y: 1 for a part
     // drawn in scatter copies, which has no one previous place.
     source: vec4<u32>,
+    // A volume's `slots` are its grid (`rusty::volume` `volume_grid`), and
+    // its `tile` its texture space's first cell and, in w, its cells' size.
+    // It fills nothing else in.
 };
 
 struct RayParams {
@@ -80,6 +89,10 @@ const RAY_MASK_SOLID: u32 = 8u;
 const NO_TEXTURE: u32 = 0xffffffffu;
 const PART_MASKED: u32 = 1u;
 const PART_VOXEL: u32 = 2u;
+const PART_PAGE: u32 = 4u;
+// The table offset a voxel volume's instance carries, which nothing else
+// does (`ray_scene::VOLUME_OFFSET`): its box is a volume's, not a page's.
+const RAY_VOLUME: u32 = 1u;
 // Floats in a pooled vertex, and where its uv and its colour's alpha are
 // (`pipelines.rs`).
 const VERTEX_FLOATS: u32 = 12u;
@@ -94,6 +107,8 @@ fn ray_voxel_uv(part: RayPart, uv: vec2<f32>) -> vec2<f32> {
     let point = vec3<f32>(tiled, 1.0);
     return vec2<f32>(dot(part.uv_u.xyz, point), dot(part.uv_v.xyz, point));
 }
+
+#ifdef RAY_TRACE
 
 // Whether a candidate hit on a masked triangle is opaque where it was hit.
 fn ray_hit_opaque(candidate: RayIntersection) -> bool {
@@ -117,6 +132,95 @@ fn ray_hit_opaque(candidate: RayIntersection) -> bool {
         alpha *= textureSampleLevel(ray_textures[part.slots.z], ray_samplers[part.slots.z], at, 0.0).a;
     }
     return alpha >= part.uv_u.w;
+}
+
+// How far along the ray a candidate box's piece of a heightfield page is met,
+// within `far`; negative for not at all.
+fn ray_page_hit(candidate: RayIntersection, origin: vec3<f32>, direction: vec3<f32>, far: f32) -> f32 {
+    return terrain_block_hit(
+        candidate.instance_custom_data,
+        candidate.primitive_index,
+        candidate.world_to_object * vec4<f32>(origin, 1.0),
+        candidate.world_to_object * vec4<f32>(direction, 0.0),
+        0.0,
+        far,
+    );
+}
+
+// The first solid cell a ray from `origin` along `direction` meets in the
+// volume whose box is `candidate`. The scene holds the box around the solid
+// cells as the unit cube, so distances along the ray are the world's. A ray
+// that starts in a solid cell stops there.
+fn ray_volume(candidate: RayIntersection, origin: vec3<f32>, direction: vec3<f32>) -> VolumeHit {
+    let grid = volume_grid(ray_parts[candidate.instance_custom_data].slots);
+    let low = vec3<f32>(grid.low);
+    let size = vec3<f32>(grid.high) - low;
+    let at = candidate.world_to_object * vec4<f32>(origin, 1.0);
+    let along = candidate.world_to_object * vec4<f32>(direction, 0.0);
+    return volume_trace(grid, low + at * size, along * size, 0.0, false);
+}
+
+// What a ray met. A `RayIntersection` does not cross modules, so the passes
+// in others read this.
+struct RayHit {
+    hit: bool,
+    t: f32,
+    part: u32,
+    // Its triangle and the place on it, or a page's block.
+    primitive: u32,
+    barycentrics: vec2<f32>,
+    object_to_world: mat4x3<f32>,
+    world_to_object: mat4x3<f32>,
+    // It is this hit of a voxel volume, which has no triangle.
+    in_volume: bool,
+    volume: VolumeHit,
+};
+
+// The nearest thing within `reach` of `origin` along `direction` that `sees`
+// has a bit of (or, by `flags`, the first found): triangles, masked ones
+// where they are opaque, heightfield pages where their blocks draw, and
+// volumes where they have a cell.
+fn ray_trace(flags: u32, sees: u32, origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> RayHit {
+    var query: ray_query;
+    rayQueryInitialize(&query, ray_scene, RayDesc(flags, sees, 0.0, reach, origin, direction));
+    var volume: VolumeHit;
+    // The nearest box's piece so far; the query keeps the nearest triangle.
+    var far = reach;
+    while rayQueryProceed(&query) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind != RAY_QUERY_INTERSECTION_AABB {
+            if ray_hit_opaque(candidate) {
+                rayQueryConfirmIntersection(&query);
+            }
+        } else if candidate.sbt_record_offset == RAY_VOLUME {
+            let met = ray_volume(candidate, origin, direction);
+            // Named first: naga loses an argument worked out in the call.
+            let time = met.time;
+            if met.found && time < far {
+                volume = met;
+                far = time;
+                rayQueryGenerateIntersection(&query, time);
+            }
+        } else {
+            let time = ray_page_hit(candidate, origin, direction, far);
+            if time >= 0.0 {
+                far = time;
+                rayQueryGenerateIntersection(&query, time);
+            }
+        }
+    }
+    let hit = rayQueryGetCommittedIntersection(&query);
+    return RayHit(
+        hit.kind != RAY_QUERY_INTERSECTION_NONE,
+        hit.t,
+        hit.instance_custom_data,
+        hit.primitive_index,
+        hit.barycentrics,
+        hit.object_to_world,
+        hit.world_to_object,
+        hit.kind == RAY_QUERY_INTERSECTION_GENERATED && hit.sbt_record_offset == RAY_VOLUME,
+        volume,
+    );
 }
 
 // Two numbers in [0, 1) at `pixel`: its blue noise, turned each frame by a
@@ -146,122 +250,43 @@ fn ray_sun_visibility(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, 
         direction = normalize(toward + (across * cos(angle) + up * sin(angle)) * radius);
     }
     let origin = position + normal * (ray_params.shape.z + ray_params.shape.w * away);
-    var query: ray_query;
-    rayQueryInitialize(
-        &query,
-        ray_scene,
-        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, 0.0, RAY_FAR, origin, direction),
-    );
-    while rayQueryProceed(&query) {
-        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
-            rayQueryConfirmIntersection(&query);
-        }
-    }
-    return select(1.0, 0.0, rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE);
+    let blocked = ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, origin, direction, RAY_FAR);
+    return select(1.0, 0.0, blocked.hit);
 }
 
 // How far along `direction` from `origin` the nearest opaque surface lies,
 // `reach` when none is nearer.
 fn ray_distance(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> f32 {
-    var query: ray_query;
-    rayQueryInitialize(
-        &query,
-        ray_scene,
-        RayDesc(RAY_FLAG_NONE, RAY_MASK_OPAQUE, 0.0, reach, origin, direction),
-    );
-    while rayQueryProceed(&query) {
-        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
-            rayQueryConfirmIntersection(&query);
-        }
-    }
-    let hit = rayQueryGetCommittedIntersection(&query);
-    return select(reach, hit.t, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+    let nearest = ray_trace(RAY_FLAG_NONE, RAY_MASK_OPAQUE, origin, direction, reach);
+    return select(reach, nearest.t, nearest.hit);
 }
-
-// A ray's nearest hit, for a pass in another module: a `RayIntersection`
-// does not cross modules.
-struct RayHit {
-    hit: bool,
-    t: f32,
-    part: u32,
-    primitive: u32,
-    barycentrics: vec2<f32>,
-    object_to_world: mat4x3<f32>,
-    world_to_object: mat4x3<f32>,
-};
 
 // The nearest surface a path stops at along `direction`, within `reach`.
 fn ray_closest(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> RayHit {
-    var query: ray_query;
-    rayQueryInitialize(
-        &query,
-        ray_scene,
-        RayDesc(RAY_FLAG_NONE, RAY_MASK_PATH, 0.0, reach, origin, direction),
-    );
-    while rayQueryProceed(&query) {
-        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
-            rayQueryConfirmIntersection(&query);
-        }
-    }
-    let hit = rayQueryGetCommittedIntersection(&query);
-    return RayHit(
-        hit.kind != RAY_QUERY_INTERSECTION_NONE,
-        hit.t,
-        hit.instance_custom_data,
-        hit.primitive_index,
-        hit.barycentrics,
-        hit.object_to_world,
-        hit.world_to_object,
-    );
+    return ray_trace(RAY_FLAG_NONE, RAY_MASK_PATH, origin, direction, reach);
 }
 
 // Whether nothing that casts shadows stands along `direction` within
 // `reach`.
 fn ray_clear(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> bool {
-    var query: ray_query;
-    rayQueryInitialize(
-        &query,
-        ray_scene,
-        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, 0.0, reach, origin, direction),
-    );
-    while rayQueryProceed(&query) {
-        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
-            rayQueryConfirmIntersection(&query);
-        }
-    }
-    return rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE;
+    return !ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, origin, direction, reach).hit;
 }
 
 // Whether nothing a path stops at stands along `direction` within `reach`:
 // what `ray_closest` would meet, found at its first hit.
 fn ray_open(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> bool {
-    var query: ray_query;
-    rayQueryInitialize(
-        &query,
-        ray_scene,
-        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_PATH, 0.0, reach, origin, direction),
-    );
-    while rayQueryProceed(&query) {
-        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
-            rayQueryConfirmIntersection(&query);
-        }
-    }
-    return rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE;
+    return !ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_PATH, origin, direction, reach).hit;
 }
 
 // Whether no solid part, nothing with a cut-out, stands along `direction`.
 // Forced opaque: a part with a product caster stage is solid here, though its
 // triangles reach a ray as candidates.
 fn ray_past_leaves(origin: vec3<f32>, direction: vec3<f32>) -> bool {
-    var query: ray_query;
-    rayQueryInitialize(
-        &query,
-        ray_scene,
-        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, RAY_MASK_SOLID, 0.0, RAY_FAR, origin, direction),
-    );
-    while rayQueryProceed(&query) {}
-    return rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE;
+    let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE;
+    return !ray_trace(flags, RAY_MASK_SOLID, origin, direction, RAY_FAR).hit;
 }
+
+#endif
 
 // How far a fragment may be from the mask's surface and still be it:
 // at the camera, and growing with distance (`ray_mask.wgsl` reads its

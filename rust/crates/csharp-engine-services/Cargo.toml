@@ -54,6 +54,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 [dev-dependencies]
 parahuman-core = { workspace = true, features = ["synthetic"] }
 tempfile.workspace = true
+voxel-bodies-fixture.workspace = true
 
 # Reads and calls the C ABI through raw pointers.
 [lints.rust]

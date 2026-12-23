@@ -217,10 +217,8 @@ pub struct ReferenceGaps {
     /// blended surfaces take after the light compared here.
     pub fog: bool,
     pub volumetric_fog: bool,
-    /// World parts no path meets after its first surface: voxel volumes,
-    /// which the ray scene does not hold, blended parts, water among them, and
-    /// opaque ones that cast no shadow.
-    pub volumes: u32,
+    /// World parts no path meets after its first surface: blended parts,
+    /// water among them, and opaque ones that cast no shadow.
     pub blended_parts: u32,
     pub parts_casting_nothing: u32,
     /// World parts whose normal, roughness, occlusion or emission maps,
@@ -1076,7 +1074,7 @@ impl Renderer {
         let module = self
             .layouts
             .shaders
-            .module(device, Entry::RayReference, Default::default())
+            .module(device, Entry::RayReference, Features::RAY_TRACE)
             .expect("the offline reference composes");
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu reference"),
@@ -1134,9 +1132,7 @@ impl Renderer {
                 RenderLayer::Backdrop => gaps.backdrop_parts += 1,
                 _ => {
                     let features = state.class.features;
-                    if features.contains(Features::VOLUME) {
-                        gaps.volumes += 1;
-                    } else if state.class.blend {
+                    if state.class.blend {
                         gaps.blended_parts += 1;
                     } else if crate::ray_scene::part_mask(state) & crate::ray_scene::MASK_PATH == 0
                     {

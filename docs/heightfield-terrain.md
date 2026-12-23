@@ -154,11 +154,20 @@ and `SampleMilliseconds` report its work.
   (`terrain_derive.wgsl`); every tile of a size draws one shared grid of
   indices, whose vertices read the page (`rusty::terrain`), and so does each
   pass: world, depth, casters, motion and water. The Engine makes no
-  triangles of a tile on the CPU. Two readings need some and make them from
-  the page when they first ask: ray tracing, on workers, and baked probe
-  volumes. `rusty-scene-render --heightfield-triangles` draws a
+  triangles of a tile on the CPU, but for a baked probe volume, which makes
+  them from the page when it first asks. `rusty-scene-render --heightfield-triangles` draws a
   [scene snapshot](presentation-capture.md#scene-snapshots) that way throughout, to compare the two
   on one adapter.
+- **Rays.** Ray-traced shadows, occlusion and global illumination meet the
+  ground in the pages too (`rusty::terrain_ray`), where it draws, morph
+  included. The [ray scene](lighting.md#ray-traced-sun-shadows) holds a tile
+  as boxes, one for each block of its cells, and a ray that reaches a box
+  walks the block's triangles in its shader. 783 tiles are
+  8 MB there, where their triangles are 286 MB, and on a Radeon 8060S at
+  1920×1080 traced shadows (2.2 ms) and occlusion (0.5 ms) cost the same
+  against either, and traced global illumination's paths a fifth more. A tile whose material is masked, or casts through a product's own
+  stage, is expanded to triangles for rays, on workers and without its morph;
+  `rusty-scene-render --ray-terrain-triangles` has them all so, to compare.
 - **What draws.** A ring draws the tiles of its region; a coarser tile keeps
   drawing until every finer tile within it has a page, then gives way to them
   all at once where they [would show](#rings), and a finer tile draws only where every coarser tile above it

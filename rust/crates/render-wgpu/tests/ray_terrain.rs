@@ -1,0 +1,300 @@
+//! Rays against heightfield tiles in their pages (`rusty::terrain_ray`,
+//! #12193): they meet the ground the CPU picks and the picture draws, morph,
+//! holes and materials included, let nothing through between cells, blocks
+//! and tiles, and light a scene as the same ground's triangles do.
+
+mod support;
+mod terrain;
+
+use render_host_contracts::RendererCompositionCamera;
+use render_model::*;
+use render_wgpu::{ProbeRay, RendererOptions};
+use support::*;
+use terrain::{Paint, Terrain};
+
+const ALL: u8 = 0xff;
+
+fn harness(gpu: render_wgpu::Gpu, settings: RendererSettingsDescriptor) -> Harness {
+    let mut harness = Harness::on(
+        gpu,
+        RendererOptions {
+            default_world_lights: false,
+            settings,
+            ..RendererOptions::default()
+        },
+    );
+    harness.renderer.set_ray_scene(true);
+    let mut ops = vec![
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.3, 0.4, 0.6, 1.0],
+        }),
+        directional([-0.8, -0.35, 0.3], true),
+    ];
+    for (name, color) in [
+        ("material/ground", [0.8, 0.8, 0.8, 1.0]),
+        ("material/rock", [0.7, 0.3, 0.2, 1.0]),
+        ("material/moss", [0.2, 0.6, 0.2, 1.0]),
+    ] {
+        ops.push(RenderDiff::DefineMaterial {
+            material: material(name, color, None),
+        });
+    }
+    harness.apply(ops);
+    harness
+}
+
+/// Render from `camera` until rays meet every tile: a frame builds only so
+/// many of them.
+fn build(harness: &mut Harness, camera: &RendererCompositionCamera) {
+    for _ in 0..30 {
+        harness.render(camera);
+        let readout = harness.renderer.gpu_readout();
+        if readout.ray_scene.is_some_and(|scene| scene.waiting == 0) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the ray scene does not settle");
+}
+
+fn rough(x: f64, z: f64) -> f32 {
+    (0.9 * (x * 1.1).sin() * (z * 0.8).cos() + 1.4 * (x / 7.0).sin() + 1.1 * (z / 5.0).cos()) as f32
+}
+
+fn holed(x: f64, z: f64) -> f32 {
+    if (x - 9.0).hypot(z + 2.0) < 2.2 || (x + 17.0).hypot(z - 11.0) < 5.0 {
+        f32::NAN
+    } else {
+        rough(x, z)
+    }
+}
+
+fn painted(terrain: Terrain) -> Terrain {
+    terrain.painted(
+        Paint {
+            tint: |x, z| {
+                let wave = |v: f64| 0.6 + 0.4 * v.sin() as f32;
+                [wave(x * 0.7), wave(z * 0.9), wave(x + z), 1.0]
+            },
+            material: |x, z| {
+                if x + 2.0 * (z * 0.8).sin() < 2.0 {
+                    0
+                } else {
+                    1 + u32::from(z > (x * 1.1).sin())
+                }
+            },
+        },
+        &["material/ground", "material/rock", "material/moss"],
+    )
+}
+
+/// A number in 0 to 1 for `index`, evenly spread.
+fn spread(index: u32, step: f64) -> f32 {
+    (f64::from(index) * step).fract() as f32
+}
+
+/// Rays from over the ground, steep to grazing, `count` of them.
+fn rays(count: u32) -> Vec<ProbeRay> {
+    (0..count)
+        .map(|index| {
+            let turn = spread(index, 0.618_033_988_7) * std::f32::consts::TAU;
+            let fall = 0.01 + 3.0 * spread(index, 0.754_877_666_2).powi(3);
+            let length = (1.0 + fall * fall).sqrt();
+            ProbeRay {
+                origin: [
+                    60.0 * (spread(index, 0.569_840_290_9) - 0.5),
+                    5.0 + 3.0 * spread(index, 0.324_717_957_2),
+                    60.0 * (spread(index, 0.445_041_867_9) - 0.5),
+                ],
+                direction: [turn.cos() / length, -fall / length, turn.sin() / length],
+                reach: 90.0,
+                mask: ALL,
+            }
+        })
+        .collect()
+}
+
+/// Whether a ray is under the ground `distance` along.
+fn under(terrain: &Terrain, ray: &ProbeRay, distance: f32) -> bool {
+    let at: [f32; 3] =
+        std::array::from_fn(|axis| ray.origin[axis] + ray.direction[axis] * distance);
+    terrain
+        .pick([at[0], 50.0, at[2]], [0.0, -1.0, 0.0])
+        .is_some_and(|down| 50.0 - down > f64::from(at[1]))
+}
+
+#[test]
+fn rays_meet_the_ground_the_picker_finds() {
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return; // Rays run on GPUs only.
+    }
+    for (name, terrain) in [
+        ("rough", Terrain::new(rough)),
+        ("painted", painted(Terrain::new(rough))),
+        ("holed", painted(Terrain::new(holed))),
+        (
+            "uneven",
+            Terrain::rings(rough, 12, &[(0.25, 9.0), (0.75, 30.0), (2.25, 100.0)]),
+        ),
+    ] {
+        let mut harness = harness(gpu.clone(), RendererSettingsDescriptor::DEFAULT);
+        let mut terrain = terrain;
+        // Near a tile's edge the finer ring is part way to the coarser.
+        for focus in [[0.0, 0.0], [5.3, -2.1], [7.9, 3.0]] {
+            harness.apply(terrain.settle(focus));
+            build(&mut harness, &camera([0.0, 9.0, 11.0], 0.0, -38.0));
+            let rays = rays(20_000);
+            let hits = harness.renderer.trace_rays(&rays);
+            let (mut met, mut apart, mut below, mut worst) = (0, 0, 0, 0.0f64);
+            for (ray, hit) in rays.iter().zip(&hits) {
+                // Through a hole a ray may come up under the ground, where
+                // it meets the underside. The picker takes the upper face.
+                if hit
+                    .as_ref()
+                    .is_some_and(|hit| under(&terrain, ray, hit.distance - 0.02))
+                {
+                    below += 1;
+                    continue;
+                }
+                let picked = terrain
+                    .pick(ray.origin, ray.direction)
+                    .filter(|distance| *distance < f64::from(ray.reach));
+                match (picked, hit) {
+                    (Some(picked), Some(hit)) => {
+                        met += 1;
+                        let step = (picked - f64::from(hit.distance)).abs();
+                        // A ray that grazes a crest may meet it or the next.
+                        if step > 1e-3 {
+                            apart += 1;
+                        } else {
+                            worst = worst.max(step);
+                        }
+                    }
+                    (None, None) => {}
+                    _ => apart += 1,
+                }
+            }
+            eprintln!(
+                "{name} {focus:?}: {met} met, {apart} apart, {below} from below, worst {worst:.5}"
+            );
+            assert!(met > 8_000, "{name}: {met}");
+            assert!(
+                below == 0 || name == "holed" && below < 100,
+                "{name}: {below}"
+            );
+            assert!(apart <= 2, "{name} {focus:?}: {apart} of {met}");
+        }
+        let readout = harness.renderer.gpu_readout();
+        assert_eq!(readout.terrain_pages.expanded, 0, "{name}");
+        let scene = readout.ray_scene.expect("a ray scene");
+        assert!(scene.terrain_blases > 0 && scene.triangles == 0, "{name}");
+    }
+}
+
+/// Straight down and slanting onto cell edges, corners, diagonals, blocks'
+/// and tiles' edges, every ray meets the ground.
+#[test]
+fn nothing_passes_between_cells() {
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return; // Rays run on GPUs only.
+    }
+    let mut harness = harness(gpu, RendererSettingsDescriptor::DEFAULT);
+    let mut terrain = painted(Terrain::new(rough));
+    harness.apply(terrain.settle([1.3, 0.4]));
+    build(&mut harness, &camera([0.0, 9.0, 11.0], 0.0, -38.0));
+    let mut rays = Vec::new();
+    for row in 0..160 {
+        for column in 0..160 {
+            let at = [column, row].map(|step| f32::from(step as u8) * 0.25 - 20.0);
+            for lean in [[0.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.7, 0.7]] {
+                rays.push(ProbeRay {
+                    origin: [at[0] - 6.0 * lean[0], 6.0, at[1] - 6.0 * lean[1]],
+                    direction: [lean[0], -1.0, lean[1]],
+                    reach: 20.0,
+                    mask: ALL,
+                });
+            }
+        }
+    }
+    let missed = harness
+        .renderer
+        .trace_rays(&rays)
+        .iter()
+        .filter(|hit| hit.is_none())
+        .count();
+    assert_eq!(missed, 0, "of {}", rays.len());
+}
+
+/// Traced shadows, occlusion and light over pages, as over the triangles
+/// they were expanded to before.
+#[test]
+fn a_page_lights_a_scene_as_its_triangles_do() {
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return; // Rays run on GPUs only.
+    }
+    let still = RendererSettingsDescriptor {
+        shadows: true,
+        ..RendererSettingsDescriptor::DEFAULT
+    };
+    for (name, settings, frames, limit) in [
+        (
+            "shadows",
+            RendererSettingsDescriptor {
+                ray_traced_shadows: true,
+                ..still
+            },
+            2,
+            0.3,
+        ),
+        (
+            "occlusion",
+            RendererSettingsDescriptor {
+                ambient_occlusion: AmbientOcclusionMode::RayTraced,
+                ..still
+            },
+            2,
+            0.3,
+        ),
+        (
+            "light",
+            RendererSettingsDescriptor {
+                global_illumination: GlobalIllumination::RayTraced,
+                antialiasing: Antialiasing::Temporal,
+                ..still
+            },
+            40,
+            1.5,
+        ),
+    ] {
+        let pictures = [false, true].map(|triangles| {
+            let mut harness = harness(gpu.clone(), settings);
+            harness.renderer.set_ray_terrain_triangles(triangles);
+            // One ring, whose ground never morphs: the triangles are the
+            // tiles' unmorphed ones.
+            let terrain = Terrain::rings(holed, 8, &[(0.5, 32.0)]);
+            harness.apply(painted(terrain).settle([0.0, 0.0]));
+            let camera = camera([0.0, 7.0, 13.0], 0.0, -28.0);
+            build(&mut harness, &camera);
+            for _ in 0..frames {
+                harness.render(&camera);
+            }
+            let picture = harness.render(&camera).1;
+            let readout = harness.renderer.gpu_readout();
+            assert_eq!(readout.terrain_pages.expanded > 0, triangles, "{name}");
+            keep(
+                &format!(
+                    "ray-{name}-{}",
+                    if triangles { "triangles" } else { "pages" }
+                ),
+                &picture,
+            );
+            picture
+        });
+        let mean = mean_byte_difference(&pictures[0], &pictures[1]);
+        eprintln!("{name}: mean {mean:.3}");
+        assert!(mean < limit, "{name}: {mean}");
+    }
+}

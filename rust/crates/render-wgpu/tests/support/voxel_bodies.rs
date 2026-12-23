@@ -219,17 +219,13 @@ impl Projected {
             }
             _ => None,
         });
-        let options = SurfaceMeshOptions {
-            vertex_occlusion: CORNER_OCCLUSION,
-            ..SurfaceMeshOptions::default()
-        };
         Self {
             whole,
             pieces,
             bodies: VoxelBodies::default(),
             ids: BTreeMap::new(),
             volumes: VoxelVolumeProjector::new("corridor"),
-            meshes: VoxelBodyMeshes::new(region_edge, options),
+            meshes: VoxelBodyMeshes::new(region_edge, SurfaceMeshOptions::default()),
             look: VoxelBodyLook {
                 materials: palette()
                     .map(|(id, _)| (u16::from(id), voxel_material_id(u16::from(id))))

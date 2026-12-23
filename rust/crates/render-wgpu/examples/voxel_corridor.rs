@@ -8,8 +8,9 @@
 //!     [--crowd 4,32,128,384,768] [--stress 0,500] [--replay FILE]
 //!     [--draw chunks|volumes|meshes|volumes+meshes|meshes+volumes]
 //!     [--time STILL] [--wait yes] [--region CELLS] [--shadows raster|traced]
-//!     [--antialiasing off|temporal|dlss] [--render-scale S]
+//!     [--shadowed N] [--antialiasing off|temporal|dlss] [--render-scale S]
 //!     [--probes SPACING] [--sun-texels N] [--occlusion off|screen|traced]
+//!     [--cast back|both]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -25,6 +26,8 @@
 //!   two joined by a `+`, the second draws the pieces that break off.
 //! - `--region`: the edge of those blocks.
 //! - `--shadows`: the sun's shadows from its cascades or traced as rays.
+//! - `--shadowed`: how many of the scene's lights that cast shadows do, the
+//!   sun first; the rest light without.
 //! - `--time`: draws no pictures but prints a line of JSON for each phase: the
 //!   named camera (`--camera`) on STILL frames of the undamaged corridor, then
 //!   every tick of the run as one frame, then STILL frames of the wreckage,
@@ -79,6 +82,7 @@ struct Arguments {
     wait: bool,
     region: u32,
     traced: bool,
+    shadowed: usize,
     antialiasing: Antialiasing,
     render_scale: f32,
     /// A probe volume over the corridor at this spacing, the ambient light
@@ -107,6 +111,7 @@ fn arguments() -> Arguments {
         wait: false,
         region: VOXEL_BODY_REGION_EDGE,
         traced: false,
+        shadowed: usize::MAX,
         antialiasing: Antialiasing::Off,
         render_scale: 1.0,
         probes: None,
@@ -140,6 +145,7 @@ fn arguments() -> Arguments {
             "--wait" => parsed.wait = value == "yes",
             "--region" => parsed.region = number(&value),
             "--shadows" => parsed.traced = value == "traced",
+            "--shadowed" => parsed.shadowed = number(&value) as usize,
             "--stress" => parsed.stress = value.split(',').map(number).collect(),
             "--antialiasing" => {
                 parsed.antialiasing = match value.as_str() {
@@ -206,7 +212,11 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
         },
     );
     harness.target = OffscreenTarget::new(&harness.gpu, a.size.0, a.size.1, 1);
-    let mut ops = dress(&mut harness.resources, lights, props);
+    let mut lights = lights.to_vec();
+    for light in (lights.iter_mut().filter(|light| light.shadow)).skip(a.shadowed) {
+        light.shadow = false;
+    }
+    let mut ops = dress(&mut harness.resources, &lights, props);
     for op in &mut ops {
         if let RenderDiff::CreateLight {
             light: LightDescriptor::Directional { shadow, .. },
@@ -302,11 +312,7 @@ fn time(
     }
     let ray_scene = |harness: &Harness| harness.renderer.gpu_readout().ray_scene;
     let built_before = ray_scene(harness).map_or(0, |rays| rays.blas_builds);
-    let volume_bytes = |harness: &Harness| {
-        let volumes = harness.renderer.gpu_readout().volumes;
-        volumes.defined_bytes + volumes.edited_bytes
-    };
-    let sent_before = volume_bytes(harness);
+    let volumes_before = harness.renderer.gpu_readout().volumes;
     let (mut frame_times, mut apply, mut draw) = (Vec::new(), Vec::new(), Vec::new());
     let mut changed = Vec::new();
     let mut draws = 0;
@@ -367,6 +373,17 @@ fn time(
         let kept = values.iter().zip(&changed).filter(|(_, &changed)| changed);
         spread(&kept.map(|(&value, _)| value).collect::<Vec<_>>())
     };
+    let (before, volumes) = (volumes_before, readout.volumes);
+    let defined_bytes = volumes.defined_bytes - before.defined_bytes;
+    let edited_bytes = volumes.edited_bytes - before.edited_bytes;
+    let volumes = serde_json::json!({
+        "volumes": volumes.volumes, "slots": [volumes.slots_used, volumes.slots],
+        "bytes": [volumes.atlas_bytes, volumes.row_bytes, volumes.map_bytes],
+        "defined": volumes.defined - before.defined, "defined_bytes": defined_bytes,
+        "edits": volumes.edits - before.edits, "edited_bytes": edited_bytes,
+        "grown_bytes": volumes.grown_bytes - before.grown_bytes,
+        "refused": volumes.refused,
+    });
     let line = serde_json::json!({
         "phase": phase, "frames": frames, "frame_ms": frame_ms, "draws": draws,
         "frame": spread(&frame_times), "apply": spread(&apply), "draw": spread(&draw),
@@ -375,9 +392,9 @@ fn time(
             "frame": of_changed(&frame_times), "apply": of_changed(&apply),
             "draw": of_changed(&draw),
         },
-        "sent": mesh_bytes + volume_bytes(harness) - sent_before,
+        "sent": mesh_bytes + defined_bytes + edited_bytes,
         "gpu_bytes": harness.gpu.allocated_bytes(),
-        "slowest_frames": slowest, "passes": passes, "rays": rays,
+        "slowest_frames": slowest, "passes": passes, "rays": rays, "volumes": volumes,
     });
     println!("{line}");
 }

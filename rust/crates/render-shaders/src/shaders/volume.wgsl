@@ -29,11 +29,22 @@
 //   the high bytes of its entries, or NO_SLOT when they fit in one.
 // - a palette entry: xyz the material row of each face (+X, -X, +Y, -Y, +Z,
 //   -Z), 16 bits each; w its quarter turns.
+//
+// `volume_bricks` has four texels an axis for each slot: a brick's solid
+// cells, a bit each. `volume_cells` has sixteen: a cell's palette entry.
+//
+// What draws a volume binds them in group 1, in place of a material. A pass
+// that traces rays (RAY_TRACE) has other things there and meets any volume,
+// so it has them beside the ray scene, in group 4 (`rusty::ray`).
+#ifdef RAY_TRACE
+@group(4) @binding(11) var volume_rows: texture_2d<u32>;
+@group(4) @binding(12) var volume_bricks: texture_3d<u32>;
+@group(4) @binding(13) var volume_cells: texture_3d<u32>;
+#else
 @group(1) @binding(0) var volume_rows: texture_2d<u32>;
-// Four texels an axis for each slot: a brick's solid cells, a bit each.
 @group(1) @binding(1) var volume_bricks: texture_3d<u32>;
-// Sixteen texels an axis for each slot: a cell's palette entry.
 @group(1) @binding(2) var volume_cells: texture_3d<u32>;
+#endif
 
 const NO_SLOT: u32 = 0xffffffffu;
 // Rows across `volume_rows`, a power of two (render-wgpu
@@ -49,6 +60,9 @@ fn volume_row(index: u32) -> vec4<u32> {
 // Beyond any crossing: the time a ray that does not move along an axis
 // crosses a face of it.
 const NEVER: f32 = 1e30;
+
+// More than a hit's depth is out by.
+const DEPTH_HAIR: f32 = 1e-6;
 
 // The axis of a hit on the solid cell the ray started inside.
 const NO_AXIS: u32 = 3u;
@@ -102,20 +116,30 @@ struct VolumeCorner {
 // Each ray must raise one fragment. Where the whole box is in front of the
 // near plane its faces toward the eye do; where the plane cuts it, or the eye
 // is inside, those faces are cut away and the faces turned from the eye do.
-// The other faces draw nothing. All of them draw at the near plane's depth,
-// so neither plane clips the box: the hit's depth decides what is seen.
+// The other faces draw nothing. All of them draw at one depth, a hair nearer
+// than the box's nearest corner, or the near plane's where that cuts it: so
+// neither plane clips the box, and no fragment writes a depth nearer than it
+// was drawn at. That promise (EARLY_DEPTH) lets the GPU drop a fragment
+// behind what is drawn already before it walks.
 fn volume_corner(grid: VolumeGrid, corner: vec3<f32>, normal: vec3<f32>, to_clip: mat4x4<f32>) -> VolumeCorner {
     let low = vec3<f32>(grid.low);
     let high = vec3<f32>(grid.high);
     var out: VolumeCorner;
     out.point = select(low, high, corner > vec3<f32>(0.0));
     out.eye = projection_eye(to_clip);
-    let depth = transpose(to_clip)[2];
-    let nearest = dot(depth, vec4<f32>((low + high) * 0.5, 1.0)) - dot(abs(depth.xyz), (high - low) * 0.5);
+    let rows = transpose(to_clip);
+    let middle = vec4<f32>((low + high) * 0.5, 1.0);
+    let half = (high - low) * 0.5;
+    let nearest = dot(rows[2], middle) - dot(abs(rows[2].xyz), half);
     let toward_eye = dot(normal, out.eye.xyz - out.eye.w * out.point) > 0.0;
     if toward_eye == (nearest > 0.0) {
         let clip = to_clip * vec4<f32>(out.point, 1.0);
-        out.clip = vec4<f32>(clip.xy, 0.0, clip.w);
+        var depth = 0.0;
+        if nearest > 0.0 {
+            // The nearest corner has the least of both.
+            depth = max(nearest / (dot(rows[3], middle) - dot(abs(rows[3].xyz), half)) - DEPTH_HAIR, 0.0);
+        }
+        out.clip = vec4<f32>(clip.xy, depth * clip.w, clip.w);
     } else {
         out.clip = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     }
@@ -291,13 +315,24 @@ fn volume_trace(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, start:
     }
     // Still in the solid cells it started in.
     var within = sees_out && axis == NO_AXIS;
+    var tile = tile_row(grid, cell);
+    var tile_at = cell >> vec3<u32>(4u);
     // Every pass leaves the block the ray is in, so the walk ends with the box.
     loop {
-        let tile = tile_row(grid, cell);
+        let at = cell >> vec3<u32>(4u);
+        if any(at != tile_at) {
+            tile_at = at;
+            tile = tile_row(grid, cell);
+        }
         var size = 16;
         if tile.x != NO_SLOT {
-            size = 4;
-            if has_bit(tile.yz, bit_of((cell >> vec3<u32>(2u)) & vec3<i32>(3))) {
+            // The bricks of the tile's octant around the cell, in the half
+            // of the bits its z is in.
+            let bricks = select(tile.y, tile.z, (cell.z & 8) != 0);
+            let brick_at = (cell >> vec3<u32>(2u)) & vec3<i32>(3);
+            let octant = 0x00330033u << u32((brick_at.x & 2) + (brick_at.y & 2) * 4);
+            size = select(4, 8, (bricks & octant) == 0u);
+            if size == 4 && has_bit(tile.yz, bit_of(brick_at)) {
                 let solid = brick_cells(tile.x, cell);
                 let brick = cell >> vec3<u32>(2u);
                 var times = crossing(walk, cell + walk.ahead);

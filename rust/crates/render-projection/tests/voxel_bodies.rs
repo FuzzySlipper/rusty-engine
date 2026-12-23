@@ -32,13 +32,6 @@ fn block(size: u32) -> VoxelBody {
         .with_texture_origin(VoxelCoord::new(1000, -7, 40))
 }
 
-fn options() -> SurfaceMeshOptions {
-    SurfaceMeshOptions {
-        vertex_occlusion: 0.5,
-        ..SurfaceMeshOptions::default()
-    }
-}
-
 type Materials = BTreeMap<String, RenderMaterialDescriptor>;
 
 /// Materials tiled every `cells` cells.
@@ -71,6 +64,7 @@ fn look() -> VoxelBodyLook {
         materials: (1..=3)
             .map(|slot| (slot, format!("material/{slot}")))
             .collect(),
+        corner_occlusion: 0.5,
         ..VoxelBodyLook::default()
     }
 }
@@ -160,7 +154,7 @@ impl Drawing {
     /// Shows every one of `bodies`.
     fn of(bodies: &VoxelBodies, materials: &Materials) -> Self {
         let mut drawing = Self {
-            meshes: VoxelBodyMeshes::new(EDGE, options()),
+            meshes: VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default()),
             retained: Retained::default(),
         };
         for (id, body) in bodies.iter() {
@@ -381,7 +375,74 @@ fn a_changed_tile_repeat_draws_every_body_again() {
     bodies.insert(block(16));
     let mut drawing = Drawing::of(&bodies, &materials(4.0));
     let again = drawing.draw(&bodies, &materials(3.0));
-    assert_eq!(again.meshed_regions, 8);
+    assert_eq!(again.meshed_regions, 1);
+}
+
+#[test]
+fn the_corners_are_as_dark_as_the_look_says() {
+    let mut bodies = VoxelBodies::default();
+    // A cell standing on a floor darkens the floor's corners beside it.
+    let dims = ChunkDims::new(3, 2, 3).unwrap();
+    let cells: Vec<_> = (0..18)
+        .map(|index| match index {
+            10 | 0..=2 | 6..=8 | 12..=14 => VoxelValue::solid_raw(1),
+            _ => VoxelValue::EMPTY,
+        })
+        .collect();
+    let id = bodies.insert(VoxelBody::new(dims, 0.25, &cells).unwrap());
+    let darkest = |corner_occlusion: f32| {
+        let mut meshes = VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default());
+        let look = VoxelBodyLook {
+            corner_occlusion,
+            ..look()
+        };
+        meshes.show(id, bodies.get(id).unwrap(), look, None);
+        let (operations, _) = meshes.draw(&bodies, |_| None).unwrap();
+        let payload = operations.iter().find_map(|operation| match operation {
+            RenderDiff::ReplaceMeshPayload { payload, .. } => Some(payload),
+            _ => None,
+        });
+        let MeshPayloadSource::Inline { colors, .. } = &payload.unwrap().source else {
+            panic!("inline streams")
+        };
+        let colors = colors.as_ref()?;
+        colors.chunks(4).map(|color| color[3]).reduce(f32::min)
+    };
+    assert_eq!(darkest(0.0), None);
+    let (half, full) = (darkest(0.5).unwrap(), darkest(1.0).unwrap());
+    assert!(full < half && half < 1.0, "{full} {half}");
+}
+
+#[test]
+fn a_see_through_cell_does_not_hide_the_face_behind_it() {
+    const GLASS: u16 = 2;
+    let mut bodies = VoxelBodies::default();
+    let cells = [1, GLASS, GLASS].map(VoxelValue::solid_raw);
+    let dims = ChunkDims::new(3, 1, 1).unwrap();
+    let id = bodies.insert(VoxelBody::new(dims, 0.25, &cells).unwrap());
+    let triangles = |see_through: BTreeSet<u16>| {
+        let mut meshes = VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default());
+        let look = VoxelBodyLook {
+            see_through,
+            ..look()
+        };
+        meshes.show(id, bodies.get(id).unwrap(), look, None);
+        meshes.draw(&bodies, |_| None).unwrap().1.triangles
+    };
+    // One more face, the first cell's; none between the two of glass.
+    let hidden = triangles(BTreeSet::new());
+    assert_eq!(triangles(BTreeSet::from([GLASS])), hidden + 2);
+}
+
+#[test]
+fn a_body_of_two_blocks_a_side_is_one_mesh() {
+    let materials = materials(4.0);
+    for (size, blocks) in [(2 * EDGE, 1), (2 * EDGE + 1, 26)] {
+        let mut bodies = VoxelBodies::default();
+        let id = bodies.insert(block(size));
+        let drawing = Drawing::of(&bodies, &materials);
+        assert_eq!(drawing.meshes.mesh_count(id), blocks);
+    }
 }
 
 #[test]
@@ -391,7 +452,7 @@ fn a_face_draws_with_its_own_material() {
     let dims = ChunkDims::new(4, 4, 4).unwrap();
     let body = VoxelBody::new(dims, 0.25, &[VoxelValue::solid_raw(1); 64]).unwrap();
     let id = bodies.insert(body);
-    let mut meshes = VoxelBodyMeshes::new(EDGE, options());
+    let mut meshes = VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default());
     let mut draw = |look: VoxelBodyLook| {
         let mut operations = meshes.show(id, bodies.get(id).unwrap(), look, None);
         let (drawn, readout) = meshes.draw(&bodies, |id| materials.get(id)).unwrap();

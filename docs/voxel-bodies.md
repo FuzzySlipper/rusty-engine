@@ -166,13 +166,32 @@ receive shadows and take decals:
 
 - **`Volume`** puts the cells themselves on the GPU and walks rays through them.
   An edit uploads the cells it changed and builds no mesh.
-- **`Meshes`** merges the cells' faces into meshes of at most 16 cells a side.
-  An edit meshes the blocks it reached, once for a whole call. Only these are in
-  the ray scene, so ray-traced shadows and reflections and the indirect light's
-  bake see a body drawn this way and not a volume.
+- **`Meshes`** merges the cells' faces into one mesh for each block of 16 cells a
+  side, or one for all of a body of 32 or fewer a side. An edit meshes the blocks
+  it reached, once for a whole call.
 
-Neither darkens the corners between cells: a section taken out of a scene with
-`Voxel.ConfigureVertexOcclusion` loses that shade while it is a body.
+Ray-traced shadows, occlusion and global illumination meet a body either way.
+The [probe volume](lighting.md#indirect-light-the-probe-volume)'s bake traces
+triangles, so it sees a body drawn as meshes and not one drawn as a volume.
+
+Choose `Meshes` for what stands still or fills the view: walls, cover, a room
+being shot apart, a heap that has come to rest. It costs the CPU by the mesh in
+every frame that shadow casters move, so hundreds of pieces in the air at once
+are where `Volume` is cheaper, unless they are close: a volume costs the GPU by
+the pixels its bodies cover, in the view and in each shadow map.
+
+`CornerOcclusion` darkens the corners between the cells, either way. With the
+strength the scene has from `Voxel.ConfigureVertexOcclusion`, a section taken out
+of it keeps its shade. The cells of a body shade each other, not the scene around
+them: where the section met the rest, the shade goes with the contact.
+
+`SeeThroughSlots` names the materials that do not hide the cell behind them, such
+as glass: those a scene has from `Voxel.ConfigureMaterialOcclusion`. It is for
+`Meshes`. A volume draws every cell opaque, with the standard surface.
+
+A software adapter draws a volume correctly but slowly, and says so by refusing
+`voxelVolumes` in its [settings readout](renderer-settings.md#renderer-settings).
+`Meshes` costs less than half as much there.
 
 ## Out of a scene and back
 

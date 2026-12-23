@@ -157,6 +157,9 @@ fn drawn_surface(in: VsOut) -> Drawn {
 }
 
 @fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(greater_equal)
+#endif
 fn fs_world_opaque(in: VsOut) -> VolumeOut {
     let drawn = drawn_surface(in);
     var out: VolumeOut;
@@ -201,6 +204,9 @@ struct ReferenceOut {
 };
 
 @fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(greater_equal)
+#endif
 fn fs_reference(in: VsOut) -> ReferenceOut {
     let drawn = drawn_surface(in);
     var out: ReferenceOut;

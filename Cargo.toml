@@ -175,6 +175,7 @@ opt-level = 3
 
 [patch.crates-io]
 fidget-mesh = { path = "rust/vendor/fidget-mesh" }
+naga = { path = "rust/vendor/naga" }
 nethost-sys = { path = "rust/vendor/nethost-sys" }
 opus-decoder = { path = "rust/vendor/opus-decoder" }
 parry3d-f64 = { path = "rust/vendor/parry3d-f64" }

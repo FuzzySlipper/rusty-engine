@@ -469,7 +469,7 @@ pub struct ProductHostTerrainPageStatistics {
     /// Tiles no page had room for.
     #[ts(type = "number")]
     pub overflowed: u64,
-    /// Pages turned into triangles for the ray scene and baked probes.
+    /// Pages turned into triangles, for baked probes and a masked tile's rays.
     #[ts(type = "number")]
     pub expanded: u64,
 }

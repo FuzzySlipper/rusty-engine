@@ -214,7 +214,8 @@ scatter copies within the reach and their instances, and the builds' CPU
 time, and the `ray-blas` and `ray-scene` passes the GPU time of the BLAS
 builds (the first frame's) and of each frame's TLAS build. `--ray-reach M`
 takes scatter copies within M metres of the camera into the TLAS instead
-of the sun's shadow reach.
+of the sun's shadow reach, and `--ray-terrain-triangles` has rays meet
+heightfield tiles as triangles made on the CPU instead of in their pages.
 A snapshot or `--choose` selecting a ray-traced setting
 (`--choose rayTracedShadows=true`) draws on a device with ray queries too.
 `--choose globalIllumination=rayTraced --choose antialiasing=dlss` draws
@@ -267,7 +268,7 @@ steps before its world pass:
    materials that keep every sample they cover occlude: a masked material
    never does, since the world pass may share its samples out differently,
    nor does one with a product shader, whose shade stage may discard.
-   Lines, wireframes and scattered copies never occlude.
+   Lines, wireframes, scattered copies and voxel volumes never occlude.
 2. That depth, each pixel's farthest sample, is reduced to a farthest-depth
    pyramid. Sampling as the world pass does, it keeps every opening a
    world-pass sample sees through, however narrow.

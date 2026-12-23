@@ -8,14 +8,25 @@
 #import rusty::surface::{voxel_uv, mapped_normal}
 #import rusty::volume::{volume_row, VolumeGrid, VolumeHit, NO_SLOT}
 
+// The samplers magnify smoothly, clamped to the edge or repeating, or to
+// square texels. The groups are `rusty::volume`'s.
+#ifdef RAY_TRACE
+@group(4) @binding(14) var volume_base: texture_2d_array<f32>;
+@group(4) @binding(15) var volume_normals: texture_2d_array<f32>;
+@group(4) @binding(16) var volume_orm: texture_2d_array<f32>;
+@group(4) @binding(17) var volume_emission: texture_2d_array<f32>;
+@group(4) @binding(18) var volume_smooth: sampler;
+@group(4) @binding(19) var volume_repeating: sampler;
+@group(4) @binding(20) var volume_nearest: sampler;
+#else
 @group(1) @binding(3) var volume_base: texture_2d_array<f32>;
 @group(1) @binding(4) var volume_normals: texture_2d_array<f32>;
 @group(1) @binding(5) var volume_orm: texture_2d_array<f32>;
 @group(1) @binding(6) var volume_emission: texture_2d_array<f32>;
-// Magnified smoothly, clamped to the edge or repeating, or to square texels.
 @group(1) @binding(7) var volume_smooth: sampler;
 @group(1) @binding(8) var volume_repeating: sampler;
 @group(1) @binding(9) var volume_nearest: sampler;
+#endif
 
 // Rows of `volume_rows` a material takes (`VolumeMaterial`).
 const MATERIAL_ROWS: u32 = 6u;

@@ -882,7 +882,7 @@ impl Renderer {
         let module = self
             .layouts
             .shaders
-            .module(device, Entry::RayGi, Default::default())
+            .module(device, Entry::RayGi, crate::shaders::Features::RAY_TRACE)
             .expect("ray-traced global illumination composes");
         let layout = |dispatch: bool| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

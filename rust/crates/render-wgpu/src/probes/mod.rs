@@ -2069,7 +2069,7 @@ mod tests {
         assert!(!schedule.due(start, DEBOUNCE));
         schedule.touch(start);
         assert!(!schedule.due(start + DEBOUNCE / 2, DEBOUNCE));
-        assert!(schedule.due(start + DEBOUNCE));
+        assert!(schedule.due(start + DEBOUNCE, DEBOUNCE));
         // Every frame changes something: the first change's age decides.
         let mut now = start;
         while now < start + MAX_WAIT - DEBOUNCE / 2 {

@@ -14,6 +14,18 @@
 //!   compacted once built. Builds and compactions are budgeted per frame; a
 //!   range waiting for its first build is not in the TLAS yet. Two
 //!   definitions of one mesh drawn together have a BLAS each.
+//! - **Heightfield pages** (`terrain_pages.rs`) have no triangles: their BLAS
+//!   holds a box for each block of 4×4 cells, from the least to the greatest
+//!   height its vertices morph through, which a compute pass reads from the
+//!   page (`terrain_boxes.wgsl`), and a ray that reaches a box meets the
+//!   block's triangles in its shader, morph included (`rusty::terrain_ray`).
+//!   A tile whose material masks or casts through a product stage, or all of
+//!   them under [`Renderer::set_ray_terrain_triangles`], are expanded to
+//!   triangles by a worker instead.
+//! - **Voxel volumes** (`volumes.rs`) have no triangles: each is an
+//!   instance of one BLAS they all share, a box, stretched over its solid
+//!   cells. A ray that comes to the box walks the cells (`rusty::ray`), so
+//!   an edit builds nothing.
 //! - **TLAS:** rebuilt each frame at the first world view, through
 //!   wgpu-hal from an instance buffer: wgpu's safe path re-serialises and
 //!   re-validates every instance on the CPU, which scatter copies make
@@ -266,7 +278,6 @@ mod vulkan {
         size: &wgpu::BlasTriangleGeometrySizeDescriptor,
         flags: wgpu::AccelerationStructureFlags,
     ) -> Option<u64> {
-        use wgpu::hal::Device as _;
         let entries = wgpu::hal::AccelerationStructureEntries::Triangles(vec![
             wgpu::hal::AccelerationStructureTriangles::<wgpu::hal::vulkan::Buffer> {
                 vertex_buffer: None,
@@ -286,16 +297,39 @@ mod vulkan {
                 flags: size.flags,
             },
         ]);
+        entry_bytes(device, &entries, flags)
+    }
+
+    /// The same of a BLAS of `size` boxes (`terrain_boxes.rs`).
+    pub(super) fn boxed_bytes(
+        device: &wgpu::Device,
+        size: &wgpu::BlasAABBGeometrySizeDescriptor,
+    ) -> Option<u64> {
+        let entries = wgpu::hal::AccelerationStructureEntries::AABBs(vec![
+            wgpu::hal::AccelerationStructureAABBs::<wgpu::hal::vulkan::Buffer> {
+                buffer: None,
+                offset: 0,
+                count: size.primitive_count,
+                stride: wgpu::AABB_GEOMETRY_MIN_STRIDE,
+                flags: size.flags,
+            },
+        ]);
+        entry_bytes(device, &entries, crate::terrain_boxes::FLAGS)
+    }
+
+    fn entry_bytes(
+        device: &wgpu::Device,
+        entries: &wgpu::hal::AccelerationStructureEntries<'_, wgpu::hal::vulkan::Buffer>,
+        flags: wgpu::AccelerationStructureFlags,
+    ) -> Option<u64> {
+        use wgpu::hal::Device as _;
         // SAFETY: `as_hal` hands out the device while the guard lives; the
         // size query only reads the descriptor (no buffer is named, as the
         // query allows) and creates, uses or destroys nothing.
         unsafe {
             let hal = device.as_hal::<Vulkan>()?;
             let sizes = hal.get_acceleration_structure_build_sizes(
-                &wgpu::hal::GetAccelerationStructureBuildSizesDescriptor {
-                    entries: &entries,
-                    flags,
-                },
+                &wgpu::hal::GetAccelerationStructureBuildSizesDescriptor { entries, flags },
             );
             Some(sizes.acceleration_structure_size)
         }
@@ -328,8 +362,15 @@ mod vulkan {
     ) -> Option<u64> {
         None
     }
+
+    pub(super) fn boxed_bytes(
+        _: &wgpu::Device,
+        _: &wgpu::BlasAABBGeometrySizeDescriptor,
+    ) -> Option<u64> {
+        None
+    }
 }
-use vulkan::{built_bytes, record_tlas_build, scratch_buffer, tlas_scratch_bytes};
+use vulkan::{boxed_bytes, built_bytes, record_tlas_build, scratch_buffer, tlas_scratch_bytes};
 
 /// What a device needs for the ray-traced settings: ray queries, and the
 /// binding arrays a ray's hit reads its material through.
@@ -360,6 +401,10 @@ pub(crate) const DEFAULT_REACH: f32 = crate::shadows::DIRECTIONAL_SHADOW_DISTANC
 /// waiting first, and the first always builds however large. A skinned mesh
 /// whose new pose waits keeps its last BLAS meanwhile.
 const BUILD_TRIANGLES_PER_FRAME: u64 = 1 << 20;
+/// What a heightfield page's BLAS counts as of them, whatever its boxes:
+/// making it costs the CPU more than building it costs the GPU, and a frame
+/// makes 128 at most.
+const BOXES_COST: u64 = BUILD_TRIANGLES_PER_FRAME / 128;
 /// BLAS compacted per frame.
 const COMPACTIONS_PER_FRAME: usize = 256;
 /// The bytes of the interleaved vertex the meshes share (`pipelines.rs`).
@@ -367,6 +412,9 @@ const VERTEX_BYTES: u64 = (crate::pipelines::VERTEX_FLOATS * 4) as u64;
 /// `VkAccelerationStructureInstanceKHR`: a 3×4 transform, custom data and
 /// mask, offset and flags, and the BLAS's device address.
 const INSTANCE_WORDS: usize = 16;
+/// The offset a voxel volume's instance carries, which a ray tells its box
+/// from a heightfield page's by (`ray.wgsl` `RAY_VOLUME`).
+const VOLUME_OFFSET: u32 = 1;
 const INSTANCE_BYTES: u64 = (INSTANCE_WORDS * 4) as u64;
 /// The fewest rows the instance buffer and TLAS are made for; they grow to
 /// the rows a frame needed, and half again.
@@ -404,16 +452,20 @@ pub(crate) fn request(adapter: &wgpu::Adapter, descriptor: &mut wgpu::DeviceDesc
         .required_limits
         .max_binding_array_elements_per_shader_stage =
         granted.max_binding_array_elements_per_shader_stage;
-    // The traced shadows bind a fifth group, of five more storage buffers
-    // and the mask's texture (`ray_shadows.rs`); global illumination's
-    // passes four more of each (`ray_gi.rs`).
+    // The traced shadows bind a fifth group, of six more storage buffers,
+    // the mask's texture, the terrain pages', and the voxel volumes' seven and
+    // three samplers (`ray_shadows.rs`); global illumination's passes four more
+    // buffers and textures (`ray_gi.rs`).
     let limits = &mut descriptor.required_limits;
     limits.max_bind_groups = limits.max_bind_groups.max(5).min(granted.max_bind_groups);
-    limits.max_storage_buffers_per_shader_stage = (limits.max_storage_buffers_per_shader_stage + 9)
+    limits.max_storage_buffers_per_shader_stage = (limits.max_storage_buffers_per_shader_stage
+        + 10)
         .min(granted.max_storage_buffers_per_shader_stage);
     limits.max_sampled_textures_per_shader_stage = (limits.max_sampled_textures_per_shader_stage
-        + 5)
-    .min(granted.max_sampled_textures_per_shader_stage);
+        + 13)
+        .min(granted.max_sampled_textures_per_shader_stage);
+    limits.max_samplers_per_shader_stage =
+        (limits.max_samplers_per_shader_stage + 3).min(granted.max_samplers_per_shader_stage);
     // The paths write eight targets' worth of light and guides.
     limits.max_storage_textures_per_shader_stage = limits
         .max_storage_textures_per_shader_stage
@@ -503,6 +555,9 @@ pub struct RaySceneReadout {
     /// BLAS held, and the triangles in them.
     pub blases: u32,
     pub triangles: u64,
+    /// BLAS that hold a heightfield page's boxes, and the boxes in them.
+    pub terrain_blases: u32,
+    pub terrain_boxes: u64,
     /// The bytes the BLAS were built at, by the driver's size query; a
     /// compacted BLAS takes less, which wgpu does not report.
     pub blas_bytes: u64,
@@ -549,6 +604,8 @@ struct BlasKey {
 
 struct BlasEntry {
     blas: wgpu::Blas,
+    /// It holds a heightfield page's boxes, not triangles.
+    boxes: bool,
     /// The geometry it was built from, and the pose the GPU skinned it in
     /// (`GpuMesh::revision`): a mesh whose geometry is another (a replaced
     /// payload, a new pose) builds again.
@@ -568,10 +625,20 @@ enum Compaction {
     Compacted,
 }
 
+/// A range to build: its mesh, and whether as a heightfield page's boxes.
+type Build<'a> = (BlasKey, &'a GpuMesh, bool);
+
+/// What an instance is made of.
+enum Shape {
+    Range(BlasKey),
+    /// A voxel volume, in the box all volumes share.
+    Volume,
+}
+
 /// A shown part's instance: its BLAS, transform (3×4, row-major), mask and
 /// its material's wind bend (0: no wind).
 struct Instance {
-    key: BlasKey,
+    shape: Shape,
     part: PartId,
     transform: [f32; 12],
     mask: u8,
@@ -612,6 +679,10 @@ pub(crate) struct RayScene {
     /// The shown masked parts rays meet, from the last walk
     /// (`ray_shadows.rs`).
     masked: Vec<crate::ray_shadows::Masked>,
+    /// The shown voxel volumes' parts, from the last walk.
+    volumes: Vec<PartId>,
+    /// The unit box their instances stretch, once one is shown.
+    volume_box: Option<wgpu::Blas>,
     /// Counts the TLAS made, so what binds it knows when it is another.
     generation: u64,
     /// The TLAS has been built, so a ray may trace it.
@@ -643,6 +714,9 @@ pub(crate) struct RayScene {
     blas_timer: Option<crate::timing::PassTimer>,
     probe: Option<wgpu::ComputePipeline>,
     waiting: u32,
+    /// Heightfield pages are expanded to triangles, not met as boxes.
+    terrain_triangles: bool,
+    boxes: Option<crate::terrain_boxes::BoxKernel>,
     /// Heightfield pages to have expanded to triangles, for their BLAS.
     unexpanded: Vec<Arc<crate::terrain_pages::TerrainPage>>,
     /// Since which walk each range waiting for a build has waited.
@@ -676,6 +750,8 @@ impl RayScene {
             built: None,
             instances: Vec::new(),
             masked: Vec::new(),
+            volumes: Vec::new(),
+            volume_box: None,
             generation: 0,
             traceable: false,
             runs: None,
@@ -712,6 +788,8 @@ impl RayScene {
             blas_timer: crate::timing::PassTimer::new(gpu, "ray-blas"),
             probe: None,
             waiting: 0,
+            terrain_triangles: false,
+            boxes: None,
             unexpanded: Vec::new(),
             waiting_since: HashMap::new(),
             walks: 0,
@@ -726,6 +804,11 @@ impl RayScene {
     /// The shown masked parts rays meet, from the last walk.
     pub fn masked(&self) -> &[crate::ray_shadows::Masked] {
         &self.masked
+    }
+
+    /// The shown voxel volumes' parts, as the last walk found them.
+    pub fn volumes(&self) -> &[PartId] {
+        &self.volumes
     }
 
     /// Counts the walks of the parts.
@@ -743,7 +826,19 @@ impl RayScene {
         RaySceneReadout {
             refused: None,
             blases: self.blases.len() as u32,
-            triangles: self.blases.values().map(|entry| entry.triangles).sum(),
+            triangles: self
+                .blases
+                .values()
+                .filter(|entry| !entry.boxes)
+                .map(|entry| entry.triangles)
+                .sum(),
+            terrain_blases: self.blases.values().filter(|entry| entry.boxes).count() as u32,
+            terrain_boxes: self
+                .blases
+                .values()
+                .filter(|entry| entry.boxes)
+                .map(|entry| entry.triangles)
+                .sum(),
             blas_bytes: self.blases.values().map(|entry| entry.bytes).sum(),
             compacted: self
                 .blases
@@ -842,7 +937,9 @@ impl Renderer {
         if !(self.ray_scene_wanted || traced) {
             self.ray_scene = None;
         } else if self.ray_scene.is_none() && refusal(&self.gpu).is_none() {
-            self.ray_scene = Some(RayScene::new(&self.gpu));
+            let mut scene = RayScene::new(&self.gpu);
+            scene.terrain_triangles = self.ray_terrain_triangles;
+            self.ray_scene = Some(scene);
         }
         if !traced || self.ray_scene.is_none() {
             self.ray_shadows = None;
@@ -869,6 +966,17 @@ impl Renderer {
         }
     }
 
+    /// Have rays meet heightfield tiles as triangles expanded on the CPU
+    /// instead of in their pages: for tools and tests that compare the two.
+    #[doc(hidden)]
+    pub fn set_ray_terrain_triangles(&mut self, triangles: bool) {
+        self.ray_terrain_triangles = triangles;
+        if let Some(scene) = &mut self.ray_scene {
+            scene.terrain_triangles = triangles;
+            scene.stale = true;
+        }
+    }
+
     /// The ray scene's readout while it is asked for.
     pub(crate) fn ray_scene_readout(&self) -> Option<RaySceneReadout> {
         if !(self.ray_scene_wanted
@@ -884,6 +992,8 @@ impl Renderer {
                 refused,
                 blases: 0,
                 triangles: 0,
+                terrain_blases: 0,
+                terrain_boxes: 0,
                 blas_bytes: 0,
                 compacted: 0,
                 waiting: 0,
@@ -930,6 +1040,18 @@ impl Renderer {
                 page.triangles(&gpu);
             });
         }
+        if scene.boxes.is_none() && !self.tables.parts.terrain.is_empty() {
+            let module = self
+                .layouts
+                .shaders
+                .module(
+                    &self.gpu.device,
+                    crate::shaders::Entry::TerrainBoxes,
+                    crate::shaders::Features::default(),
+                )
+                .expect("the terrain boxes compose");
+            scene.boxes = Some(crate::terrain_boxes::BoxKernel::new(&self.gpu, &module));
+        }
         let mut builds = Vec::new();
         if std::mem::take(&mut scene.stale) {
             builds = self.walk_parts(&mut scene);
@@ -942,6 +1064,9 @@ impl Renderer {
             self.build_blases(&mut scene, &builds);
             scene.runs_stale = true;
         }
+        if scene.volume_box.is_none() && !scene.volumes.is_empty() {
+            scene.volume_box = volume_box(&self.gpu);
+        }
         self.ray_scene = Some(scene);
         self.prepare_ray_shadows();
     }
@@ -950,13 +1075,14 @@ impl Renderer {
     /// within the budget: new ranges, and ranges whose geometry changed. A
     /// scatter run's level parts need their BLAS, but their instances are
     /// the copies'.
-    fn walk_parts<'a>(&'a self, scene: &mut RayScene) -> Vec<(BlasKey, &'a GpuMesh)> {
+    fn walk_parts<'a>(&'a self, scene: &mut RayScene) -> Vec<Build<'a>> {
         let parts = &self.tables.parts;
         let mut instances = Vec::new();
         let mut masked = Vec::new();
+        let mut volumes = Vec::new();
         let mut used = HashSet::new();
         // Ranges needing a build, with their triangles and since when.
-        let mut wanted: Vec<((BlasKey, &GpuMesh), u64, u64)> = Vec::new();
+        let mut wanted: Vec<(Build<'a>, u64, u64)> = Vec::new();
         // Pages' parts whose triangles are still to come.
         let (mut unexpanded, mut unbuilt) = (0, Vec::new());
         scene.walks += 1;
@@ -976,14 +1102,8 @@ impl Renderer {
                     .class
                     .features
                     .contains(crate::shaders::Features::BILLBOARD)
-                // A volume's part is the box around its cells.
-                || state
-                    .class
-                    .features
-                    .contains(crate::shaders::Features::VOLUME)
                 || (scattered && state.class.blend)
                 || part.wireframe
-                || part.index_count < 3
                 || id >= 1 << 24
             {
                 continue;
@@ -992,23 +1112,54 @@ impl Renderer {
             if mask == 0 {
                 continue;
             }
+            let row = id * crate::tables::PART_ROW_FLOATS;
+            let model = &parts.gpu[row..row + 16];
+            if state
+                .class
+                .features
+                .contains(crate::shaders::Features::VOLUME)
+            {
+                let solid = &state.local_bounds;
+                let stretched = glam::Mat4::from_cols_slice(model)
+                    * glam::Mat4::from_translation(solid.min)
+                    * glam::Mat4::from_scale(solid.max - solid.min);
+                volumes.push(id as PartId);
+                instances.push(Instance {
+                    shape: Shape::Volume,
+                    part: id as PartId,
+                    transform: rows_of(&stretched.to_cols_array()),
+                    mask,
+                    bend: 0.0,
+                });
+                continue;
+            }
+            if part.index_count < 3 {
+                continue;
+            }
             let Some(mesh) = self.part_mesh(part) else {
                 continue;
             };
             if mesh.topology != Topology::Triangles {
                 continue;
             }
-            // A heightfield page is triangles once a worker has expanded it.
-            let page = mesh.terrain.as_ref().filter(|page| !page.is_expanded());
+            let key = blas_key(part, state);
+            // A heightfield page is met as boxes, or as triangles once a
+            // worker has expanded it.
+            let boxes = mesh.terrain.is_some() && key.opaque && !scene.terrain_triangles;
+            let page = mesh
+                .terrain
+                .as_ref()
+                .filter(|page| !boxes && !page.is_expanded());
             if let Some(page) = page {
                 unexpanded += 1;
                 if page.ask() {
                     scene.unexpanded.push(page.clone());
                 }
             }
-            let key = blas_key(part, state);
             let current = scene.blases.get(&key).is_some_and(|entry| {
-                ptr_eq(&entry.source, &mesh.cpu) && entry.revision == mesh.revision
+                ptr_eq(&entry.source, &mesh.cpu)
+                    && entry.revision == mesh.revision
+                    && entry.boxes == boxes
             });
             if page.is_some() {
                 // What its tile had before stands in for it (`take_over`).
@@ -1016,7 +1167,9 @@ impl Renderer {
                     unbuilt.push(key.clone());
                 }
             } else if !current && used.insert(key.clone()) {
-                wanted.push(((key.clone(), mesh), u64::from(part.index_count / 3), walk));
+                let triangles = u64::from(part.index_count / 3);
+                let cost = if boxes { BOXES_COST } else { triangles };
+                wanted.push(((key.clone(), mesh, boxes), cost, walk));
             } else {
                 used.insert(key.clone());
             }
@@ -1024,7 +1177,16 @@ impl Renderer {
                 .class
                 .features
                 .contains(crate::shaders::Features::MASK);
-            if page.is_none() && (masks || (scene.pool_all && mask & MASK_PATH != 0)) {
+            let pooled = masks || (scene.pool_all && mask & MASK_PATH != 0);
+            if boxes && pooled {
+                masked.push(crate::ray_shadows::Masked {
+                    part: id as PartId,
+                    mesh: part.drawn_mesh(),
+                    first_index: 0,
+                    index_count: 0,
+                    page: true,
+                });
+            } else if page.is_none() && pooled {
                 if let Some(triangles) = mesh.as_triangles(&self.gpu) {
                     let (first_index, index_count) = mesh.triangle_range(part, triangles);
                     masked.push(crate::ray_shadows::Masked {
@@ -1032,25 +1194,24 @@ impl Renderer {
                         mesh: part.drawn_mesh(),
                         first_index,
                         index_count,
+                        page: false,
                     });
                 }
             }
             if scattered {
                 continue;
             }
-            let row = id * crate::tables::PART_ROW_FLOATS;
-            let model = &parts.gpu[row..row + 16];
             instances.push(Instance {
-                key,
+                shape: Shape::Range(key),
                 part: id as PartId,
-                transform: std::array::from_fn(|index| model[(index % 4) * 4 + index / 4]),
+                transform: rows_of(model),
                 mask,
                 bend: self.wind_bend(&part.material, state.class.features),
             });
         }
-        unbuilt.extend(wanted.iter().map(|((key, _), ..)| key.clone()));
+        unbuilt.extend(wanted.iter().map(|((key, ..), ..)| key.clone()));
         take_over(scene, &used, &unbuilt);
-        for ((key, _), _, since) in &mut wanted {
+        for ((key, ..), _, since) in &mut wanted {
             *since = *scene.waiting_since.entry(key.clone()).or_insert(walk);
         }
         // Ranges no shown part draws any more: their BLAS go once the GPU is
@@ -1067,16 +1228,17 @@ impl Renderer {
             }
         }
         scene.waiting_since.retain(|key, _| used.contains(key));
-        let builds: Vec<(BlasKey, &GpuMesh)> = scheduled(&mut wanted, BUILD_TRIANGLES_PER_FRAME)
+        let builds: Vec<Build<'a>> = scheduled(&mut wanted, BUILD_TRIANGLES_PER_FRAME)
             .into_iter()
             .map(|(build, ..)| build)
             .collect();
-        for (key, _) in &builds {
+        for (key, ..) in &builds {
             scene.waiting_since.remove(key);
         }
         scene.waiting = wanted.len() as u32 + unexpanded;
         scene.instances = instances;
         scene.masked = masked;
+        scene.volumes = volumes;
         scene.stale = scene.waiting > 0;
         builds
     }
@@ -1093,13 +1255,18 @@ impl Renderer {
     }
 
     /// Encode and submit this frame's BLAS builds (wgpu's safe path).
-    fn build_blases(&self, scene: &mut RayScene, builds: &[(BlasKey, &GpuMesh)]) {
+    fn build_blases(&self, scene: &mut RayScene, builds: &[Build<'_>]) {
         let started = Instant::now();
         let gpu = &self.gpu;
         let device = &gpu.device;
         // Make each BLAS to build, with its geometry's size.
         let mut made = Vec::new();
-        for (key, drawn) in builds {
+        let pages: Vec<(&BlasKey, &GpuMesh)> = builds
+            .iter()
+            .filter(|(.., boxes)| *boxes)
+            .map(|(key, mesh, _)| (key, *mesh))
+            .collect();
+        for (key, drawn, _) in builds.iter().filter(|(.., boxes)| !boxes) {
             // A heightfield page's triangles, expanded for this.
             let Some(mesh) = drawn.as_triangles(gpu) else {
                 continue;
@@ -1181,7 +1348,12 @@ impl Renderer {
                 timestamp_writes: timer.compute_writes_between(true, false),
             }));
         }
-        encoder.build_acceleration_structures(entries.iter(), std::iter::empty());
+        let boxes = self.page_boxes(scene, &mut encoder, &pages);
+        let boxed: Vec<wgpu::BlasBuildEntry<'_>> = boxes
+            .iter()
+            .flat_map(|boxes| boxes.pages.iter().flatten().map(|page| boxes.entry(page)))
+            .collect();
+        encoder.build_acceleration_structures(entries.iter().chain(&boxed), std::iter::empty());
         if let Some(timer) = &mut scene.blas_timer {
             drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("render-wgpu ray blas end"),
@@ -1194,7 +1366,29 @@ impl Renderer {
             timer.submitted();
         }
         drop(entries);
-        for (key, mesh, _, size, blas, bytes, compactable) in made {
+        drop(boxed);
+        let mut built: Vec<(&BlasKey, &GpuMesh, wgpu::Blas, bool, u64, u64, bool)> = made
+            .into_iter()
+            .map(|(key, mesh, _, size, blas, bytes, compactable)| {
+                let triangles = u64::from(size.index_count.unwrap_or(0) / 3);
+                (key, mesh, blas, false, triangles, bytes, compactable)
+            })
+            .collect();
+        if let Some(boxes) = boxes {
+            built.extend(
+                boxes
+                    .pages
+                    .into_iter()
+                    .zip(&pages)
+                    .filter_map(|(page, (key, mesh))| {
+                        let page = page?;
+                        let bytes = boxed_bytes(device, &page.size).unwrap_or(0);
+                        let count = u64::from(page.size.primitive_count);
+                        Some((*key, *mesh, page.blas, true, count, bytes, true))
+                    }),
+            );
+        }
+        for (key, mesh, blas, boxes, triangles, bytes, compactable) in built {
             if compactable {
                 blas.prepare_compaction_async(|_| {});
             }
@@ -1202,9 +1396,10 @@ impl Renderer {
                 key.clone(),
                 BlasEntry {
                     blas,
+                    boxes,
                     source: Arc::downgrade(&mesh.cpu),
                     revision: mesh.revision,
-                    triangles: u64::from(size.index_count.unwrap_or(0) / 3),
+                    triangles,
                     bytes,
                     compaction: if compactable {
                         Compaction::Preparing
@@ -1220,6 +1415,33 @@ impl Renderer {
         }
         scene.blas_cpu_ms = started.elapsed().as_secs_f64() * 1e3;
         scene.build_cpu_ms_total += scene.blas_cpu_ms;
+    }
+
+    /// The boxes of heightfield pages to build, read from the pages in
+    /// `encoder`.
+    fn page_boxes(
+        &self,
+        scene: &RayScene,
+        encoder: &mut wgpu::CommandEncoder,
+        pages: &[(&BlasKey, &GpuMesh)],
+    ) -> Option<crate::terrain_boxes::Boxes> {
+        if pages.is_empty() {
+            return None;
+        }
+        let kernel = scene.boxes.as_ref()?;
+        let pages: Vec<crate::terrain_boxes::Page> = pages
+            .iter()
+            .filter_map(|(key, mesh)| {
+                mesh.terrain
+                    .as_ref()
+                    .map(|page| crate::terrain_boxes::Page {
+                        base: page.base,
+                        owner: key.owner,
+                        cells: page.shape & 0xffff,
+                    })
+            })
+            .collect();
+        Some(kernel.boxes(&self.gpu, encoder, self.terrain_pages.view(), &pages))
     }
 
     /// Build the TLAS from `eye` once a frame, at its first world view: the
@@ -1262,18 +1484,18 @@ impl Renderer {
         let time = self.presentation_time as f32;
         let mut rows: Vec<u32> = Vec::with_capacity(scene.instances.len() * INSTANCE_WORDS);
         for instance in &scene.instances {
-            let Some(address) = scene
-                .blases
-                .get(&instance.key)
-                .and_then(|entry| entry.blas.handle())
-            else {
+            let (blas, offset) = match &instance.shape {
+                Shape::Range(key) => (scene.blases.get(key).map(|entry| &entry.blas), 0),
+                Shape::Volume => (scene.volume_box.as_ref(), VOLUME_OFFSET),
+            };
+            let Some(address) = blas.and_then(wgpu::Blas::handle) else {
                 continue;
             };
             let transform = leaning(instance.transform, instance.bend, wind, time);
             rows.extend(transform.map(f32::to_bits));
             rows.extend_from_slice(&[
                 instance.part | (u32::from(instance.mask) << 24),
-                0,
+                offset,
                 address as u32,
                 (address >> 32) as u32,
             ]);
@@ -1657,11 +1879,23 @@ impl Renderer {
                 entry(2, &output),
             ],
         });
+        let pages = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu ray probe pages"),
+            layout: &pipeline.get_bind_group_layout(4),
+            entries: &[
+                entry(9, &self.parts_buffer),
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(self.terrain_pages.view()),
+                },
+            ],
+        });
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_bind_group(4, &pages, &[]);
             pass.dispatch_workgroups((rays.len() as u32).div_ceil(64), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, bytes);
@@ -1716,6 +1950,60 @@ fn blas_key(part: &crate::tables::Part, state: &crate::tables::PartState) -> Bla
         owner: part.owner,
         opaque: !state.class.blend && !state.class.features.caster_fragment(),
     }
+}
+
+/// A 4×4 column-major transform as an instance's 3×4 row-major one.
+fn rows_of(model: &[f32]) -> [f32; 12] {
+    std::array::from_fn(|index| model[(index % 4) * 4 + index / 4])
+}
+
+/// The unit box voxel volumes' instances stretch over their cells, built;
+/// none when the device has no room for it.
+fn volume_box(gpu: &Gpu) -> Option<wgpu::Blas> {
+    let device = &gpu.device;
+    let size = wgpu::BlasAABBGeometrySizeDescriptor {
+        primitive_count: 1,
+        flags: wgpu::AccelerationStructureGeometryFlags::empty(),
+    };
+    let blas = crate::gpu::allocating(device, || {
+        device.create_blas(
+            &wgpu::CreateBlasDescriptor {
+                label: Some("render-wgpu ray volume"),
+                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            },
+            wgpu::BlasGeometrySizeDescriptors::AABBs {
+                descriptors: vec![size.clone()],
+            },
+        )
+    })
+    .ok()?;
+    let corners: [f32; 6] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let corners = crate::gpu::buffer_init(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some("render-wgpu ray volume"),
+            contents: bytemuck::cast_slice(&corners),
+            usage: wgpu::BufferUsages::BLAS_INPUT,
+        },
+    );
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("render-wgpu ray volume"),
+    });
+    encoder.build_acceleration_structures(
+        [&wgpu::BlasBuildEntry {
+            blas: &blas,
+            geometry: wgpu::BlasGeometries::AabbGeometries(vec![wgpu::BlasAabbGeometry {
+                size: &size,
+                stride: wgpu::AABB_GEOMETRY_MIN_STRIDE,
+                aabb_buffer: &corners,
+                primitive_offset: 0,
+            }]),
+        }],
+        std::iter::empty(),
+    );
+    gpu.queue.submit([encoder.finish()]);
+    Some(blas)
 }
 
 /// What a part is to a ray: it casts (honouring `shadowCasting`), and it

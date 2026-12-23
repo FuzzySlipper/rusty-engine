@@ -225,14 +225,16 @@ pub struct NativeHeightfieldReadout {
     pub visible: bool,
     /// Every tile the rings call for is drawn or covered by finer ones.
     pub settled: bool,
-    /// The meshes' vertices and indices, their water's included.
+    /// The drawn tiles' vertices and indices, their water's included.
     pub vertices: u64,
     pub indices: u64,
-    /// The samples and meshes held, in bytes, water included.
+    /// The samples held, and what the tiles' pages hold beside them on the
+    /// CPU, in bytes, water included.
     pub sample_bytes: u64,
     pub mesh_bytes: u64,
-    /// Time the last call spent meshing, summed over tiles (they mesh in
-    /// parallel), and the tiles it meshed.
+    /// Time the last call spent making tiles' pages, summed over tiles (they
+    /// are made in parallel), and the tiles it made them for. The renderer
+    /// derives their geometry on the GPU.
     pub mesh_microseconds: u64,
     pub meshed_tiles: u32,
     /// Drawn tiles that draw water.

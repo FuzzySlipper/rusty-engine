@@ -1,7 +1,7 @@
 //! Voxel bodies drawn as cube meshes.
 //!
 //! A body has one root at its pose and a mesh for each block of its grid that
-//! shows a face. Moving a body updates its root alone. An edit builds again
+//! shows a face; a small body is one block. Moving a body updates its root alone. An edit builds again
 //! only the blocks that read a changed cell, one cell away
 //! ([`VoxelBodyEdit::tiles_reading`]), and a block without a face left loses
 //! its mesh.
@@ -18,7 +18,9 @@ use render_model::{
     RenderHandle, RenderMaterialDescriptor, RenderNode, StaticMeshAsset,
     StaticMeshInstanceDescriptor, Transform,
 };
-use svc_mesh::{mesh_cube_region, MeshError, MeshGroup, MeshPayload, SurfaceMeshOptions};
+use svc_mesh::{
+    mesh_cube_region, MeshError, MeshGroup, MeshPayload, SurfaceMeshOptions, CUBE_REGION_MAX_EDGE,
+};
 
 use crate::voxel::{draw_groups, placed_tile_coordinates, TiledGroup};
 use crate::{voxel_volume::transform, RenderHandleNamespace, StableHandleRegistry, VoxelBodyLook};
@@ -29,7 +31,9 @@ const EMPTY_ASSET: &str = "mesh/voxel-body-region";
 
 /// The edge of a body's mesh blocks, in cells. A shorter one meshes and sends
 /// less for an edit and draws more meshes: 16 costs a firefight's frame what 32
-/// does, and a constantly perforated block about half.
+/// does, and a constantly perforated block about half. A body no longer than two
+/// of them along any side is one block: a crowd of fallen pieces costs by its
+/// meshes, and few of them are cut again.
 pub const VOXEL_BODY_REGION_EDGE: u32 = 16;
 
 /// What one [`VoxelBodyMeshes::draw`] did.
@@ -128,6 +132,8 @@ struct DrawnBody {
     parent: Option<RenderHandle>,
     visible: bool,
     look: Arc<BoundLook>,
+    /// The edge of its blocks, in cells.
+    edge: u32,
     /// The blocks that have a mesh.
     regions: BTreeSet<[u32; 3]>,
     stale: Stale,
@@ -156,8 +162,9 @@ pub struct VoxelBodyMeshes {
 
 impl VoxelBodyMeshes {
     /// Meshes of blocks `region_edge` cells long (at most
-    /// [`svc_mesh::CUBE_REGION_MAX_EDGE`]). `options` gives the corner shade
-    /// and the see-through slots ([`mesh_cube_region`]).
+    /// [`svc_mesh::CUBE_REGION_MAX_EDGE`]), or of the whole body for one no
+    /// longer than two. `options` gives the limits ([`mesh_cube_region`]); the
+    /// corner shade and the see-through slots are each look's.
     pub fn new(region_edge: u32, options: SurfaceMeshOptions) -> Self {
         Self {
             region_edge,
@@ -237,11 +244,22 @@ impl VoxelBodyMeshes {
                 parent,
                 visible,
                 look: bound,
+                edge: self.edge_of(body),
                 regions: BTreeSet::new(),
                 stale: Stale::All,
             },
         );
         create
+    }
+
+    fn edge_of(&self, body: &VoxelBody) -> u32 {
+        let whole = (2 * self.region_edge).min(CUBE_REGION_MAX_EDGE);
+        let fits = body.dims().to_array().iter().all(|&cells| cells <= whole);
+        if fits {
+            whole
+        } else {
+            self.region_edge
+        }
     }
 
     /// Follow `edit`, and show the pieces that came off its body. `bodies` is
@@ -251,7 +269,7 @@ impl VoxelBodyMeshes {
             return Vec::new();
         };
         if let Stale::Regions(regions) = &mut drawn.stale {
-            regions.extend(edit.tiles_reading(self.region_edge, 1));
+            regions.extend(edit.tiles_reading(drawn.edge, 1));
         }
         self.changed.insert(edit.body);
         let (look, parent, visible) = (drawn.look.clone(), drawn.parent, drawn.visible);
@@ -347,12 +365,17 @@ impl VoxelBodyMeshes {
         let bound = &drawn.look;
         let shared = self.looks.iter().find(|(look, _)| Arc::ptr_eq(look, bound));
         let (_, periods) = shared.expect("a drawn body's look is kept");
-        let dims = body.dims().to_array();
+        let (dims, edge) = (body.dims().to_array(), drawn.edge);
+        let options = SurfaceMeshOptions {
+            vertex_occlusion: bound.look.corner_occlusion,
+            non_occluding: bound.look.see_through.clone(),
+            ..self.options.clone()
+        };
         let regions: Vec<[u32; 3]> =
             match std::mem::replace(&mut drawn.stale, Stale::Regions(BTreeSet::new())) {
                 Stale::Regions(regions) => regions.into_iter().collect(),
                 Stale::All => {
-                    let [x, y, z] = dims.map(|cells| cells.div_ceil(self.region_edge));
+                    let [x, y, z] = dims.map(|cells| cells.div_ceil(edge));
                     (0..z)
                         .flat_map(|z| (0..y).flat_map(move |y| (0..x).map(move |x| [x, y, z])))
                         .collect()
@@ -364,15 +387,14 @@ impl VoxelBodyMeshes {
             });
         }
         for region in regions {
-            let min = region.map(|at| at * self.region_edge);
-            let max: [u32; 3] =
-                std::array::from_fn(|axis| (min[axis] + self.region_edge).min(dims[axis]));
+            let min = region.map(|at| at * edge);
+            let max: [u32; 3] = std::array::from_fn(|axis| (min[axis] + edge).min(dims[axis]));
             let corner = |[x, y, z]: [u32; 3]| LocalVoxelCoord::new(x, y, z);
             let mesh = mesh_cube_region(
                 body.cells(),
                 LocalVoxelRegion::new(corner(min), corner(max)),
                 body.cell_size(),
-                &self.options,
+                &options,
             )?;
             readout.meshed_regions += 1;
             let key = BodyMeshKey::Region(id, region);

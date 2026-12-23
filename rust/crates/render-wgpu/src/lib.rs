@@ -84,6 +84,7 @@ mod stars;
 mod surface;
 mod tables;
 mod target;
+mod terrain_boxes;
 mod terrain_horizon;
 mod terrain_pages;
 mod texture_period;
@@ -652,6 +653,7 @@ pub struct Renderer {
     /// (`ray_scene.rs`), and whether something does.
     ray_scene: Option<ray_scene::RayScene>,
     ray_scene_wanted: bool,
+    ray_terrain_triangles: bool,
     /// What the world pipelines bind to trace the sun's shadows, while
     /// they do (`ray_shadows.rs`).
     ray_shadows: Option<ray_shadows::RayShadows>,
@@ -952,6 +954,7 @@ impl Renderer {
             surface_size: None,
             ray_scene: None,
             ray_scene_wanted: false,
+            ray_terrain_triangles: false,
             ray_gi: None,
             ray_gi_without_denoiser: false,
             ray_gi_withheld: false,

@@ -174,7 +174,7 @@ impl Presentations {
         look: &NativeVoxelBodyPresentationCreateRequest,
     ) -> Result<Presentation, CsharpEngineServicesError> {
         // SAFETY: the generated caller keeps the request's arrays for the call.
-        let (materials, faces) = unsafe {
+        let (materials, faces, see_through) = unsafe {
             (
                 borrowed_slice(look.materials, look.materials_len, "voxel body materials")?,
                 borrowed_slice(
@@ -182,8 +182,14 @@ impl Presentations {
                     look.face_materials_len,
                     "voxel body face materials",
                 )?,
+                borrowed_slice(
+                    look.see_through_slots,
+                    look.see_through_slots_len,
+                    "voxel body see-through slots",
+                )?,
             )
         };
+        let see_through = (see_through.iter().copied().map(slot)).collect::<Result<_, _>>()?;
         let layer = match look.layer {
             NativeRenderLayer::Scene => RenderLayer::Scene,
             NativeRenderLayer::Backdrop => RenderLayer::Backdrop,
@@ -229,6 +235,9 @@ impl Presentations {
                     NativeShadowCasting::Cast => ShadowCasting::Cast,
                     NativeShadowCasting::None => ShadowCasting::None,
                 },
+                // Not a number is no shade.
+                corner_occlusion: look.corner_occlusion.clamp(0.0, 1.0).max(0.0),
+                see_through,
                 ..VoxelBodyLook::default()
             },
             drawing: look.drawing,
@@ -434,9 +443,12 @@ impl RuntimeVoxelBodiesBridge {
             materials_len: request.materials_len,
             face_materials: request.face_materials,
             face_materials_len: request.face_materials_len,
+            see_through_slots: request.see_through_slots,
+            see_through_slots_len: request.see_through_slots_len,
             drawing: request.drawing,
             layer: request.layer,
             shadow_casting: request.shadow_casting,
+            corner_occlusion: request.corner_occlusion,
         };
         let presentation = self.presentations.resolve(&look)?;
         let handle = request.presentation.value;

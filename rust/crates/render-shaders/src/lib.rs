@@ -135,9 +135,9 @@ impl Features {
     /// (render-wgpu `ray_shadows.rs`). The pipeline reads the mask pass's
     /// result.
     pub const RAY_SHADOWS: Self = Self::bit(16777216);
-    /// With RAY_SHADOWS, the fragment traces its own ray: the blended
-    /// pipelines only, which the mask does not hold. The opaque ones ran
-    /// three to five times slower with a ray in them.
+    /// The pass traces rays itself: every compute pass that does, and with
+    /// RAY_SHADOWS the blended pipelines, which the mask does not hold. The
+    /// opaque ones ran three to five times slower with a ray in them.
     pub const RAY_TRACE: Self = Self::bit(33554432);
     /// The opaque world draws direct light alone: rays bring the indirect
     /// light after it (render-wgpu `ray_gi.rs`). A target's feature, as
@@ -203,12 +203,17 @@ impl Features {
     /// (`world.wgsl` `ReferenceOut`, render-wgpu `ray_reference.rs`): a
     /// target's feature, as RAY_SHADOWS.
     pub const REFERENCE: Self = Self::bit(1 << 36);
+    /// The device tests a fragment that writes its depth before it runs,
+    /// against the depth it promises not to come in front of
+    /// (`rusty::volume` `volume_corner`): render-wgpu compiles a volume so
+    /// where the device can.
+    pub const EARLY_DEPTH: Self = Self::bit(1 << 37);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
-    /// RAY_SHADOWS, RAY_TRACE, RAY_GI and REFERENCE.
+    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, REFERENCE and EARLY_DEPTH.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 37] = [
+    const DEFS: [(Self, &'static str); 38] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -246,6 +251,7 @@ impl Features {
         (Self::IMPOSTOR_DEPTH, "IMPOSTOR_DEPTH"),
         (Self::TERRAIN_PAGE, "TERRAIN_PAGE"),
         (Self::REFERENCE, "REFERENCE"),
+        (Self::EARLY_DEPTH, "EARLY_DEPTH"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -494,7 +500,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 30] = [
+const MODULES: [(&str, &str); 31] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     ("shaders/random.wgsl", include_str!("shaders/random.wgsl")),
@@ -520,6 +526,16 @@ const MODULES: [(&str, &str); 30] = [
     ),
     ("shaders/wind.wgsl", include_str!("shaders/wind.wgsl")),
     ("shaders/surface.wgsl", include_str!("shaders/surface.wgsl")),
+    (
+        "shaders/terrain_ray.wgsl",
+        include_str!("shaders/terrain_ray.wgsl"),
+    ),
+    ("shaders/eye.wgsl", include_str!("shaders/eye.wgsl")),
+    ("shaders/volume.wgsl", include_str!("shaders/volume.wgsl")),
+    (
+        "shaders/volume_material.wgsl",
+        include_str!("shaders/volume_material.wgsl"),
+    ),
     ("shaders/ray.wgsl", include_str!("shaders/ray.wgsl")),
     ("shaders/ray_hit.wgsl", include_str!("shaders/ray_hit.wgsl")),
     (
@@ -545,13 +561,7 @@ const MODULES: [(&str, &str); 30] = [
         "shaders/splat_common.wgsl",
         include_str!("shaders/splat_common.wgsl"),
     ),
-    ("shaders/eye.wgsl", include_str!("shaders/eye.wgsl")),
     ("shaders/card.wgsl", include_str!("shaders/card.wgsl")),
-    ("shaders/volume.wgsl", include_str!("shaders/volume.wgsl")),
-    (
-        "shaders/volume_material.wgsl",
-        include_str!("shaders/volume_material.wgsl"),
-    ),
 ];
 
 /// The import path a product shader's module takes.
@@ -692,6 +702,8 @@ pub enum Entry {
     /// A heightfield tile's page made from its samples
     /// (`terrain_derive.wgsl`, compute).
     TerrainDerive,
+    /// The boxes a page is to the ray scene (`terrain_boxes.wgsl`, compute).
+    TerrainBoxes,
     /// How high the ground's shadow stands under a low sun
     /// (`terrain_horizon.wgsl`).
     TerrainHorizon,
@@ -820,6 +832,10 @@ impl Entry {
                 "shaders/terrain_horizon.wgsl",
                 include_str!("shaders/terrain_horizon.wgsl"),
             ),
+            Self::TerrainBoxes => (
+                "shaders/terrain_boxes.wgsl",
+                include_str!("shaders/terrain_boxes.wgsl"),
+            ),
             Self::TerrainDerive => (
                 "shaders/terrain_derive.wgsl",
                 include_str!("shaders/terrain_derive.wgsl"),
@@ -941,10 +957,11 @@ impl Default for Shaders {
 impl Shaders {
     pub fn new() -> Self {
         // Ray queries and the binding arrays for the passes that trace the
-        // ray scene (`rusty::ray`); a device without them never makes those
-        // pipelines.
+        // ray scene (`rusty::ray`), and early depth tests for volumes
+        // (EARLY_DEPTH); a device without them never makes those pipelines.
         let mut composer = Composer::default().with_capabilities(
             naga::valid::Capabilities::default()
+                | naga::valid::Capabilities::EARLY_DEPTH_TEST
                 | naga::valid::Capabilities::RAY_QUERY
                 | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
                 | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
@@ -1175,10 +1192,13 @@ mod tests {
                 cases.push(FeatureCase::Material(features));
             }
         }
-        // A voxel volume, whose materials are data.
-        cases.push(FeatureCase::Material(Features::VOLUME));
-        if include_casters && casters.insert(Features::VOLUME.caster()) {
-            cases.push(FeatureCase::Caster(Features::VOLUME.caster()));
+        // A voxel volume, whose materials are data, on a device that tests
+        // its depth early or does not.
+        for volume in [Features::VOLUME, Features::VOLUME | Features::EARLY_DEPTH] {
+            cases.push(FeatureCase::Material(volume));
+            if include_casters {
+                cases.push(FeatureCase::Caster(volume));
+            }
         }
         // Reflecting materials past the bits above: opaque and masked
         // surfaces of every kind that may gloss.
@@ -1282,6 +1302,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_volume_promises_the_depth_it_was_drawn_at_where_the_device_tests_it_early() {
+        let mut shaders = Shaders::new();
+        for early in [false, true] {
+            let features = Features::VOLUME.with(Features::EARLY_DEPTH, early);
+            for entry in [Entry::World, Entry::Shadow] {
+                let module = shaders.compose(entry, features).expect("composes");
+                for stage in &module.entry_points {
+                    let promises = early && stage.stage == naga::ShaderStage::Fragment;
+                    assert_eq!(stage.early_depth_test.is_some(), promises, "{}", stage.name);
+                }
+            }
+        }
+    }
+
     /// Cheap composition coverage for each entry and representative world and
     /// caster feature sets. The exhaustive matrix runs in shaders.yml.
     #[test]
@@ -1302,6 +1337,7 @@ mod tests {
             Features::WATER,
             Features::SCREEN_REFLECTION | Features::NORMAL_MAP,
             Features::VOLUME,
+            Features::VOLUME | Features::EARLY_DEPTH,
             Features::WATER
                 | Features::WATER_SCENE
                 | Features::WATER_BED
@@ -1357,10 +1393,7 @@ mod tests {
             Entry::Upscale,
             Entry::RayProbe,
             Entry::RayInstances,
-            Entry::RayMask,
-            Entry::RayGi,
             Entry::RayGiComposite,
-            Entry::RayReference,
             Entry::Splats,
             Entry::SplatCards,
             Entry::SplatLight,
@@ -1372,11 +1405,15 @@ mod tests {
             Entry::OceanFoam,
             Entry::OceanMips,
             Entry::TerrainDerive,
+            Entry::TerrainBoxes,
             Entry::TerrainHorizon,
             Entry::OceanUnder,
             Entry::OceanPattern,
         ] {
             compose_case(&mut shaders, entry, Features::default());
+        }
+        for entry in [Entry::RayMask, Entry::RayGi, Entry::RayReference] {
+            compose_case(&mut shaders, entry, Features::RAY_TRACE);
         }
         // The passes that draw into a world target with its motion target.
         for entry in [Entry::Effects, Entry::Ghost, Entry::Precipitation] {

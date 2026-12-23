@@ -6,7 +6,7 @@
 //! rusty-scene-render <snapshot> <out.png> [--width W] [--height H] [--frames N]
 //!                    [--walk M] [--turn D] [--advance S] [--still N] [--ambient-occlusion off|compute|raster|field] [--ambient-occlusion-strength S] [--ambient-occlusion-radius R]
 //!                    [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S]
-//!                    [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--gi-without-denoiser] [--choose ID=VALUE]...
+//!                    [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--ray-terrain-triangles] [--gi-without-denoiser] [--choose ID=VALUE]...
 //! rusty-scene-render <snapshot> --gallery DIR [--width W] [--height H] [--frames N]
 //! ```
 //!
@@ -25,7 +25,9 @@
 //! antialiasing=off`), over the snapshot and the product's own settings.
 //! `--ray-scene` builds the scene's acceleration structures, as the
 //! ray-traced settings do, and reports their sizes and build cost;
-//! `--ray-reach M` takes scatter copies within M metres into them.
+//! `--ray-reach M` takes scatter copies within M metres into them, and
+//! `--ray-terrain-triangles` has rays meet heightfield tiles as triangles
+//! made on the CPU instead of in their pages.
 //! `--gi-without-denoiser` draws `--choose globalIllumination=rayTraced`
 //! under any temporal stage, on a GPU without Ray Reconstruction.
 //! `--gallery DIR` draws the feature gallery instead: the scene as it is and
@@ -67,7 +69,7 @@ use serde_json::json;
 
 const USAGE: &str = "usage: rusty-scene-render <snapshot> <out.png> [--width W] [--height H] \
      [--frames N] [--walk M] [--turn D] [--advance S] [--still N] [--ambient-occlusion off|compute|raster|field] [--ambient-occlusion-strength S] [--ambient-occlusion-radius R] \
-     [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S] [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--gi-without-denoiser] \
+     [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S] [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--ray-terrain-triangles] [--gi-without-denoiser] \
      [--indirect-light cx,cy,cz,ex,ey,ez,spacing,bounces[,floor]] [--choose ID=VALUE]... \
      [--volumetric-fog-medium DENSITY[,ANISOTROPY]] [--motion OUT.png] [--guide diffuse|specular|normal|roughness OUT.png] [--last-frame OUT.png] \
      [--reference OUT.exr] [--reference-spp N] [--reference-batches N] [--reference-seed N] [--reference-direct] \
@@ -108,6 +110,7 @@ struct Arguments {
     indirect_light: Option<IndirectLightDescriptor>,
     rerender_shadows: bool,
     heightfield_triangles: bool,
+    ray_terrain_triangles: bool,
     /// Video options chosen over the snapshot's settings.
     choices: Vec<(String, serde_json::Value)>,
     /// A volumetric fog medium in place of the snapshot's: density and
@@ -153,6 +156,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
     // would otherwise reuse them all: the uncached shadow cost.
     let mut rerender_shadows = false;
     let mut heightfield_triangles = false;
+    let mut ray_terrain_triangles = false;
     let mut render_scale: Option<f32> = None;
     let mut indirect_light: Option<IndirectLightDescriptor> = None;
     let mut choices = Vec::new();
@@ -233,6 +237,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
             "--rerender-shadows" => rerender_shadows = true,
             "--heightfield-triangles" => heightfield_triangles = true,
             "--ray-scene" => ray_scene = true,
+            "--ray-terrain-triangles" => ray_terrain_triangles = true,
             "--ray-reach" => {
                 let reach = number("--ray-reach")? as f32;
                 if !(reach.is_finite() && reach >= 0.0) {
@@ -392,6 +397,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
         indirect_light,
         rerender_shadows,
         heightfield_triangles,
+        ray_terrain_triangles,
         choices,
         motion,
         guide,
@@ -425,6 +431,7 @@ fn run() -> Result<(), String> {
         indirect_light,
         rerender_shadows,
         heightfield_triangles,
+        ray_terrain_triangles,
         choices,
         motion,
         guide,
@@ -531,6 +538,7 @@ fn run() -> Result<(), String> {
             }
             renderer.set_ray_scene(ray_scene);
             renderer.set_ray_reach(ray_reach);
+            renderer.set_ray_terrain_triangles(ray_terrain_triangles);
             renderer.set_ray_gi_without_denoiser(gi_without_denoiser);
             renderer.set_ray_gi_withheld(light.lights_alone);
             renderer.set_linear_tap(light.measures());
@@ -800,6 +808,8 @@ fn run() -> Result<(), String> {
             }),
             "blases": ray_scene.blases,
             "triangles": ray_scene.triangles,
+            "terrainBlases": ray_scene.terrain_blases,
+            "terrainBoxes": ray_scene.terrain_boxes,
             "blasBytes": ray_scene.blas_bytes,
             "compacted": ray_scene.compacted,
             "waiting": ray_scene.waiting,

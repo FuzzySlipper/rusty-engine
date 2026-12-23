@@ -791,6 +791,7 @@ impl Renderer {
             let moves_only = !regrouped && !layers_changed;
             self.cull_casters(&moved, false, moves_only);
         }
+        self.tables.parts.reshaped.clear();
         self.prepare_ray_scene(regrouped || runs_changed || shown_moved);
         uploaded
     }
@@ -937,8 +938,10 @@ impl Renderer {
                 // moves then redraw only the dynamic casters over the cached
                 // static ones. Cascades re-fit with the camera and keep one
                 // list. In every layer, a caster whose stage reads time is
-                // dynamic, so time moving redraws it alone.
-                let moves = |id: &PartId| moved.contains(id);
+                // dynamic, so time moving redraws it alone. An edited volume
+                // stays where it was: the cache takes it anew, and what falls
+                // off it redraws without it.
+                let moves = |id: &PartId| moved.contains(id) && !parts.reshaped.contains(id);
                 if !cascades || levels {
                     layer.dynamic_parts.retain(|id| inside.contains(id));
                     // Only a caster the layer already drew: a part arriving
@@ -2006,6 +2009,9 @@ impl Renderer {
     }
 
     pub(crate) fn rebind_frame(&mut self) {
+        if let Some(shadows) = &mut self.ray_shadows {
+            shadows.rebind();
+        }
         self.frame_bind_group = frame_bind_group(
             &self.gpu.device,
             &self.layouts.frame,

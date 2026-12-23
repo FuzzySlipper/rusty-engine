@@ -476,11 +476,11 @@ pub struct NativeVoxelBodyPresentationHandle {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeVoxelBodyDrawing {
     /// The cells themselves are on the GPU and rays walk through them. An edit
-    /// uploads the cells it changed and builds no mesh. Not in the ray scene.
+    /// uploads the cells it changed and builds no mesh.
     #[default]
     Volume = 0,
-    /// The cells' faces, merged into static meshes of at most 16 cells a side.
-    /// An edit meshes the blocks it reached. In the ray scene, as any mesh is.
+    /// The cells' faces, merged into a static mesh for each block of the body.
+    /// An edit meshes the blocks it reached.
     Meshes = 1,
 }
 
@@ -495,10 +495,19 @@ pub struct NativeVoxelBodyPresentationCreateRequest {
     pub materials_len: usize,
     pub face_materials: *const NativeVoxelSceneFaceMaterialBinding,
     pub face_materials_len: usize,
+    /// The slots that do not hide the face of a cell beside them, such as
+    /// glass: those `Voxel.ConfigureMaterialOcclusion` says do not occlude in a
+    /// scene. For `Meshes`; a `Volume` draws every cell opaque.
+    pub see_through_slots: *const u32,
+    pub see_through_slots_len: usize,
     pub drawing: NativeVoxelBodyDrawing,
     /// Scene or Backdrop.
     pub layer: NativeRenderLayer,
     pub shadow_casting: NativeShadowCasting,
+    /// How dark the corners between the cells are, from 0, not at all, to 1:
+    /// the strength of `Voxel.ConfigureVertexOcclusion`. With the scene's, a
+    /// section taken out of it keeps its shade.
+    pub corner_occlusion: f32,
 }
 
 /// Gives a presentation another look, or another way of drawing, from the next
@@ -511,10 +520,19 @@ pub struct NativeVoxelBodyPresentationUpdateRequest {
     pub materials_len: usize,
     pub face_materials: *const NativeVoxelSceneFaceMaterialBinding,
     pub face_materials_len: usize,
+    /// The slots that do not hide the face of a cell beside them, such as
+    /// glass: those `Voxel.ConfigureMaterialOcclusion` says do not occlude in a
+    /// scene. For `Meshes`; a `Volume` draws every cell opaque.
+    pub see_through_slots: *const u32,
+    pub see_through_slots_len: usize,
     pub drawing: NativeVoxelBodyDrawing,
     /// Scene or Backdrop.
     pub layer: NativeRenderLayer,
     pub shadow_casting: NativeShadowCasting,
+    /// How dark the corners between the cells are, from 0, not at all, to 1:
+    /// the strength of `Voxel.ConfigureVertexOcclusion`. With the scene's, a
+    /// section taken out of it keeps its shade.
+    pub corner_occlusion: f32,
 }
 
 /// Shows a body in a presentation, and out of any other. From then on its

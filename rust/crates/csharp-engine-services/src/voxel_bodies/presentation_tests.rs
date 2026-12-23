@@ -8,6 +8,9 @@ use runtime_ui::RuntimeUiRuntimeBinding;
 use super::*;
 use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet, ABI_OK};
 
+#[path = "firefight_tests.rs"]
+mod firefight;
+
 const WOOD: u32 = 3;
 const CHAR: u32 = 4;
 const CELL: f64 = 0.25;
@@ -134,6 +137,16 @@ impl Game {
         wood: NativeMaterialHandle,
         drawing: NativeVoxelBodyDrawing,
     ) {
+        self.update_shaded(presentation, wood, drawing, 0.0);
+    }
+
+    fn update_shaded(
+        &self,
+        presentation: NativeVoxelBodyPresentationHandle,
+        wood: NativeMaterialHandle,
+        drawing: NativeVoxelBodyDrawing,
+        corner_occlusion: f32,
+    ) {
         let bound = [binding(wood)];
         let look = look(&bound);
         let request = NativeVoxelBodyPresentationUpdateRequest {
@@ -142,9 +155,12 @@ impl Game {
             materials_len: look.materials_len,
             face_materials: look.face_materials,
             face_materials_len: look.face_materials_len,
+            see_through_slots: null(),
+            see_through_slots_len: 0,
             drawing,
             layer: look.layer,
             shadow_casting: look.shadow_casting,
+            corner_occlusion,
         };
         let bodies = self.bodies();
         let code = unsafe { (bodies.update_presentation)(bodies.context, &request, null_mut()) };
@@ -253,9 +269,12 @@ fn look(bound: &[NativeVoxelSceneMaterialBinding]) -> NativeVoxelBodyPresentatio
         materials_len: bound.len(),
         face_materials: null(),
         face_materials_len: 0,
+        see_through_slots: null(),
+        see_through_slots_len: 0,
         drawing: NativeVoxelBodyDrawing::Volume,
         layer: NativeRenderLayer::Scene,
         shadow_casting: NativeShadowCasting::Cast,
+        corner_occlusion: 0.0,
     }
 }
 
@@ -452,6 +471,23 @@ fn a_presentation_changes_how_it_draws_on_a_running_game() {
     assert_eq!((game.volumes().len(), game.meshes()), (0, 4));
     game.call(|game| game.dispose_presentation(presentation));
     assert_eq!((game.volumes().len(), game.meshes()), (0, 0));
+}
+
+#[test]
+fn a_presentation_shades_the_corners_of_its_bodies() {
+    let mut game = Game::new();
+    let ((material, presentation), _) = game.call(|game| {
+        let material = game.material();
+        let presentation = game.presentation(material);
+        game.show(presentation, game.beam().value, true);
+        (material, presentation)
+    });
+    let volume = NativeVoxelBodyDrawing::Volume;
+    for (asked, drawn) in [(0.5, 0.5), (3.0, 1.0), (f32::NAN, 0.0)] {
+        game.call(|game| game.update_shaded(presentation, material, volume, asked));
+        let shades: Vec<_> = game.volumes().iter().map(|v| v.corner_occlusion).collect();
+        assert_eq!(shades, [drawn], "{asked}");
+    }
 }
 
 /// Which way a slot without a material draws is the renderer's; the service
