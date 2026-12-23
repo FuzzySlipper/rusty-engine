@@ -248,12 +248,12 @@ fn shade(surface: Surface) -> vec4<f32> {
   composes the shader with the standard modules, and makes its pipelines, on
   its workers once a material uses it, from when the call creating the
   material ends; a keyword variant is compiled the same way. An object
-  drawing with a new material draws nothing until it is taken in at the
-  start of a later call, usually a few frames on (seconds with a cold driver
-  shader cache), so the window, the stream and a capture show it from the
-  same frame. A material updated in place stays as it was until then, for
-  every object drawing it, and so does a static mesh object given
-  another appearance or whose material bindings
+  drawing with a new material draws nothing until it is taken in, usually a
+  few frames on (seconds with a cold driver shader cache). That takes no
+  further call, so it shows in a held world too, and the window, the stream
+  and a capture all show it from then on. A material updated in place stays
+  as it was until then, for every object drawing it, and so does a static
+  mesh object given another appearance or whose material bindings
   are updated (`UpdateStaticMeshMaterials`): it draws its old appearance
   until the new one is in. The material's call joins a [preparation
   batch](csharp-product-project.md#deferred-textures-and-meshes), so

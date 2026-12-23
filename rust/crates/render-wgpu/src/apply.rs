@@ -1843,8 +1843,8 @@ impl Renderer {
     }
 
     /// Take in the deferred textures and meshes, and the shader variants,
-    /// workers have prepared, at the start of a committed call.
-    /// Returns those that failed.
+    /// workers have prepared, waiting for none: what a scene's driver does
+    /// each time it takes the scene. Returns those that failed.
     pub fn take_prepared(&mut self) -> Vec<ApplyIssue> {
         self.install_prepared(false)
     }

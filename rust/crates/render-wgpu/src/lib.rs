@@ -999,9 +999,9 @@ impl Renderer {
     /// draw into a target or cast with pipelines not made yet (4x to
     /// temporal, shadows on, a sky light's capture) wait while the workers
     /// make them: the picture keeps the options it has, the readout shows
-    /// them asked for, and a later committed call takes them in
-    /// (`advance_options`). Newer options replace waiting ones. Everything
-    /// else, and a renderer that only reads, takes them at once.
+    /// them asked for, and they are taken in with the last of those
+    /// pipelines (`advance_options`). Newer options replace waiting ones.
+    /// Everything else, and a renderer that only reads, takes them at once.
     fn realize_options(&mut self, options: RendererOptions) {
         if self.names_targets && self.draws_parts() && !self.prepare_options(options) {
             self.pending_options = Some(options);
@@ -1027,8 +1027,8 @@ impl Renderer {
         ready
     }
 
-    /// Take waiting options in once what they draw with is: at the start of
-    /// a committed call (`install_prepared`).
+    /// Take waiting options in once what they draw with is
+    /// (`install_prepared`).
     pub(crate) fn advance_options(&mut self) {
         if let Some(pending) = self.pending_options {
             if self.prepare_options(pending) {

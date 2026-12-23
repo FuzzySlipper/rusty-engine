@@ -316,19 +316,18 @@ fn render_loop(driver: &SceneDriver, shared: &Shared, frames: &ProductHostFrameS
             Some(Next::Stop) => return,
             Some(Next::Draw(size, request)) => (size, request),
         };
-        let samples = driver.primary_samples();
-        let target = match &mut target {
-            Some(target) => {
-                target.resize(driver.gpu(), size.0, size.1, samples);
-                target
-            }
-            None => target.insert(OffscreenTarget::new(driver.gpu(), size.0, size.1, samples)),
-        };
         let started = Instant::now();
-        let pixel_ratio = target.fitted_pixel_ratio(size.0, frames.wanted_pixel_ratio());
-        let (video, shown) = driver.draw(|renderer, now| {
+        let ((target, video), shown) = driver.draw(|renderer, now| {
+            // Taking the scene can bring other anti-aliasing: the target has
+            // the samples of the scene it shows.
+            let samples = renderer.samples();
+            let target = target
+                .get_or_insert_with(|| OffscreenTarget::new(driver.gpu(), size.0, size.1, samples));
+            target.resize(driver.gpu(), size.0, size.1, samples);
+            let pixel_ratio = target.fitted_pixel_ratio(size.0, frames.wanted_pixel_ratio());
             renderer.set_pixel_ratio(pixel_ratio);
-            renderer.render_view_composition(target, now).video
+            let video = renderer.render_view_composition(target, now).video;
+            (target, video)
         });
         let rendered = Instant::now();
         target.read_rgba_into(driver.gpu(), &mut pixels);

@@ -896,8 +896,8 @@ mod tests {
     /// A setting changed while a level draws that draws into a target, or
     /// casts with pipelines, not made yet waits while the workers make
     /// them: the picture keeps the setting it has, the readout shows the
-    /// new one asked for and the work pending, and once a later call takes
-    /// it in neither its first frame nor the next makes a pipeline.
+    /// new one asked for and the work pending, and once it is taken in
+    /// neither its first frame nor the next makes a pipeline.
     #[test]
     fn a_setting_changed_as_a_level_draws_waits_for_the_pipelines_it_draws_with() {
         let (_turn, gpu) = crate::gpu::test_device::shared();
@@ -1764,6 +1764,75 @@ mod tests {
         }
         assert_eq!(renderer.preparation_readout().completed_batch, 2);
         assert!(draws(&renderer, 1) && draws(&renderer, 2));
+    }
+
+    /// Shadows first chosen in a held world, whose product makes no further
+    /// call, draw once their pipelines are made (#12129): for an output that
+    /// draws every frame (the window, a browser page) and for one that draws
+    /// only what changed (the stream).
+    #[test]
+    fn a_setting_chosen_in_a_held_world_draws_without_another_call() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        for only_changes in [false, true] {
+            let driver = crate::SceneDriver::new(gpu.clone(), RendererOptions::default());
+            let call = |frame| crate::SceneCall {
+                changes: vec![crate::SceneChange::Frame(frame)],
+                entities: Default::default(),
+                state: crate::SceneState {
+                    elapsed_seconds: 0.0,
+                    world_revision: 1,
+                    step: 1,
+                    held: true,
+                    lead: None,
+                    preparation_batch: 1,
+                },
+            };
+            let draw = || {
+                let (drawn, _) = driver.draw(|renderer, _| {
+                    let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+                    renderer.render_offscreen(&camera(), &target)
+                });
+                drawn
+            };
+            let mut level = level();
+            level.ops.push(sun());
+            driver.apply(call(level), NoResources);
+            driver.settle_prepared();
+            assert!(draw().instances > 0, "the level draws");
+
+            let chosen = RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererOptions::default().settings
+            };
+            let choose =
+                RenderDiff::Environment(EnvironmentOp::SetRendererSettings { settings: chosen });
+            driver.apply(call(RenderFrameDiff { ops: vec![choose] }), NoResources);
+            assert_eq!(draw().shadow_draws, 0, "the workers make the pipelines");
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let shadowed = loop {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "still unshadowed, drawing only changes: {only_changes}"
+                );
+                let wait = std::time::Duration::from_millis(5);
+                if only_changes {
+                    let changed = |changed: bool| changed.then_some(());
+                    if driver.wait_for_change(wait, changed).is_none() {
+                        continue;
+                    }
+                } else {
+                    std::thread::sleep(wait);
+                }
+                let drawn = draw();
+                if drawn.shadow_draws > 0 {
+                    break drawn;
+                }
+            };
+            assert_eq!(shadowed.pipelines_created, 0);
+            assert!(driver.settings_readout().effective.shadows);
+            assert!(!driver.view_state().changed, "and then it rests");
+        }
     }
 
     /// A renderer replaced while it draws (`SceneDriver::rebaseline`) shows

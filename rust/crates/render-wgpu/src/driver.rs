@@ -6,10 +6,12 @@
 //! them, complete: the resource bytes they read and the entity positions
 //! they follow come with them, and so does the Engine state the call reached,
 //! so no frame shows a call's changes under the previous step. Whoever takes
-//! the scene next applies what was handed over, in order and whole, before
-//! anything else: an output drawing through [`SceneDriver::draw`], a tool
-//! capturing through [`SceneDriver::capture`], or any other reading. The
-//! runtime never takes the scene itself, so an update never waits on a frame.
+//! the scene next applies what was handed over, in order and whole, and then
+//! takes in what the workers have prepared, before anything else: an output
+//! drawing through [`SceneDriver::draw`], one waiting to draw, a tool
+//! capturing through [`SceneDriver::capture`], or any other reading. So what
+//! is prepared shows without another call, in a held world too. The runtime
+//! never takes the scene itself, so an update never waits on a frame.
 //!
 //! What the runtime reads between calls (the renderer's readouts, and the
 //! animation and video facts the frames produce) is kept beside the scene,
@@ -634,6 +636,9 @@ impl SceneDriver {
     /// again after every wake. Clips and video still end on Engine time
     /// while nothing draws: before waiting, the scene advances to the
     /// latest call undrawn, so their facts reach the Engine without a frame.
+    /// What the workers have prepared is taken in then too, and is a change:
+    /// an output that asks again after `timeout` draws it at most that much
+    /// after it is ready.
     pub fn wait_for_change<T>(
         &self,
         timeout: Duration,
@@ -795,13 +800,7 @@ impl SceneDriver {
     }
 
     pub fn settle_prepared(&self) {
-        let mut scene = self.scene();
-        let before = scene.renderer.preparation_readout();
-        let issues = scene.renderer.settle_prepared();
-        scene.record_issues(issues);
-        if scene.renderer.preparation_readout() != before {
-            scene.changed = true;
-        }
+        self.scene().take_in(Renderer::settle_prepared);
     }
 
     /// As [`Self::settle_prepared`], for a browser: resolves when it has
@@ -818,15 +817,8 @@ impl SceneDriver {
         loop {
             let later = self.scene().renderer.prepared_later();
             later.await;
-            let mut scene = self.scene();
-            let before = scene.renderer.preparation_readout();
-            let issues = scene.renderer.take_prepared();
-            scene.record_issues(issues);
-            let after = scene.renderer.preparation_readout();
-            if after != before {
-                scene.changed = true;
-            }
-            if after.pending == 0 {
+            // Taking the scene takes in what the browser has finished.
+            if self.scene().renderer.preparation_readout().pending == 0 {
                 return;
             }
         }
@@ -837,7 +829,8 @@ impl SceneDriver {
         &self.gpu
     }
 
-    /// Holds the scene, first taking up everything handed over, in order.
+    /// Holds the scene, first taking up everything handed over, in order,
+    /// and taking in what the workers have prepared.
     fn scene(&self) -> HeldScene<'_> {
         let mut scene = self
             .scene
@@ -847,6 +840,7 @@ impl SceneDriver {
         for edit in edits {
             self.take_up(&mut scene, edit);
         }
+        scene.take_in(Renderer::take_prepared);
         HeldScene {
             scene,
             driver: self,
@@ -977,14 +971,10 @@ impl Scene {
         now: f64,
     ) -> bool {
         // The output's targets are named before anything asks for a
-        // pipeline on them. What workers prepared since the last call is
-        // taken in first, so every reading shows it from this call on.
+        // pipeline on them.
         self.renderer.name_world_targets();
         self.renderer.set_preparation_batch(state.preparation_batch);
-        let installed = self.renderer.preparation_readout();
-        let issues = self.renderer.take_prepared();
-        self.record_issues(issues);
-        let mut applied = self.renderer.preparation_readout() != installed;
+        let mut applied = false;
         for change in changes {
             let issues = match change {
                 SceneChange::Frame(frame) => self.renderer.apply(frame, resources),
@@ -1036,6 +1026,15 @@ impl Scene {
         self.collect_facts();
         self.changed |= applied;
         applied
+    }
+
+    /// Takes in what the workers have prepared, with `take`; the scene
+    /// changed if there was any.
+    fn take_in(&mut self, take: impl FnOnce(&mut Renderer) -> Vec<ApplyIssue>) {
+        let before = self.renderer.preparation_readout();
+        let issues = take(&mut self.renderer);
+        self.record_issues(issues);
+        self.changed |= self.renderer.preparation_readout() != before;
     }
 
     fn record_issues(&mut self, issues: Vec<ApplyIssue>) {

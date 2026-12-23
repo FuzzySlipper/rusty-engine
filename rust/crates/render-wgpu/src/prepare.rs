@@ -1,9 +1,9 @@
 //! Deferred preparation (#10693). A texture, static mesh or animated mesh
 //! defined `deferred` is decoded (and a texture or static mesh uploaded) on
-//! a worker rather than in the call
-//! that defines it, and taken in at the start of a later
-//! [`Renderer::apply`](crate::Renderer::apply): a committed call, so every
-//! reading of the scene shows it from the same call on. Until then what
+//! a worker rather than in the call that defines it, and taken in the next
+//! time an output or a reading takes the scene
+//! ([`SceneDriver`](crate::SceneDriver)), whether or not the product has
+//! made another call: every reading shows it from then on. Until then what
 //! draws it waits: a node naming a mesh being prepared, an animated
 //! instance of an animated mesh being prepared, or a material sampling a
 //! texture being prepared, draws nothing (`rebuild_parts`).
