@@ -236,12 +236,12 @@ fn stage_demo(request: &DemosRequest<'_>, demo: &Demo, pair: &Pair) -> Result<St
     })
 }
 
-/// Writes the demo's directory as it stood at the pair's commit under `to`.
+/// Writes the fixtures as they stood at the pair's commit under `to`: all of
+/// them, as a demo may compile another's sources.
 fn checkout_at(checkout: &Path, demo: &Demo, pair: &Pair, to: &Path) -> Result<(), String> {
     // 0.1.0-dev.<commit>, or 0.1.0-dev.lane<commit> from gpu-lane-pair.sh.
     let suffix = pair.version.rsplit('.').next().unwrap_or_default();
     let commit = suffix.trim_start_matches("lane");
-    let directory = Path::new(&demo.project).parent().unwrap_or(Path::new(""));
     fs::create_dir_all(to).map_err(|error| format!("{}: {error}", to.display()))?;
     let output = Command::new("git")
         .current_dir(checkout)
@@ -249,8 +249,7 @@ fn checkout_at(checkout: &Path, demo: &Demo, pair: &Pair, to: &Path) -> Result<(
         .env("GIT_INDEX_FILE", to.join("index"))
         .arg("--work-tree")
         .arg(to)
-        .args(["checkout", "--force", commit, "--"])
-        .arg(directory)
+        .args(["checkout", "--force", commit, "--", "fixtures"])
         .output()
         .map_err(|error| format!("git: {error}"))?;
     if !output.status.success() || !to.join(&demo.project).is_file() {
