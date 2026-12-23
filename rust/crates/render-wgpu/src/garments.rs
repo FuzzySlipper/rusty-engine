@@ -729,8 +729,10 @@ impl Garments {
             }
             for (before, after) in garment
                 .cones_before
-                .chunks_exact(2)
-                .zip(now.chunks_exact(2))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(now.as_chunks::<2>().0)
             {
                 cones.extend([before[0], before[1], after[0], after[1]]);
             }

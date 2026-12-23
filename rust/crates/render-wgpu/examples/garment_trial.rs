@@ -1030,7 +1030,7 @@ fn play(harness: &mut Harness, handle: u64, leg: &Leg, offset: f64) {
             speed: 1.0,
             weight: 1.0,
             restart: true,
-            fade_seconds: (leg.fade > 0.0).then_some(leg.fade.into()),
+            fade_seconds: (leg.fade > 0.0).then_some(leg.fade),
             start_offset_seconds: Some(offset),
             start_normalized_time: 0.0,
             start_paused: false,

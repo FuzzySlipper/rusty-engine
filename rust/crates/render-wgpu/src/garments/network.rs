@@ -101,7 +101,9 @@ impl Packed {
             .get(HEADER_BYTES..HEADER_BYTES + floats * 2)
             .ok_or_else(|| format!("{} bytes is not the network's weights", bytes.len()))?;
         let mut values = payload
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|half| half::f16::from_le_bytes([half[0], half[1]]).to_f32());
         let tensors = Tensors(
             TENSORS

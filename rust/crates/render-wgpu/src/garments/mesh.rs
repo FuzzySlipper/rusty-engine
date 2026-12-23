@@ -71,7 +71,7 @@ impl GarmentMesh {
         }
         let mut seen = BTreeSet::new();
         let mut triangles: Vec<[u32; 3]> = Vec::new();
-        for corners in indices.chunks_exact(3) {
+        for corners in indices.as_chunks::<3>().0 {
             let triangle = [0, 1, 2].map(|corner| welded[corners[corner] as usize]);
             let mut sorted = triangle;
             sorted.sort_unstable();
