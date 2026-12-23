@@ -106,7 +106,7 @@ use parry3d_f64::bounding_volume::Aabb;
 use parry3d_f64::math::{Pose, Real, Vector};
 use parry3d_f64::query::{
     cast_shapes, contact, intersection_test, Contact, PointQueryWithLocation, Ray as ParryRay,
-    ShapeCastHit, ShapeCastOptions, ShapeCastStatus,
+    RayCast, ShapeCastHit, ShapeCastOptions, ShapeCastStatus,
 };
 use parry3d_f64::shape::{
     Ball, Capsule, CompositeShapeRef, Compound, Cuboid, Shape, SharedShape, TriMesh,
@@ -366,6 +366,23 @@ pub struct ChunkSurfaceCollider {
 /// looks for it, in voxels. Solid voxels deeper than this are covered by the
 /// interior cuboids the owner supplies with the surface.
 const SURFACE_CONTAINMENT_REACH_VOXELS: f64 = 2.0;
+
+/// How far outside a shape's bounds a cast still counts as meeting them, so
+/// rounding cannot lose a hit on a flat face that lies in them; in metres.
+const APPROACH_SLACK: f64 = 1.0e-6;
+
+/// One of a chunk's shapes, as a cast comes to it.
+struct Approached<'a> {
+    /// How far along the cast its bounds are entered: nothing of it is met
+    /// sooner.
+    entry: Real,
+    /// Its place among the shapes in chunk order, cuboids first.
+    order: usize,
+    coord: &'a ChunkCoord,
+    collider: &'a ChunkCollider,
+    /// The chunk's cuboids where none.
+    part: Option<&'a ChunkSurfacePart>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct WorldAabb {
@@ -833,34 +850,53 @@ impl CollisionProjection {
             stop_at_penetration: true,
             compute_impact_geometry_on_penetration: true,
         };
-        let mut best = None;
+        let mut best: Option<CharacterCapsuleCastHit> = None;
         let query_bounds = swept_capsule_bounds(capsule, translation, contact_skin);
-        let built_bounds = self.where_built(query_bounds);
-        let mut stats = CharacterCollisionQueryStats::default();
-        for (coord, collider) in self.character_candidates(query_bounds) {
-            if !character_query_may_intersect(query_bounds, self.collider_bounds(collider)) {
+        let start = self.shape_point(capsule.center);
+        let around = capsule.radius + contact_skin;
+        let (candidates, approached) = self.approached(
+            query_bounds,
+            &ParryRay::new(start, velocity),
+            options.max_time_of_impact,
+            Vector::new(around, around + capsule.half_height, around),
+        );
+        let mut stats = CharacterCollisionQueryStats {
+            voxel_candidates: candidates,
+            ..CharacterCollisionQueryStats::default()
+        };
+        for Approached {
+            entry,
+            coord,
+            collider,
+            part,
+            ..
+        } in approached
+        {
+            let source = CharacterCollisionSource::VoxelChunk(*coord);
+            // The nearest hit stands against what is met no sooner; of equal
+            // times, the first source's does.
+            if best.as_ref().is_some_and(|best| {
+                best.time_of_impact < entry || best.time_of_impact == entry && best.source <= source
+            }) {
                 continue;
             }
-            stats.voxel_candidates = stats.voxel_candidates.saturating_add(1);
-            for shape in collider.shapes_within(built_bounds) {
-                stats.voxel_narrow_phase_queries =
-                    stats.voxel_narrow_phase_queries.saturating_add(1);
-                let hit = cast_shapes(
-                    &moving_pose,
-                    velocity,
-                    &moving_shape,
-                    &obstacle_pose,
-                    Vector::ZERO,
-                    shape,
-                    options,
-                )
-                .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
-                keep_nearest_character_hit(
-                    &mut best,
-                    CharacterCollisionSource::VoxelChunk(*coord),
-                    placed(hit, &obstacle_pose),
-                );
-            }
+            let shape: &dyn Shape = match (part, &collider.cubes) {
+                (Some(part), _) => &*part.shape,
+                (None, Some(cubes)) => &**cubes,
+                (None, None) => continue,
+            };
+            stats.voxel_narrow_phase_queries = stats.voxel_narrow_phase_queries.saturating_add(1);
+            let hit = cast_shapes(
+                &moving_pose,
+                velocity,
+                &moving_shape,
+                &obstacle_pose,
+                Vector::ZERO,
+                shape,
+                options,
+            )
+            .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
+            keep_nearest_character_hit(&mut best, source, placed(hit, &obstacle_pose));
         }
         for (instance, asset, shape, bounds) in self.static_meshes.character_shapes() {
             if !character_query_may_intersect(query_bounds, bounds) {
@@ -1475,6 +1511,57 @@ impl CollisionProjection {
         }
     }
 
+    /// The chunk shapes a box of half extents `around` can meet moving along
+    /// `ray` (where the shapes were built) no further than `reach`, soonest
+    /// first, and how many chunks they are of. `bounds` holds the whole
+    /// movement.
+    fn approached(
+        &self,
+        bounds: Option<WorldAabb>,
+        ray: &ParryRay,
+        reach: Real,
+        around: Vector,
+    ) -> (u64, Vec<Approached<'_>>) {
+        let around = around + Vector::splat(APPROACH_SLACK);
+        // Unknown bounds are never passed over.
+        let entry = |bounds: Option<WorldAabb>| match bounds {
+            Some(WorldAabb { min, max }) => Aabb::new(
+                Vector::new(min.x, min.y, min.z) - around,
+                Vector::new(max.x, max.y, max.z) + around,
+            )
+            .cast_local_ray(ray, reach, true),
+            None => Some(0.0),
+        };
+        let mut chunks = 0;
+        let mut approached = Vec::new();
+        for (coord, collider) in self.character_candidates(bounds) {
+            let Some(chunk_entry) = entry(collider.bounds) else {
+                continue;
+            };
+            chunks += 1;
+            let cubes = collider.cubes.as_ref().map(|_| (chunk_entry, None));
+            let parts = collider
+                .surfaces()
+                .iter()
+                .filter_map(|part| Some((entry(part.bounds)?, Some(part))));
+            for (entry, part) in cubes.into_iter().chain(parts) {
+                approached.push(Approached {
+                    entry,
+                    order: approached.len(),
+                    coord,
+                    collider,
+                    part,
+                });
+            }
+        }
+        approached.sort_unstable_by(|a, b| {
+            a.entry
+                .total_cmp(&b.entry)
+                .then_with(|| a.order.cmp(&b.order))
+        });
+        (chunks, approached)
+    }
+
     /// Mark a batch of [`Self::install_chunk_parts`] changes with one version bump.
     pub fn touch(&mut self) {
         self.version += 1;
@@ -1603,48 +1690,49 @@ impl CollisionProjection {
                 ray.origin.z.max(end.z),
             ),
         });
-        let built_segment = self.where_built(segment);
-        let mut best: Option<(Real, Vector, VoxelCoord)> = None;
-        for (_, collider) in self.character_candidates(segment) {
-            if !character_query_may_intersect(segment, self.collider_bounds(collider)) {
+        let (_, approached) = self.approached(segment, &parry_ray, max_distance, Vector::ZERO);
+        // The nearest hit, and where its shape stands in chunk order: that
+        // decides between equal distances.
+        let mut best: Option<(Real, usize, Vector, VoxelCoord)> = None;
+        for Approached {
+            entry,
+            order,
+            collider,
+            part,
+            ..
+        } in approached
+        {
+            let reach = best.as_ref().map_or(max_distance, |best| best.0);
+            if entry > reach {
+                break;
+            }
+            let shape = match part {
+                None => collider.cubes.as_ref().map(|cubes| {
+                    CompositeShapeRef(&**cubes)
+                        .cast_local_ray_and_get_normal(&parry_ray, reach, true)
+                }),
+                Some(part) => Some(
+                    CompositeShapeRef(&*part.shape)
+                        .cast_local_ray_and_get_normal(&parry_ray, reach, true),
+                ),
+            };
+            let Some((primitive, hit)) = shape.flatten() else {
                 continue;
-            }
-            if let Some((primitive, hit)) = collider.cubes.as_ref().and_then(|cubes| {
-                CompositeShapeRef(&**cubes).cast_local_ray_and_get_normal(
-                    &parry_ray,
-                    max_distance,
-                    true,
-                )
+            };
+            let owners = part.map_or(&collider.boxes, |part| &part.owners);
+            let Some(&cells) = owners.get(primitive as usize) else {
+                debug_assert!(false, "a ray's primitive must retain a voxel owner");
+                continue;
+            };
+            if best.is_none_or(|(distance, first, _, _)| {
+                hit.time_of_impact < distance || hit.time_of_impact == distance && order < first
             }) {
-                let Some(&cells) = collider.boxes.get(primitive as usize) else {
-                    debug_assert!(false, "compound ray primitive must retain a voxel owner");
-                    continue;
-                };
-                if best.is_none_or(|(t, _, _)| hit.time_of_impact < t) {
-                    let voxel = self.voxel_at_impact(cells, ray, dir, &hit);
-                    best = Some((hit.time_of_impact, hit.normal, voxel));
-                }
-            }
-            for part in collider.surfaces() {
-                if !character_query_may_intersect(built_segment, part.bounds) {
-                    continue;
-                }
-                if let Some((triangle, hit)) = CompositeShapeRef(&*part.shape)
-                    .cast_local_ray_and_get_normal(&parry_ray, max_distance, true)
-                {
-                    let Some(&cells) = part.owners.get(triangle as usize) else {
-                        debug_assert!(false, "surface triangle must retain a voxel owner");
-                        continue;
-                    };
-                    if best.is_none_or(|(t, _, _)| hit.time_of_impact < t) {
-                        let voxel = self.voxel_at_impact(cells, ray, dir, &hit);
-                        best = Some((hit.time_of_impact, hit.normal, voxel));
-                    }
-                }
+                let voxel = self.voxel_at_impact(cells, ray, dir, &hit);
+                best = Some((hit.time_of_impact, order, hit.normal, voxel));
             }
         }
 
-        let (toi, normal, voxel) = best?;
+        let (toi, _, normal, voxel) = best?;
         let point = WorldPos::new(
             ray.origin.x + dir.x * toi,
             ray.origin.y + dir.y * toi,
