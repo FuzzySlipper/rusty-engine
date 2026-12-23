@@ -195,7 +195,9 @@ last frame's guide there. `--last-frame OUT.png`
 writes the last extra frame instead, as a temporal stage shows it once it
 has gathered the frames before it, and `timing` reports the frames' render
 and output resolutions, their `upscale` stage and how often its history
-started again. The image is the snapshot's
+started again. A `{frame}` in its path is the frame's number, and every frame
+is written: the same moving view in every run, to look for what only shows in
+motion. The image is the snapshot's
 own view, drawn before the extra frames; the report's `camera` is that view. Compare
 snapshots drawn on the same adapter; `WGPU_BACKEND` selects it as for any
 wgpu program. A still camera reuses work a moving one repeats (culled lists,

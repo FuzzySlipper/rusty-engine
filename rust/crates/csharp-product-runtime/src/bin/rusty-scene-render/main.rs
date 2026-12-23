@@ -682,6 +682,16 @@ fn run() -> Result<(), String> {
             batch_us.push(stats.cpu_batch_us);
             history_resets += u32::from(stats.motion.is_some_and(|motion| motion.history_reset));
             last_stats = stats;
+            if let Some(path) = last_frame
+                .as_ref()
+                .filter(|path| frame == frames || path.to_string_lossy().contains("{frame}"))
+            {
+                let path = path
+                    .to_string_lossy()
+                    .replace("{frame}", &format!("{frame:04}"));
+                std::fs::write(&path, encode_png(width, height, &pixels)?)
+                    .map_err(|error| format!("{path}: {error}"))?;
+            }
             if light.measures() && frame >= first_measured {
                 measured.frame(&driver, frame)?;
             }
@@ -735,10 +745,6 @@ fn run() -> Result<(), String> {
             }),
             "historyResets": history_resets,
         });
-        if let Some(path) = &last_frame {
-            std::fs::write(path, encode_png(width, height, &pixels)?)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-        }
         if let Some(path) = motion.as_ref().or(guide.as_ref().map(|(_, path)| path)) {
             std::fs::write(path, encode_png(width, height, &pixels)?)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
