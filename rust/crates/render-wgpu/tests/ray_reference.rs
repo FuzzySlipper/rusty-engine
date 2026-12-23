@@ -66,7 +66,14 @@ fn reference(
     view: &RendererCompositionCamera,
     request: ReferenceRequest,
 ) -> Option<ReferenceLight> {
-    let mut harness = Harness::on(
+    let mut harness = tracing(gpu)?;
+    harness.apply(scene);
+    Some(reference_of(&mut harness, view, request))
+}
+
+/// A harness that makes references; `None` on a device without rays.
+fn tracing(gpu: &Gpu) -> Option<Harness> {
+    let harness = Harness::on(
         gpu.clone(),
         RendererOptions {
             default_world_lights: false,
@@ -77,7 +84,15 @@ fn reference(
         eprintln!("no reference here: {refused}");
         return None;
     }
-    harness.apply(scene);
+    Some(harness)
+}
+
+/// The reference of what `harness` holds from `view`.
+fn reference_of(
+    harness: &mut Harness,
+    view: &RendererCompositionCamera,
+    request: ReferenceRequest,
+) -> ReferenceLight {
     harness
         .renderer
         .set_view_composition(&composition_of(view.clone()), 0.0);
@@ -89,7 +104,7 @@ fn reference(
         light.dropped().iter().all(|share| *share == 0.0),
         "samples were not numbers"
     );
-    Some(light)
+    light
 }
 
 /// The direction of the ray through a place of the picture, in pixels.
@@ -1037,6 +1052,65 @@ fn batches_that_share_no_sample_agree_within_the_error_they_report() {
         steps.iter().all(|fell| (1.6..2.5).contains(fell)),
         "{steps:?}"
     );
+}
+
+/// The clouds of a sky that lit the scene go, and the reference that comes
+/// next is of the sky without them.
+#[test]
+fn clouds_that_went_no_longer_light_the_reference() {
+    let (_turn, gpu) = ray_gpu();
+    let view = camera([0.0, 1.5, 0.0], 0.0, -40.0);
+    let clouds = |clouds| RenderDiff::Environment(EnvironmentOp::SetClouds { clouds });
+    let scene = || {
+        let mut scene = even_sky();
+        scene.push(RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.1, 0.2, 0.6, 1.0],
+        }));
+        scene.push(surface("material/floor", FLOOR_ALBEDO, 0.9, 0.0));
+        scene.extend(ground("material/floor"));
+        scene
+    };
+    let few = ReferenceRequest {
+        batches: 4,
+        ..request(ReferenceLobes::Diffuse, 1)
+    };
+    let mean = |light: &ReferenceLight| {
+        let total = light.light(ReferencePart::Total);
+        let sum = |channel: usize| {
+            total
+                .iter()
+                .map(|light| f64::from(light[channel]))
+                .sum::<f64>()
+        };
+        [0, 1, 2].map(|channel| sum(channel) / total.len() as f64)
+    };
+    let Some(mut harness) = tracing(&gpu) else {
+        return;
+    };
+    harness.apply(scene());
+    let never = mean(&reference_of(&mut harness, &view, few));
+    harness.apply(vec![clouds(Some(CloudsDescriptor {
+        coverage: 0.9,
+        drift: [0.0; 2],
+        altitude: 1500.0,
+        scale: 600.0,
+        color: [1.0; 3],
+        thickness: 0.0,
+        kind: CloudKind::Cumulus,
+        twilight_degrees: 0.0,
+        pixel_metres: 0.0,
+        shade_steps: 0,
+        edge_sharpness: 0.0,
+        detail_erosion: 0.0,
+    }))]);
+    let under = mean(&reference_of(&mut harness, &view, few));
+    harness.apply(vec![clouds(None)]);
+    let gone = mean(&reference_of(&mut harness, &view, few));
+    println!("no clouds {never:.4?}, under clouds {under:.4?}, clouds gone {gone:.4?}");
+    assert!((under[0] / never[0] - 1.0).abs() > 0.1, "clouds light it");
+    for channel in 0..3 {
+        assert!((gone[channel] / never[channel] - 1.0).abs() < 5e-3);
+    }
 }
 
 /// A leaf whose texels are far smaller than a pixel covers in the reference

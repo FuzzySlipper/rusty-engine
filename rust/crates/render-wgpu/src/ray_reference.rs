@@ -770,12 +770,12 @@ impl Renderer {
         for _ in 0..SETTLE_FRAMES {
             self.prepare();
             let clear = self.environment_clear();
-            self.capture_sky(camera, None, clear);
+            let captured = self.capture_sky(camera, None, clear);
             self.gpu.wait();
             let waiting = self
                 .ray_scene_readout()
                 .is_none_or(|scene| scene.refused.is_some() || scene.waiting > 0);
-            if !waiting && !self.sky_light_pending() {
+            if !waiting && !captured && !self.sky_light_unfinished() {
                 // Once more, so its rows are of all that finished.
                 self.prepare();
                 return Ok(());
@@ -1172,11 +1172,6 @@ impl Renderer {
             .sky_light
             .is_some_and(|light| light.intensity > 0.0)
             && self.sky_light.built()
-    }
-
-    fn sky_light_pending(&self) -> bool {
-        self.tables.environment.sky_light.is_some()
-            && (self.sky_light.building() || !self.sky_light.built())
     }
 }
 
