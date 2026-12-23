@@ -7,237 +7,28 @@
 //! `cargo run --release -p render-projection --example density_edit_cost`
 //! prints one row per case. `wall` is apply plus refresh; `mesh` and
 //! `collider` are summed over chunks, which may build in parallel; `bind`
-//! gives a dynamics solver the changed scene, apart from `wall`.
+//! gives a dynamics solver the changed scene, apart from `wall`. Before the
+//! cases it reports what the scene costs at rest, and a chunk's mesh remade
+//! in part against whole.
 
 use std::{collections::BTreeMap, time::Instant};
 
+use core_space::{ChunkCoord, WorldPos, WorldVec};
 use engine_spatial::{
-    DynamicsSolver, MaterialSurface, MaterialVoxel, SurfaceCharacter, SurfaceMaterials,
-    SurfaceMeshOptions, SurfaceMode, VertexPlacement, VoxelCollisionScene, VoxelDensityEdit,
-    VoxelDensityEditService, VoxelDensityOperation, VoxelDensityShape,
+    CharacterCapsule, DynamicsSolver, VoxelCollisionScene, VoxelDensityEditService,
 };
 use render_model::{MeshPayloadSource, RenderDiff, RenderMaterialDescriptor, Transform};
 use render_projection::{voxel_material_id, VoxelProjectionInstance, VoxelRenderProjector};
+use svc_mesh::{
+    mesh_chunk_in_world_with_options, reached_chunks, remesh_chunk_in_world, ChunkMesh, VoxelChange,
+};
 
-const VOXEL: f64 = 0.125;
-const CHUNK: u32 = 32;
-const OCCLUSION: f32 = 0.42;
-/// Rooms along x and z, each the campaign's corridor shell.
-const ROOMS: [i64; 2] = [3, 2];
-const ROOM: [i64; 3] = [48, 28, 64];
-const FLOOR: u16 = 1;
-const PANEL: u16 = 2;
-const RIB: u16 = 3;
-const CONCRETE: u16 = 4;
-const SCORCH: u16 = 5;
-const MATERIALS: [u16; 5] = [FLOOR, PANEL, RIB, CONCRETE, SCORCH];
-/// Vertex bytes the renderer uploads: position, normal, uv and colour.
-const VERTEX_BYTES: usize = 48;
-const REPEATS: usize = 40;
+mod density_shots;
+use density_shots::*;
 
-/// A room's material at a cell: floor, ceiling, ribbed side walls, two
-/// pillars and a low barricade.
-fn cell(x: i64, y: i64, z: i64) -> Option<u16> {
-    let [rx, rz] = [x.rem_euclid(ROOM[0]), z.rem_euclid(ROOM[2])];
-    let within = |at: i64, low: i64, size: i64| (low..low + size).contains(&at);
-    if y < 2 {
-        return Some(FLOOR);
-    }
-    if y >= 26 {
-        return Some(CONCRETE);
-    }
-    if !(4..44).contains(&rx) {
-        return Some(if rz % 16 < 3 { RIB } else { PANEL });
-    }
-    let pillar =
-        within(rx, 6, 10) && within(rz, 24, 10) || within(rx, 33, 10) && within(rz, 34, 10);
-    if pillar {
-        return Some(CONCRETE);
-    }
-    (within(rx, 16, 18) && y < 12 && within(rz, 16, 6)).then_some(RIB)
-}
-
-fn options() -> SurfaceMeshOptions {
-    SurfaceMeshOptions {
-        mode: SurfaceMode::DualContouring,
-        vertex_occlusion: OCCLUSION,
-        materials: SurfaceMaterials::new(MATERIALS.map(|slot| {
-            let (crease_angle_degrees, roughness) = match slot {
-                SCORCH => (50.0, 0.08),
-                _ => (35.0, 0.0),
-            };
-            (
-                slot,
-                MaterialSurface {
-                    mode: SurfaceMode::DualContouring,
-                    character: SurfaceCharacter {
-                        placement: VertexPlacement::Sharp,
-                        crease_angle_degrees,
-                        roughness,
-                    },
-                },
-            )
-        }))
-        .expect("materials"),
-        ..SurfaceMeshOptions::default()
-    }
-}
-
-fn scene() -> VoxelCollisionScene {
-    let [width, depth] = [ROOMS[0] * ROOM[0], ROOMS[1] * ROOM[2]];
-    let voxels = (0..depth).flat_map(move |z| {
-        (0..ROOM[1]).flat_map(move |y| {
-            (0..width).filter_map(move |x| {
-                cell(x, y, z).map(|material_slot| MaterialVoxel {
-                    state: 0,
-                    address: [x, y, z],
-                    material_slot,
-                })
-            })
-        })
-    });
-    VoxelCollisionScene::from_material_voxels_with_mesh_options(VOXEL, CHUNK, voxels, options())
-        .expect("scene")
-}
-
-fn brush(
-    center: [f64; 3],
-    radius: f64,
-    operation: VoxelDensityOperation,
-    slot: u16,
-) -> VoxelDensityEdit {
-    VoxelDensityEdit::Brush {
-        shape: VoxelDensityShape::Sphere {
-            center: center.map(|value| value * VOXEL),
-            radius: radius * VOXEL,
-        },
-        operation,
-        material_slot: slot,
-    }
-}
-
-/// A crater of `radius` voxels with its scorch one voxel farther out.
-fn shot(center: [f64; 3], radius: f64) -> Vec<VoxelDensityEdit> {
-    vec![
-        brush(center, radius, VoxelDensityOperation::Subtract, SCORCH),
-        brush(center, radius + 1.0, VoxelDensityOperation::Paint, SCORCH),
-    ]
-}
-
-/// Deterministic values in 0..1.
-struct Scatter(u64);
-impl Scatter {
-    fn next(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        (value ^ (value >> 31)) as f64 / u64::MAX as f64
-    }
-}
-
-/// The left wall's surface of the room the shots land in, well inside a
-/// chunk: x = 52 is the face of the wall between rooms 0 and 1.
-const WALL: [f64; 3] = [52.0, 14.0, 80.0];
-/// Where four chunks meet on that wall is x = 64; the barricade's top there
-/// crosses it, and the floor meets z = 64.
-const CORNER: [f64; 3] = [64.0, 12.0, 80.0];
-
-struct Case {
-    name: &'static str,
-    /// Batches run once before the timed ones.
-    before: Vec<Vec<VoxelDensityEdit>>,
-    batches: Vec<Vec<VoxelDensityEdit>>,
-    /// Start every timed batch from the scene after `before`.
-    fresh: bool,
-}
-
-fn cases() -> Vec<Case> {
-    let mut random = Scatter(12177);
-    let mut near = |center: [f64; 3], spread: f64| -> [f64; 3] {
-        [
-            center[0] + (random.next() - 0.5),
-            center[1] + (random.next() - 0.5) * spread,
-            center[2] + (random.next() - 0.5) * spread,
-        ]
-    };
-    let mut small = |radius: f64, name| Case {
-        name,
-        before: Vec::new(),
-        batches: (0..REPEATS)
-            .map(|_| shot(near(WALL, 6.0), radius))
-            .collect(),
-        fresh: true,
-    };
-    let mut cases = vec![
-        small(1.0, "hit r1"),
-        small(2.0, "hit r2"),
-        small(3.0, "hit r3"),
-    ];
-    cases.push(Case {
-        name: "crater (same place)",
-        before: Vec::new(),
-        batches: (0..REPEATS).map(|_| shot(near(WALL, 5.0), 2.0)).collect(),
-        fresh: false,
-    });
-    cases.push(Case {
-        name: "chunk corner r2",
-        before: Vec::new(),
-        batches: (0..REPEATS)
-            .map(|_| shot(near([64.0, 12.0, 80.0], 1.0), 2.0))
-            .collect(),
-        fresh: true,
-    });
-    cases.push(Case {
-        name: "floor seam r3",
-        before: Vec::new(),
-        batches: (0..REPEATS)
-            .map(|_| shot(near([64.0, 2.0, 64.0], 1.0), 3.0))
-            .collect(),
-        fresh: true,
-    });
-    // Ten shots over the wall in one batch, as sustained fire arrives.
-    cases.push(Case {
-        name: "sustained 10 shots",
-        before: Vec::new(),
-        batches: (0..REPEATS)
-            .map(|_| (0..10).flat_map(|_| shot(near(WALL, 22.0), 2.0)).collect())
-            .collect(),
-        fresh: false,
-    });
-    cases.push(Case {
-        name: "refill r3",
-        before: vec![shot(WALL, 3.0)],
-        batches: vec![vec![brush(WALL, 3.0, VoxelDensityOperation::Add, PANEL)]; REPEATS],
-        fresh: true,
-    });
-    cases.push(Case {
-        name: "paint r3",
-        before: Vec::new(),
-        batches: vec![vec![brush(WALL, 3.0, VoxelDensityOperation::Paint, SCORCH)]; REPEATS],
-        fresh: true,
-    });
-    cases.push(Case {
-        name: "blast r14",
-        before: Vec::new(),
-        batches: vec![shot(CORNER, 14.0); REPEATS],
-        fresh: true,
-    });
-    cases
-}
-
-#[derive(Default)]
-struct Samples(BTreeMap<&'static str, Vec<f64>>);
-impl Samples {
-    fn add(&mut self, name: &'static str, value: f64) {
-        self.0.entry(name).or_default().push(value);
-    }
-    fn at(&self, name: &str, fraction: f64) -> f64 {
-        let mut values = self.0[name].clone();
-        values.sort_unstable_by(f64::total_cmp);
-        values[((values.len() - 1) as f64 * fraction).round() as usize]
-    }
-}
+/// Scenes held at once to read one's memory.
+const SCENES: usize = 6;
+const QUERIES: usize = 4000;
 
 fn payload_bytes(frame: &render_model::RenderFrameDiff) -> (usize, usize) {
     frame
@@ -257,7 +48,150 @@ fn payload_bytes(frame: &render_model::RenderFrameDiff) -> (usize, usize) {
         })
 }
 
+/// This process's resident memory in MiB, where Linux reports it.
+fn resident_mib() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmRSS"))?;
+    Some(line.split_whitespace().nth(1)?.parse::<f64>().ok()? / 1024.0)
+}
+
+/// What the scene costs while nothing changes: its memory, and the queries
+/// asked of its collision.
+fn at_rest() {
+    let before = resident_mib();
+    let scenes: Vec<_> = (0..SCENES).map(|_| scene()).collect();
+    if let Some((before, after)) = before.zip(resident_mib()) {
+        println!(
+            "memory: {:.1} MiB a scene",
+            (after - before) / SCENES as f64
+        );
+    }
+    let mut random = Scatter(7);
+    let probes: Vec<_> = (0..QUERIES)
+        .map(|_| {
+            let origin = [54.0, 4.0, 66.0].map(|low| (low + random.next() * 18.0) * VOXEL);
+            let direction = [0; 3].map(|_| random.next() * 2.0 - 1.0);
+            (origin, direction)
+        })
+        .collect();
+    let mut met = 0;
+    let started = Instant::now();
+    for (origin, direction) in &probes {
+        met += usize::from(scenes[0].raycast(*origin, *direction, 12.0).is_some());
+    }
+    let rays = started.elapsed();
+    let started = Instant::now();
+    for (origin, [x, y, z]) in &probes {
+        let capsule = CharacterCapsule {
+            center: WorldPos::new(origin[0], origin[1], origin[2]),
+            half_height: 0.5,
+            radius: 0.3,
+        };
+        let hit = scenes[0].cast_character_capsule(
+            capsule,
+            WorldVec::new(x * 0.2, y * 0.2, z * 0.2),
+            0.02,
+        );
+        met += usize::from(hit.is_ok_and(|hit| hit.is_some()));
+    }
+    let sweeps = started.elapsed();
+    let each = |time: std::time::Duration| time.as_secs_f64() * 1e6 / QUERIES as f64;
+    println!(
+        "at rest: a ray {:.2} us, a character sweep {:.2} us ({met} met)",
+        each(rays),
+        each(sweeps)
+    );
+}
+
+/// How meshing the part of a chunk a sphere reaches compares with meshing it
+/// whole, as the sphere grows to reach all of it.
+fn part_and_whole() {
+    let before = scene();
+    let coord = ChunkCoord::new(1, 0, 2);
+    let options = before.mesh_options().clone();
+    let grid = before.voxel_world().grid();
+    let origin = grid.chunk_origin_voxel(coord).to_array();
+    let mesh = |scene: &VoxelCollisionScene| {
+        mesh_chunk_in_world_with_options(scene.voxel_world(), coord, &options)
+            .expect("the chunk is resident")
+            .expect("the chunk meshes")
+    };
+    let old = mesh(&before);
+    let owners: Vec<u32> = old
+        .triangle_owners
+        .iter()
+        .map(|owner| {
+            let [x, y, z] = [0, 1, 2].map(|axis| (owner[axis] - origin[axis]) as u32);
+            (z * CHUNK + y) * CHUNK + x
+        })
+        .collect();
+    println!("a chunk's mesh in part and whole:");
+    println!(
+        "{:>7} {:>8} {:>8} {:>8}",
+        "radius", "changed", "part ms", "whole ms"
+    );
+    for radius in [1.0, 2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0] {
+        let mut after = before.clone();
+        VoxelDensityEditService::apply(&mut after, &shot([52.0, 14.0, 80.0], radius))
+            .expect("the edit applies");
+        let mut changes = Vec::new();
+        for (chunk, now) in after.voxel_world().resident_chunks() {
+            let then = before.voxel_world().get(chunk).expect("resident before");
+            for (local, value) in now.iter() {
+                let old = then.get(local).expect("in the chunk");
+                let change = if old.is_empty() != value.is_empty() {
+                    VoxelChange::Solidity
+                } else if old != value {
+                    VoxelChange::Material
+                } else if then.density(local) != now.density(local) {
+                    VoxelChange::Density
+                } else {
+                    continue;
+                };
+                changes.push((grid.chunk_local_to_voxel(chunk, local), change));
+            }
+        }
+        let part = ChunkMesh {
+            positions: &old.positions,
+            normals: &old.normals,
+            tile_coordinates: &old.tile_coordinates,
+            layer_weights: &old.layer_weights,
+            layer_palette: &old.layer_palette,
+            occlusion: &old.occlusion,
+            indices: &old.indices,
+            groups: &old.groups,
+            triangle_owners: &owners,
+            triangle_sources: &old.triangle_sources,
+            multi_loop_cells: &old.multi_loop_cells,
+        };
+        let (mut parts, mut wholes) = (Vec::new(), Vec::new());
+        for _ in 0..15 {
+            let started = Instant::now();
+            let reach = reached_chunks(&grid, &options, changes.iter().copied());
+            let remeshed =
+                remesh_chunk_in_world(after.voxel_world(), coord, &options, &part, &reach[&coord]);
+            parts.push(started.elapsed().as_secs_f64() * 1e3);
+            assert!(matches!(remeshed, Some(Ok(_))));
+            let started = Instant::now();
+            mesh(&after);
+            wholes.push(started.elapsed().as_secs_f64() * 1e3);
+        }
+        let median = |mut times: Vec<f64>| {
+            times.sort_unstable_by(f64::total_cmp);
+            times[times.len() / 2]
+        };
+        println!(
+            "{radius:>7} {:>8} {:>8.2} {:>8.2}",
+            changes.len(),
+            median(parts),
+            median(wholes)
+        );
+    }
+}
+
 fn main() {
+    at_rest();
+    part_and_whole();
     let materials: BTreeMap<u16, RenderMaterialDescriptor> = MATERIALS
         .into_iter()
         .map(|slot| {

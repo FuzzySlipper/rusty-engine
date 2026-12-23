@@ -14,6 +14,7 @@ namespace CsharpVoxelEditCost;
 /// reports <c>ApplyEdits</c> and <c>RefreshScene</c> times with the Engine's breakdown.
 /// It also streams: each update admits 8 chunks ahead of the landscape and evicts 8 behind it
 /// in one deferred <c>ApplyResidency</c>, then refreshes, the camera moving with the stream.
+/// The density cases shoot at <see cref="DensityWorld"/>'s walls instead.
 /// </summary>
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
 {
@@ -50,6 +51,15 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private double admissionMs, projectionMs;
     // Each repeat sets the cells to the other material, so every edit changes them.
     private bool rockNext = true;
+    // The density cases: batches by default, shots of sustained fire in one batch, and how far
+    // shots scatter over the wall, in voxels.
+    private const int DefaultShots = 60, SustainedShots = 10, RandomSeed = 12177;
+    private const float SmallScatter = 6, CraterScatter = 5, SustainedScatter = 22, SeamScatter = 1;
+    private const float SmallHit = 1, MediumHit = 2, LargeHit = 3, Blast = 14;
+    // Beside and above the wall the shots land in, looking along it.
+    private static readonly Vector3 DensityEye = new(8.6f, 2.3f, 11), DensityTarget = new(6.5f, 1.7f, 10);
+    private DensityMaterials? densityMaterials;
+    private DensityWorld? densityWorld;
     // The stream's queues, the first column it has not queued, its updates left and its samples.
     private readonly Queue<VoxelChunkIdentity> streamIn = new(), streamOut = new();
     private long nextStreamColumn = ChunksAcross;
@@ -225,6 +235,112 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return report.ToString();
     }
 
+    /// <summary>Points about a place in voxels, the same sequence every run.</summary>
+    private static Func<Vector3> Scatter(Vector3 center, float spread)
+    {
+        Random random = new(RandomSeed);
+        float Offset(float extent) => (random.NextSingle() - .5f) * extent;
+        return () => center + new Vector3(Offset(1), Offset(spread), Offset(spread));
+    }
+
+    /// <summary>A case's batches in order; those not timed set the next one up.</summary>
+    private static IEnumerable<(string Name, IEnumerable<(bool Timed, VoxelDensityEdit[] Edits)> Batches)> DensityCases(int batches)
+    {
+        IEnumerable<(bool, VoxelDensityEdit[])> Shots(Vector3 center, float spread, float radius, int shots = 1)
+        {
+            Func<Vector3> next = Scatter(center, spread);
+            for (int batch = 0; batch < batches; batch++)
+                yield return (true, Enumerable.Range(0, shots).SelectMany(_ => DensityWorld.Shot(next(), radius)).ToArray());
+        }
+
+        IEnumerable<(bool, VoxelDensityEdit[])> Refills()
+        {
+            for (int batch = 0; batch < batches; batch++)
+            {
+                yield return (false, DensityWorld.Shot(DensityWorld.Wall, LargeHit));
+                yield return (true, [DensityWorld.Fill(DensityWorld.Wall, LargeHit)]);
+            }
+        }
+
+        IEnumerable<(bool, VoxelDensityEdit[])> Paints()
+        {
+            for (int batch = 0; batch < batches; batch++)
+                yield return (true, [DensityWorld.Paint(DensityWorld.Wall, LargeHit, scorch: batch % 2 == 0)]);
+        }
+
+        IEnumerable<(bool, VoxelDensityEdit[])> Blasts()
+        {
+            for (int batch = 0; batch < batches; batch++)
+            {
+                yield return (true, DensityWorld.Shot(DensityWorld.ChunkCorner, Blast));
+                yield return (false, [DensityWorld.Fill(DensityWorld.ChunkCorner, Blast)]);
+            }
+        }
+
+        yield return ("hit r1", Shots(DensityWorld.Wall, SmallScatter, SmallHit));
+        yield return ("hit r2", Shots(DensityWorld.Wall, SustainedScatter, MediumHit));
+        yield return ("hit r3", Shots(DensityWorld.Wall, SustainedScatter, LargeHit));
+        yield return ("crater, same place", Shots(DensityWorld.Wall, CraterScatter, MediumHit));
+        yield return ("chunk corner r2", Shots(DensityWorld.ChunkCorner, SeamScatter, MediumHit));
+        yield return ("floor seam r3", Shots(DensityWorld.FloorSeam, SeamScatter, LargeHit));
+        yield return ("sustained, 10 shots", Shots(DensityWorld.Wall, SustainedScatter, MediumHit, SustainedShots));
+        yield return ("refill r3", Refills());
+        yield return ("paint r3", Paints());
+        yield return ("blast r14", Blasts());
+    }
+
+    /// <summary>The density cases' rooms as admitted, with the camera on the wall they shoot at.</summary>
+    private DensityWorld FreshDensityWorld()
+    {
+        densityMaterials ??= new(engine);
+        densityWorld?.Dispose();
+        densityWorld = new(engine, densityMaterials);
+        engine.CameraView.UpdateCamera(new(camera, Descriptor(DensityEye, DensityTarget)));
+        return densityWorld;
+    }
+
+    [DebugCommand("density.run", Description = "Runs each density case the given number of batches, each case in freshly admitted rooms, and reports median and 95th percentile ApplyDensityEdits and RefreshScene milliseconds with the Engine's meshing and projection.")]
+    public string RunDensityCases(int batches = DefaultShots)
+    {
+        if (batches < 1) throw new ArgumentOutOfRangeException(nameof(batches));
+        StringBuilder report = new();
+        foreach ((string name, var steps) in DensityCases(batches))
+        {
+            DensityWorld world = FreshDensityWorld();
+            List<DensitySample> samples = [];
+            foreach ((bool timed, VoxelDensityEdit[] edits) in steps)
+            {
+                DensitySample sample = world.Apply(edits);
+                // A shot into a crater deeper than itself may change nothing.
+                if (timed && sample.Receipt.Status == VoxelEditStatus.Accepted) samples.Add(sample);
+            }
+            if (samples.Count == 0) continue;
+            string Phase(string label, Func<DensitySample, double> value) => FormattableString.Invariant(
+                $" {label} median={Median(samples.Select(value)):F2} p95={Percentile(samples.Select(value), .95):F2}");
+            report.Append(CultureInfo.InvariantCulture, $"{name}: batches={samples.Count}")
+                .Append(Phase("wallMs", sample => sample.WallMs))
+                .Append(Phase("applyMs", sample => sample.ApplyMs))
+                .Append(Phase("refreshMs", sample => sample.RefreshMs))
+                .Append(Phase("meshMs", sample => sample.Receipt.MeshMicroseconds / 1000d))
+                .Append(CultureInfo.InvariantCulture,
+                    $" changed={Median(samples.Select(sample => (double)sample.Receipt.ChangedVoxels)):F0}" +
+                    $" rebuiltChunks={samples.Max(sample => sample.Receipt.RebuiltMeshChunks)}" +
+                    $" published={samples.Max(sample => sample.Readout.PublishedMeshCount)}")
+                .AppendLine();
+        }
+        return report.ToString();
+    }
+
+    [DebugCommand("density.shoot", Description = "Fires this many shots of a radius in voxels over the wall in view, one batch each, into freshly admitted rooms.")]
+    public string Shoot(int shots = SustainedShots, float radius = MediumHit)
+    {
+        DensityWorld world = FreshDensityWorld();
+        Func<Vector3> next = Scatter(DensityWorld.Wall, SustainedScatter);
+        double worst = 0;
+        for (int shot = 0; shot < shots; shot++) worst = Math.Max(worst, world.Apply(DensityWorld.Shot(next(), radius)).WallMs);
+        return FormattableString.Invariant($"{shots} shots of {radius} voxels, worst {worst:F2} ms");
+    }
+
     private sealed record StreamSample(double ApplyMs, double RefreshMs, VoxelResidencyReceipt Receipt, VoxelScenePresentationReadout Readout);
 
     [DebugCommand("stream.start", Description = "Streams for the given number of updates: each admits 8 chunks ahead of the landscape and evicts 8 behind it in one deferred ApplyResidency, then refreshes.")]
@@ -330,6 +446,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     public void Dispose()
     {
+        densityWorld?.Dispose();
+        densityMaterials?.Dispose();
         presentation?.Dispose();
         camera.Dispose();
         rock.Dispose();
