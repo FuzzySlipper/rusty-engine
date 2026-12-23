@@ -162,10 +162,11 @@ place. A few centimetres about a copy's foot names one tree; a wider radius
 clears a plot.
 
 - They are gone from the frame the call draws, at every level of detail, with
-  their shadows and colliders, whether or not workers are busy. A Dynamics
-  world meets the old trunk until it is bound to the changed collision, so
-  create the falling tree's body on the next update, after
-  `BindWorldCollision`.
+  their shadows, whether or not workers are busy. The colliders go in a
+  [deferred batch](#colliders): a body made in the old trunk's place before
+  that installs is held by it. Create the falling tree's body on a later
+  update, once `ReadCollisionResidency` has no `PendingBatches`, and call
+  `BindWorldCollision` before it first steps.
 - The field holds each removal. Its tiles may be sampled again, leave reach
   and come back, or the layer be set anew with other levels: nothing of that
   layer grows there. Other layers do.
