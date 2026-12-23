@@ -236,7 +236,7 @@ impl EngineServiceSet {
         // Voxel bodies draw as the call's edits and the solver left them.
         self.voxel_bodies.settle_drawing()?;
         self.ocean.settle();
-        environment.extend(self.ocean.take_drawing());
+        environment.extend(self.ocean.take_drawing(&self.appearance));
         let mut output = self.take_raw_outputs(environment);
         // Water surfaces and voxel bodies drawn before this call are removed
         // ahead of its Graphics work, which may release a material they drew

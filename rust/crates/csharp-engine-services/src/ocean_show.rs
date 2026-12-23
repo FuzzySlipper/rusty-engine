@@ -2,14 +2,18 @@
 //! changes and never for a frame. The renderer works the waves out itself,
 //! from the same description gameplay evaluates.
 
-use std::{ffi::c_void, sync::Arc};
+use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
 
 use csharp_engine_abi::*;
-use render_model::{EnvironmentOp, OceanDescriptor, OceanLook, RenderDiff};
+use render_model::{
+    EnvironmentOp, OceanDescriptor, OceanDryVolumeDescriptor, OceanLook, RenderDiff,
+};
 use svc_ocean::Coast;
 
 use super::{refused, RuntimeOceanBridge};
-use crate::{operation_diagnostics::serve, CsharpEngineServicesError};
+use crate::{
+    appearance::RuntimeAppearanceBridge, operation_diagnostics::serve, CsharpEngineServicesError,
+};
 
 /// What is shown, and what of it was last sent.
 #[derive(Default)]
@@ -17,6 +21,10 @@ pub(super) struct Shown {
     ocean: Option<(u64, OceanLook)>,
     sent: Option<OceanDescriptor>,
     sent_coast: Option<Arc<Coast>>,
+    /// The dry volumes the renderer holds, by the object each moves with and
+    /// its place among that object's.
+    sent_dry: BTreeMap<(Option<u64>, usize), (u32, OceanDryVolumeDescriptor)>,
+    next_dry: u32,
 }
 
 impl RuntimeOceanBridge {
@@ -30,8 +38,9 @@ impl RuntimeOceanBridge {
         self.shown.ocean.take_if(|(shown, _)| *shown == ocean.value);
     }
 
-    /// What this call changed of the ocean the scene shows.
-    pub(crate) fn take_drawing(&mut self) -> Vec<RenderDiff> {
+    /// What this call changed of the ocean the scene shows. The dry volumes
+    /// follow the objects `appearance` has published by its end.
+    pub(crate) fn take_drawing(&mut self, appearance: &RuntimeAppearanceBridge) -> Vec<RenderDiff> {
         let shown = self
             .shown
             .ocean
@@ -59,7 +68,46 @@ impl RuntimeOceanBridge {
             ops.push(EnvironmentOp::SetOcean { ocean: sea.clone() });
             self.shown.sent = sea;
         }
+        self.take_dry(appearance, &mut ops);
         ops.into_iter().map(RenderDiff::Environment).collect()
+    }
+
+    /// Sends the dry volumes that are new, changed or gone. One whose object
+    /// is not in the scene is nowhere.
+    fn take_dry(&mut self, appearance: &RuntimeAppearanceBridge, ops: &mut Vec<EnvironmentOp>) {
+        if self.dry.is_empty() && self.shown.sent_dry.is_empty() {
+            return;
+        }
+        let state = &appearance.call.state;
+        let mut wanted = BTreeMap::new();
+        for (&object, volumes) in &self.dry {
+            let node = object.map(|id| state.projector.object_handle(id));
+            if node == Some(None) {
+                continue;
+            }
+            for (index, volume) in volumes.iter().enumerate() {
+                wanted.insert((object, index), volume.drawn(node.flatten()));
+            }
+        }
+        self.shown.sent_dry.retain(|key, (id, _)| {
+            let kept = wanted.contains_key(key);
+            if !kept {
+                ops.push(EnvironmentOp::RemoveOceanDryVolume { id: *id });
+            }
+            kept
+        });
+        for (key, volume) in wanted {
+            let id = match self.shown.sent_dry.get(&key) {
+                Some((_, sent)) if *sent == volume => continue,
+                Some((id, _)) => *id,
+                None => {
+                    self.shown.next_dry += 1;
+                    self.shown.next_dry
+                }
+            };
+            ops.push(EnvironmentOp::PlaceOceanDryVolume { id, volume });
+            self.shown.sent_dry.insert(key, (id, volume));
+        }
     }
 }
 
@@ -246,6 +294,8 @@ mod tests {
                 bed_len: bed.len(),
                 shelter: std::ptr::null(),
                 shelter_len: 0,
+                share: std::ptr::null(),
+                share_len: 0,
             };
             let mut readout = NativeOceanReadout::default();
             assert_eq!(
@@ -280,5 +330,108 @@ mod tests {
                 EnvironmentOp::SetOcean { ocean: None }
             ]
         );
+    }
+
+    /// A hold is sent once with the object that draws its hull, and goes with
+    /// it. The object's moves carry it in the renderer.
+    #[test]
+    fn a_dry_volume_goes_with_its_object() {
+        let null = std::ptr::null_mut();
+        let mut services = services();
+        let hold = NativeOceanDryVolume {
+            center: NativeVec3::default(),
+            rotation: NativeQuat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 1.0,
+            },
+            half_extents: NativeVec3 {
+                x: 3.0,
+                y: 1.0,
+                z: 10.0,
+            },
+            ends: NativeVec2 { x: 0.7, y: 0.1 },
+            floor: 0.6,
+        };
+        let mut hull = NativeAppearanceHandle::default();
+        let mut step = 0;
+        // An update that gives the hull this hold, if any, and publishes the
+        // hull at a place, if there.
+        let mut sail = |holds: Option<&[NativeOceanDryVolume]>, at: Option<f32>| {
+            step += 1;
+            services.begin_update_call(binding(), update(step, 1));
+            let api = services.api();
+            unsafe {
+                if hull.value == 0 {
+                    let request = crate::appearance::tests::primitive_request();
+                    let graphics = &api.graphics;
+                    assert_eq!(
+                        (graphics.create_primitive)(graphics.context, request, &mut hull, null),
+                        ABI_OK
+                    );
+                }
+                let mut fact = crate::appearance::tests::appearance_fact(hull);
+                if let Some(holds) = holds {
+                    let request = NativeOceanDryVolumesRequest {
+                        has_object: true,
+                        object_id: fact.object_id,
+                        volumes: holds.as_ptr(),
+                        volumes_len: holds.len(),
+                    };
+                    assert_eq!(
+                        (api.ocean.set_dry_volumes)(api.ocean.context, &request, null),
+                        ABI_OK
+                    );
+                }
+                fact.transform.translation.x = at.unwrap_or(0.0);
+                let facts = usize::from(at.is_some());
+                assert_eq!(
+                    (api.graphics.publish_snapshot)(api.graphics.context, &fact, facts, null),
+                    ABI_OK
+                );
+            }
+            let mut call = services.finish_call().expect("update");
+            let ops: Vec<EnvironmentOp> = call
+                .take_output()
+                .frames
+                .into_iter()
+                .flat_map(|frame| frame.ops)
+                .filter_map(|op| match op {
+                    RenderDiff::Environment(op) => Some(op),
+                    _ => None,
+                })
+                .collect();
+            ops
+        };
+        // No hull is drawn yet, so its hold is nowhere.
+        assert_eq!(sail(Some(&[hold]), None), []);
+        let ops = sail(None, Some(0.0));
+        let [EnvironmentOp::PlaceOceanDryVolume { id, volume }] = ops.as_slice() else {
+            panic!("the hold is sent: {ops:?}");
+        };
+        let (id, node) = (*id, volume.node);
+        assert!(node.is_some());
+        assert_eq!((volume.ends, volume.floor), ([0.7, 0.1], 0.6));
+        assert_eq!(volume.half_extents, [3.0, 1.0, 10.0]);
+        for x in 1..5 {
+            assert_eq!(sail(None, Some(x as f32)), []);
+        }
+        let lower = NativeOceanDryVolume { floor: 0.5, ..hold };
+        assert!(matches!(
+            sail(Some(&[lower]), Some(5.0)).as_slice(),
+            [EnvironmentOp::PlaceOceanDryVolume { id: again, volume }]
+                if *again == id && volume.node == node && volume.floor == 0.5
+        ));
+        // The hull leaves the scene and comes back.
+        assert_eq!(
+            sail(None, None),
+            [EnvironmentOp::RemoveOceanDryVolume { id }]
+        );
+        assert_eq!(sail(None, Some(6.0)).len(), 1);
+        assert!(matches!(
+            sail(Some(&[]), Some(6.0)).as_slice(),
+            [EnvironmentOp::RemoveOceanDryVolume { .. }]
+        ));
     }
 }

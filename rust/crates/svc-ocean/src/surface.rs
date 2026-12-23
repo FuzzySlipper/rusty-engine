@@ -56,9 +56,11 @@ pub struct Sample {
     /// The water's velocity: at the point asked for when it is under the
     /// surface, else at the surface.
     pub velocity: [f64; 3],
-    /// Water over the bed; the open sea's depth plus the wave where no bed is
-    /// mapped. At or below 0 the place is dry.
+    /// The sea's water over the bed; the open sea's depth plus the wave where
+    /// no bed is mapped. At or below 0 the place is dry, or another water's.
     pub depth: f64,
+    /// The sea's share of the water ([`crate::Coast::share`]): 1 off a coast.
+    pub share: f64,
     /// The bed's height above the anchor, where a coast maps one.
     pub bed: Option<f64>,
     /// The Jacobian of the sideways motion: 1 at rest, below 0 in a fold.
@@ -255,16 +257,21 @@ impl Moment {
             motion.velocity = self.motion_of(bands, rest, under).velocity;
         }
         let shore = self.coast.as_ref().and_then(|coast| coast.at(place));
+        let share = shore
+            .as_ref()
+            .map_or(1.0, |shore| 1.0 + (shore.share - 1.0) * shore.mapped);
         Sample {
             surface,
             normal: motion.normal(),
             velocity: motion.velocity,
             depth: match &shore {
+                Some(shore) if shore.mapped >= 1.0 && share <= 0.0 => 0.0,
                 // Past the map's margin the bed is the open sea's.
                 Some(shore) if shore.mapped >= 1.0 && shore.sea(self.level) => surface - shore.bed,
                 Some(shore) if shore.mapped >= 1.0 => 0.0,
                 _ => self.calm(place).0 + surface - self.level,
             },
+            share,
             bed: shore.filter(|shore| shore.mapped >= 1.0).map(|s| s.bed),
             compression: motion.compression(),
             residual,

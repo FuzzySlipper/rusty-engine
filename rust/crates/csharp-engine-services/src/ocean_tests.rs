@@ -306,6 +306,8 @@ fn a_coast_gives_the_bed_and_dry_land() {
         bed_len: bed.len(),
         shelter: std::ptr::null(),
         shelter_len: 0,
+        share: std::ptr::null(),
+        share_len: 0,
     };
     let places = [
         NativeVec3 {
@@ -359,6 +361,54 @@ fn a_coast_gives_the_bed_and_dry_land() {
     let (land, water) = sailing.update(0, |api| (ray(api, 738.0), ray(api, 400.0)));
     assert!(!land.hit && water.hit && !water.from_below);
     assert!((water.distance - (50.0 - water.point.y)).abs() < 1e-3);
+}
+
+#[test]
+fn the_sea_has_no_water_where_a_lake_does() {
+    let mut sailing = Sailing::new(preset(NativeOceanPreset::RoughSea));
+    let ocean = sailing.ocean;
+    // A bed 20 m under the anchor whose far end is a lake's.
+    let (width, length) = (9u32, 3u32);
+    let bed = vec![-20.0f32; (width * length) as usize];
+    let share: Vec<f32> = (0..width * length)
+        .map(|i| [1.0, 0.5, 0.0][(i % width / 3) as usize])
+        .collect();
+    let request = NativeOceanCoastRequest {
+        ocean,
+        corner: NativeVec2 { x: 0.0, y: -40.0 },
+        spacing: 40.0,
+        width,
+        length,
+        bed: bed.as_ptr(),
+        bed_len: bed.len(),
+        shelter: std::ptr::null(),
+        shelter_len: 0,
+        share: share.as_ptr(),
+        share_len: share.len(),
+    };
+    let at = |x: f32| NativeVec3 {
+        x: 100.0 + x,
+        y: -10.0,
+        z: -40.0,
+    };
+    let samples = sailing.update(1, |api| {
+        let mut readout = NativeOceanReadout::default();
+        let status =
+            unsafe { (api.set_coast)(api.context, &request, &mut readout, std::ptr::null_mut()) };
+        assert_eq!(status, ABI_OK);
+        sample(api, ocean, &[at(40.0), at(160.0), at(280.0)], 0.0)
+    });
+    let [sea, mouth, lake] = samples[..] else {
+        panic!("three samples")
+    };
+    assert!(sea.wet && sea.submerged && sea.share == 1.0);
+    assert!(mouth.wet && mouth.share == 0.5);
+    assert!(!lake.wet && !lake.submerged && lake.share == 0.0 && lake.depth == 0.0);
+    // Its waves die out toward the lake, which meets it at the mean level.
+    assert!((lake.surface - 5.0).abs() < 1.0e-3, "{lake:?}");
+    assert!([sea, mouth, lake]
+        .iter()
+        .all(|water| (water.bed + 15.0).abs() < 1.0e-3));
 }
 
 #[test]

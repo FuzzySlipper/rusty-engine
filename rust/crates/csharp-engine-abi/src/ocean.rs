@@ -96,6 +96,13 @@ pub struct NativeOceanCoastRequest {
     pub bed_len: usize,
     pub shelter: *const f32,
     pub shelter_len: usize,
+    /// The sea's share of the water at each sample: 1 where it is the sea's,
+    /// 0 where a river above its mouth or a lake has the surface, and between
+    /// them where the two mingle. The sea's waves die out toward 0, so it
+    /// meets the other water level, and there is no sea at 0. Empty gives the
+    /// sea all of it.
+    pub share: *const f32,
+    pub share_len: usize,
 }
 
 /// Asks for the water at scene points, at the time this call commits, or
@@ -124,6 +131,9 @@ pub struct NativeOceanSample {
     /// Whether a coast gives this place's bed. Without one, `bed` is the open
     /// sea's.
     pub bed_known: bool,
+    /// The sea's share of the water here (`OceanCoastRequest.Share`): 1 away
+    /// from a coast.
+    pub share: f32,
     pub surface: f32,
     pub bed: f32,
     /// Water between the surface and the bed (not negative).

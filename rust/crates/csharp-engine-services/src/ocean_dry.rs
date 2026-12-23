@@ -2,13 +2,14 @@
 //! outside. A space moves with an appearance object, so the hull that is
 //! drawn and the space inside it share one pose.
 
-use render_model::Transform;
+use render_model::{OceanDryVolumeDescriptor, RenderHandle, Transform};
 
 use super::{refused, NativeOceanDryVolume};
 use crate::{appearance::RuntimeAppearanceBridge, CsharpEngineServicesError};
 
 /// A box that may narrow toward its ends and its floor.
 pub(super) struct DryVolume {
+    drawn: OceanDryVolumeDescriptor,
     center: [f64; 3],
     rotation: [f64; 4],
     half: [f64; 3],
@@ -31,6 +32,14 @@ impl DryVolume {
         } = *volume;
         let wide = |values: [f32; 3]| values.map(f64::from);
         let admitted = Self {
+            drawn: OceanDryVolumeDescriptor {
+                node: None,
+                center: [center.x, center.y, center.z],
+                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                half_extents: [half_extents.x, half_extents.y, half_extents.z],
+                ends: [ends.x, ends.y],
+                floor,
+            },
             center: wide([center.x, center.y, center.z]),
             rotation: [rotation.x, rotation.y, rotation.z, rotation.w].map(f64::from),
             half: wide([half_extents.x, half_extents.y, half_extents.z]),
@@ -51,7 +60,12 @@ impl DryVolume {
         Ok(admitted)
     }
 
-    /// Whether a point in the volume's own space's frame is inside it.
+    /// The volume as the renderer takes it, moving with `node`.
+    pub(super) fn drawn(&self, node: Option<RenderHandle>) -> OceanDryVolumeDescriptor {
+        OceanDryVolumeDescriptor { node, ..self.drawn }
+    }
+
+    /// Whether a point in the space the volume is given in is inside it.
     fn holds(&self, point: [f64; 3]) -> bool {
         let from: [f64; 3] = std::array::from_fn(|axis| point[axis] - self.center[axis]);
         let at = turned_back(self.rotation, from);
@@ -114,16 +128,31 @@ fn turned_back([x, y, z, w]: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use csharp_engine_abi::{NativeQuat, NativeVec2, NativeVec3};
+
+    fn volume(center: [f32; 3], half: [f32; 3], ends: [f32; 2], floor: f32) -> DryVolume {
+        let vec3 = |[x, y, z]: [f32; 3]| NativeVec3 { x, y, z };
+        DryVolume::admit(&NativeOceanDryVolume {
+            center: vec3(center),
+            rotation: NativeQuat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 1.0,
+            },
+            half_extents: vec3(half),
+            ends: NativeVec2 {
+                x: ends[0],
+                y: ends[1],
+            },
+            floor,
+        })
+        .expect("a finite volume")
+    }
 
     #[test]
     fn a_tapered_hold_is_as_wide_as_its_ends_and_floor_leave_it() {
-        let hold = DryVolume {
-            center: [0.0, 1.0, 0.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            half: [3.0, 1.0, 10.0],
-            ends: [0.5, 0.0],
-            floor: 0.4,
-        };
+        let hold = volume([0.0, 1.0, 0.0], [3.0, 1.0, 10.0], [0.5, 0.0], 0.4);
         // Amidships it is whole at the top and 0.4 of that at the floor.
         assert!(hold.holds([2.9, 1.99, 0.0]) && !hold.holds([3.1, 1.99, 0.0]));
         assert!(hold.holds([1.1, 0.01, 0.0]) && !hold.holds([1.4, 0.01, 0.0]));
@@ -136,13 +165,7 @@ mod tests {
     #[test]
     fn a_space_follows_its_object_and_its_parents() {
         let half = std::f32::consts::FRAC_1_SQRT_2;
-        let volumes = [DryVolume {
-            center: [0.0; 3],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            half: [1.0, 1.0, 5.0],
-            ends: [1.0; 2],
-            floor: 1.0,
-        }];
+        let volumes = [volume([0.0; 3], [1.0, 1.0, 5.0], [1.0; 2], 1.0)];
         let space = DrySpace {
             frames: vec![
                 // A quarter turn about y: the volume's z runs along the scene's x.

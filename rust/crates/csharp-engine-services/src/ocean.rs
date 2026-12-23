@@ -28,10 +28,10 @@ use crate::{
     CsharpEngineServicesError,
 };
 
-#[path = "ocean_show.rs"]
-mod show;
 #[path = "ocean_dry.rs"]
 mod dry;
+#[path = "ocean_show.rs"]
+mod show;
 #[path = "ocean_worker.rs"]
 mod worker;
 use dry::{DrySpace, DryVolume};
@@ -365,37 +365,48 @@ impl RuntimeOceanBridge {
         let bed = unsafe { borrowed_slice(request.bed, request.bed_len, "ocean bed")? };
         let shelter =
             unsafe { borrowed_slice(request.shelter, request.shelter_len, "ocean shelter")? };
+        let share = unsafe { borrowed_slice(request.share, request.share_len, "ocean share")? };
         let (width, length) = (request.width as usize, request.length as usize);
         let samples = width * length;
         let coast = if samples == 0 {
             None
         } else {
-            if bed.len() != samples || !(shelter.is_empty() || shelter.len() == samples) {
+            let fits = |values: &[f32]| values.is_empty() || values.len() == samples;
+            if bed.len() != samples || !fits(shelter) || !fits(share) {
                 return Err(refused(format!(
-                    "a coast of {width} by {length} samples has {samples} bed heights and as many shelters or none, not {} and {}",
+                    "a coast of {width} by {length} samples has {samples} bed heights, and as many shelters and shares or none, not {}, {} and {}",
                     bed.len(),
-                    shelter.len()
+                    shelter.len(),
+                    share.len()
                 )));
             }
             let place = [request.corner.x, request.corner.y, request.spacing];
             if !(place.iter().all(|value| value.is_finite()) && request.spacing > 0.0)
-                || !bed.iter().chain(shelter).all(|value| value.is_finite())
+                || !bed
+                    .iter()
+                    .chain(shelter)
+                    .chain(share)
+                    .all(|value| value.is_finite())
             {
                 return Err(refused(
-                    "a coast's corner, bed and shelter are finite and its spacing above 0",
+                    "a coast's corner, bed, shelter and share are finite and its spacing above 0",
                 ));
             }
-            Some(Arc::new(Coast::new(
-                [f64::from(request.corner.x), f64::from(request.corner.y)],
-                f64::from(request.spacing),
-                [width, length],
-                bed.to_vec(),
-                if shelter.is_empty() {
-                    vec![0.0; samples]
-                } else {
-                    shelter.to_vec()
-                },
-            )))
+            let shelter = if shelter.is_empty() {
+                vec![0.0; samples]
+            } else {
+                shelter.to_vec()
+            };
+            Some(Arc::new(Coast {
+                share: share.iter().map(|share| share.clamp(0.0, 1.0)).collect(),
+                ..Coast::new(
+                    [f64::from(request.corner.x), f64::from(request.corner.y)],
+                    f64::from(request.spacing),
+                    [width, length],
+                    bed.to_vec(),
+                    shelter,
+                )
+            }))
         };
         self.live_mut(request.ocean)?.coast = coast;
         self.readout(request.ocean)
@@ -571,6 +582,7 @@ impl OceanMoment {
             bed,
             compression,
             residual,
+            share,
             ..
         } = self.moment.sample(std::array::from_fn(|axis| {
             point[axis] - self.placement[axis]
@@ -582,7 +594,8 @@ impl OceanMoment {
             dry,
             bed_known: bed.is_some(),
             surface: (surface + lift) as f32,
-            bed: (surface - depth + lift) as f32,
+            share: share as f32,
+            bed: (bed.unwrap_or(surface - depth) + lift) as f32,
             depth: depth.max(0.0) as f32,
             normal: vec3(normal),
             velocity: vec3(velocity),
