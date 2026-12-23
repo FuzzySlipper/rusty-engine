@@ -195,6 +195,17 @@ fn near_crossing(point: vec3<f32>, direction: vec3<f32>, beyond: vec4<f32>) -> f
     return -dot(beyond, vec4<f32>(point, 1.0)) / dot(beyond.xyz, direction);
 }
 
+// The volume as far as that ray sees at the time `end`: its box ends just past
+// the cell the ray is in then, so the walk does.
+fn volume_until(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, end: f32) -> VolumeGrid {
+    let last = vec3<i32>(floor(clamp(point + direction * end, vec3<f32>(-2.0), vec3<f32>(1024.0))));
+    let climbs = direction >= vec3<f32>(0.0);
+    var out = grid;
+    out.low = select(max(grid.low, last - 1), grid.low, climbs);
+    out.high = select(grid.high, min(grid.high, last + 2), climbs);
+    return out;
+}
+
 struct VolumeHit {
     // Whether the ray met a solid cell.
     found: bool,

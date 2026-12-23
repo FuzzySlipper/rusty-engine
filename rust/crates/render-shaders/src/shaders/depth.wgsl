@@ -63,3 +63,8 @@ fn depth_distance(depth: f32, terms: vec4<f32>) -> f32 {
 fn near_plane(clip_z: vec4<f32>, clip_w: vec4<f32>, view: bool) -> vec4<f32> {
     return select(clip_z, clip_w - clip_z, view);
 }
+
+// And how far in front of a shadow map's far plane.
+fn shadow_far_plane(clip_z: vec4<f32>, clip_w: vec4<f32>) -> vec4<f32> {
+    return clip_w * SHADOW_FAR - clip_z;
+}

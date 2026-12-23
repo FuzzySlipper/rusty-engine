@@ -3,9 +3,9 @@
 // the first solid cell on its ray, found as the world pass finds it
 // (`volume_world.wgsl`).
 
-#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, SHADOW_FAR, SHADOW_NEAR, depth_farther, near_plane}
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, SHADOW_FAR, SHADOW_NEAR, depth_farther, near_plane, shadow_far_plane}
 #import rusty::view::{parts, instances, shadow_views, caster_is_view}
-#import rusty::volume::{NEVER, CELLS_BEFORE, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside, volume_normal, entry_at, box_across, rays_across, sample_place, PixelRays, VolumeHit}
+#import rusty::volume::{NEVER, CELLS_BEFORE, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, volume_until, near_crossing, volume_beside, volume_normal, entry_at, box_across, rays_across, sample_place, PixelRays, VolumeHit}
 #ifdef MASK
 #import rusty::volume_material::{volume_see, is_whole, SEES_SHOWN, SEES_CASTERS, SEES_TOWARD}
 #ifdef FOLIAGE
@@ -77,11 +77,18 @@ fn depth_of(in: VsOut, point: vec3<f32>) -> f32 {
 fn first_met(in: VsOut, rays: PixelRays, start: f32, sees_out: bool, casts: bool) -> VolumeHit {
     let direction = volume_direction(rays.point, rays.eye);
     let near = max(near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w, !casts)), start);
+    var grid = volume_grid(in.grid);
+    if casts {
+        // The near view of a lamp in a room looks no farther than the lamp's
+        // own surroundings, and no light than its range.
+        grid = volume_until(grid, rays.point, direction,
+            near_crossing(rays.point, direction, shadow_far_plane(in.clip_z, in.clip_w)));
+    }
 #ifdef MASK
-    return volume_see(volume_grid(in.grid), rays, in.origin, near, sees_out,
+    return volume_see(grid, rays, in.origin, near, sees_out,
         select(SEES_SHOWN, select(SEES_CASTERS, SEES_TOWARD, sees_out), casts));
 #else
-    return volume_trace(volume_grid(in.grid), rays.point, direction, near, sees_out);
+    return volume_trace(grid, rays.point, direction, near, sees_out);
 #endif
 }
 
