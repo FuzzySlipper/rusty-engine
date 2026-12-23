@@ -64,8 +64,10 @@ for every moment:
 - **GPU**: the renderer's pass medians. Every pass is in `report.json`, and one
   that got slower is named at the top.
 
-Wall times need a machine with nothing else on it. The GPU times and the
-pictures hold on a busy one.
+Wall times need a machine with nothing else on it. GPU times need the graphics
+card alone, and at least two repeats. The pictures hold on a busy machine, but
+for the river's: its water runs on a worker in steps that follow the wall
+clock, so 0.2 to 3% of its pixels differ between two runs of one version.
 
 It exits 0 when nothing got slower or looks different, 1 when something did
 (with `review-prompt.md`, as the lane writes) and 2 when the candidate could
