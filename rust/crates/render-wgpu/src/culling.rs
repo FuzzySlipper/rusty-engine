@@ -442,22 +442,20 @@ impl GpuCulling {
         &self.layers[layer as usize].args
     }
 
-    /// Write one part slot's world bounds.
-    pub fn write_bounds(&self, queue: &wgpu::Queue, slot: u32, bounds: &Aabb) {
-        let row: [f32; 8] = [
-            bounds.min.x,
-            bounds.min.y,
-            bounds.min.z,
-            0.0,
-            bounds.max.x,
-            bounds.max.y,
-            bounds.max.z,
-            0.0,
-        ];
+    /// Write the world bounds of the part slots from `first` on.
+    pub fn write_bounds<'a>(
+        &self,
+        queue: &wgpu::Queue,
+        first: u32,
+        bounds: impl Iterator<Item = &'a Aabb>,
+    ) {
+        let rows: Vec<[f32; 8]> = bounds
+            .map(|Aabb { min, max }| [min.x, min.y, min.z, 0.0, max.x, max.y, max.z, 0.0])
+            .collect();
         queue.write_buffer(
             &self.bounds,
-            u64::from(slot) * BOUNDS_ROW_BYTES,
-            bytemuck::cast_slice(&row),
+            u64::from(first) * BOUNDS_ROW_BYTES,
+            bytemuck::cast_slice(&rows),
         );
     }
 

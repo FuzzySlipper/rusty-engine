@@ -10,7 +10,7 @@
 //! same encoder before its render pass.
 
 use std::collections::HashSet;
-use std::ops::{Add, AddAssign};
+use std::ops::{Add, AddAssign, Range};
 use std::sync::Arc;
 use std::task::Poll;
 
@@ -1887,6 +1887,7 @@ impl Renderer {
         let mut dirty: Vec<u32> = parts.dirty.drain().collect();
         dirty.sort_unstable();
         let uploaded = dirty.len() as u32;
+        let runs = upload_runs(&dirty);
         // The GPU cull reads world bounds beside the rows; a replaced bounds
         // buffer, or one that fell behind while the CPU culled, takes every
         // slot again.
@@ -1894,41 +1895,26 @@ impl Renderer {
             self.culling.bounds_stale();
         } else {
             let slots = parts.meta.len() as u32;
-            if self.culling.reserve_bounds(&self.gpu.device, slots) {
-                for slot in 0..slots {
-                    self.culling.write_bounds(
-                        &self.gpu.queue,
-                        slot,
-                        &parts.state[slot as usize].world_bounds,
-                    );
-                }
+            let whole = 0..slots;
+            let behind = self.culling.reserve_bounds(&self.gpu.device, slots);
+            let runs = if behind {
+                std::slice::from_ref(&whole)
             } else {
-                for slot in &dirty {
-                    self.culling.write_bounds(
-                        &self.gpu.queue,
-                        *slot,
-                        &parts.state[*slot as usize].world_bounds,
-                    );
-                }
+                &runs[..]
+            };
+            for run in runs {
+                let states = &parts.state[run.start as usize..run.end as usize];
+                let bounds = states.iter().map(|state| &state.world_bounds);
+                (self.culling).write_bounds(&self.gpu.queue, run.start, bounds);
             }
         }
-        // Coalesce consecutive rows into one write each.
-        let mut index = 0;
-        while index < dirty.len() {
-            let start = dirty[index];
-            let mut end = start;
-            while index + 1 < dirty.len() && dirty[index + 1] == end + 1 {
-                index += 1;
-                end += 1;
-            }
-            let floats =
-                &parts.gpu[start as usize * PART_ROW_FLOATS..(end as usize + 1) * PART_ROW_FLOATS];
+        for run in runs {
+            let [start, end] = [run.start, run.end].map(|row| row as usize * PART_ROW_FLOATS);
             self.gpu.queue.write_buffer(
                 &self.parts_buffer,
-                u64::from(start) * row_bytes,
-                bytemuck::cast_slice(floats),
+                u64::from(run.start) * row_bytes,
+                bytemuck::cast_slice(&parts.gpu[start..end]),
             );
-            index += 1;
         }
         uploaded
     }
@@ -2167,9 +2153,9 @@ impl Renderer {
         let mut encoded = Encoded::default();
         let mut multi_draws = 0;
         // The run being gathered: its batches, and how it binds.
-        let mut gathered: Option<std::ops::Range<usize>> = None;
+        let mut gathered: Option<Range<usize>> = None;
         let mut flush = |pass: &mut wgpu::RenderPass<'_>,
-                         gathered: &mut Option<std::ops::Range<usize>>,
+                         gathered: &mut Option<Range<usize>>,
                          encoded: &mut Encoded| {
             let Some(range) = gathered.take() else {
                 return;
@@ -3958,6 +3944,16 @@ impl Renderer {
     }
 }
 
+/// How many rows that did not change a write takes along on its way to the next
+/// that did. A write of its own costs the CPU as much as copying them.
+const UPLOAD_GAP: u32 = 32;
+
+/// The writes that take every row of `dirty`, which is sorted, to the GPU.
+fn upload_runs(dirty: &[u32]) -> Vec<Range<u32>> {
+    let near = dirty.chunk_by(|row, next| next - row <= UPLOAD_GAP);
+    near.map(|rows| rows[0]..rows[rows.len() - 1] + 1).collect()
+}
+
 pub(crate) fn storage_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -4522,7 +4518,16 @@ pub(crate) fn tile_pass<'e>(
 
 #[cfg(test)]
 mod tests {
-    use super::white_balance;
+    use super::{upload_runs, white_balance};
+
+    #[test]
+    fn rows_that_lie_near_each_other_are_one_write() {
+        assert_eq!(upload_runs(&[]), []);
+        assert_eq!(upload_runs(&[3, 4, 9, 41, 200]), [3..42, 200..201]);
+        // Every other row, as a crowd that changed its drawing leaves them.
+        let scattered: Vec<u32> = (0..768).map(|body| 2 * body).chain([2000]).collect();
+        assert_eq!(upload_runs(&scattered), [0..1535, 2000..2001]);
+    }
 
     #[test]
     fn a_neutral_white_balance_leaves_white_alone_and_warmth_raises_long_over_short() {
