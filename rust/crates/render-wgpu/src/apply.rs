@@ -626,15 +626,10 @@ impl Renderer {
                 self.tables.dirty_nodes.insert(*handle);
             }
             RenderDiff::ReplaceMeshPayload { handle, payload } => {
-                let mut streams = resources::mesh_streams(payload, resources)?;
-                // Uploaded payloads draw without vertex colours, but for a
-                // voxel chunk's vertex occlusion in their alpha.
-                let voxel_chunk = payload.provenance == render_model::MeshProvenance::VoxelChunk;
-                let vertex_occlusion =
-                    voxel_chunk && streams.colors.is_some() && payload.vertex_occlusion;
-                if !vertex_occlusion {
-                    streams.colors = None;
-                }
+                let streams = resources::mesh_streams(payload, resources)?;
+                // Vertex colours tint the mesh whether or not their alpha is
+                // its baked occlusion.
+                let vertex_occlusion = payload.vertex_occlusion && streams.colors.is_some();
                 let mut mesh = self.upload_mesh(
                     &format!("payload {}", handle.raw()),
                     &streams,

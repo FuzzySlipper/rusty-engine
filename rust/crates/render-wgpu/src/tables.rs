@@ -189,8 +189,9 @@ pub(crate) struct GpuMesh {
     /// The terrain layers its weights stand for, one per weight, packed
     /// for its parts' rows (`PartRow::palette`): empty for layers 0 to 15.
     pub layer_palette: [u32; 4],
-    /// Its vertex colours' alpha is ambient occlusion: a voxel chunk meshed
-    /// with vertex occlusion.
+    /// Its vertex colours' alpha is ambient occlusion rather than opacity
+    /// (`MeshPayloadDescriptor::vertex_occlusion`); their rgb is a tint
+    /// either way.
     pub vertex_occlusion: bool,
     /// Its geomorph (`render_model::MeshMorph`): the targets' vertex stream
     /// and the range, in the mesh's own units, over which it morphs.

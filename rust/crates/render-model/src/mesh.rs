@@ -271,8 +271,10 @@ pub struct MeshPayloadDescriptor {
     /// casts no shadow, and ray-traced passes do not see it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub billboard: bool,
-    /// The vertex colours' alpha is ambient occlusion (a voxel chunk meshed
-    /// with vertex occlusion), scaling the ambient, hemisphere and sky light.
+    /// A replaced payload's vertex colours' alpha is ambient occlusion (a
+    /// voxel chunk meshed with vertex occlusion), scaling the ambient,
+    /// hemisphere and sky light. Without it their alpha is opacity. Their
+    /// rgb is a tint either way.
     #[serde(default, skip_serializing_if = "is_false")]
     pub vertex_occlusion: bool,
     /// Where triplanar materials project this mesh's positions from. Without
