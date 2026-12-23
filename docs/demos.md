@@ -23,6 +23,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `ocean` | the drawn sea against the sampled one; the shore, half under water, dry inside a hull | [csharp-ocean](../fixtures/csharp-ocean/README.md) |
 | `forest` | thousands of trees, their cards and shadows, long views | [csharp-forest](../fixtures/csharp-forest/README.md) |
 | `corridor` | voxel bodies breaking and falling, as meshes or volumes | [csharp-voxel-bodies](../fixtures/csharp-voxel-bodies/README.md) |
+| `rockfall` | boulders blown out of a smooth voxel cliff: they fall, crack and settle with its surface | [csharp-rockfall](../fixtures/csharp-rockfall/README.md) |
 | `city` | 47,000 parts in few materials, 1,200 lamps by day and lit, a sun that turns, things that move without a shadow | [csharp-city](../fixtures/csharp-city/README.md) |
 | `townsfolk` | splat characters: many at once, on a pixel grid, lit, close up and far, coming and going | [csharp-townsfolk](../fixtures/csharp-townsfolk/README.md) |
 | `lighting` | lamps, shadows, indirect light, sky, clouds, fog, water, weather | [csharp-lighting-sky](../fixtures/csharp-lighting-sky/README.md) |

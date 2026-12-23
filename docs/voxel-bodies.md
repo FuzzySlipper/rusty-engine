@@ -176,7 +176,8 @@ out of a scene, a body whose presentation changes. If its shaders are not ready,
 that frame waits for them.
 
 `Drawing` is how the bodies are drawn, and `UpdatePresentation` changes it on a
-running game. `Volume` and `Meshes` show the same cells with the same materials,
+running game. A [piece of a smooth scene](#pieces-of-a-smooth-scene) is meshes with
+any of them. `Volume` and `Meshes` show the same cells with the same materials,
 cast and receive shadows and take decals. `Automatic` gives each body the one that
 is cheaper for what it is doing:
 
@@ -311,8 +312,9 @@ The product shows a structure once and the Engine does the rest:
   that rests on it and changes nothing.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
   cell of a material that is water, sways in the wind or has
-  [a shader for meshes alone](#cells-with-a-products-shader). One that comes to have
-  such a cell as it moves, scorched say, is meshes in that frame.
+  [a shader for meshes alone](#cells-with-a-products-shader), or a
+  [piece of a smooth scene](#pieces-of-a-smooth-scene). One that comes to have such a
+  cell as it moves, scorched say, is meshes in that frame.
 
 The other changes are spread over updates, about half a millisecond of work in each,
 so a roomful of debris that falls asleep together is not meshed in one. A body stays
@@ -372,11 +374,9 @@ What this keeps and what it does not:
 
 - **Voxels drawn as cubes** (`GreedyCubes`, or dual contouring's exact blocks)
   go out and back without loss: slot, state and texture place.
-- **A reconstructed surface** (`DualContouring`, `MarchingCubes`) does not. A
-  body is made of cubes, so the voxels come out as the cubes they were sampled
-  from, and their densities and crossing normals are gone. `Settle` writes them
-  as `ApplyEdits` would, which does not bring the sculpted surface back.
-  `ReconstructedCount` says how many of the voxels taken this was true of.
+- **A reconstructed surface** (`DualContouring`, `MarchingCubes`) goes along,
+  as [below](#pieces-of-a-smooth-scene). `ReconstructedCount` says how many of
+  the voxels taken have one.
 - **A cell's quarter turns** follow a body that stands upright. A cell state
   cannot say that a voxel lies on its side, so the cells of a log that fell keep
   the state they had: a material with end grain on top shows it upwards again. A
@@ -388,6 +388,37 @@ What this keeps and what it does not:
   well under a millisecond for a few thousand, a few milliseconds for tens of
   thousands. A body is a box of cells around the section, empty ones included, so
   a long diagonal branch costs more than its voxels do.
+
+### Pieces of a smooth scene
+
+A piece taken out of a [smooth surface](smooth-voxel-surfaces.md) keeps it. The
+body carries the voxels' densities and crossing normals and draws them as the
+session does: the same corners, creases, textures and layers. In the frame it
+comes loose nothing moves on its old outside but the rim, one voxel wide, where
+the break comes out.
+
+- **The break.** Where it was held, the piece and the hole it leaves get one rough
+  face of fresh break, and the two fit. The Engine makes it, and a brush, a split
+  or a second `Detach` breaks the piece the same way. Its roughness goes by the
+  voxels' addresses, so the same break always looks the same.
+- **How it is drawn.** As meshes, whatever the presentation's `Drawing`, and
+  `Automatic` counts it as something only meshes show. The materials are the
+  presentation's. An edit meshes the blocks it reached.
+- **What it touches.** In a Dynamics world the piece collides as its drawn
+  surface, in blocks of 8 cells that each fill their dents: it lies on the ground
+  without a gap, and a dent smaller than a block does not catch on anything. Its
+  mass is that of its cells. `CastRay` meets the drawn surface itself and names
+  the cell under it.
+- **Back into the scene.** `Settle` brings the surface along, turned with the body,
+  and where it meets the scene's the two become one. A piece put back where it was
+  heals the break. One that lies at a slant is turned to the nearest way it fits
+  the grid like any body, up to 45° and more where it leans two ways at once, so
+  settle those out of sight or leave them bodies.
+- **What it costs** beyond a body of cubes is its meshes. The time goes by the area
+  of its surface: see the [fixture](../fixtures/csharp-rockfall/README.md).
+
+`Create` makes bodies of cubes. A piece of a smooth scene that a product saves by
+its cells comes back as cubes.
 
 ## Handles
 

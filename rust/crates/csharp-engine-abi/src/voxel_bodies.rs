@@ -96,11 +96,12 @@ pub struct NativeVoxelBodySceneRegion {
 /// Dynamics world the scene is bound to sees that at its next
 /// `BindWorldCollision`, which has to come before its next step.
 ///
-/// A body is made of cubes. Voxels the scene draws as cubes come out as they
-/// were, with their materials, states and texture places. One it reconstructs
-/// (dual contouring, marching cubes) becomes a cube, and its density and
-/// crossing normals are gone for good: settling it back does not bring the
-/// sculpted surface back.
+/// The voxels come out as they were, with their materials, states and texture
+/// places. Those the scene draws as a reconstructed surface (dual contouring,
+/// marching cubes) keep that surface, their densities and crossing normals with
+/// it. Where they were part of something larger both sides get one rough face
+/// of fresh break. Such a body is always drawn with meshes, and it collides as
+/// it is drawn.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelBodyDetachRequest {
@@ -126,7 +127,7 @@ pub struct NativeVoxelBodyDetachReceipt {
     /// Zero when there was no solid voxel to take, and the scene is as it was.
     pub body: NativeVoxelBodyReference,
     pub state: NativeVoxelBodyState,
-    /// How many of its cells had a reconstructed surface and are cubes now.
+    /// How many of its cells have a reconstructed surface.
     pub reconstructed_count: u32,
     pub scene: NativeVoxelEditReceipt,
 }
@@ -136,10 +137,9 @@ pub struct NativeVoxelBodyDetachReceipt {
 /// the nearest place by the middle of its cells. The scene's voxels are of the
 /// size of the body's cells.
 ///
-/// What goes in is cubes, as `Voxel.ApplyEdits` would set them. A section that
-/// `VoxelBodies.Detach` took from a reconstructed surface (dual contouring,
-/// marching cubes) lost its density and crossing normals there, so the sculpted
-/// surface does not come back.
+/// A body with a reconstructed surface brings it along, turned with it, and it
+/// grows together with the scene's where the two meet. The cells of any other
+/// go in as `Voxel.ApplyEdits` would set them.
 ///
 /// A voxel that is in the scene already stays: the cell in its way is reported.
 /// With one or more such, nothing settles, unless `drop_blocked` has the others
@@ -223,7 +223,7 @@ pub struct NativeVoxelBodyProperties {
 }
 
 /// Puts a body into a Dynamics world where it stands, colliding as the cells it
-/// has. The pieces that come off it later are in that world from the start.
+/// has, or as the reconstructed surface it is drawn with. The pieces that come off it later are in that world from the start.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelBodyBindRequest {
@@ -687,13 +687,13 @@ pub type NativeReadVoxelBodyCells = unsafe extern "C" fn(
 pub struct NativeVoxelBodiesApi {
     pub context: *mut c_void,
     pub create: NativeCreateVoxelBody,
-    /// Takes voxels out of a scene as one body. Voxels drawn as cubes keep
-    /// their look. A reconstructed surface (dual contouring, marching cubes)
-    /// becomes cubes for good: `settle` does not bring it back.
+    /// Takes voxels out of a scene as one body, which looks as they did: drawn
+    /// as cubes, or on the surface the scene reconstructs from them (dual
+    /// contouring, marching cubes).
     pub detach: NativeDetachVoxelBody,
     /// Puts a body back into a scene as voxels, where it lies. A body that came
-    /// out of a cube scene and did not move goes back exactly. A sculpted
-    /// surface is not restored: `detach` turned it into cubes.
+    /// out of a scene and did not move goes back as it was, a reconstructed
+    /// surface healed where it broke.
     pub settle: NativeSettleVoxelBody,
     /// Gives the product the handle of a piece an edit made.
     pub take: NativeTakeVoxelBody,

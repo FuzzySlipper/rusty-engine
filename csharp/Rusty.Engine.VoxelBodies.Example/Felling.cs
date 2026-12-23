@@ -159,15 +159,47 @@ internal static class Felling
         Check.Refused(() => bodies.Settle(new(small, scene)), "a cell of half a voxel");
     }
 
-    /// <summary>A sculpted surface has no place in a body: its voxels come out, and go back, as cubes.</summary>
-    public static void TakeSculpted(IEngineContext engine)
+    /// <summary>
+    /// A boulder on a pillar of sculpted rock comes off with the surface it has, rolls down, is shot
+    /// where a ray meets that surface, and what is left becomes rock again.
+    /// </summary>
+    public static void BreakRock(IEngineContext engine)
     {
-        using SpatialSession scene = engine.Spatial.CreateSession(new(VoxelSize, 16, VoxelSurfaceMode.DualContouring));
-        engine.Voxel.ApplyEdits(new(scene, Box(new(0, 0, 0), new(3, 3, 3), Soil).ToArray()));
-        VoxelBodyDetachReceipt taken = engine.VoxelBodies.Detach(new(scene, new[] { new VoxelAddress(1, 2, 1), new VoxelAddress(1, 9, 1) }));
-        Check.That(taken.State.SolidCount == 1 && taken.ReconstructedCount == 1, "the one voxel there is, and its surface is said to be lost");
-        VoxelBodySettleResult back = engine.VoxelBodies.Settle(new(taken.Body, scene));
-        Check.That(back.Settled && back.Placed.Span[0].Address == new VoxelAddress(1, 2, 1) && back.Scene.SolidVoxelCount == 27, "back in its place");
+        const float Voxel = 0.25f;
+        const float Weight = 2000;
+        IVoxelBodiesService bodies = engine.VoxelBodies;
+        IDynamicsService dynamics = engine.Dynamics;
+        using SpatialSession rock = engine.Spatial.CreateSession(new(Voxel, 32, VoxelSurfaceMode.DualContouring));
+        const VoxelDensityOperation Add = VoxelDensityOperation.Add;
+        engine.Voxel.ApplyDensityEdits(new(rock, new[]
+        {
+            VoxelDensityEdit.Box(new(-8, -1, -8), new(8, 0, 8), Add, Soil),
+            VoxelDensityEdit.Box(new(-0.4f, -0.5f, -0.4f), new(0.4f, 2.2f, 0.4f), Add, Soil),
+            VoxelDensityEdit.Sphere(new(0, 3, 0), 1.2f, Add, Soil),
+        }, default, default));
+        VoxelBodySceneRegion head = new(new(-8, 8, -8), new(8, 24, 8));
+        VoxelBodyDetachReceipt taken = bodies.Detach(new(rock, head));
+        Check.That(taken.State.SolidCount > 300 && taken.ReconstructedCount == taken.State.SolidCount, "a boulder, all of it with its surface");
+        using VoxelBody boulder = bodies.Take(taken.Body);
+        using DynamicsWorld world = dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));
+        dynamics.BindWorldCollision(new(world, rock));
+        DynamicsBody falling = bodies.Bind(new(boulder, world, Weight));
+        float mass = Weight * taken.State.SolidCount * Voxel * Voxel * Voxel;
+        dynamics.ApplyPointImpulse(new(falling, new Vector3(0, 4, 0), new Vector3(2 * mass, 0, 0)));
+        dynamics.Step(new(world, StepSeconds, 300, default));
+
+        Vector3 above = bodies.Read(boulder).Transform.TransformPoint(new Vector3(1.5f));
+        DynamicsRayHit hit = dynamics.CastRay(new(world, above + 5 * Vector3.UnitY, -Vector3.UnitY, 20));
+        Check.That(hit.VoxelBody == boulder && hit.Point.Y is > 1.5f and < 3, "it lies on the ground, as high as it is round");
+        VoxelBodyEditResult shot = bodies.Edit(new(boulder, VoxelBodyBrush.Sphere(hit.Point, 0.5f, 1)));
+        Check.That(shot.After.SolidCount < shot.Before.SolidCount && shot.Pieces.Length == 0, "a bite out of it");
+        dynamics.Step(new(world, StepSeconds, 60, default));
+
+        ulong left = bodies.Read(boulder).State.SolidCount;
+        VoxelBodySettleResult back = bodies.Settle(new(boulder, rock, DropBlocked: true));
+        Check.That(back.Settled && (ulong)(back.Placed.Length + back.Blocked.Length) == left, "it is rock again");
+        VoxelDensitySample sample = engine.Voxel.ReadDensities(new(rock, back.Placed.Span[0].Address, 1, 1, 1)).Samples.Span[0];
+        Check.That(sample.Density < 0 && sample.Density != -0.5f, "with a surface between its voxels");
     }
 
     /// <summary>

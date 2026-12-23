@@ -320,6 +320,47 @@
       ]
     },
     {
+      "name": "rockfall",
+      "shows": "boulders blown out of a smooth voxel cliff: they fall, crack and settle with its surface",
+      "project": "fixtures/csharp-rockfall/CsharpRockfall.csproj",
+      "plays": [
+        {
+          "name": "show",
+          "setup": [
+            "rockfall.play"
+          ],
+          "frameMs": 100,
+          "settle": 2,
+          "moments": [
+            {
+              "name": "whole",
+              "at": 0.5
+            },
+            {
+              "name": "blast",
+              "at": 1.6
+            },
+            {
+              "name": "slab",
+              "at": 5
+            },
+            {
+              "name": "cracked",
+              "at": 8
+            },
+            {
+              "name": "heap",
+              "at": 15
+            },
+            {
+              "name": "settled",
+              "at": 18
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "city",
       "shows": "a town of 47,000 parts under 1,200 lamps, by day and by lamplight",
       "project": "fixtures/csharp-city/CsharpCity.csproj",
