@@ -1158,6 +1158,84 @@ fn an_edited_volume_stays_in_its_lights_cached_shadows() {
     assert_eq!(after.rendered_casters, after.rendered_layers, "{after:?}");
 }
 
+/// A wall of cells hides the crates behind it as a wall of cubes does, a
+/// crate shows in the frame a hole is cut before it, and through a grate at
+/// once: the picture is the one drawn without the test, sample for sample.
+#[test]
+fn a_volume_hides_what_is_behind_it_until_it_is_cut() {
+    const CRATE: &str = "static-mesh/volume-crate";
+    const CRATES: u64 = 12;
+    let wall = || Cells::new([40, 24, 2], |_| Some((PLAIN, 0))).body();
+    let barred = || {
+        let barred = |[x, y, _]: [u32; 3]| (8..32).contains(&x) && (4..20).contains(&y);
+        Cells::new([40, 24, 2], |at| {
+            Some((if barred(at) { GRATE } else { PLAIN }, 0))
+        })
+        .body()
+    };
+    let view = camera([2.0, 1.2, 6.0], 0.0, 0.0);
+    for samples in [1, 4] {
+        let stage = |occlusion| {
+            let mut harness = Harness::new(options(RendererSettingsDescriptor {
+                occlusion_culling: occlusion,
+                ..RendererSettingsDescriptor::DEFAULT
+            }));
+            harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+            stage(&mut harness);
+            glazed(&mut harness, true);
+            let mut ops = vec![static_mesh(
+                CRATE,
+                box_mesh([-0.1; 3], [0.1; 3], |_| 0),
+                "material/plain",
+            )];
+            ops.extend((0..CRATES).map(|index| {
+                let at = [0.9 + index as f32 * 0.2, 1.2, -2.0];
+                instance(900 + index, None, CRATE, transform(at, 20.0, [1.0; 3]))
+            }));
+            harness.apply(ops);
+            harness
+        };
+        for (what, body) in [("wall", wall()), ("barred", barred())] {
+            let mut shown =
+                [false, true].map(|occlusion| Shown::on(stage(occlusion), body.clone()));
+            let frames = |what: &str, shown: &mut [Shown; 2]| {
+                let [plain, culled] = shown.each_mut().map(|it| it.harness.render(&view).1);
+                assert_eq!(
+                    differing_fraction(&plain, &culled),
+                    0.0,
+                    "{samples} samples: {what}"
+                );
+                shown[1].harness.renderer.gpu_readout().gpu_culling
+            };
+            for _ in 0..3 {
+                frames(what, &mut shown);
+            }
+            let culling = frames(what, &mut shown);
+            if culling.refused.is_some() {
+                return;
+            }
+            let hidden = if what == "wall" { CRATES as u32 } else { 0 };
+            assert_eq!(
+                culling.occluded, hidden,
+                "{samples} samples: {what}: {culling:?}"
+            );
+            for shown in &mut shown {
+                let hole = |cell: &LocalVoxelCoord| {
+                    let [x, y, _] = cell.to_array();
+                    (10..20).contains(&x) && (6..18).contains(&y)
+                };
+                let destroyed = shown.body().solid().iter().filter(hole).collect();
+                shown.commit(VoxelBodyPlan {
+                    destroyed,
+                    ..VoxelBodyPlan::default()
+                });
+            }
+            frames("a hole is cut", &mut shown);
+            assert!(frames("a hole is cut", &mut shown).occluded < CRATES as u32);
+        }
+    }
+}
+
 /// Pixels a frame shows something but the background in.
 fn covered(frame: &[u8], background: &[u8]) -> Vec<bool> {
     frame

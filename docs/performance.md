@@ -270,7 +270,9 @@ steps before its world pass:
    materials that keep every sample they cover occlude: a masked material
    never does, since the world pass may share its samples out differently,
    nor does one with a product shader, whose shade stage may discard.
-   Lines, wireframes, scattered copies and voxel volumes never occlude.
+   Lines, wireframes and scattered copies never occlude. A
+   [voxel volume](voxel-bodies.md#on-the-screen) does, holes and all, and
+   its rays are walked once more for it.
 2. That depth, each pixel's farthest sample, is reduced to a farthest-depth
    pyramid. Sampling as the world pass does, it keeps every opening a
    world-pass sample sees through, however narrow.
