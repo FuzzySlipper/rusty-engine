@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use core_space::ChunkCoord;
@@ -319,7 +319,7 @@ impl DynamicsSolver {
         self.environment.chunks.retain(|chunk, bound| {
             let kept = projection.chunks.contains_key(chunk);
             if !kept {
-                removed.extend(bound.shapes.values().map(|(_, collider)| *collider));
+                removed.extend(bound.shapes.iter().map(|(_, collider)| *collider));
             }
             kept
         });
@@ -332,19 +332,15 @@ impl DynamicsSolver {
                 }
                 continue;
             }
-            let mut previous = self
-                .environment
-                .chunks
-                .remove(chunk)
-                .map_or_else(BTreeMap::new, |bound| bound.shapes);
+            let previous = self.environment.chunks.remove(chunk);
             let shapes = bind_shapes(
                 &mut self.world,
-                &mut previous,
+                previous.map_or_else(Vec::new, |bound| bound.shapes),
                 collider.shared_shapes(),
                 chunks_at,
                 &mut receipt,
+                &mut removed,
             );
-            removed.extend(previous.into_values().map(|(_, collider)| collider));
             self.environment.chunks.insert(
                 *chunk,
                 BoundChunk {
@@ -353,15 +349,14 @@ impl DynamicsSolver {
                 },
             );
         }
-        let mut previous = std::mem::take(&mut self.environment.static_meshes);
         self.environment.static_meshes = bind_shapes(
             &mut self.world,
-            &mut previous,
+            std::mem::take(&mut self.environment.static_meshes),
             projection.static_meshes.dynamics_shapes(),
             projection.static_meshes.shape_pose().translation,
             &mut receipt,
+            &mut removed,
         );
-        removed.extend(previous.into_values().map(|(_, collider)| collider));
         for collider in removed {
             receipt.removed += 1;
             let touching = self
@@ -1781,51 +1776,61 @@ struct BoundChunk {
     shapes: BoundShapes,
 }
 
-/// Shapes in the world, by [`shape_key`].
-type BoundShapes = BTreeMap<usize, (SharedShape, ColliderHandle)>;
+/// Shapes in the world, in the projection's order. Which collider goes first
+/// decides which handles are used again, and so the order the solver works in:
+/// it must not come from where the shapes are in memory.
+type BoundShapes = Vec<(SharedShape, ColliderHandle)>;
 
-/// The world's colliders for `shapes` at `at`: those `previous` has, taken
-/// from it, and new ones for the rest.
+/// The world's colliders for `shapes` at `at`: those `previous` has, and new
+/// ones for the rest. Those left over go to `removed`.
 fn bind_shapes(
     world: &mut PhysicsWorld,
-    previous: &mut BoundShapes,
+    previous: BoundShapes,
     shapes: impl Iterator<Item = SharedShape>,
     at: Vector,
     receipt: &mut DynamicsEnvironmentReceipt,
+    removed: &mut Vec<ColliderHandle>,
 ) -> BoundShapes {
+    let mut held: BTreeMap<_, _> = previous
+        .iter()
+        .map(|(shape, collider)| (shape_key(shape), *collider))
+        .collect();
+    let mut seen = BTreeSet::new();
     let mut bound = BoundShapes::new();
-    let mut kept = BoundShapes::new();
     for shape in shapes {
         let key = shape_key(&shape);
-        if bound.contains_key(&key) || kept.contains_key(&key) {
+        if !seen.insert(key) {
             continue;
         }
-        if let Some(entry) = previous.remove(&key) {
+        let collider = if let Some(collider) = held.remove(&key) {
             receipt.retained += 1;
-            kept.insert(key, entry);
-            continue;
-        }
-        receipt.inserted += 1;
-        let collider = world.insert_collider(
-            ColliderBuilder::new(shape.clone())
-                .translation(at)
-                // Fixed terrain contributes no dynamic mass. Avoid
-                // walking every voxel child to derive its inertia.
-                .mass_properties(MassProperties::default())
-                .collision_groups(InteractionGroups::all())
-                .user_data(0),
-            None,
-        );
-        bound.insert(key, (shape, collider));
+            collider
+        } else {
+            receipt.inserted += 1;
+            world.insert_collider(
+                ColliderBuilder::new(shape.clone())
+                    .translation(at)
+                    // Fixed terrain contributes no dynamic mass. Avoid
+                    // walking every voxel child to derive its inertia.
+                    .mass_properties(MassProperties::default())
+                    .collision_groups(InteractionGroups::all())
+                    .user_data(0),
+                None,
+            )
+        };
+        bound.push((shape, collider));
     }
-    place(world, &kept, at);
-    bound.append(&mut kept);
+    place(world, &bound, at);
+    let left = previous
+        .iter()
+        .filter(|(shape, _)| held.contains_key(&shape_key(shape)));
+    removed.extend(left.map(|(_, collider)| *collider));
     bound
 }
 
 /// Move the colliders of `shapes` that are elsewhere to `at`.
-fn place(world: &mut PhysicsWorld, shapes: &BoundShapes, at: Vector) {
-    for (_, handle) in shapes.values() {
+fn place(world: &mut PhysicsWorld, shapes: &[(SharedShape, ColliderHandle)], at: Vector) {
+    for (_, handle) in shapes {
         // Asked first: reaching for one to write marks it changed.
         let elsewhere = world
             .colliders
@@ -2764,6 +2769,60 @@ mod tests {
         let rest = output(&solver, ball.id.0).translation;
         assert!(output(&solver, ball.id.0).sleeping);
         assert!((rest[1] - 0.5).abs() < 0.05, "rests on the floor: {rest:?}");
+    }
+
+    /// Static meshes get the same colliders whatever order their shapes were
+    /// built in, and so wherever those are in memory.
+    #[test]
+    fn static_meshes_bind_the_same_wherever_their_shapes_are_in_memory() {
+        use crate::{
+            StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance,
+            StaticMeshInstanceId, StaticMeshTransform,
+        };
+        const MESHES: u64 = 64;
+        let handles = |step: u64| {
+            let asset = StaticMeshColliderAsset::new(
+                StaticMeshAssetId(1),
+                vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                vec![[0, 2, 1]],
+            )
+            .unwrap();
+            let mut projection = CollisionProjection::build(&floor_world(&[]));
+            projection
+                .apply_static_mesh_residency([asset], [], [], [])
+                .unwrap();
+            let mut solver = DynamicsSolver::new(GRAVITY);
+            let mut bound = Vec::new();
+            for round in 0..3_u32 {
+                // One at a time, in an order `step` decides.
+                for index in 0..MESHES {
+                    let id = index * step % MESHES;
+                    if id % 3 == u64::from(round) {
+                        continue;
+                    }
+                    let instance = StaticMeshColliderInstance {
+                        id: StaticMeshInstanceId(id),
+                        asset: StaticMeshAssetId(1),
+                        transform: StaticMeshTransform {
+                            translation: [id as f64, f64::from(round), 0.0],
+                            ..StaticMeshTransform::IDENTITY
+                        },
+                    };
+                    projection
+                        .apply_static_mesh_residency([], [instance], [], [])
+                        .unwrap();
+                }
+                solver.bind_environment(&projection);
+                let meshes = &solver.environment.static_meshes;
+                bound.push(meshes.iter().map(|(_, handle)| *handle).collect::<Vec<_>>());
+            }
+            bound
+        };
+        let first = handles(1);
+        assert_eq!(first[2].len(), MESHES as usize);
+        for step in [5, 27, 63] {
+            assert_eq!(handles(step), first, "built in steps of {step}");
+        }
     }
 
     #[test]
