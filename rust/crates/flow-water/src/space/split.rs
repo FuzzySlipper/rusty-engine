@@ -307,4 +307,56 @@ mod tests {
             assert_eq!(here, shared);
         }
     }
+
+    /// Water's rooms are the shared ones, but for legs that it stands on
+    /// apart and crumbs it joins.
+    #[test]
+    fn the_rooms_are_the_ones_the_shared_pockets_have() {
+        let grid = crate::scenes::cistern().grid;
+        let cells = grid.dims.map(|edge| edge as usize / N);
+        let mut voxels = Voxels::filled(grid.dims.map(|edge| edge as usize), AIR + 1);
+        for index in (0..grid.cells.len()).filter(|&index| grid.cells[index] == 0) {
+            voxels.set(grid.cell(index).map(|at| at as usize), AIR);
+        }
+        let shared = Pockets::read_by(&voxels, N, Parting::Rooms);
+        let (mut same, mut all) = (0, 0);
+        for cell in 0..cells.iter().product() {
+            let place = [
+                cell % cells[0],
+                cell / cells[0] % cells[1],
+                cell / (cells[0] * cells[1]),
+            ];
+            let near = |x: usize, y: usize, z: usize| -> Mask {
+                let by = [x, y, z];
+                let at: [usize; 3] = std::array::from_fn(|k| {
+                    let at = (place[k] + by[k]).wrapping_sub(1);
+                    if at < cells[k] {
+                        at
+                    } else {
+                        place[k]
+                    }
+                });
+                crate::space::open_mask(at, |at| voxels.get(at) == AIR)
+            };
+            let mut here: Vec<Mask> = rooms(near).iter().flat_map(cut).collect();
+            if here.is_empty() {
+                continue;
+            }
+            let mut there = vec![[0; N]; shared.pockets(cell as u32).len()];
+            for voxel in 0..N * N * N {
+                let (y, bit) = (voxel / (N * N), voxel % (N * N));
+                let within = [bit % N, y, bit / N];
+                let at = std::array::from_fn(|k| place[k] * N + within[k]);
+                if let Some(pocket) = shared.pocket_at(at) {
+                    there[usize::from(pocket.index)][y] |= 1 << bit;
+                }
+            }
+            here.sort_unstable();
+            there.sort_unstable();
+            all += 1;
+            same += usize::from(here == there);
+        }
+        assert!(all > 500, "{all} cells");
+        assert_eq!(same, all);
+    }
 }
