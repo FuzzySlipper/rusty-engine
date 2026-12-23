@@ -2719,35 +2719,36 @@ pub(crate) fn upload_mesh(
     groups: Vec<(u16, u32, u32)>,
     slots: BTreeMap<u16, String>,
 ) -> Result<GpuMesh, String> {
-    let vertex_count = streams.positions.len() / 3;
-    let mut vertices = Vec::with_capacity(vertex_count * VERTEX_FLOATS);
-    for vertex in 0..vertex_count {
-        vertices.extend_from_slice(&streams.positions[vertex * 3..vertex * 3 + 3]);
-        match streams.normals.get(vertex * 3..vertex * 3 + 3) {
-            Some(normal) => vertices.extend_from_slice(normal),
-            None => vertices.extend_from_slice(&[0.0, 1.0, 0.0]),
-        }
-        match streams
-            .uvs
-            .as_ref()
-            .and_then(|uvs| uvs.get(vertex * 2..vertex * 2 + 2))
-        {
-            Some(uv) => vertices.extend_from_slice(uv),
-            None => vertices.extend_from_slice(&[0.0, 0.0]),
-        }
-        match streams
+    // A stream the mesh lacks, or that ends early, leaves these: a normal
+    // up, no texture coordinates and white.
+    let mut vertices: Vec<[f32; VERTEX_FLOATS]> = streams
+        .positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|[x, y, z]| [*x, *y, *z, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0])
+        .collect();
+    for (vertex, normal) in vertices.iter_mut().zip(streams.normals.as_chunks::<3>().0) {
+        vertex[3..6].copy_from_slice(normal);
+    }
+    for (vertex, uv) in vertices
+        .iter_mut()
+        .zip(streams.uvs.iter().flat_map(|uvs| uvs.as_chunks::<2>().0))
+    {
+        vertex[6..8].copy_from_slice(uv);
+    }
+    for (vertex, color) in vertices.iter_mut().zip(
+        streams
             .colors
-            .as_ref()
-            .and_then(|colors| colors.get(vertex * 4..vertex * 4 + 4))
-        {
-            Some(color) => vertices.extend_from_slice(color),
-            None => vertices.extend_from_slice(&[1.0; 4]),
-        }
+            .iter()
+            .flat_map(|colors| colors.as_chunks::<4>().0),
+    ) {
+        vertex[8..12].copy_from_slice(color);
     }
     upload_vertices(
         gpu,
         label,
-        &vertices,
+        vertices.as_flattened(),
         &streams.indices,
         topology,
         groups,
