@@ -1,6 +1,113 @@
+use crate::bounding_volume::{Aabb, BoundingVolume};
 use crate::math::{IVector, IVectorExt, Pose, Real, Vector, VectorExt};
 use crate::query::{QueryDispatcher, ShapeCastHit, ShapeCastOptions};
 use crate::shape::{Cuboid, Shape, Voxels};
+
+/// How much wider than the shape the cells are looked for, as a share of a
+/// cell: what the shape only touches counts, and rounding leaves none out.
+const TOUCH: Real = 1.0e-3;
+
+/// The earliest hit `cast` finds among the voxels a box reaches between
+/// `start_time` and `end_time`, moving at `vel` from `start` in the voxels'
+/// frame.
+///
+/// `cast` is given the center of a voxel, and the time of the earliest hit so
+/// far, after which none counts. Voxels are taken layer by layer as the box reaches them, and
+/// no further than the earliest hit so far.
+pub(crate) fn cast_along_voxels(
+    voxels: &Voxels,
+    start: &Aabb,
+    vel: Vector,
+    start_time: Real,
+    end_time: Real,
+    mut cast: impl FnMut(Vector, Real) -> Option<ShapeCastHit>,
+) -> Option<ShapeCastHit> {
+    #[cfg(feature = "dim2")]
+    let axes = [0, 1];
+    #[cfg(feature = "dim3")]
+    let axes = [0, 1, 2];
+
+    let size = voxels.voxel_size();
+    let start = start.loosened(TOUCH * size.min_element());
+    let mut hit: Option<ShapeCastHit> = None;
+    let mut smallest_t = end_time;
+    let mut check = |mins: IVector, maxs: IVector, smallest_t: &mut Real| {
+        for vox in voxels.voxels_in_range(mins, maxs) {
+            if vox.state.is_empty() {
+                continue;
+            }
+            // PERF: could we check the canonical shape instead, and deduplicate accordingly?
+            if let Some(new_hit) = cast(voxels.voxel_center(vox.grid_coords), *smallest_t) {
+                if new_hit.time_of_impact < *smallest_t {
+                    *smallest_t = new_hit.time_of_impact;
+                    hit = Some(new_hit);
+                }
+            }
+        }
+    };
+
+    let [mut mins, mut maxs] = voxels.voxel_range_intersecting_local_aabb(&start);
+    check(mins, maxs, &mut smallest_t);
+
+    let [domain_mins, domain_maxs] = voxels.domain();
+    let domain = voxels.voxel_range_aabb(domain_mins, domain_maxs);
+
+    loop {
+        // The next layer the front of the box reaches, and after how long.
+        let reached = voxels.voxel_range_aabb(mins, maxs);
+        let mut next = (Real::MAX, 0);
+        for i in axes {
+            let v = vel.vget(i);
+            let t = if v > 0.0 {
+                (reached.maxs.vget(i) - start.maxs.vget(i)) / v
+            } else if v < 0.0 {
+                (reached.mins.vget(i) - start.mins.vget(i)) / v
+            } else {
+                continue;
+            };
+            if t < next.0 {
+                next = (t, i);
+            }
+        }
+        let (t, axis) = next;
+        if t == Real::MAX || start_time + t > smallest_t {
+            break;
+        }
+
+        let now = Aabb::new(start.mins + vel * t, start.maxs + vel * t);
+        if axes.iter().any(|&i| {
+            let v = vel.vget(i);
+            (v >= 0.0 && now.mins.vget(i) > domain.maxs.vget(i))
+                || (v <= 0.0 && now.maxs.vget(i) < domain.mins.vget(i))
+        }) {
+            break;
+        }
+
+        // Across the layer: from where the back of the box is by now to where
+        // its front has reached.
+        let [now_mins, now_maxs] = voxels.voxel_range_intersecting_local_aabb(&now);
+        for i in axes {
+            if vel.vget(i) > 0.0 {
+                mins.ivset(i, now_mins.ivget(i));
+            } else if vel.vget(i) < 0.0 {
+                maxs.ivset(i, now_maxs.ivget(i));
+            }
+        }
+        let (mut layer_mins, mut layer_maxs) = (mins, maxs);
+        if vel.vget(axis) > 0.0 {
+            layer_mins.ivset(axis, maxs.ivget(axis));
+            maxs.ivset(axis, maxs.ivget(axis) + 1);
+            layer_maxs.ivset(axis, maxs.ivget(axis));
+        } else {
+            layer_maxs.ivset(axis, mins.ivget(axis));
+            mins.ivset(axis, mins.ivget(axis) - 1);
+            layer_mins.ivset(axis, mins.ivget(axis));
+        }
+        check(layer_mins, layer_maxs, &mut smallest_t);
+    }
+
+    hit
+}
 
 /// Time Of Impact of a voxels shape with any other shape, under a translational movement.
 pub fn cast_shapes_voxels_shape<D>(
@@ -14,123 +121,32 @@ pub fn cast_shapes_voxels_shape<D>(
 where
     D: ?Sized + QueryDispatcher,
 {
-    use num_traits::Bounded;
+    let start_aabb2_1 = g2.compute_aabb(pos12).loosened(options.target_distance);
+    let cuboid = Cuboid::new(g1.voxel_size() / 2.0);
 
-    let mut hit = None;
-    let mut smallest_t = options.max_time_of_impact;
-    let start_aabb2_1 = g2.compute_aabb(pos12);
-
-    let mut check_voxels_in_range = |search_domain: [IVector; 2]| {
-        for vox in g1.voxels_in_range(search_domain[0], search_domain[1]) {
-            if !vox.state.is_empty() {
-                // PERF: could we check the canonical shape instead, and deduplicate accordingly?
-                let center = g1.voxel_center(vox.grid_coords);
-                let cuboid = Cuboid::new(g1.voxel_size() / 2.0);
-                let vox_pos12 = Pose::from_translation(center).inverse() * pos12;
-                if let Some(mut new_hit) = dispatcher
-                    .cast_shapes(&vox_pos12, vel12, &cuboid, g2, options)
-                    .ok()
-                    .flatten()
-                {
-                    if new_hit.time_of_impact < smallest_t {
-                        // The hit is expressed in the voxel cuboid's frame, i.e. the shape's
-                        // frame translated by `center`. Shift `witness1` back; the normals
-                        // and `witness2` are unaffected by a translation.
-                        new_hit.witness1 += center;
-                        smallest_t = new_hit.time_of_impact;
-                        hit = Some(new_hit);
-                    }
-                }
-            }
-        }
-    };
-
-    let mut search_domain = g1.voxel_range_intersecting_local_aabb(&start_aabb2_1);
-    check_voxels_in_range(search_domain);
-
-    // Run the propagation.
-    let [domain_mins, domain_maxs] = g1.domain();
-
-    loop {
-        let search_domain_aabb = g1.voxel_range_aabb(search_domain[0], search_domain[1]);
-
-        // Figure out if we should move the aabb up/down/right/left.
-        #[cfg(feature = "dim2")]
-        let ii = [0, 1];
-        #[cfg(feature = "dim3")]
-        let ii = [0, 1, 2];
-
-        let toi = ii.map(|i| {
-            if vel12.vget(i) > 0.0 {
-                let t =
-                    (search_domain_aabb.maxs.vget(i) - start_aabb2_1.maxs.vget(i)) / vel12.vget(i);
-                if t < 0.0 {
-                    (Real::max_value(), true)
-                } else {
-                    (t, true)
-                }
-            } else if vel12.vget(i) < 0.0 {
-                let t =
-                    (search_domain_aabb.mins.vget(i) - start_aabb2_1.mins.vget(i)) / vel12.vget(i);
-                if t < 0.0 {
-                    (Real::max_value(), false)
-                } else {
-                    (t, false)
-                }
-            } else {
-                (Real::max_value(), false)
-            }
-        });
-
-        #[cfg(feature = "dim2")]
-        if toi[0].0 > options.max_time_of_impact && toi[1].0 > options.max_time_of_impact {
-            break;
-        }
-
-        #[cfg(feature = "dim3")]
-        if toi[0].0 > options.max_time_of_impact
-            && toi[1].0 > options.max_time_of_impact
-            && toi[2].0 > options.max_time_of_impact
-        {
-            break;
-        }
-
-        let imin = Vector::from(toi.map(|t| t.0)).min_position();
-
-        if toi[imin].1 {
-            search_domain[0].ivset(imin, search_domain[0].ivget(imin) + 1);
-            search_domain[1].ivset(imin, search_domain[1].ivget(imin) + 1);
-
-            if search_domain[1].ivget(imin) <= domain_maxs.ivget(imin) {
-                // Check the voxels on the added row.
-                let mut prev_row = search_domain[0];
-                prev_row.ivset(imin, search_domain[1].ivget(imin) - 1);
-
-                let range_to_check = [prev_row, search_domain[1]];
-                check_voxels_in_range(range_to_check);
-            } else if search_domain[0].ivget(imin) >= domain_maxs.ivget(imin) {
-                // Leaving the shape's bounds.
-                break;
-            }
-        } else {
-            search_domain[0].ivset(imin, search_domain[0].ivget(imin) - 1);
-            search_domain[1].ivset(imin, search_domain[1].ivget(imin) - 1);
-
-            if search_domain[0].ivget(imin) >= domain_mins.ivget(imin) {
-                // Check the voxels on the added row.
-                let mut next_row = search_domain[1];
-                next_row.ivset(imin, search_domain[0].ivget(imin) + 1);
-
-                let range_to_check = [search_domain[0], next_row];
-                check_voxels_in_range(range_to_check);
-            } else if search_domain[1].ivget(imin) <= domain_mins.ivget(imin) {
-                // Leaving the shape's bounds.
-                break;
-            }
-        }
-    }
-
-    hit
+    cast_along_voxels(
+        g1,
+        &start_aabb2_1,
+        vel12,
+        0.0,
+        options.max_time_of_impact,
+        |center, max_time_of_impact| {
+            let options = ShapeCastOptions {
+                max_time_of_impact,
+                ..options
+            };
+            let vox_pos12 = Pose::from_translation(center).inverse() * pos12;
+            let mut hit = dispatcher
+                .cast_shapes(&vox_pos12, vel12, &cuboid, g2, options)
+                .ok()
+                .flatten()?;
+            // The hit is expressed in the voxel cuboid's frame, i.e. the shape's
+            // frame translated by `center`. Shift `witness1` back; the normals
+            // and `witness2` are unaffected by a translation.
+            hit.witness1 += center;
+            Some(hit)
+        },
+    )
 }
 
 /// Time Of Impact of any shape with a composite shape, under a rigid motion (translation + rotation).

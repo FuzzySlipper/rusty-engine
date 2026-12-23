@@ -1185,3 +1185,54 @@ fn ordinary_bodies_thrown_at_voxels_stop_at_them() {
         }
     }
 }
+
+/// A wall of voxels stops what is thrown at it however the wall is turned.
+#[test]
+fn a_turned_wall_of_voxels_stops_what_is_thrown_at_it() {
+    let shapes = [
+        DynamicsShape::Sphere { radius: 0.1 },
+        DynamicsShape::Cuboid {
+            half_extents: [0.1; 3],
+        },
+        DynamicsShape::CapsuleY {
+            half_height: 0.2,
+            radius: 0.1,
+        },
+    ];
+    let (mut through, mut throws) = (Vec::new(), 0);
+    for turn in [[0.0, 0.0, 0.0], [0.0, 1.6, 0.0], [0.5, 2.5, 0.3]] {
+        let turn = Rotation::from_scaled_axis(Vector::from_array(turn));
+        let place = |x, y, z| (turn * Vector::new(x, y, z)).to_array();
+        let [x, y, z] = place(-2.0, -2.0, -VOXEL_SIZE);
+        let pose = VoxelBodyPose {
+            rotation: turn.to_array(),
+            ..at(x, y, z)
+        };
+        let wall = block([32, 32, 1], pose).with_support([l(0, 0, 0)]);
+        for shape in shapes {
+            for speed in [20.0, 60.0, 150.0] {
+                for part in 0..10 {
+                    let mut solver = DynamicsSolver::new([0.0; 3]);
+                    let input = DynamicsVoxelBodyInput::new(OTHER, DOOR.density);
+                    solver.insert_voxel_body(input, &wall).unwrap();
+                    let from = 0.15 + speed * TICK * (0.5 + 0.1 * f64::from(part));
+                    let thrown = DynamicsBodyInput {
+                        rotation: turn.to_array(),
+                        linear_velocity: place(0.1 * speed, 0.0, -speed),
+                        continuous_collision: true,
+                        ..solid_body(BODY, shape, place(-0.5, 0.02, from))
+                    };
+                    solver.insert_body(thrown).unwrap();
+                    step(&mut solver, 4);
+                    let at = Vector::from_array(solver.body(BODY).unwrap().translation);
+                    throws += 1;
+                    if (turn.inverse() * at).z < 0.0 {
+                        through.push(format!("{turn:?}, {shape:?}, {speed} m/s, {part}"));
+                    }
+                }
+            }
+        }
+    }
+    let count = through.len();
+    assert_eq!(count, 0, "of {throws} throws: {:#?}", through.first());
+}

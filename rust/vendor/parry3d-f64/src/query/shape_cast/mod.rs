@@ -6,6 +6,8 @@ pub use self::shape_cast_halfspace_support_map::{
     cast_shapes_halfspace_support_map, cast_shapes_support_map_halfspace,
 };
 #[cfg(feature = "alloc")]
+pub(crate) use self::shape_cast_voxels_shape::cast_along_voxels;
+#[cfg(feature = "alloc")]
 pub use self::{
     shape_cast_composite_shape_shape::{
         cast_shapes_composite_shape_shape, cast_shapes_shape_composite_shape,

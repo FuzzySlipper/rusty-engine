@@ -76,10 +76,31 @@ In `src/shape/voxels/voxels_neighborhood.rs`:
   third of the time, and clearing a voxel half
   (`a_shape_knows_the_free_faces_of_its_cells_through_edits` checks the result).
 
+## Casts at voxels (Engine #12187)
+
+`shape_cast_voxels_shape.rs` and `nonlinear_shape_cast_voxels_shape.rs` in
+`src/query` look for voxels in one place now, `cast_along_voxels`. Rapier sweeps
+fast bodies at a voxel body with the second. Each used to miss
+(`voxel_casts.rs` and `a_turned_wall_of_voxels_stops_what_is_thrown_at_it` in
+`svc-collision`):
+
+- **Turned voxels.** The turning cast took the motion in the world's frame for
+  one in the voxels', so it looked along the wrong path. Half of the fast bodies
+  thrown at a turned wall went through it.
+- **Slanting moves.** When the window of voxels moved on along one axis it left
+  behind a layer the shape was still in.
+- **The skin.** The window was not widened by `target_distance`.
+- **Turning shapes.** The window followed the shape's origin, not the center it
+  turns about, and left out how far a turn swings between its ends.
+
+A voxel is also cast at only up to the earliest hit so far, which halves the
+cost of most casts of a shape many voxels wide.
+
 ## When the copy goes
 
 When a `parry3d-f64` release finds predicted contacts here, slides over the
-seams of a compound, does not scan the whole shape and gets balls right.
+seams of a compound, does not scan the whole shape, gets balls right and passes
+`voxel_casts.rs`.
 Upstream's `master` did none of the first three on 2026-12-23; the ball was
 only read in 0.31.1. Offering
 the changes upstream is Patch's call, and has not been done. Keep the version
