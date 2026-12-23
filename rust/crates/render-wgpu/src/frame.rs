@@ -3528,6 +3528,7 @@ impl Renderer {
                     ray_shadows: false,
                     ray_gi: false,
                     screen_reflections: false,
+                    reference: false,
                 };
                 self.overlays.ensure_pipelines(&self.gpu.device, target);
                 self.overlays

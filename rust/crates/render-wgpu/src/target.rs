@@ -30,6 +30,10 @@ pub(crate) struct ColorTarget {
     /// scene (`SCREEN_REFLECTION`, `water.rs`): the view's screen
     /// reflections are on and the device binds the copy.
     pub screen_reflections: bool,
+    /// World pipelines write the surfaces of the offline reference
+    /// (`REFERENCE`, `ray_reference.rs`) in place of a colour, blended ones
+    /// too.
+    pub reference: bool,
 }
 
 impl ColorTarget {
@@ -43,6 +47,15 @@ impl ColorTarget {
             ray_shadows: false,
             ray_gi: false,
             screen_reflections: false,
+            reference: false,
+        }
+    }
+
+    /// The offline reference's surfaces (`ray_reference.rs`).
+    pub fn reference() -> Self {
+        Self {
+            reference: true,
+            ..Self::new(crate::ray_reference::SURFACE_FORMATS[0], 1)
         }
     }
 

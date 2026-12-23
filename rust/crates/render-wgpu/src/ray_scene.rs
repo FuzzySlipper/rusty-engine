@@ -836,7 +836,9 @@ impl Renderer {
     /// beside it, as they and the tools ask.
     fn keep_ray_scene(&mut self) {
         let lit = self.ray_gi_wanted();
-        let traced = self.ray_shadows_drawn() || self.ray_occlusion_drawn() || lit;
+        // The offline reference's paths read what global illumination's do.
+        let pooled = lit || self.ray_reference_wanted;
+        let traced = self.ray_shadows_drawn() || self.ray_occlusion_drawn() || pooled;
         if !(self.ray_scene_wanted || traced) {
             self.ray_scene = None;
         } else if self.ray_scene.is_none() && refusal(&self.gpu).is_none() {
@@ -853,8 +855,8 @@ impl Renderer {
             self.ray_gi = Some(crate::ray_gi::RayGi::new(&self.gpu));
         }
         if let Some(scene) = &mut self.ray_scene {
-            scene.stale |= scene.pool_all != lit;
-            scene.pool_all = lit;
+            scene.stale |= scene.pool_all != pooled;
+            scene.pool_all = pooled;
         }
     }
 
@@ -869,7 +871,11 @@ impl Renderer {
 
     /// The ray scene's readout while it is asked for.
     pub(crate) fn ray_scene_readout(&self) -> Option<RaySceneReadout> {
-        if !(self.ray_scene_wanted || self.ray_shadows_drawn() || self.ray_occlusion_drawn()) {
+        if !(self.ray_scene_wanted
+            || self.ray_reference_wanted
+            || self.ray_shadows_drawn()
+            || self.ray_occlusion_drawn())
+        {
             return None;
         }
         Some(match (&self.ray_scene, refusal(&self.gpu)) {
@@ -1714,7 +1720,7 @@ fn blas_key(part: &crate::tables::Part, state: &crate::tables::PartState) -> Bla
 
 /// What a part is to a ray: it casts (honouring `shadowCasting`), and it
 /// is opaque.
-fn part_mask(state: &crate::tables::PartState) -> u8 {
+pub(crate) fn part_mask(state: &crate::tables::PartState) -> u8 {
     let mut mask = 0;
     if state.casts_shadows && state.class.shadow {
         mask |= MASK_SHADOW;

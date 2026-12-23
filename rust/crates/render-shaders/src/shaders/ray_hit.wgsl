@@ -1,0 +1,88 @@
+#define_import_path rusty::ray_hit
+
+// The surface a ray against the ray scene reached (`rusty::ray`), as the
+// paths of global illumination (`ray_gi.wgsl`) and of the offline reference
+// (`ray_reference.wgsl`) read it: the part's rows and pooled vertices
+// (render-wgpu `ray_shadows.rs` `pooled_rows`), which hold less than the
+// world pass draws.
+
+#import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, NO_TEXTURE, PART_MASKED, VERTEX_FLOATS}
+
+// The floats of a pooled vertex's normal and colour (`pipelines.rs`).
+const NORMAL_FLOAT: u32 = 3u;
+const UV_FLOAT: u32 = 6u;
+const COLOR_FLOAT: u32 = 8u;
+
+// A surface a ray reached, as far as light is concerned.
+struct HitMaterial {
+    base_color: vec3<f32>,
+    metallic: f32,
+    // Perceptual, and its square (the lobe's width).
+    roughness: f32,
+    alpha: f32,
+};
+
+struct SurfaceHit {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    geometric_normal: vec3<f32>,
+    emission: vec3<f32>,
+    material: HitMaterial,
+    masked: bool,
+    triangle_area: f32,
+    // The triangles of its part when it is a source, else 0.
+    triangles: f32,
+};
+
+fn pooled_vec3(vertex: u32, float: u32) -> vec3<f32> {
+    let at = vertex * VERTEX_FLOATS + float;
+    return vec3<f32>(ray_vertices[at], ray_vertices[at + 1u], ray_vertices[at + 2u]);
+}
+
+// What a ray from `origin` along `direction` hit, facing it. Its albedo is
+// the base texture at the mesh's uv, or the material's mean past the slots.
+fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
+    let part = ray_parts[hit.part];
+    let first = part.slots.x + hit.primitive * 3u;
+    let a = part.slots.y + ray_indices[first];
+    let b = part.slots.y + ray_indices[first + 1u];
+    let c = part.slots.y + ray_indices[first + 2u];
+    let weights = vec3<f32>(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
+    let to_world = mat3x3<f32>(hit.object_to_world[0], hit.object_to_world[1], hit.object_to_world[2]);
+    let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
+    let pa = pooled_vec3(a, 0u);
+    let edges = cross(to_world * (pooled_vec3(b, 0u) - pa), to_world * (pooled_vec3(c, 0u) - pa));
+    let area = length(edges);
+    var geometric = edges / max(area, 1e-12);
+    geometric = select(geometric, -geometric, dot(geometric, direction) > 0.0);
+    let local_normal = weights.x * pooled_vec3(a, NORMAL_FLOAT)
+        + weights.y * pooled_vec3(b, NORMAL_FLOAT)
+        + weights.z * pooled_vec3(c, NORMAL_FLOAT);
+    var normal = normalize(local_normal * from_world);
+    normal = select(normal, -normal, dot(normal, direction) > 0.0);
+    let color = weights.x * pooled_vec3(a, COLOR_FLOAT)
+        + weights.y * pooled_vec3(b, COLOR_FLOAT)
+        + weights.z * pooled_vec3(c, COLOR_FLOAT);
+    var base = part.surface.rgb * color;
+    if part.slots.z != NO_TEXTURE {
+        let va = a * VERTEX_FLOATS + UV_FLOAT;
+        let vb = b * VERTEX_FLOATS + UV_FLOAT;
+        let vc = c * VERTEX_FLOATS + UV_FLOAT;
+        let uv = weights.x * vec2<f32>(ray_vertices[va], ray_vertices[va + 1u])
+            + weights.y * vec2<f32>(ray_vertices[vb], ray_vertices[vb + 1u])
+            + weights.z * vec2<f32>(ray_vertices[vc], ray_vertices[vc + 1u]);
+        let at = ray_voxel_uv(part, uv);
+        base *= textureSampleLevel(ray_textures[part.slots.z], ray_samplers[part.slots.z], at, 0.0).rgb;
+    }
+    let roughness = part.surface.w;
+    return SurfaceHit(
+        origin + direction * hit.t,
+        normal,
+        geometric,
+        part.emission.rgb,
+        HitMaterial(base, part.emission.w, roughness, roughness * roughness),
+        (part.slots.w & PART_MASKED) != 0u,
+        0.5 * area,
+        f32(part.source.x),
+    );
+}

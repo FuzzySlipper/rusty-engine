@@ -232,6 +232,23 @@ fn ray_clear(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> bool {
     return rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE;
 }
 
+// Whether nothing a path stops at stands along `direction` within `reach`:
+// what `ray_closest` would meet, found at its first hit.
+fn ray_open(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> bool {
+    var query: ray_query;
+    rayQueryInitialize(
+        &query,
+        ray_scene,
+        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_PATH, 0.0, reach, origin, direction),
+    );
+    while rayQueryProceed(&query) {
+        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
+    return rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE;
+}
+
 // Whether no solid part, nothing with a cut-out, stands along `direction`.
 // Forced opaque: a part with a product caster stage is solid here, though its
 // triangles reach a ray as candidates.

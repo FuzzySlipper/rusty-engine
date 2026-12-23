@@ -27,7 +27,8 @@ struct Frame {
     // view_proj taking a point's offset from the camera (`rusty::view::projected`).
     relative_view_proj: mat4x4<f32>,
     // x: light count, y: first light row (world lights, then viewmodel
-    // lights); z: the view's samples per pixel.
+    // lights); z: the view's samples per pixel; w: what the offline
+    // reference draws its blended surfaces' chances from, new each sample.
     counts: vec4<u32>,
     // x: exposure; fog y: start, z: end (linear), w: density (exponential)
     finish: vec4<f32>,
@@ -399,3 +400,11 @@ const NO_MOTION_AT_LEAST: f32 = 4096.0;
 const REACTIVE_WATER: f32 = 0.5;
 const REACTIVE_JITTERED: f32 = 0.5;
 const REACTIVE_OVERLAY: f32 = 1.0;
+
+// What the offline reference's surface targets say of a pixel, in the base
+// colour's alpha (`world.wgsl` `ReferenceOut`, `ray_reference.wgsl`): a
+// surface shows there, or water that shows what is behind it.
+const REFERENCE_SURFACE: f32 = 1.0;
+const REFERENCE_THROUGH: f32 = 2.0;
+// In place of the roughness of a surface no light changes.
+const REFERENCE_UNLIT: f32 = -1.0;

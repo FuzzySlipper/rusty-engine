@@ -442,6 +442,11 @@ impl SkyLight {
         self.copies[self.front].source.is_some()
     }
 
+    /// Whether a build is under way that a later frame finishes.
+    pub fn building(&self) -> bool {
+        self.building.is_some()
+    }
+
     /// The shader's copy's nine irradiance coefficients, read back (144
     /// bytes), and the background they are of; `None` before a build. The
     /// probe bake takes them as the sky a missed ray sees. The first call

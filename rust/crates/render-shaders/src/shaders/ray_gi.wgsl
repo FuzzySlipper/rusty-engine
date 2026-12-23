@@ -27,7 +27,8 @@
 
 #import rusty::lighting::{brdf_ggx, distance_attenuation, environment_brdf}
 #import rusty::motion::{previous_pixel_from, previous_pixel_toward}
-#import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_params, ray_past_leaves, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, NO_TEXTURE, PART_MASKED, VERTEX_FLOATS}
+#import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_params, ray_past_leaves, ray_parts, RayHit}
+#import rusty::ray_hit::{pooled_vec3, resolve_hit, HitMaterial, SurfaceHit}
 #import rusty::view::{frame, lights, sky_specular, sky_sampler}
 
 const PI: f32 = 3.14159265;
@@ -168,11 +169,6 @@ const WORLD_CACHE_CELL_UPDATES_SOFT_TARGET: f32 = 40000.0;
 const WORLD_CACHE_BASE_CELL_SIZE: f32 = 0.15;
 const WORLD_CACHE_LOD_SCALE: f32 = 15.0;
 
-// The floats of a pooled vertex's normal and colour (`pipelines.rs`).
-const NORMAL_FLOAT: u32 = 3u;
-const UV_FLOAT: u32 = 6u;
-const COLOR_FLOAT: u32 = 8u;
-
 fn luminance(color: vec3<f32>) -> f32 {
     return dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
@@ -221,80 +217,6 @@ fn power_heuristic(f: f32, g: f32) -> f32 {
         return 0.0;
     }
     return 1.0 / (1.0 + g * g / f2);
-}
-
-// A surface a ray reached, as far as light is concerned.
-struct GiMaterial {
-    base_color: vec3<f32>,
-    metallic: f32,
-    // Perceptual, and its square (the lobe's width).
-    roughness: f32,
-    alpha: f32,
-};
-
-struct GiHit {
-    position: vec3<f32>,
-    normal: vec3<f32>,
-    geometric_normal: vec3<f32>,
-    emission: vec3<f32>,
-    material: GiMaterial,
-    masked: bool,
-    triangle_area: f32,
-    // The triangles of its part when it is a source, else 0.
-    triangles: f32,
-};
-
-fn pooled_vec3(vertex: u32, float: u32) -> vec3<f32> {
-    let at = vertex * VERTEX_FLOATS + float;
-    return vec3<f32>(ray_vertices[at], ray_vertices[at + 1u], ray_vertices[at + 2u]);
-}
-
-// What a ray from `origin` along `direction` hit, facing it. Its albedo is
-// the base texture at the mesh's uv, or the material's mean past the slots.
-fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> GiHit {
-    let part = ray_parts[hit.part];
-    let first = part.slots.x + hit.primitive * 3u;
-    let a = part.slots.y + ray_indices[first];
-    let b = part.slots.y + ray_indices[first + 1u];
-    let c = part.slots.y + ray_indices[first + 2u];
-    let weights = vec3<f32>(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
-    let to_world = mat3x3<f32>(hit.object_to_world[0], hit.object_to_world[1], hit.object_to_world[2]);
-    let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
-    let pa = pooled_vec3(a, 0u);
-    let edges = cross(to_world * (pooled_vec3(b, 0u) - pa), to_world * (pooled_vec3(c, 0u) - pa));
-    let area = length(edges);
-    var geometric = edges / max(area, 1e-12);
-    geometric = select(geometric, -geometric, dot(geometric, direction) > 0.0);
-    let local_normal = weights.x * pooled_vec3(a, NORMAL_FLOAT)
-        + weights.y * pooled_vec3(b, NORMAL_FLOAT)
-        + weights.z * pooled_vec3(c, NORMAL_FLOAT);
-    var normal = normalize(local_normal * from_world);
-    normal = select(normal, -normal, dot(normal, direction) > 0.0);
-    let color = weights.x * pooled_vec3(a, COLOR_FLOAT)
-        + weights.y * pooled_vec3(b, COLOR_FLOAT)
-        + weights.z * pooled_vec3(c, COLOR_FLOAT);
-    var base = part.surface.rgb * color;
-    if part.slots.z != NO_TEXTURE {
-        let va = a * VERTEX_FLOATS + UV_FLOAT;
-        let vb = b * VERTEX_FLOATS + UV_FLOAT;
-        let vc = c * VERTEX_FLOATS + UV_FLOAT;
-        let uv = weights.x * vec2<f32>(ray_vertices[va], ray_vertices[va + 1u])
-            + weights.y * vec2<f32>(ray_vertices[vb], ray_vertices[vb + 1u])
-            + weights.z * vec2<f32>(ray_vertices[vc], ray_vertices[vc + 1u]);
-        let at = ray_voxel_uv(part, uv);
-        base *= textureSampleLevel(ray_textures[part.slots.z], ray_samplers[part.slots.z], at, 0.0).rgb;
-    }
-    let roughness = part.surface.w;
-    return GiHit(
-        origin + direction * hit.t,
-        normal,
-        geometric,
-        part.emission.rgb,
-        GiMaterial(base, part.emission.w, roughness, roughness * roughness),
-        (part.slots.w & PART_MASKED) != 0u,
-        0.5 * area,
-        f32(part.source.x),
-    );
 }
 
 // Whether `place` (a point, or a direction when `LIGHT_DIRECTION`) is in
@@ -746,7 +668,7 @@ struct LobeReflectances {
     diffuse: vec3<f32>,
 };
 
-fn lobe_reflectances(material: GiMaterial, n_dot_v: f32) -> LobeReflectances {
+fn lobe_reflectances(material: HitMaterial, n_dot_v: f32) -> LobeReflectances {
     let f0 = mix(vec3<f32>(0.04), material.base_color, material.metallic);
     return LobeReflectances(
         environment_brdf(f0, material.roughness, n_dot_v),
@@ -823,7 +745,7 @@ struct BrdfSample {
 };
 
 // The surface's response from `wi` toward `wo`, the cosine included.
-fn evaluate_brdf(wo: vec3<f32>, wi: vec3<f32>, normal: vec3<f32>, material: GiMaterial) -> vec3<f32> {
+fn evaluate_brdf(wo: vec3<f32>, wi: vec3<f32>, normal: vec3<f32>, material: HitMaterial) -> vec3<f32> {
     let n_dot_l = dot(normal, wi);
     let n_dot_v = dot(normal, wo);
     if n_dot_l < 0.0001 || n_dot_v < 0.0001 {
@@ -837,7 +759,7 @@ fn evaluate_brdf(wo: vec3<f32>, wi: vec3<f32>, normal: vec3<f32>, material: GiMa
     return (diffuse + brdf_ggx(wi, wo, normal, material.roughness, f0)) * n_dot_l;
 }
 
-fn brdf_pdf(wo: vec3<f32>, wi: vec3<f32>, normal: vec3<f32>, material: GiMaterial) -> f32 {
+fn brdf_pdf(wo: vec3<f32>, wi: vec3<f32>, normal: vec3<f32>, material: HitMaterial) -> f32 {
     let rho = lobe_reflectances(material, max(dot(normal, wo), 0.0001));
     let specular_weight = specular_lobe_probability(luminance(rho.specular), luminance(rho.diffuse), material.roughness);
     let basis = orthonormalize(normal);
@@ -850,7 +772,7 @@ fn brdf_pdf(wo: vec3<f32>, wi: vec3<f32>, normal: vec3<f32>, material: GiMateria
 fn evaluate_and_sample_brdf(
     wo: vec3<f32>,
     normal: vec3<f32>,
-    material: GiMaterial,
+    material: HitMaterial,
     rng: ptr<function, u32>,
 ) -> BrdfSample {
     let n_dot_v = dot(normal, wo);
@@ -886,7 +808,7 @@ fn evaluate_and_sample_brdf(
 
 // The chance of NEE on a surface, for lights rays can also hit: bright where
 // it is diffuse, none on a metal mirror, which NEE cannot sample.
-fn nee_probability(material: GiMaterial) -> f32 {
+fn nee_probability(material: HitMaterial) -> f32 {
     if material.alpha <= MIRROR_ROUGHNESS_THRESHOLD && material.metallic > 0.9999 {
         return 0.0;
     }
@@ -909,7 +831,7 @@ fn sample_light_ris(
     origin: vec3<f32>,
     normal: vec3<f32>,
     wo: vec3<f32>,
-    material: GiMaterial,
+    material: HitMaterial,
     di_samples: u32,
     emissive_only: bool,
     workgroup_id: vec2<u32>,
@@ -950,7 +872,7 @@ fn nee_radiance(
     origin: vec3<f32>,
     normal: vec3<f32>,
     wo: vec3<f32>,
-    material: GiMaterial,
+    material: HitMaterial,
     di_samples: u32,
     emissive_only: bool,
     workgroup_id: vec2<u32>,
@@ -1031,7 +953,7 @@ fn apply_mirror_chain(psr: PsrState, v: vec3<f32>) -> vec3<f32> {
     return reflected + psr.mirror_rotor.w * t + cross(psr.mirror_rotor.xyz, t);
 }
 
-fn is_delta_mirror(material: GiMaterial) -> bool {
+fn is_delta_mirror(material: HitMaterial) -> bool {
     if material.alpha > MIRROR_ROUGHNESS_THRESHOLD {
         return false;
     }
@@ -1076,7 +998,7 @@ fn replace_primary_surface(
     pixel: vec2<u32>,
     psr: PsrState,
     ray: RayHit,
-    hit: GiHit,
+    hit: SurfaceHit,
     primary_position: vec3<f32>,
     primary_normal: vec3<f32>,
     primary_wo: vec3<f32>,
@@ -1158,7 +1080,7 @@ fn trace_path(
     var p_nee = 0.0;
     // The sky level a ray that misses reads.
     var lobe_roughness = 1.0;
-    let surface = GiMaterial(vec3<f32>(0.0), 0.0, 1.0, 1.0);
+    let surface = HitMaterial(vec3<f32>(0.0), 0.0, 1.0, 1.0);
     if result.diffuse {
         // The forward pass drew the light rows: only emissive parts are left.
         if params.state.w > 0u {

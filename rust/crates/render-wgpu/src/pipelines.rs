@@ -1409,6 +1409,7 @@ pub(crate) fn compiled(target: ColorTarget, features: Features, pass: Pass) -> F
     .with(Features::RAY_SHADOWS, target.ray_shadows)
     .with(Features::RAY_GI, target.ray_gi && !pass.blends())
     .with(Features::RAY_TRACE, target.ray_shadows && pass.blends())
+    .with(Features::REFERENCE, target.reference)
 }
 
 /// The pipeline layouts world, caster and pre-pass pipelines are made with,
@@ -1528,7 +1529,9 @@ impl VariantLayouts {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
-                depth_write_enabled: Some(!blend),
+                // Of the reference's blended surfaces the nearest chosen
+                // shows.
+                depth_write_enabled: Some(!blend || target.reference),
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: Default::default(),
                 // A water channel stands a few depth steps toward the eye,
@@ -1548,25 +1551,36 @@ impl VariantLayouts {
             fragment: Some(wgpu::FragmentState {
                 module: shader,
                 // Opaque passes cover their pixel (`finish.rs`).
-                entry_point: Some(if blend { "fs_world" } else { "fs_world_opaque" }),
+                entry_point: Some(match (target.reference, blend) {
+                    (false, true) => "fs_world",
+                    (false, false) => "fs_world_opaque",
+                    (true, true) => "fs_reference_blended",
+                    (true, false) => "fs_reference",
+                }),
                 compilation_options: Default::default(),
-                targets: &guided(
-                    target.targets(
-                        wgpu::ColorTargetState {
-                            format: target.format,
-                            blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        },
-                        // Water writes its own motion and the reactive mask
-                        // wherever it draws (`motion.rs`).
-                        if blend {
-                            MotionWrite::Blend
-                        } else {
-                            MotionWrite::Cover
-                        },
-                    ),
-                    opaque_guides,
-                ),
+                targets: &if target.reference {
+                    crate::ray_reference::SURFACE_FORMATS
+                        .map(|format| Some(format.into()))
+                        .to_vec()
+                } else {
+                    guided(
+                        target.targets(
+                            wgpu::ColorTargetState {
+                                format: target.format,
+                                blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            },
+                            // Water writes its own motion and the reactive mask
+                            // wherever it draws (`motion.rs`).
+                            if blend {
+                                MotionWrite::Blend
+                            } else {
+                                MotionWrite::Cover
+                            },
+                        ),
+                        opaque_guides,
+                    )
+                },
             }),
             multiview_mask: None,
             cache: None,

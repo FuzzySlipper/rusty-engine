@@ -277,13 +277,17 @@ fn coverage_samples(share: f32, pixel: vec2<f32>, world: vec3<f32>) -> u32 {
     return ((low << turn) | (low >> (samples - turn))) & ((1u << samples) - 1u);
 }
 
-// Coverage for a masked leaf's pixel (FOLIAGE): its sharpened edge while its
-// texels are larger than the pixel, and where `texels` of them fall in one
-// (their mean alpha being the share of it they cover) that share, so a crown
-// keeps its leaves as it shrinks.
-fn foliage_coverage(alpha: f32, cutoff: f32, texels: f32, pixel: vec2<f32>, world: vec3<f32>) -> u32 {
+// The share of its pixel a masked leaf covers (FOLIAGE): its sharpened edge
+// while its texels are larger than the pixel, and where `texels` of them fall
+// in one (their mean alpha being the share of it they cover) that share, so a
+// crown keeps its leaves as it shrinks.
+fn foliage_share(alpha: f32, cutoff: f32, texels: f32) -> f32 {
     let sharpened = clamp((alpha - cutoff) / max(fwidth(alpha), 1e-5) + 0.5, 0.0, 1.0);
-    return coverage_samples(mix(sharpened, alpha, clamp(log2(max(texels, 1.0)), 0.0, 1.0)), pixel, world);
+    return mix(sharpened, alpha, clamp(log2(max(texels, 1.0)), 0.0, 1.0));
+}
+
+fn foliage_coverage(alpha: f32, cutoff: f32, texels: f32, pixel: vec2<f32>, world: vec3<f32>) -> u32 {
+    return coverage_samples(foliage_share(alpha, cutoff, texels), pixel, world);
 }
 
 // Coverage for a masked surface's pixel (MASK, `fs_world_opaque`): the

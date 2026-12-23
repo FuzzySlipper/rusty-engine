@@ -4,6 +4,9 @@
 // (`world.wgsl`).
 
 #import rusty::types::Surface
+#ifdef REFERENCE
+#import rusty::types::{REFERENCE_SURFACE, REFERENCE_UNLIT}
+#endif
 #import rusty::view::{frame, parts, instances}
 #ifdef MOTION
 #import rusty::motion::{motion as drawn_motion, previous_model, surface_motion_output}
@@ -98,23 +101,33 @@ struct VolumeOut {
     @builtin(frag_depth) depth: f32,
 };
 
-@fragment
-fn fs_world_opaque(in: VsOut) -> VolumeOut {
+// The surface a fragment of the box shows.
+struct Drawn {
+    // Its ray met a cell before the far plane.
+    found: bool,
+    unlit: bool,
+    depth: f32,
+    // Where, in cells.
+    place: vec4<f32>,
+    surface: Surface,
+};
+
+fn drawn_surface(in: VsOut) -> Drawn {
     // The neighbouring pixels' rays, for how the surface runs on beside this
     // one: taken from the box, which does not jump where the cells do.
     let right = in.point + dpdx(in.point);
     let below = in.point + dpdy(in.point);
-    var out: VolumeOut;
+    var out: Drawn;
     let row = parts[in.part];
     let grid = volume_grid(row.palette);
     let direction = volume_direction(in.point, in.eye);
     let hit = volume_trace(grid, in.point, direction, near_crossing(in.point, direction, in.clip_z), true);
-    let place = vec4<f32>(hit.point, 1.0);
-    out.depth = dot(in.clip_z, place) / dot(in.clip_w, place);
+    out.place = vec4<f32>(hit.point, 1.0);
+    out.depth = dot(in.clip_z, out.place) / dot(in.clip_w, out.place);
     if !hit.found || out.depth > 1.0 {
-        discard;
         return out;
     }
+    out.found = true;
     out.depth = max(out.depth, 0.0);
     let dx = volume_beside(hit, right, in.eye) - hit.point;
     let dy = volume_beside(hit, below, in.eye) - hit.point;
@@ -138,6 +151,21 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
         surface = weathered(surface, !drawn.keeps_dry, false, 0.0);
         surface = decaled_across(surface, to_world * dx, to_world * dy, false, false);
     }
+    out.unlit = drawn.unlit;
+    out.surface = surface;
+    return out;
+}
+
+@fragment
+fn fs_world_opaque(in: VsOut) -> VolumeOut {
+    let drawn = drawn_surface(in);
+    var out: VolumeOut;
+    out.depth = drawn.depth;
+    if !drawn.found {
+        discard;
+        return out;
+    }
+    let surface = drawn.surface;
     var shaded = surface.base.rgb;
     if !drawn.unlit {
         // A cube's faces are flat, so nothing widens the roughness
@@ -147,8 +175,8 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
     }
     out.color = vec4<f32>(finish(vec4<f32>(shaded, 1.0), surface.world_position).rgb, 1.0);
 #ifdef MOTION
-    let previous = vec4<f32>(dot(in.previous_x, place), dot(in.previous_y, place), dot(in.previous_z, place),
-        dot(in.previous_w, place));
+    let previous = vec4<f32>(dot(in.previous_x, drawn.place), dot(in.previous_y, drawn.place), dot(in.previous_z, drawn.place),
+        dot(in.previous_w, drawn.place));
     out.motion = surface_motion_output(in.clip, previous);
 #endif
 #ifdef GUIDES
@@ -162,3 +190,35 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
 #endif
     return out;
 }
+
+#ifdef REFERENCE
+// As `world.wgsl` `ReferenceOut`.
+struct ReferenceOut {
+    @location(0) base: vec4<f32>,
+    @location(1) emission: vec4<f32>,
+    @location(2) normal: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_reference(in: VsOut) -> ReferenceOut {
+    let drawn = drawn_surface(in);
+    var out: ReferenceOut;
+    out.depth = drawn.depth;
+    if !drawn.found {
+        discard;
+        return out;
+    }
+    let surface = drawn.surface;
+    if drawn.unlit {
+        out.base = vec4<f32>(0.0, 0.0, 0.0, REFERENCE_SURFACE);
+        out.emission = vec4<f32>(surface.base.rgb, 0.0);
+        out.normal = vec4<f32>(surface.normal, REFERENCE_UNLIT);
+    } else {
+        out.base = vec4<f32>(surface.base.rgb, REFERENCE_SURFACE);
+        out.emission = vec4<f32>(surface.emission, surface.metalness);
+        out.normal = vec4<f32>(surface.normal, surface.roughness);
+    }
+    return out;
+}
+#endif

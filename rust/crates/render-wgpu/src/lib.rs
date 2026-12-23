@@ -67,6 +67,7 @@ mod prepare;
 mod primitives;
 mod probes;
 mod ray_gi;
+mod ray_reference;
 mod ray_scene;
 mod ray_shadows;
 mod readback;
@@ -151,6 +152,10 @@ pub use occlusion::OcclusionReadout;
 pub use ocean::OceanReadout;
 pub use prepare::PreparationReadout;
 pub use ray_gi::RayGiReadout;
+pub use ray_reference::{
+    ReferenceGaps, ReferenceLight, ReferenceLobes, ReferencePart, ReferenceProgress,
+    ReferenceRequest,
+};
 pub use ray_scene::{ProbeHit, ProbeRay, RaySceneReadout};
 pub use scatter_select::ScatterSelectionReadout;
 pub use splats::SplatReadout;
@@ -625,6 +630,11 @@ pub struct Renderer {
     /// refuses it, and the tools' asking for it without its denoiser.
     ray_gi: Option<ray_gi::RayGi>,
     ray_gi_without_denoiser: bool,
+    /// The offline reference is asked for, so the ray scene holds what its
+    /// paths read; and its targets and tables while one renders
+    /// (`ray_reference.rs`).
+    ray_reference_wanted: bool,
+    ray_reference: Option<ray_reference::RayReference>,
     /// Toward the sun whose shadows rays trace, while they do.
     ray_sun_toward: Option<glam::Vec3>,
     /// Deferred textures and meshes being decoded and uploaded on workers,
@@ -906,6 +916,8 @@ impl Renderer {
             ray_scene_wanted: false,
             ray_gi: None,
             ray_gi_without_denoiser: false,
+            ray_reference_wanted: false,
+            ray_reference: None,
             ray_shadows: None,
             ray_sun_toward: None,
             preparation: prepare::Preparation::default(),

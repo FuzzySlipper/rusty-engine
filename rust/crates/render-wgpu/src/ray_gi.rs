@@ -86,19 +86,19 @@ pub(crate) struct EmissivePart {
 
 /// What the light tiles and a miss read of the world's light rows.
 #[derive(Default)]
-struct LightRows {
-    rows: Vec<u32>,
+pub(crate) struct LightRows {
+    pub rows: Vec<u32>,
     /// The ambient rows' radiance and the hemisphere rows' above and below.
-    ambient: [f32; 3],
-    sky: [f32; 3],
-    ground: [f32; 3],
+    pub ambient: [f32; 3],
+    pub sky: [f32; 3],
+    pub ground: [f32; 3],
 }
 
 /// A kind of light row (`ray_gi.wgsl` `sample_source`, `rusty::lighting`).
 const LIGHT_AMBIENT: u32 = 0;
 const LIGHT_HEMISPHERE: u32 = 1;
 
-fn light_rows(rows: &[f32], floats: usize) -> LightRows {
+pub(crate) fn light_rows(rows: &[f32], floats: usize) -> LightRows {
     let mut lights = LightRows::default();
     for (index, row) in rows.chunks_exact(floats).enumerate() {
         let colour = [row[0], row[1], row[2]].map(|c| c / std::f32::consts::PI);

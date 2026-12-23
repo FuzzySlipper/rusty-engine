@@ -15,7 +15,7 @@
 // (`OpaqueOut`).
 
 #import rusty::types::{texture_space_position, Vertex}
-#import rusty::view::{frame, parts, instances, copies, copy_row, selected_copy, billboard, wind_lean, fade_mask, mask_coverage, foliage_coverage, fade_toward_origin, fade_keep, coverage_samples, morph_share_at, morph_normal, projected}
+#import rusty::view::{frame, parts, instances, copies, copy_row, selected_copy, billboard, wind_lean, fade_mask, mask_coverage, foliage_coverage, foliage_share, fade_toward_origin, fade_keep, coverage_samples, morph_share_at, morph_normal, projected}
 #ifdef IMPOSTOR
 #import rusty::eye::projection_eye
 #import rusty::card::{card_vertex, card_surface}
@@ -86,7 +86,13 @@
 #import rusty::lighting::{weathered, snow_sunk, copy_open_sky}
 #ifdef GUIDES
 #import rusty::lighting::environment_brdf
+#endif
+#ifdef SURFACE_KEPT
 #import rusty::shade::guided
+#endif
+#ifdef REFERENCE
+#import rusty::random::random_unit
+#import rusty::types::{REFERENCE_SURFACE, REFERENCE_THROUGH, REFERENCE_UNLIT}
 #endif
 #ifdef WATER
 #import rusty::scene_reflection::scene_depth
@@ -941,8 +947,13 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
         facing = -facing;
     }
     surface.normal = normal;
+#ifdef REFERENCE
+    // Its samples cover the pixel, so nothing widens the lobe for it.
+    let geometry_roughness = 0.0;
+#else
     let normal_change = max(abs(dpdx(facing)), abs(dpdy(facing)));
     let geometry_roughness = max(max(normal_change.x, normal_change.y), normal_change.z);
+#endif
     surface.roughness = min(max(material.roughness * map_roughness, 0.0525) + geometry_roughness, 1.0);
     surface.metalness = material.metalness * map_metalness;
 #endif
@@ -972,6 +983,12 @@ const WATER_REFRACTION_DEPTH: f32 = 2.0;
 // refracted and absorbed, its alpha the copy's coverage there; the shade
 // stage's colour goes over it (`world_color`).
 var<private> water_behind: vec4<f32>;
+#ifdef REFERENCE
+// The same for the offline reference: the pixel seen, and the share of its
+// light the water keeps.
+var<private> water_seen: vec2<f32>;
+var<private> water_kept: vec3<f32>;
+#endif
 #endif
 
 // The water surface (WATER): the standard surface tinted by the depth of
@@ -1070,6 +1087,12 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
     }
     let seen_world = scene_point(seen, viewport);
     var shown = textureSampleLevel(scene_color, scene_sampler, seen / vec2<f32>(textureDimensions(scene_color)), 0.0);
+#ifdef REFERENCE
+    // No colour copy is taken: the depth's says what the scene covers.
+    shown.a = select(0.0, 1.0, textureLoad(scene_depth, vec2<i32>(seen), 0) < 1.0);
+    water_seen = seen;
+    water_kept = vec3<f32>(1.0);
+#endif
     // Each metre of water along the ray keeps its share of the light.
     if material.water_absorption.w > 0.0 {
 #ifdef WATER_BED
@@ -1077,8 +1100,12 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
 #else
         let depth = distance(seen_world, in.world_position);
 #endif
-        shown = vec4<f32>(shown.rgb * pow(max(material.water_absorption.rgb, vec3<f32>(1e-4)),
-            vec3<f32>(depth / material.water_absorption.w)), shown.a);
+        let kept = pow(max(material.water_absorption.rgb, vec3<f32>(1e-4)),
+            vec3<f32>(depth / material.water_absorption.w));
+        shown = vec4<f32>(shown.rgb * kept, shown.a);
+#ifdef REFERENCE
+        water_kept = kept;
+#endif
     }
     water_behind = shown;
 #endif
@@ -1229,13 +1256,18 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     }
 #endif
 #endif
-#ifdef GUIDES
+#ifdef SURFACE_KEPT
     guided = surface;
 #endif
 #ifdef PRODUCT_SHADER
     let shaded = shade(surface);
 #else
     let shaded = standard_shade(surface);
+#endif
+#ifdef REFERENCE
+#ifdef WATER_SCENE
+    return shaded;
+#endif
 #endif
 #ifdef WATER_SCENE
     return water_over_scene(shaded);
@@ -1369,3 +1401,106 @@ fn fs_world_opaque(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
 #endif
     return out;
 }
+
+#ifdef REFERENCE
+// The surface the offline reference lights where this fragment shows
+// (render-wgpu `ray_reference.rs`), in place of a shaded colour.
+struct ReferenceOut {
+    // rgb: the base colour; a: `REFERENCE_SURFACE`. Of water its pixel sees
+    // through, the share of the light behind it keeps and
+    // `REFERENCE_THROUGH`.
+    @location(0) base: vec4<f32>,
+    // rgb: what it gives off, an unlit surface's colour; a: its metalness.
+    // Of water seen through, how far away the pixel behind it is, in pixels.
+    @location(1) emission: vec4<f32>,
+    // xyz: its shading normal; w: its roughness, or `REFERENCE_UNLIT`.
+    @location(2) normal: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+#ifdef IMPOSTOR
+    // A card's fragment at the depth of the mesh it shows: its paths start
+    // there.
+    @builtin(frag_depth) depth: f32,
+#endif
+};
+
+fn reference_surface(color: vec4<f32>) -> ReferenceOut {
+    var out: ReferenceOut;
+#ifdef UNLIT
+    out.base = vec4<f32>(0.0, 0.0, 0.0, REFERENCE_SURFACE);
+    out.emission = vec4<f32>(color.rgb, 0.0);
+    out.normal = vec4<f32>(guided.normal, REFERENCE_UNLIT);
+#else
+    out.base = vec4<f32>(guided.base.rgb, REFERENCE_SURFACE);
+    out.emission = vec4<f32>(guided.emission, guided.metalness);
+    out.normal = vec4<f32>(guided.normal, guided.roughness);
+#endif
+    out.mask = 0xffffffffu;
+#ifdef IMPOSTOR
+    let met = projected(guided.world_position);
+    out.depth = clamp(met.z / met.w, 0.0, 1.0);
+#endif
+    return out;
+}
+
+// A chance of a fragment's own in each sample. Two faces of one part at a
+// pixel differ in depth.
+fn reference_chance(in: VsOut) -> f32 {
+    let counters = vec4<u32>(u32(in.clip.x) | (u32(in.clip.y) << 16u), in.part, bitcast<u32>(in.clip.z), frame.counts.w);
+    return random_unit(counters).x;
+}
+
+@fragment
+fn fs_reference(in: VsOut, @builtin(front_facing) front: bool) -> ReferenceOut {
+#ifdef SCATTER_SELECTED
+    let selected = fade_mask(in.fade, in.clip.xy);
+#else
+    let selected = 0xffffffffu;
+#endif
+#ifdef IMPOSTOR
+    let card = world_color(in, front, false, true);
+    var out = reference_surface(card);
+    out.mask = select(0u, selected, reference_chance(in) < card.a);
+#else
+#ifdef MASK
+#ifdef FOLIAGE
+    let across = fwidth(in.uv) * vec2<f32>(textureDimensions(albedo));
+#endif
+    let color = world_color(in, front, false, true);
+    var out = reference_surface(color);
+#ifdef FOLIAGE
+    // By a chance of its own in every sample, where the world pass turns one
+    // pattern about each pixel.
+    let share = foliage_share(color.a, material.alpha_cutoff, max(across.x, across.y));
+    out.mask = select(0u, selected, reference_chance(in) < share);
+#else
+    out.mask = mask_coverage(color.a, material.alpha_cutoff) & selected;
+#endif
+#else
+    var out = reference_surface(world_color(in, front, true, true));
+    out.mask = selected;
+#endif
+#endif
+    return out;
+}
+
+// A blended fragment covers its pixel in the share of the samples its alpha
+// is, each chosen apart from every other fragment's, and the nearest chosen
+// one shows: over many samples, the blend of them all in depth order.
+@fragment
+fn fs_reference_blended(in: VsOut, @builtin(front_facing) front: bool) -> ReferenceOut {
+    let color = world_color(in, front, true, false);
+    var out = reference_surface(color);
+    if reference_chance(in) >= color.a {
+#ifdef WATER_SCENE
+        // Water draws what shows through it itself, over the scene's own.
+        if water_behind.a > 0.0 {
+            out.base = vec4<f32>(water_kept, REFERENCE_THROUGH);
+            out.emission = vec4<f32>(floor(water_seen) - floor(in.clip.xy), 0.0, 0.0);
+            return out;
+        }
+#endif
+        discard;
+    }
+    return out;
+}
+#endif

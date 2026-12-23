@@ -812,15 +812,9 @@ impl Renderer {
         shadows.rows = rows;
     }
 
-    /// This frame's rays' shape (`soft` under a temporal stage), after the
-    /// frame's TLAS is built (`ray_scene.rs`), and what the groups bind.
-    pub(crate) fn bind_ray_shadows(&mut self, soft: bool) {
-        let (Some(shadows), Some(scene)) = (&mut self.ray_shadows, &self.ray_scene) else {
-            return;
-        };
-        shadows.bound = scene
-            .traced()
-            .map(|(_, generation)| (shadows.changes, generation));
+    /// The tangent of the angle the sun's disc reaches from its centre, as
+    /// its shadows are softened.
+    pub(crate) fn sun_spread(&self) -> f32 {
         let radius = self
             .tables
             .environment
@@ -829,11 +823,19 @@ impl Renderer {
             .map_or(SUN_RADIUS_DEGREES, |atmosphere| {
                 atmosphere.sun_radius_degrees
             });
-        let spread = if soft {
-            radius.max(SUN_RADIUS_DEGREES).to_radians().tan()
-        } else {
-            0.0
+        radius.max(SUN_RADIUS_DEGREES).to_radians().tan()
+    }
+
+    /// This frame's rays' shape (`soft` under a temporal stage), after the
+    /// frame's TLAS is built (`ray_scene.rs`), and what the groups bind.
+    pub(crate) fn bind_ray_shadows(&mut self, soft: bool) {
+        let spread = if soft { self.sun_spread() } else { 0.0 };
+        let (Some(shadows), Some(scene)) = (&mut self.ray_shadows, &self.ray_scene) else {
+            return;
         };
+        shadows.bound = scene
+            .traced()
+            .map(|(_, generation)| (shadows.changes, generation));
         shadows.frames = (shadows.frames + 1) % (1 << 20);
         // Without a temporal stage to gather it, noise that changes each
         // frame would flicker.

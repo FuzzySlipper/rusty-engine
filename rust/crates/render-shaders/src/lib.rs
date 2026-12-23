@@ -2,7 +2,7 @@
 //! naga_oil, the features a material compiles into its variant, and product
 //! shaders that take over its last stage.
 //!
-//! `types`, `srgb`, `view`, `motion`, `material`, `surface`, `lighting`, `decals`, `tonemap`, `finish`,
+//! `types`, `srgb`, `random`, `view`, `motion`, `material`, `surface`, `lighting`, `decals`, `tonemap`, `finish`,
 //! `shade`, `volume` and `volume_material` are importable modules (`#import rusty::lighting::standard_radiance`);
 //! `world`, `volume_world`, `sky`, `shadow`, `volume_shadow`, `effects`, `ghost`, `compose`,
 //! `ambient_occlusion`, `finish_pass`, `post`, `sky_light`, `light_clusters`,
@@ -198,12 +198,17 @@ impl Features {
     /// vertex stages read each vertex's attributes, layer weights, product
     /// data and bed depth from there. Always with MORPH and PLANE_UVS.
     pub const TERRAIN_PAGE: Self = Self::bit(1 << 35);
+    /// The fragment's surface and nothing else, unlit, into the offline
+    /// reference's float targets, a blended one's by the chance of its alpha
+    /// (`world.wgsl` `ReferenceOut`, render-wgpu `ray_reference.rs`): a
+    /// target's feature, as RAY_SHADOWS.
+    pub const REFERENCE: Self = Self::bit(1 << 36);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
-    /// RAY_SHADOWS, RAY_TRACE and RAY_GI.
+    /// RAY_SHADOWS, RAY_TRACE, RAY_GI and REFERENCE.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 36] = [
+    const DEFS: [(Self, &'static str); 37] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -240,6 +245,7 @@ impl Features {
         (Self::FOLIAGE, "FOLIAGE"),
         (Self::IMPOSTOR_DEPTH, "IMPOSTOR_DEPTH"),
         (Self::TERRAIN_PAGE, "TERRAIN_PAGE"),
+        (Self::REFERENCE, "REFERENCE"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -464,6 +470,10 @@ impl Features {
         if self.contains(Self::WATER) || self.contains(Self::SCREEN_REFLECTION) {
             defs.insert("SCENE_COLOR".to_string(), ShaderDefValue::Bool(true));
         }
+        // The surface the shade stage was handed outlives it.
+        if self.contains(Self::GUIDES) || self.contains(Self::REFERENCE) {
+            defs.insert("SURFACE_KEPT".to_string(), ShaderDefValue::Bool(true));
+        }
         // The shadow pass has a fragment stage only to discard.
         if self.caster_fragment() {
             defs.insert("CASTER_FRAGMENT".to_string(), ShaderDefValue::Bool(true));
@@ -484,9 +494,10 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 28] = [
+const MODULES: [(&str, &str); 30] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
+    ("shaders/random.wgsl", include_str!("shaders/random.wgsl")),
     (
         "shaders/depth_texels.wgsl",
         include_str!("shaders/depth_texels.wgsl"),
@@ -510,6 +521,7 @@ const MODULES: [(&str, &str); 28] = [
     ("shaders/wind.wgsl", include_str!("shaders/wind.wgsl")),
     ("shaders/surface.wgsl", include_str!("shaders/surface.wgsl")),
     ("shaders/ray.wgsl", include_str!("shaders/ray.wgsl")),
+    ("shaders/ray_hit.wgsl", include_str!("shaders/ray_hit.wgsl")),
     (
         "shaders/scene_reflection.wgsl",
         include_str!("shaders/scene_reflection.wgsl"),
@@ -558,9 +570,10 @@ const PRODUCT_DISPLACES_NORMAL: u32 = 1 << 29;
 const PRODUCT_FLAGS: u32 = PRODUCT_CASTS | PRODUCT_DISPLACES | PRODUCT_DISPLACES_NORMAL;
 
 /// Shader defs a product keyword may not take.
-const RESERVED_DEFS: [&str; 7] = [
+const RESERVED_DEFS: [&str; 8] = [
     "DIFFUSE_WRAP",
     "SCENE_COLOR",
+    "SURFACE_KEPT",
     "PRODUCT_SHADER",
     "PRODUCT_CASTS",
     "PRODUCT_DISPLACES",
@@ -639,6 +652,9 @@ pub enum Entry {
     RayGi,
     /// Its light added to the opaque world (`ray_gi_composite.wgsl`).
     RayGiComposite,
+    /// The offline reference's paths and light tables
+    /// (`ray_reference.wgsl`, compute; needs ray queries).
+    RayReference,
     /// Gaussian splats: projected, radix-sorted, drawn into a run's layer
     /// and composited (`splats.wgsl`; compute and raster).
     Splats,
@@ -825,6 +841,10 @@ impl Entry {
             Self::RayGiComposite => (
                 "shaders/ray_gi_composite.wgsl",
                 include_str!("shaders/ray_gi_composite.wgsl"),
+            ),
+            Self::RayReference => (
+                "shaders/ray_reference.wgsl",
+                include_str!("shaders/ray_reference.wgsl"),
             ),
         }
     }
@@ -1340,6 +1360,7 @@ mod tests {
             Entry::RayMask,
             Entry::RayGi,
             Entry::RayGiComposite,
+            Entry::RayReference,
             Entry::Splats,
             Entry::SplatCards,
             Entry::SplatLight,

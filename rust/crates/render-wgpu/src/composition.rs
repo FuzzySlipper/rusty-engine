@@ -1124,6 +1124,11 @@ impl Renderer {
         first_primary_camera(composition, &state.plan, &poses, size)
     }
 
+    /// The pose that replaces the primary views' cameras, while one does.
+    pub(crate) fn observer_pose(&self) -> Option<CameraPose> {
+        self.composition.observer
+    }
+
     /// The camera of the composition's first primary view as the last
     /// composition frame drew it (never the observer), or as its descriptor
     /// places it before any frame has: what a reading beside the scene

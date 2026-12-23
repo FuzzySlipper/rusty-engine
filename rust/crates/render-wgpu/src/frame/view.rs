@@ -234,6 +234,9 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("render-wgpu view"),
             });
+        if plan.hdr_format.reference {
+            return self.encode_reference(view, &plan, encoder);
+        }
 
         // What the view's pass reads: the visible parts and copies, the
         // shadows, the occlusion, the background and the light clusters.
@@ -322,6 +325,76 @@ impl Renderer {
         }
     }
 
+    /// A sample of the offline reference (`ray_reference.rs`): the view's
+    /// surfaces into its targets, the opaque ones and then the nearest
+    /// blended ones chosen, and a path from each.
+    fn encode_reference(
+        &mut self,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        mut encoder: wgpu::CommandEncoder,
+    ) -> ViewStats {
+        self.encode_culling(&mut encoder, view, plan);
+        self.encode_selection(&mut encoder, view, plan);
+        // Rain wets what the sky's layers leave open.
+        let shadows = self.encode_shadows(&mut encoder, false);
+        let mut reference = self.ray_reference.take().expect("the plan's");
+        {
+            let mut pass = reference.begin_surfaces(&mut encoder, false);
+            self.draw_opaque(&mut pass, view, plan);
+        }
+        if plan.water {
+            self.water
+                .capture(&self.gpu, &mut encoder, &view.target, None);
+        }
+        {
+            let mut pass = reference.begin_surfaces(&mut encoder, true);
+            let occlusion_off = self.ambient_occlusion.apply_bind_group(None);
+            self.bind_parts(&mut pass, plan, occlusion_off);
+            let pipelines = &self.pipelines[plan.pipelines];
+            self.draw_batches_bound(
+                &mut pass,
+                &self.view_cache(view.layer).list.batches[plan.blend_start..],
+                |pass, features| pipelines.get(pass, features),
+                |pass, features| {
+                    if plan.water {
+                        let group = if features.contains(Features::WATER) {
+                            self.water.bind_group()
+                        } else {
+                            occlusion_off
+                        };
+                        pass.set_bind_group(2, group, &[]);
+                    }
+                },
+                &mut Bound::default(),
+            );
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        self.trace_reference(&mut reference, view);
+        self.ray_reference = Some(reference);
+        if plan.water {
+            self.water.submitted();
+        }
+        if shadows.layers > 0 {
+            if let Some(timer) = &mut self.shadow_timer {
+                timer.submitted();
+            }
+        }
+        if plan.selected {
+            self.scatter_select.submitted();
+        }
+        if plan.culled {
+            self.culling.drew(0);
+            self.culling.submitted();
+        }
+        ViewStats {
+            instances_uploaded: plan.instances_uploaded,
+            shadow_layers: shadows.layers,
+            pipelines_created: plan.pipelines_created + shadows.pipelines_created,
+            ..ViewStats::default()
+        }
+    }
+
     /// What a world view needs before its own passes: the frame's shadowing
     /// lights chosen, its backdrop and, under Ray Reconstruction, its
     /// background drawn in submissions of their own, the cascades fitted and
@@ -339,6 +412,13 @@ impl Renderer {
             if self.choose_shadows(None) {
                 self.cull_casters(&HashSet::new(), false);
             }
+        }
+        if self.ray_reference.is_some() {
+            // The offline reference draws surfaces alone (`encode_reference`).
+            self.fit_cascades(&view.camera, None);
+            self.build_ray_tlas(view.camera.eye);
+            self.bind_ray_shadows(false);
+            return false;
         }
         // Under Ray Reconstruction the background draws at output size, by
         // the unjittered camera: RR takes only what the world drew.
@@ -392,28 +472,43 @@ impl Renderer {
         let samples = view.target.samples;
         let size = (view.target.width, view.target.height);
 
-        let rays = self.plan_rays(view);
+        let reference = world && self.ray_reference.is_some();
+        let rays = if reference {
+            ViewRays::default()
+        } else {
+            self.plan_rays(view)
+        };
         let instances_uploaded = self.update_view_list(&view_proj, eye, view.layer);
         // The world, sprites and particles draw into the view's HDR target,
         // with the view's depth and its samples; the background and the
         // finished world into the view's own image, single-sample.
-        let hdr_format = ColorTarget {
-            format: HDR_FORMAT,
-            samples,
-            motion: view.motion.is_some(),
-            guides: view
-                .motion
-                .as_ref()
-                .is_some_and(|motion| motion.guides.is_some()),
-            ray_shadows: rays.shadows.is_some(),
-            ray_gi: rays.gi,
-            // Reflecting materials march the view's copy of the opaque
-            // scene (`water.rs`) where the device binds it.
-            screen_reflections: self.screen_reflection_march().is_some()
-                && self.layouts.reflect.is_some(),
+        let hdr_format = if reference {
+            ColorTarget::reference()
+        } else {
+            ColorTarget {
+                format: HDR_FORMAT,
+                samples,
+                motion: view.motion.is_some(),
+                guides: view
+                    .motion
+                    .as_ref()
+                    .is_some_and(|motion| motion.guides.is_some()),
+                ray_shadows: rays.shadows.is_some(),
+                ray_gi: rays.gi,
+                // Reflecting materials march the view's copy of the opaque
+                // scene (`water.rs`) where the device binds it.
+                screen_reflections: self.screen_reflection_march().is_some()
+                    && self.layouts.reflect.is_some(),
+                reference: false,
+            }
         };
         let output = self.view_output(view);
-        let effects = self.prepare_effects(view, hdr_format, output.rig_format);
+        // The reference draws parts alone: `ReferenceGaps` names the rest.
+        let effects = if reference {
+            EffectsPass::default()
+        } else {
+            self.prepare_effects(view, hdr_format, output.rig_format)
+        };
         // Ray Reconstruction would take lines for its picture: they draw
         // after it.
         let overlay_lines = view
@@ -451,13 +546,17 @@ impl Renderer {
             view.layer,
         );
 
-        let occlusion = if world {
+        let occlusion = if world && !reference {
             self.plan_occlusion(view)
         } else {
             None
         };
         let culled = self.view_cache(view.layer).candidates.is_some();
-        let (occluding, occluder_pipelines) = self.plan_occluders(view, culled, selected);
+        let (occluding, occluder_pipelines) = if reference {
+            (Occluding::Nothing, 0)
+        } else {
+            self.plan_occluders(view, culled, selected)
+        };
         pipelines_created += occluder_pipelines;
         let draws_prepass = occlusion.is_some() || rays.mask;
         if draws_prepass || matches!(occluding, Occluding::Copies(_)) {
@@ -468,7 +567,7 @@ impl Renderer {
         } else {
             Vec::new()
         };
-        if world {
+        if world && !reference {
             // Ghost plates snap per view; a view is known by its viewport.
             let area = view.viewport;
             let key = (u64::from(area.x) << 48)
@@ -480,7 +579,7 @@ impl Renderer {
 
         // Splat instances take their places among the blended draws; their
         // runs draw into layers between the opaque and blended passes.
-        let splats = if self.splats.draws() {
+        let splats = if self.splats.draws() && !reference {
             self.splat_instances(view.layer, &view_proj, eye, true)
         } else {
             Vec::new()
@@ -504,7 +603,11 @@ impl Renderer {
         let blended = self.blended_order(blended_batches, &effects, eye, &splats);
         let reflecting = self.reflecting_batches(view.layer, hdr_format, blend_start);
         self.splats.refused_instances(blended.refused);
-        let ocean = match self.ocean.as_mut().filter(|ocean| world && ocean.active()) {
+        let ocean = match self
+            .ocean
+            .as_mut()
+            .filter(|ocean| world && !reference && ocean.active())
+        {
             Some(ocean) => {
                 ocean.prepare_target(&self.gpu, &mut self.layouts.shaders, hdr_format);
                 true
@@ -833,6 +936,14 @@ impl Renderer {
         if plan.wet {
             // No distance fog in the water.
             bytes[4 * (frame_float::MODES + 1)..][..4].fill(0);
+        }
+        if let Some(reference) = self
+            .ray_reference
+            .as_ref()
+            .filter(|_| plan.hdr_format.reference)
+        {
+            let at = 4 * (frame_float::COUNTS + 3);
+            bytes[at..at + 4].copy_from_slice(&reference.sample_word().to_ne_bytes());
         }
         // The cluster fields follow once the view's clusters are encoded.
         self.gpu.queue.write_buffer(&self.frame_buffer, 0, &bytes);
@@ -1359,7 +1470,7 @@ impl Renderer {
         if plan.selected {
             drawn.encoded += self.draw_selected(pass, false, view.layer, pipeline);
         }
-        if plan.world {
+        if plan.world && !plan.hdr_format.reference {
             drawn.encoded.draws += self.draw_ghost_plates(pass, plan.hdr_format);
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
         }
