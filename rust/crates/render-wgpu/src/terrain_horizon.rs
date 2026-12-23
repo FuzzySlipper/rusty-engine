@@ -274,6 +274,8 @@ pub(crate) struct TerrainHorizon {
     timer: Option<PassTimer>,
     cycle: Option<Cycle>,
     drawn: Option<Key>,
+    /// The next drawing brings every map up to date, not one.
+    at_once: bool,
     maps_drawn: u64,
     /// The ground, and the parts' revision it was gathered at.
     ground: Option<(u64, Arc<Ground>)>,
@@ -316,8 +318,23 @@ impl TerrainHorizon {
         }
     }
 
+    /// Whether a drawing is under way that further frames end.
+    pub fn unfinished(&self) -> bool {
+        self.cycle.is_some()
+    }
+
+    /// Have the next frame bring every map up to date.
+    pub fn finish(&mut self) {
+        self.at_once = true;
+        if self.cycle.take().is_some() {
+            // Some maps are of the drawing given up.
+            self.drawn = None;
+        }
+    }
+
     /// Bring the maps, `first` on in `shadows`' layers, toward `ground`, `sun`
-    /// and `eye`: one of them, or all where those standing are no use.
+    /// and `eye`: one of them, or all where those standing are no use or a
+    /// still is drawn.
     /// Returns how many are looked up.
     #[allow(clippy::too_many_arguments, reason = "one drawing's inputs")]
     pub fn draw(
@@ -335,6 +352,7 @@ impl TerrainHorizon {
             timer.collect(gpu);
         }
         self.extent = ground.extent(eye);
+        let at_once = std::mem::take(&mut self.at_once);
         if ground.pages.is_empty() {
             self.cycle = None;
             self.drawn = None;
@@ -365,7 +383,7 @@ impl TerrainHorizon {
         if self.cycle.is_none() {
             self.begin(gpu, module, wanted);
         }
-        self.advance(gpu, pages, shadows, first, useless);
+        self.advance(gpu, pages, shadows, first, useless || at_once);
         self.drawn.as_ref().map_or(0, |drawn| drawn.count)
     }
 

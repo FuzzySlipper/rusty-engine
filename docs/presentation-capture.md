@@ -86,11 +86,11 @@ Three captures are available, and they show different things:
   - **Held or unwatched.** While time is held, or no viewer has drawn the
     last changes, a capture stands alone. It first finishes what the renderer
     spreads over frames: the sky's light, the indirect light volume, the cards
-    of scatter copies and the ray scene. It takes nothing from the clouds' and
-    fog's histories, which may show the scene as it was last watched. With no
-    viewer it also moves on what an output's frame would: auto exposure, fog
-    regions and the sea's foam. So the first capture after a change is right,
-    and costs that work when there is some.
+    of scatter copies, the ground's long shadows and the ray scene. It takes
+    nothing from the clouds' and fog's histories, which may show the scene as
+    it was last watched. With no viewer it also moves on what an output's frame
+    would: auto exposure, fog regions and the sea's foam. So the first capture
+    after a change is right, and costs that work when there is some.
   - **What it does not wait for.** Deferred textures and meshes show once the
     workers have made them. A sun or sky that has only drifted a little
     rebakes the light volume when it would for a viewer

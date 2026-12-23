@@ -1,8 +1,9 @@
 //! A still: a tool's capture that stands alone, because time is held or
 //! nobody watches the output. No frames before it brought the renderer up to
 //! the scene, and none follow, so it is settled first ([`Renderer::settle`]):
-//! the sky's light, the indirect light volume, the cards of scatter copies
-//! and the ray scene, which frames build a share at a time, are finished.
+//! the sky's light, the indirect light volume, the cards of scatter copies,
+//! the ground's long shadows and the ray scene, which frames build a share at
+//! a time, are finished.
 //! The volumetric clouds and fog filter over frames, and the ones they hold
 //! may be of the scene as somebody last watched it, so a still draws without.
 //!
@@ -44,6 +45,7 @@ impl Renderer {
         let building = self.sky_light.unfinished()
             || self.probes.readout().pending
             || self.impostors.readout().pending > 0
+            || self.terrain_horizon.unfinished()
             || tracing;
         if building {
             // One more shows what the last share finished.
@@ -68,6 +70,7 @@ impl Renderer {
     /// the rows uploaded.
     pub(crate) fn settle(&mut self, time_seconds: f64, size: (u32, u32)) -> u32 {
         self.advance_impostors(true);
+        self.terrain_horizon.finish();
         let mut light = self.sky_light.front();
         let mut uploaded = self.prepare();
         let Some(mut primary) = self.primary_overlay_camera(time_seconds, size) else {

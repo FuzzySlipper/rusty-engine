@@ -6,6 +6,7 @@
 //! output shows.
 
 mod support;
+mod terrain;
 
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,7 @@ use render_wgpu::{
     SceneState,
 };
 use support::*;
+use terrain::Terrain;
 
 const BLUE: [f32; 4] = [0.2, 0.4, 0.8, 1.0];
 const RED: [f32; 4] = [0.5, 0.1, 0.05, 1.0];
@@ -329,16 +331,17 @@ fn a_capture_beside_a_watched_output_settles_only_a_held_scene() {
 }
 
 /// The output that draws only what changed, as the stream does, of a held
-/// scene: its last frame after a change is the one it settles to, and then it
+/// scene: its last frame after `change` is the one it settles to, and then it
 /// draws no more.
 fn a_watched_output_settles_to_a_held_change(
     settings: RendererSettingsDescriptor,
     added: &[RenderDiff],
+    change: RenderDiff,
 ) {
     let mut stage = Stage::new(settings, added.to_vec());
     stage.held = true;
     stage.settled();
-    stage.change(vec![sky(RED)]);
+    stage.change(vec![change]);
     let started = Instant::now();
     let (mut frames, mut last) = (0, Vec::new());
     while (stage.driver)
@@ -365,17 +368,67 @@ fn a_watched_output_settles_to_what_a_held_change_leaves() {
         }),
     });
     let plain = RendererSettingsDescriptor::DEFAULT;
-    a_watched_output_settles_to_a_held_change(plain, &[]);
-    a_watched_output_settles_to_a_held_change(plain, &[sky_light()]);
-    a_watched_output_settles_to_a_held_change(plain, &[sky_light(), volume]);
+    a_watched_output_settles_to_a_held_change(plain, &[], sky(RED));
+    a_watched_output_settles_to_a_held_change(plain, &[sky_light()], sky(RED));
+    a_watched_output_settles_to_a_held_change(plain, &[sky_light(), volume], sky(RED));
     let marched = RendererSettingsDescriptor {
         volumetric_clouds: VolumetricCloudsQuality::High,
         ..plain
     };
-    a_watched_output_settles_to_a_held_change(marched, &[sky_light()]);
+    a_watched_output_settles_to_a_held_change(marched, &[sky_light()], sky(RED));
     let temporal = RendererSettingsDescriptor {
         antialiasing: Antialiasing::Temporal,
         ..plain
     };
-    a_watched_output_settles_to_a_held_change(temporal, &[sky_light()]);
+    a_watched_output_settles_to_a_held_change(temporal, &[sky_light()], sky(RED));
+}
+
+/// Hills in place of the scene's ground and wall, and a sun behind a ridge
+/// across the way ahead whose shadow ends behind the camera.
+fn hills() -> Vec<RenderDiff> {
+    let ridge = |_: f64, z: f64| (65.0 * (-((z + 600.0) / 60.0).powi(2)).exp()) as f32;
+    let mut terrain = Terrain::rings(ridge, 32, &[(2.0, 200.0), (8.0, 1500.0)]);
+    let mut ops = vec![
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(1),
+        },
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(2),
+        },
+        RenderDiff::DefineMaterial {
+            material: material("material/ground", [0.8, 0.8, 0.8, 1.0], None),
+        },
+        low_sun(0.1),
+    ];
+    ops.extend(terrain.settle([0.0, 0.0]));
+    ops
+}
+
+/// The sun ahead, whose rays rise `rise` over a unit's way.
+fn low_sun(rise: f32) -> RenderDiff {
+    RenderDiff::UpdateLight {
+        handle: SUN,
+        light: LightDescriptor::Directional {
+            color: [1.0; 3],
+            intensity: 20.0,
+            enabled: true,
+            direction: [0.0, -rise, 1.0],
+            range: None,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+        },
+    }
+}
+
+/// A sun that turns a little has the ground's long shadows drawn again a map
+/// a frame. Here the shadow's end comes out ahead of the camera.
+#[test]
+fn long_shadows_settle_to_a_sun_that_turned() {
+    let settings = RendererSettingsDescriptor {
+        shadows: true,
+        heightfield_shadows: true,
+        ..RendererSettingsDescriptor::DEFAULT
+    };
+    captures_alone_show_what_frames_settle_to(settings, &hills(), &[low_sun(0.115)]);
+    a_watched_output_settles_to_a_held_change(settings, &hills(), low_sun(0.115));
 }
