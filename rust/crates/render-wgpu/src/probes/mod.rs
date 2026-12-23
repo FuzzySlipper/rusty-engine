@@ -1222,16 +1222,26 @@ impl ProbeVolume {
         }
     }
 
+    /// Stop the running batch, if there is one: the bricks it still had to
+    /// bake are dirty again, for the next.
+    pub fn recall(&mut self) {
+        if self.job.take().is_none() {
+            return;
+        }
+        if let Some(away) = &mut self.away {
+            away.forget();
+        }
+        for state in self.volume.iter_mut().flat_map(|volume| &mut volume.states) {
+            state.probes_dirty |= std::mem::take(&mut state.in_flight);
+        }
+    }
+
     /// Run `batch` inline, on this thread's workers, and upload it: for
     /// tools and tests that want the volume before the next frame.
     pub fn bake_now(&mut self, gpu: &Gpu, batch: Batch) {
         self.schedule.dirty = None;
         self.baked_generation = batch.generation;
-        self.job = None;
         self.batch_bricks = 0;
-        if let Some(away) = &mut self.away {
-            away.forget();
-        }
         let mut results = Vec::new();
         run_batch(batch, &self.trees, &mut |result| {
             results.push(result);

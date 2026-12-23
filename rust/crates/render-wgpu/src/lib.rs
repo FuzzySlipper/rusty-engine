@@ -1781,11 +1781,12 @@ impl Renderer {
         }
     }
 
-    /// Bake the volume's dirty bricks now, on this thread's workers, and
-    /// upload them: for tools and tests that want the volume before the
+    /// Bake the volume's dirty bricks now, those of a bake that a frame
+    /// started among them, on this thread's workers, and upload them: for tools and tests that want the volume before the
     /// next frame. `None` without a request.
     pub fn bake_indirect_light_now(&mut self) -> Option<IndirectLightReadout> {
         self.tables.environment.indirect_light?;
+        self.probes.recall();
         // The batch reads the nodes' world state and the sky's light, which a
         // frame would have settled first.
         self.propagate_transforms();

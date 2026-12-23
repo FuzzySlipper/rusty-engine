@@ -781,6 +781,49 @@ fn moving_the_volume_bakes_only_what_it_newly_covers_and_keeps_drawing() {
     }
 }
 
+/// A frame starts a bake once the scene has been still for a quarter of a
+/// second, which any frame may come after on a busy machine. One asked for
+/// then takes that one's bricks over.
+#[test]
+fn a_bake_asked_for_while_a_frames_own_runs_bakes_its_bricks_too() {
+    let still = std::time::Duration::from_millis(250);
+    let mut harness = own_lights();
+    let descriptor = ground_with_bricks(&mut harness);
+    bake(&mut harness);
+    harness.render(&over_the_ground());
+    let east = |harness: &mut Harness, x: f32| {
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetIndirectLight {
+                indirect_light: Some(IndirectLightDescriptor {
+                    center: [x, 2.0, 0.0],
+                    ..descriptor
+                }),
+            },
+        )]);
+        std::thread::sleep(still);
+        harness.render(&over_the_ground());
+    };
+    east(&mut harness, 16.0);
+    let moved = bake(&mut harness);
+    assert_eq!(moved.last_batch_bricks, 16, "{moved:?}");
+    assert!(!moved.pending, "{moved:?}");
+
+    // Bricks marked since the frame's bake began are baked with its own.
+    east(&mut harness, 32.0);
+    harness.apply(vec![
+        static_mesh(
+            "mesh/crate",
+            box_mesh([19.0, 0.0, 19.0], [21.0, 2.0, 21.0], |_| 0),
+            "material/ground",
+        ),
+        instance(31, None, "mesh/crate", transform([0.0; 3], 0.0, [1.0; 3])),
+    ]);
+    harness.render(&over_the_ground());
+    let both = bake(&mut harness);
+    assert_eq!(both.bricks_pending, 0, "{both:?}");
+    assert!(!both.pending, "{both:?}");
+}
+
 #[test]
 fn a_part_moving_between_bricks_rebakes_where_it_left_and_where_it_went() {
     let mut harness = own_lights();
