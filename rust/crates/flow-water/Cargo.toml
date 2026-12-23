@@ -1,0 +1,14 @@
+[package]
+name = "flow-water"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+# An experiment: nothing the Engine ships depends on it, so its scenes may take
+# the voxel bodies' palette and grid.
+[dependencies]
+svc-water.workspace = true
+voxel-bodies-fixture.workspace = true
+voxel-pockets.workspace = true
