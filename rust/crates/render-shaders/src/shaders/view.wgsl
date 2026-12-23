@@ -170,9 +170,14 @@ fn billboard(row: Part, corner: vec3<f32>, facing: vec2<f32>) -> BillboardVertex
 // remainder spread over pixels by an ordered dither, so two levels fading
 // opposite ways cover each sample once between them.
 fn fade_mask(fade: f32, pixel: vec2<f32>) -> u32 {
+    return fade_samples(fade, turned_dither(pixel));
+}
+
+// The same, with the remainder spread by `rotation` (0 up to 1), which both
+// levels must take alike.
+fn fade_samples(fade: f32, rotation: f32) -> u32 {
     let samples = max(frame.counts.z, 1u);
     let all = (1u << samples) - 1u;
-    let rotation = turned_dither(pixel);
     let count = f32(samples);
     if fade >= 0.0 {
         let covered = min(u32(floor(fade * count + rotation)), samples);

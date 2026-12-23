@@ -515,6 +515,63 @@ fn a_crossfade_settles_to_one_colour_under_a_temporal_stage() {
     assert!(mean < 12.0, "neighbours lie {mean:.1} apart");
 }
 
+#[test]
+fn a_crossfade_takes_its_share_of_the_references_samples_by_chance() {
+    let (_turn, gpu) = ray_gpu();
+    let mut harness = Harness::on(
+        gpu,
+        RendererOptions {
+            default_world_lights: false,
+            ..RendererOptions::default()
+        },
+    );
+    if harness.renderer.ray_reference_refusal().is_some() {
+        return;
+    }
+    let mut light = |start, band, seed| {
+        levels(&mut harness, start, band);
+        (harness.renderer).set_view_composition(&composition_of(eye()), 0.0);
+        let request = render_wgpu::ReferenceRequest {
+            width: WIDTH,
+            height: HEIGHT,
+            samples: 32,
+            batches: 8,
+            surfaces: 1,
+            seed,
+            ..Default::default()
+        };
+        (harness.renderer)
+            .render_reference(request, 0.0, |_| {})
+            .expect("the reference renders")
+    };
+    let total = render_wgpu::ReferencePart::Total;
+    let [near, far] = [10.0, 2.0].map(|start| light(start, 0.0, 1).light(total));
+    let [one, other] = [1, 2].map(|seed| light(5.0, 2.0, seed));
+    let (mixed, again) = (one.light(total), other.light(total));
+    // The middle post stands this far, in a band from 3 m to 5 m.
+    let share = (f64::sqrt(17.0) - 3.0) / 2.0;
+    let (mut pixels, mut shares, mut apart, mut reported) = (0, 0.0, 0.0, 0.0);
+    for at in 0..near.len() {
+        let column = at % WIDTH as usize;
+        let between = f64::from(near[at][1] - far[at][1]);
+        if column.abs_diff(WIDTH as usize / 2) > WIDTH as usize / 16 || between < 0.1 {
+            continue;
+        }
+        pixels += 1;
+        shares += f64::from(near[at][1] - mixed[at][1]) / between;
+        apart += f64::from(mixed[at][1] - again[at][1]).powi(2);
+        reported +=
+            f64::from(one.total_error[at][1]).powi(2) + f64::from(other.total_error[at][1]).powi(2);
+    }
+    assert!(pixels > 100, "{pixels} pixels");
+    let (taken, ratio) = (shares / f64::from(pixels), f64::sqrt(apart / reported));
+    println!(
+        "{pixels} pixels: {taken:.3} of {share:.3}; seeds {ratio:.2} of what they report apart"
+    );
+    assert!((taken - share).abs() < 0.02, "{taken} of {share}");
+    assert!((0.8..1.25).contains(&ratio), "{ratio}");
+}
+
 /// The posts ranked 0.1, 0.4 and 0.8, thinned to a share of a half past a
 /// metre, growing at most `max_scale`; their bright pixels and the counts.
 fn thinned(harness: &mut Harness, max_scale: f32) -> (usize, render_wgpu::ScatterSelectionReadout) {

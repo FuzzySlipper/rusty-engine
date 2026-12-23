@@ -15,7 +15,7 @@
 // (`OpaqueOut`).
 
 #import rusty::types::{texture_space_position, Vertex}
-#import rusty::view::{frame, parts, instances, whole_copy, copy_row, selected_copy, billboard, wind_lean, fade_mask, mask_coverage, foliage_coverage, foliage_share, fade_toward_origin, fade_keep, coverage_samples, morph_share_at, morph_normal, projected}
+#import rusty::view::{frame, parts, instances, whole_copy, copy_row, selected_copy, billboard, wind_lean, fade_mask, fade_samples, mask_coverage, foliage_coverage, foliage_share, fade_toward_origin, fade_keep, coverage_samples, morph_share_at, morph_normal, projected}
 #ifdef IMPOSTOR
 #import rusty::eye::projection_eye
 #import rusty::card::{card_vertex, card_surface}
@@ -1482,10 +1482,17 @@ fn reference_chance(in: VsOut) -> f32 {
     return random_unit(counters).x;
 }
 
+// A pixel's chance in each sample that both levels of a crossfade share, so
+// one of them covers it. No part has this number.
+fn reference_fade_chance(pixel: vec2<f32>) -> f32 {
+    let counters = vec4<u32>(u32(pixel.x) | (u32(pixel.y) << 16u), 0xffffffffu, 0u, frame.counts.w);
+    return random_unit(counters).x;
+}
+
 @fragment
 fn fs_reference(in: VsOut, @builtin(front_facing) front: bool) -> ReferenceOut {
 #ifdef SCATTER_SELECTED
-    let selected = fade_mask(in.fade, in.clip.xy);
+    let selected = fade_samples(in.fade, reference_fade_chance(in.clip.xy));
 #else
     let selected = 0xffffffffu;
 #endif

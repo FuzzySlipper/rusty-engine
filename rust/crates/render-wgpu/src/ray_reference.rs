@@ -386,7 +386,7 @@ impl RayReference {
         })
     }
 
-    /// What `fs_reference_blended` draws its chances from.
+    /// What the surfaces' fragments draw their chances from.
     pub fn sample_word(&self) -> u32 {
         self.sample
             .wrapping_add(self.request.seed.wrapping_mul(0x9e37_79b9))
