@@ -179,11 +179,14 @@ Ray-traced shadows, occlusion and global illumination meet a body either way.
 The [probe volume](lighting.md#indirect-light-the-probe-volume)'s bake traces
 triangles, so it sees a body drawn as meshes and not one drawn as a volume.
 
-Choose `Meshes` for what stands still or fills the view: walls, cover, a room
-being shot apart, a heap that has come to rest. It costs the CPU by the mesh in
-every frame that shadow casters move, so hundreds of pieces in the air at once
-are where `Volume` is cheaper, unless they are close: a volume costs the GPU by
-the pixels its bodies cover, in the view and in each shadow map.
+Choose `Meshes` for what stands still or fills the view: walls, cover, a heap that
+has come to rest. It costs the GPU least there, but the CPU by the mesh in every
+frame that shadow casters move. Choose `Volume` where pieces are many or hits come
+fast: from a hundred or two pieces in the air at once it is cheaper, near or far,
+and an edit costs it a fraction of the CPU time and almost no upload. It costs the
+GPU by the pixels its bodies cover, once in the view and again in every shadow map
+redrawn for them, so a body that is edited all the time wants few shadowed lights
+around it.
 
 `CornerOcclusion` darkens the corners between the cells, either way. With the
 strength the scene has from `Voxel.ConfigureVertexOcclusion`, a section taken out
