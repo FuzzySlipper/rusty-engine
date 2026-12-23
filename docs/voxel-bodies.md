@@ -414,9 +414,10 @@ the break comes out.
 - **Back into the scene.** `Settle` leaves the piece as it lies: the scene's voxels
   take its surface there, and where it meets the scene's the two become one. A piece
   put back where it was heals the break. At a slant, detail smaller than a voxel is
-  lost, and a thin edge draws back by up to one. `Placed` lists the voxels it fills
-  now, about as many as it had cells. Only a piece that also has cells drawn as cubes
-  is turned to the grid.
+  lost, and a thin edge draws back by up to one. A material's `Roughness` goes by the
+  voxels' addresses, so elsewhere it is that of the new place. `Placed` lists the
+  voxels it fills now, about as many as it had cells. Only a piece that also has cells
+  drawn as cubes is turned to the grid.
 - **What it costs** beyond a body of cubes is its meshes. The time goes by the area
   of its surface: see the [fixture](../fixtures/csharp-rockfall/README.md).
 

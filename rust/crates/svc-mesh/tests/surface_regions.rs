@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use core_space::{ChunkCoord, ChunkDims, GridId, LocalVoxelCoord, LocalVoxelRegion, VoxelGridSpec};
+use core_space::{
+    ChunkCoord, ChunkDims, GridId, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, VoxelGridSpec,
+};
 use core_voxel::VoxelValue;
 use svc_mesh::{
     mesh_chunk_in_world_with_options, mesh_surface_region, MaterialSurface, MeshPayload,
@@ -106,9 +108,15 @@ fn a_grid_draws_what_a_scene_draws_of_its_voxels_whole_or_in_regions() {
             let scene = mesh_chunk_in_world_with_options(&world, coord, &options)
                 .unwrap()
                 .unwrap();
-            let whole = mesh_surface_region(&cells, region([0; 3], DIMS), CELL, &options)
-                .unwrap()
-                .unwrap();
+            let whole = mesh_surface_region(
+                &cells,
+                region([0; 3], DIMS),
+                CELL,
+                VoxelCoord::ORIGIN,
+                &options,
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(whole.positions, scene.positions);
             assert_eq!(whole.normals, scene.normals);
             assert_eq!(whole.indices, scene.indices);
@@ -123,7 +131,13 @@ fn a_grid_draws_what_a_scene_draws_of_its_voxels_whole_or_in_regions() {
                     for x in (0..DIMS[0]).step_by(8) {
                         let min = [x, y, z];
                         let max = std::array::from_fn(|axis| (min[axis] + 8).min(DIMS[axis]));
-                        let part = mesh_surface_region(&cells, region(min, max), CELL, &options);
+                        let part = mesh_surface_region(
+                            &cells,
+                            region(min, max),
+                            CELL,
+                            VoxelCoord::ORIGIN,
+                            &options,
+                        );
                         parts.extend(part.unwrap());
                     }
                 }
@@ -138,8 +152,20 @@ fn a_grid_draws_what_a_scene_draws_of_its_voxels_whole_or_in_regions() {
 fn a_region_with_nothing_to_show_has_no_mesh() {
     let cells = Arc::new(rock());
     let options = options(SurfaceMode::MarchingCubes, 0.0);
-    let air = mesh_surface_region(&cells, region([0; 3], [3, 3, 3]), CELL, &options);
+    let air = mesh_surface_region(
+        &cells,
+        region([0; 3], [3, 3, 3]),
+        CELL,
+        VoxelCoord::ORIGIN,
+        &options,
+    );
     assert!(air.unwrap().is_none());
-    let inside = mesh_surface_region(&cells, region([14, 12, 12], [16, 14, 14]), CELL, &options);
+    let inside = mesh_surface_region(
+        &cells,
+        region([14, 12, 12], [16, 14, 14]),
+        CELL,
+        VoxelCoord::ORIGIN,
+        &options,
+    );
     assert!(inside.unwrap().is_none());
 }

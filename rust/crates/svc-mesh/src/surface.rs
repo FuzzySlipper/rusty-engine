@@ -139,6 +139,9 @@ pub(super) struct Lattice {
     /// Global coordinate of sample zero. Positions, ownership and roughness
     /// all use global coordinates so independent regions agree.
     pub origin: [i64; 3],
+    /// What global coordinates count from, for a grid cut out of a scene: its
+    /// roughness goes by the scene's.
+    pub cut_from: [i64; 3],
     pub dims: [usize; 3],
     pub values: Vec<f64>,
     pub materials: Vec<u16>,
@@ -170,6 +173,7 @@ impl Lattice {
             dims,
             values: vec![-f64::from(svc_volume::DEFAULT_DENSITY_MAGNITUDE); count],
             materials: vec![0; count],
+            cut_from: [0; 3],
             explicit: false,
             see_through: Vec::new(),
             crossing_at: Vec::new(),
@@ -334,6 +338,7 @@ impl Lattice {
             dims,
             values,
             materials,
+            cut_from: [0; 3],
             explicit: true,
             see_through: Vec::new(),
             crossing_at: Vec::new(),
@@ -823,7 +828,9 @@ impl DualContouring<'_> {
             .saturating_add(u32::from(rank_deficient));
         self.out.fallbacks = self.out.fallbacks.saturating_add(u32::from(fallback));
         if roughness.is_finite() && roughness > 0.0 {
-            let jitter = cell_jitter(global_cell);
+            let jitter = cell_jitter(std::array::from_fn(|axis| {
+                lattice.cut_from[axis] + global_cell[axis]
+            }));
             for axis in 0..3 {
                 position[axis] = (position[axis] + f64::from(roughness) * jitter[axis])
                     .clamp(base[axis] + 0.5, base[axis] + 1.5);

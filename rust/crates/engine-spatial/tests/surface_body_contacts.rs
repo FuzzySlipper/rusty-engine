@@ -9,14 +9,10 @@ const BODY: DynamicsBodyId = DynamicsBodyId(1);
 
 /// Ground `deep` voxels thick with its top at y = 0, and a round rock high
 /// above it, `radius` voxels large.
-fn scene(mode: SurfaceMode, deep: i64, radius: f32) -> VoxelCollisionScene {
-    let mut scene = VoxelCollisionScene::from_material_voxels_with_mesh_options(
-        VOXEL,
-        32,
-        [],
-        SurfaceMeshOptions::with_mode(mode),
-    )
-    .unwrap();
+fn scene(options: SurfaceMeshOptions, deep: i64, radius: f32) -> VoxelCollisionScene {
+    let mut scene =
+        VoxelCollisionScene::from_material_voxels_with_mesh_options(VOXEL, 32, [], options)
+            .unwrap();
     let ground = (-40..40).flat_map(|x| {
         (-40..40).flat_map(move |z| {
             (-deep..0).map(move |y| VoxelEdit::SetState {
@@ -59,9 +55,10 @@ fn lowest(body: &VoxelBody, options: &SurfaceMeshOptions, pose: VoxelBodyPose) -
         LocalVoxelCoord::new(0, 0, 0),
         LocalVoxelCoord::new(x, y, z),
     );
-    let mesh = svc_mesh::mesh_surface_region(body.cells(), whole, VOXEL, options)
-        .unwrap()
-        .unwrap();
+    let mesh =
+        svc_mesh::mesh_surface_region(body.cells(), whole, VOXEL, body.texture_origin(), options)
+            .unwrap()
+            .unwrap();
     let heights = mesh
         .positions
         .chunks(3)
@@ -79,7 +76,7 @@ fn rest(solver: &mut DynamicsSolver, seconds: u32) {
 fn a_smooth_piece_rests_where_it_is_drawn_and_so_does_what_a_hit_leaves() {
     for mode in [SurfaceMode::DualContouring, SurfaceMode::MarchingCubes] {
         for deep in [1, 6] {
-            let mut scene = scene(mode, deep, 6.0);
+            let mut scene = scene(SurfaceMeshOptions::with_mode(mode), deep, 6.0);
             let options = SurfaceMeshOptions::with_mode(mode);
             let turned = VoxelBodyPose {
                 translation: WorldPos::new(-0.7, 1.5, -0.7),
@@ -188,6 +185,41 @@ fn push(solver: &mut DynamicsSolver, velocity: [f64; 3]) {
     let middle = pose.to_world(about.center_of_mass);
     let impulse = velocity.map(|speed| speed * mass);
     (solver.apply_impulse_at_point(BODY, [middle.x, middle.y, middle.z], impulse)).unwrap();
+}
+
+#[test]
+fn a_rough_rock_is_hit_where_it_was_once_it_is_loose() {
+    let rough = MaterialSurface {
+        mode: SurfaceMode::DualContouring,
+        character: SurfaceCharacter {
+            roughness: 0.5,
+            ..SurfaceCharacter::default()
+        },
+    };
+    let options = SurfaceMeshOptions {
+        materials: SurfaceMaterials::new([(1, rough)]).unwrap(),
+        ..SurfaceMeshOptions::default()
+    };
+    let mut scene = scene(options.clone(), 3, 6.0);
+    // Straight down on to the top, at 81 places.
+    let rays = (0..81).map(|at| [at % 9, at / 9].map(|at| 0.11 * f64::from(at - 4)));
+    let rays = rays.map(|[x, z]| [x, 20.0, z]).collect::<Vec<_>>();
+    let down = [0.0, -1.0, 0.0];
+    let held = (rays.iter())
+        .map(|from| scene.raycast(*from, down, 20.0).unwrap().distance)
+        .collect::<Vec<_>>();
+
+    let body = take(&mut scene);
+    let mut solver = DynamicsSolver::new([0.0; 3]);
+    let input = DynamicsVoxelBodyInput::new(BODY, 2000.0);
+    solver.insert_voxel_body(input, &body).unwrap();
+    let surface = voxel_body_surface(&body, &options).unwrap();
+    solver.set_voxel_body_surface(BODY, surface).unwrap();
+    for (from, held) in std::iter::zip(rays, held) {
+        let hit = solver.cast_ray(from, down, 20.0, DynamicsRayFilter::default());
+        let loose = hit.unwrap().distance;
+        assert!((held - loose).abs() < 1e-4, "{held} m, then {loose}");
+    }
 }
 
 #[test]

@@ -26,13 +26,13 @@ fn ball(at: Address, radius: f32) -> bool {
     x * x + y * y + z * z < radius * radius
 }
 
-fn options() -> SurfaceMeshOptions {
+fn options(roughness: f32) -> SurfaceMeshOptions {
     let surface = MaterialSurface {
         mode: SurfaceMode::DualContouring,
         character: SurfaceCharacter {
             placement: VertexPlacement::Sharp,
             crease_angle_degrees: 40.0,
-            roughness: 0.0,
+            roughness,
         },
     };
     SurfaceMeshOptions {
@@ -41,7 +41,7 @@ fn options() -> SurfaceMeshOptions {
     }
 }
 
-fn rock() -> VoxelCollisionScene {
+fn rock(roughness: f32) -> VoxelCollisionScene {
     let (min, size) = ([MIDDLE - 20, MIDDLE - 20, MIDDLE - 18], [40, 40, 26]);
     let cells = |at: usize| {
         let [x, y] = [size[0] as usize, size[1] as usize];
@@ -50,9 +50,13 @@ fn rock() -> VoxelCollisionScene {
     };
     let count = size.iter().product::<u32>() as usize;
     let densities: Vec<_> = (0..count).map(|at| face(cells(at))).collect();
-    let mut scene =
-        VoxelCollisionScene::from_material_voxels_with_mesh_options(VOXEL, 64, [], options())
-            .unwrap();
+    let mut scene = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+        VOXEL,
+        64,
+        [],
+        options(roughness),
+    )
+    .unwrap();
     let region = VoxelDensityEdit::Region {
         min,
         size,
@@ -64,8 +68,8 @@ fn rock() -> VoxelCollisionScene {
 }
 
 /// Take a ball out of the rock.
-fn broken(radius: f32) -> (VoxelCollisionScene, VoxelBody) {
-    let mut scene = rock();
+fn broken(radius: f32, roughness: f32) -> (VoxelCollisionScene, VoxelBody) {
+    let mut scene = rock(roughness);
     let taken: Vec<_> = (scene.solid_voxels().into_iter())
         .filter(|at| ball(*at, radius))
         .collect();
@@ -91,7 +95,7 @@ fn scene_triangles(scene: &VoxelCollisionScene) -> Vec<Triangle> {
     let world = scene.voxel_world();
     let mut drawn = Vec::new();
     for (chunk, _) in world.resident_chunks() {
-        let mesh = mesh_chunk_in_world_with_options(world, chunk, &options())
+        let mesh = mesh_chunk_in_world_with_options(world, chunk, scene.mesh_options())
             .unwrap()
             .unwrap();
         assert_eq!(world.grid().chunk_origin_voxel(chunk).to_array(), [0; 3]);
@@ -128,17 +132,23 @@ fn middle([a, b, c]: &Triangle) -> Point {
     std::array::from_fn(|axis| (a[axis] + b[axis] + c[axis]) / 3.0)
 }
 
-fn body_mesh(body: &VoxelBody) -> MeshPayload {
+fn body_mesh(body: &VoxelBody, roughness: f32) -> MeshPayload {
     let [x, y, z] = body.dims().to_array();
     let whole = LocalVoxelRegion::new(LocalVoxelCoord::new(0, 0, 0), LocalVoxelCoord::new(x, y, z));
-    mesh_surface_region(body.cells(), whole, body.cell_size(), &options())
-        .unwrap()
-        .unwrap()
+    mesh_surface_region(
+        body.cells(),
+        whole,
+        body.cell_size(),
+        body.texture_origin(),
+        &options(roughness),
+    )
+    .unwrap()
+    .unwrap()
 }
 
-fn body_triangles(body: &VoxelBody) -> Vec<Triangle> {
+fn body_triangles(body: &VoxelBody, roughness: f32) -> Vec<Triangle> {
     let at = body.pose().translation;
-    triangles(&body_mesh(body), [at.x, at.y, at.z])
+    triangles(&body_mesh(body, roughness), [at.x, at.y, at.z])
 }
 
 /// Every edge of a closed surface is walked once each way.
@@ -158,11 +168,15 @@ fn assert_closed(drawn: &[Triangle], what: &str) {
 
 #[test]
 fn a_piece_keeps_the_scenes_outside_and_both_sides_have_one_break() {
-    let before = scene_triangles(&rock());
+    [0.0, 0.5].into_iter().for_each(broken_out);
+}
+
+fn broken_out(roughness: f32) {
+    let before = scene_triangles(&rock(roughness));
     assert_closed(&before, "the rock");
-    let (scene, body) = broken(7.0);
+    let (scene, body) = broken(7.0, roughness);
     assert!(body.has_surface());
-    let (hole, piece) = (scene_triangles(&scene), body_triangles(&body));
+    let (hole, piece) = (scene_triangles(&scene), body_triangles(&body, roughness));
     assert_closed(&hole, "the hole");
     assert_closed(&piece, "the piece");
 
@@ -200,8 +214,12 @@ fn all_solid(bodies: &VoxelBodies) -> u32 {
 
 #[test]
 fn a_hit_piece_is_closed_and_so_is_every_piece_it_splits_into() {
-    let (_, body) = broken(8.0);
-    let (untouched, count) = (body_triangles(&body), body.solid().count());
+    [0.0, 0.5].into_iter().for_each(hit_and_split);
+}
+
+fn hit_and_split(roughness: f32) {
+    let (_, body) = broken(8.0, roughness);
+    let (untouched, count) = (body_triangles(&body, roughness), body.solid().count());
     let middle_of = body.pose().to_world(
         body.cells()
             .dims()
@@ -249,7 +267,7 @@ fn a_hit_piece_is_closed_and_so_is_every_piece_it_splits_into() {
         assert!(body.has_surface());
         let solid = body.occupied().unwrap();
         assert!(solid.min.to_array().iter().all(|at| *at > 0));
-        let piece = body_triangles(body);
+        let piece = body_triangles(body, roughness);
         assert_closed(&piece, "a piece");
         drawn.extend(piece);
     }
@@ -264,9 +282,9 @@ fn a_hit_piece_is_closed_and_so_is_every_piece_it_splits_into() {
 
 #[test]
 fn a_settled_piece_is_drawn_as_it_was_turned_to_the_grid_and_grown_on_to_the_scene() {
-    let before = scene_triangles(&rock());
+    let before = scene_triangles(&rock(0.0));
     // Back where it was, nothing outside shows that it was ever gone.
-    let (mut scene, body) = broken(7.0);
+    let (mut scene, body) = broken(7.0, 0.0);
     let settling = scene.settle_voxel_body(&body);
     assert!(settling.blocked.is_empty());
     VoxelDensityEditService::apply(&mut scene, &[settling.surface.unwrap()]).unwrap();
@@ -285,13 +303,13 @@ fn a_settled_piece_is_drawn_as_it_was_turned_to_the_grid_and_grown_on_to_the_sce
         translation: core_space::WorldPos::new(3.205, 3.297, 4.4),
         rotation: [half, 0.0, 0.0, half],
     };
-    let (mut scene, body) = broken(7.0);
+    let (mut scene, body) = broken(7.0, 0.0);
     let body = body.with_pose(askew);
     let settling = scene.settle_voxel_body(&body);
     let laid = body.clone().with_pose(settling.pose);
     let alone = scene_triangles(&scene).len();
     VoxelDensityEditService::apply(&mut scene, &[settling.surface.unwrap()]).unwrap();
-    let mesh = body_mesh(&body);
+    let mesh = body_mesh(&body, 0.0);
     let drawn = triangles(&mesh, [0.0; 3]).into_iter().map(|corners| {
         corners.map(|at| {
             let at = laid.pose().to_world(at);
@@ -300,7 +318,7 @@ fn a_settled_piece_is_drawn_as_it_was_turned_to_the_grid_and_grown_on_to_the_sce
     });
     let after = scene_triangles(&scene);
     assert_closed(&after, "the rock and the piece");
-    assert_eq!(after.len(), alone + body_triangles(&body).len());
+    assert_eq!(after.len(), alone + body_triangles(&body, 0.0).len());
     let corners = Places::new(after.iter().flatten().copied());
     let missing = drawn.flatten().filter(|at| !corners.has(*at)).count();
     assert_eq!(missing, 0);
@@ -310,7 +328,7 @@ fn a_settled_piece_is_drawn_as_it_was_turned_to_the_grid_and_grown_on_to_the_sce
         translation: core_space::WorldPos::new(3.2, 3.4, 4.4),
         rotation: [0.3, 0.2, -0.4, (1.0_f64 - 0.29).sqrt()],
     };
-    let (mut scene, body) = broken(7.0);
+    let (mut scene, body) = broken(7.0, 0.0);
     let body = body.with_pose(slanting);
     let rock = Places::new(scene_triangles(&scene).iter().map(middle));
     let settling = scene.settle_voxel_body(&body);
@@ -330,7 +348,7 @@ fn a_settled_piece_is_drawn_as_it_was_turned_to_the_grid_and_grown_on_to_the_sce
         .iter()
         .filter(|triangle| !rock.has(middle(triangle)))
         .collect();
-    let drawn = triangles(&body_mesh(&body), [0.0; 3]);
+    let drawn = triangles(&body_mesh(&body, 0.0), [0.0; 3]);
     let off: Vec<f64> = (drawn.iter().flatten())
         .map(|at| {
             let at = slanting.to_world(*at);
@@ -358,4 +376,80 @@ fn a_settled_piece_is_drawn_as_it_was_turned_to_the_grid_and_grown_on_to_the_sce
     let piece: Vec<_> = piece.into_iter().copied().collect();
     let kept = volume(&piece) / volume(&drawn);
     assert!((0.93..1.0).contains(&kept), "{kept} of its volume");
+}
+
+/// The surface's crossings a scene stores, by voxel and axis.
+fn crossings(scene: &VoxelCollisionScene) -> BTreeMap<(Address, usize), [i32; 4]> {
+    let world = scene.voxel_world();
+    let mut all = BTreeMap::new();
+    for (chunk, cells) in world.resident_chunks() {
+        let origin = world.grid().chunk_origin_voxel(chunk).to_array();
+        for (cell, axis, crossing) in cells.edge_crossings() {
+            let cell = cell.to_array();
+            let at = std::array::from_fn(|axis| origin[axis] + i64::from(cell[axis]));
+            let [x, y, z] = crossing.normal;
+            let parts = [crossing.at, x, y, z].map(|part| (part * 1e3).round() as i32);
+            all.insert((at, axis), parts);
+        }
+    }
+    all
+}
+
+#[test]
+fn a_piece_that_settles_where_it_was_brings_back_the_crossings_it_had() {
+    // A slab whose top is stored to cross its voxels elsewhere, and at another
+    // angle, than their densities say. It is thick enough to break within.
+    let mut scene =
+        VoxelCollisionScene::from_material_voxels_with_mesh_options(VOXEL, 64, [], options(0.0))
+            .unwrap();
+    let (min, size) = ([10; 3], [30_u32, 16, 30]);
+    let at = |index: u32| {
+        let [x, y] = [size[0], size[1]];
+        [index % x, index / x % y, index / (x * y)]
+    };
+    let top = 12;
+    let count = size.iter().product::<u32>();
+    let distances = (0..count).map(|index| at(index)[1] as f32 + 0.5 - top as f32);
+    let slope = |at: [u32; 3]| 0.1 * (at[0] as f32).sin();
+    let stored = (0..count).filter(|index| at(*index)[1] == top - 1);
+    let stored = stored.map(|index| {
+        let lean = slope(at(index));
+        let long = (1.0 + lean * lean).sqrt();
+        StampCrossing {
+            index,
+            axis: 1,
+            crossing: svc_volume::EdgeCrossing {
+                at: 0.3 + lean,
+                normal: [lean / long, 1.0 / long, 0.0],
+            },
+        }
+    });
+    let slab = VoxelDensityEdit::Stamp {
+        min,
+        size,
+        distances: distances.collect(),
+        crossings: stored.collect(),
+        operation: VoxelDensityOperation::Add,
+        material_slot: 1,
+    };
+    VoxelDensityEditService::apply(&mut scene, &[slab]).unwrap();
+    let before = crossings(&scene);
+    assert_eq!(before.len(), 900);
+    let lost = |after: &BTreeMap<_, _>| {
+        let kept = |(edge, was): &(&_, &_)| after.get(*edge) == Some(*was);
+        before.iter().filter(|crossing| !kept(crossing)).count()
+    };
+
+    let near = |at: &Address| {
+        let [x, y, z] = std::array::from_fn(|axis| (at[axis] - [25, 22, 25][axis]) as f32);
+        x * x + y * y + z * z < 36.0
+    };
+    let piece = scene.solid_voxels().into_iter().filter(near);
+    let detached = scene.detach_voxels(piece.collect::<Vec<_>>()).unwrap();
+    VoxelDensityEditService::apply(&mut scene, &[detached.broken.unwrap()]).unwrap();
+    assert!(lost(&crossings(&scene)) > 80);
+
+    let settling = scene.settle_voxel_body(&detached.body);
+    VoxelDensityEditService::apply(&mut scene, &[settling.surface.unwrap()]).unwrap();
+    assert_eq!(lost(&crossings(&scene)), 0);
 }

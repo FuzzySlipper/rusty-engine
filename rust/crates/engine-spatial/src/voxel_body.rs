@@ -351,25 +351,32 @@ impl VoxelCollisionScene {
             let scenes = || around(at).any(|near| scene.read(near).material.is_some());
             near.contains(cell) && (density(cell) < before.density || !scenes())
         };
+        // Whether the scene has a cell as the body does, whoever's it is: the
+        // air above a piece's rim is the same in both.
+        let is_same = |cell: LocalVoxelCoord, at: [i64; 3]| {
+            let before = scene.read(at);
+            before.material.is_some() == body.solid().contains(cell)
+                && before.density == density(cell)
+        };
         let mut placed = free.iter().peekable();
         let (mut voxels, mut crossings) = (Vec::new(), Vec::new());
         // Air of the body is in the scene already, but near what is solid.
         for cell in near.iter() {
             let at = address(cell);
             let settled = placed.next_if(|settled| settled.cell == cell);
-            if !is_own(cell, at) {
-                continue;
+            let own = is_own(cell, at);
+            if own {
+                let before = scene.read(at);
+                voxels.push(VoxelSample {
+                    address: at,
+                    value: match (settled, before.material) {
+                        (Some(settled), _) => settled.value,
+                        (None, Some(slot)) => VoxelValue::solid_raw(slot).with_state(before.state),
+                        (None, None) => VoxelValue::EMPTY,
+                    },
+                    density: density(cell),
+                });
             }
-            let before = scene.read(at);
-            voxels.push(VoxelSample {
-                address: at,
-                value: match (settled, before.material) {
-                    (Some(settled), _) => settled.value,
-                    (None, Some(slot)) => VoxelValue::solid_raw(slot).with_state(before.state),
-                    (None, None) => VoxelValue::EMPTY,
-                },
-                density: density(cell),
-            });
             for axis in 0..3 {
                 let Some(crossing) = cells.edge_crossing(cell, axis) else {
                     continue;
@@ -379,7 +386,9 @@ impl VoxelCollisionScene {
                 let [x, y, z] = upper;
                 let upper = LocalVoxelCoord::new(x, y, z);
                 let to = address(upper);
-                if !is_own(upper, to) {
+                // Between two cells as the body has them, one of them anew.
+                let upper_own = is_own(upper, to);
+                if !(own || upper_own && is_same(cell, at)) || !(upper_own || is_same(upper, to)) {
                     continue;
                 }
                 let along = (0..3).find(|axis| to[*axis] != at[*axis]);

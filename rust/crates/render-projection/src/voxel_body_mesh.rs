@@ -393,6 +393,7 @@ impl Meshes {
                 body.cells(),
                 LocalVoxelRegion::new(corner(min), corner(max)),
                 body.cell_size(),
+                body.texture_origin(),
                 &options,
             )?;
             readout.meshed_regions += 1;

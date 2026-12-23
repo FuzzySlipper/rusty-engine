@@ -1475,6 +1475,7 @@ fn mesh_chunk_reconstructed(
         coord,
         min,
         size,
+        cut_from: [0; 3],
         reach: None,
     };
     let smooth = reconstructed_box(world, options, owned, occlusion.as_ref())?;
@@ -1489,6 +1490,8 @@ struct OwnedBox<'a> {
     /// The first voxel, absolute, and how many along each axis.
     min: [i64; 3],
     size: [i64; 3],
+    /// What the voxels' addresses count from: roughness goes by them.
+    cut_from: [i64; 3],
     /// Only what an edit reached of them.
     reach: Option<&'a ChunkReach>,
 }
@@ -1503,6 +1506,7 @@ fn reconstructed_box(
         coord,
         min,
         size,
+        cut_from,
         reach,
     }: OwnedBox<'_>,
     occlusion: Option<&occlusion::OcclusionField>,
@@ -1510,6 +1514,7 @@ fn reconstructed_box(
     let spec = world.grid();
     let origin = spec.chunk_origin_voxel(coord).to_array();
     let mut lattice = box_lattice(world, min, size, 1, options.limits)?;
+    lattice.cut_from = cut_from;
     if options.ignore_stored_normals {
         lattice.clear_edge_crossings();
     }
@@ -1548,10 +1553,14 @@ fn reconstructed_box(
 /// the densities there, so a grid keeps an empty cell around them. A region
 /// reads one cell around itself for the surface, and three when `options`
 /// shades corners.
+///
+/// `address` is the address the grid's first cell had in the scene it came
+/// from: a rough surface keeps its shape by it.
 pub fn mesh_surface_region(
     cells: &Arc<VoxelChunk>,
     region: LocalVoxelRegion,
     cell_size: f64,
+    address: VoxelCoord,
     options: &SurfaceMeshOptions,
 ) -> Result<Option<MeshPayload>, MeshError> {
     if options.all_greedy() {
@@ -1573,6 +1582,7 @@ pub fn mesh_surface_region(
         coord,
         min,
         size,
+        cut_from: address.to_array(),
         reach: None,
     };
     let smooth = reconstructed_box(&world, options, owned, occlusion.as_ref())?;

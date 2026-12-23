@@ -130,6 +130,7 @@ fn patch(
         coord,
         min,
         size,
+        cut_from: [0; 3],
         reach: Some(reach),
     };
     reconstructed_box(world, options, owned, occlusion.as_ref())

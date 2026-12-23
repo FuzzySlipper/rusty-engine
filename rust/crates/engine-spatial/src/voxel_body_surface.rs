@@ -56,7 +56,13 @@ fn blocks_of(
         if ends.is_empty() {
             return Ok(VoxelBodyBlock::new(block, &[], &[], []));
         }
-        let mesh = mesh_surface_region(body.cells(), region, body.cell_size(), &options)?;
+        let mesh = mesh_surface_region(
+            body.cells(),
+            region,
+            body.cell_size(),
+            body.texture_origin(),
+            &options,
+        )?;
         let (positions, indices) =
             mesh.map_or_else(Default::default, |mesh| (mesh.positions, mesh.indices));
         Ok(VoxelBodyBlock::new(block, &positions, &indices, ends))
