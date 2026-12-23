@@ -113,6 +113,8 @@ compute limits are beside the passes. The passes are:
   ([occlusion culling](#occlusion-culling));
 - the frame's shadow-layer passes together (`shadows`, and `backdrop-shadows`
   for [the backdrop](skies.md#the-backdrop)'s cascades);
+- a shown sea's `ocean-waves`, `ocean-surface` and `ocean-under`
+  ([oceans](ocean.md#what-drawing-costs));
 - the first world view's `world` pass, and inside it (`within: "world"`)
   the [water](materials-and-shaders.md#water)'s copy of the opaque scene
   (`water-copy`), the [splats](splat-characters.md)' passes (`splats`,
@@ -138,6 +140,8 @@ shading is part of the `world` pass. `gpu.indirectLight`
 is [the probe volume](lighting.md#indirect-light-the-probe-volume):
 its probes, bricks and bricks pending, triangles, the last brick's and
 batch's bake times, the last frame's upload bytes and the texture's bytes.
+`gpu.ocean` is the [sea](ocean.md#what-drawing-costs): its maps' size, the
+patches drawn, the bytes held, or why the device draws none.
 `gpu.voxelVolumes` is the store of the [voxel bodies](voxel-bodies.md#on-the-screen)
 drawn as volumes: the volumes, the places in use (one for each 16-cell tile
 with a solid cell) of those there are, and the bytes of the cells, the rows and

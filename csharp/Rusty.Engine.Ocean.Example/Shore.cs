@@ -21,6 +21,8 @@ internal static class Shore
     public static void Swim(IEngineContext engine)
     {
         using Ocean ocean = Cove(engine.Ocean, engine.Ocean.PresetConditions(OceanPreset.OpenSwell));
+        // Drawn, it is this same sea; the samples below need no renderer.
+        engine.Ocean.Show(ocean, engine.Ocean.PresetLook(OceanWater.Tropical) with { Foam = 1.2f });
 
         // Off the cove, under the swell: a swimmer is given the water from the bed to the wave overhead.
         Vector3 swimmer = new(200, SeaLevel - 3, 50);

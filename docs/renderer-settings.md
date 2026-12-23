@@ -47,7 +47,9 @@ The readout carries `Requested`, what the product or its manifest asked for,
 without the player's [video options](#video-options), and `Effective`, what
 draws, the player's choices in it, with a refusal per setting the device draws
 differently: `NoComputeShaders` (distance-field occlusion and clustered
-lighting fall back to the screen-space pass and the light loop),
+lighting fall back to the screen-space pass and the light loop, and `ocean`,
+which no setting asks for: a shown [sea](ocean.md#what-drawing-costs) is not
+drawn),
 `NoIndirectDraws` (GPU culling keeps the CPU list), `UnsupportedSampleCount`
 (the adapter cannot multisample at that count, so the default 4 draws) and
 `NoDisplay` (streamed output has no display or window, so vsync and the

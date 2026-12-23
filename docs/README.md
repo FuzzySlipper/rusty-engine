@@ -58,7 +58,8 @@ The root [README](../README.md) is the repository landing page and
   product's ground, advanced on an Engine worker through admitted time,
   sampled and drawn.
 - [Oceans](ocean.md): an open sea's waves from wind, swell and a coast,
-  sampled for swimmers, cameras and floating bodies.
+  sampled for swimmers, cameras and floating bodies, and drawn from the
+  horizon to under water.
 - [Lighting](lighting.md): retained lights and shadows, indirect light, ray
   tracing and its cost, ambient occlusion, and voxel irradiance queries.
 - [Skies](skies.md): the sky's light, panorama blending by product clock, sun,

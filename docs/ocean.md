@@ -1,7 +1,7 @@
 # Oceans
 
 `engine.Ocean` gives a scene an open sea: waves raised by wind and swell,
-moving through one sea wherever anyone looks. The product says what the
+moving through one sea wherever anyone looks. `Show` draws it. The product says what the
 weather is and what ground lies under the water. The Engine works out every
 wave from that and answers questions about the water at any place.
 
@@ -12,6 +12,7 @@ engine.Ocean.SetCoast(new OceanCoastRequest(ocean, corner, spacing, width, lengt
 // Any update:
 OceanSample here = engine.Ocean.Sample(ocean, swimmerPosition);
 bool underwater = engine.Ocean.IsUnderwater(ocean, cameraPosition);
+engine.Ocean.Show(ocean);
 ```
 
 [`csharp/Rusty.Engine.Ocean.Example`](../csharp/Rusty.Engine.Ocean.Example/Shore.cs)
@@ -111,4 +112,62 @@ one's cost, `WaitedKeyframes` and `WaitedMicroseconds` what calls had to wait
 for (creating an ocean, changing its conditions and jumping in time each do
 once), and `ResidentBytes` the memory.
 
-Nothing here needs a renderer or a Dynamics world.
+Samples and rays need neither a renderer nor a Dynamics world.
+
+## On the screen
+
+`Show(ocean, look)` draws an ocean, from the horizon to under its surface. A
+scene shows one ocean at a time: showing another replaces it, `Hide` takes it
+away, and calling `Show` again changes its look. A product shows an ocean
+once. The renderer works out the same waves gameplay samples, at the time each
+frame is drawn, so nothing is sent for a frame. A renderer that starts later
+draws the same sea, foam included.
+
+`OceanLook` is the water's colours, per channel and linear:
+
+| Field | Meaning |
+| --- | --- |
+| `WaterColor` | The share of daylight deep water sends back up: the sea's colour from above. |
+| `Absorption` | How much light each metre of water takes. It tints the bed and what lies in the water by depth. |
+| `CrestColor` | The light that comes through a crest with the sun behind it. |
+| `FoamColor` | The share of light foam sends back. |
+| `Foam` | How readily crests break: 0 never, 1 as a real sea does, more for a whiter one. |
+
+`PresetLook` returns `Temperate`, `Tropical` or `Silty` water to start from.
+
+- **Light.** The sea takes the scene's directional and sky light with its
+  shadows, and reflects the sky. With
+  [screen reflections](renderer-settings.md) on, it reflects what stands on it
+  too.
+- **Foam** forms where waves crush the surface, drifts with the wind and
+  fades over about twelve seconds. A held world holds it. After a jump in time
+  the renderer runs the last twelve seconds again, so the foam is what it
+  would have been.
+- **Shores.** With a coast, waves calm in the drawing exactly as they do in
+  samples, shallows show their bed, and swell breaks where the water is about
+  as deep as it is high. Give the coast the ground the scene draws. Where the
+  two differ, water stands off the visible shore.
+- **Under the surface** the water takes over from the scene's distance and
+  volumetric fog. A camera half under sees both, split where the wave stands
+  on its lens.
+
+What is drawn after the sea and lies below its surface does not show through
+it: blended materials, particles and splats under water are hidden from above.
+
+## What drawing costs
+
+`gpu.passes` times `ocean-waves` (the wave maps, once a frame however many
+views there are), `ocean-surface`, and `ocean-under` while the camera is in or
+near the water. `gpu.ocean` reports the maps' size, the patches drawn and the
+bytes held. The first frame after a start or a jump costs several
+milliseconds more, for its foam.
+
+The renderer needs compute shaders for its waves. Without them it draws no sea
+and says so under `ocean` in the
+[settings readout](renderer-settings.md) and in `gpu.ocean.refused`; samples go
+on. A software adapter draws coarser maps, which leave out some of the shorter
+waves. No renderer setting changes the waves a boat floats on.
+
+The example `cargo run --release -p render-wgpu --example ocean -- --shot deck`
+sails over a sea without a product and renders stills or a video; its header
+lists the views.
