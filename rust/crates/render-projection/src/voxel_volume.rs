@@ -295,7 +295,7 @@ fn volume_box(region: LocalVoxelRegion) -> VolumeBox {
     }
 }
 
-fn transform(pose: VoxelBodyPose, origin: WorldPos) -> Transform {
+pub(crate) fn transform(pose: VoxelBodyPose, origin: WorldPos) -> Transform {
     let from = pose.translation - origin;
     Transform {
         translation: [from.x as f32, from.y as f32, from.z as f32],

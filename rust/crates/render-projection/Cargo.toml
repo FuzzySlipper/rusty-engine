@@ -17,4 +17,5 @@ serde = { workspace = true, features = ["rc"] }
 svc-mesh.workspace = true
 
 [dev-dependencies]
+voxel-bodies-fixture.workspace = true
 serde_json.workspace = true

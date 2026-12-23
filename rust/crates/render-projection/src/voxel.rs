@@ -1098,21 +1098,45 @@ fn chunk_tile_coordinates(
     material_slots: &VoxelMaterialSlotMapping,
     periods: &BTreeMap<u16, f64>,
 ) -> Vec<f32> {
-    let relative = &chunk.tile_coordinates;
-    let mut drawn = relative.as_ref().clone();
-    let origin = chunk.origin_voxel.map(|cell| cell as f64);
+    let groups = chunk.groups.iter().map(|group| TiledGroup {
+        slot: material_slots.renderer_slot(group.material_slot, group.state, group.direction),
+        state: group.state,
+        direction: group.direction,
+        indices: &chunk.indices[group.start as usize..][..group.count as usize],
+    });
+    placed_tile_coordinates(&chunk.tile_coordinates, groups, chunk.origin_voxel, periods)
+}
+
+/// The faces of one mesh group, for placing their tiles.
+pub(crate) struct TiledGroup<'a> {
+    /// The renderer slot the group draws with.
+    pub slot: u16,
+    pub state: u16,
+    pub direction: Option<Direction6>,
+    pub indices: &'a [u32],
+}
+
+/// `relative` tile coordinates with each group's offset of `origin` added
+/// ([`chunk_tile_coordinates`]). `periods` has each renderer slot's tile
+/// repeat.
+pub(crate) fn placed_tile_coordinates<'a>(
+    relative: &[f32],
+    groups: impl IntoIterator<Item = TiledGroup<'a>>,
+    origin: [i64; 3],
+    periods: &BTreeMap<u16, f64>,
+) -> Vec<f32> {
+    let mut drawn = relative.to_vec();
+    let origin = origin.map(|cell| cell as f64);
     let mut placed = vec![false; relative.len() / 2];
-    for group in chunk.groups.iter() {
+    for group in groups {
         let Some(direction) = group.direction else {
             continue;
         };
-        let slot = material_slots.renderer_slot(group.material_slot, group.state, group.direction);
-        let start = periods.get(&slot).map_or(origin, |period| {
+        let start = periods.get(&group.slot).map_or(origin, |period| {
             origin.map(|cell| wrap_by_period(cell, *period))
         });
         let offset = voxel_tile_offset(direction, group.state, start);
-        let indices = &chunk.indices[group.start as usize..][..group.count as usize];
-        for &index in indices {
+        for &index in group.indices {
             let vertex = index as usize;
             if std::mem::replace(&mut placed[vertex], true) {
                 continue;

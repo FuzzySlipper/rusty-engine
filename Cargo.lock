@@ -8578,6 +8578,7 @@ dependencies = [
  "serde",
  "serde_json",
  "svc-mesh",
+ "voxel-bodies-fixture",
 ]
 
 [[package]]
@@ -8654,6 +8655,7 @@ dependencies = [
  "surfman",
  "svc-heightfield",
  "svc-mesh",
+ "svc-volume",
  "url",
  "uuid 1.28.0",
  "voxel-bodies-fixture",
