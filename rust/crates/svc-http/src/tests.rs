@@ -255,18 +255,25 @@ fn a_cancel_is_final_and_removes_the_partial_file() {
     assert_eq!(transfer.snapshot().state, TransferState::Cancelled);
 }
 
+/// Where nothing listens: below the ports `bind` hands out, so no test beside
+/// takes it, as one takes a port that was just freed.
+const CLOSED: &str = "127.0.0.1:1";
+
+/// The system's refusal to connect to [`CLOSED`], in its own words, which
+/// follow its language.
+fn refusal() -> String {
+    let refusal = TcpStream::connect(CLOSED).unwrap_err();
+    assert_eq!(refusal.kind(), ErrorKind::ConnectionRefused);
+    refusal.to_string()
+}
+
 #[test]
 fn connection_failures_are_reported() {
-    // Bind and drop a listener so the port refuses connections.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    refusal();
     let done = wait(
         &HttpClient::default()
             .start(
-                &format!("http://127.0.0.1:{port}/index.json"),
+                &format!("http://{CLOSED}/index.json"),
                 Headers::default(),
                 Destination::Memory,
             )
@@ -527,15 +534,11 @@ fn a_send_does_not_follow_a_redirect() {
 /// the machine's load.
 #[test]
 fn a_send_to_a_closed_port_fails_to_connect_as_refused() {
-    // Below the range `bind` hands out, so nothing else takes it.
-    let address = "127.0.0.1:1";
-    // In the system's own words, which follow its language.
-    let refusal = TcpStream::connect(address).unwrap_err();
-    assert_eq!(refusal.kind(), ErrorKind::ConnectionRefused);
+    let refusal = refusal();
     let done = wait(
         &HttpClient::default()
             .send(
-                &format!("http://{address}/wake"),
+                &format!("http://{CLOSED}/wake"),
                 Headers::default(),
                 payload(Method::Post, "application/json", b"{}"),
                 // In place of these tests' short stall limit, which a busy
@@ -545,11 +548,7 @@ fn a_send_to_a_closed_port_fails_to_connect_as_refused() {
             .unwrap(),
     );
     assert_eq!(done.state, TransferState::Failed(Failure::Connect));
-    assert!(
-        done.diagnostic.contains(&refusal.to_string()),
-        "{}",
-        done.diagnostic
-    );
+    assert!(done.diagnostic.contains(&refusal), "{}", done.diagnostic);
 }
 
 #[test]
