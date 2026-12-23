@@ -88,8 +88,8 @@ archive="$name.tar.gz"
 url="$releases/download/csharp-sdk-v$version/$archive"
 echo "install-rusty: downloading Engine pair $version"
 curl -fsSL --retry 3 -o "$work/$archive.sha256" "$url.sha256" || {
-    # A pair's macOS archive is built after it publishes.
-    echo "install-rusty: pair $version has no $target archive at $url. A macOS archive is built after its pair publishes: try again later, or name a pair that has one with --version." >&2
+    # A pair's macOS archive is built only on request.
+    echo "install-rusty: pair $version has no $target archive at $url. macOS archives are built only on request: name a pair that has one with --version." >&2
     exit 1
 }
 curl -fsSL --retry 3 -o "$work/$archive" "$url"

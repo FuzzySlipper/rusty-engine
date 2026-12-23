@@ -79,14 +79,16 @@ Results and logs are in `~/.local/state/rusty-tales-canary/results/<pair>/`.
 
 ### macOS pair
 
-The `pair-macos` workflow builds each published pair's osx-arm64 archives
-after publication and adds them to its release
-([macOS](csharp-distribution.md#macos)); it never holds back `pair`. The user
-timer `rusty-pair-macos-report.timer` on den-agents runs
-`scripts/pair-macos-report.sh` every 30 minutes, and each failed run on
-`main` goes once as crew mail from `system/pair-macos` to the
-`rusty-engine.lead` seat, naming the pair and the failing step. Reported runs
-are recorded in `~/.local/state/rusty-pair-macos-report/reported/`.
+macOS builds are off until a product needs them. The `pair-macos` workflow
+runs only when dispatched with a published pair's version, builds its
+osx-arm64 archives and adds them to its release
+([macOS](csharp-distribution.md#macos)); it never holds back `pair`.
+
+To build every pair again, give the workflow a `workflow_run` trigger on
+`pair` (completed, on main) and, on den-agents, enable the user timer
+`rusty-pair-macos-report.timer`. It runs `scripts/pair-macos-report.sh` every
+30 minutes and mails each failed run on `main` once, from `system/pair-macos`
+to the `rusty-engine.lead` seat.
 
 ## GPU verification
 

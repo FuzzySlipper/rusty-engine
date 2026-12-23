@@ -193,7 +193,8 @@ same source revision.
 
 ### macOS
 
-A pair can also carry an osx-arm64 archive,
+macOS builds are off by default and made on request. A pair that has one
+also carries an osx-arm64 archive,
 `rusty-engine-csharp-pair-<version>-osx-arm64.tar.gz`, its desktop pack and
 Chromium archives and its symbols archive, each with its checksum. On an Apple Silicon Mac, `install-rusty.sh`
 and `rusty install`, `update`, `status`, `dev` and `build --release` use it.
@@ -203,19 +204,18 @@ and `rusty install`, `update`, `status`, `dev` and `build --release` use it.
   with `RustyEngineProductWindowUi=chromium`. A Servo product's host
   refuses to start there ([desktop shell](desktop-shell.md#platforms)). Ray-traced lighting
   settings refuse on Metal.
-- **Built after publication:** nothing waits on macOS. When a pair has
-  published, the `pair-macos` workflow builds its revision on GitHub's
+- **Built on request:** nothing waits on macOS. Dispatching the `pair-macos`
+  workflow with a published pair's version builds its revision on GitHub's
   `macos-15` runner from the SDK package in the release's Linux pair
   (`scripts/build-macos-pair.sh`, with GNU coreutils, tar, findutils and sed
   first on `PATH`), checks it with the pair's bundled verifier, and adds the
-  archives to the release, about 15–25 minutes later. `pair-release.json`
+  archives to the release, in 15–45 minutes once GitHub has a free Mac
+  runner, which can take hours. `pair-release.json`
   does not change: tools find a target's archive by its name.
-- **A pair may lack osx-arm64:** before that build finishes, or when it
-  failed. A failure is mailed to the `rusty-engine.lead` seat
-  ([verification](verification.md#macos-pair)); rerunning the failed
-  jobs, or dispatching `pair-macos` with the version, adds the archives
-  later. On a Mac, `install-rusty.sh`, `rusty install` and `rusty update` to
-  such a pair say so and install nothing.
+- **Most pairs lack osx-arm64.** On a Mac, `install-rusty.sh`, `rusty
+  install` and `rusty update` to such a pair say so and install nothing; name
+  a pair that has it with `--version`. To build every pair again, see
+  [verification](verification.md#macos-pair).
 - **Signed ad hoc, not notarized:** binaries are stripped, their `.dSYM`s go
   to the symbols archive, and each is signed ad hoc, as arm64 macOS requires
   to run it at all. There is no Apple Developer ID, so a release downloaded in

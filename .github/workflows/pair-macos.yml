@@ -1,23 +1,18 @@
 name: pair-macos
 
-# The osx-arm64 C# pair (#11946), built after a pair has published and
-# attached to its release, so nothing waits on macOS (Patch): not `pair`, its
-# publication, or review. It builds the published revision on GitHub's macOS
-# runner from the SDK package inside the release's Linux pair, checks it with
-# the pair's bundled verifier, and adds the osx-arm64 pair, desktop pack,
-# Chromium and symbols archives with their .sha256 to the release. pair-release.json is not
-# changed: `rusty` and install-rusty.sh find a target's archive by its name.
-# A failure only leaves the release without osx-arm64;
-# scripts/pair-macos-report.sh on den-agents mails the rusty-engine.lead seat.
+# The osx-arm64 C# pair (#11946), built only on request: a dispatch names a
+# published pair whose osx-arm64 archives are missing, and nothing waits on
+# macOS (Patch). To build every pair again, add a `workflow_run` trigger on
+# `pair` (completed, on main); the jobs still read the revision it names. It
+# builds the published revision on GitHub's macOS runner from the SDK package
+# inside the release's Linux pair, checks it with the pair's bundled verifier,
+# and adds the osx-arm64 pair, desktop pack, Chromium and symbols archives with
+# their .sha256 to the release. pair-release.json is not changed: `rusty` and install-rusty.sh find a target's archive by its name.
+# A failure only leaves the release without osx-arm64.
 # The macOS desktop pack has Chromium as its only UI engine (#11950).
-# A dispatch names a published pair whose osx-arm64 archives are missing.
 run-name: pair-macos ${{ inputs.version || github.event.workflow_run.head_sha }}
 
 on:
-  workflow_run:
-    workflows: [pair]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
     inputs:
       version:

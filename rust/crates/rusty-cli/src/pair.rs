@@ -725,7 +725,7 @@ fn install_desktop_pack_from(
         unpublished: |pair, name, url| {
             if TARGET.starts_with("osx-") {
                 format!(
-                    "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no {TARGET} desktop runtime pack: its macOS build, which runs after publication, has not finished or failed, or the pair predates macOS desktop packs. Try again later, or use a pair whose release has {name}.",
+                    "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no {TARGET} desktop runtime pack: macOS builds are made only on request. Use a pair whose release has {name}.",
                     pair.version
                 )
             } else {
@@ -806,11 +806,11 @@ pub fn install_version(version: &str) -> Result<(InstalledPair, bool), String> {
     let checksum_url = format!("{archive_url}.sha256");
     eprintln!("rusty: downloading Engine pair {version}");
     if !http_get(&checksum_url, &checksum)? || !http_get(&archive_url, &archive)? {
-        // A pair's macOS archive is built after it publishes, so a pair can
-        // be published without one.
+        // A pair's macOS archive is built only on request, so most pairs are
+        // published without one.
         if TARGET.starts_with("osx-") && matches!(release(version), Ok(Some(_))) {
             return Err(format!(
-                "RUSTY_INSTALL_NOT_PUBLISHED: pair {version} is published without an {TARGET} archive: its macOS build, which runs after publication, has not finished or failed, or the pair predates macOS pairs. Try again later, or use a pair whose release has {}.",
+                "RUSTY_INSTALL_NOT_PUBLISHED: pair {version} is published without an {TARGET} archive: macOS builds are made only on request. Use a pair whose release has {}.",
                 archive_name(version)
             ));
         }
