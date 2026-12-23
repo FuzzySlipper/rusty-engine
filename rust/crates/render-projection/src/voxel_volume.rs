@@ -155,6 +155,7 @@ impl VoxelVolumeProjector {
                 id: volume.clone(),
                 cell_size: body.cell_size() as f32,
                 texture_origin: body.texture_origin().to_array().map(|at| at as i32),
+                corner_occlusion: look.corner_occlusion,
                 materials: looks.materials.clone(),
                 palette: looks.entries.clone(),
                 occupied: body.occupied().map(volume_box),

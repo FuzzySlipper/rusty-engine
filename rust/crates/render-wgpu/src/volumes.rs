@@ -459,6 +459,7 @@ struct Stored {
     occupied: Option<VolumeBox>,
     cell_size: f32,
     texture_origin: [i32; 3],
+    corner_occlusion: f32,
 }
 
 /// What a volume's part says of it: its row's `palette`
@@ -603,6 +604,7 @@ impl Volumes {
             occupied: volume.occupied,
             cell_size: volume.cell_size,
             texture_origin: volume.texture_origin,
+            corner_occlusion: volume.corner_occlusion,
         };
         self.extend_look(gpu, &mut stored, &volume.palette, &volume.materials);
         if let Some(tiles) = tiles {
@@ -924,7 +926,8 @@ impl Volumes {
         Some(VolumePart {
             words: [
                 tiles | (stored.across[0] - 1) << 20 | (stored.across[1] - 1) << 26,
-                palette,
+                // In steps of 1/255, over the most rows there are.
+                palette | ((stored.corner_occlusion.clamp(0.0, 1.0) * 255.0).round() as u32) << 24,
                 packed_cell(occupied.min),
                 packed_cell(occupied.max.map(|at| at - 1)),
             ],
@@ -1073,6 +1076,7 @@ mod tests {
         time: f32,
         point: [f32; 3],
         side: f32,
+        light: f32,
     }
 
     struct Fixture {
@@ -1219,6 +1223,7 @@ mod tests {
                         time: float(7),
                         entry: hit[8],
                         side: float(10),
+                        light: float(11),
                     })
                 })
                 .collect()
@@ -1249,6 +1254,7 @@ mod tests {
             id: id.to_owned(),
             cell_size: 0.25,
             texture_origin: [0; 3],
+            corner_occlusion: 0.0,
             materials: vec!["voxel-material/1".to_owned()],
             palette: vec![VolumePaletteEntry::default(); 2],
             occupied,
@@ -1393,6 +1399,129 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The corners of a mesh's triangles and the light at each, by the axis,
+    /// side and plane they lie on.
+    type Faces = HashMap<(u32, bool, i32), Vec<([[f32; 3]; 3], [f32; 3])>>;
+
+    /// The cells as cube meshes shade them, in cells.
+    fn meshed(cells: &VolumeCells, strength: f32) -> Faces {
+        let [width, height, depth] = cells.dims();
+        let dims = core_space::ChunkDims::new(width, height, depth).expect("a grid");
+        let values: Vec<_> = (0..width * height * depth)
+            .map(|at| {
+                let cell = [at % width, at / width % height, at / (width * height)];
+                match cells.get(cell) {
+                    0 => core_voxel::VoxelValue::EMPTY,
+                    _ => core_voxel::VoxelValue::solid_raw(1),
+                }
+            })
+            .collect();
+        let body = engine_spatial::VoxelBody::new(dims, 1.0, &values).expect("a body");
+        let mesh = svc_mesh::mesh_cube_region(
+            body.cells(),
+            core_space::LocalVoxelRegion {
+                min: core_space::LocalVoxelCoord::new(0, 0, 0),
+                max: core_space::LocalVoxelCoord::new(width, height, depth),
+            },
+            1.0,
+            &svc_mesh::SurfaceMeshOptions {
+                vertex_occlusion: strength,
+                ..Default::default()
+            },
+        )
+        .expect("a mesh")
+        .expect("solid");
+        let vector = |values: &[f32], at: u32| -> [f32; 3] {
+            std::array::from_fn(|axis| values[at as usize * 3 + axis])
+        };
+        let mut faces = Faces::new();
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let corners = triangle.map(|at| vector(&mesh.positions, at));
+            let normal = vector(&mesh.normals, triangle[0]);
+            let axis = normal
+                .iter()
+                .position(|along| *along != 0.0)
+                .expect("a normal");
+            faces
+                .entry((axis as u32, normal[axis] > 0.0, corners[0][axis] as i32))
+                .or_default()
+                .push((corners, triangle.map(|at| mesh.occlusion[at as usize])));
+        }
+        faces
+    }
+
+    /// The light a mesh has at `hit`, by its triangle there.
+    fn mesh_light(faces: &Faces, hit: &Hit) -> f32 {
+        let axis = hit.axis as usize;
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let plane = (hit.axis, hit.side > 0.0, hit.point[axis] as i32);
+        let area = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+            (b[u] - a[u]) * (c[v] - a[v]) - (b[v] - a[v]) * (c[u] - a[u])
+        };
+        faces[&plane]
+            .iter()
+            .find_map(|(corners, light)| {
+                let [a, b, c] = *corners;
+                let whole = area(a, b, c);
+                let parts = [
+                    area(hit.point, b, c) / whole,
+                    area(a, hit.point, c) / whole,
+                    area(a, b, hit.point) / whole,
+                ];
+                parts.iter().all(|part| *part >= -1e-5).then(|| {
+                    parts
+                        .iter()
+                        .zip(light)
+                        .map(|(part, light)| part * light)
+                        .sum()
+                })
+            })
+            .expect("the mesh has the face a ray met")
+    }
+
+    #[test]
+    fn corners_are_as_dark_as_a_cube_meshs() {
+        const STRENGTH: f32 = 0.8;
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut fixture = Fixture::new(&gpu);
+        // Cells one in five: every arrangement of neighbours.
+        let mut random = Random(3);
+        let cells =
+            VolumeCells::from_fn([39, 22, 35], |_| u16::from(random.next().is_multiple_of(5)));
+        let mut drawn = volume("crumbs", cells.clone());
+        drawn.corner_occlusion = STRENGTH;
+        fixture.volumes.define(&gpu, &drawn);
+        let rays: Vec<_> = (0..6000)
+            .map(|_| {
+                let mut random = || ((random.next() >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0;
+                let middle = [19.5, 11.0, 17.5];
+                Ray {
+                    point: std::array::from_fn(|axis| middle[axis] * (1.0 + 0.9 * random())),
+                    start: 0.0,
+                    direction: std::array::from_fn(|_| random() + 0.001),
+                    sees_out: true,
+                }
+            })
+            .collect();
+        let faces = meshed(&cells, STRENGTH);
+        let hits: Vec<_> = fixture
+            .walk("crumbs", &rays)
+            .into_iter()
+            .flatten()
+            .collect();
+        assert!(hits.len() > 4000, "{} rays meet a cell", hits.len());
+        for hit in &hits {
+            let mesh = mesh_light(&faces, hit);
+            // The strength goes to the shader in steps of 1/255.
+            assert!(
+                (hit.light - mesh).abs() < 4e-3,
+                "{hit:?}: a mesh has {mesh}"
+            );
+        }
+        assert!(hits.iter().any(|hit| hit.light < 0.6));
+        assert!(hits.iter().any(|hit| hit.light == 1.0));
     }
 
     /// A volume of `tiles` tiles along x, each with one solid cell of entry

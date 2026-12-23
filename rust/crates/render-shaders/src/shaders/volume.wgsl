@@ -59,6 +59,8 @@ struct VolumeGrid {
     across: vec2<u32>,
     // Its first palette row.
     palette: u32,
+    // How dark the corners between its cells are, 0 to 1.
+    corner_occlusion: f32,
     // The box around its solid cells, `high` past the last.
     low: vec3<i32>,
     high: vec3<i32>,
@@ -72,7 +74,8 @@ fn volume_grid(words: vec4<u32>) -> VolumeGrid {
     return VolumeGrid(
         words.x & 0xfffffu,
         (vec2<u32>(words.x >> 20u, words.x >> 26u) & vec2<u32>(0x3fu)) + 1u,
-        words.y,
+        words.y & 0xffffffu,
+        f32(words.y >> 24u) / 255.0,
         unpack_cell(words.z),
         unpack_cell(words.w) + 1,
     );
@@ -258,16 +261,13 @@ fn brick_cells(slot: u32, cell: vec3<i32>) -> vec2<u32> {
     return textureLoad(volume_bricks, vec3<i32>(slot_corner(slot) * 4u + brick), 0).xy;
 }
 
-// Whether `cell` is solid; no cell outside the volume's box is.
-fn volume_solid(grid: VolumeGrid, cell: vec3<i32>) -> bool {
-    if any(cell < grid.low) || any(cell >= grid.high) {
-        return false;
-    }
+// The solid cells of the brick with `cell`, a cell of the grid: a bit each.
+fn solid_around(grid: VolumeGrid, cell: vec3<i32>) -> vec2<u32> {
     let tile = tile_row(grid, cell);
     if tile.x == NO_SLOT || !has_bit(tile.yz, bit_of((cell >> vec3<u32>(2u)) & vec3<i32>(3))) {
-        return false;
+        return vec2<u32>(0u);
     }
-    return has_bit(brick_cells(tile.x, cell), bit_of(cell & vec3<i32>(3)));
+    return brick_cells(tile.x, cell);
 }
 
 fn cell_entry(tile: vec4<u32>, cell: vec3<i32>) -> u32 {
@@ -384,6 +384,75 @@ fn volume_beside(hit: VolumeHit, point: vec3<f32>, eye: vec4<f32>) -> vec3<f32> 
     var met = point + direction * ((hit.point[hit.axis] - point[hit.axis]) / along);
     met[hit.axis] = hit.point[hit.axis];
     return met;
+}
+
+// How light a corner closed on every side is (svc-mesh
+// `CUBE_CLOSED_VISIBILITY`).
+const CLOSED_VISIBILITY: f32 = 0.35;
+
+// The eight cells around the one over a face, in the face's plane and in
+// order from (-1, -1) by (1, -1): one more than each is away along u and v,
+// two bits a cell. The axes of u and v follow the face's (svc-mesh
+// `in_plane_axes`).
+const RING_U: u32 = 0x06a4u;
+const RING_V: u32 = 0x6a40u;
+
+// How light the corners between the cells leave a hit, 1 in the open: what a
+// mesh of the cells has at the same point (svc-mesh `cube_corner_levels`). A
+// corner of the face is as dark as the three cells that meet there over it are
+// solid, and wholly where the two beside the face are. The face is two
+// triangles, split between its lighter pair of corners.
+fn volume_corner_light(grid: VolumeGrid, hit: VolumeHit) -> f32 {
+    if grid.corner_occlusion == 0.0 || hit.axis == NO_AXIS {
+        return 1.0;
+    }
+    let u_axis = (hit.axis + 1u) % 3u;
+    let v_axis = (hit.axis + 2u) % 3u;
+    var over = hit.cell;
+    over[hit.axis] += i32(hit.side);
+    // A bit for each cell of the ring; neighbours share their bricks.
+    var ring = 0u;
+    var brick = vec3<i32>(-1);
+    var solid = vec2<u32>(0u);
+    for (var index = 0u; index < 8u; index++) {
+        var cell = over;
+        cell[u_axis] += i32((RING_U >> (index * 2u)) & 3u) - 1;
+        cell[v_axis] += i32((RING_V >> (index * 2u)) & 3u) - 1;
+        if any(cell < grid.low) || any(cell >= grid.high) {
+            continue;
+        }
+        if any((cell >> vec3<u32>(2u)) != brick) {
+            brick = cell >> vec3<u32>(2u);
+            solid = solid_around(grid, cell);
+        }
+        ring |= u32(has_bit(solid, bit_of(cell & vec3<i32>(3)))) << index;
+    }
+    if ring == 0u {
+        return 1.0;
+    }
+    // The corners at (0, 0), (1, 0), (1, 1) and (0, 1), and the cells beside
+    // each: before and after it in the ring.
+    let corners = (vec4<u32>(ring) >> vec4<u32>(0u, 2u, 4u, 6u)) & vec4<u32>(1u);
+    let one = (vec4<u32>(ring) >> vec4<u32>(7u, 1u, 3u, 5u)) & vec4<u32>(1u);
+    let other = (vec4<u32>(ring) >> vec4<u32>(1u, 3u, 5u, 7u)) & vec4<u32>(1u);
+    let open = vec4<f32>(select(3u - corners - one - other, vec4<u32>(0u), (one & other) == vec4<u32>(1u)));
+    let u = clamp(hit.point[u_axis] - f32(hit.cell[u_axis]), 0.0, 1.0);
+    let v = clamp(hit.point[v_axis] - f32(hit.cell[v_axis]), 0.0, 1.0);
+    var level: f32;
+    if open.y + open.w > open.x + open.z {
+        level = select(
+            open.z + (open.w - open.z) * (1.0 - u) + (open.y - open.z) * (1.0 - v),
+            open.x + (open.y - open.x) * u + (open.w - open.x) * v,
+            u + v <= 1.0,
+        );
+    } else {
+        level = select(
+            open.x + (open.w - open.x) * v + (open.z - open.w) * u,
+            open.x + (open.y - open.x) * u + (open.z - open.y) * v,
+            u >= v,
+        );
+    }
+    return 1.0 - grid.corner_occlusion * (1.0 - CLOSED_VISIBILITY) * (1.0 - level / 3.0);
 }
 
 // The way the face a ray met looks.

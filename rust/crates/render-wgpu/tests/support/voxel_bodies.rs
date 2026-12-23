@@ -203,6 +203,7 @@ impl BodyDrawing for Volumes {
                 id: Self::volume(body),
                 cell_size: VOXEL_SIZE as f32,
                 texture_origin: [0; 3],
+                corner_occlusion: CORNER_OCCLUSION,
                 materials: (0..=last)
                     .map(|id| voxel_material_id(u16::from(id)))
                     .collect(),

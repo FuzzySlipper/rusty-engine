@@ -8,7 +8,7 @@
 #ifdef MOTION
 #import rusty::motion::{motion as drawn_motion, previous_model, motion_output}
 #endif
-#import rusty::volume::{volume_grid, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside, volume_normal}
+#import rusty::volume::{volume_grid, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside, volume_normal, volume_corner_light}
 #import rusty::volume_material::volume_surface
 #import rusty::lighting::{weathered, standard_radiance}
 #ifdef GUIDES
@@ -129,6 +129,7 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
     ray_pixel = vec2<u32>(in.clip.xy);
 #endif
     if !drawn.unlit {
+        surface.occlusion *= volume_corner_light(grid, hit);
         let screen_occlusion = textureSampleLevel(ambient_occlusion_map, ambient_occlusion_sampler,
             in.clip.xy * ambient_occlusion.params.yz, 0.0).r;
         surface.occlusion *= mix(1.0, screen_occlusion, ambient_occlusion.params.x);

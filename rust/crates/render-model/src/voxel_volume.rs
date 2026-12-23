@@ -283,6 +283,10 @@ pub struct VoxelVolume {
     /// The cell that cell `[0, 0, 0]` is for placing textures, so a piece that
     /// broke off keeps the texture it had.
     pub texture_origin: [i32; 3],
+    /// How dark the corners between its cells are, 0 (not) to 1: the light
+    /// at a face's corner by the solid cells around it, as a mesh of cubes
+    /// has it (svc-mesh `SurfaceMeshOptions::vertex_occlusion`).
+    pub corner_occlusion: f32,
     /// The materials the palette's faces name.
     pub materials: Vec<String>,
     /// How each entry looks; entry 0 is empty and draws nothing.

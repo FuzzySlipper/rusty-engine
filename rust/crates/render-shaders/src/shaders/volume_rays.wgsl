@@ -1,7 +1,7 @@
 // Rays walked through one voxel volume (`rusty::volume`): each ray's first
 // solid cell, for tests that compare the walk with a plain one.
 
-#import rusty::volume::{volume_grid, volume_trace}
+#import rusty::volume::{volume_grid, volume_trace, volume_corner_light}
 
 struct Ray {
     // A point the ray passes through, in cells, and the time it starts at
@@ -21,7 +21,8 @@ struct Hit {
     entry: u32,
     found: u32,
     side: f32,
-    unused: u32,
+    // How light the corners around it leave it.
+    light: f32,
 };
 
 struct Volume {
@@ -39,7 +40,9 @@ fn cs_walk(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let ray = rays[id.x];
-    let hit = volume_trace(volume_grid(walked.words), ray.point.xyz, ray.direction.xyz, ray.point.w,
+    let grid = volume_grid(walked.words);
+    let hit = volume_trace(grid, ray.point.xyz, ray.direction.xyz, ray.point.w,
         ray.direction.w != 0.0);
-    hits[id.x] = Hit(hit.cell, hit.axis, vec4<f32>(hit.point, hit.time), hit.entry, u32(hit.found), hit.side, 0u);
+    hits[id.x] = Hit(hit.cell, hit.axis, vec4<f32>(hit.point, hit.time), hit.entry, u32(hit.found), hit.side,
+        volume_corner_light(grid, hit));
 }

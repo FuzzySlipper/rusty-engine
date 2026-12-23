@@ -18,6 +18,9 @@ pub struct VoxelBodyLook {
     /// cell was authored. An entry of variant 0 is for every variant without
     /// one of its own, as in a voxel scene.
     pub face_materials: BTreeMap<(u16, u16, Direction6), String>,
+    /// How dark the corners between its cells are, 0 (not, the default) to 1:
+    /// what `svc_mesh::SurfaceMeshOptions::vertex_occlusion` is to a scene.
+    pub corner_occlusion: f32,
     pub layer: RenderLayer,
     pub shadow_casting: ShadowCasting,
     pub metadata: RenderMetadata,
