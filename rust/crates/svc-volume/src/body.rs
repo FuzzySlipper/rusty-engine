@@ -531,6 +531,46 @@ impl VoxelBody {
             .map(|at| (f64::from(at) + 0.5) * self.cell_size)
     }
 
+    /// The solid cell with its centre nearest a point of the body's frame, and
+    /// how far that is, both in metres. It looks around the point first, so it
+    /// costs by the distance and not by the grid. `None` for a body without a
+    /// solid cell.
+    pub fn nearest_cell(&self, local: [f64; 3]) -> Option<(LocalVoxelCoord, f64)> {
+        let occupied = self.occupied()?;
+        let (first, end) = (occupied.min.to_array(), occupied.max.to_array());
+        // In cells, from cell centre to cell centre.
+        let at = local.map(|at| at / self.cell_size - 0.5);
+        let apart = |cell: [f64; 3]| {
+            let away = |axis: usize| (cell[axis] - at[axis]).powi(2);
+            (away(0) + away(1) + away(2)).sqrt()
+        };
+        let edge = |axis: usize| at[axis].clamp(f64::from(first[axis]), f64::from(end[axis] - 1));
+        let mut reach = apart(std::array::from_fn(edge)) + 1.0;
+        loop {
+            // Every cell within `reach`, and some a little farther.
+            let from = |axis: usize| (at[axis] - reach).ceil().max(f64::from(first[axis])) as u32;
+            let to =
+                |axis: usize| (at[axis] + reach + 1.0).floor().min(f64::from(end[axis])) as u32;
+            let region = LocalVoxelRegion::new(
+                LocalVoxelCoord::new(from(0), from(1), from(2)),
+                LocalVoxelCoord::new(to(0), to(1), to(2)),
+            );
+            let nearest = self
+                .solid
+                .words_of(region)
+                .into_iter()
+                .flat_map(|(word, bits)| self.solid.cells_of(word, bits & self.solid.words[word]))
+                .map(|cell| (cell, apart(cell.to_array().map(f64::from))))
+                .min_by(|(_, a), (_, b)| a.total_cmp(b));
+            if let Some((cell, cells)) =
+                nearest.filter(|&(_, cells)| cells <= reach || region == occupied)
+            {
+                return Some((cell, cells * self.cell_size));
+            }
+            reach *= 2.0;
+        }
+    }
+
     /// Empty a solid cell. Returns the value it had, or `None` for a cell that
     /// was not solid.
     pub(crate) fn vacate(&mut self, cell: LocalVoxelCoord) -> Option<VoxelValue> {
@@ -577,6 +617,29 @@ mod tests {
 
     fn l(x: u32, y: u32, z: u32) -> LocalVoxelCoord {
         LocalVoxelCoord::new(x, y, z)
+    }
+
+    /// The search that widens finds what looking at every cell does, from
+    /// inside, beside and far off a body with few cells left.
+    #[test]
+    fn the_nearest_cell_is_the_nearest_of_all() {
+        let dims = ChunkDims::new(70, 20, 30).unwrap();
+        let values: Vec<_> = (0..dims.volume())
+            .map(|at| VoxelValue::solid_raw(u16::from(at * 7919 % 997 == 0)))
+            .collect();
+        let body = VoxelBody::new(dims, 0.25, &values).unwrap();
+        for at in 0..400_i32 {
+            let local = [at * 37 % 101 - 40, at * 53 % 47 - 20, at * 71 % 59 - 25]
+                .map(|at| f64::from(at) * 0.5 + 0.1);
+            let apart = |cell| {
+                let away = std::iter::zip(body.cell_center(cell), local);
+                away.map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt()
+            };
+            let nearest = body.solid().iter().map(apart).fold(f64::MAX, f64::min);
+            let (cell, found) = body.nearest_cell(local).unwrap();
+            assert!((found - nearest).abs() < 1e-9, "{local:?}");
+            assert!((apart(cell) - nearest).abs() < 1e-9, "{local:?}");
+        }
     }
 
     #[test]
