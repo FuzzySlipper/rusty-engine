@@ -20,7 +20,7 @@ use render_model::{RenderLayer, SettingRefusal};
 
 use crate::camera::{self, CameraMatrices};
 use crate::frame::{PassStart, PixelRect, ViewLayer, ViewPass};
-use crate::ray_gi::{light_rows, EmissivePart};
+use crate::ray_gi::{light_rows, EmissivePart, Lamp};
 use crate::shaders::{Entry, Features};
 use crate::target::{extent, TargetView, DEPTH_FORMAT};
 use crate::Renderer;
@@ -978,7 +978,14 @@ impl Renderer {
             .ray_shadows
             .as_ref()
             .map_or(&[], crate::ray_shadows::RayShadows::emissive);
-        let triangles: usize = emissive.iter().map(|part| part.triangles as usize).sum();
+        // A volume's glowing cells are left to the rays that meet them.
+        let emissive = emissive.iter().filter_map(|part| match part.lamp {
+            Lamp::Triangles(triangles) => Some((part, triangles)),
+            Lamp::Faces(_) => None,
+        });
+        let triangles: usize = (emissive.clone())
+            .map(|(_, triangles)| triangles as usize)
+            .sum();
         let side = if self.sky_light_shown() {
             crate::sky_light::SKY_CUBE_SIZE
         } else {
@@ -1002,8 +1009,8 @@ impl Renderer {
             texels.max(1) * SKY_TEXEL_FLOATS,
         );
         let mut placed: Vec<f32> = Vec::with_capacity(triangles * AREA_LIGHT_FLOATS);
-        for part in emissive {
-            for triangle in 0..part.triangles {
+        for (part, triangles) in emissive {
+            for triangle in 0..triangles {
                 placed.extend(part.rows.iter().flatten());
                 placed.extend([part.part, triangle, 0, 0].map(f32::from_bits));
             }

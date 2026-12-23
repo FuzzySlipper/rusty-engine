@@ -11,8 +11,10 @@
 //! how each palette entry looks, and what each material is.
 //!
 //! An edit writes the bricks it covers, and its volume's node keeps its part.
-//! The renderer keeps no cells: a tile's row says all an edit needs to know
-//! of it. Both atlases double when they are full, up to the device's largest
+//! A tile's row says all an edit needs to know of what the atlases hold of it;
+//! the cells kept beside them are shared with whoever published them, for the
+//! indirect light's bake and the list of the faces that give off light, which
+//! rays aim at. Both atlases double when they are full, up to the device's largest
 //! 3D texture; past it a tile draws empty and says so.
 //!
 //! A volume is drawn as the box around its solid cells, one part of its node
@@ -463,15 +465,19 @@ struct Stored {
     number: u64,
     /// The light of each of its materials.
     looks: Arc<[Look]>,
-    /// The luminance a cell of each entry gives off times the area that gives
-    /// it, or more.
-    glows: Vec<f32>,
-    /// How many cells are of each entry, once one of them glows.
-    counts: Vec<u32>,
+    /// Each entry's faces that give off light, a bit a face.
+    glowing: Vec<u8>,
+    /// The faces that do and are open to it, by the tile their cells are in,
+    /// in their numbers' order; and all of them, for whoever lights by them.
+    lit: BTreeMap<u32, Vec<GlowingFace>>,
+    faces: Arc<[GlowingFace]>,
 }
 
-/// A cell gives light by at most this many of its faces to one place.
-const FACES_SEEN: f32 = 3.0;
+/// An open face of a voxel volume that gives off light, as `ray_gi.wgsl`
+/// `sample_cell_face` reads it: its cell ([`packed_cell`]), then which of
+/// the cell's faces it is, by a palette entry's, under the cell's entry.
+pub(crate) type GlowingFace = [u32; 2];
+const FACE_BITS: u32 = 3;
 
 impl Stored {
     /// Read the light of its materials. Whether it is not what it was.
@@ -481,50 +487,151 @@ impl Stored {
             .collect();
         let anew = looks != self.looks;
         self.looks = looks;
-        let area = FACES_SEEN * self.volume.cell_size * self.volume.cell_size;
-        self.glows = (self.volume.palette.iter().enumerate())
-            .map(|(entry, look)| {
-                let faces = look.faces.iter().filter(|_| entry != 0);
-                faces
-                    .filter_map(|&face| self.looks.get(usize::from(face)))
-                    .map(|look| crate::probes::luminance_of(look.emission) * area)
-                    .fold(0.0, f32::max)
-            })
+        let faces = |look: &VolumePaletteEntry| {
+            (look.faces.iter().enumerate())
+                .filter(|(_, &material)| self.luminance(material) > 0.0)
+                .fold(0, |faces, (face, _)| faces | 1 << face)
+        };
+        let entries = self.volume.palette.iter().enumerate();
+        let glowing: Vec<u8> = entries
+            .map(|(entry, look)| if entry == 0 { 0 } else { faces(look) })
             .collect();
-        if self.counts.is_empty() && self.glows.iter().any(|&glow| glow > 0.0) {
-            self.counts = vec![0; self.glows.len()];
-            for tile in self.volume.cells.tiles().iter().flatten() {
-                for &entry in tile.iter() {
-                    self.counts[usize::from(entry)] += 1;
-                }
-            }
+        // An entry an edit added is of no cell yet but those of its patches.
+        let same = !self.glowing.is_empty() && glowing.starts_with(&self.glowing);
+        self.glowing = glowing;
+        if !same {
+            self.light();
         }
         anew
     }
 
-    /// The light all of its cells give off, as `glows`.
-    fn glow(&self) -> f32 {
-        (self.counts.iter().zip(&self.glows))
-            .map(|(&count, glow)| count as f32 * glow)
-            .sum()
+    fn glows(&self) -> bool {
+        self.glowing.iter().any(|&faces| faces != 0)
     }
 
-    /// The box of a patch whose cells were `old`, and the light of those that
-    /// are others now, before and after; and count the new ones.
-    fn carved(&mut self, patch: &VolumePatch, old: &[u16]) -> (Aabb, f32) {
-        let mut glow = 0.0;
-        if !self.counts.is_empty() {
-            self.counts.resize(self.glows.len(), 0);
-            for (&old, &new) in old.iter().zip(&patch.cells) {
-                if old != new {
-                    let (old, new) = (usize::from(old), usize::from(new));
-                    glow += self.glows[old] + self.glows[new];
-                    self.counts[old] -= 1;
-                    self.counts[new] += 1;
+    /// Find all the faces that give off light.
+    fn light(&mut self) {
+        let tiles = 0..self.volume.cells.tiles().len() as u32;
+        let everywhere = VolumeBox {
+            min: [0; 3],
+            max: self.volume.cells.dims(),
+        };
+        self.lit = (tiles.filter(|_| self.glows()))
+            .map(|tile| (tile, self.lit_faces(tile, everywhere)))
+            .filter(|(_, lit)| !lit.is_empty())
+            .collect();
+        self.faces = self.lit.values().flatten().copied().collect();
+    }
+
+    /// The luminance of a material's mean emission.
+    fn luminance(&self, material: u16) -> f32 {
+        let look = self.looks.get(usize::from(material));
+        look.map_or(0.0, |look| crate::probes::luminance_of(look.emission))
+    }
+
+    /// The light `faces` give off: their luminance times their area.
+    fn glow<'a>(&self, faces: impl IntoIterator<Item = &'a GlowingFace>) -> f32 {
+        let area = self.volume.cell_size * self.volume.cell_size;
+        faces.into_iter().fold(0.0, |glow, &[_, face]| {
+            let look = &self.volume.palette[(face >> FACE_BITS) as usize];
+            let material = look.faces[(face & ((1 << FACE_BITS) - 1)) as usize];
+            glow + self.luminance(material) * area
+        })
+    }
+
+    /// The faces of a tile's cells in `within` that give off light and are
+    /// open to it, in the order of their numbers.
+    fn lit_faces(&self, tile: u32, within: VolumeBox) -> Vec<GlowingFace> {
+        let Some(held) = &self.volume.cells.tiles()[tile as usize] else {
+            return Vec::new();
+        };
+        let corner = [
+            tile % self.across[0],
+            tile / self.across[0] % self.across[1],
+            tile / self.across[0] / self.across[1],
+        ]
+        .map(|at| at * VOLUME_TILE_CELLS);
+        let of = |axis: usize| {
+            let first = within.min[axis].max(corner[axis]) - corner[axis];
+            let end = within.max[axis].min(corner[axis] + VOLUME_TILE_CELLS);
+            first..end.saturating_sub(corner[axis])
+        };
+        let mut lit = Vec::new();
+        for (z, y) in of(2).flat_map(|z| of(1).map(move |y| (z, y))) {
+            for x in of(0) {
+                let at = x + (y + z * VOLUME_TILE_CELLS) * VOLUME_TILE_CELLS;
+                let entry = held[at as usize];
+                let faces = self.glowing[usize::from(entry)];
+                if faces == 0 {
+                    continue;
+                }
+                let cell = [corner[0] + x, corner[1] + y, corner[2] + z];
+                for face in (0..6).filter(|face| faces & 1 << face != 0) {
+                    let axis = face as usize / 2;
+                    let mut beside = cell;
+                    let step = if face % 2 == 0 { 1 } else { u32::MAX };
+                    beside[axis] = beside[axis].wrapping_add(step);
+                    let open = beside[axis] >= self.volume.cells.dims()[axis]
+                        || self.volume.cells.get(beside) == 0;
+                    if open {
+                        lit.push([packed_cell(cell), face | u32::from(entry) << FACE_BITS]);
+                    }
                 }
             }
         }
-        (self.metres(patch.region), glow)
+        lit
+    }
+
+    /// Find the faces that give off light anew where `patches` changed cells:
+    /// the light of those that came and went.
+    fn relight(&mut self, patches: &[VolumePatch]) -> f32 {
+        if !self.glows() {
+            return 0.0;
+        }
+        let mut glow = 0.0;
+        for VolumePatch { region, .. } in patches {
+            // A cell opens and covers the faces beside it, in the next tile too.
+            let dims = self.volume.cells.dims();
+            let around = VolumeBox {
+                min: region.min.map(|at| at.saturating_sub(1)),
+                max: std::array::from_fn(|axis| (region.max[axis] + 1).min(dims[axis])),
+            };
+            let first = around.min.map(|at| at / VOLUME_TILE_CELLS);
+            let last = around.max.map(|at| at.div_ceil(VOLUME_TILE_CELLS));
+            for (z, y) in (first[2]..last[2]).flat_map(|z| (first[1]..last[1]).map(move |y| (z, y)))
+            {
+                for x in first[0]..last[0] {
+                    glow +=
+                        self.relight_tile(x + (y + z * self.across[1]) * self.across[0], around);
+                }
+            }
+        }
+        if glow > 0.0 {
+            self.faces = self.lit.values().flatten().copied().collect();
+        }
+        glow
+    }
+
+    /// As [`Self::relight`], for a tile's cells in `around`.
+    fn relight_tile(&mut self, tile: u32, around: VolumeBox) -> f32 {
+        let now = self.lit_faces(tile, around);
+        let mut lit = self.lit.remove(&tile).unwrap_or_default();
+        let before: Vec<_> = lit
+            .extract_if(.., |[cell, _]| {
+                let at = [0, 10, 20].map(|bits| *cell >> bits & 0x3ff);
+                (0..3).all(|axis| (around.min[axis]..around.max[axis]).contains(&at[axis]))
+            })
+            .collect();
+        let gone = |from: &[GlowingFace], to: &[GlowingFace]| {
+            self.glow((from.iter()).filter(|face| to.binary_search(face).is_err()))
+        };
+        let glow = gone(&before, &now) + gone(&now, &before);
+        lit.extend(now);
+        lit.sort_unstable();
+        if !lit.is_empty() {
+            self.lit.insert(tile, lit);
+        }
+        glow
     }
 
     /// A box of cells in the volume's own space.
@@ -702,8 +809,9 @@ impl Volumes {
             volume: Arc::new(volume.clone()),
             number: self.readout.defined,
             looks: Arc::default(),
-            glows: Vec::new(),
-            counts: Vec::new(),
+            glowing: Vec::new(),
+            lit: BTreeMap::new(),
+            faces: Arc::default(),
         };
         self.extend_look(gpu, &mut stored, &volume.palette, &volume.materials);
         stored.look(&self.materials, tables);
@@ -835,7 +943,7 @@ impl Volumes {
     }
 
     /// Bring a stored volume to where `edit` left it: the boxes whose cells
-    /// changed, in its own space, and the light their cells gave or give off
+    /// changed, in its own space, and the light the edit gave or took
     /// (`Parts::carve`). None for one that is not stored.
     pub fn update(
         &mut self,
@@ -850,15 +958,13 @@ impl Volumes {
         for patch in &edit.patches {
             self.patch(gpu, &stored, patch);
         }
-        let old: Vec<_> = (edit.patches.iter())
-            .map(|patch| stored.volume.cells.region(patch.region))
-            .collect();
         Arc::make_mut(&mut stored.volume).apply(edit);
         if !(edit.palette.is_empty() && edit.materials.is_empty()) {
             stored.look(&self.materials, tables);
         }
-        let carved = (edit.patches.iter().zip(&old))
-            .map(|(patch, old)| stored.carved(patch, old))
+        let glow = stored.relight(&edit.patches);
+        let carved = (edit.patches.iter())
+            .map(|patch| (stored.metres(patch.region), glow))
             .collect();
         self.volumes.insert(id.to_owned(), stored);
         self.readout.edits += 1;
@@ -1055,7 +1161,8 @@ impl Volumes {
         Some(VolumeSurface {
             number: stored.number,
             looks: stored.looks.clone(),
-            glow: stored.glow(),
+            faces: stored.faces.clone(),
+            glow: stored.glow(&*stored.faces),
         })
     }
 
@@ -1765,6 +1872,95 @@ mod tests {
         let again = fixture.volumes.readout();
         assert_eq!((again.refused, again.slots), (None, full.slots));
         assert_eq!(read(&mut fixture, "again", 2), [Some(2), Some(3)]);
+    }
+
+    /// Boxes of cells written over each other, some of which give off light by
+    /// all of their faces and some by the upper one, leave the faces a look at
+    /// every cell finds.
+    #[test]
+    fn edits_keep_the_faces_that_give_off_light() {
+        const DIMS: [u32; 3] = [40, 24, 36];
+        let mut random = Random(0x51ab_3e77);
+        let mut volume = volume("volume/lit", VolumeCells::empty(DIMS));
+        volume.materials.push("voxel-material/2".to_owned());
+        let faces = |faces| VolumePaletteEntry { faces, turns: 0 };
+        volume.palette = [[0; 6], [0; 6], [1; 6], [0, 0, 1, 0, 0, 0]]
+            .map(faces)
+            .into();
+        let look = |emission| Look {
+            albedo: glam::Vec3::ONE,
+            emission: glam::Vec3::splat(emission),
+        };
+        let mut stored = Stored {
+            across: DIMS.map(|edge| edge.div_ceil(VOLUME_TILE_CELLS)),
+            tiles: None,
+            palette: None,
+            entries: 0,
+            held: 0,
+            materials: Vec::new(),
+            volume: Arc::new(volume),
+            number: 0,
+            looks: [look(0.0), look(2.0)].into(),
+            glowing: vec![0, 0, 0b11_1111, 0b100],
+            lit: BTreeMap::new(),
+            faces: Arc::default(),
+        };
+        for round in 0..200 {
+            let patches: Vec<_> = (0..1 + random.next() % 2)
+                .map(|_| {
+                    let bricks = DIMS.map(|edge| edge / VOLUME_BRICK_CELLS);
+                    let min = bricks.map(|bricks| random.next() % bricks);
+                    let max: [u32; 3] = std::array::from_fn(|axis| {
+                        (min[axis] + 1 + random.next() % 4).min(bricks[axis])
+                    });
+                    let region = VolumeBox {
+                        min: min.map(|at| at * VOLUME_BRICK_CELLS),
+                        max: max.map(|at| at * VOLUME_BRICK_CELLS),
+                    };
+                    let kind = random.next() % 5;
+                    let cells = (0..region.size().iter().product::<u32>())
+                        .map(|_| kind.min(random.next() % 4) as u16)
+                        .collect();
+                    VolumePatch { region, cells }
+                })
+                .collect();
+            let before: BTreeSet<_> = stored.faces.iter().copied().collect();
+            let edit = VolumeEdit {
+                palette: Vec::new(),
+                materials: Vec::new(),
+                occupied: None,
+                patches: patches.clone(),
+            };
+            Arc::make_mut(&mut stored.volume).apply(&edit);
+            let glow = stored.relight(&patches);
+
+            let cells = &stored.volume.cells;
+            let mut expected = BTreeSet::new();
+            for at in 0..DIMS.iter().product::<u32>() {
+                let cell = [at % DIMS[0], at / DIMS[0] % DIMS[1], at / DIMS[0] / DIMS[1]];
+                let entry = u32::from(cells.get(cell));
+                for face in 0..6u32 {
+                    let mut beside = cell.map(i64::from);
+                    beside[face as usize / 2] += 1 - i64::from(face % 2) * 2;
+                    let within =
+                        (0..3).all(|axis| (0..i64::from(DIMS[axis])).contains(&beside[axis]));
+                    let open = !within || cells.get(beside.map(|at| at as u32)) == 0;
+                    if open && (entry == 2 || entry == 3 && face == 2) {
+                        expected.insert([packed_cell(cell), face | entry << FACE_BITS]);
+                    }
+                }
+            }
+            let now: BTreeSet<_> = stored.faces.iter().copied().collect();
+            assert_eq!(now.len(), stored.faces.len(), "round {round}");
+            assert_eq!(now, expected, "round {round}");
+            let changed = before.symmetric_difference(&now).count();
+            let area = stored.volume.cell_size.powi(2);
+            assert!(
+                (glow - changed as f32 * 2.0 * area).abs() < 1e-2,
+                "round {round}: {changed} faces changed by {glow}"
+            );
+        }
+        assert!(!stored.faces.is_empty());
     }
 
     #[test]

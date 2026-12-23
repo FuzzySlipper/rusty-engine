@@ -227,7 +227,7 @@ draws exactly as before.
   lights by an irradiance of 0.01 or more (its emission's luminance times the
   area of its bounds' faces, over the square of the distance): a panel 3 by
   4 m at a luminance of 4 about 70 m, a core of 0.4 m at 2 no farther than
-  any part. Of a voxel volume its glowing cells count, by three faces each.
+  any part. Of a voxel volume the open faces of its glowing cells count.
   Beyond that, a probe one of whose rays happens to meet it keeps
   that ray's light until its brick rebakes.
 - A flicker rebakes nothing. A point or spot light that only
@@ -317,7 +317,9 @@ parts and the viewmodel keep the probes and the
 sky's light. It is a port of Bevy's Solari without its ReSTIR.
 
 - **Lights:** a path samples the light rows and the emissive parts through 128
-  presampled tiles, from each lobe of the surfaces it meets. A ray that leaves the scene meets the sky's cube at its
+  presampled tiles, from each lobe of the surfaces it meets: a glowing mesh by
+  its triangles, a voxel volume by the open faces of its glowing cells, which
+  follow every edit. A ray that leaves the scene meets the sky's cube at its
   sharpest, and the ambient and hemisphere rows as radiance. A leaf does not stop
   the rows: a ray that hits a masked part still meets them if nothing solid
   stands beyond it, so they fill under a canopy and stay out of a cave, plants
@@ -329,12 +331,9 @@ sky's light. It is a port of Bevy's Solari without its ReSTIR.
 - **What rays meet:** the opaque parts that cast shadows, the
   [ray scene](performance.md#renderer-statistics)'s rest geometry and scatter
   copies within the sun's reach, and voxel volumes, with their materials' maps.
-  Grass that casts no shadow stops no path. Paths aim at a glowing mesh's
-  triangles but only happen on a volume's glowing cells, so the light of those
-  is noisier and the temporal stage loses some of it. A
-  hit reads its base texture at the mesh's uv, or its material's mean past 256
-  textures; a product shader's material reads as its mean. Every ray tests
-  masks.
+  Grass that casts no shadow stops no path. A hit reads its base texture at the
+  mesh's uv, or its material's mean past 256 textures; a product shader's
+  material reads as its mean. Every ray tests masks.
 - **Mirrors:** Ray Reconstruction reads what a path found, not the world's
   guides: a smooth surface's reflection has motion of its own, and a mirror
   (the smoothest surface the world pass draws) gives way in depth, motion and

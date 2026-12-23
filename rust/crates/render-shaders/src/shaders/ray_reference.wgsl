@@ -563,7 +563,8 @@ fn trace(start: Vertex, random: ptr<function, Random>) -> Gathered {
             let found = resolve_hit(hit, origin, toward);
             if any(found.emission > vec3<f32>(0.0)) {
                 var weight = 1.0;
-                if found.triangles > 0.0 && !found.masked {
+                // Its lights are triangles: a volume's cells are none of them.
+                if found.triangles > 0.0 && !found.masked && !hit.in_volume {
                     let across = max(abs(dot(found.geometric_normal, toward)), 1e-6);
                     let picked = luminance(found.emission) * params.power.x * hit.t * hit.t / across;
                     weight = power_heuristic(chance, picked);

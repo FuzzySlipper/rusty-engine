@@ -30,6 +30,8 @@
 #import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_lift, ray_lift_at_depth, ray_params, ray_past_leaves, ray_parts, RayHit}
 #import rusty::ray_hit::{pooled_vec3, resolve_hit, HitMaterial, SurfaceHit}
 #import rusty::view::{frame, lights, sky_specular, sky_sampler}
+#import rusty::volume::{unpack_cell, volume_grid, VolumeHit}
+#import rusty::volume_material::volume_surface
 
 const PI: f32 = 3.14159265;
 const PI_2: f32 = 6.28318531;
@@ -55,9 +57,10 @@ struct GiParams {
 // A light a tile may sample.
 struct GiSource {
     // x: the light row's index, or an emissive part's id; y: the part's
-    // triangles, 0 for a light row.
+    // triangles, 0 for a light row; w: 1 for a voxel volume, whose y counts
+    // its glowing faces and z is their first in `glowing_faces`.
     kind: vec4<u32>,
-    // An emissive part's world transform, by rows.
+    // An emissive part's world transform, by rows: a volume's from its cells.
     row_x: vec4<f32>,
     row_y: vec4<f32>,
     row_z: vec4<f32>,
@@ -113,6 +116,9 @@ struct WorldCache {
 @group(2) @binding(0) var<storage, read_write> world_cache: WorldCache;
 @group(2) @binding(1) var<storage, read_write> light_tiles: array<GiLight>;
 @group(2) @binding(2) var<storage, read> sources: array<GiSource>;
+// The open faces of the volumes' cells that give off light (render-wgpu
+// `volumes.rs` `GlowingFace`).
+@group(2) @binding(3) var<storage, read> glowing_faces: array<vec2<u32>>;
 @group(3) @binding(0) var<storage, read_write> active_cells_dispatch: vec3<u32>;
 // `resolve_guides`, which binds nothing else.
 @group(3) @binding(1) var resolve_depth: texture_depth_2d;
@@ -132,6 +138,8 @@ const LIGHT_DIRECTION: u32 = 0u;
 const LIGHT_POINT: u32 = 1u;
 const LIGHT_SPOT: u32 = 2u;
 const LIGHT_TRIANGLE: u32 = 3u;
+// A voxel cell's face, which gives light one way.
+const LIGHT_CELL_FACE: u32 = 4u;
 
 const RAY_T_MAX: f32 = 100000.0;
 // The lobe width of the smoothest surface the world pass draws
@@ -239,7 +247,7 @@ fn trace_visibility(origin: vec3<f32>, place: vec4<f32>) -> f32 {
         // Short of the light: an emissive part must not hide itself. A part's far
         // side shines away from here and is lit like any other, so the ray
         // stops only just short, and a thin lamp's near side still hides it.
-        reach = select(away - ray_lift(0.0), 0.999 * away - 0.001, u32(place.w) == LIGHT_TRIANGLE);
+        reach = select(away - ray_lift(0.0), 0.999 * away - 0.001, u32(place.w) >= LIGHT_TRIANGLE);
     }
     if reach <= 0.0 {
         return 0.0;
@@ -276,6 +284,9 @@ fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
 // One sample of a source, the light's chance of being picked left to the
 // caller. Light rows follow `rusty::lighting::add_light`.
 fn sample_source(source: GiSource, rng: ptr<function, u32>) -> GiLight {
+    if source.kind.w != 0u {
+        return sample_cell_face(source, rng);
+    }
     if source.kind.y > 0u {
         return sample_triangle(source, rng);
     }
@@ -325,6 +336,41 @@ fn sample_triangle(source: GiSource, rng: ptr<function, u32>) -> GiLight {
     );
 }
 
+// A point on one of a voxel volume's glowing faces, uniform over them, with
+// the light a ray that meets it there finds (`resolve_volume`).
+fn sample_cell_face(source: GiSource, rng: ptr<function, u32>) -> GiLight {
+    let part = ray_parts[source.kind.x];
+    let listed = glowing_faces[source.kind.z + rand_range_u(source.kind.y, rng)];
+    let axis = (listed.y & 7u) >> 1u;
+    let up = (listed.y & 1u) == 0u;
+    let u = (axis + 1u) % 3u;
+    let v = (axis + 2u) % 3u;
+    let cell = unpack_cell(listed.x);
+    let random = rand_vec2f(rng);
+    var point = vec3<f32>(cell);
+    point[axis] += select(0.0, 1.0, up);
+    point[u] += random.x;
+    point[v] += random.y;
+    let side = select(-1.0, 1.0, up);
+    var normal = vec3<f32>(0.0);
+    normal[axis] = side;
+    let still = vec3<f32>(0.0);
+    let hit = VolumeHit(true, cell, axis, side, 0.0, point, listed.y >> 3u);
+    let emission = volume_surface(volume_grid(part.slots), hit, normal, still, still, part.tile.xyz).surface.emission;
+    let place = vec4<f32>(point, 1.0);
+    let edge_u = vec3<f32>(source.row_x[u], source.row_y[u], source.row_z[u]);
+    let edge_v = vec3<f32>(source.row_x[v], source.row_y[v], source.row_z[v]);
+    let out = vec3<f32>(source.row_x[axis], source.row_y[axis], source.row_z[axis]) * side;
+    let edges = cross(edge_u, edge_v);
+    let area = length(edges);
+    return GiLight(
+        vec4<f32>(dot(source.row_x, place), dot(source.row_y, place), dot(source.row_z, place), f32(LIGHT_CELL_FACE)),
+        vec4<f32>(emission, f32(source.kind.y) * area),
+        vec4<f32>(edges * (sign(dot(edges, out)) / max(area, 1e-12)), 0.0),
+        vec4<f32>(0.0),
+    );
+}
+
 struct LightContribution {
     radiance: vec3<f32>,
     inverse_pdf: f32,
@@ -346,8 +392,9 @@ fn light_contribution(sample: GiLight, origin: vec3<f32>) -> LightContribution {
     let ray = sample.place.xyz - origin;
     let away = length(ray);
     let wi = ray / max(away, 1e-6);
-    if kind == LIGHT_TRIANGLE {
-        let cos_light = abs(dot(wi, sample.axis.xyz));
+    if kind == LIGHT_TRIANGLE || kind == LIGHT_CELL_FACE {
+        let away_from = dot(wi, sample.axis.xyz);
+        let cos_light = select(abs(away_from), max(-away_from, 0.0), kind == LIGHT_CELL_FACE);
         let squared = max(away * away, 1e-6);
         return LightContribution(
             sample.radiance.rgb * cos_light / squared,

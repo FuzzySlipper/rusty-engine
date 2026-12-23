@@ -42,7 +42,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
-use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId};
+use crate::ray_gi::{EmissivePart, Lamp};
+use crate::tables::{
+    CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Surface, VolumeSurface,
+};
 use crate::Renderer;
 
 /// Where group 4 binds the voxel volumes' store (`volume.wgsl`,
@@ -211,7 +214,7 @@ pub(crate) struct RayShadows {
     /// Each pooled part's row as last written.
     rows: HashMap<PartId, [u32; PART_WORDS]>,
     /// The emissive parts among them, for global illumination's light tiles.
-    emissive: Vec<crate::ray_gi::EmissivePart>,
+    emissive: Vec<EmissivePart>,
     /// Each slot's texture id, in slot order.
     textures: Vec<String>,
     params: wgpu::Buffer,
@@ -237,6 +240,15 @@ pub(crate) struct RayShadows {
     masks: Vec<Mask>,
     timer: Option<crate::timing::PassTimer>,
     frames: u32,
+}
+
+/// The first three rows of a part row's model matrix, from a space whose unit
+/// is `scale` of the model's.
+fn by_rows(model: &[f32], scale: f32) -> [[f32; 4]; 3] {
+    let scales = [scale, scale, scale, 1.0];
+    std::array::from_fn(|axis| {
+        std::array::from_fn(|column| model[column * 4 + axis] * scales[column])
+    })
 }
 
 impl RayShadows {
@@ -325,7 +337,7 @@ impl RayShadows {
         self.trace_group.as_ref().map(|(_, group)| group)
     }
 
-    pub fn emissive(&self) -> &[crate::ray_gi::EmissivePart] {
+    pub fn emissive(&self) -> &[EmissivePart] {
         &self.emissive
     }
 
@@ -662,7 +674,9 @@ impl Renderer {
             placed = self.place_masked(&mut shadows.pool, &mut encoder, masked);
         }
         let mut rows = self.pooled_rows(&mut shadows, placed.unwrap_or_default());
-        rows.extend((scene.volumes().iter()).map(|&part| (part, self.volume_row(part))));
+        for &part in scene.volumes() {
+            rows.insert(part, self.volume_row(part, &mut shadows.emissive));
+        }
         self.write_ray_rows(&mut shadows, rows);
         self.gpu.queue.submit([encoder.finish()]);
         self.ray_shadows = Some(shadows);
@@ -817,12 +831,10 @@ impl Renderer {
                 let triangles = entry.index_count / 3;
                 row[28] = triangles;
                 let model = &parts.gpu[at..at + 16];
-                emissive.push(crate::ray_gi::EmissivePart {
+                emissive.push(EmissivePart {
                     part: entry.part,
-                    rows: std::array::from_fn(|axis| {
-                        std::array::from_fn(|column| model[column * 4 + axis])
-                    }),
-                    triangles,
+                    rows: by_rows(model, 1.0),
+                    lamp: Lamp::Triangles(triangles),
                 });
             }
             row[29] = u32::from(parts.state[entry.part as usize].scatter_level.is_some());
@@ -837,13 +849,27 @@ impl Renderer {
     }
 
     /// A voxel volume's row: where its cells are in the store, and what a
-    /// path reads of its materials' places.
-    fn volume_row(&self, part: PartId) -> [u32; PART_WORDS] {
+    /// path reads of its materials' places. One with glowing cells joins
+    /// `emissive`.
+    fn volume_row(&self, part: PartId, emissive: &mut Vec<EmissivePart>) -> [u32; PART_WORDS] {
         let drawn = &self.tables.parts.rows[part as usize];
         let [x, y, z, across] = drawn.texture_space;
         let mut row = [0u32; PART_WORDS];
         row[..4].copy_from_slice(&drawn.palette);
         row[12..16].copy_from_slice(&[x, y, z, 1.0 / across].map(f32::to_bits));
+        let surface = self.tables.parts.surfaces[part as usize].as_ref();
+        if let Some(Surface::Volume(VolumeSurface { faces, .. })) = surface {
+            if !faces.is_empty() {
+                // Two triangles a face, as a hit counts them.
+                row[28] = faces.len() as u32 * 2;
+                let at = part as usize * crate::tables::PART_ROW_FLOATS;
+                emissive.push(EmissivePart {
+                    part,
+                    rows: by_rows(&self.tables.parts.gpu[at..at + 16], 1.0 / across),
+                    lamp: Lamp::Faces(faces.clone()),
+                });
+            }
+        }
         row
     }
 

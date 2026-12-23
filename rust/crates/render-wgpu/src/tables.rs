@@ -57,6 +57,7 @@ use render_model::{
 };
 
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
+use crate::volumes::GlowingFace;
 
 pub(crate) struct GpuTexture {
     /// The texture itself: decals view it as an array and copy it into
@@ -953,8 +954,9 @@ pub(crate) struct VolumeSurface {
     pub number: u64,
     /// Its materials', in its order. An edit adds to them at the end.
     pub looks: std::sync::Arc<[Look]>,
-    /// The luminance its cells give off, times the area that gives it in the
-    /// volume's own space, or more.
+    /// The open faces of its cells that give off light.
+    pub faces: std::sync::Arc<[GlowingFace]>,
+    /// The luminance of those, times their area in the volume's own space.
     pub glow: f32,
 }
 
@@ -1222,7 +1224,7 @@ pub(crate) struct Parts {
     pub terrain: BTreeSet<PartId>,
     pub terrain_revision: u64,
     /// What the indirect light's bake reads of each part besides its row.
-    surfaces: Vec<Option<Surface>>,
+    pub surfaces: Vec<Option<Surface>>,
     /// There is an indirect light volume: the seven below are kept for its
     /// dirty bricks (`probes`).
     pub lighting: bool,

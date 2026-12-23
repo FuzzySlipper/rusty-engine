@@ -374,15 +374,34 @@ fn a_volume_stops_rays_as_the_faces_of_its_cells_do() {
     }
 }
 
+/// The lamp's light: low, so that no sample of a frame is past white.
+const LAMP: f32 = 0.2;
+const LAMP_FRAMES: u32 = 64;
+/// The rows of the lamp's cells that an edit takes away: the nearer half.
+const LAMP_LOST: VolumeBox = VolumeBox {
+    min: [0, 0, 8],
+    max: [DIMS[0], 4, DIMS[2]],
+};
+
+fn lamp([_, y, _]: [u32; 3]) -> bool {
+    y < 2
+}
+
+fn lamp_left(cell: [u32; 3]) -> bool {
+    lamp(cell) && cell[2] < LAMP_LOST.min[2]
+}
+
 /// The light the floor gets from a slab of glowing cells above it, linear,
-/// as their faces or as a volume.
-fn lamp_light(gpu: &Gpu, as_volume: bool) -> f32 {
+/// as their faces or as a volume: whole, and with a part of it gone. The mean
+/// of frames as the paths leave them, for a temporal stage takes some of so
+/// few bright samples for noise.
+fn lamp_light(gpu: &Gpu, as_volume: bool) -> [f32; 2] {
     let mut harness = Harness::on(
         gpu.clone(),
         RendererOptions {
             default_world_lights: false,
             settings: RendererSettingsDescriptor {
-                antialiasing: Antialiasing::Temporal,
+                antialiasing: Antialiasing::Off,
                 shadows: true,
                 global_illumination: GlobalIllumination::RayTraced,
                 ..RendererSettingsDescriptor::DEFAULT
@@ -391,41 +410,66 @@ fn lamp_light(gpu: &Gpu, as_volume: bool) -> f32 {
         },
     );
     harness.renderer.set_ray_gi_without_denoiser(true);
+    harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 1);
     let mut scene = around(0.0, 0.0);
     scene.push(RenderDiff::DefineMaterial {
         material: RenderMaterialDescriptor {
             emission_color: [1.0; 3],
-            emission_intensity: 1.0,
+            emission_intensity: LAMP,
             ..material(VOLUME_MATERIAL, [0.0, 0.0, 0.0, 1.0], None)
         },
     });
-    let slab = |[_, y, _]: [u32; 3]| y < 2;
-    let at = [-2.5, 2.0, -3.0];
-    if as_volume {
-        scene.push(volume("volume/lamp", DIMS, slab));
-        scene.push(volume_instance(BODY, "volume/lamp", at, None));
+    let placed = transform([-2.5, 2.0, -3.0], 20.0, [1.0, 1.0, 1.3]);
+    let drawn = |mesh| instance(BODY, None, mesh, placed);
+    let less = if as_volume {
+        scene.push(volume("volume/lamp", DIMS, lamp));
+        let mut body = volume_instance(BODY, "volume/lamp", placed.translation, None);
+        if let RenderDiff::CreateVoxelVolumeInstance { instance, .. } = &mut body {
+            instance.transform = placed;
+        }
+        scene.push(body);
+        let [across, up, deep] = LAMP_LOST.size();
+        vec![RenderDiff::UpdateVoxelVolume {
+            volume: "volume/lamp".to_owned(),
+            edit: VolumeEdit {
+                patches: [VolumePatch {
+                    region: LAMP_LOST,
+                    cells: vec![0; (across * up * deep) as usize],
+                }]
+                .into(),
+                occupied: Some(VolumeBox {
+                    min: [0; 3],
+                    max: [DIMS[0], 2, LAMP_LOST.min[2]],
+                }),
+                palette: Vec::new(),
+                materials: Vec::new(),
+            },
+        }]
     } else {
-        scene.push(static_mesh("mesh/lamp", faces(slab), VOLUME_MATERIAL));
-        scene.push(instance(
-            BODY,
-            None,
-            "mesh/lamp",
-            transform(at, 0.0, [1.0; 3]),
-        ));
-    }
-    harness.apply(scene);
+        scene.push(static_mesh("mesh/lamp", faces(lamp), VOLUME_MATERIAL));
+        scene.push(drawn("mesh/lamp"));
+        vec![
+            static_mesh("mesh/lamp-left", faces(lamp_left), VOLUME_MATERIAL),
+            RenderDiff::Destroy {
+                handle: RenderHandle::new(BODY),
+            },
+            drawn("mesh/lamp-left"),
+        ]
+    };
     let view = camera([0.0, 1.5, 0.0], 0.0, -45.0);
-    for _ in 0..SETTLING_FRAMES {
-        harness.render(&view);
-    }
-    let lit = harness.render(&view).1;
-    keep(&format!("ray-lamp-{as_volume}"), &lit);
-    let channels = lit.as_chunks::<4>().0;
-    channels
-        .iter()
-        .map(|pixel| srgb_linear(pixel[1]))
-        .sum::<f32>()
-        / channels.len() as f32
+    [scene, less].map(|change| {
+        harness.apply(change);
+        for _ in 0..SETTLING_FRAMES {
+            harness.render(&view);
+        }
+        let frames = (0..LAMP_FRAMES).map(|_| {
+            let lit = harness.render(&view).1;
+            let channels = lit.as_chunks::<4>().0;
+            let light = channels.iter().map(|pixel| srgb_linear(pixel[1]));
+            light.sum::<f32>() / channels.len() as f32
+        });
+        frames.sum::<f32>() / LAMP_FRAMES as f32
+    })
 }
 
 #[test]
@@ -435,14 +479,16 @@ fn a_volumes_glowing_cells_light_what_faces_them() {
         return;
     }
     let (faces, volume) = (lamp_light(&gpu, false), lamp_light(&gpu, true));
-    assert!(faces > 0.01, "the slab lights the floor to {faces}");
-    // Paths aim at a glowing mesh's triangles and only meet a volume's cells:
-    // the light is the same, but so few pixels gather it that the temporal
-    // stage takes some for noise.
     assert!(
-        (0.35..1.1).contains(&(volume / faces)),
-        "its cells light the floor to {volume}, their faces to {faces}"
+        faces[1] > 0.05 * LAMP && faces[1] < 0.8 * faces[0],
+        "the slab lights the floor to {faces:?}"
     );
+    for (faces, volume) in faces.into_iter().zip(volume) {
+        assert!(
+            (volume / faces - 1.0).abs() < 0.03,
+            "its cells light the floor to {volume}, their faces to {faces}"
+        );
+    }
 }
 
 /// The offline reference (`ray_reference.rs`) of the scene around with `body`

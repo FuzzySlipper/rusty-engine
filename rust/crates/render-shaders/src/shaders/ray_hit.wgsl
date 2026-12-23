@@ -33,7 +33,8 @@ struct SurfaceHit {
     material: HitMaterial,
     masked: bool,
     triangle_area: f32,
-    // The triangles of its part when it is a source, else 0. A page is none:
+    // The triangles of its part when it is a source, else 0: of a voxel
+    // volume, two for each open face that gives off light. A page is none:
     // only the rays that reach it find its light.
     triangles: f32,
 };
@@ -88,6 +89,9 @@ fn resolve_volume(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surfa
     // Its instance's space is the box around its cells, one along each edge.
     let edges = vec3<f32>(grid.high - grid.low);
     let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
+    let u = (axis + 1u) % 3u;
+    let v = (axis + 2u) % 3u;
+    let side = length(cross(hit.object_to_world[u], hit.object_to_world[v])) / (edges[u] * edges[v]);
     return SurfaceHit(
         origin + direction * hit.t,
         normalize((found.normal * edges) * from_world),
@@ -95,8 +99,8 @@ fn resolve_volume(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surfa
         found.emission,
         HitMaterial(found.base.rgb, found.metalness, found.roughness, found.roughness * found.roughness),
         false,
-        0.0,
-        0.0,
+        0.5 * side,
+        f32(part.source.x),
     );
 }
 
