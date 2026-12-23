@@ -367,3 +367,84 @@ fn the_sea_gives_way_to_a_river_and_a_dry_hollow() {
         assert!(red > 2 * green, "{name}: the bare bed: {red} {green}");
     }
 }
+
+/// Where a river runs out under the sea, its foam stays at its own shores,
+/// and it does not show through the troughs of a sea that holds the place.
+#[test]
+fn a_river_meets_the_sea_without_a_shore() {
+    const SIDE: usize = 121;
+    // The sea's to the left of −20 m, the river's to the right of 20 m.
+    let coast = Coast {
+        share: (0..SIDE * SIDE)
+            .map(|at| (1.0 - ((at % SIDE) as f32 - 40.0) / 40.0).clamp(0.0, 1.0))
+            .collect(),
+        ..Coast::new(
+            [-60.0; 2],
+            1.0,
+            [SIDE; 2],
+            vec![-4.0; SIDE * SIDE],
+            vec![0.0; SIDE * SIDE],
+        )
+    };
+    let shown = |foam: Option<f32>| {
+        let mut harness = voyage(SeaConditions::sheltered_bay());
+        harness.apply(vec![
+            environment(EnvironmentOp::SetOceanCoast {
+                coast: Some(Arc::new(coast.clone())),
+            }),
+            RenderDiff::DefineMaterial {
+                material: material("material/bed", [0.5, 0.4, 0.3, 1.0], None),
+            },
+            static_mesh(
+                "mesh/bed",
+                box_mesh([-60.0, -5.0, -60.0], [60.0, -4.0, 60.0], |_| 0),
+                "material/bed",
+            ),
+            instance(2, None, "mesh/bed", Transform::IDENTITY),
+        ]);
+        if let Some(shoreline_width) = foam {
+            harness.apply(vec![
+                RenderDiff::DefineMaterial {
+                    material: RenderMaterialDescriptor {
+                        alpha_mode: MaterialAlphaModeDescriptor::Blend,
+                        water: Some(MaterialWaterDescriptor {
+                            shallow_color: [0.3, 0.1, 0.0],
+                            deep_color: [0.3, 0.1, 0.0],
+                            depth_scale: 1.0,
+                            shoreline_width,
+                            foam_threshold: 0.0,
+                            foam_scroll: [0.0; 2],
+                            normal_scroll_a: [0.0; 2],
+                            normal_scroll_b: [0.0; 2],
+                            wave_scale: 4.0,
+                            foam_texture: None,
+                            ripple_texture: None,
+                            ripple_scale: 1.0,
+                            absorption_color: [1.0; 3],
+                            absorption_distance: 0.0,
+                            refraction: 0.0,
+                        }),
+                        ..material("material/river", [1.0; 4], None)
+                    },
+                },
+                static_mesh(
+                    "mesh/river",
+                    box_mesh([-19.0, -0.12, -60.0], [60.0, -0.02, 60.0], |_| 0),
+                    "material/river",
+                ),
+                instance(3, None, "mesh/river", Transform::IDENTITY),
+            ]);
+        }
+        harness.at(3.0);
+        harness.render(&camera([-14.0, 12.0, 0.0], 0.0, -90.0)).1
+    };
+    let (alone, met, foamed) = (shown(None), shown(Some(1e-4)), shown(Some(0.5)));
+    assert_eq!(apart(&met, &foamed), 0.0, "foam where the waters meet");
+    assert!(apart(&met, &alone) > 1.0, "the river is not in view");
+    // The picture's left third is the sea's.
+    let differs = (0..HEIGHT)
+        .flat_map(|y| (0..WIDTH / 3).map(move |x| (x, y)))
+        .filter(|&(x, y)| pixel(&met, x, y) != pixel(&alone, x, y))
+        .count();
+    assert_eq!(differs, 0, "the river shows through the sea");
+}

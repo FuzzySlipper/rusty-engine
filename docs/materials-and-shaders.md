@@ -427,7 +427,7 @@ Material wetRock = engine.Graphics.CreateMaterial(new MaterialRequest(rockColor,
   before they draw, and draws them in a second opaque pass after the copy,
   so a reflecting surface never finds itself. The copy is the water's
   (timed as `water-copy`; a view with both water and reflecting materials
-  copies twice, and `water-copy` reports the last). With GPU culling, a
+  copies twice, and `water-copy` reports them together). With GPU culling, a
   reflecting material anywhere in the layer makes the copy, seen or not.
 - `Low` marches 16 steps out to 24 m, `High` 40 steps out to 48 m, spread
   evenly over the ray's length on screen and offset per pixel, then refined

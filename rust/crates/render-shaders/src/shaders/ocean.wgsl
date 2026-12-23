@@ -243,6 +243,11 @@ fn ocean_dry_exit(ray: vec3<f32>) -> f32 {
 // spread over the patch they land on; the squeeze, times the wavenumber, is
 // how the slopes change over the surface.
 fn ocean_caustics(flat: vec2<f32>, calm: vec4<f32>, depth: f32) -> f32 {
+    return ocean_caustics_over(flat, calm, depth, 0.0);
+}
+
+// The same, averaged over about `width` metres of the water.
+fn ocean_caustics_over(flat: vec2<f32>, calm: vec4<f32>, depth: f32, width: f32) -> f32 {
     if depth <= 0.0 {
         return 1.0;
     }
@@ -250,7 +255,7 @@ fn ocean_caustics(flat: vec2<f32>, calm: vec4<f32>, depth: f32) -> f32 {
     var spread = vec3<f32>(0.0);
     for (var band = OCEAN_BANDS - 2u; band < OCEAN_BANDS; band++) {
         // The sun's disc and the ripples blur the pattern with depth.
-        let blur = ocean_level(band, 0.04 + 0.035 * depth);
+        let blur = ocean_level(band, max(0.04 + 0.035 * depth, width));
         let uv = ocean_uv(band, flat);
         let squeeze = vec3<f32>(
             textureSampleLevel(ocean_gradient, ocean_sampler, uv, band, blur).zw,

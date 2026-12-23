@@ -51,6 +51,9 @@ const STRETCH_FROM: f32 = 60000.0;
 const RIPPLE_SCALES: array<f32, 2> = array<f32, 2>(10.0, 26.0);
 const RIPPLE_TURNS: array<vec2<f32>, 2> = array<vec2<f32>, 2>(vec2<f32>(0.8, 0.6), vec2<f32>(0.923077, -0.384615));
 
+// How far, in metres, the sea laps over another water that meets it level.
+const LAPS_OVER: f32 = 0.05;
+
 struct PatchIn {
     @builtin(vertex_index) vertex: u32,
     // xy: the patch's corner from the grid's origin, in spacings; z: its
@@ -86,13 +89,22 @@ fn vs_ocean(in: PatchIn) -> SurfaceOut {
         let past = (distance - STRETCH_FROM) / STRETCH_FROM;
         flat *= 1.0 + 20.0 * past * past;
     }
-    let calm = ocean_shore(flat).calm;
+    let shore = ocean_shore(flat);
+    let calm = shore.calm;
     let moved = ocean_displaced(flat, calm, cell);
     let offset = vec3<f32>(flat.x + moved.x, ocean.level.x + moved.y, flat.y + moved.z);
     var out: SurfaceOut;
     out.flat = flat;
     out.offset = offset;
     out.clip = frame.relative_view_proj * vec4<f32>(offset, 1.0);
+    // Where the sea shares a place with another water, that water's level
+    // surface does not show through its troughs: they are as near as the
+    // still sea just over it would be on the same line of sight.
+    let still = ocean.level.x + LAPS_OVER;
+    if shore.sea < 0.999 && offset.y < still && still < -LAPS_OVER {
+        let nearer = frame.relative_view_proj * vec4<f32>(offset * max(still / offset.y, 0.5), 1.0);
+        out.clip.z = nearer.z / nearer.w * out.clip.w;
+    }
     // The far plane does not end the sea.
     out.clip.z = min(out.clip.z, out.clip.w * 0.9999999);
 #ifdef MOTION

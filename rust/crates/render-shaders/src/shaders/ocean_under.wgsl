@@ -9,7 +9,7 @@
 #import rusty::types::PI
 #import rusty::view::{frame, lights, sky_specular, sky_sampler, shadow_views}
 #import rusty::lighting::{sky_irradiance_along, cascade_visibility}
-#import rusty::ocean::{ocean, ocean_over, ocean_shore, ocean_dry, ocean_dry_exit, ocean_caustics, ocean_depths}
+#import rusty::ocean::{ocean, ocean_over, ocean_shore, ocean_dry, ocean_dry_exit, ocean_caustics, ocean_caustics_over, ocean_depths}
 
 @group(2) @binding(30) var scene_depth: texture_depth_2d;
 @group(2) @binding(31) var scene_depth_multisampled: texture_depth_multisampled_2d;
@@ -104,6 +104,12 @@ fn way(ndc: vec2<f32>, depth: f32) -> Way {
     return out;
 }
 
+// Steps along a ray for the shafts of sunlight, the same for every pixel: so
+// many that the light runs from one to the next without a dither between
+// them. A step takes the light over this share of its stretch.
+const SHAFT_STEPS: u32 = 48u;
+const SHAFT_BLUR: f32 = 0.25;
+
 // The daylight on the sea overhead: the sun's and the sky's, level.
 fn daylight() -> vec3<f32> {
     let up = vec3<f32>(0.0, 1.0, 0.0);
@@ -137,7 +143,7 @@ fn kept(way: Way) -> vec4<f32> {
     return vec4<f32>(mix(vec3<f32>(1.0), share, way.wet), 1.0);
 }
 
-fn added(way: Way, pixel: vec2<f32>) -> vec4<f32> {
+fn added(way: Way) -> vec4<f32> {
     if way.wet <= 0.0 {
         return vec4<f32>(0.0);
     }
@@ -152,18 +158,27 @@ fn added(way: Way, pixel: vec2<f32>) -> vec4<f32> {
     let toward = max(dot(way.ray, frame.sun.xyz), 0.0);
     let phase = 0.25 + 2.2 * pow(toward, 6.0);
     let far = min(way.length, 28.0);
-    let jitter = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+    let slant = frame.sun.xz * 0.75 / max(frame.sun.y, 0.3);
+    // How far over the surface the light moves a metre along the ray.
+    let sweep = length(way.ray.xz - slant * way.ray.y);
+    // Steps of equal shares of the light that comes through the water ahead
+    // of them: short near the eye, long where little is left to see.
+    let fades = max(absorption.g, 0.01);
+    let whole = 1.0 - exp(-fades * far);
     var shafts = 0.0;
     var total = 0.0;
-    for (var step = 0u; step < 12u; step++) {
-        let at = way.ray * (way.enters + far * (f32(step) + jitter) / 12.0);
+    for (var step = 0u; step < SHAFT_STEPS; step++) {
+        let share_here = (f32(step) + 0.5) / f32(SHAFT_STEPS);
+        let left = 1.0 - whole * share_here;
+        let along_ray = -log(left) / fades;
+        let at = way.ray * (way.enters + along_ray);
         let depth = ocean.level.x - at.y;
         if depth <= 0.0 {
             continue;
         }
-        let flat = at.xz + frame.sun.xz * depth * 0.75 / max(frame.sun.y, 0.3);
-        let share = exp(-absorption.g * (length(at) - way.enters + depth));
-        shafts += (ocean_caustics(flat, vec4<f32>(1.0), min(depth, 14.0) + 1.5) - 0.85) * share;
+        let stretch = whole / (f32(SHAFT_STEPS) * fades * left);
+        let share = exp(-absorption.g * depth);
+        shafts += (ocean_caustics_over(at.xz + slant * depth, vec4<f32>(1.0), min(depth, 14.0) + 1.5, SHAFT_BLUR * sweep * stretch) - 0.85) * share;
         total += share;
     }
     shafts = max(shafts / max(total, 1e-3), 0.0);
@@ -195,10 +210,10 @@ fn fs_kept_multisampled(in: UnderOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_added(in: UnderOut) -> @location(0) vec4<f32> {
-    return added(way(in.ndc, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0)), in.clip.xy);
+    return added(way(in.ndc, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0)));
 }
 
 @fragment
 fn fs_added_multisampled(in: UnderOut) -> @location(0) vec4<f32> {
-    return added(way(in.ndc, farthest(vec2<i32>(in.clip.xy))), in.clip.xy);
+    return added(way(in.ndc, farthest(vec2<i32>(in.clip.xy))));
 }
