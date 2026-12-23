@@ -15,8 +15,8 @@ use render_host_contracts::{
 };
 use render_model::*;
 use render_projection::{
-    voxel_material_id, VoxelBodyLook, VoxelBodyMeshReadout, VoxelBodyMeshes,
-    VoxelProjectionInstance, VoxelRenderProjector,
+    voxel_material_id, VoxelBodyLook, VoxelBodyMeshes, VoxelProjectionInstance,
+    VoxelRenderProjector, VoxelVolumeProjector,
 };
 use svc_volume::{VoxelBodies, VoxelBody, VoxelBodyId, VoxelBodyPlan, VoxelBodyPose};
 use voxel_bodies_fixture::{
@@ -55,13 +55,14 @@ pub trait BodyDrawing {
 }
 
 /// Plays events through `drawing` into `harness`, keeping `stage` as the
-/// scene they have reached.
+/// scene they have reached. Returns the vertex and index bytes of the meshes
+/// it published.
 pub fn play(
     harness: &mut Harness,
     drawing: &mut dyn BodyDrawing,
     stage: &mut Stage,
     events: &[Event],
-) {
+) -> u64 {
     let mut ops = Vec::new();
     for event in events {
         stage.apply(event);
@@ -95,7 +96,21 @@ pub fn play(
         }
     }
     ops.extend(drawing.publish());
+    let bytes = ops.iter().map(mesh_bytes).sum();
     harness.apply(ops);
+    bytes
+}
+
+fn mesh_bytes(op: &RenderDiff) -> u64 {
+    let layout = match op {
+        RenderDiff::ReplaceMeshPayload { payload, .. } => &payload.layout,
+        RenderDiff::DefineStaticMesh { asset } => &asset.payload.layout,
+        _ => return 0,
+    };
+    let floats: u64 = (layout.attributes.iter())
+        .map(|attribute| u64::from(attribute.components))
+        .sum();
+    4 * (u64::from(layout.vertex_count) * floats + u64::from(layout.index_count))
 }
 
 /// Today's drawing: a cube scene a body, meshed by its chunks.
@@ -167,176 +182,37 @@ impl BodyDrawing for ChunkMeshes {
     }
 }
 
-/// A volume a body, drawn from its cells (`render-shaders` `rusty::volume`).
-/// Palette entry `n` is material `n` on every face.
-#[derive(Default)]
-pub struct Volumes {
-    ops: Vec<RenderDiff>,
+/// The Engine's two ways of drawing a voxel body, through the projectors the
+/// voxel body service drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Projection {
+    Volume,
+    Meshes,
 }
 
-/// Volume nodes, above the scene's own.
-const FIRST_VOLUME: u64 = 10_000;
-
-impl Volumes {
-    fn volume(body: u32) -> String {
-        format!("body-{body}")
-    }
-
-    fn handle(body: u32) -> RenderHandle {
-        RenderHandle::new(FIRST_VOLUME + u64::from(body))
-    }
-}
-
-/// The box around a grid's solid cells.
-fn occupied(grid: &Grid) -> Option<VolumeBox> {
-    let mut held: Option<VolumeBox> = None;
-    for index in (0..grid.cells.len()).filter(|&index| grid.cells[index] != 0) {
-        around(&mut held, grid.cell(index));
-    }
-    held
-}
-
-fn around(held: &mut Option<VolumeBox>, cell: [u32; 3]) {
-    let held = held.get_or_insert(VolumeBox {
-        min: cell,
-        max: cell,
-    });
-    for axis in 0..3 {
-        held.min[axis] = held.min[axis].min(cell[axis]);
-        held.max[axis] = held.max[axis].max(cell[axis] + 1);
-    }
-}
-
-impl BodyDrawing for Volumes {
-    fn create(&mut self, body: u32, grid: &Grid, pose: &Pose) {
-        let last = palette().map(|(id, _)| id).max().unwrap_or(0);
-        self.ops.push(RenderDiff::DefineVoxelVolume {
-            volume: VoxelVolume {
-                id: Self::volume(body),
-                cell_size: VOXEL_SIZE as f32,
-                texture_origin: [0; 3],
-                corner_occlusion: CORNER_OCCLUSION,
-                materials: (0..=last)
-                    .map(|id| voxel_material_id(u16::from(id)))
-                    .collect(),
-                palette: (0..=u16::from(last))
-                    .map(|id| VolumePaletteEntry {
-                        faces: [id; 6],
-                        turns: 0,
-                    })
-                    .collect(),
-                occupied: occupied(grid),
-                cells: VolumeCells::from_fn(grid.dims, |cell| u16::from(grid.get(cell))),
-            },
-        });
-        self.ops.push(RenderDiff::CreateVoxelVolumeInstance {
-            handle: Self::handle(body),
-            parent: None,
-            instance: VoxelVolumeInstanceDescriptor {
-                volume: Self::volume(body),
-                transform: transform_of(pose),
-                visible: true,
-                layer: RenderLayer::Scene,
-                shadow_casting: ShadowCasting::Cast,
-                metadata: RenderMetadata::default(),
-                split_from: None,
-            },
-        });
-    }
-
-    fn split(&mut self, body: u32, grid: &Grid, pose: &Pose, parent: u32, offset: [u32; 3]) {
-        self.create(body, grid, pose);
-        if let Some(RenderDiff::CreateVoxelVolumeInstance { instance, .. }) = self.ops.last_mut() {
-            instance.split_from = Some(VolumeSplit {
-                node: Self::handle(parent),
-                offset: offset.map(|cells| cells as f32 * VOXEL_SIZE as f32),
-            });
-        }
-    }
-
-    fn edit(&mut self, body: u32, edit: &Edit, grid: &Grid) {
-        // The changed cells of each tile, as one box of bricks.
-        let mut changed: BTreeMap<[u32; 3], Option<VolumeBox>> = BTreeMap::new();
-        for &index in edit
-            .removed
-            .iter()
-            .chain(edit.painted.iter().map(|(index, _)| index))
-        {
-            let cell = grid.cell(index as usize);
-            let tile = cell.map(|at| at / VOLUME_TILE_CELLS);
-            around(changed.entry(tile).or_default(), cell);
-        }
-        let patches = changed
-            .into_values()
-            .flatten()
-            .map(|cells| {
-                let region = cells.bricks(grid.dims);
-                let mut entries = Vec::with_capacity(region.cells());
-                for z in region.min[2]..region.max[2] {
-                    for y in region.min[1]..region.max[1] {
-                        for x in region.min[0]..region.max[0] {
-                            entries.push(u16::from(grid.get([x, y, z])));
-                        }
-                    }
-                }
-                VolumePatch {
-                    region,
-                    cells: entries,
-                }
-            })
-            .collect();
-        self.ops.push(RenderDiff::UpdateVoxelVolume {
-            volume: Self::volume(body),
-            edit: VolumeEdit {
-                occupied: occupied(grid),
-                patches,
-                palette: Vec::new(),
-                materials: Vec::new(),
-            },
-        });
-    }
-
-    fn place(&mut self, body: u32, pose: &Pose) {
-        self.ops.push(RenderDiff::Update {
-            handle: Self::handle(body),
-            transform: Some(transform_of(pose)),
-            material: None,
-            visible: None,
-            metadata: None,
-        });
-    }
-
-    fn destroy(&mut self, body: u32) {
-        self.ops.push(RenderDiff::Destroy {
-            handle: Self::handle(body),
-        });
-        self.ops.push(RenderDiff::ReleaseVoxelVolume {
-            volume: Self::volume(body),
-        });
-    }
-
-    fn publish(&mut self) -> Vec<RenderDiff> {
-        std::mem::take(&mut self.ops)
-    }
-}
-
-/// Bodies as cube meshes on a moving root, an edit sending the blocks it
-/// touches.
-pub struct RegionMeshes {
+/// The bodies a replay starts with drawn one way, and the pieces that break
+/// off them the same way or the other.
+pub struct Projected {
+    whole: Projection,
+    pieces: Projection,
     bodies: VoxelBodies,
-    ids: BTreeMap<u32, VoxelBodyId>,
+    ids: BTreeMap<u32, (VoxelBodyId, Projection)>,
+    volumes: VoxelVolumeProjector,
     meshes: VoxelBodyMeshes,
     look: VoxelBodyLook,
     ops: Vec<RenderDiff>,
     materials: BTreeMap<String, RenderMaterialDescriptor>,
-    /// What the last `publish` did.
-    pub readout: VoxelBodyMeshReadout,
 }
 
-impl RegionMeshes {
-    /// `dressed` are the operations of [`dress`], whose palette the bodies draw
-    /// with.
-    pub fn new(region_edge: u32, dressed: &[RenderDiff]) -> Self {
+impl Projected {
+    /// `region_edge` is the mesh blocks'; `dressed` are the operations of
+    /// [`dress`], whose palette the bodies draw with.
+    pub fn new(
+        whole: Projection,
+        pieces: Projection,
+        region_edge: u32,
+        dressed: &[RenderDiff],
+    ) -> Self {
         let materials = dressed.iter().filter_map(|op| match op {
             RenderDiff::DefineMaterial { material } => {
                 Some((material.id.clone(), material.clone()))
@@ -348,24 +224,25 @@ impl RegionMeshes {
             ..SurfaceMeshOptions::default()
         };
         Self {
+            whole,
+            pieces,
             bodies: VoxelBodies::default(),
             ids: BTreeMap::new(),
+            volumes: VoxelVolumeProjector::new("corridor"),
             meshes: VoxelBodyMeshes::new(region_edge, options),
-            ops: Vec::new(),
             look: VoxelBodyLook {
                 materials: palette()
                     .map(|(id, _)| (u16::from(id), voxel_material_id(u16::from(id))))
                     .collect(),
+                corner_occlusion: CORNER_OCCLUSION,
                 ..VoxelBodyLook::default()
             },
+            ops: Vec::new(),
             materials: materials.collect(),
-            readout: VoxelBodyMeshReadout::default(),
         }
     }
-}
 
-impl BodyDrawing for RegionMeshes {
-    fn create(&mut self, body: u32, grid: &Grid, pose: &Pose) {
+    fn show(&mut self, body: u32, grid: &Grid, pose: &Pose, drawn: Projection) {
         let [x, y, z] = grid.dims;
         let dims = ChunkDims::new(x, y, z).expect("a body has cells");
         let values: Vec<_> = grid
@@ -378,10 +255,34 @@ impl BodyDrawing for RegionMeshes {
             .collect();
         let made = VoxelBody::new(dims, VOXEL_SIZE, &values).expect("a value for every cell");
         let id = self.bodies.insert(made.with_pose(body_pose(pose)));
-        self.ids.insert(body, id);
+        self.ids.insert(body, (id, drawn));
         let made = self.bodies.get(id).expect("the body just made");
-        self.ops
-            .extend(self.meshes.show(id, made, self.look.clone(), None));
+        let look = self.look.clone();
+        self.ops.extend(match drawn {
+            Projection::Volume => self.volumes.show(id, made, look, None),
+            Projection::Meshes => self.meshes.show(id, made, look, None),
+        });
+    }
+}
+
+impl BodyDrawing for Projected {
+    fn create(&mut self, body: u32, grid: &Grid, pose: &Pose) {
+        self.show(body, grid, pose, self.whole);
+    }
+
+    fn split(&mut self, body: u32, grid: &Grid, pose: &Pose, parent: u32, offset: [u32; 3]) {
+        self.show(body, grid, pose, self.pieces);
+        // A replay records the piece beside its parent's edit, not in it, so
+        // what the projector says of a piece in an edit is said here.
+        let (parent, _) = self.ids[&parent];
+        if let (Some(node), Some(RenderDiff::CreateVoxelVolumeInstance { instance, .. })) =
+            (self.volumes.handle(parent), self.ops.last_mut())
+        {
+            instance.split_from = Some(VolumeSplit {
+                node,
+                offset: offset.map(|cells| cells as f32 * VOXEL_SIZE as f32),
+            });
+        }
     }
 
     fn edit(&mut self, body: u32, edit: &Edit, grid: &Grid) {
@@ -397,23 +298,33 @@ impl BodyDrawing for RegionMeshes {
             repainted: edit.painted.iter().map(paint).collect(),
             ..VoxelBodyPlan::default()
         };
-        if let Some(edit) = self.bodies.commit(self.ids[&body], &plan) {
-            self.ops.extend(self.meshes.edit(&edit, &self.bodies));
+        let (id, drawn) = self.ids[&body];
+        if let Some(edit) = self.bodies.commit(id, &plan) {
+            self.ops.extend(match drawn {
+                Projection::Volume => self.volumes.edit(&edit, &self.bodies),
+                Projection::Meshes => self.meshes.edit(&edit, &self.bodies),
+            });
         }
     }
 
     fn place(&mut self, body: u32, pose: &Pose) {
-        let (id, pose) = (self.ids[&body], body_pose(pose));
+        let ((id, drawn), pose) = (self.ids[&body], body_pose(pose));
         if let Some(body) = self.bodies.get_mut(id) {
             body.set_pose(pose);
-            self.ops.extend(self.meshes.place(id, pose));
+            self.ops.extend(match drawn {
+                Projection::Volume => self.volumes.place(id, pose),
+                Projection::Meshes => self.meshes.place(id, pose),
+            });
         }
     }
 
     fn destroy(&mut self, body: u32) {
-        if let Some(id) = self.ids.remove(&body) {
+        if let Some((id, drawn)) = self.ids.remove(&body) {
             self.bodies.remove(id);
-            self.ops.extend(self.meshes.release(id));
+            self.ops.extend(match drawn {
+                Projection::Volume => self.volumes.release(id),
+                Projection::Meshes => self.meshes.release(id),
+            });
         }
     }
 
@@ -422,7 +333,6 @@ impl BodyDrawing for RegionMeshes {
             .meshes
             .draw(&self.bodies, |id| self.materials.get(id))
             .expect("a body's blocks mesh");
-        self.readout = drawn.1;
         self.ops.extend(drawn.0);
         std::mem::take(&mut self.ops)
     }

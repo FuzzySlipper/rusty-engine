@@ -6,8 +6,8 @@
 //!     [--size 1920x1080] [--ticks 0,600] [--cameras wide,crater,...]
 //!     [--frames FROM..TO [--every N] [--camera NAME|walk]]
 //!     [--crowd 4,32,128,384,768] [--stress 0,500] [--replay FILE]
-//!     [--draw chunks|volumes|meshes]
-//!     [--time STILL] [--region CELLS] [--shadows raster|traced]
+//!     [--draw chunks|volumes|meshes|volumes+meshes|meshes+volumes]
+//!     [--time STILL] [--wait yes] [--region CELLS] [--shadows raster|traced]
 //!     [--antialiasing off|temporal|dlss] [--render-scale S]
 //! ```
 //!
@@ -20,7 +20,8 @@
 //! - `--stress`: draws the room under sustained fire and the perforated block
 //!   after each of those many batches instead, as `<sustained|perforation>-<n>.png`.
 //! - `--draw`: how the bodies are drawn: as scenes of chunks (the default), as
-//!   volumes walked cell by cell, or as meshes of their blocks of cells.
+//!   volumes walked cell by cell, or as meshes of their blocks of cells. Of
+//!   two joined by a `+`, the second draws the pieces that break off.
 //! - `--region`: the edge of those blocks.
 //! - `--shadows`: the sun's shadows from its cascades or traced as rays.
 //! - `--time`: draws no pictures but prints a line of JSON for each phase: the
@@ -28,6 +29,8 @@
 //!   every tick of the run as one frame, then STILL frames of the wreckage,
 //!   then sustained fire on a room and the perforated block, a batch a frame; or,
 //!   with `--crowd`, each count still and then moving for STILL frames.
+//! - `--wait yes`: with `--time`, waits for the GPU after every frame, so
+//!   `frame` is what each one took from its events to its last pixel.
 //! - `--replay`: plays a run recorded as JSON instead of the fixture's own.
 //! - `--antialiasing`: with a temporal stage, `--frames` draws every frame
 //!   from FROM on and writes each `--every`th.
@@ -44,7 +47,7 @@ use render_projection::VOXEL_BODY_REGION_EDGE;
 use render_wgpu::{encode_png, Gpu, OffscreenTarget, RendererOptions};
 use support::Harness;
 use voxel_bodies::{
-    camera_of, dress, play, settings, BodyDrawing, ChunkMeshes, RegionMeshes, Volumes,
+    camera_of, dress, play, settings, BodyDrawing, ChunkMeshes, Projected, Projection,
 };
 use voxel_bodies_fixture::{
     replay::{hero_replay, Event, Stage},
@@ -69,6 +72,7 @@ struct Arguments {
     replay: Option<std::path::PathBuf>,
     draw: String,
     time: Option<u32>,
+    wait: bool,
     region: u32,
     traced: bool,
     antialiasing: Antialiasing,
@@ -89,6 +93,7 @@ fn arguments() -> Arguments {
         replay: None,
         draw: "chunks".to_owned(),
         time: None,
+        wait: false,
         region: VOXEL_BODY_REGION_EDGE,
         traced: false,
         antialiasing: Antialiasing::Off,
@@ -117,6 +122,7 @@ fn arguments() -> Arguments {
             "--replay" => parsed.replay = Some(value.into()),
             "--draw" => parsed.draw = value,
             "--time" => parsed.time = Some(number(&value)),
+            "--wait" => parsed.wait = value == "yes",
             "--region" => parsed.region = number(&value),
             "--shadows" => parsed.traced = value == "traced",
             "--stress" => parsed.stress = value.split(',').map(number).collect(),
@@ -172,9 +178,15 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
     let ops = dress(&mut harness.resources, lights, props);
     let drawing: Box<dyn BodyDrawing> = match a.draw.as_str() {
         "chunks" => Box::new(ChunkMeshes::default()),
-        "volumes" => Box::new(Volumes::default()),
-        "meshes" => Box::new(RegionMeshes::new(a.region, &ops)),
-        other => panic!("no way to draw {other}"),
+        names => {
+            let named = |name| match name {
+                "volumes" => Projection::Volume,
+                "meshes" => Projection::Meshes,
+                other => panic!("no way to draw {other}"),
+            };
+            let (whole, pieces) = names.split_once('+').unwrap_or((names, names));
+            Box::new(Projected::new(named(whole), named(pieces), a.region, &ops))
+        }
     };
     harness.apply(ops);
     (harness, drawing)
@@ -192,10 +204,15 @@ fn save(a: &Arguments, harness: &mut Harness, camera: &Camera, name: String) {
 const WARM_SECONDS: f64 = 2.0;
 
 /// Draws `frames`, each after the events `change` gives it, and prints what
-/// they cost: `frame_ms` is the loop's time a frame with the GPU kept busy,
-/// `apply` and `draw` the CPU's share, and the passes are the medians of the
-/// last 120 frames each ran in.
+/// they cost. `frame_ms` is the loop's time a frame with the GPU kept busy,
+/// or, waiting for it, `frame` each one's; `apply` and `draw` are the CPU's
+/// share, and `changed` theirs in the frames that cut or made a body. `sent`
+/// is what the bodies' cells and meshes sent the GPU, `gpu_bytes` all it holds
+/// at the end, and the passes are the medians of the last 120 frames each ran
+/// in.
+#[allow(clippy::too_many_arguments)]
 fn time(
+    wait: bool,
     phase: &str,
     harness: &mut Harness,
     drawing: &mut dyn BodyDrawing,
@@ -215,28 +232,45 @@ fn time(
     }
     let ray_scene = |harness: &Harness| harness.renderer.gpu_readout().ray_scene;
     let built_before = ray_scene(harness).map_or(0, |rays| rays.blas_builds);
-    let (mut apply, mut draw) = (Vec::new(), Vec::new());
+    let volume_bytes = |harness: &Harness| {
+        let volumes = harness.renderer.gpu_readout().volumes;
+        volumes.defined_bytes + volumes.edited_bytes
+    };
+    let sent_before = volume_bytes(harness);
+    let (mut frame_times, mut apply, mut draw) = (Vec::new(), Vec::new(), Vec::new());
+    let mut changed = Vec::new();
     let mut draws = 0;
+    let mut mesh_bytes = 0;
     let started = Instant::now();
     for frame in 0..frames {
         let events = change(frame);
+        let cuts = |event: &Event| matches!(event, Event::Edit { .. } | Event::Create { .. });
+        changed.push(events.iter().any(cuts));
         let begun = Instant::now();
-        play(harness, drawing, stage, &events);
+        mesh_bytes += play(harness, drawing, stage, &events);
         apply.push(begun.elapsed().as_secs_f64() * 1e3);
-        let begun = Instant::now();
+        let drawn = Instant::now();
         draws = harness
             .renderer
             .render_offscreen(&view, &harness.target)
             .draws;
-        draw.push(begun.elapsed().as_secs_f64() * 1e3);
+        draw.push(drawn.elapsed().as_secs_f64() * 1e3);
+        if wait {
+            harness.gpu.wait();
+            frame_times.push(begun.elapsed().as_secs_f64() * 1e3);
+        }
     }
     let _ = harness.target.read_rgba(&harness.gpu);
     let frame_ms = started.elapsed().as_secs_f64() * 1e3 / f64::from(frames);
     let slowest =
         |values: &[f64]| (0..values.len()).max_by(|a, b| values[*a].total_cmp(&values[*b]));
     let slowest = [&apply, &draw].map(|values| slowest(values));
-    let spread = |values: &mut Vec<f64>| {
+    let spread = |values: &[f64]| {
+        let mut values = values.to_vec();
         values.sort_by(f64::total_cmp);
+        if values.is_empty() {
+            return serde_json::Value::Null;
+        }
         let at = |part: f64| values[((values.len() - 1) as f64 * part) as usize];
         serde_json::json!({ "p50": at(0.5), "p95": at(0.95), "worst": at(1.0) })
     };
@@ -259,9 +293,20 @@ fn time(
             "built": rays.blas_builds - built_before, "waiting": rays.waiting,
         })
     });
+    let of_changed = |values: &[f64]| {
+        let kept = values.iter().zip(&changed).filter(|(_, &changed)| changed);
+        spread(&kept.map(|(&value, _)| value).collect::<Vec<_>>())
+    };
     let line = serde_json::json!({
         "phase": phase, "frames": frames, "frame_ms": frame_ms, "draws": draws,
-        "apply": spread(&mut apply), "draw": spread(&mut draw),
+        "frame": spread(&frame_times), "apply": spread(&apply), "draw": spread(&draw),
+        "changed": {
+            "frames": changed.iter().filter(|&&changed| changed).count(),
+            "frame": of_changed(&frame_times), "apply": of_changed(&apply),
+            "draw": of_changed(&draw),
+        },
+        "sent": mesh_bytes + volume_bytes(harness) - sent_before,
+        "gpu_bytes": harness.gpu.allocated_bytes(),
         "slowest_frames": slowest, "passes": passes, "rays": rays,
     });
     println!("{line}");
@@ -307,6 +352,7 @@ fn main() {
             let mut time = |phase, frames, change: &dyn Fn(u32) -> Vec<Event>| {
                 let drawing = drawing.as_mut();
                 time(
+                    a.wait,
                     phase,
                     &mut harness,
                     drawing,
@@ -328,6 +374,7 @@ fn main() {
                 let frames = ticks.len() as u32 - 1;
                 let drawing = drawing.as_mut();
                 self::time(
+                    a.wait,
                     phase,
                     &mut harness,
                     drawing,
@@ -356,6 +403,7 @@ fn main() {
                     };
                     let drawing = drawing.as_mut();
                     time(
+                        a.wait,
                         &name,
                         &mut harness,
                         drawing,

@@ -532,7 +532,7 @@ impl Gpu {
     /// it did. A browser cannot wait: its callbacks run only after the
     /// caller has returned to the page, so a readback that needs its bytes
     /// now has none there.
-    pub(crate) fn wait(&self) -> bool {
+    pub fn wait(&self) -> bool {
         if self.is_browser() {
             return false;
         }
@@ -593,6 +593,13 @@ impl Gpu {
         limits
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size)
+    }
+
+    /// Bytes of the device's memory its buffers and textures take, where the
+    /// backend keeps count (Vulkan and DX12).
+    pub fn allocated_bytes(&self) -> Option<u64> {
+        let report = self.device.generate_allocator_report()?;
+        Some(report.total_allocated_bytes)
     }
 
     /// The most bytes one buffer holds on this device (a capture's readback
