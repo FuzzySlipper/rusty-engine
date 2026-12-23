@@ -79,14 +79,14 @@ public readonly partial record struct VoxelBodyDetachRequest
 {
     /// <summary>
     /// Every solid voxel of <paramref name="Region"/>, held by nothing. Use <c>with</c> to take some
-    /// materials only, or to say which voxels hold the body in place.
+    /// materials only, or to say which voxels hold the body in place. A sculpted surface becomes cubes for good.
     /// </summary>
     public VoxelBodyDetachRequest(SpatialSession Session, VoxelBodySceneRegion Region)
         : this(Session, default, new[] { Region }, default, default, default)
     {
     }
 
-    /// <summary>The solid voxels at <paramref name="Addresses"/>, held by nothing.</summary>
+    /// <summary>The solid voxels at <paramref name="Addresses"/>, held by nothing. A sculpted surface becomes cubes for good.</summary>
     public VoxelBodyDetachRequest(SpatialSession Session, ReadOnlyMemory<VoxelAddress> Addresses)
         : this(Session, Addresses, default, default, default, default)
     {
@@ -95,7 +95,10 @@ public readonly partial record struct VoxelBodyDetachRequest
 
 public readonly partial record struct VoxelBodySettleRequest
 {
-    /// <summary>Settles the body whole, or not at all when a voxel is in the way of one of its cells.</summary>
+    /// <summary>
+    /// Settles the body whole, or not at all when a voxel is in the way of one of its cells. It goes in as
+    /// cubes: a sculpted surface it was taken from does not come back.
+    /// </summary>
     public VoxelBodySettleRequest(VoxelBodyReference Body, SpatialSession Session) : this(Body, Session, false)
     {
     }

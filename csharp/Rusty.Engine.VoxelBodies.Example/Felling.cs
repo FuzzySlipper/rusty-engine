@@ -17,6 +17,27 @@ internal static class Felling
     /// <summary>Two voxels wide and twelve high, on the soil.</summary>
     private static readonly VoxelBodySceneRegion Trunk = new(new VoxelAddress(0, 0, 0), new VoxelAddress(2, 12, 2));
 
+    /// <summary>A section of a scene of cubes goes out and comes back without loss.</summary>
+    public static void TakeAndReturn(IEngineContext engine)
+    {
+        using SpatialSession scene = engine.Spatial.CreateSession(new(VoxelSize, 16, VoxelSurfaceMode.GreedyCubes));
+        VoxelEdit[] built = [.. Box(new(-3, 0, -3), new(3, 2, 3), Soil),
+            .. Enumerable.Range(0, 4).Select(turns => new VoxelEdit(
+                VoxelCellState.Encode((uint)turns, (uint)turns + 1), VoxelEditKind.Set, new VoxelAddress(turns - 2, 2, 0), Moss))];
+        engine.Voxel.ApplyEdits(new(scene, built));
+        VoxelReadout[] before = Read();
+
+        // Across chunk borders, with some voxels turned and in another variant.
+        VoxelBodyDetachReceipt taken = engine.VoxelBodies.Detach(new(scene, new VoxelBodySceneRegion(new(-2, 1, -2), new(2, 3, 2))));
+        Check.That(taken.State.SolidCount == 20 && taken.ReconstructedCount == 0, "a slab and what stands on it, all of them cubes");
+        Check.That(engine.Voxel.ReadScene(new(scene)).SolidVoxelCount == built.Length - 20, "they are the scene's no more");
+        VoxelBodySettleResult back = engine.VoxelBodies.Settle(new(taken.Body, scene));
+        Check.That(back.Settled && back.Placed.Length == 20 && back.Blocked.IsEmpty, "all of it is back");
+        Check.That(Read().SequenceEqual(before), "and every voxel is what it was");
+
+        VoxelReadout[] Read() => [.. built.Select(edit => engine.Voxel.Read(new(scene, edit.Address)))];
+    }
+
     public static void Run(IEngineContext engine)
     {
         IVoxelBodiesService bodies = engine.VoxelBodies;

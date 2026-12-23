@@ -136,6 +136,11 @@ pub struct NativeVoxelBodyDetachReceipt {
 /// the nearest place by the middle of its cells. The scene's voxels are of the
 /// size of the body's cells.
 ///
+/// What goes in is cubes, as `Voxel.ApplyEdits` would set them. A section that
+/// `VoxelBodies.Detach` took from a reconstructed surface (dual contouring,
+/// marching cubes) lost its density and crossing normals there, so the sculpted
+/// surface does not come back.
+///
 /// A voxel that is in the scene already stays: the cell in its way is reported.
 /// With one or more such, nothing settles, unless `drop_blocked` has the others
 /// go in without them.
@@ -649,9 +654,12 @@ pub struct NativeVoxelBodiesApi {
     pub context: *mut c_void,
     pub create: NativeCreateVoxelBody,
     /// Takes voxels out of a scene as one body. Voxels drawn as cubes keep
-    /// their look; a reconstructed surface becomes cubes and stays that way.
+    /// their look. A reconstructed surface (dual contouring, marching cubes)
+    /// becomes cubes for good: `settle` does not bring it back.
     pub detach: NativeDetachVoxelBody,
-    /// Puts a body back into a scene as voxels, where it lies.
+    /// Puts a body back into a scene as voxels, where it lies. A body that came
+    /// out of a cube scene and did not move goes back exactly. A sculpted
+    /// surface is not restored: `detach` turned it into cubes.
     pub settle: NativeSettleVoxelBody,
     /// Gives the product the handle of a piece an edit made.
     pub take: NativeTakeVoxelBody,

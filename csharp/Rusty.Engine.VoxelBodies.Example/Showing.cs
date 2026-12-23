@@ -50,7 +50,8 @@ internal sealed class Showing
         VoxelBodyEditResult cut = Hit(engine,
             VoxelBodyBrush.Box(new Vector3(0.94f, 1.6f, 0.125f), new Vector3(0.0625f, 0.5f, 1), Quaternion.Identity),
             VoxelBodyBrush.Box(new Vector3(2.06f, 1.6f, 0.125f), new Vector3(0.0625f, 0.5f, 1), Quaternion.Identity));
-        Check.That(cut.Pieces.Length == 1, "the lintel came loose");
+        Check.That(cut.Pieces.Length == 1 && cut.Pieces.Span[0].State.Moving && !cut.After.Moving,
+            "the lintel came free, though the wall still stands on its foot");
         Check.That(engine.VoxelBodies.ReadPresentation(_presentation!).BodyCount == 2, "and is shown as the wall is");
     }
 

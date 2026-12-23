@@ -65,10 +65,11 @@ together costs less than one at a time, and gives the same result in any order:
    keeps the slot only changes the variant: the cell looks burnt and resists as
    before. A rule can also name another slot, which changes the material.
 3. **Split.** Cells hold together by their faces, not their edges or corners.
-   Every piece with a support cell stays in the body. Without any support left,
+   Every piece with a support cell stays in the body, and a piece without one
+   comes free, however firmly the rest still stands. Without any support left,
    the largest piece stays (of equal ones, the one with the first cell) and keeps
-   the body's identity. The others become bodies, or rubble when they have fewer
-   than `RubbleBelow` cells. With `Split` false, loose cells stay where they are
+   the body's identity. The pieces that come free become bodies, or rubble when
+   they have fewer than `RubbleBelow` cells. With `Split` false, loose cells stay where they are
    until a batch that splits.
 
 The result times the two parts of the work: `EditMicroseconds` for the cells and
