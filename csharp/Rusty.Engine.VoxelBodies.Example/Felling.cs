@@ -173,7 +173,7 @@ internal static class Felling
         const VoxelDensityOperation Add = VoxelDensityOperation.Add;
         engine.Voxel.ApplyDensityEdits(new(rock, new[]
         {
-            VoxelDensityEdit.Box(new(-8, -1, -8), new(8, 0, 8), Add, Soil),
+            VoxelDensityEdit.Box(new(-16, -1, -16), new(16, 0, 16), Add, Soil),
             VoxelDensityEdit.Box(new(-0.4f, -0.5f, -0.4f), new(0.4f, 2.2f, 0.4f), Add, Soil),
             VoxelDensityEdit.Sphere(new(0, 3, 0), 1.2f, Add, Soil),
         }, default, default));

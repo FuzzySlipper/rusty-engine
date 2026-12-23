@@ -272,6 +272,38 @@ impl CellMask {
         touching
     }
 
+    /// The cells of the set and all that share at least a corner with one.
+    pub fn grown(&self) -> Self {
+        let width = self.dims.x().div_ceil(64) as usize;
+        let layer = width * self.dims.y() as usize;
+        let last = u64::MAX >> (width as u32 * 64 - self.dims.x());
+        let rows = self.words.chunks_exact(width).flat_map(|row| {
+            (0..width).map(move |at| {
+                let before = at.checked_sub(1).map_or(0, |at| row[at] >> 63);
+                let after = row.get(at + 1).map_or(0, |next| next << 63);
+                let all = row[at] | row[at] << 1 | row[at] >> 1 | before | after;
+                all & if at + 1 == width { last } else { u64::MAX }
+            })
+        });
+        let mut words: Vec<u64> = rows.collect();
+        // Then along y, within each layer, and along z.
+        for (span, step) in [(layer, width), (words.len(), layer)] {
+            for part in words.chunks_exact_mut(span) {
+                let from = part.to_vec();
+                for (at, word) in part.iter_mut().enumerate() {
+                    let before = at.checked_sub(step).map_or(0, |at| from[at]);
+                    *word |= before | from.get(at + step).copied().unwrap_or(0);
+                }
+            }
+        }
+        let count = words.iter().map(|word| word.count_ones()).sum();
+        Self {
+            dims: self.dims,
+            words,
+            count,
+        }
+    }
+
     /// Whether `cell` is in the set; false outside the grid.
     pub fn contains(&self, cell: LocalVoxelCoord) -> bool {
         self.bit(cell)
@@ -694,6 +726,27 @@ mod tests {
 
     fn l(x: u32, y: u32, z: u32) -> LocalVoxelCoord {
         LocalVoxelCoord::new(x, y, z)
+    }
+
+    #[test]
+    fn a_grown_set_holds_all_that_share_a_corner() {
+        let dims = ChunkDims::new(130, 5, 4).unwrap();
+        let mut mask = CellMask::new(dims);
+        for cell in [l(0, 0, 0), l(63, 2, 1), l(64, 4, 3), l(129, 3, 2)] {
+            mask.insert(cell);
+        }
+        let mut near = CellMask::new(dims);
+        for cell in mask.iter() {
+            for at in 0..27 {
+                let along = |at: u32, step: u32| (at + step).wrapping_sub(1);
+                near.insert(l(
+                    along(cell.x, at % 3),
+                    along(cell.y, at / 3 % 3),
+                    along(cell.z, at / 9),
+                ));
+            }
+        }
+        assert_eq!(mask.grown(), near);
     }
 
     /// The search that widens finds what looking at every cell does, from

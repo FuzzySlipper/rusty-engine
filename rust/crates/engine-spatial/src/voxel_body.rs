@@ -6,6 +6,7 @@ use core_voxel::{VoxelState, VoxelValue};
 use svc_volume::{BreakSide, EdgeCrossing, SurfaceBreak, SurfaceSample, VoxelBody, VoxelBodyPose};
 
 use crate::density_batch::Batch;
+use crate::surface_collision::in_parallel_by;
 use crate::{VoxelCollisionScene, VoxelDensityEdit, VoxelSample};
 
 /// Voxels taken out of a scene as a body.
@@ -46,6 +47,10 @@ pub struct VoxelBodySettling {
 /// How far from its place on the grid a body with a surface may lie, in voxels,
 /// and still settle as its own cells.
 const FITS_GRID: f64 = 0.1;
+
+/// Handing work to a thread takes about as long as sampling this many layers of
+/// a body's voxels.
+const LAYERS_PER_THREAD: usize = 8;
 
 /// The 24 ways a cube fits a grid, as unit quaternions, each with its quarter
 /// turns about +Y when it leaves +Y up.
@@ -265,46 +270,48 @@ impl VoxelCollisionScene {
             let next = place(next);
             std::array::from_fn(|along| next[along] - first[along])
         });
-        let last = body.dims().to_array().map(|size| i64::from(size) - 1);
-        let read = |at: [i64; 3]| {
-            let [x, y, z] = std::array::from_fn(|axis| at[axis].clamp(0, last[axis]) as u32);
-            let cell = LocalVoxelCoord::new(x, y, z);
-            let density = body.cells().density(cell).expect("a cell of the body");
-            (cell, density)
-        };
-        let count = dims.volume() as usize;
-        let (mut values, mut densities) = (Vec::with_capacity(count), Vec::with_capacity(count));
-        let mut cells = Vec::with_capacity(count);
-        for index in 0..count {
-            let index = index as u32;
-            let [i, j, k] = [index % x, index / x % y, index / (x * y)].map(f64::from);
-            let at: [f64; 3] = std::array::from_fn(|along| {
-                first[along] + i * steps[0][along] + j * steps[1][along] + k * steps[2][along]
-            });
-            let from = at.map(f64::floor);
-            let (mut density, mut most) = (0.0, (0.0, LocalVoxelCoord::new(0, 0, 0)));
-            for corner in 0..8 {
-                let up = [corner & 1, corner >> 1 & 1, corner >> 2];
-                let share: f64 = (0..3)
-                    .map(|axis| match (up[axis], at[axis] - from[axis]) {
-                        (0, past) => 1.0 - past,
-                        (_, past) => past,
-                    })
-                    .product();
-                let (cell, own) = read(std::array::from_fn(|axis| from[axis] as i64 + up[axis]));
-                density += share * f64::from(own);
-                if share > most.0 && body.solid().contains(cell) {
-                    most = (share, cell);
-                }
+        let own = body.dims().to_array().map(|size| size as usize);
+        let last = own.map(|size| (size - 1) as f64);
+        let cell_densities = (body.cells().densities()).expect("a body with a surface");
+        // What a voxel takes of the body, and of which cell the most.
+        let sample = |at: [f64; 3]| -> (f32, Option<LocalVoxelCoord>) {
+            if (0..3).any(|axis| at[axis] < -1.0 || at[axis] > last[axis] + 1.0) {
+                return (1.0, None);
             }
-            let inside = density < 0.0;
-            cells.push(most.1);
-            densities.push(density as f32);
-            values.push(match inside {
-                true => body.value(most.1),
-                false => VoxelValue::EMPTY,
+            // Around the solid cells are empty ones, which go on for ever.
+            let at: [f64; 3] = std::array::from_fn(|axis| at[axis].clamp(0.0, last[axis]));
+            let from = at.map(|at| at as usize);
+            let past: [f32; 3] = std::array::from_fn(|axis| (at[axis] - from[axis] as f64) as f32);
+            let corners: [([usize; 3], f32); 8] = std::array::from_fn(|corner| {
+                let up = [corner & 1, corner >> 1 & 1, corner >> 2];
+                let share = |axis: usize| [1.0 - past[axis], past[axis]][up[axis]];
+                let cell = std::array::from_fn(|axis| (from[axis] + up[axis]).min(own[axis] - 1));
+                (cell, share(0) * share(1) * share(2))
             });
-        }
+            let of = |[x, y, z]: [usize; 3]| cell_densities[x + own[0] * (y + own[1] * z)];
+            let density: f32 = corners.iter().map(|(cell, share)| share * of(*cell)).sum();
+            let solid = corners.iter().filter(|(cell, _)| of(*cell) < 0.0);
+            let most = solid.max_by(|a, b| a.1.total_cmp(&b.1));
+            let most = most.filter(|_| density < 0.0);
+            let cell = most.map(|(cell, _)| cell.map(|at| at as u32));
+            (density, cell.map(|[x, y, z]| LocalVoxelCoord::new(x, y, z)))
+        };
+        let layers = in_parallel_by(LAYERS_PER_THREAD, &(0..z).collect::<Vec<_>>(), |k| {
+            let rows = (0..y).flat_map(|j| (0..x).map(move |i| [i, j, k].map(f64::from)));
+            let along = |at: [f64; 3], along: usize| {
+                first[along]
+                    + (0..3)
+                        .map(|axis| at[axis] * steps[axis][along])
+                        .sum::<f64>()
+            };
+            rows.map(|at| sample(std::array::from_fn(|axis| along(at, axis))))
+                .collect::<Vec<_>>()
+        });
+        let (densities, cells): (Vec<f32>, Vec<_>) = layers.into_iter().flatten().unzip();
+        let values = cells
+            .iter()
+            .map(|cell| cell.map_or(VoxelValue::EMPTY, |cell| body.value(cell)));
+        let values: Vec<_> = values.collect();
         let lies = VoxelBody::new(dims, grid.voxel_size(), &values)
             .and_then(|body| body.with_surface(&densities, []))
             .expect("a value and a density for every cell")
@@ -313,7 +320,8 @@ impl VoxelCollisionScene {
         settling.pose = pose;
         for settled in settling.free.iter_mut().chain(&mut settling.blocked) {
             let at = settled.cell;
-            settled.cell = cells[(at.x + x * (at.y + y * at.z)) as usize];
+            settled.cell =
+                cells[(at.x + x * (at.y + y * at.z)) as usize].expect("a cell of what is solid");
         }
         settling
     }
@@ -329,6 +337,7 @@ impl VoxelCollisionScene {
         let scene = Batch::new(&self.voxel_world);
         let cells = body.cells();
         let density = |cell| cells.density(cell).expect("a cell of the body");
+        let near = body.solid().grown();
         // Whether a cell is as the body has it once both are one. The density
         // of air counts only where it shares a corner with something solid.
         let is_own = |cell: LocalVoxelCoord, at: [i64; 3]| {
@@ -339,18 +348,13 @@ impl VoxelCollisionScene {
             if before.material.is_some() || body.solid().contains(cell) {
                 return density(cell) < before.density;
             }
-            let own = || {
-                around(cell.to_array().map(i64::from)).any(|near| {
-                    let [x, y, z] = near.map(|at| u32::try_from(at).unwrap_or(u32::MAX));
-                    body.solid().contains(LocalVoxelCoord::new(x, y, z))
-                })
-            };
             let scenes = || around(at).any(|near| scene.read(near).material.is_some());
-            own() && (density(cell) < before.density || !scenes())
+            near.contains(cell) && (density(cell) < before.density || !scenes())
         };
         let mut placed = free.iter().peekable();
         let (mut voxels, mut crossings) = (Vec::new(), Vec::new());
-        for (cell, _) in cells.iter() {
+        // Air of the body is in the scene already, but near what is solid.
+        for cell in near.iter() {
             let at = address(cell);
             let settled = placed.next_if(|settled| settled.cell == cell);
             if !is_own(cell, at) {

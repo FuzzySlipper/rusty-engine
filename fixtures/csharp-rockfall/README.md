@@ -29,7 +29,7 @@ What a piece costs in the call that takes it out, in milliseconds on a Ryzen AI 
 
 | Voxels | The hole | The piece: cells, collision, meshes | A hit on it, but for its meshes | Settling at a slant |
 | --- | --- | --- | --- | --- |
-| 500 | 2.3 | 2.2 | 0.9 | 3.6 |
+| 500 | 2.3 | 2.2 | 0.9 | 3.0 |
 | 5,000 | 9.3 | 8.5 | 0.8 | 6.4 |
 | 50,000 | 17 | 34 | 0.9 | 29 |
 
@@ -37,6 +37,9 @@ Its first solver step takes 4 to 5 ms, 10 for 20,000 voxels. The steps until it 
 out of its hole take 2 to 4, or 3 to 8. Here a blast that throws 9 to 24 boulders is
 19 to 29 ms in one call, and one of 91 boulders 76. With 41 of them about, a step is
 0.7 ms, and 2 in the slowest twentieth.
+
+Drawing 91 boulders adds 0.2 ms to a frame at 1920 x 1080 on that machine's Radeon
+and on an RTX 3080, and up to 0.6 while their shadows are drawn again as they move.
 
 A heap comes to rest slowly: 100 boulders in about 10 seconds, 300 crammed into one
 hollow in 30 or more. Until then the solver steps all of them.
