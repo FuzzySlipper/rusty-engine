@@ -276,7 +276,9 @@ fn conditions_change_over_their_time_and_the_waves_stay_in_step() {
         assert!((before.surface - after.surface).abs() < 1e-3);
     }
     let mut last = after[0].surface;
-    for _ in 0..300 {
+    // It begins past the keyframes the worker had at hand, so it ends up to
+    // 0.65 s later.
+    for _ in 0..325 {
         let now = sailing.update(2, |api| sample(api, ocean, &POINTS, 0.0))[0];
         // No faster than its own velocity and slope allow, and no jump.
         assert!((now.surface - last).abs() < 0.35, "{} {last}", now.surface);
@@ -285,6 +287,54 @@ fn conditions_change_over_their_time_and_the_waves_stay_in_step() {
     let readout = sailing.read();
     assert_eq!((readout.change, readout.level), (1.0, 6.0));
     assert!(readout.significant_height > 5.0);
+}
+
+/// Weather that turns while a game runs costs no step the making of the new
+/// waves, and the sea it hands over has no seam in it.
+#[test]
+fn a_running_sea_changes_without_a_wait_or_a_seam() {
+    let mut sailing = Sailing::new(preset(NativeOceanPreset::ShelteredBay));
+    let ocean = sailing.ocean;
+    let mut step = |ask: Option<NativeOceanPreset>| {
+        std::thread::sleep(std::time::Duration::from_millis(8));
+        sailing.update(1, |api| {
+            if let Some(ask) = ask {
+                let request = NativeOceanConditionsRequest {
+                    ocean,
+                    conditions: preset(ask),
+                    seconds: 4.0,
+                };
+                let mut readout = NativeOceanReadout::default();
+                let status = unsafe {
+                    (api.set_conditions)(api.context, request, &mut readout, std::ptr::null_mut())
+                };
+                assert_eq!(status, ABI_OK);
+            }
+            (read(api, ocean), sample(api, ocean, &POINTS[1..2], 0.0)[0])
+        })
+    };
+    let mut last = (0..60).map(|_| step(None)).last().expect("a start");
+    let waited = last.0.waited_keyframes;
+    for at in 0..240 {
+        let now = step(match at {
+            0 => Some(NativeOceanPreset::RoughSea),
+            100 => Some(NativeOceanPreset::OpenSwell),
+            _ => None,
+        });
+        // The surface at a place moves as its water does and no faster.
+        let speed = (now.1.surface - last.1.surface) * 60.0;
+        let way = |sample: &NativeOceanSample| {
+            let [along, up] = [sample.normal, sample.velocity].map(|v| [v.x, v.y, v.z]);
+            (0..3).map(|axis| along[axis] * up[axis]).sum::<f32>() / along[1]
+        };
+        let expected = 0.5 * (way(&now.1) + way(&last.1));
+        assert!(
+            (speed - expected).abs() < 0.1,
+            "step {at}: {speed}, not {expected}"
+        );
+        last = now;
+    }
+    assert_eq!((last.0.waited_keyframes, last.0.revision), (waited, 2));
 }
 
 /// A product whose weather drifts asks for another sea at every step: the
@@ -325,9 +375,10 @@ fn conditions_asked_for_at_every_step_are_followed_without_a_jump() {
     for step in 1..steps {
         readout = follow(step);
     }
-    // It keeps up to within the two seconds a change and the next take.
-    assert!(readout.level > 5.0 + 0.9, "{}", readout.level);
-    for step in steps..steps + 121 {
+    // It keeps up to within the three seconds a change, the next and their
+    // start take.
+    assert!(readout.level > 5.0 + 0.5, "{}", readout.level);
+    for step in steps..steps + 180 {
         readout = follow(step);
     }
     assert_eq!((readout.change, readout.level), (1.0, 7.0));

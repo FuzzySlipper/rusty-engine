@@ -65,10 +65,12 @@ pub struct NativeOceanCreateRequest {
 }
 
 /// Moves an ocean to new conditions over `seconds` (0: at once). Every wave
-/// keeps its place and its timing; only its height changes. A change made
-/// while another runs starts from the sea as it is then. When the sea is in
-/// the middle of four already, the last one asked for waits for the running
-/// one to end.
+/// keeps its place and its timing; only its height changes. A change over a
+/// time begins about half a second after this call, past the instants already
+/// evaluated, so that nothing waits for its waves. One made while another
+/// runs starts from the sea as it is then. The last one asked for waits while
+/// the one before it has not begun, and while the sea is in the middle of
+/// four already.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeOceanConditionsRequest {
@@ -197,7 +199,7 @@ pub struct NativeOceanReadout {
     pub origin: NativeVec3,
     /// The sea time this call commits.
     pub time: f64,
-    /// Raised by every change of conditions, as it begins.
+    /// Raised by every change of conditions, as the sea takes it up.
     pub revision: u64,
     /// How far the latest change of conditions has come, 0 to 1.
     pub change: f32,

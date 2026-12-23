@@ -35,7 +35,7 @@ mod show;
 #[path = "ocean_worker.rs"]
 mod worker;
 use dry::{DrySpace, DryVolume};
-use worker::{Costs, Evaluation, Worker};
+use worker::{unprepared, Costs, Evaluation, Worker};
 
 /// The shallowest open sea, metres: waves over none at all do not travel.
 const SHALLOWEST: f64 = 0.1;
@@ -58,24 +58,34 @@ struct Ocean {
     epoch: f64,
     revision: u64,
     evaluation: Arc<Evaluation>,
-    /// Conditions, and the seconds they take, that wait for the running
-    /// change to end (`SeaState::change`).
+    /// Conditions, and the seconds they take, that the sea has yet to turn to
+    /// (`follow`).
     waiting: Option<(SeaConditions, f64)>,
     coast: Option<Arc<Coast>>,
     costs: Arc<Costs>,
 }
 
 impl Ocean {
-    /// Moves the sea to `conditions` from sea time `at`, or once the changes
-    /// it is still in the middle of let it.
-    fn change(&mut self, conditions: SeaConditions, at: f64, seconds: f64) {
-        let mut state = self.evaluation.state.clone();
-        if state.change(conditions, at, seconds) {
-            self.waiting = None;
-            self.evaluation = Arc::new(Evaluation::new(state, self.costs.clone()));
-            self.revision += 1;
+    /// Moves the sea to the conditions that wait, from the first moment a
+    /// call for world times `began` to `commits` has not prepared; or at
+    /// once, when they take no time. They wait on while the last change has
+    /// not begun, and while the sea is in the middle of too many of them
+    /// (`SeaState::change`).
+    fn follow(&mut self, began: f64, commits: f64) {
+        let Some((conditions, seconds)) = self.waiting else {
+            return;
+        };
+        let [began, commits] = [began, commits].map(|time| time + self.epoch);
+        let mut state = self.evaluation.newest().state.clone();
+        let start = if seconds > 0.0 {
+            unprepared(began, commits)
         } else {
-            self.waiting = Some((conditions, seconds));
+            commits
+        };
+        if (seconds <= 0.0 || state.begun(commits)) && state.change(conditions, start, seconds) {
+            self.evaluation.change(state);
+            self.waiting = None;
+            self.revision += 1;
         }
     }
 
@@ -166,12 +176,7 @@ impl RuntimeOceanBridge {
         self.began = began;
         self.commits = began + seconds;
         for ocean in self.oceans.values_mut() {
-            let ends = ocean.evaluation.state.ends();
-            if ends <= self.commits + ocean.epoch {
-                if let Some((conditions, seconds)) = ocean.waiting {
-                    ocean.change(conditions, ends, seconds);
-                }
-            }
+            ocean.follow(self.began, self.commits);
         }
     }
 
@@ -369,13 +374,10 @@ impl RuntimeOceanBridge {
         if !request.seconds.is_finite() {
             return Err(refused("an ocean changes over a finite time"));
         }
-        let commits = self.commits;
+        let (began, commits) = (self.began, self.commits);
         let ocean = self.live_mut(request.ocean)?;
-        ocean.change(
-            conditions,
-            commits + ocean.epoch,
-            f64::from(request.seconds),
-        );
+        ocean.waiting = Some((conditions, f64::from(request.seconds)));
+        ocean.follow(began, commits);
         self.prepare(request.ocean.value);
         self.readout(request.ocean)
     }
@@ -549,7 +551,7 @@ impl RuntimeOceanBridge {
         let ocean = self.live(handle)?;
         let placement = ocean.placement(&self.spatial);
         let time = self.commits + ocean.epoch;
-        let state = &ocean.evaluation.state;
+        let now = ocean.evaluation.at(time);
         let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
         let coast = ocean
             .coast
@@ -559,9 +561,9 @@ impl RuntimeOceanBridge {
             origin: vec3(placement),
             time,
             revision: ocean.revision,
-            change: state.blend(time) as f32,
-            level: (placement[1] + state.level(time)) as f32,
-            significant_height: ocean.evaluation.significant_height(time) as f32,
+            change: ocean.evaluation.newest().state.blend(time) as f32,
+            level: (placement[1] + now.state.level(time)) as f32,
+            significant_height: now.significant_height(time) as f32,
             keyframes: count(&ocean.costs.keyframes),
             keyframe_microseconds: count(&ocean.costs.keyframe_microseconds),
             waited_keyframes: count(&ocean.costs.waited_keyframes),

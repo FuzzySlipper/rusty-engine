@@ -30,7 +30,7 @@ mod submerged;
 pub(crate) mod waves;
 
 pub(crate) use submerged::{Submerged, SURFACE_FORMAT};
-use waves::{Memory, Spread, Waves};
+use waves::{Amplitudes, Memory, Spread, Waves};
 
 /// Rows of `Ocean` in `ocean.wgsl`: its own, two a band and four a dry
 /// volume.
@@ -90,6 +90,31 @@ pub(crate) struct SeaView<'a> {
     pub dry: &'a [(Mat4, OceanDryVolumeDescriptor)],
 }
 
+/// A sea to draw from [`SeaState::start`] on. A thread works out its waves
+/// meanwhile; without one to spare they are worked out as they are needed.
+struct Coming {
+    sea: SeaState,
+    size: u32,
+    thread: Option<std::thread::JoinHandle<Amplitudes>>,
+}
+
+impl Coming {
+    fn new(sea: SeaState, size: u32) -> Self {
+        let made = sea.clone();
+        let thread = std::thread::Builder::new()
+            .name("rusty-render-ocean".to_owned())
+            .spawn(move || Amplitudes::new(made, size))
+            .ok();
+        Self { sea, size, thread }
+    }
+
+    fn amplitudes(self) -> Amplitudes {
+        self.thread
+            .and_then(|thread| thread.join().ok())
+            .unwrap_or_else(|| Amplitudes::new(self.sea, self.size))
+    }
+}
+
 struct CoastMap {
     coast: Arc<Coast>,
     view: wgpu::TextureView,
@@ -121,7 +146,9 @@ pub(crate) struct Ocean {
     coast: Option<CoastMap>,
     bind_group: Option<((usize, usize), wgpu::BindGroup)>,
 
+    /// The sea drawn now, and the one it becomes.
     sea: Option<OceanDescriptor>,
+    coming: Option<Coming>,
     spread: Spread,
     /// The last output frame and the one before it.
     placed: [Option<Placed>; 2],
@@ -287,6 +314,7 @@ impl Ocean {
             coast: None,
             bind_group: None,
             sea: None,
+            coming: None,
             spread: Spread::default(),
             placed: [None; 2],
             selected: Vec::new(),
@@ -297,13 +325,14 @@ impl Ocean {
         }
     }
 
-    /// Before an output frame's or a reading's views: the scene's sea and
-    /// coast.
+    /// Before an output frame's or a reading's views at a presentation time:
+    /// the scene's sea and coast.
     pub fn prepare(
         &mut self,
         gpu: &Gpu,
         sea: Option<&OceanDescriptor>,
         coast: Option<&Arc<Coast>>,
+        presentation: f64,
         reading: bool,
     ) {
         for timer in [&mut self.surface_timer, &mut self.under_timer]
@@ -317,26 +346,15 @@ impl Ocean {
             self.waves.begin_frame(gpu);
             self.placed[1] = self.placed[0];
         }
-        if self.sea.as_ref() != sea {
-            match sea {
-                Some(sea) => {
-                    if self.sea.as_ref().is_none_or(|had| had.sea != sea.sea) {
-                        let size = if gpu.is_software() {
-                            SOFTWARE_SIZE
-                        } else {
-                            SIZE
-                        };
-                        self.spread = self.waves.set_sea(gpu, &sea.sea, size);
-                        self.bind_group = None;
-                    }
-                }
-                None => {
-                    self.waves.clear();
-                    self.placed = [None; 2];
-                    self.bind_group = None;
-                }
+        match sea {
+            Some(sea) => self.follow(gpu, sea, presentation),
+            None if self.sea.is_some() => {
+                self.waves.clear();
+                self.placed = [None; 2];
+                self.bind_group = None;
+                (self.sea, self.coming) = (None, None);
             }
-            self.sea = sea.cloned();
+            None => {}
         }
         let same = match (&self.coast, coast) {
             (None, None) => true,
@@ -351,6 +369,45 @@ impl Ocean {
                 coast: Arc::clone(coast),
             });
         }
+    }
+
+    /// Draws the scene's `sea`. When its conditions change, the sea drawn so
+    /// far goes on up to the moment the change starts.
+    fn follow(&mut self, gpu: &Gpu, sea: &OceanDescriptor, presentation: f64) {
+        let known = (self.coming.as_ref().map(|coming| &coming.sea))
+            .or(self.sea.as_ref().map(|drawn| &drawn.sea));
+        if known != Some(&sea.sea) {
+            // The one before it, if it goes on from that.
+            if let Some(coming) = self.coming.take_if(|had| sea.sea.continues(&had.sea)) {
+                self.turn_to(gpu, coming, sea);
+            }
+            let size = if gpu.is_software() {
+                SOFTWARE_SIZE
+            } else {
+                SIZE
+            };
+            self.coming = Some(Coming::new(sea.sea.clone(), size));
+        }
+        let begins = |coming: &mut Coming, drawn: Option<&OceanDescriptor>| {
+            coming.sea.begun(presentation + sea.epoch)
+                || drawn.is_none_or(|drawn| !coming.sea.continues(&drawn.sea))
+        };
+        let drawn = self.sea.as_ref();
+        if let Some(coming) = self.coming.take_if(|coming| begins(coming, drawn)) {
+            self.turn_to(gpu, coming, sea);
+        }
+        if let Some(drawn) = &mut self.sea {
+            (drawn.epoch, drawn.anchor, drawn.look) = (sea.epoch, sea.anchor, sea.look);
+        }
+    }
+
+    fn turn_to(&mut self, gpu: &Gpu, coming: Coming, sea: &OceanDescriptor) {
+        self.sea = Some(OceanDescriptor {
+            sea: coming.sea.clone(),
+            ..sea.clone()
+        });
+        self.spread = self.waves.set_sea(gpu, coming.amplitudes());
+        self.bind_group = None;
     }
 
     /// Whether there is a sea to draw.

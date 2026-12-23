@@ -34,39 +34,100 @@ pub(super) struct Costs {
     pub(super) waited_microseconds: AtomicU64,
 }
 
-type Slot = Arc<OnceLock<Arc<Keyframe>>>;
-
-/// A sea between two changes of its conditions: its waves, and the keyframes
-/// made of them so far.
-pub(super) struct Evaluation {
+/// A sea between two changes of its conditions, and its waves.
+pub(super) struct Stretch {
     pub(super) state: SeaState,
     waves: OnceLock<SeaWaves>,
-    frames: Mutex<BTreeMap<i64, Slot>>,
+}
+
+/// A keyframe, once somebody has evaluated it, and the sea it is of.
+struct Slot {
+    stretch: Arc<Stretch>,
+    frame: OnceLock<Arc<Keyframe>>,
+}
+
+/// An ocean's sea around the present: what it is now, what it becomes by a
+/// change that has not begun, and the keyframes made of them so far.
+pub(super) struct Evaluation {
+    held: Mutex<Held>,
     costs: Arc<Costs>,
+}
+
+struct Held {
+    /// In the order they begin; never empty.
+    stretches: Vec<Arc<Stretch>>,
+    frames: BTreeMap<i64, Arc<Slot>>,
+}
+
+impl Held {
+    /// The sea at `time`. The earliest one holds for all time before it.
+    fn stretch(&self, time: f64) -> &Arc<Stretch> {
+        (self.stretches.iter())
+            .rfind(|stretch| stretch.state.begun(time))
+            .unwrap_or(&self.stretches[0])
+    }
+
+    fn slot(&mut self, index: i64) -> Arc<Slot> {
+        if let Some(slot) = self.frames.get(&index) {
+            return slot.clone();
+        }
+        let slot = Arc::new(Slot {
+            stretch: self.stretch(index as f64 * KEYFRAME_SECONDS).clone(),
+            frame: OnceLock::new(),
+        });
+        self.frames.insert(index, slot.clone());
+        slot
+    }
 }
 
 impl Evaluation {
     pub(super) fn new(state: SeaState, costs: Arc<Costs>) -> Self {
         Self {
-            state,
-            waves: OnceLock::new(),
-            frames: Mutex::default(),
+            held: Mutex::new(Held {
+                stretches: vec![Arc::new(Stretch {
+                    state,
+                    waves: OnceLock::new(),
+                })],
+                frames: BTreeMap::new(),
+            }),
             costs,
         }
     }
 
-    fn slot(&self, index: i64) -> Slot {
-        self.frames
-            .lock()
-            .expect("ocean keyframes")
-            .entry(index)
-            .or_default()
-            .clone()
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().expect("ocean keyframes")
+    }
+
+    /// The sea at `time`.
+    pub(super) fn at(&self, time: f64) -> Arc<Stretch> {
+        self.held().stretch(time).clone()
+    }
+
+    /// The sea after every change it knows of.
+    pub(super) fn newest(&self) -> Arc<Stretch> {
+        self.held().stretches.last().expect("a sea").clone()
+    }
+
+    /// The sea becomes `state` when its change starts: the keyframes before
+    /// that stand. One at once leaves nothing of the sea before it.
+    pub(super) fn change(&self, state: SeaState) {
+        let mut held = self.held();
+        if state.from.is_empty() {
+            held.stretches.clear();
+            held.frames.clear();
+        } else {
+            held.frames
+                .retain(|&index, _| (index as f64 * KEYFRAME_SECONDS) < state.start);
+        }
+        held.stretches.push(Arc::new(Stretch {
+            state,
+            waves: OnceLock::new(),
+        }));
     }
 
     fn evaluate(&self, slot: &Slot, index: i64, work: &mut Workspace) -> Arc<Keyframe> {
-        slot.get_or_init(|| {
-            let waves = self.waves.get_or_init(|| SeaWaves::new(&self.state));
+        let frame = slot.frame.get_or_init(|| {
+            let waves = slot.stretch.waves();
             let start = Instant::now();
             let frame = Arc::new(waves.keyframe(index, work));
             self.costs.keyframes.fetch_add(1, Ordering::Relaxed);
@@ -74,8 +135,8 @@ impl Evaluation {
                 .keyframe_microseconds
                 .store(start.elapsed().as_micros() as u64, Ordering::Relaxed);
             frame
-        })
-        .clone()
+        });
+        frame.clone()
     }
 
     /// The sea at `time`, evaluating here what the worker has not.
@@ -84,8 +145,8 @@ impl Evaluation {
         let mut work = None;
         let frames = std::array::from_fn(|i| {
             let index = first + i as i64;
-            let slot = self.slot(index);
-            if let Some(frame) = slot.get() {
+            let slot = self.held().slot(index);
+            if let Some(frame) = slot.frame.get() {
                 return frame.clone();
             }
             let start = Instant::now();
@@ -96,28 +157,49 @@ impl Evaluation {
                 .fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
             frame
         });
-        Moment::new(&self.state, coast, time, frames)
+        Moment::new(&self.at(time).state, coast, time, frames)
     }
 
     /// Keeps the keyframes from the one before `from` to `ahead` seconds past
     /// `to`, and names those still to evaluate.
     fn window(&self, from: f64, to: f64, ahead: f64) {
         let keep = first_keyframe(from) - 1..=first_keyframe(to + ahead) + KEYFRAMES_READ - 1;
-        let mut frames = self.frames.lock().expect("ocean keyframes");
-        frames.retain(|index, _| keep.contains(index));
+        let mut held = self.held();
+        held.frames.retain(|index, _| keep.contains(index));
+        let earliest = *keep.start() as f64 * KEYFRAME_SECONDS;
+        while (held.stretches.get(1)).is_some_and(|next| next.state.begun(earliest)) {
+            held.stretches.remove(0);
+        }
         for index in keep.skip(1) {
-            frames.entry(index).or_default();
+            held.slot(index);
         }
     }
 
     /// The earliest keyframe nobody has started on or finished.
-    fn next(&self) -> Option<(i64, Slot)> {
-        self.frames
-            .lock()
-            .expect("ocean keyframes")
-            .iter()
-            .find(|(_, slot)| slot.get().is_none())
+    fn next(&self) -> Option<(i64, Arc<Slot>)> {
+        (self.held().frames.iter())
+            .find(|(_, slot)| slot.frame.get().is_none())
             .map(|(index, slot)| (*index, slot.clone()))
+    }
+
+    /// Bytes of waves and keyframes held now.
+    pub(super) fn resident_bytes(&self) -> usize {
+        let held = self.held();
+        let frames: usize = (held.frames.values())
+            .filter_map(|slot| slot.frame.get())
+            .map(|frame| frame.bytes())
+            .sum();
+        let waves: usize = (held.stretches.iter())
+            .filter_map(|stretch| stretch.waves.get())
+            .map(SeaWaves::bytes)
+            .sum();
+        frames + waves
+    }
+}
+
+impl Stretch {
+    fn waves(&self) -> &SeaWaves {
+        self.waves.get_or_init(|| SeaWaves::new(&self.state))
     }
 
     /// The open sea's significant wave height, once its waves are made.
@@ -126,17 +208,19 @@ impl Evaluation {
             .get()
             .map_or(0.0, |waves| waves.significant_height(time))
     }
+}
 
-    /// Bytes of waves and keyframes held now.
-    pub(super) fn resident_bytes(&self) -> usize {
-        let frames = self.frames.lock().expect("ocean keyframes");
-        let held: usize = frames
-            .values()
-            .filter_map(|slot| slot.get())
-            .map(|frame| frame.bytes())
-            .sum();
-        held + self.waves.get().map_or(0, SeaWaves::bytes)
-    }
+/// How far past a call for times `from` to `to` its worker prepares: as much
+/// as the call moved time, twice over, and [`AHEAD_SECONDS`] at least.
+fn ahead(from: f64, to: f64) -> f64 {
+    (2.0 * (to - from)).max(AHEAD_SECONDS) + KEYFRAME_SECONDS
+}
+
+/// The sea time of the first keyframe a call for times `from` to `to` does
+/// not have prepared. A change that starts there wastes none, and its own
+/// waves are made before a call reads them.
+pub(super) fn unprepared(from: f64, to: f64) -> f64 {
+    (first_keyframe(to + ahead(from, to)) + KEYFRAMES_READ) as f64 * KEYFRAME_SECONDS
 }
 
 #[derive(Default)]
@@ -165,10 +249,9 @@ impl Worker {
     }
 
     /// Has the worker prepare `ocean` for times `from` to `to` and a little
-    /// past them: as much as the last call moved time, twice over.
+    /// past them.
     pub(super) fn prepare(&self, ocean: u64, evaluation: &Arc<Evaluation>, from: f64, to: f64) {
-        let ahead = (2.0 * (to - from)).max(AHEAD_SECONDS) + KEYFRAME_SECONDS;
-        evaluation.window(from, to, ahead);
+        evaluation.window(from, to, ahead(from, to));
         self.registry
             .oceans
             .lock()

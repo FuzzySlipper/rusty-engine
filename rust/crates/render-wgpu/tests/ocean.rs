@@ -288,6 +288,48 @@ fn a_renderer_that_joins_shows_the_current_sea() {
     );
 }
 
+/// The scene is told of a change of conditions before it starts. Up to then
+/// the sea is the one it was, and from then on the one that changes.
+#[test]
+fn a_change_of_conditions_shows_from_its_start() {
+    let sea = |state: &SeaState| {
+        environment(EnvironmentOp::SetOcean {
+            ocean: Some(OceanDescriptor {
+                sea: state.clone(),
+                epoch: 0.0,
+                anchor: [0.0; 3],
+                look: OceanLook::default(),
+            }),
+        })
+    };
+    let id = Sea {
+        seed: 11,
+        depth: DEPTH,
+    };
+    let mut before = SeaState::new(id, SeaConditions::sheltered_bay());
+    assert!(before.change(SeaConditions::open_swell(), 296.0, 6.0));
+    let mut after = before.clone();
+    assert!(after.change(SeaConditions::rough_sea(), 300.5, 2.0));
+    let picture = |states: &[&SeaState], time: f64| {
+        let mut harness = voyage(SeaConditions::sheltered_bay());
+        harness.at(290.0);
+        for state in states {
+            harness.apply(vec![sea(state)]);
+            harness.render(&deck());
+        }
+        // The foam is found again for this one moment, whatever went before.
+        harness.at(time);
+        harness.render(&deck()).1
+    };
+    for time in [300.25, 300.5, 301.5] {
+        let told = picture(&[&before, &after], time);
+        let sea = if time < 300.5 { &before } else { &after };
+        assert_eq!(apart(&told, &picture(&[sea], time)), 0.0, "at {time}");
+    }
+    let changed = apart(&picture(&[&before], 301.5), &picture(&[&after], 301.5));
+    assert!(changed > 1.0, "{changed}");
+}
+
 /// Under the sea the view takes the water's light, not the air's fog, and
 /// the surface overhead lets the sky in.
 #[test]

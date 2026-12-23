@@ -53,11 +53,16 @@ from; use `with` to change a value.
 
 `SetConditions(ocean, conditions, seconds)` moves the sea to new conditions
 over a time. Every wave keeps its place and timing, and only its height
-changes, so a storm grows out of the sea that is there. A change made during
-another one starts from the sea as it is at that moment. A sea that is in the
-middle of four changes finishes the running one first, then takes the last one
-asked for. So conditions may be set at every step, and the sea follows them a
-change or two behind.
+changes, so a storm grows out of the sea that is there. The change begins
+about half a second after it is asked for, past the instants the worker has
+already evaluated ([cost](#cost)), so no step waits for the new waves. One of
+0 seconds is at once, and its step does wait.
+
+A change made during another one starts from the sea as it is at that moment.
+One made before the last has begun waits until it has, and a sea that is in the
+middle of four changes finishes the running one first; it then takes the last
+one asked for. So conditions may be set at every step, and the sea follows
+them a change or two behind.
 
 ## The coast
 
@@ -145,8 +150,8 @@ call that needs an instant that is not ready evaluates it itself, so a sample
 never depends on how busy the worker was. `Read` returns the counts:
 `Keyframes` and `KeyframeMicroseconds` are the worker's instants and the last
 one's cost, `WaitedKeyframes` and `WaitedMicroseconds` what calls had to wait
-for (creating an ocean, changing its conditions and jumping in time each do
-once), and `ResidentBytes` the memory.
+for (creating an ocean, changing its conditions at once and jumping in time
+each do once), and `ResidentBytes` the memory.
 
 Samples and rays need neither a renderer nor a Dynamics world.
 
@@ -155,12 +160,16 @@ On one CCX of a Ryzen 7 3700X, in a rough sea:
 | What | Costs |
 | --- | --- |
 | an instant, on the worker, 8 a second | 1.1 ms each |
-| a change of conditions | 12 ms, once |
+| the waves of a change of conditions, on the worker | 12 ms, up to 80 ms in the middle of others |
 | 1000 samples | 2.2 ms |
 | 100 rays of 500 m | 6.8 ms |
 | an update that steps 1, 4 or 16 hulls of 64 cells | 0.1, 0.35, 1.25 ms |
 | the same for 1 or 16, with a tether or limited joint in the world | 0.2, 2.5 ms |
 | memory | 9 MB an ocean |
+
+The renderer makes its own waves of a change once more, on a thread, while it
+draws the sea from before the change. A browser has no thread to spare for
+either, so there both are made in the frame that needs them.
 
 A tether or a limited joint has its whole world step four times as finely
 ([rope physics](rope-physics.md)). The sea is still read once a step, and the

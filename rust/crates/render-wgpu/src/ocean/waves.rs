@@ -132,6 +132,43 @@ impl Spread {
     }
 }
 
+/// What [`Waves`] draws a sea from: every wave's amplitudes and turns, for
+/// transforms of side `size` (64, 128 or 256). It takes tens of milliseconds
+/// to work out for a sea in the middle of a change, and no GPU.
+pub(crate) struct Amplitudes {
+    pub sea: SeaState,
+    size: u32,
+    /// Where each wave starts from and goes to.
+    ends: Vec<[[f32; 2]; 2]>,
+    turns: Vec<u32>,
+    spread: Spread,
+}
+
+impl Amplitudes {
+    pub fn new(sea: SeaState, size: u32) -> Self {
+        let (from, to) = SeaTable::of_state(&sea, size as usize);
+        let start = from.as_ref().unwrap_or(&to);
+        Self {
+            size,
+            ends: (start.bands.iter().zip(&to.bands))
+                .flat_map(|(from, to)| from.waves.iter().zip(&to.waves))
+                .map(|(from, to)| [*from, *to])
+                .collect(),
+            turns: (0..BANDS)
+                .flat_map(|band| band_turns(sea.sea, band, size as usize))
+                .collect(),
+            spread: Spread {
+                ends: [start, &to].map(|table| {
+                    let slopes = slope_variances(table, size);
+                    [table.variance(), slopes.iter().sum(), slopes[BANDS - 1]]
+                }),
+                tables: Some((from, to)),
+            },
+            sea,
+        }
+    }
+}
+
 /// The mean square slope of each band's waves, both axes together.
 fn slope_variances(table: &SeaTable, size: u32) -> [f64; BANDS] {
     let whole = |at: usize| {
@@ -315,35 +352,18 @@ impl Waves {
         }
     }
 
-    /// Evaluate `sea` from now on, with transforms of side `size` (64, 128
-    /// or 256). Maps of the same size are kept, and the foam on them: a sea
-    /// that rises carries its foam along.
-    pub fn set_sea(&mut self, gpu: &Gpu, sea: &SeaState, size: u32) -> Spread {
-        let (from, to) = SeaTable::of_state(sea, size as usize);
-        let turns: Vec<u32> = (0..BANDS)
-            .flat_map(|band| band_turns(sea.sea, band, size as usize))
-            .collect();
-        self.set_tables(gpu, sea, size, from.as_ref().unwrap_or(&to), &to, &turns);
-        Spread {
-            ends: [from.as_ref().unwrap_or(&to), &to].map(|table| {
-                let slopes = slope_variances(table, size);
-                [table.variance(), slopes.iter().sum(), slopes[BANDS - 1]]
-            }),
-            tables: Some((from, to)),
-        }
-    }
-
-    /// `sea` with the waves of `from`, `to` and `turns`.
-    fn set_tables(
-        &mut self,
-        gpu: &Gpu,
-        sea: &SeaState,
-        size: u32,
-        from: &SeaTable,
-        to: &SeaTable,
-        turns: &[u32],
-    ) {
+    /// Evaluate the sea of `amplitudes` from now on. Maps of the same size
+    /// are kept, and the foam on them: a sea that rises carries its foam
+    /// along.
+    pub fn set_sea(&mut self, gpu: &Gpu, amplitudes: Amplitudes) -> Spread {
         use wgpu::util::DeviceExt as _;
+        let Amplitudes {
+            sea,
+            size,
+            ends,
+            turns,
+            spread,
+        } = amplitudes;
         let device = &gpu.device;
         let texels = u64::from(size).pow(2) * BANDS as u64;
         let init = |label, contents: &[u8]| {
@@ -353,19 +373,9 @@ impl Waves {
                 usage: wgpu::BufferUsages::STORAGE,
             })
         };
-        let amplitudes: Vec<[[f32; 2]; 2]> = from
-            .bands
-            .iter()
-            .zip(&to.bands)
-            .flat_map(|(from, to)| from.waves.iter().zip(&to.waves))
-            .map(|(from, to)| [*from, *to])
-            .collect();
-        let initial = init(
-            "render-wgpu ocean amplitudes",
-            bytemuck::cast_slice(&amplitudes),
-        );
-        let frequency = init("render-wgpu ocean turns", bytemuck::cast_slice(turns));
-        self.sea = Some(sea.clone());
+        let initial = init("render-wgpu ocean amplitudes", bytemuck::cast_slice(&ends));
+        let frequency = init("render-wgpu ocean turns", bytemuck::cast_slice(&turns));
+        self.sea = Some(sea);
         let work = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-wgpu ocean rows"),
             size: texels * 32,
@@ -404,7 +414,7 @@ impl Waves {
         if let Some(maps) = self.maps.as_mut().filter(|maps| maps.size == size) {
             maps.rows = rows;
             self.stale = true;
-            return;
+            return spread;
         }
         let levels = size.ilog2() + 1;
         let map = |label| {
@@ -538,6 +548,7 @@ impl Waves {
         });
         (self.output, self.drawn, self.before) = (0, 0, 0);
         self.stale = false;
+        spread
     }
 
     pub fn clear(&mut self) {
@@ -856,7 +867,7 @@ mod tests {
         let sea = SeaState::new(SHARED_SEA, reference::shared_conditions());
         for size in [64, 128, 256] {
             let table = SeaTable::new(SHARED_SEA, &sea.to, size as usize);
-            waves.set_sea(&gpu, &sea, size);
+            waves.set_sea(&gpu, Amplitudes::new(sea.clone(), size));
             for time in TIMES {
                 evaluate(&mut waves, &gpu, time, &STILL, false);
                 let maps = drawn(&gpu, &waves);
@@ -909,7 +920,7 @@ mod tests {
         let sea = SeaState::new(SHARED_SEA, reference::shared_conditions());
         let size = 128;
         assert_eq!(svc_ocean::reach(size as usize), svc_ocean::SHARED_REACH);
-        waves.set_sea(&gpu, &sea, size);
+        waves.set_sea(&gpu, Amplitudes::new(sea.clone(), size));
         let evaluator = SeaWaves::new(&sea);
         let mut work = Workspace::default();
         const BESIDE: f64 = 1.0 / 32.0;
@@ -977,7 +988,7 @@ mod tests {
         let mut waves = Waves::new(&gpu, &mut Shaders::new());
         let sea = SeaState::new(SHARED_SEA, reference::shared_conditions());
         let [shared, finer] = [128, 256].map(|size| {
-            waves.set_sea(&gpu, &sea, size);
+            waves.set_sea(&gpu, Amplitudes::new(sea.clone(), size));
             evaluate(&mut waves, &gpu, TIMES[1], &STILL, false);
             drawn(&gpu, &waves)
         });
@@ -1020,7 +1031,7 @@ mod tests {
             50.0,
             20.0,
         ));
-        waves.set_sea(&gpu, &sea, 64);
+        waves.set_sea(&gpu, Amplitudes::new(sea.clone(), 64));
         let time = 58.0;
         evaluate(&mut waves, &gpu, time, &STILL, false);
         let maps = drawn(&gpu, &waves);
@@ -1061,7 +1072,7 @@ mod tests {
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let mut waves = Waves::new(&gpu, &mut Shaders::new());
         let sea = SeaState::new(SHARED_SEA, reference::shared_conditions());
-        waves.set_sea(&gpu, &sea, 128);
+        waves.set_sea(&gpu, Amplitudes::new(sea.clone(), 128));
         evaluate(&mut waves, &gpu, 3.0, &STILL, false);
         let surface = waves.surface().expect("a sea");
         let level = 7;
@@ -1098,7 +1109,7 @@ mod tests {
         let sea = SeaState::new(SHARED_SEA, reference::shared_conditions());
         let new = |shaders: &mut Shaders| {
             let mut waves = Waves::new(&gpu, shaders);
-            waves.set_sea(&gpu, &sea, 64);
+            waves.set_sea(&gpu, Amplitudes::new(sea.clone(), 64));
             waves
         };
         let foam = |waves: &Waves| read(&gpu, waves.surface().expect("a sea").foam, 0);
@@ -1154,8 +1165,10 @@ mod tests {
         let mut waves = Waves::new(&gpu, &mut Shaders::new());
         waves.set_sea(
             &gpu,
-            &SeaState::new(SHARED_SEA, reference::shared_conditions()),
-            64,
+            Amplitudes::new(
+                SeaState::new(SHARED_SEA, reference::shared_conditions()),
+                64,
+            ),
         );
         let memory = Memory {
             sinks: [0.0, 1.0],
@@ -1190,7 +1203,7 @@ mod tests {
         };
         let sea = SeaState::new(shallow, SeaConditions::open_swell());
         assert!(lattice(4).any(|_| orbit_width(svc_ocean::wavenumber(0, 4, 0)[0], 2.5) > 10.0));
-        waves.set_sea(&gpu, &sea, 128);
+        waves.set_sea(&gpu, Amplitudes::new(sea.clone(), 128));
         evaluate(&mut waves, &gpu, 77.0, &STILL, false);
         let maps = drawn(&gpu, &waves);
         let table = SeaTable::new(shallow, &sea.to, 128);

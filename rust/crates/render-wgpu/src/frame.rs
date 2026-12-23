@@ -653,6 +653,7 @@ impl Renderer {
                 &self.gpu,
                 environment.ocean.as_ref(),
                 environment.ocean_coast.as_ref(),
+                self.presentation_time,
                 self.reading,
             );
         }

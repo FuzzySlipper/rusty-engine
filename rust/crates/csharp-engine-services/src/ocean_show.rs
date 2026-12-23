@@ -53,7 +53,7 @@ impl RuntimeOceanBridge {
             _ => false,
         };
         let sea = shown.map(|(ocean, look)| OceanDescriptor {
-            sea: ocean.evaluation.state.clone(),
+            sea: ocean.evaluation.newest().state.clone(),
             epoch: ocean.epoch,
             anchor: ocean.placement(&self.spatial),
             look,
