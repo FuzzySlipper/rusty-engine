@@ -4,7 +4,7 @@
 // water keeps of the light (a multiply), then what it adds.
 //
 // A pixel is under water where the near plane there is, so a wave across the
-// lens splits the view at the surface the waves really have.
+// lens splits the view at its surface.
 
 #import rusty::types::PI
 #import rusty::view::{frame, lights, sky_specular, sky_sampler, shadow_views}
@@ -46,6 +46,35 @@ fn from_camera(ndc: vec2<f32>, depth: f32) -> vec3<f32> {
     return point.xyz / point.w - frame.camera.xyz;
 }
 
+// How near the near plane is to the surface, in metres, for the ray's end to
+// decide its side.
+const LENS_WATER: f32 = 0.04;
+
+// Whether a ray that starts `above` metres over the surface, beside it, is in
+// the water. The drawn surface is flat between its corners, so there it misses the waves' real
+// height by a little, which the near plane shows large. The ray never crosses
+// the drawn surface: it starts on the side it ends on.
+fn starts_wet(out: Way, above: f32) -> bool {
+    if out.open {
+        return out.ray.y < 0.0;
+    }
+    if ocean_dry(out.end, 0.02) {
+        return false;
+    }
+    let distance = length(out.end);
+    let over = out.end.y - ocean_over(out.end.xz).z;
+    if abs(over) > 0.02 + 0.01 * distance {
+        return over < 0.0;
+    }
+    // What it meets at the waterline farther off may be either side of it.
+    if distance > 2.0 {
+        return above < 0.0;
+    }
+    // It ends at the surface: from the side it was on just before.
+    let before = out.end - out.ray * min(0.1, 0.5 * distance);
+    return before.y - ocean_over(before.xz).z < over;
+}
+
 fn way(ndc: vec2<f32>, depth: f32) -> Way {
     var out: Way;
     let near = from_camera(ndc, 0.0);
@@ -62,6 +91,8 @@ fn way(ndc: vec2<f32>, depth: f32) -> Way {
     out.wet = 1.0 - smoothstep(-film, film, above);
     if out.enters > 0.0 {
         out.wet = step(above, 0.0);
+    } else if abs(above) < LENS_WATER {
+        out.wet = select(0.0, 1.0, starts_wet(out, above));
     }
     if out.length < 0.01 || ocean_shore(start.xz).sea < 0.5 || (out.enters == 0.0 && ocean_dry(near, 0.0)) {
         out.wet = 0.0;
