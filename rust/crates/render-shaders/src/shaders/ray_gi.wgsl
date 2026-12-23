@@ -1041,7 +1041,9 @@ fn trace_path(
         if any(hit.emission > vec3<f32>(0.0)) {
             var mis = 1.0;
             if hit.triangles > 0.0 && nee_samples > 0u {
-                let cosine = max(dot(hit.normal, -wi), 0.0001);
+                // By the face itself, as its sampling picks a point of it:
+                // a normal map turns none of its area.
+                let cosine = max(dot(hit.geometric_normal, -wi), 0.0001);
                 let area_pdf = 1.0 / (f32(params.state.y) * hit.triangles * hit.triangle_area);
                 let p_light = area_pdf * ray.t * ray.t / cosine;
                 mis = power_heuristic(pdf, p_light * p_nee * f32(nee_samples));

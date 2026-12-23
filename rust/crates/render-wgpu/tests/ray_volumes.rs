@@ -394,8 +394,9 @@ fn lamp_left(cell: [u32; 3]) -> bool {
 /// The light the floor gets from a slab of glowing cells above it, linear,
 /// as their faces or as a volume: whole, and with a part of it gone. The mean
 /// of frames as the paths leave them, for a temporal stage takes some of so
-/// few bright samples for noise.
-fn lamp_light(gpu: &Gpu, as_volume: bool) -> [f32; 2] {
+/// few bright samples for noise. `tilted`: their normal map turns every normal
+/// that way.
+fn lamp_light(gpu: &Gpu, as_volume: bool, tilted: Option<[u8; 4]>) -> [f32; 2] {
     let mut harness = Harness::on(
         gpu.clone(),
         RendererOptions {
@@ -412,8 +413,24 @@ fn lamp_light(gpu: &Gpu, as_volume: bool) -> [f32; 2] {
     harness.renderer.set_ray_gi_without_denoiser(true);
     harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 1);
     let mut scene = around(0.0, 0.0);
+    let normal_map = tilted.map(|normal| {
+        let mut texture = harness.resources.filtered_texture(
+            "texture/tilted",
+            [4, 4],
+            &normal.repeat(16),
+            TextureFilter::Linear,
+            TextureWrap::Repeat,
+        );
+        texture.payload.as_mut().expect("a payload").color_space = TextureColorSpace::Linear;
+        scene.push(RenderDiff::DefineTexture { texture });
+        MaterialNormalMapDescriptor {
+            texture: "texture/tilted".to_owned(),
+            scale: 1.0,
+        }
+    });
     scene.push(RenderDiff::DefineMaterial {
         material: RenderMaterialDescriptor {
+            normal_map,
             emission_color: [1.0; 3],
             emission_intensity: LAMP,
             ..material(VOLUME_MATERIAL, [0.0, 0.0, 0.0, 1.0], None)
@@ -478,7 +495,7 @@ fn a_volumes_glowing_cells_light_what_faces_them() {
     if gpu.is_software() {
         return;
     }
-    let (faces, volume) = (lamp_light(&gpu, false), lamp_light(&gpu, true));
+    let (faces, volume) = (lamp_light(&gpu, false, None), lamp_light(&gpu, true, None));
     assert!(
         faces[1] > 0.05 * LAMP && faces[1] < 0.8 * faces[0],
         "the slab lights the floor to {faces:?}"
@@ -488,6 +505,28 @@ fn a_volumes_glowing_cells_light_what_faces_them() {
             (volume / faces - 1.0).abs() < 0.03,
             "its cells light the floor to {volume}, their faces to {faces}"
         );
+    }
+}
+
+/// A normal map turns none of a glowing cell's face: it gives the light it
+/// gives without one, by the faces aimed at and those that paths find.
+#[test]
+fn a_normal_map_leaves_glowing_cells_their_light() {
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return;
+    }
+    let flat = lamp_light(&gpu, true, Some([128, 128, 255, 255]));
+    // Sixty degrees, along the texture and across it.
+    for tilted in [[238, 128, 191, 255], [128, 17, 191, 255]] {
+        let light = lamp_light(&gpu, true, Some(tilted));
+        println!("flat {flat:?}, turned by {tilted:?} {light:?}");
+        for (light, flat) in light.into_iter().zip(flat) {
+            assert!(
+                (light / flat - 1.0).abs() < 0.005,
+                "turned by {tilted:?} its cells give {light}, and flat {flat}"
+            );
+        }
     }
 }
 
