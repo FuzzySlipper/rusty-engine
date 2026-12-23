@@ -172,6 +172,43 @@ fn a_sunlit_wall_colours_the_floor_beside_it() {
     );
 }
 
+/// The frame's number seeds its random numbers, so the same frames draw the
+/// same ones on every device. A direction that cancels the wall's normal is
+/// none, nor is the light it finds, which stays in the world cache.
+#[test]
+fn a_wall_keeps_its_light_where_a_random_number_is_at_its_end() {
+    // At this size a pixel draws its first direction with the last of the 32
+    // bit words in this frame, off a wall facing +z.
+    const FRAME: u32 = 507;
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    let mut harness = Harness::on(gpu, options(GlobalIllumination::RayTraced));
+    harness.renderer.set_ray_gi_without_denoiser(true);
+    let mut scene = floor();
+    scene.extend([
+        static_mesh(
+            "mesh/wall",
+            box_mesh([-20.0, 0.0, -8.2], [20.0, 20.0, -8.0], |_| 0),
+            "material/floor",
+        ),
+        instance(WALL, None, "mesh/wall", transform([0.0; 3], 0.0, [1.0; 3])),
+        lamp(),
+    ]);
+    harness.apply(scene);
+    let view = camera([0.0, 6.0, -5.0], 0.0, 0.0);
+    for _ in 0..FRAME {
+        harness.render(&view);
+    }
+    let lost = harness
+        .world_light(&view)
+        .iter()
+        .filter(|light| !light.iter().all(|value| value.is_finite()))
+        .count();
+    assert_eq!(lost, 0, "pixels hold no number");
+}
+
 #[test]
 fn a_miss_meets_the_sky_and_a_closed_box_does_not() {
     let (_turn, gpu) = ray_gpu();

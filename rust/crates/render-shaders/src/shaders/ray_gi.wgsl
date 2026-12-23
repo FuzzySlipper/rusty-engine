@@ -179,8 +179,10 @@ fn rand_u(state: ptr<function, u32>) -> u32 {
     return (word >> 22u) ^ word;
 }
 
+// In [0, 1), of 24 bits: all 32 round up to 1, which picks a lobe of no weight
+// and divides by it.
 fn rand_f(state: ptr<function, u32>) -> f32 {
-    return f32(rand_u(state)) * bitcast<f32>(0x2f800004u);
+    return f32(rand_u(state) >> 8u) / 16777216.0;
 }
 
 fn rand_vec2f(state: ptr<function, u32>) -> vec2<f32> {
@@ -204,11 +206,13 @@ fn orthonormalize(z: vec3<f32>) -> mat3x3<f32> {
     );
 }
 
+// About the normal's own axes: the shorter way, a point of the unit sphere added
+// to the normal, is no direction where the point cancels the normal.
 fn sample_cosine_hemisphere(normal: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
-    let cos_theta = 1.0 - 2.0 * rand_f(rng);
-    let phi = PI_2 * rand_f(rng);
-    let sin_theta = sqrt(max(1.0 - cos_theta * cos_theta, 0.0));
-    return normalize(normal + vec3<f32>(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta));
+    let random = rand_vec2f(rng);
+    let radius = sqrt(random.x);
+    let phi = PI_2 * random.y;
+    return orthonormalize(normal) * vec3<f32>(radius * cos(phi), radius * sin(phi), sqrt(1.0 - random.x));
 }
 
 fn power_heuristic(f: f32, g: f32) -> f32 {
