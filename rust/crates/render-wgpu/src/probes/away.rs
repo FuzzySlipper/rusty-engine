@@ -22,7 +22,7 @@ use crate::Instant;
 
 use super::bake::{ms, Block, BrickBaked, Field, Fill, Settled};
 use super::trace::{MeshTree, MeshTrees, Placed, Scene, Sky};
-use super::{cells_in, Batch, BrickResult, Bricks, Grid, MeshRange, Source};
+use super::{cells_in, Batch, BrickResult, Bricks, Grid, MeshRange, Run, Source};
 
 /// How long a frame hands a batch's meshes over for; the next frame goes on.
 const HAND_OVER: Duration = Duration::from_millis(2);
@@ -220,9 +220,7 @@ pub struct Baker {
 
 struct Running {
     number: u32,
-    batch: Batch,
-    /// The volume as its bricks come.
-    field: Field,
+    run: Run,
     scene: Scene,
     started: Instant,
 }
@@ -253,9 +251,7 @@ impl Baker {
         let started = Instant::now();
         let number = read.u32();
         let grid = read.grid();
-        let (bounces, mut bake) = (read.u32(), read.indices());
-        // A step takes the last one left.
-        bake.reverse();
+        let (bounces, bake) = (read.u32(), read.indices());
         let rows = read.u32() as usize;
         let rows = read.values(rows);
         let sky = read.sky();
@@ -274,7 +270,7 @@ impl Baker {
         let field = field.expect("the probes the batch starts from");
         self.batch = Some(Running {
             number,
-            batch: Batch {
+            run: Run::new(Batch {
                 generation: 0,
                 grid,
                 bricks: Bricks::of(&grid),
@@ -283,36 +279,32 @@ impl Baker {
                 bake,
                 rows,
                 sky,
-                snapshot: Arc::new(field.clone()),
+                snapshot: Arc::new(field),
                 compact,
                 collect_ms: 0.0,
-            },
-            field,
+            }),
             scene,
             started,
         });
     }
 
-    /// The batch's next brick, or its end, as the message that says so;
+    /// The batch's next bricks, or its end, as the message that says so;
     /// `None` when there is nothing to do.
     pub fn step(&mut self) -> Option<Vec<u32>> {
         let Running {
             number,
-            batch,
-            field,
+            run,
             scene,
             started,
         } = self.batch.as_mut()?;
         let mut words = Words(vec![*number]);
-        if let Some(brick) = batch.bake.pop() {
-            let baked = batch.bake_bricks(scene, &[brick]).remove(0);
-            let settled = field.settle(&batch.bricks, vec![(brick, baked)], batch.compact);
+        if let Some(settled) = run.next(scene) {
             words.0.push(BAKED);
             words.settled(&settled);
         } else {
             let triangles = scene.triangles() as u32;
             words.u32s(&[DONE, (ms(*started) as f32).to_bits(), triangles]);
-            self.held = self.batch.take().map(|running| running.field);
+            self.held = self.batch.take().map(|running| running.run.field);
         }
         Some(words.0)
     }
@@ -804,7 +796,7 @@ mod tests {
 
         let worker = Seen::default();
         let mut renderer = Away::with(Box::new(worker.clone()));
-        // A batch given up after its first brick leaves nothing behind.
+        // A batch given up after its first bricks leaves nothing behind.
         renderer.start(lit.clone());
         next(&mut renderer);
         for (batch, baked) in [&lit, &dark, &moved].into_iter().zip(baked) {
@@ -813,6 +805,23 @@ mod tests {
             assert_eq!(away(&mut renderer, batch.clone()), baked);
             assert_eq!(worker.counts(), (3, 3));
         }
+    }
+
+    /// A volume baked whole holds the same light whatever it held before: a
+    /// room is as bright walked into as it is started in.
+    #[test]
+    fn a_whole_bake_does_not_depend_on_the_light_before_it() {
+        let fresh = room();
+        let mut bright = Field::clone(&fresh.snapshot);
+        for (sh, ring) in bright.sh.iter_mut().zip(&mut bright.ring) {
+            sh[0] = Vec3::splat(9.0);
+            *ring = 0;
+        }
+        let after = Batch {
+            snapshot: Arc::new(bright),
+            ..fresh.clone()
+        };
+        assert_eq!(on_threads(after).1, on_threads(fresh).1);
     }
 
     /// The player travels: each batch has parts of a new mesh and none of an
@@ -867,8 +876,8 @@ mod tests {
         assert_eq!(baked, on_threads(dark.clone()));
         assert_eq!(worker.pieces(), pieces);
 
-        // Given up after a brick, which the worker settled and the renderer
-        // did not follow.
+        // Given up after its first bricks, which the worker settled and the
+        // renderer did not follow.
         let relit = Batch {
             snapshot: Arc::new(field.clone()),
             ..lit.clone()

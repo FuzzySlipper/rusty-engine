@@ -58,7 +58,7 @@ impl IndirectLightBaker {
         self.0.tell(message);
     }
 
-    /// Bakes the next brick and returns the message that carries it;
+    /// Bakes the next bricks and returns the message that carries them;
     /// nothing when no batch is left.
     pub fn step(&mut self) -> Option<Vec<u32>> {
         self.0.step()

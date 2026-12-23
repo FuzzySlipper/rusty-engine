@@ -204,8 +204,8 @@ draws exactly as before.
   the render thread, which only names the parts there are, those that changed
   since the last bake anew: the worker poses the skinned meshes, builds a tree
   over the triangles of each mesh it has none of yet and a small one over the
-  parts, then bakes a few bricks at a time, and each brick uploads alone while
-  the old probes keep drawing. A mesh's tree stays as long as a part draws the
+  parts, then bakes up to 32,768 probes together, and eight bricks upload at a time
+  while the old probes keep drawing. A mesh's tree stays as long as a part draws the
   mesh, so what moves, or a volume that does, costs its bricks and no tree but
   a pose's. In a browser the skinned meshes are posed on the thread that draws
   and that worker is [a module of its own](../web/README.md#the-renderer-module),
@@ -245,8 +245,9 @@ draws exactly as before.
   built over many frames bakes once; while something inside keeps moving every
   frame they start every two seconds instead. Moving the request's centre
   scrolls the volume: probes still covered keep their values, only the newly
-  covered bricks (and a brick the old box only partly covered) bake, and until
-  they do they draw the nearest old probe's value. `engine.renderer` reports
+  covered bricks (and a brick the old box only partly covered) bake, with more
+  than one bounce those beside them too, and until they do they draw the
+  nearest old probe's value, which lights nothing else. `engine.renderer` reports
   `gpu.indirectLight`: probes, probes filled from neighbours, triangles of the
   parts it traced, bricks and bricks pending, the last brick's and the slowest
   brick's milliseconds, the last batch's milliseconds and brick count, the
@@ -263,11 +264,10 @@ draws exactly as before.
   steps, the same in whatever order the bricks bake. A passage narrower than
   the spacing may hold no probe: the volume then lights its first three
   spacings or so as the room it leaves, and the rest not at all, so give such
-  passages a smaller spacing. The bounced light does
-  depend on it: from the second bounce on a brick reads its neighbours as they
-  were when the batch began, so a volume that moved somewhere and one first
-  baked there differ a little, by at most 9 of 255 in pictures of two dungeons
-  from where a player stands, and less each time their bricks bake again.
+  passages a smaller spacing. Bricks that bake together (up to 32,768 probes)
+  bounce light between them, so a room is as bright walked into as it is
+  started in, to within a few percent: from the second bounce on they read the
+  bricks beside them that did not bake as those are.
 - Walls thinner than the spacing keep the light beyond them out. Each
   probe's bake also casts a ray along each axis to see whether a wall lies
   within the next spacing, and the shader moves its trilinear sample to its
