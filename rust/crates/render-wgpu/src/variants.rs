@@ -1807,10 +1807,11 @@ mod tests {
             let choose =
                 RenderDiff::Environment(EnvironmentOp::SetRendererSettings { settings: chosen });
             driver.apply(call(RenderFrameDiff { ops: vec![choose] }), NoResources);
-            assert_eq!(draw().shadow_draws, 0, "the workers make the pipelines");
-
+            // The workers make the pipelines, before this frame or after it.
+            let mut drawn = draw();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            let shadowed = loop {
+            while drawn.shadow_draws == 0 {
+                assert_eq!(drawn.pipelines_created, 0);
                 assert!(
                     std::time::Instant::now() < deadline,
                     "still unshadowed, drawing only changes: {only_changes}"
@@ -1824,20 +1825,19 @@ mod tests {
                 } else {
                     std::thread::sleep(wait);
                 }
-                let drawn = draw();
-                if drawn.shadow_draws > 0 {
-                    break drawn;
-                }
-            };
-            assert_eq!(shadowed.pipelines_created, 0);
+                drawn = draw();
+            }
+            assert_eq!(drawn.pipelines_created, 0);
             assert!(driver.settings_readout().effective.shadows);
+            driver.settle_prepared();
+            draw();
             assert!(!driver.view_state().changed, "and then it rests");
         }
     }
 
     /// A renderer replaced while it draws (`SceneDriver::rebaseline`) shows
     /// the scene whole in its first frame; the first one, which drew
-    /// nothing, leaves its level to the workers.
+    /// nothing, leaves its level's pipelines to the workers.
     #[test]
     fn a_replaced_renderer_draws_what_the_last_one_drew_in_its_first_frame() {
         let (_turn, gpu) = crate::gpu::test_device::shared();
@@ -1862,7 +1862,7 @@ mod tests {
             drawn
         };
         driver.apply(call(1), NoResources);
-        assert_eq!(draw().instances, 0, "a first level waits for the workers");
+        assert_eq!(draw().pipelines_created, 0, "the workers make them");
         driver.settle_prepared();
         let whole = draw().instances;
         assert!(whole > 0);

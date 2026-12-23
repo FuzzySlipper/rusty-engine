@@ -5,9 +5,9 @@
 //! finished when the browser has compiled their pipelines
 //! (`VariantWork::make_later`), but a pipeline a call makes itself is made
 //! as the call is applied, and making one returns before the browser's GPU
-//! process has compiled it. A draw that applies several calls can apply
-//! the batch's call and then take its work in, and so end with the batch
-//! complete while the GPU still compiles. The frame is held until then
+//! process has compiled it. A draw can apply the batch's call and then take
+//! its work in, and so end with the batch complete while the GPU still
+//! compiles. The frame is held until then
 //! (`Scene::finished`); a product told of the batch before would lift its
 //! loading screen over the freeze. So each draw's readout waits for that
 //! draw's work on the GPU, which is queued behind the compiling.
@@ -117,10 +117,10 @@ mod tests {
         }
     }
 
-    /// Several calls drained by one draw, the last of which takes the
-    /// level's pipelines in, leave the batch complete as that draw ends.
-    /// With the GPU's answer for that draw held, the product is still told
-    /// what the draw before left, whole; the answer brings the new readout.
+    /// The draw that takes a level's pipelines in, with several calls handed
+    /// over since the one before, leaves the batch complete as it ends. With
+    /// the GPU's answer for that draw held, the product is still told what
+    /// the draw before left, whole; the answer brings the new readout.
     #[test]
     fn calls_drained_by_one_draw_are_told_when_the_gpu_has_finished_that_draw() {
         let gpu = Gpu::headless().expect("a device");
@@ -133,22 +133,20 @@ mod tests {
             });
             (finished.drawn_by(&driver), driver.preparation_readout())
         };
-        // The level's call is applied and its pipelines asked for: a
-        // browser makes them here, a desktop's workers after.
-        driver.apply(call(1, true), NoResources);
-        let (answer, left) = draw(&mut finished);
-        assert_eq!((left.completed_batch, left.pending > 0), (0, true));
+        // A draw before the level comes, so there is one before the draw
+        // that completes it however soon its pipelines are made.
+        let (answer, _) = draw(&mut finished);
         answer();
-        let waiting = finished.readout().expect("a finished draw");
-        assert_eq!(waiting.completed_batch, 0);
-        assert!(waiting.pending > 0);
-        // Two more calls before each draw, until one draw takes the
-        // pipelines in and ends with the batch complete.
-        let mut step = 1;
+        let mut told = finished.readout().expect("a finished draw");
+        assert_eq!(told, batch(0));
+        // Two calls before each draw, the first the level's, until a draw
+        // takes the last of its pipelines in and ends with the batch
+        // complete.
+        let mut step = 0;
         let held = loop {
             for _ in 0..2 {
                 step += 1;
-                driver.apply(call(step, false), NoResources);
+                driver.apply(call(step, step == 1), NoResources);
             }
             let (answer, left) = draw(&mut finished);
             if left.completed_batch == 1 {
@@ -156,13 +154,15 @@ mod tests {
                 break answer;
             }
             answer();
+            told = finished.readout().expect("a finished draw");
+            assert_eq!(told.completed_batch, 0);
+            assert!(told.pending > 0);
             std::thread::sleep(std::time::Duration::from_millis(2));
         };
         // The GPU has not answered for that draw: nothing of it is told.
-        assert_eq!(finished.readout(), Some(waiting));
+        assert_eq!(finished.readout(), Some(told));
         held();
-        let told = finished.readout().expect("a finished draw");
-        assert_eq!((told.completed_batch, told.pending, told.failed), (1, 0, 0));
+        assert_eq!(finished.readout(), Some(batch(1)));
     }
 
     fn batch(completed_batch: u64) -> Preparation {
@@ -173,9 +173,9 @@ mod tests {
         }
     }
 
-    /// One draw applies a level's call and the call after it, which takes
-    /// the level's pipelines in: the draw leaves the batch complete, and
-    /// the product hears of it only when the GPU has finished that draw.
+    /// A draw that takes the last of a level's pipelines in leaves the batch
+    /// complete, and the product hears of it only when the GPU has finished
+    /// that draw.
     #[test]
     fn a_batch_a_draw_completes_is_told_once_the_gpu_has_finished_the_draw() {
         let mut finished = Finished::default();
