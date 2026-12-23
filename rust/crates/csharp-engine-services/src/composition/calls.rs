@@ -234,7 +234,7 @@ impl EngineServiceSet {
         // workers last published.
         self.water_field.settle()?;
         // Voxel bodies draw as the call's edits and the solver left them.
-        self.voxel_bodies.settle_drawing();
+        self.voxel_bodies.settle_drawing()?;
         self.ocean.settle();
         let mut output = self.take_raw_outputs(environment);
         // Water surfaces and voxel bodies drawn before this call are removed

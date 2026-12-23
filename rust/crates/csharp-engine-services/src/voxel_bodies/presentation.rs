@@ -7,9 +7,11 @@
 //! So any number of edits and moves in one call are one change to the drawing,
 //! and a body that came and went within it was never drawn.
 
-use engine_spatial::VoxelBodyEdit;
+use engine_spatial::{SurfaceMeshOptions, VoxelBodyEdit};
 use render_model::{RenderDiff, RenderFrameDiff, RenderLayer, ShadowCasting};
-use render_projection::{VoxelBodyLook, VoxelVolumeProjector};
+use render_projection::{
+    VoxelBodyLook, VoxelBodyMeshes, VoxelVolumeProjector, VOXEL_BODY_REGION_EDGE,
+};
 
 use super::*;
 use crate::{
@@ -37,12 +39,77 @@ struct Wanted {
 #[derive(Clone, Copy)]
 struct Drawn {
     presentation: u64,
+    drawing: NativeVoxelBodyDrawing,
     revision: u64,
     pose: VoxelBodyPose,
     visible: bool,
     /// How much of its palette was looked at for a slot without a material. A
     /// palette only grows.
     checked: usize,
+}
+
+/// One projector for each way of drawing. A body is in the one its `Drawn` names.
+struct Projectors {
+    volumes: VoxelVolumeProjector,
+    meshes: VoxelBodyMeshes,
+}
+
+impl Projectors {
+    fn show(
+        &mut self,
+        drawing: NativeVoxelBodyDrawing,
+        id: VoxelBodyId,
+        body: &VoxelBody,
+        look: VoxelBodyLook,
+    ) -> Vec<RenderDiff> {
+        match drawing {
+            NativeVoxelBodyDrawing::Volume => self.volumes.show(id, body, look, None),
+            NativeVoxelBodyDrawing::Meshes => self.meshes.show(id, body, look, None),
+        }
+    }
+
+    fn edit(
+        &mut self,
+        drawing: NativeVoxelBodyDrawing,
+        edit: &VoxelBodyEdit,
+        bodies: &VoxelBodies,
+    ) -> Vec<RenderDiff> {
+        match drawing {
+            NativeVoxelBodyDrawing::Volume => self.volumes.edit(edit, bodies),
+            NativeVoxelBodyDrawing::Meshes => self.meshes.edit(edit, bodies),
+        }
+    }
+
+    fn place(
+        &mut self,
+        drawing: NativeVoxelBodyDrawing,
+        id: VoxelBodyId,
+        pose: VoxelBodyPose,
+    ) -> Option<RenderDiff> {
+        match drawing {
+            NativeVoxelBodyDrawing::Volume => self.volumes.place(id, pose),
+            NativeVoxelBodyDrawing::Meshes => self.meshes.place(id, pose),
+        }
+    }
+
+    fn set_visible(
+        &mut self,
+        drawing: NativeVoxelBodyDrawing,
+        id: VoxelBodyId,
+        visible: bool,
+    ) -> Option<RenderDiff> {
+        match drawing {
+            NativeVoxelBodyDrawing::Volume => self.volumes.set_visible(id, visible),
+            NativeVoxelBodyDrawing::Meshes => self.meshes.set_visible(id, visible),
+        }
+    }
+
+    fn release(&mut self, drawing: NativeVoxelBodyDrawing, id: VoxelBodyId) -> Vec<RenderDiff> {
+        match drawing {
+            NativeVoxelBodyDrawing::Volume => self.volumes.release(id),
+            NativeVoxelBodyDrawing::Meshes => self.meshes.release(id),
+        }
+    }
 }
 
 pub(super) struct Presentations {
@@ -53,7 +120,7 @@ pub(super) struct Presentations {
     drawn: BTreeMap<VoxelBodyId, Drawn>,
     /// The call's edits of drawn bodies, in order.
     edits: Vec<VoxelBodyEdit>,
-    volumes: VoxelVolumeProjector,
+    projectors: Projectors,
     /// Removals ahead of the call's Graphics work, which may release a material
     /// they drew with.
     early: Vec<RenderDiff>,
@@ -71,7 +138,10 @@ impl Default for Presentations {
             wanted: BTreeMap::new(),
             drawn: BTreeMap::new(),
             edits: Vec::new(),
-            volumes: VoxelVolumeProjector::new("voxel-body"),
+            projectors: Projectors {
+                volumes: VoxelVolumeProjector::new("voxel-body"),
+                meshes: VoxelBodyMeshes::new(VOXEL_BODY_REGION_EDGE, SurfaceMeshOptions::default()),
+            },
             early: Vec::new(),
             frames: Vec::new(),
             microseconds: 0.0,
@@ -186,17 +256,17 @@ impl Presentations {
     }
 
     /// Bring the renderer from what it has to what the product wants.
-    fn settle(&mut self, bodies: &VoxelBodies) {
+    fn settle(&mut self, bodies: &VoxelBodies) -> Result<(), CsharpEngineServicesError> {
         let started = Instant::now();
         let mut late = Vec::new();
         // What a presentation drew goes with it, or with the look it had.
         let (looks, early) = (&self.presentations, &mut self.early);
-        let volumes = &mut self.volumes;
+        let projectors = &mut self.projectors;
         self.drawn.retain(|&id, drawn| {
             let look = looks.get(&drawn.presentation);
             let stays = look.is_some_and(|look| look.revision == drawn.revision);
             if !stays {
-                early.extend(volumes.release(id));
+                early.extend(projectors.release(drawn.drawing, id));
             }
             stays
         });
@@ -205,7 +275,7 @@ impl Presentations {
             let Some(&parent) = self.drawn.get(&edit.body) else {
                 continue;
             };
-            late.extend(volumes.edit(&edit, bodies));
+            late.extend(projectors.edit(parent.drawing, &edit, bodies));
             for child in &edit.children {
                 if let Some(body) = bodies.get(child.id) {
                     let child_drawn = Drawn {
@@ -226,7 +296,7 @@ impl Presentations {
             let wanted = wanted.get(id);
             let stays = wanted.is_some_and(|wanted| wanted.presentation == drawn.presentation);
             if !stays {
-                late.extend(volumes.release(*id));
+                late.extend(projectors.release(drawn.drawing, *id));
             }
             stays
         });
@@ -237,9 +307,11 @@ impl Presentations {
                 continue;
             };
             let drawn = self.drawn.entry(id).or_insert_with(|| {
-                late.extend(volumes.show(id, body, presentation.look.clone(), None));
+                let drawing = presentation.drawing;
+                late.extend(projectors.show(drawing, id, body, presentation.look.clone()));
                 Drawn {
                     presentation: wanted.presentation,
+                    drawing,
                     revision: presentation.revision,
                     pose: body.pose(),
                     visible: true,
@@ -248,11 +320,11 @@ impl Presentations {
             });
             if drawn.pose != body.pose() {
                 drawn.pose = body.pose();
-                late.extend(volumes.place(id, body.pose()));
+                late.extend(projectors.place(drawn.drawing, id, body.pose()));
             }
             if drawn.visible != wanted.visible {
                 drawn.visible = wanted.visible;
-                late.extend(volumes.set_visible(id, wanted.visible));
+                late.extend(projectors.set_visible(drawn.drawing, id, wanted.visible));
             }
             let palette = body.palette().values();
             for value in &palette[drawn.checked..] {
@@ -276,10 +348,20 @@ impl Presentations {
             }
             drawn.checked = palette.len();
         }
+        // Once for all that changed: a block that several edits reached is
+        // meshed as they left it.
+        if let Some(appearance) = sibling(self.appearance) {
+            let meshes = &mut self.projectors.meshes;
+            let (meshed, _) = meshes
+                .draw(bodies, |id| appearance.catalog_material(id))
+                .map_err(|error| refused(format!("a voxel body was not meshed: {error}")))?;
+            late.extend(meshed);
+        }
         if !late.is_empty() {
             self.frames.push(RenderFrameDiff::from_ops(late));
         }
         self.microseconds = started.elapsed().as_secs_f32() * 1e6;
+        Ok(())
     }
 }
 
@@ -302,12 +384,12 @@ impl RuntimeVoxelBodiesBridge {
     }
 
     /// As a call finishes: draw the shown bodies as it left them.
-    pub(crate) fn settle_drawing(&mut self) {
+    pub(crate) fn settle_drawing(&mut self) -> Result<(), CsharpEngineServicesError> {
         let shown: Vec<_> = self.presentations.wanted.keys().copied().collect();
         for id in shown {
             self.follow(id);
         }
-        self.presentations.settle(&self.bodies);
+        self.presentations.settle(&self.bodies)
     }
 
     /// The call's removals ahead of its Graphics work, and its frames after.

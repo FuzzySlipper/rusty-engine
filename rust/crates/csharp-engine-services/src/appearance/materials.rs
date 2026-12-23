@@ -7,6 +7,13 @@ impl RuntimeAppearanceState {
     }
 }
 
+impl RuntimeAppearanceBridge {
+    /// A material of the catalog as this call has it.
+    pub(crate) fn catalog_material(&self, id: &str) -> Option<&RenderMaterialDescriptor> {
+        self.call.state.projector.resources().materials.get(id)
+    }
+}
+
 /// A material create that every refusal has passed, ready to install.
 pub(super) struct BuiltMaterial {
     descriptor: RenderMaterialDescriptor,

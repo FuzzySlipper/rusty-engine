@@ -66,6 +66,14 @@ impl Game {
         .collect()
     }
 
+    /// The meshes the renderer has of voxel bodies.
+    fn meshes(&self) -> usize {
+        let snapshot = self.services.presentation_world().snapshot();
+        let ops = snapshot.frame.ops.iter();
+        ops.filter(|op| matches!(op, RenderDiff::CreateStaticMeshInstance { .. }))
+            .count()
+    }
+
     fn bodies(&self) -> &NativeVoxelBodiesApi {
         &self.api.voxel_bodies
     }
@@ -117,6 +125,30 @@ impl Game {
         };
         assert_eq!(code, ABI_OK);
         presentation
+    }
+
+    /// Gives a presentation the look of `wood`, drawn as `drawing`.
+    fn update(
+        &self,
+        presentation: NativeVoxelBodyPresentationHandle,
+        wood: NativeMaterialHandle,
+        drawing: NativeVoxelBodyDrawing,
+    ) {
+        let bound = [binding(wood)];
+        let look = look(&bound);
+        let request = NativeVoxelBodyPresentationUpdateRequest {
+            presentation,
+            materials: look.materials,
+            materials_len: look.materials_len,
+            face_materials: look.face_materials,
+            face_materials_len: look.face_materials_len,
+            drawing,
+            layer: look.layer,
+            shadow_casting: look.shadow_casting,
+        };
+        let bodies = self.bodies();
+        let code = unsafe { (bodies.update_presentation)(bodies.context, &request, null_mut()) };
+        assert_eq!(code, ABI_OK);
     }
 
     fn show(&self, presentation: NativeVoxelBodyPresentationHandle, body: u64, visible: bool) {
@@ -338,29 +370,8 @@ fn a_body_changes_its_look_and_its_presentation_and_hides() {
     };
     let first = shown_with(&game);
     game.call(|game| {
-        let bound = [binding(game.material())];
-        let NativeVoxelBodyPresentationCreateRequest {
-            materials,
-            materials_len,
-            face_materials,
-            face_materials_len,
-            drawing,
-            layer,
-            shadow_casting,
-        } = look(&bound);
-        let request = NativeVoxelBodyPresentationUpdateRequest {
-            presentation,
-            materials,
-            materials_len,
-            face_materials,
-            face_materials_len,
-            drawing,
-            layer,
-            shadow_casting,
-        };
-        let bodies = game.bodies();
-        let code = unsafe { (bodies.update_presentation)(bodies.context, &request, null_mut()) };
-        assert_eq!(code, ABI_OK);
+        let material = game.material();
+        game.update(presentation, material, NativeVoxelBodyDrawing::Volume);
     });
     let second = shown_with(&game);
     assert_ne!(first, second);
@@ -397,6 +408,50 @@ fn a_body_changes_its_look_and_its_presentation_and_hides() {
         ) || matches!(op, RenderDiff::CreateVoxelVolumeInstance { instance, .. } if !instance.visible)
     };
     assert_eq!(late.iter().filter(hidden).count(), 1, "{late:?}");
+}
+
+#[test]
+fn a_presentation_changes_how_it_draws_on_a_running_game() {
+    let mut game = Game::new();
+    let ((body, material, presentation), _) = game.call(|game| {
+        let (body, material) = (game.beam(), game.material());
+        let presentation = game.presentation(material);
+        game.show(presentation, body.value, true);
+        (body, material, presentation)
+    });
+    assert_eq!((game.volumes().len(), game.meshes()), (1, 0));
+
+    // Cut and changed in one call: what it drew goes first, and what is left
+    // is drawn the other way.
+    let (pieces, (early, _)) = game.call(|game| {
+        let pieces = game.cut(body.value, 0.0, 4..5);
+        game.update(presentation, material, NativeVoxelBodyDrawing::Meshes);
+        pieces
+    });
+    assert_eq!(early.len(), 2, "{early:?}");
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 2));
+
+    // Two cuts of one block, meshed once, and a piece for each.
+    let (_, (_, late)) = game.call(|game| {
+        game.cut(body.value, 0.0, 6..7);
+        game.cut(body.value, 0.0, 9..10);
+    });
+    let meshed = |op: &&RenderDiff| matches!(op, RenderDiff::ReplaceMeshPayload { .. });
+    assert_eq!(late.iter().filter(meshed).count(), 3, "{late:?}");
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 4));
+    let (_, (early, late)) = game.call(|game| game.place(pieces[0], 3.0));
+    assert!(early.is_empty());
+    assert!(
+        matches!(&late[..], [RenderDiff::Update { transform: Some(to), .. }] if to.translation[0] == 3.0),
+        "{late:?}"
+    );
+
+    game.call(|game| game.update(presentation, material, NativeVoxelBodyDrawing::Volume));
+    assert_eq!((game.volumes().len(), game.meshes()), (4, 0));
+    game.call(|game| game.update(presentation, material, NativeVoxelBodyDrawing::Meshes));
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 4));
+    game.call(|game| game.dispose_presentation(presentation));
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 0));
 }
 
 /// Which way a slot without a material draws is the renderer's; the service

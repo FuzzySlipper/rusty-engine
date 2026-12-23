@@ -57,10 +57,18 @@ internal sealed class Showing
     /// <summary>The lintel falls, and the product publishes nothing for it.</summary>
     public void Fall(IEngineContext engine) => engine.Dynamics.Step(new(_world!, StepSeconds, 4, default));
 
-    /// <summary>The wall is repainted, then everything is let go in one call.</summary>
-    public void Repaint(IEngineContext engine) =>
-        engine.VoxelBodies.UpdatePresentation(new(_presentation!, Look with { FaceMaterials = default, ShadowCasting = ShadowCasting.None }));
+    /// <summary>Another coat of paint, and the wall and its lintel as meshes from here on.</summary>
+    public void Repaint(IEngineContext engine)
+    {
+        engine.VoxelBodies.UpdatePresentation(new(_presentation!,
+            Look with { FaceMaterials = default, Drawing = VoxelBodyDrawing.Meshes }));
+        Check.That(engine.VoxelBodies.ReadPresentation(_presentation!) is { BodyCount: 2, Drawing: VoxelBodyDrawing.Meshes },
+            "both changed over");
+        // One more hole, in what is a mesh by now.
+        Check.That(Hit(engine, VoxelBodyBrush.Sphere(new Vector3(0.5f, 0.8f, 0.125f), 0.2f)).Changed, "it can still be cut");
+    }
 
+    /// <summary>Everything is let go in one call.</summary>
     public void TakeDown(IEngineContext engine)
     {
         Check.That(engine.VoxelBodies.ReadPresentation(_presentation!).BodyCount == 2, "both are shown to the end");

@@ -468,9 +468,12 @@ pub struct NativeVoxelBodyPresentationHandle {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeVoxelBodyDrawing {
     /// The cells themselves are on the GPU and rays walk through them. An edit
-    /// uploads the cells it changed and builds no mesh.
+    /// uploads the cells it changed and builds no mesh. Not in the ray scene.
     #[default]
     Volume = 0,
+    /// The cells' faces, merged into static meshes of at most 16 cells a side.
+    /// An edit meshes the blocks it reached. In the ray scene, as any mesh is.
+    Meshes = 1,
 }
 
 /// What the cells of a presentation's bodies are drawn with. The bindings are a

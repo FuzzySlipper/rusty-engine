@@ -160,9 +160,18 @@ every body. A slot without a material draws in the fallback colour and is warned
 about once.
 
 `Drawing` is how the bodies are drawn, and `UpdatePresentation` changes it on a
-running game. `Volume` puts the cells themselves on the GPU and walks rays through
-them, so an edit uploads the cells it changed and builds no mesh. The ways of
-drawing show the same cells and differ in cost.
+running game. Both ways show the same cells with the same materials, cast and
+receive shadows and take decals:
+
+- **`Volume`** puts the cells themselves on the GPU and walks rays through them.
+  An edit uploads the cells it changed and builds no mesh.
+- **`Meshes`** merges the cells' faces into meshes of at most 16 cells a side.
+  An edit meshes the blocks it reached, once for a whole call. Only these are in
+  the ray scene, so ray-traced shadows and reflections and the indirect light's
+  bake see a body drawn this way and not a volume.
+
+Neither darkens the corners between cells: a section taken out of a scene with
+`Voxel.ConfigureVertexOcclusion` loses that shade while it is a body.
 
 ## Out of a scene and back
 
