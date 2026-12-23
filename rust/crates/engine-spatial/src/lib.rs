@@ -92,14 +92,15 @@ pub use physics::{
 pub use rigid_body::{RigidBody, RigidBodyInertiaPolicy, RigidBodyMassProperties, RigidBodyShape};
 pub use svc_collision::{
     DynamicsAction, DynamicsAnchorObservation, DynamicsBodyId, DynamicsBodyInput,
-    DynamicsBodyOutput, DynamicsContact, DynamicsEnvironmentReceipt, DynamicsError, DynamicsJoint,
-    DynamicsJointError, DynamicsJointFrame, DynamicsJointLimit, DynamicsJointMotor,
-    DynamicsMassProperties, DynamicsPerceived, DynamicsPlacement, DynamicsRayFilter,
-    DynamicsRayHit, DynamicsRopeSolverConfig, DynamicsShape, DynamicsSleep, DynamicsSolver,
-    DynamicsStepReceipt, DynamicsTether, DynamicsTetherEndpoint, DynamicsTetherError,
-    DynamicsTetherReadout, DynamicsVoxelBodyInput, DynamicsVoxelHit, DynamicsWaterPlane,
-    DynamicsWaterReadout, DynamicsWind, RagdollBone, RagdollDrive, RagdollLink, RagdollMaterial,
-    RagdollShape, RagdollSpawn,
+    DynamicsBodyOutput, DynamicsContact, DynamicsEnvironmentReceipt, DynamicsError, DynamicsFluid,
+    DynamicsHull, DynamicsHullCell, DynamicsHullDrag, DynamicsJoint, DynamicsJointError,
+    DynamicsJointFrame, DynamicsJointLimit, DynamicsJointMotor, DynamicsMassProperties,
+    DynamicsPerceived, DynamicsPlacement, DynamicsRayFilter, DynamicsRayHit,
+    DynamicsRopeSolverConfig, DynamicsShape, DynamicsSleep, DynamicsSolver, DynamicsStepReceipt,
+    DynamicsTether, DynamicsTetherEndpoint, DynamicsTetherError, DynamicsTetherReadout,
+    DynamicsVoxelBodyInput, DynamicsVoxelHit, DynamicsWaterPlane, DynamicsWaterReadout,
+    DynamicsWave, DynamicsWaves, DynamicsWind, RagdollBone, RagdollDrive, RagdollLink,
+    RagdollMaterial, RagdollShape, RagdollSpawn,
 };
 pub use svc_collision::{
     DynamicsSoftBodyBodyAttachment, DynamicsSoftBodyCellModel, DynamicsSoftBodyError,

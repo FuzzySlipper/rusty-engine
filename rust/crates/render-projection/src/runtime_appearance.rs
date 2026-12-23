@@ -358,6 +358,21 @@ impl RuntimeAppearanceProjector {
             .map(|object| (object.transform, object.appearance.as_ref()))
     }
 
+    /// A retained object's transform under each of its parents, the outermost
+    /// first and its own last: together they place it in the scene. A parent's
+    /// joint is not counted.
+    pub fn object_frames(&self, object_id: u64) -> Option<Vec<Transform>> {
+        let mut frames = Vec::new();
+        let mut next = Some(object_id);
+        while let Some(id) = next {
+            let object = self.objects.get(&id)?;
+            frames.push(object.transform);
+            next = object.parent;
+        }
+        frames.reverse();
+        Some(frames)
+    }
+
     /// The joint a retained object follows.
     pub fn object_joint(&self, object_id: u64) -> Option<&str> {
         self.objects.get(&object_id)?.joint.as_deref()

@@ -369,6 +369,10 @@ pub struct NativeDynamicsStepReceipt {
     pub generation: u64,
     pub body_count: u32,
     pub contact_count: u32,
+    /// How many seconds past the time this call commits the waves under the
+    /// world's bodies now are: `OceanSampleRequest.Ahead` for the water they
+    /// float in. About 0 when the world steps with the product's updates.
+    pub water_ahead: f32,
 }
 
 /// One explicit retained body selected for correlated post-step readout.
@@ -405,6 +409,8 @@ pub struct NativeDynamicsStepAndReadResult {
     pub generation: u64,
     pub body_count: u32,
     pub contact_count: u32,
+    /// As `DynamicsStepReceipt.WaterAhead`.
+    pub water_ahead: f32,
 }
 
 /// One deterministic fact from the latest successful step for a body. It is
@@ -486,9 +492,23 @@ pub struct NativeDynamicsWaterFieldEntry {
     pub angular_drag: f32,
 }
 
+/// An ocean as Dynamics water: every solver substep, everything that floats
+/// takes the waves that stand where it is at that moment. The drags are for
+/// bodies that float by their own shape; a hull has its own.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeDynamicsOceanEntry {
+    pub ocean: NativeOceanHandle,
+    /// Mass per unit volume (about 1025 for sea water).
+    pub density: f32,
+    pub linear_drag: f32,
+    pub angular_drag: f32,
+}
+
 /// Replaces a world's water and the bodies it acts on. A floating body takes
 /// the first water field whose wet cells lie under its centre, else the
-/// first plane whose rectangle holds its centre; the water does not feel the
+/// first plane whose rectangle holds its centre, else the first ocean with
+/// water there. It floats in that one alone. The water does not feel the
 /// body.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -498,6 +518,8 @@ pub struct NativeDynamicsWaterRequest {
     pub planes_len: usize,
     pub fields: *const NativeDynamicsWaterFieldEntry,
     pub fields_len: usize,
+    pub oceans: *const NativeDynamicsOceanEntry,
+    pub oceans_len: usize,
     pub bodies: *const NativeDynamicsBodyHandle,
     pub bodies_len: usize,
 }
@@ -507,7 +529,55 @@ pub struct NativeDynamicsWaterRequest {
 pub struct NativeDynamicsWaterReceipt {
     pub planes: u32,
     pub fields: u32,
+    pub oceans: u32,
     pub bodies: u32,
+}
+
+/// A box of the space a hull keeps water out of, in the body's own space.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeDynamicsHullCell {
+    pub center: NativeVec3,
+    pub half_extents: NativeVec3,
+    pub rotation: NativeQuat,
+}
+
+/// How the water resists a hull that moves along each of the body's own x, y
+/// and z, for each kilogram of water it displaces. A ship whose length is z
+/// slips along z and is held by its keel along x. Turning is resisted by the
+/// same rates, through how fast each cell turns past the water.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeDynamicsHullDrag {
+    /// Per second: a force that grows with speed.
+    pub linear: NativeVec3,
+    /// Per metre: a force that grows with speed squared.
+    pub quadratic: NativeVec3,
+}
+
+/// Floats a body by a hull instead of by its collision shape: the boxes that
+/// together fill the space water stays out of, up to the edge it would pour
+/// in over. An open hold is part of that space, so it does not flood. The
+/// boxes must not overlap, or the water they share pushes twice. The hull
+/// holds until replaced, and floats while `SetWater` names the body. The
+/// body's mass, its centre and its inertia stay its own. Without cells the
+/// body floats by its shape again.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeDynamicsHullRequest {
+    pub body: NativeDynamicsBodyHandle,
+    pub cells: *const NativeDynamicsHullCell,
+    pub cells_len: usize,
+    pub drag: NativeDynamicsHullDrag,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeDynamicsHullReceipt {
+    pub cells: u32,
+    /// The water the whole hull displaces when it is under: the body floats
+    /// if it weighs less than that.
+    pub volume: f32,
 }
 
 /// What the water did to a body over its latest step, averaged over the
@@ -516,7 +586,8 @@ pub struct NativeDynamicsWaterReceipt {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeDynamicsWaterFact {
     pub floating: bool,
-    /// The part of the body under the surface at its last substep, 0 to 1.
+    /// The part of the body, or of its hull, under the surface at its last
+    /// substep, 0 to 1.
     pub submerged_fraction: f32,
     pub buoyancy: NativeVec3,
     pub drag: NativeVec3,

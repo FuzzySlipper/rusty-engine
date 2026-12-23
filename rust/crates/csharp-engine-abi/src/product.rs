@@ -233,6 +233,12 @@ pub type NativeSetDynamicsWater = unsafe extern "C" fn(
     *mut NativeDynamicsWaterReceipt,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeSetDynamicsHull = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeDynamicsHullRequest,
+    *mut NativeDynamicsHullReceipt,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeStepAndReadDynamics = unsafe extern "C" fn(
     *mut c_void,
     *const NativeDynamicsStepAndReadRequest,
@@ -1759,6 +1765,7 @@ pub struct NativeDynamicsApi {
     pub replace_sphere_body: NativeReplaceDynamicsSphereBody,
     pub replace_capsule_body: NativeReplaceDynamicsCapsuleBody,
     pub set_water: NativeSetDynamicsWater,
+    pub set_hull: NativeSetDynamicsHull,
     pub create_soft_body: NativeCreateDynamicsSoftBody,
     pub destroy_soft_body: NativeDestroyDynamicsSoftBody,
     pub configure_soft_bodies: NativeConfigureDynamicsSoftBodies,

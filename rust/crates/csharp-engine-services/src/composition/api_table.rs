@@ -55,6 +55,8 @@ pub(super) fn engine_api(
     spatial_bridge.bind_appearance(appearance_bridge);
     dynamics_bridge.bind_appearance(appearance_bridge);
     dynamics_bridge.bind_water_fields(water_field_bridge);
+    dynamics_bridge.bind_oceans(ocean_bridge);
+    ocean_bridge.bind_appearance(appearance_bridge);
     voxel_bodies_bridge.bind_dynamics(dynamics_bridge);
     voxel_bodies_bridge.bind_spatial(spatial_bridge);
     voxel_bodies_bridge.bind_appearance(appearance_bridge);

@@ -117,6 +117,10 @@ pub struct NativeOceanSample {
     pub submerged: bool,
     /// Whether there is water here at all: the surface stands over the bed.
     pub wet: bool,
+    /// Whether the point is inside a dry space, such as a ship's hold. It is
+    /// neither submerged nor wet then, and the other values are the sea's
+    /// outside.
+    pub dry: bool,
     /// Whether a coast gives this place's bed. Without one, `bed` is the open
     /// sea's.
     pub bed_known: bool,
@@ -248,6 +252,11 @@ pub type NativeCastOceanRay = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeSetOceanDryVolumes = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeOceanDryVolumesRequest,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadOcean = unsafe extern "C" fn(
     context: *mut c_void,
     ocean: NativeOceanHandle,
@@ -258,6 +267,36 @@ pub type NativeReadOcean = unsafe extern "C" fn(
 /// Oceans: the product sets the wind, the swell and the coast; the Engine
 /// evaluates one sea at the world's time for samples, rays, floating bodies
 /// and the renderer.
+/// A space the sea stays out of: a box that may narrow toward its ends and
+/// its floor, so it fits inside a hull's planking.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeOceanDryVolume {
+    pub center: NativeVec3,
+    /// The box's own z runs along the hull, y up and x across.
+    pub rotation: NativeQuat,
+    pub half_extents: NativeVec3,
+    /// The share of the width left at the -z end and at the +z end. Between
+    /// them it follows a parabola from the whole width at the middle.
+    pub ends: NativeVec2,
+    /// The share of the width left at the floor, straight from the top.
+    pub floor: f32,
+}
+
+/// Replaces the dry spaces that move with one published appearance object: the
+/// inside of the hull it draws. Oceans have no water there, neither to
+/// gameplay nor to the eye, however high the waves stand outside. Without an
+/// object the volumes stand in the scene, as a dry dock does. No volumes takes
+/// them away.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeOceanDryVolumesRequest {
+    pub has_object: bool,
+    pub object_id: u64,
+    pub volumes: *const NativeOceanDryVolume,
+    pub volumes_len: usize,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeOceanApi {
@@ -269,6 +308,7 @@ pub struct NativeOceanApi {
     pub set_coast: NativeSetOceanCoast,
     pub sample: NativeSampleOcean,
     pub cast_ray: NativeCastOceanRay,
+    pub set_dry_volumes: NativeSetOceanDryVolumes,
     pub read: NativeReadOcean,
     pub preset_look: NativeOceanPresetLook,
     pub show: NativeShowOcean,

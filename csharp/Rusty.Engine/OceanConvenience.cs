@@ -58,6 +58,13 @@ public static class OceanConvenience
     public static bool IsUnderwater(this IOceanService oceans, Ocean ocean, Vector3 point) =>
         oceans.Sample(ocean, point).Submerged;
 
+    /// <summary>
+    /// Keeps every ocean out of <paramref name="volumes"/>, in the space of the published appearance object
+    /// <paramref name="objectId"/>: the hold of the ship it draws.
+    /// </summary>
+    public static void SetDryVolumes(this IOceanService oceans, ulong objectId, params OceanDryVolume[] volumes) =>
+        oceans.SetDryVolumes(new OceanDryVolumesRequest(true, objectId, volumes));
+
     /// <summary>Moves the sea to <paramref name="conditions"/> over <paramref name="seconds"/>.</summary>
     public static OceanReadout SetConditions(this IOceanService oceans, Ocean ocean, OceanConditions conditions, float seconds) =>
         oceans.SetConditions(new OceanConditionsRequest(ocean, conditions, seconds));

@@ -733,6 +733,8 @@ fn dynamics_bodies_float_on_a_water_field() {
         planes_len: 0,
         fields: fields.as_ptr(),
         fields_len: fields.len(),
+        oceans: std::ptr::null(),
+        oceans_len: 0,
         bodies: bodies.as_ptr(),
         bodies_len: bodies.len(),
     };

@@ -38,4 +38,18 @@ public readonly partial record struct DynamicsWaterRequest
         : this(World, Planes, ReadOnlyMemory<DynamicsWaterFieldEntry>.Empty, Bodies)
     {
     }
+
+    /// <summary>Flat planes and water fields acting on <paramref name="Bodies"/>.</summary>
+    public DynamicsWaterRequest(DynamicsWorld World, ReadOnlyMemory<DynamicsWaterPlane> Planes,
+        ReadOnlyMemory<DynamicsWaterFieldEntry> Fields, ReadOnlyMemory<DynamicsBody> Bodies)
+        : this(World, Planes, Fields, ReadOnlyMemory<DynamicsOceanEntry>.Empty, Bodies)
+    {
+    }
+
+    /// <summary>An ocean of sea water acting on <paramref name="Bodies"/>. Add rivers and lakes to it with <c>with</c>.</summary>
+    public DynamicsWaterRequest(DynamicsWorld World, Ocean Ocean, ReadOnlyMemory<DynamicsBody> Bodies)
+        : this(World, ReadOnlyMemory<DynamicsWaterPlane>.Empty, ReadOnlyMemory<DynamicsWaterFieldEntry>.Empty,
+            new[] { new DynamicsOceanEntry(Ocean) }, Bodies)
+    {
+    }
 }

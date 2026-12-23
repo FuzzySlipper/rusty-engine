@@ -5,6 +5,9 @@ use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstan
 use runtime_ui::RuntimeUiRuntimeBinding;
 use svc_ocean::{direct, SeaTable, BANDS, SHARED_REACH};
 
+#[path = "ocean_float_tests.rs"]
+mod float;
+
 const STEP_HZ: u32 = 60;
 
 pub(crate) fn services() -> EngineServiceSet {

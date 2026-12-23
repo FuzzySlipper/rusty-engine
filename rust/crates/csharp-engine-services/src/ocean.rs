@@ -15,10 +15,12 @@ use std::{
 };
 
 use csharp_engine_abi::*;
+use engine_spatial::DynamicsWave;
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use svc_ocean::{Coast, Moment, Sample, Sea, SeaConditions, SeaState};
 
 use crate::{
+    appearance::RuntimeAppearanceBridge,
     composition::borrowed_slice,
     diagnostics::RequestWarnings,
     operation_diagnostics::{serve, BorrowedResult},
@@ -28,12 +30,20 @@ use crate::{
 
 #[path = "ocean_show.rs"]
 mod show;
+#[path = "ocean_dry.rs"]
+mod dry;
 #[path = "ocean_worker.rs"]
 mod worker;
+use dry::{DrySpace, DryVolume};
 use worker::{Costs, Evaluation, Worker};
 
 /// The shallowest open sea, metres: waves over none at all do not travel.
 const SHALLOWEST: f64 = 0.1;
+
+/// How many times a ray may meet the surface inside a dry space before it is
+/// taken to stay in one, and how far past each it goes on, metres.
+const DRY_CROSSINGS: usize = 16;
+const PAST_A_SURFACE: f64 = 0.01;
 
 fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
     CsharpEngineServicesError::new("CSHARP_OCEAN", message)
@@ -72,7 +82,7 @@ impl Ocean {
 }
 
 /// An ocean at one time, read in scene coordinates.
-struct OceanMoment {
+pub(crate) struct OceanMoment {
     moment: Moment,
     placement: [f64; 3],
 }
@@ -83,6 +93,12 @@ pub(crate) struct RuntimeOceanBridge {
     next: u64,
     worker: Option<Worker>,
     shown: show::Shown,
+    /// The dry volumes that move with each appearance object, and those that
+    /// stand in the scene.
+    dry: BTreeMap<Option<u64>, Vec<DryVolume>>,
+    /// The sibling bridge the dry volumes' objects are published in
+    /// (`bind_appearance`).
+    appearance: Option<*const RuntimeAppearanceBridge>,
     /// World time as this call began, and as it commits.
     began: f64,
     commits: f64,
@@ -98,6 +114,8 @@ impl RuntimeOceanBridge {
             next: 1,
             worker: None,
             shown: show::Shown::default(),
+            dry: BTreeMap::new(),
+            appearance: None,
             began: 0.0,
             commits: 0.0,
             warnings: RequestWarnings::default(),
@@ -107,6 +125,24 @@ impl RuntimeOceanBridge {
 
     pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
         self.warnings.bind(sink);
+    }
+
+    pub(crate) fn bind_appearance(&mut self, appearance: &RuntimeAppearanceBridge) {
+        // The sibling bridge is retained by EngineServiceSet; the pointer is
+        // refreshed while assembling the call table and used only during a
+        // synchronous callback.
+        self.appearance = Some(appearance as *const RuntimeAppearanceBridge);
+    }
+
+    /// Every dry space where its object is published now.
+    fn dry_spaces(&self) -> Vec<DrySpace<'_>> {
+        // SAFETY: bind_appearance points at the sibling owner retained by
+        // EngineServiceSet; it is only read during this synchronous call.
+        let appearance = self.appearance.map(|bridge| unsafe { &*bridge });
+        self.dry
+            .iter()
+            .filter_map(|(object, volumes)| DrySpace::of(*object, volumes, appearance))
+            .collect()
     }
 
     /// A call begins at world time `began` and admits `seconds`.
@@ -130,8 +166,18 @@ impl RuntimeOceanBridge {
         }
     }
 
+    /// Whether an ocean lives, for Dynamics water.
+    pub(crate) fn lives(&self, ocean: u64) -> bool {
+        self.oceans.contains_key(&ocean)
+    }
+
+    /// World time as this call began and as it commits.
+    pub(crate) fn call(&self) -> [f64; 2] {
+        [self.began, self.commits]
+    }
+
     /// A live ocean at a world time.
-    fn at(&self, ocean: u64, world_time: f64) -> Option<OceanMoment> {
+    pub(crate) fn at(&self, ocean: u64, world_time: f64) -> Option<OceanMoment> {
         let ocean = self.oceans.get(&ocean)?;
         Some(OceanMoment {
             moment: ocean
@@ -355,15 +401,38 @@ impl RuntimeOceanBridge {
         self.readout(request.ocean)
     }
 
+    fn set_dry_volumes(
+        &mut self,
+        request: &NativeOceanDryVolumesRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let volumes =
+            unsafe { borrowed_slice(request.volumes, request.volumes_len, "ocean dry volumes")? };
+        let volumes = volumes
+            .iter()
+            .map(DryVolume::admit)
+            .collect::<Result<Vec<_>, _>>()?;
+        let object = request.has_object.then_some(request.object_id);
+        if volumes.is_empty() {
+            self.dry.remove(&object);
+        } else {
+            self.dry.insert(object, volumes);
+        }
+        Ok(())
+    }
+
     fn sample(
         &mut self,
         request: &NativeOceanSampleRequest,
     ) -> Result<NativeOceanSamplesResult, CsharpEngineServicesError> {
         let points = unsafe { borrowed_slice(request.points, request.points_len, "ocean points")? };
         let water = self.committed(request.ocean, request.ahead)?;
+        let spaces = self.dry_spaces();
         let samples: Vec<NativeOceanSample> = points
             .iter()
-            .map(|point| water.sample([point.x, point.y, point.z].map(f64::from)))
+            .map(|point| {
+                let point = [point.x, point.y, point.z].map(f64::from);
+                water.sample(point, spaces.iter().any(|space| space.holds(point)))
+            })
             .collect();
         let result = NativeOceanSamplesResult {
             samples: samples.as_ptr(),
@@ -408,19 +477,32 @@ impl RuntimeOceanBridge {
                 "an ocean ray has a finite origin and distance and a direction",
             ));
         }
-        let hit = water.moment.ray(
-            std::array::from_fn(|axis| origin[axis] - water.placement[axis]),
-            along.map(|value| value / length),
-            f64::from(request.distance),
-        );
+        let along = along.map(|value| value / length);
+        let from: [f64; 3] = std::array::from_fn(|axis| origin[axis] - water.placement[axis]);
+        let scene =
+            |point: [f64; 3]| std::array::from_fn(|axis| point[axis] + water.placement[axis]);
+        let spaces = self.dry_spaces();
+        // There is no surface inside a dry space: the ray goes on through it.
+        let (mut begun, mut hit) = (0.0, None);
+        for _ in 0..DRY_CROSSINGS {
+            let start = std::array::from_fn(|axis| from[axis] + along[axis] * begun);
+            let left = f64::from(request.distance) - begun;
+            let Some(mut found) = water.moment.ray(start, along, left) else {
+                break;
+            };
+            found.distance += begun;
+            if !spaces.iter().any(|space| space.holds(scene(found.point))) {
+                hit = Some(found);
+                break;
+            }
+            begun = found.distance + PAST_A_SURFACE;
+        }
         Ok(
             hit.map_or_else(NativeOceanRayHit::default, |hit| NativeOceanRayHit {
                 hit: true,
                 from_below: hit.from_below,
                 distance: hit.distance as f32,
-                point: vec3(std::array::from_fn(|axis| {
-                    hit.point[axis] + water.placement[axis]
-                })),
+                point: vec3(scene(hit.point)),
                 normal: vec3(hit.sample.normal),
                 velocity: vec3(hit.sample.velocity),
             }),
@@ -457,8 +539,29 @@ impl RuntimeOceanBridge {
 }
 
 impl OceanMoment {
-    /// The water at a scene point.
-    fn sample(&self, point: [f64; 3]) -> NativeOceanSample {
+    /// The water where something that spans `span` metres floats at a scene
+    /// place, or `None` where the sea has none.
+    pub(crate) fn wave(
+        &self,
+        place: [f64; 3],
+        span: f64,
+        rest: &mut Option<[f64; 2]>,
+    ) -> Option<DynamicsWave> {
+        let point: [f64; 3] = std::array::from_fn(|axis| place[axis] - self.placement[axis]);
+        let start = rest.unwrap_or([point[0], point[2]]);
+        let sample = self
+            .moment
+            .sample_near(point, start, Moment::bands_for(span));
+        *rest = Some(sample.rest);
+        (sample.depth > 0.0).then_some(DynamicsWave {
+            surface: sample.surface + self.placement[1],
+            normal: sample.normal,
+            velocity: sample.velocity,
+        })
+    }
+
+    /// The water at a scene point, which may be in a dry space.
+    fn sample(&self, point: [f64; 3], dry: bool) -> NativeOceanSample {
         let lift = self.placement[1];
         let Sample {
             surface,
@@ -472,10 +575,11 @@ impl OceanMoment {
         } = self.moment.sample(std::array::from_fn(|axis| {
             point[axis] - self.placement[axis]
         }));
-        let wet = depth > 0.0;
+        let wet = depth > 0.0 && !dry;
         NativeOceanSample {
             submerged: wet && point[1] - lift < surface && point[1] - lift > surface - depth,
             wet,
+            dry,
             bed_known: bed.is_some(),
             surface: (surface + lift) as f32,
             bed: (surface - depth + lift) as f32,
@@ -528,6 +632,7 @@ pub(crate) fn api(bridge: &mut RuntimeOceanBridge) -> NativeOceanApi {
         set_coast,
         sample,
         cast_ray,
+        set_dry_volumes,
         read,
         preset_look: show::preset_look,
         show: show::show,
@@ -618,6 +723,19 @@ unsafe extern "C" fn cast_ray(
     serve(context, result, error, |bridge: &mut RuntimeOceanBridge| {
         bridge.cast_ray(request)
     })
+}
+
+unsafe extern "C" fn set_dry_volumes(
+    context: *mut c_void,
+    request: *const NativeOceanDryVolumesRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeOceanBridge| bridge.set_dry_volumes(&*request),
+    )
 }
 
 unsafe extern "C" fn read(

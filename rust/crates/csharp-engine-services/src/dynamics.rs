@@ -4,6 +4,7 @@ mod ragdoll;
 mod severed;
 mod soft_body;
 mod voxel_body;
+mod water;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,7 +17,7 @@ use csharp_engine_abi::*;
 use engine_spatial::{
     DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsBodyOutput, DynamicsError,
     DynamicsMassProperties, DynamicsShape, DynamicsSleep, DynamicsSolver, DynamicsTether,
-    DynamicsTetherEndpoint, DynamicsWaterPlane, EntityTransform, Quat, RigidBody,
+    DynamicsTetherEndpoint, DynamicsWaterPlane, DynamicsWaves, EntityTransform, Quat, RigidBody,
     RigidBodyInertiaPolicy, RigidBodyShape, VoxelBodyId, VoxelBodyPose, VoxelCollisionScene,
 };
 
@@ -54,6 +55,8 @@ pub(crate) struct RuntimeDynamicsBridge {
     /// The sibling WaterField bridge water field entries sample
     /// (`bind_water_fields`).
     water_fields: Option<*mut crate::water_field::RuntimeWaterFieldBridge>,
+    /// The sibling Ocean bridge ocean entries ask (`bind_oceans`).
+    oceans: Option<*mut crate::ocean::RuntimeOceanBridge>,
     /// Where each voxel body last stood that left its world on the Dynamics
     /// side, until the VoxelBodies bridge takes it.
     parted_voxel_bodies: BTreeMap<VoxelBodyId, VoxelBodyPose>,
@@ -137,7 +140,10 @@ struct DynamicsWorld {
     /// floating body as a step begins, and the bodies it acts on.
     water_planes: Vec<DynamicsWaterPlane>,
     water_fields: Vec<NativeDynamicsWaterFieldEntry>,
+    oceans: Vec<NativeDynamicsOceanEntry>,
     floating: Vec<u64>,
+    /// The time of its waves, and the call that last set it by.
+    water_clock: water::WaterClock,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -341,6 +347,7 @@ impl RuntimeDynamicsBridge {
             soft_particles: Vec::new(),
             appearance: None,
             water_fields: None,
+            oceans: None,
             parted_voxel_bodies: BTreeMap::new(),
             warnings: Default::default(),
         }
@@ -395,7 +402,9 @@ impl RuntimeDynamicsBridge {
                 invalidated_chains: BTreeSet::new(),
                 water_planes: Vec::new(),
                 water_fields: Vec::new(),
+                oceans: Vec::new(),
                 floating: Vec::new(),
+                water_clock: Default::default(),
             },
         );
         Ok(NativeDynamicsWorldHandle { value })
@@ -631,6 +640,7 @@ impl RuntimeDynamicsBridge {
             generation: receipt.generation,
             body_count: receipt.body_count,
             contact_count: receipt.contact_count,
+            water_ahead: receipt.water_ahead,
         })
     }
 
@@ -650,150 +660,6 @@ impl RuntimeDynamicsBridge {
             .collect()
     }
 
-    pub(crate) fn bind_water_fields(
-        &mut self,
-        water_fields: &mut crate::water_field::RuntimeWaterFieldBridge,
-    ) {
-        // The sibling bridge is retained by EngineServiceSet; the pointer is
-        // refreshed while assembling the call table and used only during a
-        // synchronous callback.
-        self.water_fields = Some(water_fields as *mut crate::water_field::RuntimeWaterFieldBridge);
-    }
-
-    fn water_fields(&self) -> Option<&crate::water_field::RuntimeWaterFieldBridge> {
-        // SAFETY: bind_water_fields points at the sibling owner retained by
-        // EngineServiceSet; it is only read during this synchronous call.
-        self.water_fields.map(|bridge| unsafe { &*bridge })
-    }
-
-    fn set_water(
-        &mut self,
-        request: &NativeDynamicsWaterRequest,
-    ) -> Result<NativeDynamicsWaterReceipt, CsharpEngineServicesError> {
-        let refused =
-            |message: &str| CsharpEngineServicesError::new("CSHARP_DYNAMICS_WATER", message);
-        let planes =
-            unsafe { borrowed_slice(request.planes, request.planes_len, "Dynamics water planes")? };
-        let fields =
-            unsafe { borrowed_slice(request.fields, request.fields_len, "Dynamics water fields")? };
-        let bodies = unsafe {
-            borrowed_slice(
-                request.bodies,
-                request.bodies_len,
-                "Dynamics floating bodies",
-            )?
-        };
-        for body in bodies {
-            self.world_body(request.world.value, body.value, "CSHARP_DYNAMICS_WATER")?;
-        }
-        let water_fields = self.water_fields();
-        // A field entry's density and drags become a plane under each body
-        // it floats, every step: not finite, they would spread a NaN impulse;
-        // negative, they count as zero.
-        let mut negative_entry = false;
-        let mut entries = Vec::with_capacity(fields.len());
-        for entry in fields {
-            if !water_fields.is_some_and(|bridge| bridge.lives(entry.field.value)) {
-                return Err(refused(
-                    "a Dynamics water field entry names a water field that does not live",
-                ));
-            }
-            let values = [entry.density, entry.linear_drag, entry.angular_drag];
-            if !values.iter().all(|value| value.is_finite()) {
-                return Err(refused(
-                    "a water field entry's density and drags are finite",
-                ));
-            }
-            negative_entry |= values.iter().any(|value| *value < 0.0);
-            entries.push(NativeDynamicsWaterFieldEntry {
-                density: entry.density.max(0.0),
-                linear_drag: entry.linear_drag.max(0.0),
-                angular_drag: entry.angular_drag.max(0.0),
-                ..*entry
-            });
-        }
-        let planes: Vec<DynamicsWaterPlane> = planes
-            .iter()
-            .map(|plane| DynamicsWaterPlane {
-                min: [f64::from(plane.min_x), f64::from(plane.min_z)],
-                max: [f64::from(plane.max_x), f64::from(plane.max_z)],
-                surface: f64::from(plane.surface),
-                current: [f64::from(plane.current_x), f64::from(plane.current_z)],
-                density: f64::from(plane.density),
-                linear_drag: f64::from(plane.linear_drag),
-                angular_drag: f64::from(plane.angular_drag),
-            })
-            .collect();
-        let world = self.active_world_mut(request.world.value)?;
-        let perceived = world
-            .solver
-            .set_water(
-                planes.clone(),
-                bodies.iter().map(|body| DynamicsBodyId(body.value)),
-            )
-            .map_err(|error| match error {
-                DynamicsError::InvalidWater { plane } => {
-                    refused(&format!("Dynamics water plane {plane} is not finite"))
-                }
-                other => solver_error("CSHARP_DYNAMICS_WATER")(other),
-            })?;
-        world.water_planes = planes;
-        world.water_fields = entries;
-        world.floating = bodies.iter().map(|body| body.value).collect();
-        self.warn(
-            "CSHARP_DYNAMICS_WATER",
-            perceived.or(negative_entry.then_some("water field")),
-        );
-        Ok(NativeDynamicsWaterReceipt {
-            planes: request.planes_len as u32,
-            fields: request.fields_len as u32,
-            bodies: request.bodies_len as u32,
-        })
-    }
-
-    /// As a step begins, give each floating body over a water field's wet
-    /// cells its own plane of the surface and current the field reports
-    /// there; other floating bodies take the product's planes.
-    fn sample_water_fields(&mut self, world_handle: u64) -> Result<(), CsharpEngineServicesError> {
-        let world = self.active_world(world_handle)?;
-        if world.water_fields.is_empty() {
-            return Ok(());
-        }
-        let Some(water_fields) = self.water_fields() else {
-            return Ok(());
-        };
-        let mut local = Vec::new();
-        for &body in &world.floating {
-            let Some(output) = world.solver.body(DynamicsBodyId(body)) else {
-                continue;
-            };
-            let [x, _, z] = output.translation;
-            let sampled = world.water_fields.iter().find_map(|entry| {
-                let sample = water_fields.sample_at(entry.field.value, x as f32, z as f32)?;
-                sample.wet.then_some((entry, sample))
-            });
-            local.push((
-                DynamicsBodyId(body),
-                sampled.map(|(entry, sample)| DynamicsWaterPlane {
-                    min: [x, z],
-                    max: [x, z],
-                    surface: f64::from(sample.surface),
-                    current: [f64::from(sample.velocity_x), f64::from(sample.velocity_z)],
-                    density: f64::from(entry.density),
-                    linear_drag: f64::from(entry.linear_drag),
-                    angular_drag: f64::from(entry.angular_drag),
-                }),
-            ));
-        }
-        let solver = &mut self.active_world_mut(world_handle)?.solver;
-        for (body, plane) in local {
-            solver
-                .set_body_water(body, plane)
-                .map_err(solver_error("CSHARP_DYNAMICS_WATER"))?;
-        }
-        Ok(())
-    }
-
     fn execute_step(
         &mut self,
         world_handle: u64,
@@ -806,11 +672,18 @@ impl RuntimeDynamicsBridge {
         let seconds = f64::from(step_seconds) * f64::from(steps);
         self.drive_ragdolls_of(world_handle, seconds)?;
         self.drive_soft_bodies_of(world_handle, seconds)?;
+        let mut waves = self.waves(world_handle)?;
         let world = self.active_world_mut(world_handle)?;
         let receipt = world
             .solver
-            .step(f64::from(step_seconds), steps, actions)
+            .step_on(
+                f64::from(step_seconds),
+                steps,
+                actions,
+                waves.as_mut().map(|waves| waves as &mut dyn DynamicsWaves),
+            )
             .map_err(solver_error("CSHARP_DYNAMICS_STEP"))?;
+        let water_ahead = waves.map_or(0.0, |waves| world.water_clock.stepped(&waves, seconds));
         world.contacts = contacts_by_body(world.solver.contacts());
         self.place_ragdolls_of(world_handle)?;
         self.place_severed_parts_of(world_handle)?;
@@ -826,6 +699,7 @@ impl RuntimeDynamicsBridge {
             generation: receipt.generation,
             body_count: receipt.body_count as u32,
             contact_count: receipt.contact_count as u32,
+            water_ahead,
         })
     }
 
@@ -1767,6 +1641,7 @@ pub(crate) fn api(bridge: &mut RuntimeDynamicsBridge) -> NativeDynamicsApi {
         replace_sphere_body,
         replace_capsule_body,
         set_water,
+        set_hull,
         create_soft_body: soft_body::create_soft_body,
         destroy_soft_body: soft_body::destroy_soft_body,
         configure_soft_bodies: soft_body::configure_soft_bodies,
@@ -1783,6 +1658,20 @@ pub(crate) fn api(bridge: &mut RuntimeDynamicsBridge) -> NativeDynamicsApi {
         create_soft_body_appearance: soft_body::create_soft_body_appearance,
         destroy_soft_body_appearance: soft_body::destroy_soft_body_appearance,
     }
+}
+
+unsafe extern "C" fn set_hull(
+    context: *mut c_void,
+    request: *const NativeDynamicsHullRequest,
+    receipt: *mut NativeDynamicsHullReceipt,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        receipt,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_hull(&*request),
+    )
 }
 
 unsafe extern "C" fn set_water(
