@@ -68,7 +68,7 @@ impl VoxelBodyPose {
     }
 }
 
-fn rotate([qx, qy, qz, qw]: [f64; 4], [x, y, z]: [f64; 3]) -> [f64; 3] {
+pub(crate) fn rotate([qx, qy, qz, qw]: [f64; 4], [x, y, z]: [f64; 3]) -> [f64; 3] {
     let cross = |a: [f64; 3], b: [f64; 3]| {
         [
             a[1] * b[2] - a[2] * b[1],
@@ -166,11 +166,100 @@ impl CellMask {
     }
 
     fn bit(&self, cell: LocalVoxelCoord) -> Option<(usize, u64)> {
-        (cell.x < self.dims.x() && cell.y < self.dims.y() && cell.z < self.dims.z()).then(|| {
-            let width = self.dims.x().div_ceil(64) as usize;
-            let row = cell.y as usize + self.dims.y() as usize * cell.z as usize;
-            (width * row + (cell.x / 64) as usize, 1 << (cell.x % 64))
+        (cell.x < self.dims.x() && cell.y < self.dims.y() && cell.z < self.dims.z())
+            .then(|| self.at(cell))
+    }
+
+    /// Every word: the grid's cells in storage order, each row padded to whole
+    /// words.
+    pub(crate) fn words(&self) -> &[u64] {
+        &self.words
+    }
+
+    /// The word and bit of a cell inside the grid.
+    pub(crate) fn at(&self, cell: LocalVoxelCoord) -> (usize, u64) {
+        let width = self.dims.x().div_ceil(64) as usize;
+        let row = cell.y as usize + self.dims.y() as usize * cell.z as usize;
+        (width * row + (cell.x / 64) as usize, 1 << (cell.x % 64))
+    }
+
+    /// The words that hold `region`, each with the bits inside it.
+    pub(crate) fn words_of(&self, region: LocalVoxelRegion) -> Vec<(usize, u64)> {
+        let (min, max) = (region.min, region.max);
+        let mut words = Vec::new();
+        for z in min.z..max.z {
+            for y in min.y..max.y {
+                for column in min.x / 64..max.x.div_ceil(64) {
+                    let from = min.x.max(column * 64) - column * 64;
+                    let to = max.x.min(column * 64 + 64) - column * 64;
+                    let bits = u64::MAX >> (64 - (to - from)) << from;
+                    words.push((self.at(LocalVoxelCoord::new(column * 64, y, z)).0, bits));
+                }
+            }
+        }
+        words
+    }
+
+    /// The cells that are the set bits of `bits` in `word`.
+    pub(crate) fn cells_of(
+        &self,
+        word: usize,
+        bits: u64,
+    ) -> impl Iterator<Item = LocalVoxelCoord> + use<> {
+        let width = self.dims.x().div_ceil(64) as usize;
+        let rows = self.dims.y() as usize;
+        let row = word / width;
+        std::iter::successors((bits != 0).then_some(bits), |rest| {
+            let rest = rest & (rest - 1);
+            (rest != 0).then_some(rest)
         })
+        .map(move |rest| {
+            LocalVoxelCoord::new(
+                (word % width) as u32 * 64 + rest.trailing_zeros(),
+                (row % rows) as u32,
+                (row / rows) as u32,
+            )
+        })
+    }
+
+    /// Visit the words beside `word` with the cells there that touch `bits` of
+    /// it by a face. Cells of `word` itself are not visited.
+    pub(crate) fn beside_words(&self, word: usize, bits: u64, mut visit: impl FnMut(usize, u64)) {
+        let width = self.dims.x().div_ceil(64) as usize;
+        let layer = width * self.dims.y() as usize;
+        let (column, in_layer) = (word % width, word % layer);
+        if column > 0 && bits & 1 != 0 {
+            visit(word - 1, 1 << 63);
+        }
+        if column + 1 < width && bits >> 63 != 0 {
+            visit(word + 1, 1);
+        }
+        if in_layer >= width {
+            visit(word - width, bits);
+        }
+        if in_layer + width < layer {
+            visit(word + width, bits);
+        }
+        if word >= layer {
+            visit(word - layer, bits);
+        }
+        if word + layer < self.words.len() {
+            visit(word + layer, bits);
+        }
+    }
+
+    /// The bits of `word` that touch a set bit of `cells` by a face.
+    pub(crate) fn beside(&self, cells: &[u64], word: usize) -> u64 {
+        let mut touching = cells[word] << 1 | cells[word] >> 1;
+        self.beside_words(word, u64::MAX, |beside, reached| {
+            // The word to a side is met by one bit of each.
+            touching |= match reached {
+                1 => cells[beside] << 63,
+                bits if bits == 1 << 63 => cells[beside] >> 63,
+                _ => cells[beside],
+            };
+        });
+        touching
     }
 
     /// Whether `cell` is in the set; false outside the grid.
@@ -203,22 +292,10 @@ impl CellMask {
 
     /// The cells in the set, X-fastest, then Y, then Z.
     pub fn iter(&self) -> impl Iterator<Item = LocalVoxelCoord> + '_ {
-        let width = self.dims.x().div_ceil(64) as usize;
-        let rows = self.dims.y() as usize;
-        self.words.iter().enumerate().flat_map(move |(at, &word)| {
-            let row = at / width;
-            std::iter::successors((word != 0).then_some(word), |rest| {
-                let rest = rest & (rest - 1);
-                (rest != 0).then_some(rest)
-            })
-            .map(move |rest| {
-                LocalVoxelCoord::new(
-                    (at % width) as u32 * 64 + rest.trailing_zeros(),
-                    (row % rows) as u32,
-                    (row / rows) as u32,
-                )
-            })
-        })
+        self.words
+            .iter()
+            .enumerate()
+            .flat_map(|(word, &bits)| self.cells_of(word, bits))
     }
 }
 
@@ -275,6 +352,10 @@ pub struct VoxelBody {
     pub(crate) palette: VoxelPalette,
     solid: CellMask,
     support: CellMask,
+    protected: CellMask,
+    /// How many six-connected pieces the solid cells are in, when the last
+    /// split found out and no cell has left since.
+    pub(crate) pieces: Option<u32>,
     /// How many solid cells stand in each plane across x, y and z, so the
     /// occupied bounds follow an edit without a scan of the grid.
     planes: [Vec<u32>; 3],
@@ -308,6 +389,8 @@ impl VoxelBody {
             palette,
             solid,
             support: CellMask::new(dims),
+            protected: CellMask::new(dims),
+            pieces: None,
             planes,
             pose: VoxelBodyPose::IDENTITY,
             revisions: VoxelBodyRevisions::default(),
@@ -321,6 +404,19 @@ impl VoxelBody {
         for cell in cells {
             if self.solid.contains(cell) {
                 self.support.insert(cell);
+            }
+        }
+        self
+    }
+
+    /// The same body with the solid cells among `cells` proof against every
+    /// brush. They can still leave with a piece that comes loose, and stay
+    /// protected in it.
+    pub fn with_protected(mut self, cells: impl IntoIterator<Item = LocalVoxelCoord>) -> Self {
+        self.protected = CellMask::new(self.dims());
+        for cell in cells {
+            if self.solid.contains(cell) {
+                self.protected.insert(cell);
             }
         }
         self
@@ -366,6 +462,11 @@ impl VoxelBody {
     /// The support cells that are still solid. A body without any is free.
     pub fn support(&self) -> &CellMask {
         &self.support
+    }
+
+    /// The cells no brush removes ([`VoxelBody::with_protected`]).
+    pub fn protected(&self) -> &CellMask {
+        &self.protected
     }
 
     pub fn palette(&self) -> &VoxelPalette {
@@ -437,6 +538,8 @@ impl VoxelBody {
             return None;
         }
         self.support.remove(cell);
+        self.protected.remove(cell);
+        self.pieces = None;
         for (plane, at) in self.planes.iter_mut().zip(cell.to_array()) {
             plane[at as usize] -= 1;
         }

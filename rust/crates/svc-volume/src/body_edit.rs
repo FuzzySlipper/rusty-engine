@@ -2,7 +2,8 @@
 //!
 //! An edit is decided first ([`VoxelBodyPlan`]: which cells are destroyed or
 //! repainted and which come loose) and then committed whole
-//! ([`VoxelBodies::commit`]). The commit leaves one [`VoxelBodyEdit`], which
+//! ([`VoxelBodies::commit`]). [`VoxelBodies::edit`] does both for a batch of
+//! brushes ([`crate::VoxelBodyBatch`]). The commit leaves one [`VoxelBodyEdit`], which
 //! physics and every renderer read: it says *what* changed and where, and the
 //! bodies say what is there now. A reader that falls several edits behind takes
 //! the union of their changes and reads the bodies once; one that attaches late
@@ -13,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, WorldPos};
 use core_voxel::VoxelValue;
 
+use crate::body_cut::{CutScratch, VoxelBodyBatch};
 use crate::{CellMask, VoxelBody, VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyState};
 
 /// What one edit does to a body, decided against its cells as they are.
@@ -176,6 +178,7 @@ impl VoxelBodyEdit {
 pub struct VoxelBodies {
     bodies: BTreeMap<VoxelBodyId, VoxelBody>,
     last_id: u64,
+    scratch: CutScratch,
 }
 
 impl VoxelBodies {
@@ -205,6 +208,25 @@ impl VoxelBodies {
         self.bodies.iter().map(|(id, body)| (*id, body))
     }
 
+    /// Land a batch of hits on a body: decide what it does and commit that.
+    /// Returns `None`, with nothing changed, for a batch that changes no cell
+    /// or a body that is not here.
+    pub fn edit(&mut self, id: VoxelBodyId, batch: &VoxelBodyBatch<'_>) -> Option<VoxelBodyEdit> {
+        let (plan, pieces) = self.scratch.decide(self.bodies.get(&id)?, batch);
+        let edit = self.commit(id, &plan);
+        if let Some(body) = self.bodies.get_mut(&id) {
+            body.pieces = pieces;
+        }
+        let edit = edit?;
+        // Each child is one piece the search found.
+        for child in &edit.children {
+            if let Some(body) = self.bodies.get_mut(&child.id) {
+                body.pieces = Some(1);
+            }
+        }
+        Some(edit)
+    }
+
     /// Carry out `plan` on a body. Its children become bodies here, and a body
     /// with no cell left is removed. Returns `None`, with nothing changed, for
     /// a plan that changes no cell or a body that is not here.
@@ -226,13 +248,14 @@ impl VoxelBodies {
             .collect();
         let mut pieces = Vec::new();
         if !plan.children.is_empty() {
-            // A cell stops being support as it leaves, so the pieces look
-            // their own up here.
+            // A cell stops being support or protected as it leaves, so the
+            // pieces look their own up here.
             let support = body.support().clone();
+            let protected = body.protected().clone();
             for cells in &plan.children {
                 let to = VacatedTo::Child(pieces.len() as u32);
                 let taken = take(body, cells, to, &mut vacated);
-                pieces.extend(piece(body, &support, &vacated[taken..]));
+                pieces.extend(piece(body, [&support, &protected], &vacated[taken..]));
             }
         }
         let mut rubble = Vec::new();
@@ -311,7 +334,7 @@ fn region(cells: &[VacatedCell]) -> Option<LocalVoxelRegion> {
 /// grid starts at.
 fn piece(
     parent: &VoxelBody,
-    support: &CellMask,
+    [support, protected]: [&CellMask; 2],
     cells: &[VacatedCell],
 ) -> Option<(LocalVoxelCoord, VoxelBody)> {
     let region = region(cells)?;
@@ -328,14 +351,16 @@ fn piece(
         values[index] = vacated.value;
     }
     let origin = parent.texture_origin();
+    let among = |mask| {
+        cells
+            .iter()
+            .filter(move |vacated| CellMask::contains(mask, vacated.cell))
+            .map(|vacated| local(vacated.cell))
+    };
     let mut child = VoxelBody::new(dims, parent.cell_size(), &values)
         .expect("a value for every cell")
-        .with_support(
-            cells
-                .iter()
-                .filter(|vacated| support.contains(vacated.cell))
-                .map(|vacated| local(vacated.cell)),
-        )
+        .with_support(among(support))
+        .with_protected(among(protected))
         .with_pose(VoxelBodyPose {
             translation: parent.pose().to_world(parent.cell_min(offset)),
             rotation: parent.pose().rotation,

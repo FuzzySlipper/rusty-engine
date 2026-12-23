@@ -132,9 +132,10 @@ pub use svc_mesh::{
     MAX_TERRAIN_LAYERS, MAX_TERRAIN_LAYER_SLOTS, MAX_TERRAIN_TRANSITION_CELLS,
 };
 pub use svc_volume::{
-    CellMask, RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBody, VoxelBodyChild,
-    VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion, VoxelBodyPlan, VoxelBodyPose, VoxelBodyRevisions,
-    VoxelBodyRubble, VoxelBodyState, VoxelPalette, DEFAULT_DENSITY_MAGNITUDE,
+    CellMask, RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBody, VoxelBodyBatch,
+    VoxelBodyChild, VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion, VoxelBodyPlan, VoxelBodyPose,
+    VoxelBodyRevisions, VoxelBodyRubble, VoxelBodyState, VoxelBrush, VoxelBrushShape, VoxelPalette,
+    VoxelPieces, VoxelScorch, DEFAULT_DENSITY_MAGNITUDE,
 };
 pub use voxel_density::{
     density_stamp_box, density_voxel_center, voxel_count, EdgeCrossing, StampCrossing,

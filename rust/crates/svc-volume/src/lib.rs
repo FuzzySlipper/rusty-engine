@@ -20,17 +20,20 @@
 //!   reproducible.
 //!
 //! A [`VoxelBody`] is a destructible object of its own: one small dense grid
-//! with a pose, support and revisions, edited through [`VoxelBodies::commit`].
+//! with a pose, support and revisions, edited through [`VoxelBodies::edit`].
 
 #![forbid(unsafe_code)]
 
 mod body;
+mod body_cut;
 mod body_edit;
+mod body_pieces;
 
 pub use body::{
     CellMask, VoxelBody, VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyRevisions,
     VoxelBodyState, VoxelPalette,
 };
+pub use body_cut::{VoxelBodyBatch, VoxelBrush, VoxelBrushShape, VoxelPieces, VoxelScorch};
 pub use body_edit::{
     RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBodyChild, VoxelBodyEdit,
     VoxelBodyPlan, VoxelBodyRubble,
