@@ -9,7 +9,7 @@ use crate::ambient_occlusion::ViewOcclusion;
 use crate::effects::SeaOver;
 use crate::finish::HdrViews;
 use crate::pipelines::{reads_faces, reflects};
-use crate::shadow_readers::MapReaders;
+use crate::shadow_readers::ViewReaders;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::target::depth_attachment;
 use crate::volumetric_fog::{FogLookup, FogView};
@@ -379,16 +379,16 @@ impl Renderer {
     /// does: their pages, and the ground's shadow past the sun's cascades.
     fn ready_shadows(&mut self, view: &ViewPass<'_>, plan: &ViewPlan<'_>) {
         let reference = plan.hdr_format.reference;
-        let traced = plan.rays.direct.then(|| MapReaders {
+        let readers = ViewReaders {
             camera: &view.camera,
+            direct: plan.rays.direct,
+            indirect: plan.rays.gi,
+            precipitation: plan.precipitation.is_some() && !reference,
             sprites: &plan.effects.lit,
-            splats: (plan.splats.iter())
-                .filter(|splat| splat.light.is_some())
-                .map(|splat| splat.bounds)
-                .collect(),
+            splats: &plan.splats,
             sea: plan.ocean.then_some(plan.wet),
-        });
-        self.mark_shadow_readers(view.layer, reference, traced);
+        };
+        self.mark_shadow_readers(view.layer, reference, &readers);
         if self.shadows.hold_read(
             &self.gpu.device,
             &self.gpu.queue,

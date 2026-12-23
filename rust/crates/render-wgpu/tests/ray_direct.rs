@@ -256,6 +256,7 @@ fn rays_bring_every_lights_direct_light() {
     a_few_lights_are_the_references(&gpu);
     far_steps_keep_their_light(&gpu);
     a_mixed_view_draws_the_maps_something_reads(&gpu);
+    an_ambient_sky_is_drawn_for_what_looks_at_it(&gpu);
     many_lights_are_the_sum_of_each(&gpu);
     what_glows_lights_what_is_around_it(&gpu);
     what_stands_by_a_lamp_hides_it_from_outside_alone(&gpu);
@@ -426,25 +427,154 @@ fn far_steps_keep_their_light(gpu: &Gpu) {
     }
 }
 
+fn glass() -> RenderDiff {
+    let mut glass = material("material/glass", [0.6, 0.8, 0.9, 0.5], None);
+    glass.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+    RenderDiff::DefineMaterial { material: glass }
+}
+
+/// A pane of glass in the hall.
+fn pane() -> Vec<RenderDiff> {
+    vec![
+        static_mesh(
+            "mesh/pane",
+            box_mesh([-0.5, 0.0, -0.05], [0.5, 1.0, 0.05], |_| 0),
+            "material/glass",
+        ),
+        instance(
+            60,
+            None,
+            "mesh/pane",
+            transform([-3.0, 0.0, -5.5], 0.0, [1.0; 3]),
+        ),
+    ]
+}
+
+/// A bank of fog by the hall's far lamp.
+fn fog_bank() -> RenderDiff {
+    RenderDiff::Environment(EnvironmentOp::SetFogVolume {
+        id: 1,
+        volume: FogVolumeDescriptor {
+            shape: FogVolumeShape::Box,
+            center: [4.0, 1.0, -9.0],
+            half_extents: [1.0, 1.0, 1.0],
+            yaw_degrees: 0.0,
+            density: 0.5,
+            albedo: [0.8; 3],
+            emission: [0.0; 3],
+            edge: 0.3,
+            noise_scale: 0.0,
+            noise_strength: 0.0,
+            noise_velocity: [0.0; 3],
+        },
+    })
+}
+
+/// An ambient light's sky keeps its map for the surfaces that take ambient
+/// light by it, for the weather, and for what else of the view draws with
+/// maps where it falls; and for nothing where paths bring the indirect light
+/// of a dry, opaque scene.
+fn an_ambient_sky_is_drawn_for_what_looks_at_it(gpu: &Gpu) {
+    let sky = LightDescriptor::Ambient {
+        color: [0.6, 0.7, 0.9],
+        intensity: 0.4,
+        enabled: true,
+        range: None,
+        shadow_intent: LightShadowIntent::Requested,
+        shadow: Default::default(),
+    };
+    let environment = |op| vec![RenderDiff::Environment(op)];
+    let wet = |wetness| {
+        environment(EnvironmentOp::SetWetness {
+            wetness: Some(WetnessDescriptor {
+                wetness,
+                puddles: 0.0,
+                frozen: 0.0,
+            }),
+        })
+    };
+    let snow = environment(EnvironmentOp::SetSnow {
+        snow: Some(SnowDescriptor {
+            amount: 0.5,
+            color: [0.9; 3],
+            texels_per_metre: 0.0,
+        }),
+    });
+    let rain = environment(EnvironmentOp::SetPrecipitation {
+        precipitation: Some(PrecipitationDescriptor {
+            drops: 1000,
+            shape: PrecipitationShape::Streak,
+            velocity: [0.0, -4.0, 0.0],
+            size: 0.03,
+            streak_seconds: 0.05,
+            color: [1.0; 4],
+            additive: false,
+            radius: 10.0,
+            height: 8.0,
+            pixel_size: 0.0,
+        }),
+    });
+    let behind_glass = [vec![glass()], pane()].concat();
+    use ShadowReader::{Blended, Fog, Surfaces, Weather};
+    let cases = [
+        ("dry", true, true, Vec::new(), None),
+        ("wet by nothing", true, true, wet(0.0), None),
+        ("wet", true, true, wet(0.5), Some(Weather)),
+        ("under snow", true, true, snow, Some(Weather)),
+        ("in the rain", true, true, rain, Some(Weather)),
+        ("with glass", true, true, behind_glass, Some(Blended)),
+        ("in fog", true, true, vec![fog_bank()], Some(Fog)),
+        ("without paths", true, false, Vec::new(), Some(Surfaces)),
+        ("with paths alone", false, true, Vec::new(), None),
+        ("with maps", false, false, Vec::new(), Some(Surfaces)),
+    ];
+    for (name, direct, indirect, more, reader) in cases {
+        let mut harness = harness(
+            gpu,
+            RendererSettingsDescriptor {
+                antialiasing: Antialiasing::Temporal,
+                global_illumination: match indirect {
+                    true => GlobalIllumination::RayTraced,
+                    false => GlobalIllumination::Off,
+                },
+                ..settings(direct)
+            },
+        );
+        harness.renderer.set_ray_gi_without_denoiser(true);
+        let mut scene = hall();
+        scene.extend(lights(std::slice::from_ref(&sky)));
+        scene.extend(more);
+        harness.apply(scene);
+        // The first frame builds the ray scene, and draws with maps.
+        for _ in 0..3 {
+            harness.render(&view());
+        }
+        let readout = harness.renderer.gpu_readout();
+        assert_eq!(readout.ray_gi.is_some(), indirect, "{name}");
+        // A post comes, which casts from the sky.
+        harness.apply(vec![instance(
+            61,
+            None,
+            "mesh/ground",
+            transform([2.0, 2.0, -4.0], 0.0, [0.05, 1.0, 0.05]),
+        )]);
+        let (stats, _) = harness.render(&view());
+        let report = harness.renderer.shadow_report();
+        println!("{name}: {stats:?} {report:?}");
+        assert_eq!(report.layers, 1, "{name}");
+        let reads: Vec<ShadowReader> = report.reads.iter().map(|reads| reads.reader).collect();
+        assert_eq!(reads, Vec::from_iter(reader), "{name}");
+        let drawn = u32::from(reader.is_some());
+        assert_eq!(report.rendered_layers, drawn, "{name}");
+        assert_eq!(report.pages, drawn as usize, "{name}");
+        assert_eq!(stats.shadow_draws > 0, reader.is_some(), "{name}");
+    }
+}
+
 /// Glass by one lamp keeps that lamp's maps and no other's; fog by another
 /// keeps that one's while it is there. The glass is lit as it always was.
 fn a_mixed_view_draws_the_maps_something_reads(gpu: &Gpu) {
     // A pane of glass, as a mesh or as the cells of a voxel volume.
-    let mesh = || {
-        vec![
-            static_mesh(
-                "mesh/pane",
-                box_mesh([-0.5, 0.0, -0.05], [0.5, 1.0, 0.05], |_| 0),
-                "material/glass",
-            ),
-            instance(
-                60,
-                None,
-                "mesh/pane",
-                transform([-3.0, 0.0, -5.5], 0.0, [1.0; 3]),
-            ),
-        ]
-    };
     let cells = || {
         let mut pane = volume("volume/pane", [8, 8, 1], |_| true);
         if let RenderDiff::DefineVoxelVolume { volume } = &mut pane {
@@ -455,7 +585,7 @@ fn a_mixed_view_draws_the_maps_something_reads(gpu: &Gpu) {
             volume_instance(60, "volume/pane", [-3.5, 0.0, -5.5], None),
         ]
     };
-    glass_reads_maps(gpu, "glass", &mesh);
+    glass_reads_maps(gpu, "glass", &pane);
     glass_reads_maps(gpu, "glass cells", &cells);
 }
 
@@ -464,9 +594,7 @@ fn a_mixed_view_draws_the_maps_something_reads(gpu: &Gpu) {
 fn glass_reads_maps(gpu: &Gpu, name: &str, pane: &dyn Fn() -> Vec<RenderDiff>) {
     let scene = || {
         let mut scene = hall();
-        let mut glass = material("material/glass", [0.6, 0.8, 0.9, 0.5], None);
-        glass.alpha_mode = MaterialAlphaModeDescriptor::Blend;
-        scene.push(RenderDiff::DefineMaterial { material: glass });
+        scene.push(glass());
         scene.extend(pane());
         scene.extend(lights(&[
             lamp([-3.0, 2.5, -4.5], [1.0, 0.6, 0.3], Some(4.0), true),
@@ -507,23 +635,7 @@ fn glass_reads_maps(gpu: &Gpu, name: &str, pane: &dyn Fn() -> Vec<RenderDiff>) {
         "the {name} scene is {off} from its maps' picture"
     );
 
-    // A bank of fog by the far lamp.
-    traced.apply(vec![RenderDiff::Environment(EnvironmentOp::SetFogVolume {
-        id: 1,
-        volume: FogVolumeDescriptor {
-            shape: FogVolumeShape::Box,
-            center: [4.0, 1.0, -9.0],
-            half_extents: [1.0, 1.0, 1.0],
-            yaw_degrees: 0.0,
-            density: 0.5,
-            albedo: [0.8; 3],
-            emission: [0.0; 3],
-            edge: 0.3,
-            noise_scale: 0.0,
-            noise_strength: 0.0,
-            noise_velocity: [0.0; 3],
-        },
-    })]);
+    traced.apply(vec![fog_bank()]);
     traced.render(&view());
     let foggy = traced.renderer.shadow_report();
     println!("fog: {foggy:?}");

@@ -193,9 +193,10 @@ Each light has one owner in the picture:
   glowing part with a size. A lamp may stand in its own lantern or flame, by
   the same rule as in a shadow map, and here scatter copies follow it too.
 - **What keeps shadow maps:** rays light only opaque surfaces. Blended
-  materials, sprites, splats, the sea and volumetric fog still read maps, as
-  every surface does of an ambient light's
-  [sky](#dark-caves-an-ambient-lights-sky). A layer that none of them can read
+  materials, sprites, splats, the sea and volumetric fog still read maps. So do
+  opaque surfaces of an ambient light's
+  [sky](#dark-caves-an-ambient-lights-sky), unless global illumination draws,
+  and wetness, snow and precipitation always. A layer that none of them can read
   is not rendered, and without any the atlas is not held; `readers` says what
   keeps the rest.
 - **With `RayTracedShadows` too**, a blended part traces its own sun shadow,
@@ -229,7 +230,10 @@ the rest.
   square nothing is occluded. Under a [probe volume](#indirect-light-the-probe-volume)
   whose ambient light is the sky the square is not drawn once the probes
   shade every sheltered place in it, unless wetness, snow, precipitation or
-  volumetric fog asks where the sky is open.
+  volumetric fog asks where the sky is open. Under
+  [ray-traced global illumination](#indirect-light-ray-traced-global-illumination)
+  it is drawn only for those and for what still takes ambient light by it:
+  blended materials, sprites, splats and the sea.
 - It is one more shadow layer: every shown part inside the square casts into
   it, and it re-renders only when the square moves or a part in it changes. Each lit fragment takes 25
   more comparison samples. Meshing is unchanged.
