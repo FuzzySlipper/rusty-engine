@@ -8666,6 +8666,7 @@ dependencies = [
  "serde_json",
  "servo",
  "surfman",
+ "svc-collision",
  "svc-heightfield",
  "svc-mesh",
  "svc-ocean",

@@ -124,6 +124,8 @@ voxel-bodies-fixture.workspace = true
 voxel-smoke-fixture.workspace = true
 voxel-pockets.workspace = true
 svc-volume.workspace = true
+# The garment trial's Rapier side (`examples/garment_trial`, #12207).
+svc-collision.workspace = true
 # Window for the surface presentation example only; the desktop shell owns
 # the real window.
 winit = "0.30"

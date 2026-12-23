@@ -125,6 +125,18 @@ pub(crate) struct AnimatedInstance {
     refusal: Option<String>,
 }
 
+impl AnimatedInstance {
+    /// Skin it again before the next frame, though its pose stands.
+    pub(crate) fn mark_pose_pending(&mut self) {
+        self.pose_pending = true;
+    }
+
+    /// A skinned primitive as it is drawn, by (node, primitive).
+    pub(crate) fn skinned_mesh(&self, key: (u32, u32)) -> Option<&GpuMesh> {
+        self.skinned.get(&key)
+    }
+}
+
 /// Whether `now` poses every vertex about where `before` does, for the
 /// indirect light.
 fn still(before: &EvaluatedPose, now: &EvaluatedPose) -> bool {
@@ -1079,6 +1091,22 @@ impl Renderer {
             self.realize_pose(handle);
         }
         self.skinning.flush(&self.gpu);
+        self.solve_garments();
+    }
+
+    /// The model an animated instance draws.
+    pub(crate) fn animated_model(
+        &self,
+        character: RenderHandle,
+    ) -> Option<std::sync::Arc<GlbModel>> {
+        let instance = self.tables.animated.get(&character)?;
+        Some(
+            self.tables
+                .animated_assets
+                .get(instance.slot)?
+                .model
+                .clone(),
+        )
     }
 
     /// Make every animated instance's skinned meshes again: the options

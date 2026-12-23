@@ -44,6 +44,7 @@ mod effects;
 mod finish;
 mod fog_regions;
 mod frame;
+pub mod garments;
 mod ghost;
 mod glb;
 mod gpu;
@@ -513,6 +514,7 @@ pub struct Renderer {
     skinned_settling: Vec<render_model::RenderHandle>,
     /// Skinned meshes posed on the GPU (`skin.rs`).
     skinning: skin::Skinning,
+    garments: Option<Box<garments::Garments>>,
     /// Static mesh instances whose replaced payload holds the shape the
     /// last frame with motion drew, and the motion frame each new shape was
     /// written for (`apply.rs` `deformed_history`).
@@ -944,6 +946,7 @@ impl Renderer {
             animation_generations: HashMap::new(),
             skinned_settling: Vec::new(),
             skinning,
+            garments: None,
             deformed_settling: HashMap::new(),
             ghosts: HashMap::new(),
             ghost_pipelines: ghost::GhostPipelines::new(device, ghost_shader),
