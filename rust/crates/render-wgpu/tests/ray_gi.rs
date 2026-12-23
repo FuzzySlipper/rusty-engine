@@ -722,6 +722,189 @@ fn a_moving_reflection_stays_on_its_surface_under_ray_reconstruction() {
     assert!(error < RR_REFLECTION_ERROR, "reflection error {error}");
 }
 
+/// How far the light global illumination gives what `view` sees strays from
+/// the offline reference's (`render_reference`), as a share of it, averaged
+/// over the picture and many frames.
+fn strays(
+    gpu: &Gpu,
+    scene: impl FnOnce(&mut Harness) -> Vec<RenderDiff>,
+    view: &render_host_contracts::RendererCompositionCamera,
+) -> f32 {
+    const MEASURED_FRAMES: usize = 160;
+    let mut harness = Harness::on(gpu.clone(), options(GlobalIllumination::RayTraced));
+    harness.renderer.set_ray_gi_without_denoiser(true);
+    let scene = scene(&mut harness);
+    harness.apply(scene);
+    for _ in 0..4 * SETTLING_FRAMES {
+        harness.render(view);
+    }
+    let luminance = |light: &[[f32; 3]]| -> f64 {
+        light
+            .iter()
+            .map(|[r, g, b]| f64::from(0.2126 * r + 0.7152 * g + 0.0722 * b))
+            .sum::<f64>()
+            / light.len() as f64
+    };
+    let live = (0..MEASURED_FRAMES)
+        .map(|_| luminance(&harness.world_light(view)))
+        .sum::<f64>()
+        / MEASURED_FRAMES as f64;
+    let request = render_wgpu::ReferenceRequest {
+        width: WIDTH,
+        height: HEIGHT,
+        samples: 32,
+        batches: 8,
+        ..Default::default()
+    };
+    harness
+        .renderer
+        .set_view_composition(&composition_of(view.clone()), 0.0);
+    let reference = harness
+        .renderer
+        .render_reference(request, 0.0, |_| {})
+        .expect("the reference renders");
+    let reference = luminance(&reference.light(render_wgpu::ReferencePart::Total));
+    let strays = (live / reference - 1.0) as f32;
+    println!(
+        "live {live:.4}, reference {reference:.4}: {:+.1}%",
+        100.0 * strays
+    );
+    strays
+}
+
+/// A specular ray's light counts by the lobe it was sent along, whatever the
+/// scale the guides hand Ray Reconstruction says of that lobe.
+#[test]
+fn a_metal_is_as_light_as_the_reference() {
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    let mut off = Vec::new();
+    for (roughness, metalness, pitch) in [
+        (0.2, 1.0, -80.0),
+        (0.6, 1.0, -80.0),
+        (0.6, 1.0, -35.0),
+        (0.9, 1.0, -80.0),
+        (0.4, 0.0, -35.0),
+    ] {
+        let mut scene = floor();
+        scene[0] = RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                roughness,
+                metalness,
+                ..material("material/floor", [0.9, 0.9, 0.9, 1.0], None)
+            },
+        };
+        scene.push(RenderDiff::CreateLight {
+            handle: RenderHandle::new(SKY),
+            parent: None,
+            light: LightDescriptor::Ambient {
+                color: [1.0; 3],
+                intensity: 1.0,
+                enabled: true,
+                shadow_intent: LightShadowIntent::Disabled,
+                shadow: Default::default(),
+                range: None,
+            },
+        });
+        let strays = strays(&gpu, |_| scene, &camera([0.0, 1.5, 0.0], 0.0, pitch));
+        if strays.abs() >= 0.02 {
+            off.push((roughness, metalness, pitch, strays));
+        }
+    }
+    assert!(
+        off.is_empty(),
+        "roughness, metalness, pitch, how far off: {off:?}"
+    );
+}
+
+/// A wall on open ground under a sky that is dark below its horizon: the rays
+/// that miss read the sky where they go, not the dark beside it. The world
+/// cache's cells reach past the foot of the wall, which takes some 3%.
+#[test]
+fn an_upright_wall_keeps_the_skys_light() {
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    let scene = |harness: &mut Harness| {
+        const ROWS: u32 = 32;
+        let sky: Vec<u8> = (0..ROWS)
+            .flat_map(|row| {
+                [[150, 180, 230, 255], [8, 8, 8, 255]][(row >= ROWS / 2) as usize].repeat(4)
+            })
+            .collect();
+        let texture = harness
+            .resources
+            .texture("texture/sky", 4, ROWS, &sky, TextureWrap::Clamp);
+        let mut ops = floor();
+        ops.extend([
+            RenderDiff::DefineTexture { texture },
+            RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
+                background: Some(SkyBackgroundDescriptor {
+                    texture: "texture/sky".to_owned(),
+                    blend: None,
+                }),
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetSkyLight {
+                sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+            }),
+        ]);
+        ops.extend(solid(
+            WALL,
+            "mesh/wall",
+            "material/floor",
+            [-15.0, 0.0, -5.0],
+            [15.0, 12.0, -4.0],
+        ));
+        ops
+    };
+    let strays = strays(&gpu, scene, &camera([0.0, 5.0, 0.0], 0.0, 0.0));
+    assert!(strays.abs() < 0.05, "the wall is off by {strays}");
+}
+
+/// A closed room lit by a glowing panel, all of it by paths that end in the
+/// world cache: what the surfaces a path stops at send on is all they
+/// reflect, their gloss included. The cache is some 3% short still, as it
+/// takes a room's light from frame to frame.
+#[test]
+fn a_closed_room_keeps_its_light_from_bounce_to_bounce() {
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    let mut scene = floor();
+    scene.push(RenderDiff::DefineMaterial {
+        material: RenderMaterialDescriptor {
+            emission_color: [1.0; 3],
+            emission_intensity: 8.0,
+            ..material("material/lamp", [0.0, 0.0, 0.0, 1.0], None)
+        },
+    });
+    for (index, (surface, min, max)) in [
+        ("floor", [-3.0, 4.0, -3.0], [3.0, 4.2, 3.0]),
+        ("floor", [-3.2, 0.0, -3.2], [-3.0, 4.0, 3.2]),
+        ("floor", [3.0, 0.0, -3.2], [3.2, 4.0, 3.2]),
+        ("floor", [-3.2, 0.0, -3.2], [3.2, 4.0, -3.0]),
+        ("floor", [-3.2, 0.0, 3.0], [3.2, 4.0, 3.2]),
+        ("lamp", [-1.0, 3.7, -1.0], [1.0, 3.8, 1.0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        scene.extend(solid(
+            10 + index as u64,
+            &format!("mesh/room-{index}"),
+            &format!("material/{surface}"),
+            min,
+            max,
+        ));
+    }
+    let strays = strays(&gpu, |_| scene, &camera([0.0, 1.5, 2.5], 0.0, -15.0));
+    assert!(strays.abs() < 0.05, "the room is off by {strays}");
+}
+
 /// A shader whose caster stage casts everything: its material stays solid,
 /// though a ray's candidates on it are not marked opaque.
 const WHOLE_CASTER: &str = "

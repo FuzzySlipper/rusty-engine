@@ -232,8 +232,10 @@ fn trace_visibility(origin: vec3<f32>, place: vec4<f32>) -> f32 {
         let ray = place.xyz - origin;
         let away = length(ray);
         direction = ray / max(away, 1e-6);
-        // Short of the light: an emissive part must not hide itself.
-        reach = away - ray_lift(0.0);
+        // Short of the light: an emissive part must not hide itself. A part's far
+        // side shines away from here and is lit like any other, so the ray
+        // stops only just short, and a thin lamp's near side still hides it.
+        reach = select(away - ray_lift(0.0), 0.999 * away - 0.001, u32(place.w) == LIGHT_TRIANGLE);
     }
     if reach <= 0.0 {
         return 0.0;
@@ -256,13 +258,13 @@ fn rows_past_leaves(origin: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
     return rows;
 }
 
-// What a ray that leaves the scene meets. `roughness` picks the sky's
-// prefiltered level: a wide lobe would only gather the sharper levels' noise.
-fn sky_radiance(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
+// What a ray that leaves the scene meets: the sky at its sharpest. Its rougher
+// levels are a lobe's mean already, the ground's side of the horizon in it,
+// and the rays' own mean would take that dark in a second time.
+fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
     var radiance = rows_radiance(direction);
     if frame.sky_light.x > 0.0 {
-        radiance += frame.sky_light.x
-            * textureSampleLevel(sky_specular, sky_sampler, direction, roughness * frame.sky_light.y).rgb;
+        radiance += frame.sky_light.x * textureSampleLevel(sky_specular, sky_sampler, direction, 0.0).rgb;
     }
     return radiance;
 }
@@ -450,7 +452,7 @@ fn query_world_cache(
             return world_cache.radiance[key].rgb;
         }
         if existing == WORLD_CACHE_EMPTY_CELL && cas.exchanged {
-            world_cache.geometry_data[key].world_position = world_position;
+            world_cache.geometry_data[key].world_position = world_position_in;
             world_cache.geometry_data[key].world_normal = world_normal;
             return vec3<f32>(0.0);
         }
@@ -590,13 +592,13 @@ fn sample_gi(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
         let hit = resolve_hit(ray, origin, direction);
         let life = atomicLoad(&world_cache.life[cell_index]);
         let radiance = query_world_cache(hit.position, hit.geometric_normal, life, &rng);
-        world_cache.active_cells_new_radiance[active_cell_id.x] += hit.material.base_color * radiance;
+        world_cache.active_cells_new_radiance[active_cell_id.x] += reflected_share(hit, -direction) * radiance;
         if hit.masked {
             world_cache.active_cells_new_radiance[active_cell_id.x] += PI * rows_past_leaves(origin, direction);
         }
     } else {
         // Cut short at the ray's reach: past it a surface may have stood.
-        world_cache.active_cells_new_radiance[active_cell_id.x] += PI * sky_radiance(direction, 1.0);
+        world_cache.active_cells_new_radiance[active_cell_id.x] += PI * sky_radiance(direction);
     }
 }
 
@@ -673,6 +675,13 @@ fn lobe_reflectances(material: HitMaterial, n_dot_v: f32) -> LobeReflectances {
         environment_brdf(f0, material.roughness, n_dot_v),
         (1.0 - material.metallic) * material.base_color,
     );
+}
+
+// The share of even light a surface sends back toward `wo`, by both its lobes:
+// what the cache's irradiance over a hit is scaled by.
+fn reflected_share(hit: SurfaceHit, wo: vec3<f32>) -> vec3<f32> {
+    let rho = lobe_reflectances(hit.material, max(dot(hit.normal, wo), 0.0001));
+    return rho.specular + rho.diffuse;
 }
 
 fn specular_lobe_probability(specular: f32, diffuse: f32, roughness: f32) -> f32 {
@@ -827,7 +836,7 @@ struct DiSample {
 // lit it with every light row, so only what rays can also hit counts, and
 // only its diffuse lobe (`emissive_only`), its albedo left to the composite.
 fn sample_light_ris(
-    origin: vec3<f32>,
+    position: vec3<f32>,
     normal: vec3<f32>,
     wo: vec3<f32>,
     material: HitMaterial,
@@ -844,7 +853,7 @@ fn sample_light_ris(
     let mis_weight = 1.0 / f32(di_samples);
     for (var i = 0u; i < di_samples; i++) {
         let sample = light_tiles[tile_start + rand_range_u(TILE_SAMPLES, rng)];
-        let light = light_contribution(sample, origin);
+        let light = light_contribution(sample, position);
         var brdf: vec3<f32>;
         if emissive_only {
             brdf = vec3<f32>(select(0.0, saturate(dot(normal, light.wi)) / PI, light.brdf_rays_can_hit));
@@ -867,7 +876,10 @@ fn sample_light_ris(
 }
 
 // A light's share by NEE at a vertex, weighted against a BRDF ray finding it.
+// The light falls on `position`; only the ray that looks for it starts off
+// the surface, at `origin`.
 fn nee_radiance(
+    position: vec3<f32>,
     origin: vec3<f32>,
     normal: vec3<f32>,
     wo: vec3<f32>,
@@ -882,7 +894,7 @@ fn nee_radiance(
     if p_nee == 0.0 {
         return vec3<f32>(0.0);
     }
-    let di = sample_light_ris(origin, normal, wo, material, di_samples, emissive_only, workgroup_id, bounce, rng);
+    let di = sample_light_ris(position, normal, wo, material, di_samples, emissive_only, workgroup_id, bounce, rng);
     if luminance(di.brdf_radiance) <= 0.0 {
         return vec3<f32>(0.0);
     }
@@ -1042,10 +1054,17 @@ struct GiPath {
     guides: PsrGuides,
 };
 
+// A surface's specular lobe alone: the metal that has it, from the scale
+// (`environment_brdf`) its guide holds.
+fn specular_surface(albedo: vec3<f32>, roughness: f32, n_dot_v: f32) -> HitMaterial {
+    let least = environment_brdf(vec3<f32>(0.0), roughness, n_dot_v);
+    let range = environment_brdf(vec3<f32>(1.0), roughness, n_dot_v) - least;
+    return HitMaterial(saturate((albedo - least) / range), 1.0, roughness, roughness * roughness);
+}
+
 // One path from a primary surface. It starts on one of the surface's lobes,
-// and all it finds is that lobe's: a cosine sample's mean is the irradiance
-// over pi, a VNDF sample's the split-sum radiance (`environment_brdf`, in the
-// specular guide, is the rest), so neither lobe carries its albedo.
+// and all it finds is that lobe's, over the albedo its guide holds, which the
+// composite and Ray Reconstruction scale it by.
 fn trace_path(
     position: vec3<f32>,
     surface_normal: vec3<f32>,
@@ -1083,34 +1102,35 @@ fn trace_path(
     // finds next.
     var nee_samples = 0u;
     var p_nee = 0.0;
-    // The sky level a ray that misses reads.
-    var lobe_roughness = 1.0;
     let surface = HitMaterial(vec3<f32>(0.0), 0.0, 1.0, 1.0);
     if result.diffuse {
         // The forward pass drew the light rows: only emissive parts are left.
         if params.state.w > 0u {
             result.radiance += throughput
-                * nee_radiance(origin, surface_normal, wo, surface, PRIMARY_DI_SAMPLES, true, workgroup_id, 0u, rng);
+                * nee_radiance(position, origin, surface_normal, wo, surface, PRIMARY_DI_SAMPLES, true, workgroup_id, 0u, rng);
             nee_samples = PRIMARY_DI_SAMPLES;
             p_nee = 1.0;
         }
         wi = sample_cosine_hemisphere(surface_normal, rng);
         pdf = max(dot(surface_normal, wi), 0.0) / PI;
     } else {
-        let basis = orthonormalize(surface_normal);
-        let wo_tangent = wo * basis;
-        let wi_tangent = sample_ggx_vndf(wo_tangent, alpha, rng);
-        if !(wi_tangent.z > 0.0) {
+        // The lobe as it is, over the fit to its mean the composite puts back.
+        let lobe = specular_surface(guides.specular, roughness, max(dot(surface_normal, wo), 1e-4));
+        let facing = select(-surface_normal, surface_normal, dot(surface_normal, wo) >= 0.0);
+        origin = position + facing * lift;
+        throughput /= max(guides.specular, vec3<f32>(1e-3));
+        let first = evaluate_and_sample_brdf(wo, facing, lobe, rng);
+        if first.pdf == 0.0 {
             return result;
         }
-        wi = basis * wi_tangent;
-        pdf = ggx_vndf_pdf(wo_tangent, wi_tangent, alpha);
-        lobe_roughness = roughness;
+        throughput *= first.throughput;
+        wi = first.wi;
+        pdf = first.pdf;
     }
     for (var bounce = 0u; bounce < MAX_BOUNCES; bounce++) {
         let ray = ray_closest(origin, wi, RAY_T_MAX);
         if !ray.hit {
-            result.radiance += throughput * sky_radiance(wi, lobe_roughness);
+            result.radiance += throughput * sky_radiance(wi);
             // The sky stands infinitely far along the view through the chain.
             if !psr.finished && !lobe_diffuse {
                 result.guides.motion = pixel_motion(pixel, previous_pixel_toward(-wo));
@@ -1159,13 +1179,13 @@ fn trace_path(
         let wide = 1.0 / pdf >= CACHE_TERMINATION_MIN_SOLID_ANGLE;
         if wide || bounce == MAX_BOUNCES - 1u {
             let cached = query_world_cache(hit.position, hit.geometric_normal, WORLD_CACHE_CELL_LIFETIME, rng);
-            result.radiance += throughput * (hit.material.base_color / PI) * cached;
+            result.radiance += throughput * (reflected_share(hit, -wi) / PI) * cached;
             break;
         }
         let away = distance(params.camera.xyz, hit.position);
         origin = hit.position + hit.geometric_normal * ray_lift(away);
         result.radiance += throughput
-            * nee_radiance(origin, hit.normal, -wi, hit.material, SECONDARY_DI_SAMPLES, false, workgroup_id, bounce + 1u, rng);
+            * nee_radiance(hit.position, origin, hit.normal, -wi, hit.material, SECONDARY_DI_SAMPLES, false, workgroup_id, bounce + 1u, rng);
         let next = evaluate_and_sample_brdf(-wi, hit.normal, hit.material, rng);
         if next.pdf == 0.0 {
             break;
@@ -1177,7 +1197,6 @@ fn trace_path(
         reflectance = lobe_reflectances(hit.material, max(dot(hit.normal, -wi), 0.0001)).specular;
         nee_samples = SECONDARY_DI_SAMPLES;
         p_nee = nee_probability(hit.material);
-        lobe_roughness = hit.material.roughness;
         // Russian roulette, past the first bounce's surface.
         if bounce > 0u {
             let survival = saturate(luminance(throughput));
