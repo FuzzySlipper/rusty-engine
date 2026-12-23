@@ -300,8 +300,26 @@ residency receipt's `DroppedHermiteNormals` those an eviction or replacement
 dropped. They cost about 20 bytes per crossing and nothing to mesh. `fixtures/csharp-voxel-sharp` cuts a box and adds
 a sphere at Sharp placement with the brushes alone.
 
-Only the touched chunks' meshes and colliders are rebuilt; a failed rebuild
-restores the scene. The receipt reports changed voxels, solidity changes, rebuilt chunks
+An edit costs what it reaches, not the chunk it lands in. The Engine works out
+which voxels' triangles a change can move: one voxel around it for the surface
+itself, three for vertex occlusion, and the transition and one more for terrain
+layers. It reconstructs those voxels' surface and splices it into the chunk's
+last mesh, and it rebuilds the 8-voxel cubes of the chunk's surface collider
+that hold them. The result is bit for bit the mesh and collider a full
+reconstruction of the same voxels gives, so nothing drifts over repeated edits.
+Voxel edits (`Voxel.ApplyEdits`) go the same way in a session with a
+reconstructed material. The chunk's mesh is still sent to the renderer whole.
+
+A chunk an edit reaches is reconstructed whole when it
+
+- draws a Blocky material without roughness, whose faces merge across the chunk;
+- gains or loses a terrain layer, or weighs more than 16 of them;
+- mixes cube materials with terrain layers;
+- is waiting for a deferred residency change to install.
+
+A failed rebuild restores the scene. Put the edits that belong together, such
+as a crater and its scorch, or a tick's shots, in one transaction and refresh
+once: each transaction gathers and sends the chunk again. The receipt reports changed voxels, solidity changes, rebuilt chunks
 and meshing time. `Voxel.ReadDensities(new(session, min, sizeX, sizeY,
 sizeZ))` reads densities and materials back (borrowed until the next Voxel
 call). Residency operations may carry a chunk's densities through
@@ -323,7 +341,8 @@ voxels under it; a ray into either names the voxel under the impact. Character c
 same shapes. Point and box queries in the shell between the surface and the
 interior cuboids classify by the side of the nearest surface triangle.
 Non-collidable materials contribute neither cuboids nor triangles. A chunk's
-parts are rebuilt with its mesh and kept when unchanged.
+parts are kept when unchanged, and an edit rebuilds the triangles of the
+8-voxel cubes it reaches.
 
 Collision navigation samples a support's height and slope from the hit normal,
 and where a curved or filleted floor (the rounded foot of a dual-contoured
