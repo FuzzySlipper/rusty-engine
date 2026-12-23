@@ -54,7 +54,10 @@ from; use `with` to change a value.
 `SetConditions(ocean, conditions, seconds)` moves the sea to new conditions
 over a time. Every wave keeps its place and timing, and only its height
 changes, so a storm grows out of the sea that is there. A change made during
-another one starts from the sea as it is at that moment.
+another one starts from the sea as it is at that moment. A sea that is in the
+middle of four changes finishes the running one first, then takes the last one
+asked for. So conditions may be set at every step, and the sea follows them a
+change or two behind.
 
 ## The coast
 

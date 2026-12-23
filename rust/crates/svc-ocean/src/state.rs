@@ -3,7 +3,7 @@
 use crate::{Sea, SeaConditions};
 
 /// How many conditions one change may start from. A change made while another
-/// runs starts from the mixture of the moment.
+/// runs starts from the mixture of the moment, and each adds one.
 pub const MIXED: usize = 4;
 
 /// A sea at any time: its identity, the conditions it is coming from and the
@@ -31,39 +31,48 @@ impl SeaState {
         }
     }
 
-    /// Starts moving to `to` at sea time `at`, over `duration` seconds.
-    pub fn change(&mut self, to: SeaConditions, at: f64, duration: f64) {
-        let settled = self.blend(at);
-        let mut from = std::mem::take(&mut self.from);
-        for (_, weight) in &mut from {
-            *weight *= 1.0 - settled;
-        }
-        from.push((self.to, settled));
-        from.retain(|(_, weight)| *weight > 0.0);
-        // Folding the lightest two together moves the sea by at most the
-        // lighter one's weight, which is small when changes come this fast.
-        while from.len() > MIXED {
-            from.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let (_, light) = from.pop().unwrap_or((to, 0.0));
-            if let Some(last) = from.last_mut() {
-                last.1 += light;
+    /// Starts moving to `to` at sea time `at`, over `duration` seconds, and
+    /// says whether it did. While [`MIXED`] conditions and the one gone to
+    /// all show in the sea, none can be left out without a jump, so another
+    /// change is not taken: it can be from [`SeaState::ends`] on. One of no
+    /// duration always is.
+    #[must_use]
+    pub fn change(&mut self, to: SeaConditions, at: f64, duration: f64) -> bool {
+        let mut from = Vec::new();
+        if duration > 0.0 {
+            let settled = self.blend(at);
+            from.extend(
+                (self.from.iter())
+                    .map(|&(conditions, weight)| (conditions, weight * (1.0 - settled)))
+                    .chain([(self.to, settled)])
+                    .filter(|&(_, weight)| weight > 0.0),
+            );
+            if from.len() > MIXED {
+                return false;
             }
         }
-        if duration > 0.0 {
-            self.from = from;
-        }
-        self.to = to;
-        self.start = at;
-        self.duration = duration.max(0.0);
+        *self = Self {
+            sea: self.sea,
+            from,
+            to,
+            start: at,
+            duration: duration.max(0.0),
+        };
+        true
+    }
+
+    /// The sea time its change ends at.
+    pub fn ends(&self) -> f64 {
+        self.start + self.duration
     }
 
     /// How far the change has come at sea time `t`: 0 is `from`, 1 is `to`,
     /// eased at both ends.
     pub fn blend(&self, t: f64) -> f64 {
-        if self.from.is_empty() || self.duration <= 0.0 {
+        if self.from.is_empty() || t >= self.ends() {
             return 1.0;
         }
-        let u = ((t - self.start) / self.duration).clamp(0.0, 1.0);
+        let u = ((t - self.start) / self.duration).max(0.0);
         u * u * (3.0 - 2.0 * u)
     }
 

@@ -1012,14 +1012,14 @@ mod tests {
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let mut waves = Waves::new(&gpu, &mut Shaders::new());
         let mut sea = SeaState::new(SHARED_SEA, SeaConditions::open_swell());
-        sea.change(
+        assert!(sea.change(
             SeaConditions {
                 chop: 1.4,
                 ..SeaConditions::rough_sea()
             },
             50.0,
             20.0,
-        );
+        ));
         waves.set_sea(&gpu, &sea, 64);
         let time = 58.0;
         evaluate(&mut waves, &gpu, time, &STILL, false);

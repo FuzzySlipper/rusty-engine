@@ -58,11 +58,27 @@ struct Ocean {
     epoch: f64,
     revision: u64,
     evaluation: Arc<Evaluation>,
+    /// Conditions, and the seconds they take, that wait for the running
+    /// change to end (`SeaState::change`).
+    waiting: Option<(SeaConditions, f64)>,
     coast: Option<Arc<Coast>>,
     costs: Arc<Costs>,
 }
 
 impl Ocean {
+    /// Moves the sea to `conditions` from sea time `at`, or once the changes
+    /// it is still in the middle of let it.
+    fn change(&mut self, conditions: SeaConditions, at: f64, seconds: f64) {
+        let mut state = self.evaluation.state.clone();
+        if state.change(conditions, at, seconds) {
+            self.waiting = None;
+            self.evaluation = Arc::new(Evaluation::new(state, self.costs.clone()));
+            self.revision += 1;
+        } else {
+            self.waiting = Some((conditions, seconds));
+        }
+    }
+
     /// Where the anchor stands in the scene now.
     fn placement(&self, spatial: &SpatialCollisionSource) -> [f64; 3] {
         if self.session == 0 {
@@ -149,6 +165,14 @@ impl RuntimeOceanBridge {
     pub(crate) fn begin_call(&mut self, began: f64, seconds: f64) {
         self.began = began;
         self.commits = began + seconds;
+        for ocean in self.oceans.values_mut() {
+            let ends = ocean.evaluation.state.ends();
+            if ends <= self.commits + ocean.epoch {
+                if let Some((conditions, seconds)) = ocean.waiting {
+                    ocean.change(conditions, ends, seconds);
+                }
+            }
+        }
     }
 
     /// As a call finishes: the worker prepares what the next calls will read.
@@ -304,6 +328,7 @@ impl RuntimeOceanBridge {
                 SeaState::new(sea, conditions),
                 costs.clone(),
             )),
+            waiting: None,
             coast: None,
             costs,
         };
@@ -346,14 +371,11 @@ impl RuntimeOceanBridge {
         }
         let commits = self.commits;
         let ocean = self.live_mut(request.ocean)?;
-        let mut state = ocean.evaluation.state.clone();
-        state.change(
+        ocean.change(
             conditions,
             commits + ocean.epoch,
             f64::from(request.seconds),
         );
-        ocean.evaluation = Arc::new(Evaluation::new(state, ocean.costs.clone()));
-        ocean.revision += 1;
         self.prepare(request.ocean.value);
         self.readout(request.ocean)
     }

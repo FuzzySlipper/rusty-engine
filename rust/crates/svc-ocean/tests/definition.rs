@@ -292,7 +292,7 @@ fn a_change_of_conditions_moves_every_wave_without_a_jump() {
     };
     let mut check = |at: f64, to: SeaConditions, over: f64| {
         let before = height(&state, at);
-        state.change(to, at, over);
+        assert!(state.change(to, at, over));
         let after = height(&state, at);
         assert!(close(before, after, 1e-4), "at {at}: {before} {after}");
     };
@@ -306,23 +306,36 @@ fn a_change_of_conditions_moves_every_wave_without_a_jump() {
     check(500.0, storm, 10.0);
     assert_eq!(state.from.len(), 1);
     assert!(state.level(510.0) == 1.5 && state.blend(510.0) == 1.0);
+}
 
-    // A product that sets drifting conditions every step stays bounded.
-    for step in 0..500 {
-        let at = 600.0 + f64::from(step) / 60.0;
-        let wind = 10.0 + f64::from(step) * 0.01;
-        state.change(
-            SeaConditions {
-                wind: [wind, 0.0],
-                ..storm
-            },
-            at,
-            5.0,
-        );
-        assert!(state.from.len() <= svc_ocean::state::MIXED);
-        let total: f64 = state.from.iter().map(|(_, weight)| weight).sum();
-        assert!(close(total, 1.0, 1e-9));
+#[test]
+fn a_change_too_many_is_not_taken_until_the_running_one_ends() {
+    let sea = Sea {
+        seed: 9,
+        depth: 80.0,
+    };
+    let blowing = |wind: f64| SeaConditions {
+        level: 2.0,
+        wind: [wind, 0.0],
+        ..SeaConditions::open_swell()
+    };
+    let mut state = SeaState::new(sea, SeaConditions::open_swell());
+    for i in 0..4 {
+        let at = 5.0 * f64::from(i);
+        let level = state.level(at);
+        assert!(state.change(blowing(10.0 + at), at, 10.0));
+        assert!(close(state.level(at), level, 1e-12));
     }
+    let full = state.clone();
+    assert!(close(full.level(20.0), 1.875, 1e-12));
+    assert!(!state.change(blowing(30.0), 20.0, 10.0));
+    assert_eq!(state, full);
+    assert_eq!((state.ends(), state.level(25.0)), (25.0, 2.0));
+    assert!(state.change(blowing(30.0), 25.0, 10.0));
+    assert_eq!(state.from, [(blowing(25.0), 1.0)]);
+    // At once is at once, however much is going on.
+    assert!(state.change(blowing(5.0), 26.0, 0.0));
+    assert_eq!((state.blend(26.0), state.from.len()), (1.0, 0));
 }
 
 #[test]

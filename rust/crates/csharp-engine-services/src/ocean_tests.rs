@@ -287,6 +287,52 @@ fn conditions_change_over_their_time_and_the_waves_stay_in_step() {
     assert!(readout.significant_height > 5.0);
 }
 
+/// A product whose weather drifts asks for another sea at every step: the
+/// sea follows without a jump, and comes to the last one asked for.
+#[test]
+fn conditions_asked_for_at_every_step_are_followed_without_a_jump() {
+    let mut sailing = Sailing::new(preset(NativeOceanPreset::ShelteredBay));
+    let ocean = sailing.ocean;
+    let steps = 240u16;
+    let mut last = sailing.read().level;
+    let mut follow = |step: u16| {
+        let readout = sailing.update(1, |api| {
+            if step < steps {
+                let conditions = NativeOceanConditions {
+                    level: 2.0 * f32::from(step + 1) / f32::from(steps),
+                    ..preset(NativeOceanPreset::ShelteredBay)
+                };
+                let request = NativeOceanConditionsRequest {
+                    ocean,
+                    conditions,
+                    seconds: 1.0,
+                };
+                let mut readout = NativeOceanReadout::default();
+                let status = unsafe {
+                    (api.set_conditions)(api.context, request, &mut readout, std::ptr::null_mut())
+                };
+                assert_eq!(status, ABI_OK);
+            }
+            read(api, ocean)
+        });
+        // The fastest a second's change of 2 m rises in a step.
+        let rise = readout.level - last;
+        assert!((-1e-4..0.051).contains(&rise), "step {step}: {rise}");
+        last = readout.level;
+        readout
+    };
+    let mut readout = follow(0);
+    for step in 1..steps {
+        readout = follow(step);
+    }
+    // It keeps up to within the two seconds a change and the next take.
+    assert!(readout.level > 5.0 + 0.9, "{}", readout.level);
+    for step in steps..steps + 121 {
+        readout = follow(step);
+    }
+    assert_eq!((readout.change, readout.level), (1.0, 7.0));
+}
+
 #[test]
 fn a_coast_gives_the_bed_and_dry_land() {
     let mut sailing = Sailing::new(preset(NativeOceanPreset::RoughSea));

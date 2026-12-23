@@ -216,14 +216,14 @@ fn a_change_of_conditions_is_read_smoothly() {
         SeaConditions::open_swell(),
     );
     let before = SeaWaves::new(&state);
-    state.change(
+    assert!(state.change(
         SeaConditions {
             level: 0.5,
             ..SeaConditions::rough_sea()
         },
         20.0,
         30.0,
-    );
+    ));
     let after = SeaWaves::new(&state);
     let point = [30.0, 0.0, 12.0];
     let a = moment(&before, None, 20.0).sample(point);
