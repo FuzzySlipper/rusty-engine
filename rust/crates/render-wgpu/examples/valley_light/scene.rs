@@ -348,14 +348,14 @@ fn tree() -> MeshPayloadDescriptor {
 }
 
 /// Trees along the street's far sides, on the valley floor and the ridge.
-fn trees() -> Vec<[f32; 4]> {
+fn trees(count: usize) -> Vec<[f32; 4]> {
     let mut state = 7u32;
     let mut next = || {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (state >> 8) as f32 / (1 << 24) as f32
     };
     let mut trees = Vec::new();
-    while trees.len() < 420 {
+    while trees.len() < count {
         let (x, z, size) = (
             -330.0 + 700.0 * next(),
             -260.0 + 860.0 * next(),
@@ -445,6 +445,8 @@ pub struct Lighting {
     /// The deliberate fill every surface takes, sheltered or not.
     pub fill: f32,
     pub lamp_texels: u32,
+    /// How many trees stand in the valley.
+    pub trees: usize,
 }
 
 const SKY: u64 = 1;
@@ -454,6 +456,7 @@ const FILL: u64 = 2;
 const SUN_LIGHT: u64 = 3;
 const FIRST_LAMP: u64 = 100;
 const HATCH_NODE: u64 = 10;
+const CART: u64 = 11;
 const FIRST_NODE: u64 = 1000;
 
 /// The camera steps a product recentres its probe volume and its sky by.
@@ -482,6 +485,33 @@ impl Lighting {
         }
     }
 
+    /// The sun, or the moon, `turned` degrees on about the vertical.
+    fn sun(&self, turned: f32) -> LightDescriptor {
+        let night = self.hour == Hour::Night;
+        let (shadow_intent, shadow) = Self::requested(self.sun_texels, self.sun_soft);
+        let (s, c) = turned.to_radians().sin_cos();
+        LightDescriptor::Directional {
+            color: if night {
+                [0.55, 0.70, 1.0]
+            } else {
+                [1.0, 0.93, 0.82]
+            },
+            intensity: if night { 0.35 } else { 4.2 },
+            enabled: true,
+            direction: [SUN[0] * c - SUN[2] * s, SUN[1], SUN[0] * s + SUN[2] * c],
+            range: Some(self.sun_range),
+            shadow_intent,
+            shadow,
+        }
+    }
+
+    pub fn turn_sun(&self, turned: f32) -> RenderDiff {
+        RenderDiff::UpdateLight {
+            handle: RenderHandle::new(SUN_LIGHT),
+            light: self.sun(turned),
+        }
+    }
+
     fn lights(&self) -> Vec<RenderDiff> {
         let create = |handle, light| RenderDiff::CreateLight {
             handle: RenderHandle::new(handle),
@@ -489,7 +519,6 @@ impl Lighting {
             light,
         };
         let night = self.hour == Hour::Night;
-        let (shadow_intent, shadow) = Self::requested(self.sun_texels, self.sun_soft);
         let mut ops = vec![
             crate::support::group(SKY_PLACE, None, transform([0.0; 3], 0.0, [1.0; 3])),
             create(SKY, self.sky_light()),
@@ -504,22 +533,7 @@ impl Lighting {
                     shadow: Default::default(),
                 },
             ),
-            create(
-                SUN_LIGHT,
-                LightDescriptor::Directional {
-                    color: if night {
-                        [0.55, 0.70, 1.0]
-                    } else {
-                        [1.0, 0.93, 0.82]
-                    },
-                    intensity: if night { 0.35 } else { 4.2 },
-                    enabled: true,
-                    direction: SUN,
-                    range: Some(self.sun_range),
-                    shadow_intent,
-                    shadow,
-                },
-            ),
+            create(SUN_LIGHT, self.sun(0.0)),
         ];
         let (shadow_intent, shadow) = Self::requested(self.lamp_texels, false);
         for ((origin, toward), handle) in houses().into_iter().zip(FIRST_LAMP..) {
@@ -592,6 +606,17 @@ pub fn sky_light(turn: u32) -> RenderDiff {
     })
 }
 
+/// The cart on the street, `z` metres from the hall.
+pub fn set_cart(z: f32) -> RenderDiff {
+    RenderDiff::Update {
+        handle: RenderHandle::new(CART),
+        transform: Some(transform([3.0, 0.0, z], 0.0, [1.0; 3])),
+        material: None,
+        visible: Some(true),
+        metadata: None,
+    }
+}
+
 /// The scene, its hatch shut, under `lighting`.
 pub fn dress(resources: &mut Resources, lighting: &Lighting) -> Vec<RenderDiff> {
     let mut ops = Vec::new();
@@ -638,6 +663,16 @@ pub fn dress(resources: &mut Resources, lighting: &Lighting) -> Vec<RenderDiff> 
     let place = |handle, asset: &str, at: [f32; 3], yaw, scale| {
         crate::support::instance(handle, None, asset, transform(at, yaw, [scale; 3]))
     };
+    let cart = block([-1.0, 0.0, -1.6], [1.0, 1.8, 1.6], Cover::Wood);
+    ops.push(define_blocks("mesh/cart", &[cart]));
+    ops.push(place(CART, "mesh/cart", [3.0, 0.0, 40.0], 0.0, 1.0));
+    ops.push(RenderDiff::Update {
+        handle: RenderHandle::new(CART),
+        transform: None,
+        material: None,
+        visible: Some(false),
+        metadata: None,
+    });
     ops.push(place(HATCH_NODE, "mesh/hatch", [0.0; 3], 0.0, 1.0));
     let mut handle = FIRST_NODE;
     let mut next = || {
@@ -649,7 +684,7 @@ pub fn dress(resources: &mut Resources, lighting: &Lighting) -> Vec<RenderDiff> 
         let asset = ["mesh/house-west", "mesh/house-east"][usize::from(toward > 0.0)];
         ops.push(place(next(), asset, origin, 0.0, 1.0));
     }
-    for [x, z, size, yaw] in trees() {
+    for [x, z, size, yaw] in trees(lighting.trees) {
         ops.push(place(next(), "mesh/tree", [x, ground(x, z), z], yaw, size));
     }
     for (asset, mesh) in ground_tiles() {

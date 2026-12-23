@@ -458,6 +458,17 @@ by torches, a room whose one light is a glowing panel, and a pond that reflects
 a tower standing outside the picture. The reference itself is checked against
 cases with known answers in `render-wgpu/tests/ray_reference.rs`.
 
+## Light that holds over distance
+
+`cargo run --release -p render-wgpu --example valley_light -- MODE --out DIR`
+measures whether a place keeps its brightness as the camera comes to it from
+620 m off, and how soon it answers an edit: a valley under a ridge, a street
+with lamps and a hall with a hatch in its roof, with eleven patches of floor
+and wall read in linear light in every frame. `sweep` and `walk` film the way
+in, `breach` opens and shuts the hatch, `cost` times seven phases, and its
+flags set the shadows', the sky's and the probes' reach (its header lists
+them).
+
 ## Contact darkening: ray-traced ambient occlusion
 
 `AmbientOcclusionMode.RayTraced` (`rayTraced` in the manifest and the video

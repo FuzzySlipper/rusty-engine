@@ -8,7 +8,7 @@
 //!     [--size 1920x1080] [--hour day|night] [--hatch shut|open]
 //!     [--sun-range M] [--sun-texels N] [--sun-soft on] [--shadows raster|traced]
 //!     [--sky-range M] [--sky-texels N] [--probes EX,EY,EZ,SPACING[,BOUNCES]|off]
-//!     [--anchor X,Y,Z] [--budget LAYERS] [--lamp-texels N] [--fill LEVEL]
+//!     [--anchor X,Y,Z] [--budget LAYERS] [--lamp-texels N] [--fill LEVEL] [--trees N]
 //!     [--occlusion off|screen|traced] [--antialiasing off|msaa|temporal]
 //!     [--stand M,M,...] [--seconds S] [--rate HZ] [--rounds N]
 //! ```
@@ -22,8 +22,8 @@
 //!   light following as it does in a product, and `walk.csv`.
 //! - `breach`: from each `--stand`, the hatch opened and shut again in real
 //!   time, and `breach-M.csv`.
-//! - `cost`: standing still, walking, and walking while the hatch opens and
-//!   shuts, as a line of JSON each.
+//! - `cost`: standing still, running, and standing still while the hatch, a
+//!   cart or the sun moves, as a line of JSON each.
 
 #[path = "../../tests/support/mod.rs"]
 mod support;
@@ -97,6 +97,7 @@ fn arguments() -> Arguments {
             probe_anchor: None,
             fill: 0.02,
             lamp_texels: 512,
+            trees: 420,
         },
     };
     while let Some(flag) = args.next() {
@@ -171,6 +172,7 @@ fn arguments() -> Arguments {
                     .collect();
             }
             "--seconds" => parsed.seconds = f64::from(number()),
+            "--trees" => light.trees = number() as usize,
             "--rounds" => parsed.rounds = number() as u32,
             "--rate" => parsed.rate = number() as u32,
             _ => panic!("unknown flag {flag}"),
@@ -300,6 +302,11 @@ impl Stage {
         self.draw(camera);
         if self.lighting.probe_spacing > 0.0 {
             self.harness.renderer.bake_indirect_light_now();
+            // A bake that had begun on its own is not in that one.
+            while (self.harness.renderer.indirect_light_readout()).pending {
+                std::thread::sleep(Duration::from_millis(2));
+                self.draw(camera);
+            }
             for turn in 0..self.rounds {
                 self.harness.apply(vec![scene::sky_light(turn + 1)]);
                 self.draw(camera);
@@ -610,25 +617,55 @@ const COST_FRAMES: u32 = 300;
 
 fn cost(a: &Arguments) {
     let mut stage = Stage::new(a);
-    // What a frame does: the camera's distance and the hatch.
-    type Frame = fn(u32) -> (f64, Option<bool>);
-    let phases: [(&str, Frame); 4] = [
-        ("still at 60 m", |_| (60.0, None)),
-        ("running from 60 m", |frame| {
-            (60.0 - f64::from(frame) * RUN / 60.0, None)
-        }),
-        ("still, hatch turned each half second", |frame| {
-            (60.0, frame.is_multiple_of(30).then_some(frame % 60 == 0))
-        }),
-        ("still at 400 m", |_| (400.0, None)),
+    // What a frame does: the camera's distance and what else changes.
+    type Phase = (&'static str, fn(u32) -> f64, fn(&mut Stage, u32));
+    let phases: [Phase; 7] = [
+        ("still at 60 m", |_| 60.0, |_, _| ()),
+        (
+            "running from 60 m",
+            |frame| 60.0 - f64::from(frame) * RUN / 60.0,
+            |_, _| (),
+        ),
+        (
+            "still, hatch turned",
+            |_| 60.0,
+            |stage, frame| {
+                if frame.is_multiple_of(30) {
+                    stage.hatch(frame % 60 == 0);
+                }
+            },
+        ),
+        (
+            "still, cart moving",
+            |_| 60.0,
+            |stage, frame| {
+                let z = 35.0 + 8.0 * (frame as f32 / 40.0).sin();
+                stage.harness.apply(vec![scene::set_cart(z)]);
+            },
+        ),
+        (
+            "still, sun turning",
+            |_| 60.0,
+            |stage, frame| {
+                let turned = frame as f32 / 400.0;
+                let turn = stage.lighting.turn_sun(turned);
+                stage.harness.apply(vec![turn]);
+            },
+        ),
+        ("still at 400 m", |_| 400.0, |_, _| ()),
+        (
+            "coming down from 500 m",
+            |frame| 500.0 - f64::from(frame) * RUN / 60.0,
+            |_, _| (),
+        ),
     ];
-    for (phase, at) in phases {
+    for (phase, stand, change) in phases {
         stage.hatch(false);
-        stage.settled(&camera(at(0).0));
+        stage.settled(&camera(stand(0)));
         let warm = Instant::now();
         while warm.elapsed().as_secs_f64() < WARM_SECONDS {
             for _ in 0..20 {
-                stage.draw(&camera(at(0).0));
+                stage.draw(&camera(stand(0)));
             }
             stage.read();
         }
@@ -636,12 +673,9 @@ fn cost(a: &Arguments) {
         let mut shadows = [0u32; 2];
         let begun = Instant::now();
         for frame in 0..COST_FRAMES {
-            let (z, hatch) = at(frame);
-            let camera = camera(z);
-            if let Some(open) = hatch {
-                stage.hatch(open);
-            }
+            let camera = camera(stand(frame));
             let started = Instant::now();
+            change(&mut stage, frame);
             stage.follow(&camera);
             stage.draw(&camera);
             draws.push(started.elapsed().as_secs_f64() * 1e3);
