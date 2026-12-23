@@ -198,7 +198,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         (long X, long Y, long Z) at = ((long)Math.Round(x / LightStride), (long)Math.Round(Land.Floor(x, z) / LightStride), (long)Math.Round(z / LightStride));
         if (!moved && at == litAt) return;
         litAt = at;
-        engine.CameraView.SetIndirectLight(new(Local(new Vector3(at.X, at.Y, at.Z) * LightStride), LightReach, LightSpacing, LightBounces, IndirectAmbient.Sky));
+        engine.CameraView.SetIndirectLight(new(Local(new Vector3(at.X, at.Y, at.Z) * LightStride), LightReach, LightSpacing, LightBounces, IndirectAmbient.Sky, session));
     }
 
     /// <summary>A place in the world, seen from the origin as it is now.</summary>

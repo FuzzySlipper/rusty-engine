@@ -220,6 +220,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
                         } else {
                             render_model::IndirectAmbient::Sky
                         },
+                        origin: [0; 3],
                     },
                     _ => {
                         return Err(format!(
@@ -1084,6 +1085,7 @@ mod tests {
                 spacing: 0.5,
                 bounces: 2,
                 ambient: render_model::IndirectAmbient::Sky,
+                origin: [0; 3],
             })
         );
         let floor = parsed(&["--indirect-light", "0,0,0,4,4,4,1,1,floor"])

@@ -1444,6 +1444,7 @@ fn a_pose_rebakes_the_indirect_light_once_it_moved_enough_to_see() {
                 spacing: 1.0,
                 bounces: 1,
                 ambient: IndirectAmbient::Sky,
+                origin: [0; 3],
             }),
         },
     )]);

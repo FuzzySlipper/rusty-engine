@@ -1468,6 +1468,20 @@ impl Parts {
         }
     }
 
+    /// The scene is `by` from where it was, and what the bake last read with it.
+    pub fn shift_read(&mut self, by: Vec3) {
+        let moved = |bounds: &mut Aabb| {
+            bounds.min += by;
+            bounds.max += by;
+        };
+        for reading in self.marked.iter_mut().flatten().chain(&mut self.former) {
+            reading.model.w_axis += by.extend(0.0);
+            moved(&mut reading.bounds);
+            moved(&mut reading.reach);
+        }
+        self.carved.iter_mut().for_each(|(at, _)| moved(at));
+    }
+
     /// A batch reads every part as it is now.
     pub fn read_by_bake(&mut self) {
         self.former.clear();

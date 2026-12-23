@@ -20,6 +20,9 @@ pub(super) const CAPACITY: usize = 2048;
 /// The bricks around the box's centre the volume may keep, along each axis: a
 /// power of two, half to either side.
 pub(super) const WINDOW: IVec3 = IVec3::new(64, 32, 64);
+/// Metres after which the bricks' numbers begin again: the places of the
+/// finest lattice stay whole numbers of 32 bits.
+const AROUND_THE_WORLD: i64 = 1 << 28;
 /// The most bricks a batch bakes, which light each other. Each probe keeps
 /// the records of its rays until its batch is done.
 pub(super) const BAKED_TOGETHER: usize = 64;
@@ -110,6 +113,7 @@ impl Volume {
             request,
             lattice: Lattice {
                 spacing: request.spacing,
+                from: IVec3::ZERO,
             },
             boxed: [IVec3::ZERO; 2],
             window: IVec3::ZERO,
@@ -126,7 +130,8 @@ impl Volume {
         volume
     }
 
-    /// Whether `request` is this volume in another place or of another size:
+    /// Whether `request` is this volume in another place, about another origin
+    /// or of another size:
     /// what its bricks hold is what they would.
     pub fn same_light(&self, request: &IndirectLightDescriptor) -> bool {
         self.request.spacing == request.spacing
@@ -137,13 +142,18 @@ impl Volume {
     /// The box is where `request` says now.
     pub fn place(&mut self, request: IndirectLightDescriptor) {
         self.request = request;
+        self.lattice.from = IVec3::from_array(
+            request
+                .origin
+                .map(|cell| -((cell % AROUND_THE_WORLD) as i32)),
+        );
         let (centre, extent) = (Vec3::from(request.center), Vec3::from(request.extent));
         // The bricks of the probes around every cell the box touches: a floor
         // on its face takes its light from the probes on both sides.
-        let place = |at: Vec3| (at - self.lattice.offset()) / self.lattice.spacing;
-        let first = place(centre - extent).floor();
-        let last = place(centre + extent).ceil();
-        let brick = |place: Vec3| place.as_ivec3().div_euclid(IVec3::splat(super::bake::SIDE));
+        let (first, _) = self.lattice.place(centre - extent);
+        let (last, past) = self.lattice.place(centre + extent);
+        let last = last + IVec3::from(past.cmpgt(Vec3::ZERO));
+        let brick = |place: IVec3| place.div_euclid(IVec3::splat(super::bake::SIDE));
         self.window = self.lattice.brick(centre) - WINDOW / 2;
         let edge = self.window + WINDOW - 1;
         self.boxed = [
@@ -484,6 +494,7 @@ pub(super) mod tests {
             spacing: 2.0,
             bounces: 1,
             ambient: IndirectAmbient::Sky,
+            origin: [0; 3],
         }
     }
 
@@ -579,6 +590,34 @@ pub(super) mod tests {
         // A step within the same bricks bakes nothing.
         volume.place(descriptor([17.0, 2.0, 0.0], [24.0, 4.0, 24.0]));
         assert_eq!(baked(&finish(&mut volume, |_| Vec::new())), 0);
+    }
+
+    #[test]
+    fn a_world_origin_that_moves_leaves_every_brick_where_it_is() {
+        // About the world's middle, and so far out that an f32 has no metres.
+        for origin in [[0, 0, 0], [-150_000_000, 0, 150_000_000]] {
+            let request = IndirectLightDescriptor {
+                origin,
+                ..descriptor([40.0, 2.0, 0.0], [24.0, 4.0, 24.0])
+            };
+            let mut volume = Volume::new(request);
+            finish(&mut volume, |_| Vec::new());
+            let (window, place) = (volume.window, volume.window * super::super::bake::SIDE);
+            let before = volume.lattice.position(place);
+            // By no whole number of bricks.
+            let by = [157, -3, 1001];
+            let moved = IndirectLightDescriptor {
+                origin: std::array::from_fn(|axis| origin[axis] + by[axis]),
+                center: std::array::from_fn(|axis| request.center[axis] - by[axis] as f32),
+                ..request
+            };
+            assert!(volume.same_light(&moved));
+            volume.place(moved);
+            assert!(volume.take_work().is_none(), "nothing to bake");
+            assert_eq!(volume.window, window);
+            let by = Vec3::from(by.map(|cell| cell as f32));
+            assert_eq!(volume.lattice.position(place), before - by);
+        }
     }
 
     #[test]

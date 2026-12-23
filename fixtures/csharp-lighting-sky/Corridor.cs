@@ -39,7 +39,7 @@ internal sealed class Corridor : IDisposable
     // Neighbouring lamps lie far apart in the cycle.
     private const double PhaseStep = .618;
     private static readonly IndirectLightRequest Bounce = new(Origin + new Vector3(Width, Height, Length) / 2,
-        new Vector3(Width, Height, Length) / 2, .5f, 2, IndirectAmbient.Floor);
+        new Vector3(Width, Height, Length) / 2, .5f, 2, IndirectAmbient.Floor, default);
 
     // Where each figure stands, which way it faces and how far through its run it is held.
     private const string FigureClip = "run";

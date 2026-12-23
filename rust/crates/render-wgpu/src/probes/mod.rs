@@ -64,7 +64,7 @@ use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle, Voxel
 
 use crate::animated::SkinnedPose;
 use crate::sky_light::SkySource;
-use crate::tables::{CellLook, CpuGeometry, Look, PartId, Reading, Shape};
+use crate::tables::{CellLook, CpuGeometry, Look, PartId, Reading, Shape, STILL};
 use crate::{Gpu, Renderer};
 use away::Away;
 pub use away::{bake_indirect_light_in, BakeWorker, Baker};
@@ -73,7 +73,7 @@ use cells::Cells;
 use pool::Pool;
 pub(crate) use thumb::{emission_mean, material_mean, MaterialMean, Thumb};
 use trace::{MeshTree, MeshTrees, Placed, Scene, Sky, Solid};
-use volume::{Volume, Work, CAPACITY};
+use volume::{Volume, Work, CAPACITY, WINDOW};
 
 /// Rays per probe: L1 is low-frequency, so few are enough.
 const RAYS: u32 = 64;
@@ -698,9 +698,10 @@ impl ProbeVolume {
         }
     }
 
-    /// The frame uniform's rows: the lattice's start and spacing, and the mode
-    /// (0 off, 1 the ambient light is the sky, 2 a floor; 3 and 4 the same
-    /// with the one-slab encoding); and the window's first brick.
+    /// The frame uniform's rows: the place of the window's first brick in the
+    /// table that says the slots, the spacing, and the mode (0 off, 1 the
+    /// ambient light is the sky, 2 a floor; 3 and 4 the same with the one-slab
+    /// encoding); and where that brick's first probe is.
     pub fn uniform(&self) -> [[f32; 4]; 2] {
         let Some(volume) = &self.volume else {
             return [[0.0; 4]; 2];
@@ -709,10 +710,13 @@ impl ProbeVolume {
             IndirectAmbient::Sky => 1.0,
             IndirectAmbient::Floor => 2.0,
         } + if self.compact { 2.0 } else { 0.0 };
-        let Lattice { spacing } = volume.lattice;
-        let [x, y, z] = volume.window.as_vec3().to_array();
+        let first = volume.window & (WINDOW - 1);
+        let first = (first.z * WINDOW.y + first.y) * WINDOW.x + first.x;
+        let [x, y, z] = (volume.lattice)
+            .position(volume.window * bake::SIDE)
+            .to_array();
         [
-            [volume.lattice.offset(), spacing, mode, 0.0],
+            [first as f32, volume.lattice.spacing, mode, 0.0],
             [x, y, z, 0.0],
         ]
     }
@@ -832,14 +836,29 @@ impl ProbeVolume {
         self.schedule.drifted.map(|last| last + DRIFT_OVER)
     }
 
+    /// The scene is `by` from where it was, with every light in it.
+    pub fn shift(&mut self, by: Vec3) {
+        for row in self.light_rows.values_mut().filter(|row| is_lamp(row)) {
+            for (at, by) in row[4..7].iter_mut().zip(by.to_array()) {
+                *at += by;
+            }
+        }
+    }
+
     /// A light changed and lights the world with `row` now (`None`: not at
     /// all): the bricks within reach of its old and new row rebake, unless it
-    /// only flickers or drifts.
-    pub fn mark_light(&mut self, handle: RenderHandle, row: Option<[f32; LIGHT_ROW]>) -> bool {
+    /// only flickers or drifts, or a lamp moved less than anything counts by.
+    pub fn mark_light(&mut self, handle: RenderHandle, mut row: Option<[f32; LIGHT_ROW]>) -> bool {
         let Some(volume) = self.volume.as_mut() else {
             return false;
         };
         let old = self.light_rows.get(&handle).copied();
+        if let (Some(old), Some(row)) = (&old, &mut row) {
+            let at = |row: &[f32; LIGHT_ROW]| Vec3::from_slice(&row[4..7]);
+            if is_lamp(old) && is_lamp(row) && at(old).abs_diff_eq(at(row), STILL) {
+                row[4..7].copy_from_slice(&old[4..7]);
+            }
+        }
         if old == row {
             return false;
         }

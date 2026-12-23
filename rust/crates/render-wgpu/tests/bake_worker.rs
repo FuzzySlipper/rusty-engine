@@ -111,6 +111,7 @@ fn under_the_lamp() -> Harness {
                 spacing: 2.0,
                 bounces: 1,
                 ambient: IndirectAmbient::Sky,
+                origin: [0; 3],
             }),
         }),
     ]);

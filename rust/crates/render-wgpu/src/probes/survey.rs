@@ -163,7 +163,14 @@ mod tests {
     fn found(sheets: Vec<(Solid, Placed)>, column: [i32; 2]) -> Vec<[i32; 3]> {
         let ground = sheet([-200.0; 2], [200.0; 2], 0.0, false);
         let scene = Scene::new(sheets.into_iter().chain([ground]));
-        let bricks = sheltered(&scene, Lattice { spacing: 2.0 }, column.into());
+        let bricks = sheltered(
+            &scene,
+            Lattice {
+                spacing: 2.0,
+                from: IVec3::ZERO,
+            },
+            column.into(),
+        );
         bricks.iter().map(|brick| brick.to_array()).collect()
     }
 

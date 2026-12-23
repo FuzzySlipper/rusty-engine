@@ -103,6 +103,7 @@ fn volume() -> RenderDiff {
             spacing: 1.0,
             bounces: 1,
             ambient: IndirectAmbient::Sky,
+            origin: [0; 3],
         }),
     })
 }

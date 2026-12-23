@@ -894,6 +894,9 @@ pub enum NativeIndirectAmbient {
 /// probes `spacing` apart (0.5 to 8 m) and `bounces` passes of light (1 to
 /// 4). An extent of zero on every axis turns it off. The bake runs on
 /// worker threads and the volume follows retained changes inside the box.
+/// The box is in the scene's local frame; with `session`, that spatial
+/// session's: the volume then stays where it is in the world, with the light
+/// it has, when the session's world origin moves, with no product call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeIndirectLightRequest {
@@ -902,6 +905,7 @@ pub struct NativeIndirectLightRequest {
     pub spacing: f32,
     pub bounces: u32,
     pub ambient: NativeIndirectAmbient,
+    pub session: NativeOptionalSpatialSession,
 }
 
 /// The sky's light: the background (a sky panorama, two blended, or the

@@ -320,6 +320,7 @@ fn the_light_around_a_character_is_baked_in_the_pose_it_is_drawn_in() {
                     spacing: 0.25,
                     bounces: 1,
                     ambient: IndirectAmbient::Sky,
+                    origin: [0; 3],
                 }),
             }),
         ]);

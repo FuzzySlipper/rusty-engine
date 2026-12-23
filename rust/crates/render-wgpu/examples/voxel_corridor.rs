@@ -255,6 +255,7 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
                     spacing,
                     bounces: 2,
                     ambient: IndirectAmbient::Sky,
+                    origin: [0; 3],
                 }),
             },
         )]);

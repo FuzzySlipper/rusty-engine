@@ -1,8 +1,8 @@
 use super::*;
 
-/// A backdrop link anchored in a spatial session's world stays put when
-/// that session's origin rebases, with no product call; a camera's own
-/// link names its camera.
+/// A backdrop link anchored in a spatial session's world, and the indirect
+/// light that names one, stay put when that session's origin rebases, with no
+/// product call; a camera's own link names its camera.
 #[test]
 fn backdrop_links_follow_their_camera_and_their_sessions_rebase() {
     use crate::operation_diagnostics::{empty_receipt, receipt_codes};
@@ -92,13 +92,48 @@ fn backdrop_links_follow_their_camera_and_their_sessions_rebase() {
             "a session that does not live is refused"
         );
         assert_eq!(receipt_codes(&refusal), ["CSHARP_BACKDROP"]);
+        let volume = |session| NativeIndirectLightRequest {
+            center: NativeVec3 {
+                x: 5000.0,
+                y: 2.0,
+                z: -3000.0,
+            },
+            extent: NativeVec3 {
+                x: 8.0,
+                y: 4.0,
+                z: 8.0,
+            },
+            spacing: 2.0,
+            bounces: 2,
+            ambient: NativeIndirectAmbient::Sky,
+            session: NativeOptionalSpatialSession { session },
+        };
+        assert_eq!(
+            (view.set_indirect_light)(view.context, &volume(session), std::ptr::null_mut()),
+            ABI_OK
+        );
+        let mut refusal = empty_receipt();
+        let gone = volume(NativeSpatialSessionHandle { value: 999 });
+        assert_eq!(
+            (view.set_indirect_light)(view.context, &gone, &mut refusal),
+            0
+        );
+        assert_eq!(receipt_codes(&refusal), ["CSHARP_INDIRECT_LIGHT"]);
     }
+    let lights = std::cell::RefCell::new(Vec::new());
     let backdrops = |call: &mut CsharpEngineCall| -> Vec<(Option<String>, Option<[f64; 3]>)> {
         call.take_output()
             .frames
             .iter()
             .flat_map(|frame| frame.ops.iter())
             .filter_map(|op| match op {
+                render_model::RenderDiff::Environment(
+                    render_model::EnvironmentOp::SetIndirectLight { indirect_light },
+                ) => {
+                    let light = indirect_light.expect("a volume");
+                    lights.borrow_mut().push((light.center, light.origin));
+                    None
+                }
                 render_model::RenderDiff::Environment(
                     render_model::EnvironmentOp::SetBackdrop { camera, backdrop },
                 ) => Some((camera.clone(), backdrop.map(|backdrop| backdrop.anchor))),
@@ -158,6 +193,14 @@ fn backdrop_links_follow_their_camera_and_their_sessions_rebase() {
         backdrops(&mut call),
         [(camera_id.clone(), Some([904.5, 0.0, -1975.75]))],
         "re-anchored in the rebased frame"
+    );
+    assert_eq!(
+        lights.take(),
+        [
+            ([5000.0, 2.0, -3000.0], [0; 3]),
+            ([904.0, 2.0, -1976.0], [4096, 0, -1024]),
+        ],
+        "the volume as asked for, nothing in the quiet call, and once in the rebased frame"
     );
     // Clearing the camera's link removes it.
     services.begin_call(binding());

@@ -350,14 +350,15 @@ const PROBE_SLOTS: i32 = 8;
 const PROBE_LAYERS: i32 = 8;
 const PROBE_WINDOW: vec3<i32> = vec3<i32>(64, 32, 64);
 
-// A brick's slot plus one, less than zero where a brick around it is missing;
-// 0 for a brick without probes.
+// The slot plus one of a brick, counted from the window's first; less than
+// zero where a brick around it is missing, 0 for a brick without probes.
 fn probe_slot(brick: vec3<i32>) -> i32 {
-    let within = brick - vec3<i32>(frame.probe_grid.xyz);
-    if any(within < vec3<i32>(0)) || any(within >= PROBE_WINDOW) {
+    if any(brick < vec3<i32>(0)) || any(brick >= PROBE_WINDOW) {
         return 0;
     }
-    let at = brick & (PROBE_WINDOW - vec3<i32>(1));
+    let first = i32(frame.probes.x);
+    let row = first / PROBE_WINDOW.x;
+    let at = (brick + vec3<i32>(first, row, row / PROBE_WINDOW.y)) & (PROBE_WINDOW - vec3<i32>(1));
     let four = textureLoad(probes, vec3<i32>((at.x >> 2u) | ((at.y & 3) << 4u), at.z, at.y >> 2u), 0);
     return i32(four[at.x & 3]);
 }
@@ -419,7 +420,7 @@ fn probe_light(position: vec3<f32>, normal: vec3<f32>, reflected: vec3<f32>, wan
     if mode < 0.5 {
         return result;
     }
-    let place = (position - frame.probes.x) / frame.probes.y + normal * PROBE_NORMAL_OFFSET;
+    let place = (position - frame.probe_grid.xyz) / frame.probes.y + normal * PROBE_NORMAL_OFFSET;
     let brick = vec3<i32>(floor(place / f32(PROBE_SIDE)));
     let slot = probe_slot(brick);
     if slot == 0 {

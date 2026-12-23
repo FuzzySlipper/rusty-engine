@@ -235,6 +235,7 @@ fn ground_before(glb: Vec<u8>) -> Vec<u8> {
                 spacing: 2.0,
                 bounces: 1,
                 ambient: IndirectAmbient::Sky,
+                origin: [0; 3],
             }),
         }),
     ]);

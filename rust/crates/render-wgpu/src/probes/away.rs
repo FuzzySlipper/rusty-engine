@@ -112,6 +112,7 @@ impl Away {
         let mut words = Words::default();
         words.u32s(&[BATCH, self.number, batch.volume]);
         words.floats(&[batch.lattice.spacing]);
+        words.u32s(&batch.lattice.from.to_array().map(|part| part as u32));
         words.0.push(batch.bounces);
         words.flags(&[batch.compact]);
         words.work(&batch.work);
@@ -313,6 +314,7 @@ impl Baker {
         let volume = read.u32();
         let lattice = Lattice {
             spacing: read.f32(),
+            from: IVec3::from_array([(); 3].map(|()| read.u32() as i32)),
         };
         let (bounces, compact, work) = (read.u32(), read.flag(), read.work());
         let rows = read.u32() as usize;
@@ -747,6 +749,7 @@ mod tests {
             extent: [10.0, 4.0, 10.0],
             spacing: 2.0,
             ambient: IndirectAmbient::Sky,
+            origin: [0; 3],
         });
         let work = loop {
             let work = volume.take_work().expect("a new volume");

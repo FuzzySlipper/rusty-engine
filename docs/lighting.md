@@ -252,7 +252,7 @@ blends it by the sample's normal.
 An ambient light's sky ([above](#dark-caves-an-ambient-lights-sky)) darkens
 a cave under one light; the probe volume lights an interior from what is
 actually there. `CameraView.SetIndirectLight(new IndirectLightRequest(center,
-extent, spacing, bounces, ambient))` asks for one volume over the box
+extent, spacing, bounces, ambient, session))` asks for one volume over the box
 `center ± extent`, and around it over every sheltered place, so a hall across
 the valley is as dark as from its door. The Engine places probes `spacing`
 apart (0.5 to 8 m, at most 262,144 in the box) on a world lattice, traces 64 rays from each through
@@ -292,6 +292,14 @@ draws exactly as before.
   beside it for the bake, at most 48 and 56 MB); farther ones draw as open ground, counted as
   `bricksRefused`. A brick stays while its place is sheltered and in reach,
   and bakes again only when something in reach of it changes.
+- A world that moves its [origin](csharp-helpers.md) names its spatial
+  `session` in the request. When that session's origin moves, by any whole
+  metres, the volume stays where it is in the world and keeps its light in the
+  next frame, with nothing to bake and no product call; what the product
+  publishes itself has to move in the same update. With `default` for the
+  session the lattice counts from the local origin, and a move of everything
+  is a change of everything: the volume bakes anew, and until it has, what is
+  sheltered is lit as open ground.
 - The bake runs on a worker thread, never
   the render thread, which only names the parts there are, those that changed
   since the last bake anew: the worker poses the skinned meshes, builds a tree

@@ -218,6 +218,9 @@ pub(crate) struct RuntimeCameraViewBridge {
     /// renderer descriptors last emitted for them.
     backdrop_links: BTreeMap<u64, BackdropLink>,
     backdrop_emitted: BTreeMap<u64, render_model::BackdropDescriptor>,
+    /// The indirect light volume as last emitted, with the session whose
+    /// world origin it follows (0: none).
+    indirect_light: Option<(u64, IndirectLightDescriptor)>,
     /// The spatial sessions' world origins, which world anchors resolve in.
     spatial: Option<crate::spatial::SpatialCollisionSource>,
     surface: NativeCameraSurfaceReadout,
@@ -254,6 +257,7 @@ impl RuntimeCameraViewBridge {
             warnings: Default::default(),
             backdrop_links: BTreeMap::new(),
             backdrop_emitted: BTreeMap::new(),
+            indirect_light: None,
             spatial: None,
         }
     }
@@ -391,6 +395,24 @@ impl RuntimeCameraViewBridge {
         }
         self.backdrop_emitted = desired;
         operations
+    }
+
+    /// The indirect light volume again if its session's origin moved: the
+    /// same box of the world, seen from the new origin.
+    fn indirect_light_operation(&mut self) -> Option<RenderDiff> {
+        let (session, light) = self.indirect_light.as_mut()?;
+        let session = NativeSpatialSessionHandle { value: *session };
+        let origin = self.spatial.as_ref()?.world_origin(session)?.cell();
+        if light.origin == origin {
+            return None;
+        }
+        for axis in 0..3 {
+            light.center[axis] -= (origin[axis] - light.origin[axis]) as f32;
+        }
+        light.origin = origin;
+        Some(RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
+            indirect_light: Some(*light),
+        }))
     }
 
     /// Where a camera at world `position` stands in the backdrop under
@@ -1671,6 +1693,20 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeIndirectLightRequest,
     ) -> Result<(), CsharpEngineServicesError> {
+        let session = request.session.session;
+        let origin = if session.value == 0 {
+            [0; 3]
+        } else {
+            (self.spatial.as_ref())
+                .and_then(|spatial| spatial.world_origin(session))
+                .ok_or_else(|| {
+                    CsharpEngineServicesError::new(
+                        "CSHARP_INDIRECT_LIGHT",
+                        "the indirect light names a spatial session that does not live",
+                    )
+                })?
+                .cell()
+        };
         let descriptor = IndirectLightDescriptor {
             center: [request.center.x, request.center.y, request.center.z],
             extent: [request.extent.x, request.extent.y, request.extent.z],
@@ -1680,6 +1716,7 @@ impl RuntimeCameraViewBridge {
                 NativeIndirectAmbient::Sky => IndirectAmbient::Sky,
                 NativeIndirectAmbient::Floor => IndirectAmbient::Floor,
             },
+            origin,
         };
         let off = descriptor.extent.iter().all(|value| *value == 0.0);
         let perceived = if off {
@@ -1687,9 +1724,9 @@ impl RuntimeCameraViewBridge {
         } else {
             environment_checked("CSHARP_INDIRECT_LIGHT", descriptor.check())?
         };
-        self.change(EnvironmentOp::SetIndirectLight {
-            indirect_light: (!off).then_some(descriptor),
-        });
+        let indirect_light = (!off).then_some(descriptor);
+        self.indirect_light = indirect_light.map(|light| (session.value, light));
+        self.change(EnvironmentOp::SetIndirectLight { indirect_light });
         self.warn_drawn("CSHARP_INDIRECT_LIGHT", perceived);
         Ok(())
     }
@@ -2206,6 +2243,7 @@ impl RuntimeCameraViewBridge {
         // Backdrop links resolve into their sessions' current frames every
         // call, so a world-origin rebase re-anchors them with no product call.
         operations.extend(self.backdrop_operations());
+        operations.extend(self.indirect_light_operation());
         // Decals whose fade has ended go.
         self.state.textured.retain(|textured, setting| {
             let gone = matches!(setting, TexturedSetting::Decal(placed)
@@ -4247,6 +4285,7 @@ mod viewmodel_field_of_view {
             spacing: 1.0,
             bounces: 2,
             ambient: NativeIndirectAmbient::Floor,
+            session: Default::default(),
         };
         bridge.begin_call();
         bridge
@@ -4260,6 +4299,7 @@ mod viewmodel_field_of_view {
                 spacing: 1.0,
                 bounces: 2,
                 ambient: IndirectAmbient::Floor,
+                origin: [0; 3],
             })
         );
 

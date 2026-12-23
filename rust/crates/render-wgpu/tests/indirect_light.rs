@@ -94,6 +94,7 @@ fn volume(ambient: IndirectAmbient, bounces: u32) -> RenderDiff {
             spacing: 1.0,
             bounces,
             ambient,
+            origin: [0; 3],
         }),
     })
 }
@@ -566,6 +567,7 @@ fn hall(harness: &mut Harness, x: f32, center: [f32; 3], extent: [f32; 3]) {
                 spacing: 2.0,
                 bounces: 1,
                 ambient: IndirectAmbient::Sky,
+                origin: [0; 3],
             }),
         }),
     ];
@@ -712,6 +714,7 @@ fn a_hall_far_from_the_box_is_dark_and_brightens_when_its_roof_opens() {
                     spacing: 2.0,
                     bounces: 1,
                     ambient: IndirectAmbient::Sky,
+                    origin: [0; 3],
                 }),
             },
         )]);
@@ -759,6 +762,7 @@ fn a_wall_thinner_than_the_spacing_keeps_the_sky_beyond_it_out_of_a_closed_room(
                 spacing: 2.0,
                 bounces: 1,
                 ambient: IndirectAmbient::Sky,
+                origin: [0; 3],
             }),
         }),
     ]);
@@ -803,6 +807,78 @@ fn a_torch_bounces_off_the_room_onto_a_face_it_cannot_reach() {
     );
 }
 
+/// The world's origin moves by no whole number of bricks, and the room, its
+/// torch, the volume and the camera with it: the light is where it was in the
+/// next frame, nothing bakes, and what changes later still does.
+#[test]
+fn a_world_origin_that_moves_leaves_the_light_as_it_was() {
+    const BY: f32 = 157.0;
+    let mut harness = own_lights();
+    room(&mut harness, true);
+    let RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
+        indirect_light: Some(light),
+    }) = volume(IndirectAmbient::Sky, 2)
+    else {
+        unreachable!()
+    };
+    let volume = |light| {
+        RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
+            indirect_light: Some(light),
+        })
+    };
+    let torch = |x: f32, share: f32| RenderDiff::UpdateLight {
+        handle: RenderHandle::new(2),
+        light: LightDescriptor::Point {
+            color: [1.0, 0.8, 0.6],
+            intensity: 30.0 * share,
+            enabled: true,
+            position: [x + 0.3, 3.0, 2.5],
+            range: Some(12.0),
+            decay: 2.0,
+            shadow_intent: LightShadowIntent::Disabled,
+            shadow: Default::default(),
+        },
+    };
+    harness.apply(vec![self::torch(), torch(0.0, 1.0), volume(light)]);
+    let baked = bake(&mut harness);
+    let (_, before) = harness.render(&at_the_divider());
+
+    let mut moved: Vec<RenderDiff> = (10..17)
+        .map(|handle| RenderDiff::Update {
+            handle: RenderHandle::new(handle),
+            transform: Some(transform([-BY, 0.0, 0.0], 0.0, [1.0; 3])),
+            material: None,
+            visible: None,
+            metadata: None,
+        })
+        .collect();
+    moved.push(torch(-BY, 1.0));
+    moved.push(volume(IndirectLightDescriptor {
+        center: [light.center[0] - BY, light.center[1], light.center[2]],
+        origin: [157, 0, 0],
+        ..light
+    }));
+    harness.apply(moved);
+    let there = camera([f64::from(-BY), 1.0, -2.5], 180.0, 0.0);
+    let (_, after) = harness.render(&there);
+    let apart = before.iter().zip(&after).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(apart <= Some(1), "{apart:?} levels apart");
+    let readout = harness.renderer.indirect_light_readout();
+    assert_eq!((readout.bakes, readout.pending), (baked.bakes, false));
+
+    // A flicker is one still, and the torch gone is a change.
+    harness.apply(vec![torch(-BY, 0.95)]);
+    harness.render(&there);
+    assert!(!harness.renderer.indirect_light_readout().pending);
+    harness.apply(vec![RenderDiff::Destroy {
+        handle: RenderHandle::new(2),
+    }]);
+    harness.render(&there);
+    assert_eq!(bake(&mut harness).bakes, baked.bakes + 1);
+    let dark = rgb(&harness.render(&there).1, DIVIDER);
+    assert!(dark.iter().all(|c| *c <= 4), "a closed room: {dark:?}");
+}
+
 #[test]
 fn an_open_roof_lets_the_ambient_sky_into_the_room() {
     let mut harness = own_lights();
@@ -839,6 +915,7 @@ fn ground_with_bricks(harness: &mut Harness) -> IndirectLightDescriptor {
         spacing: 2.0,
         bounces: 1,
         ambient: IndirectAmbient::Sky,
+        origin: [0; 3],
     };
     harness.apply(vec![RenderDiff::Environment(
         EnvironmentOp::SetIndirectLight {

@@ -1164,6 +1164,10 @@ pub struct IndirectLightDescriptor {
     pub bounces: u32,
     #[serde(default)]
     pub ambient: IndirectAmbient,
+    /// The world cell at the scene's origin, in whole metres. When it moves
+    /// and the scene with it, the volume keeps the light it has.
+    #[serde(default)]
+    pub origin: [i64; 3],
 }
 
 impl IndirectLightDescriptor {
@@ -1912,6 +1916,7 @@ mod tests {
             spacing: 1e-19,
             bounces: 1,
             ambient: IndirectAmbient::Sky,
+            origin: [0; 3],
         };
         assert_eq!(volume.dims(), [u64::MAX; 3]);
         assert!(volume.check().is_err());

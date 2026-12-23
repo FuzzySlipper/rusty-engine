@@ -996,8 +996,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         engine.CameraView.SetIndirectLight(mode switch
         {
-            "sky" => new(IndirectCenter,IndirectExtent,IndirectSpacing,IndirectBounces,IndirectAmbient.Sky),
-            "floor" => new(IndirectCenter,IndirectExtent,IndirectSpacing,IndirectBounces,IndirectAmbient.Floor),
+            "sky" => new(IndirectCenter,IndirectExtent,IndirectSpacing,IndirectBounces,IndirectAmbient.Sky,default),
+            "floor" => new(IndirectCenter,IndirectExtent,IndirectSpacing,IndirectBounces,IndirectAmbient.Floor,default),
             _ => default,
         });
         return Inspect();
@@ -1016,7 +1016,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("lighting.follow")]
     public string Follow(float x,float y,float z)
     {
-        engine.CameraView.SetIndirectLight(new(new Vector3(x,y,z),IndirectExtent,IndirectSpacing,IndirectBounces,IndirectAmbient.Sky));
+        engine.CameraView.SetIndirectLight(new(new Vector3(x,y,z),IndirectExtent,IndirectSpacing,IndirectBounces,IndirectAmbient.Sky,default));
         return Inspect();
     }
     [DebugCommand("lighting.cave")]

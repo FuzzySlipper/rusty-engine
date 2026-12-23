@@ -1812,8 +1812,16 @@ impl Renderer {
     /// `None` drop it, as `EnvironmentOp::SetIndirectLight` does. A new one
     /// bakes after the scene has been still for `probes::DEBOUNCE`.
     pub fn set_indirect_light(&mut self, indirect_light: Option<IndirectLightDescriptor>) {
-        self.tables.environment.indirect_light = indirect_light;
+        let before = std::mem::replace(&mut self.tables.environment.indirect_light, indirect_light);
         self.tables.parts.light(indirect_light.is_some());
+        if let (Some(before), Some(now)) = (before, indirect_light) {
+            if before.origin != now.origin {
+                let by =
+                    std::array::from_fn(|axis| (before.origin[axis] - now.origin[axis]) as f32);
+                self.tables.parts.shift_read(by.into());
+                self.probes.shift(by.into());
+            }
+        }
         if self.probes.request(&self.gpu, indirect_light) {
             self.rebind_frame();
         }

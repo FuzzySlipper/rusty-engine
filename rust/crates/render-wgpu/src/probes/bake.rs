@@ -24,21 +24,33 @@ pub(super) const PROBES: usize = (SIDE * SIDE * SIDE) as usize;
 
 /// Where probes are: on the world lattice `offset + k × spacing`, `SIDE` of
 /// them along each axis of a brick, whose number is the same wherever the
-/// volume stands.
+/// volume and the scene's origin stand.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Lattice {
     pub spacing: f32,
+    /// Where the world's origin is in the scene, which the lattice counts from.
+    pub from: IVec3,
 }
 
 impl Lattice {
     /// The lattice's offset from the world origin: half a spacing up to half
     /// a metre, so probes of common spacings sit clear of 1 m voxel faces.
-    pub fn offset(&self) -> f32 {
+    fn offset(&self) -> f32 {
         0.5 * self.spacing.min(1.0)
     }
 
     pub fn position(&self, place: IVec3) -> Vec3 {
-        place.as_vec3() * self.spacing + self.offset()
+        let at = place.as_dvec3() * f64::from(self.spacing) + f64::from(self.offset());
+        (at + self.from.as_dvec3()).as_vec3()
+    }
+
+    /// The place at or before `position` on each axis, and how far past it
+    /// that is, in spacings.
+    pub fn place(&self, position: Vec3) -> (IVec3, Vec3) {
+        let at = position.as_dvec3() - self.from.as_dvec3() - f64::from(self.offset());
+        let at = at / f64::from(self.spacing);
+        let place = at.floor();
+        (place.as_ivec3(), (at - place).as_vec3())
     }
 
     /// A brick's side in metres. Its probes lie within the world's cell of
@@ -49,7 +61,8 @@ impl Lattice {
 
     /// The brick whose cell holds `position`.
     pub fn brick(&self, position: Vec3) -> IVec3 {
-        (position / self.side()).floor().as_ivec3()
+        let at = position.as_dvec3() - self.from.as_dvec3();
+        (at / f64::from(self.side())).floor().as_ivec3()
     }
 }
 
@@ -358,10 +371,7 @@ fn irradiance_with(
     mut lookup: impl FnMut(IVec3) -> Option<Sh>,
 ) -> Option<Vec3> {
     let sample = position + normal * (lattice.spacing * NORMAL_OFFSET);
-    let cell = (sample - lattice.offset()) / lattice.spacing;
-    let base = cell.floor();
-    let t = cell - base;
-    let base = base.as_ivec3();
+    let (base, t) = lattice.place(sample);
     let mut sum = [Vec3::ZERO; 4];
     let mut total = 0.0;
     for corner in cells([IVec3::ZERO, IVec3::ONE]) {
@@ -870,7 +880,10 @@ pub(super) mod tests {
     fn probes_sit_on_a_world_lattice_within_the_cells_of_their_bricks() {
         // A spacing of 2 m puts probes at 0.5 + 2k, clear of 1 m voxel faces.
         for (spacing, first) in [(2.0, 0.5), (0.5, 0.25), (4.0, 0.5)] {
-            let lattice = Lattice { spacing };
+            let lattice = Lattice {
+                spacing,
+                from: IVec3::ZERO,
+            };
             assert_eq!(lattice.position(ORIGIN), Vec3::splat(first));
             for brick in [ORIGIN, IVec3::new(-3, 1, -1)] {
                 let corner = brick.as_vec3() * lattice.side();

@@ -580,6 +580,7 @@ impl Lighting {
                 bounces: self.probe_bounces,
                 // The ambient light is the deliberate fill and stays.
                 ambient: IndirectAmbient::Floor,
+                origin: [0; 3],
             }),
         })
     }
