@@ -883,47 +883,7 @@ impl RuntimeVoxelScenePresentationBridge {
         let face_bindings = unsafe {
             borrowed_slice(face_pointer, face_len, "voxel scene face material bindings")?
         };
-        let slots = bindings
-            .iter()
-            .map(|binding| {
-                u16::try_from(binding.material_slot)
-                    .map(|slot| (slot, binding.material))
-                    .map_err(|_| CsharpEngineServicesError::new(
-                        "CSHARP_VOXEL_SCENE_PRESENTATION_MATERIALS",
-                        format!("material binding source slot {} (material {}) exceeds source slot limit {}; capacity is {} slots", binding.material_slot, binding.material.value, u16::MAX, usize::from(u16::MAX) + 1),
-                    ))
-            })
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
-        // Reconstructed groups carry the face of their box projection, so
-        // face overrides select materials on smooth surfaces as on cubes.
-        let mut overrides = BTreeMap::new();
-        for binding in face_bindings {
-            let slot = u16::try_from(binding.material_slot).map_err(|_| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_VOXEL_SCENE_PRESENTATION_MATERIALS",
-                    format!("face material binding source slot {} (material {}) exceeds source slot limit {}", binding.material_slot, binding.material.value, u16::MAX),
-                )
-            })?;
-            let direction = native_direction(binding.face)?;
-            // The slot's other faces and its reconstructed surfaces draw
-            // with the base binding.
-            if !slots.contains_key(&slot) {
-                return Err(CsharpEngineServicesError::new(
-                    "CSHARP_VOXEL_SCENE_PRESENTATION_DIRECTIONAL",
-                    "face material override requires a base binding for its source slot",
-                ));
-            }
-            let variant = u16::try_from(binding.variant)
-                .ok()
-                .filter(|v| *v <= 8191)
-                .ok_or_else(|| {
-                    CsharpEngineServicesError::new(
-                        "CSHARP_VOXEL_STATE",
-                        "variant must fit thirteen bits",
-                    )
-                })?;
-            overrides.insert((slot, variant, direction), binding.material);
-        }
+        let (slots, overrides) = material_bindings(bindings, face_bindings)?;
         let appearance = self.appearance_mut()?;
         let mut resolved_by_handle = BTreeMap::new();
         for material in slots.values().copied().chain(overrides.values().copied()) {
@@ -978,6 +938,62 @@ impl RuntimeVoxelScenePresentationBridge {
             base_material_count,
         })
     }
+}
+
+/// A product's material bindings, by slot, and by slot, variant and face.
+#[allow(clippy::type_complexity)]
+pub(crate) fn material_bindings(
+    bindings: &[NativeVoxelSceneMaterialBinding],
+    face_bindings: &[NativeVoxelSceneFaceMaterialBinding],
+) -> Result<
+    (
+        BTreeMap<u16, NativeMaterialHandle>,
+        BTreeMap<(u16, u16, Direction6), NativeMaterialHandle>,
+    ),
+    CsharpEngineServicesError,
+> {
+    let slots = bindings
+        .iter()
+        .map(|binding| {
+            u16::try_from(binding.material_slot)
+                .map(|slot| (slot, binding.material))
+                .map_err(|_| CsharpEngineServicesError::new(
+                    "CSHARP_VOXEL_SCENE_PRESENTATION_MATERIALS",
+                    format!("material binding source slot {} (material {}) exceeds source slot limit {}; capacity is {} slots", binding.material_slot, binding.material.value, u16::MAX, usize::from(u16::MAX) + 1),
+                ))
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    // Reconstructed groups carry the face of their box projection, so
+    // face overrides select materials on smooth surfaces as on cubes.
+    let mut overrides = BTreeMap::new();
+    for binding in face_bindings {
+        let slot = u16::try_from(binding.material_slot).map_err(|_| {
+            CsharpEngineServicesError::new(
+                "CSHARP_VOXEL_SCENE_PRESENTATION_MATERIALS",
+                format!("face material binding source slot {} (material {}) exceeds source slot limit {}", binding.material_slot, binding.material.value, u16::MAX),
+            )
+        })?;
+        let direction = native_direction(binding.face)?;
+        // The slot's other faces and its reconstructed surfaces draw
+        // with the base binding.
+        if !slots.contains_key(&slot) {
+            return Err(CsharpEngineServicesError::new(
+                "CSHARP_VOXEL_SCENE_PRESENTATION_DIRECTIONAL",
+                "face material override requires a base binding for its source slot",
+            ));
+        }
+        let variant = u16::try_from(binding.variant)
+            .ok()
+            .filter(|v| *v <= 8191)
+            .ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_VOXEL_STATE",
+                    "variant must fit thirteen bits",
+                )
+            })?;
+        overrides.insert((slot, variant, direction), binding.material);
+    }
+    Ok((slots, overrides))
 }
 
 struct ResolvedSceneMaterials {

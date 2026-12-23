@@ -257,6 +257,7 @@ pub(crate) fn draws_anew(op: &RenderDiff) -> bool {
             | RenderDiff::CreateStaticMeshInstance { .. }
             | RenderDiff::CreateAnimatedMeshInstance { .. }
             | RenderDiff::CreateScatterPatch { .. }
+            | RenderDiff::CreateVoxelVolumeInstance { .. }
             | RenderDiff::ReplaceMeshPayload { .. }
             | RenderDiff::DefineStaticMesh { .. }
     )

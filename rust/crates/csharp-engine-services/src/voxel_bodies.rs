@@ -11,6 +11,7 @@
 //! A body the product bound to a Dynamics world has its place from the solver.
 //! It is read here when something asks for it, and an edit starts from it.
 
+mod presentation;
 mod scene;
 
 use std::{collections::BTreeMap, ffi::c_void, time::Instant};
@@ -56,6 +57,7 @@ pub(crate) struct RuntimeVoxelBodiesBridge {
     dynamics: Option<*mut RuntimeDynamicsBridge>,
     /// The sibling Spatial bridge (`bind_spatial`).
     spatial: Option<*mut RuntimeSpatialBridge>,
+    presentations: presentation::Presentations,
     result: BorrowedResult,
 }
 
@@ -399,8 +401,7 @@ impl RuntimeVoxelBodiesBridge {
             }
         }
         let physics = edited.elapsed();
-        let receipt = self.receipt(rows);
-        Ok(NativeVoxelBodyEditResult {
+        let result = NativeVoxelBodyEditResult {
             body: request.body,
             changed: edit.is_some(),
             before,
@@ -408,11 +409,15 @@ impl RuntimeVoxelBodiesBridge {
                 edit.after
                     .map_or_else(NativeVoxelBodyState::default, native_state)
             }),
-            scorched_count: edit.map_or(0, |edit| edit.repainted.len() as u32),
+            scorched_count: edit.as_ref().map_or(0, |edit| edit.repainted.len() as u32),
             edit_microseconds: (edited - started).as_secs_f32() * 1e6,
             physics_microseconds: physics.as_secs_f32() * 1e6,
-            ..receipt
-        })
+            ..self.receipt(rows)
+        };
+        if let Some(edit) = edit {
+            self.presentations.edited(edit);
+        }
+        Ok(result)
     }
 
     /// Which of the bodies an edit left takes an impulse: the one with a cell
@@ -712,6 +717,11 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelBodiesBridge) -> NativeVoxelBodiesApi
         edit,
         read,
         read_cells,
+        create_presentation: presentation::create_presentation,
+        destroy_presentation: presentation::destroy_presentation,
+        update_presentation: presentation::update_presentation,
+        show: presentation::show,
+        read_presentation: presentation::read_presentation,
     }
 }
 

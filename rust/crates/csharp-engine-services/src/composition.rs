@@ -185,6 +185,8 @@ impl EngineServiceSet {
         vegetation.bind_diagnostics_sink(diagnostics_sink.clone());
         let water_field =
             crate::water_field::RuntimeWaterFieldBridge::new(spatial.collision_source());
+        let mut voxel_bodies = crate::voxel_bodies::RuntimeVoxelBodiesBridge::default();
+        voxel_bodies.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut camera_view = Box::new(RuntimeCameraViewBridge::new());
         camera_view.bind_spatial(spatial.collision_source());
         camera_view.bind_diagnostics_sink(diagnostics_sink.clone());
@@ -231,7 +233,7 @@ impl EngineServiceSet {
             heightfield,
             vegetation,
             water_field,
-            voxel_bodies: Default::default(),
+            voxel_bodies,
             implicit: crate::implicit_surfaces::RuntimeImplicitBridge::new(),
             rng: crate::rng::RuntimeRngBridge::new(),
             session: crate::session::RuntimeSessionBridge::new(persistence_root.clone()),

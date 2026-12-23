@@ -1,0 +1,459 @@
+//! How the product shows its voxel bodies: a presentation holds materials and a
+//! way of drawing, and any number of bodies are shown in it, their pieces after
+//! them.
+//!
+//! The product's calls only change what is wanted. What the renderer has is
+//! brought to that once, as the call settles, from the bodies as they then are.
+//! So any number of edits and moves in one call are one change to the drawing,
+//! and a body that came and went within it was never drawn.
+
+use engine_spatial::VoxelBodyEdit;
+use render_model::{RenderDiff, RenderFrameDiff, RenderLayer, ShadowCasting};
+use render_projection::{VoxelBodyLook, VoxelVolumeProjector};
+
+use super::*;
+use crate::{
+    appearance::RuntimeAppearanceBridge, diagnostics::RequestWarnings,
+    voxel_scene_presentation::material_bindings,
+};
+
+struct Presentation {
+    look: VoxelBodyLook,
+    drawing: NativeVoxelBodyDrawing,
+    /// The materials it holds, once for each time it names one.
+    held: Vec<u64>,
+    /// Which look it has, of all that any presentation had.
+    revision: u64,
+}
+
+/// Where the product wants a body shown.
+#[derive(Clone, Copy)]
+struct Wanted {
+    presentation: u64,
+    visible: bool,
+}
+
+/// A body as the renderer has it.
+#[derive(Clone, Copy)]
+struct Drawn {
+    presentation: u64,
+    revision: u64,
+    pose: VoxelBodyPose,
+    visible: bool,
+}
+
+pub(super) struct Presentations {
+    presentations: BTreeMap<u64, Presentation>,
+    /// The last handle and revision given.
+    last: u64,
+    wanted: BTreeMap<VoxelBodyId, Wanted>,
+    drawn: BTreeMap<VoxelBodyId, Drawn>,
+    /// The call's edits of drawn bodies, in order.
+    edits: Vec<VoxelBodyEdit>,
+    volumes: VoxelVolumeProjector,
+    /// Removals ahead of the call's Graphics work, which may release a material
+    /// they drew with.
+    early: Vec<RenderDiff>,
+    frames: Vec<RenderFrameDiff>,
+    microseconds: f32,
+    appearance: Option<*mut RuntimeAppearanceBridge>,
+    warnings: RequestWarnings,
+}
+
+impl Default for Presentations {
+    fn default() -> Self {
+        Self {
+            presentations: BTreeMap::new(),
+            last: 0,
+            wanted: BTreeMap::new(),
+            drawn: BTreeMap::new(),
+            edits: Vec::new(),
+            volumes: VoxelVolumeProjector::new("voxel-body"),
+            early: Vec::new(),
+            frames: Vec::new(),
+            microseconds: 0.0,
+            appearance: None,
+            warnings: RequestWarnings::default(),
+        }
+    }
+}
+
+impl Presentations {
+    fn appearance<'a>(&self) -> Result<&'a mut RuntimeAppearanceBridge, CsharpEngineServicesError> {
+        sibling(self.appearance).ok_or_else(|| refused("the host has no Graphics"))
+    }
+
+    fn get(
+        &self,
+        handle: NativeVoxelBodyPresentationHandle,
+    ) -> Result<&Presentation, CsharpEngineServicesError> {
+        self.presentations.get(&handle.value).ok_or_else(|| {
+            refused(format!(
+                "voxel body presentation {} is not live",
+                handle.value
+            ))
+        })
+    }
+
+    /// The presentation a request describes, its materials held.
+    fn resolve(
+        &mut self,
+        look: &NativeVoxelBodyPresentationCreateRequest,
+    ) -> Result<Presentation, CsharpEngineServicesError> {
+        // SAFETY: the generated caller keeps the request's arrays for the call.
+        let (materials, faces) = unsafe {
+            (
+                borrowed_slice(look.materials, look.materials_len, "voxel body materials")?,
+                borrowed_slice(
+                    look.face_materials,
+                    look.face_materials_len,
+                    "voxel body face materials",
+                )?,
+            )
+        };
+        let layer = match look.layer {
+            NativeRenderLayer::Scene => RenderLayer::Scene,
+            NativeRenderLayer::Backdrop => RenderLayer::Backdrop,
+            _ => {
+                return Err(refused(
+                    "voxel bodies draw in the Scene or the Backdrop layer",
+                ))
+            }
+        };
+        let (materials, faces) = material_bindings(materials, faces)?;
+        let appearance = self.appearance()?;
+        let mut held = Vec::new();
+        let mut hold = |material: NativeMaterialHandle| {
+            let id = appearance.hold_for_engine_surface(material.value)?;
+            held.push(material.value);
+            Ok(id)
+        };
+        let ids = (|| {
+            let materials = materials
+                .into_iter()
+                .map(|(slot, material)| Ok((slot, hold(material)?)))
+                .collect::<Result<_, CsharpEngineServicesError>>()?;
+            let faces = faces
+                .into_iter()
+                .map(|(face, material)| Ok((face, hold(material)?)))
+                .collect::<Result<_, CsharpEngineServicesError>>()?;
+            Ok((materials, faces))
+        })();
+        let (materials, face_materials) = match ids {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.let_go(&held)?;
+                return Err(error);
+            }
+        };
+        self.last += 1;
+        Ok(Presentation {
+            look: VoxelBodyLook {
+                materials,
+                face_materials,
+                layer,
+                shadow_casting: match look.shadow_casting {
+                    NativeShadowCasting::Cast => ShadowCasting::Cast,
+                    NativeShadowCasting::None => ShadowCasting::None,
+                },
+                ..VoxelBodyLook::default()
+            },
+            drawing: look.drawing,
+            held,
+            revision: self.last,
+        })
+    }
+
+    fn let_go(&self, held: &[u64]) -> Result<(), CsharpEngineServicesError> {
+        let appearance = self.appearance()?;
+        held.iter()
+            .try_for_each(|&material| appearance.release_for_engine_surface(material))
+    }
+
+    /// A body was cut: its pieces are shown as it is.
+    pub(super) fn edited(&mut self, edit: VoxelBodyEdit) {
+        if let Some(&wanted) = self.wanted.get(&edit.body) {
+            let children = edit.children.iter();
+            self.wanted.extend(children.map(|child| (child.id, wanted)));
+        }
+        // One this call cut off a drawn body is drawn once that edit is.
+        if !self.drawn.is_empty() {
+            self.edits.push(edit);
+        }
+    }
+
+    /// Bring the renderer from what it has to what the product wants.
+    fn settle(&mut self, bodies: &VoxelBodies) {
+        let started = Instant::now();
+        let mut late = Vec::new();
+        // What a presentation drew goes with it, or with the look it had.
+        let (looks, early) = (&self.presentations, &mut self.early);
+        let volumes = &mut self.volumes;
+        self.drawn.retain(|&id, drawn| {
+            let look = looks.get(&drawn.presentation);
+            let stays = look.is_some_and(|look| look.revision == drawn.revision);
+            if !stays {
+                early.extend(volumes.release(id));
+            }
+            stays
+        });
+        for edit in std::mem::take(&mut self.edits) {
+            // One that is not drawn yet is shown below as the edits left it.
+            let Some(&parent) = self.drawn.get(&edit.body) else {
+                continue;
+            };
+            late.extend(volumes.edit(&edit, bodies));
+            for child in &edit.children {
+                if let Some(body) = bodies.get(child.id) {
+                    let pose = body.pose();
+                    self.drawn.insert(child.id, Drawn { pose, ..parent });
+                }
+            }
+            if bodies.get(edit.body).is_none() {
+                self.drawn.remove(&edit.body);
+            }
+        }
+        self.wanted.retain(|&id, _| bodies.get(id).is_some());
+        let wanted = &self.wanted;
+        self.drawn.retain(|id, drawn| {
+            let wanted = wanted.get(id);
+            let stays = wanted.is_some_and(|wanted| wanted.presentation == drawn.presentation);
+            if !stays {
+                late.extend(volumes.release(*id));
+            }
+            stays
+        });
+        for (&id, wanted) in wanted {
+            let (Some(body), Some(presentation)) =
+                (bodies.get(id), looks.get(&wanted.presentation))
+            else {
+                continue;
+            };
+            let drawn = self.drawn.entry(id).or_insert_with(|| {
+                late.extend(volumes.show(id, body, presentation.look.clone(), None));
+                Drawn {
+                    presentation: wanted.presentation,
+                    revision: presentation.revision,
+                    pose: body.pose(),
+                    visible: true,
+                }
+            });
+            if drawn.pose != body.pose() {
+                drawn.pose = body.pose();
+                late.extend(volumes.place(id, body.pose()));
+            }
+            if drawn.visible != wanted.visible {
+                drawn.visible = wanted.visible;
+                late.extend(volumes.set_visible(id, wanted.visible));
+            }
+            for value in body.palette().values() {
+                let Some(slot) = value.material().map(VoxelMaterialId::raw) else {
+                    continue;
+                };
+                if !presentation.look.materials.contains_key(&slot) {
+                    self.warnings.warn_for_part(
+                        "CSHARP_VOXEL_BODY_UNBOUND_SLOT",
+                        wanted.presentation,
+                        u32::from(slot),
+                        || {
+                            format!(
+                                "voxel body presentation {} has no material for slot {slot}, \
+                                 which draws with the fallback colour",
+                                wanted.presentation
+                            )
+                        },
+                    );
+                }
+            }
+        }
+        if !late.is_empty() {
+            self.frames.push(RenderFrameDiff::from_ops(late));
+        }
+        self.microseconds = started.elapsed().as_secs_f32() * 1e6;
+    }
+}
+
+impl RuntimeVoxelBodiesBridge {
+    pub(crate) fn bind_appearance(&mut self, appearance: &mut RuntimeAppearanceBridge) {
+        // As `bind_dynamics`.
+        self.presentations.appearance = Some(appearance as *mut RuntimeAppearanceBridge);
+    }
+
+    pub(crate) fn bind_diagnostics_sink(
+        &mut self,
+        sink: runtime_diagnostics::RuntimeDiagnosticsSink,
+    ) {
+        self.presentations.warnings.bind(sink);
+    }
+
+    pub(crate) fn begin_call(&mut self) {
+        self.presentations.early.clear();
+        self.presentations.frames.clear();
+    }
+
+    /// As a call finishes: draw the shown bodies as it left them.
+    pub(crate) fn settle_drawing(&mut self) {
+        let shown: Vec<_> = self.presentations.wanted.keys().copied().collect();
+        for id in shown {
+            self.follow(id);
+        }
+        self.presentations.settle(&self.bodies);
+    }
+
+    /// The call's removals ahead of its Graphics work, and its frames after.
+    pub(crate) fn take_drawing(&mut self) -> (Vec<RenderDiff>, Vec<RenderFrameDiff>) {
+        let presentations = &mut self.presentations;
+        (
+            std::mem::take(&mut presentations.early),
+            std::mem::take(&mut presentations.frames),
+        )
+    }
+
+    fn create_presentation(
+        &mut self,
+        request: &NativeVoxelBodyPresentationCreateRequest,
+    ) -> Result<NativeVoxelBodyPresentationHandle, CsharpEngineServicesError> {
+        let presentation = self.presentations.resolve(request)?;
+        let value = presentation.revision;
+        self.presentations.presentations.insert(value, presentation);
+        Ok(NativeVoxelBodyPresentationHandle { value })
+    }
+
+    fn destroy_presentation(
+        &mut self,
+        handle: NativeVoxelBodyPresentationHandle,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let presentations = &mut self.presentations;
+        let Some(presentation) = presentations.presentations.remove(&handle.value) else {
+            return Ok(());
+        };
+        let wanted = &mut presentations.wanted;
+        wanted.retain(|_, wanted| wanted.presentation != handle.value);
+        presentations.let_go(&presentation.held)
+    }
+
+    fn update_presentation(
+        &mut self,
+        request: &NativeVoxelBodyPresentationUpdateRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.presentations.get(request.presentation)?;
+        let look = NativeVoxelBodyPresentationCreateRequest {
+            materials: request.materials,
+            materials_len: request.materials_len,
+            face_materials: request.face_materials,
+            face_materials_len: request.face_materials_len,
+            drawing: request.drawing,
+            layer: request.layer,
+            shadow_casting: request.shadow_casting,
+        };
+        let presentation = self.presentations.resolve(&look)?;
+        let handle = request.presentation.value;
+        let before = self
+            .presentations
+            .presentations
+            .insert(handle, presentation);
+        before.map_or(Ok(()), |before| self.presentations.let_go(&before.held))
+    }
+
+    fn show(
+        &mut self,
+        request: &NativeVoxelBodyShowRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.presentations.get(request.presentation)?;
+        if let Some(id) = self.named(request.body.value)? {
+            let wanted = Wanted {
+                presentation: request.presentation.value,
+                visible: request.visible,
+            };
+            self.presentations.wanted.insert(id, wanted);
+        }
+        Ok(())
+    }
+
+    fn read_presentation(
+        &mut self,
+        handle: NativeVoxelBodyPresentationHandle,
+    ) -> Result<NativeVoxelBodyPresentationReadout, CsharpEngineServicesError> {
+        let presentation = self.presentations.get(handle)?;
+        let wanted = self.presentations.wanted.iter();
+        let shown = wanted.filter(|(&id, wanted)| {
+            wanted.presentation == handle.value && self.bodies.get(id).is_some()
+        });
+        Ok(NativeVoxelBodyPresentationReadout {
+            drawing: presentation.drawing,
+            body_count: shown.count() as u32,
+            projection_microseconds: self.presentations.microseconds,
+        })
+    }
+}
+
+pub(super) unsafe extern "C" fn create_presentation(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyPresentationCreateRequest,
+    result: *mut NativeVoxelBodyPresentationHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.create_presentation(&*request),
+    )
+}
+
+pub(super) unsafe extern "C" fn destroy_presentation(
+    context: *mut c_void,
+    presentation: NativeVoxelBodyPresentationHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.destroy_presentation(presentation),
+    )
+}
+
+pub(super) unsafe extern "C" fn update_presentation(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyPresentationUpdateRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.update_presentation(&*request),
+    )
+}
+
+pub(super) unsafe extern "C" fn show(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyShowRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.show(&*request),
+    )
+}
+
+pub(super) unsafe extern "C" fn read_presentation(
+    context: *mut c_void,
+    presentation: NativeVoxelBodyPresentationHandle,
+    result: *mut NativeVoxelBodyPresentationReadout,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.read_presentation(presentation),
+    )
+}
+
+#[cfg(test)]
+#[path = "presentation_tests.rs"]
+mod tests;

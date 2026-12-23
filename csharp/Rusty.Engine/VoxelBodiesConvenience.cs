@@ -49,6 +49,32 @@ public readonly partial record struct VoxelBodySceneRegion
         new(voxel, new VoxelAddress(voxel.X + 1, voxel.Y + 1, voxel.Z + 1));
 }
 
+public readonly partial record struct VoxelBodyPresentationCreateRequest
+{
+    /// <summary>One material for each material slot, its bodies drawn as volumes in the scene with shadows.</summary>
+    public VoxelBodyPresentationCreateRequest(ReadOnlyMemory<VoxelSceneMaterialBinding> Materials)
+        : this(Materials, default, VoxelBodyDrawing.Volume, RenderLayer.Scene, ShadowCasting.Cast)
+    {
+    }
+}
+
+public readonly partial record struct VoxelBodyPresentationUpdateRequest
+{
+    /// <summary>Gives <paramref name="Presentation"/> the look another would be made with.</summary>
+    public VoxelBodyPresentationUpdateRequest(VoxelBodyPresentation Presentation, VoxelBodyPresentationCreateRequest Look)
+        : this(Presentation, Look.Materials, Look.FaceMaterials, Look.Drawing, Look.Layer, Look.ShadowCasting)
+    {
+    }
+}
+
+public readonly partial record struct VoxelBodyShowRequest
+{
+    /// <summary>Shows a body and whatever will come off it.</summary>
+    public VoxelBodyShowRequest(VoxelBodyPresentation Presentation, VoxelBodyReference Body) : this(Presentation, Body, true)
+    {
+    }
+}
+
 public readonly partial record struct VoxelBodyDetachRequest
 {
     /// <summary>

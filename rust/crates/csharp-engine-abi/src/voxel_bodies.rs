@@ -454,6 +454,113 @@ pub type NativeCreateVoxelBody = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+/// Voxel bodies as the product shows them: one look and one way of drawing, for
+/// any number of bodies and the pieces that come off them.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeVoxelBodyPresentationHandle {
+    pub value: u64,
+}
+
+/// How the bodies of a presentation are drawn. Every way shows the same cells
+/// with the same materials; they differ in what an edit and a frame cost.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeVoxelBodyDrawing {
+    /// The cells themselves are on the GPU and rays walk through them. An edit
+    /// uploads the cells it changed and builds no mesh.
+    #[default]
+    Volume = 0,
+}
+
+/// What the cells of a presentation's bodies are drawn with. The bindings are a
+/// voxel scene's, so a section taken out of one keeps its look. The materials
+/// are held until the presentation is disposed or updated, and a change to one
+/// shows on every body. A cell without a binding draws in the fallback colour.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyPresentationCreateRequest {
+    pub materials: *const NativeVoxelSceneMaterialBinding,
+    pub materials_len: usize,
+    pub face_materials: *const NativeVoxelSceneFaceMaterialBinding,
+    pub face_materials_len: usize,
+    pub drawing: NativeVoxelBodyDrawing,
+    /// Scene or Backdrop.
+    pub layer: NativeRenderLayer,
+    pub shadow_casting: NativeShadowCasting,
+}
+
+/// Gives a presentation another look, or another way of drawing, from the next
+/// frame on. Its bodies stay in it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyPresentationUpdateRequest {
+    pub presentation: NativeVoxelBodyPresentationHandle,
+    pub materials: *const NativeVoxelSceneMaterialBinding,
+    pub materials_len: usize,
+    pub face_materials: *const NativeVoxelSceneFaceMaterialBinding,
+    pub face_materials_len: usize,
+    pub drawing: NativeVoxelBodyDrawing,
+    /// Scene or Backdrop.
+    pub layer: NativeRenderLayer,
+    pub shadow_casting: NativeShadowCasting,
+}
+
+/// Shows a body in a presentation, and out of any other. From then on its
+/// drawing follows its cells and its pose by itself, a pose from Dynamics too.
+/// Pieces that come off it are shown as it is. Not `visible`, it is hidden and
+/// keeps its place in the presentation.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyShowRequest {
+    pub presentation: NativeVoxelBodyPresentationHandle,
+    pub body: NativeVoxelBodyReference,
+    pub visible: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeVoxelBodyPresentationReadout {
+    pub drawing: NativeVoxelBodyDrawing,
+    /// How many living bodies it shows, hidden ones and pieces included.
+    pub body_count: u32,
+    /// What turning the last call's edits and moves into drawing work took, for
+    /// every presentation together.
+    pub projection_microseconds: f32,
+}
+
+pub type NativeCreateVoxelBodyPresentation = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyPresentationCreateRequest,
+    result: *mut NativeVoxelBodyPresentationHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeDestroyVoxelBodyPresentation = unsafe extern "C" fn(
+    context: *mut c_void,
+    presentation: NativeVoxelBodyPresentationHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeUpdateVoxelBodyPresentation = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyPresentationUpdateRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeShowVoxelBody = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyShowRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeReadVoxelBodyPresentation = unsafe extern "C" fn(
+    context: *mut c_void,
+    presentation: NativeVoxelBodyPresentationHandle,
+    result: *mut NativeVoxelBodyPresentationReadout,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeDetachVoxelBody = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeVoxelBodyDetachRequest,
@@ -558,4 +665,10 @@ pub struct NativeVoxelBodiesApi {
     pub edit: NativeEditVoxelBody,
     pub read: NativeReadVoxelBody,
     pub read_cells: NativeReadVoxelBodyCells,
+    pub create_presentation: NativeCreateVoxelBodyPresentation,
+    /// Takes the drawing of every body in the presentation away. The bodies stay.
+    pub destroy_presentation: NativeDestroyVoxelBodyPresentation,
+    pub update_presentation: NativeUpdateVoxelBodyPresentation,
+    pub show: NativeShowVoxelBody,
+    pub read_presentation: NativeReadVoxelBodyPresentation,
 }

@@ -150,6 +150,7 @@ impl EngineServiceSet {
         self.heightfield.begin_call();
         self.vegetation.begin_call();
         self.water_field.begin_call(update);
+        self.voxel_bodies.begin_call();
     }
 
     /// Ends a product call, successful or not. Every service keeps what the
@@ -228,10 +229,15 @@ impl EngineServiceSet {
         // Water fields take the time this call admitted and draw what their
         // workers last published.
         self.water_field.settle()?;
+        // Voxel bodies draw as the call's edits and the solver left them.
+        self.voxel_bodies.settle_drawing();
         let mut output = self.take_raw_outputs(environment);
-        // Water surfaces made before this call are removed ahead of its
-        // Graphics work, which may release a material they drew with.
-        let early = std::mem::take(&mut self.water_field.early);
+        // Water surfaces and voxel bodies drawn before this call are removed
+        // ahead of its Graphics work, which may release a material they drew
+        // with.
+        let mut early = std::mem::take(&mut self.water_field.early);
+        let (mut gone, mut bodies) = self.voxel_bodies.take_drawing();
+        early.append(&mut gone);
         if !early.is_empty() {
             output.appearance.insert(
                 0,
@@ -239,6 +245,7 @@ impl EngineServiceSet {
             );
         }
         output.frames.append(&mut self.water_field.frames);
+        output.frames.append(&mut bodies);
         // Terrain, vegetation and water stage what they draw as the call
         // settles, a tile a worker placed among it in the call that takes
         // it in: a call that brings any of them something new to draw is a

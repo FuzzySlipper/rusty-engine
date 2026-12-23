@@ -26,7 +26,8 @@ impl RuntimeAppearanceBridge {
         Ok(())
     }
 
-    /// Count an Engine-drawn surface (a heightfield, a water field) drawing
+    /// Count an Engine-drawn surface (a heightfield, a water field, voxel
+    /// bodies) drawing
     /// with `material`, and return its catalog id. A material released under
     /// it warns, and the surface draws the lit fallback.
     pub(crate) fn hold_for_engine_surface(
@@ -41,7 +42,7 @@ impl RuntimeAppearanceBridge {
             .ok_or_else(|| {
                 CsharpEngineServicesError::new(
                     "CSHARP_SURFACE_MATERIAL",
-                    "a heightfield's or water field's material must be live",
+                    "a heightfield's, water field's or voxel body's material must be live",
                 )
             })?;
         // The surface's meshes name the material, defined with the catalog's
