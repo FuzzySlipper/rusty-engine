@@ -122,8 +122,8 @@ internal sealed class Woods(float spacing) : IVegetationSampler
 /// <summary>The bed and the shelter as the ocean takes them: the drawn ground's own heights.</summary>
 internal static class SeaBed
 {
-    internal const uint Samples = 241;
-    internal const float Spacing = 5;
+    internal const uint Samples = 601;
+    internal const float Spacing = 2;
     internal static readonly Vector2 Corner = new(-620, -900);
 
     internal static OceanCoastRequest Of(Ocean ocean)
