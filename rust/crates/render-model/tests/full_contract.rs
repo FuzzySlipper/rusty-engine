@@ -324,3 +324,27 @@ fn every_retained_operation_round_trips_in_one_frame() {
         frame
     );
 }
+
+/// An environment change is an op of its own, named by `change`: a second
+/// `op` would be the frame op's own name.
+#[test]
+fn an_environment_op_is_written_under_its_own_name() {
+    let frame = RenderFrameDiff::from_ops(vec![
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.0, 0.5, 1.0, 1.0],
+        }),
+        RenderDiff::Environment(EnvironmentOp::RemoveDecal { id: 7 }),
+    ]);
+    let written = serde_json::to_value(&frame).unwrap();
+    assert_eq!(
+        written,
+        serde_json::json!({ "ops": [
+            { "op": "environment", "change": "setBackgroundColor", "color": [0.0, 0.5, 1.0, 1.0] },
+            { "op": "environment", "change": "removeDecal", "id": 7 },
+        ] })
+    );
+    assert_eq!(
+        serde_json::from_value::<RenderFrameDiff>(written).unwrap(),
+        frame
+    );
+}

@@ -1744,7 +1744,9 @@ pub enum RenderDiff {
     },
     /// Changes what the scene is drawn under: its sky, weather, light and
     /// finish.
-    #[serde(untagged)]
+    // Tagged like every other op, with its own change under `change`: one
+    // `#[serde(untagged)]` variant makes serde buffer and copy every op of
+    // the enum before decoding it.
     Environment(crate::EnvironmentOp),
 }
 

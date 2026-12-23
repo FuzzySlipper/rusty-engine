@@ -86,7 +86,7 @@ macro_rules! scene_environment {
         /// One change to the [`SceneEnvironment`].
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[serde(
-            tag = "op",
+            tag = "change",
             rename_all = "camelCase",
             rename_all_fields = "camelCase",
             deny_unknown_fields
