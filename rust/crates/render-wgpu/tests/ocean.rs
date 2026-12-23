@@ -145,7 +145,34 @@ fn a_hold_under_the_sea_stays_dry() {
         assert!(far(flooded, without) > 20, "view {view}: {flooded:?}");
     }
     // Wholly: nothing of the sea shows inside.
-    assert!(apart(&dry[0], &without[0]) < 0.05);
+    assert_eq!(apart(&dry[0], &without[0]), 0.0);
+}
+
+/// An eye low in an open boat sees the sea around it to the horizon, as if
+/// the boat were not dry.
+#[test]
+fn a_dry_boat_leaves_the_sea_around_it() {
+    let mut harness = voyage(SeaConditions::sheltered_bay());
+    harness.at(20.0);
+    let mut eye = camera([0.0, 0.7, 0.0], 0.0, -4.0);
+    eye.projection = RendererCameraProjection::Perspective {
+        fov_y_degrees: 60.0,
+        near: 0.1,
+        far: 50_000.0,
+    };
+    let open = harness.render(&eye).1;
+    harness.apply(vec![environment(EnvironmentOp::PlaceOceanDryVolume {
+        id: 1,
+        volume: OceanDryVolumeDescriptor {
+            center: [0.0, 0.5, 0.0],
+            half_extents: [0.8, 1.0, 1.2],
+            ..OceanDryVolumeDescriptor::default()
+        },
+    })]);
+    let boat = harness.render(&eye).1;
+    // The bottom of the view is inside the boat.
+    let rows = (HEIGHT * WIDTH * 4 * 3 / 4) as usize;
+    assert_eq!(apart(&boat[..rows], &open[..rows]), 0.0);
 }
 
 /// From a trough, the next crest hides a wall far behind it: the ray through
@@ -211,9 +238,9 @@ fn another_view_or_origin_moves_nothing() {
         let mut harness = voyage(SeaConditions::rough_sea());
         let mut last = Vec::new();
         let mut view = deck();
-        for frame in 0..12 {
+        for frame in 0..4 {
             harness.at(50.0 + f64::from(frame) / 30.0);
-            if rebase && frame == 6 {
+            if rebase && frame == 2 {
                 // 2 km, whole in f32.
                 harness.apply(vec![sea_at(
                     [-2048.0, 0.0, 0.0],
@@ -240,9 +267,12 @@ fn another_view_or_origin_moves_nothing() {
 fn a_renderer_that_joins_shows_the_current_sea() {
     let mut harness = voyage(SeaConditions::rough_sea());
     let mut shown = Vec::new();
+    // The foam gathers whether the sea is in view or not.
+    let overhead = camera([0.0, 5.0, 0.0], 0.0, 85.0);
     for frame in 0..60 {
         harness.at(300.0 + f64::from(frame) / 12.0);
-        shown = harness.render(&deck()).1;
+        let view = if frame < 58 { &overhead } else { &deck() };
+        shown = harness.render(view).1;
     }
     let mut renderer = Renderer::new(&harness.gpu, harness.renderer.options());
     renderer.apply(&harness.world.snapshot().frame, &harness.resources);

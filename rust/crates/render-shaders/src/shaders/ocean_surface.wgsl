@@ -214,7 +214,14 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     let ndc = ndc_clip.xy / ndc_clip.w;
     let viewport = viewport_of(ndc, in.clip.xy);
     let shore = ocean_shore(in.flat);
-    if ocean_dry(in.offset, 0.02) || shore.sea < mingling(in.flat, across, down, shore.sea, in.clip.xy) {
+    // Before a hold's planks, seen from inside it, the whole pixel has to be
+    // out of it: this is the pixel's middle, and a sample beside it may lie
+    // this side of them.
+    var planks = 0.02;
+    if ocean_dry(vec3<f32>(0.0), 0.0) && ocean_dry(scene_point(in.clip.xy, viewport) - frame.camera.xyz, 0.3) {
+        planks += length(across) + length(down);
+    }
+    if ocean_dry(in.offset, planks) || shore.sea < mingling(in.flat, across, down, shore.sea, in.clip.xy) {
         discard;
     }
 #ifdef RAY_SHADOWS
