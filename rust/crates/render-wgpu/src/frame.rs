@@ -857,6 +857,7 @@ impl Renderer {
             backdrop_candidates
                 .get_or_init(|| batch::caster_candidates(parts, RenderLayer::Backdrop))
         };
+        let levels = self.options.trial.sun_levels.is_some();
         // A point light's six faces share one reach.
         let mut reached: Option<((Vec3, f32), Vec<PartId>)> = None;
         // Casters follow the world and viewmodel lists in the instance
@@ -893,7 +894,7 @@ impl Renderer {
                 // list. In every layer, a caster whose stage reads time is
                 // dynamic, so time moving redraws it alone.
                 let moves = |id: &PartId| moved.contains(id);
-                if !cascades {
+                if !cascades || levels {
                     layer.dynamic_parts.retain(|id| inside.contains(id));
                     // Only a caster the layer already drew: a part arriving
                     // (or every part, at the first upload) is not moving.
@@ -1158,21 +1159,37 @@ impl Renderer {
             // A backdrop cascade reaches across everything the backdrop
             // shows toward the light.
             let toward_light = backdrop.unwrap_or(shadows::SHADOW_FAR);
-            let splits = shadows::cascade_splits(near, far.min(distance));
+            let mut splits = shadows::cascade_splits(near, far.min(distance));
             let cascade = cascade as usize;
+            let levels = (self.options.trial.sun_levels)
+                .filter(|_| backdrop.is_none())
+                .map(|near| shadows::level_halves(near, distance));
+            // Receivers pick a level by their distance from the camera.
+            let forward = if levels.is_some() {
+                Vec3::ZERO
+            } else {
+                forward
+            };
             let from = if cascade == 0 {
                 near
             } else {
                 splits[cascade - 1]
             };
-            let view_proj = shadows::cascade_view(
-                direction,
-                camera,
-                from,
-                splits[cascade],
-                settings.size,
-                toward_light,
-            );
+            let view_proj = match levels {
+                Some(halves) => {
+                    splits = halves.map(|half| shadows::level_reach(half, settings.size));
+                    let half = halves[cascade];
+                    shadows::level_view(direction, camera.eye, half, settings.size, toward_light)
+                }
+                None => shadows::cascade_view(
+                    direction,
+                    camera,
+                    from,
+                    splits[cascade],
+                    settings.size,
+                    toward_light,
+                ),
+            };
             let layer = &mut self.shadows.layers[index];
             if layer.view_proj != view_proj {
                 layer.view_proj = view_proj;
@@ -1561,6 +1578,9 @@ impl Renderer {
         for (candidate, chosen) in self.shadow_candidates.iter().zip(&chosen) {
             firsts.push(if *chosen {
                 sources.extend(candidate.layers.iter().copied());
+                (sources.len() - candidate.layers.len() + 1) as f32
+            } else if let Some(size) = self.options.trial.lamp_floor {
+                sources.extend(shadows::floor_layers(&candidate.layers, size));
                 (sources.len() - candidate.layers.len() + 1) as f32
             } else {
                 0.0

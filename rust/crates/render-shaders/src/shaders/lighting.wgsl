@@ -221,7 +221,9 @@ fn cascade_visibility(
     splits: vec4<f32>,
     forward: vec3<f32>,
 ) -> f32 {
-    let depth = dot(position - frame.camera.xyz, forward);
+    // A sun of levels about the camera has no axis: its splits are distances.
+    let along = position - frame.camera.xyz;
+    let depth = select(dot(along, forward), length(along), all(forward == vec3<f32>(0.0)));
     // The horizon maps' first layer and how many there are, on the last
     // cascade's row.
     let horizon = vec2<u32>(shadow_views[first + CASCADES - 1u].params.zw);

@@ -341,6 +341,7 @@ impl Renderer {
                 // Skinned as the scene it was captured from is.
                 cpu_skinning: self.options.cpu_skinning,
                 heightfield_triangles: self.options.heightfield_triangles,
+                trial: self.options.trial,
             },
         ));
         source.set_animation_time(self.animation_time);

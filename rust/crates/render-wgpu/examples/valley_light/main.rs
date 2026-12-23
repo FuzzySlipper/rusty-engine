@@ -44,7 +44,7 @@ use render_host_contracts::{
     RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
 };
 use render_model::{AmbientOcclusionMode, Antialiasing, RendererSettingsDescriptor};
-use render_wgpu::{encode_png, Gpu, OffscreenTarget, RendererOptions};
+use render_wgpu::{encode_png, Gpu, LightTrial, OffscreenTarget, RendererOptions};
 use scene::{Hour, Lighting};
 use support::Harness;
 use watch::{Eye, Solids, PATCHES};
@@ -62,6 +62,7 @@ struct Arguments {
     seconds: f64,
     rate: u32,
     rounds: u32,
+    trial: LightTrial,
     lighting: Lighting,
 }
 
@@ -82,6 +83,7 @@ fn arguments() -> Arguments {
         seconds: 16.0,
         rate: 60,
         rounds: 0,
+        trial: LightTrial::default(),
         // What products ask for today: the sun's shadow to 150 m, the sky's
         // over 64 m, 2 m probes about the player.
         lighting: Lighting {
@@ -172,6 +174,8 @@ fn arguments() -> Arguments {
                     .collect();
             }
             "--seconds" => parsed.seconds = f64::from(number()),
+            "--sun-levels" => parsed.trial.sun_levels = Some(number()),
+            "--lamp-floor" => parsed.trial.lamp_floor = Some(number() as u32),
             "--trees" => light.trees = number() as usize,
             "--rounds" => parsed.rounds = number() as u32,
             "--rate" => parsed.rate = number() as u32,
@@ -247,6 +251,7 @@ impl Stage {
                     antialiasing: a.antialiasing,
                     ..RendererSettingsDescriptor::DEFAULT
                 },
+                trial: a.trial,
                 ..RendererOptions::default()
             },
         );

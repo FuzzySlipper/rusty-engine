@@ -361,6 +361,22 @@ pub struct RendererOptions {
     /// (`terrain_pages.rs`): for comparing the two. Not a product setting.
     /// Tiles defined before it changes keep the way they were defined.
     pub heightfield_triangles: bool,
+    /// Trials of light that holds while the camera moves (#12182). Not
+    /// product settings.
+    pub trial: LightTrial,
+}
+
+/// What #12182 compares with the shadows and the probes as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LightTrial {
+    /// The sun's four shadow layers are squares about the camera, each this
+    /// many times wider than the last up to the light's range and the first
+    /// this many metres to a side's middle, that move in steps over a world
+    /// lattice: a layer keeps its map until a step or a change in it.
+    pub sun_levels: Option<f32>,
+    /// A lamp past the shadow budget keeps a shadow this many texels wide
+    /// instead of none.
+    pub lamp_floor: Option<u32>,
 }
 
 impl Default for RendererOptions {
@@ -372,6 +388,7 @@ impl Default for RendererOptions {
             compute_occlusion: false,
             cpu_skinning: false,
             heightfield_triangles: false,
+            trial: LightTrial::default(),
         }
     }
 }

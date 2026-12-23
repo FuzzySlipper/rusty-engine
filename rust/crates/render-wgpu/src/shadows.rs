@@ -59,7 +59,9 @@ use crate::target::DEPTH_FORMAT;
 pub(crate) const PAGE_SIZE: u32 = 2048;
 /// The smallest layer; a resolution rounds up to a power of two between
 /// this and a page.
-const MIN_LAYER_SIZE: u32 = 256;
+const MIN_LAYER_SIZE: u32 = 64;
+/// The smallest layer a light may ask for.
+const MIN_ASKED_SIZE: u32 = 256;
 /// Layer sizes by light kind when the light names none.
 const DEFAULT_LAYER_SIZE: u32 = 512;
 const DEFAULT_CASCADE_SIZE: u32 = 1024;
@@ -93,7 +95,7 @@ impl LayerSettings {
         let size = match settings.resolution {
             0 => default_size,
             resolution => resolution
-                .clamp(MIN_LAYER_SIZE, PAGE_SIZE)
+                .clamp(MIN_ASKED_SIZE, PAGE_SIZE)
                 .next_power_of_two(),
         };
         Self {
@@ -378,6 +380,67 @@ pub(crate) fn cascade_view(
     projection * light
 }
 
+/// Steps a level moves in, as a share of half its side.
+const LEVEL_STEP: f32 = 0.125;
+
+/// Half the side of each of a sun's levels, from `near` to `far` metres.
+pub(crate) fn level_halves(near: f32, far: f32) -> [f32; CASCADES as usize] {
+    let near = near.min(far);
+    std::array::from_fn(|level| near * (far / near).powf(level as f32 / (CASCADES - 1) as f32))
+}
+
+/// How far from the camera a level surely reaches: half its side, less the
+/// half step it may lag by and its filter's texels.
+pub(crate) fn level_reach(half: f32, size: u32) -> f32 {
+    half * (1.0 - 0.5 * LEVEL_STEP - 8.0 / size as f32)
+}
+
+/// A level's view-projection: a square `half` to a side's middle about the
+/// eye, looking along `direction`, that moves in steps of whole texels.
+pub(crate) fn level_view(
+    direction: Vec3,
+    eye: Vec3,
+    half: f32,
+    size: u32,
+    toward_light: f32,
+) -> Mat4 {
+    let light = look_at(Vec3::ZERO, direction);
+    let at = light.transform_point3(eye);
+    let texel = 2.0 * half / size as f32;
+    let step = (half * LEVEL_STEP / texel).round() * texel;
+    let [x, y, z] = [at.x, at.y, at.z].map(|part| (part / step).round() * step);
+    let projection = directx::orthographic(
+        x - half,
+        x + half,
+        y - half,
+        y + half,
+        -(z + half + toward_light),
+        -(z - half),
+    );
+    projection * light
+}
+
+/// The layers of a lamp that the budget leaves out, `size` texels each.
+pub(crate) fn floor_layers(layers: &[LayerSource], size: u32) -> Vec<LayerSource> {
+    let small = |settings: LayerSettings| LayerSettings {
+        size: size.next_power_of_two().clamp(MIN_LAYER_SIZE, PAGE_SIZE),
+        ..settings
+    };
+    let floor = |layer: &LayerSource| match *layer {
+        LayerSource::Fixed {
+            view_proj,
+            reach,
+            settings,
+        } => LayerSource::Fixed {
+            view_proj,
+            reach,
+            settings: small(settings),
+        },
+        cascade => cascade,
+    };
+    layers.iter().map(floor).collect()
+}
+
 /// A light that requests a shadow: its light row, the layers it would cast
 /// through, and what a shadow budget weighs.
 pub(crate) struct ShadowCandidate {
@@ -401,8 +464,8 @@ pub(crate) struct ShadowCandidate {
 /// not flicker as the camera moves.
 const CASTING_HYSTERESIS: f32 = 1.0;
 
-/// Layers of each size (256, 512, 1024, 2048).
-type SizeCounts = [u32; 4];
+/// Layers of each size (64 to 2048).
+type SizeCounts = [u32; 6];
 
 fn count_layers(counts: &mut SizeCounts, candidate: &ShadowCandidate) {
     for layer in &candidate.layers {
