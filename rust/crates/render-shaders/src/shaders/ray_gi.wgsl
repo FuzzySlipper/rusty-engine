@@ -166,6 +166,9 @@ fn power_heuristic(f: f32, g: f32) -> f32 {
     return 1.0 / (1.0 + g * g / f2);
 }
 
+// How near a point or spot light nothing hides it: what shows it stands there.
+const LAMP_SIZE: f32 = 0.02;
+
 // Whether `place` (a point, or a direction when `LIGHT_DIRECTION`) is in
 // sight of `origin`.
 fn trace_visibility(origin: vec3<f32>, place: vec4<f32>) -> f32 {
@@ -178,7 +181,7 @@ fn trace_visibility(origin: vec3<f32>, place: vec4<f32>) -> f32 {
         // Short of the light: an emissive part must not hide itself. A part's far
         // side shines away from here and is lit like any other, so the ray
         // stops only just short, and a thin lamp's near side still hides it.
-        reach = select(away - ray_lift(0.0), 0.999 * away - 0.001, u32(place.w) >= LIGHT_TRIANGLE);
+        reach = select(away - LAMP_SIZE, 0.999 * away - 0.001, u32(place.w) >= LIGHT_TRIANGLE);
     }
     if reach <= 0.0 {
         return 0.0;

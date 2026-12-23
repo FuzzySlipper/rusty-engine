@@ -75,3 +75,12 @@ fn depth_surface(
     }
     return DepthSurface(place, normalize(select(-normal, normal, dot(normal, place) <= 0.0)));
 }
+
+// How wide `pixel` is at the depth `d`. A ray from the surface found there
+// starts so far along itself, which moves no shadow's edge: a face narrower
+// than two pixels may take its neighbour's normal, which leads along the face,
+// not off it, and another face may show elsewhere in the pixel.
+fn depth_pixel_width(inverse: mat4x4<f32>, viewport: vec4<u32>, pixel: vec2<u32>, d: f32) -> f32 {
+    let beside = depth_place(inverse, viewport, pixel + vec2<u32>(1u, 0u), d);
+    return distance(depth_place(inverse, viewport, pixel, d), beside);
+}

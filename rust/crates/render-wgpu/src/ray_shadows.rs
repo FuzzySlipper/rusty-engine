@@ -76,8 +76,9 @@ const PART_PAGE: u32 = 4;
 const PART_WHOLE: u32 = 8;
 /// The ray's start off the surface along its normal at the camera, and how
 /// much it grows a metre away, metres: past self-intersection with the
-/// surface's own triangles at the depths the world pass draws.
-const NORMAL_OFFSET: f32 = 0.02;
+/// surface's own triangles at the depths the world pass draws. Farther off, a
+/// shadow would leave the foot of what casts it.
+const NORMAL_OFFSET: f32 = 0.003;
 const NORMAL_OFFSET_PER_METRE: f32 = 0.0002;
 /// The sun's angular radius when no atmosphere sets one: the real sun's.
 const SUN_RADIUS_DEGREES: f32 = 0.27;

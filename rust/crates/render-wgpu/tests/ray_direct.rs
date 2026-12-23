@@ -254,6 +254,7 @@ fn rays_bring_every_lights_direct_light() {
         return;
     }
     a_few_lights_are_the_references(&gpu);
+    far_steps_keep_their_light(&gpu);
     a_mixed_view_draws_the_maps_something_reads(&gpu);
     many_lights_are_the_sum_of_each(&gpu);
     what_glows_lights_what_is_around_it(&gpu);
@@ -307,7 +308,7 @@ fn wires_thinner_than_a_pixel_are_lit(gpu: &Gpu) {
 }
 
 /// Steps of voxel cells, whose edges cross the pixels of their faces.
-fn steps() -> [RenderDiff; 3] {
+fn steps(at: [f32; 3]) -> [RenderDiff; 3] {
     const DIMS: [u32; 3] = [12, 8, 12];
     [
         RenderDiff::DefineMaterial {
@@ -316,14 +317,14 @@ fn steps() -> [RenderDiff; 3] {
         volume("volume/steps", DIMS, |[x, y, z]| {
             y <= 7u32.saturating_sub(x.max(z) / 2)
         }),
-        volume_instance(60, "volume/steps", [0.6, 0.0, -6.0], None),
+        volume_instance(60, "volume/steps", at, None),
     ]
 }
 
 fn a_few_lights_are_the_references(gpu: &Gpu) {
     let scene = || {
         let mut scene = hall();
-        scene.extend(steps());
+        scene.extend(steps([0.6, 0.0, -6.0]));
         scene.extend(lights(&few()));
         scene
     };
@@ -377,6 +378,52 @@ fn a_few_lights_are_the_references(gpu: &Gpu) {
     keep("ray-direct-off", &off);
     assert_eq!(differing_pixels(&off, &never), 0, "ordinary light returns");
     assert!(differing_pixels(&off, &traced) > 0);
+}
+
+/// A wide flight of steps so far away that each of their faces is a pixel or
+/// two high, where the depth beside a pixel is of another face. Nothing
+/// shades their treads, so the sun reaches them as without shadows, by the
+/// direct light's rays and by the sun's own.
+fn far_steps_keep_their_light(gpu: &Gpu) {
+    const DIMS: [u32; 3] = [96, 32, 32];
+    let view = camera([0.0, 9.0, 2.0], 180.0, -14.0);
+    let brought = |settings: RendererSettingsDescriptor| {
+        let mut harness = harness(gpu, settings);
+        harness.apply(vec![
+            RenderDiff::DefineMaterial {
+                material: material(VOLUME_MATERIAL, [0.6, 0.7, 0.5, 1.0], None),
+            },
+            volume("volume/steps", DIMS, |[_, y, z]| y <= z),
+            volume_instance(60, "volume/steps", [-6.0, 0.0, 30.0], None),
+        ]);
+        harness.apply(lights(&[sun()]));
+        harness.render(&view);
+        harness.render(&view);
+        let light = harness.world_light(&view);
+        light.iter().map(|light| f64::from(light[1])).sum::<f64>()
+    };
+    for antialiasing in [Antialiasing::Off, Antialiasing::Msaa4] {
+        let with = |shadows, sun, direct| {
+            brought(RendererSettingsDescriptor {
+                antialiasing,
+                shadows,
+                ray_traced_shadows: sun,
+                ..settings(direct)
+            })
+        };
+        let open = with(false, false, false);
+        assert!(open > 0.0);
+        for (what, traced) in [
+            ("the sun's rays", with(true, true, false)),
+            ("the direct light's", with(true, false, true)),
+        ] {
+            println!("far steps, {antialiasing:?}, {what}: {:.4}", traced / open);
+            assert!(
+                (traced / open - 1.0).abs() < 0.02,
+                "{antialiasing:?}: {what} bring {traced} of {open}"
+            );
+        }
+    }
 }
 
 /// Glass by one lamp keeps that lamp's maps and no other's; fog by another

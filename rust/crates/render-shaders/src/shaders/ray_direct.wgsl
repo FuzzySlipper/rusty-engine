@@ -22,8 +22,8 @@
 #import rusty::view::{frame, lights, clusters}
 #import rusty::lighting::{distance_attenuation, fragment_cluster, CLUSTER_STRIDE}
 #import rusty::depth::depth_empty
-#import rusty::depth_surface::{depth_surface, DepthSurface}
-#import rusty::ray::{ray_params, ray_clear, ray_noise, ray_sun_visibility, ray_lamp_clear, direct_words, glow_words, DIRECT_EXACT}
+#import rusty::depth_surface::{depth_pixel_width, depth_surface, DepthSurface}
+#import rusty::ray::{ray_params, ray_clear, ray_lift, ray_noise, ray_sun_visibility, ray_lamp_clear, direct_words, glow_words, DIRECT_EXACT, RAY_FAR}
 #import rusty::ray_lights::{light_contribution, luminance, rand_f, rand_vec2f, sample_cell_face, sample_triangle, LightSample, LightSource}
 
 struct DirectParams {
@@ -59,11 +59,6 @@ const BEHIND: f32 = 0.05;
 // narrow it is taken to be: the surface's roughness is not known here.
 const HIGHLIGHT: f32 = 0.5;
 const HIGHLIGHT_POWER: f32 = 16.0;
-
-// How far off its surface a ray starts. The rest of the 2 cm that keeps other
-// rays clear of what they left (`ray_params.shape.z`) is along the ray itself,
-// which moves no shadow's edge.
-const OFF_SURFACE: f32 = 0.003;
 
 // Points on the parts that glow a pixel chooses its ray's among.
 const GLOW_CANDIDATES: u32 = 32u;
@@ -158,26 +153,33 @@ fn consider(row: u32, strength: f32, chosen: ptr<function, Chosen>) {
     }
 }
 
+// How far off its surface and along itself a ray starts.
+struct Off {
+    lift: f32,
+    along: f32,
+};
+
 // Where a ray from the surface along `toward` starts, on the side it leaves by:
 // a leaf's far one too.
-fn ray_start(at: DepthSurface, position: vec3<f32>, toward: vec3<f32>, lift: f32) -> vec3<f32> {
+fn ray_start(at: DepthSurface, position: vec3<f32>, toward: vec3<f32>, away: f32, off: Off) -> vec3<f32> {
     let side = select(-at.normal, at.normal, dot(at.normal, toward) >= 0.0);
-    return position + side * lift + toward * ray_params.shape.z;
+    return position + side * off.lift + toward * min(off.along, 0.5 * away);
 }
 
 // Whether light `row` reaches the surface.
-fn reaches(pixel: vec2<u32>, row: u32, at: DepthSurface, position: vec3<f32>, lift: f32) -> bool {
+fn reaches(pixel: vec2<u32>, row: u32, at: DepthSurface, position: vec3<f32>, off: Off) -> bool {
     let light = lights[row];
     if u32(light.color_kind.w) > 2u {
-        let toward = normalize(light.position_range.xyz - position);
-        return ray_lamp_clear(ray_start(at, position, toward, lift), light.position_range.xyz);
+        let ray = light.position_range.xyz - position;
+        let away = length(ray);
+        return ray_lamp_clear(ray_start(at, position, ray / away, away, off), light.position_range.xyz);
     }
     let toward = -normalize(light.direction_decay.xyz);
-    return ray_sun_visibility(pixel, ray_start(at, position, toward, lift), at.normal, toward, 0.0) > 0.5;
+    return ray_sun_visibility(pixel, ray_start(at, position, toward, RAY_FAR, off), at.normal, toward, 0.0, 0.0) > 0.5;
 }
 
 // What the parts that glow bring the surface, as one light's `glow_words`.
-fn glow_reaching(pixel: vec2<u32>, at: DepthSurface, position: vec3<f32>, lift: f32) -> vec2<u32> {
+fn glow_reaching(pixel: vec2<u32>, at: DepthSurface, position: vec3<f32>, off: Off) -> vec2<u32> {
     // A frame's own numbers where a temporal stage gathers them.
     var rng = (((pixel.y << 16u) | pixel.x) ^ (u32(ray_params.shape.y) * 0x85EBCA6Bu)) * 0x9E3779B9u;
     let start = vec3<f32>(rand_f(&rng), rand_vec2f(&rng));
@@ -223,9 +225,9 @@ fn glow_reaching(pixel: vec2<u32>, at: DepthSurface, position: vec3<f32>, lift: 
     if total <= 0.0 {
         return vec2<u32>(0u);
     }
-    let away = point - position;
-    let toward = normalize(away);
-    let origin = ray_start(at, position, toward, lift);
+    let away = length(point - position);
+    let toward = (point - position) / away;
+    let origin = ray_start(at, position, toward, away, off);
     let ray = point - origin;
     let distance = length(ray);
     // Short of the part, which must not hide itself: only just, so its near
@@ -283,10 +285,14 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
-    let lift = OFF_SURFACE + ray_params.shape.w * length(at.place);
+    let width = depth_pixel_width(params.inverse_view_proj, params.viewport, pixel, d);
+    // Of several samples the depth is one's, not the pixel's middle's: the
+    // place found may lie behind the surface by half a pixel.
+    let lift = ray_lift(length(at.place)) + select(0.0, 0.5 * width, frame.counts.z > 1u);
+    let off = Off(lift, lift + width);
     var lit = vec4<u32>(0u);
     for (var slot = 0u; slot < DIRECT_EXACT; slot++) {
-        if chosen.strengths.x > 0.0 && reaches(pixel, chosen.rows.x, at, position, lift) {
+        if chosen.strengths.x > 0.0 && reaches(pixel, chosen.rows.x, at, position, off) {
             lit[slot] = chosen.rows.x - frame.counts.y + 1u;
         }
         chosen.strengths = chosen.strengths.yzwx;
@@ -294,12 +300,12 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     var drawn = 0u;
     var share = 1.0;
-    if chosen.total > 0.0 && reaches(pixel, chosen.drawn, at, position, lift) {
+    if chosen.total > 0.0 && reaches(pixel, chosen.drawn, at, position, off) {
         drawn = chosen.drawn - frame.counts.y + 1u;
         share = chosen.total / chosen.strength;
     }
     textureStore(reached, pixel, direct_words(lit, drawn, share, length(at.place), at.normal));
     if params.glowing.x > 0u {
-        textureStore(glow, pixel, vec4<u32>(glow_reaching(pixel, at, position, lift), 0u, 0u));
+        textureStore(glow, pixel, vec4<u32>(glow_reaching(pixel, at, position, off), 0u, 0u));
     }
 }

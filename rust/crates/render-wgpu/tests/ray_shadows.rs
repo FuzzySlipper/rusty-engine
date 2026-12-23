@@ -210,6 +210,7 @@ fn rays_trace_the_suns_shadows_through_masked_texels_in_place_of_its_cascades() 
     a_view_of_part_of_its_target_finds_its_surfaces(&gpu);
     a_sunlit_floor_is_lit_to_the_pictures_edges(&gpu);
     a_temporal_stage_gathers_a_penumbra(&gpu);
+    a_plank_on_the_ground_casts_its_shadow(&gpu);
     refused_without_ray_queries();
 }
 
@@ -500,6 +501,70 @@ fn a_temporal_stage_gathers_a_penumbra(gpu: &Gpu) {
         soft > hard * 2,
         "{soft} penumbra pixels under the temporal stage, {hard} with multisampling"
     );
+}
+
+/// A plank thinner than the 2 cm a ray starts clear of its surface still
+/// casts its shadow, on the ground and on glass, as the reference has it: the
+/// ray goes those 2 cm along its way to the sun, not up past the plank.
+fn a_plank_on_the_ground_casts_its_shadow(gpu: &Gpu) {
+    for on_glass in [false, true] {
+        let mut harness = Harness::on(gpu.clone(), options(true));
+        scene(&mut harness, None);
+        // Glass nearer the ground would take the ground's shadow.
+        let foot = if on_glass { 0.5 } else { 0.0 };
+        harness.apply(vec![
+            RenderDiff::Destroy {
+                handle: RenderHandle::new(BOX),
+            },
+            RenderDiff::Destroy {
+                handle: RenderHandle::new(SUN),
+            },
+            // Low, from the left: the plank's shadow is some 15 cm long.
+            directional([1.0, -0.1, 0.0], true),
+            RenderDiff::DefineMaterial {
+                material: RenderMaterialDescriptor {
+                    alpha_mode: MaterialAlphaModeDescriptor::Blend,
+                    ..material("material/glass", [0.8, 0.8, 0.8, 0.95], None)
+                },
+            },
+            static_mesh(
+                "mesh/plank",
+                box_mesh([-0.3, foot, -1.4], [-0.2, foot + 0.015, -0.6], |_| 0),
+                "material/ground",
+            ),
+            instance(CARD, None, "mesh/plank", transform([0.0; 3], 0.0, [1.0; 3])),
+        ]);
+        if on_glass {
+            harness.apply(vec![
+                static_mesh(
+                    "mesh/glass",
+                    box_mesh([-1.0, foot - 0.01, -2.0], [1.0, foot, 0.0], |_| 0),
+                    "material/glass",
+                ),
+                instance(
+                    GLASS,
+                    None,
+                    "mesh/glass",
+                    transform([0.0; 3], 0.0, [1.0; 3]),
+                ),
+            ]);
+        }
+        let view = camera([0.0, f64::from(foot) + 1.0, -1.0], 0.0, -90.0);
+        harness.render(&view);
+        // Across the plank's shadow and the lit ground past it.
+        let row = harness.world_light(&view);
+        let at = |x: u32| row[((HEIGHT / 2) * WIDTH + x) as usize][1];
+        let lit = at(WIDTH - 20);
+        let shadow = (WIDTH / 2 - 30..WIDTH / 2)
+            .filter(|&x| at(x) < 0.75 * lit)
+            .count();
+        // 15 cm at 156 pixels a metre, less what the start is still above
+        // the surface.
+        assert!(
+            (14..=26).contains(&shadow),
+            "a plank's shadow is {shadow} pixels long (on glass: {on_glass})"
+        );
+    }
 }
 
 /// Pixels of the left half (the box's shadow) in the middle of the range

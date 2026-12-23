@@ -13,7 +13,7 @@
 // they read the other paths'.
 
 #import rusty::depth::depth_empty
-#import rusty::depth_surface::depth_surface
+#import rusty::depth_surface::{depth_pixel_width, depth_surface}
 #import rusty::ray::{ray_distance, ray_lift, ray_noise, ray_sun_visibility}
 
 struct MaskParams {
@@ -54,7 +54,8 @@ fn cs_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     let place = at.place;
     let normal = at.normal;
     let lift = ray_lift(length(place));
-    let visible = ray_sun_visibility(pixel, params.camera.xyz + place, normal, params.toward.xyz, lift);
+    let along = lift + depth_pixel_width(params.inverse_view_proj, params.viewport, pixel, d);
+    let visible = ray_sun_visibility(pixel, params.camera.xyz + place, normal, params.toward.xyz, lift, along);
     let away = length(place);
     textureStore(mask, pixel, vec4<f32>(select(-away, away, visible > 0.5)));
 }

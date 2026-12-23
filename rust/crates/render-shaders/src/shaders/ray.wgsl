@@ -296,8 +296,8 @@ fn ray_lift(away: f32) -> f32 {
 }
 
 // How much of the sun reaches `position` (normal `normal`, at `pixel`) along
-// `toward`, by a ray that starts `lift` metres off it.
-fn ray_sun_visibility(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>, lift: f32) -> f32 {
+// `toward`, by a ray that starts `lift` metres off it and `along` itself.
+fn ray_sun_visibility(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>, lift: f32, along: f32) -> f32 {
     var direction = toward;
     let spread = ray_params.shape.x;
     if spread > 0.0 {
@@ -310,7 +310,7 @@ fn ray_sun_visibility(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, 
         let angle = 6.2831853 * noise.y;
         direction = normalize(toward + (across * cos(angle) + up * sin(angle)) * radius);
     }
-    let origin = position + normal * lift;
+    let origin = position + normal * lift + direction * along;
     let blocked = ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, origin, direction, RAY_FAR);
     return select(1.0, 0.0, blocked.hit);
 }
@@ -424,7 +424,7 @@ fn mask_beside(at: u32) -> vec2<i32> {
 // or else its own pixel's.
 fn ray_sun_shadow(position: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>, away: f32) -> f32 {
 #ifdef RAY_TRACE
-    return ray_sun_visibility(ray_pixel, position, normal, toward, ray_lift(away));
+    return ray_sun_visibility(ray_pixel, position, normal, toward, ray_lift(away), 0.0);
 #else
     let stored = textureLoad(ray_mask, ray_pixel, 0).x;
     if !mask_holds(abs(stored), away) {
