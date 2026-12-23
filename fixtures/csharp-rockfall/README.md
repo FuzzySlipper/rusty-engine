@@ -33,8 +33,14 @@ What a piece costs in the call that takes it out, in milliseconds on a Ryzen AI 
 | 5,000 | 9.3 | 8.5 | 0.8 | 6.4 |
 | 50,000 | 17 | 34 | 0.9 | 29 |
 
+Its first solver step takes 4 to 5 ms, 10 for 20,000 voxels. The steps until it is
+out of its hole take 2 to 4, or 3 to 8. Here a blast that throws 9 to 24 boulders is
+19 to 29 ms in one call, and one of 91 boulders 76. With 41 of them about, a step is
+0.7 ms, and 2 in the slowest twentieth.
+
 A heap comes to rest slowly: 100 boulders in about 10 seconds, 300 crammed into one
 hollow in 30 or more. Until then the solver steps all of them.
+
 Live-debug commands: `rockfall.play`, `rockfall.reset`, `rockfall.settle`,
 `rockfall.fire`, `rockfall.blast`, `rockfall.view <wide|foot|hole>`,
 `rockfall.place <x> <y> <z> <targetX> <targetY> <targetZ>`,
