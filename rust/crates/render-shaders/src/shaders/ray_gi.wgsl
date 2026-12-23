@@ -832,16 +832,22 @@ struct DiSample {
     brdf_rays_can_hit: bool,
 };
 
-// Resample a light from a tile. On the primary surface the forward pass has
-// lit it with every light row, so only what rays can also hit counts, and
-// only its diffuse lobe (`emissive_only`), its albedo left to the composite.
+// What a path has of its surface at a vertex.
+const VERTEX_WHOLE: u32 = 0u;
+// The lobes of a primary surface, each apart, its albedo left to the
+// composite. The forward pass has lit it with every light row, so only what
+// rays can also hit counts.
+const VERTEX_DIFFUSE: u32 = 1u;
+const VERTEX_SPECULAR: u32 = 2u;
+
+// Resample a light from a tile.
 fn sample_light_ris(
     position: vec3<f32>,
     normal: vec3<f32>,
     wo: vec3<f32>,
     material: HitMaterial,
     di_samples: u32,
-    emissive_only: bool,
+    lobes: u32,
     workgroup_id: vec2<u32>,
     bounce: u32,
     rng: ptr<function, u32>,
@@ -855,8 +861,10 @@ fn sample_light_ris(
         let sample = light_tiles[tile_start + rand_range_u(TILE_SAMPLES, rng)];
         let light = light_contribution(sample, position);
         var brdf: vec3<f32>;
-        if emissive_only {
-            brdf = vec3<f32>(select(0.0, saturate(dot(normal, light.wi)) / PI, light.brdf_rays_can_hit));
+        if lobes != VERTEX_WHOLE && !light.brdf_rays_can_hit {
+            brdf = vec3<f32>(0.0);
+        } else if lobes == VERTEX_DIFFUSE {
+            brdf = vec3<f32>(saturate(dot(normal, light.wi)) / PI);
         } else {
             brdf = evaluate_brdf(wo, light.wi, normal, material);
         }
@@ -885,7 +893,7 @@ fn nee_radiance(
     wo: vec3<f32>,
     material: HitMaterial,
     di_samples: u32,
-    emissive_only: bool,
+    lobes: u32,
     workgroup_id: vec2<u32>,
     bounce: u32,
     rng: ptr<function, u32>,
@@ -894,7 +902,7 @@ fn nee_radiance(
     if p_nee == 0.0 {
         return vec3<f32>(0.0);
     }
-    let di = sample_light_ris(position, normal, wo, material, di_samples, emissive_only, workgroup_id, bounce, rng);
+    let di = sample_light_ris(position, normal, wo, material, di_samples, lobes, workgroup_id, bounce, rng);
     if luminance(di.brdf_radiance) <= 0.0 {
         return vec3<f32>(0.0);
     }
@@ -912,7 +920,7 @@ fn nee_radiance(
     if di.brdf_rays_can_hit && di.inverse_solid_angle_pdf > 0.0 {
         let p_strategy = f32(di_samples) * p_nee / di.inverse_solid_angle_pdf;
         var p_brdf = saturate(dot(normal, di.wi)) / PI;
-        if !emissive_only {
+        if lobes != VERTEX_DIFFUSE {
             p_brdf = brdf_pdf(wo, di.wi, normal, material);
         }
         mis = power_heuristic(p_strategy, p_brdf);
@@ -1098,27 +1106,34 @@ fn trace_path(
     var throughput = vec3<f32>(1.0 / select(specular_share, 1.0 - specular_share, result.diffuse));
     var wi: vec3<f32>;
     var pdf: f32;
+    var lobe = HitMaterial(vec3<f32>(0.0), 0.0, 1.0, 1.0);
+    var facing = surface_normal;
+    if !result.diffuse {
+        // The lobe as it is, over the fit to its mean the composite puts back.
+        lobe = specular_surface(guides.specular, roughness, max(dot(surface_normal, wo), 1e-4));
+        facing = select(-surface_normal, surface_normal, dot(surface_normal, wo) >= 0.0);
+        origin = position + facing * lift;
+        throughput /= max(guides.specular, vec3<f32>(1e-3));
+    }
     // Whether light sampling at the last vertex could have found what a ray
     // finds next.
     var nee_samples = 0u;
     var p_nee = 0.0;
-    let surface = HitMaterial(vec3<f32>(0.0), 0.0, 1.0, 1.0);
+    // The forward pass drew the light rows: only emissive parts are left. The
+    // specular lobe samples them too: found by its ray alone, a small light is
+    // rare and as bright as it is rare, single white pixels that Ray
+    // Reconstruction keeps.
+    if params.state.w > 0u {
+        let lobes = select(VERTEX_SPECULAR, VERTEX_DIFFUSE, result.diffuse);
+        result.radiance += throughput
+            * nee_radiance(position, origin, facing, wo, lobe, PRIMARY_DI_SAMPLES, lobes, workgroup_id, 0u, rng);
+        nee_samples = PRIMARY_DI_SAMPLES;
+        p_nee = nee_probability(lobe);
+    }
     if result.diffuse {
-        // The forward pass drew the light rows: only emissive parts are left.
-        if params.state.w > 0u {
-            result.radiance += throughput
-                * nee_radiance(position, origin, surface_normal, wo, surface, PRIMARY_DI_SAMPLES, true, workgroup_id, 0u, rng);
-            nee_samples = PRIMARY_DI_SAMPLES;
-            p_nee = 1.0;
-        }
         wi = sample_cosine_hemisphere(surface_normal, rng);
         pdf = max(dot(surface_normal, wi), 0.0) / PI;
     } else {
-        // The lobe as it is, over the fit to its mean the composite puts back.
-        let lobe = specular_surface(guides.specular, roughness, max(dot(surface_normal, wo), 1e-4));
-        let facing = select(-surface_normal, surface_normal, dot(surface_normal, wo) >= 0.0);
-        origin = position + facing * lift;
-        throughput /= max(guides.specular, vec3<f32>(1e-3));
         let first = evaluate_and_sample_brdf(wo, facing, lobe, rng);
         if first.pdf == 0.0 {
             return result;
@@ -1185,7 +1200,7 @@ fn trace_path(
         let away = distance(params.camera.xyz, hit.position);
         origin = hit.position + hit.geometric_normal * ray_lift(away);
         result.radiance += throughput
-            * nee_radiance(hit.position, origin, hit.normal, -wi, hit.material, SECONDARY_DI_SAMPLES, false, workgroup_id, bounce + 1u, rng);
+            * nee_radiance(hit.position, origin, hit.normal, -wi, hit.material, SECONDARY_DI_SAMPLES, VERTEX_WHOLE, workgroup_id, bounce + 1u, rng);
         let next = evaluate_and_sample_brdf(-wi, hit.normal, hit.material, rng);
         if next.pdf == 0.0 {
             break;

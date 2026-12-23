@@ -315,7 +315,7 @@ parts and the viewmodel keep the probes and the
 sky's light. It is a port of Bevy's Solari without its ReSTIR.
 
 - **Lights:** a path samples the light rows and the emissive parts through 128
-  presampled tiles. A ray that leaves the scene meets the sky's cube at its
+  presampled tiles, from each lobe of the surfaces it meets. A ray that leaves the scene meets the sky's cube at its
   sharpest, and the ambient and hemisphere rows as radiance. A leaf does not stop
   the rows: a ray that hits a masked part still meets them if nothing solid
   stands beyond it, so they fill under a canopy and stay out of a cave, plants

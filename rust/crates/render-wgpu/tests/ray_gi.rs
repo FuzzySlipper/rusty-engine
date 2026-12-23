@@ -905,6 +905,66 @@ fn a_closed_room_keeps_its_light_from_bounce_to_bounce() {
     assert!(strays.abs() < 0.05, "the room is off by {strays}");
 }
 
+/// A matt wall under a small lamp: the wall's gloss finds the lamp by sampling
+/// it, not by the rare ray that meets it and is as bright as it is rare. The
+/// white pixels those leave are ones Ray Reconstruction keeps.
+#[test]
+fn a_small_lamp_leaves_no_white_pixels_on_a_matt_wall() {
+    const FRAMES: usize = 16;
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    let mut harness = Harness::on(gpu, options(GlobalIllumination::RayTraced));
+    harness.renderer.set_ray_gi_without_denoiser(true);
+    let mut scene = floor();
+    for (surface, color, emission) in [
+        ("wall", [0.12, 0.5, 0.1, 1.0], 0.0),
+        ("lamp", [0.0, 0.0, 0.0, 1.0], 40.0),
+    ] {
+        scene.push(RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                emission_color: [1.0; 3],
+                emission_intensity: emission,
+                ..material(&format!("material/{surface}"), color, None)
+            },
+        });
+    }
+    scene.extend(solid(
+        WALL,
+        "mesh/wall",
+        "material/wall",
+        [-6.0, 0.0, -4.0],
+        [6.0, 6.0, -3.0],
+    ));
+    scene.extend(solid(
+        LAMP,
+        "mesh/lamp",
+        "material/lamp",
+        [-0.3, 4.0, -1.0],
+        [0.3, 4.05, -0.4],
+    ));
+    harness.apply(scene);
+    let view = camera([0.0, 2.0, 0.0], 0.0, 0.0);
+    for _ in 0..SETTLING_FRAMES {
+        harness.render(&view);
+    }
+    let mut white = 0;
+    let mut pixels = 0;
+    for _ in 0..FRAMES {
+        let light: Vec<f32> = harness
+            .world_light(&view)
+            .iter()
+            .map(|[r, g, b]| 0.2126 * r + 0.7152 * g + 0.0722 * b)
+            .collect();
+        let mean = light.iter().sum::<f32>() / light.len() as f32;
+        white += light.iter().filter(|&&pixel| pixel > 8.0 * mean).count();
+        pixels += light.len();
+    }
+    println!("{white} of {pixels} pixels are white");
+    assert!(white * 20_000 < pixels, "{white} of {pixels} are white");
+}
+
 /// A shader whose caster stage casts everything: its material stays solid,
 /// though a ray's candidates on it are not marked opaque.
 const WHOLE_CASTER: &str = "
