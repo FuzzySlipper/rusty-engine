@@ -31,6 +31,20 @@ Both there and against a single shape (`contact_manifolds_voxels_shape.rs`):
   the far end of a face that slaps down
   (`a_wall_that_slaps_down_stays_out_of_the_ground`).
 
+Only against a composite shape again (Engine #12289):
+
+- **Parts near the voxel.** A voxel is tested as a box that reaches on wherever it
+  has a neighbor, and upstream tested that box with every part it reached: for a
+  column on the ragged stub it was cut from, every scene box around the cut for
+  every voxel of it, 12,000 manifolds with 1,600 points. Only the parts within
+  `prediction`, or half a voxel if that is more, of the voxel itself are now. What
+  that can miss is an overlap deeper than half a voxel with a part that is beside
+  all the voxels its point could be in. Of 150,000 overlaps of a ragged body
+  pushed into ragged boxes it missed 14 to 21, all over two voxels deep, and none
+  with triangles.
+- **Each part once.** Voxels tested as the same box share the answer, and which of
+  them has a point is looked up in the grid. Each asked again before.
+
 There too:
 
 - **Slack in proportion.** A contact point belonged to a voxel up to a
@@ -103,6 +117,13 @@ all of it here. What differs:
 - **The whole prediction.** Upstream looks for voxels up to half of it away. A
   block of 2 m that fell 10 m or more ended inside the one it landed on in 8 drops
   of 168 (`a_fast_body_never_ends_inside_another`).
+- **Cheap questions first (Engine #12289).** Ragged pieces have a box for nearly
+  every voxel, so "boxes once" saves them little. Whether a voxel is past a side
+  of the other that has a neighbor, and so has its points with that one, is asked
+  before anything else and settles nineteen pairs of voxels in twenty. Boxes are
+  made only for what is left, and voxels past the other shape's own bounds are not
+  listed. Looking takes half as long for ragged pieces thrown every way. A gap
+  measured through a solid neighbor is no longer a contact.
 
 In `src/shape/voxels`, the bounds of a chunk in the tree, and so of the shape, are
 those of the voxels it holds. Upstream's are of the whole 8 by 8 by 8, eight times
