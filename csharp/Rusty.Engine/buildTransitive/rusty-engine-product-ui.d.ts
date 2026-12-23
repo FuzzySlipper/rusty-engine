@@ -1007,7 +1007,8 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
      */
     export type ProductHostShadowStatistics = {
         /**
-         * Layers in the shadow atlas, and the 2048² pages holding them.
+         * The casting lights' shadow layers, and the 2048² pages holding those
+         * that the last frame read.
          */
         layers: number;
         pages: number;
