@@ -244,8 +244,8 @@ makes voxels of it.
 
 `ReadPresentation` counts the bodies drawn as meshes and those that wait. To have a
 body drawn one way whatever it does, show it in a presentation of that `Drawing`.
-Light from the probe volume can change a little as a large body changes over, since
-only its meshes are in the bake.
+The probe volume meets a body as it did before, and bakes the light around one that
+changes over again, on its worker.
 
 ## Out of a scene and back
 
@@ -269,6 +269,11 @@ materials. Finding what has lost its support is the product's, from `Voxel.Read`
 or `ReadChunk`. After either call the scene is one edit further, so what follows
 an edit follows here: `BindWorldCollision` before the world's next step, and
 `RefreshScene` for the scene's drawing.
+
+A body need not be shown. A product whose tree is a mesh of its own, with voxels
+only to collide with, puts the mesh where `Read` says the body is. In a world whose
+origin moves, `Dynamics.RebaseWorldOrigin` takes the body along like any other, and
+its voxels go in and out by the same addresses.
 
 `Settle` puts the cells into the scene as voxels and ends the body. The body is
 turned to the nearest of the 24 ways its cells fit the grid, and moved to the

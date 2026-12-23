@@ -10,6 +10,7 @@ host.Call(Felling.TakeAndReturn);
 host.Call(Felling.Run);
 host.Call(Felling.SettleOntoOthers);
 host.Call(Felling.TakeSculpted);
+host.Call(Felling.FellFarOut);
 Showing showing = new();
 host.Call(showing.Build);
 host.Call(showing.Breach);

@@ -170,6 +170,55 @@ internal static class Felling
         Check.That(back.Settled && back.Placed.Span[0].Address == new VoxelAddress(1, 2, 1) && back.Scene.SolidVoxelCount == 27, "back in its place");
     }
 
+    /// <summary>
+    /// A tree far from the origin of the world, which moves while the tree falls: it comes to lie among
+    /// the voxels it stood on, by addresses that never changed.
+    /// </summary>
+    public static void FellFarOut(IEngineContext engine)
+    {
+        const int Height = 6;
+        const float Weight = 100;
+        IVoxelBodiesService bodies = engine.VoxelBodies;
+        IDynamicsService dynamics = engine.Dynamics;
+        VoxelAddress root = new(100_003, 0, -50_002);
+        using SpatialSession forest = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
+        MoveOrigin(engine, forest, new(100_000, 0, -50_000));
+        engine.Voxel.ApplyEdits(new(forest, new[]
+        {
+            Box(new(root.X - 12, -2, root.Z - 12), new(root.X + 12, 0, root.Z + 12), Soil),
+            Box(root, new(root.X + 1, Height, root.Z + 1), Bark),
+        }.SelectMany(edits => edits).ToArray()));
+        using DynamicsWorld world = dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));
+
+        VoxelBodyDetachReceipt felled = bodies.Detach(new(forest, Enumerable.Range(0, Height).Select(y => root with { Y = y }).ToArray()));
+        dynamics.BindWorldCollision(new(world, forest));
+        using VoxelBody trunk = bodies.Take(felled.Body);
+        DynamicsBody falling = bodies.Bind(new(trunk, world, Weight));
+        VoxelBodyReadout stood = bodies.Read(trunk);
+        Check.That(stood.AddressOf(default) == root && stood.Transform.Translation == new Vector3(3, 0, -2), "it stands by the origin it has now");
+        dynamics.ApplyPointImpulse(new(falling, new Vector3(3, Height, -1.5f), new Vector3(Weight * Height, 0, 0)));
+        dynamics.Step(new(world, StepSeconds, 30, default));
+
+        Transform before = bodies.Read(trunk).Transform;
+        dynamics.RebaseWorldOrigin(new(world, forest, MoveOrigin(engine, forest, new(100_016, 0, -50_000))));
+        Vector3 after = bodies.Read(trunk).Transform.Translation;
+        Check.That(before.Rotation.Z < -0.05f && Vector3.Distance(after, before.Translation - new Vector3(16, 0, 0)) < 1e-3f,
+            "halfway over it is where it was, from the new origin");
+        for (int step = 0; step < MostSteps && !dynamics.Read(new(falling)).Sleeping; step++) dynamics.Step(new(world, StepSeconds, 1, default));
+
+        VoxelBodySettleResult lies = bodies.Settle(new(trunk, forest));
+        Check.That(lies.Settled && lies.Placed.Length == Height, "all of it is the scene's again");
+        Check.That(lies.Placed.ToArray().All(cell => cell.Address.Y == 0 && Math.Abs(cell.Address.X - root.X) < 2 * Height
+            && Math.Abs(cell.Address.Z - root.Z) < 2 && engine.Voxel.Read(new(forest, cell.Address)).MaterialSlot == Bark),
+            "a log along the ground beside where it stood");
+    }
+
+    private static WorldOriginCommitReceipt MoveOrigin(IEngineContext engine, SpatialSession session, VoxelAddress to)
+    {
+        using WorldOriginPrepared prepared = engine.WorldOrigin.Prepare(new(session, to.X, to.Y, to.Z, Array.Empty<WorldOriginEntityRow>()));
+        return engine.WorldOrigin.Commit(new(prepared));
+    }
+
     private static VoxelAddress Highest(IEngineContext engine, SpatialSession session) =>
         (from x in Enumerable.Range(-24, 48)
          from y in Enumerable.Range(0, 12)
