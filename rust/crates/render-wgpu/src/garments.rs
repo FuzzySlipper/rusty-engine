@@ -109,7 +109,7 @@ impl Default for GarmentSettings {
             floor: Some(0.0),
             self_contact: None,
             search_every: 2,
-            share_below: 4_000,
+            share_below: 6_000,
         }
     }
 }
