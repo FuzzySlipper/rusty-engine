@@ -42,7 +42,10 @@ mod voxel_bodies;
 
 use std::time::Instant;
 
-use render_model::{Antialiasing, RendererSettingsDescriptor};
+use render_model::{
+    Antialiasing, EnvironmentOp, IndirectAmbient, IndirectLightDescriptor, RenderDiff,
+    RendererSettingsDescriptor,
+};
 use render_projection::VOXEL_BODY_REGION_EDGE;
 use render_wgpu::{encode_png, Gpu, OffscreenTarget, RendererOptions};
 use support::Harness;
@@ -77,6 +80,9 @@ struct Arguments {
     traced: bool,
     antialiasing: Antialiasing,
     render_scale: f32,
+    /// A probe volume over the corridor at this spacing, the ambient light
+    /// its sky.
+    probes: Option<f32>,
 }
 
 fn arguments() -> Arguments {
@@ -98,6 +104,7 @@ fn arguments() -> Arguments {
         traced: false,
         antialiasing: Antialiasing::Off,
         render_scale: 1.0,
+        probes: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -134,6 +141,7 @@ fn arguments() -> Arguments {
                     _ => panic!("no antialiasing {value}"),
                 }
             }
+            "--probes" => parsed.probes = Some(value.parse().expect("--probes is metres")),
             "--render-scale" => {
                 parsed.render_scale = value.parse().expect("--render-scale is a number");
             }
@@ -189,11 +197,41 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
         }
     };
     harness.apply(ops);
+    if let Some(spacing) = a.probes {
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetIndirectLight {
+                indirect_light: Some(IndirectLightDescriptor {
+                    center: [3.0, 1.75, 5.0],
+                    extent: [4.0, 2.5, 6.0],
+                    spacing,
+                    bounces: 2,
+                    ambient: IndirectAmbient::Sky,
+                }),
+            },
+        )]);
+    }
     (harness, drawing)
 }
 
 fn save(a: &Arguments, harness: &mut Harness, camera: &Camera, name: String) {
+    harness.render(&camera_of(camera));
+    harness.renderer.bake_indirect_light_now();
     let (stats, rgba) = harness.render(&camera_of(camera));
+    let readout = harness.renderer.indirect_light_readout();
+    let mean = |channel: usize| {
+        let sum: u64 = rgba.chunks(4).map(|pixel| u64::from(pixel[channel])).sum();
+        sum as f64 / (rgba.len() / 4) as f64
+    };
+    println!(
+        "mean {:.1} {:.1} {:.1}; {} probes, {} inside geometry, {} triangles, {:.0} ms",
+        mean(0),
+        mean(1),
+        mean(2),
+        readout.probes,
+        readout.invalid,
+        readout.triangles,
+        readout.bake_ms
+    );
     let png = encode_png(a.size.0, a.size.1, &rgba).expect("encode the frame");
     std::fs::write(a.out.join(&name), png).expect("write the frame");
     println!("{name}: {} draws, {} lights", stats.draws, stats.lights);
