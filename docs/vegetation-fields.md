@@ -386,8 +386,8 @@ it. Without compute, copies draw at their first level (the readout's
 
 Copies cut out by their texture (leaves, and cards that write no depth of
 their own) draw their depth before their light, so a dense stand lights each
-sample once however many leaves lie behind it; an open one costs about what it
-did. A material of a product's own shader, a blended one and a billboard mesh
+sample once however many leaves lie behind it; an open one gains less. A
+material of a product's own shader, a blended one and a billboard mesh
 draw once, as they did.
 
 ### Occlusion
