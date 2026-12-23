@@ -90,8 +90,8 @@ pub struct ScatterImpostor {
 impl Default for ScatterImpostor {
     fn default() -> Self {
         Self {
-            views: 10,
-            texels: 96,
+            views: 12,
+            texels: 64,
             lowest_elevation: 30.0,
             blend: true,
             depth: false,
@@ -102,13 +102,40 @@ impl Default for ScatterImpostor {
 /// A farther level of detail: from `start` metres from the camera, copies
 /// draw `asset` (its slots bound as `material_overrides` say) in place of
 /// the level before, the two crossfading over the patch's `lod_band` metres
-/// before `start`. With `impostor`, the level draws `asset` as cards.
+/// before `start`. With a `size`, the level starts instead where a copy has
+/// shrunk to it: the share of the view's height that the copy's reach from
+/// its origin fills, whatever its scale, its distance and the field of view,
+/// crossfading over the last `lod_size_band` of the size. With `impostor`,
+/// the level draws `asset` as cards.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScatterLod {
     pub asset: String,
     pub material_overrides: Vec<MeshMaterialSlot>,
     pub start: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub size: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impostor: Option<ScatterImpostor>,
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
+/// The most things a patch casts shadows as.
+pub const MAX_SCATTER_CASTERS: usize = 4;
+
+/// What copies cast shadows as where a shadow map shows them small: `asset`,
+/// or cards of it facing the light, for a copy whose reach covers at most
+/// `texels` texels of the map (the first of a patch's casters: whatever it
+/// covers). A copy casts as one of them, whatever level it draws at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScatterCaster {
+    pub asset: String,
+    pub material_overrides: Vec<MeshMaterialSlot>,
+    pub texels: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impostor: Option<ScatterImpostor>,
 }
@@ -172,6 +199,13 @@ pub struct ScatterPatchDescriptor {
     /// before.
     #[serde(default)]
     pub lod_band: f32,
+    /// The same for a level that starts at a size, as a share of it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lod_size_band: f32,
+    /// What the copies cast shadows as, in decreasing `texels`; none: as the
+    /// level each draws at, or its last mesh level where that is cards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub casters: Vec<ScatterCaster>,
     #[serde(default, skip_serializing_if = "ScatterThinning::is_empty")]
     pub thinning: ScatterThinning,
 }
@@ -180,9 +214,13 @@ pub struct ScatterPatchDescriptor {
 /// perceived and drawn as given, levels and points past the most ignored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScatterPatchError {
-    /// A start or band not finite (refused); too many levels, starts not
-    /// increasing past the band, or a negative band (taken).
+    /// A start, size or band not finite (refused); too many levels, starts
+    /// not increasing past the band, sizes not decreasing, or a negative
+    /// band (taken).
     InvalidLods,
+    /// A caster's texels not finite (refused); too many casters, or their
+    /// texels not decreasing (taken).
+    InvalidCasters,
     /// A distance or share not finite (refused); too many points, distances
     /// not increasing or shares outside (0, 1] (taken).
     InvalidThinning,
@@ -200,11 +238,18 @@ pub enum ScatterPatchError {
 /// at least 1.
 pub fn validate_detail(
     lods: &[ScatterLod],
-    band: f32,
+    [band, size_band]: [f32; 2],
+    casters: &[ScatterCaster],
     thinning: &ScatterThinning,
 ) -> Result<Option<ScatterPatchError>, ScatterPatchError> {
-    if !(band.is_finite() && lods.iter().all(|lod| lod.start.is_finite())) {
+    if !(band.is_finite()
+        && size_band.is_finite()
+        && (lods.iter()).all(|lod| lod.start.is_finite() && lod.size.is_finite()))
+    {
         return Err(ScatterPatchError::InvalidLods);
+    }
+    if !casters.iter().all(|caster| caster.texels.is_finite()) {
+        return Err(ScatterPatchError::InvalidCasters);
     }
     if !thinning
         .points
@@ -215,13 +260,25 @@ pub fn validate_detail(
         return Err(ScatterPatchError::InvalidThinning);
     }
     let mut floor = band;
+    let mut size = f32::INFINITY;
     let starts_rise = lods.iter().all(|lod| {
+        if lod.size > 0.0 {
+            let falls = lod.size * (1.0 + size_band) <= size;
+            size = lod.size;
+            return falls;
+        }
         let rises = lod.start > floor;
         floor = lod.start + band;
         rises
     });
-    if lods.len() > MAX_SCATTER_LODS || band < 0.0 || !starts_rise {
+    if lods.len() > MAX_SCATTER_LODS || band < 0.0 || size_band < 0.0 || !starts_rise {
         return Ok(Some(ScatterPatchError::InvalidLods));
+    }
+    let farther = casters.get(1..).unwrap_or_default();
+    if casters.len() > MAX_SCATTER_CASTERS
+        || !farther.is_sorted_by(|one, next| one.texels > next.texels)
+    {
+        return Ok(Some(ScatterPatchError::InvalidCasters));
     }
     let mut last = -1.0;
     let points_rise = thinning.points.iter().all(|&[distance, share]| {
@@ -245,8 +302,29 @@ mod tests {
             asset: "mesh/grass-far".into(),
             material_overrides: Vec::new(),
             start,
+            size: 0.0,
             impostor: None,
         };
+        let validate_detail = |lods: &[ScatterLod], band: f32, thinning: &ScatterThinning| {
+            validate_detail(lods, [band, 0.25], &[], thinning)
+        };
+        let shrunk = |size: f32| ScatterLod { size, ..lod(0.0) };
+        assert_eq!(
+            validate_detail(
+                &[lod(10.0), shrunk(0.2), shrunk(0.1)],
+                4.0,
+                &ScatterThinning::default()
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            validate_detail(
+                &[shrunk(0.1), shrunk(0.09)],
+                4.0,
+                &ScatterThinning::default()
+            ),
+            Ok(Some(ScatterPatchError::InvalidLods))
+        );
         let none = ScatterThinning::default();
         assert_eq!(
             validate_detail(&[lod(10.0), lod(20.0)], 4.0, &none),

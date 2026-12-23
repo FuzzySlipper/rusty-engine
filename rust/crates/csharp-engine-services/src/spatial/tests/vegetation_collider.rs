@@ -50,6 +50,8 @@ fn trees() -> VegetationLayer {
         maximum_instances: 1_000,
         lods: Vec::new(),
         lod_band: 0.0,
+        lod_size_band: 0.0,
+        casters: Vec::new(),
         thinning: Default::default(),
         collider: Some(VegetationCollider {
             radius: RADIUS,

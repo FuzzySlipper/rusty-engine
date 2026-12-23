@@ -426,7 +426,7 @@ impl Renderer {
         if self.ray_reference.is_some() {
             // The offline reference draws surfaces alone (`encode_reference`).
             self.fit_cascades(&view.camera, None);
-            self.build_ray_tlas(view.camera.eye);
+            self.build_ray_tlas(&view.camera);
             self.bind_ray_shadows(false);
             return false;
         }
@@ -458,7 +458,7 @@ impl Renderer {
         self.follow_horizon(view.camera.eye);
         // The ray scene's TLAS, from the frame's first world view, and
         // what the traced shadows bind beside it.
-        self.build_ray_tlas(view.camera.eye);
+        self.build_ray_tlas(&view.camera);
         self.bind_ray_shadows(view.jitter.is_some());
         backdrop
     }
@@ -1074,7 +1074,6 @@ impl Renderer {
             self.scatter_copies.buffer(),
             &self.instances_buffer,
         ];
-        let (view_proj, eye) = (&view.camera.view_proj, view.camera.eye);
         if !plan.world {
             // The backdrop's, from its camera, after the world's entries;
             // they cast into no shadow layer and are tested against no
@@ -1084,8 +1083,7 @@ impl Renderer {
                 encoder,
                 buffers,
                 base + self.scatter_select.entries,
-                view_proj,
-                eye,
+                &view.camera,
                 Vec::new(),
                 None,
             );
@@ -1096,8 +1094,7 @@ impl Renderer {
             encoder,
             buffers,
             base,
-            view_proj,
-            eye,
+            &view.camera,
             // Copies cast only where a world shadow layer reaches.
             if self.options.settings.shadows {
                 self.shadows

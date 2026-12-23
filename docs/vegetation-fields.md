@@ -249,8 +249,16 @@ thinning, maxScale))` gives a set layer up to three farther levels and its
 thinning; setting the layer again keeps them.
 
 - **Levels.** `VegetationLod.Mesh(appearance, start)`: from `start` metres a
-  copy draws that mesh in place of the level before. Within `lodBand` metres
-  before the start, it draws at both levels, which share each pixel's samples
+  copy draws that mesh in place of the level before.
+  `VegetationLod.MeshAt(appearance, size)` (and `ImpostorAt`) starts instead
+  where a copy has shrunk to `size`, the share of the view's height that its
+  reach from its foot fills: 0.06 is a tree 65 pixels high in a 1080-pixel
+  view (`VegetationLod.Shown(65, 1080)`). It follows each copy's own scale and
+  the camera's field of view, a zoom or a parallel view included, and not the
+  output's resolution, so a change of resolution changes no level. A layer may
+  mix both kinds, in the order they are reached. Within `lodBand` metres
+  before the start (or the last `LodSizeBand` share of the size, a quarter
+  unless set), it draws at both levels, which share each pixel's samples
   by an ordered dither (complementary, so no pixel is covered twice). No
   level shrinks or fades into the ground. A level's appearance and material
   are held while the layer grows them. A `default` material (also the
@@ -266,8 +274,9 @@ thinning; setting the layer again keeps them.
   mesh's baked depth puts it, so a copy turns smoothly as the camera moves;
   without it the nearest view alone is read, and a copy steps from view to
   view. `Depth` writes the mesh's depth instead of the quad's, for cards near
-  enough that where they meet the ground shows. `Standard`, `Near` and `Far`
-  are the measured choices.
+  enough that where they meet the ground shows. `Standard` (12 views of 64
+  texels), `Near` (16 of 96, with depth) and `Far` (8 of 64) are the measured
+  choices; for the same memory more views do better than sharper ones.
   - *What is baked.* Colour and coverage, normals (normal maps included),
     how much light its leaves let through, roughness, occlusion and depth, so
     a card is lit as its mesh is, from behind too, and leans in the wind with
@@ -286,6 +295,17 @@ thinning; setting the layer again keeps them.
   - *Readout.* `engine.renderer`'s `gpu.impostors` reports the cards and
     their bytes, the bakes pending, the peak bytes, and how long the last one
     took to be ready; the `impostor-bake` pass is timed with the others.
+- **Casters.** Without any, a copy casts the shadow of the level it draws at,
+  and of the last mesh level where that is cards. `Casters`, up to four
+  `VegetationCaster`s in decreasing `Texels`, choose by the light instead: a
+  copy casts as the last one whose `Texels` its reach does not pass in the
+  shadow map, wherever the camera stands and whether it is in view, and the
+  first takes any size. `VegetationCaster.Mesh(appearance, texels)` casts a
+  mesh (an opaque [stand-in](#lighter-meshes) reads no texture), and
+  `ImpostorOf(appearance, texels, cards)` cards facing the light at the mesh's
+  depth, two triangles a copy. A copy casts once, as one of them, so no shadow
+  doubles where a level or a caster changes. A layer in the backdrop casts
+  into no shadow map.
 - **Thinning.** Up to four `VegetationThinningPoint(distance, share)`, in
   increasing distance: the share of copies kept, linear between points and
   level beyond them. A copy is kept while its rank (drawn from its spot,
@@ -294,6 +314,26 @@ thinning; setting the layer again keeps them.
   (1 to 4), so the ground stays as covered while the count falls. The
   product chooses the profile per layer: a prairie thins slowly to a far
   reach; a forest floor keeps everything to a short one.
+
+### Lighter meshes
+
+`Graphics.CreateFoliageMesh(request)` makes a lighter mesh of a plant's
+`MeshResource`, given which material slots are its leaves:
+
+| Request | Made for | Keeps |
+| --- | --- | --- |
+| `FoliageMeshRequest.Middle(tree, leaves)` | a level between the tree's own mesh and its cards | every leaf card, a fifth of the branches' triangles |
+| `FoliageMeshRequest.Shadow(tree, leaves, cover)` | a caster, on one opaque double-sided material | a quarter of the leaf cards, a fifth of the branches' triangles, each card shrunk to the share `cover` of it that its leaves fill |
+
+A card is the triangles that share vertices. Cards are thinned within cells a
+few cards wide, each keeping one at least, and grow to cover for those
+dropped around them, so a sparse crown keeps its outline. That is enough for
+a shadow; as a level of detail a thinned crown changes shape where it takes
+over, more than cards of the whole tree do. Branches keep their
+courses: joints and sides go first, never below three sides, then the
+smallest twigs. `Leaves`, `Branches` and `Cover` can be set apart from these.
+The mesh is made in the call, about 2 ms for each thousand of the plant's
+triangles, so make it while loading.
 
 The renderer selects copies one by one on the GPU each frame (with compute
 and indirect draws): within the fade, past the near cut, kept by thinning,

@@ -53,6 +53,21 @@ impl Drawn {
         Self { pixels }
     }
 
+    /// How much darker the middle `size` pixels a side of `cast` are than of
+    /// `lit`, both `wide` a side: a shadow's cover.
+    pub fn shade(lit: &[u8], cast: &[u8], wide: usize, size: usize) -> Self {
+        let from = (wide - size) / 2;
+        let pixels = (0..size * size).map(|at| {
+            let at = ((from + at / size) * wide + from + at % size) * 4;
+            let light = |picture: &[u8]| (0..3).map(|c| linear(picture[at + c])).sum::<f32>();
+            let shade = (1.0 - light(cast) / light(lit).max(1e-3)).clamp(0.0, 1.0);
+            [0.0, 0.0, 0.0, shade]
+        });
+        Self {
+            pixels: pixels.collect(),
+        }
+    }
+
     /// Over `background` (linear), as sRGB bytes.
     pub fn over(&self, background: [f32; 3]) -> Vec<u8> {
         self.pixels

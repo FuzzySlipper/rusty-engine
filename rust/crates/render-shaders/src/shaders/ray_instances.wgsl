@@ -3,13 +3,13 @@
 // 64-byte Vulkan instance row (`VkAccelerationStructureInstanceKHR`) for
 // each part of the level it draws at, when the copy lies within the ray
 // reach of the eye. A copy is kept, scaled up and faded as the selection
-// draws it (`scatter_select.wgsl`), at the level its distance reaches but
+// draws it (`scatter_select.wgsl`), at the level it reaches but
 // never an impostor's, and leans in the wind as the vertex stage leans it
 // (`rusty::wind`, the lean alone: a shear by height above its origin).
 // Rows go after the parts' rows, which the CPU writes; a row past the
 // buffer is counted and dropped.
 
-#import rusty::types::{Part, ScatterCopy, copy_place, kept_share}
+#import rusty::types::{Part, ScatterCopy, copy_place, kept_share, level_arrival, shown_share}
 
 struct Params {
     // The eye the reach is measured from (xyz) and the reach (w).
@@ -19,7 +19,7 @@ struct Params {
     // x: chunks, y: chunks a dispatch row holds, z: the first row for
     // copies, w: the rows the buffer holds.
     counts: vec4<u32>,
-    // x: the presentation time.
+    // x: the presentation time; y, z: `rusty::types::shown_share`'s measure.
     time: vec4<f32>,
 };
 
@@ -123,11 +123,12 @@ fn cs_instances(
         return;
     }
     atomicAdd(&counters[1], 1u);
+    let shown = shown_share(run.shape.z * scattered.place.w * length(row.model[0].xyz), params.time.yz, distance);
     scattered.place.w *= scale * fade_keep(row, distance);
     let model = row.model * copy_place(scattered);
     var level = 0u;
     for (var l = 1u; l < run.copies.w; l++) {
-        if distance >= run.starts[l] {
+        if level_arrival(run.starts[l], 0.0, 0.0, distance, shown) >= 1.0 {
             level = l;
         }
     }

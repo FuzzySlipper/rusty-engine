@@ -1103,6 +1103,8 @@ impl Renderer {
                     .features
                     .contains(crate::shaders::Features::BILLBOARD)
                 || (scattered && state.class.blend)
+                // Rays meet the level a copy draws at.
+                || state.scatter_level.is_some_and(|level| level >= crate::tables::CASTER_LEVELS)
                 || part.wireframe
                 || id >= 1 << 24
             {
@@ -1447,13 +1449,13 @@ impl Renderer {
     /// Build the TLAS from `eye` once a frame, at its first world view: the
     /// parts' rows from the CPU, the copies' from the instance pass, then
     /// the build through wgpu-hal.
-    pub(crate) fn build_ray_tlas(&mut self, eye: glam::Vec3) {
+    pub(crate) fn build_ray_tlas(&mut self, camera: &crate::camera::CameraMatrices) {
         let Some(mut scene) = self.ray_scene.take() else {
             return;
         };
         if !scene.built_this_frame {
             scene.built_this_frame = true;
-            self.encode_tlas(&mut scene, eye);
+            self.encode_tlas(&mut scene, camera);
             if !scene.counted_once {
                 // The first build has no count of the copies in reach to
                 // take rows for, so it dropped them: wait for the count it
@@ -1463,14 +1465,15 @@ impl Renderer {
                 scene.collect_counters();
                 scene.counted_once = true;
                 if scene.counted[0] > 0 {
-                    self.encode_tlas(&mut scene, eye);
+                    self.encode_tlas(&mut scene, camera);
                 }
             }
         }
         self.ray_scene = Some(scene);
     }
 
-    fn encode_tlas(&mut self, scene: &mut RayScene, eye: glam::Vec3) {
+    fn encode_tlas(&mut self, scene: &mut RayScene, camera: &crate::camera::CameraMatrices) {
+        let eye = camera.eye;
         let started = Instant::now();
         scene.reach = scene
             .reach_override
@@ -1574,6 +1577,9 @@ impl Renderer {
         let chunks = scene.runs.as_ref().map_or(0, |runs| runs.chunk_count);
         params[8..12].copy_from_slice(&[chunks, ROW_CHUNKS, part_rows, rows_built]);
         params[12] = time.to_bits();
+        params[13..15].copy_from_slice(
+            &crate::scatter_select::view_measure(&camera.projection).map(f32::to_bits),
+        );
         queue.write_buffer(&scene.params, 0, bytemuck::cast_slice(&params));
 
         // The copies' rows, after the cleared rest of the buffer.

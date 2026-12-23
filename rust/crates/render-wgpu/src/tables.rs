@@ -1043,7 +1043,8 @@ pub(crate) struct PartState {
     pub copies: Option<crate::scatter::CopyRange>,
     /// A scatter node's part, and the level of detail it draws: level 0's
     /// parts hold rows and draw directly; a farther level's draw only what
-    /// the per-copy selection gives them (`scatter_select.rs`).
+    /// the per-copy selection gives them (`scatter_select.rs`), and so does
+    /// a caster's, `CASTER_LEVELS` and on, into the shadow maps alone.
     pub scatter_level: Option<u8>,
 }
 
@@ -1460,7 +1461,7 @@ impl Parts {
     }
 
     /// Whether the CPU lists take a part: not a farther level of detail
-    /// (which only the selection draws), and while the world's and the
+    /// or a caster (which only the selection draws), and while the world's and the
     /// backdrop's runs are selected, none of their opaque scatter parts.
     pub fn listed(&self, id: PartId) -> bool {
         let state = &self.state[id as usize];
@@ -1565,6 +1566,11 @@ pub(crate) struct Tables {
     pub scatter_runs_changed: bool,
 }
 
+/// The `PartState::scatter_level` of a scatter node's first caster; the next
+/// ones follow.
+pub(crate) const CASTER_LEVELS: u8 = 4;
+const _: () = assert!(CASTER_LEVELS as usize > render_model::MAX_SCATTER_LODS);
+
 /// A scatter node's copies and the parts that draw them, by level of detail:
 /// what the per-copy selection (`scatter_select.rs`) reads.
 #[derive(Clone, Debug)]
@@ -1575,10 +1581,15 @@ pub(crate) struct ScatterRun {
     pub part: PartId,
     /// Each level's parts (its mesh groups), nearest level first.
     pub levels: Vec<Vec<PartId>>,
-    /// Where each level starts (level 0 at 0) and how far before its start
-    /// it crossfades with the level before.
+    /// Where each level starts (level 0 at 0): its distance or, below 0, the
+    /// size its copies have fallen to there; and how far before its start it
+    /// crossfades with the level before, in metres and as a share of a size.
     pub starts: Vec<f32>,
     pub band: f32,
+    pub size_band: f32,
+    /// What its copies cast as, each with its parts and the most shadow
+    /// texels a copy covers as it; none: as `levels`.
+    pub casters: Vec<(f32, Vec<PartId>)>,
     /// Thinning points (distance, share) and the largest scale-up.
     pub thinning: Vec<[f32; 2]>,
     pub max_scale: f32,

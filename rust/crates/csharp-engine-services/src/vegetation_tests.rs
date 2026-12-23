@@ -578,8 +578,30 @@ fn a_default_material_keeps_the_mesh_bindings_and_detail_adds_levels_and_thinnin
         appearance: far_look,
         material: NativeOptionalMaterial::default(),
         start: 12.0,
+        size: 0.0,
         cards: Default::default(),
     }];
+    // Its shadow at any size is the far mesh's, and a card's where small.
+    let casters = [
+        NativeVegetationCaster {
+            appearance: far_look,
+            material: NativeOptionalMaterial::default(),
+            texels: 0.0,
+            cards: Default::default(),
+        },
+        NativeVegetationCaster {
+            appearance: far_look,
+            material: NativeOptionalMaterial::default(),
+            texels: 16.0,
+            cards: NativeVegetationCards {
+                views: 8,
+                texels: 64,
+                lowest_elevation: 0.0,
+                blend: true,
+                depth: false,
+            },
+        },
+    ];
     let points = [
         NativeVegetationThinningPoint {
             distance: 10.0,
@@ -602,6 +624,9 @@ fn a_default_material_keeps_the_mesh_bindings_and_detail_adds_levels_and_thinnin
                     lods: levels.as_ptr(),
                     lods_len: levels.len(),
                     lod_band: 3.0,
+                    lod_size_band: 0.25,
+                    casters: casters.as_ptr(),
+                    casters_len: casters.len(),
                     thinning: points.as_ptr(),
                     thinning_len: points.len(),
                     max_scale: 2.0,
@@ -624,6 +649,9 @@ fn a_default_material_keeps_the_mesh_bindings_and_detail_adds_levels_and_thinnin
                     lods: std::ptr::null(),
                     lods_len: 0,
                     lod_band: 0.0,
+                    lod_size_band: 0.0,
+                    casters: std::ptr::null(),
+                    casters_len: 0,
                     thinning: std::ptr::null(),
                     thinning_len: 0,
                     max_scale: 1.0,

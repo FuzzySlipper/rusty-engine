@@ -84,7 +84,26 @@ public readonly partial record struct VegetationTileRequest
 public readonly partial record struct VegetationLod
 {
     /// <summary>From <paramref name="start"/> metres, copies draw <paramref name="appearance"/> with its mesh's own materials.</summary>
-    public static VegetationLod Mesh(Appearance appearance, float start) => new(appearance, default(OptionalMaterial), start, VegetationCards.None);
+    public static VegetationLod Mesh(Appearance appearance, float start) => new(appearance, default(OptionalMaterial), start, 0f, VegetationCards.None);
+
+    /// <summary>
+    /// Where a copy has shrunk to <paramref name="size"/> (<see cref="Shown"/>), it draws
+    /// <paramref name="appearance"/> with its mesh's own materials.
+    /// </summary>
+    public static VegetationLod MeshAt(Appearance appearance, float size) => new(appearance, default(OptionalMaterial), 0f, size, VegetationCards.None);
+
+    /// <summary>
+    /// Where a copy has shrunk to <paramref name="size"/> (<see cref="Shown"/>), it draws as
+    /// <paramref name="cards"/> of <paramref name="appearance"/> (with its mesh's own materials).
+    /// </summary>
+    public static VegetationLod ImpostorAt(Appearance appearance, float size, VegetationCards cards) =>
+        new(appearance, default(OptionalMaterial), 0f, size, cards);
+
+    /// <summary>
+    /// The size at which a copy's reach from its foot (a tree's height) fills
+    /// <paramref name="pixels"/> of a view <paramref name="viewHeight"/> pixels high.
+    /// </summary>
+    public static float Shown(float pixels, float viewHeight) => pixels / viewHeight;
 
     /// <summary>
     /// From <paramref name="start"/> metres, copies draw as <see cref="VegetationCards.Standard"/>
@@ -97,7 +116,7 @@ public readonly partial record struct VegetationLod
     /// <paramref name="appearance"/> (with its mesh's own materials).
     /// </summary>
     public static VegetationLod ImpostorOf(Appearance appearance, float start, VegetationCards cards) =>
-        new(appearance, default(OptionalMaterial), start, cards);
+        new(appearance, default(OptionalMaterial), start, 0f, cards);
 }
 
 public readonly partial record struct VegetationCards
@@ -106,10 +125,39 @@ public readonly partial record struct VegetationCards
     public static VegetationCards None => default;
 
     /// <summary>
-    /// The measured choice for cards from about an eighth of the view's height down: smooth to turn
-    /// round and sharp enough to follow a mesh, about 15 MiB for each mesh and set of materials.
+    /// Cards for trees from about 64 pixels high down: smooth to turn round, about 9 MiB for each
+    /// mesh and set of materials.
     /// </summary>
-    public static VegetationCards Standard => new(10, 96, 30, true, false);
+    public static VegetationCards Standard => new(12, 64, 30, true, false);
+
+    /// <summary>
+    /// Cards near enough to look at, to about 128 pixels high, meeting the ground at the mesh's own
+    /// depth: about 36 MiB for each mesh and set of materials.
+    /// </summary>
+    public static VegetationCards Near => new(16, 96, 30, true, true);
+
+    /// <summary>
+    /// Cards for trees of 32 pixels and less, and for the shadows of distant ones: about 4 MiB for
+    /// each mesh and set of materials.
+    /// </summary>
+    public static VegetationCards Far => new(8, 64, 30, true, false);
+}
+
+public readonly partial record struct VegetationCaster
+{
+    /// <summary>
+    /// Copies whose reach covers at most <paramref name="texels"/> texels of a shadow map cast as
+    /// <paramref name="appearance"/> with its mesh's own materials.
+    /// </summary>
+    public static VegetationCaster Mesh(Appearance appearance, float texels) =>
+        new(appearance, default(OptionalMaterial), texels, VegetationCards.None);
+
+    /// <summary>
+    /// Copies whose reach covers at most <paramref name="texels"/> texels of a shadow map cast as
+    /// <paramref name="cards"/> of <paramref name="appearance"/>, facing the light.
+    /// </summary>
+    public static VegetationCaster ImpostorOf(Appearance appearance, float texels, VegetationCards cards) =>
+        new(appearance, default(OptionalMaterial), texels, cards);
 }
 
 public readonly partial record struct VegetationLayerDetailRequest
@@ -122,6 +170,39 @@ public readonly partial record struct VegetationLayerDetailRequest
         : this(Field, Layer, Lods, LodBand, ReadOnlyMemory<VegetationThinningPoint>.Empty, 1f)
     {
     }
+
+    /// <summary>
+    /// <paramref name="Layer"/>'s farther levels and thinning, casting shadows as the level each copy
+    /// draws at. A level that starts at a size crossfades over the last quarter of it.
+    /// </summary>
+    public VegetationLayerDetailRequest(
+        VegetationField Field,
+        uint Layer,
+        ReadOnlyMemory<VegetationLod> Lods,
+        float LodBand,
+        ReadOnlyMemory<VegetationThinningPoint> Thinning,
+        float MaxScale)
+        : this(Field, Layer, Lods, LodBand, 0.25f, ReadOnlyMemory<VegetationCaster>.Empty, Thinning, MaxScale)
+    {
+    }
+}
+
+public readonly partial record struct FoliageMeshRequest
+{
+    /// <summary>
+    /// A middle level of <paramref name="source"/>: its leaf cards, on slot
+    /// <paramref name="leaves"/>, on branches of a fifth of the triangles.
+    /// </summary>
+    public static FoliageMeshRequest Middle(MeshResource source, uint leaves) =>
+        new(source, new[] { leaves }, 1f, 0.2f, 0f, false);
+
+    /// <summary>
+    /// What <paramref name="source"/> casts shadows as (<see cref="VegetationCaster"/>), drawn with
+    /// one opaque material: a quarter of its leaf cards, on slot <paramref name="leaves"/>, each
+    /// shrunk to the share <paramref name="cover"/> of it that its leaves fill.
+    /// </summary>
+    public static FoliageMeshRequest Shadow(MeshResource source, uint leaves, float cover) =>
+        new(source, new[] { leaves }, 0.25f, 0.2f, cover, false);
 }
 
 public readonly partial record struct OptionalMaterial

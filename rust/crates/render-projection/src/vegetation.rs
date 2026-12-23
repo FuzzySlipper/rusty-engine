@@ -41,9 +41,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
 use render_model::{
-    Geometry, MeshMaterialSlot, RenderDiff, RenderHandle, RenderLayer, RenderNode, ScatterFade,
-    ScatterInstance, ScatterLod, ScatterPatchDescriptor, ScatterThinning, ShadowCasting, Transform,
-    MAX_SCATTER_PATCH_INSTANCES,
+    Geometry, MeshMaterialSlot, RenderDiff, RenderHandle, RenderLayer, RenderNode, ScatterCaster,
+    ScatterFade, ScatterInstance, ScatterLod, ScatterPatchDescriptor, ScatterThinning,
+    ShadowCasting, Transform, MAX_SCATTER_PATCH_INSTANCES,
 };
 use svc_mesh::heightfield::{HeightfieldLayout, HeightfieldRingSpec, TileSamples, TileSurface};
 use svc_mesh::scatter::{hash, unit};
@@ -123,6 +123,9 @@ pub struct VegetationLayer {
     /// (`ScatterLod`), and coverage-preserving thinning by distance.
     pub lods: Vec<ScatterLod>,
     pub lod_band: f32,
+    pub lod_size_band: f32,
+    /// What the copies cast shadows as (`ScatterCaster`).
+    pub casters: Vec<ScatterCaster>,
     pub thinning: ScatterThinning,
     /// What each copy stands as in the field's collision; none for a layer
     /// that is drawn alone.
@@ -220,8 +223,13 @@ impl VegetationLayer {
         {
             return Err(VegetationLayerError::Distances);
         }
-        let detail = render_model::validate_detail(&self.lods, self.lod_band, &self.thinning)
-            .map_err(|_| VegetationLayerError::Detail)?;
+        let detail = render_model::validate_detail(
+            &self.lods,
+            [self.lod_band, self.lod_size_band],
+            &self.casters,
+            &self.thinning,
+        )
+        .map_err(|_| VegetationLayerError::Detail)?;
         if !self.scale.iter().all(|value| value.is_finite()) {
             return Err(VegetationLayerError::Scale);
         }
@@ -1815,6 +1823,8 @@ impl Publication {
                     })
                     .collect(),
                 lod_band: layer.lod_band * units,
+                lod_size_band: layer.lod_size_band,
+                casters: layer.casters.clone(),
                 thinning: ScatterThinning {
                     points: layer
                         .thinning

@@ -8,15 +8,16 @@
 // same way every frame. A copy draws while it is within its patch's
 // fade, past its near cut and kept by its patch's thinning (which scales it
 // up so its ground stays as covered), at the level its distance from the
-// camera reaches; within a level's band it draws at both levels, sharing
+// camera or its size in the view reaches; within a level's band it draws at both levels, sharing
 // the samples between them (`rusty::view::fade_mask`). The camera's list
 // also needs the copy inside the frustum and, with occluders, not wholly
 // behind the view's opaque depth; the shadow list takes every copy
 // of a run that casts within the cascades' reach of the camera or inside a
-// fixed shadow layer, at its nearer-weighted level (an impostor's at the
-// last mesh level), whole.
+// fixed shadow layer, whole and once: as its run's casters say, by how many
+// texels of the shadow map it covers there, or without any at its
+// nearer-weighted level (an impostor's at the last mesh level).
 
-#import rusty::types::{Part, ScatterCopy, kept_share}
+#import rusty::types::{Part, ScatterCopy, kept_share, level_arrival, shown_share}
 #import rusty::hiz_test::hiz_occluded
 
 struct Params {
@@ -38,13 +39,25 @@ struct Params {
     // totals, z: the level parts' bases; w: the draws' arguments (the
     // camera's, then the shadows').
     scratch: vec4<u32>,
+    // How many shadow texels a metre covers in each fixed layer: x: over
+    // its distance from the sphere's centre when y is 1, everywhere when 0.
+    sphere_texels: array<vec4<f32>, 16>,
+    // The cascades: how deep in the view each ends, and how many of its
+    // texels a metre covers.
+    cascade_ends: vec4<f32>,
+    cascade_texels: vec4<f32>,
+    // x, y: `rusty::types::shown_share`'s measure; z: the least share of its
+    // distance that anything in the view is deep.
+    measure: vec4<f32>,
+    // Which way the camera looks (0 for a parallel projection).
+    forward: vec4<f32>,
 };
 
 struct Run {
     // x: first copy row, y: copies, z: the part whose row holds the model
     // and fade, w: levels.
     copies: vec4<u32>,
-    // Where each level starts; level 0 at 0.
+    // Where each level starts (`rusty::types::level_arrival`); level 0 at 0.
     starts: vec4<f32>,
     // x: crossfade band, y: largest scale-up, z: a copy's reach from its
     // origin at scale 1, w: thinning points.
@@ -54,9 +67,17 @@ struct Run {
     // Each level's first entry in `level_parts` and how many it has.
     level_first: vec4<u32>,
     level_count: vec4<u32>,
-    // x: the run casts shadows; y: its last level that is a mesh; z: its
-    // first chunk; w: its first copy's decision in `scratch`.
+    // x: 0: the run casts no shadows, 1: as its levels, more: as one more
+    // than its casters; y: its last level that is a mesh; z: its first
+    // chunk; w: its first copy's decision in `scratch`.
     flags: vec4<u32>,
+    // What it casts as, its casters or its levels: `level_first` and
+    // `level_count` of the shadows' lists.
+    caster_first: vec4<u32>,
+    caster_count: vec4<u32>,
+    // y to w: the most shadow texels a copy covers as each caster after the
+    // first; x: the size bands' share.
+    caster_texels: vec4<f32>,
 };
 
 // One part of a level: its id and its draws in the camera's and the
@@ -181,19 +202,31 @@ fn sum_lanes(lane: u32, value: vec2<u32>) -> vec2<u32> {
     return lane_counts[read + lane];
 }
 
-// A shadow layer reaches a copy `away` from the camera, `radius` across:
-// within the cascades' reach, or inside a fixed layer's sphere.
-fn cast_reaches(origin: vec3<f32>, away: f32, radius: f32) -> bool {
+// How many texels of a shadow map a copy `away` from the camera, reaching
+// `radius` from its origin, covers: in the cascade that takes in its depth,
+// or in a fixed layer whose sphere it is in, the most of them. Below 0 when
+// no layer reaches it.
+fn cast_texels(origin: vec3<f32>, away: f32, radius: f32) -> f32 {
+    var most = -1.0;
     if away - radius <= params.eye.w {
-        return true;
+        let depth = max(dot(origin - params.eye.xyz, params.forward.xyz), away * params.measure.z) - radius;
+        var texels = params.cascade_texels.w;
+        for (var cascade = 3; cascade > 0; cascade--) {
+            if depth <= params.cascade_ends[cascade - 1] {
+                texels = params.cascade_texels[cascade - 1];
+            }
+        }
+        most = texels * radius;
     }
     for (var index = 0u; index < params.counts.z; index++) {
         let sphere = params.spheres[index];
-        if distance(origin, sphere.xyz) - radius <= sphere.w {
-            return true;
+        let apart = distance(origin, sphere.xyz);
+        if apart - radius <= sphere.w {
+            let texels = params.sphere_texels[index].xy;
+            most = max(most, texels.x * radius / max(mix(1.0, apart, texels.y), 1e-3));
         }
     }
-    return false;
+    return most;
 }
 
 // Whether, where and how the copy `lane` of a chunk draws (its decision).
@@ -231,21 +264,21 @@ fn decide(chunk: vec2<u32>, lane: u32) -> u32 {
     // The level its distance reaches, and the next one's share within that
     // level's band.
     let levels = run.copies.w;
+    let reach = run.shape.z * scattered.place.w * length(row.model[0].xyz);
+    let shown = shown_share(reach, params.measure.xy, distance);
     var level = 0u;
+    var incoming = 0.0;
     for (var l = 1u; l < levels; l++) {
-        if distance >= run.starts[l] {
+        let arrival = level_arrival(run.starts[l], run.shape.x, run.caster_texels.x, distance, shown);
+        if arrival >= 1.0 {
             level = l;
+            incoming = 0.0;
+        } else if l == level + 1u {
+            incoming = arrival;
         }
     }
-    var incoming = 0.0;
-    let band = run.shape.x;
-    if level + 1u < levels && band > 0.0 {
-        let start = run.starts[level + 1u];
-        incoming = clamp((distance - (start - band)) / band, 0.0, 1.0);
-    }
     var decision = scale_bits | (level << LEVEL);
-    let model_scale = length(row.model[0].xyz);
-    let radius = run.shape.z * scattered.place.w * scale * model_scale;
+    let radius = reach * scale;
     let inside = visible(origin, radius);
     let hidden = inside && occluded(origin, radius);
     if inside && !hidden {
@@ -268,11 +301,22 @@ fn decide(chunk: vec2<u32>, lane: u32) -> u32 {
     } else {
         atomicAdd(&stats[4], 1u);
     }
-    if run.flags.x != 0u && cast_reaches(origin, distance, radius) {
-        // An impostor level casts at the last mesh level.
-        let caster_level = min(select(level, level + 1u, incoming >= 0.5), run.flags.y);
-        decision |= CASTS | (caster_level << CASTER_LEVEL);
-        atomicAdd(&stats[2], 1u);
+    if run.flags.x != 0u {
+        let texels = cast_texels(origin, distance, radius);
+        if texels >= 0.0 {
+            // An impostor level casts at the last mesh level.
+            var caster = min(select(level, level + 1u, incoming >= 0.5), run.flags.y);
+            if run.flags.x > 1u {
+                caster = 0u;
+                for (var c = 1u; c < run.flags.x - 1u; c++) {
+                    if texels <= run.caster_texels[c] {
+                        caster = c;
+                    }
+                }
+            }
+            decision |= CASTS | (caster << CASTER_LEVEL);
+            atomicAdd(&stats[2], 1u);
+        }
     }
     return decision;
 }
@@ -426,8 +470,9 @@ fn cs_place(
 // The copy's entries in `list` (a level's, the shadows' when `shadow`):
 // one in each of the level's parts' draws, `within` its run's first.
 fn put(run: Run, level: u32, shadow: bool, within: u32, word: u32, scale_bits: u32) {
-    let first = run.level_first[level];
-    for (var index = 0u; index < run.level_count[level]; index++) {
+    let first = select(run.level_first[level], run.caster_first[level], shadow);
+    let count = select(run.level_count[level], run.caster_count[level], shadow);
+    for (var index = 0u; index < count; index++) {
         let part = first + index;
         let entry = level_parts[part];
         let draw = select(entry.camera, entry.shadow, shadow);

@@ -871,6 +871,8 @@ fn grove(layer: RenderLayer, trees: &[[f32; 3]], ridge: bool) -> Vec<RenderDiff>
                 shadow_casting: ShadowCasting::None,
                 lods: Vec::new(),
                 lod_band: 0.0,
+                lod_size_band: 0.0,
+                casters: Vec::new(),
                 thinning: Default::default(),
             },
         },
@@ -1024,6 +1026,7 @@ fn thinned_grove(layer: RenderLayer) -> Vec<RenderDiff> {
                 asset: "mesh/tree-far".to_owned(),
                 material_overrides: Vec::new(),
                 start: 3_500.0 * units,
+                size: 0.0,
                 impostor: None,
             }];
             patch.thinning = ScatterThinning {

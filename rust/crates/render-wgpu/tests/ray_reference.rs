@@ -1177,9 +1177,17 @@ fn a_card_takes_light_as_the_world_pass_lights_it() {
                     asset: "mesh/post".to_owned(),
                     material_overrides: Vec::new(),
                     start: 1.0,
-                    impostor: Some(ScatterImpostor::default()),
+                    size: 0.0,
+                    // Fine enough for the post's edges, a few pixels apart.
+                    impostor: Some(ScatterImpostor {
+                        views: 10,
+                        texels: 96,
+                        ..ScatterImpostor::default()
+                    }),
                 }],
                 lod_band: 0.0,
+                lod_size_band: 0.0,
+                casters: Vec::new(),
                 thinning: Default::default(),
             },
         },

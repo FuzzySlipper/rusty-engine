@@ -1199,6 +1199,8 @@ mod tests {
                         shadow_casting: Default::default(),
                         lods: Vec::new(),
                         lod_band: 0.0,
+                        lod_size_band: 0.0,
+                        casters: Vec::new(),
                         thinning: Default::default(),
                     },
                 },

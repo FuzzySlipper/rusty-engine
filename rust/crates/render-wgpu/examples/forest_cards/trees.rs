@@ -17,16 +17,23 @@ struct Look {
     bend: f32,
     flutter: f32,
     transmission: [f32; 3],
+    leaf_cover: f32,
 }
 
 fn look(species: &str) -> Look {
-    let look = |leaves, bark, normal_mapped_leaves, [bend, flutter]: [f32; 2], transmission| Look {
+    let look = |leaves,
+                bark,
+                normal_mapped_leaves,
+                [bend, flutter]: [f32; 2],
+                transmission,
+                leaf_cover| Look {
         leaves,
         bark,
         normal_mapped_leaves,
         bend,
         flutter,
         transmission,
+        leaf_cover,
     };
     match species {
         "oak" => look(
@@ -35,6 +42,7 @@ fn look(species: &str) -> Look {
             true,
             [0.012, 0.05],
             [0.75, 0.85, 0.35],
+            0.32,
         ),
         "pine" => look(
             "pine-needles",
@@ -42,6 +50,7 @@ fn look(species: &str) -> Look {
             false,
             [0.018, 0.03],
             [0.3, 0.4, 0.2],
+            0.44,
         ),
         "birch" => look(
             "birch-leaves",
@@ -49,6 +58,7 @@ fn look(species: &str) -> Look {
             false,
             [0.035, 0.07],
             [0.95, 1.0, 0.45],
+            0.23,
         ),
         "shrub" => look(
             "shrub-leaves",
@@ -56,6 +66,7 @@ fn look(species: &str) -> Look {
             false,
             [0.03, 0.03],
             [0.5, 0.6, 0.35],
+            0.39,
         ),
         other => panic!("no species {other}"),
     }
@@ -66,7 +77,12 @@ pub struct Tree {
     pub name: &'static str,
     pub min: [f32; 3],
     pub max: [f32; 3],
+    /// The share of a leaf card that its leaves cover.
+    pub leaf_cover: f32,
 }
+
+/// The leaf cards' material slot; the bark's is 0.
+pub const LEAVES: u16 = 1;
 
 impl Tree {
     pub fn height(&self) -> f32 {
@@ -159,6 +175,7 @@ pub fn define(
         name,
         min: payload.bounds.min,
         max: payload.bounds.max,
+        leaf_cover: look.leaf_cover,
     };
     let bark_normals = format!("{}-normal", look.bark);
     let leaf_normals = format!("{}-normal", look.leaves);

@@ -11,7 +11,8 @@ use render_model::{
     EnvironmentOp, Geometry, LightDescriptor, MaterialAlphaModeDescriptor, MeshProvenance,
     RenderDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor, SceneBackground,
     SceneEnvironment, ShadowCasting, StaticMeshAsset, TextureColorSpace, TextureDescriptor,
-    TextureFilter, TextureWrap, VoxelSurfaceAlphaModeDescriptor, PAYLOAD_SLOT_MATERIAL_PREFIX,
+    TextureFilter, TextureWrap, VoxelSurfaceAlphaModeDescriptor, MAX_SCATTER_CASTERS,
+    MAX_SCATTER_LODS, PAYLOAD_SLOT_MATERIAL_PREFIX,
 };
 use wgpu::util::DeviceExt;
 
@@ -25,7 +26,7 @@ use crate::shaders::Features;
 use crate::tables::{
     Aabb, Builtin, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshField, MeshRef, NodeKind,
     NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, StaticMeshRow, Surface,
-    Topology,
+    Topology, CASTER_LEVELS,
 };
 use crate::voxel::VoxelSurfaceUniform;
 use crate::Renderer;
@@ -1076,17 +1077,18 @@ impl Renderer {
         } else {
             Vec::new()
         };
-        // The materials of a scatter patch's card levels, asked for before
-        // its parts are made: a level waits until its cards are baked.
+        // The materials of a scatter patch's card levels and casters, asked
+        // for before its parts are made: each waits until its cards are
+        // baked.
         let impostor_levels: Vec<String> =
             match self.tables.nodes.get(&handle).map(|node| &node.kind) {
                 Some(NodeKind::Scatter(patch)) if self.tables.parts.selecting => {
-                    let wanted: Vec<_> = (patch.lods.iter())
-                        .filter_map(|lod| {
-                            let overrides: Vec<_> = (lod.material_overrides.iter())
+                    let wanted: Vec<_> = scatter_meshes(patch)
+                        .filter_map(|mesh| {
+                            let overrides: Vec<_> = (mesh.overrides.iter())
                                 .map(|slot| (slot.slot, slot.material.clone()))
                                 .collect();
-                            Some((lod.asset.clone(), overrides, lod.impostor?))
+                            Some((mesh.asset.to_owned(), overrides, mesh.impostor?))
                         })
                         .collect();
                     (wanted.iter())
@@ -1131,6 +1133,8 @@ impl Renderer {
         // (`SplatShadowCaster::Core` casts them).
         let mut part_cores: Vec<bool> = Vec::new();
         let mut last_mesh_level = 0u8;
+        // The texels each caster of the node starts at (`ScatterCaster`).
+        let mut caster_texels: Vec<f32> = Vec::new();
         // A voxel volume's box, which its part draws in place of its mesh's.
         let mut volume_bounds: Option<Aabb> = None;
         match &node.kind {
@@ -1328,16 +1332,24 @@ impl Renderer {
                 }
             }
             NodeKind::Scatter(patch) => {
-                // Level 0 is the patch's own mesh, then its farther levels; a
-                // level whose mesh is not defined is left out until it is,
-                // and an impostor level until its views are baked.
+                // Level 0 is the patch's own mesh, then its farther levels and
+                // its casters; one whose mesh is not defined is left out until
+                // it is, and one drawn as cards until its views are baked. A
+                // patch without its first caster casts as its levels.
                 let mut impostors = impostor_levels.iter();
-                let levels = std::iter::once((&patch.asset, &patch.material_overrides, 0.0, None))
-                    .chain(patch.lods.iter().map(|lod| {
-                        let impostor = lod.impostor.as_ref().map(|_| impostors.next());
-                        (&lod.asset, &lod.material_overrides, lod.start, impostor)
-                    }));
-                for (asset, overrides, start, impostor) in levels {
+                for (index, scattered_mesh) in scatter_meshes(patch).enumerate() {
+                    let ScatterMesh {
+                        asset,
+                        overrides,
+                        start,
+                        caster,
+                        impostor,
+                    } = scattered_mesh;
+                    let impostor = impostor.map(|_| impostors.next());
+                    let first_caster = index == 1 + patch.lods.len().min(MAX_SCATTER_LODS);
+                    if caster.is_some() && !first_caster && caster_texels.is_empty() {
+                        break;
+                    }
                     let Some((mesh_id, StaticMeshRow { mesh, .. })) =
                         wanted(names, &self.tables.static_meshes, &mut used, asset)
                     else {
@@ -1365,8 +1377,16 @@ impl Renderer {
                         else {
                             continue;
                         };
-                        let level = level_starts.len() as u8;
-                        level_starts.push(start);
+                        let level = match caster {
+                            Some(texels) => {
+                                caster_texels.push(texels);
+                                CASTER_LEVELS + caster_texels.len() as u8 - 1
+                            }
+                            None => {
+                                level_starts.push(start);
+                                level_starts.len() as u8 - 1
+                            }
+                        };
                         let material = row.clone();
                         let mut row = PartRow::new([1.0; 4], [0.0; 3]);
                         row.fade = [
@@ -1411,9 +1431,17 @@ impl Renderer {
                             .collect();
                         scattered = Some((copies, rows));
                     }
-                    let level = level_starts.len() as u8;
-                    level_starts.push(start);
-                    last_mesh_level = level;
+                    let level = match caster {
+                        Some(texels) => {
+                            caster_texels.push(texels);
+                            CASTER_LEVELS + caster_texels.len() as u8 - 1
+                        }
+                        None => {
+                            level_starts.push(start);
+                            last_mesh_level = level_starts.len() as u8 - 1;
+                            last_mesh_level
+                        }
+                    };
                     for (slot, first, count) in &mesh.groups {
                         let id = overrides
                             .iter()
@@ -1502,6 +1530,7 @@ impl Renderer {
             part_impostors.clear();
             part_cores.clear();
             level_starts.clear();
+            caster_texels.clear();
             scattered = None;
         }
         let (world, shown, layer) = (node.world, node.world_visible, node.world_layer);
@@ -1626,9 +1655,12 @@ impl Renderer {
                 .map_or(0.0, |shader| shader.displacement_bound.max(0.0));
             let class = PartClass {
                 blend: row.color[3] < 1.0 || descriptor.is_some_and(blends),
-                // An impostor card casts no shadow: its copies cast at the
-                // last mesh level (`scatter_select.wgsl`).
-                shadow: !impostor
+                // A level's cards cast no shadow: its copies cast at the last
+                // mesh level (`scatter_select.wgsl`), or as their casters.
+                shadow: (!impostor
+                    || part_levels
+                        .get(index)
+                        .is_some_and(|level| *level >= CASTER_LEVELS))
                     && !billboard
                     && !core
                     && descriptor.is_none_or(|descriptor| {
@@ -1754,8 +1786,14 @@ impl Renderer {
             self.tables.nodes.get(&handle).map(|node| &node.kind),
         ) {
             let mut levels: Vec<Vec<crate::tables::PartId>> = vec![Vec::new(); level_starts.len()];
+            let mut casters: Vec<(f32, Vec<crate::tables::PartId>)> = (caster_texels.iter())
+                .map(|texels| (*texels, Vec::new()))
+                .collect();
             for (id, level) in ids.iter().zip(&part_levels) {
-                levels[usize::from(*level)].push(*id);
+                match level.checked_sub(CASTER_LEVELS) {
+                    Some(caster) => casters[usize::from(caster)].1.push(*id),
+                    None => levels[usize::from(*level)].push(*id),
+                }
             }
             // A level-0 mesh with no groups (an empty mesh is admitted with
             // none) gives level 0 no part, and so no copies: indexing its
@@ -1773,6 +1811,8 @@ impl Renderer {
                         levels,
                         starts: level_starts,
                         band: patch.lod_band,
+                        size_band: patch.lod_size_band,
+                        casters,
                         thinning: patch.thinning.points.clone(),
                         max_scale: patch.thinning.max_scale,
                         radius: copy_radius,
@@ -4125,6 +4165,45 @@ fn billboard_parameters(
         [0.0; 4],
         [0.0; 4],
     ]
+}
+
+/// A mesh a scatter patch's copies draw or cast as.
+struct ScatterMesh<'a> {
+    asset: &'a str,
+    overrides: &'a [render_model::MeshMaterialSlot],
+    /// Where a level starts (`ScatterRun::starts`).
+    start: f32,
+    /// A caster's most shadow texels; none for a level.
+    caster: Option<f32>,
+    impostor: Option<render_model::ScatterImpostor>,
+}
+
+/// The meshes of `patch`: its own, its farther levels' and its casters'.
+fn scatter_meshes(
+    patch: &render_model::ScatterPatchDescriptor,
+) -> impl Iterator<Item = ScatterMesh<'_>> {
+    let own = ScatterMesh {
+        asset: &patch.asset,
+        overrides: &patch.material_overrides,
+        start: 0.0,
+        caster: None,
+        impostor: None,
+    };
+    let lods = (patch.lods.iter().take(MAX_SCATTER_LODS)).map(|lod| ScatterMesh {
+        asset: &lod.asset,
+        overrides: &lod.material_overrides,
+        start: if lod.size > 0.0 { -lod.size } else { lod.start },
+        caster: None,
+        impostor: lod.impostor,
+    });
+    let casters = (patch.casters.iter().take(MAX_SCATTER_CASTERS)).map(|caster| ScatterMesh {
+        asset: &caster.asset,
+        overrides: &caster.material_overrides,
+        start: 0.0,
+        caster: Some(caster.texels),
+        impostor: caster.impostor,
+    });
+    std::iter::once(own).chain(lods).chain(casters)
 }
 
 #[cfg(test)]

@@ -199,6 +199,32 @@ fn kept_share(distances: vec4<f32>, shares: vec4<f32>, points: u32, distance: f3
     return share;
 }
 
+// How far a copy `distance` from the camera has come to a farther level of
+// detail: 0 before the level's crossfade, 1 once it is there. `start` is the
+// level's distance or, below 0, the share of the view's height (negated)
+// that the copy's reach, `shown` now, has fallen to there. The crossfade
+// takes the last `band` metres, or the last `size_band` of the size.
+fn level_arrival(start: f32, band: f32, size_band: f32, distance: f32, shown: f32) -> f32 {
+    if start < 0.0 {
+        if shown <= -start {
+            return 1.0;
+        }
+        let over = -start * size_band;
+        return clamp((over - shown - start) / max(over, 1e-6), 0.0, 1.0);
+    }
+    if distance >= start {
+        return 1.0;
+    }
+    return clamp((distance - (start - band)) / max(band, 1e-6), 0.0, 1.0);
+}
+
+// The share of the view's height that `reach` metres fill `distance` from
+// the camera. `measure`: half the projection's y scale; 1 for a perspective,
+// 0 for a parallel one, whose size distance does not change.
+fn shown_share(reach: f32, measure: vec2<f32>, distance: f32) -> f32 {
+    return reach * measure.x / max(mix(1.0, distance, measure.y), 1e-4);
+}
+
 // Where a triplanar material projects a model-space position from: the
 // part's mesh texture space, or the model space itself.
 fn texture_space_position(row: Part, position: vec3<f32>) -> vec3<f32> {

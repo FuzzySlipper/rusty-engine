@@ -9,6 +9,12 @@
 //!
 //! A card is its views a side, texels a view and lowest elevation, then
 //! `-nearest` for one view a pixel and `-depth` to write the mesh's depth.
+//! `light:0.25/0.35` among them is a lighter mesh (`lighter_foliage`) keeping
+//! those shares of the leaf cards and of the branches.
+//!
+//! `--shadows` compares instead what each casts on level ground, at shadow
+//! maps of 2048, 512 and 256 texels a side: there `opaque:0.25/0.2` is a
+//! lighter mesh drawn opaque.
 //!
 //! Writes `turntable.csv` (a row a view), prints the means, and leaves
 //! contact sheets of chosen views: reference, mesh, each card.
@@ -17,6 +23,7 @@
 mod support;
 
 mod measure;
+mod shadows;
 mod trees;
 
 use std::path::PathBuf;
@@ -48,13 +55,91 @@ struct Arguments {
     out: PathBuf,
     species: Vec<&'static str>,
     sizes: Vec<usize>,
-    cards: Vec<(String, ScatterImpostor)>,
+    cards: Vec<(String, Stand)>,
+    shadows: bool,
     reference: usize,
     few: bool,
 }
 
-/// `VIEWSxTEXELS@LOWEST[-nearest][-depth]`.
-fn card(named: &str) -> (String, ScatterImpostor) {
+/// What stands in for the tree's mesh.
+#[derive(Clone, Copy)]
+enum Stand {
+    Card(ScatterImpostor),
+    Light(LighterFoliage),
+}
+
+impl Stand {
+    /// The mesh it draws `tree` as.
+    fn mesh(&self, tree: &Tree) -> String {
+        match self {
+            Self::Card(_) => tree.mesh(),
+            Self::Light(light) => format!(
+                "{}-{}-{}-{}",
+                tree.mesh(),
+                light.leaves,
+                light.branches,
+                light.cover > 0.0
+            ),
+        }
+    }
+
+    fn impostor(&self) -> Option<ScatterImpostor> {
+        match self {
+            Self::Card(card) => Some(*card),
+            Self::Light(_) => None,
+        }
+    }
+
+    /// The lighter mesh it draws, made of `whole`, a tree's.
+    fn define(&self, tree: &Tree, whole: &StaticMeshAsset) -> Option<RenderDiff> {
+        let Self::Light(light) = self else {
+            return None;
+        };
+        let light = LighterFoliage {
+            cover: light.cover * tree.leaf_cover,
+            ..*light
+        };
+        let started = std::time::Instant::now();
+        let payload = lighter_foliage(&whole.payload, &[trees::LEAVES], light)
+            .expect("a lighter mesh of the tree");
+        println!(
+            "{}: {:?} of {} triangles, made in {:.1} ms",
+            self.mesh(tree),
+            (payload.groups.iter())
+                .map(|group| group.count / 3)
+                .collect::<Vec<_>>(),
+            whole.payload.layout.index_count / 3,
+            started.elapsed().as_secs_f64() * 1e3,
+        );
+        let mut material_slots = whole.material_slots.clone();
+        if light.cover > 0.0 {
+            for slot in &mut material_slots {
+                slot.material = shadows::OPAQUE.to_owned();
+            }
+        }
+        Some(RenderDiff::DefineStaticMesh {
+            asset: StaticMeshAsset {
+                asset: self.mesh(tree),
+                payload,
+                material_slots,
+                ..whole.clone()
+            },
+        })
+    }
+}
+
+/// `VIEWSxTEXELS@LOWEST[-nearest][-depth]`, or `light:` or `opaque:` and
+/// `LEAVES/BRANCHES`.
+fn stand(named: &str) -> (String, Stand) {
+    if let Some((kind, shares)) = named.split_once(':') {
+        let (leaves, branches) = shares.split_once('/').expect("LEAVES/BRANCHES");
+        let light = LighterFoliage {
+            leaves: leaves.parse().expect("a share of the leaves"),
+            branches: branches.parse().expect("a share of the branches"),
+            cover: f32::from(u8::from(kind == "opaque")),
+        };
+        return (named.to_owned(), Stand::Light(light));
+    }
     let mut words = named.split('-');
     let grid = words.next().unwrap_or_default();
     let (views, rest) = grid.split_once('x').expect("VIEWSxTEXELS@LOWEST");
@@ -73,7 +158,7 @@ fn card(named: &str) -> (String, ScatterImpostor) {
             other => panic!("no card option {other}"),
         }
     }
-    (named.to_owned(), card)
+    (named.to_owned(), Stand::Card(card))
 }
 
 fn arguments() -> Arguments {
@@ -82,7 +167,8 @@ fn arguments() -> Arguments {
         out: PathBuf::from("forest-cards"),
         species: trees::SPECIES.to_vec(),
         sizes: vec![64, 128, 256],
-        cards: vec![("card".to_owned(), ScatterImpostor::default())],
+        cards: vec![("card".to_owned(), Stand::Card(ScatterImpostor::default()))],
+        shadows: false,
         reference: REFERENCE_SCALE,
         few: false,
     };
@@ -110,8 +196,9 @@ fn arguments() -> Arguments {
                     .collect();
             }
             "--few" => parsed.few = true,
+            "--shadows" => parsed.shadows = true,
             "--reference" => parsed.reference = value().parse().expect("samples a side"),
-            "--cards" => parsed.cards = value().split(',').map(card).collect(),
+            "--cards" => parsed.cards = value().split(',').map(stand).collect(),
             other => panic!("no option {other}"),
         }
     }
@@ -205,8 +292,8 @@ fn sun(looking: Looking, back: bool) -> LightDescriptor {
     }
 }
 
-/// One copy of the tree, as its mesh or as a card however near.
-fn planted(tree: &Tree, card: Option<ScatterImpostor>) -> RenderDiff {
+/// One copy of the tree, as its mesh or as its stand-in however near.
+fn planted(tree: &Tree, stand: Option<Stand>) -> RenderDiff {
     RenderDiff::CreateScatterPatch {
         handle: RenderHandle::new(PATCH),
         parent: None,
@@ -222,16 +309,19 @@ fn planted(tree: &Tree, card: Option<ScatterImpostor>) -> RenderDiff {
             }],
             fade: ScatterFade::default(),
             shadow_casting: ShadowCasting::None,
-            lods: card
-                .map(|card| ScatterLod {
-                    asset: tree.mesh(),
+            lods: stand
+                .map(|stand| ScatterLod {
+                    asset: stand.mesh(tree),
                     material_overrides: Vec::new(),
                     start: 0.01,
-                    impostor: Some(card),
+                    size: 0.0,
+                    impostor: stand.impostor(),
                 })
                 .into_iter()
                 .collect(),
             lod_band: 0.0,
+            lod_size_band: 0.0,
+            casters: Vec::new(),
             thinning: Default::default(),
         },
     }
@@ -309,6 +399,10 @@ fn main() {
     std::fs::create_dir_all(&arguments.out).expect("create the output directory");
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
+        settings: RendererSettingsDescriptor {
+            shadows: arguments.shadows,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     println!("{:?}", harness.gpu.adapter_summary());
@@ -322,7 +416,21 @@ fn main() {
     for name in &arguments.species {
         harness.clear();
         let (tree, ops) = trees::define(&mut harness.resources, &arguments.content, name);
+        let stands: Vec<_> = (ops.iter())
+            .filter_map(|op| match op {
+                RenderDiff::DefineStaticMesh { asset } => Some(asset),
+                _ => None,
+            })
+            .flat_map(|whole| {
+                (arguments.cards.iter()).filter_map(|(_, stand)| stand.define(&tree, whole))
+            })
+            .collect();
         harness.apply(ops);
+        if arguments.shadows {
+            shadows::compare(&mut harness, &tree, stands, &arguments);
+            continue;
+        }
+        harness.apply(stands);
         harness.apply(vec![RenderDiff::CreateLight {
             handle: RenderHandle::new(SUN + 1),
             parent: None,

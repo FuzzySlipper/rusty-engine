@@ -32,6 +32,8 @@ fn grass() -> VegetationLayer {
         maximum_instances: 1_000_000,
         lods: Vec::new(),
         lod_band: 0.0,
+        lod_size_band: 0.0,
+        casters: Vec::new(),
         thinning: ScatterThinning::default(),
         collider: None,
     }
@@ -707,6 +709,7 @@ fn refuses_layers_and_samples_only_where_placing_would_not_end_or_break() {
                         asset: "mesh/grass-far".into(),
                         material_overrides: Vec::new(),
                         start: 10.0,
+                        size: 0.0,
                         impostor: None,
                     };
                     4

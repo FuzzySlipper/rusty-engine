@@ -48,6 +48,8 @@ fn patch(
             },
             lods: Vec::new(),
             lod_band: 0.0,
+            lod_size_band: 0.0,
+            casters: Vec::new(),
             thinning: Default::default(),
         },
     }
@@ -433,6 +435,7 @@ fn levels(
             asset: format!("mesh/{RED_POST}"),
             material_overrides: Vec::new(),
             start,
+            size: 0.0,
             impostor: None,
         }];
         patch.lod_band = band;
@@ -531,6 +534,7 @@ fn a_thinner_level_shows_inside_the_one_it_replaces_within_the_band() {
             asset: format!("mesh/{RED_POST}"),
             material_overrides: Vec::new(),
             start: 5.0,
+            size: 0.0,
             impostor: None,
         }];
         patch.lod_band = 2.0;
@@ -909,6 +913,7 @@ fn an_impostor_level_draws_the_posts_baked_views_as_cards() {
                 asset: format!("mesh/{POST}"),
                 material_overrides: Vec::new(),
                 start,
+                size: 0.0,
                 impostor: Some(ScatterImpostor::default()),
             }];
         }
@@ -1176,6 +1181,7 @@ fn an_impostor_bakes_again_when_its_material_is_defined_anew() {
             asset: format!("mesh/{POST}"),
             material_overrides: Vec::new(),
             start: 2.0,
+            size: 0.0,
             impostor: Some(ScatterImpostor::default()),
         }];
     }
@@ -1212,6 +1218,7 @@ fn copies_draw_the_level_before_until_their_cards_are_baked_over_frames() {
             asset: format!("mesh/{POST}"),
             material_overrides: Vec::new(),
             start: 0.5,
+            size: 0.0,
             impostor: Some(ScatterImpostor {
                 views: 6,
                 ..Default::default()
@@ -1277,6 +1284,7 @@ fn a_released_meshs_impostor_releases_its_atlases_and_material() {
             asset: format!("mesh/{POST}"),
             material_overrides: Vec::new(),
             start: 2.0,
+            size: 0.0,
             impostor: Some(ScatterImpostor::default()),
         }];
     }
@@ -1528,6 +1536,7 @@ fn a_fixed_lights_shadow_follows_the_copies_level_as_the_eye_moves() {
                 asset: format!("mesh/{SLAB}"),
                 material_overrides: Vec::new(),
                 start: 7.0,
+                size: 0.0,
                 impostor: None,
             }];
         }
@@ -2108,6 +2117,7 @@ fn a_mesh_level_hands_over_to_a_billboard_level() {
             asset: format!("mesh/{FACING}"),
             material_overrides: Vec::new(),
             start: 1.0,
+            size: 0.0,
             impostor: None,
         }];
         patch.lod_band = 0.0;
@@ -2229,6 +2239,7 @@ fn a_patch_over_an_empty_mesh_draws_nothing() {
         asset: format!("mesh/{RED_POST}"),
         material_overrides: Vec::new(),
         start: 0.0,
+        size: 0.0,
         impostor: None,
     };
     ops.push(over(20, EMPTY, Vec::new()));
@@ -2246,4 +2257,121 @@ fn a_patch_over_an_empty_mesh_draws_nothing() {
         assert_eq!(bright(&frame), 0, "nothing stands on the floor");
         assert_eq!(red(&frame), 0, "the farther level draws no copies");
     }
+}
+
+#[test]
+fn a_level_starts_where_a_copy_has_shrunk_to_its_size() {
+    // Two posts as far from the eye, one half the other's height: at the
+    // size the lower has shrunk to, it alone is at the level. A wider view
+    // or a step back takes both there; a parallel view shows them at one
+    // size however far they stand.
+    let mut harness = harness(false);
+    let mut ops = stage(false);
+    let mut copies = vec![copy(SPOTS[0], [1.0; 3]), copy(SPOTS[2], [1.0; 3])];
+    copies[1].scale = 0.5;
+    let mut created = patch(20, 5, copies, ScatterFade::default(), false);
+    if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+        patch.lods = vec![ScatterLod {
+            asset: format!("mesh/{POST}"),
+            material_overrides: Vec::new(),
+            start: 0.0,
+            size: 0.15,
+            impostor: None,
+        }];
+    }
+    ops.push(created);
+    harness.apply(ops);
+    let perspective =
+        |fov_y_degrees: f64| render_host_contracts::RendererCameraProjection::Perspective {
+            fov_y_degrees,
+            near: 0.05,
+            far: 200.0,
+        };
+    let parallel =
+        |vertical_size: f64| render_host_contracts::RendererCameraProjection::Orthographic {
+            vertical_size,
+            near: 0.05,
+            far: 200.0,
+        };
+    for (projection, back, expected) in [
+        (perspective(60.0), 0.0, 1),
+        (perspective(90.0), 0.0, 2),
+        (perspective(60.0), 4.0, 2),
+        (perspective(60.0), -2.0, 0),
+        (parallel(5.0), 0.0, 1),
+        (parallel(5.0), 40.0, 1),
+        (parallel(8.0), 0.0, 2),
+    ] {
+        let mut camera = eye();
+        camera.projection = *projection;
+        camera.pose.position[2] = back;
+        // The counts of a pass are read back by the next.
+        for _ in 0..3 {
+            harness.renderer.render_offscreen(&camera, &harness.target);
+            harness.target.read_rgba(&harness.gpu);
+        }
+        let readout = harness.renderer.gpu_readout().scatter_selection;
+        if !readout.enabled {
+            return;
+        }
+        assert_eq!(readout.levels[0], expected, "{projection:?} at {back}");
+    }
+}
+
+#[test]
+fn copies_cast_once_as_the_caster_their_shadow_texels_choose() {
+    // The posts' shadows on the ground: darker pixels than without shadows.
+    let shadowed = |casters: Vec<ScatterCaster>| {
+        let picture = |casts: bool| {
+            let mut harness = harness(true);
+            let mut ops = stage(true);
+            let mut created = patch(20, 5, whole(), ScatterFade::default(), casts);
+            if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+                patch.casters = casters.clone();
+            }
+            ops.push(created);
+            harness.apply(ops);
+            let frame = render(&mut harness).1;
+            let enabled = harness.renderer.gpu_readout().scatter_selection.enabled;
+            enabled.then_some(frame)
+        };
+        let (lit, cast) = (picture(false)?, picture(true)?);
+        let darker = (lit.chunks(4).zip(cast.chunks(4)))
+            .filter(|(lit, cast)| u16::from(cast[1]) + 12 < u16::from(lit[1]))
+            .count();
+        Some(darker)
+    };
+    let caster = |asset: &str, texels: f32, cards: bool| ScatterCaster {
+        asset: format!("mesh/{asset}"),
+        material_overrides: Vec::new(),
+        texels,
+        impostor: cards.then(ScatterImpostor::default),
+    };
+    let Some(own) = shadowed(Vec::new()) else {
+        return;
+    };
+    assert!(own > 100, "{own} shadowed pixels");
+    let close = |found: usize, as_what: &str| {
+        assert!(
+            found.abs_diff(own) * 4 < own,
+            "{found} shadowed pixels as {as_what}, {own} as its level"
+        );
+    };
+    close(
+        shadowed(vec![caster(POST, 0.0, false)]).unwrap(),
+        "the same mesh",
+    );
+    close(shadowed(vec![caster(POST, 0.0, true)]).unwrap(), "cards");
+    // A flat caster on the ground shades nothing: whichever of the two a
+    // copy's texels choose, it casts as that one alone.
+    let flat = shadowed(vec![caster("ground", 0.0, false)]).unwrap();
+    let chosen = |texels: f32| {
+        shadowed(vec![
+            caster(POST, 0.0, false),
+            caster("ground", texels, false),
+        ])
+        .unwrap()
+    };
+    assert_eq!(chosen(1.0e6), flat);
+    close(chosen(0.5), "a mesh whose shadow covers more texels");
 }

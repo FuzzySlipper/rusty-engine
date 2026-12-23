@@ -5,12 +5,13 @@
 //! (a scatter node's copies and its parts by level of detail, `ScatterRun`)
 //! is selected copy by copy each view pass: within its patch's fade and past
 //! its near cut, kept by its thinning (and scaled up so its ground stays as
-//! covered), at the level its distance reaches, crossfading over a level's
+//! covered), at the level its distance or size reaches, crossfading over a level's
 //! band, inside the frustum. The parts of every run that share a mesh,
 //! material and pipeline draw the copies chosen for them with one indirect
 //! draw, so the draws follow the distinct meshes, not the tiles; the world's
 //! shadow layers draw a second list that skips the frustum and takes the
-//! copies within the sun cascades' reach or inside a fixed layer. The CPU lists then see no scatter run of the
+//! copies within the sun cascades' reach or inside a fixed layer, each once,
+//! as the run's casters say by the shadow texels it covers. The CPU lists then see no scatter run of the
 //! world layer, so a run costs the CPU nothing a frame however many copies
 //! it holds, and copies past reach, outside the view or thinned away cost
 //! the GPU no vertex work. Without compute, runs draw directly at level 0
@@ -29,6 +30,7 @@ use glam::{Mat4, Vec3};
 
 use crate::batch::Frustum;
 use crate::batch::Pass;
+use crate::camera::CameraMatrices;
 use crate::frame::ViewLayer;
 use crate::mesh_pool::MeshPool;
 use crate::occlusion::Occluders;
@@ -47,10 +49,13 @@ const BACKDROP_PASS: &str = "backdrop-scatter-select";
 /// reach to take them in.
 const SPHERES: usize = 16;
 /// `Params`: six planes, the eye, the counts, the spheres, the view's
-/// matrix, the occluders and where the scratch's regions start.
-const PARAMS_BYTES: u64 = 6 * 16 + 16 + 16 + SPHERES as u64 * 16 + 64 + 16 + 16;
-/// `Run`: eight vectors.
-const RUN_FLOATS: usize = 32;
+/// matrix, the occluders, where the scratch's regions start, the spheres'
+/// texels, the cascades' ends and texels, the measure and the camera's
+/// direction.
+const PARAMS_BYTES: u64 =
+    6 * 16 + 16 + 16 + SPHERES as u64 * 16 + 64 + 16 + 16 + SPHERES as u64 * 16 + 4 * 16;
+/// `Run`: eleven vectors.
+const RUN_FLOATS: usize = 44;
 /// `wgpu::util::DrawIndexedIndirectArgs`.
 pub(crate) const ARGS_BYTES: u64 = 20;
 const STATS: usize = 9;
@@ -72,8 +77,10 @@ pub(crate) struct SelectedDraw {
     pub part: PartId,
     pub camera: u32,
     pub shadow: u32,
-    /// Its parts' copies may cast.
+    /// Its parts' copies may cast, and may show in the camera's view: a
+    /// caster's only cast.
     pub casts: bool,
+    pub shows: bool,
     camera_entries: u32,
     shadow_entries: u32,
     /// Its mesh, and its index range there; once pooled
@@ -122,6 +129,14 @@ pub struct ScatterSelectionReadout {
     /// Copies left undrawn because they would pass the device's storage
     /// binding limit: refused their rows, or past the selection's entries.
     pub over_limit: u64,
+}
+
+/// What a projection makes of a size (`rusty::types::shown_share`): half its
+/// y scale, the share of the view's height a metre fills a metre away, and 1
+/// for a perspective or 0 for a parallel one.
+pub(crate) fn view_measure(projection: &Mat4) -> [f32; 2] {
+    let perspective = f32::from(u8::from(projection.z_axis.w != 0.0));
+    [0.5 * projection.y_axis.y.abs(), perspective]
 }
 
 /// The selection's kernels, in the order they run (`scatter_select.wgsl`).
@@ -408,7 +423,7 @@ impl ScatterSelect {
         for draw in &mut self.draws {
             if !draw.pooled || previous != Some(draw.merge) {
                 run += 1;
-                commands += 1;
+                commands += u32::from(draw.shows);
             }
             previous = draw.pooled.then_some(draw.merge);
             draw.run = run;
@@ -448,17 +463,14 @@ impl ScatterSelect {
         handles.sort_unstable();
         let mut runs: Vec<f32> = Vec::new();
         let mut chunks: Vec<u32> = Vec::new();
-        // Each level part's id, draw, run and level; the draws by what they
-        // share.
-        let mut level_parts: Vec<[u32; 4]> = Vec::new();
-        let mut shared: HashMap<(Features, crate::batch::Pass, u32, bool), u32> = HashMap::new();
+        // Each level part's id, draw, run and level, and whether the camera's
+        // and the shadows' lists take it; the draws by what they share.
+        let mut level_parts: Vec<([u32; 4], [bool; 2])> = Vec::new();
+        let mut shared: HashMap<(Features, crate::batch::Pass, u32, bool, bool), u32> =
+            HashMap::new();
         let mut draws: Vec<SelectedDraw> = Vec::new();
-        // A draw's parts' runs cast: its shadow list takes entries.
-        let mut reserves: Vec<bool> = Vec::new();
         let mut copies = 0u32;
         let mut run_count = 0u32;
-        // Each gathered run casts.
-        let mut casting: Vec<bool> = Vec::new();
         let mut part_count = 0u32;
         let mut used = 0u64;
         let mut over_budget = 0u64;
@@ -469,11 +481,10 @@ impl ScatterSelect {
                 continue;
             }
             // Each live level part's copies take at most two entries: the
-            // camera's, and the shadows' when its draw holds a casting run.
-            let parts_drawn = run
-                .levels
-                .iter()
-                .take(4)
+            // camera's, and the shadows' when it casts for a casting run.
+            let casters = (run.casters.iter()).map(|(_, ids)| ids);
+            let parts_drawn = (run.levels.iter().take(4))
+                .chain(casters.take(4))
                 .flatten()
                 .filter(|id| live(**id) && **id < MAX_PART)
                 .count() as u64;
@@ -489,20 +500,28 @@ impl ScatterSelect {
                 continue;
             }
             used += cost;
-            let mut level_first = [0u32; 4];
-            let mut level_count = [0u32; 4];
-            for (level, ids) in run.levels.iter().take(4).enumerate() {
-                level_first[level] = level_parts.len() as u32;
+            // The levels, then the casters: a run without any casts as its
+            // levels.
+            let as_levels = run.casts && run.casters.is_empty();
+            let mut first = [[0u32; 4]; 2];
+            let mut count = [[0u32; 4]; 2];
+            let levels = (run.levels.iter().take(4).enumerate())
+                .map(|(level, ids)| (0, level, ids, [true, as_levels]));
+            let casters = (run.casters.iter().take(4).enumerate())
+                .map(|(caster, (_, ids))| (1, caster, ids, [false, run.casts]));
+            for (table, level, ids, lists) in levels.chain(casters) {
+                first[table][level] = level_parts.len() as u32;
                 for &id in ids.iter().filter(|id| live(**id) && **id < MAX_PART) {
                     let state = &parts.state[id as usize];
-                    let casts = run.casts
-                        && crate::batch::copies_may_cast(state.class, state.casts_shadows);
+                    let casts =
+                        lists[1] && crate::batch::copies_may_cast(state.class, state.casts_shadows);
                     let draw = *shared
                         .entry((
                             state.class.features,
                             crate::batch::Pass::of(state.class, state.mirrored),
                             state.key,
                             casts,
+                            lists[0],
                         ))
                         .or_insert_with(|| {
                             let meta = parts.meta[id as usize].as_ref().expect("a live part");
@@ -511,6 +530,7 @@ impl ScatterSelect {
                                 camera: 0,
                                 shadow: 0,
                                 casts,
+                                shows: lists[0],
                                 camera_entries: 0,
                                 shadow_entries: 0,
                                 mesh: meta.mesh.clone(),
@@ -525,15 +545,15 @@ impl ScatterSelect {
                                 ),
                                 run: 0,
                             });
-                            reserves.push(false);
                             draws.len() as u32 - 1
                         });
-                    reserves[draw as usize] |= run.casts;
                     // A copy enters a part's list at most once: the draw
                     // holds up to its parts' copies (counted here).
-                    draws[draw as usize].camera_entries += run.copies.count;
-                    level_parts.push([id, draw, run_count, level as u32]);
-                    level_count[level] += 1;
+                    let selected = &mut draws[draw as usize];
+                    selected.camera_entries += run.copies.count * u32::from(lists[0]);
+                    selected.shadow_entries += run.copies.count * u32::from(lists[1]);
+                    level_parts.push(([id, draw, run_count, level as u32], lists));
+                    count[table][level] += 1;
                     part_count += 1;
                 }
             }
@@ -547,6 +567,10 @@ impl ScatterSelect {
             for (index, [distance, share]) in run.thinning.iter().take(4).enumerate() {
                 thin_distance[index] = *distance;
                 thin_share[index] = *share;
+            }
+            let mut caster_texels = [run.size_band.max(0.0), 0.0, 0.0, 0.0];
+            for (caster, (texels, _)) in run.casters.iter().enumerate().take(4).skip(1) {
+                caster_texels[caster] = *texels;
             }
             let index = run_count;
             run_count += 1;
@@ -565,19 +589,26 @@ impl ScatterSelect {
             ]);
             runs.extend_from_slice(&thin_distance);
             runs.extend_from_slice(&thin_share);
-            runs.extend(level_first.map(f32::from_bits));
-            runs.extend(level_count.map(f32::from_bits));
+            runs.extend(first[0].map(f32::from_bits));
+            runs.extend(count[0].map(f32::from_bits));
+            let cast_as = match run.casters.len().min(4) {
+                _ if !run.casts => 0,
+                casters => 1 + casters as u32,
+            };
             runs.extend_from_slice(&[
-                f32::from_bits(u32::from(run.casts)),
+                f32::from_bits(cast_as),
                 f32::from_bits(u32::from(run.last_mesh_level)),
                 f32::from_bits(chunk_count),
                 f32::from_bits(copies),
             ]);
+            let casts = usize::from(!as_levels);
+            runs.extend(first[casts].map(f32::from_bits));
+            runs.extend(count[casts].map(f32::from_bits));
+            runs.extend_from_slice(&caster_texels);
             for first in (0..run.copies.count).step_by(WORKGROUP as usize) {
                 chunks.extend_from_slice(&[index, first]);
                 chunk_count += 1;
             }
-            casting.push(run.casts);
             copies += run.copies.count;
         }
         debug_assert_eq!(runs.len(), run_count as usize * RUN_FLOATS);
@@ -592,18 +623,18 @@ impl ScatterSelect {
             let state = &parts.state[selected.part as usize];
             (selected.merge, state.key, selected.first_index)
         });
-        let count = draws.len() as u32;
+        let draw_count = draws.len() as u32;
         let mut entries = 0u32;
         let mut slots = vec![0u32; draws.len()];
         let mut ordered = Vec::with_capacity(draws.len());
         for (slot, &draw) in order.iter().enumerate() {
             let mut selected = draws[draw as usize].clone();
-            let capacity = selected.camera_entries;
+            let capacity = [selected.camera_entries, selected.shadow_entries];
             selected.camera = slot as u32;
-            selected.shadow = count + slot as u32;
+            selected.shadow = draw_count + slot as u32;
             selected.camera_entries = entries;
-            selected.shadow_entries = entries + capacity;
-            entries += capacity * (1 + u32::from(reserves[draw as usize]));
+            selected.shadow_entries = entries + capacity[0];
+            entries += capacity[0] + capacity[1];
             debug_assert!(u64::from(entries) <= used);
             slots[draw as usize] = slot as u32;
             ordered.push(selected);
@@ -612,12 +643,15 @@ impl ScatterSelect {
         // run's total in the list (camera or shadow, at the part's level)
         // and the part's first entry there, in the scratch's regions.
         let mut by_draw: Vec<Vec<[u32; 2]>> = vec![Vec::new(); 2 * draws.len()];
-        for (index, &[_, draw, run, level]) in level_parts.iter().enumerate() {
+        for (index, &([_, draw, run, level], [shows, casts])) in level_parts.iter().enumerate() {
             let slot = slots[draw as usize];
             let index = index as u32;
-            by_draw[slot as usize].push([run * LISTS + level, 2 * index]);
-            if casting[run as usize] {
-                by_draw[(count + slot) as usize].push([run * LISTS + 4 + level, 2 * index + 1]);
+            if shows {
+                by_draw[slot as usize].push([run * LISTS + level, 2 * index]);
+            }
+            if casts {
+                by_draw[(draw_count + slot) as usize]
+                    .push([run * LISTS + 4 + level, 2 * index + 1]);
             }
         }
         let mut draw_parts: Vec<u32> = Vec::with_capacity(by_draw.len() + 1);
@@ -631,9 +665,9 @@ impl ScatterSelect {
         let level_part_count = level_parts.len() as u32;
         let level_parts: Vec<u32> = level_parts
             .iter()
-            .flat_map(|&[part, draw, _, _]| {
+            .flat_map(|&([part, draw, _, _], _)| {
                 let slot = slots[draw as usize];
-                [part, slot, count + slot, 0]
+                [part, slot, draw_count + slot, 0]
             })
             .collect();
         let upload = |buffer: &mut wgpu::Buffer, label, bytes: &[u8], usage| {
@@ -713,7 +747,7 @@ impl ScatterSelect {
         debug_assert_eq!(chunk_count as usize, chunks.len() / 2);
         self.chunk_count = chunk_count;
         self.run_count = run_count;
-        self.draw_slots = 2 * count;
+        self.draw_slots = 2 * draw_count;
         self.copy_count = copies;
         self.entries = entries;
         self.over_budget = over_budget;
@@ -734,8 +768,7 @@ impl ScatterSelect {
         encoder: &mut wgpu::CommandEncoder,
         buffers: [&wgpu::Buffer; 3],
         base: u32,
-        view_proj: &Mat4,
-        eye: Vec3,
+        camera: &CameraMatrices,
         reaches: Vec<CopyReach>,
         occluders: Option<Occluders<'_>>,
     ) {
@@ -746,6 +779,7 @@ impl ScatterSelect {
         let Some(pipelines) = &self.pipelines else {
             return;
         };
+        let (view_proj, eye) = (&camera.view_proj, camera.eye);
         self.enabled = true;
         self.eye_moved = self.last_eye != Some(eye);
         self.last_eye = Some(eye);
@@ -782,19 +816,41 @@ impl ScatterSelect {
         // once, nearest first; past `SPHERES`, the eye's reach grows to
         // take the rest in.
         let mut reach = 0.0f32;
-        let mut spheres: Vec<(Vec3, f32)> = Vec::new();
+        let mut spheres: Vec<(Vec3, f32, [f32; 2])> = Vec::new();
+        // Of several suns, a cascade's farthest end and finest texels.
+        let (mut ends, mut cascade_texels) = ([0.0f32; 4], [0.0f32; 4]);
         for layer in reaches {
             match layer {
-                CopyReach::Camera(distance) => reach = reach.max(distance),
-                CopyReach::Sphere(centre, radius) => {
-                    if !spheres.contains(&(centre, radius)) {
-                        spheres.push((centre, radius));
+                CopyReach::Camera {
+                    distance,
+                    cascade,
+                    end,
+                    texels,
+                } => {
+                    let cascade = cascade.min(3) as usize;
+                    reach = reach.max(distance);
+                    ends[cascade] = ends[cascade].max(end);
+                    cascade_texels[cascade] = cascade_texels[cascade].max(texels);
+                }
+                CopyReach::Sphere {
+                    centre,
+                    radius,
+                    texels,
+                    spreads,
+                } => {
+                    let held =
+                        (spheres.iter_mut()).find(|held| held.0 == centre && held.1 == radius);
+                    match held {
+                        Some(held) => held.2[0] = held.2[0].max(texels),
+                        None => {
+                            spheres.push((centre, radius, [texels, f32::from(u8::from(spreads))]));
+                        }
                     }
                 }
             }
         }
         spheres.sort_by(|a, b| (a.0.distance(eye) - a.1).total_cmp(&(b.0.distance(eye) - b.1)));
-        for (centre, radius) in spheres.drain(SPHERES.min(spheres.len())..) {
+        for (centre, radius, _) in spheres.drain(SPHERES.min(spheres.len())..) {
             reach = reach.max(centre.distance(eye) + radius);
         }
         params.extend_from_slice(bytemuck::cast_slice(&[eye.x, eye.y, eye.z, reach]));
@@ -807,7 +863,8 @@ impl ScatterSelect {
             params.extend_from_slice(&value.to_le_bytes());
         }
         for index in 0..SPHERES {
-            let (centre, radius) = spheres.get(index).copied().unwrap_or((Vec3::ZERO, -1.0));
+            let (centre, radius, _) =
+                (spheres.get(index).copied()).unwrap_or((Vec3::ZERO, -1.0, [0.0; 2]));
             params.extend_from_slice(bytemuck::cast_slice(&[
                 centre.x, centre.y, centre.z, radius,
             ]));
@@ -823,6 +880,28 @@ impl ScatterSelect {
         for value in self.scratch_regions.into_iter().chain([self.draw_slots]) {
             params.extend_from_slice(&value.to_le_bytes());
         }
+        for index in 0..SPHERES {
+            let [texels, spreads] = spheres.get(index).map_or([0.0; 2], |sphere| sphere.2);
+            params.extend_from_slice(bytemuck::cast_slice(&[texels, spreads, 0.0, 0.0]));
+        }
+        params.extend_from_slice(bytemuck::cast_slice(&[ends, cascade_texels]));
+        let [height, perspective] = view_measure(&camera.projection);
+        // The corner of a perspective's view looks furthest aside.
+        let aside = Vec3::new(
+            1.0 / camera.projection.x_axis.x,
+            1.0 / camera.projection.y_axis.y,
+            1.0,
+        );
+        let deep = if perspective > 0.0 {
+            aside.length().recip()
+        } else {
+            1.0
+        };
+        let forward = -camera.view.row(2).truncate() * perspective;
+        params.extend_from_slice(bytemuck::cast_slice(&[
+            [height, perspective, deep, 0.0],
+            [forward.x, forward.y, forward.z, 0.0],
+        ]));
         debug_assert_eq!(params.len() as u64, PARAMS_BYTES);
         gpu.queue.write_buffer(&self.params, 0, &params);
         let resource = |binding: u32| match binding {

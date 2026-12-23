@@ -683,6 +683,13 @@ untaken sections; taken meshes remain independently owned. The source mesh may
 be released after preparation or retained as the unchanged collision source.
 Partitioning does not perform occlusion culling or promise fewer draw calls.
 
+`Graphics.CreateFoliageMesh(FoliageMeshRequest.Middle(tree, leaves: 1))` makes
+a lighter mesh of a plant's, for a middle level of detail, and
+`FoliageMeshRequest.Shadow(tree, leaves: 1, cover: 0.4f)` an opaque one that
+casts its shadow
+([vegetation fields](vegetation-fields.md#lighter-meshes)). The result is an
+ordinary owned `MeshResource` on the source's materials.
+
 A generated level too big for one update builds its streams on the
 [worker lane](world-streaming-contract.md#engine-call-affinity), then creates
 and cuts its mesh off the update. `MeshResourceCreateRequest` with

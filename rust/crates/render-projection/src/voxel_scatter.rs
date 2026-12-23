@@ -557,6 +557,8 @@ impl ScatterProjection<'_> {
                     shadow_casting: scatter.shadow_casting,
                     lods: Vec::new(),
                     lod_band: 0.0,
+                    lod_size_band: 0.0,
+                    casters: Vec::new(),
                     thinning: Default::default(),
                 },
             });

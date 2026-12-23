@@ -13,11 +13,11 @@ use asset_import::{
     ResourceUris,
 };
 use csharp_engine_abi::{
-    NativeMeshMaterialBinding, NativeMeshPartitionHandle, NativeMeshPartitionPartRequest,
-    NativeMeshPartitionReadout, NativeMeshPartitionRequest, NativeMeshResourceCreateRequest,
-    NativeMeshResourceHandle, NativeOperationErrorReceipt, NativeRenderResourceHandle,
-    NativeRenderResourceInfo, NativeRenderResourceKind, NativeTextureColorSpace,
-    NativeTextureFilter, NativeTextureWrap, NativeVec3,
+    NativeFoliageMeshRequest, NativeMeshMaterialBinding, NativeMeshPartitionHandle,
+    NativeMeshPartitionPartRequest, NativeMeshPartitionReadout, NativeMeshPartitionRequest,
+    NativeMeshResourceCreateRequest, NativeMeshResourceHandle, NativeOperationErrorReceipt,
+    NativeRenderResourceHandle, NativeRenderResourceInfo, NativeRenderResourceKind,
+    NativeTextureColorSpace, NativeTextureFilter, NativeTextureWrap, NativeVec3,
 };
 use engine_spatial::ModelSurface;
 use product_container::WeakContentBytes;
@@ -2054,6 +2054,62 @@ pub(crate) unsafe extern "C" fn create_mesh_resource(
         result,
         operation_error,
         |bridge: &mut RuntimeAppearanceBridge| create_generated_mesh(bridge, &*request),
+    )
+}
+
+/// A lighter mesh of a live one's, bound to its materials
+/// (`render_model::lighter_foliage`).
+unsafe fn create_lighter_foliage(
+    bridge: &mut RuntimeAppearanceBridge,
+    request: &NativeFoliageMeshRequest,
+) -> Result<NativeMeshResourceHandle, CsharpEngineServicesError> {
+    let invalid = |message: &str| CsharpEngineServicesError::new("CSHARP_FOLIAGE_MESH", message);
+    let slots = borrowed_slice(request.leaf_slots, request.leaf_slots_len, "leaf slots")?;
+    let leaf_slots: Vec<u16> = (slots.iter())
+        .filter_map(|slot| u16::try_from(*slot).ok())
+        .collect();
+    let meshes = &mut bridge.call.state.generated_meshes;
+    let source = (meshes.resources.get(&request.source.value))
+        .ok_or_else(|| invalid("the plant's mesh is not live"))?;
+    let lighter = render_model::LighterFoliage {
+        leaves: request.leaves,
+        branches: request.branches,
+        cover: request.cover,
+    };
+    let payload = render_model::lighter_foliage(&source.definition.payload, &leaf_slots, lighter)
+        .map_err(invalid)?;
+    let handle = meshes.next_resource;
+    let bound = BoundGeneratedMesh {
+        handle,
+        next: handle + 1,
+        definition: StaticMeshAsset {
+            asset: format!("mesh/runtime-{handle}"),
+            payload,
+            material_slots: source.definition.material_slots.clone(),
+            collision: MeshCollisionPolicy::VisualOnly,
+            deferred: request.deferred,
+        },
+        material_handles: source.material_handles.clone(),
+    };
+    let definition = meshes.insert(bound);
+    bridge.call.state.project_static_mesh(definition);
+    if request.deferred {
+        defer_publication(bridge)?;
+    }
+    Ok(NativeMeshResourceHandle { value: handle })
+}
+
+pub(crate) unsafe extern "C" fn create_foliage_mesh(
+    context: *mut c_void,
+    request: *const NativeFoliageMeshRequest,
+    result: *mut NativeMeshResourceHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| create_lighter_foliage(bridge, &*request),
     )
 }
 

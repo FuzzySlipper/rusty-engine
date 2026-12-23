@@ -46,10 +46,13 @@ fn patch(handle: u64, copies: Vec<ScatterInstance>, lods: usize) -> RenderDiff {
                     asset: format!("mesh/{POST}"),
                     material_overrides: Vec::new(),
                     start: 10.0 * level as f32,
+                    size: 0.0,
                     impostor: None,
                 })
                 .collect(),
             lod_band: 0.0,
+            lod_size_band: 0.0,
+            casters: Vec::new(),
             thinning: Default::default(),
         },
     }

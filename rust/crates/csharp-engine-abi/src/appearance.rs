@@ -1096,6 +1096,33 @@ pub struct NativeMeshPartitionReadout {
     pub ready: bool,
 }
 
+/// A lighter mesh of a plant's `source`, for a middle level of detail or to
+/// cast its shadow. The groups on `leaf_slots` keep the `leaves` share of
+/// their cards (a card: triangles that share vertices), each grown to cover
+/// for those dropped around it, and at least one wherever the plant has any;
+/// the other groups are simplified to the `branches` share of their
+/// triangles, as near as their shape allows. Shares are 0 to 1.
+///
+/// `cover` 0 keeps the leaves cut out by their texture. Above 0 it is the
+/// share of a card that its leaves cover: the cards shrink to it, so a mesh
+/// drawn with an opaque material shades as much, and it comes out as one
+/// group on the source's first slot that is no leaf's, one draw.
+///
+/// The new mesh binds the source's materials and is independent of it. It is
+/// made within the call, for loading and for tools; `deferred` as
+/// `NativeMeshResourceCreateRequest::deferred`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFoliageMeshRequest {
+    pub source: NativeMeshResourceHandle,
+    pub leaf_slots: *const u32,
+    pub leaf_slots_len: usize,
+    pub leaves: f32,
+    pub branches: f32,
+    pub cover: f32,
+    pub deferred: bool,
+}
+
 /// Selects one not-yet-consumed part from a prepared mesh partition.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

@@ -12,8 +12,8 @@ use crate::appearance::{
     update_static_mesh_materials,
 };
 use crate::render_resources::{
-    create_mesh_resource, destroy_mesh_partition, partition_mesh, read_mesh_partition,
-    take_mesh_partition_part,
+    create_foliage_mesh, create_mesh_resource, destroy_mesh_partition, partition_mesh,
+    read_mesh_partition, take_mesh_partition_part,
 };
 
 #[allow(
@@ -106,6 +106,7 @@ pub(super) fn engine_api(
             create_mesh_resource,
             destroy_mesh_resource: crate::appearance::destroy_mesh_resource,
             create_mesh_appearance: crate::appearance::create_mesh_appearance,
+            create_foliage_mesh,
             partition_mesh,
             read_mesh_partition,
             take_mesh_partition_part,

@@ -166,10 +166,22 @@ impl LayerSource {
 /// (`ShadowLayer::copy_reach`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum CopyReach {
-    /// Within this distance of the camera.
-    Camera(f32),
-    /// Within this sphere.
-    Sphere(Vec3, f32),
+    /// Within `distance` of the camera: a cascade, which ends `end` deep in
+    /// the view and has `texels` a metre.
+    Camera {
+        distance: f32,
+        cascade: u32,
+        end: f32,
+        texels: f32,
+    },
+    /// Within this sphere, `texels` a metre: over the distance from its
+    /// centre when `spreads`.
+    Sphere {
+        centre: Vec3,
+        radius: f32,
+        texels: f32,
+        spreads: bool,
+    },
 }
 
 /// The layers a light casts through; empty for a light that casts none.
@@ -526,6 +538,8 @@ pub(crate) struct ShadowLayer {
     pub source: LayerSource,
     /// The source's view, or the cascade's last fit (zero before one).
     pub view_proj: Mat4,
+    /// How deep in the view the cascade ends, at its last fit.
+    pub end: f32,
     /// No tile yet (size 0) until `set_layers` places it.
     pub tile: Tile,
     /// Casters inside the view and reach, offset into the instance buffer:
@@ -637,6 +651,7 @@ impl ShadowLayer {
                 LayerSource::Fixed { view_proj, .. } => view_proj,
                 LayerSource::Cascade { .. } | LayerSource::Horizon { .. } => Mat4::ZERO,
             },
+            end: 0.0,
             tile: Tile::default(),
             casters: DrawList::default(),
             dynamic: DrawList::default(),
@@ -718,13 +733,18 @@ impl ShadowLayer {
         match self.source {
             LayerSource::Cascade {
                 distance,
+                index,
                 backdrop: false,
                 ..
-            } => Some(CopyReach::Camera(distance)),
+            } => Some(CopyReach::Camera {
+                distance,
+                cascade: index,
+                end: self.end,
+                texels: self.texels_a_metre(),
+            }),
             LayerSource::Cascade { .. } => None,
-            LayerSource::Fixed { reach, .. } if self.has_view() => Some(match reach {
-                Some((centre, radius)) => CopyReach::Sphere(centre, radius),
-                None => {
+            LayerSource::Fixed { reach, .. } if self.has_view() => Some({
+                let (centre, radius) = reach.unwrap_or_else(|| {
                     let inverse = self.view_proj.inverse();
                     let corners = [-1.0f32, 1.0].map(|x| {
                         [-1.0f32, 1.0].map(|y| {
@@ -737,11 +757,23 @@ impl ShadowLayer {
                         .iter()
                         .map(|corner| corner.distance(centre))
                         .fold(0.0, f32::max);
-                    CopyReach::Sphere(centre, radius)
+                    (centre, radius)
+                });
+                CopyReach::Sphere {
+                    centre,
+                    radius,
+                    texels: self.texels_a_metre(),
+                    spreads: self.view_proj.row(3).truncate() != Vec3::ZERO,
                 }
             }),
             LayerSource::Fixed { .. } | LayerSource::Horizon { .. } => None,
         }
+    }
+
+    /// Texels its map has to a metre across, a metre from its light where
+    /// its view spreads.
+    fn texels_a_metre(&self) -> f32 {
+        0.5 * self.tile.size as f32 * self.view_proj.row(0).truncate().length()
     }
 
     /// A cascade fitted to the backdrop, drawn by its casters.

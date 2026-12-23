@@ -51,11 +51,14 @@ struct RetainedField {
 struct RetainedLayer {
     /// The layer as `SetLayer` gave it, with no levels or thinning.
     base: VegetationLayer,
-    /// Its farther levels and thinning (`SetLayerDetail`).
+    /// Its farther levels, casters and thinning (`SetLayerDetail`).
     lods: Vec<render_model::ScatterLod>,
     lod_band: f32,
+    lod_size_band: f32,
+    casters: Vec<render_model::ScatterCaster>,
     thinning: render_model::ScatterThinning,
-    /// The appearance it grows, held while it grows, and its levels'.
+    /// The appearance it grows, held while it grows, and its levels' and
+    /// casters'.
     appearance: u64,
     lod_appearances: Vec<u64>,
 }
@@ -65,6 +68,8 @@ impl RetainedLayer {
         VegetationLayer {
             lods: self.lods.clone(),
             lod_band: self.lod_band,
+            lod_size_band: self.lod_size_band,
+            casters: self.casters.clone(),
             thinning: self.thinning.clone(),
             ..self.base.clone()
         }
@@ -441,6 +446,8 @@ impl RuntimeVegetationBridge {
             maximum_instances: request.maximum_instances,
             lods: Vec::new(),
             lod_band: 0.0,
+            lod_size_band: 0.0,
+            casters: Vec::new(),
             thinning: Default::default(),
             collider: (request.collider_radius != 0.0).then_some(VegetationCollider {
                 radius: request.collider_radius,
@@ -459,6 +466,8 @@ impl RuntimeVegetationBridge {
                 base,
                 lods: Vec::new(),
                 lod_band: 0.0,
+                lod_size_band: 0.0,
+                casters: Vec::new(),
                 thinning: Default::default(),
                 appearance: request.appearance.value,
                 lod_appearances: Vec::new(),
@@ -475,6 +484,8 @@ impl RuntimeVegetationBridge {
         // direct callback; they are copied before returning.
         let levels =
             unsafe { borrowed_slice(request.lods, request.lods_len, "vegetation levels")? };
+        let casting =
+            unsafe { borrowed_slice(request.casters, request.casters_len, "vegetation casters")? };
         let points = unsafe {
             borrowed_slice(
                 request.thinning,
@@ -504,18 +515,34 @@ impl RuntimeVegetationBridge {
                 asset,
                 material_overrides,
                 start: level.start,
-                impostor: (level.cards.views > 0).then(|| render_model::ScatterImpostor {
-                    views: level.cards.views.min(u32::from(u16::MAX)) as u16,
-                    texels: level.cards.texels.min(u32::from(u16::MAX)) as u16,
-                    lowest_elevation: level.cards.lowest_elevation,
-                    blend: level.cards.blend,
-                    depth: level.cards.depth,
-                }),
+                size: level.size,
+                impostor: baked_as(&level.cards),
+            });
+        }
+        let mut casters = Vec::with_capacity(casting.len());
+        for (index, caster) in casting.iter().enumerate() {
+            let (asset, material_overrides, defined) = self.projected(
+                caster.appearance,
+                caster.material,
+                layer_material_id(
+                    request.field.value,
+                    request.layer,
+                    Some(levels.len() + index),
+                ),
+            )?;
+            operations.extend(defined);
+            casters.push(render_model::ScatterCaster {
+                asset,
+                material_overrides,
+                texels: caster.texels,
+                impostor: baked_as(&caster.cards),
             });
         }
         let retained_layer = RetainedLayer {
             lods,
             lod_band: request.lod_band,
+            lod_size_band: request.lod_size_band,
+            casters,
             thinning: render_model::ScatterThinning {
                 points: points
                     .iter()
@@ -523,7 +550,9 @@ impl RuntimeVegetationBridge {
                     .collect(),
                 max_scale: request.max_scale,
             },
-            lod_appearances: levels.iter().map(|level| level.appearance.value).collect(),
+            lod_appearances: (levels.iter().map(|level| level.appearance.value))
+                .chain(casting.iter().map(|caster| caster.appearance.value))
+                .collect(),
             ..existing
         };
         self.keep_layer(request.field, request.layer, retained_layer, operations)
@@ -742,6 +771,17 @@ impl RuntimeVegetationBridge {
             }
         }
     }
+}
+
+/// How a level's or a caster's cards are baked; none when it draws its mesh.
+fn baked_as(cards: &NativeVegetationCards) -> Option<render_model::ScatterImpostor> {
+    (cards.views > 0).then(|| render_model::ScatterImpostor {
+        views: cards.views.min(u32::from(u16::MAX)) as u16,
+        texels: cards.texels.min(u32::from(u16::MAX)) as u16,
+        lowest_elevation: cards.lowest_elevation,
+        blend: cards.blend,
+        depth: cards.depth,
+    })
 }
 
 /// The material a layer (or its level `lod`) draws every slot with.

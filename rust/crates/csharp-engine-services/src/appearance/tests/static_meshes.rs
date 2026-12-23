@@ -534,6 +534,45 @@ fn two_cell_mesh(
     unsafe { crate::render_resources::create_generated_mesh(bridge, &request) }.unwrap()
 }
 
+#[test]
+fn a_lighter_foliage_mesh_binds_its_plants_materials_and_outlives_it() {
+    let mut bridge =
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+    bridge.begin_call();
+    let material = plain_material(&mut bridge);
+    let plant = two_cell_mesh(&mut bridge, material, false);
+    let slots = [0u32];
+    let request = NativeFoliageMeshRequest {
+        source: plant,
+        leaf_slots: slots.as_ptr(),
+        leaf_slots_len: slots.len(),
+        leaves: 0.5,
+        branches: 1.0,
+        cover: 0.0,
+        deferred: false,
+    };
+    let mut lighter = NativeMeshResourceHandle::default();
+    let create = |bridge: &mut RuntimeAppearanceBridge, lighter: &mut NativeMeshResourceHandle| unsafe {
+        crate::render_resources::create_foliage_mesh(
+            (bridge as *mut RuntimeAppearanceBridge).cast(),
+            &request,
+            lighter,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(create(&mut bridge, &mut lighter), ABI_OK);
+    assert_ne!(lighter, plant);
+    let meshes = &mut bridge.call.state.generated_meshes;
+    assert!(meshes.asset(lighter.value).is_some());
+    meshes.remove(plant.value);
+    assert!(meshes.uses_material(material.value), "the lighter mesh's");
+    assert_ne!(
+        create(&mut bridge, &mut lighter),
+        ABI_OK,
+        "no plant to thin"
+    );
+}
+
 fn partition_request(
     source: NativeMeshResourceHandle,
     cell: f32,

@@ -140,14 +140,32 @@ pub struct NativeVegetationCards {
 /// A farther level of detail of a layer: from `start` metres its copies draw
 /// `appearance` (a static mesh appearance) with `material` (`default`: each
 /// mesh slot with the mesh's own material), crossfading with the level
-/// before over the layer's `lod_band`. With `cards`, the level draws copies
-/// as cards the renderer bakes of `appearance`.
+/// before over the layer's `lod_band`. With a `size` above 0 the level starts
+/// instead where a copy has shrunk to it: the share of the view's height that
+/// its reach from its foot fills (0.1: a tree a tenth of the view high),
+/// whatever its scale, its distance and the field of view, crossfading over
+/// the layer's `lod_size_band`. With `cards`, the level draws copies as cards
+/// the renderer bakes of `appearance`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVegetationLod {
     pub appearance: NativeAppearanceHandle,
     pub material: NativeOptionalMaterial,
     pub start: f32,
+    pub size: f32,
+    pub cards: NativeVegetationCards,
+}
+
+/// What a layer's copies cast shadows as: `appearance` (a static mesh
+/// appearance) with `material` (`default`: each mesh slot with the mesh's own
+/// material), or `cards` of it facing the light, for the copies whose reach
+/// covers at most `texels` texels of the shadow map they are cast into.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVegetationCaster {
+    pub appearance: NativeAppearanceHandle,
+    pub material: NativeOptionalMaterial,
+    pub texels: f32,
     pub cards: NativeVegetationCards,
 }
 
@@ -161,10 +179,16 @@ pub struct NativeVegetationThinningPoint {
 }
 
 /// A layer's farther levels of detail (at most 3, starting farther each,
-/// each past the band) and its coverage-preserving thinning: up to 4 points
-/// in increasing distance, the share linear between them and level beyond;
-/// a kept copy grows by the inverse square root of the share, at most
-/// `max_scale` (1 to 4). Replaces the layer's earlier detail; setting the
+/// each past the band: `lod_band` metres, or the `lod_size_band` share of a
+/// level's size), what its copies cast shadows as, and its
+/// coverage-preserving thinning: up to 4 points in increasing distance, the
+/// share linear between them and level beyond; a kept copy grows by the
+/// inverse square root of the share, at most `max_scale` (1 to 4).
+///
+/// Up to 4 `casters`, in decreasing `texels` (the first takes copies of any
+/// size): each copy casts as the last whose `texels` it does not pass, once,
+/// whatever level it draws at. Without casters it casts as the level it
+/// draws at, and as the last mesh level where that is cards. Replaces the layer's earlier detail; setting the
 /// layer again keeps it. The levels' appearances and materials must stay
 /// live while the layer grows them.
 #[repr(C)]
@@ -175,6 +199,9 @@ pub struct NativeVegetationLayerDetailRequest {
     pub lods: *const NativeVegetationLod,
     pub lods_len: usize,
     pub lod_band: f32,
+    pub lod_size_band: f32,
+    pub casters: *const NativeVegetationCaster,
+    pub casters_len: usize,
     pub thinning: *const NativeVegetationThinningPoint,
     pub thinning_len: usize,
     pub max_scale: f32,

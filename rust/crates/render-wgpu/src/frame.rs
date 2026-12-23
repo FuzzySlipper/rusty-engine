@@ -1177,6 +1177,7 @@ impl Renderer {
                 toward_light,
             );
             let layer = &mut self.shadows.layers[index];
+            layer.end = splits[cascade];
             if layer.view_proj != view_proj {
                 layer.view_proj = view_proj;
                 layer.stale = true;
@@ -2583,7 +2584,11 @@ impl Renderer {
         let mut index = 0;
         while index < draws.len() {
             let selected = &draws[index];
-            if shadow && !selected.casts {
+            let taken = |draw: &crate::scatter_select::SelectedDraw| match shadow {
+                true => draw.casts,
+                false => draw.shows,
+            };
+            if !taken(selected) {
                 index += 1;
                 continue;
             }
@@ -2591,7 +2596,7 @@ impl Renderer {
             while selected.pooled
                 && end < draws.len()
                 && draws[end].run == selected.run
-                && (!shadow || draws[end].casts)
+                && taken(&draws[end])
             {
                 end += 1;
             }
