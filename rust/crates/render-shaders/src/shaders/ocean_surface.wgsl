@@ -305,8 +305,11 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     // The bent ray is steeper, so it meets the bed sooner than the straight
     // one: after the water's depth there along its own way down.
     let down_bent = max(-bent.y, 0.3);
+    // The water here from the wave's top to the bed; none where the bed is
+    // out of the still water, which only the run of a wave covers.
+    let column = min(shore.depth + max(in.offset.y - ocean.level.x, 0.0), 4.0 * shore.depth);
     let through = select(
-        min(distance_or_far(straight, world), max(world.y - straight.y, 0.0) / down_bent),
+        min(distance_or_far(straight, world), sunk(straight, world, down_bent, column) / down_bent),
         shore.depth / down_bent,
         straight_z >= 1.0,
     );
@@ -317,13 +320,15 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
         let shift = at.xy - in.clip.xy;
         let room = select(in.clip.xy - viewport.xy, viewport.xy + viewport.zw - in.clip.xy, shift > vec2<f32>(0.0)) - 0.5;
         let shifted = in.clip.xy + shift * room / (room + abs(shift) + 1e-3);
-        if textureLoad(scene_depth, vec2<i32>(shifted), 0) > in.clip.z {
+        // What stands out of the water there is not seen through it.
+        if textureLoad(scene_depth, vec2<i32>(shifted), 0) > in.clip.z
+            && (scene_point(shifted, viewport).y <= world.y || straight.y > world.y) {
             seen = shifted;
         }
     }
     let seen_z = textureLoad(scene_depth, vec2<i32>(seen), 0);
     let bed = scene_point(seen, viewport);
-    let below = select(max(world.y - bed.y, 0.0), 1e5, seen_z >= 1.0);
+    let below = select(sunk(bed, world, down_bent, column), 1e5, seen_z >= 1.0);
     let path = select(min(distance_or_far(bed, world), below / down_bent), 1e5, seen_z >= 1.0);
     let shown = textureSampleLevel(scene_color, scene_sampler, seen / vec2<f32>(textureDimensions(scene_color)), 0.0);
     // Light is taken on its way down to the bed and on its way back.
@@ -370,6 +375,17 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     out.normal_roughness = vec4<f32>(normal, roughness);
 #endif
     return out;
+}
+
+// How deep the bent ray from `start` lies when it is as far as `thing`,
+// which shows behind the surface. A bed the eye looks down on says it itself.
+// A thing seen level or upward, through a wave, stands over that depth: the
+// ray sinks on the way there (`down` a metre), at most the `column` of water.
+fn sunk(thing: vec3<f32>, start: vec3<f32>, down: f32, column: f32) -> f32 {
+    let away = distance_or_far(thing, start);
+    let drop = max(start.y - thing.y, 0.0);
+    let level = 1.0 - smoothstep(0.0, 0.1, drop / max(away, 1e-3));
+    return max(drop, min(away * down, column) * level);
 }
 
 fn distance_or_far(point: vec3<f32>, start: vec3<f32>) -> f32 {

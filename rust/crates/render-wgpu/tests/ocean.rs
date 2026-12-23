@@ -6,7 +6,7 @@ mod support;
 
 use std::sync::Arc;
 
-use render_host_contracts::RendererCompositionCamera;
+use render_host_contracts::{RendererCameraProjection, RendererCompositionCamera};
 use render_model::*;
 use render_wgpu::{Renderer, RendererOptions};
 use support::*;
@@ -146,6 +146,62 @@ fn a_hold_under_the_sea_stays_dry() {
     }
     // Wholly: nothing of the sea shows inside.
     assert!(apart(&dry[0], &without[0]) < 0.05);
+}
+
+/// From a trough, the next crest hides a wall far behind it: the ray through
+/// the wave rises, and still goes through water.
+#[test]
+fn a_wave_above_the_eye_hides_what_stands_behind_it() {
+    let mut eye = camera([0.0, -1.0, 0.0], 0.0, 0.0);
+    eye.projection = RendererCameraProjection::Perspective {
+        fov_y_degrees: 60.0,
+        near: 0.1,
+        far: 2000.0,
+    };
+    // Seconds at which the eye is out of the water, with the sea near it
+    // higher than the eye.
+    let seconds = [5.0, 6.0, 7.0];
+    let seen = |walled: bool| {
+        let mut harness = voyage(SeaConditions::rough_sea());
+        if walled {
+            harness.apply(vec![
+                RenderDiff::DefineMaterial {
+                    material: material("material/wall", [1.0, 0.0, 0.0, 1.0], None),
+                },
+                static_mesh(
+                    "mesh/wall",
+                    box_mesh([-900.0, -30.0, -602.0], [900.0, 500.0, -600.0], |_| 0),
+                    "material/wall",
+                ),
+                instance(HULL, None, "mesh/wall", Transform::IDENTITY),
+            ]);
+        }
+        seconds.map(|second| {
+            harness.at(second);
+            harness.render(&eye).1
+        })
+    };
+    let red = |[red, green, blue]: [u8; 3]| red > 40 && red / 2 > green.max(blue);
+    let (mut waves, mut wall) = (0, 0);
+    for ((second, open), walled) in seconds.into_iter().zip(seen(false)).zip(seen(true)) {
+        let sky = pixel(&open, 0, 0);
+        let is_sea = |x, y| (0..3).any(|c| pixel(&open, x, y)[c].abs_diff(sky[c]) >= 12);
+        // Over the horizon by more than the farthest waves stand.
+        for (x, y) in (2..HEIGHT / 2 - 3).flat_map(|y| (0..WIDTH).map(move |x| (x, y))) {
+            let shows = red(pixel(&walled, x, y));
+            if !is_sea(x, y) {
+                wall += usize::from(shows);
+            } else if is_sea(x, y - 2) {
+                // Inside the wave's outline.
+                waves += 1;
+                assert!(!shows, "second {second}: the wall shows at {x} {y}");
+            }
+        }
+    }
+    assert!(
+        waves > 300 && wall > 10_000,
+        "{waves} pixels of waves over the eye, {wall} of wall over them"
+    );
 }
 
 /// A second view of a frame and a rebased world leave the sea as it is.
