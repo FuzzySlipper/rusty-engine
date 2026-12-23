@@ -315,13 +315,24 @@ fn volume_trace(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, start:
     }
     // Still in the solid cells it started in.
     var within = sees_out && axis == NO_AXIS;
+    var tile = tile_row(grid, cell);
+    var tile_at = cell >> vec3<u32>(4u);
     // Every pass leaves the block the ray is in, so the walk ends with the box.
     loop {
-        let tile = tile_row(grid, cell);
+        let at = cell >> vec3<u32>(4u);
+        if any(at != tile_at) {
+            tile_at = at;
+            tile = tile_row(grid, cell);
+        }
         var size = 16;
         if tile.x != NO_SLOT {
-            size = 4;
-            if has_bit(tile.yz, bit_of((cell >> vec3<u32>(2u)) & vec3<i32>(3))) {
+            // The bricks of the tile's octant around the cell, in the half
+            // of the bits its z is in.
+            let bricks = select(tile.y, tile.z, (cell.z & 8) != 0);
+            let brick_at = (cell >> vec3<u32>(2u)) & vec3<i32>(3);
+            let octant = 0x00330033u << u32((brick_at.x & 2) + (brick_at.y & 2) * 4);
+            size = select(4, 8, (bricks & octant) == 0u);
+            if size == 4 && has_bit(tile.yz, bit_of(brick_at)) {
                 let solid = brick_cells(tile.x, cell);
                 let brick = cell >> vec3<u32>(2u);
                 var times = crossing(walk, cell + walk.ahead);
