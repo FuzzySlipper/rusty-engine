@@ -222,6 +222,18 @@ fn the_pairs_own_rusty_runs_the_command_itself() {
     }
 }
 
+/// `rusty install` leaves an installed pair alone, so the message names the
+/// folder to delete first.
+#[test]
+fn a_pair_without_its_rusty_names_the_folder_to_delete() {
+    let pinned = Pinned::new("damaged");
+    let error = text(&pinned.rusty(&["build"]).stderr);
+    assert!(
+        error.contains(&format!("delete `{}` and run", pinned.pair().display())),
+        "{error}"
+    );
+}
+
 #[test]
 fn an_uninstalled_pair_stops_the_command_but_not_its_help() {
     let pinned = Pinned::new("uninstalled");

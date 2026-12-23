@@ -14,7 +14,7 @@ use std::{
 use crate::{
     arguments::{configured_project, given_value, naming_project},
     not_installed,
-    pair::{self, Pin},
+    pair::{self, InstalledPair, Pin},
     product_start,
 };
 
@@ -36,7 +36,12 @@ pub fn to_pinned_pair(arguments: &[String]) -> Result<(), String> {
     if given("--runtime") || given("--engine-source") {
         return Ok(());
     }
-    let PinnedCli { project, pin, cli } = match pinned_cli(options) {
+    let PinnedCli {
+        project,
+        pin,
+        pair,
+        cli,
+    } = match pinned_cli(options) {
         Ok(Some(pinned)) => pinned,
         Ok(None) => return Ok(()),
         // Help needs no installed pair; this command shows its own.
@@ -60,8 +65,9 @@ pub fn to_pinned_pair(arguments: &[String]) -> Result<(), String> {
         .collect();
     let error = replace_process(Command::new(&cli).args(arguments));
     Err(format!(
-        "RUSTY_PAIR_CLI: could not run the pinned pair's `{}`: {error}; run `rusty install` again if the cache was edited",
-        cli.display()
+        "RUSTY_PAIR_CLI: could not run the pinned pair's `{}`: {error}; if the pair's files are damaged or missing, delete `{}` and run `rusty install` in the product repository",
+        cli.display(),
+        pair.root.display()
     ))
 }
 
@@ -69,6 +75,7 @@ struct PinnedCli {
     /// The project the options name, or the repository's default.
     project: Option<PathBuf>,
     pin: Pin,
+    pair: InstalledPair,
     /// The pair's own `rusty`.
     cli: PathBuf,
 }
@@ -86,7 +93,12 @@ fn pinned_cli(options: &[String]) -> Result<Option<PinnedCli>, String> {
     let cli = pair
         .runtime_pack()
         .join(format!("bin/rusty{}", env::consts::EXE_SUFFIX));
-    Ok(Some(PinnedCli { project, pin, cli }))
+    Ok(Some(PinnedCli {
+        project,
+        pin,
+        pair,
+        cli,
+    }))
 }
 
 fn is_current_exe(path: &Path) -> bool {
