@@ -177,6 +177,12 @@ fn arguments() -> Arguments {
             "--sun-levels" => parsed.trial.sun_levels = Some(number()),
             "--lamp-floor" => parsed.trial.lamp_floor = Some(number() as u32),
             "--trees" => light.trees = number() as usize,
+            "--probe-wait" => {
+                parsed.trial.probe_wait = Some(Duration::from_millis(number() as u64));
+            }
+            "--probe-fade" => {
+                parsed.trial.probe_fade = Some(Duration::from_millis(number() as u64));
+            }
             "--rounds" => parsed.rounds = number() as u32,
             "--rate" => parsed.rate = number() as u32,
             _ => panic!("unknown flag {flag}"),

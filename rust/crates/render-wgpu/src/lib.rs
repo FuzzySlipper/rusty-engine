@@ -377,6 +377,13 @@ pub struct LightTrial {
     /// A lamp past the shadow budget keeps a shadow this many texels wide
     /// instead of none.
     pub lamp_floor: Option<u32>,
+    /// How long the scene stays unchanged before the probes bake, in place
+    /// of [`probes::DEBOUNCE`]; at 0 a scene that keeps changing bakes again
+    /// as soon as it has baked.
+    pub probe_wait: Option<std::time::Duration>,
+    /// How long the probes' light takes to settle to what they baked (the
+    /// time to 1 - 1/e of it), in place of at once.
+    pub probe_fade: Option<std::time::Duration>,
 }
 
 impl Default for RendererOptions {
@@ -713,7 +720,8 @@ impl Renderer {
         let sky_light = sky_light::SkyLight::new(gpu);
         let shadow_timer = timing::PassTimer::new(gpu, "shadows");
         let backdrop_shadow_timer = timing::PassTimer::new(gpu, "backdrop-shadows");
-        let probes = probes::ProbeVolume::new(gpu);
+        let mut probes = probes::ProbeVolume::new(gpu);
+        (probes.wait, probes.fade) = (options.trial.probe_wait, options.trial.probe_fade);
         let scatter_copies = scatter::ScatterCopies::new(gpu);
         let light_clusters = light_clusters::LightClusters::new(
             gpu,

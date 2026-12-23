@@ -662,9 +662,9 @@ impl Schedule {
 
     /// The scene has been still for `DEBOUNCE`, or has kept changing for
     /// `MAX_WAIT`.
-    fn due(&self, now: Instant) -> bool {
+    fn due(&self, now: Instant, wait: Duration) -> bool {
         self.dirty.is_some_and(|(first, last)| {
-            now.duration_since(last) >= DEBOUNCE || now.duration_since(first) >= MAX_WAIT
+            now.duration_since(last) >= wait || now.duration_since(first) >= MAX_WAIT
         })
     }
 }
@@ -925,9 +925,116 @@ pub(crate) struct ProbeVolume {
     readout: IndirectLightReadout,
     /// Bytes uploaded since the frame began.
     frame_upload: u64,
+    /// `LightTrial::probe_wait` and `LightTrial::probe_fade`.
+    pub wait: Option<Duration>,
+    pub fade: Option<Duration>,
+    fading: Fading,
+}
+
+/// The texture's texels on the CPU while they settle to what was baked.
+#[derive(Default)]
+struct Fading {
+    shown: Vec<f32>,
+    target: Vec<f32>,
+    /// The probes still settling, and since when.
+    boxes: Vec<([[u32; 2]; 3], Instant)>,
+    last: Option<Instant>,
+}
+
+/// Where the texel row of probes from `cell` along x starts in the texture's
+/// `slab`, as the CPU holds it.
+fn texel_row(dims: [u32; 3], slab: u32, [x, y, z]: [u32; 3]) -> usize {
+    ((((slab * dims[2] + z) * dims[1] + y) * dims[0] + x) * 4) as usize
+}
+
+fn from_half(bits: u16) -> f32 {
+    let (sign, exponent, part) = (
+        bits >> 15,
+        i32::from(bits >> 10 & 31),
+        f32::from(bits & 1023),
+    );
+    let value = match exponent {
+        0 => part * 2f32.powi(-24),
+        _ => (1.0 + part / 1024.0) * 2f32.powi(exponent - 15),
+    };
+    if sign == 1 {
+        -value
+    } else {
+        value
+    }
 }
 
 impl ProbeVolume {
+    /// Take `block` as what its probes settle to, or, `now`, as what they show.
+    fn aim(&mut self, block: &Block, now: bool) {
+        let dims = self.texture_dims;
+        let size = texel_row(dims, slabs(self.compact), [0; 3]);
+        self.fading.target.resize(size, 0.0);
+        self.fading.shown.resize(size, 0.0);
+        let [[x0, x1], [y0, y1], [z0, z1]] = block.range;
+        let mut from = block.texels.chunks_exact(((x1 - x0 + 1) * 4) as usize);
+        for slab in 0..slabs(self.compact) {
+            for z in z0..=z1 {
+                for y in y0..=y1 {
+                    let row = from.next().expect("a row of the block");
+                    let at = texel_row(dims, slab, [x0, y, z]);
+                    for (index, bits) in row.iter().enumerate() {
+                        let value = from_half(*bits);
+                        self.fading.target[at + index] = value;
+                        // Walls are where they are at once.
+                        if now || slab == 3 {
+                            self.fading.shown[at + index] = value;
+                        }
+                    }
+                }
+            }
+        }
+        if now {
+            self.fading.boxes.clear();
+        } else {
+            self.fading.boxes.push((block.range, Instant::now()));
+        }
+    }
+
+    /// Step the probes that settle and write them.
+    fn settle_light(&mut self, gpu: &Gpu) {
+        let Some(fade) = self.fade else { return };
+        let now = Instant::now();
+        let since = (self.fading.last.replace(now)).map_or(Duration::ZERO, |last| now - last);
+        let share = 1.0 - (-since.as_secs_f32() / fade.as_secs_f32()).exp();
+        let dims = self.texture_dims;
+        let boxes = std::mem::take(&mut self.fading.boxes);
+        // Boxes overlap: each texel steps once a frame.
+        let mut stepped = vec![false; (dims[0] * dims[1] * dims[2]) as usize];
+        for (range, began) in boxes {
+            let over = now - began > fade * 6;
+            let mut texels = Vec::new();
+            for slab in 0..slabs(self.compact) {
+                for cell in cells_in(range) {
+                    let at = texel_row(dims, slab, cell);
+                    let probe = texel_row(dims, 0, cell) / 4;
+                    for index in at..at + 4 {
+                        let target = self.fading.target[index];
+                        let shown = &mut self.fading.shown[index];
+                        if over {
+                            *shown = target;
+                        } else if !stepped[probe] {
+                            *shown += (target - *shown) * share;
+                        }
+                        texels.push(bake::half_bits(*shown));
+                    }
+                }
+            }
+            for cell in cells_in(range) {
+                stepped[texel_row(dims, 0, cell) / 4] = true;
+            }
+            self.upload(gpu, &Block { range, texels });
+            if !over {
+                self.fading.boxes.push((range, began));
+            }
+        }
+    }
+
     pub fn new(gpu: &Gpu) -> Self {
         let compact = gpu.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
         let (texture, view) = texture(gpu, [1, 1, 1], slabs(compact));
@@ -959,6 +1066,9 @@ impl ProbeVolume {
             sky_light: None,
             readout: IndirectLightReadout::default(),
             frame_upload: 0,
+            wait: None,
+            fade: None,
+            fading: Fading::default(),
         }
     }
 
@@ -990,7 +1100,7 @@ impl ProbeVolume {
 
     /// Whether a batch should start now and none is running.
     pub fn due(&self, now: Instant) -> bool {
-        self.job.is_none() && self.schedule.due(now)
+        self.job.is_none() && self.schedule.due(now, self.wait.unwrap_or(DEBOUNCE))
     }
 
     /// Whether the scene has changed since the last batch started.
@@ -1036,7 +1146,11 @@ impl ProbeVolume {
             let range = self.texture_dims.map(|count| [0, count - 1]);
             let field = &self.volume.as_ref().expect("set above").field;
             let texels = pack_region(field, range, self.compact);
-            self.upload(gpu, &Block { range, texels });
+            let block = Block { range, texels };
+            if self.fade.is_some() {
+                self.aim(&block, true);
+            }
+            self.upload(gpu, &block);
         }
         self.readout.enabled = true;
         self.readout.dims = self.texture_dims;
@@ -1201,6 +1315,7 @@ impl ProbeVolume {
     /// Take finished bricks of the running batch and upload them, for about
     /// [`SHARE`] of a frame; the next frame goes on.
     pub fn poll(&mut self, gpu: &Gpu) {
+        self.settle_light(gpu);
         let started = Instant::now();
         while started.elapsed() < SHARE {
             let result = match &self.job {
@@ -1256,8 +1371,14 @@ impl ProbeVolume {
                     self.readout.brick_ms_max = self.readout.brick_ms_max.max(baked.ms);
                     self.batch_bricks += 1;
                 }
+                let fades = self.fade.is_some() && volume.complete;
                 for block in &settled.blocks {
-                    self.upload(gpu, block);
+                    if self.fade.is_some() {
+                        self.aim(block, !fades);
+                    }
+                    if !fades {
+                        self.upload(gpu, block);
+                    }
                 }
             }
             BrickResult::Done { ms, triangles } => {
@@ -1945,17 +2066,17 @@ mod tests {
     fn a_bake_is_due_after_the_scene_is_still_or_has_kept_moving_long_enough() {
         let mut schedule = Schedule::default();
         let start = Instant::now();
-        assert!(!schedule.due(start));
+        assert!(!schedule.due(start, DEBOUNCE));
         schedule.touch(start);
-        assert!(!schedule.due(start + DEBOUNCE / 2));
+        assert!(!schedule.due(start + DEBOUNCE / 2, DEBOUNCE));
         assert!(schedule.due(start + DEBOUNCE));
         // Every frame changes something: the first change's age decides.
         let mut now = start;
         while now < start + MAX_WAIT - DEBOUNCE / 2 {
             now += DEBOUNCE / 2;
             schedule.touch(now);
-            assert!(!schedule.due(now), "{:?}", now - start);
+            assert!(!schedule.due(now, DEBOUNCE), "{:?}", now - start);
         }
-        assert!(schedule.due(start + MAX_WAIT));
+        assert!(schedule.due(start + MAX_WAIT, DEBOUNCE));
     }
 }
