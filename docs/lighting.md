@@ -418,8 +418,12 @@ rusty-scene-render scenes/colour-room.rscene frame.png --frames 240 --variance-f
   frames are averaged (bias, and the root mean square error, which says
   nothing below `referenceError`), `singleFrame` and `worstFrame` what one
   frame shows, with the 16-pixel block farthest off, and `noise.flashes` the
-  blocks that strayed most from their own mean. `notNumbers` counts pixels
-  that held none. `--region` names parts of the picture to report alone.
+  blocks that strayed most from their own mean. An error is given as light and
+  relative to the reference's; the relative one is `null` where the reference
+  is black, and `framesOfBlackReference` counts the frames `singleFrame` leaves
+  out of its relative errors for that. `notNumbers` counts pixels that held
+  none, which Ray Reconstruction turns to 0 unseen. `--region` names parts of
+  the picture to report alone: an average over the whole hides small faults.
 - **Which light is off:** `--lights-alone` leaves the traced light out of the
   live frames and compares them with the light rows and emission. Water and
   blended parts keep the sky's light they draw with, so only opaque surfaces

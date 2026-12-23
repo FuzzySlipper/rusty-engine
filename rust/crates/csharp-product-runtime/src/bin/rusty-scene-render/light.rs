@@ -339,6 +339,19 @@ impl Reference {
     }
 }
 
+/// The frame with the farthest block, and what belongs to it: its light, and
+/// its own reference, which a moving view's next frame replaces.
+struct WorstFrame {
+    frame: u32,
+    block: BlockError,
+    light: Vec<[f32; 3]>,
+    reference: PathBuf,
+    /// The shares of the block whose own surface the ray scene lacks, or
+    /// hides.
+    absent: Option<f64>,
+    covered: Option<f64>,
+}
+
 /// The measured frames' light, and how each lay from its reference.
 pub struct Measured<'a> {
     arguments: &'a LightArguments,
@@ -348,11 +361,10 @@ pub struct Measured<'a> {
     frames: LinearFrames,
     /// One for every frame that stands still.
     reference: Option<Reference>,
-    errors: Vec<(LinearError, Option<BlockError>)>,
+    errors: Vec<LinearError>,
     /// By region, each frame's error.
     region_errors: Vec<Vec<LinearError>>,
-    /// The frame with the farthest block, and its light.
-    worst: Option<(u32, BlockError, Vec<[f32; 3]>)>,
+    worst: Option<WorstFrame>,
     /// Pixels that held no number, over all frames, and the first of them:
     /// its frame and place. They count as black.
     not_numbers: (u32, Option<(u32, u32, u32)>),
@@ -380,13 +392,16 @@ impl<'a> Measured<'a> {
             .draw(|renderer, _| renderer.linear_picture())
             .0
             .ok_or("the frame drew no world to read")?;
-        let size = (picture.width, picture.height);
+        self.measure((picture.width, picture.height), &picture.light, frame)
+    }
+
+    fn measure(&mut self, size: (u32, u32), drawn: &[[f32; 4]], frame: u32) -> Result<(), String> {
         if self.frames.count() == 0 {
             self.size = size;
             self.frames = LinearFrames::new(size);
         }
         let light: Vec<[f32; 3]> = (0..)
-            .zip(&picture.light)
+            .zip(drawn)
             .map(|(at, &[r, g, b, _])| {
                 let light = [r, g, b];
                 if light.iter().all(|value| value.is_finite()) {
@@ -415,18 +430,24 @@ impl<'a> Measured<'a> {
             reference: &reference.light,
             reference_error: Some(&reference.error),
         };
-        let block = compared.worst_blocks(&light, 1).first().copied();
-        self.errors.push((compared.over(&light, None), block));
+        self.errors.push(compared.over(&light, None));
         for (errors, region) in self.region_errors.iter_mut().zip(&self.arguments.regions) {
             errors.push(compared.over(&light, Some(region)));
         }
-        if let Some(block) = block {
+        if let Some(&block) = compared.worst_blocks(&light, 1).first() {
             let farther = self
                 .worst
                 .as_ref()
-                .is_none_or(|(_, held, _)| block.difference() > held.difference());
+                .is_none_or(|held| block.difference() > held.block.difference());
             if farther {
-                self.worst = Some((frame, block, light));
+                self.worst = Some(WorstFrame {
+                    frame,
+                    block,
+                    light,
+                    reference: reference.path.clone(),
+                    absent: block_mean(&reference.absent, size, &block),
+                    covered: block_mean(&reference.covered, size, &block),
+                });
             }
         }
         Ok(())
@@ -481,8 +502,8 @@ impl<'a> Measured<'a> {
             let mut image = LinearImage::new(self.size.0, self.size.1);
             image.set_rgb("", Precision::Whole, &mean);
             image.set("deviation.V", Precision::Half, deviation);
-            if let Some((_, _, worst)) = &self.worst {
-                image.set_rgb("worst", Precision::Half, worst);
+            if let Some(worst) = &self.worst {
+                image.set_rgb("worst", Precision::Half, &worst.light);
             }
             image.write_exr(path)?;
             write_png(
@@ -493,10 +514,10 @@ impl<'a> Measured<'a> {
             if let (Some(reference), false) = (&self.reference, self.moving) {
                 let map = |light: &[[f32; 3]]| error_map(light, &reference.light, 0.5 / exposure);
                 write_png(&path.with_extension("error.png"), self.size, &map(&mean))?;
-                if let Some((_, _, worst)) = &self.worst {
+                if let Some(WorstFrame { light, .. }) = &self.worst {
                     let named = |kind: &str| path.with_extension(kind);
-                    write_png(&named("worst.png"), self.size, &shown(worst, exposure))?;
-                    write_png(&named("worst-error.png"), self.size, &map(worst))?;
+                    write_png(&named("worst.png"), self.size, &shown(light, exposure))?;
+                    write_png(&named("worst-error.png"), self.size, &map(light))?;
                 }
             }
             report["path"] = json!(path.display().to_string());
@@ -510,45 +531,57 @@ impl<'a> Measured<'a> {
             reference: &reference.light,
             reference_error: Some(&reference.error),
         };
-        // One frame's own error: the usual frame's and the worst's.
-        let single = |errors: &[LinearError]| {
-            let mut sorted: Vec<f64> = errors.iter().map(|error| error.relative_rmse).collect();
-            sorted.sort_by(f64::total_cmp);
-            json!({
-                "relativeRmseMedian": sorted.get(sorted.len() / 2),
-                "relativeRmseWorst": sorted.last(),
-                "relativeBiasMean": errors.iter().map(|error| error.relative_bias).sum::<f64>()
-                    / errors.len().max(1) as f64,
-            })
-        };
-        let whole: Vec<LinearError> = self.errors.iter().map(|(error, _)| *error).collect();
         let still = |region: Option<&Region>| {
             // Frames that move share no pixels to average.
             (!self.moving).then(|| compared.over(mean, region))
         };
         json!({
-            "reference": reference.path.display().to_string(),
+            "reference": self.arguments.compared.as_ref().map(|path| path.display().to_string()),
             "meanFrame": still(None),
             "worstBlocks": (!self.moving).then(|| compared.worst_blocks(mean, WORST_BLOCKS)),
-            "singleFrame": single(&whole),
-            "worstFrame": self.worst.as_ref().map(|(frame, block, _)| {
-                let inside = |map: &[f32]| block_mean(map, self.size, block);
-                json!({
-                    "frame": frame,
-                    "block": block,
-                    "absent": inside(&reference.absent),
-                    "covered": inside(&reference.covered),
-                })
-            }),
+            "singleFrame": single_frame(&self.errors),
+            "worstFrame": self.worst.as_ref().map(|worst| json!({
+                "frame": worst.frame,
+                "reference": worst.reference.display().to_string(),
+                "block": worst.block,
+                "absent": worst.absent,
+                "covered": worst.covered,
+            })),
             "regions": self.arguments.regions.iter().zip(&self.region_errors).map(
                 |(region, errors)| json!({
                     "region": region,
                     "meanFrame": still(Some(region)),
-                    "singleFrame": single(errors),
+                    "singleFrame": single_frame(errors),
                 }),
             ).collect::<Vec<_>>(),
         })
     }
+}
+
+/// One frame's own error, of `errors` a frame each: the usual frame's and the
+/// worst's. The relative ones are of the frames whose reference has light.
+fn single_frame(errors: &[LinearError]) -> serde_json::Value {
+    let mean = |values: &[f64]| {
+        (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+    };
+    let sorted = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values
+    };
+    let of = |value: fn(&LinearError) -> f64| errors.iter().map(value).collect::<Vec<_>>();
+    let rmse = sorted(of(|error| error.rmse));
+    let relative_bias: Vec<f64> = errors.iter().filter_map(|e| e.relative_bias).collect();
+    let relative_rmse = sorted(errors.iter().filter_map(|e| e.relative_rmse).collect());
+    json!({
+        "reference": mean(&of(|error| error.reference)),
+        "luminanceBiasMean": mean(&of(|error| error.luminance_bias)),
+        "rmseMedian": rmse.get(rmse.len() / 2),
+        "rmseWorst": rmse.last(),
+        "relativeBiasMean": mean(&relative_bias),
+        "relativeRmseMedian": relative_rmse.get(relative_rmse.len() / 2),
+        "relativeRmseWorst": relative_rmse.last(),
+        "framesOfBlackReference": errors.len() - relative_rmse.len(),
+    })
 }
 
 fn block_mean(map: &[f32], (width, height): (u32, u32), block: &BlockError) -> Option<f64> {
@@ -618,6 +651,94 @@ mod tests {
         let few = taken(&["--variance-frames", "8"]).unwrap();
         assert_eq!(few.first_measured(60), 53);
         assert_eq!(few.first_measured(4), 1);
+    }
+
+    const SIZE: (u32, u32) = (32, 16);
+    const PIXELS: usize = 512;
+
+    /// A pose's reference, of one light, with the masks where its right block
+    /// is.
+    fn pose(light: [f32; 3], absent: f32, covered: f32) -> LinearImage {
+        let mut image = LinearImage::new(SIZE.0, SIZE.1);
+        image.set_rgb("", Precision::Whole, &[light; PIXELS]);
+        image.set_rgb(ERROR, Precision::Whole, &[[0.0; 3]; PIXELS]);
+        for (name, share) in [("absent.V", absent), ("covered.V", covered)] {
+            let right = |at: usize| if at % 32 < 16 { 0.0 } else { share };
+            image.set(name, Precision::Half, (0..PIXELS).map(right).collect());
+        }
+        image
+    }
+
+    /// The comparison of a moving view's frames, each of one light, with the
+    /// references of its poses.
+    fn moving(poses: &[LinearImage], lights: &[f32], flags: &[&str]) -> serde_json::Value {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("r-{frame}.exr");
+        let mut arguments = taken(flags).unwrap();
+        for (frame, pose) in (1..).zip(poses) {
+            pose.write_exr(&at_frame(&path, frame)).unwrap();
+        }
+        arguments.compared = Some(path);
+        let mut measured = Measured::new(&arguments, 1, true);
+        for (frame, &light) in (1..).zip(lights) {
+            let drawn = [[light, light, light, 1.0]; PIXELS];
+            measured.measure(SIZE, &drawn, frame).unwrap();
+        }
+        measured.finish().unwrap()["comparison"].take()
+    }
+
+    #[test]
+    fn a_moving_views_worst_frame_keeps_its_own_reference_and_masks() {
+        // The left block is right in every frame; the first frame's is not
+        // on the right, where only its own pose has a surface the rays lack.
+        let mut first = pose([1.0; 3], 1.0, 0.5);
+        let mut light = first.rgb("").unwrap();
+        for (at, light) in light.iter_mut().enumerate() {
+            if at % 32 >= 16 {
+                *light = [5.0; 3];
+            }
+        }
+        first.set_rgb("", Precision::Whole, &light);
+        let second = pose([1.0; 3], 0.0, 0.0);
+        let compared = moving(&[first, second], &[1.0, 1.0], &[]);
+        let worst = &compared["worstFrame"];
+        assert_eq!(
+            (&worst["frame"], &worst["block"]["x"]),
+            (&json!(1), &json!(16))
+        );
+        assert!(worst["reference"].as_str().unwrap().ends_with("r-0001.exr"));
+        assert_eq!(
+            (&worst["absent"], &worst["covered"]),
+            (&json!(1.0), &json!(0.5))
+        );
+    }
+
+    #[test]
+    fn light_that_leaks_into_a_region_of_black_reference_is_an_error() {
+        let shadow = ["--region", "shadow=0,0,16,16"];
+        let black = || pose([0.0; 3], 0.0, 0.0);
+        let compared = moving(&[black(), black()], &[1.0, 3.0], &shadow);
+        for frames in [
+            &compared["singleFrame"],
+            &compared["regions"][0]["singleFrame"],
+        ] {
+            let of = |name: &str| frames[name].as_f64().unwrap();
+            assert!((of("luminanceBiasMean") - 2.0).abs() < 1e-6, "{frames}");
+            assert!((of("rmseWorst") - 3.0).abs() < 1e-6, "{frames}");
+            for name in [
+                "relativeBiasMean",
+                "relativeRmseMedian",
+                "relativeRmseWorst",
+            ] {
+                assert!(frames[name].is_null(), "{name}: {frames}");
+            }
+            assert_eq!(frames["framesOfBlackReference"], 2);
+        }
+        // Where one pose has light, the relative error is of that one.
+        let compared = moving(&[black(), pose([1.0; 3], 0.0, 0.0)], &[1.0, 1.5], &shadow);
+        let frames = &compared["regions"][0]["singleFrame"];
+        assert!((frames["relativeBiasMean"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+        assert_eq!(frames["framesOfBlackReference"], 1);
     }
 
     #[test]

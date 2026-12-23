@@ -323,12 +323,13 @@ pub struct LinearError {
     /// however many frames are averaged.
     pub bias: [f64; 3],
     pub luminance_bias: f64,
-    /// `luminance_bias` over `reference`.
-    pub relative_bias: f64,
+    /// `luminance_bias` over `reference`; `None` where that is black, and any
+    /// light is infinitely far off.
+    pub relative_bias: Option<f64>,
     /// The root mean square of the difference in luminance, and over
     /// `reference`.
     pub rmse: f64,
-    pub relative_rmse: f64,
+    pub relative_rmse: Option<f64>,
     /// The root mean square of the reference's own standard error in
     /// luminance: `rmse` says nothing below it.
     pub reference_error: f64,
@@ -395,13 +396,7 @@ impl LinearComparison<'_> {
             return sums;
         }
         let reference = sums.reference / count;
-        let relative = |value: f64| {
-            if reference > 0.0 {
-                value / reference
-            } else {
-                0.0
-            }
-        };
+        let relative = |value: f64| (reference > 0.0).then(|| value / reference);
         let bias = sums.luminance_bias / count;
         let rmse = (sums.rmse / count).sqrt();
         LinearError {
@@ -600,7 +595,7 @@ mod tests {
             reference_error: Some(&error),
         };
         let whole = compared.over(&picture, None);
-        assert!((whole.relative_bias - 0.5).abs() < 1e-6);
+        assert!((whole.relative_bias.unwrap() - 0.5).abs() < 1e-6);
         assert!((whole.rmse - 0.5f64.sqrt()).abs() < 1e-6);
         assert!((whole.reference_error - 0.5).abs() < 1e-9);
         let left = Region {
@@ -615,6 +610,19 @@ mod tests {
         assert_eq!((worst[0].x, worst[0].y), (16, 0));
         assert!((worst[0].difference() - 1.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn light_where_the_reference_is_black_has_no_relative_error() {
+        let compared = LinearComparison {
+            size: (16, 16),
+            reference: &[[0.0; 3]; 256],
+            reference_error: None,
+        };
+        let leak = compared.over(&[[1.0; 3]; 256], None);
+        assert!((leak.luminance_bias - 1.0).abs() < 1e-6 && (leak.rmse - 1.0).abs() < 1e-6);
+        assert_eq!((leak.relative_bias, leak.relative_rmse), (None, None));
+    }
+
     #[test]
     fn frames_keep_their_mean_their_flicker_and_their_worst_flash() {
         let mut frames = LinearFrames::new((32, 16));
