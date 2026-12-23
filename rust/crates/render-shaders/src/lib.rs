@@ -642,6 +642,13 @@ pub enum Entry {
     /// Rays walked through one voxel volume for their first solid cells
     /// (`volume_rays.wgsl`, compute).
     VolumeRays,
+    /// The sea's wave bands transformed to its surface
+    /// (`ocean_waves.wgsl`, compute).
+    OceanWaves,
+    /// The breaking the waves leave behind (`ocean_foam.wgsl`, compute).
+    OceanFoam,
+    /// The sea's maps' mips (`ocean_mips.wgsl`, compute).
+    OceanMips,
 }
 
 impl Entry {
@@ -738,6 +745,18 @@ impl Entry {
             Self::VolumeRays => (
                 "shaders/volume_rays.wgsl",
                 include_str!("shaders/volume_rays.wgsl"),
+            ),
+            Self::OceanWaves => (
+                "shaders/ocean_waves.wgsl",
+                include_str!("shaders/ocean_waves.wgsl"),
+            ),
+            Self::OceanFoam => (
+                "shaders/ocean_foam.wgsl",
+                include_str!("shaders/ocean_foam.wgsl"),
+            ),
+            Self::OceanMips => (
+                "shaders/ocean_mips.wgsl",
+                include_str!("shaders/ocean_mips.wgsl"),
             ),
             Self::Upscale => ("shaders/upscale.wgsl", include_str!("shaders/upscale.wgsl")),
             Self::RayProbe => (
@@ -1246,6 +1265,9 @@ mod tests {
             Entry::SplatBase,
             Entry::Skin,
             Entry::VolumeRays,
+            Entry::OceanWaves,
+            Entry::OceanFoam,
+            Entry::OceanMips,
         ] {
             compose_case(&mut shaders, entry, Features::default());
         }

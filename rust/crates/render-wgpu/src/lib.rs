@@ -56,6 +56,7 @@ mod light_clusters;
 mod mesh_pool;
 mod motion;
 mod occlusion;
+mod ocean;
 mod overlays;
 mod particles;
 mod parts_rigs;
