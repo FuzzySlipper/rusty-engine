@@ -11,6 +11,7 @@ use rapier3d_f64::prelude::{
 
 use crate::hull::{DynamicsHull, SolverHull, WaterLoad};
 use crate::joint::{DynamicsJoint, DynamicsJointError, DynamicsJointMotor, SolverJoint};
+use crate::nested::NestedBodies;
 use crate::seams::{SceneBoxes, SceneContacts, VoxelMotions};
 use crate::soft_body::{
     soft_id, DynamicsSoftBodyError, DynamicsSoftBodyId, DynamicsSoftBodySettings, SolverSoftBody,
@@ -243,6 +244,8 @@ pub struct DynamicsSolver {
     pub(crate) voxels: BTreeMap<DynamicsBodyId, SolverVoxelBody>,
     /// How those move, for the solver's contacts between them.
     motions: Arc<RwLock<VoxelMotions>>,
+    /// Those that are still in what they broke from.
+    pub(crate) nested: Arc<RwLock<NestedBodies>>,
     water: Vec<DynamicsWaterPlane>,
     /// The water that moves while the solver steps: first what comes before
     /// the planes, `ahead` of them, then what comes after.
@@ -272,9 +275,11 @@ impl DynamicsSolver {
             ..PhysicsWorld::default()
         };
         let motions = Arc::<RwLock<VoxelMotions>>::default();
+        let nested = Arc::<RwLock<NestedBodies>>::default();
         let contacts = SceneContacts {
             boxes: environment.boxes.clone(),
             motions: motions.clone(),
+            nested: nested.clone(),
         };
         world.narrow_phase.set_query_dispatcher(contacts);
         Self {
@@ -289,6 +294,7 @@ impl DynamicsSolver {
             shapes: BTreeMap::new(),
             voxels: BTreeMap::new(),
             motions,
+            nested,
             water: Vec::new(),
             moving: Vec::new(),
             ahead: 0,
@@ -806,6 +812,7 @@ impl DynamicsSolver {
             tether.translate(&mut self.world, delta);
         }
         self.translate_soft_bodies(delta);
+        (self.nested.write().expect("the nested bodies")).translate(delta);
         for readout in &mut self.tether_readouts {
             readout.first = (vector(readout.first) + delta).to_array();
             readout.second = (vector(readout.second) + delta).to_array();
@@ -1246,6 +1253,8 @@ impl DynamicsSolver {
                 .write()
                 .expect("the voxel bodies' motions")
                 .follow(&self.world, self.voxels.keys().map(|id| self.bodies[id]));
+            (self.nested.write().expect("the nested bodies"))
+                .follow(&self.world, self.voxels.keys().map(|id| self.bodies[id]));
             if soft {
                 self.soft_substep(along);
                 let tears = TearEvents::default();
@@ -1254,6 +1263,7 @@ impl DynamicsSolver {
             } else {
                 self.world.step();
             }
+            (self.nested.write().expect("the nested bodies")).start(&self.world);
             for (handle, force, torque) in wet.drain(..) {
                 let body = &mut self.world.bodies[handle];
                 body.add_force(-force, false);

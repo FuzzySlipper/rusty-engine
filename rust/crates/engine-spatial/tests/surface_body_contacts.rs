@@ -139,3 +139,66 @@ fn a_smooth_piece_rests_where_it_is_drawn_and_so_does_what_a_hit_leaves() {
         }
     }
 }
+
+/// Take a ball out of a cliff that faces +z, its middle at the face, and let
+/// `act` push it. Returns how far it is from there after each step of a second.
+fn out_of_a_cliff(mode: SurfaceMode, act: impl Fn(&mut DynamicsSolver)) -> Vec<[f64; 3]> {
+    let options = SurfaceMeshOptions::with_mode(mode);
+    let mut scene =
+        VoxelCollisionScene::from_material_voxels_with_mesh_options(VOXEL, 32, [], options.clone())
+            .unwrap();
+    let size = [48, 48, 24];
+    let cells = (0..size[0] * size[1] * size[2])
+        .map(|at| [at % 48, at / 48 % 48, at / (48 * 48)].map(|at| at as f32 + 0.5));
+    let cliff = VoxelDensityEdit::Region {
+        min: [0; 3],
+        size,
+        densities: (cells.map(|[x, y, z]| z - 20.0 + (0.7 * x).sin() * (0.5 * y).cos())).collect(),
+        materials: vec![1; (size[0] * size[1] * size[2]) as usize],
+    };
+    VoxelDensityEditService::apply(&mut scene, &[cliff]).unwrap();
+    let near = |at: &[i64; 3]| {
+        let [x, y, z] = at.map(|at| at as f32 + 0.5);
+        (x - 24.0).powi(2) + (y - 24.0).powi(2) + (z - 20.0).powi(2) < 9.0 * 9.0
+    };
+    let ball = scene.solid_voxels().into_iter().filter(near);
+    let detached = scene.detach_voxels(ball.collect::<Vec<_>>()).unwrap();
+    VoxelDensityEditService::apply(&mut scene, &[detached.broken.unwrap()]).unwrap();
+
+    let mut solver = DynamicsSolver::new([0.0, -9.81, 0.0]);
+    scene.bind_dynamics_environment(&mut solver);
+    let input = DynamicsVoxelBodyInput::new(BODY, 2000.0);
+    solver.insert_voxel_body(input, &detached.body).unwrap();
+    let surface = voxel_body_surface(&detached.body, &options).unwrap();
+    solver.set_voxel_body_surface(BODY, surface).unwrap();
+    act(&mut solver);
+    let from = solver.voxel_body_pose(BODY).unwrap().translation;
+    let mut path = Vec::new();
+    for _ in 0..60 {
+        solver.step(1.0 / 60.0, 1, &[]).unwrap();
+        let at = solver.voxel_body_pose(BODY).unwrap().translation;
+        path.push([at.x - from.x, at.y - from.y, at.z - from.z]);
+    }
+    path
+}
+
+fn push(solver: &mut DynamicsSolver, speed: f64) {
+    let (mass, about) = solver.voxel_body_mass(BODY).unwrap();
+    let pose = solver.voxel_body_pose(BODY).unwrap();
+    let middle = pose.to_world(about.center_of_mass);
+    let impulse = [0.0, 0.0, speed * mass];
+    (solver.apply_impulse_at_point(BODY, [middle.x, middle.y, middle.z], impulse)).unwrap();
+}
+
+#[test]
+fn a_smooth_piece_stays_in_its_hole_until_it_is_pushed_out() {
+    for mode in [SurfaceMode::DualContouring, SurfaceMode::MarchingCubes] {
+        let far = |at: &[f64; 3]| at.iter().map(|at| at * at).sum::<f64>().sqrt();
+        let left_alone = out_of_a_cliff(mode, |_| ());
+        let moved = left_alone.iter().map(far).fold(0.0, f64::max);
+        assert!(moved < 0.05, "{mode:?}: {moved} m");
+
+        let pushed = out_of_a_cliff(mode, |solver| push(solver, 6.0));
+        assert!(pushed[59][2] > 4.0, "{mode:?}: {:?}", pushed[59]);
+    }
+}

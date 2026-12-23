@@ -164,7 +164,7 @@ const LOOK_AHEAD: f64 = 2.0;
 pub(crate) struct SolverVoxelBody {
     /// What its pieces take over.
     input: DynamicsVoxelBodyInput,
-    cell_size: f64,
+    pub(crate) cell_size: f64,
     moments: CellMoments,
     motion: VoxelBodyMotion,
     /// Cells seen along each axis, counted when the wind first asks after an

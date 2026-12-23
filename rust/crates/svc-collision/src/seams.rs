@@ -29,6 +29,7 @@ use parry3d_f64::shape::{Compound, Shape};
 use rapier3d_f64::geometry::{ContactData, ContactManifoldData};
 use rapier3d_f64::prelude::{PhysicsWorld, RigidBodyHandle};
 
+use crate::nested::NestedBodies;
 use crate::CollisionProjection;
 
 /// How far past a side the cell that may cover it is looked for, in voxels.
@@ -170,7 +171,7 @@ struct VoxelMotion {
     swing: Real,
 }
 
-fn address(shape: &dyn Shape) -> usize {
+pub(crate) fn address(shape: &dyn Shape) -> usize {
     std::ptr::from_ref(shape).cast::<()>() as usize
 }
 
@@ -228,6 +229,7 @@ impl VoxelMotions {
 pub(crate) struct SceneContacts {
     pub boxes: Arc<RwLock<SceneBoxes>>,
     pub motions: Arc<RwLock<VoxelMotions>>,
+    pub nested: Arc<RwLock<NestedBodies>>,
 }
 
 impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneContacts {
@@ -256,6 +258,7 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneContac
         }
         DefaultQueryDispatcher
             .contact_manifolds(pos12, g1, g2, prediction, manifolds, workspace)?;
+        (self.nested.read().expect("the nested bodies")).ease(g1, g2, manifolds);
         // A compound of boxes is a chunk, one of hulls a voxel body's surface.
         fn chunk(shape: &dyn Shape) -> Option<&Compound> {
             let boxes = shape.as_compound()?;

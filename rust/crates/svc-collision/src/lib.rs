@@ -40,6 +40,7 @@ mod hull;
 mod inspection;
 mod joint;
 mod model_surface;
+mod nested;
 mod ragdoll;
 mod seams;
 mod soft_body;

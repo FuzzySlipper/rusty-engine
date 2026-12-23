@@ -7,8 +7,9 @@
 //!
 //! A block collides as the convex hull of its part of the surface and of the
 //! cells in it, so the body rests where it is drawn to within the dents of a
-//! block, and other bodies do not reach into a dent smaller than one. A ray
-//! meets the surface itself.
+//! block, and other bodies do not reach into a dent smaller than one; what that
+//! means for the hole it came from is in [`nested`](crate::nested). A ray meets
+//! the surface itself.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -174,6 +175,7 @@ impl DynamicsSolver {
         let body = (self.voxels.get_mut(&id)).ok_or(DynamicsError::InvalidBody { body: id })?;
         let rigid = &mut self.world.bodies[handle];
         let collider = &mut self.world.colliders[rigid.colliders()[0]];
+        let new = body.surface.is_none();
         let surface = body.surface.get_or_insert_with(|| BodySurface {
             cells: (collider.shape().as_voxels())
                 .expect("a voxel body's collider is its voxels")
@@ -187,6 +189,12 @@ impl DynamicsSolver {
             };
         }
         if let Some(shape) = surface.shape() {
+            let hulls = surface.parts.iter().filter(|(_, part)| part.hull.is_some());
+            let mut nested = self.nested.write().expect("the nested bodies");
+            if new {
+                nested.insert(handle, body.cell_size);
+            }
+            nested.set_blocks(handle, hulls.map(|(block, _)| *block));
             collider.set_shape(shape);
             collider.set_mass_properties(body.mass_properties());
         }
