@@ -768,9 +768,15 @@ fn run() -> Result<(), String> {
         ("antialiasing", settings.antialiasing),
         ("clusteredLighting", settings.clustered_lighting),
         ("gpuCulling", settings.gpu_culling),
+        ("occlusionCulling", settings.occlusion_culling),
         ("volumetricFog", settings.volumetric_fog),
+        ("volumetricClouds", settings.volumetric_clouds),
+        ("screenReflections", settings.screen_reflections),
+        ("rayTracedShadows", settings.ray_traced_shadows),
+        ("globalIllumination", settings.global_illumination),
         ("anisotropicFiltering", settings.anisotropic_filtering),
         ("voxelVolumes", settings.voxel_volumes),
+        ("ocean", settings.ocean),
     ];
     // Built apart: the report is past `json!`'s recursion limit.
     let scatter_selection = json!({
