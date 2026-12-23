@@ -352,8 +352,7 @@ pub(crate) fn within_reach(
 }
 
 /// One shadow layer's casters: the candidates inside its frustum. A blended
-/// part that casts (`translucent_shadow`) casts as opaque. Passes select the face culling: single-sided parts
-/// render their back faces, double-sided parts both.
+/// part that casts (`translucent_shadow`) casts as opaque.
 pub(crate) fn caster_list(
     parts: &Parts,
     candidates: &[PartId],

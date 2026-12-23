@@ -321,21 +321,31 @@ impl Pipelines {
 }
 
 /// The caster pass's slope-scaled depth bias, in depth per unit of the
-/// face's depth slope.
-pub(crate) const CASTER_SLOPE_BIAS: f32 = 1.0;
+/// face's depth slope: as far as a 3×3 filter's outer texels lie from the
+/// point it looks up.
+pub(crate) const CASTER_SLOPE_BIAS: f32 = 1.5;
+/// The bias of a part that casts from its back faces alone, which lie behind
+/// the surfaces they could shade.
+const BACK_FACE_SLOPE_BIAS: f32 = 1.0;
 
-/// Depth-only caster pipelines by caster features and face culling:
-/// single-sided parts render their back faces, mirrored parts wind the other
-/// way, double-sided parts render both.
+/// Depth-only caster pipelines by caster features and face culling. In a
+/// sun's or a lamp's layer every part casts from both its faces: from its
+/// back faces alone, light comes in under a slab just off the floor and along
+/// the foot of a wall, where the back face lies behind what it should shade.
+/// In a sky layer single-sided parts cast from their back faces alone. Its
+/// filter reaches several texels to the side, where a slope's or a wall's own
+/// front faces would shade it (`rusty::lighting::sky_visibility`).
 #[derive(Default)]
 pub(crate) struct ShadowPipelines {
     pub(crate) pipelines: HashMap<(Features, Option<wgpu::Face>), wgpu::RenderPipeline>,
 }
 
 impl ShadowPipelines {
-    /// Caster lists only hold the opaque passes.
-    pub(crate) fn cull(pass: Pass) -> Option<wgpu::Face> {
+    /// The faces a part of `pass` leaves out of a layer, a `sky` layer or
+    /// not. Caster lists only hold the opaque passes.
+    pub(crate) fn cull(pass: Pass, sky: bool) -> Option<wgpu::Face> {
         match pass {
+            _ if !sky => None,
             Pass::OpaqueMirrored | Pass::BlendMirrored => Some(wgpu::Face::Back),
             Pass::OpaqueDoubleSided | Pass::BlendDoubleSided => None,
             Pass::Opaque | Pass::Blend | Pass::Lines => Some(wgpu::Face::Front),
@@ -343,8 +353,8 @@ impl ShadowPipelines {
     }
 
     /// A pipeline `Layouts::prepare_caster` made before the pass was encoded.
-    pub fn get(&self, pass: Pass, features: Features) -> &wgpu::RenderPipeline {
-        &self.pipelines[&(features.caster(), Self::cull(pass))]
+    pub fn get(&self, pass: Pass, features: Features, sky: bool) -> &wgpu::RenderPipeline {
+        &self.pipelines[&(features.caster(), Self::cull(pass, sky))]
     }
 }
 
@@ -1234,7 +1244,7 @@ impl Layouts {
             }
         }
         if casts && before & Variants::CASTS == 0 && self.variants.casters {
-            made += u32::from(self.prepare_caster(device, features, pass));
+            made += self.prepare_caster(device, features, pass);
         }
         let world = ViewLayer::World.bit();
         if noting & !before & world != 0 && self.variants.prepass && pass < Pass::Lines {
@@ -1298,7 +1308,7 @@ impl Layouts {
             .collect();
         known
             .into_iter()
-            .map(|(features, pass)| u32::from(self.prepare_caster(device, features, pass)))
+            .map(|(features, pass)| self.prepare_caster(device, features, pass))
             .sum()
     }
 
@@ -1358,30 +1368,31 @@ impl Layouts {
         true
     }
 
-    /// Make the caster pipeline drawing `features` in `pass` (opaque passes
-    /// only select the culling). Casters without an alpha mask write depth
-    /// with no fragment stage. Returns whether it was made now.
-    pub fn prepare_caster(
-        &mut self,
-        device: &wgpu::Device,
-        features: Features,
-        pass: Pass,
-    ) -> bool {
-        let (features, cull_mode) = (features.caster(), ShadowPipelines::cull(pass));
-        if self.shadow.pipelines.contains_key(&(features, cull_mode)) {
-            return false;
+    /// Make the caster pipelines drawing `features` in `pass` (opaque passes
+    /// only select the culling), into a sky layer and into the others.
+    /// Casters without an alpha mask write depth with no fragment stage.
+    /// Returns how many were made now.
+    pub fn prepare_caster(&mut self, device: &wgpu::Device, features: Features, pass: Pass) -> u32 {
+        let features = features.caster();
+        let mut made = 0;
+        for sky in [false, true] {
+            let cull_mode = ShadowPipelines::cull(pass, sky);
+            if self.shadow.pipelines.contains_key(&(features, cull_mode)) {
+                continue;
+            }
+            let shader = self
+                .shadow_shaders
+                .entry(features)
+                .or_insert_with(|| standard(self.shaders.module(device, Entry::Shadow, features)));
+            let pipeline = self
+                .variant_layouts
+                .caster_pipeline(device, shader, features, cull_mode);
+            self.shadow
+                .pipelines
+                .insert((features, cull_mode), pipeline);
+            made += 1;
         }
-        let shader = self
-            .shadow_shaders
-            .entry(features)
-            .or_insert_with(|| standard(self.shaders.module(device, Entry::Shadow, features)));
-        let pipeline = self
-            .variant_layouts
-            .caster_pipeline(device, shader, features, cull_mode);
-        self.shadow
-            .pipelines
-            .insert((features, cull_mode), pipeline);
-        true
+        made
     }
 
     /// Make the ambient occlusion pre-pass pipeline drawing `features` in
@@ -1712,10 +1723,15 @@ impl VariantLayouts {
                 stencil: Default::default(),
                 // Steeper faces, whose depth changes most across a texel,
                 // cast further back. Receivers also look up from along their
-                // normal (`rusty::lighting::shadow_lookup`).
+                // normal and from nearer the light
+                // (`rusty::lighting::shadow_lookup`).
                 bias: wgpu::DepthBiasState {
                     constant: 0,
-                    slope_scale: CASTER_SLOPE_BIAS,
+                    slope_scale: if cull_mode.is_none() {
+                        CASTER_SLOPE_BIAS
+                    } else {
+                        BACK_FACE_SLOPE_BIAS
+                    },
                     clamp: 0.0,
                 },
             }),

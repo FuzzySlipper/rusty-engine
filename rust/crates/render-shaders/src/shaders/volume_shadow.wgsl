@@ -86,9 +86,11 @@ fn met(in: VsOut, sees_out: bool) -> Met {
     return Met(depth <= 1.0, depth, slope);
 }
 
-// Into a shadow layer: farther by the slope, as the bias of a shadow layer's
-// pipeline (render-wgpu `CASTER_SLOPE_BIAS`) sets a mesh, which a written
-// depth does not get.
+// A shadow layer's slope-scaled bias (render-wgpu `CASTER_SLOPE_BIAS`), which
+// a written depth does not get from the pipeline.
+const CASTER_SLOPE_BIAS: f32 = 1.5;
+
+// Into a shadow layer: farther by the slope, as a mesh there.
 @fragment
 #ifdef EARLY_DEPTH
 @early_depth_test(greater_equal)
@@ -98,7 +100,7 @@ fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
     if !met.found {
         discard;
     }
-    return clamp(met.depth + met.slope, 0.0, 1.0);
+    return clamp(met.depth + met.slope * CASTER_SLOPE_BIAS, 0.0, 1.0);
 }
 
 // Into a depth pre-pass: the depth the world pass writes.

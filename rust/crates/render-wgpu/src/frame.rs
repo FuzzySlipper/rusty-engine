@@ -2382,7 +2382,7 @@ impl Renderer {
         for index in rendered {
             let layer = &self.shadows.layers[index];
             drawn.layers += 1;
-            let tile = layer.tile;
+            let (tile, sky) = (layer.tile, layer.is_sky());
             let layer_index = index as u32;
             let use_cache = cached_path(layer);
             let token = shadows::CachedStatic {
@@ -2410,7 +2410,7 @@ impl Renderer {
                     &[ShadowMaps::layer_offset(layer_index)],
                 );
                 self.draw_depth(pass, &list.batches, |pass, features| {
-                    self.layouts.shadow.get(pass, features)
+                    self.layouts.shadow.get(pass, features, sky)
                 })
             };
             // Every world layer takes the selected scatter copies that cast,
@@ -2419,7 +2419,7 @@ impl Renderer {
             let selected_into = |pass: &mut wgpu::RenderPass<'_>| {
                 if selected_shadows {
                     self.draw_selected(pass, true, ViewLayer::World, |pass, features| {
-                        Some(self.layouts.shadow.get(pass, features))
+                        Some(self.layouts.shadow.get(pass, features, sky))
                     })
                 } else {
                     Encoded::default()

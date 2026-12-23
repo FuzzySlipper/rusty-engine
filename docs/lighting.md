@@ -68,9 +68,12 @@ A light's descriptor tunes its own shadow:
   at more sampling cost.
 - `ShadowPriority`: which lights a shadow budget keeps (below).
 
-Casters draw with a slope-scaled depth bias, and receivers look a layer up
-from a point moved one and a half of its texels along their normal, so lit
-surfaces do not shadow themselves at any resolution or distance.
+In a sun's or a lamp's layers every part casts from both its faces, so light
+does not come in under a thin slab or along the foot of a wall. Casters draw
+with a slope-scaled depth bias, and receivers look a layer up from a point
+moved one and a half of its texels along their normal (two and a half for a
+soft light) and half a texel nearer the light, so lit surfaces do not shadow
+themselves at any resolution or distance.
 
 `RustyEngineProductShadowBudget` caps the shadow layers rendered at once
 (0, the default, for no limit). With a budget, the Engine chooses which

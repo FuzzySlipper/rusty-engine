@@ -162,12 +162,18 @@ impl Layouts {
                 }
             }
             let caster = features.caster();
-            let cull = ShadowPipelines::cull(pass);
-            if casters && !self.shadow.pipelines.contains_key(&(caster, cull)) {
-                needs.push(Need::Caster {
-                    features: caster,
-                    cull,
-                });
+            for sky in [false, true] {
+                let cull = ShadowPipelines::cull(pass, sky);
+                let asked = |need: &Need| matches!(need, Need::Caster { cull: asked, .. } if *asked == cull);
+                if casters
+                    && !self.shadow.pipelines.contains_key(&(caster, cull))
+                    && !needs.iter().any(asked)
+                {
+                    needs.push(Need::Caster {
+                        features: caster,
+                        cull,
+                    });
+                }
             }
             if prepass && pass < Pass::Lines {
                 // The pre-pass draws every opaque part at one sample; the

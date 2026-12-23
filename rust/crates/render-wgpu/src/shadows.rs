@@ -15,10 +15,12 @@
 //!
 //! The shadow cameras: spot lights over twice the cone angle; point lights
 //! over six 90° faces; both with near 0.5 and far = range, or 500 without
-//! one. Casters render back faces of single-sided parts with a slope-scaled
-//! depth bias. Receivers look a layer up from one and a half of its texels
-//! along their normal, then take a 3×3 PCF (5×5 for a soft light) with linear
-//! comparison filtering, kept inside the layer's tile.
+//! one. Casters render both their faces with a slope-scaled depth bias (in an
+//! ambient light's sky layer, single-sided parts their back faces alone).
+//! Receivers look a layer up from one and a half of its texels along their
+//! normal (two and a half for a soft light), then take a 3×3 PCF (5×5 for a
+//! soft light) with linear comparison filtering, kept inside the layer's
+//! tile.
 //!
 //! A directional light's cascades follow each world view's camera. They split
 //! the view depth from the camera's near plane to the light's range (100 m by
@@ -717,6 +719,16 @@ impl ShadowLayer {
         }
     }
 
+    /// An ambient light's sky: a view its light fixes that does not spread.
+    pub fn is_sky(&self) -> bool {
+        matches!(self.source, LayerSource::Fixed { .. }) && !self.spreads()
+    }
+
+    /// Its view widens with the distance from its light.
+    fn spreads(&self) -> bool {
+        self.view_proj.row(3).truncate() != Vec3::ZERO
+    }
+
     pub fn is_horizon(&self) -> bool {
         matches!(self.source, LayerSource::Horizon { .. })
     }
@@ -763,7 +775,7 @@ impl ShadowLayer {
                     centre,
                     radius,
                     texels: self.texels_a_metre(),
-                    spreads: self.view_proj.row(3).truncate() != Vec3::ZERO,
+                    spreads: self.spreads(),
                 }
             }),
             LayerSource::Fixed { .. } | LayerSource::Horizon { .. } => None,

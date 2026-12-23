@@ -30,9 +30,16 @@ const CASCADE_BLEND: f32 = 0.1;
 const HORIZON_MAPS: u32 = 8u;
 const HORIZON_EDGE: f32 = 2.0;
 // How far along its normal a receiver looks up a layer, in that layer's
-// texels at the receiver: a texel spans more depth than a surface's offset
-// to its back faces, so without it lit surfaces shadow themselves.
+// texels at the receiver: a sloping surface rises toward the light across
+// the filter's texels, so without it lit surfaces shadow themselves. A soft
+// light's filter is wider.
 const SHADOW_NORMAL_OFFSET: f32 = 1.5;
+const SOFT_NORMAL_OFFSET: f32 = 2.5;
+// How far nearer the light it looks up, in the same texels. Where two walls
+// meet, a point of one lies on the other or a hair behind it, moving it along
+// its own normal takes it no farther out, and a wall that faces the light has
+// no slope for the casters' bias to scale with.
+const LIGHT_OFFSET: f32 = 0.5;
 
 // `light_clusters::CLUSTER_STRIDE`.
 const CLUSTER_STRIDE: u32 = 64u;
@@ -106,9 +113,9 @@ fn point_face(to_fragment: vec3<f32>) -> u32 {
 }
 
 // Where a receiver looks shadow layer `layer` up: moved along its normal by
-// SHADOW_NORMAL_OFFSET of the layer's texels at that point (a texel's width
-// grows with the view's w over its x scale), then mapped into the layer's
-// tile. `valid` is false outside the layer's view, which is lit.
+// `offset` of the layer's texels at that point (a texel's width grows with
+// the view's w over its x scale), then mapped into the layer's tile. `valid`
+// is false outside the layer's view, which is lit.
 struct ShadowLookup {
     valid: bool,
     uv: vec2<f32>,
@@ -117,15 +124,17 @@ struct ShadowLookup {
     high: vec2<f32>,
     page: u32,
     depth: f32,
+    // The depth `LIGHT_OFFSET` texels nearer the light, straight up the view.
+    nearer: f32,
     soft: bool,
 };
 
-fn shadow_lookup(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> ShadowLookup {
+fn shadow_lookup(layer: u32, position: vec3<f32>, normal: vec3<f32>, offset: f32) -> ShadowLookup {
     let view = shadow_views[layer];
     let x_scale = length(vec3<f32>(view.view_proj[0].x, view.view_proj[1].x, view.view_proj[2].x));
     let at = view.view_proj * vec4<f32>(position, 1.0);
     let texel = 2.0 * at.w / (x_scale * view.params.y);
-    let clip = view.view_proj * vec4<f32>(position + normal * texel * SHADOW_NORMAL_OFFSET, 1.0);
+    let clip = view.view_proj * vec4<f32>(position + normal * texel * offset, 1.0);
     var lookup: ShadowLookup;
     lookup.valid = false;
     if clip.w <= 0.0 {
@@ -143,6 +152,10 @@ fn shadow_lookup(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> ShadowLo
     lookup.high = view.tile.xy + vec2<f32>(view.tile.z - half_texel);
     lookup.page = u32(view.tile.w);
     lookup.depth = ndc.z;
+    let ahead = texel * LIGHT_OFFSET;
+    let depth_row = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+    let w_row = vec3<f32>(view.view_proj[0].w, view.view_proj[1].w, view.view_proj[2].w);
+    lookup.nearer = (clip.z - ahead * length(depth_row)) / (clip.w - ahead * length(w_row));
     lookup.soft = view.params.x > 0.5;
     return lookup;
 }
@@ -165,10 +178,12 @@ fn shadow_filter(lookup: ShadowLookup, radius: i32, spacing: f32) -> f32 {
 // Fraction of a light reaching `position` through shadow layer `layer`: a
 // 3×3 PCF, or 5×5 for a soft light. Outside the layer's view is lit.
 fn shadow_visibility(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    let lookup = shadow_lookup(layer, position, normal);
+    let offset = select(SHADOW_NORMAL_OFFSET, SOFT_NORMAL_OFFSET, shadow_views[layer].params.x > 0.5);
+    var lookup = shadow_lookup(layer, position, normal, offset);
     if !lookup.valid {
         return 1.0;
     }
+    lookup.depth = lookup.nearer;
     return shadow_filter(lookup, select(1, 2, lookup.soft), 1.0);
 }
 
@@ -258,7 +273,7 @@ fn cascade_visibility(
 // layer (`shadows.rs`): a 5×5 PCF two texels apart, about a metre across, so
 // light fades in over a cave mouth.
 fn sky_visibility(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    let lookup = shadow_lookup(layer, position, normal);
+    let lookup = shadow_lookup(layer, position, normal, SHADOW_NORMAL_OFFSET);
     if !lookup.valid {
         return 1.0;
     }
@@ -808,7 +823,7 @@ fn ambient_sky(index: u32, position: vec3<f32>, normal: vec3<f32>, radius: i32) 
     if u32(light.color_kind.w) != 0u || sky_layer == 0u {
         return 1.0;
     }
-    let lookup = shadow_lookup(sky_layer - 1u, position, normal);
+    let lookup = shadow_lookup(sky_layer - 1u, position, normal, SHADOW_NORMAL_OFFSET);
     if !lookup.valid {
         return 1.0;
     }
