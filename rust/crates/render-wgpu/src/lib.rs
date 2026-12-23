@@ -476,6 +476,8 @@ pub struct Renderer {
     casting: std::collections::HashSet<render_model::RenderHandle>,
     /// The eye a shadow budget last chose from, and whether this frame chose.
     shadow_eye: glam::Vec3,
+    /// Frames prepared, for how long a caster has lain still (`frame/casters.rs`).
+    shadow_frame: u64,
     shadows_chosen: bool,
     /// The last choice left a light out (a budget's, or the device's atlas
     /// pages'), so each frame chooses again from its first world view.
@@ -927,6 +929,7 @@ impl Renderer {
             shadow_candidates: Vec::new(),
             casting: Default::default(),
             shadow_eye: glam::Vec3::ZERO,
+            shadow_frame: 0,
             shadows_chosen: false,
             shadows_limited: false,
             shadows_rendered: (0, 0),

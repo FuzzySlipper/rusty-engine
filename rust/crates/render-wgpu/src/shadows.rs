@@ -55,11 +55,13 @@
 //! into so the caster shaders draw the view's depth
 //! (`ambient_occlusion.rs`), then a slot for each layer's near view.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use glam::camera::rh::{proj::directx, view::look_to_mat4};
 use glam::{Mat4, Vec3};
-use render_model::{LightDescriptor, LightShadowIntent, LightShadowSettings, RenderHandle};
+use render_model::{
+    LightDescriptor, LightShadowIntent, LightShadowSettings, RenderHandle, RenderLayer,
+};
 
 use crate::batch::Casters;
 use crate::camera::CameraMatrices;
@@ -583,14 +585,16 @@ pub(crate) struct ShadowLayer {
     /// The view the layer was last rendered with: a cascade keeps its
     /// static casters' depth in the cache only while its view holds still.
     pub drawn_view: Mat4,
-    /// Where its lists start in the instance buffer, and whether a
-    /// cascade's view changed since its casters were culled: a fit culls
-    /// only those cascades, and those whose lists another's moved.
+    /// Where its lists start in the instance buffer, and whether its view is
+    /// new since its casters were listed.
     pub casters_base: u32,
     pub refit: bool,
-    /// The caster candidates `dynamic` holds: once a caster moves it stays
-    /// dynamic while it is inside the layer's reach.
-    pub dynamic_parts: Vec<crate::tables::PartId>,
+    /// The caster candidates listed in `dynamic` where the view holds them:
+    /// those that moved, by the frame they last did (`Renderer::shadow_frame`),
+    /// which stay dynamic while they are within the light's reach, and those
+    /// whose stage reads time.
+    pub moving: HashMap<crate::tables::PartId, u64>,
+    pub timed_parts: HashSet<crate::tables::PartId>,
     /// What the static cache holds for this layer: its static casters'
     /// depth, rendered for this tile, view and list.
     pub cached: Option<CachedStatic>,
@@ -688,8 +692,9 @@ impl ShadowLayer {
             casters_revision: 0,
             drawn_view: Mat4::ZERO,
             casters_base: 0,
-            refit: false,
-            dynamic_parts: Vec::new(),
+            refit: true,
+            moving: HashMap::new(),
+            timed_parts: HashSet::new(),
             cached: None,
             stale: true,
             timed: false,
@@ -834,6 +839,15 @@ impl ShadowLayer {
     /// its view spreads.
     fn texels_a_metre(&self) -> f32 {
         0.5 * self.tile.size as f32 * self.view_proj.row(0).truncate().length()
+    }
+
+    /// The render layer whose parts cast into it.
+    pub fn casters_of(&self) -> RenderLayer {
+        if self.is_backdrop() {
+            RenderLayer::Backdrop
+        } else {
+            RenderLayer::Scene
+        }
     }
 
     /// A cascade fitted to the backdrop, drawn by its casters.

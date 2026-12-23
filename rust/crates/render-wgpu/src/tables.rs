@@ -1299,6 +1299,9 @@ pub(crate) struct Parts {
     /// A part was added or removed, or changed visibility, layer or winding,
     /// since the draw lists were built: batches may regroup.
     pub regrouped: bool,
+    /// The parts it was: a shadow layer lists only these again. One may have
+    /// gone, or another taken its id.
+    pub relisted: HashSet<PartId>,
     /// Parts whose world transform was rewritten: culling and blend order
     /// may change, the batches do not.
     pub moved: HashSet<PartId>,
@@ -1425,6 +1428,7 @@ impl Parts {
         self.dirty.insert(id);
         self.created.push(id);
         self.regrouped = true;
+        self.relisted.insert(id);
         if self.lighting {
             self.written.insert(id);
         }
@@ -1449,6 +1453,7 @@ impl Parts {
         self.dirty.remove(&id);
         self.free.push(id);
         self.regrouped = true;
+        self.relisted.insert(id);
     }
 
     /// Whether there is an indirect light volume. A new one bakes whole, so
@@ -1669,6 +1674,7 @@ impl Parts {
             || state.casts_shadows != casts_shadows
         {
             self.regrouped = true;
+            self.relisted.insert(id);
         }
         let bounds = state
             .local_bounds

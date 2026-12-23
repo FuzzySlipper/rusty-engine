@@ -46,7 +46,9 @@ use crate::{
     DEFAULT_CLEAR_SRGB, NEUTRAL_GROUND_SRGB, NEUTRAL_HEMISPHERE_INTENSITY, NEUTRAL_KEY_INTENSITY,
     NEUTRAL_KEY_POSITION, NEUTRAL_VIEWMODEL_KEY_POSITION,
 };
+use casters::Changes;
 
+pub(crate) mod casters;
 mod view;
 
 pub(crate) const LIGHT_ROW_FLOATS: usize = 16;
@@ -732,6 +734,7 @@ impl Renderer {
             self.rebind_frame();
         }
         let regrouped = std::mem::take(&mut self.tables.parts.regrouped);
+        let relisted = std::mem::take(&mut self.tables.parts.relisted);
         let moved = std::mem::take(&mut self.tables.parts.moved);
         let created = std::mem::take(&mut self.tables.parts.created);
         let morphed = std::mem::take(&mut self.tables.parts.morphed);
@@ -803,15 +806,12 @@ impl Renderer {
         }
         // Only a caster's move changes what a shadow layer draws: a moving
         // part that casts nowhere (a first-person view's, one whose node
-        // casts no shadow) culls nothing. A part that stops casting regroups.
-        let parts = &self.tables.parts;
-        let caster_moved = !self.shadows.layers.is_empty()
-            && moved.iter().any(|&id| {
-                batch::casts(parts, id, RenderLayer::Scene)
-                    || batch::casts(parts, id, RenderLayer::Backdrop)
-            });
-        if regrouped || caster_moved || layers_changed {
-            self.cull_casters(&moved, false);
+        // casts no shadow) culls nothing. A part that stops casting is
+        // relisted.
+        self.shadow_frame += 1;
+        let changes = Changes::new(&self.tables.parts, moved, relisted);
+        if layers_changed || !changes.is_empty() {
+            self.cull_casters(&changes);
         }
         self.shadows.recast(&resurfaced);
         self.tables.parts.reshaped.clear();
@@ -860,134 +860,6 @@ impl Renderer {
             row.pooled = (self.static_pool).place(&self.gpu, &mut encoder, &at, &row.mesh);
         }
         self.gpu.queue.submit([encoder.finish()]);
-    }
-
-    /// Cull shadow layers' casters to their views and their lights' reach:
-    /// every layer, or after a fit only the cascades it moved (`refit`) and
-    /// those whose place in the instance buffer that changed. A layer whose
-    /// casters differ, or hold a moved part, is stale; the others keep their
-    /// maps.
-    fn cull_casters(&mut self, moved: &HashSet<PartId>, cascades_only: bool) {
-        if self.shadows.layers.is_empty() {
-            return;
-        }
-        let started = crate::Instant::now();
-        let parts = &self.tables.parts;
-        // Gathered by the first layer culled from them.
-        let candidates = std::cell::OnceCell::new();
-        let candidates =
-            || candidates.get_or_init(|| batch::caster_candidates(parts, RenderLayer::Scene));
-        let backdrop_candidates = std::cell::OnceCell::new();
-        let backdrop_candidates = || {
-            backdrop_candidates
-                .get_or_init(|| batch::caster_candidates(parts, RenderLayer::Backdrop))
-        };
-        // A point light's six faces share one reach.
-        let mut reached: Option<((Vec3, f32), Vec<PartId>)> = None;
-        // Casters follow the world and viewmodel lists in the instance
-        // buffer: fixed layers' first, then cascades', so a fit moves no
-        // fixed layer's list.
-        let mut base = VIEW_REGIONS * parts.meta.len() as u32;
-        let mut changed = false;
-        for cascades in [false, true] {
-            for layer in &mut self.shadows.layers {
-                if layer.is_cascade() != cascades {
-                    continue;
-                }
-                if cascades_only && (!cascades || (!layer.refit && layer.casters_base == base)) {
-                    base += layer.instances();
-                    continue;
-                }
-                layer.refit = false;
-                layer.casters_base = base;
-                let inside = match layer.reach() {
-                    _ if !layer.has_view() => &Vec::new(),
-                    None if layer.is_backdrop() => backdrop_candidates(),
-                    None => candidates(),
-                    Some(reach) => {
-                        if reached.as_ref().is_none_or(|(at, _)| *at != reach) {
-                            reached =
-                                Some((reach, batch::within_reach(parts, candidates(), reach)));
-                        }
-                        &reached.as_ref().expect("reach culled").1
-                    }
-                };
-                // A light's caster that moves turns dynamic for the layer: its
-                // moves then redraw only the dynamic casters over the cached
-                // static ones. Cascades re-fit with the camera and keep one
-                // list. In every layer, a caster whose stage reads time is
-                // dynamic, so time moving redraws it alone. An edited volume
-                // stays where it was: the cache takes it anew, and what falls
-                // off it redraws without it.
-                let moves = |id: &PartId| moved.contains(id) && !parts.reshaped.contains(id);
-                if !cascades {
-                    layer.dynamic_parts.retain(|id| inside.contains(id));
-                    // Only a caster the layer already drew: a part arriving
-                    // (or every part, at the first upload) is not moving.
-                    let drew = |id: &PartId| {
-                        (layer.casters.parts().chain(layer.dynamic.parts())).any(|part| part == *id)
-                    };
-                    let moving: Vec<PartId> = inside
-                        .iter()
-                        .filter(|id| moves(id) && drew(id))
-                        .copied()
-                        .collect();
-                    for id in &moving {
-                        if !layer.dynamic_parts.contains(id) {
-                            layer.dynamic_parts.push(*id);
-                        }
-                    }
-                }
-                let timed = |id: PartId| {
-                    let caster = parts.state[id as usize].class.features.caster();
-                    caster.product() != 0 || caster.moves_with_time()
-                };
-                let (dynamic_ids, static_ids): (Vec<PartId>, Vec<PartId>) = inside
-                    .iter()
-                    .partition(|&&id| timed(id) || layer.dynamic_parts.contains(&id));
-                let near_view = layer.near_view();
-                let list = |ids: &[PartId], base| {
-                    batch::Casters::new(parts, ids, &layer.view_proj, near_view.as_ref(), base)
-                };
-                let casters = list(&static_ids, base);
-                base += casters.instances();
-                let dynamic = list(&dynamic_ids, base);
-                base += dynamic.instances();
-                let holds_moved =
-                    |casters: &batch::Casters| casters.parts().any(|id| moved.contains(&id));
-                if !casters.same_parts(&layer.casters)
-                    || !dynamic.same_parts(&layer.dynamic)
-                    || holds_moved(&casters)
-                    || holds_moved(&dynamic)
-                {
-                    layer.stale = true;
-                }
-                // A caster whose stage reads time redraws as time moves.
-                layer.timed = dynamic.batches().any(|draw| timed(draw.part));
-                if casters != layer.casters || holds_moved(&casters) {
-                    layer.casters_revision += 1;
-                }
-                if casters != layer.casters || dynamic != layer.dynamic {
-                    layer.casters = casters;
-                    layer.dynamic = dynamic;
-                    changed = true;
-                }
-            }
-        }
-        self.batch_time += started.elapsed();
-        if changed {
-            self.casters_uploaded = false;
-        }
-        // More casters leave the selection less room: gather it again within
-        // what is left.
-        if self.tables.parts.selecting
-            && u64::from(self.scatter_select.entries + self.backdrop_select.entries)
-                > self.selection_budget()
-        {
-            self.select_runs();
-            self.shadows.recast_scatter();
-        }
-        self.reserve_instances();
     }
 
     /// Gather the world's and the backdrop's selections within the instance
@@ -1216,7 +1088,7 @@ impl Renderer {
             }
         }
         if fitted {
-            self.cull_casters(&HashSet::new(), true);
+            self.cull_casters(&Changes::default());
         }
     }
 

@@ -374,20 +374,16 @@ pub(crate) fn within_reach(
     candidates: &[PartId],
     reach: (Vec3, f32),
 ) -> Vec<PartId> {
-    let (centre, radius) = reach;
-    candidates
-        .iter()
-        .copied()
-        .filter(|&id| {
-            let bounds = parts.cull_bounds(id);
-            !bounds.is_empty()
-                && bounds
-                    .min
-                    .max(centre.min(bounds.max))
-                    .distance_squared(centre)
-                    <= radius * radius
-        })
+    (candidates.iter().copied())
+        .filter(|&id| touches(parts, id, reach))
         .collect()
+}
+
+/// Whether a part's bounds touch a sphere (centre, radius).
+pub(crate) fn touches(parts: &Parts, id: PartId, (centre, radius): (Vec3, f32)) -> bool {
+    let bounds = parts.cull_bounds(id);
+    !bounds.is_empty()
+        && (bounds.min.max(centre.min(bounds.max))).distance_squared(centre) <= radius * radius
 }
 
 /// One shadow layer's casters: the candidates inside its frustum. A blended
@@ -427,6 +423,35 @@ pub(crate) fn caster_list(
 pub(crate) struct Casters {
     pub own: DrawList,
     pub near: DrawList,
+    /// The parts of a long list, a bit each, for `holds`.
+    set: Option<Vec<u64>>,
+}
+
+/// A list this long or shorter is searched.
+const SEARCHED: usize = 16;
+
+/// What a shadow layer's own view and its light's near view hold.
+pub(crate) struct CasterViews {
+    own: Frustum,
+    near: Option<Frustum>,
+}
+
+impl CasterViews {
+    pub fn new(view: &Mat4, near: Option<&Mat4>) -> Self {
+        Self {
+            own: Frustum::shadow(view),
+            near: near.map(Frustum::shadow),
+        }
+    }
+
+    /// Whether a caster candidate casts through either.
+    pub fn see(&self, parts: &Parts, id: PartId) -> bool {
+        let bounds = parts.cull_bounds(id);
+        self.own.intersects(bounds)
+            || (self.near.as_ref()).is_some_and(|near| {
+                casts_near(parts.state[id as usize].class.features) && near.intersects(bounds)
+            })
+    }
 }
 
 impl Casters {
@@ -445,7 +470,36 @@ impl Casters {
             let base = base + own.instances();
             caster_list(parts, &near_ids, &Frustum::shadow(near), base)
         });
-        Self { own, near }
+        let mut casters = Self {
+            own,
+            near,
+            set: None,
+        };
+        if casters.parts().count() > SEARCHED {
+            let mut set = vec![0u64; parts.state.len().div_ceil(64)];
+            for id in casters.parts() {
+                set[id as usize / 64] |= 1 << (id % 64);
+            }
+            casters.set = Some(set);
+        }
+        casters
+    }
+
+    /// Whether they draw a part or scatter run.
+    pub fn holds(&self, id: PartId) -> bool {
+        match &self.set {
+            Some(set) => (set.get(id as usize / 64)).is_some_and(|bits| bits >> (id % 64) & 1 == 1),
+            None => self.parts().any(|part| part == id),
+        }
+    }
+
+    /// Their ids start `to` in the instance buffer, no longer `from`.
+    pub fn rebase(&mut self, parts: &Parts, from: u32, to: u32) {
+        let batches = self.own.batches.iter_mut().chain(&mut self.near.batches);
+        // A run's instances are its copies' rows.
+        for batch in batches.filter(|batch| parts.state[batch.part as usize].copies.is_none()) {
+            batch.first_instance = batch.first_instance - from + to;
+        }
     }
 
     /// The ids they take in the instance buffer, in its order.

@@ -100,17 +100,18 @@ neither rendered nor held ([traced direct light](#ray-traced-direct-light)). Its
 `gpu.passes` time a frame's shadow-layer rendering as `shadows`, in the frames
 that render layers; with no layers it reads no frames.
 
-A point or spot light's layer re-renders only when a caster in it moves. A
-caster that moves while the layer draws it (a posed character, a door, a
-carried prop) becomes dynamic for that layer, and in every layer, cascades
-included, so is a caster whose stage moves it with time (wind, a product
-caster stage). The layer keeps its static casters' depth in a static cache
+A caster that moves in a layer (a posed character, a door, a carried prop)
+becomes dynamic for that layer, and so is a caster whose stage moves it with
+time (wind, a product caster stage). The layer keeps its static casters' depth in a static cache
 and, while only dynamic casters, swaying sprites or the selected scatter
 copies change, restores that depth and redraws just them: one walking
 resident among thirty props draws one caster per face, not thirty-one, and
 a swaying tree among a town's houses redraws the tree, with the same
 shadows. A static caster that moves, joins or leaves, or a voxel volume that
-is edited, renders the static depth once more. The cache holds a 16 MiB page
+is edited, renders the static depth once more. Only the parts that changed are
+weighed against each layer, so a layer that none of them is in costs next to
+nothing, whatever the scene holds; a layer whose view changed is listed from
+every caster. The cache holds a 16 MiB page
 for each page of the atlas where a layer has had a dynamic caster
 (`staticCacheBytes`), and makes one a frame: a layer whose page is still to
 come draws all its casters. A cascade
