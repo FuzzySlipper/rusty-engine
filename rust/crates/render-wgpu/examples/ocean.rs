@@ -7,7 +7,7 @@
 //!     --shot NAME [--sea bay|swell|rough] [--sun noon|low] [--clouds]
 //!     [--from SECONDS] [--frames N] [--rate FPS] [--save 0,59] [--video]
 //!     [--size 1920x1080] [--taau SCALE] [--speed M/S]
-//!     [--rebase] [--foam F] [--msaa 1|2|4] [--read] [--bare]
+//!     [--rebase] [--foam F] [--msaa 1|2|4] [--read] [--bare] [--wait]
 //! ```
 //!
 //! - `--shot`: `deck` (a look ahead from 4 m up, sailing), `aft` (astern
@@ -24,6 +24,8 @@
 //! - `--read`: a second view and a reading of every frame, which must
 //!   change nothing.
 //! - `--bare`: leaves out the fish, the weed and the bubbles.
+//! - `--wait`: waits for the GPU after every frame, and prints what the
+//!   frames took and the CPU's share of them, without that wait.
 //!
 //! Prints the passes' median GPU times and the sea's readout.
 
@@ -33,6 +35,7 @@ mod support;
 use std::f32::consts::TAU;
 use std::io::Write as _;
 use std::sync::Arc;
+use std::time::Instant;
 
 use render_host_contracts::{RendererCameraProjection, RendererCompositionCamera};
 use render_model::*;
@@ -78,6 +81,7 @@ struct Arguments {
     foam: f32,
     read: bool,
     bare: bool,
+    wait: bool,
 }
 
 fn arguments() -> Result<Arguments, String> {
@@ -101,6 +105,7 @@ fn arguments() -> Result<Arguments, String> {
         foam: 1.0,
         read: false,
         bare: false,
+        wait: false,
     };
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} takes a value"));
@@ -133,6 +138,7 @@ fn arguments() -> Result<Arguments, String> {
             "--rebase" => a.rebase = true,
             "--read" => a.read = true,
             "--bare" => a.bare = true,
+            "--wait" => a.wait = true,
             "--size" => {
                 let text = value()?;
                 let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -974,7 +980,9 @@ fn main() {
     };
     // The scene's origin in the sea: moves with `--rebase`.
     let mut origin = [0.0f64; 3];
+    let (mut apply, mut draw, mut whole) = (Vec::new(), Vec::new(), Vec::new());
     for frame in 0..arguments.frames {
+        let begun = Instant::now();
         let time = arguments.from + f64::from(frame) / arguments.rate;
         harness.at(time);
         let run = arguments.speed * f64::from(frame) / arguments.rate;
@@ -1046,7 +1054,14 @@ fn main() {
         for axis in 0..3 {
             view.pose.position[axis] -= origin[axis];
         }
+        apply.push(begun.elapsed().as_secs_f64() * 1e3);
+        let drawn = Instant::now();
         harness.renderer.render_offscreen(&view, &harness.target);
+        draw.push(drawn.elapsed().as_secs_f64() * 1e3);
+        if arguments.wait {
+            harness.gpu.wait();
+            whole.push(begun.elapsed().as_secs_f64() * 1e3);
+        }
         if arguments.read {
             harness.renderer.render_offscreen(&view, &harness.target);
         }
@@ -1070,6 +1085,20 @@ fn main() {
     if let Some(mut encoder) = encoder {
         drop(encoder.stdin.take());
         assert!(encoder.wait().expect("ffmpeg ends").success());
+    }
+    if arguments.wait {
+        // `apply` is the sea's motion and the scene's changes, `draw` the
+        // renderer's own work.
+        for (name, mut times) in [("frame", whole), ("cpu apply", apply), ("cpu draw", draw)] {
+            times.sort_by(f64::total_cmp);
+            let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
+            println!(
+                "{name:>28} {:7.3} ms  p95 {:.3}  worst {:.3}",
+                at(0.5),
+                at(0.95),
+                at(1.0)
+            );
+        }
     }
     let readout = harness.renderer.gpu_readout();
     println!("sea: {:?} ({BANDS} bands)", readout.ocean);
