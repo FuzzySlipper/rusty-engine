@@ -962,6 +962,126 @@ fn standable_ramp_climbs_while_over_limit_ramp_blocks_and_slides() {
     assert!(above.iter().all(|receipt| receipt.position_after.y < 2.2));
 }
 
+/// Hilly ground in metre squares: a hollow whose far side climbs at 22 to 30
+/// degrees, so a capsule on it touches two or three triangles at once.
+fn hollow_scene() -> VoxelCollisionScene {
+    const HEIGHTS: [[f64; 15]; 11] = [
+        [
+            13.1, 12.6, 12.2, 11.7, 11.2, 10.8, 10.4, 10.0, 9.6, 9.3, 9.1, 9.0, 9.0, 9.0, 9.2,
+        ],
+        [
+            13.3, 12.8, 12.3, 11.8, 11.4, 11.0, 10.6, 10.2, 9.8, 9.4, 9.3, 9.2, 9.1, 9.2, 9.3,
+        ],
+        [
+            13.5, 13.0, 12.5, 12.0, 11.6, 11.1, 10.8, 10.4, 10.0, 9.6, 9.5, 9.4, 9.3, 9.3, 9.4,
+        ],
+        [
+            13.7, 13.2, 12.7, 12.2, 11.8, 11.4, 11.0, 10.6, 10.2, 9.9, 9.8, 9.7, 9.6, 9.6, 9.6,
+        ],
+        [
+            13.9, 13.5, 13.0, 12.5, 12.1, 11.7, 11.3, 11.0, 10.6, 10.4, 10.2, 10.0, 9.9, 9.9, 9.9,
+        ],
+        [
+            14.2, 13.7, 13.3, 12.8, 12.4, 12.1, 11.7, 11.3, 11.0, 10.8, 10.6, 10.5, 10.4, 10.3,
+            10.3,
+        ],
+        [
+            14.5, 14.0, 13.6, 13.3, 12.9, 12.5, 12.1, 11.7, 11.5, 11.3, 11.1, 11.0, 10.8, 10.7,
+            10.7,
+        ],
+        [
+            14.7, 14.4, 14.0, 13.7, 13.3, 12.9, 12.5, 12.2, 12.0, 11.8, 11.7, 11.5, 11.3, 11.2,
+            11.1,
+        ],
+        [
+            15.1, 14.7, 14.4, 14.1, 13.8, 13.4, 13.0, 12.7, 12.5, 12.4, 12.2, 12.0, 11.8, 11.6,
+            11.5,
+        ],
+        [
+            15.4, 15.1, 14.8, 14.5, 14.2, 13.8, 13.4, 13.2, 13.0, 12.9, 12.7, 12.5, 12.3, 12.0,
+            11.8,
+        ],
+        [
+            15.7, 15.4, 15.1, 14.8, 14.5, 14.1, 13.8, 13.7, 13.5, 13.3, 13.1, 12.9, 12.7, 12.4,
+            12.1,
+        ],
+    ];
+    let corner = |row: usize, column: usize| (row * 15 + column) as u32;
+    let mut scene = floor_scene();
+    let asset = StaticMeshColliderAsset::new(
+        StaticMeshAssetId(1),
+        (0..11)
+            .flat_map(|row| (0..15).map(move |column| (row, column)))
+            .map(|(row, column)| [column as f64, HEIGHTS[row][column], row as f64])
+            .collect(),
+        (0..10)
+            .flat_map(|row| (0..14).map(move |column| (row, column)))
+            .flat_map(|(row, column)| {
+                let [a, b, c, d] = [
+                    corner(row, column),
+                    corner(row, column + 1),
+                    corner(row + 1, column),
+                    corner(row + 1, column + 1),
+                ];
+                [[a, c, b], [b, c, d]]
+            })
+            .collect(),
+    )
+    .unwrap();
+    scene
+        .replace_static_mesh_colliders(
+            [asset],
+            [StaticMeshColliderInstance {
+                id: StaticMeshInstanceId(1),
+                asset: StaticMeshAssetId(1),
+                transform: StaticMeshTransform::IDENTITY,
+            }],
+        )
+        .unwrap();
+    scene
+}
+
+#[test]
+fn a_walk_out_of_a_hollow_is_not_held_by_the_ground_it_leaves() {
+    let scene = hollow_scene();
+    let config = CharacterControllerConfig::default();
+    // Up the far side, in every direction that climbs it, from low in it.
+    for heading in [-0.2_f32, 0.0, 0.2, 0.4, 0.6, 0.8] {
+        let mut walker = Walker::at(Vec3::new(11.0, 10.6, 2.5));
+        let mut service = CharacterControllerService::default();
+        let mut step = |walker: &mut Walker, sequence, ahead| {
+            walker
+                .step(
+                    &mut service,
+                    &scene,
+                    &config,
+                    CharacterControllerCommand {
+                        heading_yaw_radians: std::f32::consts::PI + heading,
+                        ..command(sequence, Vec2::new(0.0, ahead))
+                    },
+                )
+                .unwrap()
+        };
+        for sequence in 1..=30 {
+            step(&mut walker, sequence, 0.0);
+        }
+        let from = walker.position;
+        let mut slowest = f32::INFINITY;
+        for sequence in 31..=90 {
+            let receipt = step(&mut walker, sequence, 1.0);
+            let moved = receipt.position_after - receipt.position_before;
+            if sequence > 50 {
+                slowest = slowest.min(moved.x.hypot(moved.z) * 60.0);
+            }
+        }
+        assert!(walker.position.y > from.y + 0.5, "{heading}: climbed");
+        assert!(
+            slowest > 0.6 * config.ground.forward_speed,
+            "{heading}: held at {slowest} m/s"
+        );
+    }
+}
+
 #[test]
 fn live_voxel_edit_beneath_character_invalidates_support_and_continues() {
     let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, [[0, 0, 0]]).unwrap();

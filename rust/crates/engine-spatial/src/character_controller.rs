@@ -2644,26 +2644,33 @@ fn remove_inward(value: Vec3, normal: Vec3) -> Vec3 {
     }
 }
 
-fn clip_against_planes(mut value: Vec3, planes: &[Vec3]) -> Vec3 {
-    for normal in planes {
-        value = remove_inward(value, *normal);
+/// What `planes` leave of a move: the nearest to it that enters none of them.
+/// That is the move itself, or it slides along one plane, or, where every
+/// such slide enters another, along the crease of two.
+fn clip_against_planes(value: Vec3, planes: &[Vec3]) -> Vec3 {
+    let entering = -1.0e-6 * value.length().max(1.0);
+    let clear = |moved: &Vec3| planes.iter().all(|normal| moved.dot(*normal) >= entering);
+    if clear(&value) {
+        return value;
     }
-    if planes.len() >= 2 {
-        let crease = planes[0].cross(planes[1]);
-        let length = crease.length();
-        if length > 1.0e-5 {
-            let direction = crease * (1.0 / length);
-            value = direction * value.dot(direction);
-        }
-    }
-    // Three contacts can still leave a shared escape direction (for example,
-    // several side faces around a vertical seam). Stop only when the crease
-    // motion violates another plane, rather than counting contacts as axes.
-    if planes.len() >= 3 && planes.iter().any(|normal| value.dot(*normal) < -1.0e-6) {
-        Vec3::ZERO
-    } else {
-        value
-    }
+    let slides = planes.iter().map(|normal| remove_inward(value, *normal));
+    let creases = planes.iter().enumerate().flat_map(|(index, first)| {
+        planes[..index].iter().filter_map(move |second| {
+            let crease = first.cross(*second);
+            let length = crease.length();
+            (length > 1.0e-5).then(|| {
+                let direction = crease * (1.0 / length);
+                direction * value.dot(direction)
+            })
+        })
+    });
+    // Each is the move less what a plane or a crease takes, so the longest
+    // left is the nearest.
+    slides
+        .chain(creases)
+        .filter(clear)
+        .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+        .unwrap_or(Vec3::ZERO)
 }
 
 fn standable(normal: Vec3, config: &CharacterControllerConfig) -> bool {
@@ -3318,6 +3325,20 @@ mod tests {
             Vec3::ZERO,
             "a real floor constraint still blocks downward movement"
         );
+    }
+
+    #[test]
+    fn a_slope_beside_level_ground_is_climbed_not_only_followed() {
+        // Both triangles of a dip touch a capsule that starts up the slope.
+        let level = Vec3::new(0.04, 1.0, -0.03) * (1.0 / 1.00125);
+        let slope = Vec3::new(0.26, 0.93, -0.26) * (1.0 / 1.0);
+        let ahead = Vec3::new(-2.08, 0.0, 2.30);
+        let climbed = clip_against_planes(ahead, &[level, slope]);
+        assert!(climbed.y > 0.5, "{climbed:?} rises with the slope");
+        assert!(climbed.length() > 0.9 * ahead.length());
+        // Down into the dip, both hold and only their crease is left.
+        let into = Vec3::new(0.0, -1.0, 0.0);
+        assert!(clip_against_planes(into, &[level, slope]).length() < 0.1);
     }
 
     use super::*;
