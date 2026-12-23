@@ -82,6 +82,10 @@ fast bodies at a voxel body with the second. Each used to miss
 - **The skin.** The window was not widened by `target_distance`.
 - **Turning shapes.** The window followed the shape's origin, not the center it
   turns about, and left out how far a turn swings between its ends.
+- **Moving voxels, cast at late.** With a start time after zero, what the voxels
+  had moved by then was counted twice.
+- **The very end.** A first hit exactly at the end of the cast was dropped, which
+  other shapes keep.
 
 A voxel is also cast at only up to the earliest hit so far, which halves the
 cost of most casts of a shape many voxels wide.

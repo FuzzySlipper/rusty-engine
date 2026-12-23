@@ -38,7 +38,8 @@ pub(crate) fn cast_along_voxels(
             }
             // PERF: could we check the canonical shape instead, and deduplicate accordingly?
             if let Some(new_hit) = cast(voxels.voxel_center(vox.grid_coords), *smallest_t) {
-                if new_hit.time_of_impact < *smallest_t {
+                // The first counts at the very end of the cast too.
+                if hit.is_none() || new_hit.time_of_impact < *smallest_t {
                     *smallest_t = new_hit.time_of_impact;
                     hit = Some(new_hit);
                 }

@@ -25,6 +25,9 @@ where
     //       acceleration structure) for the voxels shape.
     let mut motion2 = *motion2;
     let mut motion1 = *motion1;
+    // The voxels are held where they are at `start_time`. A motion runs from time
+    // zero, so what they have moved by then goes back into where the shape starts.
+    motion2.start.translation += motion1.linvel * start_time;
     motion2.linvel -= motion1.linvel;
     motion1.freeze(start_time);
     let pos1 = motion1.position_at_time(start_time);
