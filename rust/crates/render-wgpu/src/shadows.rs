@@ -62,8 +62,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use glam::camera::rh::{proj::directx, view::look_to_mat4};
-use glam::{Mat4, Vec3};
+use glam::camera::rh::view::look_to_mat4;
+use glam::{Mat4, Vec2, Vec3};
 use render_model::{
     LightDescriptor, LightShadowIntent, LightShadowSettings, RenderHandle, RenderLayer,
 };
@@ -305,14 +305,7 @@ pub(crate) fn light_layers(
             let height = SKY_HEIGHT * half_extent / SKY_HALF_EXTENT;
             let texel = 2.0 * half_extent / settings.size as f32;
             let centre = (centre / texel).round() * texel;
-            let projection = directx::orthographic(
-                -half_extent,
-                half_extent,
-                -half_extent,
-                half_extent,
-                0.0,
-                2.0 * height,
-            );
+            let projection = depth::orthographic(half_extent, half_extent, 0.0, 2.0 * height);
             let eye = centre + Vec3::Y * height;
             vec![LayerSource::Fixed {
                 view_proj: projection * look_at(eye, centre),
@@ -360,8 +353,8 @@ pub(crate) fn light_layers(
             let angle = (outer_angle_radians * 2.0).min(std::f32::consts::PI - 1e-3);
             let view = look_at(eye, target);
             vec![LayerSource::Fixed {
-                view_proj: directx::perspective(angle, 1.0, SHADOW_NEAR, far(range)) * view,
-                near: Some(directx::perspective(angle, 1.0, NEAR_VIEW_NEAR, SHADOW_NEAR) * view),
+                view_proj: depth::perspective(angle, 1.0, SHADOW_NEAR, far(range)) * view,
+                near: Some(depth::perspective(angle, 1.0, NEAR_VIEW_NEAR, SHADOW_NEAR) * view),
                 reach: reach(position, range),
                 settings,
             }]
@@ -371,8 +364,8 @@ pub(crate) fn light_layers(
         } => {
             let eye = world.transform_point3(crate::convert::vec3(*position));
             let angle = std::f32::consts::FRAC_PI_2;
-            let projection = directx::perspective(angle, 1.0, SHADOW_NEAR, far(range));
-            let near = directx::perspective(angle, 1.0, NEAR_VIEW_NEAR, SHADOW_NEAR);
+            let projection = depth::perspective(angle, 1.0, SHADOW_NEAR, far(range));
+            let near = depth::perspective(angle, 1.0, NEAR_VIEW_NEAR, SHADOW_NEAR);
             CUBE_FACES
                 .iter()
                 .map(|(forward, up)| look_to_mat4(eye, *forward, *up))
@@ -466,11 +459,9 @@ pub(crate) fn cascade_view(
         (at.x / texel).round() * texel,
         (at.y / texel).round() * texel,
     );
-    let projection = directx::orthographic(
-        x - radius,
-        x + radius,
-        y - radius,
-        y + radius,
+    let projection = depth::orthographic_around(
+        Vec2::new(x, y),
+        Vec2::splat(radius),
         -(at.z + radius + toward_light),
         -(at.z - radius),
     );
@@ -823,7 +814,7 @@ impl ShadowLayer {
                     (
                         eye,
                         (ahead - eye).normalize_or(Vec3::NEG_Z),
-                        directx::perspective(
+                        depth::perspective(
                             std::f32::consts::FRAC_PI_2,
                             1.0,
                             SHADOW_NEAR,
@@ -1127,7 +1118,7 @@ impl ShadowMaps {
                 label: Some("render-wgpu shadow comparison"),
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
-                compare: Some(depth::shadow::NO_FARTHER),
+                compare: Some(depth::NO_FARTHER),
                 ..Default::default()
             }),
             views_buffer,
@@ -1409,8 +1400,6 @@ impl ShadowMaps {
         let mut row = [0.0; VIEW_ROW_FLOATS];
         row[..16].copy_from_slice(&camera.relative_view_proj().to_cols_array());
         row[24..27].copy_from_slice(&camera.eye.to_array());
-        // Its depth runs as a view's does (`depth.rs`).
-        row[27] = 1.0;
         queue.write_buffer(
             &self.views_buffer,
             u64::from(slot) * (VIEW_ROW_FLOATS * 4) as u64,
@@ -1607,7 +1596,7 @@ mod tests {
         let high = view.project_point3(Vec3::new(10.0, 20.0, 0.0));
         let low = view.project_point3(Vec3::new(10.0, -20.0, 0.0));
         assert!(high.x.abs() < 1e-4 && high.y.abs() < 1e-4);
-        assert!(0.0 < high.z && high.z < low.z && low.z < 1.0);
+        assert!(1.0 > high.z && high.z > low.z && low.z > 0.0);
         let edge = view.project_point3(Vec3::new(10.0 + 31.0, 0.0, 0.0));
         assert!(edge.x.abs().max(edge.y.abs()) < 1.0);
         // Moving less than half a texel (1/8) keeps the same layer.
@@ -1868,7 +1857,8 @@ mod tests {
         assert!(near < from && to < far);
         // A caster far toward the sun still lands in the depth range.
         let centre = view.eye + Vec3::new(0.0, 0.0, -10.0);
-        assert!((0.0..1.0).contains(&cascade.project_point3(centre - sun * 300.0).z));
+        let caster = cascade.project_point3(centre - sun * 300.0).z;
+        assert!(caster > cascade.project_point3(centre).z && caster < depth::NEAR);
 
         // Turning the camera keeps the box's size; moving it shifts a fixed
         // world point by whole texels only.

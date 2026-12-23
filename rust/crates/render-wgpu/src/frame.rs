@@ -1963,7 +1963,7 @@ impl Renderer {
         }
         let base = 2 * slot as u32 * slots;
         let visible_base = base + slots;
-        let frustum = Frustum::view(view_proj);
+        let frustum = Frustum::new(view_proj);
         let previous = self.views[slot].take();
         let (list, candidates, frustum_list) = if from_frustum {
             let started = crate::Instant::now();
@@ -2380,7 +2380,7 @@ impl Renderer {
                     let own = within(&casters.own, Some(layer.view_proj));
                     if !near.is_empty() {
                         let (x, y, size) = (tile.x as f32, tile.y as f32, tile.size as f32);
-                        pass.set_viewport(x, y, size, size, 0.0, 0.0);
+                        pass.set_viewport(x, y, size, size, depth::NEAR, depth::NEAR);
                         let slot = self.shadows.near_slot(layer_index);
                         encoded += list_into(pass, &near, slot, CastFaces::Toward);
                         pass.set_viewport(x, y, size, size, 0.0, 1.0);
@@ -4495,7 +4495,7 @@ pub(crate) fn tile_pass<'e>(
             view,
             depth_ops: Some(wgpu::Operations {
                 load: if tile.is_page() && drawn == Stale::Whole {
-                    depth::shadow::CLEAR
+                    depth::CLEAR
                 } else {
                     wgpu::LoadOp::Load
                 },

@@ -24,6 +24,7 @@
 // by the part of a texel its line has come (`moved`). A march then goes from
 // texel to texel, and only looking a finished map up mixes two lines.
 
+#import rusty::depth::DEPTH_FAR
 #import rusty::terrain::{
     cell_beside, cell_far_side, cell_plane, cell_side, morph_share, terrain_texel, TerrainCell, TerrainCorner, TERRAIN_DRAWN,
 }
@@ -200,7 +201,12 @@ fn fs_height(in: HeightOut) -> HeightTexel {
         discard;
     }
     let height = tile.place.y + highest * tile.place.w;
-    return HeightTexel(height, clamp((params.depth.x - height) * params.depth.y, 0.0, 1.0));
+    return HeightTexel(height, depth_from_above(height));
+}
+
+// The atlas view's depth at `height`.
+fn depth_from_above(height: f32) -> f32 {
+    return clamp(1.0 - (params.depth.x - height) * params.depth.y, 0.0, 1.0);
 }
 
 // Between two heights; one that is missing takes no part.
@@ -277,7 +283,7 @@ fn fs_shadow(@builtin(position) position: vec4<f32>) -> @builtin(frag_depth) f32
     let nearest = vec2<i32>(line.x, max(line.y - i32(round(moved(line.x).y)), 0));
     let ground = textureLoad(marched, along_texel(nearest), 0).x;
     if ground > shadow.y {
-        return 1.0;
+        return DEPTH_FAR;
     }
-    return clamp((params.depth.x - shadow.x) * params.depth.y, 0.0, 1.0);
+    return depth_from_above(shadow.x);
 }

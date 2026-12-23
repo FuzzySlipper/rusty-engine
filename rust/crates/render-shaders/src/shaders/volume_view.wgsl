@@ -63,7 +63,7 @@ fn volume_vertex(corner: vec3<f32>, normal: vec3<f32>, instance: u32) -> VolumeF
     let row = parts[part];
     let size = 1.0 / row.emission.w;
     let to_clip = frame.relative_view_proj * cells_from(row.model, size, frame.camera.xyz);
-    let placed = volume_corner(volume_grid(row.palette), corner, normal, to_clip, true);
+    let placed = volume_corner(volume_grid(row.palette), corner, normal, to_clip);
     let rows = transpose(to_clip);
     var out: VolumeFragment;
     out.clip = placed.clip;
@@ -115,7 +115,7 @@ fn follow_ray(in: VolumeFragment, index: u32, samples: u32) {
 // time `start` on.
 fn first_face(in: VolumeFragment, grid: VolumeGrid, rays: PixelRays, start: f32) -> VolumeHit {
     let direction = volume_direction(rays.point, rays.eye);
-    let near = max(near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w, true)), start);
+    let near = max(near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w)), start);
 #ifdef SEEN_THROUGH
     return volume_see(grid, rays, cells_origin(in.part), near, true, SEES_SHOWN);
 #else
@@ -206,7 +206,7 @@ fn samples_behind(in: VolumeFragment, box: Across, beside: vec2<u32>, part: u32,
     let shift = from_world * (own.model[3].xyz - other.model[3].xyz);
     let axis = beside.y >> 30u;
     let across = vec4<f32>(turn[0][axis], turn[1][axis], turn[2][axis], shift[axis]);
-    let near = near_plane(in.clip_z, in.clip_w, true);
+    let near = near_plane(in.clip_z, in.clip_w);
     var met = vec4<f32>(0.0);
     var hairs = vec4<f32>(0.0);
     var before = 0u;

@@ -186,18 +186,9 @@ impl DrawList {
 pub(crate) struct Frustum([Vec4; 6]);
 
 impl Frustum {
-    /// What a view sees.
-    pub fn view(view_proj: &Mat4) -> Self {
-        Self::between(view_proj, depth::near_plane(view_proj), view_proj.row(2))
-    }
-
-    /// What a shadow layer reaches.
-    pub fn shadow(view_proj: &Mat4) -> Self {
-        let near = view_proj.row(2);
-        Self::between(view_proj, near, view_proj.row(3) - near)
-    }
-
-    fn between(view_proj: &Mat4, near: Vec4, far: Vec4) -> Self {
+    /// What a view sees, or a shadow layer reaches.
+    pub fn new(view_proj: &Mat4) -> Self {
+        let (near, far) = (depth::near_plane(view_proj), view_proj.row(2));
         let (r0, r1, r3) = (view_proj.row(0), view_proj.row(1), view_proj.row(3));
         Self([r3 + r0, r3 - r0, r3 + r1, r3 - r1, near, far])
     }
@@ -562,7 +553,7 @@ impl<'a> NearView<'a> {
             out.project_point3(Vec3::new(side(0), side(1), (at >> 2) as f32))
         };
         Self {
-            frustum: Frustum::shadow(view),
+            frustum: Frustum::new(view),
             corners: std::array::from_fn(corner),
             volumes,
         }
@@ -600,7 +591,7 @@ pub(crate) struct CasterViews<'a> {
 impl<'a> CasterViews<'a> {
     pub fn new(view: &Mat4, near: Option<&'a NearView<'a>>) -> Self {
         Self {
-            own: Frustum::shadow(view),
+            own: Frustum::new(view),
             near,
         }
     }
@@ -620,7 +611,7 @@ impl Casters {
         near: Option<&NearView>,
         base: u32,
     ) -> Self {
-        let own = caster_list(parts, candidates, &Frustum::shadow(view), base);
+        let own = caster_list(parts, candidates, &Frustum::new(view), base);
         let near = near.map_or_else(DrawList::default, |near| {
             let base = base + own.instances();
             caster_list(parts, &near.of(parts, candidates), &near.frustum, base)
@@ -795,7 +786,7 @@ mod tests {
     fn frustum_keeps_boxes_in_front_and_drops_boxes_behind_or_aside() {
         let view = look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
         let projection = depth::perspective(60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
-        let frustum = Frustum::view(&(projection * view));
+        let frustum = Frustum::new(&(projection * view));
         assert!(frustum.intersects(&aabb([-0.5, -0.5, -5.5], [0.5, 0.5, -4.5])));
         assert!(!frustum.intersects(&aabb([-0.5, -0.5, 4.5], [0.5, 0.5, 5.5])));
         assert!(!frustum.intersects(&aabb([40.0, -0.5, -5.5], [41.0, 0.5, -4.5])));

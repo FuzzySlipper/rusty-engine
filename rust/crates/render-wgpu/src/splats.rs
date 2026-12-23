@@ -1670,13 +1670,9 @@ impl Splats {
             Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(crate::depth::shadow::NO_FARTHER),
+                depth_compare: Some(crate::depth::NO_FARTHER),
                 stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 0,
-                    slope_scale: crate::pipelines::CASTER_SLOPE_BIAS,
-                    clamp: 0.0,
-                },
+                bias: crate::depth::farther_bias(crate::pipelines::CASTER_SLOPE_BIAS),
             })
         };
         let splats = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -4825,8 +4821,7 @@ mod tests {
     #[test]
     fn a_perspective_layer_splits_into_its_view_and_lens() {
         for cone in [30f32, 60.0, 90.0, 140.0] {
-            let projection =
-                glam::camera::rh::proj::directx::perspective(cone.to_radians(), 1.0, 0.1, 40.0);
+            let projection = crate::depth::perspective(cone.to_radians(), 1.0, 0.1, 40.0);
             let view = glam::camera::rh::view::look_at_mat4(
                 Vec3::new(1.0, 4.0, 2.0),
                 Vec3::new(0.3, 0.0, -1.0),

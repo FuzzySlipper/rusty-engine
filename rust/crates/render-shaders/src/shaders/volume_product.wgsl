@@ -184,7 +184,7 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
         follow_ray(in, index, looks.samples);
         let rays = rays_across(box, blended_place(index, looks.samples), in.eye);
         let direction = volume_direction(rays.point, rays.eye);
-        let start = near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w, true));
+        let start = near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w));
         var sight = volume_sight(grid, rays.point, direction, start, true);
         var count = 0u;
         while count < of_each {

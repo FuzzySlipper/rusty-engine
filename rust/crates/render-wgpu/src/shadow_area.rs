@@ -37,7 +37,7 @@ impl Area {
             Vec4::Z,
             Vec4::new(shift(0), shift(1), 0.0, 1.0),
         );
-        Frustum::shadow(&(narrowed * *view_proj))
+        Frustum::new(&(narrowed * *view_proj))
     }
 }
 
@@ -124,8 +124,7 @@ mod tests {
     fn a_box_shades_the_rectangle_it_covers() {
         // 16 m a side over 64 texels, from above: +x right, -z up.
         let light = glam::camera::rh::view::look_to_mat4(Vec3::Y * 10.0, Vec3::NEG_Y, Vec3::NEG_Z);
-        let view =
-            glam::camera::rh::proj::directx::orthographic(-8.0, 8.0, -8.0, 8.0, 0.0, 20.0) * light;
+        let view = crate::depth::orthographic(8.0, 8.0, 0.0, 20.0) * light;
         let under = |bounds: &Aabb| Stale::under(bounds, &view, 64);
         let Stale::Within(area) = under(&cube([4.0, 0.0, -2.0], 1.0)) else {
             panic!("a rectangle");
@@ -142,7 +141,7 @@ mod tests {
 
     #[test]
     fn a_box_beside_a_lamp_shades_only_the_faces_it_is_before() {
-        let face = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.5, 20.0);
+        let face = crate::depth::perspective(90f32.to_radians(), 1.0, 0.5, 20.0);
         let under = |at| Stale::under(&cube(at, 0.5), &face, 512);
         assert!(matches!(under([0.0, 0.0, -5.0]), Stale::Within(_)));
         assert_eq!(under([0.0, 0.0, 5.0]), Stale::No);

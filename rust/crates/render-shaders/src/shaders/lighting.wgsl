@@ -167,7 +167,7 @@ fn shadow_lookup(layer: u32, position: vec3<f32>, normal: vec3<f32>, offset: f32
     let ahead = texel * LIGHT_OFFSET;
     let depth_row = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
     let w_row = vec3<f32>(view.view_proj[0].w, view.view_proj[1].w, view.view_proj[2].w);
-    lookup.nearer = (clip.z - ahead * length(depth_row)) / (clip.w - ahead * length(w_row));
+    lookup.nearer = (clip.z + ahead * length(depth_row)) / (clip.w - ahead * length(w_row));
     lookup.soft = view.params.x > 0.5;
     return lookup;
 }

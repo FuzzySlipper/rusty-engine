@@ -1880,7 +1880,7 @@ impl Renderer {
         eye: Vec3,
         apply_fade: bool,
     ) -> Vec<crate::splats::SplatInstance> {
-        let frustum = crate::batch::Frustum::view(view_proj);
+        let frustum = crate::batch::Frustum::new(view_proj);
         let mut instances = Vec::new();
         for (handle, instance) in self.tables.animated.iter() {
             let Some(asset) = self.tables.animated_assets.get(instance.slot) else {

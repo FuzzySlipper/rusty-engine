@@ -1566,14 +1566,9 @@ mod tests {
                     let module = shaders.compose(entry, features).expect("composes");
                     for stage in &module.entry_points {
                         let promises = early && stage.stage == naga::ShaderStage::Fragment;
-                        // Farther is less into a view, more into a shadow map.
-                        let farther = if stage.name == "fs_shadow" {
-                            naga::ConservativeDepth::GreaterEqual
-                        } else {
-                            naga::ConservativeDepth::LessEqual
-                        };
+                        // Farther is less.
                         let expected = promises.then_some(naga::EarlyDepthTest::Allow {
-                            conservative: farther,
+                            conservative: naga::ConservativeDepth::LessEqual,
                         });
                         assert_eq!(stage.early_depth_test, expected, "{}", stage.name);
                     }

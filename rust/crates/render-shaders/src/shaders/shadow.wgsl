@@ -7,7 +7,7 @@
 
 #import rusty::depth::depth_written
 #import rusty::types::{texture_space_position, Caster, Vertex}
-#import rusty::view::{parts, instances, whole_copy, copy_row, selected_copy, billboard, shadow_views, caster_clip, caster_is_view, fade_toward_origin, fade_keep, dither, morph_share_at, morph_normal}
+#import rusty::view::{parts, instances, whole_copy, copy_row, selected_copy, billboard, shadow_views, caster_clip, fade_toward_origin, fade_keep, dither, morph_share_at, morph_normal}
 #ifdef MORPH
 #import rusty::terrain::{morph_share, morphed}
 #endif
@@ -120,7 +120,7 @@ fn vs_shadow(
 #else
 #ifdef IMPOSTOR
     // A card facing the light.
-    var eye = projection_eye(shadow_views[layer.index].view_proj, caster_is_view(layer.index));
+    var eye = projection_eye(shadow_views[layer.index].view_proj);
     eye = vec4<f32>(eye.xyz + (shadow_views[layer.index].origin.xyz - row.model[3].xyz) * eye.w, eye.w);
 #ifdef WIND
     let lean = wind_card(row);

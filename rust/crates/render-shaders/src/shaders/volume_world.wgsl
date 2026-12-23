@@ -388,7 +388,7 @@ struct Blended {
 fn blended_faces(in: VolumeFragment, rays: PixelRays, behind: f32) -> Blended {
     let grid = volume_grid(parts[in.part].palette);
     let direction = volume_direction(rays.point, rays.eye);
-    let start = near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w, true));
+    let start = near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w));
     var sight = volume_sight(grid, rays.point, direction, start, true);
     var out: Blended;
     // Nearest first, each through those before it: what blending them the
@@ -473,7 +473,7 @@ fn fs_reference_blended(in: VolumeFragment) -> ReferenceOut {
     let below = in.point + dpdy(in.point);
     let grid = volume_grid(parts[in.part].palette);
     let direction = volume_direction(in.point, in.eye);
-    let start = near_crossing(in.point, direction, near_plane(in.clip_z, in.clip_w, true));
+    let start = near_crossing(in.point, direction, near_plane(in.clip_z, in.clip_w));
     var sight = volume_sight(grid, in.point, direction, start, true);
     loop {
         let hit = volume_next(grid, in.point, direction, &sight);

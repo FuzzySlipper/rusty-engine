@@ -12,8 +12,9 @@
 //! a square that no longer reaches, or whose sun jumped, is drawn at once, and
 //! every one for a still (`still.rs`).
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
+use crate::depth;
 use crate::frame::casters::Changes;
 use crate::shadow_area::Stale;
 use crate::shadows::{self, Fit, LayerSource};
@@ -70,11 +71,9 @@ fn view(direction: Vec3, eye: Vec3, half: f32, size: u32) -> Mat4 {
         .transform_point3(eye)
         .to_array()
         .map(|along| (along / step).round() * step);
-    glam::camera::rh::proj::directx::orthographic(
-        x - half,
-        x + half,
-        y - half,
-        y + half,
+    depth::orthographic_around(
+        Vec2::new(x, y),
+        Vec2::splat(half),
         -(z + half + shadows::SHADOW_FAR),
         -(z - half),
     ) * light

@@ -221,7 +221,7 @@ impl Renderer {
                 if weather && shadow.is_sky() {
                     shadow.readers.add(ShadowReader::Weather);
                 }
-                let frustum = Frustum::shadow(&shadow.view_proj);
+                let frustum = Frustum::new(&shadow.view_proj);
                 for (reader, places) in places.iter().flatten() {
                     if places.iter().any(|place| meets(shadow, &frustum, place)) {
                         shadow.readers.add(*reader);

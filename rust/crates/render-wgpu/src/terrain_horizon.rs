@@ -191,7 +191,7 @@ impl Key {
             0.0,
             0.0,
             0.0,
-            -1.0 / down,
+            1.0 / down,
             0.0,
             0.0,
             -1.0 / half,
@@ -199,7 +199,7 @@ impl Key {
             0.0,
             -(x + half) / half,
             (z + half) / half,
-            top / down,
+            1.0 - top / down,
             1.0,
         ])
     }
@@ -692,7 +692,7 @@ impl Groups {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &pipelines.highest,
                     depth_ops: Some(wgpu::Operations {
-                        load: depth::shadow::CLEAR,
+                        load: depth::CLEAR,
                         store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: None,
@@ -874,7 +874,7 @@ impl Pipelines {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: HIGHEST_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(depth::shadow::NO_FARTHER),
+                depth_compare: Some(depth::NO_FARTHER),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -1022,7 +1022,7 @@ mod tests {
         let local = Vec2::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * across;
         assert!((local - Vec2::new(10.5, 200.5)).length() < 1e-2, "{local}");
         let (top, down) = key.heights();
-        assert!((ndc.z - (top - 100.0) / down).abs() < 1e-5);
+        assert!((1.0 - ndc.z - (top - 100.0) / down).abs() < 1e-5);
     }
 
     #[test]

@@ -325,7 +325,7 @@ fn vs_world(
 #ifdef IMPOSTOR
     // A card facing the eye, whose fragments look through it into the views
     // baked of the mesh.
-    var eye = projection_eye(frame.relative_view_proj, true);
+    var eye = projection_eye(frame.relative_view_proj);
     eye = vec4<f32>(eye.xyz + (frame.camera.xyz - row.model[3].xyz) * eye.w, eye.w);
 #ifdef WIND
     let lean = wind_card(row);

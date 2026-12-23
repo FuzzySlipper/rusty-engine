@@ -1906,21 +1906,17 @@ impl VariantLayouts {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(depth::shadow::NO_FARTHER),
+                depth_compare: Some(depth::NO_FARTHER),
                 stencil: Default::default(),
                 // Steeper faces, whose depth changes most across a texel,
                 // cast further back. Receivers also look up from along their
                 // normal and from nearer the light
                 // (`rusty::lighting::shadow_lookup`).
-                bias: wgpu::DepthBiasState {
-                    constant: 0,
-                    slope_scale: if cull_mode.is_none() {
-                        CASTER_SLOPE_BIAS
-                    } else {
-                        BACK_FACE_SLOPE_BIAS
-                    },
-                    clamp: 0.0,
-                },
+                bias: depth::farther_bias(if cull_mode.is_none() {
+                    CASTER_SLOPE_BIAS
+                } else {
+                    BACK_FACE_SLOPE_BIAS
+                }),
             }),
             multisample: Default::default(),
             // Only to discard: the alpha mask or a product's caster stage.

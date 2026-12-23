@@ -204,11 +204,6 @@ fn caster_clip(layer: u32, p: vec3<f32>) -> vec4<f32> {
     return shadow_views[layer].view_proj * vec4<f32>(p - shadow_views[layer].origin.xyz, 1.0);
 }
 
-// Whether caster pass `layer` is a depth pre-pass, not a shadow layer.
-fn caster_is_view(layer: u32) -> bool {
-    return shadow_views[layer].origin.w > 0.5;
-}
-
 // How far gusts shift the wind's lean per second.
 const GUST_RATE: f32 = 0.9;
 const GUST_RATE_2: f32 = 2.3;

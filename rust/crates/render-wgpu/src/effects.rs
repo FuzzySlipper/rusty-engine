@@ -1585,13 +1585,9 @@ impl Effects {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(crate::depth::shadow::NO_FARTHER),
+                    depth_compare: Some(crate::depth::NO_FARTHER),
                     stencil: Default::default(),
-                    bias: wgpu::DepthBiasState {
-                        constant: 0,
-                        slope_scale: crate::pipelines::CASTER_SLOPE_BIAS,
-                        clamp: 0.0,
-                    },
+                    bias: crate::depth::farther_bias(crate::pipelines::CASTER_SLOPE_BIAS),
                 }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
@@ -2831,7 +2827,7 @@ impl Renderer {
             let (mut casters, mut signature) = (Vec::new(), Vec::new());
             if !layer.is_backdrop() && layer.has_view() {
                 let camera = layer.light_camera();
-                let frustum = crate::batch::Frustum::shadow(&layer.view_proj);
+                let frustum = crate::batch::Frustum::new(&layer.view_proj);
                 let reach = layer.reach();
                 for handle in &self.tables.sprites {
                     let Some(node) = self.tables.nodes.get(handle) else {
@@ -3596,13 +3592,12 @@ mod tests {
             settings,
             fit: crate::shadows::Fit::View,
         });
-        sun.view_proj =
-            glam::camera::rh::proj::directx::orthographic(-10.0, 10.0, -10.0, 10.0, -50.0, 50.0)
-                * glam::camera::rh::view::look_to_mat4(Vec3::ZERO, direction, Vec3::Y);
+        sun.view_proj = crate::depth::orthographic(10.0, 10.0, -50.0, 50.0)
+            * glam::camera::rh::view::look_to_mat4(Vec3::ZERO, direction, Vec3::Y);
         // A spot lamp at -z, 2 m up, looking at the rig.
         let eye = Vec3::new(0.0, 2.0, -3.0);
         let lamp = ShadowLayer::new(LayerSource::Fixed {
-            view_proj: glam::camera::rh::proj::directx::perspective(1.2, 1.0, 0.5, 30.0)
+            view_proj: crate::depth::perspective(1.2, 1.0, 0.5, 30.0)
                 * glam::camera::rh::view::look_to_mat4(eye, (-eye).normalize(), Vec3::Y),
             near: None,
             reach: None,
