@@ -192,8 +192,14 @@ fn decal_side(bits: u32, channel: u32) -> f32 {
 // gradients of the box's projection, so its mip follows the screen.
 fn decaled(surface: Surface, vegetation: bool, animated: bool) -> Surface {
     let position = surface.world_position;
-    let dx = dpdx(position);
-    let dy = dpdy(position);
+    return decaled_across(surface, dpdx(position), dpdy(position), vegetation, animated);
+}
+
+// The same for a surface whose position moves by `dx` and `dy` over the
+// pixel's right and lower neighbour: a volume's, which jumps where its cells
+// do (`volume_world.wgsl`).
+fn decaled_across(surface: Surface, dx: vec3<f32>, dy: vec3<f32>, vegetation: bool, animated: bool) -> Surface {
+    let position = surface.world_position;
     let count = decal_words[0];
     if count == 0u {
         return surface;

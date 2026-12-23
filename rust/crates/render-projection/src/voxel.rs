@@ -64,7 +64,12 @@ impl VoxelMaterialSlotMapping {
 
     /// The renderer slot a group draws with: its mapped slot, or its own
     /// slot for an instance projected without a mapping.
-    pub(crate) fn renderer_slot(&self, slot: u16, state: u16, direction: Option<Direction6>) -> u16 {
+    pub(crate) fn renderer_slot(
+        &self,
+        slot: u16,
+        state: u16,
+        direction: Option<Direction6>,
+    ) -> u16 {
         self.mapped_slot(slot, state, direction).unwrap_or(slot)
     }
 }

@@ -2,9 +2,9 @@
 //! naga_oil, the features a material compiles into its variant, and product
 //! shaders that take over its last stage.
 //!
-//! `types`, `srgb`, `view`, `motion`, `material`, `surface`, `lighting`, `decals`, `tonemap`, `finish`
-//! and `shade` are importable modules (`#import rusty::lighting::standard_radiance`);
-//! `world`, `sky`, `shadow`, `effects`, `ghost`, `compose`,
+//! `types`, `srgb`, `view`, `motion`, `material`, `surface`, `lighting`, `decals`, `tonemap`, `finish`,
+//! `shade`, `volume` and `volume_material` are importable modules (`#import rusty::lighting::standard_radiance`);
+//! `world`, `volume_world`, `sky`, `shadow`, `volume_shadow`, `effects`, `ghost`, `compose`,
 //! `ambient_occlusion`, `finish_pass`, `post`, `sky_light`, `light_clusters`,
 //! `cull`, `distance_field`, `volumetric_fog`, `fog_region` and `upscale` are the entry shaders built
 //! from them.
@@ -38,7 +38,7 @@ use naga_oil::compose::{
 /// contains, and the product shader (if any) that shades it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Features {
-    bits: u32,
+    bits: u64,
     /// `Shaders::product` id; 0 for the standard shade stage.
     product: u32,
 }
@@ -176,12 +176,18 @@ impl Features {
     /// eye. Only with WATER, on plane uvs; it may morph and carry product
     /// data together.
     pub const WATER_BED: Self = Self::bit(2147483648);
+    /// The part is a voxel volume: the box around its cells, whose fragments
+    /// walk the grid (`rusty::volume`). Its world and caster passes are their
+    /// own (`volume_world.wgsl`, `volume_shadow.wgsl`), and its materials are
+    /// rows it reads for each fragment, so it has no other material or mesh
+    /// feature.
+    pub const VOLUME: Self = Self::bit(1 << 32);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE and RAY_GI.
     #[cfg(test)]
-    const ALL_BITS: u32 = 4194303;
+    const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 32] = [
+    const DEFS: [(Self, &'static str); 33] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -214,9 +220,10 @@ impl Features {
         (Self::PLANE_UVS, "PLANE_UVS"),
         (Self::SCREEN_REFLECTION, "SCREEN_REFLECTION"),
         (Self::WATER_BED, "WATER_BED"),
+        (Self::VOLUME, "VOLUME"),
     ];
 
-    const fn bit(bits: u32) -> Self {
+    const fn bit(bits: u64) -> Self {
         Self { bits, product: 0 }
     }
 
@@ -270,7 +277,8 @@ impl Features {
                     | Self::SCATTER_SELECTED.bits
                     | Self::IMPOSTOR.bits
                     | Self::BILLBOARD.bits
-                    | Self::PLANE_UVS.bits),
+                    | Self::PLANE_UVS.bits
+                    | Self::VOLUME.bits),
             product: if self.product & (PRODUCT_CASTS | PRODUCT_DISPLACES) != 0 {
                 self.product
             } else {
@@ -281,9 +289,10 @@ impl Features {
 
     /// Whether the caster pass has a fragment stage: the alpha mask, a
     /// product shader's caster stage, or a billboard's rows stepped in the
-    /// wind, to discard.
+    /// wind, to discard, or a volume's walk.
     pub fn caster_fragment(self) -> bool {
         self.contains(Self::MASK)
+            || self.contains(Self::VOLUME)
             || self.product & PRODUCT_CASTS != 0
             || self.contains(Self::BILLBOARD | Self::WIND)
     }
@@ -317,6 +326,7 @@ impl Features {
         let layers_without_surface =
             self.contains(Self::TERRAIN_LAYERS) && !self.contains(Self::VOXEL_SURFACE);
         let exclusions = [
+            self.contains(Self::VOLUME) && self.bits != Self::VOLUME.bits,
             excluded(Self::UNLIT, unlit_never),
             excluded(Self::OCCLUSION_MAP, Self::ORM_MAP),
             excluded(Self::FLAT_SHADING, Self::NORMAL_MAP),
@@ -450,7 +460,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 22] = [
+const MODULES: [(&str, &str); 24] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     (
@@ -496,6 +506,11 @@ const MODULES: [(&str, &str); 22] = [
     (
         "shaders/splat_common.wgsl",
         include_str!("shaders/splat_common.wgsl"),
+    ),
+    ("shaders/volume.wgsl", include_str!("shaders/volume.wgsl")),
+    (
+        "shaders/volume_material.wgsl",
+        include_str!("shaders/volume_material.wgsl"),
     ),
 ];
 
@@ -614,11 +629,22 @@ pub enum Entry {
     /// Animated instances' skinned primitives posed from their joint
     /// palettes (`skin.wgsl`, compute).
     Skin,
+    /// Rays walked through one voxel volume for their first solid cells
+    /// (`volume_rays.wgsl`, compute).
+    VolumeRays,
 }
 
 impl Entry {
-    fn source(self) -> (&'static str, &'static str) {
+    fn source(self, features: Features) -> (&'static str, &'static str) {
         match self {
+            Self::World if features.contains(Features::VOLUME) => (
+                "shaders/volume_world.wgsl",
+                include_str!("shaders/volume_world.wgsl"),
+            ),
+            Self::Shadow if features.contains(Features::VOLUME) => (
+                "shaders/volume_shadow.wgsl",
+                include_str!("shaders/volume_shadow.wgsl"),
+            ),
             Self::World => ("shaders/world.wgsl", include_str!("shaders/world.wgsl")),
             Self::Sky => ("shaders/sky.wgsl", include_str!("shaders/sky.wgsl")),
             Self::Stars => ("shaders/stars.wgsl", include_str!("shaders/stars.wgsl")),
@@ -699,6 +725,10 @@ impl Entry {
                 include_str!("shaders/splat_caster.wgsl"),
             ),
             Self::Skin => ("shaders/skin.wgsl", include_str!("shaders/skin.wgsl")),
+            Self::VolumeRays => (
+                "shaders/volume_rays.wgsl",
+                include_str!("shaders/volume_rays.wgsl"),
+            ),
             Self::Upscale => ("shaders/upscale.wgsl", include_str!("shaders/upscale.wgsl")),
             Self::RayProbe => (
                 "shaders/ray_probe.wgsl",
@@ -891,7 +921,7 @@ impl Shaders {
             added.map_err(|error| error.emit_to_string(&self.composer))?;
             self.current = Some(features.product);
         }
-        let (path, source) = entry.source();
+        let (path, source) = entry.source(features);
         let mut defs = features.defs();
         // A lit splat run's light wraps past the terminator by its run's
         // amount (`splat_light.wgsl`).
@@ -1038,6 +1068,11 @@ mod tests {
                 cases.push(FeatureCase::Material(features));
             }
         }
+        // A voxel volume, whose materials are data.
+        cases.push(FeatureCase::Material(Features::VOLUME));
+        if include_casters && casters.insert(Features::VOLUME.caster()) {
+            cases.push(FeatureCase::Caster(Features::VOLUME.caster()));
+        }
         // Reflecting materials past the bits above: opaque and masked
         // surfaces of every kind that may gloss.
         for material in [
@@ -1115,6 +1150,7 @@ mod tests {
             Features::MASK | Features::WIND,
             Features::WATER,
             Features::SCREEN_REFLECTION | Features::NORMAL_MAP,
+            Features::VOLUME,
             Features::WATER
                 | Features::WATER_SCENE
                 | Features::WATER_BED
@@ -1179,6 +1215,7 @@ mod tests {
             Entry::SplatCaster,
             Entry::SplatBase,
             Entry::Skin,
+            Entry::VolumeRays,
         ] {
             compose_case(&mut shaders, entry, Features::default());
         }

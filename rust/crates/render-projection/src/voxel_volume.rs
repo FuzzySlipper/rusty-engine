@@ -359,10 +359,8 @@ mod tests {
     }
 
     fn cut(x: std::ops::Range<u32>) -> Vec<LocalVoxelCoord> {
-        x.flat_map(|x| {
-            (0..4).flat_map(move |y| (0..4).map(move |z| LocalVoxelCoord::new(x, y, z)))
-        })
-        .collect()
+        x.flat_map(|x| (0..4).flat_map(move |y| (0..4).map(move |z| LocalVoxelCoord::new(x, y, z))))
+            .collect()
     }
 
     #[test]
@@ -423,10 +421,7 @@ mod tests {
                 id,
                 &VoxelBodyPlan {
                     destroyed: cut(9..10),
-                    repainted: vec![(
-                        LocalVoxelCoord::new(2, 0, 0),
-                        VoxelValue::solid_raw(TRIM),
-                    )],
+                    repainted: vec![(LocalVoxelCoord::new(2, 0, 0), VoxelValue::solid_raw(TRIM))],
                     children: vec![cut(10..20)],
                     rubble: Vec::new(),
                 },
