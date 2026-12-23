@@ -33,6 +33,8 @@ Live debug commands:
 - `bodies.place <x> <y> <z> <targetX> <targetY> <targetZ>`: put the walker's eye
   somewhere, looking at a point.
 - `bodies.fire <round|spread|blast>`: fire from the walker's eyes.
+- `bodies.crumble <body>`: cut a body into blocks of three cells in one edit, for many
+  pieces at once.
 - `bodies.drawing <name|next>`: another way of drawing.
 - `bodies.inspect`: every body with its cells, place and motion, the ways of
   drawing, and how many bodies are drawn each way just now.

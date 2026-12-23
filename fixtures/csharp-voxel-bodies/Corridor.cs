@@ -31,6 +31,8 @@ internal sealed class Corridor : IDisposable
     private const float PropFriction = 0.5f;
     /// <summary>How far ahead of its middle the drone looks for a wall, in metres.</summary>
     private const float DroneClearance = 0.6f;
+    /// <summary>The edge of a crumbled block, in cells.</summary>
+    private const float CrumbSize = 3;
 
     private sealed class Actor(string name, VoxelBody body, DynamicsBody dynamics, bool carried)
     {
@@ -129,6 +131,29 @@ internal sealed class Corridor : IDisposable
         if (blows.Count > 0) LastDamage = damage;
         Destroyed += damage.Destroyed;
         chips.Puff(CollectionsMarshal.AsSpan(impacts));
+    }
+
+    /// <summary>Cuts a body into blocks, a cell apart, in one edit: as many pieces at once as it will give.</summary>
+    public Damage? Crumble(string name)
+    {
+        if (actors.Find(actor => actor.Name == name) is not { } actor) return null;
+        VoxelBodyRegion occupied = engine.VoxelBodies.Read(actor.Body).State.Occupied;
+        Vector3 low = new(occupied.Min.X, occupied.Min.Y, occupied.Min.Z), high = new(occupied.Max.X, occupied.Max.Y, occupied.Max.Z);
+        float cell = (float)scene.CellSize;
+        Blow blow = Blow.New;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            for (float at = low[axis] + CrumbSize; at < high[axis]; at += CrumbSize + 1)
+            {
+                Vector3 center = (low + high) / 2, half = (high - low) / 2;
+                center[axis] = at + 0.5f;
+                half[axis] = 0.5f;
+                blow.Brushes.Add(VoxelBodyBrush.Box(center * cell, half * cell, Quaternion.Identity, float.MaxValue).InBody());
+            }
+        }
+        LastDamage = Land(actor.Body, blow, default);
+        Destroyed += LastDamage.Destroyed;
+        return LastDamage;
     }
 
     /// <summary>Moves what is carried, then everything else falls for one step.</summary>

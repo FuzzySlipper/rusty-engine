@@ -150,6 +150,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return $"{damage.Destroyed} cells gone, {damage.Scorched} scorched, {damage.Pieces} pieces, {damage.Rubble} rubble";
     }
 
+    [DebugCommand("bodies.crumble", Description = "Cuts a body into blocks of three cells in one edit, by its name in bodies.inspect.")]
+    public string Crumble(string name) => corridor.Crumble(name) is { } damage
+        ? $"{damage.Destroyed} cells gone, {damage.Pieces} pieces, {damage.Rubble} rubble"
+        : $"no body {name}";
+
     [DebugCommand("bodies.drone", Description = "Sends the drone along the hall, or back.")]
     public string Drone()
     {
