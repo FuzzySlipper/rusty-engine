@@ -347,7 +347,8 @@ fn undone(op: RenderDiff) -> Option<RenderDiff> {
         | RenderDiff::CreateScatterPatch { handle, parent, .. }
         | RenderDiff::CreateSprite { handle, parent, .. }
         | RenderDiff::CreateSpriteBatch { handle, parent, .. }
-        | RenderDiff::CreatePartsRig { handle, parent, .. } => {
+        | RenderDiff::CreatePartsRig { handle, parent, .. }
+        | RenderDiff::CreateVoxelVolumeInstance { handle, parent, .. } => {
             if parent.is_some() {
                 return None;
             }
@@ -364,6 +365,9 @@ fn undone(op: RenderDiff) -> Option<RenderDiff> {
             RenderDiff::ReleaseAnimatedMesh { asset: asset.asset }
         }
         RenderDiff::DefinePartsRig { asset } => RenderDiff::ReleasePartsRig { asset: asset.id },
+        RenderDiff::DefineVoxelVolume { volume } => {
+            RenderDiff::ReleaseVoxelVolume { volume: volume.id }
+        }
         RenderDiff::Environment(op) => RenderDiff::Environment(match op {
             EnvironmentOp::SetSkyBackground { .. } | EnvironmentOp::SetBackgroundColor { .. } => {
                 EnvironmentOp::SetSkyBackground { background: None }

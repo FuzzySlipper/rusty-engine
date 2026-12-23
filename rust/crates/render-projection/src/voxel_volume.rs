@@ -13,20 +13,7 @@ use render_model::{
 };
 use svc_mesh::state_direction;
 
-use crate::{
-    voxel_material_id, RenderHandleNamespace, StableHandleRegistry, VoxelMaterialSlotMapping,
-};
-
-/// How a body is shown. The pieces that come off it are shown the same way.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct VoxelVolumeLook {
-    /// The renderer slot each face of a cell draws with, as a voxel scene maps
-    /// its groups. A slot's material is `voxel_material_id` of it.
-    pub slots: VoxelMaterialSlotMapping,
-    pub layer: RenderLayer,
-    pub shadow_casting: ShadowCasting,
-    pub metadata: RenderMetadata,
-}
+use crate::{voxel_material_id, RenderHandleNamespace, StableHandleRegistry, VoxelBodyLook};
 
 /// What a body's cells are called in the volume drawn from it.
 ///
@@ -39,34 +26,36 @@ struct Looks {
     of: Vec<u16>,
     entries: Vec<VolumePaletteEntry>,
     entry_of: HashMap<VolumePaletteEntry, u16>,
-    /// The renderer slots the volume's materials are, in their order.
-    slots: Vec<u16>,
+    /// The volume's materials.
+    materials: Vec<String>,
 }
 
 impl Looks {
     /// Follow the body's palette. It only grows, so what was known stays.
-    fn follow(&mut self, body: &VoxelBody, mapping: &VoxelMaterialSlotMapping) {
+    fn follow(&mut self, body: &VoxelBody, shown: &VoxelBodyLook) {
         if self.entries.is_empty() {
             self.entries.push(VolumePaletteEntry::default());
         }
         for &value in &body.palette().values()[self.of.len()..] {
-            let entry = self.look(value, mapping);
+            let entry = self.look(value, shown);
             self.of.push(entry);
         }
     }
 
-    fn look(&mut self, value: VoxelValue, mapping: &VoxelMaterialSlotMapping) -> u16 {
+    fn look(&mut self, value: VoxelValue, shown: &VoxelBodyLook) -> u16 {
         let Some(material) = value.material() else {
             return 0;
         };
         let state = value.state();
         let faces = Direction6::ALL.map(|face| {
-            let shown = state_direction(face, state.raw());
-            let slot = mapping.renderer_slot(material.raw(), state.raw(), Some(shown));
-            let known = self.slots.iter().position(|&known| known == slot);
+            let (slot, authored) = (material.raw(), state_direction(face, state.raw()));
+            // A slot the look has no material for draws in its fallback hue.
+            let id = (shown.material(slot, state.raw(), authored))
+                .map_or_else(|| voxel_material_id(slot), str::to_owned);
+            let known = self.materials.iter().position(|known| *known == id);
             known.unwrap_or_else(|| {
-                self.slots.push(slot);
-                self.slots.len() - 1
+                self.materials.push(id);
+                self.materials.len() - 1
             }) as u16
         });
         let look = VolumePaletteEntry {
@@ -88,19 +77,12 @@ impl Looks {
             .entry(value)
             .map_or(0, |entry| self.of[entry as usize])
     }
-
-    fn materials(&self, from: usize) -> Vec<String> {
-        self.slots[from..]
-            .iter()
-            .map(|&slot| voxel_material_id(slot))
-            .collect()
-    }
 }
 
 #[derive(Debug, Clone)]
 struct Drawn {
     volume: String,
-    look: VoxelVolumeLook,
+    look: VoxelBodyLook,
     looks: Looks,
     parent: Option<RenderHandle>,
     visible: bool,
@@ -149,7 +131,7 @@ impl VoxelVolumeProjector {
         &mut self,
         id: VoxelBodyId,
         body: &VoxelBody,
-        look: VoxelVolumeLook,
+        look: VoxelBodyLook,
         parent: Option<RenderHandle>,
     ) -> Vec<RenderDiff> {
         let mut ops = self.release(id);
@@ -161,20 +143,20 @@ impl VoxelVolumeProjector {
         &mut self,
         id: VoxelBodyId,
         body: &VoxelBody,
-        look: VoxelVolumeLook,
+        look: VoxelBodyLook,
         parent: Option<RenderHandle>,
         split_from: Option<VolumeSplit>,
         ops: &mut Vec<RenderDiff>,
     ) {
         let mut looks = Looks::default();
-        looks.follow(body, &look.slots);
+        looks.follow(body, &look);
         let volume = format!("{}/{}", self.name, id.0);
         ops.push(RenderDiff::DefineVoxelVolume {
             volume: VoxelVolume {
                 id: volume.clone(),
                 cell_size: body.cell_size() as f32,
                 texture_origin: body.texture_origin().to_array().map(|at| at as i32),
-                materials: looks.materials(0),
+                materials: looks.materials.clone(),
                 palette: looks.entries.clone(),
                 occupied: body.occupied().map(volume_box),
                 cells: VolumeCells::from_fn(body.dims().to_array(), |cell| looks.entry(body, cell)),
@@ -216,8 +198,8 @@ impl VoxelVolumeProjector {
         let (look, parent, visible) = (drawn.look.clone(), drawn.parent, drawn.visible);
         let node = self.registry.handle_of(&edit.body);
         if let Some(body) = bodies.get(edit.body) {
-            let (entries, slots) = (drawn.looks.entries.len(), drawn.looks.slots.len());
-            drawn.looks.follow(body, &drawn.look.slots);
+            let (entries, materials) = (drawn.looks.entries.len(), drawn.looks.materials.len());
+            drawn.looks.follow(body, &drawn.look);
             let looks = &drawn.looks;
             let patches = edit
                 .changed_regions(VOLUME_TILE_CELLS)
@@ -230,7 +212,7 @@ impl VoxelVolumeProjector {
                     occupied: body.occupied().map(volume_box),
                     patches,
                     palette: looks.entries[entries..].to_vec(),
-                    materials: looks.materials(slots),
+                    materials: looks.materials[materials..].to_vec(),
                 },
             });
         }
@@ -348,14 +330,12 @@ mod tests {
             .with_pose(VoxelBodyPose::at(WorldPos::new(1000.0, 2.0, 0.0)))
     }
 
-    fn look() -> VoxelVolumeLook {
-        let mut look = VoxelVolumeLook::default();
-        look.slots.base.insert(BRICK, 10);
-        look.slots
-            .directional
-            .insert((BRICK, 0, Direction6::PosX), 11);
-        look.slots.base.insert(TRIM, 12);
-        look
+    fn look() -> VoxelBodyLook {
+        VoxelBodyLook {
+            materials: BTreeMap::from([(BRICK, "brick".into()), (TRIM, "trim".into())]),
+            face_materials: BTreeMap::from([((BRICK, 0, Direction6::PosX), "rings".into())]),
+            ..VoxelBodyLook::default()
+        }
     }
 
     fn cut(x: std::ops::Range<u32>) -> Vec<LocalVoxelCoord> {
@@ -380,13 +360,13 @@ mod tests {
             let entry = volume.palette[usize::from(volume.cells.get(cell))];
             volume.materials[usize::from(entry.faces[face])].as_str()
         };
-        // Unturned, +X shows the directional slot; turned once, the face
-        // that `state_direction` sends to +X does.
-        assert_eq!(material([5, 0, 0], 0), "voxel-material/11");
-        assert_eq!(material([5, 0, 0], 5), "voxel-material/10");
+        // Unturned, +X shows its own material; turned once, the face that
+        // `state_direction` sends to +X does.
+        assert_eq!(material([5, 0, 0], 0), "rings");
+        assert_eq!(material([5, 0, 0], 5), "brick");
         assert_eq!(state_direction(Direction6::NegZ, 1), Direction6::PosX);
-        assert_eq!(material([0, 0, 0], 5), "voxel-material/11");
-        assert_eq!(material([0, 0, 0], 0), "voxel-material/10");
+        assert_eq!(material([0, 0, 0], 5), "rings");
+        assert_eq!(material([0, 0, 0], 0), "brick");
     }
 
     #[test]
@@ -431,7 +411,7 @@ mod tests {
         let RenderDiff::UpdateVoxelVolume { edit: sent, .. } = &ops[0] else {
             panic!("{ops:?}")
         };
-        assert_eq!(sent.materials, ["voxel-material/12"]);
+        assert_eq!(sent.materials, ["trim"]);
         assert_eq!(sent.palette.len(), 1);
         for patch in &sent.patches {
             assert!(patch.region.min.iter().all(|at| at % 4 == 0));

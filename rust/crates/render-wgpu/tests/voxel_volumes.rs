@@ -15,7 +15,7 @@ use engine_spatial::{
 use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
 use render_projection::{
-    VoxelProjectionInstance, VoxelRenderProjector, VoxelVolumeLook, VoxelVolumeProjector,
+    VoxelBodyLook, VoxelProjectionInstance, VoxelRenderProjector, VoxelVolumeProjector,
 };
 use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
@@ -218,7 +218,7 @@ impl Shown {
         let mut projector = VoxelVolumeProjector::new("body");
         let id = bodies.insert(body);
         let shown = bodies.get(id).expect("inserted");
-        harness.apply(projector.show(id, shown, VoxelVolumeLook::default(), None));
+        harness.apply(projector.show(id, shown, VoxelBodyLook::default(), None));
         Self {
             harness,
             bodies,
