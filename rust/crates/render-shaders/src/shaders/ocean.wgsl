@@ -88,6 +88,8 @@ struct OceanShore {
     depth: f32,
     // The share of the place that is the sea's, not another water's.
     sea: f32,
+    // How much of the swell gets here, whatever the depth then makes of it.
+    open: f32,
 };
 
 // `svc_ocean::Coast::calm` at `flat`.
@@ -96,6 +98,7 @@ fn ocean_shore(flat: vec2<f32>) -> OceanShore {
     shore.calm = vec4<f32>(1.0);
     shore.depth = ocean.level.z;
     shore.sea = 1.0;
+    shore.open = 1.0;
     if ocean.coast.z <= 0.0 {
         return shore;
     }
@@ -123,6 +126,7 @@ fn ocean_shore(flat: vec2<f32>) -> OceanShore {
     let reached = ocean.level.x - ocean.coast.w >= here.w || here.w - here.x < 0.001;
     shore.sea = mix(1.0, select(0.0, here.z, reached), mapped);
     let shelter = clamp(here.y, 0.0, 1.0) * mapped;
+    shore.open = (1.0 - shelter * (1.0 - ocean.bands[1].foam.w)) * shore.sea;
     for (var band = 0u; band < OCEAN_BANDS; band++) {
         let k = ocean.bands[band].foam.z;
         let shoal = min(tanh(min(k * shore.depth, 20.0)) / tanh(min(k * open, 20.0)), 1.0);

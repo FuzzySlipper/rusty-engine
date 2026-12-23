@@ -299,20 +299,30 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     // What lies behind, seen along the ray the surface bends.
     let straight_z = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
     let straight = scene_point(in.clip.xy, viewport);
-    let through = select(distance_or_far(straight, world), 1e5, straight_z >= 1.0);
     let bent = refract(-view, normal, 1.0 / 1.333);
+    // The bent ray is steeper, so it meets the bed sooner than the straight
+    // one: after the water's depth there along its own way down.
+    let down_bent = max(-bent.y, 0.3);
+    let through = select(
+        min(distance_or_far(straight, world), max(world.y - straight.y, 0.0) / down_bent),
+        shore.depth / down_bent,
+        straight_z >= 1.0,
+    );
     var seen = in.clip.xy;
     let at = target_pixel(world + bent * min(through, 12.0), viewport);
     if at.w > 0.0 {
-        let shifted = clamp(at.xy, viewport.xy + 0.5, viewport.xy + viewport.zw - 0.5);
+        // Short of the view's edge, the shorter the nearer the edge.
+        let shift = at.xy - in.clip.xy;
+        let room = select(in.clip.xy - viewport.xy, viewport.xy + viewport.zw - in.clip.xy, shift > vec2<f32>(0.0)) - 0.5;
+        let shifted = in.clip.xy + shift * room / (room + abs(shift) + 1e-3);
         if textureLoad(scene_depth, vec2<i32>(shifted), 0) > in.clip.z {
             seen = shifted;
         }
     }
     let seen_z = textureLoad(scene_depth, vec2<i32>(seen), 0);
     let bed = scene_point(seen, viewport);
-    let path = select(distance_or_far(bed, world), 1e5, seen_z >= 1.0);
     let below = select(max(world.y - bed.y, 0.0), 1e5, seen_z >= 1.0);
+    let path = select(min(distance_or_far(bed, world), below / down_bent), 1e5, seen_z >= 1.0);
     let shown = textureSampleLevel(scene_color, scene_sampler, seen / vec2<f32>(textureDimensions(scene_color)), 0.0);
     // Light is taken on its way down to the bed and on its way back.
     let kept = exp(-ocean.absorption.rgb * (path + below));
@@ -335,7 +345,7 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     // breaking, and where it runs up the shore or a hull.
     let broken = foam_cover(crushed.x, crushed_hidden.x, 0.16) * 0.5;
     let fresh = foam_cover(crushed.y, crushed_hidden.y, 0.07);
-    let edge = wash(shore.depth, below, in.flat);
+    let edge = wash(shore.depth, shore.open, below);
     let lace = foam_lace(in.flat, across, down, clamp(max(max(broken, fresh), edge), 0.0, 1.0));
     let foam = lace.x * mix(lace.y, 1.0, 0.3);
     let foam_light = lace.y * vec3<f32>(ocean.water.w, ocean.absorption.w, ocean.crest.w) * lit.irradiance / PI;
@@ -397,16 +407,19 @@ fn foam_lace(flat: vec2<f32>, across: vec2<f32>, down: vec2<f32>, cover: f32) ->
     return vec2<f32>(mix(threads, cover, lost), mix(thick, 0.85, lost));
 }
 
-// The wash along the shore: foam over the last of the depth, in bands that
-// run in as the swell does, and a thin line where the water meets anything.
-fn wash(depth: f32, below: f32, flat: vec2<f32>) -> f32 {
+// The wash along the shore: foam where the swell breaks over the last of the
+// depth, in bands that run in as it does, and a thin line where the water
+// meets anything. `open` is how much of the sea's height gets there.
+fn wash(depth: f32, open: f32, below: f32) -> f32 {
     let line = 0.55 * (1.0 - smoothstep(0.02, 0.35, below));
-    if ocean.coast.z <= 0.0 || depth > 2.5 {
+    // Waves break in water about as deep as they are high.
+    let breaks = 1.2 * 4.0 * ocean.eye.w * open;
+    if ocean.coast.z <= 0.0 || depth > breaks || breaks < 0.05 {
         return line;
     }
-    let run = 0.5 + 0.5 * sin(6.2831853 * (depth * 0.9 + ocean.eye.z));
-    let shallow = 1.0 - smoothstep(0.15, 2.2, depth);
-    return max(line, shallow * (0.25 + 0.65 * run * run));
+    let out = depth / breaks;
+    let run = 0.5 + 0.5 * sin(6.2831853 * (out * 1.7 + ocean.eye.z));
+    return max(line, (1.0 - smoothstep(0.05, 1.0, out)) * (0.12 + 0.75 * run * run * run));
 }
 
 // The surface from below: the sky through a round window straight up, the

@@ -138,6 +138,16 @@ fn added(way: Way, pixel: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(water, covered) * way.wet;
 }
 
+// The farthest of a pixel's samples: an edge's pixel takes the water of what
+// lies behind it, whose light it would otherwise keep whole.
+fn farthest(pixel: vec2<i32>) -> f32 {
+    var depth = 0.0;
+    for (var sample = 0u; sample < textureNumSamples(scene_depth_multisampled); sample++) {
+        depth = max(depth, textureLoad(scene_depth_multisampled, pixel, sample));
+    }
+    return depth;
+}
+
 @fragment
 fn fs_kept(in: UnderOut) -> @location(0) vec4<f32> {
     return kept(way(in.ndc, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0)));
@@ -145,7 +155,7 @@ fn fs_kept(in: UnderOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_kept_multisampled(in: UnderOut) -> @location(0) vec4<f32> {
-    return kept(way(in.ndc, textureLoad(scene_depth_multisampled, vec2<i32>(in.clip.xy), 0)));
+    return kept(way(in.ndc, farthest(vec2<i32>(in.clip.xy))));
 }
 
 @fragment
@@ -155,5 +165,5 @@ fn fs_added(in: UnderOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_added_multisampled(in: UnderOut) -> @location(0) vec4<f32> {
-    return added(way(in.ndc, textureLoad(scene_depth_multisampled, vec2<i32>(in.clip.xy), 0)), in.clip.xy);
+    return added(way(in.ndc, farthest(vec2<i32>(in.clip.xy))), in.clip.xy);
 }
