@@ -365,8 +365,17 @@ impl Film {
         };
         let mut side = material.clone();
         side.id = "material/cistern-water-side".into();
-        side.water.as_mut().expect("water").foam_threshold = 1.0;
-        side.water.as_mut().expect("water").shoreline_width = 0.0;
+        // The bands that roll in without a foam texture show wherever what is
+        // behind lies as high as the water, however narrow the shoreline.
+        let none = harness.resources.filtered_texture(
+            "texture/no-foam",
+            [1, 1],
+            &[0, 0, 0, 255],
+            TextureFilter::Nearest,
+            TextureWrap::Repeat,
+        );
+        side.water.as_mut().expect("water").foam_texture = Some(none.id.clone());
+        ops.push(RenderDiff::DefineTexture { texture: none });
         if let RenderDiff::DefineStaticMesh { asset } = &mut water[1] {
             asset.material_slots.push(MeshMaterialSlot {
                 slot: 1,
