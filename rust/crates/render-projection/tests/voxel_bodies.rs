@@ -381,7 +381,18 @@ fn a_changed_tile_repeat_draws_every_body_again() {
     bodies.insert(block(16));
     let mut drawing = Drawing::of(&bodies, &materials(4.0));
     let again = drawing.draw(&bodies, &materials(3.0));
-    assert_eq!(again.meshed_regions, 8);
+    assert_eq!(again.meshed_regions, 1);
+}
+
+#[test]
+fn a_body_of_two_blocks_a_side_is_one_mesh() {
+    let materials = materials(4.0);
+    for (size, blocks) in [(2 * EDGE, 1), (2 * EDGE + 1, 26)] {
+        let mut bodies = VoxelBodies::default();
+        let id = bodies.insert(block(size));
+        let drawing = Drawing::of(&bodies, &materials);
+        assert_eq!(drawing.meshes.mesh_count(id), blocks);
+    }
 }
 
 #[test]
