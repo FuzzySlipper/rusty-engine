@@ -973,11 +973,16 @@ fn polish(harness: &mut Harness, slot: u16) {
 /// Cells that reflect the scene show the same of it as those of the cells'
 /// mesh: beside the cells that do not and glass, at one sample a pixel and at
 /// several, listed by the CPU and by the GPU. A volume starts to by its
-/// material alone.
+/// material alone. A software adapter reflects nothing: it is shown one body.
 #[test]
 fn polished_cells_reflect_what_they_do_on_a_mesh() {
     let views = views();
-    for (samples, gpu_culling) in [(1, false), (1, true), (4, false)] {
+    let software = gpu().is_software();
+    let most_cases = if software { 1 } else { 3 };
+    for (samples, gpu_culling) in [(1, false), (1, true), (4, false)]
+        .into_iter()
+        .take(most_cases)
+    {
         let what = format!("{samples}-{gpu_culling}");
         let stage = |slot: Option<u16>| {
             let settings = RendererSettingsDescriptor {
@@ -994,7 +999,10 @@ fn polished_cells_reflect_what_they_do_on_a_mesh() {
             }
             harness
         };
-        for (name, cells) in [("corridor", corridor()), ("greenhouse", greenhouse())] {
+        for (name, cells) in [("greenhouse", greenhouse()), ("corridor", corridor())]
+            .into_iter()
+            .take(most_cases)
+        {
             let body = cells.body().with_pose(tilted());
             let mut shown = Shown::on(stage(None), body.clone());
             let render = |harness: &mut Harness| -> Vec<_> {
@@ -1028,11 +1036,7 @@ fn polished_cells_reflect_what_they_do_on_a_mesh() {
                     );
                     most = most.max(changed);
                 }
-                // A software adapter reflects nothing.
-                assert!(
-                    most > 0.05 || shown.harness.gpu.is_software(),
-                    "{name}, {slot}, {what}: {most}"
-                );
+                assert!(most > 0.05 || software, "{name}, {slot}, {what}: {most}");
             }
         }
     }
@@ -1187,7 +1191,8 @@ fn a_products_shader_shades_cells_as_it_does_a_mesh() {
 }
 
 /// They do too where rays bring the light, and once a temporal mode has
-/// settled, which goes by the motion they write.
+/// settled, which goes by the motion they write. A software adapter is shown
+/// what takes few frames.
 #[test]
 fn a_products_shader_shades_cells_as_a_meshs_in_traced_light_and_over_frames() {
     const FRAMES: usize = 24;
@@ -1216,6 +1221,9 @@ fn a_products_shader_shades_cells_as_a_meshs_in_traced_light_and_over_frames() {
     let body = greenhouse().body().with_pose(tilted());
     let views = views();
     for (what, settings, frames) in modes {
+        if gpu.is_software() && frames == FRAMES {
+            continue;
+        }
         let stage = || {
             let mut harness = traced(&gpu, settings);
             harness.apply(vec![lamp()]);

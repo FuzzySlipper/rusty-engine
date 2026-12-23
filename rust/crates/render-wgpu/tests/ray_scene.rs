@@ -7,7 +7,7 @@
 mod support;
 
 use render_model::*;
-use render_wgpu::{Gpu, ProbeHit, ProbeRay, Renderer, RendererOptions, SettingRefusal};
+use render_wgpu::{ProbeHit, ProbeRay, Renderer, RendererOptions, SettingRefusal};
 use support::*;
 
 const BOX: u64 = 10;
@@ -242,10 +242,9 @@ fn the_ray_scene_holds_the_drawn_parts_and_follows_new_payloads_and_poses() {
     refused_without_ray_queries();
 }
 
-/// A device made without ray queries refuses the ray scene. Part of the
-/// test above, whose turn it is made in (`support::ray_gpu`).
+/// A device made without ray queries refuses the ray scene.
 fn refused_without_ray_queries() {
-    let gpu = Gpu::headless().expect("a device");
+    let gpu = support::gpu();
     let mut renderer = Renderer::new(&gpu, RendererOptions::default());
     renderer.set_ray_scene(true);
     let (refusal, detail) = renderer

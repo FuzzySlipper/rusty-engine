@@ -144,27 +144,32 @@ pub struct Harness {
     pub completions: Vec<Completion>,
 }
 
-/// One device per test binary, as the runtime makes one. The Vulkan loader
-/// crashes in `vkSetDebugUtilsObjectNameEXT` when test threads create devices
-/// at the same time (seen on RADV).
-pub fn gpu() -> Gpu {
-    static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
-    GPU.get_or_init(|| Gpu::headless().expect("screenshot tests need a wgpu adapter"))
-        .clone()
+/// The devices of a test binary, one without ray queries and one with them
+/// where the GPU has them: made together by the first test that asks for
+/// either. The Vulkan loader before 1.4.345 crashes in
+/// `vkSetDebugUtilsObjectNameEXT` where one thread makes a device while
+/// another names an object, so none is made once a test has one.
+fn gpus() -> &'static [Gpu; 2] {
+    static GPUS: std::sync::OnceLock<[Gpu; 2]> = std::sync::OnceLock::new();
+    GPUS.get_or_init(|| {
+        [Gpu::headless(), Gpu::headless_with_ray_queries()]
+            .map(|gpu| gpu.expect("screenshot tests need a wgpu adapter"))
+    })
 }
 
-/// `gpu` with ray queries, for a binary that traces rays: its one device,
-/// and one test on it at a time, for as long as the test holds the turn.
-/// Tests sharing a ray-query device at once hang on RADV. A test that needs
-/// a device of another kind as well makes it in its turn.
+/// The test binary's device, as the runtime makes one.
+pub fn gpu() -> Gpu {
+    gpus()[0].clone()
+}
+
+/// `gpu` with ray queries: one test on it at a time, for as long as the test
+/// holds the turn. Tests sharing a ray-query device at once hang on RADV.
 pub fn ray_gpu() -> (std::sync::MutexGuard<'static, ()>, Gpu) {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
     let turn = TURN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let gpu = GPU.get_or_init(|| Gpu::headless_with_ray_queries().expect("a ray-query device"));
-    (turn, gpu.clone())
+    (turn, gpus()[1].clone())
 }
 
 /// `gpu` for a binary that tests refusals: its one device, no buffer or

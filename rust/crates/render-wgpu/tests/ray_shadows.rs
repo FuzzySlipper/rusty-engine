@@ -590,10 +590,9 @@ fn between(rgba: &[u8]) -> usize {
 }
 
 /// A device made without ray queries refuses the setting and keeps the
-/// sun's cascades. Part of the test above, whose turn it is made in
-/// (`support::ray_gpu`).
+/// sun's cascades.
 fn refused_without_ray_queries() {
-    let gpu = Gpu::headless().expect("a device");
+    let gpu = support::gpu();
     let mut harness = Harness::on(gpu, options(true));
     scene(&mut harness, None);
     frame(&mut harness);
