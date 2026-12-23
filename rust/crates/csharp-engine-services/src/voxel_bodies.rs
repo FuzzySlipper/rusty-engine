@@ -14,6 +14,8 @@
 mod presentation;
 mod scene;
 
+pub(crate) use presentation::Surroundings;
+
 use std::{
     collections::BTreeMap,
     ffi::c_void,

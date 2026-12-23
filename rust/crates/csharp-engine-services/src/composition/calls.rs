@@ -233,8 +233,23 @@ impl EngineServiceSet {
         // Water fields take the time this call admitted and draw what their
         // workers last published.
         self.water_field.settle()?;
-        // Voxel bodies draw as the call's edits and the solver left them.
-        self.voxel_bodies.settle_drawing()?;
+        // Voxel bodies draw as the call's edits and the solver left them, those
+        // left to the Engine by how large the primary view sees them.
+        let primary = self.camera_view.primary_camera();
+        let seen = |(camera, [x, y, z]): (u64, [f64; 3])| {
+            Some(render_projection::VoxelBodyEye {
+                position: core_space::WorldPos::new(x, y, z),
+                half_height: self.camera_view.half_height(camera)?,
+            })
+        };
+        self.voxel_bodies
+            .settle_drawing(&crate::voxel_bodies::Surroundings {
+                scene: primary.and_then(seen),
+                backdrop: primary.and_then(|(camera, position)| {
+                    seen((camera, self.camera_view.backdrop_eye(camera, position)?))
+                }),
+                volumes: self.renderer_settings.draws_volumes(),
+            })?;
         self.ocean.settle();
         environment.extend(self.ocean.take_drawing(&self.appearance));
         let mut output = self.take_raw_outputs(environment);

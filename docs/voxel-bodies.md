@@ -174,24 +174,28 @@ out of a scene, a body whose presentation changes. If its shaders are not ready,
 that frame waits for them.
 
 `Drawing` is how the bodies are drawn, and `UpdatePresentation` changes it on a
-running game. Both ways show the same cells with the same materials, cast and
-receive shadows and take decals:
+running game. `Volume` and `Meshes` show the same cells with the same materials,
+cast and receive shadows and take decals. `Automatic` gives each body the one that
+is cheaper for what it is doing:
 
 - **`Volume`** puts the cells themselves on the GPU and walks rays through them.
   An edit uploads the cells it changed and builds no mesh.
 - **`Meshes`** merges the cells' faces into one mesh for each block of 16 cells a
   side, or one for all of a body of 32 or fewer a side. An edit meshes the blocks
   it reached, once for a whole call.
+- **`Automatic`** draws what stands as meshes and what moves as volumes, and
+  changes a body over [as it comes to rest or is hit](#automatic).
 
 Ray-traced shadows, occlusion and global illumination meet a body either way, and
 so does the [probe volume](lighting.md#indirect-light-the-probe-volume)'s bake:
 a room of either is as dark, and a breach lights it. The bake follows a cut of a
 volume by the cells it changed, and one of a mesh by the block it is in.
 
-Choose `Meshes` for what stands still or fills the view: walls, cover, a heap that
-has come to rest. It costs the GPU least there, but the CPU by the mesh in every
-frame that shadow casters move. Choose `Volume` where pieces are many or hits come
-fast: from a hundred or two pieces in the air at once it is cheaper, near or far,
+Choose `Automatic` for anything that stands and comes down. Where a product knows
+better, choose `Meshes` for what stands still or fills the view: walls, cover, a
+heap that has come to rest. It costs the GPU least there, but the CPU by the mesh in
+every frame that shadow casters move. Choose `Volume` where pieces are many or hits
+come fast: from a hundred or two pieces in the air at once it is cheaper, near or far,
 and an edit costs it a fraction of the CPU time and almost no upload. It costs the
 GPU by the pixels its bodies cover, once in the view and again in every shadow map
 redrawn for them, so a body that is edited all the time wants few shadowed lights
@@ -208,7 +212,40 @@ as glass: those a scene has from `Voxel.ConfigureMaterialOcclusion`. It is for
 
 A software adapter draws a volume correctly but slowly, and says so by refusing
 `voxelVolumes` in its [settings readout](renderer-settings.md#renderer-settings).
-`Meshes` costs less than half as much there.
+`Meshes` costs less than half as much there, and `Automatic` draws nothing else.
+
+### Automatic
+
+The product shows a structure once and the Engine does the rest:
+
+- **What its support holds is meshes.** A piece that breaks off is a volume from
+  its first frame, and so is a body that loses its last support cell. No mesh is
+  made for either.
+- **A loose body that comes to rest is given meshes** where that saves work. It is
+  at rest when the solver has it asleep, or when it is in no Dynamics world and
+  nothing moves it. The wait is half a second or so, and then the bodies with the
+  most to gain go first: those that cover the most of the primary view. A small or
+  distant piece stays a volume, which is cheaper there.
+- **One that is hit, or goes on moving, is a volume again** in that frame. A nudge
+  that is over within a few updates changes nothing.
+- **What only meshes show as it is, is always meshes**, moving or not: a body with a
+  cell of `SeeThroughSlots`, or of a material that is more than an opaque surface
+  (blended, water, foliage, a product shader, terrain layers, triplanar or
+  stochastic tiling, screen reflections).
+
+The changes are spread over updates, about half a millisecond of work in each, so a
+roomful of debris that falls asleep together is not meshed in one. A body stays on
+the screen as it was until the last of its meshes is made, and the two change places
+in one frame. A cut, a move or a disposal in the meantime is drawn at once.
+
+**Only the drawing changes.** The body, its cells, its place and its Dynamics body
+are what they were, asleep or awake. `Settle` is something else: it ends the body and
+makes voxels of it.
+
+`ReadPresentation` counts the bodies drawn as meshes and those that wait. To have a
+body drawn one way whatever it does, show it in a presentation of that `Drawing`.
+Light from the probe volume can change a little as a large body changes over, since
+only its meshes are in the bake.
 
 ## Out of a scene and back
 

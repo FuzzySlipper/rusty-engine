@@ -16,6 +16,14 @@ host.Call(showing.Breach);
 host.Call(showing.Fall);
 host.Call(showing.Repaint);
 host.Call(showing.TakeDown);
+Resting resting = new();
+host.Call(resting.Build);
+host.Call(resting.Cut);
+int fell = Resting.Until(host, resting.Fall, "the top sleeps");
+int rested = Resting.Until(host, resting.Rest, "it is given meshes");
+int moved = Resting.Until(host, resting.Shove, "it is a volume again");
+host.Call(resting.TakeDown);
+Console.WriteLine($"A piece fell for {fell} calls, was meshes after {rested} at rest and a volume after {moved} on the move.");
 Console.WriteLine("Voxel bodies were carved, split, dropped, shown, taken from a scene and put back.");
 
 /// <summary>A standing pillar shot through, and the piece that comes off it.</summary>

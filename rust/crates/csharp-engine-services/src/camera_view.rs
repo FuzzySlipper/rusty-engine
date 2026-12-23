@@ -418,6 +418,14 @@ impl RuntimeCameraViewBridge {
         Some([position.x, position.y, position.z].map(f64::from))
     }
 
+    /// The tangent of half a live camera's vertical angle; None for an
+    /// orthographic one.
+    pub(crate) fn half_height(&self, camera: u64) -> Option<f64> {
+        let projection = &self.state.cameras.get(&camera)?.descriptor.projection;
+        let perspective = projection.kind == NativeCameraProjectionKind::Perspective;
+        perspective.then(|| (0.5 * projection.fov_y_degrees.to_radians()).tan())
+    }
+
     /// The camera of the lowest-ordered primary view and where it stands.
     pub(crate) fn primary_camera(&self) -> Option<(u64, [f64; 3])> {
         let (_, view) = self

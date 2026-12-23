@@ -14,7 +14,7 @@ use render_model::{
     TextureFilter, TextureWrap, Transform, VoxelSurfaceAlphaModeDescriptor, VoxelSurfaceDescriptor,
     VoxelSurfaceMappingDescriptor,
 };
-use render_projection::{VoxelBodyLook, VoxelBodyMeshReadout, VoxelBodyMeshes};
+use render_projection::{VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook, VoxelBodyMeshReadout};
 
 const EDGE: u32 = 8;
 
@@ -146,7 +146,7 @@ impl Retained {
 
 /// Bodies drawn, and what the renderer holds of them.
 struct Drawing {
-    meshes: VoxelBodyMeshes,
+    meshes: VoxelBodyDrawings,
     retained: Retained,
 }
 
@@ -154,11 +154,14 @@ impl Drawing {
     /// Shows every one of `bodies`.
     fn of(bodies: &VoxelBodies, materials: &Materials) -> Self {
         let mut drawing = Self {
-            meshes: VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default()),
+            meshes: VoxelBodyDrawings::new("body", EDGE, SurfaceMeshOptions::default()),
             retained: Retained::default(),
         };
         for (id, body) in bodies.iter() {
-            let shown = drawing.meshes.show(id, body, look(), None, None);
+            let shown =
+                drawing
+                    .meshes
+                    .show(id, body, look(), VoxelBodyDrawing::Meshes, None, |_| None);
             drawing.retained.apply(shown);
         }
         drawing.draw(bodies, materials);
@@ -262,8 +265,8 @@ fn incremental_drawing_is_that_of_a_fresh_one() {
             let pose = VoxelBodyPose::at(WorldPos::new(f64::from(step), 0.0, 0.0));
             if let Some(body) = bodies.get_mut(first) {
                 body.set_pose(pose);
-                let moved = drawing.meshes.place(first, pose);
-                drawing.retained.apply(moved.into_iter().collect());
+                let moved = drawing.meshes.place(first, pose).collect();
+                drawing.retained.apply(moved);
             }
         }
         drawing.draw(&bodies, &materials);
@@ -286,18 +289,17 @@ fn incremental_drawing_is_that_of_a_fresh_one() {
 }
 
 #[test]
-fn a_body_is_placed_about_the_scenes_origin() {
+fn a_moved_body_moves_its_root_alone() {
     let materials = materials(4.0);
     let mut bodies = VoxelBodies::default();
     let id = bodies.insert(block(16));
     let mut drawing = Drawing::of(&bodies, &materials);
-    drawing.meshes.set_origin(WorldPos::new(1000.0, 0.0, 0.0));
     let pose = VoxelBodyPose {
-        translation: WorldPos::new(1001.0, 2.0, 3.0),
+        translation: WorldPos::new(1.0, 2.0, 3.0),
         rotation: [0.0, 0.6, 0.0, 0.8],
     };
-    let moved = drawing.meshes.place(id, pose).unwrap();
-    drawing.retained.apply(vec![moved]);
+    let moved = drawing.meshes.place(id, pose).collect();
+    drawing.retained.apply(moved);
     let root = drawing.meshes.handle(id).unwrap();
     assert_eq!(drawing.retained.roots[&root].translation, [1.0, 2.0, 3.0]);
     assert_eq!(drawing.draw(&bodies, &materials).meshed_regions, 0);
@@ -391,12 +393,19 @@ fn the_corners_are_as_dark_as_the_look_says() {
         .collect();
     let id = bodies.insert(VoxelBody::new(dims, 0.25, &cells).unwrap());
     let darkest = |corner_occlusion: f32| {
-        let mut meshes = VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default());
+        let mut meshes = VoxelBodyDrawings::new("body", EDGE, SurfaceMeshOptions::default());
         let look = VoxelBodyLook {
             corner_occlusion,
             ..look()
         };
-        meshes.show(id, bodies.get(id).unwrap(), look, None, None);
+        meshes.show(
+            id,
+            bodies.get(id).unwrap(),
+            look,
+            VoxelBodyDrawing::Meshes,
+            None,
+            |_| None,
+        );
         let (operations, _) = meshes.draw(&bodies, |_| None).unwrap();
         let payload = operations.iter().find_map(|operation| match operation {
             RenderDiff::ReplaceMeshPayload { payload, .. } => Some(payload),
@@ -421,12 +430,19 @@ fn a_see_through_cell_does_not_hide_the_face_behind_it() {
     let dims = ChunkDims::new(3, 1, 1).unwrap();
     let id = bodies.insert(VoxelBody::new(dims, 0.25, &cells).unwrap());
     let triangles = |see_through: BTreeSet<u16>| {
-        let mut meshes = VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default());
+        let mut meshes = VoxelBodyDrawings::new("body", EDGE, SurfaceMeshOptions::default());
         let look = VoxelBodyLook {
             see_through,
             ..look()
         };
-        meshes.show(id, bodies.get(id).unwrap(), look, None, None);
+        meshes.show(
+            id,
+            bodies.get(id).unwrap(),
+            look,
+            VoxelBodyDrawing::Meshes,
+            None,
+            |_| None,
+        );
         meshes.draw(&bodies, |_| None).unwrap().1.triangles
     };
     // One more face, the first cell's; none between the two of glass.
@@ -452,9 +468,16 @@ fn a_face_draws_with_its_own_material() {
     let dims = ChunkDims::new(4, 4, 4).unwrap();
     let body = VoxelBody::new(dims, 0.25, &[VoxelValue::solid_raw(1); 64]).unwrap();
     let id = bodies.insert(body);
-    let mut meshes = VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default());
+    let mut meshes = VoxelBodyDrawings::new("body", EDGE, SurfaceMeshOptions::default());
     let mut draw = |look: VoxelBodyLook| {
-        let mut operations = meshes.show(id, bodies.get(id).unwrap(), look, None, None);
+        let mut operations = meshes.show(
+            id,
+            bodies.get(id).unwrap(),
+            look,
+            VoxelBodyDrawing::Meshes,
+            None,
+            |_| None,
+        );
         let (drawn, readout) = meshes.draw(&bodies, |id| materials.get(id)).unwrap();
         operations.extend(drawn);
         (operations, readout)

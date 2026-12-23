@@ -621,6 +621,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
         screen_reflections_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
         ray_traced_shadows_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
         global_illumination_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
+        voxel_volumes_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
     };
     readout.effective.ambient_occlusion = NativeAmbientOcclusionMode::ScreenSpace;
     services.ingest_renderer_settings(readout);

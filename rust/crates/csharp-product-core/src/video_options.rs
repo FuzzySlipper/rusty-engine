@@ -93,6 +93,7 @@ pub fn native_settings_readout(
         screen_reflections_refusal: refusal(readout.screen_reflections),
         ray_traced_shadows_refusal: refusal(readout.ray_traced_shadows),
         global_illumination_refusal: refusal(readout.global_illumination),
+        voxel_volumes_refusal: refusal(readout.voxel_volumes),
     }
 }
 

@@ -1,22 +1,22 @@
 //! Voxel bodies drawn as cube meshes.
 //!
 //! A body has one root at its pose and a mesh for each block of its grid that
-//! shows a face; a small body is one block. Moving a body updates its root alone. An edit builds again
-//! only the blocks that read a changed cell, one cell away
-//! ([`VoxelBodyEdit::tiles_reading`]), and a block without a face left loses
-//! its mesh.
+//! shows a face; a small body is one block. Moving a body updates its root
+//! alone. An edit builds again only the blocks that read a changed cell, one
+//! cell away ([`VoxelBodyEdit::tiles_reading`]), and a block without a face
+//! left loses its mesh.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use core_space::{LocalVoxelCoord, LocalVoxelRegion, WorldPos};
-use engine_spatial::{VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, VoxelBodyPose};
+use core_space::{LocalVoxelCoord, LocalVoxelRegion};
+use engine_spatial::{VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId};
 use render_model::{
-    Geometry, InPlaceOf, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName,
-    MeshBoundsDescriptor, MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor,
-    MeshIndexWidth, MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance,
-    MeshTextureSpace, RenderDiff, RenderHandle, RenderMaterialDescriptor, RenderNode,
-    StaticMeshAsset, StaticMeshInstanceDescriptor, Transform,
+    Geometry, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
+    MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
+    MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, MeshTextureSpace, RenderDiff,
+    RenderHandle, RenderMaterialDescriptor, RenderNode, StaticMeshAsset,
+    StaticMeshInstanceDescriptor, Transform,
 };
 use svc_mesh::{
     mesh_cube_region, MeshError, MeshGroup, MeshPayload, SurfaceMeshOptions, CUBE_REGION_MAX_EDGE,
@@ -24,7 +24,7 @@ use svc_mesh::{
 
 use crate::voxel::{draw_groups, placed_tile_coordinates, TiledGroup};
 use crate::{
-    voxel_volume::{broke_off, transform},
+    voxel_body_drawing::{transform, Place},
     RenderHandleNamespace, StableHandleRegistry, VoxelBodyLook,
 };
 
@@ -39,7 +39,7 @@ const EMPTY_ASSET: &str = "mesh/voxel-body-region";
 /// meshes, and few of them are cut again.
 pub const VOXEL_BODY_REGION_EDGE: u32 = 16;
 
-/// What one [`VoxelBodyMeshes::draw`] did.
+/// What meshing bodies' blocks did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VoxelBodyMeshReadout {
     /// Blocks meshed, those that showed no face included.
@@ -58,7 +58,7 @@ pub struct VoxelBodyMeshReadout {
 /// past them for a cell without one.
 #[derive(Debug)]
 struct BoundLook {
-    look: VoxelBodyLook,
+    look: Arc<VoxelBodyLook>,
     materials: Vec<String>,
 }
 
@@ -66,7 +66,7 @@ struct BoundLook {
 type Periods = BTreeMap<u16, f64>;
 
 impl BoundLook {
-    fn new(look: VoxelBodyLook) -> Self {
+    fn new(look: Arc<VoxelBodyLook>) -> Self {
         let named: BTreeSet<_> = look
             .materials
             .values()
@@ -132,24 +132,20 @@ enum Stale {
 #[derive(Debug, Clone)]
 struct DrawnBody {
     root: RenderHandle,
-    parent: Option<RenderHandle>,
-    visible: bool,
     look: Arc<BoundLook>,
     /// The edge of its blocks, in cells.
     edge: u32,
     /// The blocks that have a mesh.
     regions: BTreeSet<[u32; 3]>,
     stale: Stale,
+    /// Out of sight until all its blocks have theirs ([`Meshes::build`]).
+    building: bool,
 }
 
-/// Retained voxel bodies drawn as cube meshes.
-///
-/// A body is shown once ([`Self::show`]), then follows its edits
-/// ([`Self::edit`]) and its pose ([`Self::place`]); its pieces show themselves
-/// from the edit that made them. [`Self::draw`] meshes what changed, so a block
-/// that several edits reached is meshed once.
+/// Retained voxel bodies drawn as cube meshes. [`Self::draw`] meshes what
+/// changed, so a block that several edits reached is meshed once.
 #[derive(Debug, Clone)]
-pub struct VoxelBodyMeshes {
+pub(crate) struct Meshes {
     region_edge: u32,
     options: SurfaceMeshOptions,
     registry: StableHandleRegistry<BodyMeshKey>,
@@ -158,16 +154,11 @@ pub struct VoxelBodyMeshes {
     looks: Vec<(Arc<BoundLook>, Periods)>,
     /// The bodies with blocks to mesh.
     changed: BTreeSet<VoxelBodyId>,
-    /// The world place the render scene's origin stands at.
-    origin: WorldPos,
     empty_defined: bool,
 }
 
-impl VoxelBodyMeshes {
-    /// Meshes of blocks `region_edge` cells long (at most
-    /// [`svc_mesh::CUBE_REGION_MAX_EDGE`]), or of the whole body for one no
-    /// longer than two. `options` gives the limits ([`mesh_cube_region`]); the
-    /// corner shade and the see-through slots are each look's.
+impl Meshes {
+    /// As [`crate::VoxelBodyDrawings::new`].
     pub fn new(region_edge: u32, options: SurfaceMeshOptions) -> Self {
         Self {
             region_edge,
@@ -176,15 +167,8 @@ impl VoxelBodyMeshes {
             bodies: BTreeMap::new(),
             looks: Vec::new(),
             changed: BTreeSet::new(),
-            origin: WorldPos::ORIGIN,
             empty_defined: false,
         }
-    }
-
-    /// The world place the scene is drawn around from now on. Every body needs
-    /// placing again after it moves.
-    pub fn set_origin(&mut self, origin: WorldPos) {
-        self.origin = origin;
     }
 
     /// The node a shown body's meshes hang from.
@@ -197,50 +181,35 @@ impl VoxelBodyMeshes {
         self.bodies.get(&id).map_or(0, |drawn| drawn.regions.len())
     }
 
-    /// Show `body` under `parent`; `in_place_of` what the last frame drew of
-    /// it, if it drew it otherwise. The next [`Self::draw`] gives it its meshes.
+    /// Show `body`: the next [`Self::draw`] gives it its meshes. One `building`
+    /// has them from [`Self::build`] and stays out of sight.
     pub fn show(
         &mut self,
         id: VoxelBodyId,
         body: &VoxelBody,
-        look: VoxelBodyLook,
-        parent: Option<RenderHandle>,
-        in_place_of: Option<InPlaceOf>,
-    ) -> Vec<RenderDiff> {
-        let mut operations = self.release(id);
-        let known = self.looks.iter().find(|(bound, _)| bound.look == look);
+        look: &Arc<VoxelBodyLook>,
+        place: Place,
+        building: bool,
+    ) -> RenderDiff {
+        let known = self.looks.iter().find(|(bound, _)| bound.look == *look);
         let bound = known.map(|(bound, _)| bound.clone()).unwrap_or_else(|| {
-            let bound = Arc::new(BoundLook::new(look));
+            let bound = Arc::new(BoundLook::new(look.clone()));
             self.looks.push((bound.clone(), Periods::new()));
             bound
         });
-        operations.push(self.create(id, body, bound, parent, true, in_place_of));
-        operations
-    }
-
-    fn create(
-        &mut self,
-        id: VoxelBodyId,
-        body: &VoxelBody,
-        bound: Arc<BoundLook>,
-        parent: Option<RenderHandle>,
-        visible: bool,
-        in_place_of: Option<InPlaceOf>,
-    ) -> RenderDiff {
         let root = self.registry.allocate(BodyMeshKey::Root(id));
-        let look = &bound.look;
         let create = RenderDiff::Create {
             handle: root,
-            parent,
+            parent: None,
             node: RenderNode {
                 geometry: Geometry::Group,
                 material: Material::DEFAULT,
-                transform: transform(body.pose(), self.origin),
-                visible,
+                transform: transform(body.pose()),
+                visible: place.visible && !building,
                 layer: look.layer,
                 shadow_casting: look.shadow_casting,
                 metadata: look.metadata.clone(),
-                in_place_of,
+                in_place_of: place.in_place_of,
             },
         };
         self.changed.insert(id);
@@ -248,12 +217,11 @@ impl VoxelBodyMeshes {
             id,
             DrawnBody {
                 root,
-                parent,
-                visible,
                 look: bound,
                 edge: self.edge_of(body),
                 regions: BTreeSet::new(),
                 stale: Stale::All,
+                building,
             },
         );
         create
@@ -269,82 +237,85 @@ impl VoxelBodyMeshes {
         }
     }
 
-    /// Follow `edit`, and show the pieces that came off its body. `bodies` is
-    /// as committed, or later: what is read is each body as it now is.
-    pub fn edit(&mut self, edit: &VoxelBodyEdit, bodies: &VoxelBodies) -> Vec<RenderDiff> {
+    /// Follow `edit` of a shown body.
+    pub fn edit(&mut self, edit: &VoxelBodyEdit) {
         let Some(drawn) = self.bodies.get_mut(&edit.body) else {
-            return Vec::new();
+            return;
         };
         if let Stale::Regions(regions) = &mut drawn.stale {
             regions.extend(edit.tiles_reading(drawn.edge, 1));
         }
         self.changed.insert(edit.body);
-        let (look, parent, visible) = (drawn.look.clone(), drawn.parent, drawn.visible);
-        let node = drawn.root;
-        let mut operations = Vec::new();
-        for child in &edit.children {
-            if let Some(body) = bodies.get(child.id) {
-                let of = Some(broke_off(node, child, body));
-                operations.push(self.create(child.id, body, look.clone(), parent, visible, of));
-            }
-        }
-        // After its pieces, which are placed by where it was.
-        if bodies.get(edit.body).is_none() {
-            operations.extend(self.release(edit.body));
-        }
-        operations
-    }
-
-    /// Move a shown body to its pose: its root alone.
-    pub fn place(&self, id: VoxelBodyId, pose: VoxelBodyPose) -> Option<RenderDiff> {
-        Some(RenderDiff::Update {
-            handle: self.handle(id)?,
-            transform: Some(transform(pose, self.origin)),
-            material: None,
-            visible: None,
-            metadata: None,
-        })
-    }
-
-    pub fn set_visible(&mut self, id: VoxelBodyId, visible: bool) -> Option<RenderDiff> {
-        let drawn = self.bodies.get_mut(&id)?;
-        drawn.visible = visible;
-        Some(RenderDiff::Update {
-            handle: drawn.root,
-            transform: None,
-            material: None,
-            visible: Some(visible),
-            metadata: None,
-        })
     }
 
     /// Take a body out of the scene.
-    pub fn release(&mut self, id: VoxelBodyId) -> Vec<RenderDiff> {
-        let Some(drawn) = self.bodies.remove(&id) else {
-            return Vec::new();
-        };
+    pub fn release(&mut self, id: VoxelBodyId) -> Option<RenderDiff> {
+        let drawn = self.bodies.remove(&id)?;
         self.changed.remove(&id);
         for region in drawn.regions {
             self.registry.remove(&BodyMeshKey::Region(id, region));
         }
         self.registry.remove(&BodyMeshKey::Root(id));
         // Its meshes go with it.
-        vec![RenderDiff::Destroy { handle: drawn.root }]
+        Some(RenderDiff::Destroy { handle: drawn.root })
     }
 
     /// Mesh the blocks that changed since the last call, from `bodies` as they
-    /// now are. `material` gives a catalog material by its id: its tile repeat
-    /// places the textures, and one that changed meshes its bodies again.
+    /// now are, and leave those being built.
     pub fn draw<'m>(
         &mut self,
         bodies: &VoxelBodies,
-        material: impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
-    ) -> Result<(Vec<RenderDiff>, VoxelBodyMeshReadout), MeshError> {
-        let mut operations = Vec::new();
-        let mut readout = VoxelBodyMeshReadout::default();
+        material: &impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
+        operations: &mut Vec<RenderDiff>,
+        readout: &mut VoxelBodyMeshReadout,
+    ) -> Result<(), MeshError> {
+        self.read_materials(material);
+        for id in std::mem::take(&mut self.changed) {
+            let building = self.bodies.get(&id).is_some_and(|drawn| drawn.building);
+            if let Some(body) = bodies.get(id).filter(|_| !building) {
+                self.draw_body(id, body, operations, readout, &mut || true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Mesh blocks of a body shown as `building`, until it has them all or
+    /// `more` says to stop; one at least. With the last it comes into sight.
+    /// Returns whether it has.
+    pub fn build<'m>(
+        &mut self,
+        id: VoxelBodyId,
+        body: &VoxelBody,
+        material: &impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
+        operations: &mut Vec<RenderDiff>,
+        readout: &mut VoxelBodyMeshReadout,
+        more: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, MeshError> {
+        self.read_materials(material);
+        let whole = self.draw_body(id, body, operations, readout, more)?;
+        if whole {
+            let drawn = self.bodies.get_mut(&id).expect("a shown body");
+            drawn.building = false;
+            operations.push(RenderDiff::Update {
+                handle: drawn.root,
+                transform: None,
+                material: None,
+                visible: Some(true),
+                metadata: None,
+            });
+        }
+        Ok(whole)
+    }
+
+    /// Read the tile repeats of the materials of every look. A body whose
+    /// materials' changed is meshed again.
+    fn read_materials<'m>(
+        &mut self,
+        material: &impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
+    ) {
         self.looks.retain(|(bound, _)| Arc::strong_count(bound) > 1);
         for (bound, periods) in &mut self.looks {
-            let now = bound.periods(&material);
+            let now = bound.periods(material);
             if *periods == now {
                 continue;
             }
@@ -356,21 +327,18 @@ impl VoxelBodyMeshes {
                 }
             }
         }
-        for id in std::mem::take(&mut self.changed) {
-            if let Some(body) = bodies.get(id) {
-                self.draw_body(id, body, &mut operations, &mut readout)?;
-            }
-        }
-        Ok((operations, readout))
     }
 
+    /// Mesh a body's stale blocks while there is `more` time. Returns whether
+    /// none is left.
     fn draw_body(
         &mut self,
         id: VoxelBodyId,
         body: &VoxelBody,
         operations: &mut Vec<RenderDiff>,
         readout: &mut VoxelBodyMeshReadout,
-    ) -> Result<(), MeshError> {
+        more: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, MeshError> {
         let drawn = self.bodies.get_mut(&id).expect("a shown body");
         let bound = &drawn.look;
         let shared = self.looks.iter().find(|(look, _)| Arc::ptr_eq(look, bound));
@@ -396,7 +364,10 @@ impl VoxelBodyMeshes {
                 asset: empty_mesh(),
             });
         }
-        for region in regions {
+        let mut regions = regions.into_iter();
+        let mut first = true;
+        while regions.len() > 0 && (std::mem::take(&mut first) || more()) {
+            let region = regions.next().expect("one is left");
             let min = region.map(|at| at * edge);
             let max: [u32; 3] = std::array::from_fn(|axis| (min[axis] + edge).min(dims[axis]));
             let corner = |[x, y, z]: [u32; 3]| LocalVoxelCoord::new(x, y, z);
@@ -437,7 +408,9 @@ impl VoxelBodyMeshes {
                 + 4 * u64::from(payload.layout.index_count);
             operations.push(RenderDiff::ReplaceMeshPayload { handle, payload });
         }
-        Ok(())
+        let whole = regions.len() == 0;
+        drawn.stale = Stale::Regions(regions.collect());
+        Ok(whole)
     }
 }
 

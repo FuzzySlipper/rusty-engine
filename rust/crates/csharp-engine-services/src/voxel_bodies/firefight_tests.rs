@@ -49,7 +49,11 @@ fn blocks(operations: &[RenderDiff]) -> Vec<Block> {
 /// The blocks of `stage` drawn at once, by nothing that saw the run.
 fn fresh(stage: &Stage) -> Vec<Block> {
     let mut bodies = VoxelBodies::default();
-    let mut meshes = VoxelBodyMeshes::new(VOXEL_BODY_REGION_EDGE, SurfaceMeshOptions::default());
+    let mut meshes = VoxelBodyDrawings::new(
+        "body",
+        VOXEL_BODY_REGION_EDGE,
+        SurfaceMeshOptions::default(),
+    );
     for staged in stage.bodies.values() {
         let [x, y, z] = staged.grid.dims;
         let values: Vec<_> = staged
@@ -63,7 +67,14 @@ fn fresh(stage: &Stage) -> Vec<Block> {
             .collect();
         let dims = ChunkDims::new(x, y, z).unwrap();
         let id = bodies.insert(VoxelBody::new(dims, VOXEL_SIZE, &values).unwrap());
-        meshes.show(id, bodies.get(id).unwrap(), all_materials(), None, None);
+        meshes.show(
+            id,
+            bodies.get(id).unwrap(),
+            all_materials(),
+            VoxelBodyDrawing::Meshes,
+            None,
+            |_| None,
+        );
     }
     blocks(&meshes.draw(&bodies, |_| None).unwrap().0)
 }

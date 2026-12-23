@@ -949,7 +949,13 @@ impl Renderer {
         let before = in_place_of.map(|of| self.before(of, &gone.in_place));
         gone.in_place.extend(before.map(|before| (handle, before)));
         let before = before.or_else(|| gone.in_place.get(&parent?).copied());
-        let succeeds_drawn = drawn.is_some() || before.is_some_and(|before| before.drew);
+        // A group's children draw for it, those it is given in a later frame too.
+        let group = parent
+            .and_then(|parent| self.tables.nodes.get(&parent))
+            .filter(|parent| matches!(parent.kind, NodeKind::Group));
+        let succeeds_drawn = drawn.is_some()
+            || before.is_some_and(|before| before.drew)
+            || group.is_some_and(|group| group.succeeds_drawn);
         let parts = (drawn.as_mut())
             .filter(|_| matches!(kind, NodeKind::StaticMesh { .. }))
             .map(|parts| std::mem::take(*parts))

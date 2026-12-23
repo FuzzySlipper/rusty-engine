@@ -216,6 +216,11 @@ pub struct NativeRendererSettingsReadout {
     pub screen_reflections_refusal: NativeRendererSettingRefusal,
     pub ray_traced_shadows_refusal: NativeRendererSettingRefusal,
     pub global_illumination_refusal: NativeRendererSettingRefusal,
+    /// Voxel volumes, which no setting asks for: `SoftwareAdapter` where walking
+    /// their cells costs several times what a mesh does. Bodies drawn
+    /// `VoxelBodyDrawing::Automatic` are all meshes there; one drawn `Volume`
+    /// still draws.
+    pub voxel_volumes_refusal: NativeRendererSettingRefusal,
 }
 
 /// How a renderer setting is chosen.

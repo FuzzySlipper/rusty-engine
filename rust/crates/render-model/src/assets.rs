@@ -736,6 +736,26 @@ fn is_zero(value: &f32) -> bool {
 }
 
 impl RenderMaterialDescriptor {
+    /// Whether a voxel volume ([`crate::VoxelVolume`]) shows the material as a
+    /// mesh does. It draws every material as an opaque standard surface with its
+    /// maps, and one that shows more, or less than a whole surface, loses that.
+    pub fn volumes_show(&self) -> bool {
+        let opaque = match &self.voxel_surface {
+            Some(surface) => surface.alpha_mode == VoxelSurfaceAlphaModeDescriptor::Opaque,
+            None => self.alpha_mode == MaterialAlphaModeDescriptor::Opaque,
+        };
+        opaque
+            && self.color[3] * self.texture_tint[3] >= 1.0
+            && self.water.is_none()
+            && self.foliage.is_none()
+            && self.wind.is_none()
+            && self.shader.is_none()
+            && self.terrain_layers.is_none()
+            && self.triplanar.is_none()
+            && self.stochastic_tiling.is_none()
+            && self.screen_reflection == 0.0
+    }
+
     /// A white, fully rough, opaque material with nothing else to it: what
     /// a definition names its own fields over.
     pub fn plain(id: impl Into<String>) -> Self {

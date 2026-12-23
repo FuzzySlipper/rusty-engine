@@ -10,9 +10,12 @@
 use std::collections::BTreeSet;
 
 use engine_spatial::{SurfaceMeshOptions, VoxelBodyEdit};
-use render_model::{InPlaceOf, RenderDiff, RenderFrameDiff, RenderLayer, ShadowCasting};
+use render_model::{
+    InPlaceOf, RenderDiff, RenderFrameDiff, RenderLayer, RenderMaterialDescriptor, ShadowCasting,
+};
 use render_projection::{
-    VoxelBodyLook, VoxelBodyMeshes, VoxelVolumeProjector, VOXEL_BODY_REGION_EDGE,
+    VoxelBodyConditions, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyEye, VoxelBodyLook,
+    VoxelBodyMeshReadout, VOXEL_BODY_REGION_EDGE,
 };
 
 use super::*;
@@ -24,6 +27,10 @@ use crate::{
 /// What an inspection of the scene calls a presentation's swatch.
 const SWATCH_LABEL: &str = "voxel-body-swatch";
 
+/// How long a call goes on changing how bodies are drawn, where that is left to
+/// the Engine. What it has begun it finishes: a volume, or one block's mesh.
+const CHOICE_TIME: Duration = Duration::from_micros(500);
+
 struct Presentation {
     look: VoxelBodyLook,
     drawing: NativeVoxelBodyDrawing,
@@ -31,9 +38,9 @@ struct Presentation {
     held: Vec<u64>,
     /// Which look it has, of all that any presentation had.
     revision: u64,
-    /// A body shown in it out of sight, for its shaders
-    /// ([`VoxelBodyLook::swatch`]).
-    swatch: Option<VoxelBodyId>,
+    /// Bodies shown in it out of sight, for its shaders
+    /// ([`VoxelBodyLook::swatch`]): one for each way it draws.
+    swatches: BTreeMap<VoxelBodyId, VoxelBodyDrawing>,
 }
 
 /// Where the product wants a body shown.
@@ -47,7 +54,6 @@ struct Wanted {
 #[derive(Clone, Copy)]
 struct Drawn {
     presentation: u64,
-    drawing: NativeVoxelBodyDrawing,
     revision: u64,
     pose: VoxelBodyPose,
     visible: bool,
@@ -56,69 +62,12 @@ struct Drawn {
     checked: usize,
 }
 
-/// One projector for each way of drawing. A body is in the one its `Drawn` names.
-struct Projectors {
-    volumes: VoxelVolumeProjector,
-    meshes: VoxelBodyMeshes,
-}
-
-impl Projectors {
-    fn show(
-        &mut self,
-        drawing: NativeVoxelBodyDrawing,
-        id: VoxelBodyId,
-        body: &VoxelBody,
-        look: VoxelBodyLook,
-        in_place_of: Option<InPlaceOf>,
-    ) -> Vec<RenderDiff> {
-        match drawing {
-            NativeVoxelBodyDrawing::Volume => self.volumes.show(id, body, look, None, in_place_of),
-            NativeVoxelBodyDrawing::Meshes => self.meshes.show(id, body, look, None, in_place_of),
-        }
-    }
-
-    fn edit(
-        &mut self,
-        drawing: NativeVoxelBodyDrawing,
-        edit: &VoxelBodyEdit,
-        bodies: &VoxelBodies,
-    ) -> Vec<RenderDiff> {
-        match drawing {
-            NativeVoxelBodyDrawing::Volume => self.volumes.edit(edit, bodies),
-            NativeVoxelBodyDrawing::Meshes => self.meshes.edit(edit, bodies),
-        }
-    }
-
-    fn place(
-        &mut self,
-        drawing: NativeVoxelBodyDrawing,
-        id: VoxelBodyId,
-        pose: VoxelBodyPose,
-    ) -> Option<RenderDiff> {
-        match drawing {
-            NativeVoxelBodyDrawing::Volume => self.volumes.place(id, pose),
-            NativeVoxelBodyDrawing::Meshes => self.meshes.place(id, pose),
-        }
-    }
-
-    fn set_visible(
-        &mut self,
-        drawing: NativeVoxelBodyDrawing,
-        id: VoxelBodyId,
-        visible: bool,
-    ) -> Option<RenderDiff> {
-        match drawing {
-            NativeVoxelBodyDrawing::Volume => self.volumes.set_visible(id, visible),
-            NativeVoxelBodyDrawing::Meshes => self.meshes.set_visible(id, visible),
-        }
-    }
-
-    fn release(&mut self, drawing: NativeVoxelBodyDrawing, id: VoxelBodyId) -> Vec<RenderDiff> {
-        match drawing {
-            NativeVoxelBodyDrawing::Volume => self.volumes.release(id),
-            NativeVoxelBodyDrawing::Meshes => self.meshes.release(id),
-        }
-    }
+/// What the drawings left to the Engine depend on beside the bodies: where the
+/// primary view stands, and whether the adapter draws volumes.
+pub(crate) struct Surroundings {
+    pub scene: Option<VoxelBodyEye>,
+    pub backdrop: Option<VoxelBodyEye>,
+    pub volumes: bool,
 }
 
 pub(super) struct Presentations {
@@ -131,7 +80,7 @@ pub(super) struct Presentations {
     edits: Vec<VoxelBodyEdit>,
     /// The bodies the call took out of a scene, which drew them until then.
     detached: BTreeSet<VoxelBodyId>,
-    projectors: Projectors,
+    drawings: VoxelBodyDrawings,
     /// Removals ahead of the call's Graphics work, which may release a material
     /// they drew with.
     early: Vec<RenderDiff>,
@@ -150,10 +99,11 @@ impl Default for Presentations {
             drawn: BTreeMap::new(),
             edits: Vec::new(),
             detached: BTreeSet::new(),
-            projectors: Projectors {
-                volumes: VoxelVolumeProjector::new("voxel-body"),
-                meshes: VoxelBodyMeshes::new(VOXEL_BODY_REGION_EDGE, SurfaceMeshOptions::default()),
-            },
+            drawings: VoxelBodyDrawings::new(
+                "voxel-body",
+                VOXEL_BODY_REGION_EDGE,
+                SurfaceMeshOptions::default(),
+            ),
             early: Vec::new(),
             frames: Vec::new(),
             microseconds: 0.0,
@@ -255,7 +205,7 @@ impl Presentations {
             drawing: look.drawing,
             held,
             revision: self.last,
-            swatch: None,
+            swatches: BTreeMap::new(),
         })
     }
 
@@ -283,12 +233,21 @@ impl Presentations {
     }
 
     /// Bring the renderer from what it has to what the product wants.
-    fn settle(&mut self, bodies: &VoxelBodies) -> Result<(), CsharpEngineServicesError> {
+    fn settle(
+        &mut self,
+        bodies: &VoxelBodies,
+        surroundings: &Surroundings,
+        asleep: &dyn Fn(VoxelBodyId) -> bool,
+    ) -> Result<(), CsharpEngineServicesError> {
         let started = Instant::now();
+        let appearance = sibling(self.appearance);
+        let material = |id: &str| -> Option<&RenderMaterialDescriptor> {
+            appearance.as_ref()?.catalog_material(id)
+        };
         let mut late = Vec::new();
         // What a presentation drew goes with it, or with the look it had.
         let (looks, early) = (&self.presentations, &mut self.early);
-        let projectors = &mut self.projectors;
+        let drawings = &mut self.drawings;
         // The bodies on the screen in the last frame that are drawn anew.
         let mut on_screen = std::mem::take(&mut self.detached);
         self.drawn.retain(|&id, drawn| {
@@ -296,7 +255,7 @@ impl Presentations {
             let stays = look.is_some_and(|look| look.revision == drawn.revision);
             if !stays {
                 on_screen.extend(drawn.visible.then_some(id));
-                early.extend(projectors.release(drawn.drawing, id));
+                early.extend(drawings.release(id));
             }
             stays
         });
@@ -305,7 +264,7 @@ impl Presentations {
             let Some(&parent) = self.drawn.get(&edit.body) else {
                 continue;
             };
-            late.extend(projectors.edit(parent.drawing, &edit, bodies));
+            late.extend(drawings.edit(&edit, bodies));
             for child in &edit.children {
                 if let Some(body) = bodies.get(child.id) {
                     let child_drawn = Drawn {
@@ -327,7 +286,7 @@ impl Presentations {
             let stays = wanted.is_some_and(|wanted| wanted.presentation == drawn.presentation);
             if !stays {
                 on_screen.extend(drawn.visible.then_some(*id));
-                late.extend(projectors.release(drawn.drawing, *id));
+                late.extend(drawings.release(*id));
             }
             stays
         });
@@ -338,16 +297,21 @@ impl Presentations {
                 continue;
             };
             let drawn = self.drawn.entry(id).or_insert_with(|| {
-                let drawing = presentation.drawing;
+                let swatch = presentation.swatches.get(&id);
+                let drawing = match presentation.drawing {
+                    NativeVoxelBodyDrawing::Volume => VoxelBodyDrawing::Volume,
+                    NativeVoxelBodyDrawing::Meshes => VoxelBodyDrawing::Meshes,
+                    NativeVoxelBodyDrawing::Automatic => VoxelBodyDrawing::Automatic,
+                };
+                let drawing = swatch.copied().unwrap_or(drawing);
                 let in_place_of = on_screen.contains(&id).then_some(InPlaceOf::Scene);
                 let mut look = presentation.look.clone();
-                if presentation.swatch == Some(id) {
+                if swatch.is_some() {
                     look.metadata.label = Some(SWATCH_LABEL.to_owned());
                 }
-                late.extend(projectors.show(drawing, id, body, look, in_place_of));
+                late.extend(drawings.show(id, body, look, drawing, in_place_of, material));
                 Drawn {
                     presentation: wanted.presentation,
-                    drawing,
                     revision: presentation.revision,
                     pose: body.pose(),
                     visible: true,
@@ -356,11 +320,11 @@ impl Presentations {
             });
             if drawn.pose != body.pose() {
                 drawn.pose = body.pose();
-                late.extend(projectors.place(drawn.drawing, id, body.pose()));
+                late.extend(drawings.place(id, body.pose()));
             }
             if drawn.visible != wanted.visible {
                 drawn.visible = wanted.visible;
-                late.extend(projectors.set_visible(drawn.drawing, id, wanted.visible));
+                late.extend(drawings.set_visible(id, wanted.visible));
             }
             let palette = body.palette().values();
             for value in &palette[drawn.checked..] {
@@ -368,7 +332,7 @@ impl Presentations {
                     continue;
                 };
                 let bound = presentation.look.materials.contains_key(&slot);
-                if !bound && presentation.swatch != Some(id) {
+                if !bound && !presentation.swatches.contains_key(&id) {
                     self.warnings.warn_for_part(
                         "CSHARP_VOXEL_BODY_UNBOUND_SLOT",
                         wanted.presentation,
@@ -385,15 +349,22 @@ impl Presentations {
             }
             drawn.checked = palette.len();
         }
+        let not_meshed = |error| refused(format!("a voxel body was not meshed: {error}"));
+        let choosing = Instant::now();
+        let conditions = VoxelBodyConditions {
+            scene: surroundings.scene,
+            backdrop: surroundings.backdrop,
+            volumes: surroundings.volumes,
+            asleep,
+            more: &mut || choosing.elapsed() < CHOICE_TIME,
+        };
+        let mut meshed = VoxelBodyMeshReadout::default();
+        drawings
+            .choose(bodies, material, conditions, &mut late, &mut meshed)
+            .map_err(not_meshed)?;
         // Once for all that changed: a block that several edits reached is
         // meshed as they left it.
-        if let Some(appearance) = sibling(self.appearance) {
-            let meshes = &mut self.projectors.meshes;
-            let (meshed, _) = meshes
-                .draw(bodies, |id| appearance.catalog_material(id))
-                .map_err(|error| refused(format!("a voxel body was not meshed: {error}")))?;
-            late.extend(meshed);
-        }
+        late.extend(drawings.draw(bodies, material).map_err(not_meshed)?.0);
         if !late.is_empty() {
             self.frames.push(RenderFrameDiff::from_ops(late));
         }
@@ -421,12 +392,22 @@ impl RuntimeVoxelBodiesBridge {
     }
 
     /// As a call finishes: draw the shown bodies as it left them.
-    pub(crate) fn settle_drawing(&mut self) -> Result<(), CsharpEngineServicesError> {
+    pub(crate) fn settle_drawing(
+        &mut self,
+        surroundings: &Surroundings,
+    ) -> Result<(), CsharpEngineServicesError> {
         let shown: Vec<_> = self.presentations.wanted.keys().copied().collect();
         for id in shown {
             self.follow(id);
         }
-        self.presentations.settle(&self.bodies)
+        let (bound, dynamics) = (&self.bound, sibling(self.dynamics));
+        // Nothing moves a body without a Dynamics body but the product.
+        let asleep = |id| {
+            let world = dynamics.as_ref().zip(bound.get(&id));
+            world.is_none_or(|(dynamics, handle)| dynamics.voxel_body_rests(*handle))
+        };
+        self.presentations
+            .settle(&self.bodies, surroundings, &asleep)
     }
 
     /// The call's removals ahead of its Graphics work, and its frames after.
@@ -449,22 +430,36 @@ impl RuntimeVoxelBodiesBridge {
         Ok(NativeVoxelBodyPresentationHandle { value })
     }
 
-    /// Have the shaders made that a presentation's bodies will draw with, by a
-    /// body of its materials that nobody sees. Else the first body shown in it
+    /// Have the shaders made that a presentation's bodies will draw with, by
+    /// bodies of its materials that nobody sees. Else the first body shown in it
     /// has them made, and is missing until they are.
     fn show_swatch(&mut self, handle: u64) {
         let presentations = &mut self.presentations;
         let Some(presentation) = presentations.presentations.get_mut(&handle) else {
             return;
         };
-        let body = presentation.look.swatch();
-        presentation.swatch = body.map(|body| self.bodies.insert(body));
+        let ways: &[_] = match presentation.drawing {
+            NativeVoxelBodyDrawing::Volume => &[VoxelBodyDrawing::Volume],
+            NativeVoxelBodyDrawing::Meshes => &[VoxelBodyDrawing::Meshes],
+            NativeVoxelBodyDrawing::Automatic => {
+                &[VoxelBodyDrawing::Volume, VoxelBodyDrawing::Meshes]
+            }
+        };
+        let Some(body) = presentation.look.swatch() else {
+            return;
+        };
+        let made = ways
+            .iter()
+            .map(|&way| (self.bodies.insert(body.clone()), way));
+        presentation.swatches = made.collect();
         let wanted = Wanted {
             presentation: handle,
             visible: false,
         };
-        let swatch = presentation.swatch.map(|id| (id, wanted));
-        presentations.wanted.extend(swatch);
+        let swatches = presentation.swatches.keys();
+        presentations
+            .wanted
+            .extend(swatches.map(|&swatch| (swatch, wanted)));
     }
 
     fn destroy_presentation(
@@ -477,7 +472,7 @@ impl RuntimeVoxelBodiesBridge {
         };
         let wanted = &mut presentations.wanted;
         wanted.retain(|_, wanted| wanted.presentation != handle.value);
-        if let Some(swatch) = presentation.swatch {
+        for &swatch in presentation.swatches.keys() {
             self.bodies.remove(swatch);
         }
         presentations.let_go(&presentation.held)
@@ -508,7 +503,7 @@ impl RuntimeVoxelBodiesBridge {
             .insert(handle, presentation);
         self.show_swatch(handle);
         before.map_or(Ok(()), |before| {
-            if let Some(swatch) = before.swatch {
+            for &swatch in before.swatches.keys() {
                 self.bodies.remove(swatch);
             }
             self.presentations.let_go(&before.held)
@@ -535,17 +530,23 @@ impl RuntimeVoxelBodiesBridge {
         handle: NativeVoxelBodyPresentationHandle,
     ) -> Result<NativeVoxelBodyPresentationReadout, CsharpEngineServicesError> {
         let presentation = self.presentations.get(handle)?;
-        let wanted = self.presentations.wanted.iter();
-        let shown = wanted.filter(|(&id, wanted)| {
-            wanted.presentation == handle.value
-                && presentation.swatch != Some(id)
-                && self.bodies.get(id).is_some()
-        });
-        Ok(NativeVoxelBodyPresentationReadout {
+        let mut readout = NativeVoxelBodyPresentationReadout {
             drawing: presentation.drawing,
-            body_count: shown.count() as u32,
             projection_microseconds: self.presentations.microseconds,
-        })
+            ..NativeVoxelBodyPresentationReadout::default()
+        };
+        let drawings = &self.presentations.drawings;
+        for (&id, wanted) in &self.presentations.wanted {
+            let counts = wanted.presentation == handle.value
+                && !presentation.swatches.contains_key(&id)
+                && self.bodies.get(id).is_some();
+            if counts {
+                readout.body_count += 1;
+                readout.meshed_count += u32::from(drawings.is_meshed(id) == Some(true));
+                readout.waiting_count += u32::from(drawings.waits(id));
+            }
+        }
+        Ok(readout)
     }
 }
 

@@ -172,7 +172,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("bodies.inspect", Description = "Read-only: every body, where it is and whether it moves, and the ways of drawing.")]
     public string Inspect() =>
         $"step {step}, hero {hero}, walker {walker.Eye}\n{corridor.Describe()}\ndrawing {corridor.Drawing.Name} of "
-        + string.Join("; ", DrawingChoice.All.Select(choice => choice.Name));
+        + string.Join("; ", DrawingChoice.All.Select(choice => choice.Name)) + $"\n{look.Drawn()}";
 
     [DebugCommand("bodies.report", Description = "Read-only: what hits, the solver and the drawing work took since the last reset.")]
     public string Report() => measures.ToString();

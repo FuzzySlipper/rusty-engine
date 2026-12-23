@@ -7,17 +7,19 @@ namespace CsharpVoxelBodies;
 internal readonly record struct DrawingChoice(string Name, VoxelBodyDrawing Structure, VoxelBodyDrawing Debris)
 {
     /// <summary>
-    /// Every way the Engine has for all of the bodies, then every pair of two ways: one for what still
-    /// stands and the other for what came loose.
+    /// Every way the Engine has for all of the bodies, then each pair of the two a product can choose
+    /// itself: one for what still stands and the other for what came loose.
     /// </summary>
     public static DrawingChoice[] All { get; } =
     [
         .. from drawing in Enum.GetValues<VoxelBodyDrawing>() select new DrawingChoice(Label(drawing), drawing, drawing),
-        .. from structure in Enum.GetValues<VoxelBodyDrawing>()
-           from debris in Enum.GetValues<VoxelBodyDrawing>()
+        .. from structure in Chosen
+           from debris in Chosen
            where structure != debris
            select new DrawingChoice($"{Label(structure)}, debris {Label(debris)}", structure, debris),
     ];
+
+    private static VoxelBodyDrawing[] Chosen => [VoxelBodyDrawing.Volume, VoxelBodyDrawing.Meshes];
 
     private static string Label(VoxelBodyDrawing drawing) => drawing.ToString().ToLowerInvariant();
 }
@@ -60,6 +62,14 @@ internal sealed class SceneLook : IDisposable
 
     /// <summary>What turning the last update's edits and moves into drawing work took, for all of them.</summary>
     public float ProjectionMicroseconds => engine.VoxelBodies.ReadPresentation(presentations.Values.First()).ProjectionMicroseconds;
+
+    /// <summary>How many bodies are drawn each way just now.</summary>
+    public string Drawn()
+    {
+        VoxelBodyPresentationReadout[] all = [.. presentations.Values.Select(engine.VoxelBodies.ReadPresentation)];
+        long bodies = all.Sum(one => one.BodyCount), meshed = all.Sum(one => one.MeshedCount);
+        return $"{bodies - meshed} volumes, {meshed} meshed, {all.Sum(one => one.WaitingCount)} waiting";
+    }
 
     /// <summary>A mesh of coloured boxes, about the prop's centre.</summary>
     public Appearance Prop(PropFile prop)

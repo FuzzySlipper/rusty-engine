@@ -4,6 +4,7 @@
 //! the renderer take them as they take a product's.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
 use core_voxel::VoxelValue;
@@ -15,14 +16,15 @@ use render_host_contracts::{
 };
 use render_model::*;
 use render_projection::{
-    voxel_material_id, VoxelBodyLook, VoxelBodyMeshes, VoxelProjectionInstance,
-    VoxelRenderProjector, VoxelVolumeProjector,
+    voxel_material_id, VoxelBodyChoiceReadout, VoxelBodyConditions, VoxelBodyDrawing,
+    VoxelBodyDrawings, VoxelBodyEye, VoxelBodyLook, VoxelBodyMeshReadout, VoxelProjectionInstance,
+    VoxelRenderProjector,
 };
 use svc_volume::{VoxelBodies, VoxelBody, VoxelBodyId, VoxelBodyPlan, VoxelBodyPose};
 use voxel_bodies_fixture::{
     material::{palette, Material as Entry},
     paint::{sky, PATTERNS},
-    replay::{Event, Stage},
+    replay::{Event, Stage, Staged},
     shots::Edit,
     staging::{Camera, Light, LightKind, Part, BLOOM, CORNER_OCCLUSION, EXPOSURE, PROPS},
     Grid, Pose, VOXEL_SIZE,
@@ -39,16 +41,24 @@ const FIRST_PROP: u64 = 1000;
 /// the ops that bring the retained world up to them, so several edits before
 /// one refresh all show.
 pub trait BodyDrawing {
-    fn create(&mut self, body: u32, grid: &Grid, pose: &Pose);
+    fn create(&mut self, body: u32, staged: &Staged);
     /// A body that broke off `parent`, at `offset` of its cells.
-    fn split(&mut self, body: u32, grid: &Grid, pose: &Pose, parent: u32, offset: [u32; 3]) {
+    fn split(&mut self, body: u32, staged: &Staged, parent: u32, offset: [u32; 3]) {
         let _ = (parent, offset);
-        self.create(body, grid, pose);
+        self.create(body, staged);
     }
+    /// The edit to come takes a body's last support.
+    fn free(&mut self, _body: u32) {}
     /// `edit` as a replay records it; `grid` is the body after it.
     fn edit(&mut self, body: u32, edit: &Edit, grid: &Grid);
     fn place(&mut self, body: u32, pose: &Pose);
     fn destroy(&mut self, body: u32);
+    /// The view the bodies are drawn in from now on.
+    fn watch(&mut self, _camera: &Camera) {}
+    /// What the last `publish` changed of how bodies are drawn.
+    fn choice(&self) -> VoxelBodyChoiceReadout {
+        VoxelBodyChoiceReadout::default()
+    }
     fn publish(&mut self) -> Vec<RenderDiff>;
 }
 
@@ -63,18 +73,20 @@ pub fn play(
 ) -> u64 {
     let mut ops = Vec::new();
     for event in events {
+        if let Event::Freed { body } = event {
+            drawing.free(*body);
+        }
+    }
+    for event in events {
         stage.apply(event);
         match event {
-            Event::Create {
-                body,
-                grid,
-                pose,
-                parent,
-                ..
-            } => match parent {
-                Some((parent, offset)) => drawing.split(*body, grid, pose, *parent, *offset),
-                None => drawing.create(*body, grid, pose),
-            },
+            Event::Create { body, parent, .. } => {
+                let staged = &stage.bodies[body];
+                match parent {
+                    Some((parent, offset)) => drawing.split(*body, staged, *parent, *offset),
+                    None => drawing.create(*body, staged),
+                }
+            }
             Event::Edit { body, edit, .. } => {
                 drawing.edit(*body, edit, &stage.bodies[body].grid);
             }
@@ -119,7 +131,7 @@ pub struct ChunkMeshes {
 }
 
 impl BodyDrawing for ChunkMeshes {
-    fn create(&mut self, body: u32, grid: &Grid, pose: &Pose) {
+    fn create(&mut self, body: u32, Staged { grid, pose, .. }: &Staged) {
         let options = SurfaceMeshOptions {
             vertex_occlusion: CORNER_OCCLUSION,
             ..SurfaceMeshOptions::default()
@@ -182,21 +194,19 @@ impl BodyDrawing for ChunkMeshes {
 
 /// The Engine's two ways of drawing a voxel body, through the projectors the
 /// voxel body service drives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Projection {
-    Volume,
-    Meshes,
-}
+/// How long a publish goes on changing drawings, as a service call does.
+const CHOICE_TIME: Duration = Duration::from_micros(500);
 
 /// The bodies a replay starts with drawn one way, and the pieces that break
-/// off them the same way or the other.
+/// off them the same way or another.
 pub struct Projected {
-    whole: Projection,
-    pieces: Projection,
+    whole: VoxelBodyDrawing,
+    pieces: VoxelBodyDrawing,
     bodies: VoxelBodies,
-    ids: BTreeMap<u32, (VoxelBodyId, Projection)>,
-    volumes: VoxelVolumeProjector,
-    meshes: VoxelBodyMeshes,
+    ids: BTreeMap<u32, VoxelBodyId>,
+    drawings: VoxelBodyDrawings,
+    eye: Option<VoxelBodyEye>,
+    choice: VoxelBodyChoiceReadout,
     look: VoxelBodyLook,
     ops: Vec<RenderDiff>,
     materials: BTreeMap<String, RenderMaterialDescriptor>,
@@ -206,8 +216,8 @@ impl Projected {
     /// `region_edge` is the mesh blocks'; `dressed` are the operations of
     /// [`dress`], whose palette the bodies draw with.
     pub fn new(
-        whole: Projection,
-        pieces: Projection,
+        whole: VoxelBodyDrawing,
+        pieces: VoxelBodyDrawing,
         region_edge: u32,
         dressed: &[RenderDiff],
     ) -> Self {
@@ -217,13 +227,15 @@ impl Projected {
             }
             _ => None,
         });
+        let options = SurfaceMeshOptions::default();
         let mut drawn = Self {
             whole,
             pieces,
             bodies: VoxelBodies::default(),
             ids: BTreeMap::new(),
-            volumes: VoxelVolumeProjector::new("corridor"),
-            meshes: VoxelBodyMeshes::new(region_edge, SurfaceMeshOptions::default()),
+            drawings: VoxelBodyDrawings::new("corridor", region_edge, options),
+            eye: None,
+            choice: VoxelBodyChoiceReadout::default(),
             look: VoxelBodyLook {
                 materials: palette()
                     .map(|(id, _)| (u16::from(id), voxel_material_id(u16::from(id))))
@@ -235,32 +247,36 @@ impl Projected {
             materials: materials.collect(),
         };
         // As a presentation has them (`VoxelBodyLook::swatch`).
-        let ways = BTreeSet::from([whole, pieces]);
+        let ways = match (whole, pieces) {
+            (VoxelBodyDrawing::Automatic, _) | (_, VoxelBodyDrawing::Automatic) => {
+                BTreeSet::from([VoxelBodyDrawing::Volume, VoxelBodyDrawing::Meshes])
+            }
+            ways => BTreeSet::from([ways.0, ways.1]),
+        };
         for way in ways {
             let swatch = drawn.look.swatch().expect("a palette has materials");
             let id = drawn.bodies.insert(swatch);
-            let swatch = drawn.bodies.get(id).expect("the body just made");
-            let look = drawn.look.clone();
-            drawn.ops.extend(match way {
-                Projection::Volume => drawn.volumes.show(id, swatch, look, None, None),
-                Projection::Meshes => drawn.meshes.show(id, swatch, look, None, None),
-            });
-            drawn.ops.extend(match way {
-                Projection::Volume => drawn.volumes.set_visible(id, false),
-                Projection::Meshes => drawn.meshes.set_visible(id, false),
-            });
+            drawn.draw(id, way, None);
+            drawn.ops.extend(drawn.drawings.set_visible(id, false));
         }
         drawn
+    }
+
+    fn draw(&mut self, id: VoxelBodyId, way: VoxelBodyDrawing, in_place_of: Option<InPlaceOf>) {
+        let (body, look) = (self.bodies.get(id).expect("a body"), self.look.clone());
+        let materials = &self.materials;
+        let shown = (self.drawings).show(id, body, look, way, in_place_of, |id| materials.get(id));
+        self.ops.extend(shown);
     }
 
     fn show(
         &mut self,
         body: u32,
-        grid: &Grid,
-        pose: &Pose,
-        drawn: Projection,
+        staged: &Staged,
+        way: VoxelBodyDrawing,
         in_place_of: Option<InPlaceOf>,
     ) {
+        let grid = &staged.grid;
         let [x, y, z] = grid.dims;
         let dims = ChunkDims::new(x, y, z).expect("a body has cells");
         let values: Vec<_> = grid
@@ -271,36 +287,38 @@ impl Projected {
                 _ => VoxelValue::solid_raw(u16::from(material)),
             })
             .collect();
-        let made = VoxelBody::new(dims, VOXEL_SIZE, &values).expect("a value for every cell");
-        let id = self.bodies.insert(made.with_pose(body_pose(pose)));
-        self.ids.insert(body, (id, drawn));
-        let made = self.bodies.get(id).expect("the body just made");
-        let look = self.look.clone();
-        self.ops.extend(match drawn {
-            Projection::Volume => self.volumes.show(id, made, look, None, in_place_of),
-            Projection::Meshes => self.meshes.show(id, made, look, None, in_place_of),
-        });
+        let mut made = VoxelBody::new(dims, VOXEL_SIZE, &values).expect("a value for every cell");
+        if staged.fixed {
+            // Until the replay says it is free, whichever cells it loses.
+            let all: Vec<_> = made.solid().iter().collect();
+            made = made.with_support(all);
+        }
+        let id = self.bodies.insert(made.with_pose(body_pose(&staged.pose)));
+        self.ids.insert(body, id);
+        self.draw(id, way, in_place_of);
     }
 }
 
 impl BodyDrawing for Projected {
-    fn create(&mut self, body: u32, grid: &Grid, pose: &Pose) {
-        self.show(body, grid, pose, self.whole, None);
+    fn create(&mut self, body: u32, staged: &Staged) {
+        self.show(body, staged, self.whole, None);
     }
 
-    fn split(&mut self, body: u32, grid: &Grid, pose: &Pose, parent: u32, offset: [u32; 3]) {
+    fn split(&mut self, body: u32, staged: &Staged, parent: u32, offset: [u32; 3]) {
         // A replay records the piece beside its parent's edit, not in it, so
-        // what a projector says of a piece in an edit is said here.
-        let (parent, way) = self.ids[&parent];
-        let node = match way {
-            Projection::Volume => self.volumes.handle(parent),
-            Projection::Meshes => self.meshes.handle(parent),
-        };
+        // what the drawings say of a piece in an edit is said here.
+        let node = self.drawings.handle(self.ids[&parent]);
         let of = node.map(|node| InPlaceOf::Node {
             node,
             offset: offset.map(|cells| cells as f32 * VOXEL_SIZE as f32),
         });
-        self.show(body, grid, pose, self.pieces, of);
+        self.show(body, staged, self.pieces, of);
+    }
+
+    fn free(&mut self, body: u32) {
+        if let Some(body) = self.bodies.get_mut(self.ids[&body]) {
+            *body = body.clone().with_support([]);
+        }
     }
 
     fn edit(&mut self, body: u32, edit: &Edit, grid: &Grid) {
@@ -316,42 +334,62 @@ impl BodyDrawing for Projected {
             repainted: edit.painted.iter().map(paint).collect(),
             ..VoxelBodyPlan::default()
         };
-        let (id, drawn) = self.ids[&body];
-        if let Some(edit) = self.bodies.commit(id, &plan) {
-            self.ops.extend(match drawn {
-                Projection::Volume => self.volumes.edit(&edit, &self.bodies),
-                Projection::Meshes => self.meshes.edit(&edit, &self.bodies),
-            });
+        if let Some(edit) = self.bodies.commit(self.ids[&body], &plan) {
+            self.ops.extend(self.drawings.edit(&edit, &self.bodies));
         }
     }
 
     fn place(&mut self, body: u32, pose: &Pose) {
-        let ((id, drawn), pose) = (self.ids[&body], body_pose(pose));
+        let (id, pose) = (self.ids[&body], body_pose(pose));
         if let Some(body) = self.bodies.get_mut(id) {
             body.set_pose(pose);
-            self.ops.extend(match drawn {
-                Projection::Volume => self.volumes.place(id, pose),
-                Projection::Meshes => self.meshes.place(id, pose),
-            });
+            self.ops.extend(self.drawings.place(id, pose));
         }
     }
 
     fn destroy(&mut self, body: u32) {
-        if let Some((id, drawn)) = self.ids.remove(&body) {
+        if let Some(id) = self.ids.remove(&body) {
             self.bodies.remove(id);
-            self.ops.extend(match drawn {
-                Projection::Volume => self.volumes.release(id),
-                Projection::Meshes => self.meshes.release(id),
-            });
+            self.ops.extend(self.drawings.release(id));
         }
     }
 
+    fn watch(&mut self, camera: &Camera) {
+        let [x, y, z] = camera.eye;
+        self.eye = Some(VoxelBodyEye {
+            position: WorldPos::new(x, y, z),
+            half_height: (0.5 * camera.fov_y_degrees.to_radians()).tan(),
+        });
+    }
+
+    fn choice(&self) -> VoxelBodyChoiceReadout {
+        self.choice
+    }
+
     fn publish(&mut self) -> Vec<RenderDiff> {
-        let drawn = self
-            .meshes
-            .draw(&self.bodies, |id| self.materials.get(id))
+        let materials = &self.materials;
+        let material = |id: &str| materials.get(id);
+        let begun = Instant::now();
+        let conditions = VoxelBodyConditions {
+            scene: self.eye,
+            backdrop: None,
+            volumes: true,
+            // A body at rest has no more moves in a replay.
+            asleep: &|_| true,
+            more: &mut || begun.elapsed() < CHOICE_TIME,
+        };
+        let mut meshed = VoxelBodyMeshReadout::default();
+        self.choice = (self.drawings)
+            .choose(
+                &self.bodies,
+                material,
+                conditions,
+                &mut self.ops,
+                &mut meshed,
+            )
             .expect("a body's blocks mesh");
-        self.ops.extend(drawn.0);
+        let drawn = self.drawings.draw(&self.bodies, material);
+        self.ops.extend(drawn.expect("a body's blocks mesh").0);
         std::mem::take(&mut self.ops)
     }
 }

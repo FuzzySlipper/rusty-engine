@@ -1,0 +1,618 @@
+//! Voxel bodies whose drawing is left to the Engine: which way each is drawn,
+//! and that a body is on the screen once, as it is, through every change.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
+use core_voxel::VoxelValue;
+use engine_spatial::{
+    SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyId, VoxelBodyPlan, VoxelBodyPose,
+};
+use render_model::{
+    InPlaceOf, MaterialAlphaModeDescriptor, MeshPayloadDescriptor, RenderDiff, RenderHandle,
+    RenderMaterialDescriptor, Transform, VoxelVolume,
+};
+use render_projection::{
+    VoxelBodyConditions, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyEye, VoxelBodyLook,
+    VoxelBodyMeshReadout,
+};
+
+const STONE: u16 = 1;
+const GLASS: u16 = 2;
+const CELL: f64 = 0.1;
+const EDGE: u32 = 8;
+/// Calls enough for a body to be known at rest, or on the move.
+const LONG: u32 = 60;
+
+#[derive(Default)]
+struct Node {
+    transform: Transform,
+    visible: bool,
+    volume: Option<String>,
+    parent: Option<RenderHandle>,
+    mesh: Option<MeshPayloadDescriptor>,
+}
+
+/// What the renderer holds.
+#[derive(Default)]
+struct Retained {
+    nodes: BTreeMap<RenderHandle, Node>,
+    volumes: BTreeMap<String, VoxelVolume>,
+}
+
+impl Retained {
+    fn apply(&mut self, ops: &[RenderDiff]) {
+        for op in ops {
+            match op.clone() {
+                RenderDiff::Create {
+                    handle,
+                    parent,
+                    node,
+                } => {
+                    self.replaces(node.in_place_of);
+                    let node = Node {
+                        transform: node.transform,
+                        visible: node.visible,
+                        parent,
+                        ..Node::default()
+                    };
+                    assert!(self.nodes.insert(handle, node).is_none());
+                }
+                RenderDiff::CreateStaticMeshInstance {
+                    handle,
+                    parent,
+                    instance,
+                } => {
+                    let node = Node {
+                        visible: instance.visible,
+                        parent,
+                        ..Node::default()
+                    };
+                    assert!(self.nodes.insert(handle, node).is_none());
+                }
+                RenderDiff::CreateVoxelVolumeInstance {
+                    handle,
+                    parent,
+                    instance,
+                } => {
+                    self.replaces(instance.in_place_of);
+                    let node = Node {
+                        transform: instance.transform,
+                        visible: instance.visible,
+                        volume: Some(instance.volume),
+                        parent,
+                        ..Node::default()
+                    };
+                    assert!(self.nodes.insert(handle, node).is_none());
+                }
+                RenderDiff::Update {
+                    handle,
+                    transform,
+                    visible,
+                    ..
+                } => {
+                    let node = self.nodes.get_mut(&handle).unwrap();
+                    node.transform = transform.unwrap_or(node.transform);
+                    node.visible = visible.unwrap_or(node.visible);
+                }
+                RenderDiff::ReplaceMeshPayload { handle, payload } => {
+                    self.nodes.get_mut(&handle).unwrap().mesh = Some(payload);
+                }
+                RenderDiff::Destroy { handle } => {
+                    assert!(self.nodes.remove(&handle).is_some());
+                    self.nodes.retain(|_, node| node.parent != Some(handle));
+                }
+                RenderDiff::DefineVoxelVolume { volume } => {
+                    assert!(self.volumes.insert(volume.id.clone(), volume).is_none());
+                }
+                RenderDiff::UpdateVoxelVolume { volume, edit } => {
+                    self.volumes.get_mut(&volume).unwrap().apply(&edit);
+                }
+                RenderDiff::ReleaseVoxelVolume { volume } => {
+                    assert!(self.volumes.remove(&volume).is_some());
+                }
+                RenderDiff::DefineStaticMesh { .. } => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    /// What a node takes the place of is still there to be read.
+    fn replaces(&self, what: Option<InPlaceOf>) {
+        if let Some(InPlaceOf::Node { node, .. }) = what {
+            assert!(self.nodes.contains_key(&node));
+        }
+    }
+
+    /// What is on the screen: each volume's cells or a body's meshes, where it
+    /// stands.
+    fn picture(&self) -> Vec<String> {
+        let mut picture: Vec<_> = (self.nodes.iter())
+            .filter(|(_, node)| node.visible && node.parent.is_none())
+            .map(|(handle, node)| {
+                let at = node.transform;
+                if let Some(volume) = &node.volume {
+                    let volume = &self.volumes[volume];
+                    let solid = |cell| volume.cells.get(cell) != 0;
+                    let [x, y, z] = volume.cells.dims();
+                    let cells: Vec<_> = (0..z)
+                        .flat_map(|z| (0..y).flat_map(move |y| (0..x).map(move |x| [x, y, z])))
+                        .filter(|cell| solid(*cell))
+                        .collect();
+                    return format!("volume {at:?} {cells:?}");
+                }
+                let children = self.nodes.values();
+                let mut meshes: Vec<_> = children
+                    .filter(|child| child.parent == Some(*handle))
+                    .map(|child| format!("{:?}", child.mesh.as_ref().expect("a mesh").source))
+                    .collect();
+                meshes.sort();
+                format!("meshes {at:?} {meshes:?}")
+            })
+            .collect();
+        picture.sort();
+        picture
+    }
+}
+
+fn opaque(id: &str) -> RenderMaterialDescriptor {
+    RenderMaterialDescriptor::plain(id)
+}
+
+struct Scene {
+    bodies: VoxelBodies,
+    drawings: VoxelBodyDrawings,
+    retained: Retained,
+    choice: VoxelBodyDrawing,
+    materials: BTreeMap<String, RenderMaterialDescriptor>,
+    awake: BTreeSet<VoxelBodyId>,
+    volumes: bool,
+    eye: Option<VoxelBodyEye>,
+    /// Pieces of work a call has time for.
+    time: u32,
+    last: VoxelBodyMeshReadout,
+}
+
+impl Scene {
+    fn new() -> Self {
+        let materials = ["stone", "glass"].map(|id| (id.to_owned(), opaque(id)));
+        Self {
+            bodies: VoxelBodies::default(),
+            drawings: VoxelBodyDrawings::new("body", EDGE, SurfaceMeshOptions::default()),
+            retained: Retained::default(),
+            choice: VoxelBodyDrawing::Automatic,
+            materials: materials.into(),
+            awake: BTreeSet::new(),
+            volumes: true,
+            eye: Some(VoxelBodyEye {
+                position: WorldPos::ORIGIN,
+                half_height: 0.7,
+            }),
+            time: 100,
+            last: VoxelBodyMeshReadout::default(),
+        }
+    }
+
+    fn show(&mut self, body: VoxelBody) -> VoxelBodyId {
+        let look = VoxelBodyLook {
+            materials: [(STONE, "stone".into()), (GLASS, "glass".into())].into(),
+            ..VoxelBodyLook::default()
+        };
+        let id = self.bodies.insert(body);
+        let (body, choice) = (self.bodies.get(id).unwrap(), self.choice);
+        let materials = &self.materials;
+        let ops = (self.drawings).show(id, body, look, choice, None, |id| materials.get(id));
+        self.retained.apply(&ops);
+        id
+    }
+
+    fn commit(&mut self, id: VoxelBodyId, plan: VoxelBodyPlan) -> Vec<VoxelBodyId> {
+        let edit = self.bodies.commit(id, &plan).expect("an edit");
+        let ops = self.drawings.edit(&edit, &self.bodies);
+        self.retained.apply(&ops);
+        edit.children.iter().map(|child| child.id).collect()
+    }
+
+    fn place(&mut self, id: VoxelBodyId, pose: VoxelBodyPose) {
+        self.bodies.get_mut(id).unwrap().set_pose(pose);
+        let ops: Vec<_> = self.drawings.place(id, pose).collect();
+        self.retained.apply(&ops);
+    }
+
+    /// The end of a call: what it gives the renderer.
+    fn settle(&mut self) -> Vec<RenderDiff> {
+        let (awake, materials) = (&self.awake, &self.materials);
+        let mut left = self.time;
+        let conditions = VoxelBodyConditions {
+            scene: self.eye,
+            backdrop: None,
+            volumes: self.volumes,
+            asleep: &|id| !awake.contains(&id),
+            more: &mut || {
+                left = left.saturating_sub(1);
+                left > 0
+            },
+        };
+        let (mut ops, mut last) = (Vec::new(), VoxelBodyMeshReadout::default());
+        let material = |id: &str| materials.get(id);
+        (self.drawings)
+            .choose(&self.bodies, material, conditions, &mut ops, &mut last)
+            .unwrap();
+        let (drawn, meshed) = self.drawings.draw(&self.bodies, material).unwrap();
+        last.meshed_regions += meshed.meshed_regions;
+        ops.extend(drawn);
+        self.retained.apply(&ops);
+        self.last = last;
+        ops
+    }
+
+    fn settle_for(&mut self, calls: u32) {
+        for _ in 0..calls {
+            self.settle();
+        }
+    }
+
+    /// The scene's bodies drawn afresh, each the way it is now.
+    fn afresh(&self) -> Vec<String> {
+        let mut fresh = Scene::new();
+        for (id, body) in self.bodies.iter() {
+            fresh.choice = match self.drawings.is_meshed(id).expect("shown") {
+                true => VoxelBodyDrawing::Meshes,
+                false => VoxelBodyDrawing::Volume,
+            };
+            fresh.show(body.clone());
+        }
+        fresh.settle();
+        fresh.retained.picture()
+    }
+
+    fn meshed(&self, id: VoxelBodyId) -> bool {
+        self.drawings.is_meshed(id).expect("shown")
+    }
+}
+
+fn at(x: u32, y: u32, z: u32) -> LocalVoxelCoord {
+    LocalVoxelCoord::new(x, y, z)
+}
+
+/// A pillar of stone `distance` metres away; `standing` on its bottom cells.
+fn pillar([x, y, z]: [u32; 3], distance: f64, standing: bool) -> VoxelBody {
+    let dims = ChunkDims::new(x, y, z).unwrap();
+    let values = vec![VoxelValue::solid_raw(STONE); (x * y * z) as usize];
+    let body = VoxelBody::new(dims, CELL, &values).unwrap();
+    let foot = (0..x).flat_map(|x| (0..z).map(move |z| at(x, 0, z)));
+    let foot: Vec<_> = foot.filter(|_| standing).collect();
+    body.with_support(foot)
+        .with_pose(VoxelBodyPose::at(WorldPos::new(0.0, 0.0, -distance)))
+}
+
+/// The cells of `body` whose height is in `y`.
+fn rows(scene: &Scene, id: VoxelBodyId, y: std::ops::Range<u32>) -> Vec<LocalVoxelCoord> {
+    let solid = scene.bodies.get(id).unwrap().solid();
+    solid.iter().filter(|cell| y.contains(&cell.y)).collect()
+}
+
+#[test]
+fn a_piece_breaks_off_as_a_volume_and_what_stands_stays_meshes() {
+    let mut scene = Scene::new();
+    let id = scene.show(pillar([4, 24, 4], 5.0, true));
+    scene.settle();
+    assert!(scene.meshed(id));
+    // Cut through the middle: the top is loose, the foot stands.
+    let plan = VoxelBodyPlan {
+        destroyed: rows(&scene, id, 11..12),
+        children: vec![rows(&scene, id, 12..24)],
+        ..VoxelBodyPlan::default()
+    };
+    let top = scene.commit(id, plan)[0];
+    scene.awake.insert(top);
+    scene.settle();
+    assert!(scene.meshed(id));
+    assert!(!scene.meshed(top));
+    // Both of the pillar's blocks lost cells or a neighbour; none is the piece's.
+    assert!(scene.last.meshed_regions <= 3);
+    assert_eq!(scene.retained.picture(), scene.afresh());
+    // The foot loses its support, and is a volume in the same call.
+    let plan = VoxelBodyPlan {
+        destroyed: rows(&scene, id, 0..1),
+        ..VoxelBodyPlan::default()
+    };
+    scene.commit(id, plan);
+    scene.awake.insert(id);
+    scene.settle();
+    assert!(!scene.meshed(id));
+    assert_eq!(scene.last.meshed_regions, 0);
+    assert_eq!(scene.retained.picture(), scene.afresh());
+}
+
+#[test]
+fn a_body_that_rests_near_is_given_meshes_and_one_far_away_is_not() {
+    let mut scene = Scene::new();
+    let near = scene.show(pillar([8, 8, 8], 4.0, false));
+    let far = scene.show(pillar([8, 8, 8], 90.0, false));
+    scene.awake.extend([near, far]);
+    scene.settle_for(LONG);
+    assert!(!scene.meshed(near));
+    scene.awake.clear();
+    scene.settle();
+    assert!(!scene.meshed(near), "it has only just come to rest");
+    // The mesh comes and the volume goes in one frame.
+    let swap = (0..LONG)
+        .map(|_| scene.settle())
+        .find(|ops| !ops.is_empty());
+    let swap = swap.expect("meshes");
+    let gone = |op: &RenderDiff| matches!(op, RenderDiff::ReleaseVoxelVolume { .. });
+    assert_eq!(swap.iter().filter(|op| gone(op)).count(), 1);
+    assert!(scene.meshed(near) && !scene.meshed(far));
+    assert_eq!(scene.retained.picture(), scene.afresh());
+    // A nudge changes nothing; a body that goes on moving is a volume again,
+    // in place of its meshes.
+    scene.awake.insert(near);
+    scene.settle_for(3);
+    scene.awake.clear();
+    scene.settle_for(LONG);
+    assert!(scene.meshed(near));
+    let node = scene.drawings.handle(near).unwrap();
+    scene.awake.insert(near);
+    let swap = (0..LONG)
+        .map(|_| scene.settle())
+        .find(|ops| !ops.is_empty());
+    let replaced = swap.unwrap().into_iter().find_map(|op| match op {
+        RenderDiff::CreateVoxelVolumeInstance { instance, .. } => instance.in_place_of,
+        _ => None,
+    });
+    let offset = [0.0; 3];
+    assert_eq!(replaced, Some(InPlaceOf::Node { node, offset }));
+    assert!(!scene.meshed(near));
+    assert_eq!(scene.retained.picture(), scene.afresh());
+}
+
+#[test]
+fn a_room_that_comes_to_rest_is_meshed_over_many_calls_the_nearest_first() {
+    let mut scene = Scene::new();
+    let distances = [7.0, 3.0, 6.0, 4.0, 5.0];
+    let ids = distances.map(|away| scene.show(pillar([8, 8, 8], away, false)));
+    scene.time = 1;
+    let mut order = Vec::new();
+    for _ in 0..2 * LONG {
+        scene.settle();
+        assert!(scene.last.meshed_regions <= 1);
+        for (id, away) in ids.iter().zip(distances) {
+            if scene.meshed(*id) && !order.contains(&away) {
+                order.push(away);
+            }
+        }
+    }
+    assert_eq!(order, [3.0, 4.0, 5.0, 6.0, 7.0]);
+}
+
+#[test]
+fn a_large_body_is_a_volume_until_its_last_mesh_is_made() {
+    let mut scene = Scene::new();
+    let id = scene.show(pillar([24, 24, 24], 5.0, false));
+    scene.time = 2;
+    let begun = |scene: &Scene| scene.last.meshed_regions > 0;
+    while !begun(&scene) {
+        scene.settle();
+    }
+    let volume = scene.afresh();
+    let mut calls = 0;
+    while !scene.meshed(id) {
+        assert_eq!(scene.retained.picture(), volume);
+        assert!(scene.drawings.waits(id));
+        scene.settle();
+        calls += 1;
+    }
+    // 27 blocks, two a call.
+    assert_eq!(calls, 13);
+    assert!(!scene.drawings.waits(id));
+    assert_eq!(scene.retained.picture(), scene.afresh());
+
+    // Hit while its meshes are made, it stays the volume it was, less the cells.
+    let other = scene.show(pillar([24, 24, 24], 5.0, false));
+    while !begun(&scene) {
+        scene.settle();
+    }
+    let plan = VoxelBodyPlan {
+        destroyed: rows(&scene, other, 20..24),
+        ..VoxelBodyPlan::default()
+    };
+    scene.commit(other, plan);
+    scene.settle();
+    assert!(!scene.meshed(other) && !scene.drawings.waits(other));
+    assert_eq!(scene.retained.picture(), scene.afresh());
+    // So it does when something moves it.
+    while !begun(&scene) {
+        scene.settle();
+    }
+    scene.place(other, VoxelBodyPose::at(WorldPos::new(1.0, 0.0, -5.0)));
+    scene.settle();
+    assert!(!scene.meshed(other) && !scene.drawings.waits(other));
+    assert_eq!(scene.retained.picture(), scene.afresh());
+}
+
+#[test]
+fn what_a_volume_cannot_show_is_meshes_as_it_moves() {
+    let mut scene = Scene::new();
+    // A pane beside stone, in a loose body: glass that hides nothing.
+    let blend = RenderMaterialDescriptor {
+        alpha_mode: MaterialAlphaModeDescriptor::Blend,
+        ..opaque("glass")
+    };
+    scene.materials.insert("glass".to_owned(), blend.clone());
+    let mut wall = pillar([8, 8, 1], 5.0, false);
+    let values: Vec<_> = (wall.cells().iter())
+        .map(|(cell, value)| match cell.x < 4 {
+            true => VoxelValue::solid_raw(GLASS),
+            false => value,
+        })
+        .collect();
+    let dims = ChunkDims::new(8, 8, 1).unwrap();
+    wall = VoxelBody::new(dims, CELL, &values).unwrap();
+    let id = scene.show(wall);
+    scene.awake.insert(id);
+    scene.settle_for(LONG);
+    assert!(scene.meshed(id));
+    // Of its pieces the one of stone alone can be a volume.
+    let solid = scene.bodies.get(id).unwrap().solid();
+    let stone = solid.iter().filter(|cell| cell.x >= 4).collect();
+    let plan = VoxelBodyPlan {
+        children: vec![stone],
+        ..VoxelBodyPlan::default()
+    };
+    let piece = scene.commit(id, plan)[0];
+    scene.awake.insert(piece);
+    scene.settle();
+    assert!(scene.meshed(id) && !scene.meshed(piece));
+    // A material that turns to glass takes the body it is on with it.
+    let stone = RenderMaterialDescriptor {
+        id: "stone".to_owned(),
+        ..blend
+    };
+    scene.materials.insert("stone".to_owned(), stone);
+    scene.settle();
+    assert!(scene.meshed(piece));
+    assert_eq!(scene.retained.picture(), scene.afresh());
+}
+
+/// Its meshes take several calls, and it goes on moving in each.
+#[test]
+fn a_body_changes_to_meshes_where_it_has_moved_to() {
+    let mut scene = Scene::new();
+    let id = scene.show(pillar([24, 24, 24], 5.0, false));
+    scene.awake.insert(id);
+    scene.settle();
+    let blend = RenderMaterialDescriptor {
+        alpha_mode: MaterialAlphaModeDescriptor::Blend,
+        ..opaque("stone")
+    };
+    scene.materials.insert("stone".to_owned(), blend);
+    scene.time = 2;
+    let mut calls = 0;
+    while !scene.meshed(id) {
+        calls += 1;
+        let to = WorldPos::new(0.1 * f64::from(calls), 0.0, -5.0);
+        scene.place(id, VoxelBodyPose::at(to));
+        scene.settle();
+        assert_eq!(scene.retained.picture(), scene.afresh(), "call {calls}");
+    }
+    assert!(calls > 10);
+}
+
+#[test]
+fn an_adapter_that_does_not_draw_volumes_is_given_meshes() {
+    let mut scene = Scene::new();
+    let before = scene.show(pillar([8, 8, 8], 5.0, false));
+    scene.volumes = false;
+    scene.settle();
+    let after = scene.show(pillar([8, 8, 8], 90.0, false));
+    scene.awake.extend([before, after]);
+    scene.settle_for(LONG);
+    assert!(scene.meshed(before) && scene.meshed(after));
+}
+
+/// Whatever happens in whatever order, each visible body is on the screen
+/// once, as it is.
+#[test]
+fn every_body_is_on_the_screen_once_through_every_change() {
+    let mut random = 12240_u64;
+    let mut below = |count: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % count as u64) as usize
+    };
+    let mut scene = Scene::new();
+    let mut hidden = BTreeSet::new();
+    // To volumes, to meshes.
+    let (mut changes, mut hit_waiting) = ([0, 0], 0);
+    let ways = |scene: &Scene| -> BTreeMap<_, _> {
+        let all = scene.bodies.iter();
+        all.map(|(id, _)| (id, scene.meshed(id))).collect()
+    };
+    for step in 0..2700 {
+        // Few enough at a time that some work is always half done.
+        scene.time = 1 + below(3) as u32;
+        // For a while in each round nothing but meshes will do, moving or not.
+        scene.volumes = step % 270 < 180;
+        let ids: Vec<_> = scene.bodies.iter().map(|(id, _)| id).collect();
+        let before = ways(&scene);
+        if ids.len() < 6 {
+            let size = [8 + below(12) as u32, 8 + below(12) as u32, 8];
+            let id = scene.show(pillar(size, 2.0 + below(8) as f64, below(2) == 0));
+            scene.awake.insert(id);
+        }
+        // Long quiet between bursts, so bodies come to rest, and a little more
+        // as they are being given their meshes.
+        let busy = step % 90 < 20 || (55..61).contains(&(step % 90));
+        if let (true, Some(&id)) = (busy, ids.get(below(ids.len().max(1)))) {
+            match below(6) {
+                0 => {
+                    scene.awake.insert(id);
+                }
+                1 => {
+                    let to = WorldPos::new(below(5) as f64, 0.0, -2.0 - below(5) as f64);
+                    scene.place(id, VoxelBodyPose::at(to));
+                }
+                2 => {
+                    let show = hidden.remove(&id);
+                    if !show {
+                        hidden.insert(id);
+                    }
+                    let ops = scene.drawings.set_visible(id, show);
+                    scene.retained.apply(ops.as_slice());
+                }
+                3 if ids.len() > 4 => {
+                    scene.bodies.remove(id);
+                    hidden.remove(&id);
+                    let ops = scene.drawings.release(id);
+                    scene.retained.apply(&ops);
+                }
+                _ => {
+                    let height = scene.bodies.get(id).unwrap().dims().y();
+                    let at = below(height as usize) as u32;
+                    let above = rows(&scene, id, at + 1..height);
+                    let destroyed = rows(&scene, id, at..at + 1);
+                    if destroyed.is_empty() {
+                        continue;
+                    }
+                    let plan = VoxelBodyPlan {
+                        destroyed,
+                        children: [above].into_iter().filter(|cut| !cut.is_empty()).collect(),
+                        ..VoxelBodyPlan::default()
+                    };
+                    hit_waiting += u32::from(scene.drawings.waits(id));
+                    let pieces = scene.commit(id, plan);
+                    if hidden.contains(&id) {
+                        hidden.extend(pieces.iter().copied());
+                    }
+                    if scene.bodies.get(id).is_none() {
+                        hidden.remove(&id);
+                    }
+                    scene.awake.extend(pieces);
+                }
+            }
+        } else if step % 90 == 25 {
+            scene.awake.clear();
+        }
+        scene.settle();
+        for (id, meshed) in ways(&scene) {
+            if before.get(&id).is_some_and(|before| *before != meshed) {
+                changes[usize::from(meshed)] += 1;
+            }
+        }
+        let visible = scene.bodies.iter().filter(|(id, _)| !hidden.contains(id));
+        assert_eq!(
+            scene.retained.picture().len(),
+            visible.count(),
+            "step {step}"
+        );
+        if hidden.is_empty() {
+            assert!(scene.retained.picture() == scene.afresh(), "step {step}");
+        }
+        let volumes = scene.bodies.iter().filter(|(id, _)| !scene.meshed(*id));
+        assert_eq!(scene.retained.volumes.len(), volumes.count(), "step {step}");
+    }
+    let covered = changes.iter().all(|&changes| changes > 20) && hit_waiting > 0;
+    assert!(covered, "{changes:?}, {hit_waiting} hit as they waited");
+}

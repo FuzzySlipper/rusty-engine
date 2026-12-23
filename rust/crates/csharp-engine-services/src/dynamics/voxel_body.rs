@@ -64,6 +64,12 @@ impl RuntimeDynamicsBridge {
             .voxel_body_pose(DynamicsBodyId(handle))
     }
 
+    /// Whether the solver has a voxel body asleep, or no body at all.
+    pub(crate) fn voxel_body_rests(&self, handle: u64) -> bool {
+        let world = self.bodies.live.get(&handle);
+        world.is_none_or(|world| self.worlds.live[world].body_output(handle).sleeping)
+    }
+
     /// Where a voxel body stood when its Dynamics body went, told once.
     pub(crate) fn take_parted_voxel_body(&mut self, id: VoxelBodyId) -> Option<VoxelBodyPose> {
         self.parted_voxel_bodies.remove(&id)

@@ -207,13 +207,20 @@ impl Game {
     }
 
     fn shown(&self, presentation: NativeVoxelBodyPresentationHandle) -> u32 {
+        self.read(presentation).body_count
+    }
+
+    fn read(
+        &self,
+        presentation: NativeVoxelBodyPresentationHandle,
+    ) -> NativeVoxelBodyPresentationReadout {
         let mut readout = NativeVoxelBodyPresentationReadout::default();
         let bodies = self.bodies();
         let code = unsafe {
             (bodies.read_presentation)(bodies.context, presentation, &mut readout, null_mut())
         };
         assert_eq!(code, ABI_OK);
-        readout.body_count
+        readout
     }
 
     /// Cuts the beam's cells `x` out, wherever it now is; returns the pieces.
@@ -498,6 +505,49 @@ fn a_presentation_changes_how_it_draws_on_a_running_game() {
     assert_eq!((game.volumes().len(), game.meshes()), (4, 0));
     game.call(|game| game.update(presentation, material, NativeVoxelBodyDrawing::Meshes));
     assert_eq!((game.volumes().len(), game.meshes()), (0, 4));
+    game.call(|game| game.dispose_presentation(presentation));
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 0));
+}
+
+#[test]
+fn an_automatic_presentation_draws_each_body_as_what_it_does_makes_cheaper() {
+    let mut game = Game::new();
+    let ((body, presentation), _) = game.call(|game| {
+        let (body, material) = (game.beam(), game.material());
+        let presentation = game.presentation(material);
+        game.update(presentation, material, NativeVoxelBodyDrawing::Automatic);
+        game.show(presentation, body.value, true);
+        (body, presentation)
+    });
+    // Nothing holds it up, so it is about to move for all the Engine knows.
+    assert_eq!((game.volumes().len(), game.meshes()), (1, 0));
+
+    // It lies still, and a few calls later it is meshes.
+    let mut calls = 0;
+    while game.meshes() == 0 {
+        game.call(|_| ());
+        calls += 1;
+        assert!(calls < 100);
+    }
+    assert!(calls > 10, "{calls}");
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 1));
+
+    // Cut, both halves are loose, and volumes in that call.
+    let (piece, _) = game.call(|game| game.cut(body.value, 0.0, 4..5)[0]);
+    assert_eq!((game.volumes().len(), game.meshes()), (2, 0));
+    game.call(|game| {
+        let readout = game.read(presentation);
+        assert_eq!(readout.drawing, NativeVoxelBodyDrawing::Automatic);
+        assert_eq!((readout.body_count, readout.meshed_count), (2, 0));
+    });
+
+    // What moves on stays one, beside what comes to rest.
+    for step in 0..100 {
+        game.call(|game| game.place(piece, step as f32));
+    }
+    let (readout, _) = game.call(|game| game.read(presentation));
+    assert_eq!((readout.body_count, readout.meshed_count), (2, 1));
+    assert_eq!((game.volumes().len(), game.meshes()), (1, 1));
     game.call(|game| game.dispose_presentation(presentation));
     assert_eq!((game.volumes().len(), game.meshes()), (0, 0));
 }

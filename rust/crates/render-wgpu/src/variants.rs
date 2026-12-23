@@ -1350,19 +1350,18 @@ mod tests {
         use core_voxel::VoxelValue;
         use engine_spatial::{SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyId};
         use render_model::InPlaceOf;
-        use render_projection::{VoxelBodyLook, VoxelBodyMeshes, VoxelVolumeProjector};
+        use render_projection::{VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook};
 
         const SLOT: u16 = 1;
         struct Bodies {
             all: VoxelBodies,
-            volumes: VoxelVolumeProjector,
-            meshes: VoxelBodyMeshes,
+            drawn: VoxelBodyDrawings,
         }
         impl Bodies {
             /// A new body of 8 cells a side, drawn as a volume or as a mesh.
             fn show(
                 &mut self,
-                meshes: bool,
+                way: VoxelBodyDrawing,
                 in_place_of: Option<InPlaceOf>,
             ) -> (VoxelBodyId, Vec<RenderDiff>) {
                 let look = VoxelBodyLook {
@@ -1374,19 +1373,16 @@ mod tests {
                 let body = VoxelBody::new(dims, 0.1, &[VoxelValue::solid_raw(SLOT); 512]);
                 let id = self.all.insert(body.unwrap());
                 let body = self.all.get(id).unwrap();
-                if !meshes {
-                    let ops = self.volumes.show(id, body, look, None, in_place_of);
-                    return (id, ops);
-                }
-                let mut ops = self.meshes.show(id, body, look, None, in_place_of);
-                ops.extend(self.meshes.draw(&self.all, |_| None).unwrap().0);
+                let mut ops = (self.drawn).show(id, body, look, way, in_place_of, |_| None);
+                ops.extend(self.drawn.draw(&self.all, |_| None).unwrap().0);
                 (id, ops)
             }
         }
         let (_turn, gpu) = crate::gpu::test_device::shared();
-        for pieces_as_meshes in [true, false] {
+        let ways = [VoxelBodyDrawing::Volume, VoxelBodyDrawing::Meshes];
+        for (whole, pieces) in [(ways[0], ways[1]), (ways[1], ways[0])] {
             for from_a_scene in [true, false] {
-                let case = format!("meshes: {pieces_as_meshes}, from a scene: {from_a_scene}");
+                let case = format!("{pieces:?}, from a scene: {from_a_scene}");
                 let mut renderer = Renderer::new(&gpu, RendererOptions::default());
                 renderer.name_world_targets();
                 let apply = |renderer: &mut Renderer, ops| {
@@ -1395,14 +1391,13 @@ mod tests {
                 };
                 let mut bodies = Bodies {
                     all: VoxelBodies::default(),
-                    volumes: VoxelVolumeProjector::new("test"),
-                    meshes: VoxelBodyMeshes::new(16, SurfaceMeshOptions::default()),
+                    drawn: VoxelBodyDrawings::new("test", 16, SurfaceMeshOptions::default()),
                 };
                 let opaque = render_model::MaterialAlphaModeDescriptor::Opaque;
                 let mut ops = vec![RenderDiff::DefineMaterial {
                     material: material(opaque),
                 }];
-                let (parent, shown) = bodies.show(!pieces_as_meshes, None);
+                let (parent, shown) = bodies.show(whole, None);
                 ops.extend(shown);
                 apply(&mut renderer, ops);
                 assert!(renderer.settle_prepared().is_empty());
@@ -1410,22 +1405,21 @@ mod tests {
                 let one = renderer.render_offscreen(&camera(), &target).instances;
                 assert!(one > 0, "{case}");
 
-                let node = (bodies.volumes.handle(parent)).or(bodies.meshes.handle(parent));
                 let of = match from_a_scene {
                     true => InPlaceOf::Scene,
                     false => InPlaceOf::Node {
-                        node: node.unwrap(),
+                        node: bodies.drawn.handle(parent).unwrap(),
                         offset: [0.0; 3],
                     },
                 };
                 // Another new body has its variant made by the workers, and the
                 // piece does not wait for them.
-                let (_, other) = bodies.show(pieces_as_meshes, None);
+                let (_, other) = bodies.show(pieces, None);
                 apply(&mut renderer, other);
                 assert!(renderer.preparation_readout().pending > 0, "{case}");
                 let waiting = renderer.render_offscreen(&camera(), &target);
                 assert_eq!(waiting.instances, one, "{case}");
-                let (_, piece) = bodies.show(pieces_as_meshes, Some(of));
+                let (_, piece) = bodies.show(pieces, Some(of));
                 apply(&mut renderer, piece);
                 let broken = renderer.render_offscreen(&camera(), &target);
                 assert!(broken.instances >= 2 * one, "{case}");
@@ -1435,6 +1429,64 @@ mod tests {
                 assert_eq!(all.instances, 3 * one, "{case}");
             }
         }
+    }
+
+    /// The meshes made for a volume at rest come a block a frame, out of sight:
+    /// the volume draws until the last, and then they do, with no frame of
+    /// neither though no variant of theirs was made before.
+    #[test]
+    fn a_volume_draws_until_the_meshes_made_for_it_do() {
+        use core_space::ChunkDims;
+        use core_voxel::VoxelValue;
+        use engine_spatial::{SurfaceMeshOptions, VoxelBodies, VoxelBody};
+        use render_projection::{
+            VoxelBodyConditions, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook,
+            VoxelBodyMeshReadout,
+        };
+
+        const SIDE: u32 = 12;
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        renderer.name_world_targets();
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        let mut bodies = VoxelBodies::default();
+        let values = vec![VoxelValue::solid_raw(1); (SIDE * SIDE * SIDE) as usize];
+        let body = VoxelBody::new(ChunkDims::cubic(SIDE).unwrap(), 0.1, &values);
+        let id = bodies.insert(body.unwrap());
+        let look = VoxelBodyLook {
+            materials: [(1, "material".to_owned())].into(),
+            corner_occlusion: 1.0,
+            ..VoxelBodyLook::default()
+        };
+        let mut drawings = VoxelBodyDrawings::new("test", 4, SurfaceMeshOptions::default());
+        let (body, way) = (bodies.get(id).unwrap(), VoxelBodyDrawing::Automatic);
+        let mut ops = vec![RenderDiff::DefineMaterial {
+            material: material(render_model::MaterialAlphaModeDescriptor::Opaque),
+        }];
+        ops.extend(drawings.show(id, body, look, way, None, |_| None));
+        renderer.apply(&RenderFrameDiff { ops }, &NoResources);
+        assert!(renderer.settle_prepared().is_empty());
+        let mut built = 0;
+        while drawings.is_meshed(id) == Some(false) {
+            let conditions = VoxelBodyConditions {
+                scene: None,
+                backdrop: None,
+                volumes: true,
+                asleep: &|_| true,
+                more: &mut || false,
+            };
+            let (mut ops, mut readout) = (Vec::new(), VoxelBodyMeshReadout::default());
+            (drawings.choose(&bodies, |_| None, conditions, &mut ops, &mut readout)).unwrap();
+            built += readout.published_meshes;
+            assert!(renderer
+                .apply(&RenderFrameDiff { ops }, &NoResources)
+                .is_empty());
+            let drawn = renderer.render_offscreen(&camera(), &target);
+            assert!(drawn.instances > 0, "after {built} blocks");
+            assert_eq!(renderer.preparation_readout().pending, 0);
+        }
+        // All 27 blocks but the one in the middle.
+        assert_eq!(built, 26);
     }
 
     /// Only a part that may cast has a caster pipeline made for it: one in

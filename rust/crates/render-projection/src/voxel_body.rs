@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use core_space::{ChunkDims, Direction6};
 use core_voxel::{VoxelState, VoxelValue};
 use engine_spatial::VoxelBody;
-use render_model::{RenderLayer, RenderMetadata, ShadowCasting};
+use render_model::{RenderLayer, RenderMaterialDescriptor, RenderMetadata, ShadowCasting};
 
 /// What a body's cells are drawn with. The pieces that come off a body are
 /// shown the same way.
@@ -42,6 +42,23 @@ impl VoxelBodyLook {
             .or_else(|| of(0))
             .or_else(|| self.materials.get(&slot))
             .map(String::as_str)
+    }
+
+    /// The slots whose cells a volume does not show as meshes do: the
+    /// see-through ones, and those with a material of more than an opaque
+    /// surface. `material` gives a catalog material by its id.
+    pub(crate) fn beyond_volumes<'m>(
+        &self,
+        material: impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
+    ) -> BTreeSet<u16> {
+        let slots = self.materials.iter().map(|(&slot, id)| (slot, id));
+        let faces = (self.face_materials.iter()).map(|(&(slot, ..), id)| (slot, id));
+        slots
+            .chain(faces)
+            .filter(|(_, id)| material(id).is_some_and(|material| !material.volumes_show()))
+            .map(|(slot, _)| slot)
+            .chain(self.see_through.iter().copied())
+            .collect()
     }
 
     /// A body that shows every material of the look, each cell apart from the

@@ -482,6 +482,13 @@ pub enum NativeVoxelBodyDrawing {
     /// The cells' faces, merged into a static mesh for each block of the body.
     /// An edit meshes the blocks it reached.
     Meshes = 1,
+    /// Each body as what it is doing makes cheaper. What stands on its support
+    /// is meshes. A piece that breaks off, and a body that moves, is a volume.
+    /// One that has come to rest near the camera is given meshes again, a few a
+    /// frame, and stays the volume it was until they are made. A body that only
+    /// meshes show as it is, with see-through cells or a material that is more
+    /// than an opaque surface, is always meshes. Its physics are not touched.
+    Automatic = 2,
 }
 
 /// What the cells of a presentation's bodies are drawn with. The bindings are a
@@ -553,6 +560,10 @@ pub struct NativeVoxelBodyPresentationReadout {
     pub drawing: NativeVoxelBodyDrawing,
     /// How many living bodies it shows, hidden ones and pieces included.
     pub body_count: u32,
+    /// How many of them are drawn as meshes; the others are volumes.
+    pub meshed_count: u32,
+    /// How many of them, drawn `Automatic`, wait for their other drawing.
+    pub waiting_count: u32,
     /// What turning the last call's edits and moves into drawing work took, for
     /// every presentation together.
     pub projection_microseconds: f32,

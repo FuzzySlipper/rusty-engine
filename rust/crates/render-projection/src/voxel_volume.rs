@@ -1,20 +1,22 @@
-//! Voxel bodies drawn as volumes: a body's cells, edits and pose as retained
-//! render operations.
+//! Voxel bodies drawn as volumes: a body's cells and edits as retained render
+//! operations.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
-use core_space::{ChunkDims, Direction6, LocalVoxelCoord, LocalVoxelRegion, WorldPos};
+use core_space::{ChunkDims, Direction6, LocalVoxelCoord, LocalVoxelRegion};
 use core_voxel::VoxelValue;
-use engine_spatial::{
-    VoxelBodies, VoxelBody, VoxelBodyChild, VoxelBodyEdit, VoxelBodyId, VoxelBodyPose,
-};
+use engine_spatial::{VoxelBody, VoxelBodyEdit, VoxelBodyId};
 use render_model::{
-    InPlaceOf, RenderDiff, RenderHandle, Transform, VolumeBox, VolumeCells, VolumeEdit,
-    VolumePaletteEntry, VolumePatch, VoxelVolume, VoxelVolumeInstanceDescriptor, VOLUME_TILE_CELLS,
+    RenderDiff, RenderHandle, VolumeBox, VolumeCells, VolumeEdit, VolumePaletteEntry, VolumePatch,
+    VoxelVolume, VoxelVolumeInstanceDescriptor, VOLUME_TILE_CELLS,
 };
 use svc_mesh::state_direction;
 
-use crate::{voxel_material_id, RenderHandleNamespace, StableHandleRegistry, VoxelBodyLook};
+use crate::{
+    voxel_body_drawing::{transform, Place},
+    voxel_material_id, RenderHandleNamespace, StableHandleRegistry, VoxelBodyLook,
+};
 
 /// What a body's cells are called in the volume drawn from it.
 ///
@@ -83,43 +85,28 @@ impl Looks {
 #[derive(Debug, Clone)]
 struct Drawn {
     volume: String,
-    look: VoxelBodyLook,
+    look: Arc<VoxelBodyLook>,
     looks: Looks,
-    parent: Option<RenderHandle>,
-    visible: bool,
 }
 
 /// Retained voxel bodies drawn as volumes.
-///
-/// A body is shown once ([`Self::show`]), then follows its edits
-/// ([`Self::edit`]) and its pose ([`Self::place`]); its pieces show themselves
-/// from the edit that made them.
 #[derive(Debug, Clone)]
-pub struct VoxelVolumeProjector {
+pub(crate) struct Volumes {
     registry: StableHandleRegistry<VoxelBodyId>,
     drawn: BTreeMap<VoxelBodyId, Drawn>,
-    /// The world place the render scene's origin stands at.
-    origin: WorldPos,
     /// Keeps two projectors' volumes apart.
     name: String,
 }
 
-impl VoxelVolumeProjector {
+impl Volumes {
     /// `name` heads every volume's id, and differs from any other projector's
     /// in the scene.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             registry: StableHandleRegistry::new(RenderHandleNamespace::VOXEL_BODY),
             drawn: BTreeMap::new(),
-            origin: WorldPos::ORIGIN,
             name: name.into(),
         }
-    }
-
-    /// The world place the scene is drawn around from now on. Every body needs
-    /// placing again after it moves.
-    pub fn set_origin(&mut self, origin: WorldPos) {
-        self.origin = origin;
     }
 
     /// The node a shown body draws at.
@@ -127,28 +114,13 @@ impl VoxelVolumeProjector {
         self.registry.handle_of(&id)
     }
 
-    /// Show `body` under `parent`, as it now is; `in_place_of` what the last
-    /// frame drew of it, if it drew it otherwise.
+    /// Show `body` as it now is.
     pub fn show(
         &mut self,
         id: VoxelBodyId,
         body: &VoxelBody,
-        look: VoxelBodyLook,
-        parent: Option<RenderHandle>,
-        in_place_of: Option<InPlaceOf>,
-    ) -> Vec<RenderDiff> {
-        let mut ops = self.release(id);
-        self.create(id, body, look, parent, in_place_of, &mut ops);
-        ops
-    }
-
-    fn create(
-        &mut self,
-        id: VoxelBodyId,
-        body: &VoxelBody,
-        look: VoxelBodyLook,
-        parent: Option<RenderHandle>,
-        in_place_of: Option<InPlaceOf>,
+        look: Arc<VoxelBodyLook>,
+        place: Place,
         ops: &mut Vec<RenderDiff>,
     ) {
         let mut looks = Looks::default();
@@ -168,15 +140,15 @@ impl VoxelVolumeProjector {
         });
         ops.push(RenderDiff::CreateVoxelVolumeInstance {
             handle: self.registry.allocate(id),
-            parent,
+            parent: None,
             instance: VoxelVolumeInstanceDescriptor {
                 volume: volume.clone(),
-                transform: transform(body.pose(), self.origin),
-                visible: true,
+                transform: transform(body.pose()),
+                visible: place.visible,
                 layer: look.layer,
                 shadow_casting: look.shadow_casting,
                 metadata: look.metadata.clone(),
-                in_place_of,
+                in_place_of: place.in_place_of,
             },
         });
         self.drawn.insert(
@@ -185,77 +157,29 @@ impl VoxelVolumeProjector {
                 volume,
                 look,
                 looks,
-                parent,
-                visible: true,
             },
         );
     }
 
-    /// Bring a shown body to where `edit` left it, and show the pieces that
-    /// came off it. `bodies` is as committed, or later: what is read is each
-    /// body as it now is.
-    pub fn edit(&mut self, edit: &VoxelBodyEdit, bodies: &VoxelBodies) -> Vec<RenderDiff> {
-        let mut ops = Vec::new();
-        let Some(drawn) = self.drawn.get_mut(&edit.body) else {
-            return ops;
-        };
-        let (look, parent, visible) = (drawn.look.clone(), drawn.parent, drawn.visible);
-        let node = self.registry.handle_of(&edit.body);
-        if let Some(body) = bodies.get(edit.body) {
-            let (entries, materials) = (drawn.looks.entries.len(), drawn.looks.materials.len());
-            drawn.looks.follow(body, &drawn.look);
-            let looks = &drawn.looks;
-            let patches = edit
-                .changed_regions(VOLUME_TILE_CELLS)
-                .into_iter()
-                .map(|region| patch(volume_box(region), body, looks))
-                .collect();
-            ops.push(RenderDiff::UpdateVoxelVolume {
-                volume: drawn.volume.clone(),
-                edit: VolumeEdit {
-                    occupied: body.occupied().map(volume_box),
-                    patches,
-                    palette: looks.entries[entries..].to_vec(),
-                    materials: looks.materials[materials..].to_vec(),
-                },
-            });
-        }
-        for child in &edit.children {
-            let (Some(body), Some(node)) = (bodies.get(child.id), node) else {
-                continue;
-            };
-            let of = Some(broke_off(node, child, body));
-            self.create(child.id, body, look.clone(), parent, of, &mut ops);
-            if !visible {
-                ops.extend(self.set_visible(child.id, false));
-            }
-        }
-        // After its pieces, which are placed by where it was.
-        if bodies.get(edit.body).is_none() {
-            ops.extend(self.release(edit.body));
-        }
-        ops
-    }
-
-    /// Move a shown body to its pose.
-    pub fn place(&self, id: VoxelBodyId, pose: VoxelBodyPose) -> Option<RenderDiff> {
-        Some(RenderDiff::Update {
-            handle: self.handle(id)?,
-            transform: Some(transform(pose, self.origin)),
-            material: None,
-            visible: None,
-            metadata: None,
-        })
-    }
-
-    pub fn set_visible(&mut self, id: VoxelBodyId, visible: bool) -> Option<RenderDiff> {
-        self.drawn.get_mut(&id)?.visible = visible;
-        Some(RenderDiff::Update {
-            handle: self.handle(id)?,
-            transform: None,
-            material: None,
-            visible: Some(visible),
-            metadata: None,
+    /// Bring a shown body to `body`, where `edit` left it, or later.
+    pub fn edit(&mut self, edit: &VoxelBodyEdit, body: &VoxelBody) -> Option<RenderDiff> {
+        let drawn = self.drawn.get_mut(&edit.body)?;
+        let (entries, materials) = (drawn.looks.entries.len(), drawn.looks.materials.len());
+        drawn.looks.follow(body, &drawn.look);
+        let looks = &drawn.looks;
+        let patches = edit
+            .changed_regions(VOLUME_TILE_CELLS)
+            .into_iter()
+            .map(|region| patch(volume_box(region), body, looks))
+            .collect();
+        Some(RenderDiff::UpdateVoxelVolume {
+            volume: drawn.volume.clone(),
+            edit: VolumeEdit {
+                occupied: body.occupied().map(volume_box),
+                patches,
+                palette: looks.entries[entries..].to_vec(),
+                materials: looks.materials[materials..].to_vec(),
+            },
         })
     }
 
@@ -295,34 +219,16 @@ fn volume_box(region: LocalVoxelRegion) -> VolumeBox {
     }
 }
 
-/// Where a piece was in the body it broke off, which draws at `node`.
-pub(crate) fn broke_off(
-    node: RenderHandle,
-    child: &VoxelBodyChild,
-    piece: &VoxelBody,
-) -> InPlaceOf {
-    let metres = |cells| (f64::from(cells) * piece.cell_size()) as f32;
-    InPlaceOf::Node {
-        node,
-        offset: child.offset.to_array().map(metres),
-    }
-}
-
-pub(crate) fn transform(pose: VoxelBodyPose, origin: WorldPos) -> Transform {
-    let from = pose.translation - origin;
-    Transform {
-        translation: [from.x as f32, from.y as f32, from.z as f32],
-        rotation: pose.rotation.map(|part| part as f32),
-        ..Transform::IDENTITY
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_space::VoxelCoord;
+    use core_space::{VoxelCoord, WorldPos};
     use core_voxel::VoxelState;
-    use engine_spatial::VoxelBodyPlan;
+    use engine_spatial::{VoxelBodies, VoxelBodyPlan, VoxelBodyPose};
+    use render_model::InPlaceOf;
+    use svc_mesh::SurfaceMeshOptions;
+
+    use crate::{VoxelBodyDrawing, VoxelBodyDrawings};
 
     const BRICK: u16 = 1;
     const TRIM: u16 = 2;
@@ -357,16 +263,22 @@ mod tests {
 
     #[test]
     fn a_turned_cell_draws_the_face_its_mesh_would() {
-        let mut projector = VoxelVolumeProjector::new("body");
-        projector.set_origin(WorldPos::new(1000.0, 0.0, 0.0));
-        let ops = projector.show(VoxelBodyId(1), &beam(), look(), None, None);
+        let mut projector = VoxelBodyDrawings::new("body", 16, SurfaceMeshOptions::default());
+        let ops = projector.show(
+            VoxelBodyId(1),
+            &beam(),
+            look(),
+            VoxelBodyDrawing::Volume,
+            None,
+            |_| None,
+        );
         let [RenderDiff::DefineVoxelVolume { volume }, RenderDiff::CreateVoxelVolumeInstance { instance, .. }] =
             &ops[..]
         else {
             panic!("{ops:?}")
         };
         assert_eq!(volume.id, "body/1");
-        assert_eq!(instance.transform.translation, [0.0, 2.0, 0.0]);
+        assert_eq!(instance.transform.translation, [1000.0, 2.0, 0.0]);
         assert_eq!(volume.texture_origin, [100, 0, -7]);
         let material = |cell, face: usize| {
             let entry = volume.palette[usize::from(volume.cells.get(cell))];
@@ -385,8 +297,15 @@ mod tests {
     fn an_edit_patches_its_bricks_and_shows_its_pieces() {
         let mut bodies = VoxelBodies::default();
         let id = bodies.insert(beam());
-        let mut projector = VoxelVolumeProjector::new("body");
-        let mut ops = projector.show(id, bodies.get(id).unwrap(), look(), None, None);
+        let mut projector = VoxelBodyDrawings::new("body", 16, SurfaceMeshOptions::default());
+        let mut ops = projector.show(
+            id,
+            bodies.get(id).unwrap(),
+            look(),
+            VoxelBodyDrawing::Volume,
+            None,
+            |_| None,
+        );
         let node = projector.handle(id).unwrap();
         let mut volumes = BTreeMap::new();
         let mut follow = |ops: &[RenderDiff]| {

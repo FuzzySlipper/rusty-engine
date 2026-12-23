@@ -21,7 +21,7 @@ RustyEngineFixtureSdkVersion=<version> RestoreAdditionalProjectSources=<feed> \
 | right button | nine pellets, which reinforcing bar stops |
 | E | a blast: everything but hull and floor within 0.8 m |
 | F | send the drone, an ordinary mesh, through the doorway, or back |
-| V | the next way of drawing, then each mix of two: one for what stands, one for debris |
+| V | the next way of drawing: volumes, meshes, automatic, then each mix of the first two, one for what stands and one for debris |
 | 1 to 4, 5, Q | fixed views, the walk through the hall, back to the walker's eyes |
 | H | the hero sequence: the same shots and charges at the same steps every time |
 | R | put the hall back |
@@ -34,8 +34,8 @@ Live debug commands:
   somewhere, looking at a point.
 - `bodies.fire <round|spread|blast>`: fire from the walker's eyes.
 - `bodies.drawing <name|next>`: another way of drawing.
-- `bodies.inspect`: every body with its cells, place and motion, and the ways of
-  drawing.
+- `bodies.inspect`: every body with its cells, place and motion, the ways of
+  drawing, and how many bodies are drawn each way just now.
 - `bodies.report`: median, 95th percentile and worst milliseconds since the last
   reset of the hits (with their calls), the Engine's edits, the solver's step and
   the drawing work.

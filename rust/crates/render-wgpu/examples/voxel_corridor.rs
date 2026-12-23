@@ -6,7 +6,7 @@
 //!     [--size 1920x1080] [--ticks 0,600] [--cameras wide,crater,...]
 //!     [--frames FROM..TO [--every N] [--camera NAME|walk]]
 //!     [--crowd 4,32,128,384,768] [--stress 0,500] [--replay FILE]
-//!     [--draw chunks|volumes|meshes|volumes+meshes|meshes+volumes]
+//!     [--draw chunks|volumes|meshes|automatic|volumes+meshes|meshes+volumes]
 //!     [--time STILL] [--wait yes] [--region CELLS] [--shadows raster|traced]
 //!     [--shadowed N] [--antialiasing off|temporal|dlss] [--render-scale S]
 //! ```
@@ -20,8 +20,9 @@
 //! - `--stress`: draws the room under sustained fire and the perforated block
 //!   after each of those many batches instead, as `<sustained|perforation>-<n>.png`.
 //! - `--draw`: how the bodies are drawn: as scenes of chunks (the default), as
-//!   volumes walked cell by cell, or as meshes of their blocks of cells. Of
-//!   two joined by a `+`, the second draws the pieces that break off.
+//!   volumes walked cell by cell, as meshes of their blocks of cells, or as
+//!   each one's doings choose. Of two joined by a `+`, the second draws the
+//!   pieces that break off.
 //! - `--region`: the edge of those blocks.
 //! - `--shadows`: the sun's shadows from its cascades or traced as rays.
 //! - `--shadowed`: how many of the scene's lights that cast shadows do, the
@@ -30,7 +31,8 @@
 //!   named camera (`--camera`) on STILL frames of the undamaged corridor, then
 //!   every tick of the run as one frame, then STILL frames of the wreckage,
 //!   then sustained fire on a room and the perforated block, a batch a frame; or,
-//!   with `--crowd`, each count still and then moving for STILL frames.
+//!   with `--crowd`, each count for STILL frames as it comes to rest, still, as
+//!   it starts to move, moving, and as it comes to rest again.
 //! - `--wait yes`: with `--time`, waits for the GPU after every frame, so
 //!   `frame` is what each one took from its events to its last pixel.
 //! - `--replay`: plays a run recorded as JSON instead of the fixture's own.
@@ -48,12 +50,10 @@ use render_model::{
     Antialiasing, EnvironmentOp, IndirectAmbient, IndirectLightDescriptor, RenderDiff,
     RendererSettingsDescriptor,
 };
-use render_projection::VOXEL_BODY_REGION_EDGE;
+use render_projection::{VoxelBodyDrawing, VOXEL_BODY_REGION_EDGE};
 use render_wgpu::{encode_png, Gpu, OffscreenTarget, RendererOptions};
 use support::Harness;
-use voxel_bodies::{
-    camera_of, dress, play, settings, BodyDrawing, ChunkMeshes, Projected, Projection,
-};
+use voxel_bodies::{camera_of, dress, play, settings, BodyDrawing, ChunkMeshes, Projected};
 use voxel_bodies_fixture::{
     replay::{hero_replay, Event, Stage},
     staging::{walk, Camera, Light, CAMERAS, LIGHTS},
@@ -197,8 +197,9 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
         "chunks" => Box::new(ChunkMeshes::default()),
         names => {
             let named = |name| match name {
-                "volumes" => Projection::Volume,
-                "meshes" => Projection::Meshes,
+                "volumes" => VoxelBodyDrawing::Volume,
+                "meshes" => VoxelBodyDrawing::Meshes,
+                "automatic" => VoxelBodyDrawing::Automatic,
                 other => panic!("no way to draw {other}"),
             };
             let (whole, pieces) = names.split_once('+').unwrap_or((names, names));
@@ -255,7 +256,8 @@ const WARM_SECONDS: f64 = 2.0;
 /// Draws `frames`, each after the events `change` gives it, and prints what
 /// they cost. `frame_ms` is the loop's time a frame with the GPU kept busy,
 /// or, waiting for it, `frame` each one's; `apply` and `draw` are the CPU's
-/// share, and `changed` theirs in the frames that cut or made a body. `sent`
+/// share, `changed` theirs in the frames that cut or made a body, and
+/// `switched` in those that changed how one is drawn. `sent`
 /// is what the bodies' cells and meshes sent the GPU, `gpu_bytes` all it holds
 /// at the end, and the passes are the medians of the last 120 frames each ran
 /// in.
@@ -271,6 +273,7 @@ fn time(
     change: impl Fn(u32) -> Vec<Event>,
 ) {
     let view = camera_of(camera);
+    drawing.watch(camera);
     let warm = Instant::now();
     while warm.elapsed().as_secs_f64() < WARM_SECONDS {
         for _ in 0..30 {
@@ -283,9 +286,11 @@ fn time(
     let built_before = ray_scene(harness).map_or(0, |rays| rays.blas_builds);
     let volumes_before = harness.renderer.gpu_readout().volumes;
     let (mut frame_times, mut apply, mut draw) = (Vec::new(), Vec::new(), Vec::new());
-    let mut changed = Vec::new();
+    let (mut changed, mut switched) = (Vec::new(), Vec::new());
     let mut draws = 0;
     let mut mesh_bytes = 0;
+    let (mut to_meshes, mut to_volumes) = (Vec::new(), Vec::new());
+    let mut most_waiting = 0;
     let started = Instant::now();
     for frame in 0..frames {
         let events = change(frame);
@@ -293,6 +298,11 @@ fn time(
         changed.push(events.iter().any(cuts));
         let begun = Instant::now();
         mesh_bytes += play(harness, drawing, stage, &events);
+        let choice = drawing.choice();
+        to_meshes.extend((choice.to_meshes > 0).then_some((frame, choice.to_meshes)));
+        to_volumes.extend((choice.to_volumes > 0).then_some((frame, choice.to_volumes)));
+        most_waiting = most_waiting.max(choice.waiting);
+        switched.push(choice.to_meshes + choice.to_volumes > 0);
         apply.push(begun.elapsed().as_secs_f64() * 1e3);
         let drawn = Instant::now();
         draws = harness
@@ -338,9 +348,24 @@ fn time(
             "built": rays.blas_builds - built_before, "waiting": rays.waiting,
         })
     });
-    let of_changed = |values: &[f64]| {
-        let kept = values.iter().zip(&changed).filter(|(_, &changed)| changed);
+    let of = |frames: &[bool], values: &[f64]| {
+        let kept = values.iter().zip(frames).filter(|(_, &kept)| kept);
         spread(&kept.map(|(&value, _)| value).collect::<Vec<_>>())
+    };
+    let part = |frames: &[bool]| {
+        serde_json::json!({
+            "frames": frames.iter().filter(|&&kept| kept).count(),
+            "frame": of(frames, &frame_times), "apply": of(frames, &apply),
+            "draw": of(frames, &draw),
+        })
+    };
+    // Bodies whose drawing changed, and from which frame to which.
+    let switches = |frames: &[(u32, u32)]| {
+        serde_json::json!({
+            "bodies": frames.iter().map(|(_, bodies)| bodies).sum::<u32>(),
+            "from": frames.first().map(|(frame, _)| frame),
+            "to": frames.last().map(|(frame, _)| frame),
+        })
     };
     let (before, volumes) = (volumes_before, readout.volumes);
     let defined_bytes = volumes.defined_bytes - before.defined_bytes;
@@ -356,11 +381,9 @@ fn time(
     let line = serde_json::json!({
         "phase": phase, "frames": frames, "frame_ms": frame_ms, "draws": draws,
         "frame": spread(&frame_times), "apply": spread(&apply), "draw": spread(&draw),
-        "changed": {
-            "frames": changed.iter().filter(|&&changed| changed).count(),
-            "frame": of_changed(&frame_times), "apply": of_changed(&apply),
-            "draw": of_changed(&draw),
-        },
+        "changed": part(&changed), "switched": part(&switched),
+        "to_meshes": switches(&to_meshes), "to_volumes": switches(&to_volumes),
+        "most_waiting": most_waiting,
         "sent": mesh_bytes + defined_bytes + edited_bytes,
         "gpu_bytes": harness.gpu.allocated_bytes(),
         "slowest_frames": slowest, "passes": passes, "rays": rays, "volumes": volumes,
@@ -422,6 +445,7 @@ fn main() {
             time("firefight", replay.ticks.len() as u32 - 1, &|frame| {
                 replay.ticks[frame as usize + 1].clone()
             });
+            time("settling", still, &|_| Vec::new());
             time("wreckage", still, &|_| Vec::new());
             for (phase, ticks, camera) in stresses() {
                 let (mut harness, mut drawing) = self::harness(&a, &CROWD_LIGHTS, false);
@@ -451,11 +475,19 @@ fn main() {
                     &mut stage,
                     &crowd(count, coverage),
                 );
-                for (phase, moving) in [("still", false), ("moving", true)] {
+                let phases = [
+                    ("arriving", None),
+                    ("still", None),
+                    ("waking", Some(0)),
+                    ("moving", Some(still)),
+                    ("settling", None),
+                    ("settled", None),
+                ];
+                for (phase, moved) in phases {
                     let name = format!("{count} {} {phase}", coverage.name);
-                    let change = |tick: u32| match moving {
-                        true => crowd_moves(count, tick + 1, coverage),
-                        false => Vec::new(),
+                    let change = |tick: u32| match moved {
+                        Some(moved) => crowd_moves(count, moved + tick + 1, coverage),
+                        None => Vec::new(),
                     };
                     let drawing = drawing.as_mut();
                     time(
@@ -509,7 +541,8 @@ fn main() {
     });
     let mut stage = Stage::default();
     let mut done = 0;
-    let mut advance = |harness: &mut Harness, to: u32| {
+    let mut advance = |harness: &mut Harness, camera: &Camera, to: u32| {
+        drawing.watch(camera);
         while done < to && (done as usize) < replay.ticks.len() {
             let events = &replay.ticks[done as usize];
             play(harness, drawing.as_mut(), &mut stage, events);
@@ -524,12 +557,12 @@ fn main() {
             if !saved && skips {
                 continue;
             }
-            advance(&mut harness, tick + 1);
             let camera = if a.camera == "walk" {
                 walk(f64::from(tick - from) / f64::from(STEPS_PER_SECOND))
             } else {
                 named(&a.camera)
             };
+            advance(&mut harness, &camera, tick + 1);
             if saved {
                 let index = (tick - from) / a.every;
                 save(&a, &mut harness, &camera, format!("frame-{index:04}.png"));
@@ -541,7 +574,8 @@ fn main() {
     }
     for &tick in &a.ticks {
         // Tick 0's events create the scene; each later tick changes it.
-        advance(&mut harness, tick + 1);
+        let first = a.cameras.first().map_or("wide", |name| name);
+        advance(&mut harness, &named(first), tick + 1);
         for name in &a.cameras {
             save(&a, &mut harness, &named(name), format!("{name}-{tick}.png"));
         }

@@ -23,7 +23,7 @@ use render_model::{
     Transform,
 };
 use render_projection::{
-    voxel_material_id, VoxelBodyLook, VoxelBodyMeshes, VoxelProjectionInstance,
+    voxel_material_id, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook, VoxelProjectionInstance,
     VoxelRenderProjector,
 };
 use voxel_bodies_fixture::{
@@ -185,7 +185,7 @@ fn options() -> SurfaceMeshOptions {
 struct Blocks {
     bodies: VoxelBodies,
     ids: BTreeMap<u32, VoxelBodyId>,
-    meshes: VoxelBodyMeshes,
+    meshes: VoxelBodyDrawings,
     look: VoxelBodyLook,
     materials: BTreeMap<String, RenderMaterialDescriptor>,
 }
@@ -196,7 +196,7 @@ impl Blocks {
         Self {
             bodies: VoxelBodies::default(),
             ids: BTreeMap::new(),
-            meshes: VoxelBodyMeshes::new(edge, SurfaceMeshOptions::default()),
+            meshes: VoxelBodyDrawings::new("body", edge, SurfaceMeshOptions::default()),
             look: VoxelBodyLook {
                 corner_occlusion: SHADE,
                 materials: ids().collect(),
@@ -237,7 +237,10 @@ impl Drawing for Blocks {
                     let id = self.bodies.insert(made.with_pose(body_pose(pose)));
                     self.ids.insert(*body, id);
                     let made = self.bodies.get(id).unwrap();
-                    timed(&mut || self.meshes.show(id, made, self.look.clone(), None, None));
+                    timed(&mut || {
+                        let (look, way) = (self.look.clone(), VoxelBodyDrawing::Meshes);
+                        self.meshes.show(id, made, look, way, None, |_| None)
+                    });
                 }
                 Event::Edit { body, edit, .. } => {
                     let id = self.ids[body];
@@ -255,7 +258,7 @@ impl Drawing for Blocks {
                     let (id, pose) = (self.ids[body], body_pose(pose));
                     if let Some(body) = self.bodies.get_mut(id) {
                         body.set_pose(pose);
-                        timed(&mut || self.meshes.place(id, pose).into_iter().collect());
+                        timed(&mut || self.meshes.place(id, pose).collect());
                     }
                 }
                 Event::Destroy { body } => {

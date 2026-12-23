@@ -1,4 +1,4 @@
-//! Voxel bodies drawn as cube mesh blocks (`render_projection::VoxelBodyMeshes`):
+//! Voxel bodies drawn as cube mesh blocks (`render_projection::VoxelBodyDrawing::Meshes`):
 //! what a cut or a move shows in the next frame, with the sun's shadows traced
 //! as rays, and that a cut is not taken for motion.
 
@@ -7,7 +7,7 @@ mod support;
 use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
 use core_voxel::VoxelValue;
 use render_model::*;
-use render_projection::{VoxelBodyLook, VoxelBodyMeshes};
+use render_projection::{VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook};
 use render_wgpu::{OverlayShown, RendererOptions};
 use support::*;
 use svc_mesh::SurfaceMeshOptions;
@@ -20,7 +20,7 @@ const CELL: f64 = 0.125;
 struct Slab {
     bodies: VoxelBodies,
     id: VoxelBodyId,
-    meshes: VoxelBodyMeshes,
+    meshes: VoxelBodyDrawings,
     ops: Vec<RenderDiff>,
 }
 
@@ -38,9 +38,16 @@ impl Slab {
             materials: [(1, "material/slab".to_owned())].into(),
             ..VoxelBodyLook::default()
         };
-        let mut meshes = VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default());
+        let mut meshes = VoxelBodyDrawings::new("slab", EDGE, SurfaceMeshOptions::default());
         Self {
-            ops: meshes.show(id, bodies.get(id).unwrap(), look, None, None),
+            ops: meshes.show(
+                id,
+                bodies.get(id).unwrap(),
+                look,
+                VoxelBodyDrawing::Meshes,
+                None,
+                |_| None,
+            ),
             bodies,
             id,
             meshes,
