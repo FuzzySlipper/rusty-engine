@@ -12,6 +12,7 @@ use engine_spatial::{
     MaterialVoxel, SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyId, VoxelBodyPlan,
     VoxelBodyPose, VoxelCollisionScene,
 };
+use glam::{Quat, Vec3};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
 use render_projection::{
@@ -94,7 +95,7 @@ fn marked_tile() -> Vec<u8> {
         .collect()
 }
 
-/// The materials, a floor to be shadowed, a tilted sun and a lamp.
+/// The materials, a floor to be shadowed and a tilted sun.
 fn stage(harness: &mut Harness) {
     let texture = harness.resources.filtered_texture(
         "texture/marked",
@@ -122,8 +123,8 @@ fn stage(harness: &mut Harness) {
     let mut glowing = material("voxel-material/3", [0.1, 0.1, 0.1, 1.0], None);
     glowing.emission_color = [0.2, 0.8, 1.0];
     glowing.emission_intensity = 0.8;
-    let mut lamp = directional([-0.4, -1.0, -0.3], true);
-    if let RenderDiff::CreateLight { handle, .. } = &mut lamp {
+    let mut sun = directional(SUN, true);
+    if let RenderDiff::CreateLight { handle, .. } = &mut sun {
         *handle = RenderHandle::new(1);
     }
     harness.apply(vec![
@@ -136,7 +137,7 @@ fn stage(harness: &mut Harness) {
         },
         static_mesh(
             "static-mesh/floor",
-            box_mesh([-8.0, -1.2, -8.0], [8.0, -1.0, 8.0], |_| 0),
+            box_mesh([-8.0, -1.2, -8.0], [8.0, FLOOR, 8.0], |_| 0),
             "material/floor",
         ),
         instance(
@@ -145,22 +146,52 @@ fn stage(harness: &mut Harness) {
             "static-mesh/floor",
             transform([0.0; 3], 0.0, [1.0; 3]),
         ),
-        lamp,
+        sun,
         RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.1, 0.2, 0.5, 1.0],
         }),
     ]);
 }
 
+const SUN: [f32; 3] = [-0.4, -1.0, -0.3];
+const LAMP: [f32; 3] = [0.4, 0.5, 0.4];
+/// The top of the floor.
+const FLOOR: f32 = -1.0;
+
 /// A stage without multisampling: a volume's edges are smoothed only where
 /// its box's are.
-fn staged() -> Harness {
+fn staged(shadows: bool) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
+        settings: RendererSettingsDescriptor {
+            shadows,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 1);
     stage(&mut harness);
+    harness
+}
+
+/// The stage with shadows, and a lamp inside the corridor of [`corridor`]
+/// before its door.
+fn shadowed() -> Harness {
+    let mut harness = staged(true);
+    harness.apply(vec![RenderDiff::CreateLight {
+        handle: RenderHandle::new(3),
+        parent: None,
+        light: LightDescriptor::Point {
+            color: [1.0, 0.8, 0.5],
+            intensity: 6.0,
+            enabled: true,
+            position: LAMP,
+            range: Some(9.0),
+            decay: 2.0,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+        },
+    }]);
     harness
 }
 
@@ -187,7 +218,7 @@ fn transform_of(pose: VoxelBodyPose) -> Transform {
 
 /// `body` drawn from each camera as cube meshes.
 fn drawn_as_cubes(body: &VoxelBody, cameras: &[RendererCompositionCamera]) -> Vec<Vec<u8>> {
-    let mut harness = staged();
+    let mut harness = staged(false);
     let scene = cubes(body);
     let mut projector = VoxelRenderProjector::default();
     let instances = [VoxelProjectionInstance {
@@ -213,7 +244,10 @@ struct Shown {
 
 impl Shown {
     fn new(body: VoxelBody) -> Self {
-        let mut harness = staged();
+        Self::on(staged(false), body)
+    }
+
+    fn on(mut harness: Harness, body: VoxelBody) -> Self {
         let mut bodies = VoxelBodies::default();
         let mut projector = VoxelVolumeProjector::new("body");
         let id = bodies.insert(body);
@@ -287,15 +321,9 @@ fn a_volume_draws_what_its_cube_mesh_does() {
     }
 }
 
-#[test]
-fn a_carved_volume_draws_as_its_cells_now_are() {
-    let mut shown = Shown::new(corridor().body().with_pose(tilted()));
-    let views = views();
-    // Drawn whole first, so what is kept from frame to frame is stale.
-    for view in &views {
-        shown.harness.render(view);
-    }
-    let before = shown.harness.render(&views[0]).1;
+/// Two holes in the corridor and a band of its floor painted, its box the same
+/// after as before.
+fn carve(shown: &mut Shown) {
     let hole = |cell: &LocalVoxelCoord| {
         let [x, y, z] = cell.to_array();
         (x == 17 && (4..13).contains(&y) && (3..11).contains(&z)) || (z == 20 && x < 5 && y > 2)
@@ -315,6 +343,18 @@ fn a_carved_volume_draws_as_its_cells_now_are() {
         ..VoxelBodyPlan::default()
     });
     assert_eq!(shown.body().occupied(), bounds, "the box stays");
+}
+
+#[test]
+fn a_carved_volume_draws_as_its_cells_now_are() {
+    let mut shown = Shown::new(corridor().body().with_pose(tilted()));
+    let views = views();
+    // Drawn whole first, so what is kept from frame to frame is stale.
+    for view in &views {
+        shown.harness.render(view);
+    }
+    let before = shown.harness.render(&views[0]).1;
+    carve(&mut shown);
     let meshes = drawn_as_cubes(shown.body(), &views);
     for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
         let (_, volume) = shown.harness.render(view);
@@ -331,6 +371,93 @@ fn a_carved_volume_draws_as_its_cells_now_are() {
     }
     let after = shown.harness.render(&views[0]).1;
     assert!(differing_fraction(&before, &after) > 0.01);
+}
+
+/// Whether a solid cell of `body` stands between two points, a hair from
+/// either aside.
+fn between(body: &VoxelBody, from: Vec3, to: Vec3) -> bool {
+    const STEPS: u32 = 1500;
+    let size = body.dims().to_array();
+    (4..STEPS - 4).any(|step| {
+        let at = from.lerp(to, step as f32 / STEPS as f32).as_dvec3();
+        let local = body.pose().to_local(WorldPos::new(at.x, at.y, at.z));
+        let cell = local.map(|at| (at / CELL).floor());
+        let inside = (0..3).all(|axis| cell[axis] >= 0.0 && cell[axis] < f64::from(size[axis]));
+        let [x, y, z] = cell.map(|at| at as u32);
+        inside && body.solid().contains(LocalVoxelCoord::new(x, y, z))
+    })
+}
+
+/// Where the floor is lit, seen from two sides: whether the sun and the lamp
+/// reach each point of it the picture was looked at in, by the body's cells.
+/// (The shadow maps of a mesh of the same cells leak at its inside corners.)
+fn floor_light(shown: &mut Shown, what: &str) -> Vec<(bool, bool)> {
+    const PITCH: f32 = -36.0;
+    let mut lit = Vec::new();
+    let (mut right, mut dark) = (0, 0);
+    for (index, (eye, yaw)) in [([4.0f32, 3.0, 3.5], -48.0f32), ([-3.6, 2.6, 3.0], 48.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let view = camera(eye.map(f64::from), f64::from(yaw), f64::from(PITCH));
+        // The shadows of what stands still are kept from frame to frame.
+        for _ in 0..3 {
+            shown.harness.render(&view);
+        }
+        let picture = shown.harness.render(&view).1;
+        keep(&format!("shadows-{what}-{index}"), &picture);
+        assert_eq!(
+            differing_pixels(&shown.harness.render_fresh(&view).1, &picture),
+            0,
+            "{what}: a renderer given the scene now draws the running one's shadows"
+        );
+        let turn =
+            Quat::from_rotation_y(-yaw.to_radians()) * Quat::from_rotation_x(PITCH.to_radians());
+        let (eye, focal) = (Vec3::from(eye), 90.0 / 30f32.to_radians().tan());
+        for y in (2..HEIGHT).step_by(4) {
+            for x in (2..WIDTH).step_by(4) {
+                let across = (x as f32 + 0.5 - 160.0) / focal;
+                let way = turn * Vec3::new(across, (89.5 - y as f32) / focal, -1.0);
+                let at = eye + way * ((FLOOR - eye.y) / way.y);
+                let on_floor = way.y < 0.0 && at.x.abs() < 7.9 && at.z.abs() < 7.9;
+                if !on_floor || between(shown.body(), eye, at) {
+                    continue;
+                }
+                let sun = !between(shown.body(), at, at - Vec3::from(SUN) * 6.0);
+                let lamp = !between(shown.body(), at, LAMP.into());
+                let shows = rgb(&picture, (x, y)).iter().sum::<i32>() > 60;
+                right += usize::from(shows == (sun || lamp));
+                dark += usize::from(!sun && !lamp);
+                lit.push((sun, lamp));
+            }
+        }
+    }
+    let share = right as f64 / lit.len() as f64;
+    assert!(dark > 100, "{what}: {dark} points of the floor are dark");
+    assert!(share > 0.97, "{what}: {share} of the floor is lit as it is");
+    lit
+}
+
+#[test]
+fn a_carved_volumes_shadows_let_the_light_through() {
+    let body = corridor().body().with_pose(tilted());
+    let mut shown = Shown::on(shadowed(), body);
+    let whole = floor_light(&mut shown, "whole");
+    carve(&mut shown);
+    let carved = floor_light(&mut shown, "carved");
+    let count = |lit: &[(bool, bool)], of: fn(&(bool, bool)) -> bool| {
+        lit.iter().filter(|light| of(light)).count()
+    };
+    for (light, of) in [
+        ("sun", (|lit| lit.0) as fn(&(bool, bool)) -> bool),
+        ("lamp", |lit| lit.1),
+    ] {
+        let (before, after) = (count(&whole, of), count(&carved, of));
+        assert!(
+            after > before + 10,
+            "the {light} reaches {before}, then {after}"
+        );
+    }
 }
 
 /// Pixels a frame shows something but the background in.
@@ -351,7 +478,7 @@ fn a_wall_one_cell_thick_never_opens_as_it_turns() {
     let slab = Cells::new([40, 24, 1], |_| Some((GLOWING, 0)));
     let mut shown = Shown::new(slab.body());
     let node = shown.projector.handle(shown.id).expect("shown");
-    let mut mesh = staged();
+    let mut mesh = staged(false);
     let scene = cubes(shown.body());
     let result = VoxelRenderProjector::default().project(
         &[VoxelProjectionInstance {
