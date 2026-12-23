@@ -6,8 +6,9 @@ namespace CsharpLightingSky;
 /// <summary>
 /// A brick corridor 64 m long under two rows of 25 hanging lanterns, each a ranged point light that
 /// asks for shadows, with crates, alcoves and three figures held mid-run between them. Nothing in it
-/// moves, so every capture of it is the same scene. The GPU lane draws it for the many-light
-/// (clustered) path, the shadow budget, and textured voxels with a skinned mesh and sprites.
+/// moves, so every capture of it is the same scene, until its lamps are told to flicker. The GPU
+/// lane draws it for the many-light (clustered) path, the shadow budget, and textured voxels with a
+/// skinned mesh and sprites.
 /// </summary>
 internal sealed class Corridor : IDisposable
 {
@@ -32,6 +33,14 @@ internal sealed class Corridor : IDisposable
     private static readonly Vector3[] ColouredLamps = [new(.3f, .55f, 1), new(1, .22f, .16f), new(.3f, 1, .4f)];
     private const int ColouredEvery = 4;
 
+    // Lamps flicker as flames do, sent this often: ported from Rusty Dagger's town and tavern lamps
+    // (DaggerfallSiteLighting.Flicker and Flickering, 497c3b9c408331766f6739941e0ce3d1c0169be8).
+    private const double FlickerRate = 7, FlickerStep = 1 / 20d;
+    // Neighbouring lamps lie far apart in the cycle.
+    private const double PhaseStep = .618;
+    private static readonly IndirectLightRequest Bounce = new(Origin + new Vector3(Width, Height, Length) / 2,
+        new Vector3(Width, Height, Length) / 2, .5f, 2, IndirectAmbient.Floor);
+
     // Where each figure stands, which way it faces and how far through its run it is held.
     private const string FigureClip = "run";
     private const float FigureScale = .8f;
@@ -44,6 +53,9 @@ internal sealed class Corridor : IDisposable
     private readonly SpatialSession scene;
     private readonly VoxelScenePresentation presentation;
     private readonly List<IDisposable> owned = [];
+    private readonly (Light Light, LightRequest Steady)[] lamps = new (Light, LightRequest)[LanternsPerRow * 2];
+    private float flicker;
+    private double burnt, sent;
 
     internal static readonly Vector3 Eye = Origin + new Vector3(4.6f, 2.7f, 1.4f), Target = Origin + new Vector3(3.7f, 2.1f, 20);
 
@@ -66,8 +78,9 @@ internal sealed class Corridor : IDisposable
                 Vector3 at = Origin + new Vector3(side == 0 ? LeftRow : RightRow, LanternHeight, LanternFrom + pair * LanternSpacing);
                 int lamp = pair * 2 + side;
                 lanterns[lamp] = new(at, 1, (uint)(lamp % 2));
-                Keep(engine.Graphics.CreateLight(new(FirstLampId + (ulong)lamp, false, 0, new(LightKind.Point, colour, LampIntensity, true,
-                    at - new Vector3(0, LampBelowLantern, 0), Vector3.UnitY, true, LampRange, 2, 0, 0, LightShadowIntent.Requested))));
+                LightRequest steady = new(FirstLampId + (ulong)lamp, false, 0, new(LightKind.Point, colour, LampIntensity, true,
+                    at - new Vector3(0, LampBelowLantern, 0), Vector3.UnitY, true, LampRange, 2, 0, 0, LightShadowIntent.Requested));
+                lamps[lamp] = (Keep(engine.Graphics.CreateLight(steady)), steady);
             }
         }
 
@@ -83,6 +96,42 @@ internal sealed class Corridor : IDisposable
             AnimationInstance instance = Keep(engine.Animation.CreateInstance(new(looks[index], FirstFigureId + (ulong)index)));
             engine.Animation.SetPlayback(new(instance, AnimationPlaybackKind.Sample, FigureClip, AnimationLoopMode.Repeat, 1, 1, true, 0, false, Figures[index].Pose));
         }
+    }
+
+    /// <summary>
+    /// An indirect light volume over the corridor, whose lamps rise and fall by a share of their level
+    /// (0 holds them steady).
+    /// </summary>
+    internal void Flicker(float share)
+    {
+        flicker = share;
+        engine.CameraView.SetIndirectLight(Bounce);
+        Send();
+    }
+
+    internal void Update(double seconds)
+    {
+        burnt += seconds;
+        if (flicker == 0 || burnt - sent < FlickerStep) return;
+        Send();
+    }
+
+    private void Send()
+    {
+        sent = burnt;
+        for (int lamp = 0; lamp < lamps.Length; lamp++)
+        {
+            (Light light, LightRequest steady) = lamps[lamp];
+            float level = LampIntensity * (1 + flicker * Flame(burnt * FlickerRate + lamp * PhaseStep));
+            engine.Graphics.UpdateLight(new(light, steady with { Descriptor = steady.Descriptor with { Intensity = level } }));
+        }
+    }
+
+    // Three waves that don't repeat together, from -1 to 1.
+    private static float Flame(double cycles)
+    {
+        double t = cycles * 2 * Math.PI;
+        return (float)((Math.Sin(t) + .6 * Math.Sin(2.3 * t + 1.7) + .3 * Math.Sin(5.1 * t + .4)) / 1.9);
     }
 
     private T Keep<T>(T resource) where T : IDisposable
@@ -138,6 +187,7 @@ internal sealed class Corridor : IDisposable
 
     public void Dispose()
     {
+        engine.CameraView.SetIndirectLight(default);
         engine.Graphics.PublishSnapshot([]);
         presentation.Dispose();
         for (int index = owned.Count - 1; index >= 0; index--) owned[index].Dispose();

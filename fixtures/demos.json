@@ -277,6 +277,33 @@
           ]
         },
         {
+          "name": "flicker",
+          "setup": [
+            "lighting.corridor true",
+            "lighting.corridor.flicker 0"
+          ],
+          "frameMs": 50,
+          "settle": 2,
+          "cues": [
+            {
+              "at": 6,
+              "say": [
+                "lighting.corridor.flicker 0.12"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "steady",
+              "at": 6
+            },
+            {
+              "name": "flickering",
+              "at": 20
+            }
+          ]
+        },
+        {
           "name": "cave",
           "setup": [
             "lighting.cave",

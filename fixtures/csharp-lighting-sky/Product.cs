@@ -617,6 +617,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine.CameraView.UpdateCamera(new(camera,shown ? Camera(Corridor.Eye,Corridor.Target) : Camera(RoomEye,RoomTarget)));
         return Inspect();
     }
+    // The corridor's lamps bounce their light and flicker by this share of their level (Dagger's by 0.12; 0 holds them steady). engine.renderer's gpu.indirectLight.bakes says whether the flicker costs bakes.
+    [DebugCommand("lighting.corridor.flicker")]
+    public string FlickerCorridor(float share) { corridor?.Flicker(Math.Clamp(share,0,1)); return Inspect(); }
     private const float CorridorHemisphere = .12f;
     private Corridor? corridor;
     [DebugCommand("lighting.torch.softness")]
@@ -1083,6 +1086,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public ProductUpdateResult Update(ProductUpdate update)
     {
         if (lanternPlayback is not null) { engine.Graphics.AdvanceSpritePlayback(new(lanternPlayback)); PublishLantern(); }
+        corridor?.Update(update.Facts.FixedDeltaSeconds*update.Facts.AdmittedStepCount);
         if (moonCrossing > 0) MoveCrossingMoon((float)(update.Facts.FixedDeltaSeconds*update.Facts.AdmittedStepCount));
         if (cloudTurn != 0) TurnClouds((float)(update.Facts.FixedDeltaSeconds*update.Facts.AdmittedStepCount));
         WatchMossShaders();

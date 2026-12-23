@@ -331,7 +331,7 @@ fn compare_play(
         );
         let place = directory.join(&moment.name);
         fs::create_dir_all(&place).map_err(|error| format!("{}: {error}", place.display()))?;
-        let result = judge(
+        let mut result = judge(
             Judged {
                 name: &format!("{}/{}/{}", demo.name, play.name, moment.name),
                 file: &demo.project,
@@ -345,6 +345,20 @@ fn compare_play(
             failed,
             reasons.clone(),
         )?;
+        if failed == [false, false] {
+            let bakes = [0, 1].map(|which| {
+                played[which]
+                    .iter()
+                    .map(|run| run.moments[index].bakes)
+                    .collect::<Vec<_>>()
+            });
+            if let Some(more) = more_bakes(&bakes) {
+                result.reasons.push(more);
+                if result.verdict == Verdict::Pass {
+                    result.verdict = Verdict::Flagged;
+                }
+            }
+        }
         eprintln!("rusty-gpu-lane: {} {}", result.name, result.verdict.word());
         results.push(result);
     }
@@ -367,6 +381,9 @@ struct At {
     frames: Vec<Frame>,
     passes: BTreeMap<String, f64>,
     gpu_ms: f64,
+    /// Bakes of the indirect light volume since the moment before: they run
+    /// on workers, so no pass or frame shows them.
+    bakes: u64,
     image: PathBuf,
 }
 
@@ -424,6 +441,18 @@ fn runs_at(played: &[Played], moment: usize) -> Vec<RenderRun> {
             }
         })
         .collect()
+}
+
+/// Bakes start on wall time, so one more is chance: the candidate has to bake
+/// at least two more in every repeat than the baseline did in any.
+fn more_bakes(bakes: &[Vec<u64>; 2]) -> Option<String> {
+    let most = bakes[0].iter().max()?;
+    let fewest = bakes[1].iter().min()?;
+    (*fewest >= most + 2).then(|| {
+        format!(
+            "the indirect light volume baked {fewest} times or more, where it baked {most} at most"
+        )
+    })
 }
 
 /// The host of one play, stopped when dropped.
@@ -610,6 +639,7 @@ fn play_once(
     let mut frames = Vec::new();
     let mut count = 0u32;
     let mut readout = None;
+    let mut baked = 0;
     let mut cues = play.cues.iter().peekable();
     for moment in &play.moments {
         let image = loop {
@@ -643,8 +673,12 @@ fn play_once(
         let status = host.say_json("engine.renderer")?;
         let renderer = &status["renderer"];
         let passes = pass_medians(&renderer["gpu"]);
+        let bakes = renderer["gpu"]["indirectLight"]["bakes"]
+            .as_u64()
+            .unwrap_or(0);
         moments.push(At {
             frames: std::mem::take(&mut frames),
+            bakes: bakes - std::mem::replace(&mut baked, bakes),
             gpu_ms: outer_total(&renderer["gpu"], &passes),
             passes,
             image: path,
@@ -810,6 +844,7 @@ mod tests {
                 frames,
                 passes: BTreeMap::new(),
                 gpu_ms: 0.0,
+                bakes: 0,
                 image: PathBuf::new(),
             }],
         }
@@ -830,6 +865,12 @@ mod tests {
             .map(|run| run.timings[SLOWEST_FRAME])
             .collect();
         assert_eq!(slowest, [20.0, 21.0, 22.0]);
+    }
+
+    #[test]
+    fn bakes_that_never_end_are_told_from_one_more() {
+        assert_eq!(more_bakes(&[vec![0, 1], vec![1, 1]]), None);
+        assert!(more_bakes(&[vec![0, 1], vec![4, 5]]).is_some());
     }
 
     #[test]

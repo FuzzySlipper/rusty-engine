@@ -51,7 +51,10 @@ changes the intensity while the playback runs (below 0 clears them);
 lanterns, each a ranged point light that asks for shadows, with crates and
 three figures held mid-run, the torch and the sun out (`false` clears it);
 nothing in it moves, and the GPU lane draws it for clustered lighting and the
-shadow budget. `generate-corridor.py` writes its four textures, and
+shadow budget. `lighting.corridor.flicker 0.12` puts an indirect light volume
+over it and has its lamps flicker by that share, as Rusty Dagger's do (0 holds
+them steady): `gpu.indirectLight.bakes` in `engine.renderer` must then stand
+still (#11831). `generate-corridor.py` writes its four textures, and
 `content/body.glb` is the Kenney character of
 `fixtures/render/assets/kenney-retro-character`;
 `lighting.moon <phase> <radiance>` puts the moon in the sky beside the sun;
