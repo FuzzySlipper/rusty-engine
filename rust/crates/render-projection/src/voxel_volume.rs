@@ -7,9 +7,8 @@ use core_space::{ChunkDims, Direction6, LocalVoxelCoord, LocalVoxelRegion, World
 use core_voxel::VoxelValue;
 use engine_spatial::{VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, VoxelBodyPose};
 use render_model::{
-    RenderDiff, RenderHandle, RenderLayer, RenderMetadata, ShadowCasting, Transform, VolumeBox,
-    VolumeCells, VolumeEdit, VolumePaletteEntry, VolumePatch, VolumeSplit, VoxelVolume,
-    VoxelVolumeInstanceDescriptor, VOLUME_TILE_CELLS,
+    RenderDiff, RenderHandle, Transform, VolumeBox, VolumeCells, VolumeEdit, VolumePaletteEntry,
+    VolumePatch, VolumeSplit, VoxelVolume, VoxelVolumeInstanceDescriptor, VOLUME_TILE_CELLS,
 };
 use svc_mesh::state_direction;
 
