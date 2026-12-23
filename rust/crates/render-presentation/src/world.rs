@@ -27,6 +27,7 @@ enum NodeKind {
     /// transform or metadata.
     Scatter(ScatterPatchDescriptor),
     PartsRig(PartsRigInstanceDescriptor),
+    VoxelVolume(VoxelVolumeInstanceDescriptor),
 }
 
 impl NodeKind {
@@ -38,6 +39,7 @@ impl NodeKind {
             Self::Sprite(instance) => Some(&instance.transform),
             Self::SpriteBatch(batch) => Some(&batch.sprite.transform),
             Self::PartsRig(rig) => Some(&rig.transform),
+            Self::VoxelVolume(instance) => Some(&instance.transform),
             Self::Light(_) | Self::Scatter(_) => None,
         }
     }
@@ -54,6 +56,7 @@ impl NodeKind {
             Self::Sprite(instance) => Some(&instance.metadata),
             Self::SpriteBatch(batch) => Some(&batch.sprite.metadata),
             Self::PartsRig(rig) => Some(&rig.metadata),
+            Self::VoxelVolume(instance) => Some(&instance.metadata),
             Self::Light(_) | Self::Scatter(_) => None,
         }
     }
@@ -125,6 +128,9 @@ struct RetainedGraphics {
     static_meshes: BTreeMap<String, Arc<StaticMeshAsset>>,
     animated_meshes: BTreeMap<String, Arc<AnimatedMeshAsset>>,
     parts_rigs: BTreeMap<String, Arc<PartsRigAsset>>,
+    /// Voxel volumes as they now are, every edit applied. One changed while a
+    /// snapshot holds it copies the tiles the edit touched.
+    voxel_volumes: BTreeMap<String, Arc<VoxelVolume>>,
     environment: SceneEnvironment,
     /// The named overlay sets (`SetOverlaySet`), none of them empty.
     overlays: BTreeMap<String, Arc<OverlaySetDescriptor>>,
@@ -196,6 +202,7 @@ fn group_node(node: &PresentationNode) -> PresentationNode {
         NodeKind::Sprite(value) => group!(value, value.layer),
         NodeKind::SpriteBatch(batch) => group!(batch.sprite, batch.sprite.layer),
         NodeKind::PartsRig(value) => group!(value, value.layer),
+        NodeKind::VoxelVolume(value) => group!(value, value.layer),
         NodeKind::Scatter(_) => RenderNode::new(Geometry::Group),
         NodeKind::Light(_) => return node.clone(),
     };
@@ -545,6 +552,7 @@ impl PresentationWorld {
             static_meshes: live_static_meshes,
             animated_meshes: live_animated_meshes,
             parts_rigs: live_parts_rigs,
+            voxel_volumes: live_voxel_volumes,
             environment,
             // Overlays are inspection drawing, not part of a captured scene.
             overlays: _,
@@ -584,6 +592,7 @@ impl PresentationWorld {
         let mut animated = BTreeSet::new();
         let mut atlases = BTreeSet::new();
         let mut rigs = BTreeSet::new();
+        let mut volumes = BTreeSet::new();
         let mut materials = BTreeSet::new();
         let mut textures = BTreeSet::new();
         for node in nodes.values() {
@@ -613,6 +622,10 @@ impl PresentationWorld {
                     rigs.extend(rig.views.iter().map(|view| view.asset.as_str()));
                     continue;
                 }
+                NodeKind::VoxelVolume(instance) => {
+                    volumes.insert(instance.volume.as_str());
+                    continue;
+                }
                 NodeKind::Primitive(_) | NodeKind::Light(_) => continue,
             };
             materials.extend(overrides.iter().map(|slot| slot.material.as_str()));
@@ -621,6 +634,7 @@ impl PresentationWorld {
         let animated_meshes = pick(live_animated_meshes, &animated);
         let atlases = pick(live_atlases, &atlases);
         let parts_rigs = pick(live_parts_rigs, &rigs);
+        let voxel_volumes = pick(live_voxel_volumes, &volumes);
         let slots = static_meshes
             .values()
             .flat_map(|asset| &asset.material_slots)
@@ -630,6 +644,11 @@ impl PresentationWorld {
                     .flat_map(|asset| &asset.material_slots),
             );
         materials.extend(slots.map(|slot| slot.material.as_str()));
+        materials.extend(
+            voxel_volumes
+                .values()
+                .flat_map(|volume| volume.materials.iter().map(String::as_str)),
+        );
         let materials = pick(live_materials, &materials);
         for material in materials.values() {
             textures.extend(material.textures().map(String::as_str));
@@ -667,6 +686,7 @@ impl PresentationWorld {
                 static_meshes,
                 animated_meshes,
                 parts_rigs,
+                voxel_volumes,
                 environment,
                 ..RetainedGraphics::default()
             })),
@@ -726,6 +746,13 @@ impl PresentationWorld {
                 .values()
                 .map(|value| value.as_ref().clone())
                 .map(|asset| RenderDiff::DefinePartsRig { asset }),
+        );
+        ops.extend(
+            self.retained
+                .voxel_volumes
+                .values()
+                .map(|value| value.as_ref().clone())
+                .map(|volume| RenderDiff::DefineVoxelVolume { volume }),
         );
         ops.extend(
             self.retained
@@ -801,6 +828,11 @@ impl PresentationWorld {
                 handle,
                 parent,
                 rig: rig.clone(),
+            },
+            NodeKind::VoxelVolume(instance) => RenderDiff::CreateVoxelVolumeInstance {
+                handle,
+                parent,
+                instance: instance.clone(),
             },
             NodeKind::Light(light) => RenderDiff::CreateLight {
                 handle,
@@ -961,6 +993,19 @@ impl PresentationWorld {
                 parent,
                 rig,
             } => self.insert(*handle, *parent, NodeKind::PartsRig(rig.clone()))?,
+            RenderDiff::CreateVoxelVolumeInstance {
+                handle,
+                parent,
+                instance,
+            } => {
+                // Where it broke off matters to the frame it first draws in,
+                // not to who joins later.
+                let instance = VoxelVolumeInstanceDescriptor {
+                    split_from: None,
+                    ..instance.clone()
+                };
+                self.insert(*handle, *parent, NodeKind::VoxelVolume(instance))?
+            }
             RenderDiff::CreateLight {
                 handle,
                 parent,
@@ -1021,6 +1066,9 @@ impl PresentationWorld {
                         update!(batch.sprite);
                     }
                     NodeKind::PartsRig(value) => {
+                        update!(value);
+                    }
+                    NodeKind::VoxelVolume(value) => {
                         update!(value);
                     }
                     NodeKind::Light(_) | NodeKind::Scatter(_) => {
@@ -1125,6 +1173,24 @@ impl PresentationWorld {
                     return Err(PresentationWorldError::UndefinedResource(asset.clone()));
                 }
                 retained.parts_rigs.remove(asset);
+            }
+            RenderDiff::DefineVoxelVolume { volume } => {
+                self.retained
+                    .voxel_volumes
+                    .insert(volume.id.clone(), Arc::new(volume.clone()));
+            }
+            RenderDiff::UpdateVoxelVolume { volume, edit } => {
+                self.retained
+                    .voxel_volumes
+                    .get_mut(volume)
+                    .map(Arc::make_mut)
+                    .ok_or_else(|| PresentationWorldError::UndefinedResource(volume.clone()))?
+                    .apply(edit);
+            }
+            RenderDiff::ReleaseVoxelVolume { volume } => {
+                if self.retained.voxel_volumes.remove(volume).is_none() {
+                    return Err(PresentationWorldError::UndefinedResource(volume.clone()));
+                }
             }
             RenderDiff::UpdateSprite {
                 handle,
@@ -1309,6 +1375,119 @@ mod tests {
             collision: MeshCollisionPolicy::VisualOnly,
             deferred: false,
         }
+    }
+
+    /// An 8-cell cube of one material, with a node drawing it that broke off
+    /// another.
+    fn volume_scene() -> Vec<RenderDiff> {
+        vec![
+            RenderDiff::Create {
+                handle: RenderHandle::new(1),
+                parent: None,
+                node: RenderNode::new(Geometry::Group),
+            },
+            RenderDiff::DefineVoxelVolume {
+                volume: VoxelVolume {
+                    id: "body/1".to_string(),
+                    cell_size: 0.125,
+                    texture_origin: [0; 3],
+                    materials: vec!["voxel-material/1".to_string()],
+                    palette: vec![VolumePaletteEntry::default(); 2],
+                    occupied: Some(VolumeBox {
+                        min: [0; 3],
+                        max: [8; 3],
+                    }),
+                    cells: VolumeCells::from_fn([8; 3], |_| 1),
+                },
+            },
+            RenderDiff::CreateVoxelVolumeInstance {
+                handle: RenderHandle::new(2),
+                parent: Some(RenderHandle::new(1)),
+                instance: VoxelVolumeInstanceDescriptor {
+                    volume: "body/1".to_string(),
+                    transform: Transform::IDENTITY,
+                    visible: true,
+                    layer: RenderLayer::Scene,
+                    shadow_casting: ShadowCasting::Cast,
+                    metadata: RenderMetadata::default(),
+                    split_from: Some(VolumeSplit {
+                        node: RenderHandle::new(1),
+                        offset: [0.0; 3],
+                    }),
+                },
+            },
+        ]
+    }
+
+    #[test]
+    fn a_snapshot_of_a_carved_volume_is_the_volume_as_carved() {
+        let mut world = PresentationWorld::default();
+        world.apply(frame(volume_scene())).unwrap();
+        let before = world.snapshot();
+        let region = VolumeBox {
+            min: [0; 3],
+            max: [4, 8, 8],
+        };
+        let hole = RenderDiff::UpdateVoxelVolume {
+            volume: "body/1".to_string(),
+            edit: VolumeEdit {
+                occupied: Some(VolumeBox {
+                    min: [4, 0, 0],
+                    max: [8; 3],
+                }),
+                patches: vec![VolumePatch {
+                    region,
+                    cells: vec![0; region.cells()],
+                }],
+                palette: Vec::new(),
+                materials: Vec::new(),
+            },
+        };
+        world.apply(frame(vec![hole.clone()])).unwrap();
+        let volume = |snapshot: &PresentationSnapshot| {
+            (snapshot.frame.ops.iter())
+                .find_map(|op| match op {
+                    RenderDiff::DefineVoxelVolume { volume } => Some(volume.clone()),
+                    _ => None,
+                })
+                .expect("the volume")
+        };
+        let carved = volume(&world.snapshot());
+        assert_eq!(carved.cells.get([3, 4, 4]), 0);
+        assert_eq!(carved.cells.get([4, 4, 4]), 1);
+        assert_eq!(carved.local_bounds(), Some(([0.5, 0.0, 0.0], [1.0; 3])));
+        // One taken before the edit keeps the solid volume.
+        assert_eq!(volume(&before).cells.get([3, 4, 4]), 1);
+        // A late viewer reaches the same scene, and its piece broke off
+        // nothing it saw.
+        let mut late = PresentationWorld::default();
+        late.apply(world.snapshot().frame).unwrap();
+        assert_eq!(late.snapshot().frame, world.snapshot().frame);
+        assert!(world.snapshot().frame.ops.iter().any(|op| matches!(
+            op,
+            RenderDiff::CreateVoxelVolumeInstance { instance, .. } if instance.split_from.is_none()
+        )));
+        // A node goes with its parent; its volume when it is released.
+        world
+            .apply(frame(vec![
+                RenderDiff::Destroy {
+                    handle: RenderHandle::new(1),
+                },
+                RenderDiff::ReleaseVoxelVolume {
+                    volume: "body/1".to_string(),
+                },
+            ]))
+            .unwrap();
+        assert!(!world.snapshot().frame.ops.iter().any(|op| matches!(
+            op,
+            RenderDiff::DefineVoxelVolume { .. } | RenderDiff::CreateVoxelVolumeInstance { .. }
+        )));
+        assert_eq!(
+            world.apply(frame(vec![hole])),
+            Err(PresentationWorldError::UndefinedResource(
+                "body/1".to_string()
+            ))
+        );
     }
 
     #[test]

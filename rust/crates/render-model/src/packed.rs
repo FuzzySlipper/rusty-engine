@@ -35,7 +35,7 @@ macro_rules! packed_number {
         }
     )*};
 }
-packed_number!(f32, u32, u8);
+packed_number!(f32, u32, u16, u8);
 
 pub(crate) fn serialize<T: Packed + Serialize, S: Serializer>(
     values: &[T],

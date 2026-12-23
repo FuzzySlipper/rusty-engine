@@ -125,6 +125,7 @@ pub enum SceneObjectDescription<'a> {
     Sprite(&'a SpriteInstanceDescriptor),
     SpriteBatch(&'a SpriteBatchDescriptor),
     PartsRig(&'a PartsRigInstanceDescriptor),
+    VoxelVolume(&'a VoxelVolumeInstanceDescriptor),
     Light(&'a LightDescriptor),
     /// A scatter patch's copies are not listed; how many there are is.
     Scatter {
@@ -162,6 +163,11 @@ impl RetainedGraphics {
             }
             for rig in self.parts_rigs.values() {
                 rig_uses(rig, &mut use_);
+            }
+            for volume in self.voxel_volumes.values() {
+                for material in &volume.materials {
+                    use_(Resource::Material, material);
+                }
             }
             for asset in self.static_meshes.values() {
                 slot_uses(&asset.material_slots, &mut use_);
@@ -248,6 +254,7 @@ impl PresentationWorld {
                 NodeKind::Sprite(value) => SceneObjectDescription::Sprite(value),
                 NodeKind::SpriteBatch(value) => SceneObjectDescription::SpriteBatch(value),
                 NodeKind::PartsRig(value) => SceneObjectDescription::PartsRig(value),
+                NodeKind::VoxelVolume(value) => SceneObjectDescription::VoxelVolume(value),
                 NodeKind::Light(value) => SceneObjectDescription::Light(value),
                 NodeKind::Scatter(value) => SceneObjectDescription::Scatter {
                     copies: value.instances.len(),
@@ -320,6 +327,12 @@ impl PresentationWorld {
             "partsRig",
             users(Resource::PartsRig),
             retained.parts_rigs.keys(),
+        );
+        list(
+            &mut resources,
+            "voxelVolume",
+            users(Resource::VoxelVolume),
+            retained.voxel_volumes.keys(),
         );
         resources
     }
@@ -423,6 +436,17 @@ impl PresentationWorld {
                     })
                     .collect();
             }
+            // A slot is a material's place in the volume's list.
+            NodeKind::VoxelVolume(instance) => {
+                let materials = (retained.voxel_volumes.get(&instance.volume))
+                    .map_or(&[][..], |volume| &volume.materials);
+                return (0..)
+                    .zip(materials)
+                    .map(|(slot, material)| {
+                        self.material_binding(slot, Cow::Borrowed(material), false)
+                    })
+                    .collect();
+            }
             _ => return Vec::new(),
         };
         let mut slots: std::collections::BTreeMap<u16, (&str, bool)> = asset_slots
@@ -509,6 +533,11 @@ impl PresentationWorld {
                 .animated_meshes
                 .get(&instance.asset)
                 .map(|asset| (asset.bounds.min, asset.bounds.max)),
+            NodeKind::VoxelVolume(instance) => self
+                .retained
+                .voxel_volumes
+                .get(&instance.volume)
+                .and_then(|volume| volume.local_bounds()),
             _ => None,
         }
     }
@@ -552,6 +581,7 @@ fn kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::Sprite(_) => "sprite",
         NodeKind::SpriteBatch(_) => "spriteBatch",
         NodeKind::PartsRig(_) => "partsRig",
+        NodeKind::VoxelVolume(_) => "voxelVolume",
         NodeKind::Light(_) => "light",
         NodeKind::Scatter(_) => "scatter",
     }
@@ -565,6 +595,7 @@ fn layer(kind: &NodeKind) -> RenderLayer {
         NodeKind::Sprite(sprite) => sprite.layer,
         NodeKind::SpriteBatch(batch) => batch.sprite.layer,
         NodeKind::PartsRig(rig) => rig.layer,
+        NodeKind::VoxelVolume(instance) => instance.layer,
         NodeKind::Light(_) | NodeKind::Scatter(_) => RenderLayer::Scene,
     }
 }
@@ -577,6 +608,7 @@ fn visible(kind: &NodeKind) -> Option<bool> {
         NodeKind::Sprite(sprite) => Some(sprite.visible),
         NodeKind::SpriteBatch(batch) => Some(batch.sprite.visible),
         NodeKind::PartsRig(rig) => Some(rig.visible),
+        NodeKind::VoxelVolume(instance) => Some(instance.visible),
         NodeKind::Light(_) | NodeKind::Scatter(_) => None,
     }
 }
@@ -590,6 +622,7 @@ fn resource(kind: &NodeKind) -> Option<&str> {
         NodeKind::Scatter(patch) => Some(&patch.asset),
         // The first view names the rig.
         NodeKind::PartsRig(rig) => rig.views.first().map(|view| view.asset.as_str()),
+        NodeKind::VoxelVolume(instance) => Some(&instance.volume),
         NodeKind::Primitive(_) | NodeKind::Light(_) => None,
     }
 }
@@ -748,10 +781,11 @@ enum Resource {
     StaticMesh,
     AnimatedMesh,
     PartsRig,
+    VoxelVolume,
 }
 
 impl Resource {
-    const KINDS: usize = 7;
+    const KINDS: usize = 8;
 }
 
 /// The resources a node names.
@@ -796,6 +830,10 @@ fn node_uses<'a>(kind: &'a NodeKind, use_: &mut dyn FnMut(Resource, &'a str)) {
             for view in &rig.views {
                 use_(Resource::PartsRig, &view.asset);
             }
+            return;
+        }
+        NodeKind::VoxelVolume(instance) => {
+            use_(Resource::VoxelVolume, &instance.volume);
             return;
         }
         NodeKind::Primitive(_) | NodeKind::Light(_) => return,

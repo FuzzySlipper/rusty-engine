@@ -102,6 +102,7 @@ enum Kind {
     },
     Sprite,
     PartsRig,
+    VoxelVolume,
     Light(LightDescriptor),
 }
 
@@ -233,6 +234,17 @@ impl Frozen {
                     rig.transform,
                     rig.metadata.label.clone(),
                     Kind::PartsRig,
+                ),
+                RenderDiff::CreateVoxelVolumeInstance {
+                    handle,
+                    parent,
+                    instance,
+                } => (
+                    *handle,
+                    *parent,
+                    instance.transform,
+                    instance.metadata.label.clone(),
+                    Kind::VoxelVolume,
                 ),
                 RenderDiff::CreateLight {
                     handle,
@@ -628,6 +640,12 @@ impl<'a> Writer<'a> {
             Kind::PartsRig => {
                 return Err(format!(
                     "exportGlb: parts rig {} is not representable as a glTF node",
+                    handle.raw()
+                ))
+            }
+            Kind::VoxelVolume => {
+                return Err(format!(
+                    "exportGlb: voxel volume {} is drawn from its cells and has no mesh",
                     handle.raw()
                 ))
             }

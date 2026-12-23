@@ -1745,6 +1745,24 @@ pub enum RenderDiff {
         view: u32,
         pose: crate::PartsRigPose,
     },
+    /// Defines or replaces a voxel volume (`voxel_volume`).
+    DefineVoxelVolume {
+        volume: crate::VoxelVolume,
+    },
+    /// The cells an edit changed of a voxel volume.
+    UpdateVoxelVolume {
+        volume: String,
+        edit: crate::VolumeEdit,
+    },
+    ReleaseVoxelVolume {
+        volume: String,
+    },
+    /// A voxel volume drawn by walking its grid.
+    CreateVoxelVolumeInstance {
+        handle: RenderHandle,
+        parent: Option<RenderHandle>,
+        instance: crate::VoxelVolumeInstanceDescriptor,
+    },
     /// Changes what the scene is drawn under: its sky, weather, light and
     /// finish.
     Environment(crate::EnvironmentOp),
@@ -1803,6 +1821,10 @@ impl RenderFrameDiff {
                 | RenderDiff::CreateSprite { .. }
                 | RenderDiff::CreateSpriteBatch { .. }
                 | RenderDiff::UpdateSprite { .. }
+                | RenderDiff::DefineVoxelVolume { .. }
+                | RenderDiff::UpdateVoxelVolume { .. }
+                | RenderDiff::ReleaseVoxelVolume { .. }
+                | RenderDiff::CreateVoxelVolumeInstance { .. }
                 | RenderDiff::DefinePartsRig { .. }
                 | RenderDiff::ReleasePartsRig { .. }
                 | RenderDiff::CreatePartsRig { .. }
