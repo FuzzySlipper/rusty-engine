@@ -8,6 +8,8 @@ buoys read, and the Engine draws.
 rusty demo voyage
 ```
 
+Click the view first: it takes the mouse, and with it the keys.
+
 | Key | Does |
 | --- | --- |
 | W, S | engine ahead, astern; it stays where it is put |

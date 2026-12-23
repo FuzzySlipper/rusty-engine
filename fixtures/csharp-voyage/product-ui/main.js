@@ -20,6 +20,12 @@ export function mountProductUi(root, context) {
   layer.append(keys, log, title);
   root.append(layer);
 
+  // The keys reach the game once the view has the mouse, which takes a click.
+  let leg = '';
+  const say = () => { title.textContent = leg || (document.pointerLockElement ? '' : 'click, and the ship is yours'); };
+  document.addEventListener('pointerlockchange', say);
+  say();
+
   const unsubscribe = context.projection?.subscribe((projection) => {
     if (projection?.contract !== CONTRACT) return;
     const value = projection.value;
@@ -27,8 +33,8 @@ export function mountProductUi(root, context) {
     // A route is for watching.
     keys.hidden = watching;
     log.hidden = watching;
-    title.hidden = !watching;
-    title.textContent = value.leg;
+    leg = watching ? value.leg : '';
+    say();
     log.textContent = [
       `${value.knots.toFixed(1)} knots`,
       `engine ${(value.throttle * 100).toFixed(0)}%, rudder ${(value.rudder * 100).toFixed(0)}%`,
@@ -38,5 +44,5 @@ export function mountProductUi(root, context) {
     ].join('\n');
   }) ?? (() => {});
 
-  return { dispose() { unsubscribe(); layer.remove(); } };
+  return { dispose() { unsubscribe(); document.removeEventListener('pointerlockchange', say); layer.remove(); } };
 }

@@ -10,8 +10,9 @@ over it all.
 rusty demo coastline
 ```
 
-J makes the whole trip by itself, the same way each time, in one shot of some
-five minutes. By hand:
+Click the view first: it takes the mouse, and with it the keys. J then makes
+the whole trip by itself, the same way each time, in one shot of some five
+minutes. By hand:
 
 | Where | Key | Does |
 | --- | --- | --- |
