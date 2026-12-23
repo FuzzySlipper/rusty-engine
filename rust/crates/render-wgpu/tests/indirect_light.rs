@@ -129,8 +129,7 @@ fn a_closed_room_loses_the_ambient_sky_to_the_volume_a_floor_keeps_it_and_off_re
 
     harness.apply(vec![volume(IndirectAmbient::Sky, 1)]);
     let readout = bake(&mut harness);
-    assert_eq!(readout.dims, [8, 4, 8]);
-    assert_eq!(readout.probes, 256);
+    assert_eq!(readout.probes, 512 * readout.bricks);
     assert!(readout.triangles >= 7 * 12, "{readout:?}");
     assert_eq!(readout.bakes, 1);
     let dark = rgb(&harness.render(&at_the_divider()).1, DIVIDER);
@@ -550,12 +549,11 @@ fn bricks_that_rebake_while_the_sky_changes_slowly_keep_the_light_of_the_others(
     assert!(rebaked_under(0.48) == rebaked_under(0.5));
 }
 
-/// A closed hall 80 m wide and deep around a volume of two 16 m bricks, one
-/// on the other. Its roof crosses the upper brick and goes on far beyond it,
-/// and a ray from the lower one reaches it out there.
-#[test]
-fn a_roof_that_crosses_the_edge_of_the_bricks_keeps_the_sky_out() {
-    let mut harness = own_lights();
+const HALL_ROOF: u64 = 11;
+
+/// A closed hall 80 m wide and deep and 20 m high about `x`, and the sky over
+/// it; a volume of `extent` about `center`.
+fn hall(harness: &mut Harness, x: f32, center: [f32; 3], extent: [f32; 3]) {
     let mut stone = material("material/stone", [0.7, 0.7, 0.7, 1.0], None);
     stone.roughness = 1.0;
     let mut ops = vec![
@@ -563,8 +561,8 @@ fn a_roof_that_crosses_the_edge_of_the_bricks_keeps_the_sky_out() {
         ambient(0.6),
         RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
             indirect_light: Some(IndirectLightDescriptor {
-                center: [8.0, 9.0, 8.0],
-                extent: [6.0, 9.0, 6.0],
+                center,
+                extent,
                 spacing: 2.0,
                 bounces: 1,
                 ambient: IndirectAmbient::Sky,
@@ -583,17 +581,166 @@ fn a_roof_that_crosses_the_edge_of_the_bricks_keeps_the_sky_out() {
         let asset = format!("mesh/hall{index}");
         let mesh = box_mesh(*min, *max, |_| 0);
         ops.push(static_mesh(&asset, mesh, "material/stone"));
-        let at = transform([0.0; 3], 0.0, [1.0; 3]);
+        let at = transform([x, 0.0, 0.0], 0.0, [1.0; 3]);
         ops.push(instance(10 + index as u64, None, &asset, at));
     }
     harness.apply(ops);
-    assert_eq!(bake(&mut harness).bricks, 2);
-    let down = camera([4.0, 6.0, 8.0], 0.0, -60.0);
-    let floor = rgb(&harness.render(&down).1, (WIDTH / 2, HEIGHT / 2));
+}
+
+/// The hall's floor as a camera in it sees it.
+fn hall_floor(harness: &mut Harness, x: f64) -> [i32; 3] {
+    let down = camera([x + 4.0, 6.0, 8.0], 0.0, -60.0);
+    rgb(&harness.render(&down).1, (WIDTH / 2, HEIGHT / 2))
+}
+
+/// The hall is far wider than the volume's box, and keeps the bricks its box
+/// has none of: a ray from the box that reaches the roof beyond it finds no
+/// sky there.
+#[test]
+fn a_roof_that_crosses_the_edge_of_the_box_keeps_the_sky_out() {
+    let mut harness = own_lights();
+    hall(&mut harness, 0.0, [8.0, 9.0, 8.0], [6.0, 9.0, 6.0]);
+    let readout = bake(&mut harness);
+    assert_eq!(readout.bricks, readout.bricks_sheltered, "{readout:?}");
+    assert!(readout.bricks >= 6 * 6 * 2, "{readout:?}");
+    let floor = hall_floor(&mut harness, 0.0);
     assert!(
         floor.iter().all(|c| *c <= 4),
         "no sky reaches a closed hall: {floor:?}"
     );
+}
+
+/// The square an ambient light's sky looks down over is one more shadow
+/// layer. Once the probes shade what is sheltered in it, nothing needs it, but
+/// for the weather, or an ambient light that is a floor.
+#[test]
+fn the_skys_square_is_not_drawn_where_the_probes_shade_it() {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..Default::default()
+        },
+        ..RendererOptions::default()
+    });
+    room(&mut harness, true);
+    let sky = |sky_centre| match ambient(0.6) {
+        RenderDiff::CreateLight {
+            handle,
+            parent,
+            light:
+                LightDescriptor::Ambient {
+                    color,
+                    intensity,
+                    enabled,
+                    range,
+                    shadow,
+                    ..
+                },
+        } => RenderDiff::CreateLight {
+            handle,
+            parent,
+            light: LightDescriptor::Ambient {
+                color,
+                intensity,
+                enabled,
+                range,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: LightShadowSettings {
+                    sky_centre,
+                    ..shadow
+                },
+            },
+        },
+        _ => unreachable!("an ambient light"),
+    };
+    harness.apply(vec![sky([0.0; 3])]);
+    let mut layers = |ops: Vec<RenderDiff>| {
+        harness.apply(ops);
+        harness.renderer.bake_indirect_light_now();
+        harness.render(&at_the_divider());
+        harness.renderer.shadow_report().layers
+    };
+    assert_eq!(layers(Vec::new()), 1, "without a volume");
+    assert_eq!(layers(vec![volume(IndirectAmbient::Sky, 1)]), 0);
+    let wet = |wetness| {
+        vec![RenderDiff::Environment(EnvironmentOp::SetWetness {
+            wetness,
+        })]
+    };
+    let rain = WetnessDescriptor {
+        wetness: 0.5,
+        puddles: 0.0,
+        frozen: 0.0,
+    };
+    assert_eq!(layers(wet(Some(rain))), 1, "rain falls in the open");
+    assert_eq!(layers(wet(None)), 0);
+    assert_eq!(layers(vec![volume(IndirectAmbient::Floor, 1)]), 1);
+    assert_eq!(layers(vec![volume(IndirectAmbient::Sky, 1)]), 0);
+    let away = sky([2000.0, 0.0, 0.0]);
+    let RenderDiff::CreateLight { handle, .. } = away else {
+        unreachable!("an ambient light")
+    };
+    let moved = vec![RenderDiff::Destroy { handle }, away];
+    assert_eq!(layers(moved), 1, "no probes where the light has its square");
+}
+
+/// The volume's box is at the player and the hall 240 m off (#12228): it is
+/// dark as from inside, keeps its light while the box comes and goes, and
+/// what an opened roof lets in shows from there.
+#[test]
+fn a_hall_far_from_the_box_is_dark_and_brightens_when_its_roof_opens() {
+    let mut harness = own_lights();
+    let (at, extent) = ([0.0, 9.0, 8.0], [6.0, 9.0, 6.0]);
+    hall(&mut harness, 240.0, at, extent);
+    let far = bake(&mut harness);
+    assert!(far.bricks_sheltered > 50, "{far:?}");
+    assert!(
+        far.bricks > far.bricks_sheltered,
+        "the box has its own: {far:?}"
+    );
+    let dark = hall_floor(&mut harness, 240.0);
+    assert!(dark.iter().all(|c| *c <= 4), "a dark hall: {dark:?}");
+
+    // To the hall and back: its bricks were baked and stay.
+    for x in [240.0, 0.0] {
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetIndirectLight {
+                indirect_light: Some(IndirectLightDescriptor {
+                    center: [x, at[1], at[2]],
+                    extent,
+                    spacing: 2.0,
+                    bounces: 1,
+                    ambient: IndirectAmbient::Sky,
+                }),
+            },
+        )]);
+        let there = bake(&mut harness);
+        // At the hall there is nothing left to bake, and back at the start
+        // the box's own bricks.
+        let baked = u32::from(x == 0.0);
+        assert_eq!(there.bakes, far.bakes + baked, "x = {x}: {there:?}");
+        let own = far.bricks - far.bricks_sheltered;
+        assert!(x > 0.0 || there.last_batch_bricks == own, "{there:?}");
+        assert_eq!(hall_floor(&mut harness, 240.0), dark, "x = {x}");
+    }
+
+    // The roof slides off by half, seen in the frames alone, as in a product.
+    let bakes = harness.renderer.indirect_light_readout().bakes;
+    harness.apply(vec![RenderDiff::Update {
+        handle: RenderHandle::new(HALL_ROOF),
+        transform: Some(transform([240.0, 0.0, 50.0], 0.0, [1.0; 3])),
+        material: None,
+        visible: None,
+        metadata: None,
+    }]);
+    let started = std::time::Instant::now();
+    while harness.renderer.indirect_light_readout().bakes == bakes {
+        assert!(started.elapsed().as_secs() < 60, "the hall bakes");
+        harness.render(&camera([0.0, 6.0, 8.0], -90.0, 0.0));
+    }
+    let open = hall_floor(&mut harness, 240.0);
+    assert!(open.iter().all(|c| *c > 40), "the sky comes in: {open:?}");
 }
 
 #[test]
@@ -777,9 +924,7 @@ fn moving_the_volume_bakes_only_what_it_newly_covers_and_keeps_drawing() {
     let (_, during) = harness.render(&over_the_ground());
     let moved = bake(&mut harness);
     assert_eq!(moved.bricks, 32);
-    // The column of new cells, and the column the old volume only partly
-    // covered.
-    assert_eq!(moved.last_batch_bricks, 16, "{moved:?}");
+    assert_eq!(moved.last_batch_bricks, 8, "the new column: {moved:?}");
     let (_, after) = harness.render(&over_the_ground());
     for (name, frame) in [("during", &during), ("after", &after)] {
         let (now, was) = (rgb(frame, DIVIDER), rgb(&before, DIVIDER));
@@ -814,7 +959,7 @@ fn a_bake_asked_for_while_a_frames_own_runs_bakes_its_bricks_too() {
     };
     east(&mut harness, 16.0);
     let moved = bake(&mut harness);
-    assert_eq!(moved.last_batch_bricks, 16, "{moved:?}");
+    assert_eq!(moved.last_batch_bricks, 8, "{moved:?}");
     assert!(!moved.pending, "{moved:?}");
 
     // Bricks marked since the frame's bake began are baked with its own.
@@ -1731,11 +1876,15 @@ const BREACHED: [Block; 4] = [
     ([12, 10, 4], [20, 12, 8]),
 ];
 
+/// Off the probes' lattice: one in the very middle of a wall would be as near
+/// to both of its faces, and rounding would say which side's light it takes.
+const ROOM_AT: [f32; 3] = [-4.75, -0.75, -4.75];
+
 /// The closed room as meshes, or its roof breached.
 fn blocks(first: u64, blocks: &[Block]) -> Vec<RenderDiff> {
     let metres = |[x, y, z]: [u32; 3]| {
         let [x, y, z] = [x, y, z].map(|at| at as f32 * 0.5);
-        [x - 5.0, y - 1.0, z - 5.0]
+        [x + ROOM_AT[0], y + ROOM_AT[1], z + ROOM_AT[2]]
     };
     (first..)
         .zip(blocks)
@@ -1770,11 +1919,7 @@ fn a_room_of_cells_is_dark_until_its_roof_is_breached_as_one_of_meshes_is() {
         u16::from(BLOCKS.iter().any(|block| inside(cell, block)))
     });
     let mut of_cells = vec![stone()];
-    of_cells.extend(cells_at(
-        10,
-        &walls,
-        transform([-5.0, -1.0, -5.0], 0.0, [1.0; 3]),
-    ));
+    of_cells.extend(cells_at(10, &walls, transform(ROOM_AT, 0.0, [1.0; 3])));
     let mut of_meshes = vec![stone()];
     of_meshes.extend(blocks(10, &BLOCKS));
     let breach = fill(&mut walls, [8, 8, 4], [12, 12, 8], 0);
@@ -1784,6 +1929,7 @@ fn a_room_of_cells_is_dark_until_its_roof_is_breached_as_one_of_meshes_is() {
     }];
     reroofed.extend(blocks(20, &BREACHED));
 
+    let software = own_lights().gpu.is_software();
     let [cells, meshes] =
         [(of_cells, vec![breach]), (of_meshes, reroofed)].map(|(room, breach)| {
             let mut harness = own_lights();
@@ -1804,7 +1950,11 @@ fn a_room_of_cells_is_dark_until_its_roof_is_breached_as_one_of_meshes_is() {
         ("closed", &cells.0, &meshes.0),
         ("breached", &cells.1, &meshes.1),
     ] {
+        // The compact encoding keeps no walls, so light comes through a
+        // software adapter's ceiling, and unlike where blocks of meshes touch.
+        let ceiling = if software { 20 * WIDTH as usize * 4 } else { 0 };
         let apart = (cells.iter().zip(meshes))
+            .skip(ceiling)
             .map(|(a, b)| a.abs_diff(*b))
             .max();
         assert!(apart <= Some(1), "{what}: {apart:?} levels apart");

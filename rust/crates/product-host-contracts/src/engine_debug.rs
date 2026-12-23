@@ -295,32 +295,42 @@ pub struct ProductHostSnowStatistics {
 pub struct ProductHostIndirectLightStatistics {
     /// A volume is requested.
     pub enabled: bool,
-    /// Probes per axis of the baked volume (zeros before the first bake).
-    pub dims: [u32; 3],
+    /// Probes of the bricks the volume keeps.
     pub probes: u32,
     /// Probes inside geometry, filled from their neighbours.
     pub invalid: u32,
     /// Triangles of the parts the last batch traced.
     pub triangles: u32,
-    /// The last batch's wall time in milliseconds, collection included.
+    /// The last bake's wall time in milliseconds, collection included: that
+    /// of its batches, from the first after a change to the last.
     pub bake_ms: f64,
-    /// Batches of bricks baked since the renderer was made.
+    /// Bakes since the renderer was made.
     pub bakes: u32,
     /// A change waits for the debounce, or bricks are dirty or baking.
     pub pending: bool,
     /// GPU bytes the volume's texture holds.
     pub bytes: u64,
-    /// 16 m bricks the volume is kept in.
+    /// CPU bytes of the bricks the bake keeps.
+    pub kept_bytes: u64,
+    /// Bricks the volume keeps, of 8 probes a side.
     pub bricks: u32,
+    /// Those of them that sheltered places keep, wherever the box is.
+    pub bricks_sheltered: u32,
+    /// The most bricks a volume keeps.
+    pub bricks_most: u32,
+    /// Bricks past that, the farthest, that draw without probes.
+    pub bricks_refused: u32,
     /// Bricks dirty or baking.
     pub bricks_pending: u32,
+    /// Wall milliseconds of the last look for sheltered places.
+    pub survey_ms: f64,
     /// The last brick's bake wall milliseconds.
     pub brick_ms: f64,
     /// The slowest brick since the renderer was made, in milliseconds.
     pub brick_ms_max: f64,
     /// Bytes the last frame that uploaded bricks wrote to the texture.
     pub upload_bytes: u64,
-    /// Bricks the last batch baked.
+    /// Bricks the last bake baked.
     pub last_batch_bricks: u32,
 }
 

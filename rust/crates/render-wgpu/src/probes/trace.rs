@@ -590,6 +590,11 @@ impl Scene {
             .sum()
     }
 
+    /// The box around every part, if there is one.
+    pub fn bounds(&self) -> Option<[Vec3; 2]> {
+        self.nodes.first().map(|root| [root.min, root.max])
+    }
+
     /// A ray can leave everything behind within this distance.
     pub fn horizon(&self) -> f32 {
         (self.nodes.first()).map_or(0.0, |root| (root.max - root.min).length() * 2.0) + 1.0

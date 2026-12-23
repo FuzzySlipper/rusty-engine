@@ -675,6 +675,9 @@ impl Renderer {
         self.exposure_adapted = false;
         self.batch_time = std::time::Duration::ZERO;
         let mut layers_changed = false;
+        // Probes baked, or the weather turned: a sky casts, or no longer.
+        self.tables.lights_dirty |=
+            (self.skies.iter()).any(|(light, shaded)| self.probes_shade_sky(*light) != *shaded);
         let lights_changed = self.tables.lights_dirty;
         let changed_lights = std::mem::take(&mut self.tables.changed_lights);
         if self.tables.lights_dirty {
@@ -688,7 +691,9 @@ impl Renderer {
         }
         self.progress_sky_light();
         self.probes.begin_frame();
-        self.probes.poll(&self.gpu);
+        if self.probes.poll(&self.gpu) {
+            self.rebind_frame();
+        }
         let uploaded = self.upload_parts();
         for range in std::mem::take(&mut self.tables.parts.freed_copies) {
             self.scatter_copies.remove(range);
@@ -737,8 +742,8 @@ impl Renderer {
             }
         }
         if self.tables.environment.indirect_light.is_some() {
-            // A change inside the volume marks the bricks it reaches; they
-            // bake once the scene is still.
+            // A change marks the bricks it reaches; they bake at once if the
+            // scene was still, and else once it is.
             let now = crate::Instant::now();
             let mut marked = self.mark_part_changes();
             if lights_changed {
@@ -749,10 +754,9 @@ impl Renderer {
             }
             self.settle_sky(now, crate::probes::DRIFT_OVER);
             if self.probes.due(now) {
-                match self.probe_batch() {
-                    Poll::Ready(Some(batch)) => self.probes.start(batch),
-                    Poll::Ready(None) => self.probes.settle(),
-                    Poll::Pending => {}
+                self.probes.bakes_here(false);
+                if let Poll::Ready(Some(batch)) = self.probe_batch(now) {
+                    self.probes.start(batch);
                 }
             } else {
                 self.sky_light.forget_reading();
@@ -1300,6 +1304,21 @@ impl Renderer {
         // Only world lights cast: viewmodel lights are camera-local.
         let mut candidates = Vec::new();
         self.retained_light_rows(&mut rows, ViewLayer::World, Some(&mut candidates));
+        self.skies.clear();
+        candidates.retain(|candidate: &shadows::ShadowCandidate| {
+            let ambient = matches!(
+                self.tables
+                    .nodes
+                    .get(&candidate.light)
+                    .map(|node| &node.kind),
+                Some(NodeKind::Light(LightDescriptor::Ambient { .. }))
+            );
+            let shaded = ambient && self.probes_shade_sky(candidate.light);
+            if ambient {
+                self.skies.push((candidate.light, shaded));
+            }
+            !shaded
+        });
         let world_count = (rows.len() / LIGHT_ROW_FLOATS) as u32;
         // The lights every fragment sees (`light_clusters.wgsl` is_global):
         // ambient, hemisphere and directional rows, and point or spot rows
@@ -1693,6 +1712,33 @@ impl Renderer {
                 }
             }
         }
+    }
+
+    /// Whether the indirect light volume keeps an ambient light's sky out of
+    /// every sheltered place its square looks down over, and nothing else
+    /// asks what stands in the open there: then the square is not drawn.
+    fn probes_shade_sky(&self, light: RenderHandle) -> bool {
+        let Some(node) = self.tables.nodes.get(&light) else {
+            return false;
+        };
+        let NodeKind::Light(LightDescriptor::Ambient {
+            color,
+            intensity,
+            range,
+            shadow,
+            ..
+        }) = &node.kind
+        else {
+            return false;
+        };
+        let environment = &self.tables.environment;
+        let weather = environment.wetness.is_some()
+            || environment.snow.is_some()
+            || environment.precipitation.is_some()
+            || self.has_volumetric_fog();
+        let dark = *intensity <= 0.0 || color.iter().all(|channel| *channel <= 0.0);
+        let (centre, half_extent) = shadows::sky_square(*range, shadow, &node.world);
+        !weather && self.probes.shades_sky(centre, half_extent, dark)
     }
 
     /// Whether a directional light of the world layer casts: one whose
@@ -4044,7 +4090,7 @@ pub(crate) fn frame_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 11,
-                resource: wgpu::BindingResource::TextureView(&bindings.probes.view),
+                resource: wgpu::BindingResource::TextureView(bindings.probes.view()),
             },
             wgpu::BindGroupEntry {
                 binding: 12,

@@ -74,12 +74,12 @@ struct Frame {
     // follow the light's intensity and do not bloom); w the least light bloom
     // spreads, its threshold less its knee.
     sky_light: vec4<f32>,
-    // The indirect light volume (render-wgpu `probes.rs`): xyz the first
-    // probe's position, w the spacing between probes.
+    // The indirect light volume (render-wgpu `probes`): x where its lattice
+    // starts along every axis, y the spacing between probes; z 0 off, 1 the
+    // ambient light is the sky the probes see, 2 a floor the probes add to;
+    // 3 and 4 the same with the one-slab encoding (`lighting.wgsl` probe_sh).
     probes: vec4<f32>,
-    // xyz probes per axis; w 0 off, 1 the ambient light is the sky the
-    // probes see, 2 a floor the probes add to; 3 and 4 the same with the
-    // one-slab encoding (`lighting.wgsl` probe_sh).
+    // xyz the first brick the volume's window holds.
     probe_grid: vec4<f32>,
     // The scene's wind (`wind.wgsl`): xy its direction over the ground
     // (world x, z; unit length), z its strength (0: still), w its gust

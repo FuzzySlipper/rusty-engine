@@ -463,6 +463,9 @@ pub struct Renderer {
     /// The star field's loaded catalogue and parameters (`SetStars`).
     star_field: stars::StarField,
     shadows: shadows::ShadowMaps,
+    /// The ambient lights whose sky would cast, and whether the probes shade
+    /// it instead (`Renderer::probes_shade_sky`).
+    skies: Vec<(render_model::RenderHandle, bool)>,
     /// World lights requesting shadows, by light row.
     shadow_candidates: Vec<shadows::ShadowCandidate>,
     /// The candidates casting now.
@@ -911,6 +914,7 @@ impl Renderer {
             cloud_march: cloud_march::CloudMarch::new(gpu),
             star_field: stars::StarField::new(gpu),
             shadows,
+            skies: Vec::new(),
             shadow_candidates: Vec::new(),
             casting: Default::default(),
             shadow_eye: glam::Vec3::ZERO,
@@ -1777,7 +1781,7 @@ impl Renderer {
     }
 
     /// Request the indirect light volume, move the one there is, or with
-    /// `None` drop it, as `EnvironmentOp::SetIndirectLight` does. A request
+    /// `None` drop it, as `EnvironmentOp::SetIndirectLight` does. A new one
     /// bakes after the scene has been still for `probes::DEBOUNCE`.
     pub fn set_indirect_light(&mut self, indirect_light: Option<IndirectLightDescriptor>) {
         self.tables.environment.indirect_light = indirect_light;
@@ -1801,7 +1805,7 @@ impl Renderer {
     /// without a request.
     pub fn bake_indirect_light_now(&mut self) -> Option<IndirectLightReadout> {
         self.tables.environment.indirect_light?;
-        self.probes.recall();
+        self.probes.recall(&self.gpu);
         // The batch reads the nodes' world state and the sky's light, which a
         // frame would have settled first.
         self.propagate_transforms();
@@ -1813,10 +1817,14 @@ impl Renderer {
 
     /// Bake what is dirty of the volume now, with none of its bake under way.
     fn bake_dirty_bricks(&mut self) {
-        match self.probe_batch() {
-            Poll::Ready(Some(batch)) => self.probes.bake_now(&self.gpu, batch),
-            Poll::Ready(None) => self.probes.settle(),
-            Poll::Pending => {}
+        self.probes.bakes_here(true);
+        self.probes.release_now();
+        let mut rebind = false;
+        while let Poll::Ready(Some(batch)) = self.probe_batch(Instant::now()) {
+            rebind |= self.probes.bake_now(&self.gpu, batch);
+        }
+        if rebind {
+            self.rebind_frame();
         }
     }
 

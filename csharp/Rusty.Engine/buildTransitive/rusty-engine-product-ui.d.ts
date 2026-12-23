@@ -644,9 +644,8 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         enabled: boolean;
         /**
-         * Probes per axis of the baked volume (zeros before the first bake).
+         * Probes of the bricks the volume keeps.
          */
-        dims: [number, number, number];
         probes: number;
         /**
          * Probes inside geometry, filled from their neighbours.
@@ -657,11 +656,12 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         triangles: number;
         /**
-         * The last batch's wall time in milliseconds, collection included.
+         * The last bake's wall time in milliseconds, collection included: that
+         * of its batches, from the first after a change to the last.
          */
         bakeMs: number;
         /**
-         * Batches of bricks baked since the renderer was made.
+         * Bakes since the renderer was made.
          */
         bakes: number;
         /**
@@ -673,13 +673,33 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         bytes: bigint;
         /**
-         * 16 m bricks the volume is kept in.
+         * CPU bytes of the bricks the bake keeps.
+         */
+        keptBytes: bigint;
+        /**
+         * Bricks the volume keeps, of 8 probes a side.
          */
         bricks: number;
+        /**
+         * Those of them that sheltered places keep, wherever the box is.
+         */
+        bricksSheltered: number;
+        /**
+         * The most bricks a volume keeps.
+         */
+        bricksMost: number;
+        /**
+         * Bricks past that, the farthest, that draw without probes.
+         */
+        bricksRefused: number;
         /**
          * Bricks dirty or baking.
          */
         bricksPending: number;
+        /**
+         * Wall milliseconds of the last look for sheltered places.
+         */
+        surveyMs: number;
         /**
          * The last brick's bake wall milliseconds.
          */
@@ -693,7 +713,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         uploadBytes: bigint;
         /**
-         * Bricks the last batch baked.
+         * Bricks the last bake baked.
          */
         lastBatchBricks: number;
     };

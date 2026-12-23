@@ -96,7 +96,7 @@ impl Renderer {
             }
             // The volume takes the sky's light, so it bakes once that is built.
             if !sky && !baked && self.probes.readout().pending {
-                self.probes.recall();
+                self.probes.recall(&self.gpu);
                 self.bake_dirty_bricks();
                 baked = true;
             } else if !sky && !tracing && !traced {

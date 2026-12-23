@@ -317,10 +317,11 @@ fn fragment_cluster(world_position: vec3<f32>) -> u32 {
 
 // One light row's contribution to a fragment's irradiance, specular and
 // environment sums (`standard_radiance`).
-// What the indirect light volume (render-wgpu `probes.rs`) gives a fragment:
+// What the indirect light volume (render-wgpu `probes`) gives a fragment:
 // irradiance along its normal and along its reflection, how much the volume
-// covers it (fading to nothing a cell beyond its edge), and the shares the
-// ambient rows and the hemisphere, sky and other outside light keep.
+// covers it (fading to nothing over the last cell before a place without
+// probes), and the shares the ambient rows and the hemisphere, sky and other
+// outside light keep.
 struct ProbeLight {
     diffuse: vec3<f32>,
     reflected: vec3<f32>,
@@ -335,40 +336,62 @@ struct ProbeLight {
 // In probe spacings: how far along the normal the volume is sampled.
 const PROBE_NORMAL_OFFSET: f32 = 0.3;
 
-// `cell` is the sample in probe cells from the first probe's centre plus a
-// half, within one slab; `dims` is probes per axis. `compact` reads the
-// one-slab encoding a software adapter uploads: the ambient coefficient's
-// colour with the vertical coefficient's luminance, which takes the
-// ambient's hue; one filtered read instead of three, and no horizontal
+// The volume is kept in bricks of 8 probes a side, each in a slot of the
+// texture: 9 texels a side, the last those of the bricks beside it, and one
+// slab of them after the other. The texture's first layers say which slot a
+// brick has, for a window of bricks around the volume that wraps
+// (render-wgpu `probes/pool.rs`, whose constants these are).
+const PROBE_SIDE: i32 = 8;
+const PROBE_SLOT: i32 = 9;
+const PROBE_SLOTS: i32 = 8;
+const PROBE_LAYERS: i32 = 8;
+const PROBE_WINDOW: vec3<i32> = vec3<i32>(64, 32, 64);
+
+// A brick's slot plus one, less than zero where a brick around it is missing;
+// 0 for a brick without probes.
+fn probe_slot(brick: vec3<i32>) -> i32 {
+    let within = brick - vec3<i32>(frame.probe_grid.xyz);
+    if any(within < vec3<i32>(0)) || any(within >= PROBE_WINDOW) {
+        return 0;
+    }
+    let at = brick & (PROBE_WINDOW - vec3<i32>(1));
+    let four = textureLoad(probes, vec3<i32>((at.x >> 2u) | ((at.y & 3) << 4u), at.z, at.y >> 2u), 0);
+    return i32(four[at.x & 3]);
+}
+
+// `texel` is the sample in the first slab. `compact`
+// reads the one-slab encoding a software adapter uploads: the ambient
+// coefficient's colour with the vertical coefficient's luminance, which takes
+// the ambient's hue; one filtered read instead of three, and no horizontal
 // direction.
-fn probe_sh(cell: vec3<f32>, dims: vec3<f32>, d: vec3<f32>, compact: bool) -> vec3<f32> {
-    let slab = vec3<f32>(0.0, 0.0, dims.z);
+fn probe_sh(texel: vec3<f32>, size: vec3<f32>, d: vec3<f32>, compact: bool) -> vec3<f32> {
+    let slab = vec3<f32>(0.0, 0.0, f32(PROBE_SLOT));
     let basis = vec4<f32>(0.282095, 0.488603 * d.y, 0.488603 * d.z, 0.488603 * d.x);
     if compact {
-        let a = textureSampleLevel(probes, probes_sampler, cell / dims, 0.0);
+        let a = textureSampleLevel(probes, probes_sampler, texel / size, 0.0);
         let luminance = max(dot(a.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
         return max(a.rgb * (basis.x + a.w * basis.y / luminance), vec3<f32>(0.0));
     }
-    let size = vec3<f32>(dims.x, dims.y, 4.0 * dims.z);
-    let r = textureSampleLevel(probes, probes_sampler, cell / size, 0.0);
-    let g = textureSampleLevel(probes, probes_sampler, (cell + slab) / size, 0.0);
-    let b = textureSampleLevel(probes, probes_sampler, (cell + 2.0 * slab) / size, 0.0);
+    let r = textureSampleLevel(probes, probes_sampler, texel / size, 0.0);
+    let g = textureSampleLevel(probes, probes_sampler, (texel + slab) / size, 0.0);
+    let b = textureSampleLevel(probes, probes_sampler, (texel + 2.0 * slab) / size, 0.0);
     return max(vec3<f32>(dot(r, basis), dot(g, basis), dot(b, basis)), vec3<f32>(0.0));
 }
 
-// The sample `grid` (in probe cells from the first probe) kept on its side
-// of the walls across its cell. The wall slab after the irradiance slabs
-// (render-wgpu `probes` `cell_walls`) holds, per axis, which probes of the
-// cell's low face meet a wall along it (the whole part, a bit per corner)
-// and where (the fraction). On that axis the sample moves to its own side
-// of the wall by the share those probes have of it across the face, so
-// light beyond a wall thinner than the spacing does not reach it, light
-// through an opening still does, and the sample changes continuously from
-// cell to cell. One unfiltered read; hardware adapters only.
-fn probe_cell_side(grid: vec3<f32>, dims: vec3<f32>) -> vec3<f32> {
-    let low = clamp(floor(grid), vec3<f32>(0.0), max(dims - vec3<f32>(2.0), vec3<f32>(0.0)));
-    let within = grid - low;
-    let packed = textureLoad(probes, vec3<i32>(low + vec3<f32>(0.0, 0.0, 3.0 * dims.z)), 0).xyz;
+// The sample `local` (in probe cells from the brick's first probe, whose
+// texel is `first`) kept on its side of the walls across its cell. The slab
+// after the irradiance slabs (render-wgpu `probes` `Field::walls`) holds, per
+// axis, which probes of the cell's low face meet a wall along it (the whole
+// part, a bit per corner) and where (the fraction). On that axis the sample
+// moves to its own side of the wall by the share those probes have of it
+// across the face, so light beyond a wall thinner than the spacing does not
+// reach it, light through an opening still does, and the sample changes
+// continuously from cell to cell. One unfiltered read; hardware adapters
+// only.
+fn probe_cell_side(local: vec3<f32>, first: vec3<i32>) -> vec3<f32> {
+    let low = floor(local);
+    let within = local - low;
+    let packed = textureLoad(probes, first + vec3<i32>(low) + vec3<i32>(0, 0, 3 * PROBE_SLOT), 0).xyz;
     let mask = vec3<u32>(floor(packed));
     let wall = packed - floor(packed);
     let side = select(vec3<f32>(0.0), vec3<f32>(1.0), within > wall);
@@ -389,31 +412,44 @@ fn probe_cell_side(grid: vec3<f32>, dims: vec3<f32>) -> vec3<f32> {
 // and every surface while the sky's light is on); the other sample is skipped.
 fn probe_light(position: vec3<f32>, normal: vec3<f32>, reflected: vec3<f32>, want_reflected: bool) -> ProbeLight {
     var result = ProbeLight(vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 1.0, 1.0);
-    let mode = frame.probe_grid.w;
+    let mode = frame.probes.z;
     if mode < 0.5 {
         return result;
     }
-    let origin = frame.probes.xyz;
-    let spacing = frame.probes.w;
-    let dims = frame.probe_grid.xyz;
-    let extent = dims - vec3<f32>(1.0);
-    let grid = (position + normal * (spacing * PROBE_NORMAL_OFFSET) - origin) / spacing;
-    let outside = max(max(-grid, grid - extent), vec3<f32>(0.0));
-    let coverage = clamp(1.0 - max(outside.x, max(outside.y, outside.z)), 0.0, 1.0);
-    if coverage <= 0.0 {
+    let place = (position - frame.probes.x) / frame.probes.y + normal * PROBE_NORMAL_OFFSET;
+    let brick = vec3<i32>(floor(place / f32(PROBE_SIDE)));
+    let slot = probe_slot(brick);
+    if slot == 0 {
         return result;
     }
-    let compact = mode > 2.5;
     // The compact encoding keeps no walls: its one read is all a software
     // adapter's world pass affords.
-    var cell = clamp(grid, vec3<f32>(0.0), extent) + vec3<f32>(0.5);
+    let compact = mode > 2.5;
+    let at = abs(slot) - 1;
+    let slabs = select(4, 2, compact);
+    let first = vec3<i32>(
+        (at & (PROBE_SLOTS - 1)) * PROBE_SLOT,
+        ((at / PROBE_SLOTS) & (PROBE_SLOTS - 1)) * PROBE_SLOT,
+        PROBE_LAYERS + at / (PROBE_SLOTS * PROBE_SLOTS) * PROBE_SLOT * slabs,
+    );
+    let size = vec3<f32>(textureDimensions(probes));
+    var local = clamp(place - vec3<f32>(brick * PROBE_SIDE), vec3<f32>(0.0), vec3<f32>(f32(PROBE_SIDE) - 1e-3));
+    let texel = vec3<f32>(first) + vec3<f32>(0.5);
+    var coverage = 1.0;
+    if slot < 0 {
+        let last = vec3<f32>(0.0, 0.0, f32((slabs - 1) * PROBE_SLOT));
+        coverage = textureSampleLevel(probes, probes_sampler, (texel + local + last) / size, 0.0).w;
+        if coverage <= 0.0 {
+            return result;
+        }
+    }
     if !compact {
-        cell = probe_cell_side(cell - vec3<f32>(0.5), dims) + vec3<f32>(0.5);
+        local = probe_cell_side(local, first);
     }
     let floor_ambient = mode == 2.0 || mode == 4.0;
-    result.diffuse = probe_sh(cell, dims, normal, compact);
+    result.diffuse = probe_sh(texel + local, size, normal, compact);
     if want_reflected {
-        result.reflected = probe_sh(cell, dims, reflected, compact);
+        result.reflected = probe_sh(texel + local, size, reflected, compact);
     }
     result.coverage = coverage;
     result.outside = 1.0 - coverage;

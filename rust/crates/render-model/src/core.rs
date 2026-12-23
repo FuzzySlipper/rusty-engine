@@ -1149,8 +1149,9 @@ pub enum IndirectAmbient {
 
 /// Indirect light: one irradiance probe volume the Engine bakes from the
 /// scene's own geometry and lights and the standard shader samples as the
-/// ambient term where it covers a fragment (render-wgpu `probes.rs`). The
-/// box is `center ± extent`; probes sit `spacing` apart; `bounces` passes of
+/// ambient term where it covers a fragment (render-wgpu `probes`): the box
+/// `center ± extent`, and the sheltered places around it. Probes sit
+/// `spacing` apart; `bounces` passes of
 /// light (1 sees direct-lit surfaces and the sky, each further pass one more
 /// bounce).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1169,10 +1170,9 @@ impl IndirectLightDescriptor {
     pub const MIN_SPACING: f32 = 0.5;
     pub const MAX_SPACING: f32 = 8.0;
     pub const MAX_BOUNCES: u32 = 4;
-    /// The most probes one volume may hold (64³).
+    /// The most probes one volume's box may hold (64³).
     pub const MAX_PROBES: u64 = 262_144;
-    /// The most probes along one axis: the three colour channels stack along
-    /// the volume texture's depth and stay within any adapter's 3D texture size.
+    /// The most probes along one axis of the box: as far as a volume reaches.
     pub const MAX_AXIS: u64 = 512;
 
     /// Probes per axis for the box and spacing; one past `u64::MAX` stays

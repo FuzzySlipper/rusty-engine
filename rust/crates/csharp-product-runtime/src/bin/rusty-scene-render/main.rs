@@ -868,6 +868,24 @@ fn run() -> Result<(), String> {
             "bytes": gpu_readout.terrain_shadows.bytes,
         },
     });
+    let indirect = indirect.map(|readout| {
+        json!({
+            "probes": readout.probes,
+            "invalid": readout.invalid,
+            "triangles": readout.triangles,
+            "bakeMs": readout.bake_ms,
+            "wallMs": bake_ms,
+            "bytes": readout.bytes,
+            "keptBytes": readout.kept_bytes,
+            "bricks": readout.bricks,
+            "bricksSheltered": readout.bricks_sheltered,
+            "bricksRefused": readout.bricks_refused,
+            "surveyMs": readout.survey_ms,
+            "brickMs": readout.brick_ms,
+            "brickMsMax": readout.brick_ms_max,
+            "bakedBricks": readout.last_batch_bricks,
+        })
+    });
     let mut report = json!({
         "snapshot": snapshot_path.display().to_string(),
         "product": snapshot.metadata.product,
@@ -959,19 +977,7 @@ fn run() -> Result<(), String> {
                 "globalLights": gpu_readout.light_clusters.global_lights,
                 "overflowedClusters": gpu_readout.light_clusters.overflowed_clusters,
             },
-            "indirectLight": indirect.map(|readout| json!({
-                "dims": readout.dims,
-                "probes": readout.probes,
-                "invalid": readout.invalid,
-                "triangles": readout.triangles,
-                "bakeMs": readout.bake_ms,
-                "wallMs": bake_ms,
-                "bytes": readout.bytes,
-                "bricks": readout.bricks,
-                "brickMs": readout.brick_ms,
-                "brickMsMax": readout.brick_ms_max,
-                "bakedBricks": readout.last_batch_bricks,
-            })),
+            "indirectLight": indirect,
             "gpuCulling": {
                 "enabled": gpu_readout.gpu_culling.enabled,
                 "refused": gpu_readout.gpu_culling.refused,

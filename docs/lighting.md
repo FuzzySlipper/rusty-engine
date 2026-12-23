@@ -168,7 +168,10 @@ the rest.
   light's `Range` (set `HasRange`) is half its side, so a landscape's view
   distance or one room gets its own extent. A wider square spreads the same
   texels over more ground (raise `ShadowResolution` with it). Outside the
-  square nothing is occluded.
+  square nothing is occluded. Under a [probe volume](#indirect-light-the-probe-volume)
+  whose ambient light is the sky the square is not drawn once the probes
+  shade every sheltered place in it, unless wetness, snow, precipitation or
+  volumetric fog asks where the sky is open.
 - It is one more shadow layer: every shown part inside the square casts into
   it, and it re-renders only when the square moves or a part in it changes. Each lit fragment takes 25
   more comparison samples. Meshing is unchanged.
@@ -193,8 +196,9 @@ An ambient light's sky ([above](#dark-caves-an-ambient-lights-sky)) darkens
 a cave under one light; the probe volume lights an interior from what is
 actually there. `CameraView.SetIndirectLight(new IndirectLightRequest(center,
 extent, spacing, bounces, ambient))` asks for one volume over the box
-`center ± extent`. The Engine places probes `spacing` apart (0.5 to 8 m, at
-most 262,144 probes) on a world lattice, traces 64 rays from each through
+`center ± extent`, and around it over every sheltered place, so a hall across
+the valley is as dark as from its door. The Engine places probes `spacing`
+apart (0.5 to 8 m, at most 262,144 in the box) on a world lattice, traces 64 rays from each through
 the world's shown opaque triangles and the cells of voxel bodies shown as
 volumes, and keeps what arrives as low-order
 spherical harmonics (four RGB coefficients a probe). A ray that leaves the scene sees the sky:
@@ -209,8 +213,8 @@ its nearest way out faces.
 
 Where the volume covers a surface the standard shader samples it trilinearly
 (offset along the normal) in place of the ambient and hemisphere rows and
-the sky's light, fading back to them over one cell past the box; metals
-reflect it. With `IndirectAmbient.Sky` an enclosed room gets only what its
+the sky's light, fading back to them over the last cell before the ground
+without probes; metals reflect it. With `IndirectAmbient.Sky` an enclosed room gets only what its
 torches bounce and what comes in through its openings, so a cave is dark by
 itself and a doorway spills daylight a few metres in. With
 `IndirectAmbient.Floor` the ambient light stays everywhere and the probes
@@ -218,7 +222,20 @@ add the hemisphere, bounce and emission over it, for a product whose ambient
 is a deliberate fill. An extent of zero turns the volume off; the next frame
 draws exactly as before.
 
-- The volume is kept in 16 m bricks. The bake runs on a worker thread, never
+- The volume is kept in bricks of 8 probes a side, 16 m at a spacing of 2 m,
+  each the same cell of the world wherever the volume stands. It keeps the
+  bricks the box touches, and those of the sheltered places within 32 bricks
+  of the box's centre along x and z and 16 up and down (512 m and 256 m at
+  2 m): where rays straight down past a brick's probes find a floor 1.5 to
+  48 m under something from which next to no sky is seen (60 of 64 rays
+  stopped), four of the 64 at least, with two probes around. Under a wood's
+  crowns or an awning more is seen, so beyond the box the ground there is lit
+  as open. The
+  nearest have the room, up to 2,048 bricks (each 23 KB of texture and 27 KB
+  beside it for the bake, at most 48 and 56 MB); farther ones draw as open ground, counted as
+  `bricksRefused`. A brick stays while its place is sheltered and in reach,
+  and bakes again only when something in reach of it changes.
+- The bake runs on a worker thread, never
   the render thread, which only names the parts there are, those that changed
   since the last bake anew: the worker poses the skinned meshes, builds a tree
   over the triangles of each mesh it has none of yet and a small one over the
@@ -236,8 +253,8 @@ draws exactly as before.
   rebakes nothing); a point or spot light the cells within its range plus one;
   the sun, the sky, an ambient or hemisphere light, or a texture the sky shows
   every brick. A sky whose light is off rebakes nothing, and neither does what
-  changes more than a brick beyond the volume: the next bake sees it as it is
-  by then. A part that glows reaches farther, to the cells its glow still
+  changes more than 16 m from the bricks: the next bake sees it as it is by
+  then. A part that glows reaches farther, to the cells its glow still
   lights by an irradiance of 0.01 or more (its emission's luminance times the
   area of its bounds' faces, over the square of the distance): a panel 3 by
   4 m at a luminance of 4 about 70 m, a core of 0.4 m at 2 no farther than
@@ -262,17 +279,23 @@ draws exactly as before.
   jumps rebakes at once, and one that stopped within the 5 % is baked as it
   stands ten seconds later. Until then the bounced light stays as baked while
   the direct light follows.
-- Bakes start once the scene has been still for a quarter second, so a world
-  built over many frames bakes once; while something inside keeps moving every
-  frame they start every two seconds instead. Moving the request's centre
-  scrolls the volume: probes still covered keep their values, only the newly
-  covered bricks (and a brick the old box only partly covered) bake, with more
-  than one bounce those beside them too, and until they do they draw the
-  nearest old probe's value, which lights nothing else. `engine.renderer` reports
+- A change after a quiet quarter of a second bakes at once: a breach shows as
+  soon as its bricks are done, from any distance. A scene that keeps changing
+  bakes once it has been still for that long, or every two seconds, and a new
+  volume once the scene is still, so a world built over many frames bakes
+  once. The box's bricks and what just changed go first, then new
+  ones, the nearest first, then those far off that the sun or sky, or
+  something that keeps moving, changed. After a batch of new ones beyond the
+  box the worker rests as long as it took, after one of the last four times as
+  long, so a town that comes into reach fills in over some seconds. Moving the request's centre
+  bakes only the bricks the box or the reach newly touches; the others keep
+  their light. `engine.renderer` reports
   `gpu.indirectLight`: probes, probes filled from neighbours, triangles of the
-  meshes it traced, bricks and bricks pending, the last brick's and the slowest
-  brick's milliseconds, the last batch's milliseconds and brick count, the
-  bakes so far, the last frame's upload bytes, and the volume's GPU bytes. A
+  meshes it traced, bricks, those sheltered places keep, the most there can be
+  and those refused, bricks pending, the last look for sheltered places in
+  milliseconds, the last brick's and the slowest brick's, the last bake's
+  milliseconds and brick count, the bakes so far, the last frame's upload
+  bytes, and the volume's bytes on the GPU and beside it. A
   brick's bake grows with its probes (halving the spacing gives a brick eight
   times the probes), its rays' bounces and, more slowly, what its rays pass,
   and a brick's probes bake in parallel. The first bake of a whole volume
@@ -303,12 +326,13 @@ draws exactly as before.
   through: keep the spacing at or under such walls' thickness if that
   matters on software rendering.
 - It is one volume. A product moves it with the player in a large world by
-  re-requesting it at a new centre; keep the spacing, extent, bounces and
-  ambient the same so the move scrolls instead of starting over.
+  re-requesting it at a new centre; keep the spacing, bounces and ambient the
+  same so the move keeps the bricks instead of starting over.
 - Per lit fragment the shader adds three trilinear reads of one small 3D
-  texture (RGBA16F, 32 bytes a probe with its cell's walls), six for metals
-  and under the sky's light, plus one unfiltered read of the cell's walls,
-  all part of the `world` pass. The walls cost each probe three short rays
+  texture (RGBA16F, 46 bytes a probe with its cell's walls and the edges the
+  bricks share), six for metals and under the sky's light, plus an unfiltered
+  read of the brick's place and one of the cell's walls, all part of the
+  `world` pass. The walls cost each probe three short rays
   in the bake. On a software adapter filtered reads are expensive, so there
   the Engine uploads a one-texel encoding instead, the ambient coefficient
   in colour and the vertical coefficient's luminance (sky above, torch-lit

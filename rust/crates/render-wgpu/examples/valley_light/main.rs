@@ -715,6 +715,9 @@ fn cost(a: &Arguments) {
             "static_cache_mib": report.static_cache_bytes as f64 / 1048576.0,
             "probes": probes.probes,
             "probes_mib": probes.bytes as f64 / 1048576.0,
+            "bricks": probes.bricks,
+            "bricks_sheltered": probes.bricks_sheltered,
+            "survey_ms": probes.survey_ms,
             "last_bake_ms": probes.bake_ms,
             "last_bake_bricks": probes.last_batch_bricks,
         });

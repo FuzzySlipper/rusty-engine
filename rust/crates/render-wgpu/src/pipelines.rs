@@ -542,9 +542,8 @@ impl Layouts {
             },
             sampler_entry(9),
             storage_entry(10),
-            // The indirect light volume (`probes.rs`): one RGBA16F 3D
-            // texture of L1 coefficients, the colour channels stacked
-            // along its depth, and its sampler.
+            // The indirect light volume (`probes`): one RGBA16F 3D texture of
+            // its bricks and where each is, and its sampler.
             probe_texture_entry(11),
             sampler_entry(12),
             // The cloud regions (`clouds.wgsl`).
