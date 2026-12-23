@@ -152,6 +152,20 @@ pub fn gpu() -> Gpu {
         .clone()
 }
 
+/// `gpu` with ray queries, for a binary that traces rays: its one device,
+/// and one test on it at a time, for as long as the test holds the turn.
+/// Tests sharing a ray-query device at once hang on RADV. A test that needs
+/// a device of another kind as well makes it in its turn.
+pub fn ray_gpu() -> (std::sync::MutexGuard<'static, ()>, Gpu) {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
+    let turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let gpu = GPU.get_or_init(|| Gpu::headless_with_ray_queries().expect("a ray-query device"));
+    (turn, gpu.clone())
+}
+
 /// `gpu` for a binary that tests refusals: its one device, no buffer or
 /// binding over `bytes`.
 pub fn limited_gpu(bytes: u64) -> Gpu {

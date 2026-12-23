@@ -160,7 +160,7 @@ fn near(traced: usize, cascades: usize, what: &str) {
 
 #[test]
 fn rays_trace_the_suns_shadows_through_masked_texels_in_place_of_its_cascades() {
-    let gpu = Gpu::headless_with_ray_queries().expect("a device");
+    let (_turn, gpu) = ray_gpu();
     let render = |ray_traced: bool, card: Option<[u8; 2]>| {
         let mut harness = Harness::on(gpu.clone(), options(ray_traced));
         scene(&mut harness, card);
@@ -450,8 +450,8 @@ fn between(rgba: &[u8]) -> usize {
 }
 
 /// A device made without ray queries refuses the setting and keeps the
-/// sun's cascades. In the test above, so the binary's devices are made one
-/// at a time.
+/// sun's cascades. Part of the test above, whose turn it is made in
+/// (`support::ray_gpu`).
 fn refused_without_ray_queries() {
     let gpu = Gpu::headless().expect("a device");
     let mut harness = Harness::on(gpu, options(true));
@@ -504,7 +504,7 @@ fn leaves(quads: u32, height: f32, product_data: bool) -> MeshPayloadDescriptor 
 fn both_versions_of_a_mesh_defined_again_are_traced_while_a_part_waits_for_the_new_one() {
     const PLAIN: [u64; 3] = [10, 12, 14];
     const WAITING: [u64; 2] = [11, 13];
-    let gpu = Gpu::headless_with_ray_queries().expect("a device");
+    let (_turn, gpu) = ray_gpu();
     if gpu.is_software() {
         return;
     }

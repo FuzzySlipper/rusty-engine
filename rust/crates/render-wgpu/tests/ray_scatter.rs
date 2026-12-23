@@ -6,7 +6,7 @@
 mod support;
 
 use render_model::*;
-use render_wgpu::{Gpu, ProbeHit, ProbeRay, RendererOptions};
+use render_wgpu::{ProbeHit, ProbeRay, RendererOptions};
 use support::*;
 
 const POST: &str = "post";
@@ -95,7 +95,7 @@ fn hit_patch(hit: Option<ProbeHit>, what: &str) -> f32 {
 
 #[test]
 fn copies_within_the_reach_lean_in_the_wind_and_the_reach_takes_in_more() {
-    let gpu = Gpu::headless_with_ray_queries().expect("a device");
+    let (_turn, gpu) = ray_gpu();
     if gpu.is_software() {
         // The software adapter refuses the ray scene (`ray_scene.rs`).
         return;
@@ -171,7 +171,7 @@ fn copies_within_the_reach_lean_in_the_wind_and_the_reach_takes_in_more() {
 
 #[test]
 fn a_lean_past_f32_leaves_the_copies_standing() {
-    let gpu = Gpu::headless_with_ray_queries().expect("a device");
+    let (_turn, gpu) = ray_gpu();
     if gpu.is_software() {
         return;
     }

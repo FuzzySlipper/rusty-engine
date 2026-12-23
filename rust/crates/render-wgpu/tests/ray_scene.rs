@@ -142,7 +142,7 @@ fn assert_hit(hit: Option<ProbeHit>, node: u64, distance: f32, what: &str) {
 
 #[test]
 fn the_ray_scene_holds_the_drawn_parts_and_follows_new_payloads_and_poses() {
-    let gpu = Gpu::headless_with_ray_queries().expect("a device");
+    let (_turn, gpu) = ray_gpu();
     let mut harness = Harness::on(gpu, RendererOptions::default());
     scene(&mut harness);
     frame(&mut harness);
@@ -242,8 +242,8 @@ fn the_ray_scene_holds_the_drawn_parts_and_follows_new_payloads_and_poses() {
     refused_without_ray_queries();
 }
 
-/// A device made without ray queries refuses the ray scene. In the test
-/// above, so the binary's devices are made one at a time.
+/// A device made without ray queries refuses the ray scene. Part of the
+/// test above, whose turn it is made in (`support::ray_gpu`).
 fn refused_without_ray_queries() {
     let gpu = Gpu::headless().expect("a device");
     let mut renderer = Renderer::new(&gpu, RendererOptions::default());
@@ -268,7 +268,7 @@ fn refused_without_ray_queries() {
 fn meshes_replaced_every_frame_past_the_build_budget_are_all_met_and_all_follow() {
     const TRIANGLES: usize = 600_000;
     const NODES: [u64; 2] = [1, 2];
-    let gpu = Gpu::headless_with_ray_queries().expect("a device");
+    let (_turn, gpu) = ray_gpu();
     if gpu.is_software() {
         return;
     }
