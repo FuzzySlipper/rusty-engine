@@ -896,6 +896,67 @@ mod tests {
         }
     }
 
+    /// Gameplay's evaluator and the drawn maps show one sea: the same waves at
+    /// the same places and times, each worked out on its own. They are
+    /// compared at the maps' own texels, whose size holds just the waves both
+    /// have.
+    #[test]
+    fn gameplay_and_the_picture_have_one_sea() {
+        use svc_ocean::{surface::first_keyframe, waves::Workspace, Moment, SeaWaves};
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut waves = Waves::new(&gpu, &mut Shaders::new());
+        let sea = SeaState::new(SHARED_SEA, reference::shared_conditions());
+        let size = 128;
+        assert_eq!(svc_ocean::reach(size as usize), svc_ocean::SHARED_REACH);
+        waves.set_sea(&gpu, &sea, size);
+        let evaluator = SeaWaves::new(&sea);
+        let mut work = Workspace::default();
+        let (mut squares, mut most, mut count) = ([0.0; 2], [0.0_f64; 2], 0.0);
+        for time in TIMES {
+            evaluate(&mut waves, &gpu, time, &STILL, false);
+            let maps = drawn(&gpu, &waves);
+            let first = first_keyframe(time);
+            let frames = std::array::from_fn(|i| {
+                std::sync::Arc::new(evaluator.keyframe(first + i as i64, &mut work))
+            });
+            let moment = Moment::new(&sea, None, time, frames);
+            for place in PLACES {
+                for step in 0..32 {
+                    let place = [
+                        place[0] + f64::from(step % 8) * 5.3,
+                        place[1] + f64::from(step / 8) * 7.9,
+                    ];
+                    // Each band at its texel nearest the place, all summed.
+                    let mut apart = [0.0; 8];
+                    for band in 0..BANDS {
+                        let (q, drawn) = texel(&maps, size, band, place);
+                        let read = fields(&moment.band(band, q));
+                        for field in 0..8 {
+                            apart[field] += read[field] - drawn[field];
+                        }
+                    }
+                    let length = |values: &[f64]| values.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    let errors = [length(&apart[..3]), length(&apart[4..6])];
+                    for (i, error) in errors.into_iter().enumerate() {
+                        squares[i] += error * error;
+                        most[i] = most[i].max(error);
+                    }
+                    count += 1.0;
+                }
+            }
+        }
+        let [place, slope] = squares.map(|sum| (sum / count).sqrt());
+        println!(
+            "CPU against {}: surface {place:.4} m rms, {:.4} at most; slope {slope:.4} rms, {:.4} at most; {count} places",
+            gpu.adapter.get_info().name,
+            most[0],
+            most[1]
+        );
+        // Of a sea 5.7 m high.
+        assert!(place < 0.015 && most[0] < 0.05, "{place} {most:?}");
+        assert!(slope < 0.006, "{slope}");
+    }
+
     /// Halfway through a change of conditions, and where the chop is not 1,
     /// every wave stands between its two amplitudes.
     #[test]

@@ -55,6 +55,7 @@ struct Voyage {
     session: NativeSpatialSessionHandle,
     world: NativeDynamicsWorldHandle,
     vessel: NativeDynamicsBodyHandle,
+    fleet: Vec<NativeDynamicsBodyHandle>,
 }
 
 impl Voyage {
@@ -70,7 +71,6 @@ impl Voyage {
         };
         let mut ocean = NativeOceanHandle::default();
         let mut world = NativeDynamicsWorldHandle::default();
-        let mut vessel = NativeDynamicsBodyHandle::default();
         unsafe {
             assert_eq!(
                 (api.spatial.create_session)(
@@ -105,31 +105,7 @@ impl Voyage {
                 ),
                 ABI_OK
             );
-            let request = NativeDynamicsCreateBodyRequest {
-                world,
-                body: NativeDynamicsBodyConfig {
-                    transform: NativeTransform {
-                        translation: vec3(0.0, HALF[1] - DRAFT, 0.0),
-                        rotation: UNTURNED,
-                        scale: vec3(1.0, 1.0, 1.0),
-                    },
-                    half_extents: vec3(HALF[0], HALF[1], HALF[2]),
-                    properties: properties(SEA * 4.0 * HALF[0] * HALF[2] * DRAFT),
-                },
-            };
-            assert_eq!(
-                (api.dynamics.create_body)(
-                    api.dynamics.context,
-                    &request,
-                    &mut vessel,
-                    std::ptr::null_mut(),
-                ),
-                ABI_OK
-            );
         }
-        let hull = set_hull(&api.dynamics, vessel, &cells(8)).expect("a hull");
-        assert_eq!(hull.cells, 16);
-        assert!((hull.volume - 960.0).abs() < 0.01);
         services.finish_call().expect("made");
         let mut voyage = Self {
             sea: Sailing {
@@ -139,10 +115,47 @@ impl Voyage {
             },
             session,
             world,
-            vessel,
+            vessel: NativeDynamicsBodyHandle::default(),
+            fleet: Vec::new(),
         };
+        voyage.vessel = voyage.launch(0.0, &cells(8));
         voyage.set_water(&[]);
         voyage
+    }
+
+    /// Puts another vessel at its draft `x` metres off, floating by `cells`.
+    fn launch(&mut self, x: f32, cells: &[NativeDynamicsHullCell]) -> NativeDynamicsBodyHandle {
+        let request = NativeDynamicsCreateBodyRequest {
+            world: self.world,
+            body: NativeDynamicsBodyConfig {
+                transform: NativeTransform {
+                    translation: vec3(x, HALF[1] - DRAFT, 0.0),
+                    rotation: UNTURNED,
+                    scale: vec3(1.0, 1.0, 1.0),
+                },
+                half_extents: vec3(HALF[0], HALF[1], HALF[2]),
+                properties: properties(SEA * 4.0 * HALF[0] * HALF[2] * DRAFT),
+            },
+        };
+        let vessel = self.call(0, |api| {
+            let dynamics = &api.dynamics;
+            let mut vessel = NativeDynamicsBodyHandle::default();
+            let status = unsafe {
+                (dynamics.create_body)(
+                    dynamics.context,
+                    &request,
+                    &mut vessel,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(status, ABI_OK);
+            let hull = set_hull(dynamics, vessel, cells).expect("a hull");
+            assert_eq!(hull.cells as usize, cells.len());
+            assert!((hull.volume - 960.0).abs() < 0.01);
+            vessel
+        });
+        self.fleet.push(vessel);
+        vessel
     }
 
     fn set_water(&mut self, planes: &[NativeDynamicsWaterPlane]) {
@@ -152,7 +165,7 @@ impl Voyage {
             linear_drag: 0.0,
             angular_drag: 0.0,
         }];
-        let bodies = [self.vessel];
+        let bodies = self.fleet.clone();
         let request = NativeDynamicsWaterRequest {
             world: self.world,
             planes: planes.as_ptr(),
@@ -179,7 +192,10 @@ impl Voyage {
                 ABI_OK
             );
         });
-        assert_eq!((receipt.oceans, receipt.bodies), (1, 1));
+        assert_eq!(
+            (receipt.oceans, receipt.bodies as usize),
+            (1, self.fleet.len())
+        );
     }
 
     /// An update that admits `steps`, with `act` as the product.
@@ -541,6 +557,61 @@ fn a_hold_is_dry_where_its_hull_is_drawn() {
         assert_eq!(dry(&api.ocean, None, &[]), ABI_OK);
         assert_eq!(look(api), [OPEN, OPEN]);
     });
+}
+
+/// What fleets cost, and the clock their water keeps:
+/// `cargo test --release -p csharp-engine-services --lib -- --ignored measure_fleets --nocapture`.
+#[test]
+#[ignore = "timing measurement"]
+fn measure_fleets_on_the_sea() {
+    let lock = NativeDynamicsWaterPlane {
+        min_x: -10_000.0,
+        min_z: -10_000.0,
+        max_x: 10_000.0,
+        max_z: 10_000.0,
+        surface: 0.0,
+        current_x: 0.0,
+        current_z: 0.0,
+        density: SEA,
+        linear_drag: 0.0,
+        angular_drag: 0.0,
+    };
+    for (vessels, along) in [(0, 8), (1, 8), (1, 32), (4, 32), (16, 32)] {
+        for (water, planes) in [("level water", &[lock][..]), ("the sea", &[])] {
+            let mut voyage = Voyage::new();
+            voyage.fleet.clear();
+            for index in 0..vessels {
+                voyage.launch(40.0 * (index + 1) as f32, &cells(along));
+            }
+            voyage.set_water(planes);
+            // At a product's own pace, so the ocean's worker has the time it
+            // has there.
+            let begun = std::time::Instant::now();
+            let mut times: Vec<f64> = (0..15 * STEP_HZ)
+                .filter_map(|step| {
+                    let due = std::time::Duration::from_secs_f64(f64::from(step) * f64::from(STEP));
+                    std::thread::sleep(due.saturating_sub(begun.elapsed()));
+                    let start = std::time::Instant::now();
+                    let (_, ahead) = voyage.sail(1, 1);
+                    let took = start.elapsed().as_secs_f64() * 1.0e6;
+                    assert!(ahead.abs() < 1.0e-3);
+                    (step >= 5 * STEP_HZ).then_some(took)
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            let sea = voyage.sea.read();
+            println!(
+                "{vessels} vessels of {} cells on {water}: update {:.1} us median, {:.1} p99; keyframe {} us, {} waited of {}, {:.1} MB",
+                2 * along,
+                times[times.len() / 2],
+                times[times.len() * 99 / 100],
+                sea.keyframe_microseconds,
+                sea.waited_keyframes,
+                sea.keyframes,
+                sea.resident_bytes as f64 / 1.0e6,
+            );
+        }
+    }
 }
 
 /// The analytic crest as Dynamics water.

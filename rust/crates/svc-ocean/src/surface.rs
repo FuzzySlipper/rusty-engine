@@ -132,7 +132,7 @@ impl Moment {
     }
 
     /// One band's motion at `q`, before the shore calms it.
-    fn band(&self, band: usize, q: [f64; 2]) -> Motion {
+    pub fn band(&self, band: usize, q: [f64; 2]) -> Motion {
         let (x0, u) = texel_at(band, q[0]);
         let (z0, v) = texel_at(band, q[1]);
         let ((wx, dx), (wz, dz), (wt, dt)) = (spline(u), spline(v), spline(self.between));
