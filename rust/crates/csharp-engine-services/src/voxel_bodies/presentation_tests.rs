@@ -8,6 +8,9 @@ use runtime_ui::RuntimeUiRuntimeBinding;
 use super::*;
 use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet, ABI_OK};
 
+#[path = "firefight_tests.rs"]
+mod firefight;
+
 const WOOD: u32 = 3;
 const CHAR: u32 = 4;
 const CELL: f64 = 0.25;

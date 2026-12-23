@@ -2007,6 +2007,7 @@ dependencies = [
  "svc-water",
  "tempfile",
  "voxel-asset",
+ "voxel-bodies-fixture",
  "windows-sys 0.61.2",
 ]
 

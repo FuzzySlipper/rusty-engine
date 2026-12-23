@@ -166,10 +166,17 @@ receive shadows and take decals:
 
 - **`Volume`** puts the cells themselves on the GPU and walks rays through them.
   An edit uploads the cells it changed and builds no mesh.
-- **`Meshes`** merges the cells' faces into meshes of at most 16 cells a side.
-  An edit meshes the blocks it reached, once for a whole call. Only these are in
-  the ray scene, so ray-traced shadows and reflections and the indirect light's
-  bake see a body drawn this way and not a volume.
+- **`Meshes`** merges the cells' faces into one mesh for each block of 16 cells a
+  side, or one for all of a body of 32 or fewer a side. An edit meshes the blocks
+  it reached, once for a whole call. Only these are in the ray scene, so
+  ray-traced shadows and reflections and the indirect light's bake see a body
+  drawn this way and not a volume.
+
+Choose `Meshes` for what stands still or fills the view: walls, cover, a room
+being shot apart, a heap that has come to rest. It costs the CPU by the mesh in
+every frame that shadow casters move, so hundreds of pieces in the air at once
+are where `Volume` is cheaper, unless they are close: a volume costs the GPU by
+the pixels its bodies cover, in the view and in each shadow map.
 
 Neither darkens the corners between cells: a section taken out of a scene with
 `Voxel.ConfigureVertexOcclusion` loses that shade while it is a body.
