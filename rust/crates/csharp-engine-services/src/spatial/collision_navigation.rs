@@ -3839,6 +3839,40 @@ mod tests {
         step.outcome == NativeNavigationPathOutcome::Reached
     }
 
+    /// Whether the controller itself, walking for two seconds, gets across the
+    /// room.
+    fn walks_small_room(scene: &VoxelCollisionScene) -> bool {
+        use engine_spatial::{
+            CharacterControllerCommand, CharacterMotion, CharacterStepSubject,
+            CharacterSurroundings,
+        };
+        let config = CollisionNavigationPolicy::from_native(&person(5))
+            .unwrap()
+            .0
+            .character;
+        let mut service = CharacterControllerService::default();
+        let mut subject = CharacterStepSubject {
+            position: Vec3::new(0.6, 0.125 + config.shape.standing_height * 0.5 + 0.02, 1.0),
+            motion: CharacterMotion::at_rest(0.97),
+        };
+        for sequence in 1..=120 {
+            let mut command = CharacterControllerCommand::idle(1.0 / 60.0, sequence);
+            command.planar_intent = core_math::Vec2::new(1.0, 0.0);
+            let Ok(receipt) = service.step(
+                scene,
+                &config,
+                subject,
+                command,
+                CharacterSurroundings::default(),
+            ) else {
+                return false;
+            };
+            subject.position = receipt.position_after;
+            subject.motion = receipt.motion_after;
+        }
+        subject.position.x > 2.6
+    }
+
     /// Cells narrower than the body have no place to stand flat beside a
     /// riser: the body rests on its edge, under a ceiling that leaves no room
     /// for the whole step height.
@@ -3857,12 +3891,13 @@ mod tests {
                     );
                 }
                 // A lintel that begins at the riser: the body rises beside its
-                // edge. Nearer its head than this, the step cannot lift it.
-                for headroom in 31 + riser..=43 {
+                // edge. The route is there wherever the controller walks.
+                for headroom in 28 + riser..=43 {
                     let lintel =
-                        small_room(48, |x, y, _| x >= 2 * SMALL && (y < riser || y >= headroom));
+                        || small_room(48, |x, y, _| x >= 2 * SMALL && (y < riser || y >= headroom));
                     assert!(
-                        crosses_small_room(lintel, cell_voxels, tread),
+                        walks_small_room(&lintel())
+                            && crosses_small_room(lintel(), cell_voxels, tread),
                         "a riser of {riser} voxels, a lintel at {headroom}, cells of {cell_voxels}"
                     );
                 }
@@ -3894,23 +3929,45 @@ mod tests {
     /// columns near where it stood and stands.
     #[test]
     fn a_changed_mesh_collider_rederives_only_nearby_columns() {
-        let mut voxels = Vec::new();
-        for x in 0..WIDTH {
-            for z in 0..WIDTH {
-                voxels.push([x, 0, z]);
-            }
-        }
+        mesh_changes_stay_local(
+            1.0,
+            flat_config(1.0, 1, 0.3, 1.6, 45.0),
+            [1.0, 2.0],
+            4.8,
+            50,
+        );
+        // Voxels of 1/16, and cells so much narrower than the body that a place
+        // changes with a block more than a cell from it.
+        mesh_changes_stay_local(1.0 / SMALL as f64, person(3), [0.5, 0.5], 4.1875, 160);
+    }
+
+    /// A floor `WIDTH` cells square, and on it a block as wide and high as
+    /// `size` that arrives `at` cells along, moves and goes: each derives at
+    /// most `most` columns and leaves what a fresh build makes.
+    fn mesh_changes_stay_local(
+        voxel_size: f64,
+        config: NativeCollisionNavigationConfig,
+        [size, height]: [f32; 2],
+        at: f32,
+        most: u64,
+    ) {
+        let cell = config.cell_size as f32;
+        let across = (WIDTH as f64 * config.cell_size / voxel_size) as i64;
+        let voxels = (0..across).flat_map(|x| (0..across).map(move |z| [x, 0, z]));
         let (mut bridge, session) = bridge_with(Arc::new(
-            VoxelCollisionScene::from_solid_voxels(1.0, 16, voxels).unwrap(),
+            VoxelCollisionScene::from_solid_voxels(voxel_size, 16, voxels).unwrap(),
         ));
-        let publish = request(session, 0.0);
+        let mut publish = request(session, 0.0);
+        publish.world_max.x *= cell;
+        publish.world_max.z *= cell;
+        publish.config = config;
         let first = bridge.replace_collision_navigation(&publish).unwrap();
         assert_eq!(first.derived_column_count, (WIDTH * WIDTH) as u64);
         let block = |x: f32| {
             let corner = |i: u32| NativeVec3 {
-                x: if i & 1 == 0 { 0.0 } else { 1.0 },
-                y: if i & 2 == 0 { 0.0 } else { 2.0 },
-                z: if i & 4 == 0 { 0.0 } else { 1.0 },
+                x: if i & 1 == 0 { 0.0 } else { size },
+                y: if i & 2 == 0 { 0.0 } else { height },
+                z: if i & 4 == 0 { 0.0 } else { size },
             };
             let positions: Vec<NativeVec3> = (0..8).map(corner).collect();
             let indices: Vec<u32> = vec![
@@ -3942,7 +3999,7 @@ mod tests {
                             id,
                             asset,
                             transform: engine_spatial::StaticMeshTransform {
-                                translation: [f64::from(x), 1.0, 8.0],
+                                translation: [f64::from(x), voxel_size, f64::from(8.0 * cell)],
                                 ..Default::default()
                             },
                         }),
@@ -3953,7 +4010,7 @@ mod tests {
                 .unwrap();
             let edited = bridge.replace_collision_navigation(&publish).unwrap();
             assert!(
-                (1..=50).contains(&edited.derived_column_count),
+                (1..=most).contains(&edited.derived_column_count),
                 "{at:?} re-derived {} of {} columns",
                 edited.derived_column_count,
                 WIDTH * WIDTH
@@ -3963,8 +4020,8 @@ mod tests {
                 from_scratch(bridge, session, publish)
             );
         };
-        change(&mut bridge, Some(4.0));
-        change(&mut bridge, Some(12.0));
+        change(&mut bridge, Some(at * cell));
+        change(&mut bridge, Some((at + 8.0) * cell));
         change(&mut bridge, None);
     }
 

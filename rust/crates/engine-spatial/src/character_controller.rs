@@ -978,16 +978,19 @@ fn edge_outcome(
     );
     // An upward edge must always run the step maneuver. A diagonal sweep could
     // otherwise cut through a riser in a way that the controller's
-    // rise-forward-drop solver would reject. A rise within the capsule's skin
-    // is level floor (mesh floors differ by float noise between columns), and
-    // the step solver refuses it as no higher tread.
-    let level_or_down = end_support.y <= start_support.y + tolerance;
+    // rise-forward-drop solver would reject. That solver refuses a tread within
+    // the skin of the capsule's foot, itself a skin over its support, as no
+    // higher one. So a rise of less than both is walked: level floor (mesh
+    // floors differ by float noise between columns), or the last of a riser
+    // whose edge the body rests on.
+    let level_or_down =
+        end_support.y <= start_support.y + tolerance + f64::from(config.shape.contact_skin);
     if level_or_down
         && cast_world(
             &scene.projection,
             &[],
             capsule(start),
-            WorldVec::new(translation.x, 0.0, translation.z),
+            WorldVec::new(translation.x, translation.y.max(0.0), translation.z),
             0.0,
             &mut stats,
         )?
@@ -2351,14 +2354,19 @@ fn try_step(
     let mut raised = add_world(start, WorldVec::new(0.0, lift, 0.0));
     let horizontal = Vec3::new(requested.x, 0.0, requested.z);
     let forward_skin = f64::from(config.shape.contact_skin);
-    if let Some(blocked) = cast_step(capsule(raised), vec3_world(horizontal), forward_skin)? {
-        // A ceiling ahead, such as a lintel over a raised floor, can stop the
-        // forward sweep at a lift the riser does not need. A contact on the
-        // upper half of the raised capsule is that ceiling: sweep once more
-        // with the capsule's top clear of it by twice the skin.
-        if blocked.point.y <= raised.y {
+    // A ceiling ahead, such as a lintel over a raised floor, can stop the
+    // forward sweep at a lift the riser does not need. A contact on the upper
+    // half of the raised capsule is that ceiling: sweep again with the
+    // capsule's top clear of it by twice the skin. The capsule's straight side
+    // meets a lintel's face anywhere above its edge, so the first contact may
+    // not be the edge; the one after it, on the rounded top, is.
+    const LOWERINGS: u32 = 2;
+    let mut lowerings = 0;
+    while let Some(blocked) = cast_step(capsule(raised), vec3_world(horizontal), forward_skin)? {
+        if blocked.point.y <= raised.y || lowerings == LOWERINGS {
             return Ok((None, casts));
         }
+        lowerings += 1;
         let raised_capsule = capsule(raised);
         let top = raised.y + raised_capsule.half_height + raised_capsule.radius;
         lift -= top - (blocked.point.y - 2.0 * f64::from(skin));
@@ -2366,9 +2374,6 @@ fn try_step(
             return Ok((None, casts));
         }
         raised = add_world(start, WorldVec::new(0.0, lift, 0.0));
-        if cast_step(capsule(raised), vec3_world(horizontal), forward_skin)?.is_some() {
-            return Ok((None, casts));
-        }
     }
     let forward = add_world(raised, vec3_world(horizontal));
     let downward_distance = lift as f32 + config.surface.floor_snap_distance;
