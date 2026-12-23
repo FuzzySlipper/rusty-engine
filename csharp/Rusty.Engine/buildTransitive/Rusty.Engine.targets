@@ -382,6 +382,7 @@
       <_RustyEngineRendererSetting Include="volumetricClouds" Value="$(RustyEngineProductVolumetricClouds)" />
       <_RustyEngineRendererSetting Include="screenReflections" Value="$(RustyEngineProductScreenReflections)" />
       <_RustyEngineRendererSetting Include="rayTracedShadows" Value="$(RustyEngineProductRayTracedShadows)" />
+      <_RustyEngineRendererSetting Include="rayTracedDirectLight" Value="$(RustyEngineProductRayTracedDirectLight)" />
       <_RustyEngineRendererSetting Include="globalIllumination" Value="$(RustyEngineProductGlobalIllumination)" />
       <_RustyEngineRendererSetting Include="specularAntialiasing" Value="$(RustyEngineProductSpecularAntialiasing)" />
       <_RustyEngineRendererSetting Include="splatCardLevelBias" Value="$(RustyEngineProductSplatCardLevelBias)" />

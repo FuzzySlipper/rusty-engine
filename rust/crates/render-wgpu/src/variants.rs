@@ -139,7 +139,7 @@ impl Layouts {
             needs.push(Need::Module(features));
         }
         let casters = casts && (shadows || self.variants.casters);
-        let prepass = self.variants.prepass && wanted.in_world();
+        let prepass = !self.variants.prepass_samples.is_empty() && wanted.in_world();
         for &pass in passes {
             for (set, pipelines) in sets.iter().enumerate() {
                 if wanted.on(pipelines.layers)
@@ -171,17 +171,14 @@ impl Layouts {
                 }
             }
             if prepass && pass < Pass::Lines {
-                // The pre-pass draws every opaque part at one sample; the
-                // occluder depth draws only what occludes, at each sample
-                // count a view has drawn it with.
-                let occluder = crate::frame::occludes(features);
-                let occluder_samples = self
-                    .variants
-                    .occluder_samples
-                    .iter()
-                    .copied()
-                    .filter(|_| occluder);
-                for samples in std::iter::once(1).chain(occluder_samples) {
+                // A pre-pass draws every opaque part; the occluder depth only
+                // what occludes. Each at the sample counts views have drawn
+                // it with.
+                let mut counts = self.variants.prepass_samples.clone();
+                if crate::frame::occludes(features) {
+                    counts.extend(&self.variants.occluder_samples);
+                }
+                for samples in counts {
                     if !self
                         .prepass
                         .pipelines
@@ -788,8 +785,9 @@ mod tests {
     }
 
     /// Under ray-traced settings too: the world's targets with its traced
-    /// sun shadows, under multisampling and a temporal stage, with
-    /// ray-traced occlusion, and with rays' light and its guides. Neither
+    /// sun shadows, under multisampling and a temporal stage, with traced
+    /// direct light, with ray-traced occlusion, and with rays' light and its
+    /// guides. Neither
     /// the first frame nor the next makes a world pipeline, whether or not
     /// it traces yet.
     #[test]
@@ -818,6 +816,15 @@ mod tests {
                 false,
             ),
             (
+                "traced direct light, 4x",
+                RendererSettingsDescriptor {
+                    shadows: true,
+                    ray_traced_direct_light: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                false,
+            ),
+            (
                 "traced occlusion",
                 RendererSettingsDescriptor {
                     ambient_occlusion: AmbientOcclusionMode::RayTraced,
@@ -830,6 +837,16 @@ mod tests {
                 RendererSettingsDescriptor {
                     antialiasing: Antialiasing::Temporal,
                     global_illumination: GlobalIllumination::RayTraced,
+                    ..traced
+                },
+                true,
+            ),
+            (
+                "all of a view's light traced",
+                RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Temporal,
+                    global_illumination: GlobalIllumination::RayTraced,
+                    ray_traced_direct_light: true,
                     ..traced
                 },
                 true,
@@ -871,12 +888,18 @@ mod tests {
             assert!(renderer.apply(&level, &NoResources).is_empty());
             renderer.name_world_targets();
             assert!(renderer.preparation_readout().pending > 0, "{case}");
-            let traces = renderer.ray_shadows_drawn();
-            assert_eq!(
-                renderer.pipelines.iter().any(|set| set.target.ray_shadows),
-                traces,
-                "{case}: the world's traced target is named"
-            );
+            for (traces, named) in [
+                (
+                    renderer.ray_shadows_drawn(),
+                    renderer.pipelines.iter().any(|set| set.target.ray_shadows),
+                ),
+                (
+                    renderer.ray_direct_drawn(),
+                    renderer.pipelines.iter().any(|set| set.target.ray_direct),
+                ),
+            ] {
+                assert_eq!(named, traces, "{case}: the world's traced target is named");
+            }
             if without_denoiser {
                 assert!(
                     renderer
@@ -1851,7 +1874,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             let mut renderer = Renderer::new(&gpu, RendererOptions::default());
             renderer.name_world_targets();
             apply(&mut renderer, vec![cube(1)]);
-            assert!(renderer.layouts.start_prepass(&gpu.device) > 0, "{case}");
+            assert!(renderer.layouts.start_prepass(&gpu.device, 1) > 0, "{case}");
             apply(&mut renderer, carded(2, layer).into());
             assert_eq!(occluded(&renderer), (true, false), "{case}");
             // The same mesh in the world brings the depth pipeline.
@@ -1867,7 +1890,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             level.extend(carded(2, layer));
             apply(&mut renderer, level);
             assert!(renderer.layouts.prepass.pipelines.is_empty(), "{case}");
-            assert!(renderer.layouts.start_prepass(&gpu.device) > 0, "{case}");
+            assert!(renderer.layouts.start_prepass(&gpu.device, 1) > 0, "{case}");
             assert_eq!(occluded(&renderer), (true, false), "{case}");
             apply(&mut renderer, carded(3, RenderLayer::Scene).into());
             assert_eq!(occluded(&renderer), (true, true), "{case}");
@@ -1877,7 +1900,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         // outside the world and then in it.
         let mut renderer = Renderer::new(&gpu, RendererOptions::default());
         renderer.name_world_targets();
-        renderer.layouts.start_prepass(&gpu.device);
+        renderer.layouts.start_prepass(&gpu.device, 1);
         let features = Features::VERTEX_OCCLUSION;
         let depth = |renderer: &Renderer| renderer.layouts.prepass.pipelines.len();
         let before = depth(&renderer);
@@ -1929,7 +1952,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 node: RenderNode::new(Geometry::Cube),
             }],
         );
-        assert!(renderer.layouts.start_prepass(&gpu.device) > 0);
+        assert!(renderer.layouts.start_prepass(&gpu.device, 1) > 0);
         assert!(renderer.layouts.prepare_occluder(
             &gpu.device,
             Features::default(),

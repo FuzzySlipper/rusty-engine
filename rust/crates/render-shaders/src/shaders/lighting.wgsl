@@ -8,6 +8,9 @@
 #ifdef RAY_SHADOWS
 #import rusty::ray::ray_sun_shadow
 #endif
+#ifdef RAY_DIRECT
+#import rusty::ray::{ray_direct_lights, DIRECT_EXACT}
+#endif
 #import rusty::clouds::{cloud_light, cloud_noise}
 #import rusty::types::Surface
 #ifdef SCENE_COLOR
@@ -683,6 +686,45 @@ fn add_light(
     }
 }
 
+#ifdef RAY_DIRECT
+// Whether rays bring a light's direct light (`ray_direct.wgsl`): every one
+// that casts shadows. The loops over the light rows leave it out.
+fn traced(light: Light) -> bool {
+    return light.color_kind.w > 1.5 && light.extra.w > 0.0;
+}
+
+// `share` of what a light that rays found reaching the fragment adds.
+fn add_traced_light(
+    light: Light,
+    share: f32,
+    f0: vec3<f32>,
+    view: vec3<f32>,
+    normal: vec3<f32>,
+    world_position: vec3<f32>,
+    roughness: f32,
+    irradiance: ptr<function, vec3<f32>>,
+    specular: ptr<function, vec3<f32>>,
+) {
+    let kind = u32(light.color_kind.w);
+    var direction = -normalize(light.direction_decay.xyz);
+    var attenuation = share;
+    if kind == 2u {
+        attenuation *= cloud_light(world_equivalent(world_position), direction);
+    } else {
+        let to_light = light.position_range.xyz - world_position;
+        let distance = length(to_light);
+        let axis = -direction;
+        direction = to_light / max(distance, 1e-6);
+        attenuation *= distance_attenuation(distance, light.position_range.w, light.direction_decay.w);
+        if kind == 4u {
+            attenuation *= smoothstep(light.extra.x, light.extra.y, dot(-direction, axis));
+        }
+    }
+    add_incident(light.color_kind.rgb, attenuation, light_facing(normal, direction), direction, f0, view, normal,
+        roughness, irradiance, specular);
+}
+#endif
+
 // The sky's irradiance along `normal`: its harmonics' sum there.
 fn sky_irradiance_along(normal: vec3<f32>) -> vec3<f32> {
 #ifdef IMPOSTOR
@@ -765,6 +807,11 @@ fn standard_radiance(
         if clustered {
             index = clusters[global_base + 1u + slot];
         }
+#ifdef RAY_DIRECT
+        if traced(lights[index]) {
+            continue;
+        }
+#endif
         add_light(index, f0, view, normal, world_position, roughness, occlusion, reflected,
             probe.ambient, probe.outside, &irradiance, &specular, &environment, &sky_open);
     }
@@ -781,10 +828,36 @@ fn standard_radiance(
         let count = min(clusters[base], CLUSTER_STRIDE - 1u);
         for (var slot = 0u; slot < count; slot = slot + 1u) {
             let light = lights[clusters[base + 1u + slot]];
+#ifdef RAY_DIRECT
+            if traced(light) {
+                continue;
+            }
+#endif
             add_ranged_light(light, u32(light.color_kind.w), f0, view, normal, world_position, roughness,
                 &irradiance, &specular);
         }
     }
+#ifdef RAY_DIRECT
+    // The lights rays found reaching the fragment: some alone, and one
+    // that stands for others by its share.
+    var reaching = ray_direct_lights(distance(world_position, frame.camera.xyz), normal);
+    for (var slot = 0u; slot <= DIRECT_EXACT; slot = slot + 1u) {
+        if reaching.rows.x > 0u {
+            add_traced_light(lights[frame.counts.y + reaching.rows.x - 1u],
+                select(1.0, reaching.share, slot == DIRECT_EXACT), f0, view, normal, world_position, roughness,
+                &irradiance, &specular);
+        }
+        reaching.rows = vec4<u32>(reaching.rows.yzw, reaching.drawn);
+    }
+#ifndef RAY_GI
+    // Inside an indirect light volume the parts that glow are in its probes.
+    let glow = reaching.glow * (1.0 - probe.coverage);
+    if glow.x + glow.y + glow.z > 0.0 {
+        add_incident(glow, 1.0, light_facing(normal, reaching.glow_toward), reaching.glow_toward, f0, view, normal,
+            roughness, &irradiance, &specular);
+    }
+#endif
+#endif
 #ifdef RAY_GI
 #ifdef FOLIAGE
     irradiance += transmitted * transmission;

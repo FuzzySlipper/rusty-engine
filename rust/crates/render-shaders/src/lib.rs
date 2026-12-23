@@ -238,13 +238,19 @@ impl Features {
     /// copy of it (SCREEN_REFLECTION): this draw is of the others, or keeps
     /// which are which. Only with VOLUME_FACES.
     pub const REFLECTS_APART: Self = Self::bit(1 << 41);
+    /// The lights that cast shadows reach the opaque world by rays, traced
+    /// before its pass from its depth (`ray_direct.wgsl`): it shades those
+    /// found (`rusty::ray::ray_direct_lights`) in place of its light loops'
+    /// own, and reads no shadow map for them. A target's feature, as
+    /// RAY_SHADOWS, on the opaque pipelines, which it stands in for there.
+    pub const RAY_DIRECT: Self = Self::bit(1 << 42);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
-    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, REFERENCE, EARLY_DEPTH, SUBMERGED,
-    /// VOLUME_FACES and REFLECTS_APART.
+    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, REFERENCE, EARLY_DEPTH,
+    /// SUBMERGED, VOLUME_FACES and REFLECTS_APART.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 42] = [
+    const DEFS: [(Self, &'static str); 43] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -287,6 +293,7 @@ impl Features {
         (Self::BLENDED_CELLS, "BLENDED_CELLS"),
         (Self::VOLUME_FACES, "VOLUME_FACES"),
         (Self::REFLECTS_APART, "REFLECTS_APART"),
+        (Self::RAY_DIRECT, "RAY_DIRECT"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -561,7 +568,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 33] = [
+const MODULES: [(&str, &str); 35] = [
     ("shaders/depth.wgsl", DEPTH),
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
@@ -603,6 +610,10 @@ const MODULES: [(&str, &str); 33] = [
         include_str!("shaders/volume_material.wgsl"),
     ),
     ("shaders/ray.wgsl", include_str!("shaders/ray.wgsl")),
+    (
+        "shaders/depth_surface.wgsl",
+        include_str!("shaders/depth_surface.wgsl"),
+    ),
     ("shaders/ray_hit.wgsl", include_str!("shaders/ray_hit.wgsl")),
     (
         "shaders/scene_reflection.wgsl",
@@ -611,6 +622,10 @@ const MODULES: [(&str, &str); 33] = [
     (
         "shaders/lighting.wgsl",
         include_str!("shaders/lighting.wgsl"),
+    ),
+    (
+        "shaders/ray_lights.wgsl",
+        include_str!("shaders/ray_lights.wgsl"),
     ),
     ("shaders/decals.wgsl", include_str!("shaders/decals.wgsl")),
     ("shaders/ocean.wgsl", include_str!("shaders/ocean.wgsl")),
@@ -729,6 +744,9 @@ pub enum Entry {
     RayGi,
     /// Its light added to the opaque world (`ray_gi_composite.wgsl`).
     RayGiComposite,
+    /// The direct light traced to the opaque world's surfaces
+    /// (`ray_direct.wgsl`, compute; needs ray queries).
+    RayDirect,
     /// The offline reference's paths and light tables
     /// (`ray_reference.wgsl`, compute; needs ray queries).
     RayReference,
@@ -924,6 +942,10 @@ impl Entry {
             Self::RayGiComposite => (
                 "shaders/ray_gi_composite.wgsl",
                 include_str!("shaders/ray_gi_composite.wgsl"),
+            ),
+            Self::RayDirect => (
+                "shaders/ray_direct.wgsl",
+                include_str!("shaders/ray_direct.wgsl"),
             ),
             Self::RayReference => (
                 "shaders/ray_reference.wgsl",
@@ -1466,6 +1488,16 @@ mod tests {
                 Entry::World,
                 features | Features::MOTION | Features::GUIDES | Features::RAY_GI,
             );
+            compose_case(&mut shaders, Entry::World, features | Features::RAY_DIRECT);
+            compose_case(
+                &mut shaders,
+                Entry::World,
+                features
+                    | Features::MOTION
+                    | Features::GUIDES
+                    | Features::RAY_GI
+                    | Features::RAY_DIRECT,
+            );
             compose_case(&mut shaders, Entry::Shadow, features.caster());
         }
         for entry in [
@@ -1511,7 +1543,12 @@ mod tests {
         ] {
             compose_case(&mut shaders, entry, Features::default());
         }
-        for entry in [Entry::RayMask, Entry::RayGi, Entry::RayReference] {
+        for entry in [
+            Entry::RayMask,
+            Entry::RayGi,
+            Entry::RayDirect,
+            Entry::RayReference,
+        ] {
             compose_case(&mut shaders, entry, Features::RAY_TRACE);
         }
         compose_case(&mut shaders, Entry::VolumeRays, Features::MASK);
@@ -1674,6 +1711,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             Features::RAY_SHADOWS,
             Features::RAY_SHADOWS | Features::RAY_TRACE,
             Features::MOTION | Features::GUIDES | Features::RAY_GI,
+            Features::MOTION | Features::GUIDES | Features::RAY_GI | Features::RAY_DIRECT,
         ];
         bases
             .iter()

@@ -2083,7 +2083,8 @@ impl Renderer {
             .layers
             .iter()
             .map(|layer| {
-                (casting && !layer.is_backdrop() && layer.has_view()).then(|| {
+                let draws = !layer.is_backdrop() && layer.has_view() && !layer.readers.is_empty();
+                (casting && draws).then(|| {
                     (
                         layer.light_camera(),
                         layer.tile.size,
@@ -2127,6 +2128,10 @@ impl Renderer {
         let gaussians = self.splats.casts_splats();
         for (layer, instances) in self.shadows.layers.iter_mut().zip(&listed) {
             use std::hash::{Hash, Hasher};
+            // It keeps what it last drew until a view reads it again.
+            if layer.readers.is_empty() {
+                continue;
+            }
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             for instance in instances {
                 instance.handle.hash(&mut hasher);

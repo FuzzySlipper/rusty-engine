@@ -117,6 +117,9 @@ compute limits are beside the passes. The passes are:
   the view or can be seen through;
 - the frame's shadow-layer passes together (`shadows`, and `backdrop-shadows`
   for [the backdrop](skies.md#the-backdrop)'s cascades);
+- the rays that stand in for them, each with the depth pass they start from:
+  `ray-mask` ([sun shadows](lighting.md#ray-traced-sun-shadows)) or
+  `ray-direct` ([direct light](lighting.md#ray-traced-direct-light));
 - a shown sea's `ocean-waves`, `ocean-submerged`, `ocean-surface` and
   `ocean-under` ([oceans](ocean.md#what-drawing-costs));
 - the first world view's `world` pass, and inside it (`within: "world"`)
@@ -213,7 +216,8 @@ seconds before each extra frame, from the snapshot's, so clouds drift and
 wind sways (in the motion too) and every run draws the same moments. A still snapshot also renders its shadow layers only once:
 `--rerender-shadows` renders them all in every extra frame, so `shadows` and
 the frame times show the uncached cost. The report's `shadows` gives the
-layers, pages, atlas bytes and the layers and casters the last frame rendered.
+layers, pages, atlas bytes, the layers and casters the last frame rendered,
+and what read the layers (`readers`, `unreadLayers`).
 `--ray-scene` draws on a device with ray queries and builds the scene's
 acceleration structures, as the ray-traced settings do; `gpu.rayScene`
 reports their BLAS, triangles and built bytes, the parts' instances, the

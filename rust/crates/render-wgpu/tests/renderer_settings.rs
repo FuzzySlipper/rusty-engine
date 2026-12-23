@@ -31,6 +31,7 @@ fn settings() -> RendererSettingsDescriptor {
         volumetric_clouds: render_model::VolumetricCloudsQuality::Off,
         screen_reflections: render_model::ScreenReflectionsQuality::Off,
         ray_traced_shadows: false,
+        ray_traced_direct_light: false,
         global_illumination: GlobalIllumination::Off,
         specular_antialiasing: false,
         splat_card_level_bias: -1.0,

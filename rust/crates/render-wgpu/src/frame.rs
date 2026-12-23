@@ -676,6 +676,9 @@ impl Renderer {
         self.horizon_followed = false;
         self.sky_captured = false;
         self.shadows_rendered = (0, 0);
+        for layer in &mut self.shadows.layers {
+            layer.read = Default::default();
+        }
         self.finish.begin_frame(&self.gpu);
         self.water.begin_frame(&self.gpu);
         self.prepare_ocean();
@@ -1403,7 +1406,10 @@ impl Renderer {
         // Until the world's traced target holds its parts' variants, the
         // sun's shadows draw as cascades (`traced_world_ready`).
         self.traced_waits = false;
-        if self.ray_shadows_drawn() && self.traced_world_ready() {
+        let traces =
+            (self.ray_shadows_drawn() || self.ray_direct_drawn()) && self.traced_world_ready();
+        self.traces_direct = traces && self.ray_direct_drawn();
+        if traces && self.ray_shadows_drawn() {
             // Rays trace the brightest casting sun's shadows in the world
             // in place of its cascades; its backdrop cascades stay.
             let brightness = |candidate: &shadows::ShadowCandidate| {
@@ -1562,9 +1568,9 @@ impl Renderer {
     /// Choose which shadow candidates cast (`shadows::choose`, from the
     /// last world view's eye) and give the casting lights' layers to the
     /// atlas. Each candidate's light row gets its first layer + 1 in
-    /// `extra.w`, or 0: in `rows` while they are being built, else written
-    /// to the lights buffer, only when the choice changed. Returns whether
-    /// a layer changed.
+    /// `extra.w`, or `shadows::CASTS_UNMAPPED`: in `rows` while they are
+    /// being built, else written to the lights buffer, only when the choice
+    /// changed. Returns whether a layer changed.
     fn choose_shadows(&mut self, rows: Option<&mut Vec<f32>>) -> bool {
         // The atlas's pages are one texture array's layers.
         let chosen = shadows::choose(
@@ -1625,9 +1631,10 @@ impl Renderer {
         changed
     }
 
-    /// Each candidate's light row with its first layer + 1 (0 when it does
-    /// not cast), and its backdrop copy's row with the first backdrop
-    /// cascade + 1: they follow its world cascades.
+    /// Each candidate's light row with its first layer + 1
+    /// (`shadows::CASTS_UNMAPPED` when no layer holds it), and its backdrop
+    /// copy's row with the first backdrop cascade + 1: they follow its world
+    /// cascades.
     fn shadow_firsts<'a>(
         candidates: &'a [shadows::ShadowCandidate],
         firsts: &'a [f32],
@@ -1639,7 +1646,7 @@ impl Renderer {
                 // A sun whose world shadows rays trace has only its
                 // backdrop cascades.
                 let (world, cascade) = match (first > 0.0, candidate.ray_reach) {
-                    (false, _) => (0.0, 0.0),
+                    (false, _) => (shadows::CASTS_UNMAPPED, 0.0),
                     (true, Some(_)) => (crate::ray_shadows::RAY_SUN, first),
                     (true, None) => (first, first + shadows::CASCADES as f32),
                 };
@@ -2322,10 +2329,11 @@ impl Renderer {
         ids.len() as u32
     }
 
-    /// Render each stale shadow layer's casters, or every layer when
-    /// presentation time moved and a product's caster stage (which may read
-    /// it) draws: the world's layers, or with `backdrop` the backdrop's,
-    /// each timed as a pass of its own.
+    /// Render the casters of each stale shadow layer the view reads
+    /// (`shadow_readers.rs`), or every one it reads when presentation time
+    /// moved and a product's caster stage (which may read it) draws: the
+    /// world's layers, or with `backdrop` the backdrop's, each timed as a
+    /// pass of its own.
     fn encode_shadows(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -2340,10 +2348,11 @@ impl Renderer {
             self.prepare_splat_casters();
         }
         // The horizon maps draw themselves (`follow_horizon`).
-        let ours =
-            |layer: &shadows::ShadowLayer| layer.is_backdrop() == backdrop && !layer.is_horizon();
-        // Without layers the pass is skipped: its readout starts again
-        // rather than keep the times of shadows since turned off.
+        let ours = |layer: &shadows::ShadowLayer| {
+            layer.is_backdrop() == backdrop && !layer.is_horizon() && !layer.readers.is_empty()
+        };
+        // Without layers read the pass is skipped: its readout starts again
+        // rather than keep the times of shadows no longer drawn.
         if !self.shadows.layers.iter().any(ours) {
             let timer = if backdrop {
                 &mut self.backdrop_shadow_timer
@@ -2564,6 +2573,11 @@ impl Renderer {
         }
         for (index, layer) in self.shadows.layers.iter_mut().enumerate() {
             if layer.is_backdrop() != backdrop {
+                continue;
+            }
+            if layer.readers.is_empty() {
+                // Time moved on past what it holds.
+                layer.stale |= retimed && (layer.timed || selected_timed);
                 continue;
             }
             layer.stale = false;
@@ -3591,6 +3605,7 @@ impl Renderer {
                     guides: false,
                     ray_shadows: false,
                     ray_gi: false,
+                    ray_direct: false,
                     screen_reflections: false,
                     reference: false,
                     submerged: false,

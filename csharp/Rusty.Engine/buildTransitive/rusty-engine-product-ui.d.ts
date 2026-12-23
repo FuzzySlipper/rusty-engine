@@ -987,6 +987,22 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         rowBytes: number;
     };
     /**
+     * One kind of drawing that read shadow layers in the last frame, and so
+     * keeps them rendered.
+     */
+    export type ProductHostShadowReader = {
+        /**
+         * `surfaces`, `sky`, `blended`, `sprites`, `splats`, `sea`, `fog` or
+         * `backdrop`.
+         */
+        reader: string;
+        layers: number;
+        /**
+         * Those that nothing else read.
+         */
+        alone: number;
+    };
+    /**
      * The scene's shadow layers and which requesting lights cast.
      */
     export type ProductHostShadowStatistics = {
@@ -1019,6 +1035,15 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          * has moving casters (their layers redraw only those); 0 before.
          */
         staticCacheBytes: number;
+        /**
+         * Layers nothing drawn in the last frame read, which kept no page and
+         * were not rendered: rays bring their light (`rayTracedDirectLight`).
+         */
+        unreadLayers: number;
+        /**
+         * What read the others.
+         */
+        readers: Array<ProductHostShadowReader>;
     };
     /**
      * The snow lying on the scene's lit surfaces, as the world pass draws it.

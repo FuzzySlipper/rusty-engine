@@ -93,7 +93,10 @@ not flicker. The others light without a shadow. A product keeps its intents and
 priorities and needs no nearest-N policy of its own. `engine.renderer.status`
 reports the layers, pages, budget, casting lights, the renderer handles of
 lights the budget left out, the layers and casters re-rendered last frame, and
-the atlas's GPU bytes (`atlasBytes`, every allocated depth page). Its
+the atlas's GPU bytes (`atlasBytes`, every allocated depth page). `readers`
+names what read the layers last frame, how many each did and how many nothing
+else read (`alone`), and `unreadLayers` counts those nothing read, which are
+neither rendered nor held ([traced direct light](#ray-traced-direct-light)). Its
 `gpu.passes` time a frame's shadow-layer rendering as `shadows`, in the frames
 that render layers; with no layers it reads no frames.
 
@@ -150,6 +153,60 @@ when the setting is selected as it starts (the manifest or a saved player
 choice); selected later, it is refused with `NoRayQueries` until the next
 start, and the catalogue marks it `restart`. A software adapter refuses it
 (`SoftwareAdapter`). Refused, the sun's cascades draw.
+
+### Ray-traced direct light
+
+`RayTracedDirectLight` (`RustyEngineProductRayTracedDirectLight`) traces every
+light that casts shadows to the world's opaque surfaces, the sun, lamps without
+a range and glowing materials among them, in place of their shadow maps. A lamp
+costs no map, so the shadow budget leaves none out: each one that asks for a
+shadow throws it. `gpu.passes` times it as `ray-direct`.
+
+Each light has one owner in the picture:
+
+| Light on an opaque surface | Brought by |
+| --- | --- |
+| A light with a shadow intent | Rays |
+| A light without one | The light loop, unshadowed, as ever |
+| A glowing material, on what is around it | A ray of this pass; global illumination's paths where they draw, and an [indirect light volume](#indirect-light-the-probe-volume) inside it |
+| Ambient and hemisphere light, and the sky | As without the setting |
+
+- **When it pays:** maps leave out the light of what glows unless global
+  illumination or a light volume brings it, and hold a map for every lamp. For a
+  few lamps that have maps of their own they are nearly as right as the rays,
+  less noisy and cheaper.
+- **How a pixel is lit:** its surface is found from a depth pass of the view's
+  own, the four lights of its [cluster](csharp-product-project.md#clustered-lighting) that could be brightest
+  there take a ray each, and one drawn from the rest stands for them. Up to
+  five lights are therefore exact, without noise. More are right on average,
+  with noise a temporal stage (`Temporal` or `Dlss` antialiasing) gathers; Ray
+  Reconstruction leaves little more of it than maps have. The world pass shades them
+  with the fragment's own normal and material. Where clustered lighting is off,
+  or a cluster holds more lights than it names, the choice is among all of them.
+- **Glowing materials** take one more ray, to a point chosen among 32 on the
+  parts that glow, a voxel volume's open faces among them. A small bright part
+  far from others is the noisiest case.
+- **Edges:** a point, spot or directional light throws a hard shadow, as thin
+  as what casts it, down to the contact. The sun has its disc under a temporal
+  stage, as [above](#ray-traced-sun-shadows). For a soft lamp shadow, use a
+  glowing part with a size. A lamp may stand in its own lantern or flame, by
+  the same rule as in a shadow map, and here scatter copies follow it too.
+- **What keeps shadow maps:** rays light only opaque surfaces. Blended
+  materials, sprites, splats, the sea and volumetric fog still read maps, as
+  every surface does of an ambient light's
+  [sky](#dark-caves-an-ambient-lights-sky). A layer that none of them can read
+  is not rendered, and without any the atlas is not held; `readers` says what
+  keeps the rest.
+- **With `RayTracedShadows` too**, a blended part traces its own sun shadow,
+  and the sun's cascades are drawn only for what else reads them.
+- **Until it is ready** (the ray scene's first build) the shadow maps draw, as
+  they do once the setting is off. A mesh stops no ray until its structure is
+  built, about a million triangles a frame, so a scene that brings more at once
+  is too bright for the frames that takes. The scene tool's report counts the
+  meshes that wait (`gpu.rayScene.waiting`).
+
+The rays meet the same scene as the sun's, and it is refused as they are. A
+view with more than 65,534 lights draws with maps.
 
 ## Dark caves: an ambient light's sky
 
@@ -400,13 +457,14 @@ Refused, the probes and the sky's light draw.
 ## Ray-traced lighting: cost and limits
 
 Measured on an RTX 3080 at full clocks and 2560×1440, on CraftSurvive's forest,
-pond, cave and lamp views:
+pond, cave and lamp views, but for direct light:
 
 | What | Cost |
 | --- | --- |
 | Asking for ray queries at start | About 52 ms of device creation and 37 MiB |
 | The ray scene | 34–39 ms for its first build, then 0.5–0.8 ms a frame |
 | [Ray-traced shadows](#ray-traced-sun-shadows) | Moving frames 0.5–3.3 ms shorter than the cascades', still frames 3.5–7 ms longer, 1–4 ms more CPU to draw |
+| [Ray-traced direct light](#ray-traced-direct-light) | At 1920×1080 on a Radeon 8060S, 2.7 ms for glowing panels alone, 5.9 ms in a cave with torches and 7.4 ms in a market of 77 lamps, whose world pass falls from 4.0 to 1.2 ms and whose 512 MiB of shadow maps go. Moving frames there take 9.5 ms against 6.1, still ones 8.8 against 4.0, as maps that have not moved cost nothing. With global illumination and Ray Reconstruction on an RTX 4090, a moving view of the market takes 6.0 ms against 6.3 with maps, a still one 5.7 against 5.5 |
 | [Ray-traced occlusion](#contact-darkening-ray-traced-ambient-occlusion) | 0.7–2.2 ms, against 0.1 ms screen-space and 0.2–0.3 ms distance field |
 | Ray Reconstruction | 4 ms at 1080p quality, 6.8 ms at 1440p quality, 7.7 ms at 1080p DLAA, 13.5 ms at 1440p DLAA |
 | [Global illumination](#indirect-light-ray-traced-global-illumination) | 9–15 ms over a TAAU frame at DLSS quality, most among foliage: Ray Reconstruction 6.8 ms, paths 2.4–7.5 ms, world cache 0.6–0.9 ms |
@@ -467,8 +525,8 @@ rusty-scene-render scenes/colour-room.rscene frame.png --frames 240 --variance-f
   out of its relative errors for that. `notNumbers` counts pixels that held
   none, which Ray Reconstruction turns to 0 unseen. `--region` names parts of
   the picture to report alone: an average over the whole hides small faults.
-- **Which light is off:** `--lights-alone` leaves the traced light out of the
-  live frames and compares them with the light rows and emission. Water and
+- **Which light is off:** `--lights-alone` leaves global illumination's light out
+  of the live frames and compares them with the light rows and emission. Water and
   blended parts keep the sky's light they draw with, so only opaque surfaces
   compare that way.
 - **A moving view:** with `--walk`, `--turn` or `--advance`, a `{frame}` in the
@@ -502,8 +560,9 @@ and `covered` mark the pixels whose own surface the ray scene lacks or hides:
   asks for shadows.
 
 `lighting-scenes` writes the scenes lighting is judged on: a cave of blocks lit
-by torches, a room whose one light is a glowing panel, and a pond that reflects
-a tower standing outside the picture. The reference itself is checked against
+by torches, a room whose one light is a glowing panel, a pond that reflects
+a tower standing outside the picture, and a night market of 77 casting lights
+under glowing signs. The reference itself is checked against
 cases with known answers in `render-wgpu/tests/ray_reference.rs`.
 
 ## Light that holds over distance

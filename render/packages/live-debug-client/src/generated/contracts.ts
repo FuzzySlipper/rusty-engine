@@ -542,11 +542,27 @@ applyMicroseconds: number,
 rowBytes: number, };
 
 /**
+ * One kind of drawing that read shadow layers in the last frame, and so
+ * keeps them rendered.
+ */
+export type ProductHostShadowReader = { 
+/**
+ * `surfaces`, `sky`, `blended`, `sprites`, `splats`, `sea`, `fog` or
+ * `backdrop`.
+ */
+reader: string, layers: number, 
+/**
+ * Those that nothing else read.
+ */
+alone: number, };
+
+/**
  * The scene's shadow layers and which requesting lights cast.
  */
 export type ProductHostShadowStatistics = { 
 /**
- * Layers in the shadow atlas, and the 2048² pages holding them.
+ * The casting lights' shadow layers, and the 2048² pages holding those
+ * that the last frame read.
  */
 layers: number, pages: number, 
 /**
@@ -570,7 +586,16 @@ atlasBytes: number,
  * The static cache's bytes, the size of the atlas once a light's layer
  * has moving casters (their layers redraw only those); 0 before.
  */
-staticCacheBytes: number, };
+staticCacheBytes: number, 
+/**
+ * Layers nothing drawn in the last frame read, which kept no page and
+ * were not rendered: rays bring their light (`rayTracedDirectLight`).
+ */
+unreadLayers: number, 
+/**
+ * What read the others.
+ */
+readers: Array<ProductHostShadowReader>, };
 
 /**
  * The snow lying on the scene's lit surfaces, as the world pass draws it.

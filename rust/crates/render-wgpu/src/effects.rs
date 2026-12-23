@@ -184,6 +184,8 @@ pub(crate) struct EffectsPass {
     /// its submerged layer draws as well (`ocean/submerged.rs`).
     submerged_sprites: Vec<SpriteInstance>,
     submerged: ParticleRuns,
+    /// Where the sprites and rigs the world's lights light stand.
+    pub lit: Vec<crate::tables::Aabb>,
     /// Sprite nodes examined for this pass.
     pub sprite_candidates: u32,
     /// Sprites the pass's batches draw.
@@ -2147,6 +2149,22 @@ fn lowest_corner(model: &Mat4, [x0, y0, x1, y1]: [f32; 4]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// The world box of a sprite's quad as its row places it, or of a rig whose
+/// pieces lie in `rig` of its plane, with room to lean in the wind.
+fn row_bounds(row: &[f32; SPRITE_ROW_FLOATS], rig: Option<[f32; 4]>) -> crate::tables::Aabb {
+    let model = Mat4::from_cols_slice(&row[..16]);
+    let [x0, y0, x1, y1] = match rig {
+        // A mirrored rig's plane is mirrored (`row[17]`).
+        Some([x0, y0, x1, y1]) => [x0 * row[17], y0, x1 * row[17], y1],
+        None => [row[24], row[25], row[26], row[27]],
+    };
+    let mut bounds = crate::tables::Aabb::EMPTY;
+    for [x, y] in [[x0, y0], [x1, y0], [x0, y1], [x1, y1]] {
+        bounds.include(model.transform_point3(Vec3::new(x, y, 0.0)));
+    }
+    bounds.grown((bounds.max - bounds.min).max_element() * 0.5)
+}
+
 fn sprite_quad(
     sprite: &SpriteInstanceDescriptor,
     world: &Mat4,
@@ -2734,6 +2752,10 @@ impl Renderer {
             height: 1,
         };
         for layer in &mut self.shadows.layers {
+            // It keeps what it last drew until a view reads it again.
+            if layer.readers.is_empty() {
+                continue;
+            }
             let (mut casters, mut signature) = (Vec::new(), Vec::new());
             if !layer.is_backdrop() && layer.has_view() {
                 let camera = layer.light_camera();
@@ -3093,6 +3115,18 @@ impl Renderer {
                     continue;
                 }
                 pass.batch_instances += buffers.count;
+                if mode > 0.0 {
+                    let centre = node.world.transform_point3(rows.center);
+                    let reach =
+                        rows.radius * node.world.to_scale_rotation_translation().0.max_element();
+                    pass.lit.push(
+                        crate::tables::Aabb {
+                            min: centre,
+                            max: centre,
+                        }
+                        .grown(reach),
+                    );
+                }
                 draws.push(SpriteDraw {
                     state,
                     textures: (color, detail, resolved.tint_mask, resolved.emission_map),
@@ -3161,6 +3195,11 @@ impl Renderer {
         // samples, then as block quads into the world pass.
         let scratch = ColorTarget::new(crate::finish::HDR_FORMAT, format.samples);
         for draw in &draws {
+            if draw.batch.is_none() && draw.row[28] > 0.0 {
+                let rig = draw.rig.and_then(|key| self.effects.rigs.get(&key));
+                pass.lit
+                    .push(row_bounds(&draw.row, rig.map(|rig| rig.bounds)));
+            }
             let instance = (rows.len() / SPRITE_ROW_FLOATS) as u32;
             let mut row = draw.row;
             let admitted = draw.grid.as_ref().and_then(|grid| {

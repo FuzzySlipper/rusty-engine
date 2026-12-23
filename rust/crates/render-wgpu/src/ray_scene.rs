@@ -452,16 +452,16 @@ pub(crate) fn request(adapter: &wgpu::Adapter, descriptor: &mut wgpu::DeviceDesc
         .max_binding_array_elements_per_shader_stage =
         granted.max_binding_array_elements_per_shader_stage;
     // The traced shadows bind a fifth group, of six more storage buffers,
-    // the mask's texture, the terrain pages', and the voxel volumes' seven and
-    // a sampler (`ray_shadows.rs`); global illumination's passes five more
-    // buffers and four textures (`ray_gi.rs`).
+    // the mask's texture, the terrain pages', the voxel volumes' seven and a
+    // sampler, and the direct light's two (`ray_shadows.rs`); global
+    // illumination's passes five more buffers and four textures (`ray_gi.rs`).
     let limits = &mut descriptor.required_limits;
     limits.max_bind_groups = limits.max_bind_groups.max(5).min(granted.max_bind_groups);
     limits.max_storage_buffers_per_shader_stage = (limits.max_storage_buffers_per_shader_stage
         + 11)
         .min(granted.max_storage_buffers_per_shader_stage);
     limits.max_sampled_textures_per_shader_stage = (limits.max_sampled_textures_per_shader_stage
-        + 13)
+        + 15)
         .min(granted.max_sampled_textures_per_shader_stage);
     limits.max_samplers_per_shader_stage =
         (limits.max_samplers_per_shader_stage + 1).min(granted.max_samplers_per_shader_stage);
@@ -721,7 +721,10 @@ pub(crate) struct RayScene {
     walks: u64,
     /// Every shown part's geometry and row is for rays to read, not only
     /// the masked ones' (`ray_gi.rs`).
-    pool_all: bool,
+    pools: Pools,
+    /// With `Pools::Glowing`, the shown parts that glow, as last looked at
+    /// for this scene generation.
+    glowing: Option<(u64, Vec<PartId>)>,
     blas_builds: u64,
     tlas_builds: u64,
     blas_cpu_ms: f64,
@@ -774,7 +777,8 @@ impl RayScene {
             counted: [0; COUNTERS],
             counted_once: false,
             stale: true,
-            pool_all: false,
+            pools: Pools::Masked,
+            glowing: None,
             built_this_frame: false,
             reach_override: None,
             reach: DEFAULT_REACH,
@@ -929,7 +933,8 @@ impl Renderer {
         let lit = self.ray_gi_wanted();
         // The offline reference's paths read what global illumination's do.
         let pooled = lit || self.ray_reference_wanted;
-        let traced = self.ray_shadows_drawn() || self.ray_occlusion_drawn() || pooled;
+        let direct = self.ray_direct_drawn();
+        let traced = self.ray_shadows_drawn() || direct || self.ray_occlusion_drawn() || pooled;
         if !(self.ray_scene_wanted || traced) {
             self.ray_scene = None;
         } else if self.ray_scene.is_none() && refusal(&self.gpu).is_none() {
@@ -942,14 +947,26 @@ impl Renderer {
         } else if self.ray_shadows.is_none() {
             self.ray_shadows = Some(crate::ray_shadows::RayShadows::new(&self.gpu));
         }
+        if !direct || self.ray_shadows.is_none() {
+            self.ray_direct = None;
+        } else if self.ray_direct.is_none() {
+            self.ray_direct = Some(crate::ray_direct::RayDirect::new(&self.gpu));
+        }
         if !lit || self.ray_shadows.is_none() {
             self.ray_gi = None;
         } else if self.ray_gi.is_none() {
             self.ray_gi = Some(crate::ray_gi::RayGi::new(&self.gpu));
         }
         if let Some(scene) = &mut self.ray_scene {
-            scene.stale |= scene.pool_all != pooled;
-            scene.pool_all = pooled;
+            let pools = if pooled {
+                Pools::All
+            } else if direct {
+                Pools::Glowing
+            } else {
+                Pools::Masked
+            };
+            scene.stale |= scene.pools != pools;
+            scene.pools = pools;
         }
     }
 
@@ -978,6 +995,7 @@ impl Renderer {
         if !(self.ray_scene_wanted
             || self.ray_reference_wanted
             || self.ray_shadows_drawn()
+            || self.ray_direct_drawn()
             || self.ray_occlusion_drawn())
         {
             return None;
@@ -1030,6 +1048,23 @@ impl Renderer {
             .retain(|(done, _)| !done.load(Ordering::Acquire));
         scene.built_this_frame = false;
         scene.stale |= changed;
+        // A material that starts or stops glowing moves no part.
+        if scene.pools == Pools::Glowing
+            && scene
+                .glowing
+                .as_ref()
+                .is_none_or(|(at, _)| *at != self.scene_generation)
+        {
+            let parts = &self.tables.parts;
+            let glowing: Vec<PartId> = (0..parts.meta.len() as PartId)
+                .filter(|&id| parts.state[id as usize].shown && glows(parts, id))
+                .collect();
+            scene.stale |= scene
+                .glowing
+                .as_ref()
+                .is_none_or(|(_, were)| *were != glowing);
+            scene.glowing = Some((self.scene_generation, glowing));
+        }
         if scene.boxes.is_none() && !self.tables.parts.terrain.is_empty() {
             let module = self
                 .layouts
@@ -1152,7 +1187,13 @@ impl Renderer {
                 .class
                 .features
                 .contains(crate::shaders::Features::MASK);
-            let pooled = masks || (scene.pool_all && mask & MASK_PATH != 0);
+            let pooled = masks
+                || mask & MASK_PATH != 0
+                    && match scene.pools {
+                        Pools::Masked => false,
+                        Pools::Glowing => glows(parts, id as PartId),
+                        Pools::All => true,
+                    };
             if boxes && pooled {
                 masked.push(crate::ray_shadows::Masked {
                     part: id as PartId,
@@ -1983,6 +2024,25 @@ fn volume_box(gpu: &Gpu) -> Option<wgpu::Blas> {
     );
     gpu.queue.submit([encoder.finish()]);
     Some(blas)
+}
+
+/// Whether a part gives off light, by its row.
+fn glows(parts: &crate::tables::Parts, id: PartId) -> bool {
+    let at = id as usize * crate::tables::PART_ROW_FLOATS;
+    parts.gpu[at + 32..at + 35]
+        .iter()
+        .any(|channel| *channel > 0.0)
+}
+
+/// Whose geometry and materials the ray scene pools for shaders to read:
+/// always the masked parts', which a ray looks through.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pools {
+    Masked,
+    /// And the parts' that give off light, which light is sampled from.
+    Glowing,
+    /// And every other's a path meets.
+    All,
 }
 
 /// What a part is to a ray: it casts (honouring `shadowCasting`), and it

@@ -546,6 +546,8 @@ fn run() -> Result<(), String> {
         })
         .0;
     let bake_ms = indirect.map(|_| ms(baked));
+    // What was set just now may draw with pipelines of its own.
+    driver.settle_prepared();
     // The first frame on a new target also compiles its pipelines.
     let captured = Instant::now();
     let capture = driver.capture(Some((width, height)), false);
@@ -917,6 +919,12 @@ fn run() -> Result<(), String> {
             "castingLights": shadows.casting,
             "renderedLayers": shadows.rendered_layers,
             "renderedCasters": shadows.rendered_casters,
+            "unreadLayers": shadows.unread_layers,
+            "readers": shadows.reads.iter().map(|reads| json!({
+                "reader": reads.reader.name(),
+                "layers": reads.layers,
+                "alone": reads.alone,
+            })).collect::<Vec<_>>(),
         },
         // The renderer settings drawn: the snapshot's, changed by the flags
         // above, and what the adapter refused.

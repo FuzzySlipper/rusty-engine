@@ -9,7 +9,9 @@ use crate::ambient_occlusion::ViewOcclusion;
 use crate::effects::SeaOver;
 use crate::finish::HdrViews;
 use crate::pipelines::{reads_faces, reflects};
+use crate::shadow_readers::MapReaders;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
+use crate::target::depth_attachment;
 use crate::volumetric_fog::{FogLookup, FogView};
 
 /// What a view pass draws, and what each of its stages reads of the others,
@@ -101,7 +103,10 @@ impl ViewPlan<'_> {
     /// A stage reads the camera's row of the shadow matrices: the depth-only
     /// passes from the view's own camera.
     fn draws_depth(&self) -> bool {
-        self.occlusion.is_some() || self.rays.mask || !matches!(self.occluding, Occluding::Nothing)
+        self.occlusion.is_some()
+            || self.rays.mask
+            || self.rays.direct
+            || !matches!(self.occluding, Occluding::Nothing)
     }
 
     fn target_size(&self) -> (u32, u32) {
@@ -140,13 +145,26 @@ impl ViewOutput<'_> {
     }
 }
 
+/// The camera a view's depth-only pass draws with.
+#[derive(Clone, Copy)]
+enum DepthCamera {
+    /// The view's own.
+    Steady,
+    /// As its world pass jitters it.
+    Drawn,
+}
+
 /// What rays trace for a world view.
 #[derive(Default)]
 struct ViewRays {
     /// The sun's shadows, into a mask, from the view's opaque depth drawn
-    /// again at full size (`ray_shadows.rs`); `shadows` binds both.
+    /// again at full size (`ray_shadows.rs`).
     mask: bool,
-    shadows: Option<wgpu::BindGroup>,
+    /// The direct light of its opaque surfaces, from their depth drawn as
+    /// the view draws them (`ray_direct.rs`).
+    direct: bool,
+    /// The ray scene and what was traced, which the world pipelines read.
+    group: Option<wgpu::BindGroup>,
     /// The view's global illumination: its pass draws direct light alone,
     /// and what the rays bring joins between the pass's halves.
     gi: bool,
@@ -246,6 +264,7 @@ impl Renderer {
             Ok(plan) => plan,
             Err(nothing_drawn) => return nothing_drawn,
         };
+        self.ready_shadows(view, &plan);
         self.write_view(view, &plan);
         let mut encoder = self
             .gpu
@@ -270,6 +289,8 @@ impl Renderer {
         };
         self.encode_ambient_occlusion(&mut encoder, view, &plan);
         self.encode_ray_shadows(&mut encoder, view, &plan);
+        let clustered = self.encode_light_clusters(&mut encoder, view, &plan);
+        self.encode_ray_direct(&mut encoder, view, &plan);
         if plan.background {
             self.encode_background(&mut encoder, view, plan.background_pipelines);
         }
@@ -283,7 +304,6 @@ impl Renderer {
         let hdr = &self
             .finish
             .target(&self.gpu, width, height, samples, resolved);
-        let clustered = self.encode_light_clusters(&mut encoder, view, &plan);
         self.encode_volume_faces(&mut encoder, view, &plan);
         // Grid rigs draw smooth into their scratch regions, lit as the
         // world pass lights them, before it cuts them into blocks.
@@ -352,6 +372,34 @@ impl Renderer {
             draw_calls: parts.encoded.draw_calls + shadows.encoded.draw_calls,
             pipelines_created: plan.pipelines_created + shadows.pipelines_created,
             overlay_lines,
+        }
+    }
+
+    /// Tell the shadow layers what of the view reads them, and hold those it
+    /// does: their pages, and the ground's shadow past the sun's cascades.
+    fn ready_shadows(&mut self, view: &ViewPass<'_>, plan: &ViewPlan<'_>) {
+        let reference = plan.hdr_format.reference;
+        let traced = plan.rays.direct.then(|| MapReaders {
+            camera: &view.camera,
+            sprites: &plan.effects.lit,
+            splats: (plan.splats.iter())
+                .filter(|splat| splat.light.is_some())
+                .map(|splat| splat.bounds)
+                .collect(),
+            sea: plan.ocean.then_some(plan.wet),
+        });
+        self.mark_shadow_readers(view.layer, reference, traced);
+        if self.shadows.hold_read(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &self.layouts.shadow_layer,
+        ) {
+            self.rebind_frame();
+        }
+        let unread =
+            |layer: &crate::shadows::ShadowLayer| layer.is_horizon() && layer.readers.is_empty();
+        if plan.world && !reference && !self.shadows.layers.iter().any(unread) {
+            self.follow_horizon(view.camera.eye);
         }
     }
 
@@ -475,7 +523,6 @@ impl Renderer {
             self.submit_background(background);
         }
         self.fit_cascades(&view.camera, None);
-        self.follow_horizon(view.camera.eye);
         // The ray scene's TLAS, from the frame's first world view, and
         // what the traced shadows bind beside it.
         self.build_ray_tlas(&view.camera);
@@ -523,7 +570,8 @@ impl Renderer {
                     .motion
                     .as_ref()
                     .is_some_and(|motion| motion.guides.is_some()),
-                ray_shadows: rays.shadows.is_some(),
+                ray_shadows: self.ray_sun_toward.is_some() && rays.group.is_some(),
+                ray_direct: rays.direct,
                 ray_gi: rays.gi,
                 // Reflecting materials march the view's copy of the opaque
                 // scene (`water.rs`) where the device binds it.
@@ -613,9 +661,12 @@ impl Renderer {
         pipelines_created += occluder_pipelines;
         let draws_prepass = occlusion.is_some() || rays.mask;
         if draws_prepass || matches!(occluding, Occluding::Copies(_)) {
-            pipelines_created += self.layouts.start_prepass(&self.gpu.device);
+            pipelines_created += self.layouts.start_prepass(&self.gpu.device, 1);
         }
-        let prepass = if draws_prepass {
+        if rays.direct {
+            pipelines_created += self.layouts.start_prepass(&self.gpu.device, samples);
+        }
+        let prepass = if draws_prepass || rays.direct {
             self.opaque_batches(view.layer)
         } else {
             Vec::new()
@@ -792,15 +843,7 @@ impl Renderer {
         }
         let size = (view.target.width, view.target.height);
         let eye = view.camera.eye;
-        let mask = self.ray_sun_toward.is_some_and(|toward| {
-            self.prepare_ray_mask(size, &view.camera.view_proj, eye, toward, view.viewport)
-        });
-        let shadows = self
-            .ray_shadows
-            .as_ref()
-            .and_then(|shadows| shadows.world_group(size))
-            .filter(|_| mask)
-            .cloned();
+        let drawn = view.drawn_camera().view_proj;
         let surfaces = view.motion.as_ref().and_then(|motion| {
             Some(crate::ray_gi::ViewSurfaces {
                 depth: view.target.depth,
@@ -809,19 +852,36 @@ impl Renderer {
             })
         });
         let gi = match surfaces {
-            Some(surfaces) if self.ray_gi_draws(view.target.samples) => self.prepare_ray_gi(
-                size,
-                &view.drawn_camera().view_proj,
-                eye,
-                view.viewport,
-                surfaces,
-            ),
+            Some(surfaces) if self.ray_gi_draws(view.target.samples) => {
+                self.prepare_ray_gi(size, &drawn, eye, view.viewport, surfaces)
+            }
             _ => false,
         };
         if let Some(skipped) = self.ray_gi.as_mut().filter(|_| !gi) {
             skipped.skipped();
         }
-        ViewRays { mask, shadows, gi }
+        // Global illumination's paths bring what glowing parts light.
+        let samples = view.target.samples;
+        let mut group = self.prepare_ray_direct(size, samples, &drawn, eye, view.viewport, !gi);
+        let direct = group.is_some();
+        // The sun is among the lights traced to an opaque surface.
+        let mask = !direct
+            && self.ray_sun_toward.is_some_and(|toward| {
+                self.prepare_ray_mask(size, &view.camera.view_proj, eye, toward, view.viewport)
+            });
+        if mask {
+            group = self
+                .ray_shadows
+                .as_ref()
+                .and_then(|shadows| shadows.world_group(size))
+                .cloned();
+        }
+        ViewRays {
+            mask,
+            direct,
+            group,
+            gi,
+        }
     }
 
     /// A world view's ambient occlusion, readied. Rays occlude once a TLAS
@@ -1002,7 +1062,7 @@ impl Renderer {
         }
     }
 
-    fn view_cache(&self, layer: ViewLayer) -> &ViewCache {
+    pub(crate) fn view_cache(&self, layer: ViewLayer) -> &ViewCache {
         self.views[layer as usize]
             .as_ref()
             .expect("the view's list is current")
@@ -1067,7 +1127,14 @@ impl Renderer {
                 .write_camera(&self.gpu.queue, &view.camera.view_proj);
         }
         if plan.draws_depth() {
-            self.shadows.write_camera(&self.gpu.queue, &view.camera);
+            let steady = self.shadows.camera_slot();
+            self.shadows
+                .write_camera(&self.gpu.queue, steady, &view.camera);
+        }
+        if plan.rays.direct {
+            let drawn = self.shadows.drawn_camera_slot();
+            self.shadows
+                .write_camera(&self.gpu.queue, drawn, &view.drawn_camera());
         }
     }
 
@@ -1103,7 +1170,7 @@ impl Renderer {
                 view_proj,
             );
             self.occlusion.encode_depth(encoder, view.viewport, |pass| {
-                self.bind_view_depth(pass);
+                self.bind_view_depth(pass, DepthCamera::Steady);
                 self.draw_batches_indirect(
                     pass,
                     view.layer,
@@ -1144,7 +1211,7 @@ impl Renderer {
             Occluding::Copies(occluders) => {
                 let samples = view.target.samples;
                 self.occlusion.encode_depth(encoder, view.viewport, |pass| {
-                    self.bind_view_depth(pass);
+                    self.bind_view_depth(pass, DepthCamera::Steady);
                     self.draw_depth(pass, occluders, |pass, features| {
                         self.layouts.prepass.sampled(pass, features, samples)
                     });
@@ -1224,21 +1291,27 @@ impl Renderer {
 
     /// Bind what the pre-pass pipelines read beside a material, with the
     /// view's camera in the shadow matrices' camera slot (`write_view`).
-    fn bind_view_depth(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let camera_offset = ShadowMaps::layer_offset(self.shadows.camera_slot());
+    fn bind_view_depth(&self, pass: &mut wgpu::RenderPass<'_>, camera: DepthCamera) {
+        let camera_offset = ShadowMaps::layer_offset(match camera {
+            DepthCamera::Steady => self.shadows.camera_slot(),
+            DepthCamera::Drawn => self.shadows.drawn_camera_slot(),
+        });
         pass.set_bind_group(0, &self.caster_bind_group, &[]);
         pass.set_bind_group(2, &self.shadows.layer_bind_group, &[camera_offset]);
     }
 
-    /// The view's opaque parts and selected copies, depth-only.
+    /// The view's opaque parts and selected copies, depth-only, at `samples`
+    /// per pixel.
     fn draw_view_depth(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         layer: ViewLayer,
         plan: &ViewPlan<'_>,
+        camera: DepthCamera,
+        samples: u32,
     ) {
-        self.bind_view_depth(pass);
-        let pipeline = |pass, features| self.layouts.prepass.get(pass, features);
+        self.bind_view_depth(pass, camera);
+        let pipeline = |pass, features| self.layouts.prepass.sampled(pass, features, samples);
         if plan.culled {
             self.draw_batches_indirect(
                 pass,
@@ -1271,7 +1344,7 @@ impl Renderer {
         };
         self.ambient_occlusion
             .encode_prepass(encoder, occlusion, |pass| {
-                self.draw_view_depth(pass, view.layer, plan);
+                self.draw_view_depth(pass, view.layer, plan, DepthCamera::Steady, 1);
             });
         let region = occlusion.region();
         match occlusion.path() {
@@ -1335,9 +1408,48 @@ impl Renderer {
             multiview_mask: None,
         });
         view.viewport.set_on(&mut pass);
-        self.draw_view_depth(&mut pass, view.layer, plan);
+        self.draw_view_depth(&mut pass, view.layer, plan, DepthCamera::Steady, 1);
         drop(pass);
         self.encode_ray_mask(encoder, size, view.viewport);
+    }
+
+    /// Trace the view's direct light from a depth pre-pass of its own, drawn
+    /// as the view draws: each surface traced from is a fragment's own.
+    fn encode_ray_direct(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        if !plan.rays.direct {
+            return;
+        }
+        let size = plan.target_size();
+        let direct = self.ray_direct.as_ref().expect("the plan prepared it");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("render-wgpu ray direct depth"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(depth_attachment(
+                direct.depth(size).expect("the plan prepared it"),
+                crate::depth::CLEAR,
+            )),
+            timestamp_writes: direct
+                .timer()
+                .and_then(|timer| timer.render_writes_between(true, false)),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        view.viewport.set_on(&mut pass);
+        let samples = view.target.samples;
+        self.draw_view_depth(&mut pass, view.layer, plan, DepthCamera::Drawn, samples);
+        drop(pass);
+        let rays = self
+            .ray_shadows
+            .as_ref()
+            .and_then(crate::ray_shadows::RayShadows::trace_group);
+        if let (Some(direct), Some(rays)) = (self.ray_direct.as_mut(), rays) {
+            direct.encode(encoder, size, view.viewport, &self.frame_bind_group, rays);
+        }
     }
 
     /// The pipeline that writes the sky's motion through the clouds the
@@ -1467,9 +1579,9 @@ impl Renderer {
         pass.set_bind_group(2, scene, &[]);
         // World views lay the decals; nothing else binds group 3.
         pass.set_bind_group(3, self.decals.bind_group(plan.world), &[]);
-        // A world view whose sun's shadows rays trace binds them in 4.
-        if let Some(ray_shadows) = &plan.rays.shadows {
-            pass.set_bind_group(4, ray_shadows, &[]);
+        // A world view that rays light or shade binds what they found in 4.
+        if let Some(rays) = &plan.rays.group {
+            pass.set_bind_group(4, rays, &[]);
         }
     }
 
@@ -2113,8 +2225,8 @@ impl Renderer {
         );
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(2, &scene, &[]);
-        if let Some(ray_shadows) = &plan.rays.shadows {
-            pass.set_bind_group(4, ray_shadows, &[]);
+        if let Some(rays) = &plan.rays.group {
+            pass.set_bind_group(4, rays, &[]);
         }
         ocean.draw_surface(&mut pass, plan.hdr_format);
         drop(pass);
@@ -2322,6 +2434,9 @@ impl Renderer {
         if let Some(shadows) = self.ray_shadows.as_mut().filter(|_| plan.rays.mask) {
             shadows.submitted();
         }
+        if let Some(direct) = self.ray_direct.as_mut().filter(|_| plan.rays.direct) {
+            direct.submitted();
+        }
         if let Some(gi) = self.ray_gi.as_mut().filter(|_| plan.rays.gi) {
             gi.submitted();
         }
@@ -2453,19 +2568,5 @@ fn kept_color<'a>(
             load: wgpu::LoadOp::Load,
             store: wgpu::StoreOp::Store,
         },
-    }
-}
-
-fn depth_attachment(
-    view: &wgpu::TextureView,
-    load: wgpu::LoadOp<f32>,
-) -> wgpu::RenderPassDepthStencilAttachment<'_> {
-    wgpu::RenderPassDepthStencilAttachment {
-        view,
-        depth_ops: Some(wgpu::Operations {
-            load,
-            store: wgpu::StoreOp::Store,
-        }),
-        stencil_ops: None,
     }
 }

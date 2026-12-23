@@ -107,7 +107,8 @@ pub struct ProductHostRendererSettings {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostShadowStatistics {
-    /// Layers in the shadow atlas, and the 2048² pages holding them.
+    /// The casting lights' shadow layers, and the 2048² pages holding those
+    /// that the last frame read.
     pub layers: usize,
     pub pages: usize,
     /// `RustyEngineProductShadowBudget` in layers, if the manifest sets one.
@@ -127,6 +128,24 @@ pub struct ProductHostShadowStatistics {
     /// has moving casters (their layers redraw only those); 0 before.
     #[ts(type = "number")]
     pub static_cache_bytes: u64,
+    /// Layers nothing drawn in the last frame read, which kept no page and
+    /// were not rendered: rays bring their light (`rayTracedDirectLight`).
+    pub unread_layers: u32,
+    /// What read the others.
+    pub readers: Vec<ProductHostShadowReader>,
+}
+
+/// One kind of drawing that read shadow layers in the last frame, and so
+/// keeps them rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostShadowReader {
+    /// `surfaces`, `sky`, `blended`, `sprites`, `splats`, `sea`, `fog` or
+    /// `backdrop`.
+    pub reader: &'static str,
+    pub layers: u32,
+    /// Those that nothing else read.
+    pub alone: u32,
 }
 
 /// What the renderer's GPU passes cost, from the device's timestamp

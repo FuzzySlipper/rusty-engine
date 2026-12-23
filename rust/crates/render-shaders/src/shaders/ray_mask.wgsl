@@ -12,7 +12,8 @@
 // falls short of the radius. The blur and the world pass read the result as
 // they read the other paths'.
 
-#import rusty::depth::{DEPTH_FAR, depth_empty}
+#import rusty::depth::depth_empty
+#import rusty::depth_surface::depth_surface
 #import rusty::ray::{ray_distance, ray_lift, ray_noise, ray_sun_visibility}
 
 struct MaskParams {
@@ -38,53 +39,6 @@ const OCCLUSION_RAYS: u32 = 2u;
 const OCCLUSION_START: f32 = 0.2;
 const OCCLUSION_RAY_STEP: vec2<u32> = vec2<u32>(23u, 37u);
 
-// Where the depth at `pixel`'s centre is from the camera.
-fn surface_at(pixel: vec2<u32>, d: f32) -> vec3<f32> {
-    // Clip space spans the viewport, not the whole target.
-    let uv = (vec2<f32>(pixel) + 0.5 - vec2<f32>(params.viewport.xy)) / vec2<f32>(params.viewport.zw);
-    let clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    let place = params.inverse_view_proj * clip;
-    return place.xyz / place.w;
-}
-
-// The depth at `at`; past every other outside the viewport.
-fn depth_beside(at: vec2<i32>) -> f32 {
-    let low = vec2<i32>(params.viewport.xy);
-    if any(at < low) || any(at >= low + vec2<i32>(params.viewport.zw)) {
-        return DEPTH_FAR - 1.0;
-    }
-    return textureLoad(depth, at, 0);
-}
-
-// The step from `centre` to the neighbour along `axis` nearer it in depth,
-// facing the positive direction: a step across an edge would bend the
-// normal.
-fn tangent(pixel: vec2<u32>, centre: vec3<f32>, d: f32, axis: vec2<i32>) -> vec3<f32> {
-    let ahead = vec2<i32>(pixel) + axis;
-    let behind = vec2<i32>(pixel) - axis;
-    let d_ahead = depth_beside(ahead);
-    let d_behind = depth_beside(behind);
-    if abs(d_ahead - d) <= abs(d_behind - d) && !depth_empty(d_ahead) {
-        return surface_at(vec2<u32>(ahead), d_ahead) - centre;
-    }
-    if !depth_empty(d_behind) {
-        return centre - surface_at(vec2<u32>(behind), d_behind);
-    }
-    return vec3<f32>(0.0);
-}
-
-// The surface's normal at `pixel`, facing the camera.
-fn surface_normal(pixel: vec2<u32>, position: vec3<f32>, d: f32, to_camera: vec3<f32>) -> vec3<f32> {
-    var normal = cross(
-        tangent(pixel, position, d, vec2<i32>(0, 1)),
-        tangent(pixel, position, d, vec2<i32>(1, 0)),
-    );
-    if dot(normal, normal) < 1e-20 {
-        normal = to_camera;
-    }
-    return normalize(select(-normal, normal, dot(normal, to_camera) >= 0.0));
-}
-
 @compute @workgroup_size(8, 8)
 fn cs_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= params.viewport.zw) {
@@ -96,8 +50,9 @@ fn cs_mask(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(mask, pixel, vec4<f32>(NOTHING));
         return;
     }
-    let place = surface_at(pixel, d);
-    let normal = surface_normal(pixel, place, d, -place);
+    let at = depth_surface(depth, params.inverse_view_proj, params.viewport, pixel, d);
+    let place = at.place;
+    let normal = at.normal;
     let lift = ray_lift(length(place));
     let visible = ray_sun_visibility(pixel, params.camera.xyz + place, normal, params.toward.xyz, lift);
     let away = length(place);
@@ -115,8 +70,9 @@ fn cs_occlusion(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(occlusion_out, pixel, vec4<f32>(1.0));
         return;
     }
-    let place = surface_at(pixel, d);
-    let normal = surface_normal(pixel, place, d, -place);
+    let at = depth_surface(depth, params.inverse_view_proj, params.viewport, pixel, d);
+    let place = at.place;
+    let normal = at.normal;
     let lift = ray_lift(length(place));
     let side = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(normal.x) > 0.9);
     let across = normalize(cross(normal, side));

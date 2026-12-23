@@ -8,8 +8,9 @@
 // orthographic view). Each cluster holds a count and up to `CLUSTER_CAPACITY`
 // light row indices; one more entry after the grid, the global list, holds
 // the lights every fragment sees (ambient, hemisphere, directional, and
-// point or spot lights without a range). A cluster past its capacity keeps
-// the first lights; the readout counts the overflow.
+// point or spot lights without a range). A cluster past its capacity names
+// the first lights, and counts them all: a reader takes no more than it
+// names, or goes to the rows themselves. The readout counts the overflow.
 
 #import rusty::types::Light
 
@@ -30,7 +31,8 @@ struct ClusterParams {
 
 @group(0) @binding(0) var<uniform> params: ClusterParams;
 @group(0) @binding(1) var<storage, read> lights: array<Light>;
-// Per cluster, `CLUSTER_STRIDE` words: the count, then light row indices.
+// Per cluster, `CLUSTER_STRIDE` words: how many lights reach it, then the
+// row indices of those it names.
 // The entry after the last cluster is the global list.
 @group(0) @binding(2) var<storage, read_write> clusters: array<u32>;
 // x: clusters that overflowed `CLUSTER_CAPACITY` this view; y: lights binned
@@ -119,8 +121,7 @@ fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>) {
         cluster / (params.tiles.x * params.tiles.y),
     );
     let bounds = cluster_bounds(tile);
-    var written = 0u;
-    var overflowed = false;
+    var reaching = 0u;
     for (var index = 0u; index < count; index++) {
         let light = lights[first + index];
         if is_global(light) {
@@ -128,17 +129,15 @@ fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let centre = (params.view * vec4<f32>(light.position_range.xyz, 1.0)).xyz;
         if sphere_touches(centre, light.position_range.w, bounds) {
-            if written < CLUSTER_CAPACITY {
-                clusters[base + 1u + written] = first + index;
-                written++;
-            } else {
-                overflowed = true;
+            if reaching < CLUSTER_CAPACITY {
+                clusters[base + 1u + reaching] = first + index;
             }
+            reaching++;
         }
     }
-    clusters[base] = written;
-    if overflowed {
+    clusters[base] = reaching;
+    if reaching > CLUSTER_CAPACITY {
         atomicAdd(&stats[0], 1u);
     }
-    atomicAdd(&stats[1], written);
+    atomicAdd(&stats[1], min(reaching, CLUSTER_CAPACITY));
 }

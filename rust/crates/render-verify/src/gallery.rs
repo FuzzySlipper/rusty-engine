@@ -617,6 +617,7 @@ mod tests {
                 volumetric_clouds: VolumetricCloudsQuality::High,
                 screen_reflections: ScreenReflectionsQuality::High,
                 ray_traced_shadows: true,
+                ray_traced_direct_light: true,
                 global_illumination: render_model::GlobalIllumination::RayTraced,
                 ..RendererSettingsDescriptor::DEFAULT
             };

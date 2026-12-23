@@ -52,6 +52,9 @@ use crate::Renderer;
 /// Where group 4 binds the voxel volumes' store (`volume.wgsl`,
 /// `volume_material.wgsl`).
 const VOLUMES_BINDING: u32 = 11;
+/// Where it binds the traced direct light, after the store's eight
+/// (`ray_direct.rs`, `ray.wgsl` `ray_direct`).
+const DIRECT_BINDING: u32 = VOLUMES_BINDING + 8;
 /// Base textures a ray reads masks from, at most (`ray.wgsl`
 /// `ray_textures`).
 pub(crate) const RAY_TEXTURES: u32 = 256;
@@ -208,7 +211,7 @@ struct Mask {
 /// What a group binds: the changes to the pool, rows and textures, the
 /// TLAS (`RayScene::traced`), and the voxel volumes' store
 /// (`Volumes::bound`).
-type Bound = (u64, u64, u64);
+pub(crate) type Bound = (u64, u64, u64);
 
 pub(crate) struct RayShadows {
     pool: Pool,
@@ -231,6 +234,7 @@ pub(crate) struct RayShadows {
     /// the pass writes.
     trace_group: Option<(Bound, wgpu::BindGroup)>,
     unbound_mask: wgpu::TextureView,
+    unbound_direct: [wgpu::TextureView; 2],
     pass_layout: wgpu::BindGroupLayout,
     pipeline: Option<wgpu::ComputePipeline>,
     /// Ambient occlusion's pass: its group 0's layout, its pipeline, what
@@ -297,6 +301,7 @@ impl RayShadows {
             bound: None,
             trace_group: None,
             unbound_mask,
+            unbound_direct: crate::ray_direct::unbound_stores(device),
             pass_layout: pass_layout(device),
             pipeline: None,
             occlusion_layout: occlusion_layout(device),
@@ -322,6 +327,11 @@ impl RayShadows {
     /// Whether a TLAS is built for this frame's rays.
     pub fn traceable(&self) -> bool {
         self.bound.is_some()
+    }
+
+    /// What the groups made now bind; none before a TLAS is built.
+    pub fn bound(&self) -> Option<Bound> {
+        self.bound
     }
 
     /// The group of the world pipelines that trace the sun's shadows in a
@@ -608,6 +618,16 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         .into_iter()
         // The voxel volumes' store, which a ray walks where it meets one.
         .chain(crate::volumes::store_entries(VOLUMES_BINDING, fragment))
+        .chain([0, 1].map(|at| wgpu::BindGroupLayoutEntry {
+            binding: DIRECT_BINDING + at,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }))
         .collect::<Vec<_>>(),
     })
 }
@@ -952,8 +972,26 @@ impl Renderer {
         }
     }
 
-    /// Group 4 of the world pipelines or the mask pass, over `mask`.
-    fn ray_group(&self, shadows: &RayShadows, mask: &wgpu::TextureView) -> Option<wgpu::BindGroup> {
+    /// Group 4 of the world pipelines that read the direct light traced
+    /// into `light`, and the glowing parts' into `glow`, where any was.
+    pub(crate) fn ray_direct_group(
+        &self,
+        shadows: &RayShadows,
+        light: &wgpu::TextureView,
+        glow: Option<&wgpu::TextureView>,
+    ) -> Option<wgpu::BindGroup> {
+        let glow = glow.unwrap_or(&shadows.unbound_direct[1]);
+        self.ray_group(shadows, &shadows.unbound_mask, [light, glow])
+    }
+
+    /// Group 4 of the world pipelines or a tracing pass, over `mask` and the
+    /// `direct` light's two stores.
+    fn ray_group(
+        &self,
+        shadows: &RayShadows,
+        mask: &wgpu::TextureView,
+        direct: [&wgpu::TextureView; 2],
+    ) -> Option<wgpu::BindGroup> {
         let layout = self.layouts.ray.as_ref()?;
         let (tlas, _) = self.ray_scene.as_ref()?.traced()?;
         // Every slot holds a view and its sampler, as its material binds
@@ -1014,6 +1052,12 @@ impl Renderer {
                     ]
                     .into_iter()
                     .chain(self.volumes.bindings(VOLUMES_BINDING))
+                    .chain((DIRECT_BINDING..).zip(direct).map(|(binding, store)| {
+                        wgpu::BindGroupEntry {
+                            binding,
+                            resource: wgpu::BindingResource::TextureView(store),
+                        }
+                    }))
                     .collect::<Vec<_>>(),
                 }),
         )
@@ -1042,7 +1086,11 @@ impl Renderer {
             .is_none_or(|(at, _)| *at != bound)
         {
             shadows.trace_group = self
-                .ray_group(shadows, &shadows.unbound_mask)
+                .ray_group(
+                    shadows,
+                    &shadows.unbound_mask,
+                    shadows.unbound_direct.each_ref(),
+                )
                 .map(|group| (bound, group));
         }
     }
@@ -1208,7 +1256,11 @@ impl Renderer {
                     .as_ref()
                     .is_none_or(|(was, _)| *was != bound)
                 {
-                    let group = self.ray_group(&shadows, &shadows.masks[at].view);
+                    let group = self.ray_group(
+                        &shadows,
+                        &shadows.masks[at].view,
+                        shadows.unbound_direct.each_ref(),
+                    );
                     shadows.masks[at].world = group.map(|group| (bound, group));
                 }
                 let params = mask_params(view_proj, eye, toward, 0.0, viewport);

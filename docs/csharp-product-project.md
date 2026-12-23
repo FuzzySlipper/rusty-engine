@@ -1388,6 +1388,11 @@ shadows as rays in place of its cascades, on a Vulkan GPU with ray queries
 The device asks for ray queries only when the setting is selected at
 start, so a player choosing it later takes effect after a restart.
 
+`RustyEngineProductRayTracedDirectLight`, `disabled` (the default) or
+`enabled`, brings every casting light and what glows to opaque surfaces by rays
+in place of shadow maps, on the same GPUs and from the next start
+([ray-traced direct light](lighting.md#ray-traced-direct-light)).
+
 `RustyEngineProductGlobalIllumination`, `off` (the default) or `rayTraced`,
 traces the world's indirect light in
 place of the probe volume and the sky's light, under `Dlss` antialiasing on a

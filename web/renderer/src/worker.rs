@@ -409,6 +409,7 @@ impl Scene {
             ("volumetricClouds", settings.volumetric_clouds),
             ("screenReflections", settings.screen_reflections),
             ("rayTracedShadows", settings.ray_traced_shadows),
+            ("rayTracedDirectLight", settings.ray_traced_direct_light),
             ("globalIllumination", settings.global_illumination),
             ("anisotropicFiltering", settings.anisotropic_filtering),
         ]

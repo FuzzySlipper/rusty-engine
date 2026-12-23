@@ -26,6 +26,9 @@ pub(crate) struct ColorTarget {
     pub ray_shadows: bool,
     /// Opaque pipelines draw direct light alone (`RAY_GI`, `ray_gi.rs`).
     pub ray_gi: bool,
+    /// Opaque pipelines shade the direct light rays brought (`RAY_DIRECT`,
+    /// `ray_direct.rs`, group 4).
+    pub ray_direct: bool,
     /// Reflecting opaque materials march the view's copy of the opaque
     /// scene (`SCREEN_REFLECTION`, `water.rs`): the view's screen
     /// reflections are on and the device binds the copy.
@@ -50,6 +53,7 @@ impl ColorTarget {
             guides: false,
             ray_shadows: false,
             ray_gi: false,
+            ray_direct: false,
             screen_reflections: false,
             reference: false,
             submerged: false,
@@ -75,6 +79,12 @@ impl ColorTarget {
             submerged: true,
             ..self
         }
+    }
+
+    /// Whether the world pipelines bind the ray scene, and what rays traced
+    /// against it for the view, as group 4.
+    pub fn binds_rays(self) -> bool {
+        self.ray_shadows || self.ray_direct
     }
 
     pub fn multisample(self) -> wgpu::MultisampleState {
@@ -437,6 +447,21 @@ impl RenderPicture {
             width: self.width,
             height: self.height,
         }
+    }
+}
+
+/// A pass's depth, loaded as `load` says and kept.
+pub(crate) fn depth_attachment(
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<f32>,
+) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    wgpu::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(wgpu::Operations {
+            load,
+            store: wgpu::StoreOp::Store,
+        }),
+        stencil_ops: None,
     }
 }
 

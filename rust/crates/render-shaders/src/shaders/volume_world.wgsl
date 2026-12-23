@@ -54,6 +54,8 @@
 #import rusty::finish::finish
 #ifdef RAY_SHADOWS
 #import rusty::ray::ray_pixel
+#else ifdef RAY_DIRECT
+#import rusty::ray::ray_pixel
 #endif
 #ifdef BLENDED_CELLS
 #ifdef REFERENCE
@@ -169,6 +171,8 @@ fn shown_surface(in: VsOut, grid: VolumeGrid, hit: VolumeHit, right: vec3<f32>, 
     surface.tint *= vec4<f32>(row.color.rgb, 1.0);
     surface.base *= vec4<f32>(row.color.rgb, 1.0);
 #ifdef RAY_SHADOWS
+    ray_pixel = vec2<u32>(in.clip.xy);
+#else ifdef RAY_DIRECT
     ray_pixel = vec2<u32>(in.clip.xy);
 #endif
     if !drawn.unlit {

@@ -238,8 +238,10 @@ pub(crate) struct Variants {
     pub(crate) known: BTreeMap<(Features, Pass), u8>,
     /// Shadow casters have drawn.
     pub casters: bool,
-    /// The ambient occlusion pre-pass has drawn.
-    pub prepass: bool,
+    /// Samples per pixel a pre-pass of every opaque part has drawn at
+    /// (`Layouts::start_prepass`): the ambient occlusion's and the traced sun
+    /// shadows' at one, the traced direct light's as its view does.
+    pub prepass_samples: BTreeSet<u32>,
     /// Samples per pixel the views' occluder depth has drawn at
     /// (`Layouts::prepare_occluder`).
     pub occluder_samples: BTreeSet<u32>,
@@ -466,7 +468,7 @@ impl ShadowPipelines {
     }
 }
 
-/// The ambient occlusion pre-pass: the caster shaders drawing a view's
+/// The depth pre-passes: the caster shaders drawing a view's
 /// opaque batches depth-only with the world pass's culling and winding.
 #[derive(Default)]
 pub(crate) struct PrepassPipelines {
@@ -475,13 +477,8 @@ pub(crate) struct PrepassPipelines {
 }
 
 impl PrepassPipelines {
-    /// A single-sample pipeline `Layouts::prepare_prepass` made before the
-    /// pass was encoded.
-    pub fn get(&self, pass: Pass, features: Features) -> &wgpu::RenderPipeline {
-        self.sampled(pass, features, 1)
-    }
-
-    /// A pipeline at `samples` per pixel (`Layouts::prepare_occluder`).
+    /// A pipeline at `samples` per pixel, made before the pass was encoded
+    /// (`Layouts::start_prepass`, `Layouts::prepare_occluder`).
     pub fn sampled(&self, pass: Pass, features: Features, samples: u32) -> &wgpu::RenderPipeline {
         &self.pipelines[&(features.caster(), pass, samples)]
     }
@@ -1398,8 +1395,10 @@ impl Layouts {
             made += self.prepare_caster(device, features, pass);
         }
         let world = ViewLayer::World.bit();
-        if noting & !before & world != 0 && self.variants.prepass && pass < Pass::Lines {
-            made += u32::from(self.prepare_prepass(device, features, pass));
+        if noting & !before & world != 0 && pass < Pass::Lines {
+            for samples in self.variants.prepass_samples.clone() {
+                made += u32::from(self.prepare_depth_only(device, features, pass, samples));
+            }
         }
         made
     }
@@ -1463,11 +1462,11 @@ impl Layouts {
             .sum()
     }
 
-    /// The occlusion pre-pass draws from now on: make the pre-pass pipeline
+    /// A pre-pass at `samples` per pixel draws from now on: make its pipeline
     /// of every known opaque variant a part of the world draws, the layer
-    /// the pre-pass draws. Returns how many were made.
-    pub fn start_prepass(&mut self, device: &wgpu::Device) -> u32 {
-        if std::mem::replace(&mut self.variants.prepass, true) {
+    /// the pre-passes draw. Returns how many were made.
+    pub fn start_prepass(&mut self, device: &wgpu::Device, samples: u32) -> u32 {
+        if !self.variants.prepass_samples.insert(samples) {
             return 0;
         }
         let known: Vec<(Features, Pass)> = self
@@ -1481,7 +1480,9 @@ impl Layouts {
             .collect();
         known
             .into_iter()
-            .map(|(features, pass)| u32::from(self.prepare_prepass(device, features, pass)))
+            .map(|(features, pass)| {
+                u32::from(self.prepare_depth_only(device, features, pass, samples))
+            })
             .sum()
     }
 
@@ -1537,18 +1538,6 @@ impl Layouts {
         made
     }
 
-    /// Make the ambient occlusion pre-pass pipeline drawing `features` in
-    /// `pass` (an opaque world pass): the caster shader with the world pass's
-    /// culling. Returns whether it was made now.
-    pub fn prepare_prepass(
-        &mut self,
-        device: &wgpu::Device,
-        features: Features,
-        pass: Pass,
-    ) -> bool {
-        self.prepare_depth_only(device, features, pass, 1)
-    }
-
     /// The pre-pass pipeline at `samples` per pixel, for a view's occluder
     /// depth (`occlusion.rs`), which samples as its world pass does.
     pub fn prepare_occluder(
@@ -1562,6 +1551,9 @@ impl Layouts {
         self.prepare_depth_only(device, features, pass, samples)
     }
 
+    /// Make the pre-pass pipeline drawing `features` in `pass` (an opaque
+    /// world pass) at `samples` per pixel: the caster shader with the world
+    /// pass's culling. Returns whether it was made now.
     fn prepare_depth_only(
         &mut self,
         device: &wgpu::Device,
@@ -1614,7 +1606,12 @@ pub(crate) fn compiled(
     } else {
         features.without(Features::SKINNED)
     }
-    .with(Features::RAY_SHADOWS, target.ray_shadows)
+    // The sun is among the lights a traced opaque pass shades.
+    .with(
+        Features::RAY_SHADOWS,
+        target.ray_shadows && !(target.ray_direct && !pass.blends()),
+    )
+    .with(Features::RAY_DIRECT, target.ray_direct && !pass.blends())
     .with(Features::RAY_GI, target.ray_gi && !pass.blends())
     .with(Features::RAY_TRACE, target.ray_shadows && pass.blends())
     .with(Features::REFERENCE, target.reference)
@@ -1753,7 +1750,7 @@ impl VariantLayouts {
                 match (
                     features.contains(Features::WATER),
                     compiled.contains(Features::SCREEN_REFLECTION),
-                    target.ray_shadows,
+                    target.binds_rays(),
                 ) {
                     // Keeping them reads none.
                     _ if drawn == Drawn::Faces => &self.volume,

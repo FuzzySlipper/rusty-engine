@@ -134,6 +134,11 @@ renderer_settings! {
     /// shadow cascades. Takes effect on a device made while it is on (a
     /// GPU with ray queries).
     ray_traced_shadows: bool = false,
+    /// The light the sun, lamps and spots send straight to the world's
+    /// opaque surfaces, each reached by rays in place of its shadow map;
+    /// without global illumination, emissive parts' too. Takes effect on a
+    /// device made while it is on (a GPU with ray queries).
+    ray_traced_direct_light: bool = false,
     /// Trace the world's indirect light in place of the probe volume and
     /// the sky's light. Takes effect on a device made while it is on, in
     /// frames DLSS Ray Reconstruction can denoise.
@@ -161,6 +166,7 @@ impl RendererSettingsDescriptor {
     /// for, so a device made without them refuses these settings.
     pub fn ray_traced(&self) -> bool {
         self.ray_traced_shadows
+            || self.ray_traced_direct_light
             || self.ambient_occlusion == AmbientOcclusionMode::RayTraced
             || self.global_illumination != GlobalIllumination::Off
     }

@@ -560,6 +560,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
         global_illumination: csharp_engine_abi::NativeGlobalIllumination::Off,
         specular_antialiasing: false,
         splat_card_level_bias: -1.25,
+        ray_traced_direct_light: true,
     };
     services.begin_call(binding());
     let api = services.api();
@@ -589,6 +590,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
                 volumetric_clouds: render_model::VolumetricCloudsQuality::Off,
                 screen_reflections: render_model::ScreenReflectionsQuality::Off,
                 ray_traced_shadows: false,
+                ray_traced_direct_light: true,
                 global_illumination: render_model::GlobalIllumination::Off,
                 specular_antialiasing: false,
                 splat_card_level_bias: -1.25,
@@ -621,6 +623,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
         screen_reflections_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
         ray_traced_shadows_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
         global_illumination_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
+        ray_traced_direct_light_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
         voxel_volumes_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
     };
     readout.effective.ambient_occlusion = NativeAmbientOcclusionMode::ScreenSpace;

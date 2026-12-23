@@ -428,6 +428,15 @@ impl Ocean {
         displacement([over[0] - aside[0], over[1] - aside[2]])[1] > height
     }
 
+    /// The lowest and highest the water stands at a presentation time.
+    pub fn heights(&self, presentation: f64) -> Option<(f32, f32)> {
+        let sea = self.sea.as_ref()?;
+        let time = self.time(presentation);
+        let level = sea.anchor[1] + sea.sea.level(time);
+        let highest = HIGHEST * self.spread.deviation(sea.sea.blend(time));
+        Some(((level - highest) as f32, (level + highest) as f32))
+    }
+
     /// Whether the view last encoded may see water from inside it.
     pub fn below(&self) -> bool {
         self.below
@@ -654,7 +663,7 @@ impl Ocean {
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("render-wgpu ocean surface"),
-                layout: self.surface_layouts[usize::from(target.ray_shadows)].as_ref(),
+                layout: self.surface_layouts[usize::from(target.binds_rays())].as_ref(),
                 vertex: wgpu::VertexState {
                     module: shader,
                     entry_point: Some("vs_ocean"),

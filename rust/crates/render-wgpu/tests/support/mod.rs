@@ -211,13 +211,25 @@ impl Harness {
     /// `camera` sees, and what that gives off itself, at the harness's size;
     /// `None` on a device without rays.
     pub fn rows_reference(&mut self, camera: &RendererCompositionCamera) -> Option<Vec<[f32; 3]>> {
+        use render_wgpu::ReferencePart::{Emission, LightRows};
+        self.parts_reference(camera, 32, &[Emission, LightRows])
+    }
+
+    /// The sum of `parts` of the offline reference's light at what `camera`
+    /// sees first, of four batches of `samples` a pixel.
+    pub fn parts_reference(
+        &mut self,
+        camera: &RendererCompositionCamera,
+        samples: u32,
+        parts: &[render_wgpu::ReferencePart],
+    ) -> Option<Vec<[f32; 3]>> {
         self.renderer.ray_reference_refusal().is_none().then(|| {
             self.renderer
                 .set_view_composition(&composition_of(camera.clone()), 0.0);
             let request = render_wgpu::ReferenceRequest {
                 width: WIDTH,
                 height: HEIGHT,
-                samples: 32,
+                samples,
                 batches: 4,
                 surfaces: 1,
                 ..Default::default()
@@ -226,11 +238,12 @@ impl Harness {
                 .renderer
                 .render_reference(request, 0.0, |_| {})
                 .expect("the reference renders");
-            let mut sum = light.light(render_wgpu::ReferencePart::Emission);
-            let rows = light.light(render_wgpu::ReferencePart::LightRows);
-            for (sum, more) in sum.iter_mut().zip(rows) {
-                for (sum, more) in sum.iter_mut().zip(more) {
-                    *sum += more;
+            let mut sum = vec![[0.0; 3]; (WIDTH * HEIGHT) as usize];
+            for &part in parts {
+                for (sum, more) in sum.iter_mut().zip(light.light(part)) {
+                    for (sum, more) in sum.iter_mut().zip(more) {
+                        *sum += more;
+                    }
                 }
             }
             sum

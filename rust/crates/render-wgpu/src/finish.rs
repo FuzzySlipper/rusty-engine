@@ -762,6 +762,7 @@ impl Finish {
                                 guides,
                                 ray_shadows: false,
                                 ray_gi: false,
+                                ray_direct: false,
                                 screen_reflections: false,
                                 reference: false,
                                 submerged: false,

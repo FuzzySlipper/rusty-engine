@@ -72,6 +72,7 @@ pub struct RendererSettingsReadout {
     pub volumetric_clouds: Option<SettingRefusal>,
     pub screen_reflections: Option<SettingRefusal>,
     pub ray_traced_shadows: Option<SettingRefusal>,
+    pub ray_traced_direct_light: Option<SettingRefusal>,
     pub global_illumination: Option<SettingRefusal>,
     /// Anisotropic filtering of mipmapped material textures, which no
     /// setting asks for: a software adapter samples them trilinear

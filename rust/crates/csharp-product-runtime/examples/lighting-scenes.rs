@@ -13,6 +13,9 @@
 //!   is a glowing ceiling panel, with matt, glossy and metal things in it.
 //! - `reflecting-pond`: still water under the sun and the sky, reflecting a
 //!   bright tower that stands above the picture.
+//! - `night-market`: a square of stalls under the moon, lit by 72 lanterns
+//!   whose reaches cross, four floodlights that reach without end, and
+//!   glowing signs that no lamp stands for.
 //!
 //! They ask for ray-traced global illumination under DLSS; the tool's
 //! `--choose` picks other settings.
@@ -39,6 +42,7 @@ fn main() -> Result<(), String> {
         ("torch-cave", torch_cave()),
         ("colour-room", colour_room()),
         ("reflecting-pond", reflecting_pond()),
+        ("night-market", night_market()),
     ] {
         let path = directory.join(format!("{name}.rscene"));
         scene.write(name, &path)?;
@@ -827,6 +831,131 @@ fn reflecting_pond() -> Scene {
         intensity: 4.0,
         enabled: true,
         direction: [-0.5, -0.8, -0.55],
+        range: None,
+        shadow_intent: LightShadowIntent::Requested,
+        shadow: Default::default(),
+    });
+    scene
+}
+
+/// The market's stalls: how many a row and rows, and metres between them.
+const STALLS: [i32; 2] = [6, 6];
+const STALL_STEP: [f32; 2] = [5.0, 5.5];
+
+fn night_market() -> Scene {
+    let mut scene = Scene::seen_from([1.2, 2.6, 5.0], -9.0, -9.0, 62.0);
+    scene
+        .ops
+        .push(RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.004, 0.006, 0.012, 1.0],
+        }));
+    let grain = scene.texture("stone", [128, 128], &mottled(128, 0.5, 1.0));
+    scene.material(
+        "paving",
+        RenderMaterialDescriptor {
+            texture: Some(grain),
+            ..matt([0.4, 0.38, 0.36], 0.75)
+        },
+    );
+    scene.material("plaster", matt([0.62, 0.55, 0.45], 0.9));
+    scene.material("wood", matt([0.3, 0.18, 0.09], 0.8));
+    scene.material("canvas", matt([0.65, 0.2, 0.14], 0.9));
+    scene.material("fruit", matt([0.7, 0.42, 0.06], 0.4));
+    scene.material("copper", metal([0.95, 0.6, 0.42], 0.3));
+    scene.material("sign", glowing([0.2, 0.9, 0.75], 7.0));
+
+    // Paving and the houses that close the square.
+    let mut square = Mesh::default();
+    square.boxed([-22.0, -0.5, -38.0], [22.0, 0.0, 9.0], false, |_| 0);
+    for (x, z, half, height) in [
+        (-19.5, -8.0, [2.5, 10.0], 6.5),
+        (19.5, -8.0, [2.5, 10.0], 8.0),
+        (-8.0, -36.0, [9.0, 2.0], 7.0),
+        (10.0, -36.0, [8.0, 2.0], 9.5),
+    ] {
+        square.boxed(
+            [x - half[0], 0.0, z - half[1]],
+            [x + half[0], height, z + half[1]],
+            false,
+            |_| 1,
+        );
+    }
+    scene.show("square", square, &["paving", "plaster"]);
+
+    let mut stalls = Mesh::default();
+    let mut goods = Mesh::default();
+    let mut signs = Mesh::default();
+    for row in 0..STALLS[1] {
+        for column in 0..STALLS[0] {
+            let middle = [
+                (column as f32 - 0.5 * (STALLS[0] - 1) as f32) * STALL_STEP[0],
+                -2.0 - row as f32 * STALL_STEP[1],
+            ];
+            let at = |x: f32, y: f32, z: f32| [middle[0] + x, y, middle[1] + z];
+            let chance = |which: i32| lattice([column, row, which]);
+            // A counter, four posts and an awning.
+            stalls.boxed(at(-1.1, 0.0, -0.4), at(1.1, 0.9, 0.4), false, |_| 0);
+            for (x, z) in [(-1.1, -0.8), (1.0, -0.8), (-1.1, 0.7), (1.0, 0.7)] {
+                stalls.boxed(at(x, 0.0, z), at(x + 0.1, 2.3, z + 0.1), false, |_| 0);
+            }
+            stalls.boxed(at(-1.3, 2.3, -1.0), at(1.3, 2.36, 1.0), false, |_| 1);
+            for piece in 0..4 {
+                let x = -0.8 + 0.5 * piece as f32;
+                let size = 0.1 + 0.08 * chance(10 + piece);
+                let slot = u16::from(chance(20 + piece) > 0.7);
+                goods.ball(slot, at(x, 0.9 + size, 0.1), size);
+            }
+            let warm = [1.0, 0.45 + 0.35 * chance(1), 0.12 + 0.5 * chance(2)];
+            // One lantern under the awning and one on a corner of it.
+            for position in [
+                at(-0.5 + chance(3), 2.0, -0.2),
+                at(1.45, 2.1 + 0.4 * chance(4), 1.1),
+            ] {
+                scene.light(LightDescriptor::Point {
+                    color: warm,
+                    intensity: 2.0 + 3.0 * chance(5),
+                    enabled: true,
+                    position,
+                    range: Some(9.0),
+                    decay: 2.0,
+                    shadow_intent: LightShadowIntent::Requested,
+                    shadow: Default::default(),
+                });
+            }
+            if (row + 2 * column) % 5 == 0 {
+                signs.boxed(at(-0.9, 2.5, 0.96), at(0.9, 2.9, 1.0), false, |_| 0);
+            }
+        }
+    }
+    scene.show("stalls", stalls, &["wood", "canvas"]);
+    scene.show("goods", goods, &["fruit", "copper"]);
+    scene.show("signs", signs, &["sign"]);
+    // Floodlights over the square, whose light ends at no distance.
+    for (at, aim, color) in [
+        ([-16.0, 6.0, 1.0], [6.0, 0.0, -9.0], [0.5, 0.65, 1.0]),
+        ([16.0, 7.5, 1.0], [-5.0, 0.0, -12.0], [1.0, 0.8, 0.6]),
+        ([-16.0, 6.0, -17.0], [3.0, 0.0, -20.0], [1.0, 0.8, 0.6]),
+        ([16.0, 7.5, -17.0], [-4.0, 0.0, -24.0], [0.5, 0.65, 1.0]),
+    ] {
+        scene.light(LightDescriptor::Spot {
+            color,
+            intensity: 60.0,
+            enabled: true,
+            position: at,
+            direction: unit(std::array::from_fn(|i| aim[i] - at[i])),
+            range: None,
+            outer_angle_radians: 0.6,
+            penumbra: 0.4,
+            decay: 2.0,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+        });
+    }
+    scene.light(LightDescriptor::Directional {
+        color: [0.55, 0.68, 1.0],
+        intensity: 0.12,
+        enabled: true,
+        direction: [0.45, -0.8, -0.3],
         range: None,
         shadow_intent: LightShadowIntent::Requested,
         shadow: Default::default(),

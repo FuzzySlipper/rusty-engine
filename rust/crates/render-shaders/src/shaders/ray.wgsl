@@ -19,10 +19,13 @@ enable wgpu_binding_array;
 // part, which the mask does not hold, traces its own ray (RAY_TRACE).
 
 #import rusty::surface::voxel_uv
+#ifdef RAY_DIRECT
+#import rusty::view::frame
+#endif
 #ifdef RAY_TRACE
 #import rusty::terrain_ray::{terrain_alpha, terrain_block_hit, terrain_uv}
 #import rusty::volume::{volume_grid, volume_trace, PixelRays, VolumeHit}
-#import rusty::volume_material::{volume_see, SEES_OPAQUE, SEES_CASTERS, SEES_SOLID}
+#import rusty::volume_material::{volume_see, SEES_OPAQUE, SEES_CASTERS, SEES_SOLID, SEES_TOWARD}
 #endif
 
 // A part a ray may hit, by part id (the instance's custom data). Only a
@@ -77,6 +80,14 @@ struct RayParams {
 @group(4) @binding(7) var ray_mask: texture_2d<f32>;
 // A 64×64 tile of two-channel blue noise, 8 bits a channel.
 @group(4) @binding(8) var<storage, read> ray_blue_noise: array<u32>;
+#ifdef RAY_DIRECT
+// Per pixel, the direct light traced to its opaque surface (`DirectLights`);
+// after the voxel volumes' store.
+@group(4) @binding(19) var ray_direct: texture_2d<u32>;
+// And the light of a part that glows (`glow_words`); one texel of none where
+// no part does, or global illumination brings it.
+@group(4) @binding(20) var ray_glow: texture_2d<u32>;
+#endif
 
 // The fragment's pixel, which the world pass's fragment stage sets.
 var<private> ray_pixel: vec2<u32>;
@@ -179,8 +190,15 @@ fn ray_page_hit(candidate: RayIntersection, origin: vec3<f32>, direction: vec3<f
 // `direction`, meets in the volume whose box is `candidate`. The scene holds
 // the box around the solid cells as the unit cube, so distances along the ray
 // are the world's. A ray that starts in a solid cell stops there, unless it
-// is one that is seen through.
-fn ray_volume(candidate: RayIntersection, sees: u32, origin: vec3<f32>, direction: vec3<f32>) -> VolumeHit {
+// is one that is seen through. One that stops at faces `toward` it alone
+// leaves the cells it starts in.
+fn ray_volume(
+    candidate: RayIntersection,
+    sees: u32,
+    toward: bool,
+    origin: vec3<f32>,
+    direction: vec3<f32>,
+) -> VolumeHit {
     let part = ray_parts[candidate.instance_custom_data];
     let grid = volume_grid(part.slots);
     let low = vec3<f32>(grid.low);
@@ -189,12 +207,13 @@ fn ray_volume(candidate: RayIntersection, sees: u32, origin: vec3<f32>, directio
     let along = candidate.world_to_object * vec4<f32>(direction, 0.0);
     let point = low + at * size;
     if grid.see_through {
-        let stops = select(select(SEES_OPAQUE, SEES_CASTERS, sees == RAY_MASK_SHADOW), SEES_SOLID,
+        let casters = select(SEES_CASTERS, SEES_TOWARD, toward);
+        let stops = select(select(SEES_OPAQUE, casters, sees == RAY_MASK_SHADOW), SEES_SOLID,
             sees == RAY_MASK_SOLID);
         let rays = PixelRays(point, point, point, vec4<f32>(-along * size, 0.0));
-        return volume_see(grid, rays, part.tile.xyz, 0.0, false, stops);
+        return volume_see(grid, rays, part.tile.xyz, 0.0, toward, stops);
     }
-    return volume_trace(grid, point, along * size, 0.0, false);
+    return volume_trace(grid, point, along * size, 0.0, toward);
 }
 
 // What a ray met. A `RayIntersection` does not cross modules, so the passes
@@ -230,7 +249,7 @@ fn ray_trace(flags: u32, sees: u32, origin: vec3<f32>, direction: vec3<f32>, rea
                 rayQueryConfirmIntersection(&query);
             }
         } else if candidate.sbt_record_offset == RAY_VOLUME {
-            let met = ray_volume(candidate, sees, origin, direction);
+            let met = ray_volume(candidate, sees, false, origin, direction);
             // Named first: naga loses an argument worked out in the call.
             let time = met.time;
             if met.found && time < far {
@@ -314,6 +333,53 @@ fn ray_clear(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> bool {
     return !ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, origin, direction, reach).hit;
 }
 
+// Nearer a lamp than this what stands hides it by its faces toward it alone,
+// and nearer than its skin not at all, as in a shadow map's near view
+// (render-wgpu `shadows.rs` SHADOW_NEAR, NEAR_VIEW_NEAR): the shell of a
+// lantern does not shut in the lamp that stands in it.
+const LAMP_NEAR: f32 = 0.5;
+const LAMP_SKIN: f32 = 0.01;
+
+// Whether nothing that casts shadows hides a point or spot light at `lamp`
+// from `origin`.
+fn ray_lamp_clear(origin: vec3<f32>, lamp: vec3<f32>) -> bool {
+    let distance = length(lamp - origin);
+    let reach = distance - LAMP_SKIN;
+    if reach <= 0.0 {
+        return true;
+    }
+    let direction = (lamp - origin) / distance;
+    let near = distance - LAMP_NEAR;
+    // It is shown every triangle it meets, for one near the lamp to be judged
+    // by its side; it meets few, as the first that hides the lamp ends it.
+    var query: ray_query;
+    rayQueryInitialize(&query, ray_scene, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, RAY_MASK_SHADOW, 0.0, reach, origin, direction));
+    while rayQueryProceed(&query) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind != RAY_QUERY_INTERSECTION_AABB {
+            // Its outside, a ray's front, faces the surface and not the lamp.
+            let past = candidate.front_face && candidate.t > near;
+            if !past && ray_hit_opaque(candidate) {
+                return false;
+            }
+        } else if candidate.sbt_record_offset == RAY_VOLUME {
+            let met = ray_volume(candidate, RAY_MASK_SHADOW, false, origin, direction);
+            if met.found && met.time < near {
+                return false;
+            }
+            // From the lamp, to see out of the cells it is in.
+            let start = lamp - direction * LAMP_SKIN;
+            let out = ray_volume(candidate, RAY_MASK_SHADOW, true, start, -direction);
+            if out.found && out.time < min(distance, LAMP_NEAR) - LAMP_SKIN {
+                return false;
+            }
+        } else if ray_page_hit(candidate, origin, direction, reach) >= 0.0 {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Whether nothing a path stops at stands along `direction` within `reach`:
 // what `ray_closest` would meet, found at its first hit.
 fn ray_open(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> bool {
@@ -336,30 +402,173 @@ fn ray_past_leaves(origin: vec3<f32>, direction: vec3<f32>) -> bool {
 const MASK_MATCH: f32 = 0.05;
 const MASK_MATCH_PER_METRE: f32 = 0.02;
 
+// Whether a fragment `away` metres from the camera, no farther than
+// `tolerance` in front of the surface a pass traced from, `stored` metres
+// away, takes what it traced: it is that surface or behind it (drawn over
+// later, or at an edge the surface covers).
+fn mask_holds(stored: f32, away: f32) -> bool {
+    return away > stored - (MASK_MATCH + MASK_MATCH_PER_METRE * away);
+}
+
+// The pixel beside the fragment's own, `at` of 9.
+fn mask_beside(at: u32) -> vec2<i32> {
+    return vec2<i32>(ray_pixel) + vec2<i32>(i32(at % 3u) - 1, i32(at / 3u) - 1);
+}
+
 // How much of the sun reaches the world pass's fragment at `position`. A
 // blended part is not in the mask, and shallow water lies within a match of
 // the bed under it, so it always traces its own ray (RAY_TRACE). An opaque
-// fragment takes the mask's ray where it is the mask's surface or behind it
-// (drawn over later, or at an edge the mask's surface covers); in front of
-// it, a neighbouring pixel's where one holds its surface (the mask reads a
-// pixel's centre, a cut leaf's edge covers samples beside it), or else its
-// own pixel's.
+// fragment takes the mask's ray where it is the mask's surface or behind it;
+// in front of it, a neighbouring pixel's where one holds its surface (the
+// mask reads a pixel's centre, a cut leaf's edge covers samples beside it),
+// or else its own pixel's.
 fn ray_sun_shadow(position: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>, away: f32) -> f32 {
 #ifdef RAY_TRACE
     return ray_sun_visibility(ray_pixel, position, normal, toward, ray_lift(away));
 #else
-    let tolerance = MASK_MATCH + MASK_MATCH_PER_METRE * away;
     let stored = textureLoad(ray_mask, ray_pixel, 0).x;
-    if away > abs(stored) - tolerance {
-        return select(1.0, 0.0, stored < 0.0);
-    }
-    for (var at = 0u; at < 9u; at++) {
-        let beside = vec2<i32>(ray_pixel) + vec2<i32>(i32(at % 3u) - 1, i32(at / 3u) - 1);
-        let near = textureLoad(ray_mask, beside, 0).x;
-        if abs(abs(near) - away) < tolerance {
-            return select(1.0, 0.0, near < 0.0);
+    if !mask_holds(abs(stored), away) {
+        for (var at = 0u; at < 9u; at++) {
+            let near = textureLoad(ray_mask, mask_beside(at), 0).x;
+            if abs(abs(near) - away) < MASK_MATCH + MASK_MATCH_PER_METRE * away {
+                return select(1.0, 0.0, near < 0.0);
+            }
         }
     }
     return select(1.0, 0.0, stored < 0.0);
 #endif
 }
+
+// The brightest lights at a surface, each of which takes a ray of its own
+// (`ray_direct.wgsl`); one more, drawn from the rest, stands for them.
+const DIRECT_EXACT: u32 = 4u;
+
+// The lights that reach an opaque pixel's surface, as `ray_direct.wgsl`
+// traced them: each the light's place among the pass's rows, plus one, or 0
+// for none. The one drawn brings `share` times its own light, standing for
+// others. Then what the parts that glow bring, as one light that stands for
+// them all: the way toward it, and its colour as a light row's counts.
+struct DirectLights {
+    rows: vec4<u32>,
+    drawn: u32,
+    share: f32,
+    glow: vec3<f32>,
+    glow_toward: vec3<f32>,
+};
+
+// A direction folded onto an octahedron and that onto a square, -1 to 1 an
+// axis.
+fn folded_direction(toward: vec3<f32>) -> vec2<f32> {
+    let folded = toward.xy / (abs(toward.x) + abs(toward.y) + abs(toward.z));
+    let under = (1.0 - abs(folded.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), folded >= vec2<f32>(0.0));
+    return select(under, folded, toward.z >= 0.0);
+}
+
+fn unfolded_direction(folded: vec2<f32>) -> vec3<f32> {
+    var toward = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
+    let under = max(-toward.z, 0.0);
+    toward.x += select(under, -under, folded.x >= 0.0);
+    toward.y += select(under, -under, folded.y >= 0.0);
+    return normalize(toward);
+}
+
+// A number above zero in 16 bits, from 1/256 to 16 million, within 0.02 % of
+// itself.
+fn wide_word(number: f32) -> u32 {
+    return u32(clamp((log2(max(number, 1e-6)) + 8.0) * 2048.0, 0.0, 65535.0) + 0.5);
+}
+
+fn wide_number(word: u32) -> f32 {
+    return exp2(f32(word) / 2048.0 - 8.0);
+}
+
+// As a pixel holds them, with its surface's distance from the camera and the
+// way it faces, 8 bits an axis.
+fn direct_words(rows: vec4<u32>, drawn: u32, share: f32, away: f32, normal: vec3<f32>) -> vec4<u32> {
+    let faces = vec2<u32>(round(folded_direction(normal) * 127.0 + 127.0));
+    return vec4<u32>(
+        rows.x | (rows.y << 16u),
+        rows.z | (rows.w << 16u),
+        drawn | (wide_word(away) << 16u),
+        wide_word(share) | (faces.x << 16u) | (faces.y << 24u),
+    );
+}
+
+fn direct_normal(words: vec4<u32>) -> vec3<f32> {
+    let faces = vec2<u32>(words.w >> 16u, words.w >> 24u) & vec2<u32>(255u);
+    return unfolded_direction((vec2<f32>(faces) - 127.0) / 127.0);
+}
+
+// A light and the way toward it, 16 bits an axis, and the colour, 9 bits a
+// channel under one exponent. No light is all zero.
+fn glow_words(toward: vec3<f32>, light: vec3<f32>) -> vec2<u32> {
+    let bright = min(max(light.r, max(light.g, light.b)), 65408.0);
+    if !(bright > 6e-8) {
+        return vec2<u32>(0u);
+    }
+    // The least power of two past the brightest channel, off by one where it
+    // rounds up to it.
+    var power = clamp(i32(floor(log2(bright))) + 1, -15, 16);
+    power += i32(round(ldexp(bright, 9 - power)) >= 512.0);
+    let parts = vec3<u32>(clamp(round(ldexp(light, vec3<i32>(9 - power))), vec3<f32>(0.0), vec3<f32>(511.0)));
+    return vec2<u32>(
+        pack2x16snorm(folded_direction(toward)),
+        parts.r | (parts.g << 9u) | (parts.b << 18u) | (u32(power + 15) << 27u),
+    );
+}
+
+fn glow_toward(word: u32) -> vec3<f32> {
+    return unfolded_direction(unpack2x16snorm(word));
+}
+
+fn glow_light(word: u32) -> vec3<f32> {
+    let parts = vec3<f32>(vec3<u32>(word, word >> 9u, word >> 18u) & vec3<u32>(511u));
+    return ldexp(parts, vec3<i32>(i32(word >> 27u) - 24));
+}
+
+#ifdef RAY_DIRECT
+// How much nearer the way a fragment faces another pixel's surface must be
+// than its own pixel's, as the cosine between them, to be taken for it: a
+// normal map turns them all alike.
+const DIRECT_TURNED: f32 = 0.1;
+
+// How unlike the surface a pixel's lights were traced from is to a fragment
+// `away` metres from the camera that faces along `normal`: past a match by
+// its distance first. With one sample a pixel shows one surface.
+fn direct_unlike(words: vec4<u32>, away: f32, normal: vec3<f32>) -> f32 {
+    let off = abs(wide_number(words.z >> 16u) - away) / (MASK_MATCH + MASK_MATCH_PER_METRE * away);
+    let turned = select(0.0, 1.0 - dot(direct_normal(words), normal), frame.counts.z > 1u);
+    return max(off - 1.0, 0.0) * 4.0 + turned;
+}
+
+// Those of the opaque fragment `away` metres from the camera that faces along
+// `normal`: its own pixel's, or where another surface was traced from there
+// (several samples a pixel show more than one, and at an edge one may face a
+// light the other turns from), those of the one beside it most like its own.
+fn ray_direct_lights(away: f32, normal: vec3<f32>) -> DirectLights {
+    var words = textureLoad(ray_direct, ray_pixel, 0);
+    var pixel = vec2<i32>(ray_pixel);
+    var unlike = direct_unlike(words, away, normal) - DIRECT_TURNED;
+    if unlike > 0.0 {
+        for (var at = 0u; at < 9u; at++) {
+            let near = textureLoad(ray_direct, mask_beside(at), 0);
+            let near_unlike = direct_unlike(near, away, normal);
+            if near_unlike < unlike {
+                words = near;
+                pixel = mask_beside(at);
+                unlike = near_unlike;
+            }
+        }
+    }
+    var lights: DirectLights;
+    lights.rows = vec4<u32>(words.x & 0xffffu, words.x >> 16u, words.y & 0xffffu, words.y >> 16u);
+    lights.drawn = words.z & 0xffffu;
+    lights.share = wide_number(words.w & 0xffffu);
+#ifndef RAY_GI
+    let glow = textureLoad(ray_glow, pixel, 0).xy;
+    lights.glow_toward = glow_toward(glow.x);
+    lights.glow = glow_light(glow.y);
+#endif
+    return lights;
+}
+#endif

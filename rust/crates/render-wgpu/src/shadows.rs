@@ -64,6 +64,7 @@ use render_model::{LightDescriptor, LightShadowIntent, LightShadowSettings, Rend
 use crate::batch::Casters;
 use crate::camera::CameraMatrices;
 use crate::depth;
+use crate::shadow_readers::Readers;
 use crate::target::DEPTH_FORMAT;
 
 /// The atlas page side: every layer is a square tile of a page.
@@ -74,9 +75,16 @@ const MIN_LAYER_SIZE: u32 = 256;
 /// Layer sizes by light kind when the light names none.
 const DEFAULT_LAYER_SIZE: u32 = 512;
 const DEFAULT_CASCADE_SIZE: u32 = 1024;
+/// What is nearer a lamp than this casts by its faces toward it alone: here,
+/// through a layer's near view, and where rays trace it (`ray.wgsl`
+/// `LAMP_NEAR`).
 const SHADOW_NEAR: f32 = 0.5;
-/// Where a layer's near view starts.
+/// Where a layer's near view starts (`ray.wgsl` `LAMP_SKIN`).
 const NEAR_VIEW_NEAR: f32 = 0.01;
+/// The shadow lane (`Light.extra.w`) of a light that casts and has no layer:
+/// no layer to what reads a shadow map, a light to trace to what rays light
+/// (`ray_direct.rs`).
+pub(crate) const CASTS_UNMAPPED: f32 = 0.5;
 pub(crate) const SHADOW_FAR: f32 = 500.0;
 /// A directional light's cascades, as `lighting.wgsl` reads them.
 pub(crate) const CASCADES: u32 = 4;
@@ -610,6 +618,10 @@ pub(crate) struct ShadowLayer {
     /// The last world cascade's: the first horizon map's layer, and how many
     /// are drawn.
     pub horizon: [u32; 2],
+    /// What reads the layer in the view being drawn, and in any view of the
+    /// frame (`shadow_readers.rs`).
+    pub readers: Readers,
+    pub read: Readers,
 }
 
 /// A splat signature no listing has (they are 0 or odd): the layer is drawn
@@ -687,6 +699,8 @@ impl ShadowLayer {
             splat_signature: 0,
             map: Mat4::ZERO,
             horizon: [0; 2],
+            readers: Readers::default(),
+            read: Readers::default(),
         }
     }
 
@@ -874,7 +888,7 @@ const VIEW_ROW_FLOATS: usize = 16 + 4 + 4 + 4;
 
 impl ShadowMaps {
     pub fn new(device: &wgpu::Device, layer_layout: &wgpu::BindGroupLayout) -> Self {
-        Self::with_capacity(device, layer_layout, 1, 1, Vec::new())
+        Self::with_capacity(device, layer_layout, 0, 1)
     }
 
     fn with_capacity(
@@ -882,10 +896,10 @@ impl ShadowMaps {
         layer_layout: &wgpu::BindGroupLayout,
         pages: u32,
         layer_capacity: u32,
-        page_sizes: Vec<u32>,
     ) -> Self {
-        // A placeholder before any layer is one texel.
-        let side = if page_sizes.is_empty() { 1 } else { PAGE_SIZE };
+        // A placeholder before any layer is read is one texel.
+        let side = if pages == 0 { 1 } else { PAGE_SIZE };
+        let pages = pages.max(1);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("render-wgpu shadow atlas"),
             size: wgpu::Extent3d {
@@ -916,8 +930,9 @@ impl ShadowMaps {
                 })
             })
             .collect();
-        // Past the layers' slots: the camera slot, then their near views'.
-        let slots = 2 * layer_capacity + 1;
+        // Past the layers' slots a view's camera, that as jittered, and the
+        // layers' near views.
+        let slots = 2 * layer_capacity + 2;
         let views_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-wgpu shadow views"),
             size: u64::from(slots) * (VIEW_ROW_FLOATS * 4) as u64,
@@ -961,7 +976,7 @@ impl ShadowMaps {
             views_buffer,
             page_views,
             side,
-            page_sizes,
+            page_sizes: Vec::new(),
             layer_capacity,
             layer_bind_group,
             layers: Vec::new(),
@@ -974,10 +989,11 @@ impl ShadowMaps {
     /// Hold the layers' sources and place each in the atlas. A layer whose
     /// source changed is stale and keeps no casters (and a cascade no fit),
     /// except a cascade whose light only turned or changed range; the others
-    /// keep theirs, and their tiles. Pages and the per-layer buffers grow as
-    /// needed. Returns whether the texture or buffers were replaced (the
-    /// frame bind group must be rebuilt) and whether any layer changed
-    /// (casters must be culled again).
+    /// keep theirs, and their tiles. The per-layer buffers grow as needed,
+    /// and the pages once a view reads a layer in them (`hold_read`).
+    /// Returns whether the texture or buffers were replaced (the frame bind
+    /// group must be rebuilt) and whether any layer changed (casters must be
+    /// culled again).
     pub fn set_layers(
         &mut self,
         device: &wgpu::Device,
@@ -1005,45 +1021,93 @@ impl ShadowMaps {
         let mut page_sizes = std::mem::take(&mut self.page_sizes);
         let most = device.limits().max_texture_array_layers;
         let placed = place_within(&mut layers, &mut page_sizes, most);
-        let pages = page_sizes.len() as u32;
-        let needed = layers.len() as u32;
-        let grow_pages =
-            pages > 0 && (self.side != PAGE_SIZE || pages > self.page_views.len() as u32);
-        let replaced = grow_pages || needed > self.layer_capacity;
+        self.page_sizes = page_sizes;
+        self.layers = layers;
+        let replaced = self.hold(device, layer_layout, 0);
+        if changed || placed || replaced {
+            self.write_views(queue);
+        }
+        (replaced, changed)
+    }
+
+    /// Hold the pages of the layers the view being drawn reads
+    /// (`ShadowLayer::readers`). Returns whether the texture and buffers
+    /// were replaced, as `set_layers` does.
+    pub fn hold_read(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layer_layout: &wgpu::BindGroupLayout,
+    ) -> bool {
+        let pages = self
+            .layers
+            .iter()
+            .filter(|layer| !layer.readers.is_empty())
+            .map(|layer| layer.tile.page + 1)
+            .max()
+            .unwrap_or(0);
+        let replaced = self.hold(device, layer_layout, pages);
         if replaced {
-            // Rounded up within the device's array layers.
-            let page_capacity = if self.side == PAGE_SIZE {
-                (self.page_views.len() as u32).max(pages.next_power_of_two())
-            } else {
-                pages.max(1).next_power_of_two()
-            }
-            .min(most.max(pages));
-            *self = Self::with_capacity(
+            self.write_views(queue);
+        }
+        replaced
+    }
+
+    /// Make the texture and buffers anew when they hold fewer than `pages`
+    /// pages or fewer layers than there are: whether they were.
+    fn hold(
+        &mut self,
+        device: &wgpu::Device,
+        layer_layout: &wgpu::BindGroupLayout,
+        pages: u32,
+    ) -> bool {
+        // The placeholder holds none.
+        let held = if self.side == PAGE_SIZE {
+            self.page_views.len() as u32
+        } else {
+            0
+        };
+        let needed = self.layers.len() as u32;
+        if pages <= held && needed <= self.layer_capacity {
+            return false;
+        }
+        // Rounded up within the device's array layers.
+        let most = device.limits().max_texture_array_layers;
+        let pages = match pages {
+            0 => held,
+            pages => held.max(pages.next_power_of_two()).min(most.max(pages)),
+        };
+        let mut layers = std::mem::take(&mut self.layers);
+        // A new texture holds nothing.
+        for layer in &mut layers {
+            layer.stale = true;
+            layer.cached = None;
+        }
+        *self = Self {
+            layers,
+            page_sizes: std::mem::take(&mut self.page_sizes),
+            ..Self::with_capacity(
                 device,
                 layer_layout,
-                page_capacity,
+                pages,
                 needed.max(self.layer_capacity).max(1).next_power_of_two(),
-                page_sizes.clone(),
-            );
-            // A new texture holds nothing.
-            for layer in &mut layers {
-                layer.stale = true;
-                layer.cached = None;
-            }
-        }
-        self.page_sizes = page_sizes;
-        if (changed || placed || replaced) && !layers.is_empty() {
-            let floats: Vec<f32> = layers.iter().flat_map(ShadowLayer::row).collect();
+            )
+        };
+        true
+    }
+
+    /// Write every layer's view.
+    fn write_views(&self, queue: &wgpu::Queue) {
+        if !self.layers.is_empty() {
+            let floats: Vec<f32> = self.layers.iter().flat_map(ShadowLayer::row).collect();
             queue.write_buffer(&self.views_buffer, 0, bytemuck::cast_slice(&floats));
-            let floats: Vec<f32> = layers.iter().flat_map(ShadowLayer::near_row).collect();
+            let floats: Vec<f32> = self.layers.iter().flat_map(ShadowLayer::near_row).collect();
             queue.write_buffer(
                 &self.views_buffer,
                 u64::from(self.near_slot(0)) * (VIEW_ROW_FLOATS * 4) as u64,
                 bytemuck::cast_slice(&floats),
             );
         }
-        self.layers = layers;
-        (replaced, changed)
     }
 
     /// The layers `parts` cast into draw them again: their surfaces moved
@@ -1141,9 +1205,11 @@ impl ShadowMaps {
         u64::from(self.side) * u64::from(self.side) * texel
     }
 
-    /// Pages any layer uses.
+    /// Pages of the layers the last frame read.
     pub fn pages(&self) -> usize {
-        self.page_sizes.iter().filter(|&&size| size > 0).count()
+        let read = self.layers.iter().filter(|layer| !layer.read.is_empty());
+        let pages: HashSet<u32> = read.map(|layer| layer.tile.page).collect();
+        pages.len()
     }
 
     pub fn page_view(&self, page: u32) -> &wgpu::TextureView {
@@ -1159,14 +1225,21 @@ impl ShadowMaps {
         self.layer_capacity
     }
 
-    /// The view slot of layer `layer`'s near view.
-    pub fn near_slot(&self, layer: u32) -> u32 {
-        self.camera_slot() + 1 + layer
+    /// The slot of the camera a view draws with, jittered.
+    pub fn drawn_camera_slot(&self) -> u32 {
+        self.layer_capacity + 1
     }
 
-    /// Put a view's camera in the camera slot for a depth pre-pass, which
-    /// projects from the eye as the world pass does.
-    pub fn write_camera(&self, queue: &wgpu::Queue, camera: &CameraMatrices) {
+    /// The view slot of layer `layer`'s near view.
+    pub fn near_slot(&self, layer: u32) -> u32 {
+        self.drawn_camera_slot() + 1 + layer
+    }
+
+    /// Put a view's camera in `slot` for a depth pre-pass, which projects
+    /// from the eye as the world pass does: the camera slot, or the drawn
+    /// camera's for the pre-pass whose surfaces are the view's own fragments
+    /// (`ray_direct.rs`).
+    pub fn write_camera(&self, queue: &wgpu::Queue, slot: u32, camera: &CameraMatrices) {
         let mut row = [0.0; VIEW_ROW_FLOATS];
         row[..16].copy_from_slice(&camera.relative_view_proj().to_cols_array());
         row[24..27].copy_from_slice(&camera.eye.to_array());
@@ -1174,7 +1247,7 @@ impl ShadowMaps {
         row[27] = 1.0;
         queue.write_buffer(
             &self.views_buffer,
-            u64::from(self.camera_slot()) * (VIEW_ROW_FLOATS * 4) as u64,
+            u64::from(slot) * (VIEW_ROW_FLOATS * 4) as u64,
             bytemuck::cast_slice(&row),
         );
     }

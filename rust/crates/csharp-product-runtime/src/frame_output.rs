@@ -46,11 +46,11 @@ use product_host_contracts::{
     ProductHostOcclusionStatistics, ProductHostOceanStatistics, ProductHostPartsRigGridStatistics,
     ProductHostPresentedFrame, ProductHostRendererInspection, ProductHostRendererSettings,
     ProductHostRendererStatistics, ProductHostScatterSelectionStatistics,
-    ProductHostScatterStatistics, ProductHostShadowStatistics, ProductHostSnowStatistics,
-    ProductHostStreamMedians, ProductHostStreamStatistics, ProductHostTerrainPageStatistics,
-    ProductHostTerrainShadowStatistics, ProductHostTimedStep, ProductHostUiRepaints,
-    ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics, ProductHostWetnessStatistics,
-    ProductHostWindowMedians, ProductHostWindowStatistics,
+    ProductHostScatterStatistics, ProductHostShadowReader, ProductHostShadowStatistics,
+    ProductHostSnowStatistics, ProductHostStreamMedians, ProductHostStreamStatistics,
+    ProductHostTerrainPageStatistics, ProductHostTerrainShadowStatistics, ProductHostTimedStep,
+    ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics,
+    ProductHostWetnessStatistics, ProductHostWindowMedians, ProductHostWindowStatistics,
 };
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewTarget};
 use render_stream::{DrawnFrame, FrameStreamer, StreamStats};
@@ -928,6 +928,7 @@ fn settings_statistics(
         ("volumetricClouds", readout.volumetric_clouds),
         ("screenReflections", readout.screen_reflections),
         ("rayTracedShadows", readout.ray_traced_shadows),
+        ("rayTracedDirectLight", readout.ray_traced_direct_light),
         ("globalIllumination", readout.global_illumination),
         ("anisotropicFiltering", readout.anisotropic_filtering),
         ("voxelVolumes", readout.voxel_volumes),
@@ -1254,6 +1255,14 @@ fn shadow_statistics(driver: &SceneDriver) -> ProductHostShadowStatistics {
         rendered_casters: report.rendered_casters,
         atlas_bytes: report.atlas_bytes,
         static_cache_bytes: report.static_cache_bytes,
+        unread_layers: report.unread_layers,
+        readers: (report.reads.iter())
+            .map(|reads| ProductHostShadowReader {
+                reader: reads.reader.name(),
+                layers: reads.layers,
+                alone: reads.alone,
+            })
+            .collect(),
     }
 }
 

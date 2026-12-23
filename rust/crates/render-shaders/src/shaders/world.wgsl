@@ -106,6 +106,8 @@
 #endif
 #ifdef RAY_SHADOWS
 #import rusty::ray::ray_pixel
+#else ifdef RAY_DIRECT
+#import rusty::ray::ray_pixel
 #endif
 #import rusty::decals::decaled
 #ifdef SUBMERGED
@@ -1218,6 +1220,8 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #endif
 #ifdef RAY_SHADOWS
     // Where the sun's traced shadow is read from (`rusty::ray`).
+    ray_pixel = vec2<u32>(in.clip.xy);
+#else ifdef RAY_DIRECT
     ray_pixel = vec2<u32>(in.clip.xy);
 #endif
 #ifdef SCREEN_REFLECTION

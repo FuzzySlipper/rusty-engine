@@ -68,6 +68,7 @@ mod precipitation;
 mod prepare;
 mod primitives;
 mod probes;
+mod ray_direct;
 mod ray_gi;
 mod ray_reference;
 mod ray_scene;
@@ -77,6 +78,7 @@ mod resources;
 mod scatter;
 mod scatter_select;
 mod shaders;
+mod shadow_readers;
 mod shadows;
 mod skin;
 mod sky_light;
@@ -163,6 +165,7 @@ pub use ray_reference::{
 };
 pub use ray_scene::{ProbeHit, ProbeRay, RaySceneReadout};
 pub use scatter_select::ScatterSelectionReadout;
+pub use shadow_readers::{ShadowReader, ShadowReads};
 pub use splats::SplatReadout;
 pub use terrain_horizon::TerrainShadowReadout;
 pub use terrain_pages::TerrainPageReadout;
@@ -643,6 +646,10 @@ pub struct Renderer {
     /// What the world pipelines bind to trace the sun's shadows, while
     /// they do (`ray_shadows.rs`).
     ray_shadows: Option<ray_shadows::RayShadows>,
+    /// What tracing the opaque world's direct light binds while it is drawn
+    /// so (`ray_direct.rs`), and whether this frame's world views may.
+    ray_direct: Option<ray_direct::RayDirect>,
+    traces_direct: bool,
     /// Ray-traced global illumination, while it is selected and nothing
     /// refuses it, and the tools' asking for it without its denoiser.
     ray_gi: Option<ray_gi::RayGi>,
@@ -947,6 +954,8 @@ impl Renderer {
             ray_reference_wanted: false,
             ray_reference: None,
             ray_shadows: None,
+            ray_direct: None,
+            traces_direct: false,
             ray_sun_toward: None,
             preparation: prepare::Preparation::default(),
             waiting_for_variants: std::collections::BTreeSet::new(),
@@ -1242,6 +1251,7 @@ impl Renderer {
         };
         let world = target::ColorTarget {
             ray_shadows: self.ray_shadows_drawn() && self.world_sun_casts(),
+            ray_direct: self.ray_direct_drawn(),
             ray_gi: lit && samples == 1 && (reconstruct || self.ray_gi_without_denoiser),
             ..picture
         };
@@ -1361,7 +1371,7 @@ impl Renderer {
         let world = frame::ViewLayer::World;
         let ready = !self.names_targets
             || self.world_targets().into_iter().all(|(key, layers)| {
-                !key.ray_shadows
+                !key.binds_rays()
                     || layers & world.bit() == 0
                     || self
                         .pipelines
@@ -1389,7 +1399,11 @@ impl Renderer {
     /// without it.
     #[doc(hidden)]
     pub fn set_ray_gi_without_denoiser(&mut self, wanted: bool) {
-        self.ray_gi_without_denoiser = wanted;
+        if std::mem::replace(&mut self.ray_gi_without_denoiser, wanted) != wanted
+            && self.names_targets
+        {
+            self.name_world_targets();
+        }
     }
 
     /// Trace global illumination but leave it out of the picture, which then
@@ -1542,6 +1556,14 @@ impl Renderer {
                 effective.ray_traced_shadows = false;
                 refusal
             });
+        let ray_traced_direct_light = requested
+            .ray_traced_direct_light
+            .then(|| ray_scene::refusal(&self.gpu))
+            .flatten()
+            .map(|(refusal, _)| {
+                effective.ray_traced_direct_light = false;
+                refusal
+            });
         let global_illumination = (requested.global_illumination
             != render_model::GlobalIllumination::Off)
             .then(|| self.ray_gi_refusal())
@@ -1568,6 +1590,7 @@ impl Renderer {
             volumetric_clouds,
             screen_reflections,
             ray_traced_shadows,
+            ray_traced_direct_light,
             global_illumination,
             anisotropic_filtering: self
                 .gpu
@@ -1689,6 +1712,7 @@ impl Renderer {
                         .as_ref()
                         .map(ray_shadows::RayShadows::timing),
                 )
+                .chain(self.ray_direct.as_ref().map(ray_direct::RayDirect::timing))
                 .chain(
                     self.ray_gi
                         .as_ref()
@@ -1875,6 +1899,10 @@ impl Renderer {
             rendered_casters: self.shadows_rendered.1,
             atlas_bytes: self.shadows.atlas_bytes(),
             static_cache_bytes: self.shadows.cache_bytes(),
+            unread_layers: (self.shadows.layers.iter())
+                .filter(|layer| layer.read.is_empty())
+                .count() as u32,
+            reads: shadow_readers::count(&self.shadows.layers),
         }
     }
 
@@ -1907,7 +1935,8 @@ impl Renderer {
 /// The scene's shadows, for diagnostics.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShadowReport {
-    /// Layers in the atlas and pages holding them.
+    /// The casting lights' layers, and the pages holding those that the last
+    /// frame read.
     pub layers: usize,
     pub pages: usize,
     /// The manifest's budget in layers, if it sets one.
@@ -1924,6 +1953,9 @@ pub struct ShadowReport {
     /// The static cache's bytes: an atlas-sized depth array, built once a
     /// light's layer has moving casters; 0 before.
     pub static_cache_bytes: u64,
+    /// Layers nothing in the last frame read, and what read the others.
+    pub unread_layers: u32,
+    pub reads: Vec<ShadowReads>,
 }
 
 /// Mesh memory: the CPU geometry copies kept for bounds and wireframe, beside

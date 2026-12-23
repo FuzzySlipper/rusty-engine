@@ -23,7 +23,7 @@
 //! (`ray_scene::MASK_PATH`): grass that casts none would darken the ground
 //! under it past anything the forward pass shows. The pool holds those parts'
 //! vertices and each row their albedo, roughness and emission
-//! (`RayScene::pool_all`, `ray_shadows.rs`). A texture past the slots reads
+//! (`ray_scene.rs` `Pools::All`, `ray_shadows.rs`). A texture past the slots reads
 //! as its material's mean. Every ray tests masks. The ambient and hemisphere
 //! rows are what a ray meets leaving the scene, and a leaf does not stop them:
 //! past a masked part they count unless a solid part (`MASK_SOLID`) stands
@@ -60,9 +60,9 @@ const LIGHT_TILES: u32 = 128;
 const TILE_SAMPLES: u64 = 1024;
 /// `GiLight` in `ray_gi.wgsl`: four vectors.
 const LIGHT_BYTES: u64 = 64;
-/// `GiSource` in `ray_gi.wgsl`: four vectors.
-const SOURCE_WORDS: usize = 16;
-const SOURCE_BYTES: u64 = (SOURCE_WORDS * 4) as u64;
+/// `LightSource` in `ray_lights.wgsl`: four vectors.
+pub(crate) const SOURCE_WORDS: usize = 16;
+pub(crate) const SOURCE_BYTES: u64 = (SOURCE_WORDS * 4) as u64;
 /// `GiParams` in `ray_gi.wgsl`.
 const PARAMS_BYTES: u64 = 64 * 2 + 16 * 6;
 const PIXEL_WORKGROUP: u32 = 8;
@@ -107,7 +107,7 @@ pub(crate) struct LightRows {
     pub ground: [f32; 3],
 }
 
-/// A kind of light row (`ray_gi.wgsl` `sample_source`, `rusty::lighting`).
+/// A kind of light row (`ray_lights.wgsl` `sample_source`, `rusty::lighting`).
 const LIGHT_AMBIENT: u32 = 0;
 const LIGHT_HEMISPHERE: u32 = 1;
 
@@ -183,9 +183,7 @@ pub(crate) struct RayGi {
     cache: wgpu::Buffer,
     tiles: wgpu::Buffer,
     sources: wgpu::Buffer,
-    /// The volumes' faces the sources name, and those it holds.
-    faces: wgpu::Buffer,
-    lit: Vec<Arc<[GlowingFace]>>,
+    faces: GlowingFaces,
     /// The dispatch of the cache's active cells, which the compaction
     /// writes: bound alone, as a dispatch may not read what it binds.
     dispatch: wgpu::Buffer,
@@ -249,7 +247,7 @@ impl RayGi {
             storage,
         );
         let sources = sources_buffer(device, 1);
-        let faces = faces_buffer(device, 1);
+        let faces = GlowingFaces::new(device);
         let dispatch = buffer(
             "render-wgpu ray gi dispatch",
             16,
@@ -257,7 +255,11 @@ impl RayGi {
         );
         let scene_layout = scene_layout(device);
         let dispatch_layout = dispatch_layout(device);
-        let scene_group = scene_group(device, &scene_layout, [&cache, &tiles, &sources, &faces]);
+        let scene_group = scene_group(
+            device,
+            &scene_layout,
+            [&cache, &tiles, &sources, &faces.buffer],
+        );
         let dispatch_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu ray gi dispatch"),
             layout: &dispatch_layout,
@@ -271,7 +273,6 @@ impl RayGi {
             tiles,
             sources,
             faces,
-            lit: Vec::new(),
             dispatch,
             params: buffer(
                 "render-wgpu ray gi params",
@@ -484,26 +485,10 @@ impl RayGi {
     /// What the tiles sample now: the world's other light rows, then the
     /// emissive parts.
     fn write_sources(&mut self, gpu: &crate::Gpu, rows: &[u32], emissive: &[EmissivePart]) {
-        let mut words: Vec<u32> = Vec::with_capacity((rows.len() + emissive.len()) * SOURCE_WORDS);
-        for row in rows {
-            words.extend([*row, 0, 0, 0]);
-            words.extend([0; SOURCE_WORDS - 4]);
+        let (words, lit) = source_words(rows, emissive);
+        if self.faces.write(gpu, lit) {
+            self.bind_scene(&gpu.device);
         }
-        let mut lit: Vec<Arc<[GlowingFace]>> = Vec::new();
-        let mut faces = 0;
-        for part in emissive {
-            words.extend(match &part.lamp {
-                Lamp::Triangles(triangles) => [part.part, *triangles, 0, 0],
-                Lamp::Faces(own) => {
-                    let first = faces;
-                    faces += own.len() as u32;
-                    lit.push(own.clone());
-                    [part.part, own.len() as u32, first, 1]
-                }
-            });
-            words.extend(part.rows.iter().flatten().map(|value| value.to_bits()));
-        }
-        self.write_faces(gpu, lit);
         self.sources_count = (rows.len() + emissive.len()) as u32;
         let needed = words.len() as u64 * 4;
         if needed > self.sources.size() {
@@ -516,28 +501,11 @@ impl RayGi {
         }
     }
 
-    /// Hold the volumes' glowing faces, one volume's after another's, unless
-    /// they are the ones held.
-    fn write_faces(&mut self, gpu: &crate::Gpu, lit: Vec<Arc<[GlowingFace]>>) {
-        let held = self.lit.len() == lit.len()
-            && (self.lit.iter().zip(&lit)).all(|(held, lit)| Arc::ptr_eq(held, lit));
-        if held {
-            return;
-        }
-        let faces = lit.concat();
-        self.lit = lit;
-        if (faces.len() * size_of::<GlowingFace>()) as u64 > self.faces.size() {
-            self.faces = faces_buffer(&gpu.device, faces.len().next_power_of_two());
-            self.bind_scene(&gpu.device);
-        }
-        (gpu.queue).write_buffer(&self.faces, 0, bytemuck::cast_slice(&faces));
-    }
-
     fn bind_scene(&mut self, device: &wgpu::Device) {
         self.scene_group = scene_group(
             device,
             &self.scene_layout,
-            [&self.cache, &self.tiles, &self.sources, &self.faces],
+            [&self.cache, &self.tiles, &self.sources, &self.faces.buffer],
         );
     }
 
@@ -579,7 +547,69 @@ impl RayGi {
     }
 }
 
-fn sources_buffer(device: &wgpu::Device, sources: u64) -> wgpu::Buffer {
+/// `rusty::ray_lights` `LightSource` for each light row, then for each
+/// emissive part.
+pub(crate) fn source_words(
+    rows: &[u32],
+    emissive: &[EmissivePart],
+) -> (Vec<u32>, Vec<Arc<[GlowingFace]>>) {
+    let mut words: Vec<u32> = Vec::with_capacity((rows.len() + emissive.len()) * SOURCE_WORDS);
+    for row in rows {
+        words.extend([*row, 0, 0, 0]);
+        words.extend([0; SOURCE_WORDS - 4]);
+    }
+    let mut lit: Vec<Arc<[GlowingFace]>> = Vec::new();
+    let mut faces = 0;
+    for part in emissive {
+        words.extend(match &part.lamp {
+            Lamp::Triangles(triangles) => [part.part, *triangles, 0, 0],
+            Lamp::Faces(own) => {
+                let first = faces;
+                faces += own.len() as u32;
+                lit.push(own.clone());
+                [part.part, own.len() as u32, first, 1]
+            }
+        });
+        words.extend(part.rows.iter().flatten().map(|value| value.to_bits()));
+    }
+    (words, lit)
+}
+
+/// The volumes' faces a list of sources names, in a buffer.
+pub(crate) struct GlowingFaces {
+    pub buffer: wgpu::Buffer,
+    /// The lists it holds, one volume's after another's.
+    held: Vec<Arc<[GlowingFace]>>,
+}
+
+impl GlowingFaces {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            buffer: faces_buffer(device, 1),
+            held: Vec::new(),
+        }
+    }
+
+    /// Hold `lit`, unless it is what is held. Whether that took a new buffer.
+    pub fn write(&mut self, gpu: &crate::Gpu, lit: Vec<Arc<[GlowingFace]>>) -> bool {
+        let held = self.held.len() == lit.len()
+            && (self.held.iter().zip(&lit)).all(|(held, lit)| Arc::ptr_eq(held, lit));
+        if held {
+            return false;
+        }
+        let faces = lit.concat();
+        self.held = lit;
+        let grows = (faces.len() * size_of::<GlowingFace>()) as u64 > self.buffer.size();
+        if grows {
+            self.buffer = faces_buffer(&gpu.device, faces.len().next_power_of_two());
+        }
+        (gpu.queue).write_buffer(&self.buffer, 0, bytemuck::cast_slice(&faces));
+        grows
+    }
+}
+
+/// A buffer of room for `sources` of them.
+pub(crate) fn sources_buffer(device: &wgpu::Device, sources: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("render-wgpu ray gi sources"),
         size: sources.max(1) * SOURCE_BYTES,

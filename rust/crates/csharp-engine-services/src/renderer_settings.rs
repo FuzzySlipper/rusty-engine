@@ -79,6 +79,7 @@ impl RuntimeRendererSettingsBridge {
                 screen_reflections_refusal: NativeRendererSettingRefusal::None,
                 ray_traced_shadows_refusal: NativeRendererSettingRefusal::None,
                 global_illumination_refusal: NativeRendererSettingRefusal::None,
+                ray_traced_direct_light_refusal: NativeRendererSettingRefusal::None,
                 voxel_volumes_refusal: NativeRendererSettingRefusal::None,
             },
             catalogue: DescribedCatalogue::default(),
@@ -112,6 +113,7 @@ impl RuntimeRendererSettingsBridge {
             "screenReflections" => readout.screen_reflections_refusal,
             "rayTracedShadows" => readout.ray_traced_shadows_refusal,
             "globalIllumination" => readout.global_illumination_refusal,
+            "rayTracedDirectLight" => readout.ray_traced_direct_light_refusal,
             _ => NativeRendererSettingRefusal::None,
         };
         // The value texts first, then rows pointing into them: the strings'
@@ -287,6 +289,7 @@ pub fn renderer_settings_descriptor(
         },
         specular_antialiasing: request.specular_antialiasing,
         splat_card_level_bias: request.splat_card_level_bias,
+        ray_traced_direct_light: request.ray_traced_direct_light,
     }
 }
 
@@ -346,6 +349,7 @@ pub fn renderer_settings_request(
         },
         specular_antialiasing: settings.specular_antialiasing,
         splat_card_level_bias: settings.splat_card_level_bias,
+        ray_traced_direct_light: settings.ray_traced_direct_light,
     }
 }
 
