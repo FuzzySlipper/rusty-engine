@@ -52,6 +52,8 @@ const BRICKS: usize = TILE / BRICK;
 const SLOT_CELLS: usize = TILE * TILE * TILE;
 const SLOT_BRICKS: usize = BRICKS * BRICKS * BRICKS;
 const BRICK_BYTES: usize = 8;
+/// What a slot takes of both atlases.
+const SLOT_BYTES: u64 = (SLOT_CELLS + SLOT_BRICKS * BRICK_BYTES) as u64;
 
 pub(crate) type Row = [u32; 4];
 
@@ -93,8 +95,9 @@ pub(crate) struct Rows {
     texture: wgpu::Texture,
     copy: Vec<Row>,
     free: Ranges,
-    /// Bytes written since the renderer last took them.
+    /// Bytes written, and those sent again to a larger texture.
     written: u64,
+    moved: u64,
     /// The texture was made anew: what binds it is stale.
     grown: bool,
 }
@@ -109,6 +112,7 @@ impl Rows {
             copy: vec![[0; 4]; (INITIAL_LINES * ROWS_ACROSS) as usize],
             free,
             written: 0,
+            moved: 0,
             grown: false,
         }
     }
@@ -147,7 +151,7 @@ impl Rows {
         self.grown = true;
         self.copy.resize((lines * ROWS_ACROSS) as usize, [0; 4]);
         self.free.give(had, lines * ROWS_ACROSS - had);
-        self.upload(gpu, 0, had);
+        self.moved += self.upload(gpu, 0, had);
         self.free.take(count)
     }
 
@@ -163,11 +167,12 @@ impl Rows {
     pub fn write(&mut self, gpu: &Gpu, start: u32, rows: &[Row]) {
         let count = rows.len() as u32;
         self.copy[start as usize..(start + count) as usize].copy_from_slice(rows);
-        self.upload(gpu, start, count);
+        self.written += self.upload(gpu, start, count);
     }
 
-    /// Send `count` rows from `start` on, a write for each line they are on.
-    fn upload(&mut self, gpu: &Gpu, start: u32, count: u32) {
+    /// Send `count` rows from `start` on, a write for each line they are on;
+    /// the bytes sent.
+    fn upload(&self, gpu: &Gpu, start: u32, count: u32) -> u64 {
         let end = start + count;
         let mut at = start;
         while at < end {
@@ -199,9 +204,9 @@ impl Rows {
                 },
                 crate::target::extent(width, lines),
             );
-            self.written += bytes.len() as u64;
             at = next;
         }
+        u64::from(count) * size_of::<Row>() as u64
     }
 }
 
@@ -213,7 +218,11 @@ struct Atlas {
     /// The lowest slot goes first, so the atlas fills from its start and the
     /// tiles of a new volume are written together.
     free: BinaryHeap<Reverse<u32>>,
+    /// Layers the device's largest 3D texture has.
+    most_layers: u32,
+    /// Bytes written, and those copied into larger atlases.
     written: u64,
+    moved: u64,
     grown: bool,
     /// Why it cannot grow, once it could not.
     full: Option<String>,
@@ -273,7 +282,9 @@ impl Atlas {
             bricks,
             layers: INITIAL_LAYERS,
             free: (0..INITIAL_LAYERS * SLOTS_PER_LAYER).map(Reverse).collect(),
+            most_layers: gpu.device.limits().max_texture_dimension_3d / TILE as u32,
             written: 0,
+            moved: 0,
             grown: false,
             full: None,
         }
@@ -301,8 +312,7 @@ impl Atlas {
         if self.full.is_some() {
             return;
         }
-        let most = gpu.device.limits().max_texture_dimension_3d / TILE as u32;
-        let layers = (self.layers * 2).min(most);
+        let layers = (self.layers * 2).min(self.most_layers);
         let made = if layers > self.layers {
             crate::gpu::allocating(&gpu.device, || atlas_textures(gpu, layers))
                 .map_err(|error| error.to_string())
@@ -330,6 +340,7 @@ impl Atlas {
         }
         // What was written to the old textures goes first.
         gpu.queue.submit([encoder.finish()]);
+        self.moved += u64::from(self.slots()) * SLOT_BYTES;
         self.free
             .extend((self.slots()..layers * SLOTS_PER_LAYER).map(Reverse));
         (self.cells, self.bricks, self.layers) = (cells, bricks, layers);
@@ -478,8 +489,10 @@ pub struct VolumeReadout {
     pub defined_bytes: u64,
     pub edits: u64,
     pub edited_bytes: u64,
-    /// Times the atlases were made larger.
+    /// Times the atlases were made larger, and the bytes moved to larger
+    /// atlases and rows, which `defined_bytes` and `edited_bytes` leave out.
     pub grown: u32,
+    pub grown_bytes: u64,
     /// Tiles that draw empty for want of room, and why there is none.
     pub tiles_refused: u64,
     pub refused: Option<String>,
@@ -1013,14 +1026,14 @@ impl Volumes {
 
     pub fn readout(&self) -> VolumeReadout {
         let slots = self.atlas.slots();
-        let slot = (SLOT_CELLS + SLOT_BRICKS * BRICK_BYTES) as u64;
         VolumeReadout {
             volumes: self.volumes.len() as u32,
             slots_used: slots - self.atlas.free.len() as u32,
             slots,
-            atlas_bytes: u64::from(slots) * slot,
+            atlas_bytes: u64::from(slots) * SLOT_BYTES,
             row_bytes: size_of_val(self.rows.copy.as_slice()) as u64,
             map_bytes: self.materials.map_bytes(),
+            grown_bytes: self.rows.moved + self.atlas.moved,
             refused: self.atlas.full.clone(),
             ..self.readout.clone()
         }
@@ -1380,5 +1393,158 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A volume of `tiles` tiles along x, each with one solid cell of entry
+    /// `entry(tile)`, at a place of its own.
+    fn beads(id: &str, tiles: u32, entry: impl Fn(u32) -> u16) -> VoxelVolume {
+        let cells = VolumeCells::from_fn([tiles * 16, 16, 16], |[x, y, z]| {
+            let tile = x / 16;
+            u16::from([x % 16, y, z] == bead(tile)) * entry(tile)
+        });
+        volume(id, cells)
+    }
+
+    fn bead(tile: u32) -> [u32; 3] {
+        [tile * 5 % 16, tile * 3 % 16, tile * 7 % 16]
+    }
+
+    /// The entries a ray down each tile's bead finds.
+    fn read(fixture: &mut Fixture, id: &str, tiles: u32) -> Vec<Option<u32>> {
+        let rays: Vec<_> = (0..tiles)
+            .map(|tile| {
+                let [x, y, _] = bead(tile);
+                Ray {
+                    point: [(tile * 16 + x) as f32 + 0.5, y as f32 + 0.5, -1.0],
+                    start: 0.0,
+                    direction: [0.0, 0.0, 1.0],
+                    sees_out: true,
+                }
+            })
+            .collect();
+        let met = fixture.walk(id, &rays);
+        met.into_iter()
+            .map(|hit| hit.map(|hit| hit.entry))
+            .collect()
+    }
+
+    fn edit(volume: &mut VoxelVolume, region: VolumeBox, entry: u16) -> VolumeEdit {
+        let size = region.size();
+        let edit = VolumeEdit {
+            palette: Vec::new(),
+            materials: Vec::new(),
+            patches: vec![VolumePatch {
+                region,
+                cells: vec![entry; size.iter().product::<u32>() as usize],
+            }],
+            occupied: volume.occupied,
+        };
+        volume.apply(&edit);
+        edit
+    }
+
+    #[test]
+    fn volumes_keep_their_cells_as_the_atlases_grow_and_say_when_they_cannot() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut fixture = Fixture::new(&gpu);
+        let first = INITIAL_LAYERS * SLOTS_PER_LAYER;
+        // More tiles than the first atlases hold, over several volumes no
+        // wider than a grid may be, one with entries past a byte.
+        let entries = |volume: u32| move |tile: u32| (volume * 90 + tile + 1) as u16;
+        let volumes = first / 64 + 1;
+        for index in 0..volumes {
+            let volume = beads(&format!("beads/{index}"), 64, entries(index));
+            fixture.volumes.define(&gpu, &volume);
+        }
+        let readout = fixture.volumes.readout();
+        assert!(
+            readout.slots > first && readout.refused.is_none(),
+            "{readout:?}"
+        );
+        assert!(readout.grown_bytes >= u64::from(first) * SLOT_BYTES);
+        for index in 0..volumes {
+            let expected: Vec<_> = (0..64)
+                .map(|tile| Some(u32::from(entries(index)(tile))))
+                .collect();
+            assert_eq!(read(&mut fixture, &format!("beads/{index}"), 64), expected);
+        }
+
+        // As large as they get: what is stored stays, and tiles past it are
+        // counted and draw empty, until a volume gives its room back.
+        fixture.volumes.atlas.most_layers = fixture.volumes.atlas.layers;
+        let free = (readout.slots - readout.slots_used) / 64;
+        for index in 0..=free {
+            fixture
+                .volumes
+                .define(&gpu, &beads(&format!("more/{index}"), 64, |_| 1));
+        }
+        let full = fixture.volumes.readout();
+        assert!(full.refused.is_some());
+        assert_eq!(full.slots_used, full.slots);
+        assert!((1..=64).contains(&full.tiles_refused), "{full:?}");
+        let last = read(&mut fixture, &format!("more/{free}"), 64);
+        assert_eq!(
+            last.iter().filter(|met| met.is_none()).count() as u64,
+            full.tiles_refused
+        );
+        assert_eq!(read(&mut fixture, "beads/0", 1), [Some(1)]);
+        fixture.volumes.release("more/0");
+        fixture
+            .volumes
+            .define(&gpu, &beads("again", 64, |tile| tile as u16 + 2));
+        let again = fixture.volumes.readout();
+        assert_eq!((again.refused, again.slots), (None, full.slots));
+        assert_eq!(read(&mut fixture, "again", 2), [Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn an_edit_sends_its_bricks_and_empties_what_it_clears() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut fixture = Fixture::new(&gpu);
+        let mut held = beads("beads", 3, |_| 7);
+        fixture.volumes.define(&gpu, &held);
+        let defined = fixture.volumes.readout();
+        let brick_of = |tile: u32| {
+            let [x, y, z] = bead(tile);
+            let min = [tile * 16 + x, y, z].map(|at| at / 4 * 4);
+            VolumeBox {
+                min,
+                max: min.map(|at| at + 4),
+            }
+        };
+        let apply = |fixture: &mut Fixture, held: &mut VoxelVolume, region, entry| {
+            let edit = edit(held, region, entry);
+            assert!(fixture.volumes.update(&gpu, "beads", &edit));
+            fixture.volumes.readout()
+        };
+
+        // An entry past a byte takes the tile a second slot, whose rest is
+        // cleared; the next sends its brick to both.
+        let wide = apply(&mut fixture, &mut held, brick_of(1), 300);
+        assert_eq!(wide.slots_used, defined.slots_used + 1);
+        assert_eq!(
+            read(&mut fixture, "beads", 3),
+            [Some(7), Some(300), Some(7)]
+        );
+        let again = apply(&mut fixture, &mut held, brick_of(1), 301);
+        assert_eq!(again.edited_bytes - wide.edited_bytes, 64 * 2 + 8 + 16);
+
+        // The last solid brick of a tile gone, a ray passes the tile whole
+        // and its slots are free.
+        let cleared = apply(&mut fixture, &mut held, brick_of(1), 0);
+        assert_eq!(cleared.slots_used, defined.slots_used - 1);
+        assert_eq!(read(&mut fixture, "beads", 3), [Some(7), None, Some(7)]);
+
+        // A new occupant takes the freed slot, none of what it held left.
+        let other = VolumeBox {
+            min: [28, 12, 12],
+            max: [32, 16, 16],
+        };
+        let filled = apply(&mut fixture, &mut held, other, 9);
+        assert_eq!(filled.slots_used, defined.slots_used);
+        assert_eq!(read(&mut fixture, "beads", 3), [Some(7), None, Some(7)]);
+        assert_eq!((filled.defined, filled.edits), (1, 4));
+        assert_eq!(filled.defined_bytes, defined.defined_bytes);
+        assert_eq!((filled.grown, filled.grown_bytes), (0, 0));
     }
 }

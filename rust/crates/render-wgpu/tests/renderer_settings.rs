@@ -78,6 +78,8 @@ fn settings_change_the_options_the_renderer_draws_with() {
             .is_software()
             .then_some(SettingRefusal::SoftwareAdapter)
     );
+    // A voxel body is better a mesh on a software adapter.
+    assert_eq!(readout.voxel_volumes, readout.anisotropic_filtering);
     // A desktop device waits for a readback's bytes.
     assert_eq!(readout.fog_field_readback, None);
 }

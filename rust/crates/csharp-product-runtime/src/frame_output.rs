@@ -48,8 +48,8 @@ use product_host_contracts::{
     ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
     ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
     ProductHostStreamStatistics, ProductHostTimedStep, ProductHostUiRepaints,
-    ProductHostUpscaleStatistics, ProductHostWetnessStatistics, ProductHostWindowMedians,
-    ProductHostWindowStatistics,
+    ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics, ProductHostWetnessStatistics,
+    ProductHostWindowMedians, ProductHostWindowStatistics,
 };
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewTarget};
 use render_stream::{DrawnFrame, FrameStreamer, StreamStats};
@@ -929,6 +929,7 @@ fn settings_statistics(
         ("rayTracedShadows", readout.ray_traced_shadows),
         ("globalIllumination", readout.global_illumination),
         ("anisotropicFiltering", readout.anisotropic_filtering),
+        ("voxelVolumes", readout.voxel_volumes),
     ] {
         if let Some(refusal) = refusal {
             refused.insert(setting.to_owned(), reason(refusal).to_owned());
@@ -1082,6 +1083,22 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             page_bytes: readout.decals.page_bytes,
             packs: readout.decals.packs,
             left_out: readout.decals.left_out,
+        },
+        voxel_volumes: ProductHostVoxelVolumeStatistics {
+            volumes: readout.volumes.volumes,
+            tiles_used: readout.volumes.slots_used,
+            tiles: readout.volumes.slots,
+            atlas_bytes: readout.volumes.atlas_bytes,
+            row_bytes: readout.volumes.row_bytes,
+            map_bytes: readout.volumes.map_bytes,
+            defined: readout.volumes.defined,
+            defined_bytes: readout.volumes.defined_bytes,
+            edits: readout.volumes.edits,
+            edited_bytes: readout.volumes.edited_bytes,
+            grown: readout.volumes.grown,
+            grown_bytes: readout.volumes.grown_bytes,
+            tiles_refused: readout.volumes.tiles_refused,
+            refused: readout.volumes.refused,
         },
         parts_rig_grid: ProductHostPartsRigGridStatistics {
             drawn: readout.parts_rig_grid.drawn,

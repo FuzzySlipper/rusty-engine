@@ -596,6 +596,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         gpuCulling: ProductHostGpuCullingStatistics;
         scatterSelection: ProductHostScatterSelectionStatistics;
         impostors: ProductHostImpostorStatistics;
+        voxelVolumes: ProductHostVoxelVolumeStatistics;
         occlusion: ProductHostOcclusionStatistics;
         indirectLight: ProductHostIndirectLightStatistics;
         /**
@@ -1131,6 +1132,47 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          * The output's size, in pixels.
          */
         output: [number, number];
+    };
+    /**
+     * The voxel bodies drawn from their cells: where the cells are stored, and
+     * what definitions and edits sent the GPU.
+     */
+    export type ProductHostVoxelVolumeStatistics = {
+        volumes: number;
+        /**
+         * Places in use, one for each 16-cell tile with a solid cell (two for
+         * one that names more than 255 palette entries), and the places there
+         * are.
+         */
+        tilesUsed: number;
+        tiles: number;
+        /**
+         * Bytes of the cells, of the tiles' and palettes' rows, and of the
+         * materials' textures.
+         */
+        atlasBytes: number;
+        rowBytes: number;
+        mapBytes: number;
+        /**
+         * Volumes defined and edits applied since the renderer was made, and
+         * the bytes each sent.
+         */
+        defined: number;
+        definedBytes: number;
+        edits: number;
+        editedBytes: number;
+        /**
+         * Times the store was made larger, and the bytes moved to the larger
+         * ones.
+         */
+        grown: number;
+        grownBytes: number;
+        /**
+         * Tiles that draw empty because the store is as large as the device
+         * allows, and what stopped it; absent while it can grow.
+         */
+        tilesRefused: number;
+        refused?: string;
     };
     /**
      * How wet the scene's lit surfaces are, as the world pass draws them.

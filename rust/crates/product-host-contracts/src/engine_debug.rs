@@ -150,6 +150,7 @@ pub struct ProductHostGpuStatistics {
     pub gpu_culling: ProductHostGpuCullingStatistics,
     pub scatter_selection: ProductHostScatterSelectionStatistics,
     pub impostors: ProductHostImpostorStatistics,
+    pub voxel_volumes: ProductHostVoxelVolumeStatistics,
     pub occlusion: ProductHostOcclusionStatistics,
     pub indirect_light: ProductHostIndirectLightStatistics,
     /// The wetness in force (`CameraView.SetWetness`); absent while dry.
@@ -410,6 +411,49 @@ pub struct ProductHostImpostorStatistics {
     #[ts(type = "number")]
     pub bytes: u64,
     pub bake_ms: f64,
+}
+
+/// The voxel bodies drawn from their cells: where the cells are stored, and
+/// what definitions and edits sent the GPU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostVoxelVolumeStatistics {
+    pub volumes: u32,
+    /// Places in use, one for each 16-cell tile with a solid cell (two for
+    /// one that names more than 255 palette entries), and the places there
+    /// are.
+    pub tiles_used: u32,
+    pub tiles: u32,
+    /// Bytes of the cells, of the tiles' and palettes' rows, and of the
+    /// materials' textures.
+    #[ts(type = "number")]
+    pub atlas_bytes: u64,
+    #[ts(type = "number")]
+    pub row_bytes: u64,
+    #[ts(type = "number")]
+    pub map_bytes: u64,
+    /// Volumes defined and edits applied since the renderer was made, and
+    /// the bytes each sent.
+    #[ts(type = "number")]
+    pub defined: u64,
+    #[ts(type = "number")]
+    pub defined_bytes: u64,
+    #[ts(type = "number")]
+    pub edits: u64,
+    #[ts(type = "number")]
+    pub edited_bytes: u64,
+    /// Times the store was made larger, and the bytes moved to the larger
+    /// ones.
+    pub grown: u32,
+    #[ts(type = "number")]
+    pub grown_bytes: u64,
+    /// Tiles that draw empty because the store is as large as the device
+    /// allows, and what stopped it; absent while it can grow.
+    #[ts(type = "number")]
+    pub tiles_refused: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refused: Option<String>,
 }
 
 /// The light clustering of the last world view.

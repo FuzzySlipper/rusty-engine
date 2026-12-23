@@ -1492,6 +1492,10 @@ impl Renderer {
                 .gpu
                 .is_software()
                 .then_some(SettingRefusal::SoftwareAdapter),
+            voxel_volumes: self
+                .gpu
+                .is_software()
+                .then_some(SettingRefusal::SoftwareAdapter),
             fog_field_readback: self.gpu.readback_refusal(),
             ray_queries_after_restart: ray_scene::after_restart(&self.gpu),
         }

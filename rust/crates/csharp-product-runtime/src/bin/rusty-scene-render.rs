@@ -671,6 +671,7 @@ fn run() -> Result<(), String> {
         ("gpuCulling", settings.gpu_culling),
         ("volumetricFog", settings.volumetric_fog),
         ("anisotropicFiltering", settings.anisotropic_filtering),
+        ("voxelVolumes", settings.voxel_volumes),
     ];
     // Built apart: the report is past `json!`'s recursion limit.
     let scatter_selection = json!({
@@ -689,6 +690,23 @@ fn run() -> Result<(), String> {
         "occluded": gpu_readout.scatter_selection.occluded,
         "levels": gpu_readout.scatter_selection.levels,
         "overLimit": gpu_readout.scatter_selection.over_limit,
+    });
+    let volumes = &gpu_readout.volumes;
+    let voxel_volumes = json!({
+        "volumes": volumes.volumes,
+        "tilesUsed": volumes.slots_used,
+        "tiles": volumes.slots,
+        "atlasBytes": volumes.atlas_bytes,
+        "rowBytes": volumes.row_bytes,
+        "mapBytes": volumes.map_bytes,
+        "defined": volumes.defined,
+        "definedBytes": volumes.defined_bytes,
+        "edits": volumes.edits,
+        "editedBytes": volumes.edited_bytes,
+        "grown": volumes.grown,
+        "grownBytes": volumes.grown_bytes,
+        "tilesRefused": volumes.tiles_refused,
+        "refused": volumes.refused,
     });
     let ray_scene_report = gpu_readout.ray_scene.as_ref().map(|ray_scene| {
         json!({
@@ -837,6 +855,7 @@ fn run() -> Result<(), String> {
                 "multiDraws": gpu_readout.gpu_culling.multi_draws,
             },
             "scatterSelection": scatter_selection,
+            "voxelVolumes": voxel_volumes,
             "occlusion": occlusion,
             "rayScene": ray_scene_report,
         },

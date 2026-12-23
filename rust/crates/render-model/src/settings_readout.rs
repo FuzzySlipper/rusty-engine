@@ -77,6 +77,11 @@ pub struct RendererSettingsReadout {
     /// setting asks for: a software adapter samples them trilinear
     /// (`SoftwareAdapter`).
     pub anisotropic_filtering: Option<SettingRefusal>,
+    /// Voxel volumes ([`crate::VoxelVolume`]), which no setting asks for: a
+    /// software adapter walks their cells at several times a mesh's cost
+    /// (`SoftwareAdapter`), so what chooses how a voxel body draws gives it
+    /// a mesh there. A volume it is given still draws.
+    pub voxel_volumes: Option<SettingRefusal>,
     /// The fog regions' cells read back (`render_wgpu`'s `Renderer::read_fog_field`), which
     /// no setting asks for: refused, a renderer rebuilt for a rebaseline
     /// and a snapshot start their regions at rest.
