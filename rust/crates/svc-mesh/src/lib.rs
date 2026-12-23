@@ -26,8 +26,14 @@ pub mod heightfield;
 pub mod heightfield_collider;
 pub mod heightfield_tiles;
 mod occlusion;
+mod reach;
+mod remesh;
 pub mod scatter;
 mod surface;
+
+pub use reach::{reached_chunks, ChunkReach, VoxelChange};
+pub use remesh::{remesh_chunk_in_world, ChunkMesh, Remesh};
+pub use surface::TriangleSource;
 
 /// How far beyond a chunk its vertex occlusion reads, in voxels
 /// ([`SurfaceMeshOptions::vertex_occlusion`]): an edit within this reach of
@@ -392,6 +398,12 @@ pub struct MeshPayload {
     /// face is owned by the voxels under it. Empty when every triangle has
     /// one owner.
     pub triangle_owner_spans: Vec<[u32; 3]>,
+    /// Where each reconstructed triangle came from, for
+    /// [`remesh_chunk_in_world`]. Empty for a surface of cubes alone; the
+    /// cube triangles of a mixed one have none worth reading.
+    pub triangle_sources: Vec<TriangleSource>,
+    /// The absolute cells counted in [`MeshStats::multi_loop_cells`], sorted.
+    pub multi_loop_cells: Vec<[i64; 3]>,
     pub bounds: MeshBounds,
     pub stats: MeshStats,
     /// The chunk's coarse signed distance field (`distance_field`), built
@@ -775,6 +787,8 @@ pub fn mesh_scalar_samples(
         groups,
         triangle_owners: surface.owners,
         triangle_owner_spans: Vec::new(),
+        triangle_sources: Vec::new(),
+        multi_loop_cells: Vec::new(),
         bounds,
         stats: surface.stats,
         distance_field: None,
@@ -879,6 +893,7 @@ pub fn mesh_scalar_surface(
             let owner = surface::Owner {
                 min: [0; 3],
                 max: dims.map(|value| value as i64),
+                reach: None,
             };
             surface::dual_contour(
                 &lattice,
@@ -927,6 +942,7 @@ pub fn mesh_scalar_surface(
             let owner = surface::Owner {
                 min: region.min.map(|value| value as i64),
                 max: region.max.map(|value| value as i64),
+                reach: None,
             };
             surface::dual_contour(
                 &lattice,
@@ -966,7 +982,7 @@ pub fn mesh_scalar_surface(
             sampled_cells: reconstruction.sampled_cells,
             qef_rank_deficient: reconstruction.rank_deficient,
             qef_fallbacks: reconstruction.fallbacks,
-            multi_loop_cells: reconstruction.multi_loop_cells,
+            multi_loop_cells: reconstruction.multi_loop_cells.len() as u32,
         },
         positions,
         normals,
@@ -1002,7 +1018,7 @@ fn occlusion_field(
 fn reconstruction(
     mut lattice: surface::Lattice,
     options: &SurfaceMeshOptions,
-    owner: surface::Owner,
+    owner: surface::Owner<'_>,
 ) -> Result<surface::Reconstruction, MeshError> {
     let mut reconstruction = surface::Reconstruction::default();
     // Occluding materials meet non-occluding ones as they meet air, and each
@@ -1023,7 +1039,7 @@ fn reconstruction(
 fn extract(
     lattice: &surface::Lattice,
     options: &SurfaceMeshOptions,
-    owner: surface::Owner,
+    owner: surface::Owner<'_>,
     kept: Option<u16>,
     out: &mut surface::Reconstruction,
 ) -> Result<(), MeshError> {
@@ -1082,6 +1098,14 @@ fn merge_payloads(
             ..group
         }));
     first.triangle_owners.extend(second.triangle_owners);
+    if !second.triangle_sources.is_empty() {
+        first
+            .triangle_sources
+            .resize(first_triangles, TriangleSource::default());
+        first.triangle_sources.extend(second.triangle_sources);
+    }
+    first.multi_loop_cells.extend(second.multi_loop_cells);
+    first.multi_loop_cells.sort_unstable();
     if !first.triangle_owner_spans.is_empty() || !second.triangle_owner_spans.is_empty() {
         let mut spans = second.triangle_owner_spans;
         spans.resize(second_triangles, [1; 3]);
@@ -1107,6 +1131,7 @@ fn merge_payloads(
     stats.sampled_cells += second.stats.sampled_cells;
     stats.qef_rank_deficient += second.stats.qef_rank_deficient;
     stats.qef_fallbacks += second.stats.qef_fallbacks;
+    stats.multi_loop_cells += second.stats.multi_loop_cells;
     first.surface_mode = mode;
     Ok(first)
 }
@@ -1445,11 +1470,12 @@ fn mesh_chunk_reconstructed(
     let size = spec.chunk_dims().to_array().map(i64::from);
     let mut lattice = chunk_lattice(world, coord, 1, options.limits)?;
     if options.ignore_stored_normals {
-        lattice.hermite.clear();
+        lattice.clear_edge_crossings();
     }
     let owner = surface::Owner {
         min: origin,
         max: std::array::from_fn(|axis| origin[axis] + size[axis]),
+        reach: None,
     };
     let field = options
         .terrain_layers
@@ -1457,7 +1483,7 @@ fn mesh_chunk_reconstructed(
         .map(|layers| terrain_layers::LayerField::around_chunk(world, &spec, layers, origin, size));
     let occlusion = occlusion_field(world, &spec, options, origin, size);
     let mut reconstruction = reconstruction(lattice, options, owner)?;
-    reconstruction.chunk_region = Some(owner);
+    reconstruction.chunk_region = Some((owner.min, owner.max));
     let smooth = surface::voxel_payload(
         reconstruction,
         options.characters(),
@@ -1499,6 +1525,7 @@ pub fn mesh_chunk_coarse_in_world(
         let owner = surface::Owner {
             min: origin.map(|value| value / 2),
             max: std::array::from_fn(|axis| (origin[axis] + size[axis]) / 2),
+            reach: None,
         };
         // Coarse vertices lie within one coarse cell, two voxels, of the chunk.
         let field = options.terrain_layers.as_ref().map(|layers| {
@@ -1511,7 +1538,7 @@ pub fn mesh_chunk_coarse_in_world(
             )
         });
         let mut reconstruction = reconstruction(lattice, options, owner)?;
-        reconstruction.chunk_region = Some(owner);
+        reconstruction.chunk_region = Some((owner.min, owner.max));
         surface::add_skirts(&mut reconstruction, COARSE_SKIRT_DEPTH);
         // Coarse chunks draw far away: no occlusion.
         let smooth = surface::voxel_payload(
@@ -1535,7 +1562,6 @@ pub fn mesh_chunk_coarse_in_world(
 /// as a fine surface can lie from the coarse one.
 const COARSE_SKIRT_DEPTH: f64 = 1.0;
 
-/// Voxel states mesh only on cube materials.
 /// The samples of one chunk and `halo` voxels of its resident neighbours
 /// around it (absent neighbours read as empty), including their densities.
 fn chunk_lattice(
@@ -1545,8 +1571,24 @@ fn chunk_lattice(
     limits: SurfaceMeshLimits,
 ) -> Result<surface::Lattice, MeshError> {
     let spec = world.grid();
-    let origin = spec.chunk_origin_voxel(coord).to_array();
-    let size = spec.chunk_dims().to_array().map(i64::from);
+    box_lattice(
+        world,
+        spec.chunk_origin_voxel(coord).to_array(),
+        spec.chunk_dims().to_array().map(i64::from),
+        halo,
+        limits,
+    )
+}
+
+/// [`chunk_lattice`] for the box of `size` voxels from `origin`.
+fn box_lattice(
+    world: &VoxelWorld,
+    origin: [i64; 3],
+    size: [i64; 3],
+    halo: i64,
+    limits: SurfaceMeshLimits,
+) -> Result<surface::Lattice, MeshError> {
+    let spec = world.grid();
     let mut low = [0_i64; 3];
     for axis in 0..3 {
         origin[axis]
@@ -1558,24 +1600,32 @@ fn chunk_lattice(
     }
     let dims = size.map(|value| (value + 2 * halo) as usize);
     let mut lattice = surface::Lattice::voxels(low, dims, limits)?;
-    let high: [i64; 3] = std::array::from_fn(|axis| low[axis] + dims[axis] as i64);
-    for dz in -1..=1_i64 {
-        for dy in -1..=1_i64 {
-            for dx in -1..=1_i64 {
-                let neighbour = ChunkCoord::new(coord.x + dx, coord.y + dy, coord.z + dz);
-                let Some(source) = world.get(neighbour) else {
+    let last: [i64; 3] = std::array::from_fn(|axis| low[axis] + dims[axis] as i64 - 1);
+    let first_chunk = spec.voxel_to_chunk(VoxelCoord::new(low[0], low[1], low[2]));
+    let last_chunk = spec.voxel_to_chunk(VoxelCoord::new(last[0], last[1], last[2]));
+    let extent = spec.chunk_dims().to_array().map(i64::from);
+    for cz in first_chunk.z..=last_chunk.z {
+        for cy in first_chunk.y..=last_chunk.y {
+            for cx in first_chunk.x..=last_chunk.x {
+                let coord = ChunkCoord::new(cx, cy, cz);
+                let Some(source) = world.get(coord) else {
                     continue;
                 };
-                let neighbour_origin = spec.chunk_origin_voxel(neighbour).to_array();
-                let mut from = [0_u32; 3];
-                let mut to = [0_u32; 3];
-                for axis in 0..3 {
-                    let start = low[axis].max(neighbour_origin[axis]);
-                    let end = high[axis].min(neighbour_origin[axis] + size[axis]);
-                    from[axis] = (start - neighbour_origin[axis]) as u32;
-                    to[axis] =
-                        (end - neighbour_origin[axis]).max(start - neighbour_origin[axis]) as u32;
-                }
+                let chunk_origin = spec.chunk_origin_voxel(coord).to_array();
+                let from: [u32; 3] = std::array::from_fn(|axis| {
+                    (low[axis].max(chunk_origin[axis]) - chunk_origin[axis]) as u32
+                });
+                let to: [u32; 3] = std::array::from_fn(|axis| {
+                    ((last[axis] + 1).min(chunk_origin[axis] + extent[axis]) - chunk_origin[axis])
+                        as u32
+                });
+                let global = |local: LocalVoxelCoord| {
+                    [
+                        chunk_origin[0] + i64::from(local.x),
+                        chunk_origin[1] + i64::from(local.y),
+                        chunk_origin[2] + i64::from(local.z),
+                    ]
+                };
                 for z in from[2]..to[2] {
                     for y in from[1]..to[1] {
                         for x in from[0]..to[0] {
@@ -1583,11 +1633,7 @@ fn chunk_lattice(
                             let value = source.get(local).expect("local within chunk");
                             let density = source.density(local).expect("local within chunk");
                             lattice.set_voxel(
-                                [
-                                    neighbour_origin[0] + i64::from(x),
-                                    neighbour_origin[1] + i64::from(y),
-                                    neighbour_origin[2] + i64::from(z),
-                                ],
+                                global(local),
                                 value.material().map(|material| material.raw()),
                                 density,
                             );
@@ -1596,14 +1642,9 @@ fn chunk_lattice(
                 }
                 // Crossing normals are stored by the edge's lower voxel; every
                 // chunk meshing an edge reads the same one.
-                for (local, axis, crossing) in source.edge_crossings() {
-                    let global = [
-                        neighbour_origin[0] + i64::from(local.x),
-                        neighbour_origin[1] + i64::from(local.y),
-                        neighbour_origin[2] + i64::from(local.z),
-                    ];
-                    lattice.set_edge_crossing(global, axis, crossing.at, crossing.normal);
-                }
+                source.edge_crossings_within(from, to, |local, axis, crossing| {
+                    lattice.set_edge_crossing(global(local), axis, crossing.at, crossing.normal);
+                });
             }
         }
     }
@@ -1962,6 +2003,8 @@ fn emit_quads(
         groups,
         triangle_owners,
         triangle_owner_spans: Vec::new(),
+        triangle_sources: Vec::new(),
+        multi_loop_cells: Vec::new(),
         bounds,
         stats,
         distance_field: None,

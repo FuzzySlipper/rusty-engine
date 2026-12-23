@@ -295,10 +295,16 @@ pub(crate) fn narrow_wide(width: usize, weights: &[f32]) -> (Vec<u8>, Vec<u8>) {
     if palette.is_empty() {
         palette.push(0);
     }
+    (narrow_to(&palette, width, weights), palette)
+}
+
+/// `weights`, `width` per vertex in layer order, as each vertex's unorm8
+/// shares of the layers in `palette`.
+pub(crate) fn narrow_to(palette: &[u8], width: usize, weights: &[f32]) -> Vec<u8> {
     let mut narrowed = Vec::with_capacity(weights.len() / width * CHUNK_TERRAIN_LAYERS);
     for vertex in weights.chunks_exact(width) {
         let mut kept = [0.0_f32; CHUNK_TERRAIN_LAYERS];
-        for (weight, layer) in kept.iter_mut().zip(&palette) {
+        for (weight, layer) in kept.iter_mut().zip(palette) {
             *weight = vertex[usize::from(*layer)];
         }
         let total: f32 = kept.iter().sum();
@@ -309,7 +315,7 @@ pub(crate) fn narrow_wide(width: usize, weights: &[f32]) -> (Vec<u8>, Vec<u8>) {
         }
         narrowed.extend(kept.map(unorm8));
     }
-    (narrowed, palette)
+    narrowed
 }
 
 /// A weight of 0 to 1 as unorm8.

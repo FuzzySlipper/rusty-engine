@@ -21,6 +21,7 @@ pub use crawler::{
     CrawlerStepReceipt, CrawlerSurface, CrawlerTransition,
 };
 mod acoustics;
+mod density_batch;
 mod entity_motion;
 pub use acoustics::{Enclosure, ENCLOSURE_METRES};
 mod air_graph;
@@ -173,8 +174,10 @@ use core_space::{
     WorldVec,
 };
 use core_voxel::{VoxelMaterialId, VoxelValue};
-use svc_collision::{CollisionHit, CollisionProjection, PreparedChunkParts, Ray};
-use svc_mesh::{mesh_chunk_in_world_with_options, MeshError};
+use svc_collision::{
+    ChunkSurfaceParts, CollisionHit, CollisionProjection, PreparedChunkParts, Ray,
+};
+use svc_mesh::{mesh_chunk_in_world_with_options, ChunkReach, MeshError, VoxelChange};
 use svc_spatial::VoxelWorld;
 use svc_volume::{VolumeError, VoxelChunk};
 
@@ -254,14 +257,18 @@ pub struct VoxelMeshChunk {
     /// from its owner: a merged block face is owned by the voxels under it.
     /// Empty when every triangle has one owner.
     pub triangle_owner_spans: Arc<Vec<[u32; 3]>>,
+    /// Where each triangle came from, for an edit to remesh the part of the
+    /// chunk it reaches (`svc_mesh::remesh_chunk_in_world`). Empty for a
+    /// surface of cubes alone.
+    pub triangle_sources: Arc<Vec<svc_mesh::TriangleSource>>,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
     pub vertices: u32,
     pub quads: u32,
     pub faces_culled: u32,
     /// Owned dual-contouring cells the surface passes through more than
-    /// once, pinched to one vertex (#9507).
-    pub multi_loop_cells: u32,
+    /// once, pinched to one vertex (#9507), by absolute coordinate.
+    pub multi_loop_cells: Arc<Vec<[i64; 3]>>,
 }
 
 /// Coarse meshes built together ([`VoxelCollisionScene::coarse_mesh_chunks`]).
@@ -342,6 +349,9 @@ pub struct VoxelCollisionScene {
     /// residency change rebuilds them (`DeferredChunkRebuild`); `None` when
     /// they show the voxels as they are.
     projected_revision: Option<VoxelSourceRevision>,
+    /// The chunks each deferred change not yet installed rebuilds, by the
+    /// revision it wrote: their meshes are of the voxels before it.
+    deferring: Vec<(VoxelSourceRevision, BTreeSet<ChunkCoord>)>,
     /// Process-unique identity of the last change that rebuilt meshes or
     /// colliders while the caller waited: a deferred rebuild prepared before
     /// one is stale.
@@ -617,7 +627,7 @@ impl VoxelCollisionScene {
         let rebuilt_chunks = mesh_chunks.len();
         let multi_loop_cells = mesh_chunks
             .values()
-            .map(|chunk| u64::from(chunk.multi_loop_cells))
+            .map(|chunk| chunk.multi_loop_cells.len() as u64)
             .sum();
         let projection = CollisionProjection::build(&VoxelWorld::new(grid));
         let mut scene = Self {
@@ -649,6 +659,7 @@ impl VoxelCollisionScene {
             chunk_accounts,
             source_revision: revisions.source,
             projected_revision: None,
+            deferring: Vec::new(),
             synchronous_state: next_mesh_state(),
             world_origin: revisions.world_origin,
             rebase_revision: revisions.rebase,
@@ -1409,7 +1420,59 @@ impl VoxelCollisionScene {
         field_dirty: &BTreeSet<ChunkCoord>,
     ) -> Result<ChunkRebuild, CollisionSceneError> {
         self.rebuild_source()
-            .rebuild(changed, dirty, field_dirty, None)
+            .rebuild(changed, dirty, field_dirty, None, &BTreeMap::new())
+    }
+
+    /// Rebuild what `edit` reaches, just written: of a chunk whose mesh is
+    /// of the voxels before it, only the part the edit reaches.
+    pub(crate) fn rebuild_edited(
+        &self,
+        edit: &EditReach,
+    ) -> Result<ChunkRebuild, CollisionSceneError> {
+        let parts = edit
+            .parts
+            .iter()
+            .filter(|(chunk, _)| {
+                !self
+                    .deferring
+                    .iter()
+                    .any(|(_, dirty)| dirty.contains(chunk))
+            })
+            .filter_map(|(chunk, reach)| Some((*chunk, (self.mesh_chunks.get(chunk)?, reach))))
+            .collect();
+        self.rebuild_source()
+            .rebuild(&edit.changed, &edit.dirty, &edit.field_dirty, None, &parts)
+    }
+
+    /// What an edit of `changes`, just written, reaches.
+    pub(crate) fn edit_reach(&self, changes: &[(VoxelCoord, VoxelChange)]) -> EditReach {
+        let grid = self.voxel_world.grid();
+        let mut edit = EditReach::default();
+        // Changes come in runs of one chunk.
+        let mut last = None;
+        for (voxel, change) in changes {
+            let chunk = grid.voxel_to_chunk(*voxel);
+            if last != Some(chunk) {
+                edit.changed.insert(chunk);
+                last = Some(chunk);
+            }
+            if self.mesh_options.all_greedy() {
+                edit.dirty.extend(self.mesh_neighbourhood_of_voxel(*voxel));
+            }
+            if *change == VoxelChange::Solidity {
+                edit.field_dirty
+                    .extend(self.field_neighbourhood_of_voxel(*voxel));
+            }
+        }
+        if !self.mesh_options.all_greedy() {
+            edit.parts =
+                svc_mesh::reached_chunks(&grid, &self.mesh_options, changes.iter().copied());
+            edit.parts.retain(|chunk, _| {
+                edit.changed.contains(chunk) || self.voxel_world.get(*chunk).is_some()
+            });
+            edit.dirty.extend(edit.parts.keys());
+        }
+        edit
     }
 
     fn prepare_collider(
@@ -1417,7 +1480,8 @@ impl VoxelCollisionScene {
         coordinate: ChunkCoord,
         mesh: Option<&VoxelMeshChunk>,
     ) -> Option<PreparedChunkParts> {
-        self.rebuild_source().prepare_collider(coordinate, mesh)
+        self.rebuild_source()
+            .prepare_collider(coordinate, mesh, None)
     }
 
     /// The colliders of `coordinates`, built in parallel from their current
@@ -1484,58 +1548,31 @@ impl VoxelCollisionScene {
         !self.mesh_options.all_greedy() || self.mesh_options.vertex_occlusion > 0.0
     }
 
-    /// Chunks whose mesh depends on the voxel at `voxel`: its own chunk, plus
-    /// a resident neighbour only when the voxel lies on their shared boundary
-    /// (edges and corners too as in [`Self::mesh_neighbourhood`]), or within
-    /// the reach of a reconstructed surface's terrain layers or occlusion.
-    pub(crate) fn mesh_neighbourhood_of_voxel(&self, voxel: VoxelCoord) -> Vec<ChunkCoord> {
+    /// Chunks of a session of cubes whose mesh depends on the voxel at
+    /// `voxel`: its own chunk, plus a resident neighbour only when the voxel
+    /// lies on their shared boundary (edges and corners too as in
+    /// [`Self::mesh_neighbourhood`]). A reconstructed session's are
+    /// `svc_mesh::reached_chunks`.
+    fn mesh_neighbourhood_of_voxel(&self, voxel: VoxelCoord) -> Vec<ChunkCoord> {
         let grid = self.voxel_world.grid();
-        let [width, height, depth] = grid.chunk_dims().to_array();
+        let extent = grid.chunk_dims().to_array();
         let (owner, local) = grid.voxel_to_chunk_local(voxel);
-        // Cubes read one cell past their chunk. A neighbour's reconstructed
-        // vertices lie within a voxel of this chunk and weigh the voxels
-        // within a transition of them (one more for margin), or within their
-        // occlusion's reach.
-        let mut reach = 1;
-        if !self.mesh_options.all_greedy() {
-            if let Some(layers) = &self.mesh_options.terrain_layers {
-                reach = 1 + u32::from(layers.transition_cells());
-            }
-            if self.mesh_options.vertex_occlusion > 0.0 {
-                reach = reach.max(svc_mesh::VERTEX_OCCLUSION_REACH);
-            }
-        }
-        let offsets = |at: u32, extent: u32| {
-            let mut offsets = vec![0i64];
-            if at < reach {
-                offsets.push(-1);
-            }
-            if at + reach >= extent {
-                offsets.push(1);
-            }
-            offsets
-        };
-        let (xs, ys, zs) = (
-            offsets(local.x, width),
-            offsets(local.y, height),
-            offsets(local.z, depth),
-        );
+        let local = [local.x, local.y, local.z];
+        // Cubes read one cell past their chunk.
+        let sides: [_; 3] = std::array::from_fn(|axis| {
+            -i64::from(local[axis] == 0)..=i64::from(local[axis] + 1 == extent[axis])
+        });
+        let diagonally = self.meshes_read_diagonally();
         let mut chunks = vec![owner];
-        let mut consider = |x: i64, y: i64, z: i64| {
-            let candidate = ChunkCoord::new(owner.x + x, owner.y + y, owner.z + z);
-            if (x, y, z) != (0, 0, 0) && self.voxel_world.get(candidate).is_some() {
-                chunks.push(candidate);
-            }
-        };
-        if !self.meshes_read_diagonally() {
-            xs.iter().skip(1).for_each(|x| consider(*x, 0, 0));
-            ys.iter().skip(1).for_each(|y| consider(0, *y, 0));
-            zs.iter().skip(1).for_each(|z| consider(0, 0, *z));
-        } else {
-            for x in &xs {
-                for y in &ys {
-                    for z in &zs {
-                        consider(*x, *y, *z);
+        for z in sides[2].clone() {
+            for y in sides[1].clone() {
+                for x in sides[0].clone() {
+                    let away = [x, y, z].iter().filter(|side| **side != 0).count();
+                    let candidate = ChunkCoord::new(owner.x + x, owner.y + y, owner.z + z);
+                    if (away == 1 || away > 1 && diagonally)
+                        && self.voxel_world.get(candidate).is_some()
+                    {
+                        chunks.push(candidate);
                     }
                 }
             }
@@ -1547,7 +1584,7 @@ impl VoxelCollisionScene {
     /// chunk and the resident neighbours whose field reaches it
     /// (`svc_mesh::distance_field_reach_voxels`), edge and corner
     /// neighbours included.
-    pub(crate) fn field_neighbourhood_of_voxel(&self, voxel: VoxelCoord) -> Vec<ChunkCoord> {
+    fn field_neighbourhood_of_voxel(&self, voxel: VoxelCoord) -> Vec<ChunkCoord> {
         if !self.mesh_options.distance_fields {
             return Vec::new();
         }
@@ -1599,25 +1636,11 @@ impl VoxelCollisionScene {
         chunks
     }
 
-    /// Count a solid voxel in (`present`) or out at `address`.
-    pub(crate) fn account_voxel(&mut self, address: [i64; 3], present: bool) {
-        let [x, y, z] = address;
-        let chunk = self.chunk_accounts.get_mut(
-            &self
-                .voxel_world
-                .grid()
-                .voxel_to_chunk(VoxelCoord::new(x, y, z)),
-        );
-        if present {
-            self.solid_voxel_count += 1;
-            if let Some(count) = chunk {
-                *count += 1;
-            }
-        } else {
-            self.solid_voxel_count -= 1;
-            if let Some(count) = chunk {
-                *count -= 1;
-            }
+    /// Count `added` solid voxels in and `removed` out of a chunk.
+    pub(crate) fn account_voxels(&mut self, chunk: ChunkCoord, added: usize, removed: usize) {
+        self.solid_voxel_count = self.solid_voxel_count + added - removed;
+        if let Some(count) = self.chunk_accounts.get_mut(&chunk) {
+            *count = *count + added - removed;
         }
     }
 
@@ -1691,18 +1714,18 @@ impl VoxelCollisionScene {
                 Some(mesh) => {
                     // Built before a world-origin rebase, it goes where this
                     // frame places it.
-                    self.multi_loop_cells += u64::from(mesh.multi_loop_cells);
+                    self.multi_loop_cells += mesh.multi_loop_cells.len() as u64;
                     if let Some(replaced) =
                         self.mesh_chunks.insert(coordinate, placed_in(grid, mesh))
                     {
-                        self.multi_loop_cells -= u64::from(replaced.multi_loop_cells);
+                        self.multi_loop_cells -= replaced.multi_loop_cells.len() as u64;
                     }
                     rebuilt_chunks += 1;
                     rebuilt.push(coordinate);
                 }
                 None => {
                     if let Some(removed) = self.mesh_chunks.remove(&coordinate) {
-                        self.multi_loop_cells -= u64::from(removed.multi_loop_cells);
+                        self.multi_loop_cells -= removed.multi_loop_cells.len() as u64;
                         removed_chunks += 1;
                     }
                 }
@@ -1947,31 +1970,45 @@ impl RebuildSource<'_> {
     /// `coarse` names the chunks whose coarse meshes to build too, or
     /// `None` to leave the coarse meshes the change reaches to be built
     /// later.
+    /// A chunk in `parts` is rebuilt in the part an edit reached where that
+    /// gives the same mesh and collider for less.
     pub(crate) fn rebuild(
         &self,
         changed: &BTreeSet<ChunkCoord>,
         dirty: &BTreeSet<ChunkCoord>,
         field_dirty: &BTreeSet<ChunkCoord>,
         coarse: Option<&BTreeSet<ChunkCoord>>,
+        parts: &EditedParts<'_>,
     ) -> Result<ChunkRebuild, CollisionSceneError> {
         let greedy = self.options.all_greedy();
         let coordinates: Vec<_> = dirty.iter().copied().collect();
         let built = surface_collision::in_parallel(&coordinates, |coordinate| {
+            let part = parts.get(&coordinate).copied();
+            let started = Instant::now();
             let mesh = match self.world.get(coordinate) {
                 Some(chunk) if !chunk.is_empty() => {
-                    let started = Instant::now();
-                    let mesh = build_mesh_chunk(self.world, coordinate, self.options)?;
-                    Some((Arc::new(mesh), started.elapsed().as_micros() as u64))
+                    match part.and_then(|part| self.remesh(coordinate, part, field_dirty)) {
+                        Some(remeshed) => remeshed?,
+                        None => {
+                            let mesh = build_mesh_chunk(self.world, coordinate, self.options)?;
+                            RebuiltMesh::Mesh(Arc::new(mesh))
+                        }
+                    }
                 }
-                _ => None,
+                _ => RebuiltMesh::Gone,
             };
+            let meshing = started.elapsed().as_micros() as u64;
             let collider = (!greedy || changed.contains(&coordinate)).then(|| {
                 let started = Instant::now();
-                let collider =
-                    self.prepare_collider(coordinate, mesh.as_ref().map(|(mesh, _)| mesh.as_ref()));
+                let drawn = match &mesh {
+                    RebuiltMesh::Gone => None,
+                    RebuiltMesh::Same => part.map(|(before, _)| before.as_ref()),
+                    RebuiltMesh::Mesh(mesh) => Some(mesh.as_ref()),
+                };
+                let collider = self.prepare_collider(coordinate, drawn, part);
                 (collider, started.elapsed().as_micros() as u64)
             });
-            Ok::<_, CollisionSceneError>((mesh, collider))
+            Ok::<_, CollisionSceneError>((mesh, meshing, collider))
         });
         let mut rebuild = ChunkRebuild {
             meshes: BTreeMap::new(),
@@ -1983,13 +2020,17 @@ impl RebuildSource<'_> {
             collider_microseconds: 0,
         };
         for (coordinate, built) in coordinates.into_iter().zip(built) {
-            let (mesh, collider) = built?;
-            if let Some((_, microseconds)) = &mesh {
-                rebuild.microseconds = rebuild.microseconds.saturating_add(*microseconds);
+            let (mesh, meshing, collider) = built?;
+            rebuild.microseconds = rebuild.microseconds.saturating_add(meshing);
+            match mesh {
+                RebuiltMesh::Mesh(mesh) => {
+                    rebuild.meshes.insert(coordinate, Some(mesh));
+                }
+                RebuiltMesh::Gone => {
+                    rebuild.meshes.insert(coordinate, None);
+                }
+                RebuiltMesh::Same => {}
             }
-            rebuild
-                .meshes
-                .insert(coordinate, mesh.map(|(mesh, _)| mesh));
             if let Some((collider, microseconds)) = collider {
                 rebuild.collider_microseconds =
                     rebuild.collider_microseconds.saturating_add(microseconds);
@@ -1998,7 +2039,11 @@ impl RebuildSource<'_> {
         }
         // A neighbour's edit reached these chunks' fields without touching
         // their meshes: rebuild the field alone.
-        for coordinate in field_dirty.difference(dirty) {
+        let field_alone = field_dirty.iter().filter(|coordinate| {
+            !dirty.contains(coordinate)
+                || parts.contains_key(coordinate) && !rebuild.meshes.contains_key(coordinate)
+        });
+        for coordinate in field_alone {
             if let Some(field) =
                 distance_field_data(self.world, *coordinate, self.options.distance_fields)
             {
@@ -2029,26 +2074,85 @@ impl RebuildSource<'_> {
                 .filter(|chunk| !chunk.is_empty())?;
             let mesh =
                 svc_mesh::mesh_chunk_coarse_in_world(self.world, coordinate, self.options)?.ok()?;
-            Some(Arc::new(voxel_mesh_chunk(
-                coordinate,
-                grid.voxel_min_world(grid.chunk_origin_voxel(coordinate)),
-                grid.chunk_origin_voxel(coordinate).to_array(),
-                grid.chunk_dims().to_array(),
-                grid.voxel_size() as f32,
-                mesh,
-            )))
+            Some(Arc::new(place_mesh(grid, coordinate, mesh)))
         });
         coordinates.iter().copied().zip(built).collect()
+    }
+
+    /// The mesh of `coordinate` from its mesh before an edit and what the
+    /// edit reached of it; `None` when it must be, or is as well, meshed
+    /// whole.
+    fn remesh(
+        &self,
+        coordinate: ChunkCoord,
+        (before, reach): EditedPart<'_>,
+        field_dirty: &BTreeSet<ChunkCoord>,
+    ) -> Option<Result<RebuiltMesh, CollisionSceneError>> {
+        let groups: Vec<_> = before
+            .groups
+            .iter()
+            .map(|group| svc_mesh::MeshGroup {
+                state: group.state,
+                material_slot: group.material_slot,
+                direction: group.direction,
+                surface_mode: group.surface_mode,
+                start: group.start,
+                count: group.count,
+            })
+            .collect();
+        let mesh = svc_mesh::ChunkMesh {
+            positions: &before.positions,
+            normals: &before.normals,
+            tile_coordinates: &before.tile_coordinates,
+            layer_weights: &before.layer_weights,
+            layer_palette: &before.layer_palette,
+            occlusion: &before.occlusion,
+            indices: &before.indices,
+            groups: &groups,
+            triangle_owners: &before.triangle_owners,
+            triangle_sources: &before.triangle_sources,
+            multi_loop_cells: &before.multi_loop_cells,
+        };
+        let remeshed =
+            svc_mesh::remesh_chunk_in_world(self.world, coordinate, self.options, &mesh, reach)?;
+        Some(
+            remeshed
+                .map_err(CollisionSceneError::Mesh)
+                .map(|remeshed| match remeshed {
+                    svc_mesh::Remesh::Same => RebuiltMesh::Same,
+                    svc_mesh::Remesh::Mesh(mesh) => {
+                        let mut chunk = place_mesh(self.world.grid(), coordinate, *mesh);
+                        // The field depends on which voxels are solid alone.
+                        if field_dirty.contains(&coordinate) {
+                            chunk.distance_field = Arc::new(
+                                distance_field_data(
+                                    self.world,
+                                    coordinate,
+                                    self.options.distance_fields,
+                                )
+                                .unwrap_or_default(),
+                            );
+                            chunk.field_hash = field_hash(&chunk.distance_field);
+                        } else {
+                            chunk.distance_field = before.distance_field.clone();
+                            chunk.field_hash = before.field_hash;
+                        }
+                        RebuiltMesh::Mesh(Arc::new(chunk))
+                    }
+                }),
+        )
     }
 
     /// The collider of `coordinate` from its current voxels and `mesh`, its
     /// drawn mesh; `None` when the chunk is not resident. A cube session
     /// collides with every collidable voxel; a reconstructed one with its
-    /// drawn surfaces and the voxels no surface passes through.
+    /// drawn surfaces and the voxels no surface passes through. `part` is
+    /// the part of the chunk an edit reached since its collider was built.
     pub(crate) fn prepare_collider(
         &self,
         coordinate: ChunkCoord,
         mesh: Option<&VoxelMeshChunk>,
+        part: Option<EditedPart<'_>>,
     ) -> Option<PreparedChunkParts> {
         if self.options.all_greedy() {
             let chunk = self.world.get(coordinate)?;
@@ -2077,19 +2181,66 @@ impl RebuildSource<'_> {
             // The triangles depend on which materials collide as well as on
             // the drawn mesh.
             mesh.map_or(0, |mesh| mesh.content_hash) ^ participation,
-            || {
-                mesh.and_then(|mesh| {
+            |installed| {
+                let Some(mesh) = mesh else {
+                    return ChunkSurfaceParts::Whole(Vec::new());
+                };
+                let surface = |only: Option<&[u32]>| {
                     surface_collision::collider_surface(
                         self.world,
                         self.noncollidable,
                         coordinate,
                         mesh,
+                        only,
                     )
-                })
+                };
+                // The triangles the edit did not reach are those of the
+                // installed collider, when it is the edited mesh's own and no
+                // face merges across the chunk.
+                match part {
+                    Some((before, reach))
+                        if installed == Some(before.content_hash ^ participation)
+                            && before.triangle_owner_spans.is_empty()
+                            && mesh.triangle_owner_spans.is_empty() =>
+                    {
+                        let replaced =
+                            surface_collision::moved_parts(self.world, coordinate, reach);
+                        ChunkSurfaceParts::Changed {
+                            parts: surface(Some(&replaced)),
+                            replaced,
+                        }
+                    }
+                    _ => ChunkSurfaceParts::Whole(surface(None)),
+                }
             },
         );
         Some(parts)
     }
+}
+
+/// What one edit reaches: the chunks it changed, those whose mesh depends on
+/// a changed voxel, those whose distance field does, and which voxels of each
+/// of a reconstructed session's own the surface that may have changed.
+#[derive(Default)]
+pub(crate) struct EditReach {
+    changed: BTreeSet<ChunkCoord>,
+    pub(crate) dirty: BTreeSet<ChunkCoord>,
+    field_dirty: BTreeSet<ChunkCoord>,
+    parts: BTreeMap<ChunkCoord, ChunkReach>,
+}
+
+/// A chunk's mesh of the voxels before an edit, and what the edit reached of
+/// it.
+type EditedPart<'a> = (&'a Arc<VoxelMeshChunk>, &'a ChunkReach);
+type EditedParts<'a> = BTreeMap<ChunkCoord, EditedPart<'a>>;
+
+/// What rebuilding one chunk's mesh gave.
+enum RebuiltMesh {
+    /// The chunk draws nothing now.
+    Gone,
+    /// The mesh it has stands.
+    Same,
+    Mesh(Arc<VoxelMeshChunk>),
 }
 
 /// What a deferred rebuild reads, owned by its worker thread.
@@ -2174,15 +2325,23 @@ pub(crate) fn build_mesh_chunk(
     let mesh = mesh_chunk_in_world_with_options(world, coordinate, options)
         .expect("resident coordinate")
         .map_err(CollisionSceneError::Mesh)?;
-    let origin = grid.voxel_min_world(grid.chunk_origin_voxel(coordinate));
-    Ok(voxel_mesh_chunk(
+    Ok(place_mesh(grid, coordinate, mesh))
+}
+
+fn place_mesh(
+    grid: VoxelGridSpec,
+    coordinate: ChunkCoord,
+    mesh: svc_mesh::MeshPayload,
+) -> VoxelMeshChunk {
+    let origin = grid.chunk_origin_voxel(coordinate);
+    voxel_mesh_chunk(
         coordinate,
-        origin,
-        grid.chunk_origin_voxel(coordinate).to_array(),
+        grid.voxel_min_world(origin),
+        origin.to_array(),
         grid.chunk_dims().to_array(),
         grid.voxel_size() as f32,
         mesh,
-    ))
+    )
 }
 
 /// The chunks whose coarse meshes a change to `changed` reaches: a coarse
@@ -2281,12 +2440,13 @@ fn voxel_mesh_chunk(
         ),
         triangle_owners: Arc::new(triangle_owners),
         triangle_owner_spans: Arc::new(mesh.triangle_owner_spans),
+        triangle_sources: Arc::new(mesh.triangle_sources),
         bounds_min: mesh.bounds.min,
         bounds_max: mesh.bounds.max,
         vertices: mesh.stats.vertices,
         quads: mesh.stats.quads,
         faces_culled: mesh.stats.faces_culled,
-        multi_loop_cells: mesh.stats.multi_loop_cells,
+        multi_loop_cells: Arc::new(mesh.multi_loop_cells),
     }
 }
 

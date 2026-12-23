@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use core_space::{ChunkCoord, LocalVoxelCoord, VoxelCoord};
 use svc_collision::{ChunkSurfaceCollider, VoxelBox};
-use svc_mesh::SurfaceMeshOptions;
+use svc_mesh::{ChunkReach, SurfaceMeshOptions};
 use svc_spatial::VoxelWorld;
 
 use crate::{build_mesh_chunk, CollisionSceneError, VoxelMeshChunk};
@@ -180,62 +180,123 @@ pub(crate) fn collider_cubes(
     cubes
 }
 
+/// The voxels along each edge of the cubes a chunk's surface collider is
+/// divided into: an edit rebuilds the triangles of the cubes it reaches. A
+/// surface fills most cubes it passes through, so smaller ones save little
+/// and cost every query more bounds to test.
+const PART_VOXELS: u32 = 8;
+
+/// Which part of its chunk's surface collider a voxel's triangles belong to.
+fn part_of(local: [u32; 3], size: [u32; 3]) -> u32 {
+    let [x, y, z] = local.map(|at| at / PART_VOXELS);
+    let [width, height, _] = size.map(|extent| extent.div_ceil(PART_VOXELS));
+    (z * height + y) * width + x
+}
+
+/// The parts of `coordinate`'s surface collider whose triangles an edit may
+/// have moved.
+pub(crate) fn moved_parts(
+    world: &VoxelWorld,
+    coordinate: ChunkCoord,
+    reach: &ChunkReach,
+) -> Vec<u32> {
+    let grid = world.grid();
+    let size = grid.chunk_dims().to_array();
+    let origin = grid.chunk_origin_voxel(coordinate).to_array();
+    let mut parts: Vec<u32> = Vec::new();
+    for voxel in reach.moved() {
+        let part = part_of(
+            std::array::from_fn(|axis| (voxel[axis] - origin[axis]) as u32),
+            size,
+        );
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    parts
+}
+
 /// The reconstructed triangles one chunk draws, owned by their voxels,
-/// without noncollidable materials.
+/// without noncollidable materials: every part's, or those of the parts in
+/// `only`.
 pub(crate) fn collider_surface(
     world: &VoxelWorld,
     noncollidable: &BTreeSet<u16>,
     coordinate: ChunkCoord,
     mesh: &VoxelMeshChunk,
-) -> Option<ChunkSurfaceCollider> {
+    only: Option<&[u32]>,
+) -> Vec<(u32, ChunkSurfaceCollider)> {
     let grid = world.grid();
-    let size = grid.chunk_dims().to_array().map(|value| value as usize);
+    let size = grid.chunk_dims().to_array();
     let origin = grid.chunk_origin_voxel(coordinate);
-    {
-        let base = grid.voxel_min_world(origin);
-        let mut surface = ChunkSurfaceCollider::default();
-        for group in mesh
-            .groups
-            .iter()
-            .filter(|group| group.surface_mode.is_reconstructed())
-        {
-            for triangle in (group.start / 3)..((group.start + group.count) / 3) {
-                let owner = mesh.triangle_owners[triangle as usize] as usize;
-                let local = [
-                    owner % size[0],
-                    (owner / size[0]) % size[1],
-                    owner / (size[0] * size[1]),
-                ];
-                if noncollidable.contains(&group.material_slot) {
-                    continue;
-                }
-                let first = surface.positions.len() as u32;
-                for corner in 0..3 {
-                    let vertex = mesh.indices[triangle as usize * 3 + corner] as usize * 3;
+    let base = grid.voxel_min_world(origin);
+    let count = size
+        .iter()
+        .map(|extent| extent.div_ceil(PART_VOXELS) as usize)
+        .product();
+    let wanted: Vec<bool> = match only {
+        Some(only) => {
+            let mut wanted = vec![false; count];
+            for part in only {
+                wanted[*part as usize] = true;
+            }
+            wanted
+        }
+        None => vec![true; count],
+    };
+    let mut parts: Vec<ChunkSurfaceCollider> = Vec::new();
+    parts.resize_with(count, ChunkSurfaceCollider::default);
+    // The part each vertex was last put in and its place there: a part's
+    // triangles share their vertices, but for the odd one two parts use
+    // in turn.
+    let mut placed = vec![(u32::MAX, 0_u32); mesh.positions.len() / 3];
+    for group in mesh.groups.iter().filter(|group| {
+        group.surface_mode.is_reconstructed() && !noncollidable.contains(&group.material_slot)
+    }) {
+        for triangle in (group.start / 3) as usize..((group.start + group.count) / 3) as usize {
+            let owner = mesh.triangle_owners[triangle];
+            let local = [
+                owner % size[0],
+                owner / size[0] % size[1],
+                owner / (size[0] * size[1]),
+            ];
+            let part = part_of(local, size);
+            if !wanted[part as usize] {
+                continue;
+            }
+            let surface = &mut parts[part as usize];
+            surface.triangles.push(std::array::from_fn(|corner| {
+                let vertex = mesh.indices[triangle * 3 + corner] as usize;
+                if placed[vertex].0 != part {
+                    placed[vertex] = (part, surface.positions.len() as u32);
+                    let at = vertex * 3;
                     surface.positions.push([
-                        base.x + f64::from(mesh.positions[vertex]),
-                        base.y + f64::from(mesh.positions[vertex + 1]),
-                        base.z + f64::from(mesh.positions[vertex + 2]),
+                        base.x + f64::from(mesh.positions[at]),
+                        base.y + f64::from(mesh.positions[at + 1]),
+                        base.z + f64::from(mesh.positions[at + 2]),
                     ]);
                 }
-                surface.triangles.push([first, first + 1, first + 2]);
-                let owner = VoxelCoord::new(
-                    origin.x + local[0] as i64,
-                    origin.y + local[1] as i64,
-                    origin.z + local[2] as i64,
-                );
-                let span = mesh
-                    .triangle_owner_spans
-                    .get(triangle as usize)
-                    .map_or([0; 3], |span| span.map(|cells| i64::from(cells) - 1));
-                surface.owners.push(VoxelBox {
-                    min: owner,
-                    max: VoxelCoord::new(owner.x + span[0], owner.y + span[1], owner.z + span[2]),
-                });
-            }
+                placed[vertex].1
+            }));
+            let owner = VoxelCoord::new(
+                origin.x + i64::from(local[0]),
+                origin.y + i64::from(local[1]),
+                origin.z + i64::from(local[2]),
+            );
+            let span = mesh
+                .triangle_owner_spans
+                .get(triangle)
+                .map_or([0; 3], |span| span.map(|cells| i64::from(cells) - 1));
+            surface.owners.push(VoxelBox {
+                min: owner,
+                max: VoxelCoord::new(owner.x + span[0], owner.y + span[1], owner.z + span[2]),
+            });
         }
-        (!surface.triangles.is_empty()).then_some(surface)
     }
+    (0..count as u32)
+        .zip(parts)
+        .filter(|(_, surface)| !surface.triangles.is_empty())
+        .collect()
 }
 
 /// Identity of a noncollidable material set, mixed into a surface collider's

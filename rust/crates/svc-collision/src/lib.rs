@@ -267,7 +267,7 @@ struct ChunkCollider {
     boxes: Arc<[VoxelBox]>,
     /// The reconstructed surface drawn for this chunk, when its materials are
     /// not drawn as cubes.
-    surface: Option<ChunkSurfacePart>,
+    surface: Option<ChunkSurface>,
     /// Conservatively cached world-space bounds for outer character-query
     /// pruning. `None` deliberately means "unknown": queries fail open to
     /// the established full scan instead of risking a false negative.
@@ -298,25 +298,56 @@ impl VoxelBox {
 pub struct PreparedChunkParts {
     boxes: Arc<[VoxelBox]>,
     cubes: Option<Arc<Compound>>,
-    surface: Option<ChunkSurfacePart>,
+    surface: Option<ChunkSurface>,
+}
+
+/// One chunk's reconstructed surface, in parts so an edit replaces only
+/// those it reaches.
+#[derive(Clone)]
+struct ChunkSurface {
+    /// The caller's identity of the triangles, so unchanged ones are reused.
+    key: u64,
+    /// By the caller's part number, ascending. Shared, as the shapes are.
+    parts: Arc<[ChunkSurfacePart]>,
 }
 
 #[derive(Clone)]
 struct ChunkSurfacePart {
-    /// The caller's identity of the triangles, so unchanged ones are reused.
-    key: u64,
+    part: u32,
     /// Oriented, so a point near the surface can be classified inside or out.
     shape: Arc<TriMesh>,
     /// The voxels owning each triangle.
     owners: Arc<[VoxelBox]>,
+    /// Its bounds where it was built, to pass over it as a chunk is passed
+    /// over; `None` is unknown, and never passed over.
+    bounds: Option<WorldAabb>,
+}
+
+/// The reconstructed surface [`CollisionProjection::prepare_chunk_parts`]
+/// gives a chunk, each part under a number of the caller's.
+pub enum ChunkSurfaceParts {
+    /// Every part.
+    Whole(Vec<(u32, ChunkSurfaceCollider)>),
+    /// The parts to put in place of those numbered `replaced`; the chunk
+    /// keeps its others.
+    Changed {
+        replaced: Vec<u32>,
+        parts: Vec<(u32, ChunkSurfaceCollider)>,
+    },
 }
 
 impl ChunkCollider {
-    fn shapes(&self) -> impl Iterator<Item = &dyn Shape> {
+    fn surfaces(&self) -> &[ChunkSurfacePart] {
+        self.surface.as_ref().map_or(&[], |surface| &surface.parts)
+    }
+
+    /// The shapes a query within `query` (in the shapes' frame) can touch.
+    fn shapes_within(&self, query: Option<WorldAabb>) -> impl Iterator<Item = &dyn Shape> {
         self.cubes.iter().map(|cubes| &**cubes as &dyn Shape).chain(
-            self.surface
+            self.surfaces()
                 .iter()
-                .map(|surface| &*surface.shape as &dyn Shape),
+                .filter(move |part| character_query_may_intersect(query, part.bounds))
+                .map(|part| &*part.shape as &dyn Shape),
         )
     }
 }
@@ -351,6 +382,21 @@ impl WorldAabb {
         Self {
             min: self.min + by,
             max: self.max + by,
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            min: WorldPos::new(
+                self.min.x.min(other.min.x),
+                self.min.y.min(other.min.y),
+                self.min.z.min(other.min.z),
+            ),
+            max: WorldPos::new(
+                self.max.x.max(other.max.x),
+                self.max.y.max(other.max.y),
+                self.max.z.max(other.max.z),
+            ),
         }
     }
 
@@ -789,13 +835,14 @@ impl CollisionProjection {
         };
         let mut best = None;
         let query_bounds = swept_capsule_bounds(capsule, translation, contact_skin);
+        let built_bounds = self.where_built(query_bounds);
         let mut stats = CharacterCollisionQueryStats::default();
         for (coord, collider) in self.character_candidates(query_bounds) {
             if !character_query_may_intersect(query_bounds, self.collider_bounds(collider)) {
                 continue;
             }
             stats.voxel_candidates = stats.voxel_candidates.saturating_add(1);
-            for shape in collider.shapes() {
+            for shape in collider.shapes_within(built_bounds) {
                 stats.voxel_narrow_phase_queries =
                     stats.voxel_narrow_phase_queries.saturating_add(1);
                 let hit = cast_shapes(
@@ -864,6 +911,7 @@ impl CollisionProjection {
         let capsule_shape = Capsule::new_y(capsule.half_height, capsule.radius);
         let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
         let query_bounds = swept_capsule_bounds(capsule, WorldVec::ZERO, 0.0);
+        let built_bounds = self.where_built(query_bounds);
         let intersects = |pose: &Pose, shape: &dyn Shape| {
             intersection_test(&capsule_pose, &capsule_shape, pose, shape)
                 .map(|hit| hit.intersecting)
@@ -873,7 +921,7 @@ impl CollisionProjection {
             if !character_query_may_intersect(query_bounds, self.collider_bounds(collider)) {
                 continue;
             }
-            for shape in collider.shapes() {
+            for shape in collider.shapes_within(built_bounds) {
                 if intersects(&obstacle_pose, shape)? {
                     return Ok(true);
                 }
@@ -905,6 +953,7 @@ impl CollisionProjection {
         let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
         let mut best = None;
         let query_bounds = swept_capsule_bounds(capsule, WorldVec::ZERO, 0.0);
+        let built_bounds = self.where_built(query_bounds);
         let mut stats = CharacterCollisionQueryStats::default();
         // The capsule where the cube shapes were built.
         let buried = CharacterCapsule {
@@ -916,7 +965,7 @@ impl CollisionProjection {
                 continue;
             }
             stats.voxel_candidates = stats.voxel_candidates.saturating_add(1);
-            for shape in collider.shapes() {
+            for shape in collider.shapes_within(built_bounds) {
                 stats.voxel_narrow_phase_queries =
                     stats.voxel_narrow_phase_queries.saturating_add(1);
                 let result = contact(&capsule_pose, &capsule_shape, &obstacle_pose, shape, 0.0)
@@ -991,6 +1040,7 @@ impl CollisionProjection {
         let ball = Ball::new(radius);
         let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
         let query_bounds = swept_capsule_bounds(probe, WorldVec::ZERO, reach);
+        let built_bounds = self.where_built(query_bounds);
         let mut best: Option<CharacterSurfaceContact> = None;
         let mut keep = |source: CharacterCollisionSource, pose: &Pose, shape: &dyn Shape| {
             let found = contact(&ball_pose, &ball, pose, shape, reach)
@@ -1027,7 +1077,7 @@ impl CollisionProjection {
             if !character_query_may_intersect(query_bounds, self.collider_bounds(collider)) {
                 continue;
             }
-            for shape in collider.shapes() {
+            for shape in collider.shapes_within(built_bounds) {
                 keep(
                     CharacterCollisionSource::VoxelChunk(*coord),
                     &obstacle_pose,
@@ -1067,7 +1117,7 @@ impl CollisionProjection {
         let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
         let mut best = None;
         for (coord, collider) in &self.chunks {
-            for shape in collider.shapes() {
+            for shape in collider.shapes_within(None) {
                 let hit = cast_shapes(
                     &moving_pose,
                     velocity,
@@ -1198,7 +1248,7 @@ impl CollisionProjection {
         cells.put_chunk(chunk, |value| {
             collision_class(value) == CollisionClass::Solid && collides(value)
         });
-        self.prepare_parts(coord, cells, 0, || None)
+        self.prepare_parts(coord, cells, 0, |_| ChunkSurfaceParts::Whole(Vec::new()))
     }
 
     /// Reconcile a batch of changed chunks (e.g. the partition's drained dirty set)
@@ -1217,12 +1267,14 @@ impl CollisionProjection {
 
     /// The parts [`Self::install_chunk_parts`] installs, built without
     /// changing the projection, so several chunks' can be built at once.
+    /// `surface` is asked for the chunk's surface when `surface_key` is not
+    /// that of the surface it has, and is given that one's key.
     pub fn prepare_chunk_parts(
         &self,
         coord: ChunkCoord,
         cube_voxels: &[VoxelCoord],
         surface_key: u64,
-        surface: impl FnOnce() -> Option<ChunkSurfaceCollider>,
+        surface: impl FnOnce(Option<u64>) -> ChunkSurfaceParts,
     ) -> PreparedChunkParts {
         let mut cells = CellRows::new(&self.grid);
         let origin = self.grid.chunk_origin_voxel(coord);
@@ -1237,7 +1289,7 @@ impl CollisionProjection {
         coord: ChunkCoord,
         cells: CellRows,
         surface_key: u64,
-        surface: impl FnOnce() -> Option<ChunkSurfaceCollider>,
+        surface: impl FnOnce(Option<u64>) -> ChunkSurfaceParts,
     ) -> PreparedChunkParts {
         let boxes = cells.merge_boxes(self.grid.chunk_origin_voxel(coord));
         let previous = self.chunks.get(&coord);
@@ -1275,31 +1327,59 @@ impl CollisionProjection {
             })
         });
         let surface = kept_surface.or_else(|| {
-            surface()
-                .filter(|surface| !surface.triangles.is_empty())
-                .and_then(|surface| {
-                    let offset = self.world_offset - self.shape_shift;
-                    let vertices = surface
-                        .positions
-                        .iter()
-                        .map(|p| Vector::new(p[0] + offset.x, p[1] + offset.y, p[2] + offset.z))
-                        .collect();
-                    // Containment reads the nearest triangle's own normal, so the
-                    // mesh needs no merged topology or pseudo-normals.
-                    let shape = TriMesh::new(vertices, surface.triangles).ok()?;
-                    debug_assert_eq!(shape.indices().len(), surface.owners.len());
-                    Some(ChunkSurfacePart {
-                        key: surface_key,
-                        shape: Arc::new(shape),
-                        owners: surface.owners.into(),
-                    })
-                })
+            let installed = previous.and_then(|previous| previous.surface.as_ref());
+            let (mut parts, built) = match surface(installed.map(|surface| surface.key)) {
+                ChunkSurfaceParts::Whole(built) => (Vec::new(), built),
+                ChunkSurfaceParts::Changed { replaced, parts } => (
+                    installed.map_or_else(Vec::new, |surface| {
+                        surface
+                            .parts
+                            .iter()
+                            .filter(|part| !replaced.contains(&part.part))
+                            .cloned()
+                            .collect()
+                    }),
+                    parts,
+                ),
+            };
+            parts.extend(
+                built
+                    .into_iter()
+                    .filter_map(|(part, surface)| self.surface_part(part, surface)),
+            );
+            parts.sort_by_key(|part| part.part);
+            (!parts.is_empty()).then(|| ChunkSurface {
+                key: surface_key,
+                parts: parts.into(),
+            })
         });
         PreparedChunkParts {
             boxes: boxes.into(),
             cubes,
             surface,
         }
+    }
+
+    fn surface_part(&self, part: u32, surface: ChunkSurfaceCollider) -> Option<ChunkSurfacePart> {
+        if surface.triangles.is_empty() {
+            return None;
+        }
+        let offset = self.world_offset - self.shape_shift;
+        let vertices = surface
+            .positions
+            .iter()
+            .map(|p| Vector::new(p[0] + offset.x, p[1] + offset.y, p[2] + offset.z))
+            .collect();
+        // Containment reads the nearest triangle's own normal, so the
+        // mesh needs no merged topology or pseudo-normals.
+        let shape = TriMesh::new(vertices, surface.triangles).ok()?;
+        debug_assert_eq!(shape.indices().len(), surface.owners.len());
+        Some(ChunkSurfacePart {
+            part,
+            bounds: shape_world_aabb(&shape),
+            shape: Arc::new(shape),
+            owners: surface.owners.into(),
+        })
     }
 
     /// Install one chunk's parts from [`Self::prepare_chunk_parts`] or
@@ -1315,31 +1395,17 @@ impl CollisionProjection {
             self.drop_collider(coord);
             return;
         }
-        let bounds = match (&cubes, &surface) {
-            (Some(cubes), Some(surface)) => {
-                match (
-                    shape_world_aabb(&**cubes),
-                    shape_world_aabb(&*surface.shape),
-                ) {
-                    (Some(left), Some(right)) => Some(WorldAabb {
-                        min: WorldPos::new(
-                            left.min.x.min(right.min.x),
-                            left.min.y.min(right.min.y),
-                            left.min.z.min(right.min.z),
-                        ),
-                        max: WorldPos::new(
-                            left.max.x.max(right.max.x),
-                            left.max.y.max(right.max.y),
-                            left.max.z.max(right.max.z),
-                        ),
-                    }),
-                    _ => None,
-                }
-            }
-            (Some(cubes), None) => shape_world_aabb(&**cubes),
-            (None, Some(surface)) => shape_world_aabb(&*surface.shape),
-            (None, None) => unreachable!("an empty collider was removed"),
-        };
+        // One part of unknown bounds leaves the chunk's unknown.
+        let bounds = cubes
+            .iter()
+            .map(|cubes| shape_world_aabb(&**cubes))
+            .chain(
+                surface
+                    .iter()
+                    .flat_map(|surface| surface.parts.iter().map(|part| part.bounds)),
+            )
+            .reduce(|left, right| Some(left?.union(right?)))
+            .expect("an empty collider was removed");
         self.note_bounds(coord, bounds);
         self.chunks.insert(
             coord,
@@ -1439,26 +1505,36 @@ impl CollisionProjection {
     /// it, within reach.
     fn surface_contains(&self, chunk: ChunkCoord, point: Vector) -> bool {
         let reach = self.grid.voxel_size() * SURFACE_CONTAINMENT_REACH_VOXELS;
+        let around = WorldAabb {
+            min: WorldPos::new(point.x - reach, point.y - reach, point.z - reach),
+            max: WorldPos::new(point.x + reach, point.y + reach, point.z + reach),
+        };
         let mut nearest: Option<(Real, bool)> = None;
         for dz in -1..=1 {
             for dy in -1..=1 {
                 for dx in -1..=1 {
                     let candidate = ChunkCoord::new(chunk.x + dx, chunk.y + dy, chunk.z + dz);
-                    let Some(surface) =
-                        self.chunks.get(&candidate).and_then(|c| c.surface.as_ref())
-                    else {
+                    let Some(collider) = self.chunks.get(&candidate) else {
                         continue;
                     };
-                    let Some((projection, (triangle, _))) = surface
-                        .shape
-                        .project_local_point_and_get_location_with_max_dist(point, false, reach)
-                    else {
-                        continue;
-                    };
-                    let distance = (projection.point - point).length();
-                    if nearest.is_none_or(|(best, _)| distance < best) {
-                        let normal = surface.shape.triangle(triangle).scaled_normal();
-                        nearest = Some((distance, (point - projection.point).dot(normal) <= 0.0));
+                    for part in collider.surfaces() {
+                        if !character_query_may_intersect(Some(around), part.bounds) {
+                            continue;
+                        }
+                        let Some((projection, (triangle, _))) = part
+                            .shape
+                            .project_local_point_and_get_location_with_max_dist(
+                                point, false, reach,
+                            )
+                        else {
+                            continue;
+                        };
+                        let distance = (projection.point - point).length();
+                        if nearest.is_none_or(|(best, _)| distance < best) {
+                            let normal = part.shape.triangle(triangle).scaled_normal();
+                            nearest =
+                                Some((distance, (point - projection.point).dot(normal) <= 0.0));
+                        }
                     }
                 }
             }
@@ -1527,6 +1603,7 @@ impl CollisionProjection {
                 ray.origin.z.max(end.z),
             ),
         });
+        let built_segment = self.where_built(segment);
         let mut best: Option<(Real, Vector, VoxelCoord)> = None;
         for (_, collider) in self.character_candidates(segment) {
             if !character_query_may_intersect(segment, self.collider_bounds(collider)) {
@@ -1548,11 +1625,14 @@ impl CollisionProjection {
                     best = Some((hit.time_of_impact, hit.normal, voxel));
                 }
             }
-            if let Some(surface) = &collider.surface {
-                if let Some((triangle, hit)) = CompositeShapeRef(&*surface.shape)
+            for part in collider.surfaces() {
+                if !character_query_may_intersect(built_segment, part.bounds) {
+                    continue;
+                }
+                if let Some((triangle, hit)) = CompositeShapeRef(&*part.shape)
                     .cast_local_ray_and_get_normal(&parry_ray, max_distance, true)
                 {
-                    let Some(&cells) = surface.owners.get(triangle as usize) else {
+                    let Some(&cells) = part.owners.get(triangle as usize) else {
                         debug_assert!(false, "surface triangle must retain a voxel owner");
                         continue;
                     };
@@ -1600,6 +1680,11 @@ impl CollisionProjection {
             (Some(hit), None) | (None, Some(hit)) => Some(hit),
             (None, None) => None,
         }
+    }
+
+    /// World-space query bounds in the frame the shapes were built in.
+    fn where_built(&self, query: Option<WorldAabb>) -> Option<WorldAabb> {
+        query.map(|query| query.shifted(WorldVec::ZERO - self.shape_shift))
     }
 
     /// Whether the world-space AABB between corners `min` and `max`, in
@@ -1675,7 +1760,8 @@ impl CollisionProjection {
             (lo.y + hi.y) * 0.5,
             (lo.z + hi.z) * 0.5,
         ));
-        self.aabb_overlaps_chunks(self.chunk_span(lo, hi), &pose, &cuboid)
+        let built = self.where_built(Some(WorldAabb { min: lo, max: hi }));
+        self.aabb_overlaps_chunks(self.chunk_span(lo, hi), built, &pose, &cuboid)
     }
 
     /// The chunks a box query over `[lo, hi]` tests: those the box covers,
@@ -1710,12 +1796,19 @@ impl CollisionProjection {
 
     /// A box overlaps a chunk's solid when it meets a cuboid or surface
     /// triangle, or lies wholly behind a reconstructed surface.
-    fn aabb_overlaps_chunks(&self, span: ChunkRegion, pose: &Pose, cuboid: &Cuboid) -> bool {
+    /// `built` is the box where the shapes were built.
+    fn aabb_overlaps_chunks(
+        &self,
+        span: ChunkRegion,
+        built: Option<WorldAabb>,
+        pose: &Pose,
+        cuboid: &Cuboid,
+    ) -> bool {
         let shapes = self.shape_pose();
         let mut surfaces = false;
         let mut overlaps = |collider: &ChunkCollider| {
             surfaces |= collider.surface.is_some();
-            collider.shapes().any(|shape| {
+            collider.shapes_within(built).any(|shape| {
                 intersection_test(pose, cuboid, &shapes, shape).is_ok_and(|hit| hit.intersecting)
             })
         };
@@ -2138,13 +2231,18 @@ mod tests {
             coord: ChunkCoord,
             cube_voxels: &[VoxelCoord],
             surface_key: u64,
-            surface: impl FnOnce() -> Option<ChunkSurfaceCollider>,
+            surface: impl FnOnce(Option<u64>) -> ChunkSurfaceParts,
         ) {
             let prepared = self.prepare_chunk_parts(coord, cube_voxels, surface_key, surface);
             self.install_chunk_parts(coord, prepared);
         }
     }
     use core_space::{ChunkDims, GridId, LocalVoxelCoord, VoxelCoord};
+
+    /// A surface in one part.
+    fn whole(surface: ChunkSurfaceCollider) -> ChunkSurfaceParts {
+        ChunkSurfaceParts::Whole(vec![(0, surface)])
+    }
 
     fn spec() -> VoxelGridSpec {
         VoxelGridSpec::new(GridId::new(0), 1.0, ChunkDims::cubic(8).unwrap()).unwrap()
@@ -2310,13 +2408,13 @@ mod tests {
             },
         };
         let mut rebased = CollisionProjection::build(&VoxelWorld::new(spec()));
-        rebased.set_chunk_parts(coord, &cubes, 7, || Some(surface(WorldVec::ZERO)));
+        rebased.set_chunk_parts(coord, &cubes, 7, |_| whole(surface(WorldVec::ZERO)));
         rebased
             .replace_static_meshes([ramp()], [placed(WorldVec::ZERO)])
             .unwrap();
         let moved = spec().with_origin(WorldPos::new(delta.x, delta.y, delta.z));
         let mut built = CollisionProjection::build(&VoxelWorld::new(moved));
-        built.set_chunk_parts(coord, &cubes, 7, || Some(surface(delta)));
+        built.set_chunk_parts(coord, &cubes, 7, |_| whole(surface(delta)));
         built
             .replace_static_meshes([ramp()], [placed(delta)])
             .unwrap();
@@ -2331,8 +2429,8 @@ mod tests {
         // A chunk set after the rebase is built in the frame of the others.
         let later = ChunkCoord::new(1, 0, 0);
         let more = [VoxelCoord::new(8, 0, 0), VoxelCoord::new(9, 1, 0)];
-        rebased.set_chunk_parts(later, &more, 0, || None);
-        built.set_chunk_parts(later, &more, 0, || None);
+        rebased.set_chunk_parts(later, &more, 0, |_| ChunkSurfaceParts::Whole(Vec::new()));
+        built.set_chunk_parts(later, &more, 0, |_| ChunkSurfaceParts::Whole(Vec::new()));
 
         let near = |a: WorldPos, b: WorldPos| (a - b).length() < 1.0e-6;
         for (origin, direction) in [
@@ -2454,7 +2552,7 @@ mod tests {
             triangles: vec![[0, 1, 2]],
             owners: vec![VoxelBox::single(VoxelCoord::new(1, 2, 1))],
         };
-        projection.set_chunk_parts(coord, &cubes, 7, || Some(surface.clone()));
+        projection.set_chunk_parts(coord, &cubes, 7, |_| whole(surface.clone()));
         projection.touch();
         assert_eq!(projection.chunks[&coord].boxes.len(), 1);
         let side = projection
@@ -2484,16 +2582,11 @@ mod tests {
         assert!(projection.contains_point(WorldPos::new(1.0, 2.6, 1.0)));
         assert!(!projection.contains_point(WorldPos::new(1.0, 3.4, 1.0)));
         // Unchanged parts are kept rather than rebuilt.
-        let kept = projection.chunks[&coord]
-            .surface
-            .as_ref()
-            .unwrap()
-            .shape
-            .clone();
-        projection.set_chunk_parts(coord, &cubes, 7, || panic!("the surface is unchanged"));
+        let kept = projection.chunks[&coord].surfaces()[0].shape.clone();
+        projection.set_chunk_parts(coord, &cubes, 7, |_| panic!("the surface is unchanged"));
         assert!(Arc::ptr_eq(
             &kept,
-            &projection.chunks[&coord].surface.as_ref().unwrap().shape
+            &projection.chunks[&coord].surfaces()[0].shape
         ));
     }
 
@@ -2967,8 +3060,8 @@ mod tests {
             ChunkCoord::new(0, 0, 0),
             &[VoxelCoord::new(2, 2, 2)],
             7,
-            || {
-                Some(ChunkSurfaceCollider {
+            |_| {
+                whole(ChunkSurfaceCollider {
                     positions: vec![[0.0, 6.0, 0.0], [0.0, 6.0, 8.0], [8.0, 6.0, 0.0]],
                     triangles: vec![[0, 1, 2]],
                     owners: vec![VoxelBox::single(VoxelCoord::new(1, 5, 1))],

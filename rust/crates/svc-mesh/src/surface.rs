@@ -22,9 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use core_space::Direction6;
 
 use super::{
-    terrain_layers::LayerField, texture_mapping::voxel_surface_texture_basis, MaterialSurface,
-    MeshBounds, MeshError, MeshGroup, MeshPayload, MeshStats, SurfaceMaterials, SurfaceMeshLimits,
-    SurfaceMode, VertexPlacement,
+    reach::ChunkReach, terrain_layers::LayerField, texture_mapping::voxel_surface_texture_basis,
+    MaterialSurface, MeshBounds, MeshError, MeshGroup, MeshPayload, MeshStats, SurfaceMaterials,
+    SurfaceMeshLimits, SurfaceMode, VertexPlacement,
 };
 
 const CORNERS: [[usize; 3]; 8] = [
@@ -150,8 +150,10 @@ pub(super) struct Lattice {
     /// Stored Hermite crossings (#9504): for the edge from a sample to its
     /// neighbour along an axis, keyed `sample index * 3 + axis`, where the
     /// surface crosses it (fraction from the sample) and the unit normal
-    /// out of the solid there.
-    pub hermite: std::collections::HashMap<usize, (f64, [f64; 3])>,
+    /// out of the solid there. The key's entry is one past its place in
+    /// `crossings`, 0 without one; empty until the first is stored.
+    crossing_at: Vec<u32>,
+    crossings: Vec<(f64, [f64; 3])>,
 }
 
 impl Lattice {
@@ -170,7 +172,8 @@ impl Lattice {
             materials: vec![0; count],
             explicit: false,
             see_through: Vec::new(),
-            hermite: Default::default(),
+            crossing_at: Vec::new(),
+            crossings: Vec::new(),
         })
     }
 
@@ -212,8 +215,22 @@ impl Lattice {
         if global[axis] - self.origin[axis] + 1 >= self.dims[axis] as i64 {
             return;
         }
-        self.hermite
-            .insert(index * 3 + axis, (f64::from(at), normal.map(f64::from)));
+        if self.crossing_at.is_empty() {
+            self.crossing_at = vec![0; self.values.len() * 3];
+        }
+        self.crossings.push((f64::from(at), normal.map(f64::from)));
+        self.crossing_at[index * 3 + axis] = self.crossings.len() as u32;
+    }
+
+    /// Forget every stored crossing.
+    pub(super) fn clear_edge_crossings(&mut self) {
+        self.crossing_at = Vec::new();
+        self.crossings = Vec::new();
+    }
+
+    fn edge_crossing(&self, sample: usize, axis: usize) -> Option<(f64, [f64; 3])> {
+        let place = self.crossing_at[sample * 3 + axis].checked_sub(1)?;
+        Some(self.crossings[place as usize])
     }
 
     /// Make the solid samples of `slots` see-through: they read as empty at
@@ -319,7 +336,8 @@ impl Lattice {
             materials,
             explicit: true,
             see_through: Vec::new(),
-            hermite: Default::default(),
+            crossing_at: Vec::new(),
+            crossings: Vec::new(),
         })
     }
 
@@ -382,22 +400,26 @@ fn check_lattice_budget(
     Ok(())
 }
 
-/// Global sample bounds `[min, max)` that own primitives.
+/// Global sample bounds `[min, max)` that own primitives: all of them, or
+/// those an edit reached.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Owner {
+pub(super) struct Owner<'a> {
     pub min: [i64; 3],
     pub max: [i64; 3],
+    pub reach: Option<&'a ChunkReach>,
 }
 
-impl Owner {
+impl Owner<'_> {
     fn contains(&self, point: [i64; 3]) -> bool {
         (0..3).all(|axis| point[axis] >= self.min[axis] && point[axis] < self.max[axis])
+            && self.reach.is_none_or(|reach| reach.reaches(point))
     }
 
     fn grown(self, by: i64) -> Self {
         Self {
             min: self.min.map(|value| value - by),
             max: self.max.map(|value| value + by),
+            ..self
         }
     }
 }
@@ -413,6 +435,8 @@ pub(super) struct Reconstruction {
     pub slots: Vec<u16>,
     /// The global sample that owns each triangle.
     pub owners: Vec<[i64; 3]>,
+    /// Where each triangle came from ([`TriangleSource`]).
+    pub sources: Vec<TriangleSource>,
     /// The polygon facing of each triangle (both triangles of a quad agree).
     pub directions: Vec<Direction6>,
     /// Ring triangles outside the owned region, kept only for normals.
@@ -423,14 +447,93 @@ pub(super) struct Reconstruction {
     /// The owned region of a world chunk. Neighbouring chunks draw their own
     /// surfaces, so a block face touching the region's border is not merged:
     /// a neighbour's vertices along it meet no T-junction.
-    pub chunk_region: Option<Owner>,
+    pub chunk_region: Option<([i64; 3], [i64; 3])>,
     pub rank_deficient: u32,
     pub fallbacks: u32,
     pub sampled_cells: u64,
     /// Owned cells the surface passes through more than once (#9507): one
     /// vertex pinches its separate sheets together.
-    pub multi_loop_cells: u32,
+    pub multi_loop_cells: Vec<[i64; 3]>,
 }
+
+/// Where a reconstructed triangle came from. With its owner it names the
+/// edge or cell that made it, so a chunk's triangles can be put in the order
+/// meshing the whole chunk emits them, and the cell of each of its corners,
+/// so a corner shared with a neighbour is known to be the same vertex.
+///
+/// A dual-contoured triangle keeps its edge's axis (bits 0 and 1), whether
+/// the edge leaves the solid along it (bit 2) and which of the edge's four
+/// cells each corner lies in (bits 3 to 8); a marched one the corner of its
+/// cell that owns it (bits 0 to 2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TriangleSource(u16);
+
+impl TriangleSource {
+    fn contoured(axis: usize, start_inside: bool, cells: [usize; 3]) -> Self {
+        let [a, b, c] = cells.map(|cell| cell as u16);
+        Self(axis as u16 | u16::from(start_inside) << 2 | a << 3 | b << 5 | c << 7)
+    }
+
+    fn marched(corner: usize) -> Self {
+        Self(corner as u16)
+    }
+
+    /// The edge's lower sample and axis.
+    fn edge(self, owner: [i64; 3]) -> ([i64; 3], usize) {
+        let axis = usize::from(self.0 & 3);
+        let mut start = owner;
+        if self.0 & 4 == 0 {
+            start[axis] -= 1;
+        }
+        (start, axis)
+    }
+
+    /// Where a dual-contoured (`true`) or marched triangle falls among its
+    /// chunk's of one mode, in the order they are emitted. Compares triangles
+    /// owned within one chunk whose first voxel is `origin`.
+    pub(super) fn order(self, contoured: bool, owner: [i64; 3], origin: [i64; 3]) -> u64 {
+        let (first, start) = if contoured {
+            let (start, axis) = self.edge(owner);
+            (axis as u64, start)
+        } else {
+            let corner = CORNERS[usize::from(self.0 & 7)];
+            (
+                0,
+                std::array::from_fn(|axis| owner[axis] - corner[axis] as i64),
+            )
+        };
+        // A start or cell lies at most one voxel before the chunk.
+        let [x, y, z] = std::array::from_fn(|axis| (start[axis] - origin[axis] + 1) as u64);
+        first << 60 | z << 40 | y << 20 | x
+    }
+
+    /// The cells the corners of a dual-contoured triangle lie in, by their
+    /// lowest samples.
+    pub(super) fn cells(self, owner: [i64; 3]) -> [[i64; 3]; 3] {
+        let (start, axis) = self.edge(owner);
+        let (u, v) = in_edge_axes(axis);
+        [3, 5, 7].map(|shift| {
+            let [du, dv] = AROUND_EDGE[usize::from(self.0 >> shift & 3)];
+            let mut cell = start;
+            cell[u] += du as i64 - 1;
+            cell[v] += dv as i64 - 1;
+            cell
+        })
+    }
+}
+
+/// The axes across an edge along `axis`, right-handed.
+fn in_edge_axes(axis: usize) -> (usize, usize) {
+    match axis {
+        0 => (1, 2),
+        1 => (2, 0),
+        _ => (0, 1),
+    }
+}
+
+/// The four cells around an edge as a right-handed loop, by their offset
+/// from the lowest across it.
+const AROUND_EDGE: [[usize; 2]; 4] = [[0, 0], [1, 0], [1, 1], [0, 1]];
 
 const NO_VERTEX: u32 = u32::MAX;
 const NOT_COMPUTED: u32 = u32::MAX - 1;
@@ -443,7 +546,7 @@ struct DualContouring<'a> {
     cell_dims: [usize; 3],
     out: Reconstruction,
     limits: SurfaceMeshLimits,
-    owner: Owner,
+    owner: Owner<'a>,
 }
 
 /// Dual-contour the lattice. Quads whose inside endpoint lies in `owner` are
@@ -452,7 +555,7 @@ struct DualContouring<'a> {
 pub(super) fn dual_contour(
     lattice: &Lattice,
     characters: Characters<'_>,
-    owner: Owner,
+    owner: Owner<'_>,
     ring: bool,
     kept: Option<u16>,
     limits: SurfaceMeshLimits,
@@ -508,7 +611,7 @@ impl DualContouring<'_> {
         &mut self,
         axis: usize,
         start: [usize; 3],
-        owner: Owner,
+        owner: Owner<'_>,
         emitted: Owner,
     ) -> Result<(), MeshError> {
         let lattice = self.lattice;
@@ -593,6 +696,11 @@ impl DualContouring<'_> {
                 .push(triangle.map(|index| vertices[order[index]]));
             self.out.slots.push(slot);
             self.out.owners.push(inside);
+            self.out.sources.push(TriangleSource::contoured(
+                axis,
+                start_inside,
+                triangle.map(|index| order[index]),
+            ));
             self.out.directions.push(direction);
             self.out.halo.push(halo);
         }
@@ -634,7 +742,7 @@ impl DualContouring<'_> {
         // estimates them all, as before.
         let stored_crossings: [Option<(f64, [f64; 3])>; 12] = std::array::from_fn(|edge| {
             let (a, b) = EDGES[edge];
-            if placement_rank >= 2 || lattice.hermite.is_empty() || inside[a] == inside[b] {
+            if placement_rank >= 2 || lattice.crossings.is_empty() || inside[a] == inside[b] {
                 return None;
             }
             let axis = (0..3)
@@ -646,9 +754,8 @@ impl DualContouring<'_> {
                 b
             };
             lattice
-                .hermite
-                .get(&(corners[low] * 3 + axis))
-                .map(|(at, normal)| (if low == a { *at } else { 1.0 - *at }, *normal))
+                .edge_crossing(corners[low], axis)
+                .map(|(at, normal)| (if low == a { at } else { 1.0 - at }, normal))
         });
         let all_stored = EDGES
             .iter()
@@ -703,7 +810,7 @@ impl DualContouring<'_> {
             return Ok(NO_VERTEX);
         }
         if self.owner.contains(global_cell) && cell_loops(values) > 1 {
-            self.out.multi_loop_cells = self.out.multi_loop_cells.saturating_add(1);
+            self.out.multi_loop_cells.push(global_cell);
         }
         let (mut position, rank_deficient, fallback) = if placement_rank == 0 {
             (mass_point(&samples), false, false)
@@ -763,24 +870,19 @@ fn splitmix(mut value: u64) -> u64 {
 /// The four cells around an edge as a right-handed loop facing the positive
 /// edge axis, or `None` when one lies outside the lattice.
 fn incident_cells(axis: usize, edge: [usize; 3], cell_dims: [usize; 3]) -> Option<[[usize; 3]; 4]> {
-    let (u, v) = match axis {
-        0 => (1, 2),
-        1 => (2, 0),
-        _ => (0, 1),
-    };
+    let (u, v) = in_edge_axes(axis);
     if edge[u] == 0 || edge[v] == 0 || edge[axis] >= cell_dims[axis] {
         return None;
     }
     if edge[u] > cell_dims[u] || edge[v] > cell_dims[v] {
         return None;
     }
-    let at = |du: usize, dv: usize| {
+    let cells = AROUND_EDGE.map(|[du, dv]| {
         let mut cell = edge;
         cell[u] = edge[u] - 1 + du;
         cell[v] = edge[v] - 1 + dv;
         cell
-    };
-    let cells = [at(0, 0), at(1, 0), at(1, 1), at(0, 1)];
+    });
     cells
         .iter()
         .all(|cell| (0..3).all(|a| cell[a] < cell_dims[a]))
@@ -793,7 +895,7 @@ fn incident_cells(axis: usize, edge: [usize; 3], cell_dims: [usize; 3]) -> Optio
 pub(super) fn march(
     lattice: &Lattice,
     characters: Characters<'_>,
-    owner: Owner,
+    owner: Owner<'_>,
     kept: Option<u16>,
     limits: SurfaceMeshLimits,
     out: &mut Reconstruction,
@@ -813,7 +915,7 @@ pub(super) fn march(
 fn march_cell(
     lattice: &Lattice,
     characters: Characters<'_>,
-    owner: Owner,
+    owner: Owner<'_>,
     cell: [usize; 3],
     kept: Option<u16>,
     limits: SurfaceMeshLimits,
@@ -827,9 +929,12 @@ fn march_cell(
         return Ok(());
     }
     let global_cell = lattice.global(cell);
-    let owner_coordinate = (0..8)
+    let (owner_coordinate, owner_corner) = (0..8)
         .filter(|corner| inside[*corner])
-        .map(|corner| std::array::from_fn(|a| global_cell[a] + CORNERS[corner][a] as i64))
+        .map(|corner| {
+            let at: [i64; 3] = std::array::from_fn(|a| global_cell[a] + CORNERS[corner][a] as i64);
+            (at, corner)
+        })
         .min()
         .expect("active cell has an inside corner");
     if !owner.contains(owner_coordinate)
@@ -983,6 +1088,7 @@ fn march_cell(
             ]);
             out.slots.push(slot);
             out.owners.push(owner_coordinate);
+            out.sources.push(TriangleSource::marched(owner_corner));
             out.directions.push(direction);
             out.halo.push(false);
         }
@@ -1066,6 +1172,7 @@ pub(super) fn add_skirts(reconstruction: &mut Reconstruction, depth: f64) {
             reconstruction.triangles.push(corners);
             reconstruction.slots.push(slot);
             reconstruction.owners.push(owner);
+            reconstruction.sources.push(TriangleSource::default());
             reconstruction.directions.push(direction);
             reconstruction.halo.push(false);
         }
@@ -1198,7 +1305,7 @@ pub(super) fn merge_block_faces(reconstruction: &mut Reconstruction, characters:
         let inside = |corner: &u32| {
             let point = reconstruction.positions[*corner as usize];
             reconstruction.chunk_region.is_none_or(|region| {
-                (0..3).all(|k| point[k] > region.min[k] as f64 && point[k] < region.max[k] as f64)
+                (0..3).all(|k| point[k] > region.0[k] as f64 && point[k] < region.1[k] as f64)
             })
         };
         if corners
@@ -1305,6 +1412,7 @@ pub(super) fn merge_block_faces(reconstruction: &mut Reconstruction, characters:
                 reconstruction.triangles.push(corners);
                 reconstruction.slots.push(slot);
                 reconstruction.owners.push(low);
+                reconstruction.sources.push(TriangleSource::default());
                 reconstruction.directions.push(direction);
                 reconstruction.halo.push(false);
             }
@@ -1395,14 +1503,15 @@ pub(super) fn voxel_payload(
     let mut indices = Vec::new();
     let mut groups = Vec::with_capacity(lanes.len());
     let mut owners = Vec::new();
+    let mut sources = Vec::new();
     let mut owner_spans = Vec::new();
     let mut minimum = [f32::INFINITY; 3];
     let mut maximum = [f32::NEG_INFINITY; 3];
     // The lane, emitted index and normal of each source vertex's first
     // emission. A vertex emitted again in the same lane with another normal
     // (across a crease) is found in `emitted`.
-    let mut first = vec![(usize::MAX, 0_u32, [0_u64; 3]); reconstruction.positions.len()];
-    let mut emitted = BTreeMap::<(u32, [u64; 3]), u32>::new();
+    let mut first = vec![(usize::MAX, 0_u32, [0_u32; 3]); reconstruction.positions.len()];
+    let mut emitted = BTreeMap::<(u32, [u32; 3]), u32>::new();
     let mut mode = None;
     for (lane, ((slot, direction), triangles)) in lanes.into_iter().enumerate() {
         let surface = characters.of(slot);
@@ -1429,7 +1538,11 @@ pub(super) fn voxel_payload(
                 } else {
                     face
                 };
-                let bits = normal.map(f64::to_bits);
+                // A vertex is its cell, lane and drawn normal: nothing below
+                // reads more of the normal, so what is drawn does not depend
+                // on which triangle met the vertex first.
+                let normal = normal.map(|value| value as f32);
+                let bits = normal.map(f32::to_bits);
                 let seen = &first[vertex as usize];
                 let found = if seen.0 != lane {
                     None
@@ -1446,11 +1559,10 @@ pub(super) fn voxel_payload(
                             reconstruction.positions[vertex as usize].map(|value| value * scale);
                         for axis in 0..3 {
                             let rendered = ((point[axis] - pivot[axis]) * cell_size) as f32;
-                            let rendered_normal = normal[axis] as f32;
                             minimum[axis] = minimum[axis].min(rendered);
                             maximum[axis] = maximum[axis].max(rendered);
                             positions.push(rendered);
-                            normals.push(rendered_normal);
+                            normals.push(normal[axis]);
                         }
                         let project = |axis: super::texture_mapping::SignedTextureAxis| {
                             let index = axis.axis().index();
@@ -1464,7 +1576,7 @@ pub(super) fn voxel_payload(
                             );
                         }
                         if let Some(field) = occlusion {
-                            occlusions.push(field.surface_occlusion(point, normal));
+                            occlusions.push(field.surface_occlusion(point, normal.map(f64::from)));
                         }
                         let seen = &mut first[vertex as usize];
                         if seen.0 == lane {
@@ -1478,6 +1590,7 @@ pub(super) fn voxel_payload(
                 indices.push(index);
             }
             owners.push(reconstruction.owners[triangle].map(|value| value * scale as i64));
+            sources.push(reconstruction.sources[triangle]);
             if !reconstruction.owner_spans.is_empty() {
                 let span = reconstruction
                     .owner_spans
@@ -1531,6 +1644,7 @@ pub(super) fn voxel_payload(
         indices,
         groups,
         triangle_owners: owners,
+        triangle_sources: sources,
         triangle_owner_spans: owner_spans,
         distance_field: None,
         stats: MeshStats {
@@ -1549,7 +1663,12 @@ pub(super) fn voxel_payload(
             sampled_cells: reconstruction.sampled_cells,
             qef_rank_deficient: reconstruction.rank_deficient,
             qef_fallbacks: reconstruction.fallbacks,
-            multi_loop_cells: reconstruction.multi_loop_cells,
+            multi_loop_cells: reconstruction.multi_loop_cells.len() as u32,
+        },
+        multi_loop_cells: {
+            let mut cells = reconstruction.multi_loop_cells;
+            cells.sort_unstable();
+            cells
         },
     })
 }

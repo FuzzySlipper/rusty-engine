@@ -257,11 +257,12 @@ fn world_shapes(
 ) -> Vec<(ContactSource, Pose, &dyn Shape)> {
     let mut shapes = Vec::new();
     let voxel = projection.shape_pose();
+    let built = projection.where_built(bounds);
     for (_, collider) in projection.character_candidates(bounds) {
         if !character_query_may_intersect(bounds, projection.collider_bounds(collider)) {
             continue;
         }
-        for shape in collider.shapes() {
+        for shape in collider.shapes_within(built) {
             shapes.push((ContactSource::Voxel, voxel, shape));
         }
     }

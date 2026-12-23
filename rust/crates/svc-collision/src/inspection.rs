@@ -92,7 +92,7 @@ impl CollisionProjection {
                 if let Some(cubes) = self.collider_cuboids(source) {
                     read_cuboids(cubes, &query, shift, &mut budget, &mut inspected);
                 }
-                if let Some(mesh) = self.collider_triangles(source) {
+                for mesh in self.collider_triangles(source) {
                     read_triangles(mesh, &query, shift, &mut budget, &mut inspected);
                 }
                 inspected
@@ -112,7 +112,7 @@ impl CollisionProjection {
         for (source, _) in self.colliders_meeting(min, max) {
             let shift = self.source_shift(source);
             let query = Aabb::new(world_to_point(min) - shift, world_to_point(max) - shift);
-            if let Some(mesh) = self.collider_triangles(source) {
+            for mesh in self.collider_triangles(source) {
                 for index in mesh.bvh().intersect_aabb(&query) {
                     if full(&parts) {
                         parts.truncated = true;
@@ -172,9 +172,9 @@ impl CollisionProjection {
                     .iter()
                     .map(|cubes| local_bounds(*cubes.local_aabb(), shift));
                 let surface = collider
-                    .surface
+                    .surfaces()
                     .iter()
-                    .map(|surface| local_bounds(surface.shape.local_aabb(), shift));
+                    .map(|part| local_bounds(part.shape.local_aabb(), shift));
                 shapes.chain(surface).reduce(union)
             });
             if let Some(bounds) = bounds.filter(|bounds| bounds.intersects(region)) {
@@ -225,15 +225,19 @@ impl CollisionProjection {
         }
     }
 
-    fn collider_triangles(&self, source: InspectedColliderSource) -> Option<&TriMesh> {
+    fn collider_triangles(&self, source: InspectedColliderSource) -> Vec<&TriMesh> {
         match source {
             InspectedColliderSource::VoxelChunk(coord) => self.chunks[&coord]
-                .surface
-                .as_ref()
-                .map(|surface| &*surface.shape),
-            InspectedColliderSource::StaticMesh { instance, .. } => {
-                self.static_meshes.instance_shape(instance).as_trimesh()
-            }
+                .surfaces()
+                .iter()
+                .map(|part| &*part.shape)
+                .collect(),
+            InspectedColliderSource::StaticMesh { instance, .. } => self
+                .static_meshes
+                .instance_shape(instance)
+                .as_trimesh()
+                .into_iter()
+                .collect(),
         }
     }
 }

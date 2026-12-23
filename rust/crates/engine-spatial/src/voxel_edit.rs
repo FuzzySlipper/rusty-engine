@@ -5,12 +5,13 @@
 //! The product owns undo: an edit batch reports what changed, and the product
 //! can apply the inverse edits itself.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::{CollisionSceneError, VoxelCollisionScene};
 use core_space::{ChunkCoord, VoxelCoord};
 use core_voxel::{VoxelMaterialId, VoxelState, VoxelValue};
 use serde::{Deserialize, Serialize};
+use svc_mesh::VoxelChange;
 use svc_volume::VoxelChunk;
 
 pub use core_space::MAX_VOXEL_COORDINATE_ABS;
@@ -266,21 +267,24 @@ impl VoxelEditService {
         }
 
         let revision_before = scene.source_revision;
-        let grid = scene.voxel_world.grid();
         let mut created = Vec::new();
         for change in &changes {
             write_cell(scene, change.address, change.after, &mut created);
         }
-        let mut changed_chunks = BTreeSet::new();
-        let mut dirty = BTreeSet::new();
-        let mut field_dirty = BTreeSet::new();
-        for change in &changes {
-            let voxel = VoxelCoord::new(change.address[0], change.address[1], change.address[2]);
-            changed_chunks.insert(grid.voxel_to_chunk(voxel));
-            dirty.extend(scene.mesh_neighbourhood_of_voxel(voxel));
-            field_dirty.extend(scene.field_neighbourhood_of_voxel(voxel));
-        }
-        let rebuild = match scene.rebuild_chunks(&changed_chunks, &dirty, &field_dirty) {
+        let changed: Vec<_> = changes
+            .iter()
+            .map(|change| {
+                let [x, y, z] = change.address;
+                let kind = if change.before.is_some() == change.after.is_some() {
+                    VoxelChange::Material
+                } else {
+                    VoxelChange::Solidity
+                };
+                (VoxelCoord::new(x, y, z), kind)
+            })
+            .collect();
+        let edit = scene.edit_reach(&changed);
+        let rebuild = match scene.rebuild_edited(&edit) {
             Ok(rebuild) => rebuild,
             Err(error) => {
                 for change in changes.iter().rev() {
@@ -293,11 +297,17 @@ impl VoxelEditService {
             }
         };
         for change in &changes {
-            if change.before.is_some() != change.after.is_some() {
-                scene.account_voxel(change.address, change.after.is_some());
-            }
+            let [x, y, z] = change.address;
+            scene.account_voxels(
+                scene
+                    .voxel_world
+                    .grid()
+                    .voxel_to_chunk(VoxelCoord::new(x, y, z)),
+                usize::from(change.after.is_some()),
+                usize::from(change.before.is_some()),
+            );
         }
-        scene.publish_local_change(&dirty, rebuild);
+        scene.publish_local_change(&edit.dirty, rebuild);
 
         let bound = |pick: fn(i64, i64) -> i64| {
             [0, 1, 2].map(|axis| {

@@ -305,6 +305,9 @@ impl VoxelChunkResidencyService {
             coarse.extend(scene.take_stale_coarse());
             coarse
         });
+        scene
+            .deferring
+            .push((scene.source_revision, written.dirty.clone()));
         let snapshot = scene.rebuild_snapshot(&written.dirty);
         let (changed, dirty, field_dirty) = (
             written.changed.clone(),
@@ -313,9 +316,13 @@ impl VoxelChunkResidencyService {
         );
         let coarse_built = coarse.clone();
         let build = move || {
-            snapshot
-                .source()
-                .rebuild(&changed, &dirty, &field_dirty, coarse_built.as_ref())
+            snapshot.source().rebuild(
+                &changed,
+                &dirty,
+                &field_dirty,
+                coarse_built.as_ref(),
+                &BTreeMap::new(),
+            )
         };
         let rebuild = DeferredChunkRebuild {
             accepted: scene.source_revision,
@@ -387,7 +394,7 @@ impl DeferredChunkRebuild {
             let none = BTreeSet::new();
             snapshot
                 .source()
-                .rebuild(&none, &none, &none, Some(&coarse_built))
+                .rebuild(&none, &none, &none, Some(&coarse_built), &BTreeMap::new())
         };
         Some(Self {
             accepted: scene.source_revision,
@@ -406,6 +413,7 @@ impl DeferredChunkRebuild {
                     &none,
                     &none,
                     Some(&coarse),
+                    &BTreeMap::new(),
                 )),
             },
             coarse: Some(coarse),
@@ -441,6 +449,9 @@ impl DeferredChunkRebuild {
             Built::Building(worker) => worker.join().expect("chunk meshing does not panic"),
             Built::Ready(built) => built,
         };
+        scene
+            .deferring
+            .retain(|(revision, _)| *revision != self.accepted);
         // Changes after this one are still building.
         scene.projected_revision =
             (scene.source_revision != self.accepted).then_some(self.accepted);

@@ -392,6 +392,38 @@ impl VoxelChunk {
         })
     }
 
+    /// The stored crossings of the voxels from `from` up to `to`, without
+    /// reading the others when the box is small beside the table.
+    pub fn edge_crossings_within(
+        &self,
+        from: [u32; 3],
+        to: [u32; 3],
+        mut found: impl FnMut(LocalVoxelCoord, usize, EdgeCrossing),
+    ) {
+        let Some(table) = &self.normals else {
+            return;
+        };
+        let rows = to[1].saturating_sub(from[1]) as usize * to[2].saturating_sub(from[2]) as usize;
+        if rows < table.len() {
+            for z in from[2]..to[2] {
+                for y in from[1]..to[1] {
+                    let row = self.dims.x() * (y + self.dims.y() * z);
+                    for (key, packed) in table.range((row + from[0]) * 3..(row + to[0]) * 3) {
+                        let local = LocalVoxelCoord::new(key / 3 - row, y, z);
+                        found(local, *key as usize % 3, unpack_crossing(*packed));
+                    }
+                }
+            }
+            return;
+        }
+        for (local, axis, crossing) in self.edge_crossings() {
+            let at = [local.x, local.y, local.z];
+            if (0..3).all(|k| (from[k]..to[k]).contains(&at[k])) {
+                found(local, axis, crossing);
+            }
+        }
+    }
+
     /// How many crossings the chunk stores.
     pub fn edge_crossing_count(&self) -> usize {
         self.normals.as_ref().map_or(0, |table| table.len())

@@ -571,7 +571,7 @@ fn assert_same_scene(deferred: &VoxelCollisionScene, sync: &VoxelCollisionScene,
     for scene in [deferred, sync] {
         let summed: u64 = scene
             .mesh_chunks()
-            .map(|chunk| u64::from(chunk.multi_loop_cells))
+            .map(|chunk| chunk.multi_loop_cells.len() as u64)
             .sum();
         assert_eq!(scene.multi_loop_cells(), summed, "{context}");
     }

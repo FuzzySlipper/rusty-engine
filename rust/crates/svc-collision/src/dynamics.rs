@@ -1470,8 +1470,8 @@ impl CollisionProjection {
             if let Some(cubes) = &chunk.cubes {
                 shapes.push((SharedShape(cubes.clone()), at));
             }
-            if let Some(surface) = &chunk.surface {
-                shapes.push((SharedShape(surface.shape.clone()), at));
+            for part in chunk.surfaces() {
+                shapes.push((SharedShape(part.shape.clone()), at));
             }
         }
         let at = self.static_meshes.shape_pose().translation;

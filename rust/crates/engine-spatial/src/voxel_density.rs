@@ -8,10 +8,11 @@
 //! touched chunks' meshes and colliders are rebuilt. A failed rebuild restores
 //! the scene exactly.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use core_space::{ChunkCoord, VoxelCoord};
+use core_space::{LocalVoxelCoord, VoxelCoord};
 use core_voxel::{VoxelMaterialId, VoxelValue};
+use svc_mesh::VoxelChange;
 pub use svc_volume::EdgeCrossing;
 use svc_volume::{VoxelChunk, DEFAULT_DENSITY_MAGNITUDE};
 
@@ -26,6 +27,7 @@ pub struct StampCrossing {
     pub crossing: EdgeCrossing,
 }
 
+use crate::density_batch::{voxel_edges, Batch, Change, ChunkChanges, Sample};
 use crate::voxel_edit::{validate_voxel_address, validate_voxel_material_slot};
 use crate::{CollisionSceneError, VoxelCollisionScene, VoxelSourceRevision};
 
@@ -285,14 +287,6 @@ pub struct VoxelDensityReceipt {
     pub hermite_normals: usize,
 }
 
-/// One voxel as an edit sees it: its material when solid, and its signed
-/// density.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Sample {
-    material: Option<u16>,
-    density: f32,
-}
-
 #[derive(Debug, Default, Clone, Copy)]
 pub struct VoxelDensityEditService;
 
@@ -317,19 +311,46 @@ impl VoxelDensityEditService {
         }
 
         // Evaluate every edit against a working copy of the samples it reads.
-        let mut working = BTreeMap::<[i64; 3], Sample>::new();
-        // Crossing normals the batch sets (`Some`) or clears (`None`), by an
-        // edge's lower voxel and axis (#9504).
-        let mut edge_normals = BTreeMap::<([i64; 3], usize), Option<EdgeCrossing>>::new();
-        let read = |scene: &VoxelCollisionScene,
-                    working: &BTreeMap<[i64; 3], Sample>,
-                    address: [i64; 3]| {
-            working
-                .get(&address)
-                .copied()
-                .unwrap_or_else(|| sample(scene, address))
-        };
+        let mut batch = Batch::new(&scene.voxel_world);
         for (edit_index, edit) in edits.iter().enumerate() {
+            let number = edit_index as u32 + 1;
+            // Take one voxel's part of a brush into `updates` when the brush
+            // changes it.
+            let visit = |batch: &mut Batch<'_>,
+                         address: [i64; 3],
+                         distance: f32,
+                         updates: &mut Vec<([i64; 3], Sample)>| {
+                let (VoxelDensityEdit::Brush {
+                    operation,
+                    material_slot,
+                    ..
+                }
+                | VoxelDensityEdit::Stamp {
+                    operation,
+                    material_slot,
+                    ..
+                }) = edit
+                else {
+                    return;
+                };
+                let before = batch.read(address);
+                let read_at = |at| batch.read(at);
+                if let Some(after) = operate(
+                    *operation,
+                    *material_slot,
+                    address,
+                    distance,
+                    before,
+                    read_at,
+                ) {
+                    if sets_density(*operation, distance, after.density) {
+                        batch.win(address, number);
+                    }
+                    if before != after {
+                        updates.push((address, after));
+                    }
+                }
+            };
             match edit {
                 VoxelDensityEdit::Region {
                     min,
@@ -345,7 +366,7 @@ impl VoxelDensityEditService {
                                 let density = densities[index];
                                 let named = materials.get(index).copied().unwrap_or(0);
                                 index += 1;
-                                let before = read(scene, &working, address);
+                                let before = batch.read(address);
                                 let material = if density < 0.0 {
                                     match (named, before.material) {
                                         (0, Some(existing)) => Some(existing),
@@ -362,43 +383,26 @@ impl VoxelDensityEditService {
                                 } else {
                                     None
                                 };
-                                let after = Sample { material, density };
                                 // An earlier edit's crossings on this voxel no
                                 // longer describe its surface.
-                                if before != after {
-                                    for edge in voxel_edges(address) {
-                                        edge_normals.insert(edge, None);
-                                    }
-                                }
-                                working.insert(address, after);
+                                batch.write(address, Sample { material, density });
                             }
                         }
                     }
                 }
                 VoxelDensityEdit::Brush {
-                    shape,
-                    operation,
-                    material_slot,
+                    shape, operation, ..
                 } => {
                     let voxel_size = scene.voxel_size;
                     let (low, high) = brush_voxels(scene, *shape, operation_margin(*operation));
                     let mut updates = Vec::new();
-                    let mut won = BTreeSet::new();
                     for z in low[2]..=high[2] {
                         for y in low[1]..=high[1] {
                             for x in low[0]..=high[0] {
                                 let address = [x, y, z];
                                 let center = voxel_center(scene, address);
                                 let distance = (shape.distance(center) / voxel_size) as f32;
-                                let read_at = |at| read(scene, &working, at);
-                                if let Some(after) =
-                                    operate(*operation, *material_slot, address, distance, read_at)
-                                {
-                                    if sets_density(*operation, distance, after.density) {
-                                        won.insert(address);
-                                    }
-                                    updates.push((address, after));
-                                }
+                                visit(&mut batch, address, distance, &mut updates);
                             }
                         }
                     }
@@ -422,15 +426,7 @@ impl VoxelDensityEditService {
                             normal: shape.gradient(at(t)).map(|value| (value * outward) as f32),
                         })
                     };
-                    record_edits(
-                        &mut working,
-                        &mut edge_normals,
-                        scene,
-                        updates,
-                        &won,
-                        *operation,
-                        normal_at,
-                    );
+                    record_edits(&mut batch, number, updates, *operation, normal_at);
                 }
                 VoxelDensityEdit::Stamp {
                     min,
@@ -438,10 +434,9 @@ impl VoxelDensityEditService {
                     distances,
                     crossings,
                     operation,
-                    material_slot,
+                    ..
                 } => {
                     let mut updates = Vec::new();
-                    let mut won = BTreeSet::new();
                     let mut index = 0;
                     for z in 0..i64::from(size[2]) {
                         for y in 0..i64::from(size[1]) {
@@ -449,15 +444,7 @@ impl VoxelDensityEditService {
                                 let address = [min[0] + x, min[1] + y, min[2] + z];
                                 let distance = distances[index];
                                 index += 1;
-                                let read_at = |at| read(scene, &working, at);
-                                if let Some(after) =
-                                    operate(*operation, *material_slot, address, distance, read_at)
-                                {
-                                    if sets_density(*operation, distance, after.density) {
-                                        won.insert(address);
-                                    }
-                                    updates.push((address, after));
-                                }
+                                visit(&mut batch, address, distance, &mut updates);
                             }
                         }
                     }
@@ -476,81 +463,97 @@ impl VoxelDensityEditService {
                         .collect();
                     let normal_at =
                         |address: [i64; 3], axis: usize| known.get(&(address, axis)).copied();
-                    record_edits(
-                        &mut working,
-                        &mut edge_normals,
-                        scene,
-                        updates,
-                        &won,
-                        *operation,
-                        normal_at,
-                    );
+                    record_edits(&mut batch, number, updates, *operation, normal_at);
                 }
             }
         }
 
-        let mut changes = Vec::new();
-        for (address, after) in working {
-            let before = sample(scene, address);
-            let density_changed = before.density.abs().to_bits() != after.density.abs().to_bits();
-            if before.material != after.material || density_changed {
-                changes.push((address, before, after));
-            }
-        }
-        if changes.is_empty() {
+        let chunks = batch.changes();
+        if chunks.iter().all(|chunk| chunk.voxels.is_empty()) {
             return Err(reject(VoxelDensityRejection::NoChanges));
         }
 
         let revision_before = scene.source_revision;
         let grid = scene.voxel_world.grid();
         let mut created = Vec::new();
-        let mut gained_densities = BTreeSet::new();
-        for (address, _, after) in &changes {
-            write(scene, *address, *after, &mut created, &mut gained_densities);
-        }
-        // A voxel the batch changed no longer carries the surface its edges'
-        // normals described, unless an edit wrote them again.
-        let mut normals: BTreeMap<([i64; 3], usize), Option<EdgeCrossing>> = BTreeMap::new();
-        for (address, _, _) in &changes {
-            for (edge, axis) in voxel_edges(*address) {
-                normals.insert((edge, axis), None);
-            }
-        }
-        normals.extend(edge_normals);
+        let mut gained_densities = Vec::new();
+        // The crossings the batch replaced, to put back if a mesh fails.
+        let mut crossings_before = Vec::new();
         let mut hermite_normals = 0;
-        let mut normals_before = Vec::with_capacity(normals.len());
-        for ((address, axis), normal) in normals {
-            hermite_normals += usize::from(normal.is_some());
-            normals_before.push((address, axis, edge_normal(scene, address, axis)));
-            set_edge_normal(scene, address, axis, normal);
-        }
-        let mut changed_chunks = BTreeSet::new();
-        let mut dirty = BTreeSet::new();
-        let mut field_dirty = BTreeSet::new();
         let mut solidity_changes = 0;
-        for (address, before, after) in &changes {
-            let voxel = VoxelCoord::new(address[0], address[1], address[2]);
-            changed_chunks.insert(grid.voxel_to_chunk(voxel));
-            dirty.extend(scene.mesh_neighbourhood_of_voxel(voxel));
-            if before.material.is_some() != after.material.is_some() {
-                solidity_changes += 1;
-                field_dirty.extend(scene.field_neighbourhood_of_voxel(voxel));
+        let mut changes = Vec::new();
+        for ChunkChanges {
+            chunk: coordinate,
+            voxels,
+            edges,
+        } in &chunks
+        {
+            for change in voxels {
+                let kind = if change.before.material.is_some() != change.after.material.is_some() {
+                    solidity_changes += 1;
+                    VoxelChange::Solidity
+                } else if change.before.material != change.after.material {
+                    VoxelChange::Material
+                } else {
+                    VoxelChange::Density
+                };
+                changes.push((change.voxel, kind));
+            }
+            hermite_normals += edges.iter().filter(|edge| edge.crossing.is_some()).count();
+            if scene.voxel_world.get(*coordinate).is_none() {
+                // An empty voxel makes no chunk, nor does a crossing.
+                if voxels.iter().all(|change| change.after.material.is_none()) {
+                    continue;
+                }
+                scene
+                    .voxel_world
+                    .insert(*coordinate, VoxelChunk::from_spec(&grid));
+                created.push(*coordinate);
+            }
+            let chunk = scene
+                .voxel_world
+                .get_mut(*coordinate)
+                .expect("resident chunk");
+            let had_densities = chunk.has_densities();
+            for change in voxels {
+                write(chunk, change.local, change.after);
+            }
+            if chunk.has_densities() && !had_densities {
+                gained_densities.push(*coordinate);
+            }
+            for edge in edges {
+                let before = chunk.edge_crossing(edge.local, edge.axis);
+                if chunk
+                    .set_edge_crossing(edge.local, edge.axis, edge.crossing)
+                    .expect("local coordinate from the grid, axis below 3")
+                {
+                    crossings_before.push((*coordinate, edge.local, edge.axis, before));
+                    if edge.alone {
+                        changes.push((
+                            grid.chunk_local_to_voxel(*coordinate, edge.local),
+                            VoxelChange::Density,
+                        ));
+                    }
+                }
             }
         }
-        let rebuild = match scene.rebuild_chunks(&changed_chunks, &dirty, &field_dirty) {
+        let edit = scene.edit_reach(&changes);
+        let rebuild = match scene.rebuild_edited(&edit) {
             Ok(rebuild) => rebuild,
             Err(error) => {
-                for (address, before, _) in changes.iter().rev() {
-                    write(
-                        scene,
-                        *address,
-                        *before,
-                        &mut Vec::new(),
-                        &mut BTreeSet::new(),
-                    );
+                for changes in &chunks {
+                    if let Some(chunk) = scene.voxel_world.get_mut(changes.chunk) {
+                        for change in &changes.voxels {
+                            write(chunk, change.local, change.before);
+                        }
+                    }
                 }
-                for (address, axis, normal) in normals_before {
-                    set_edge_normal(scene, address, axis, normal);
+                for (coordinate, local, axis, crossing) in crossings_before {
+                    if let Some(chunk) = scene.voxel_world.get_mut(coordinate) {
+                        chunk
+                            .set_edge_crossing(local, axis, crossing)
+                            .expect("local coordinate from the grid, axis below 3");
+                    }
                 }
                 for coordinate in gained_densities {
                     if let Some(chunk) = scene.voxel_world.get_mut(coordinate) {
@@ -565,18 +568,28 @@ impl VoxelDensityEditService {
                 return Err(VoxelDensityApplyError::ProjectionBuild(error));
             }
         };
-        for (address, before, after) in &changes {
-            if before.material.is_some() != after.material.is_some() {
-                scene.account_voxel(*address, after.material.is_some());
-            }
+        for changes in &chunks {
+            let solid = |sample: fn(&Change) -> Sample| {
+                changes
+                    .voxels
+                    .iter()
+                    .filter(|change| sample(change).material.is_some())
+                    .count()
+            };
+            scene.account_voxels(
+                changes.chunk,
+                solid(|change| change.after),
+                solid(|change| change.before),
+            );
         }
-        scene.publish_local_change(&dirty, rebuild);
+        scene.publish_local_change(&edit.dirty, rebuild);
 
         let bound = |pick: fn(i64, i64) -> i64| {
             [0, 1, 2].map(|axis| {
-                changes
+                chunks
                     .iter()
-                    .map(|(address, _, _)| address[axis])
+                    .flat_map(|chunk| &chunk.voxels)
+                    .map(|change| change.voxel.to_array()[axis])
                     .reduce(pick)
                     .expect("at least one change")
             })
@@ -585,7 +598,7 @@ impl VoxelDensityEditService {
         Ok(VoxelDensityReceipt {
             revision_before,
             accepted_revision: scene.source_revision,
-            changed_voxels: changes.len(),
+            changed_voxels: chunks.iter().map(|chunk| chunk.voxels.len()).sum(),
             solidity_changes,
             changed_min: bound(i64::min),
             changed_max_inclusive: bound(i64::max),
@@ -602,15 +615,16 @@ impl VoxelDensityEditService {
 
 /// What a brush operation makes of one voxel at `distance` (voxel units,
 /// negative inside) from the brush's surface, or `None` when it leaves the
-/// voxel as it is. `read` gives the batch's current sample at an address.
+/// voxel as it is. `before` is the batch's current sample of the voxel, and
+/// `read` gives that at any address.
 fn operate(
     operation: VoxelDensityOperation,
     material_slot: u16,
     address: [i64; 3],
     distance: f32,
+    before: Sample,
     read: impl Fn([i64; 3]) -> Sample,
 ) -> Option<Sample> {
-    let before = read(address);
     Some(match operation {
         VoxelDensityOperation::Add => {
             let density = before.density.min(distance);
@@ -688,7 +702,8 @@ fn sets_density(operation: VoxelDensityOperation, distance: f32, density: f32) -
     }
 }
 
-/// Fold one brush's updates into the batch: the voxels it changed lose their
+/// Fold the updates of edit `number`, one brush, into the batch: the voxels
+/// it changed lose their
 /// edges' crossings, then every crossing on an edge of a changed voxel that
 /// is the brush's own surface takes the brush's crossing there
 /// (`normal_at(lower voxel, axis)`: where the shape crosses the edge and its
@@ -700,105 +715,74 @@ fn sets_density(operation: VoxelDensityOperation, distance: f32, density: f32) -
 /// place, not where the densities put it, so normal and place agree even
 /// where the densities beside the brush were not its distances.
 fn record_edits(
-    working: &mut BTreeMap<[i64; 3], Sample>,
-    edge_normals: &mut BTreeMap<([i64; 3], usize), Option<EdgeCrossing>>,
-    scene: &VoxelCollisionScene,
+    batch: &mut Batch<'_>,
+    number: u32,
     updates: Vec<([i64; 3], Sample)>,
-    won: &BTreeSet<[i64; 3]>,
     operation: VoxelDensityOperation,
     normal_at: impl Fn([i64; 3], usize) -> Option<EdgeCrossing>,
 ) {
-    let mut edges = BTreeSet::new();
     for (address, after) in &updates {
-        let before = working
-            .get(address)
-            .copied()
-            .unwrap_or_else(|| sample(scene, *address));
-        if before != *after {
-            for edge in voxel_edges(*address) {
-                edge_normals.insert(edge, None);
-                edges.insert(edge);
+        batch.write(*address, *after);
+    }
+    if !matches!(
+        operation,
+        VoxelDensityOperation::Add | VoxelDensityOperation::Subtract
+    ) {
+        // Smoothing and paint place no surface of their own.
+        return;
+    }
+    for (address, sample) in &updates {
+        for (lower, axis) in voxel_edges(*address) {
+            let other = if lower == *address {
+                let mut next = lower;
+                next[axis] += 1;
+                next
+            } else {
+                lower
+            };
+            let solid = sample.density < 0.0;
+            if solid == (batch.read(other).density < 0.0) {
+                continue;
+            }
+            // The brush's side: what Subtract leaves empty, what Add makes
+            // solid.
+            let own = if solid == (operation == VoxelDensityOperation::Add) {
+                *address
+            } else {
+                other
+            };
+            // An edge between two changed voxels is met from both.
+            if !batch.won(own, number) || !batch.is_cleared(lower, axis) {
+                continue;
+            }
+            if let Some(crossing) = normal_at(lower, axis) {
+                batch.set_crossing(lower, axis, crossing);
             }
         }
-    }
-    working.extend(updates);
-    let density = |address: [i64; 3]| {
-        working
-            .get(&address)
-            .map_or_else(|| sample(scene, address).density, |sample| sample.density)
-    };
-    for (address, axis) in edges {
-        let mut next = address;
-        next[axis] += 1;
-        let (here, there) = (density(address), density(next));
-        if (here < 0.0) == (there < 0.0) {
-            continue;
-        }
-        // The brush's side: what Subtract leaves empty, what Add makes solid.
-        let own = if (here < 0.0) == (operation == VoxelDensityOperation::Add) {
-            address
-        } else {
-            next
-        };
-        if !won.contains(&own) {
-            continue;
-        }
-        if let Some(crossing) = normal_at(address, axis) {
-            edge_normals.insert((address, axis), Some(crossing));
-        }
-    }
-}
-
-/// The six edges touching a voxel, by lower voxel and axis.
-fn voxel_edges(address: [i64; 3]) -> [([i64; 3], usize); 6] {
-    std::array::from_fn(|index| {
-        let axis = index % 3;
-        let mut lower = address;
-        if index >= 3 {
-            lower[axis] -= 1;
-        }
-        (lower, axis)
-    })
-}
-
-/// Store or clear the crossing normal of the edge from `address` along
-/// `axis`, in the chunk holding `address`. A chunk that is not resident has
-/// no edges to clear, and one is not created for a normal alone.
-fn edge_normal(
-    scene: &VoxelCollisionScene,
-    address: [i64; 3],
-    axis: usize,
-) -> Option<EdgeCrossing> {
-    let grid = scene.voxel_world.grid();
-    let (coordinate, local) =
-        grid.voxel_to_chunk_local(VoxelCoord::new(address[0], address[1], address[2]));
-    scene
-        .voxel_world
-        .get(coordinate)?
-        .edge_crossing(local, axis)
-}
-
-fn set_edge_normal(
-    scene: &mut VoxelCollisionScene,
-    address: [i64; 3],
-    axis: usize,
-    normal: Option<EdgeCrossing>,
-) {
-    let grid = scene.voxel_world.grid();
-    let (coordinate, local) =
-        grid.voxel_to_chunk_local(VoxelCoord::new(address[0], address[1], address[2]));
-    if let Some(chunk) = scene.voxel_world.get_mut(coordinate) {
-        chunk
-            .set_edge_crossing(local, axis, normal)
-            .expect("local coordinate from the grid, axis below 3");
     }
 }
 
 /// Clear the crossing normals of every edge touching a voxel: its surface is
-/// no longer the shape that wrote them.
+/// no longer the shape that wrote them. A chunk that is not resident has no
+/// edges to clear.
 pub(crate) fn clear_voxel_edge_normals(scene: &mut VoxelCollisionScene, address: [i64; 3]) {
+    let grid = scene.voxel_world.grid();
     for (edge, axis) in voxel_edges(address) {
-        set_edge_normal(scene, edge, axis, None);
+        let (coordinate, local) =
+            grid.voxel_to_chunk_local(VoxelCoord::new(edge[0], edge[1], edge[2]));
+        // Asked first: writing copies a chunk another world shares.
+        let stored = scene
+            .voxel_world
+            .get(coordinate)
+            .and_then(|chunk| chunk.edge_crossing(local, axis));
+        if stored.is_some() {
+            scene
+                .voxel_world
+                .get_mut(coordinate)
+                .expect("resident chunk")
+                .set_edge_crossing(local, axis, None)
+                .expect("local coordinate from the grid, axis below 3");
+        }
     }
 }
 
@@ -965,52 +949,7 @@ fn validate(
     }
 }
 
-/// The current material and signed density at `address`. Voxels outside the
-/// resident chunks read as empty with the default magnitude.
-fn sample(scene: &VoxelCollisionScene, address: [i64; 3]) -> Sample {
-    let grid = scene.voxel_world.grid();
-    let (coordinate, local) =
-        grid.voxel_to_chunk_local(VoxelCoord::new(address[0], address[1], address[2]));
-    match scene.voxel_world.get(coordinate) {
-        Some(chunk) => Sample {
-            material: chunk
-                .get(local)
-                .and_then(|value| value.material())
-                .map(|material| material.raw()),
-            density: chunk
-                .density(local)
-                .expect("local coordinate from the grid"),
-        },
-        None => Sample {
-            material: None,
-            density: DEFAULT_DENSITY_MAGNITUDE,
-        },
-    }
-}
-
-fn write(
-    scene: &mut VoxelCollisionScene,
-    address: [i64; 3],
-    sample: Sample,
-    created: &mut Vec<ChunkCoord>,
-    gained_densities: &mut BTreeSet<ChunkCoord>,
-) {
-    let grid = scene.voxel_world.grid();
-    let (coordinate, local) =
-        grid.voxel_to_chunk_local(VoxelCoord::new(address[0], address[1], address[2]));
-    if scene.voxel_world.get(coordinate).is_none() {
-        if sample.material.is_none() {
-            return;
-        }
-        scene
-            .voxel_world
-            .insert(coordinate, VoxelChunk::from_spec(&grid));
-        created.push(coordinate);
-    }
-    let chunk = scene
-        .voxel_world
-        .get_mut(coordinate)
-        .expect("resident chunk");
+fn write(chunk: &mut VoxelChunk, local: LocalVoxelCoord, sample: Sample) {
     let value = match sample.material {
         // Density voxels carry no orientation state.
         Some(material_slot) => VoxelValue::solid(VoxelMaterialId::new(material_slot)),
@@ -1019,15 +958,13 @@ fn write(
     chunk
         .set(local, value)
         .expect("local coordinate from the grid");
-    if !chunk.has_densities() {
-        if sample.density.abs().to_bits() == DEFAULT_DENSITY_MAGNITUDE.to_bits() {
-            return;
-        }
-        gained_densities.insert(coordinate);
+    if chunk.has_densities()
+        || sample.density.abs().to_bits() != DEFAULT_DENSITY_MAGNITUDE.to_bits()
+    {
+        chunk
+            .set_density(local, sample.density)
+            .expect("local coordinate from the grid");
     }
-    chunk
-        .set_density(local, sample.density)
-        .expect("local coordinate from the grid");
 }
 
 #[cfg(test)]
