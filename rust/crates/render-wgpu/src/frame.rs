@@ -3118,7 +3118,7 @@ impl Renderer {
 
     /// How far the volumetric fog a world view draws reaches, when it draws
     /// some.
-    fn volumetric_fog_reach(&self) -> Option<f32> {
+    pub(crate) fn volumetric_fog_reach(&self) -> Option<f32> {
         self.volumetric_fog
             .would_draw(self.options.settings.volumetric_fog, &self.fog_scene())
             .then_some(self.tables.environment.volumetric_fog.distance)

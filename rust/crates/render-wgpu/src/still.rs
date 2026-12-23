@@ -13,6 +13,9 @@
 //!
 //! Deferred textures and meshes (`prepare.rs`) are not waited for: workers
 //! make them whether or not anything draws.
+//!
+//! An output that draws only what changed (the stream) goes on drawing a held
+//! scene until it has settled too ([`Renderer::frames_to_settle`]).
 
 use crate::camera;
 use crate::Renderer;
@@ -20,7 +23,36 @@ use crate::Renderer;
 /// The frames' shares a still takes at most: it draws what there is after.
 const SETTLE_FRAMES: u32 = 512;
 
+/// The frames after which the slowest filter, which takes a tenth of each,
+/// has forgotten what the scene was before.
+const FILTER_FRAMES: u32 = 60;
+
 impl Renderer {
+    /// How many more frames an unchanged scene still changes over, given that
+    /// the frame before the one just drawn answered `left`, or `None` where
+    /// that one drew a change.
+    pub(crate) fn frames_to_settle(&self, left: Option<u32>) -> u32 {
+        let environment = &self.tables.environment;
+        let clouds =
+            crate::frame::drawn_clouds(environment.clouds, environment.cloud_regions.len());
+        let filtered = (clouds.is_some() && self.volumetric_clouds_drawn())
+            || self.volumetric_fog_reach().is_some()
+            || (self.upscaled.method).is_some_and(crate::UpscaleMethod::temporal);
+        let after = if filtered { FILTER_FRAMES } else { 0 };
+        let tracing = (self.ray_scene_readout())
+            .is_some_and(|scene| scene.refused.is_none() && scene.waiting > 0);
+        let building = self.sky_light.unfinished()
+            || self.probes.readout().pending
+            || self.impostors.readout().pending > 0
+            || tracing;
+        if building {
+            // One more shows what the last share finished.
+            after.max(1)
+        } else {
+            left.map_or(after, |left| left.saturating_sub(1))
+        }
+    }
+
     /// Whether no output frame has drawn the last changes, or any at all.
     pub(crate) fn undrawn(&self) -> bool {
         self.undrawn

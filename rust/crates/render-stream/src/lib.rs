@@ -6,8 +6,9 @@
 //! ([`FrameStreamer`]) draws the committed scene offscreen while a viewer is
 //! attached, reads it back, encodes it and hands it to
 //! [`ProductHostFrameStream`]. It draws as soon as a change is applied: every
-//! step while the simulation runs, and once per change while it is held, so
-//! the last frame stays on screen and inspection can still redraw it.
+//! step while the simulation runs, and while it is held after each change until
+//! the scene has settled to it, so the last frame stays on screen and
+//! inspection can still redraw it.
 //!
 //! Inspection can switch to on-demand drawing (a frame only when one is
 //! requested) and request a frame and wait for it. Each drawn frame's facts
@@ -293,8 +294,8 @@ fn render_loop(driver: &SceneDriver, shared: &Shared, frames: &ProductHostFrameS
     let mut pixels = Vec::new();
     loop {
         // A running simulation applies a change every step, so frames follow
-        // the simulation rate; a held scene draws once per change. On
-        // demand, only requests draw.
+        // the simulation rate; a held scene draws once per change, and on
+        // until it has settled. On demand, only requests draw.
         let next = driver.wait_for_change(IDLE_WAIT, |changed| {
             let state = shared.state();
             if state.stop {

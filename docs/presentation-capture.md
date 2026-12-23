@@ -44,7 +44,11 @@ Three captures are available, and they show different things:
   step, size, format, held and video flags (see
   [architecture](architecture.md#runtime-rendered-output)). The frame holds
   the world only, not the product's DOM UI. The step in the header is the
-  frame's own, so no separate observation is needed to correlate it.
+  frame's own, so no separate observation is needed to correlate it. While
+  time is held, a change draws one frame, and more of the same step only
+  while they still settle: light, cards and the ray scene that are built over
+  frames, and what the clouds, the fog and a temporal stage filter over them.
+  The last frame shows the change in full, and then none follow.
 - **Tool captures.**
   `GET /__rusty/product/runtime/frames/capture?format=png|rgba[&width=W&height=H][&overlays=1][&view=ID]`
   draws one world frame for a tool, in stream or window output.

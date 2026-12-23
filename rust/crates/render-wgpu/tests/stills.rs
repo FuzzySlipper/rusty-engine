@@ -327,3 +327,55 @@ fn a_capture_beside_a_watched_output_settles_only_a_held_scene() {
         );
     }
 }
+
+/// The output that draws only what changed, as the stream does, of a held
+/// scene: its last frame after a change is the one it settles to, and then it
+/// draws no more.
+fn a_watched_output_settles_to_a_held_change(
+    settings: RendererSettingsDescriptor,
+    added: &[RenderDiff],
+) {
+    let mut stage = Stage::new(settings, added.to_vec());
+    stage.held = true;
+    stage.settled();
+    stage.change(vec![sky(RED)]);
+    let started = Instant::now();
+    let (mut frames, mut last) = (0, Vec::new());
+    while (stage.driver)
+        .wait_for_change(Duration::from_millis(600), |shown| shown.then_some(()))
+        .is_some()
+    {
+        last = stage.output();
+        frames += 1;
+        assert!(started.elapsed() < Duration::from_secs(60), "it rests");
+    }
+    let off = mean_difference(&stage.settled(), &last);
+    assert!(off < 0.3, "{off:.2} levels off after {frames} frames");
+}
+
+#[test]
+fn a_watched_output_settles_to_what_a_held_change_leaves() {
+    let volume = environment(EnvironmentOp::SetIndirectLight {
+        indirect_light: Some(IndirectLightDescriptor {
+            center: [0.0, 2.0, -3.0],
+            extent: [5.0, 2.0, 5.0],
+            spacing: 1.0,
+            bounces: 1,
+            ambient: IndirectAmbient::Sky,
+        }),
+    });
+    let plain = RendererSettingsDescriptor::DEFAULT;
+    a_watched_output_settles_to_a_held_change(plain, &[]);
+    a_watched_output_settles_to_a_held_change(plain, &[sky_light()]);
+    a_watched_output_settles_to_a_held_change(plain, &[sky_light(), volume]);
+    let marched = RendererSettingsDescriptor {
+        volumetric_clouds: VolumetricCloudsQuality::High,
+        ..plain
+    };
+    a_watched_output_settles_to_a_held_change(marched, &[sky_light()]);
+    let temporal = RendererSettingsDescriptor {
+        antialiasing: Antialiasing::Temporal,
+        ..plain
+    };
+    a_watched_output_settles_to_a_held_change(temporal, &[sky_light()]);
+}

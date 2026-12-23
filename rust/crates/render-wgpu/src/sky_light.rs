@@ -452,6 +452,15 @@ impl SkyLight {
         self.building.is_some()
     }
 
+    /// Whether later frames change the light of an unchanged scene: of a
+    /// capture or a build under way, or a capture no build has begun of.
+    pub fn unfinished(&self) -> bool {
+        let shown = self.copies[self.front].source.as_ref();
+        self.building()
+            || (self.captured()).is_some_and(|captured| shown != Some(&captured))
+            || (self.capture.as_ref()).is_some_and(|capture| self.capturing && capture.next > 0)
+    }
+
     /// The shader's copy's nine irradiance coefficients, read back (144
     /// bytes), and the background they are of; `None` before a build. The
     /// probe bake takes them as the sky a missed ray sees. The first call

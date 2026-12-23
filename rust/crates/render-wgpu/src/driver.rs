@@ -135,12 +135,21 @@ pub struct SceneDriver {
 struct Beside {
     /// Something changed since the last frame was drawn.
     changed: bool,
+    /// The scene is held, and frames go on settling to it (`still.rs`).
+    settling: bool,
     /// Handed over and not yet taken up.
     edits: Vec<Edit>,
     /// Whether the simulation is held, and the step the scene shows, as
     /// last handed over.
     simulation: (bool, u64),
     readings: Readings,
+}
+
+impl Beside {
+    /// Whether another frame would show something the last one did not.
+    fn unshown(&self) -> bool {
+        self.changed || self.settling
+    }
 }
 
 /// The renderer's readouts as the scene was last left, and the facts its
@@ -174,6 +183,8 @@ struct Scene {
     elapsed_seconds: f64,
     /// Engine presentation time the renderer last advanced to, drawn or not.
     realized_seconds: f64,
+    /// Frames the scene still settles over, as the last one drawn left it.
+    to_settle: u32,
     /// How presentation time runs on past `elapsed_seconds`, and the clock
     /// reading the last call applied at.
     lead: Option<(PresentationLead, f64)>,
@@ -228,6 +239,7 @@ impl SceneDriver {
         Arc::new(Self {
             beside: Mutex::new(Beside {
                 changed: true,
+                settling: false,
                 edits: Vec::new(),
                 simulation: (true, 0),
                 readings,
@@ -238,6 +250,7 @@ impl SceneDriver {
                 held: true,
                 step: 0,
                 elapsed_seconds: 0.0,
+                to_settle: 0,
                 realized_seconds: 0.0,
                 lead: None,
                 drawn_seconds: 0.0,
@@ -612,10 +625,13 @@ impl SceneDriver {
     pub fn draw<R>(&self, draw: impl FnOnce(&mut Renderer, f64) -> R) -> (R, SceneFrame) {
         let now = self.now();
         let mut scene = self.scene();
-        scene.changed = false;
-        self.beside().changed = false;
+        let changed =
+            std::mem::take(&mut scene.changed) | std::mem::take(&mut self.beside().changed);
         scene.present_at(now);
         let result = draw(&mut scene.renderer, now);
+        let left = (!changed).then_some(scene.to_settle);
+        scene.to_settle = scene.renderer.frames_to_settle(left);
+        self.beside().settling = scene.held && scene.to_settle > 0;
         scene.realized_seconds = scene.elapsed_seconds;
         scene.collect_facts();
         let shown = SceneFrame {
@@ -635,10 +651,11 @@ impl SceneDriver {
 
     /// Waits up to `timeout` for `ready` to answer, for an output that
     /// draws only when something changed or was asked for. `ready` sees
-    /// whether a change was applied since the last frame, and is asked
-    /// again after every wake. Clips and video still end on Engine time
-    /// while nothing draws: before waiting, the scene advances to the
-    /// latest call undrawn, so their facts reach the Engine without a frame.
+    /// whether a change was applied since the last frame, or a held scene
+    /// still settles to the last one, and is asked again after every wake.
+    /// Clips and video still end on Engine time while nothing draws: before
+    /// waiting, the scene advances to the latest call undrawn, so their facts
+    /// reach the Engine without a frame.
     /// What the workers have prepared is taken in then too, and is a change:
     /// an output that asks again after `timeout` draws it at most that much
     /// after it is ready.
@@ -647,19 +664,19 @@ impl SceneDriver {
         timeout: Duration,
         mut ready: impl FnMut(bool) -> Option<T>,
     ) -> Option<T> {
-        if let Some(answer) = ready(self.beside().changed) {
+        if let Some(answer) = ready(self.beside().unshown()) {
             return Some(answer);
         }
         self.advance_undrawn();
         let beside = self.beside();
-        if let Some(answer) = ready(beside.changed) {
+        if let Some(answer) = ready(beside.unshown()) {
             return Some(answer);
         }
         let (beside, _) = self
             .wake
             .wait_timeout(beside, timeout)
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        ready(beside.changed)
+        ready(beside.unshown())
     }
 
     /// Takes up what was handed over and moves the scene to the latest call
@@ -667,7 +684,7 @@ impl SceneDriver {
     /// still end on Engine time, and their facts reach the runtime.
     pub fn advance_undrawn(&self) {
         let mut scene = self.scene();
-        if scene.changed || self.beside().changed {
+        if scene.changed || self.beside().unshown() {
             scene.renderer.passed_over();
         }
         if scene.realized_seconds != scene.elapsed_seconds {
