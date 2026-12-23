@@ -12,6 +12,9 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 /// microseconds, and milliseconds on a machine whose processors are all busy,
 /// so a smaller world stays on the caller's thread.
 const CROWD: usize = 32;
+/// As many voxels count as one more body: finding the contacts of a ragged
+/// piece of thousands takes milliseconds.
+const VOXELS_A_BODY: usize = 256;
 /// Half of what the machine has are for crowds, and at most this many.
 const MOST: usize = 8;
 
@@ -32,9 +35,18 @@ fn threads(count: usize) -> Arc<ThreadPool> {
     Arc::new(pool)
 }
 
-/// The threads for a world with these bodies `awake`, if not the caller's.
-pub(crate) fn step_on(awake: impl Iterator, soft_bodies: bool) -> Option<Arc<ThreadPool>> {
-    if awake.take(CROWD).count() == CROWD {
+/// The threads for a world where bodies of so many voxels each are `awake`, if
+/// not the caller's.
+pub(crate) fn step_on(
+    mut awake: impl Iterator<Item = usize>,
+    soft_bodies: bool,
+) -> Option<Arc<ThreadPool>> {
+    let mut bodies = 0;
+    let crowded = awake.any(|voxels| {
+        bodies += 1 + voxels / VOXELS_A_BODY;
+        bodies >= CROWD
+    });
+    if crowded {
         Some(FOR_CROWDS.clone())
     } else if soft_bodies {
         Some(FOR_SOFT_BODIES.clone())

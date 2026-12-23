@@ -1197,9 +1197,10 @@ impl DynamicsSolver {
         };
         #[cfg(not(target_family = "wasm"))]
         {
-            let awake = self.bodies.values().filter(|handle| {
-                let body = &self.world.bodies[**handle];
-                body.is_dynamic() && !body.is_sleeping()
+            let awake = self.bodies.iter().filter_map(|(id, handle)| {
+                let body = &self.world.bodies[*handle];
+                let voxels = || self.voxels.get(id).map_or(0, SolverVoxelBody::count);
+                (body.is_dynamic() && !body.is_sleeping()).then(voxels)
             });
             let threads = crate::threads::step_on(awake, soft);
             self.world.set_thread_pool(threads);

@@ -193,6 +193,12 @@ impl SolverVoxelBody {
         }
     }
 
+    /// How many solid cells it has.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn count(&self) -> usize {
+        self.moments.count as usize
+    }
+
     pub(crate) fn volume(&self) -> f64 {
         self.moments.count as f64 * self.cell_size.powi(3)
     }
