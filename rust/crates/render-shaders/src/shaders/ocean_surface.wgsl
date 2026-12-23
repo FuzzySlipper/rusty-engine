@@ -345,7 +345,7 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     // breaking, and where it runs up the shore or a hull.
     let broken = foam_cover(crushed.x, crushed_hidden.x, 0.16) * 0.5;
     let fresh = foam_cover(crushed.y, crushed_hidden.y, 0.07);
-    let edge = wash(shore.depth, shore.open, below);
+    let edge = wash(in.flat, shore.depth, shore.open, below);
     let lace = foam_lace(in.flat, across, down, clamp(max(max(broken, fresh), edge), 0.0, 1.0));
     let foam = lace.x * mix(lace.y, 1.0, 0.3);
     let foam_light = lace.y * vec3<f32>(ocean.water.w, ocean.absorption.w, ocean.crest.w) * lit.irradiance / PI;
@@ -420,10 +420,11 @@ fn foam_lace(flat: vec2<f32>, across: vec2<f32>, down: vec2<f32>, cover: f32) ->
     return vec2<f32>(mix(threads, cover, lost), mix(thick, 0.85, lost));
 }
 
-// The wash along the shore: foam where the swell breaks over the last of the
-// depth, in bands that run in as it does, and a thin line where the water
-// meets anything. `open` is how much of the sea's height gets there.
-fn wash(depth: f32, open: f32, below: f32) -> f32 {
+// The wash along the shore: the swell breaks over the last of the depth and
+// runs in as bores, each a white front with its foam thinning to lace behind
+// it, and a thin line where the water meets anything. `open` is how much of
+// the sea's height gets there.
+fn wash(flat: vec2<f32>, depth: f32, open: f32, below: f32) -> f32 {
     let line = 0.55 * (1.0 - smoothstep(0.02, 0.35, below));
     // Waves break in water about as deep as they are high.
     let breaks = 1.2 * 4.0 * ocean.eye.w * open;
@@ -431,8 +432,17 @@ fn wash(depth: f32, open: f32, below: f32) -> f32 {
         return line;
     }
     let out = depth / breaks;
-    let run = 0.5 + 0.5 * sin(6.2831853 * (out * 1.7 + ocean.eye.z));
-    return max(line, (1.0 - smoothstep(0.05, 1.0, out)) * (0.12 + 0.75 * run * run * run));
+    // A front is never straight: whole waves along the second band's patch,
+    // 80 to 220 m long, bend it and break it up.
+    let along = 6.2831853 * ocean_uv(1u, flat);
+    let bend = 0.10 * sin(dot(along, vec2<f32>(3.0, -2.0))) + 0.07 * sin(dot(along, vec2<f32>(5.0, 7.0)) + 1.3);
+    let strength = 0.75 + 0.25 * sin(dot(along, vec2<f32>(-9.0, 4.0)) + 0.6);
+    // A bore's time to the shore goes with the root of its depth, so they
+    // crowd together as they slow. 0 at a front, 1 just ahead of the next.
+    let behind = fract(1.6 * sqrt(out) + ocean.eye.z + bend);
+    let ahead = smoothstep(0.94, 1.0, behind);
+    let front = max(pow(1.0 - behind, 4.0), ahead * ahead);
+    return max(line, (1.0 - smoothstep(0.55, 1.0, out)) * (0.07 + 0.88 * front * strength));
 }
 
 // The surface from below: the sky through a round window straight up, the
