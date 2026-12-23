@@ -468,6 +468,16 @@ impl PreviousModels {
         }
     }
 
+    /// The model a part, or the one it was made in place of, was drawn with in
+    /// the last frame with motion; none when neither was.
+    fn last_drawn(&self, id: PartId) -> Option<[f32; MODEL_FLOATS]> {
+        match self.carried.get(&id) {
+            Some(carried) => Some(*carried),
+            None if self.created.contains(&id) => None,
+            None => self.drawn.get(id as usize).copied(),
+        }
+    }
+
     /// Bring the rows to this frame: a part that moved since the last frame
     /// takes the model it was drawn with there, and one that moved there
     /// but not since takes its current. Returns whether the buffer was
@@ -635,19 +645,23 @@ impl Temporal {
         if from.len() != to.len() {
             return;
         }
-        let drawn: Vec<Option<[f32; MODEL_FLOATS]>> = from
-            .iter()
-            .map(|id| match previous.carried.get(id) {
-                Some(carried) => Some(*carried),
-                // Made since the last frame with motion: none drew it.
-                None if previous.created.contains(id) => None,
-                None => previous.drawn.get(*id as usize).copied(),
-            })
-            .collect();
+        let drawn: Vec<_> = from.iter().map(|&id| previous.last_drawn(id)).collect();
         for (id, drawn) in to.iter().zip(drawn) {
             if let Some(drawn) = drawn {
                 previous.carried.insert(*id, drawn);
             }
+        }
+    }
+
+    /// The part `to` broke off the part `from`, in whose space it starts at
+    /// `offset`: it was last drawn there, as part of it.
+    pub fn carry_split(&mut self, from: &[PartId], to: &[PartId], offset: [f32; 3]) {
+        let (Some(previous), &[from], &[to]) = (&mut self.previous, from, to) else {
+            return;
+        };
+        if let Some(drawn) = previous.last_drawn(from) {
+            let model = Mat4::from_cols_array(&drawn) * Mat4::from_translation(offset.into());
+            previous.carried.insert(to, model.to_cols_array());
         }
     }
 

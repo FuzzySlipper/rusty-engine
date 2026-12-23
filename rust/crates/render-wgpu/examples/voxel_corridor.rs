@@ -8,6 +8,7 @@
 //!     [--crowd 4,32,128,384,768] [--stress 0,500] [--replay FILE]
 //!     [--draw chunks|volumes|meshes]
 //!     [--time STILL] [--region CELLS] [--shadows raster|traced]
+//!     [--antialiasing off|temporal|dlss] [--render-scale S]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -28,6 +29,8 @@
 //!   then sustained fire on a room and the perforated block, a batch a frame; or,
 //!   with `--crowd`, each count still and then moving for STILL frames.
 //! - `--replay`: plays a run recorded as JSON instead of the fixture's own.
+//! - `--antialiasing`: with a temporal stage, `--frames` draws every frame
+//!   from FROM on and writes each `--every`th.
 
 #[path = "../tests/support/mod.rs"]
 mod support;
@@ -36,7 +39,7 @@ mod voxel_bodies;
 
 use std::time::Instant;
 
-use render_model::RendererSettingsDescriptor;
+use render_model::{Antialiasing, RendererSettingsDescriptor};
 use render_projection::VOXEL_BODY_REGION_EDGE;
 use render_wgpu::{encode_png, Gpu, OffscreenTarget, RendererOptions};
 use support::Harness;
@@ -68,6 +71,8 @@ struct Arguments {
     time: Option<u32>,
     region: u32,
     traced: bool,
+    antialiasing: Antialiasing,
+    render_scale: f32,
 }
 
 fn arguments() -> Arguments {
@@ -86,6 +91,8 @@ fn arguments() -> Arguments {
         time: None,
         region: VOXEL_BODY_REGION_EDGE,
         traced: false,
+        antialiasing: Antialiasing::Off,
+        render_scale: 1.0,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -113,6 +120,17 @@ fn arguments() -> Arguments {
             "--region" => parsed.region = number(&value),
             "--shadows" => parsed.traced = value == "traced",
             "--stress" => parsed.stress = value.split(',').map(number).collect(),
+            "--antialiasing" => {
+                parsed.antialiasing = match value.as_str() {
+                    "off" => Antialiasing::Off,
+                    "temporal" => Antialiasing::Temporal,
+                    "dlss" => Antialiasing::Dlss,
+                    _ => panic!("no antialiasing {value}"),
+                }
+            }
+            "--render-scale" => {
+                parsed.render_scale = value.parse().expect("--render-scale is a number");
+            }
             "--crowd" => parsed.crowd = value.split(',').map(number).collect(),
             _ => panic!("unknown flag {flag}"),
         }
@@ -143,6 +161,8 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
             default_world_lights: false,
             settings: RendererSettingsDescriptor {
                 ray_traced_shadows: a.traced,
+                antialiasing: a.antialiasing,
+                render_scale: a.render_scale,
                 ..settings()
             },
             ..RendererOptions::default()
@@ -394,14 +414,24 @@ fn main() {
     };
 
     if let Some((from, to)) = a.frames {
-        for (index, tick) in (from..to).step_by(a.every as usize).enumerate() {
+        let skips = a.antialiasing == Antialiasing::Off;
+        for tick in from..to {
+            let saved = (tick - from).is_multiple_of(a.every);
+            if !saved && skips {
+                continue;
+            }
             advance(&mut harness, tick + 1);
             let camera = if a.camera == "walk" {
                 walk(f64::from(tick - from) / f64::from(STEPS_PER_SECOND))
             } else {
                 named(&a.camera)
             };
-            save(&a, &mut harness, &camera, format!("frame-{index:04}.png"));
+            if saved {
+                let index = (tick - from) / a.every;
+                save(&a, &mut harness, &camera, format!("frame-{index:04}.png"));
+            } else {
+                harness.render(&camera_of(&camera));
+            }
         }
         return;
     }

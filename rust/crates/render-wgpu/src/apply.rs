@@ -344,6 +344,13 @@ impl Renderer {
                     },
                     NodeKind::VoxelVolume(instance.volume.clone()),
                 );
+                if let Some(split) = &instance.split_from {
+                    self.temporal.carry_split(
+                        &self.node_parts(split.node),
+                        &self.node_parts(*handle),
+                        split.offset,
+                    );
+                }
             }
             RenderDiff::Environment(change) => self.change_environment(change, resources)?,
             RenderDiff::SetOverlaySet { name, set } => self.overlays.set(name, set),

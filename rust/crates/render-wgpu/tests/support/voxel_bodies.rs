@@ -42,6 +42,11 @@ const FIRST_PROP: u64 = 1000;
 /// one refresh all show.
 pub trait BodyDrawing {
     fn create(&mut self, body: u32, grid: &Grid, pose: &Pose);
+    /// A body that broke off `parent`, at `offset` of its cells.
+    fn split(&mut self, body: u32, grid: &Grid, pose: &Pose, parent: u32, offset: [u32; 3]) {
+        let _ = (parent, offset);
+        self.create(body, grid, pose);
+    }
     /// `edit` as a replay records it; `grid` is the body after it.
     fn edit(&mut self, body: u32, edit: &Edit, grid: &Grid);
     fn place(&mut self, body: u32, pose: &Pose);
@@ -62,8 +67,15 @@ pub fn play(
         stage.apply(event);
         match event {
             Event::Create {
-                body, grid, pose, ..
-            } => drawing.create(*body, grid, pose),
+                body,
+                grid,
+                pose,
+                parent,
+                ..
+            } => match parent {
+                Some((parent, offset)) => drawing.split(*body, grid, pose, *parent, *offset),
+                None => drawing.create(*body, grid, pose),
+            },
             Event::Edit { body, edit, .. } => {
                 drawing.edit(*body, edit, &stage.bodies[body].grid);
             }
@@ -230,6 +242,16 @@ impl BodyDrawing for Volumes {
                 split_from: None,
             },
         });
+    }
+
+    fn split(&mut self, body: u32, grid: &Grid, pose: &Pose, parent: u32, offset: [u32; 3]) {
+        self.create(body, grid, pose);
+        if let Some(RenderDiff::CreateVoxelVolumeInstance { instance, .. }) = self.ops.last_mut() {
+            instance.split_from = Some(VolumeSplit {
+                node: Self::handle(parent),
+                offset: offset.map(|cells| cells as f32 * VOXEL_SIZE as f32),
+            });
+        }
     }
 
     fn edit(&mut self, body: u32, edit: &Edit, grid: &Grid) {
