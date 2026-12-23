@@ -30,6 +30,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private const double WalkedReach = 40, ShoalReach = 56;
     private const int CommitsPerUpdate = 8;
     private static readonly Vector3 LanternColor = new(1, 0.62f, 0.28f);
+    /// <summary>How long a cut tree stands before it goes, in seconds.</summary>
+    private const float CutStands = 0.6f;
     private const float LanternIntensity = 14, LanternRange = 11, CableRadius = 0.05f, FlagOverLamp = 3.2f;
     private const float FellReach = 4.5f;
     /// <summary>How far the stick must be over before the hands have things again.</summary>
@@ -59,8 +61,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private DynamicsWorld world = null!;
     private Banner[] flags = [];
     private DynamicsBody[] floating = [];
-    /// <summary>A tree cut through, and the way it was pushed. It stands until its trunk has left the collision scene, which a worker sees to.</summary>
-    private (Appearance Look, Bole Bole, VegetationCopy Tree, Vector2 Toward)? cut;
+    /// <summary>A tree cut through, the way it was pushed, and the seconds it still stands.</summary>
+    private (Appearance Look, Bole Bole, VegetationCopy Tree, Vector2 Toward, float Stands)? cut;
     private Vector2? walksTo;
     private LookState look;
     private bool wheel = true;
@@ -133,12 +135,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         LookState before = look;
         look = input.IntegrateLook(look, frame).After;
         Watcher.Turn(look.YawRadians - before.YawRadians, look.PitchRadians - before.PitchRadians);
-        if (cut is { } fallen && engine.Spatial.ReadCollisionResidency(new(session)).PendingBatches == 0)
-        {
-            Timber.Add(fallen.Look, fallen.Bole, fallen.Tree, fallen.Toward);
-            Float();
-            cut = null;
-        }
         Choose(frame);
         float step = (float)update.Facts.FixedDeltaSeconds, passed = step * update.Facts.AdmittedStepCount;
         for (uint index = 0; index < update.Facts.AdmittedStepCount; index++) Step(step, frame);
@@ -192,6 +188,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private void Step(float seconds, FpsInputFrame frame)
     {
         time += seconds;
+        LetFall(seconds);
         Weather.Step(seconds, Ocean);
         if (journey.Runs) journey.Step(seconds);
         else Hands(seconds, frame);
@@ -334,8 +331,22 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     internal bool Fell(Vector2 place, float radius, Vector2 toward)
     {
         if (woods.Fell(place, radius) is not { } felled) return false;
-        cut = (felled.Look, felled.Bole, felled.Tree, toward);
+        cut = (felled.Look, felled.Bole, felled.Tree, toward, CutStands);
         return true;
+    }
+
+    /// <summary>
+    /// A cut tree goes when its time is up. A worker takes its trunk out of the collision scene meanwhile: it
+    /// is done long before, so a trip played again falls it at the same step, and a late one is waited for.
+    /// </summary>
+    private void LetFall(float seconds)
+    {
+        if (cut is not { } tree) return;
+        cut = tree with { Stands = tree.Stands - seconds };
+        if (tree.Stands > seconds || engine.Spatial.ReadCollisionResidency(new(session)).PendingBatches > 0) return;
+        Timber.Add(tree.Look, tree.Bole, tree.Tree, tree.Toward);
+        Float();
+        cut = null;
     }
 
     private bool Fell()

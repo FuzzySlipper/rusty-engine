@@ -121,7 +121,8 @@ internal sealed class Journey(Product trip)
 
     private void Stand() => Eyes.Step(default, 0, false, trip.Ocean, seconds);
     private void Look(Vector3 at, float ease) => Eyes.LookAt(at, Ship, seconds, ease);
-    private void WatchLog(float ease) => Look(trip.Timber.Last?.Transform.Translation ?? Ship.Pose.Translation, ease);
+    /// <summary>Follows the log, and the cut tree until it goes.</summary>
+    private void WatchLog(float ease) => Look(trip.Timber.Last?.Transform.Translation ?? Land.Point(Foot(Land.Snags[0]), 4), ease);
     private static Vector2 Off(Vector3 at) => new(at.X, at.Z);
     private static Vector2 Foot(Standing tree) => new(tree.X, tree.Z);
 

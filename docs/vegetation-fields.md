@@ -166,7 +166,10 @@ clears a plot.
   [deferred batch](#colliders): a body made in the old trunk's place before
   that installs is held by it. Create the falling tree's body on a later
   update, once `ReadCollisionResidency` has no `PendingBatches`, and call
-  `BindWorldCollision` before it first steps.
+  `BindWorldCollision` before it first steps. How many updates that takes
+  depends on the machine: where a scene must play the same again, let the
+  tree stand for a fixed game time first, longer than the batch takes
+  ([csharp-coastline](../fixtures/csharp-coastline/README.md) waits 0.6 s).
 - The field holds each removal. Its tiles may be sampled again, leave reach
   and come back, or the layer be set anew with other levels: nothing of that
   layer grows there. Other layers do.
