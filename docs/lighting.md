@@ -330,6 +330,10 @@ and DLSS Ray Reconstruction denoises it in place of super resolution. Blended
 parts and the viewmodel keep the probes and the
 sky's light. It is a port of Bevy's Solari without its ReSTIR.
 
+- **Where it is refused** (a GPU without ray queries, or no DLSS), the world
+  draws with whatever the product set besides: the probe volume, the ambient
+  and hemisphere rows and the sky's light. A cave with none of them is black
+  there, so set a probe volume (`SetIndirectLight`) or an ambient row as well.
 - **Lights:** a path samples the light rows and the emissive parts through 128
   presampled tiles, from each lobe of the surfaces it meets: a glowing mesh by
   its triangles, a voxel volume by the open faces of its glowing cells, which
