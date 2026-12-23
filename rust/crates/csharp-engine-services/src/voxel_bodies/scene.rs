@@ -1,0 +1,220 @@
+//! Voxels between a Spatial session's scene and a body: taken out as one, and
+//! put back where it lies. The scene changes as it does for the product's own
+//! edits.
+
+use core_space::VoxelRegion;
+use engine_spatial::{SettledCell, VoxelEdit};
+
+use super::*;
+
+impl RuntimeVoxelBodiesBridge {
+    pub(crate) fn bind_spatial(&mut self, spatial: &mut RuntimeSpatialBridge) {
+        // As `bind_dynamics`.
+        self.spatial = Some(spatial as *mut RuntimeSpatialBridge);
+    }
+
+    fn spatial<'a>(&self) -> Result<&'a mut RuntimeSpatialBridge, CsharpEngineServicesError> {
+        sibling(self.spatial).ok_or_else(|| refused("the host has no Spatial"))
+    }
+
+    fn detach(
+        &mut self,
+        request: &NativeVoxelBodyDetachRequest,
+    ) -> Result<NativeVoxelBodyDetachReceipt, CsharpEngineServicesError> {
+        // SAFETY: the generated caller keeps the request's arrays for the call.
+        let (addresses, regions, slots, support, protected) = unsafe {
+            (
+                borrowed_slice(
+                    request.addresses,
+                    request.addresses_len,
+                    "voxel addresses to detach",
+                )?,
+                borrowed_slice(
+                    request.regions,
+                    request.regions_len,
+                    "voxel regions to detach",
+                )?,
+                borrowed_slice(
+                    request.material_slots,
+                    request.material_slots_len,
+                    "material slots to detach",
+                )?,
+                borrowed_slice(
+                    request.support_regions,
+                    request.support_regions_len,
+                    "voxel body support regions",
+                )?,
+                borrowed_slice(
+                    request.protected_regions,
+                    request.protected_regions_len,
+                    "voxel body protected regions",
+                )?,
+            )
+        };
+        let spatial = self.spatial()?;
+        // Changes still building are in the scene before voxels are read.
+        spatial.settle_deferred(request.session)?;
+        let scene = &spatial.session_mut(request.session)?.scene;
+        let wanted = |value: VoxelValue| {
+            let slot = native_value(value).material_slot;
+            slots.is_empty() || slots.contains(&slot)
+        };
+        let named = addresses.iter().map(|address| native_address(*address));
+        let boxed = regions.iter().flat_map(|region| {
+            let voxels = scene.solid_voxels_within(scene_region(region));
+            voxels.filter_map(|(address, value)| wanted(value).then_some(address))
+        });
+        let Some(body) = scene.voxel_body(named.chain(boxed)) else {
+            return Ok(NativeVoxelBodyDetachReceipt::default());
+        };
+        let origin = body.texture_origin();
+        let address = |cell: LocalVoxelCoord| {
+            let [x, y, z] = cell.to_array().map(i64::from);
+            VoxelCoord::new(origin.x + x, origin.y + y, origin.z + z)
+        };
+        let within = |regions: &[NativeVoxelBodySceneRegion]| -> Vec<_> {
+            let regions: Vec<_> = regions.iter().map(scene_region).collect();
+            let solid = body.solid().iter();
+            solid
+                .filter(|&cell| regions.iter().any(|region| region.contains(address(cell))))
+                .collect()
+        };
+        let (support, protected) = (within(support), within(protected));
+        let reconstructed = body.solid().iter().filter(|&cell| {
+            let slot = body.value(cell).material();
+            slot.is_some_and(|slot| !scene.draws_cubes(slot.raw()))
+        });
+        let reconstructed_count = reconstructed.count() as u32;
+        let cleared: Vec<_> = body
+            .solid()
+            .iter()
+            .map(|cell| VoxelEdit::Clear {
+                address: address(cell).to_array(),
+            })
+            .collect();
+        let scene = spatial.apply_scene_edits(request.session, &cleared)?;
+        let body = body.with_support(support).with_protected(protected);
+        let state = native_state(body.state());
+        Ok(NativeVoxelBodyDetachReceipt {
+            body: NativeVoxelBodyReference {
+                value: self.bodies.insert(body).0,
+            },
+            state,
+            reconstructed_count,
+            scene,
+        })
+    }
+
+    fn settle(
+        &mut self,
+        request: &NativeVoxelBodySettleRequest,
+    ) -> Result<NativeVoxelBodySettleResult, CsharpEngineServicesError> {
+        let Some(id) = self.named(request.body.value)? else {
+            return Ok(self.settled(Vec::new(), Vec::new()));
+        };
+        self.follow(id);
+        let spatial = self.spatial()?;
+        spatial.settle_deferred(request.session)?;
+        let scene = &spatial.session_mut(request.session)?.scene;
+        let Some(body) = self.bodies.get(id) else {
+            return Ok(self.settled(Vec::new(), Vec::new()));
+        };
+        let (cells, voxels) = (body.cell_size(), scene.voxel_size());
+        if (cells / voxels - 1.0).abs() > 1e-6 {
+            return Err(refused(format!(
+                "a body of {cells} m cells has no place in a scene of {voxels} m voxels"
+            )));
+        }
+        let settling = scene.settle_voxel_body(body);
+        let settled = settling.blocked.is_empty() || request.drop_blocked;
+        let mut receipt = NativeVoxelEditReceipt::default();
+        if settled {
+            let edits: Vec<_> = settling
+                .free
+                .iter()
+                .map(|settled| {
+                    let value = native_value(settled.value);
+                    VoxelEdit::SetState {
+                        address: settled.address,
+                        material_slot: value.material_slot as u16,
+                        state: value.state as u16,
+                    }
+                })
+                .collect();
+            receipt = spatial.apply_scene_edits(request.session, &edits)?;
+            self.destroy(NativeVoxelBodyHandle { value: id.0 })?;
+        }
+        let rows = |cells: Vec<SettledCell>| cells.into_iter().map(native_scene_cell).collect();
+        Ok(NativeVoxelBodySettleResult {
+            settled,
+            transform: native_pose(settling.pose),
+            scene: receipt,
+            ..self.settled(rows(settling.free), rows(settling.blocked))
+        })
+    }
+
+    /// Lends the product the two lists of a settling.
+    fn settled(
+        &mut self,
+        placed: Vec<NativeVoxelBodySceneCell>,
+        blocked: Vec<NativeVoxelBodySceneCell>,
+    ) -> NativeVoxelBodySettleResult {
+        let result = NativeVoxelBodySettleResult {
+            placed: placed.as_ptr(),
+            placed_len: placed.len(),
+            blocked: blocked.as_ptr(),
+            blocked_len: blocked.len(),
+            settled: false,
+            transform: NativeTransform::default(),
+            scene: NativeVoxelEditReceipt::default(),
+        };
+        self.result.hold((placed, blocked));
+        result
+    }
+}
+
+fn native_address(value: NativeVoxelAddress) -> [i64; 3] {
+    [value.x, value.y, value.z]
+}
+
+fn scene_region(value: &NativeVoxelBodySceneRegion) -> VoxelRegion {
+    let corner = |at: NativeVoxelAddress| VoxelCoord::new(at.x, at.y, at.z);
+    VoxelRegion::new(corner(value.min), corner(value.max))
+}
+
+fn native_scene_cell(settled: SettledCell) -> NativeVoxelBodySceneCell {
+    let [x, y, z] = settled.address;
+    NativeVoxelBodySceneCell {
+        cell: native_cell(settled.cell),
+        address: NativeVoxelAddress { x, y, z },
+        value: native_value(settled.value),
+    }
+}
+
+pub(super) unsafe extern "C" fn detach(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyDetachRequest,
+    result: *mut NativeVoxelBodyDetachReceipt,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.detach(&*request),
+    )
+}
+
+pub(super) unsafe extern "C" fn settle(
+    context: *mut c_void,
+    request: *const NativeVoxelBodySettleRequest,
+    result: *mut NativeVoxelBodySettleResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.settle(&*request),
+    )
+}

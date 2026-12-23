@@ -11,6 +11,8 @@
 //! A body the product bound to a Dynamics world has its place from the solver.
 //! It is read here when something asks for it, and an edit starts from it.
 
+mod scene;
+
 use std::{collections::BTreeMap, ffi::c_void, time::Instant};
 
 use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, WorldPos};
@@ -25,6 +27,7 @@ use crate::{
     composition::borrowed_slice,
     dynamics::RuntimeDynamicsBridge,
     operation_diagnostics::{serve, BorrowedResult},
+    spatial::RuntimeSpatialBridge,
     CsharpEngineServicesError,
 };
 
@@ -51,6 +54,8 @@ pub(crate) struct RuntimeVoxelBodiesBridge {
     bound: BTreeMap<VoxelBodyId, u64>,
     /// The sibling Dynamics bridge (`bind_dynamics`).
     dynamics: Option<*mut RuntimeDynamicsBridge>,
+    /// The sibling Spatial bridge (`bind_spatial`).
+    spatial: Option<*mut RuntimeSpatialBridge>,
     result: BorrowedResult,
 }
 
@@ -696,6 +701,8 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelBodiesBridge) -> NativeVoxelBodiesApi
     NativeVoxelBodiesApi {
         context: (bridge as *mut RuntimeVoxelBodiesBridge).cast(),
         create,
+        detach: scene::detach,
+        settle: scene::settle,
         take,
         destroy,
         set_pose,

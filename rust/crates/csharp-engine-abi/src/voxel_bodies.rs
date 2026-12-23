@@ -76,6 +76,110 @@ pub struct NativeVoxelBodyCreateRequest {
     pub texture_origin: NativeVoxelAddress,
 }
 
+/// The voxels of a scene from `min` up to and not including `max`, along each
+/// axis.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeVoxelBodySceneRegion {
+    pub min: NativeVoxelAddress,
+    pub max: NativeVoxelAddress,
+}
+
+/// Takes voxels out of a scene as one body: the solid ones at `addresses`, and
+/// those in `regions` whose material is one of `material_slots`, or of any
+/// material when that is empty. `support_regions` and `protected_regions` say
+/// which of them hold the body in place and which no brush removes, as in
+/// `VoxelBodyCreateRequest`.
+///
+/// The voxels leave the scene's collision and meshes in the same call, as
+/// `Voxel.ApplyEdits` would clear them, and the body stands where they stood. A
+/// Dynamics world the scene is bound to sees that at its next
+/// `BindWorldCollision`, which has to come before its next step.
+///
+/// A body is made of cubes. Voxels the scene draws as cubes come out as they
+/// were, with their materials, states and texture places. One it reconstructs
+/// (dual contouring, marching cubes) becomes a cube, and its density and
+/// crossing normals are gone for good: settling it back does not bring the
+/// sculpted surface back.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyDetachRequest {
+    pub session: NativeSpatialSessionHandle,
+    pub addresses: *const NativeVoxelAddress,
+    pub addresses_len: usize,
+    pub regions: *const NativeVoxelBodySceneRegion,
+    pub regions_len: usize,
+    pub material_slots: *const u32,
+    pub material_slots_len: usize,
+    pub support_regions: *const NativeVoxelBodySceneRegion,
+    pub support_regions_len: usize,
+    pub protected_regions: *const NativeVoxelBodySceneRegion,
+    pub protected_regions_len: usize,
+}
+
+/// The body made of a scene's voxels; `VoxelBodies.Take` gives the product its
+/// handle. Its cell `c` was the voxel at its readout's `texture_origin` plus
+/// `c`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVoxelBodyDetachReceipt {
+    /// Zero when there was no solid voxel to take, and the scene is as it was.
+    pub body: NativeVoxelBodyReference,
+    pub state: NativeVoxelBodyState,
+    /// How many of its cells had a reconstructed surface and are cubes now.
+    pub reconstructed_count: u32,
+    pub scene: NativeVoxelEditReceipt,
+}
+
+/// Puts a body's cells into a scene as voxels where it is now, and ends the
+/// body. It is turned to the nearest way its cells fit the grid, and moved to
+/// the nearest place by the middle of its cells. The scene's voxels are of the
+/// size of the body's cells.
+///
+/// A voxel that is in the scene already stays: the cell in its way is reported.
+/// With one or more such, nothing settles, unless `drop_blocked` has the others
+/// go in without them.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodySettleRequest {
+    pub body: NativeVoxelBodyReference,
+    pub session: NativeSpatialSessionHandle,
+    pub drop_blocked: bool,
+}
+
+/// A body's cell, its place in the scene, and what it is there.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeVoxelBodySceneCell {
+    pub cell: NativeVoxelBodyCell,
+    pub address: NativeVoxelAddress,
+    pub value: NativeVoxelBodyCellValue,
+}
+
+/// Where a body settled, or what kept it from that. A body that stands upright
+/// takes its quarter turns into its cells' states. A state cannot say that a
+/// voxel lies on its side, so the cells of one that fell over keep theirs, and
+/// a material with a top of its own shows it upwards again.
+///
+/// Every cell of the body is in `placed` or in `blocked`. Borrowed until the
+/// next VoxelBodies call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodySettleResult {
+    /// The cells whose place is free: in the scene now if the body settled.
+    pub placed: *const NativeVoxelBodySceneCell,
+    pub placed_len: usize,
+    /// The cells whose place the scene has a voxel in, with their own value.
+    pub blocked: *const NativeVoxelBodySceneCell,
+    pub blocked_len: usize,
+    /// False when it stays a body, because of `blocked` or because it is gone
+    /// already.
+    pub settled: bool,
+    /// The body's transform on the grid.
+    pub transform: NativeTransform,
+    pub scene: NativeVoxelEditReceipt,
+}
+
 /// Moves a body to `transform`, which has no scale. One in a Dynamics world
 /// keeps the velocity it has.
 #[repr(C)]
@@ -350,6 +454,20 @@ pub type NativeCreateVoxelBody = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeDetachVoxelBody = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyDetachRequest,
+    result: *mut NativeVoxelBodyDetachReceipt,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeSettleVoxelBody = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelBodySettleRequest,
+    result: *mut NativeVoxelBodySettleResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeTakeVoxelBody = unsafe extern "C" fn(
     context: *mut c_void,
     body: NativeVoxelBodyReference,
@@ -420,6 +538,11 @@ pub type NativeReadVoxelBodyCells = unsafe extern "C" fn(
 pub struct NativeVoxelBodiesApi {
     pub context: *mut c_void,
     pub create: NativeCreateVoxelBody,
+    /// Takes voxels out of a scene as one body. Voxels drawn as cubes keep
+    /// their look; a reconstructed surface becomes cubes and stays that way.
+    pub detach: NativeDetachVoxelBody,
+    /// Puts a body back into a scene as voxels, where it lies.
+    pub settle: NativeSettleVoxelBody,
     /// Gives the product the handle of a piece an edit made.
     pub take: NativeTakeVoxelBody,
     pub destroy: NativeDestroyVoxelBody,

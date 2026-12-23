@@ -25,7 +25,8 @@ foreach (VoxelBodyPiece piece in hit.Pieces.Span)
 [`csharp/Rusty.Engine.VoxelBodies.Example`](../csharp/Rusty.Engine.VoxelBodies.Example/Program.cs)
 runs the service through the Engine's real services without a window: it cuts a
 pillar, follows its top as it falls onto a box and the ground, and shoots it again
-where it lies.
+where it lies. It also fells a tree of a voxel scene and puts it back as voxels
+where its halves came to rest.
 
 ## The grid
 
@@ -132,6 +133,53 @@ fast from passing through a thin wall.
 
 Disposing the `DynamicsBody` takes the body out of the world and leaves it where
 it last stood. Disposing the `VoxelBody`, or cutting its last cell, removes both.
+
+## Out of a scene and back
+
+`Detach` takes voxels out of a Spatial session's scene as one body: a felled
+tree, a wall's chunk, a load whose support burnt through. They leave the scene in
+the same call, as `Voxel.ApplyEdits` would clear them, and the body stands where
+they stood.
+
+```csharp
+VoxelBodyDetachReceipt felled = engine.VoxelBodies.Detach(
+    new VoxelBodyDetachRequest(session, region) with { MaterialSlots = woodSlots });
+engine.Dynamics.BindWorldCollision(new(world, session));   // the world stops colliding with the voxels that left
+VoxelBody trunk = engine.VoxelBodies.Take(felled.Body);
+DynamicsBody body = engine.VoxelBodies.Bind(new(trunk, world, density: 600));
+// Once it sleeps:
+VoxelBodySettleResult back = engine.VoxelBodies.Settle(new(trunk, session));
+```
+
+The product says which voxels: an address list, or regions with a list of
+materials. Finding what has lost its support is the product's, from `Voxel.Read`
+or `ReadChunk`. After either call the scene is one edit further, so what follows
+an edit follows here: `BindWorldCollision` before the world's next step, and
+`RefreshScene` for the scene's drawing.
+
+`Settle` puts the cells into the scene as voxels and ends the body. The body is
+turned to the nearest of the 24 ways its cells fit the grid, and moved to the
+nearest place by the middle of its cells, half a voxel along each axis at most.
+A log that came to rest at a slant is laid straight. `Placed` lists every voxel
+it wrote, for a product that saves its own edits. **A voxel already in the scene
+is never overwritten.** The cells in whose way one is come back in `Blocked` and
+the body stays a body, unless `DropBlocked` has the rest go in without them.
+
+What this keeps and what it does not:
+
+- **Voxels drawn as cubes** (`GreedyCubes`, or dual contouring's exact blocks)
+  go out and back without loss: slot, state and texture place.
+- **A reconstructed surface** (`DualContouring`, `MarchingCubes`) does not. A
+  body is made of cubes, so the voxels come out as the cubes they were sampled
+  from, and their densities and crossing normals are gone. `Settle` writes them
+  as `ApplyEdits` would, which does not bring the sculpted surface back.
+  `ReconstructedCount` says how many of the voxels taken this was true of.
+- **A cell's quarter turns** follow a body that stands upright. A cell state
+  cannot say that a voxel lies on its side, so the cells of a log that fell keep
+  the state they had: a material with end grain on top shows it upwards again. A
+  product with a variant for lying wood can write it with the addresses in
+  `Placed`; `Transform` says which way the body lay.
+- **The scene's voxels and the body's cells are of one size.**
 
 ## Handles
 

@@ -458,13 +458,23 @@ impl RuntimeSpatialBridge {
             .copied()
             .map(native_edit)
             .collect::<Result<Vec<_>, _>>()?;
-        self.edit_scene_deferring(request.session, |session| {
+        self.apply_scene_edits(request.session, &edits)
+    }
+
+    /// Apply a batch of voxel edits to a session's scene, its collision and
+    /// meshes included.
+    pub(crate) fn apply_scene_edits(
+        &mut self,
+        session: NativeSpatialSessionHandle,
+        edits: &[engine_spatial::VoxelEdit],
+    ) -> Result<NativeVoxelEditReceipt, CsharpEngineServicesError> {
+        self.edit_scene_deferring(session, |session| {
             let started = Instant::now();
             session.settle();
             let settle_microseconds =
                 started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
             session.change_collision(|scene| {
-                match engine_spatial::VoxelEditService::apply(scene, &edits) {
+                match engine_spatial::VoxelEditService::apply(scene, edits) {
                     Ok(receipt) => {
                         let changed = collision_reach(
                             scene,

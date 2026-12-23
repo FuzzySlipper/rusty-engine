@@ -138,6 +138,7 @@ pub use svc_volume::{
     VoxelBodyRevisions, VoxelBodyRubble, VoxelBodyState, VoxelBrush, VoxelBrushShape, VoxelPalette,
     VoxelPieces, VoxelScorch, DEFAULT_DENSITY_MAGNITUDE,
 };
+pub use voxel_body::{SettledCell, VoxelBodySettling};
 pub use voxel_density::{
     density_stamp_box, density_voxel_center, voxel_count, EdgeCrossing, StampCrossing,
     VoxelDensityApplyError, VoxelDensityEdit, VoxelDensityEditService, VoxelDensityOperation,

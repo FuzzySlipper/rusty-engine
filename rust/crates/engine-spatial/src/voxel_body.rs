@@ -1,11 +1,175 @@
-//! Taking voxels out of a scene as a destructible body.
+//! Voxels between a scene and a destructible body: copied out as one, and the
+//! places a body's cells have in the scene when it settles back.
 
-use core_space::{ChunkDims, VoxelCoord, VoxelRegion};
+use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, VoxelRegion, WorldPos};
+use core_voxel::{VoxelState, VoxelValue};
 use svc_volume::{VoxelBody, VoxelBodyPose};
 
 use crate::VoxelCollisionScene;
 
+/// A cell of a body and its place in a scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettledCell {
+    pub cell: LocalVoxelCoord,
+    pub address: [i64; 3],
+    /// What it is in the scene, turned with its body.
+    pub value: VoxelValue,
+}
+
+/// Where a body's solid cells go when it settles into a scene.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoxelBodySettling {
+    /// The body's pose moved onto the grid.
+    pub pose: VoxelBodyPose,
+    /// The cells whose place is empty.
+    pub free: Vec<SettledCell>,
+    /// The cells whose place the scene has a voxel in.
+    pub blocked: Vec<SettledCell>,
+}
+
+/// The 24 ways a cube fits a grid, as unit quaternions, each with its quarter
+/// turns about +Y when it leaves +Y up.
+fn grid_rotations() -> impl Iterator<Item = ([f64; 4], Option<u16>)> {
+    const HALF: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    const UP: [[f64; 4]; 6] = [
+        [0.0, 0.0, 0.0, 1.0],
+        [HALF, 0.0, 0.0, HALF],
+        [1.0, 0.0, 0.0, 0.0],
+        [-HALF, 0.0, 0.0, HALF],
+        [0.0, 0.0, HALF, HALF],
+        [0.0, 0.0, -HALF, HALF],
+    ];
+    const TURNS: [[f64; 2]; 4] = [[0.0, 1.0], [HALF, HALF], [1.0, 0.0], [HALF, -HALF]];
+    UP.into_iter().enumerate().flat_map(|(up, [x, y, z, w])| {
+        // The turn about +Y first, then the tilt.
+        (0..).zip(TURNS).map(move |(turns, [ty, tw])| {
+            (
+                [
+                    x * tw - z * ty,
+                    y * tw + w * ty,
+                    z * tw + x * ty,
+                    w * tw - y * ty,
+                ],
+                (up == 0).then_some(turns),
+            )
+        })
+    })
+}
+
 impl VoxelCollisionScene {
+    /// The solid voxels of a half-open box.
+    pub fn solid_voxels_within(
+        &self,
+        region: VoxelRegion,
+    ) -> impl Iterator<Item = ([i64; 3], VoxelValue)> + '_ {
+        let grid = self.voxel_world.grid();
+        let chunks = self.voxel_world.resident_chunks();
+        chunks.flat_map(move |(at, chunk)| {
+            let origin = grid.chunk_origin_voxel(at).to_array();
+            let dims = grid.chunk_dims().to_array();
+            // The box in this chunk's cells; empty where it does not reach.
+            let within = |corner: VoxelCoord| {
+                let [x, y, z] = std::array::from_fn(|axis| {
+                    let local = corner.to_array()[axis].saturating_sub(origin[axis]);
+                    local.clamp(0, i64::from(dims[axis])) as u32
+                });
+                LocalVoxelCoord::new(x, y, z)
+            };
+            LocalVoxelRegion::new(within(region.min), within(region.max))
+                .iter()
+                .filter_map(move |local| {
+                    let value = chunk.get(local)?;
+                    let address = grid.chunk_local_to_voxel(at, local).to_array();
+                    (!value.is_empty()).then_some((address, value))
+                })
+        })
+    }
+
+    /// Whether a slot is drawn as the faces of its voxels, so a body made of
+    /// it looks as it did in the scene.
+    pub fn draws_cubes(&self, slot: u16) -> bool {
+        let surface = self.mesh_options.surface(slot);
+        surface.mode == svc_mesh::SurfaceMode::GreedyCubes || surface.draws_exact_blocks()
+    }
+
+    /// Where a body's cells go when it settles where it is: turned to the
+    /// nearest way a cube fits the grid and moved to the nearest place, by the
+    /// middle of its cells. The scene is not changed, and nothing says whether
+    /// their cells are of one size.
+    ///
+    /// A body that stands upright takes its quarter turns along into its cells'
+    /// states. A cell state cannot say that a voxel lies on its side, so the
+    /// cells of one that fell keep the state they had.
+    pub fn settle_voxel_body(&self, body: &VoxelBody) -> VoxelBodySettling {
+        let grid = self.voxel_world.grid();
+        let pose = body.pose();
+        let near = |rotation: [f64; 4]| {
+            let along = std::iter::zip(rotation, pose.rotation).map(|(a, b)| a * b);
+            along.sum::<f64>().abs()
+        };
+        let (rotation, turns) = grid_rotations()
+            .max_by(|(a, _), (b, _)| near(*a).total_cmp(&near(*b)))
+            .expect("24 rotations");
+        let snapped = VoxelBodyPose {
+            translation: WorldPos::ORIGIN,
+            rotation,
+        };
+        // Which way of the scene each axis of the body points.
+        let axes: [[i64; 3]; 3] = std::array::from_fn(|axis| {
+            let mut one = [0.0; 3];
+            one[axis] = 1.0;
+            let to = snapped.to_world(one);
+            [to.x, to.y, to.z].map(|part| part.round() as i64)
+        });
+        let turned = |local: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|to| (0..3).map(|from| axes[from][to] as f64 * local[from]).sum())
+        };
+        let occupied = body.occupied().map_or([0.0; 3], |region| {
+            let (min, max) = (region.min.to_array(), region.max.to_array());
+            std::array::from_fn(|axis| 0.5 * (f64::from(min[axis]) + f64::from(max[axis])))
+        });
+        let middle = pose.to_world(occupied.map(|at| at * body.cell_size())) - grid.origin_world();
+        let middle = [middle.x, middle.y, middle.z].map(|at| at / grid.voxel_size());
+        // The grid corner the body's origin comes to.
+        let corner: [i64; 3] =
+            std::array::from_fn(|axis| (middle[axis] - turned(occupied)[axis]).round() as i64);
+        let mut settling = VoxelBodySettling {
+            pose: VoxelBodyPose {
+                translation: grid.voxel_min_world(VoxelCoord::new(corner[0], corner[1], corner[2])),
+                rotation,
+            },
+            free: Vec::new(),
+            blocked: Vec::new(),
+        };
+        for cell in body.solid().iter() {
+            let at = cell.to_array().map(i64::from);
+            let address = std::array::from_fn(|to| {
+                let along = (0..3).map(|from| match axes[from][to] {
+                    0 => 0,
+                    1 => at[from],
+                    _ => -at[from] - 1,
+                });
+                corner[to] + along.sum::<i64>()
+            });
+            let mut value = body.value(cell);
+            if let (VoxelValue::Solid { state, .. }, Some(turns)) = (&mut value, turns) {
+                let raw = state.raw() & !3 | (state.raw() + turns) & 3;
+                *state = VoxelState::from_raw(raw).expect("only its turns changed");
+            }
+            let cells = if self.material_voxel(address).is_some() {
+                &mut settling.blocked
+            } else {
+                &mut settling.free
+            };
+            cells.push(SettledCell {
+                cell,
+                address,
+                value,
+            });
+        }
+        settling
+    }
+
     /// The solid voxels among `addresses` as a body standing where they stand,
     /// or `None` when none is solid. The scene keeps its voxels.
     ///
@@ -220,6 +384,104 @@ mod tests {
             );
         }
         assert_eq!(scene.solid_voxel_count(), 5, "the scene keeps its voxels");
+    }
+
+    #[test]
+    fn the_solid_voxels_of_a_box_are_found_across_chunks() {
+        let scene = scene(scene_voxels());
+        let found = |min: [i64; 3], max: [i64; 3]| {
+            let corner = |[x, y, z]: [i64; 3]| VoxelCoord::new(x, y, z);
+            let region = VoxelRegion::new(corner(min), corner(max));
+            let voxels = scene.solid_voxels_within(region);
+            BTreeSet::from_iter(voxels.map(|(address, value)| (address, value.material())))
+        };
+        let all = BTreeSet::from_iter(scene_voxels().iter().map(|voxel| {
+            let slot = VoxelMaterialId::new(voxel.material_slot);
+            (voxel.address, Some(slot))
+        }));
+        assert_eq!(found([i64::MIN; 3], [i64::MAX; 3]), all);
+        let slot = Some(VoxelMaterialId::new(300));
+        let one = BTreeSet::from([([0, 7, 7], slot)]);
+        assert_eq!(found([0, 7, 7], [1, 8, 8]), one);
+        assert!(found([0, 7, 7], [0, 8, 8]).is_empty());
+    }
+
+    /// However a body has turned, its cells go where the scene's grid is
+    /// nearest to them, each to a place of its own, and an upright one's faces
+    /// still look the way they did.
+    #[test]
+    fn a_body_settles_onto_the_nearest_cells_of_the_grid() {
+        let voxels = scene_voxels();
+        let scene = scene(voxels.clone());
+        let taken = scene.voxel_body(voxels.iter().map(|v| v.address)).unwrap();
+        let empty = VoxelCollisionScene::from_material_voxels(0.5, 8, []).unwrap();
+        // The direction a cell's own texture has for a direction of the grid.
+        let authored = |state: VoxelState, mut to: [i64; 3]| {
+            for _ in 0..state.quarter_turns() {
+                to = [-to[2], to[1], to[0]];
+            }
+            to
+        };
+        let whole = |at: WorldPos| [at.x, at.y, at.z].map(|part| part.round() as i64);
+        let mut ways = BTreeSet::new();
+        for (rotation, turns) in grid_rotations() {
+            // A little off the grid, in place and in angle.
+            let [x, y, z, w] = rotation;
+            let off = [x + 0.03, y - 0.02, z + 0.04, w - 0.01];
+            let length = off.iter().map(|part| part * part).sum::<f64>().sqrt();
+            let body = taken.clone().with_pose(VoxelBodyPose {
+                translation: WorldPos::new(20.1, -7.2, 3.15),
+                rotation: off.map(|part| part / length),
+            });
+            let settling = empty.settle_voxel_body(&body);
+            assert!(settling.blocked.is_empty());
+            let turned = VoxelBodyPose {
+                translation: WorldPos::ORIGIN,
+                ..settling.pose
+            };
+            let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            ways.insert(axes.map(|axis| whole(turned.to_world(axis))));
+            let places = BTreeSet::from_iter(settling.free.iter().map(|cell| cell.address));
+            assert_eq!(places.len(), voxels.len());
+            for settled in &settling.free {
+                let [x, y, z] = settled.address;
+                let place = empty.voxel_world().grid();
+                let place = place.voxel_center_world(VoxelCoord::new(x, y, z));
+                let snapped = settling.pose.to_world(body.cell_center(settled.cell));
+                assert!((snapped - place).length() < 1e-9);
+                let before = body.pose().to_world(body.cell_center(settled.cell));
+                assert!(
+                    (before - place).length() < 0.6,
+                    "moved less than a voxel's diagonal"
+                );
+
+                let (was, is) = (body.value(settled.cell), settled.value);
+                assert_eq!(was.material(), is.material());
+                assert_eq!(was.state().variant(), is.state().variant());
+                let [a, b, c] = axes.map(|axis| whole(turned.to_world(axis)));
+                let same = [([1, 0, 0], a), ([0, 1, 0], b), ([0, 0, 1], c)]
+                    .iter()
+                    .all(|&(from, to)| authored(was.state(), from) == authored(is.state(), to));
+                assert_eq!(same, turns.is_some());
+            }
+        }
+        assert_eq!(ways.len(), 24);
+    }
+
+    #[test]
+    fn a_body_settles_back_where_it_was_taken_from_and_names_what_is_in_its_way() {
+        let voxels = scene_voxels();
+        let scene = scene(voxels.clone());
+        let body = scene.voxel_body(voxels.iter().map(|v| v.address)).unwrap();
+        let settling = scene.settle_voxel_body(&body);
+        assert!(settling.free.is_empty(), "every voxel is still there");
+        assert_eq!(settling.pose, body.pose());
+        for settled in settling.blocked {
+            let voxel = scene.material_voxel(settled.address).unwrap();
+            let slot = VoxelMaterialId::new(voxel.material_slot);
+            let state = VoxelState::from_raw(voxel.state).unwrap();
+            assert_eq!(settled.value, VoxelValue::solid(slot).with_state(state));
+        }
     }
 
     #[test]

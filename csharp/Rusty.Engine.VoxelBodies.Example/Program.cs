@@ -6,7 +6,10 @@ using EngineTestHost host = EngineTestHost.Create();
 host.Call(Carving.Run);
 host.Call(Carving.Shatter);
 host.Call(Falling.Run);
-Console.WriteLine("Voxel bodies were carved, split, dropped and disposed.");
+host.Call(Felling.Run);
+host.Call(Felling.SettleOntoOthers);
+host.Call(Felling.TakeSculpted);
+Console.WriteLine("Voxel bodies were carved, split, dropped, taken from a scene and put back.");
 
 /// <summary>A standing pillar shot through, and the piece that comes off it.</summary>
 internal static class Carving

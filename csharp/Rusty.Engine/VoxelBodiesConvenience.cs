@@ -42,6 +42,46 @@ public readonly partial record struct VoxelBodyCreateRequest
     }
 }
 
+public readonly partial record struct VoxelBodySceneRegion
+{
+    /// <summary>The one voxel.</summary>
+    public static VoxelBodySceneRegion Of(VoxelAddress voxel) =>
+        new(voxel, new VoxelAddress(voxel.X + 1, voxel.Y + 1, voxel.Z + 1));
+}
+
+public readonly partial record struct VoxelBodyDetachRequest
+{
+    /// <summary>
+    /// Every solid voxel of <paramref name="Region"/>, held by nothing. Use <c>with</c> to take some
+    /// materials only, or to say which voxels hold the body in place.
+    /// </summary>
+    public VoxelBodyDetachRequest(SpatialSession Session, VoxelBodySceneRegion Region)
+        : this(Session, default, new[] { Region }, default, default, default)
+    {
+    }
+
+    /// <summary>The solid voxels at <paramref name="Addresses"/>, held by nothing.</summary>
+    public VoxelBodyDetachRequest(SpatialSession Session, ReadOnlyMemory<VoxelAddress> Addresses)
+        : this(Session, Addresses, default, default, default, default)
+    {
+    }
+}
+
+public readonly partial record struct VoxelBodySettleRequest
+{
+    /// <summary>Settles the body whole, or not at all when a voxel is in the way of one of its cells.</summary>
+    public VoxelBodySettleRequest(VoxelBodyReference Body, SpatialSession Session) : this(Body, Session, false)
+    {
+    }
+}
+
+public readonly partial record struct VoxelBodyReadout
+{
+    /// <summary>The voxel a cell of a detached body was in its scene.</summary>
+    public VoxelAddress AddressOf(VoxelBodyCell cell) =>
+        new(TextureOrigin.X + cell.X, TextureOrigin.Y + cell.Y, TextureOrigin.Z + cell.Z);
+}
+
 public readonly partial record struct VoxelBodyProperties
 {
     /// <summary>

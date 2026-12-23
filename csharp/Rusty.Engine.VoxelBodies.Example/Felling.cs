@@ -1,0 +1,168 @@
+using System.Numerics;
+using Rusty.Engine;
+
+/// <summary>
+/// A tree of a voxel scene: taken out as a body, sawn, dropped onto the ground and a box, and put
+/// back into the scene as voxels where its two halves came to lie.
+/// </summary>
+internal static class Felling
+{
+    private const uint Soil = 1;
+    private const uint Bark = 2;
+    private const uint Moss = 3;
+    private const float VoxelSize = 0.5f;
+    private const float WoodDensity = 600;
+    private const float StepSeconds = 1f / 60;
+    private const int MostSteps = 1200;
+    /// <summary>Two voxels wide and twelve high, on the soil.</summary>
+    private static readonly VoxelBodySceneRegion Trunk = new(new VoxelAddress(0, 0, 0), new VoxelAddress(2, 12, 2));
+
+    public static void Run(IEngineContext engine)
+    {
+        IVoxelBodiesService bodies = engine.VoxelBodies;
+        IDynamicsService dynamics = engine.Dynamics;
+        using SpatialSession forest = engine.Spatial.CreateSession(new(VoxelSize, 16, VoxelSurfaceMode.GreedyCubes));
+        VoxelEdit[] planted = [.. Box(new(-24, -2, -24), new(24, 0, 24), Soil), .. Box(Trunk.Min, Trunk.Max, Bark),
+            new VoxelEdit(VoxelCellState.Encode(1, 5), VoxelEditKind.Set, new VoxelAddress(1, 4, 0), Moss)];
+        ulong voxels = engine.Voxel.ApplyEdits(new(forest, planted)).SolidVoxelCount;
+        using DynamicsWorld world = dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));
+        dynamics.BindWorldCollision(new(world, forest));
+        using DynamicsBody box = dynamics.CreateBody(new(world, new DynamicsBodyConfig(
+            new Transform(new Vector3(3.5f, 0.25f, 0.5f), Quaternion.Identity, Vector3.One), new Vector3(0.25f), 40,
+            default, default, 1)));
+
+        // Only the wood of a region that takes in some soil. What is not there is not taken.
+        VoxelBodySceneRegion around = new(new VoxelAddress(-3, -1, -3), new VoxelAddress(5, 12, 5));
+        VoxelBodyDetachRequest wood = new VoxelBodyDetachRequest(forest, around) with { MaterialSlots = new[] { Bark, Moss } };
+        VoxelBodyDetachReceipt felled = bodies.Detach(wood);
+        Check.That(felled.State.SolidCount == 48 && felled.State.Moving && felled.ReconstructedCount == 0, "the trunk, and no soil");
+        Check.That(felled.Scene.ChangedVoxels == 48 && felled.Scene.SolidVoxelCount == voxels - 48, "it left the scene in the same call");
+        Check.That(bodies.Detach(wood).Body == default, "there is no second one to take");
+        using VoxelBody trunk = bodies.Take(felled.Body);
+        VoxelBodyReadout stood = bodies.Read(trunk);
+        VoxelBodyCell mossy = new(1, 4, 0);
+        Check.That(stood.AddressOf(default) == Trunk.Min && stood.Transform.Translation == Vector3.Zero
+            && bodies.ReadCells(trunk).Span[(int)(mossy.X + stood.Size.X * (mossy.Y + stood.Size.Y * mossy.Z))]
+                == new VoxelBodyCellValue(Moss, VoxelCellState.Encode(1, 5)), "every voxel is where it was, turns and variant included");
+
+        // The scene the world collides with has a trunk no more, so the body does not start inside one.
+        dynamics.BindWorldCollision(new(world, forest));
+        DynamicsBody falling = bodies.Bind(new(trunk, world, WoodDensity));
+        VoxelBodyEditResult sawn = bodies.Edit(new VoxelBodyEditRequest(trunk,
+            VoxelBodyBrush.Box(new Vector3(0.5f, 3.25f, 0.5f), new Vector3(1, 0.2f, 1), Quaternion.Identity)) with
+        {
+            Impulses = new[] { new VoxelBodyImpulse(new Vector3(0, 5.5f, 0.5f), new Vector3(1800, 0, 0)) },
+        });
+        Check.That(sawn.DestroyedCount == 4 && sawn.Pieces.Length == 1, "sawn in two");
+        VoxelBodyReference[] logs = [trunk, sawn.Pieces.Span[0].Body];
+        // The stump end gets a push of its own.
+        dynamics.ApplyPointImpulse(new(falling, new Vector3(0.5f, 2.9f, 0), new Vector3(0, 0, 900)));
+
+        float struck = 0;
+        int step = 0;
+        bool resting = false;
+        while (!resting && step++ < MostSteps)
+        {
+            dynamics.Step(new(world, StepSeconds, 1, default));
+            DynamicsWorldResult now = dynamics.ReadWorld(new(world));
+            foreach (DynamicsContact contact in now.Contacts.Span)
+            {
+                bool onBox = contact.First == box || contact.Second == box;
+                if (onBox && !contact.Environment) struck = MathF.Max(struck, contact.ImpulseMagnitude);
+            }
+            resting = now.Bodies.ToArray().All(body => body.Readout.Sleeping);
+        }
+        Check.That(resting && struck > 0, "a log hit the box and all came to rest");
+
+        // Back into the scene, where they lie.
+        uint placed = 0;
+        foreach (VoxelBodyReference log in logs)
+        {
+            VoxelBodyReadout lies = bodies.Read(log);
+            VoxelBodySettleResult settled = bodies.Settle(new(log, forest));
+            Check.That(settled.Placed.Length + settled.Blocked.Length == lies.State.SolidCount, "every cell has a place or a voxel in its way");
+            if (!settled.Settled)
+            {
+                Check.That(!settled.Blocked.IsEmpty && bodies.Read(log).State == lies.State, "it is a body as before");
+                settled = bodies.Settle(new(log, forest, DropBlocked: true));
+            }
+            Console.WriteLine($"A log of {lies.State.SolidCount} cells settled after {step} steps from {lies.Transform.Translation} "
+                + $"to {settled.Transform.Translation}, {settled.Blocked.Length} of its cells blocked.");
+            Check.That(settled.Settled && settled.Scene.ChangedVoxels == settled.Placed.Length && !bodies.Read(log).State.Present,
+                "its cells are the scene's and it is a body no more");
+            placed += (uint)settled.Placed.Length;
+            Check.That(engine.Voxel.ReadScene(new(forest)).SolidVoxelCount == voxels - 48 + placed, "the scene has them once");
+            foreach (VoxelBodySceneCell cell in settled.Placed.Span)
+            {
+                VoxelReadout voxel = engine.Voxel.Read(new(forest, cell.Address));
+                Check.That(voxel.MaterialSlot == cell.Value.MaterialSlot, "as the result says");
+            }
+            Check.That(!bodies.Settle(new(log, forest)).Settled, "a body that is gone settles nowhere");
+        }
+        Check.That(dynamics.ReadWorld(new(world)).Bodies.Length == 1, "only the box is left to move");
+
+        // A ball dropped on the settled wood stops on top of it.
+        dynamics.BindWorldCollision(new(world, forest));
+        VoxelAddress top = Highest(engine, forest);
+        Vector3 above = new Vector3(top.X + 0.5f, top.Y + 4, top.Z + 0.5f) * VoxelSize;
+        using DynamicsBody ball = dynamics.CreateBody(new(world, new DynamicsBodyConfig(
+            new Transform(above, Quaternion.Identity, Vector3.One), new Vector3(0.1f), 1, default, default, 1)));
+        dynamics.Step(new(world, StepSeconds, 120, default));
+        Check.Near(dynamics.Read(new(ball)).Transform.Translation.Y, (top.Y + 1) * VoxelSize + 0.1f, "the settled wood holds it up");
+    }
+
+    /// <summary>What is in a body's way stays, and is named.</summary>
+    public static void SettleOntoOthers(IEngineContext engine)
+    {
+        IVoxelBodiesService bodies = engine.VoxelBodies;
+        using SpatialSession scene = engine.Spatial.CreateSession(new(VoxelSize, 16, VoxelSurfaceMode.GreedyCubes));
+        engine.Voxel.ApplyEdits(new(scene, Box(new(-4, -2, -4), new(4, 0, 4), Soil).ToArray()));
+        uint[] cells = new uint[2 * 6 * 2];
+        Array.Fill(cells, Bark);
+        using VoxelBody post = bodies.Create(new(new VoxelBodyCell(2, 6, 2), VoxelSize, Vector3.Zero, cells));
+        // A quarter turn, a little askew, and two voxels deep into the soil.
+        Quaternion askew = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2 + 0.2f);
+        bodies.SetPose(new(post, new Transform(new Vector3(0.1f, -1.1f, 0.9f), askew, Vector3.One)));
+
+        VoxelBodySettleResult kept = bodies.Settle(new(post, scene));
+        Check.That(!kept.Settled && kept.Blocked.Length == 8 && kept.Placed.Length == 16 && kept.Scene == default
+            && bodies.Read(post).State.SolidCount == 24, "it stays a body, and the scene as it was");
+        Check.That(kept.Blocked.ToArray().All(cell => cell.Address.Y < 0 && engine.Voxel.Read(new(scene, cell.Address)).MaterialSlot == Soil),
+            "the soil is in the way of its foot");
+        VoxelBodySettleResult planted = bodies.Settle(new(post, scene, DropBlocked: true));
+        Check.That(planted.Settled && planted.Scene.ChangedVoxels == 16 && planted.Blocked.Span.SequenceEqual(kept.Blocked.Span),
+            "the rest went in without it");
+        Check.That(planted.Placed.ToArray().All(cell => VoxelCellState.QuarterTurns(cell.Value.State) == 1), "turned as it stood");
+
+        using VoxelBody small = bodies.Create(new(new VoxelBodyCell(1, 1, 1), VoxelSize / 2, Vector3.Zero, new[] { Bark }));
+        Check.Refused(() => bodies.Settle(new(small, scene)), "a cell of half a voxel");
+    }
+
+    /// <summary>A sculpted surface has no place in a body: its voxels come out, and go back, as cubes.</summary>
+    public static void TakeSculpted(IEngineContext engine)
+    {
+        using SpatialSession scene = engine.Spatial.CreateSession(new(VoxelSize, 16, VoxelSurfaceMode.DualContouring));
+        engine.Voxel.ApplyEdits(new(scene, Box(new(0, 0, 0), new(3, 3, 3), Soil).ToArray()));
+        VoxelBodyDetachReceipt taken = engine.VoxelBodies.Detach(new(scene, new[] { new VoxelAddress(1, 2, 1), new VoxelAddress(1, 9, 1) }));
+        Check.That(taken.State.SolidCount == 1 && taken.ReconstructedCount == 1, "the one voxel there is, and its surface is said to be lost");
+        VoxelBodySettleResult back = engine.VoxelBodies.Settle(new(taken.Body, scene));
+        Check.That(back.Settled && back.Placed.Span[0].Address == new VoxelAddress(1, 2, 1) && back.Scene.SolidVoxelCount == 27, "back in its place");
+    }
+
+    private static VoxelAddress Highest(IEngineContext engine, SpatialSession session) =>
+        (from x in Enumerable.Range(-24, 48)
+         from y in Enumerable.Range(0, 12)
+         from z in Enumerable.Range(-24, 48)
+         let address = new VoxelAddress(x, y, z)
+         where engine.Voxel.Read(new(session, address)).MaterialSlot != 0
+         orderby y descending
+         select address).First();
+
+    private static IEnumerable<VoxelEdit> Box(VoxelAddress min, VoxelAddress max, uint slot)
+    {
+        for (long z = min.Z; z < max.Z; z++)
+            for (long y = min.Y; y < max.Y; y++)
+                for (long x = min.X; x < max.X; x++)
+                    yield return new VoxelEdit(VoxelEditKind.Set, new VoxelAddress(x, y, z), slot);
+    }
+}
