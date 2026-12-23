@@ -353,7 +353,10 @@ ground.Update();
   ground moves toward its coarser ring and the collider does not.
 - **What reads it.** It joins the session's static collision, so character
   movement, spatial queries, contacts, Dynamics and collision navigation all
-  read it. Navigation derives from what is resident when it is asked for.
+  read it. Navigation derives from what is resident when it is asked for. A
+  Dynamics world holds the ground it was last bound to, so call
+  `BindWorldCollision` before each step while the focuses move; with nothing
+  changed it returns at once.
 - **Off the update.** The product samples on its workers. Committed tiles leave
   together as a [deferred collision batch](csharp-lifecycle.md#deferred-collision-residency)
   as the next call begins, and are live in a call after that.

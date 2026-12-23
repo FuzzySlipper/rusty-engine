@@ -98,6 +98,8 @@ or an earlier moment.
 A swimmer takes its water from a sample
 (`sample.Swimming(position, ...)` is the step's movement request, and
 `sample.Velocity` its external velocity), and a camera asks `IsUnderwater`.
+Give the controller's `ExternalMotion` an `ExternalDecayPerSecond`: at its
+default of 0 a swimmer who wades out keeps the last wave's push.
 
 An ocean never decides over other water. Where a sea, a river and a lake
 meet, the coast's `Share` says whose the surface is, and the product's own
