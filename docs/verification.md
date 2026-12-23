@@ -104,6 +104,12 @@ timings. `rusty-scene-render` says on stderr and in its report
 (`softwareAdapter`) when it ran on a software adapter, so such numbers are not
 mistaken for GPU evidence; they are never acceptance gates.
 
+Look at a change, and measure it, in [a demo](demos.md) first: `rusty demo
+<name>` opens one, and `rusty-gpu-lane demos` plays them on two Engine versions
+and says what got slower or looks different. Go to a game for what
+[no demo shows](demos.md#what-no-demo-shows). When a game shows something a demo
+should have, add it to the demo.
+
 `scripts/verify.sh` runs `cargo test --workspace --locked`, including every
 renderer target. New test files run by default. Refusal/limit, packed-output,
 animation lifetime, retained-state and no-consumer/no-work assertions remain

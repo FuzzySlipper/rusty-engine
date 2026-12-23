@@ -71,3 +71,22 @@ It exits 0 when nothing got slower or looks different, 1 when something did
 (with `review-prompt.md`, as the lane writes) and 2 when the candidate could
 not play. A pair too old to build a demo plays it as it stood at its own
 commit, which the report says: then a difference may be the demo's.
+
+## Adding a demo
+
+A demo is a packaged C# product under `fixtures/`, on held time the same at
+every run, with its line in the table above and its entry in
+`fixtures/demos.json`: at least one play, whose moments each show something the
+Engine could get wrong. Play it on one pair as both sides first: what then
+differs is the demo's own noise. What comes from a game is copied once, its
+source commit named in the code, and never its data.
+
+## What no demo shows
+
+These still need a game:
+
+| To see | Game |
+| --- | --- |
+| A town of splat characters: crowds, their paging, arriving again and again | Rusty Dagger |
+| Voxel terrain streaming in around a player for kilometres, with the world's origin moving along | Rusty Wandering |
+| A game's own mix: its update, its UI and its sounds beside the frame | both |
