@@ -139,14 +139,15 @@ struct Part {
     // (`Surface.instance_parameter`). A MORPH part's corner floors instead (x
     // and y, words of `rusty::terrain::row_word`), then its width, or a
     // TERRAIN_PAGE part's page and its material's place in it (z and w,
-    // words too).
+    // words too). A scatter part's: what its copies' rows are measured by
+    // (`unpack_copy`).
     instance: vec4<f32>,
     // A layered mesh's palette (LAYER_WEIGHTS): the terrain layer each of its
     // sixteen weights stands for, a byte each, four to a word.
     palette: vec4<u32>,
 };
 
-// A scatter run's copy (render-wgpu `scatter.rs`): where it stands under its
+// A scatter run's copy, unpacked: where it stands under its
 // part's model (xyz) and its uniform scale (w), its turn (a unit quaternion
 // x, y, z, w), its linear tint (xyz) with its part's id (w, bits), and its
 // rank among its patch's copies (`detail.x`) and its mesh's top (`detail.y`,
@@ -155,8 +156,43 @@ struct ScatterCopy {
     place: vec4<f32>,
     turn: vec4<f32>,
     tint: vec4<f32>,
-    detail: vec4<f32>,
+    detail: vec2<f32>,
 };
+
+// The value of a finite half in `bits`' low 16 (one too small to be normal
+// reads as about the least that is); `unpack2x16float` needs a capability not
+// every device has.
+fn half_value(bits: u32) -> f32 {
+    return bitcast<f32>((((bits & 0x7fffu) << 13u) + 0x38000000u) | ((bits & 0x8000u) << 16u));
+}
+
+// The copy a row packs (render-wgpu `scatter.rs` `copy_row`), drawn by
+// `part`, whose `instance` is `measure`: the corner its places are measured
+// from (xyz), and their step and the mesh's top as two halves (w). x: place x
+// and y in steps, 16 bits each; y: place z, then the scale as a half; z: the
+// turn's three smaller parts, 10 bits each, and which the largest is; w: the
+// tint, its square root in 127ths in 8 bits a channel, then the rank.
+fn unpack_copy(packed: vec4<u32>, measure: vec4<f32>, part: u32) -> ScatterCopy {
+    let halves = bitcast<u32>(measure.w);
+    let steps = vec3<f32>(vec3<u32>(packed.x & 0xffffu, packed.x >> 16u, packed.y & 0xffffu));
+    let parts = vec3<f32>(vec3<u32>(packed.z, packed.z >> 10u, packed.z >> 20u) & vec3<u32>(1023u));
+    let small = (parts - 511.0) / 511.0 * 0.70710678;
+    let large = sqrt(max(1.0 - dot(small, small), 0.0));
+    var turn = vec4<f32>(large, small);
+    switch packed.z >> 30u {
+        case 0u: {}
+        case 1u: { turn = vec4<f32>(small.x, large, small.yz); }
+        case 2u: { turn = vec4<f32>(small.xy, large, small.z); }
+        default: { turn = vec4<f32>(small, large); }
+    }
+    let tint = unpack4x8unorm(packed.w).xyz * (255.0 / 127.0);
+    return ScatterCopy(
+        vec4<f32>(measure.xyz + steps * half_value(halves >> 16u), half_value(packed.y >> 16u)),
+        turn,
+        vec4<f32>(tint * tint, bitcast<f32>(part)),
+        vec2<f32>((f32(packed.w >> 24u) + 0.5) / 256.0, half_value(halves)),
+    );
+}
 
 // A copy's turn, the rotation of its unit quaternion.
 fn copy_turn(scattered: ScatterCopy) -> mat3x3<f32> {

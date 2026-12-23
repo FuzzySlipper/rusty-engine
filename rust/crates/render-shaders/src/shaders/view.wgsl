@@ -4,7 +4,7 @@
 // shadow caster pass binds `parts`, `instances`, `shadow_views` and `copies`
 // at the same numbers (`Layouts::casters`).
 
-#import rusty::types::{Frame, Part, Light, ShadowView, CloudRegion, ScatterCopy, copy_turn, copy_place}
+#import rusty::types::{Frame, Part, Light, ShadowView, CloudRegion, ScatterCopy, copy_turn, copy_place, unpack_copy}
 #import rusty::terrain::morph_share
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -36,9 +36,15 @@
 // The cloud regions (`rusty::clouds`), `frame.cloud_drift.z` of them.
 @group(0) @binding(13) var<storage, read> cloud_regions: array<CloudRegion>;
 
-// The copies of every scatter run; a SCATTER draw's instances index them.
-// The shadow caster pass binds them at the same number.
-@group(0) @binding(14) var<storage, read> copies: array<ScatterCopy>;
+// The copies of every scatter run, packed (`rusty::types::unpack_copy`). The
+// shadow caster pass binds them at the same number.
+@group(0) @binding(14) var<storage, read> copies: array<vec4<u32>>;
+
+// A SCATTER instance's copy: two rows, the copy's and its part's id.
+fn whole_copy(instance: u32) -> ScatterCopy {
+    let part = copies[2u * instance + 1u].x;
+    return unpack_copy(copies[2u * instance], parts[part].instance, part);
+}
 
 // The part row a SCATTER instance draws with: its run's part, with the
 // copy placed, turned and scaled under the part's model.
@@ -80,12 +86,12 @@ const SELECTED_MAX_SCALE: f32 = 4.0;
 fn selected_copy(instance: u32) -> SelectedCopy {
     let word = instances[2u * instance];
     let detail = instances[2u * instance + 1u];
-    var scattered = copies[word & 0xffffffu];
+    let part = detail & 0xfffffu;
+    var scattered = unpack_copy(copies[word & 0xffffffu], parts[part].instance, part);
     let tint = scattered.tint.xyz;
-    scattered.tint.w = bitcast<f32>(detail & 0xfffffu);
     scattered.place.w *= 1.0 + f32(detail >> 20u) / 4095.0 * (SELECTED_MAX_SCALE - 1.0);
     let share = f32((word >> 24u) & 0x7fu) / 127.0;
-    return SelectedCopy(copy_row(scattered), detail & 0xfffffu, tint, select(share, -share, (word >> 31u) != 0u), scattered.detail.y, scattered);
+    return SelectedCopy(copy_row(scattered), part, tint, select(share, -share, (word >> 31u) != 0u), scattered.detail.y, scattered);
 }
 
 // The way an upright sprite faces, level and of unit length: `toward` (the

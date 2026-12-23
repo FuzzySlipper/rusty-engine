@@ -17,7 +17,7 @@
 // texels of the shadow map it covers there, or without any at its
 // nearer-weighted level (an impostor's at the last mesh level).
 
-#import rusty::types::{Part, ScatterCopy, kept_share, level_arrival, shown_share}
+#import rusty::types::{Part, unpack_copy, kept_share, level_arrival, shown_share}
 #import rusty::hiz_test::hiz_occluded
 
 struct Params {
@@ -101,7 +101,7 @@ struct DrawArgs {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> parts: array<Part>;
-@group(0) @binding(2) var<storage, read> copies: array<ScatterCopy>;
+@group(0) @binding(2) var<storage, read> copies: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read> runs: array<Run>;
 // (run, first copy within it) for each 64 copies.
 @group(0) @binding(4) var<storage, read> chunks: array<vec2<u32>>;
@@ -237,8 +237,8 @@ fn decide(chunk: vec2<u32>, lane: u32) -> u32 {
         return 0u;
     }
     let row_index = run.copies.x + index;
-    let scattered = copies[row_index];
     let row = parts[run.copies.z];
+    let scattered = unpack_copy(copies[row_index], row.instance, run.copies.z);
     let origin = (row.model * vec4<f32>(scattered.place.xyz, 1.0)).xyz;
     let distance = distance(origin, params.eye.xyz);
     atomicAdd(&stats[0], 1u);

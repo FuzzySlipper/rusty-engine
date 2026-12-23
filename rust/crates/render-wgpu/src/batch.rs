@@ -384,7 +384,7 @@ pub(crate) fn caster_list(
 }
 
 /// Batch sorted entries into instance runs. A scatter run is a batch of its
-/// own, its instances its copies' rows (`scatter.rs`), not ids.
+/// own, its instances its copies (`scatter.rs`), not ids.
 fn group(parts: &Parts, mut entries: Vec<Entry>, base: u32) -> DrawList {
     entries.sort_unstable();
     let mut list = DrawList {
@@ -396,7 +396,7 @@ fn group(parts: &Parts, mut entries: Vec<Entry>, base: u32) -> DrawList {
     for (_, _, _, id, pass) in entries {
         let key = parts.state[id as usize].key;
         if let Some(copies) = parts.state[id as usize].copies {
-            // A run refused its rows (`scatter.rs`) draws nothing.
+            // A part without rows (`scatter.rs`) draws nothing.
             if copies.count == 0 {
                 continue;
             }
@@ -404,8 +404,8 @@ fn group(parts: &Parts, mut entries: Vec<Entry>, base: u32) -> DrawList {
             list.batches.push(Batch {
                 pass,
                 part: id,
-                first_instance: copies.first,
-                instances: copies.count,
+                first_instance: copies.first / crate::scatter::WHOLE_ROWS,
+                instances: copies.count / crate::scatter::WHOLE_ROWS,
             });
             // The next part starts a batch of its own.
             previous = None;

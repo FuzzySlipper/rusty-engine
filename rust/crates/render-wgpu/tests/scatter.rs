@@ -694,7 +694,9 @@ fn a_copy_shades_and_shadows_as_an_instance_standing_there_would() {
     // cascade, opaque, masked and in the wind: its crown shades its trunk
     // and the ground as the same tree placed as an instance does.
     const TREE: &str = "tree";
-    const YAW: f32 = 35.0;
+    // A turn a copy's row holds as it is (`rusty::types::unpack_copy`), as it
+    // does the scales below.
+    const YAW: f32 = 34.94863;
     const FAR: u64 = 6;
     const MOVER: u64 = 8;
     let mut harness = harness(true);
@@ -826,11 +828,11 @@ fn a_copy_shades_and_shadows_as_an_instance_standing_there_would() {
             render(&mut harness).1
         };
     for (away, scale, masked, windy, under) in [
-        (4.5, 1.2, false, false, Under::Sun),
+        (4.5, 1.25, false, false, Under::Sun),
         (80.0, 10.0, false, false, Under::Sun),
-        (4.5, 1.2, true, true, Under::Sun),
-        (4.5, 1.2, true, true, Under::Sky),
-        (4.5, 1.2, false, false, Under::Spot),
+        (4.5, 1.25, true, true, Under::Sun),
+        (4.5, 1.25, true, true, Under::Sky),
+        (4.5, 1.25, false, false, Under::Spot),
     ] {
         let expected = scene(false, away, scale, masked, windy, under);
         let scattered = scene(true, away, scale, masked, windy, under);
@@ -2303,7 +2305,7 @@ fn a_level_starts_where_a_copy_has_shrunk_to_its_size() {
         (parallel(8.0), 0.0, 2),
     ] {
         let mut camera = eye();
-        camera.projection = *projection;
+        camera.projection = projection;
         camera.pose.position[2] = back;
         // The counts of a pass are read back by the next.
         for _ in 0..3 {

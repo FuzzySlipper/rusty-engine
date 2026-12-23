@@ -2073,7 +2073,9 @@ fn shade(surface: Surface) -> vec4<f32> {
             let after = draw(&mut renderer);
             assert!(drawn(&after) > 100 && after != before, "{case}: it changed");
             assert_eq!(renderer.tables.scatter_runs.len(), 1, "{case}");
-            assert_eq!(renderer.scatter_copies.held, 3, "{case}: old rows go");
+            // Its three copies' rows, and two a copy for a part drawn whole.
+            let rows = if selecting { 3 } else { 9 };
+            assert_eq!(renderer.scatter_copies.held, rows, "{case}: old rows go");
         }
     }
 }

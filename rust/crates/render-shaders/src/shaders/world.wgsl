@@ -15,7 +15,7 @@
 // (`OpaqueOut`).
 
 #import rusty::types::{texture_space_position, Vertex}
-#import rusty::view::{frame, parts, instances, copies, copy_row, selected_copy, billboard, wind_lean, fade_mask, mask_coverage, foliage_coverage, foliage_share, fade_toward_origin, fade_keep, coverage_samples, morph_share_at, morph_normal, projected}
+#import rusty::view::{frame, parts, instances, whole_copy, copy_row, selected_copy, billboard, wind_lean, fade_mask, mask_coverage, foliage_coverage, foliage_share, fade_toward_origin, fade_keep, coverage_samples, morph_share_at, morph_normal, projected}
 #ifdef IMPOSTOR
 #import rusty::eye::projection_eye
 #import rusty::card::{card_vertex, card_surface}
@@ -258,7 +258,7 @@ fn vs_world(
     let top = selected.top;
 #else
 #ifdef SCATTER
-    let scattered = copies[instance];
+    let scattered = whole_copy(instance);
     let part = bitcast<u32>(scattered.tint.w);
     let row = copy_row(scattered);
     let top = scattered.detail.y;

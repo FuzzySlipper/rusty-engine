@@ -9,7 +9,7 @@
 // Rows go after the parts' rows, which the CPU writes; a row past the
 // buffer is counted and dropped.
 
-#import rusty::types::{Part, ScatterCopy, copy_place, kept_share, level_arrival, shown_share}
+#import rusty::types::{Part, copy_place, unpack_copy, kept_share, level_arrival, shown_share}
 
 struct Params {
     // The eye the reach is measured from (xyz) and the reach (w).
@@ -51,7 +51,7 @@ struct LevelPart {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> parts: array<Part>;
-@group(0) @binding(2) var<storage, read> copies: array<ScatterCopy>;
+@group(0) @binding(2) var<storage, read> copies: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read> runs: array<Run>;
 // (run, first copy within it) for each 64 copies.
 @group(0) @binding(4) var<storage, read> chunks: array<vec2<u32>>;
@@ -102,8 +102,8 @@ fn cs_instances(
     if index >= run.copies.y {
         return;
     }
-    var scattered = copies[run.copies.x + index];
     let row = parts[run.copies.z];
+    var scattered = unpack_copy(copies[run.copies.x + index], row.instance, run.copies.z);
     let origin = (row.model * vec4<f32>(scattered.place.xyz, 1.0)).xyz;
     let distance = distance(origin, params.eye.xyz);
     if (row.fade.y > 0.0 && distance >= row.fade.y) || (row.fade.w > 0.0 && distance < row.fade.z) {

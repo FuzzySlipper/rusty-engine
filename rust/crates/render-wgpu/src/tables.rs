@@ -1094,7 +1094,8 @@ pub(crate) struct PartRow {
     /// z (`rusty::view::morph_share`).
     pub fade: [f32; 4],
     /// Its animated instance's product shader value
-    /// (`Surface.instance_parameter`); zero for any other part.
+    /// (`Surface.instance_parameter`), or what a scatter node's copies are
+    /// measured by (`scatter::CopyMeasure`); zero for any other part.
     pub instance: [f32; 4],
     /// Its layered mesh's palette (`GpuMesh::layer_palette`), set from its
     /// mesh, or its volume's place (`volumes::VolumePart`).
@@ -1468,13 +1469,15 @@ impl Parts {
         match state.scatter_level {
             None => true,
             Some(level) if level > 0 => false,
-            Some(_) => {
-                !self.selecting
-                    || state.class.blend
-                    || crate::frame::ViewLayer::of(state.layer)
-                        == crate::frame::ViewLayer::Viewmodel
-            }
+            Some(_) => self.whole(state.class, state.layer),
         }
+    }
+
+    /// Whether a scatter part of `class` on `layer` is drawn whole, all its
+    /// copies with one draw, and not copy by copy as the selection has it.
+    pub fn whole(&self, class: PartClass, layer: RenderLayer) -> bool {
+        let layer = crate::frame::ViewLayer::of(layer);
+        !self.selecting || class.blend || layer == crate::frame::ViewLayer::Viewmodel
     }
 
     /// The bounds the CPU lists cull a part by.
@@ -1575,7 +1578,7 @@ const _: () = assert!(CASTER_LEVELS as usize > render_model::MAX_SCATTER_LODS);
 /// what the per-copy selection (`scatter_select.rs`) reads.
 #[derive(Clone, Debug)]
 pub(crate) struct ScatterRun {
-    /// The copies' rows (its first level-0 part's).
+    /// The copies' rows, held until the run goes (`Tables::drop_run`).
     pub copies: crate::scatter::CopyRange,
     /// A part whose row holds the node's model and fade.
     pub part: PartId,
@@ -1601,6 +1604,14 @@ pub(crate) struct ScatterRun {
 }
 
 impl Tables {
+    /// Forget a node's scatter run and give its copies' rows back.
+    pub fn drop_run(&mut self, handle: RenderHandle) {
+        if let Some(run) = self.scatter_runs.remove(&handle) {
+            self.parts.freed_copies.push(run.copies);
+            self.scatter_runs_changed = true;
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             textures: HashMap::new(),

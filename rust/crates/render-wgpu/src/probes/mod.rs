@@ -37,6 +37,8 @@ mod bake;
 pub(crate) mod thumb;
 mod trace;
 
+pub(crate) use bake::half_bits;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};

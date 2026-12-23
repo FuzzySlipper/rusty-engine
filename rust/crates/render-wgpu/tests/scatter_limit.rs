@@ -1,5 +1,5 @@
 //! Scatter copies past a device's storage binding limit (#10040): on a
-//! device whose bindings hold 1 MiB (16,384 copy rows, 131,072 selection
+//! device whose bindings hold 1 MiB (65,536 copy rows, 131,072 selection
 //! entries), what does not fit is refused, drawn as nothing and counted
 //! (`ScatterSelectionReadout::over_limit`), and the frame still draws.
 
@@ -11,8 +11,9 @@ use support::*;
 
 const POST: &str = "post";
 const BINDING_LIMIT: u64 = 1 << 20;
-/// Copy rows a binding of `BINDING_LIMIT` holds.
-const ROWS: usize = (BINDING_LIMIT / 64) as usize;
+/// Copies whose entries at four levels, two a level, fill a binding of
+/// `BINDING_LIMIT`.
+const FILLING: usize = (BINDING_LIMIT / 64) as usize;
 
 /// `count` posts on a grid before the camera.
 fn copies(count: usize) -> Vec<ScatterInstance> {
@@ -95,16 +96,16 @@ fn lit(frame: &[u8]) -> usize {
 
 #[test]
 fn copies_past_the_binding_limit_are_refused_counted_and_the_frame_draws() {
-    // Two patches of 10,000 posts: the first fits the copy rows, the
+    // Two patches of 40,000 posts: the first fits the copy rows, the
     // second does not, so it draws nothing until it is made again.
     let mut harness = harness();
-    harness.apply(vec![patch(20, copies(10_000), 0)]);
+    harness.apply(vec![patch(20, copies(40_000), 0)]);
     let (_, alone) = readout(&mut harness);
-    harness.apply(vec![patch(21, copies(10_000), 0)]);
+    harness.apply(vec![patch(21, copies(40_000), 0)]);
     let (selection, frame) = readout(&mut harness);
-    assert_eq!(selection.over_limit, 10_000, "{selection:?}");
+    assert_eq!(selection.over_limit, 40_000, "{selection:?}");
     if selection.enabled {
-        assert_eq!(selection.copies, 10_000, "{selection:?}");
+        assert_eq!(selection.copies, 40_000, "{selection:?}");
     }
     assert!(lit(&frame) > 0);
     assert_eq!(frame, alone, "the refused patch drew");
@@ -113,13 +114,13 @@ fn copies_past_the_binding_limit_are_refused_counted_and_the_frame_draws() {
     harness.apply(vec![RenderDiff::Destroy {
         handle: RenderHandle::new(20),
     }]);
-    assert_eq!(readout(&mut harness).0.over_limit, 10_000);
+    assert_eq!(readout(&mut harness).0.over_limit, 40_000);
     harness.apply(vec![RenderDiff::Destroy {
         handle: RenderHandle::new(21),
     }]);
     assert_eq!(readout(&mut harness).0.over_limit, 0);
     // Made again with the rows free, it draws.
-    harness.apply(vec![patch(21, copies(10_000), 0)]);
+    harness.apply(vec![patch(21, copies(40_000), 0)]);
     let (selection, again) = readout(&mut harness);
     assert_eq!(selection.over_limit, 0, "{selection:?}");
     assert_eq!(again, alone);
@@ -127,17 +128,17 @@ fn copies_past_the_binding_limit_are_refused_counted_and_the_frame_draws() {
 
 #[test]
 fn a_patch_replaced_in_one_update_takes_the_rows_it_replaces() {
-    // 10,000 posts, then in one update destroyed and made again, then
+    // 40,000 posts, then in one update destroyed and made again, then
     // rebuilt as their mesh is defined anew: the rows given back are free
     // for their replacement, so nothing passes the ceiling.
     let mut harness = harness();
-    harness.apply(vec![patch(20, copies(10_000), 0)]);
+    harness.apply(vec![patch(20, copies(40_000), 0)]);
     let (_, alone) = readout(&mut harness);
     harness.apply(vec![
         RenderDiff::Destroy {
             handle: RenderHandle::new(20),
         },
-        patch(21, copies(10_000), 0),
+        patch(21, copies(40_000), 0),
     ]);
     let (selection, replaced) = readout(&mut harness);
     assert_eq!(selection.over_limit, 0, "{selection:?}");
@@ -152,9 +153,9 @@ fn a_patch_replaced_in_one_update_takes_the_rows_it_replaces() {
 
 #[test]
 fn a_patch_whose_groups_do_not_all_fit_is_refused_whole() {
-    // Posts of two mesh groups take a row a group: the first group's rows
-    // fit beside the posts already there, the second's do not, so the
-    // patch draws nothing and counts its copies once.
+    // Posts of two blended mesh groups, drawn whole, take two rows a group:
+    // the groups' rows fit beside the posts already there, their copies' own
+    // do not, so the patch draws nothing and counts its copies once.
     let mut harness = harness();
     let mut split = post();
     split.groups = vec![
@@ -169,8 +170,15 @@ fn a_patch_whose_groups_do_not_all_fit_is_refused_whole() {
             count: 18,
         },
     ];
-    let material = format!("material/{POST}");
+    let material = "material/glass".to_owned();
     harness.apply(vec![
+        RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                alpha_mode: MaterialAlphaModeDescriptor::Blend,
+                color: [1.0, 1.0, 1.0, 0.5],
+                ..RenderMaterialDescriptor::plain(material.clone())
+            },
+        },
         RenderDiff::DefineStaticMesh {
             asset: StaticMeshAsset {
                 asset: "mesh/split".into(),
@@ -186,16 +194,16 @@ fn a_patch_whose_groups_do_not_all_fit_is_refused_whole() {
                 deferred: false,
             },
         },
-        patch(20, copies(6_000), 0),
+        patch(20, copies(20_000), 0),
     ]);
     let (_, alone) = readout(&mut harness);
-    let mut split = patch(21, copies(6_000), 0);
+    let mut split = patch(21, copies(10_000), 0);
     if let RenderDiff::CreateScatterPatch { patch, .. } = &mut split {
         patch.asset = "mesh/split".into();
     }
     harness.apply(vec![split]);
     let (selection, frame) = readout(&mut harness);
-    assert_eq!(selection.over_limit, 6_000, "{selection:?}");
+    assert_eq!(selection.over_limit, 10_000, "{selection:?}");
     assert_eq!(frame, alone, "a part of the refused patch drew");
     harness.apply(vec![RenderDiff::Destroy {
         handle: RenderHandle::new(21),
@@ -205,26 +213,26 @@ fn a_patch_whose_groups_do_not_all_fit_is_refused_whole() {
 
 #[test]
 fn a_run_past_the_selections_entries_is_left_out_and_counted() {
-    // Every copy row a binding holds, at four levels: two entries a level
-    // take every entry a binding holds, and the view regions before them
+    // Copies at four levels, two entries a level, take every entry a
+    // binding holds, and the view regions before them
     // leave less, so the selection leaves the run out.
     let mut harness = harness();
-    harness.apply(vec![patch(20, copies(ROWS), 3)]);
+    harness.apply(vec![patch(20, copies(FILLING), 3)]);
     let selection = readout(&mut harness).0;
     if !selection.enabled {
         return;
     }
-    assert_eq!(selection.over_limit, ROWS as u64, "{selection:?}");
+    assert_eq!(selection.over_limit, FILLING as u64, "{selection:?}");
     assert_eq!(selection.copies, 0, "{selection:?}");
     // At one level it is selected.
     harness.apply(vec![
         RenderDiff::Destroy {
             handle: RenderHandle::new(20),
         },
-        patch(21, copies(ROWS), 0),
+        patch(21, copies(FILLING), 0),
     ]);
     let (selection, frame) = readout(&mut harness);
     assert_eq!(selection.over_limit, 0, "{selection:?}");
-    assert_eq!(selection.copies, ROWS as u32, "{selection:?}");
+    assert_eq!(selection.copies, FILLING as u32, "{selection:?}");
     assert!(lit(&frame) > 0);
 }

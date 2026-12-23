@@ -6,7 +6,7 @@
 // product's `cast_shadow` may discard.
 
 #import rusty::types::{texture_space_position, Caster, Vertex}
-#import rusty::view::{parts, instances, copies, copy_row, selected_copy, billboard, shadow_views, fade_toward_origin, fade_keep, dither, morph_share_at, morph_normal}
+#import rusty::view::{parts, instances, whole_copy, copy_row, selected_copy, billboard, shadow_views, fade_toward_origin, fade_keep, dither, morph_share_at, morph_normal}
 #ifdef MORPH
 #import rusty::terrain::{morph_share, morphed}
 #endif
@@ -89,7 +89,7 @@ fn vs_shadow(
     let row = selected.row;
 #else
 #ifdef SCATTER
-    let scattered = copies[instance];
+    let scattered = whole_copy(instance);
     let part = bitcast<u32>(scattered.tint.w);
     let row = copy_row(scattered);
 #else

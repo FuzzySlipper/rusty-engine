@@ -22,6 +22,7 @@ use crate::frame::ViewLayer;
 use crate::glb::UvTransform;
 use crate::pipelines::VERTEX_FLOATS;
 use crate::resources::{self, ResourceSource};
+use crate::scatter::{CopyMeasure, CopyRange, CopyRow};
 use crate::shaders::Features;
 use crate::tables::{
     Aabb, Builtin, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshField, MeshRef, NodeKind,
@@ -415,6 +416,7 @@ impl Renderer {
                 patch,
             } => {
                 let started = crate::Instant::now();
+                let written = self.scatter_copies.written;
                 self.insert_node(
                     gone,
                     *handle,
@@ -428,18 +430,11 @@ impl Renderer {
                     },
                     NodeKind::Scatter(Box::new(patch.clone())),
                 );
-                // A part per mesh group, each drawing a row per copy.
-                let parts = self
-                    .tables
-                    .nodes
-                    .get(handle)
-                    .map_or(0, |node| node.parts.len());
-                let copies = patch.instances.len();
                 let upload = &mut self.scatter_upload;
                 upload.patches += 1;
-                upload.copies += copies as u64;
+                upload.copies += patch.instances.len() as u64;
                 upload.apply_microseconds += started.elapsed().as_micros() as u64;
-                upload.row_bytes += (parts * copies * crate::scatter::COPY_FLOATS * 4) as u64;
+                upload.row_bytes += self.scatter_copies.written - written;
             }
             RenderDiff::CreateAnimatedMeshInstance {
                 handle,
@@ -1020,9 +1015,7 @@ impl Renderer {
             self.tables.sprites.remove(&handle);
             self.effects.forget_sprite_batch(handle);
             self.tables.dirty_nodes.remove(&handle);
-            if self.tables.scatter_runs.remove(&handle).is_some() {
-                self.tables.scatter_runs_changed = true;
-            }
+            self.tables.drop_run(handle);
         }
     }
 
@@ -1121,10 +1114,10 @@ impl Renderer {
         // The materials the parts draw whose first definition waits.
         let mut waits: Vec<u32> = Vec::new();
         let mut parts: Vec<(Part, PartRow)> = Vec::new();
-        // A scattered node's copies under the node and their rows (`scatter.rs`),
-        // which each of its level-0 parts (one a mesh group) draws; each
-        // part's level of detail, and where each level starts.
-        let mut scattered: Option<(Vec<glam::Mat4>, Vec<f32>)> = None;
+        // A scattered node's copies under the node, and their rows with what
+        // each of its parts measures them by (`scatter.rs`); each part's level
+        // of detail, and where each level starts.
+        let mut scattered: Option<(Vec<glam::Mat4>, Vec<CopyRow>, [f32; 4])> = None;
         let mut part_levels: Vec<u8> = Vec::new();
         let mut level_starts: Vec<f32> = Vec::new();
         // Which parts draw impostor cards, and the last level that is a mesh.
@@ -1423,13 +1416,11 @@ impl Renderer {
                                 )
                             })
                             .collect();
-                        let top = mesh.bounds.max.y;
-                        let rows: Vec<f32> = patch
-                            .instances
-                            .iter()
-                            .flat_map(|instance| crate::scatter::copy_row(instance, 0, top))
+                        let measure = CopyMeasure::of(&patch.instances);
+                        let rows = (patch.instances.iter())
+                            .map(|instance| crate::scatter::copy_row(instance, &measure))
                             .collect();
-                        scattered = Some((copies, rows));
+                        scattered = Some((copies, rows, measure.row(mesh.bounds.max.y)));
                     }
                     let level = match caster {
                         Some(texels) => {
@@ -1578,7 +1569,7 @@ impl Renderer {
                 row.palette = mesh.layer_palette;
             }
             let bounds = match &scattered {
-                Some((copies, _)) => {
+                Some((copies, _, _)) => {
                     match scattered_bounds.iter().find(|(seen, _)| *seen == part.mesh) {
                         Some((_, bounds)) => *bounds,
                         None => {
@@ -1723,14 +1714,22 @@ impl Renderer {
             for part in kept.drain(..) {
                 self.tables.parts.remove(part);
             }
-            if self.tables.scatter_runs.remove(&handle).is_some() {
-                self.tables.scatter_runs_changed = true;
+            self.tables.drop_run(handle);
+        }
+        // Rows given back this update (a patch destroyed or rebuilt) are free
+        // for these before the ceiling is met.
+        if scattered.is_some() {
+            for range in std::mem::take(&mut self.tables.parts.freed_copies) {
+                self.scatter_copies.remove(range);
             }
         }
         let mut ids = Vec::with_capacity(made.len());
-        for (index, (part, row, bounds, displacement, class, surface)) in
+        for (index, (part, mut row, bounds, displacement, class, surface)) in
             made.into_iter().enumerate()
         {
+            if let Some((_, _, measure)) = &scattered {
+                row.instance = *measure;
+            }
             let id = self
                 .tables
                 .parts
@@ -1740,49 +1739,22 @@ impl Renderer {
             }
             let level = part_levels.get(index).copied();
             self.tables.parts.state[id as usize].scatter_level = level;
-            if let (Some((_, rows)), Some(0)) = (&scattered, level) {
-                // A level-0 part's copies, each naming it; set before the
-                // first write, so they mark nothing the indirect light reads.
-                let mut rows = rows.clone();
-                for row in rows.as_chunks_mut::<{ crate::scatter::COPY_FLOATS }>().0 {
-                    row[crate::scatter::PART_LANE] = f32::from_bits(id);
-                }
-                // Rows given back this update (a patch destroyed or rebuilt)
-                // are free for these before the ceiling is met.
-                for range in std::mem::take(&mut self.tables.parts.freed_copies) {
-                    self.scatter_copies.remove(range);
-                }
-                let copies = self.scatter_copies.insert(rows);
+            if let (Some((_, rows, _)), Some(0)) = (&scattered, level) {
+                // Set before the first write, so its copies mark nothing the
+                // indirect light reads. A part the selection draws has no
+                // rows of its own.
+                let copies = if self.tables.parts.whole(class, layer) {
+                    (self.scatter_copies).insert(crate::scatter::whole_rows(rows, id))
+                } else {
+                    CopyRange::default()
+                };
                 self.tables.parts.state[id as usize].copies = Some(copies);
             }
             self.tables.parts.write(id, &world, shown, layer, casts);
             ids.push(id);
         }
-        if scattered.is_some() {
-            // A patch is refused whole: when one part's rows did not fit,
-            // the others give theirs back, so no group draws without the
-            // rest, and its copies are counted once, on its first part
-            // (`scatter.rs`).
-            let state = &mut self.tables.parts.state;
-            let held: Vec<_> = ids
-                .iter()
-                .filter_map(|id| state[*id as usize].copies.map(|range| (*id, range)))
-                .collect();
-            if held.iter().any(|(_, range)| range.refused > 0) {
-                let copies = held
-                    .iter()
-                    .map(|(_, range)| range.count + range.refused)
-                    .max()
-                    .unwrap_or(0);
-                for (index, (id, range)) in held.into_iter().enumerate() {
-                    self.scatter_copies.remove(range);
-                    let counted = if index == 0 { copies } else { 0 };
-                    state[id as usize].copies = Some(self.scatter_copies.refuse(counted));
-                }
-            }
-        }
-        if let (Some(_), Some(NodeKind::Scatter(patch))) = (
-            &scattered,
+        if let (Some((_, rows, _)), Some(NodeKind::Scatter(patch))) = (
+            scattered.take(),
             self.tables.nodes.get(&handle).map(|node| &node.kind),
         ) {
             let mut levels: Vec<Vec<crate::tables::PartId>> = vec![Vec::new(); level_starts.len()];
@@ -1800,9 +1772,23 @@ impl Renderer {
             // first part panicked here. The patch draws nothing, its farther
             // levels included.
             if let Some(&first) = levels[0].first() {
-                let copies = self.tables.parts.state[first as usize]
-                    .copies
-                    .expect("a level-0 scatter part holds rows");
+                let count = rows.len() as u32;
+                let mut copies = self.scatter_copies.insert(rows);
+                // A patch is refused whole: when some of its rows did not
+                // fit, the others are given back, so no group or view draws
+                // without the rest, and its copies are counted once.
+                let state = &mut self.tables.parts.state;
+                let held: Vec<_> = (levels[0].iter())
+                    .filter_map(|id| Some((*id, state[*id as usize].copies?)))
+                    .collect();
+                if copies.refused > 0 || held.iter().any(|(_, range)| range.refused > 0) {
+                    self.scatter_copies.remove(copies);
+                    for (id, range) in held {
+                        self.scatter_copies.remove(range);
+                        state[id as usize].copies = Some(CopyRange::default());
+                    }
+                    copies = self.scatter_copies.refuse(count);
+                }
                 self.tables.scatter_runs.insert(
                     handle,
                     crate::tables::ScatterRun {
