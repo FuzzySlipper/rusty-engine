@@ -17,6 +17,8 @@
 // passes through a cell that touches both sides of it: a wall one cell thick
 // has no holes.
 
+#import rusty::eye::projection_eye
+
 // Rows of four words, ROWS_ACROSS to a line (`volume_row`): a texture, since
 // the world pass binds as many storage buffers as WebGPU allows already.
 //
@@ -94,29 +96,6 @@ struct VolumeCorner {
     eye: vec4<f32>,
 };
 
-// The point all of `a`, `b` and `c` take to zero.
-fn common_zero(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> vec4<f32> {
-    return vec4<f32>(
-        dot(a.yzw, cross(b.yzw, c.yzw)),
-        -dot(a.xzw, cross(b.xzw, c.xzw)),
-        dot(a.xyw, cross(b.xyw, c.xyw)),
-        -dot(a.xyz, cross(b.xyz, c.xyz)),
-    );
-}
-
-// The eye of the view `to_clip` (cells to clip space) draws, as
-// `VolumeCorner.eye`: whatever projects to no pixel at all.
-fn volume_eye(to_clip: mat4x4<f32>) -> vec4<f32> {
-    let rows = transpose(to_clip);
-    let eye = common_zero(rows[0], rows[1], rows[3]);
-    if all(rows[3].xyz == vec3<f32>(0.0)) {
-        // Depth grows along the rays.
-        let toward = normalize(eye.xyz);
-        return vec4<f32>(toward * select(1.0, -1.0, dot(rows[2].xyz, toward) > 0.0), 0.0);
-    }
-    return vec4<f32>(eye.xyz / eye.w, 1.0);
-}
-
 // A vertex of the unit cube (`corner` within half a unit, `normal` its
 // face's) as a corner of the volume's box, seen through `to_clip`.
 //
@@ -130,7 +109,7 @@ fn volume_corner(grid: VolumeGrid, corner: vec3<f32>, normal: vec3<f32>, to_clip
     let high = vec3<f32>(grid.high);
     var out: VolumeCorner;
     out.point = select(low, high, corner > vec3<f32>(0.0));
-    out.eye = volume_eye(to_clip);
+    out.eye = projection_eye(to_clip);
     let depth = transpose(to_clip)[2];
     let nearest = dot(depth, vec4<f32>((low + high) * 0.5, 1.0)) - dot(abs(depth.xyz), (high - low) * 0.5);
     let toward_eye = dot(normal, out.eye.xyz - out.eye.w * out.point) > 0.0;

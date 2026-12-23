@@ -424,15 +424,25 @@ pub struct ProductHostOcclusionStatistics {
     pub samples: u32,
 }
 
-/// The impostor levels' baked views: how many meshes are baked, their
-/// atlases' GPU bytes and the last bake's wall time.
+/// The cards vegetation levels draw: how many meshes are baked (a mesh with
+/// other materials or other views again), their atlases' GPU bytes, the
+/// bakes waiting or under way, the most bytes atlases and bake targets have
+/// taken together, cards the device had no memory for, and the last bake's
+/// milliseconds from being asked for to drawing and the frames it took.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostImpostorStatistics {
     pub impostors: u32,
     #[ts(type = "number")]
     pub bytes: u64,
-    pub bake_ms: f64,
+    pub pending: u32,
+    #[ts(type = "number")]
+    pub peak_bytes: u64,
+    pub refused: u32,
+    pub ready_ms: f64,
+    pub frames: u32,
+    #[ts(type = "number")]
+    pub bakes: u64,
 }
 
 /// The voxel bodies drawn from their cells: where the cells are stored, and

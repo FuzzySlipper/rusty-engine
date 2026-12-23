@@ -44,12 +44,14 @@ fn distance_attenuation(distance: f32, range: f32, decay: f32) -> f32 {
 }
 
 fn brdf_ggx(light: vec3<f32>, view: vec3<f32>, normal: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
-    let alpha = roughness * roughness;
     let half_vector = normalize(light + view);
-    let n_dot_l = clamp(dot(normal, light), 0.0, 1.0);
-    let n_dot_v = clamp(dot(normal, view), 0.0, 1.0);
-    let n_dot_h = clamp(dot(normal, half_vector), 0.0, 1.0);
-    let v_dot_h = clamp(dot(view, half_vector), 0.0, 1.0);
+    return brdf_ggx_at(clamp(dot(normal, half_vector), 0.0, 1.0), clamp(dot(normal, light), 0.0, 1.0),
+        clamp(dot(normal, view), 0.0, 1.0), clamp(dot(view, half_vector), 0.0, 1.0), roughness, f0);
+}
+
+// The same from the angles' cosines.
+fn brdf_ggx_at(n_dot_h: f32, n_dot_l: f32, n_dot_v: f32, v_dot_h: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let alpha = roughness * roughness;
     let fresnel_weight = exp2((-5.55473 * v_dot_h - 6.98316) * v_dot_h);
     let fresnel = f0 * (1.0 - fresnel_weight) + vec3<f32>(fresnel_weight);
     let a2 = alpha * alpha;
@@ -361,6 +363,22 @@ var<private> transmission: vec3<f32>;
 var<private> transmitted: vec3<f32>;
 #endif
 
+// How alike the normals a card's fragment stands for are (IMPOSTOR,
+// `rusty::card`): the length of their mean, 1 where they are one.
+#ifdef IMPOSTOR
+var<private> normal_accord: f32;
+
+// The roughness of a surface of `roughness` whose normals agree by
+// `normal_accord`: its lobe widened by their variance, that of the von
+// Mises-Fisher distribution with the same mean.
+fn spread_roughness(roughness: f32) -> f32 {
+    let agreed = clamp(normal_accord, 0.0, 0.9999);
+    let variance = (1.0 - agreed * agreed) / max(agreed * (3.0 - agreed * agreed), 1e-3);
+    let alpha = roughness * roughness;
+    return sqrt(sqrt(min(alpha * alpha + 2.0 * variance, 1.0)));
+}
+#endif
+
 // What a light of `color` arriving along `direction` adds: `facing` is the
 // share its angle to the surface lets in.
 fn add_incident(
@@ -378,14 +396,25 @@ fn add_incident(
     let incident = color * attenuation * facing;
     *irradiance += incident;
 #ifdef FOLIAGE
-    transmitted += color * attenuation * clamp(-dot(normal, direction), 0.0, 1.0);
+    transmitted += color * attenuation * light_facing(-normal, direction);
 #endif
 #ifdef DIFFUSE_WRAP
     // Only the diffuse wraps: a highlight needs the light in front.
     let lit = color * attenuation * clamp(dot(normal, direction), 0.0, 1.0);
     *specular += lit * brdf_ggx(direction, view, normal, roughness, f0);
 #else
+#ifdef IMPOSTOR
+    // The highlight of normals spread about the mean: `roughness` holds how
+    // far (`spread_roughness`), the light and the view the mean shares they
+    // have of them, and few face both where one is behind the other.
+    let half_vector = normalize(direction + view);
+    let v_dot_h = clamp(dot(view, half_vector), 0.0, 1.0);
+    let both = mix(1.41421 * v_dot_h, 1.0, normal_accord * normal_accord);
+    *specular += incident * both * brdf_ggx_at(clamp(dot(normal, half_vector), 0.0, 1.0), facing,
+        light_facing(normal, view), v_dot_h, roughness, f0);
+#else
     *specular += incident * brdf_ggx(direction, view, normal, roughness, f0);
+#endif
 #endif
 }
 
@@ -394,7 +423,19 @@ fn light_facing(normal: vec3<f32>, direction: vec3<f32>) -> f32 {
 #ifdef DIFFUSE_WRAP
     return clamp((dot(normal, direction) + diffuse_wrap) / (1.0 + diffuse_wrap), 0.0, 1.0);
 #else
+#ifdef IMPOSTOR
+    // The mean over normals spread evenly over the cap about `normal` whose
+    // mean is as long as theirs: from how far they spread along the light,
+    // within a few hundredths of the mean of each one's share.
+    let edge = 2.0 * normal_accord - 1.0;
+    let square = (1.0 + edge + edge * edge) / 3.0;
+    let along = dot(normal, direction);
+    let mean = normal_accord * along;
+    let spread = max(mix(0.5 - 0.5 * square, square - normal_accord * normal_accord, along * along), 0.0);
+    return clamp(0.5 * (mean + sqrt(mean * mean + 0.75 * spread)), 0.0, 1.0);
+#else
     return clamp(dot(normal, direction), 0.0, 1.0);
+#endif
 #endif
 }
 
@@ -408,9 +449,8 @@ struct LitSide {
 
 fn lit_side(normal: vec3<f32>, direction: vec3<f32>, facing: f32) -> LitSide {
 #ifdef FOLIAGE
-    let behind = -dot(normal, direction);
-    if behind > 0.0 {
-        return LitSide(-normal, behind);
+    if dot(normal, direction) < 0.0 {
+        return LitSide(-normal, light_facing(-normal, direction));
     }
 #endif
     return LitSide(normal, facing);
@@ -492,9 +532,14 @@ fn add_light(
 #endif
     } else if kind == 1u {
 #ifndef RAY_GI
-        *irradiance += mix(light.extra.rgb, color, 0.5 * normal.y + 0.5) * occlusion * probe_outside;
+#ifdef IMPOSTOR
+        let upward = normal.y * normal_accord;
+#else
+        let upward = normal.y;
+#endif
+        *irradiance += mix(light.extra.rgb, color, 0.5 * upward + 0.5) * occlusion * probe_outside;
 #ifdef FOLIAGE
-        transmitted += mix(light.extra.rgb, color, 0.5 - 0.5 * normal.y) * occlusion * probe_outside;
+        transmitted += mix(light.extra.rgb, color, 0.5 - 0.5 * upward) * occlusion * probe_outside;
 #endif
         *environment += mix(light.extra.rgb, color, 0.5 * reflected.y + 0.5) * occlusion * probe_outside;
 #endif
@@ -531,14 +576,21 @@ fn add_light(
 
 // The sky's irradiance along `normal`: its harmonics' sum there.
 fn sky_irradiance_along(normal: vec3<f32>) -> vec3<f32> {
+#ifdef IMPOSTOR
+    // The mean over the normals a card's fragment stands for.
+    let d = normal * normal_accord;
+    let square = dot(d, d);
+#else
     let d = normal;
+    let square = 1.0;
+#endif
     return sky_irradiance[0].rgb * 0.282095
         + sky_irradiance[1].rgb * (0.488603 * d.y)
         + sky_irradiance[2].rgb * (0.488603 * d.z)
         + sky_irradiance[3].rgb * (0.488603 * d.x)
         + sky_irradiance[4].rgb * (1.092548 * d.x * d.y)
         + sky_irradiance[5].rgb * (1.092548 * d.y * d.z)
-        + sky_irradiance[6].rgb * (0.315392 * (3.0 * d.z * d.z - 1.0))
+        + sky_irradiance[6].rgb * (0.315392 * (3.0 * d.z * d.z - square))
         + sky_irradiance[7].rgb * (1.092548 * d.x * d.z)
         + sky_irradiance[8].rgb * (0.546274 * (d.x * d.x - d.y * d.y));
 }

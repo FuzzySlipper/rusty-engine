@@ -5,10 +5,13 @@
 //!
 //! `cargo run --release --example forest_cards -- --content
 //! ../../../fixtures/csharp-forest/content --out DIR [--species oak,pine]
-//! [--sizes 64,128,256]`
+//! [--sizes 64,128,256] [--cards 8x64@0-nearest,12x96@30] [--reference 8] [--few]`
+//!
+//! A card is its views a side, texels a view and lowest elevation, then
+//! `-nearest` for one view a pixel and `-depth` to write the mesh's depth.
 //!
 //! Writes `turntable.csv` (a row a view), prints the means, and leaves
-//! contact sheets of chosen views: reference, mesh, card.
+//! contact sheets of chosen views: reference, mesh, each card.
 
 #[path = "../../tests/support/mod.rs"]
 mod support;
@@ -30,7 +33,7 @@ use trees::Tree;
 const OUTPUT_HEIGHT: f64 = 1080.0;
 const FOV_Y_DEGREES: f64 = 60.0;
 /// Samples a side the reference averages into a pixel, each of 4x MSAA.
-const REFERENCE_SCALE: usize = 4;
+const REFERENCE_SCALE: usize = 8;
 const AZIMUTHS: usize = 16;
 const ELEVATIONS: [f64; 6] = [-25.0, -10.0, 0.0, 15.0, 35.0, 60.0];
 /// The grid whose halfway directions are added to the turntable: today's.
@@ -45,6 +48,32 @@ struct Arguments {
     out: PathBuf,
     species: Vec<&'static str>,
     sizes: Vec<usize>,
+    cards: Vec<(String, ScatterImpostor)>,
+    reference: usize,
+    few: bool,
+}
+
+/// `VIEWSxTEXELS@LOWEST[-nearest][-depth]`.
+fn card(named: &str) -> (String, ScatterImpostor) {
+    let mut words = named.split('-');
+    let grid = words.next().unwrap_or_default();
+    let (views, rest) = grid.split_once('x').expect("VIEWSxTEXELS@LOWEST");
+    let (texels, lowest) = rest.split_once('@').expect("VIEWSxTEXELS@LOWEST");
+    let mut card = ScatterImpostor {
+        views: views.parse().expect("views a side"),
+        texels: texels.parse().expect("texels a view"),
+        lowest_elevation: lowest.parse().expect("degrees below level"),
+        blend: true,
+        depth: false,
+    };
+    for word in words {
+        match word {
+            "nearest" => card.blend = false,
+            "depth" => card.depth = true,
+            other => panic!("no card option {other}"),
+        }
+    }
+    (named.to_owned(), card)
 }
 
 fn arguments() -> Arguments {
@@ -53,6 +82,9 @@ fn arguments() -> Arguments {
         out: PathBuf::from("forest-cards"),
         species: trees::SPECIES.to_vec(),
         sizes: vec![64, 128, 256],
+        cards: vec![("card".to_owned(), ScatterImpostor::default())],
+        reference: REFERENCE_SCALE,
+        few: false,
     };
     let mut words = std::env::args().skip(1);
     while let Some(word) = words.next() {
@@ -77,6 +109,9 @@ fn arguments() -> Arguments {
                     .map(|size| size.parse().expect("a size in pixels"))
                     .collect();
             }
+            "--few" => parsed.few = true,
+            "--reference" => parsed.reference = value().parse().expect("samples a side"),
+            "--cards" => parsed.cards = value().split(',').map(card).collect(),
             other => panic!("no option {other}"),
         }
     }
@@ -170,8 +205,8 @@ fn sun(looking: Looking, back: bool) -> LightDescriptor {
     }
 }
 
-/// One copy of the tree, as its mesh or as its card however near.
-fn planted(tree: &Tree, card: bool) -> RenderDiff {
+/// One copy of the tree, as its mesh or as a card however near.
+fn planted(tree: &Tree, card: Option<ScatterImpostor>) -> RenderDiff {
     RenderDiff::CreateScatterPatch {
         handle: RenderHandle::new(PATCH),
         parent: None,
@@ -187,16 +222,15 @@ fn planted(tree: &Tree, card: bool) -> RenderDiff {
             }],
             fade: ScatterFade::default(),
             shadow_casting: ShadowCasting::None,
-            lods: if card {
-                vec![ScatterLod {
+            lods: card
+                .map(|card| ScatterLod {
                     asset: tree.mesh(),
                     material_overrides: Vec::new(),
                     start: 0.01,
-                    impostor: true,
-                }]
-            } else {
-                Vec::new()
-            },
+                    impostor: Some(card),
+                })
+                .into_iter()
+                .collect(),
             lod_band: 0.0,
             thinning: Default::default(),
         },
@@ -230,8 +264,8 @@ fn draw(
 struct Row {
     looking: Looking,
     back: bool,
-    mesh: Difference,
-    card: Difference,
+    /// The mesh's, then each card's.
+    drawn: Vec<Difference>,
 }
 
 /// A strip of pictures side by side, each pixel drawn `zoom` a side.
@@ -282,7 +316,7 @@ fn main() {
         "species,pixels,azimuth,elevation,halfway,light,drawn,overlap,lost,added,color,brightness\n",
     );
     println!(
-        "{:<6} {:>4} {:<9} {:<5} {:<4} {:>7} {:>6} {:>6} {:>6} {:>7}",
+        "{:<6} {:>4} {:<9} {:<5} {:<16} {:>7} {:>6} {:>6} {:>6} {:>7}",
         "tree", "px", "views", "light", "as", "overlap", "lost", "added", "colour", "bright"
     );
     for name in &arguments.species {
@@ -307,11 +341,15 @@ fn main() {
                 zoom: (384 / crop).max(1),
                 rows: Vec::new(),
             };
-            let looking = directions();
-            // Everything as the mesh, then everything as the card, so the
-            // patch is made twice and not twice a view.
+            let mut looking = directions();
+            if arguments.few {
+                looking.retain(|looking| shown(*looking) && looking.elevation >= 0.0);
+            }
+            // Everything as the mesh, then everything as each card, so the
+            // patch is made once for each and not once a view.
             let mut drawn: Vec<Vec<(Drawn, Drawn)>> = Vec::new();
-            for card in [false, true] {
+            let cards = arguments.cards.iter().map(|(_, card)| Some(*card));
+            for card in std::iter::once(None).chain(cards) {
                 harness.apply(vec![planted(&tree, card)]);
                 let mut pictures = Vec::new();
                 for &looking in &looking {
@@ -323,10 +361,10 @@ fn main() {
                             light: sun(looking, back),
                         }]);
                         let once = draw(&mut harness, &view, crop, 1);
-                        let many = if card {
+                        let many = if card.is_some() {
                             once.clone()
                         } else {
-                            draw(&mut harness, &view, crop, REFERENCE_SCALE)
+                            draw(&mut harness, &view, crop, arguments.reference)
                         };
                         pictures.push((once, many));
                         harness.apply(vec![RenderDiff::Destroy {
@@ -339,17 +377,21 @@ fn main() {
                     handle: RenderHandle::new(PATCH),
                 }]);
             }
-            for (index, ((mesh, reference), (card, _))) in
-                drawn[0].iter().zip(&drawn[1]).enumerate()
-            {
+            let names: Vec<&str> = std::iter::once("mesh")
+                .chain(arguments.cards.iter().map(|(name, _)| name.as_str()))
+                .collect();
+            for (index, (_, reference)) in drawn[0].iter().enumerate() {
+                let pictures: Vec<&Drawn> =
+                    drawn.iter().map(|pictures| &pictures[index].0).collect();
                 let (looking, back) = (looking[index / 2], index % 2 == 1);
                 let row = Row {
                     looking,
                     back,
-                    mesh: difference(reference, mesh, SKY),
-                    card: difference(reference, card, SKY),
+                    drawn: (pictures.iter())
+                        .map(|picture| difference(reference, picture, SKY))
+                        .collect(),
                 };
-                for (named, one) in [("mesh", row.mesh), ("card", row.card)] {
+                for (named, one) in names.iter().zip(&row.drawn) {
                     csv.push_str(&format!(
                         "{name},{pixels},{:.2},{:.2},{},{},{named},{:.4},{:.4},{:.4},{:.3},{:.4}\n",
                         looking.azimuth,
@@ -364,15 +406,17 @@ fn main() {
                     ));
                 }
                 if shown(looking) {
-                    let three = [reference, mesh, card].map(|picture| picture.over(SKY));
+                    let strip = std::iter::once(reference)
+                        .chain(pictures)
+                        .map(|picture| picture.over(SKY));
                     if back {
                         sheet
                             .rows
                             .last_mut()
                             .expect("the front view's row")
-                            .extend(three);
+                            .extend(strip);
                     } else {
-                        sheet.rows.push(three.into());
+                        sheet.rows.push(strip.collect());
                     }
                 }
                 rows.push(row);
@@ -395,11 +439,10 @@ fn main() {
                                 .map(pick),
                         )
                     };
-                    for (named, one) in
-                        [("mesh", of(&|row| row.mesh)), ("card", of(&|row| row.card))]
-                    {
+                    for (at, named) in names.iter().enumerate() {
+                        let one = of(&|row| row.drawn[at]);
                         println!(
-                            "{name:<6} {pixels:>4} {group:<9} {:<5} {named:<4} {:>7.3} {:>6.3} {:>6.3} {:>6.2} {:>+7.3}",
+                            "{name:<6} {pixels:>4} {group:<9} {:<5} {named:<16} {:>7.3} {:>6.3} {:>6.3} {:>6.2} {:>+7.3}",
                             if back { "back" } else { "front" },
                             one.overlap,
                             one.lost,

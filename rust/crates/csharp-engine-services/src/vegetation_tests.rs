@@ -578,7 +578,7 @@ fn a_default_material_keeps_the_mesh_bindings_and_detail_adds_levels_and_thinnin
         appearance: far_look,
         material: NativeOptionalMaterial::default(),
         start: 12.0,
-        impostor: false,
+        cards: Default::default(),
     }];
     let points = [
         NativeVegetationThinningPoint {

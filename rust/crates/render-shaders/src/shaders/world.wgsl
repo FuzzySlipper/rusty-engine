@@ -15,7 +15,15 @@
 // (`OpaqueOut`).
 
 #import rusty::types::{texture_space_position, Vertex}
-#import rusty::view::{frame, parts, instances, copies, copy_row, selected_copy, impostor_card, billboard, wind_lean, fade_mask, mask_coverage, foliage_coverage, fade_toward_origin, morph_share, morph_normal, projected}
+#import rusty::view::{frame, parts, instances, copies, copy_row, selected_copy, billboard, wind_lean, fade_mask, mask_coverage, foliage_coverage, fade_toward_origin, fade_keep, coverage_samples, morph_share, morph_normal, projected}
+#ifdef IMPOSTOR
+#import rusty::eye::projection_eye
+#import rusty::card::{card_vertex, card_surface}
+#import rusty::lighting::{normal_accord, spread_roughness}
+#ifdef WIND
+#import rusty::wind::wind_shear
+#endif
+#endif
 #ifdef WIND
 #import rusty::wind::{wind_displace, billboard_lean, billboard_row_uv, billboard_off_frame, billboard_whole_texels}
 #endif
@@ -133,6 +141,13 @@ struct VsOut {
     // set's location: a channel has no tangents.
     @location(6) water_bed: f32,
 #endif
+#ifdef IMPOSTOR
+    // The card's ray and its views (`rusty::card::CardVertex`).
+    @location(5) card_point: vec3<f32>,
+    @location(6) @interpolate(flat) card_eye: vec4<f32>,
+    @location(7) @interpolate(flat) card_cell: vec3<f32>,
+    @location(8) @interpolate(flat) card_shares: vec3<f32>,
+#endif
 #ifdef TRIPLANAR
     // Texture-space position and normal, which the planes project.
     @location(7) texture_position: vec3<f32>,
@@ -249,11 +264,19 @@ fn vs_world(
     var world = fade_toward_origin(row, quad.world);
 #else
 #ifdef IMPOSTOR
-    // A card facing the camera, showing the baked view nearest its direction.
-    let card = impostor_card(row, mesh_position, material.parameters[0], material.parameters[1].x);
+    // A card facing the eye, whose fragments look through it into the views
+    // baked of the mesh.
+    var eye = projection_eye(frame.relative_view_proj);
+    eye = vec4<f32>(eye.xyz + (frame.camera.xyz - row.model[3].xyz) * eye.w, eye.w);
+#ifdef WIND
+    let lean = wind_shear(row.model[3].xyz);
+#else
+    let lean = vec3<f32>(0.0);
+#endif
+    let card = card_vertex(row, mesh_position.xy * 2.0, eye, lean, fade_keep(row));
     let position = mesh_position;
     let normal = mesh_normal;
-    var world = fade_toward_origin(row, card.world);
+    var world = card.world;
 #else
 #ifdef MORPH
     let share = morph_share(row, mesh_position);
@@ -268,9 +291,6 @@ fn vs_world(
 #endif
 #endif
     var world_normal = mat3x3<f32>(row.normal_x.xyz, row.normal_y.xyz, row.normal_z.xyz) * normal;
-#ifdef IMPOSTOR
-    world_normal = card.normal;
-#endif
 #ifdef BILLBOARD
     world_normal = quad.toward;
 #endif
@@ -349,7 +369,11 @@ fn vs_world(
     out.world_position = world;
     out.normal = world_normal;
 #ifdef IMPOSTOR
-    out.uv = card.uv;
+    out.uv = uv;
+    out.card_point = card.point;
+    out.card_eye = card.eye;
+    out.card_cell = card.cell;
+    out.card_shares = card.shares;
     out.turn_x = card.turn[0];
     out.turn_y = card.turn[1];
     out.turn_z = card.turn[2];
@@ -629,6 +653,28 @@ fn layer_framed_normal(geometric: vec3<f32>, frame: UvFrame, layer: u32, at: Lay
 // The standard surface stages: what the material's maps, the part and the
 // vertex make of this fragment. Every map is sampled, and every derivative
 // taken, here, before the shade stage may discard.
+#ifdef IMPOSTOR
+// A card's surface: the mesh its fragment's ray meets, as it was baked.
+fn standard_surface(in: VsOut, front: bool) -> Surface {
+    let row = parts[in.part];
+    let pixel = max(length(dpdx(in.card_point)), length(dpdy(in.card_point)));
+    let card = card_surface(in.card_point, in.card_eye, in.card_cell, in.card_shares, pixel);
+    let turn = mat3x3<f32>(in.turn_x, in.turn_y, in.turn_z);
+    var surface: Surface;
+    surface.tint = row.color * in.color;
+    surface.base = surface.tint * vec4<f32>(card.color, card.coverage);
+    surface.world_position = in.world_position + turn * card.offset;
+    surface.uv = in.uv;
+    normal_accord = clamp(length(card.normal), 0.0, 1.0);
+    surface.normal = normalize(turn * (card.normal + vec3<f32>(0.0, 1e-4, 0.0)));
+    surface.roughness = spread_roughness(clamp(card.roughness, 0.0525, 1.0));
+    surface.occlusion = card.occlusion;
+#ifdef FOLIAGE
+    surface.transmission = material.foliage.rgb * card.transmission;
+#endif
+    return surface;
+}
+#else
 fn standard_surface(in: VsOut, front: bool) -> Surface {
     let row = parts[in.part];
 #ifdef LAYER_WEIGHTS
@@ -692,6 +738,13 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
     surface.tint = row.color * vec4<f32>(in.color.rgb, 1.0);
 #else
     surface.tint = row.color * in.color;
+#ifdef WIND
+#ifdef MASK
+    // The vertex colour's alpha holds how far it flutters, not a share of
+    // what the mask covers.
+    surface.tint.a = row.color.a;
+#endif
+#endif
 #endif
     surface.base = surface.tint * texture_color;
 #ifdef PRODUCT_DATA
@@ -824,11 +877,6 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
 #else
     var normal = geometric;
 #endif
-#ifdef IMPOSTOR
-    // The baked view's normal, in the mesh's own space, turned with the copy.
-    let baked = textureSample(normal_map, normal_sampler, in.uv).rgb * 2.0 - 1.0;
-    normal = normalize(mat3x3<f32>(in.turn_x, in.turn_y, in.turn_z) * baked);
-#endif
 #ifdef BILLBOARD
     normal = billboard_normal(in, geometric);
 #endif
@@ -845,6 +893,7 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
 #endif
     return surface;
 }
+#endif
 
 #ifdef WATER
 #ifdef SCENE_COLOR
@@ -1070,6 +1119,10 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     reflection_pixel = vec3<f32>(in.clip.xy, material.weather.z);
 #endif
     var surface = standard_surface(in, front);
+#ifdef IMPOSTOR_DEPTH
+    let met = projected(surface.world_position);
+    card_depth = clamp(met.z / met.w, 0.0, 1.0);
+#endif
 #ifdef BILLBOARD
 #ifdef WIND
     if billboard_off_frame(in.uv, in.turn_y.x) {
@@ -1186,7 +1239,16 @@ struct OpaqueOut {
     @location(4) normal_roughness: vec4<f32>,
 #endif
     @builtin(sample_mask) mask: u32,
+#ifdef IMPOSTOR_DEPTH
+    // A card's fragment at the depth of the mesh it shows, so it meets the
+    // ground and what stands around it as the mesh does.
+    @builtin(frag_depth) depth: f32,
+#endif
 };
+
+#ifdef IMPOSTOR_DEPTH
+var<private> card_depth: f32;
+#endif
 
 #ifdef GUIDES
 fn write_guides(out: ptr<function, OpaqueOut>) {
@@ -1217,6 +1279,16 @@ fn fs_world_opaque(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
     let selected = 0xffffffffu;
 #endif
     var out: OpaqueOut;
+#ifdef IMPOSTOR
+    // It covers the share of its samples the mesh would, the same ones all
+    // over a copy.
+    let color = world_color(in, front, false, true);
+    out.color = vec4<f32>(color.rgb, 1.0);
+    out.mask = coverage_samples(color.a, in.clip.xy, normalize(in.turn_x) * 50.0) & selected;
+#ifdef IMPOSTOR_DEPTH
+    out.depth = card_depth;
+#endif
+#else
 #ifdef MASK
 #ifdef FOLIAGE
     let across = fwidth(in.uv) * vec2<f32>(textureDimensions(albedo));
@@ -1232,6 +1304,7 @@ fn fs_world_opaque(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
 #else
     out.color = vec4<f32>(world_color(in, front, true, true).rgb, 1.0);
     out.mask = selected;
+#endif
 #endif
 #ifdef MOTION
     out.motion = surface_motion_output(in.clip, in.previous);

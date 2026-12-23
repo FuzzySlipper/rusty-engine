@@ -1024,7 +1024,7 @@ fn thinned_grove(layer: RenderLayer) -> Vec<RenderDiff> {
                 asset: "mesh/tree-far".to_owned(),
                 material_overrides: Vec::new(),
                 start: 3_500.0 * units,
-                impostor: false,
+                impostor: None,
             }];
             patch.thinning = ScatterThinning {
                 points: vec![[3_300.0 * units, 1.0], [3_400.0 * units, 0.5]],

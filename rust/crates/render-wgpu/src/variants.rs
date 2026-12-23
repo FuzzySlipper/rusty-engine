@@ -2010,7 +2010,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                                 asset: "mesh/bars".to_owned(),
                                 material_overrides: Vec::new(),
                                 start: 20.0,
-                                impostor: false,
+                                impostor: None,
                             }],
                             lod_band: 0.0,
                             thinning: Default::default(),

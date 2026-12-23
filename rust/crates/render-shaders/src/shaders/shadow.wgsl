@@ -6,9 +6,16 @@
 // product's `cast_shadow` may discard.
 
 #import rusty::types::{texture_space_position, Caster, Vertex}
-#import rusty::view::{parts, instances, copies, copy_row, selected_copy, impostor_card, billboard, shadow_views, fade_toward_origin, morph_share, morph_normal}
+#import rusty::view::{parts, instances, copies, copy_row, selected_copy, billboard, shadow_views, fade_toward_origin, fade_keep, dither, morph_share, morph_normal}
 #import rusty::material::{material, albedo, albedo_sampler}
 #import rusty::surface::{transform_uv, voxel_uv, triplanar_uvs, triplanar_weights, hex_tiles, hex_texture}
+#ifdef IMPOSTOR
+#import rusty::eye::projection_eye
+#import rusty::card::{card_vertex, card_surface}
+#ifdef WIND
+#import rusty::wind::wind_shear
+#endif
+#endif
 #ifdef WIND
 #import rusty::wind::{wind_displace, billboard_lean, billboard_row_uv, billboard_off_frame, billboard_whole_texels}
 #endif
@@ -37,6 +44,17 @@ struct VsOut {
 #ifdef BILLBOARD
     // A lean in whole texels (`rusty::wind::billboard_lean`).
     @location(6) @interpolate(flat) lean_share: f32,
+#endif
+#ifdef IMPOSTOR
+    // The card's ray and its views (`rusty::card::CardVertex`), and its
+    // mesh's space to the world.
+    @location(6) card_point: vec3<f32>,
+    @location(7) @interpolate(flat) card_eye: vec4<f32>,
+    @location(8) @interpolate(flat) card_cell: vec3<f32>,
+    @location(9) @interpolate(flat) card_shares: vec3<f32>,
+    @location(10) @interpolate(flat) turn_x: vec3<f32>,
+    @location(11) @interpolate(flat) turn_y: vec3<f32>,
+    @location(12) @interpolate(flat) turn_z: vec3<f32>,
 #endif
 #ifdef TRIPLANAR
     @location(3) texture_position: vec3<f32>,
@@ -85,11 +103,18 @@ fn vs_shadow(
     var world = fade_toward_origin(row, billboard(row, quad_position, material.parameters[2].zw).world);
 #else
 #ifdef IMPOSTOR
-    // A card facing the camera, showing the baked view nearest its direction.
-    let card = impostor_card(row, mesh_position, material.parameters[0], material.parameters[1].x);
+    // A card facing the light.
+    var eye = projection_eye(shadow_views[layer.index].view_proj);
+    eye = vec4<f32>(eye.xyz - row.model[3].xyz * eye.w, eye.w);
+#ifdef WIND
+    let lean = wind_shear(row.model[3].xyz);
+#else
+    let lean = vec3<f32>(0.0);
+#endif
+    let card = card_vertex(row, mesh_position.xy * 2.0, eye, lean, fade_keep(row));
     let position = mesh_position;
     let normal = mesh_normal;
-    var world = fade_toward_origin(row, card.world);
+    var world = card.world;
 #else
 #ifdef MORPH
     let share = morph_share(row, mesh_position);
@@ -141,7 +166,14 @@ fn vs_shadow(
     out.clip = shadow_views[layer.index].view_proj * vec4<f32>(world, 1.0);
     out.world_position = world;
 #ifdef IMPOSTOR
-    out.uv = card.uv;
+    out.uv = uv;
+    out.card_point = card.point;
+    out.card_eye = card.eye;
+    out.card_cell = card.cell;
+    out.card_shares = card.shares;
+    out.turn_x = card.turn[0];
+    out.turn_y = card.turn[1];
+    out.turn_z = card.turn[2];
 #else
 #ifdef BILLBOARD
     out.uv = quad_uv;
@@ -156,6 +188,12 @@ fn vs_shadow(
 #endif
     out.part = part;
     out.alpha = alpha;
+#ifdef WIND
+#ifdef MASK
+    // Its flutter alone, as the world pass has it.
+    out.alpha = 1.0;
+#endif
+#endif
 #ifdef TRIPLANAR
     out.texture_position = texture_space_position(parts[part], position);
     out.texture_normal = normal;
@@ -177,6 +215,26 @@ fn base_alpha(surface_uv: vec2<f32>) -> f32 {
 #endif
 }
 
+#ifdef IMPOSTOR
+// How far past the surface a card's depth is written, as a share of its
+// pixel's width there: what a caster pipeline's bias is to a mesh, which a
+// written depth does not get.
+const CARD_BIAS: f32 = 1.5;
+
+// A card casts what its mesh shows the light, at the mesh's depth.
+@fragment
+fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
+    let pixel = max(length(dpdx(in.card_point)), length(dpdy(in.card_point)));
+    let card = card_surface(in.card_point, in.card_eye, in.card_cell, in.card_shares, pixel);
+    if card.coverage <= dither(in.clip.xy) {
+        discard;
+    }
+    let ray = in.card_point * in.card_eye.w - in.card_eye.xyz;
+    let offset = mat3x3<f32>(in.turn_x, in.turn_y, in.turn_z) * (card.offset + normalize(ray) * pixel * CARD_BIAS);
+    let clip = shadow_views[layer.index].view_proj * vec4<f32>(in.world_position + offset, 1.0);
+    return clamp(clip.z / clip.w, 0.0, 1.0);
+}
+#else
 #ifdef CASTER_FRAGMENT
 @fragment
 fn fs_shadow(in: VsOut) {
@@ -213,4 +271,5 @@ fn fs_shadow(in: VsOut) {
     cast_shadow(caster);
 #endif
 }
+#endif
 #endif

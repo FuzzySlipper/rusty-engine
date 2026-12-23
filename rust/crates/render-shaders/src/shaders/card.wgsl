@@ -1,0 +1,247 @@
+#define_import_path rusty::card
+
+// A mesh drawn as a card (IMPOSTOR; render-wgpu `impostor.rs`): a quad facing
+// the eye, whose every fragment is a ray through the views baked of the mesh
+// from a hemi-octahedral grid of directions around it.
+//
+// The grid's points are its views, the outermost at the lowest elevation
+// baked, so a direction always lies in a triangle of three views and slides
+// between them without a seam. Each view is a parallel projection of the mesh
+// onto a plane through its middle, with how far in front of that plane the
+// mesh stood at each texel. The fragment's ray is followed to that depth in
+// each view, so the views agree on where a branch is, and the three are
+// mixed by how near they are and by how near the eye each says the surface
+// is: a branch in front is not mixed with the crown behind it.
+//
+// Everything a texel holds is multiplied by its coverage, so texels average
+// (filtering, smaller levels) into what they show together, without the
+// colour of what is not there. The three atlases, on the material's base,
+// normal and occlusion slots:
+// - the base colour, and coverage;
+// - the mean normal in the mesh's space, from 0 to 1, and how much light the
+//   surface lets through, as a share of the material's `foliage`;
+// - the depth toward the view from 0 to 1 across the mesh, roughness,
+//   occlusion, and coverage again.
+//
+// The material's `parameters` hold:
+// 0: the middle of the mesh's bounds; the sine of how far below level the
+//    lowest views look up from
+// 1: the bounds' half size; the mesh's radius about its middle's vertical
+// 2: views a side of the grid, texels a side of a view, the texels around a
+//    view left empty, the smallest level
+// 3: views mixed (1 or 3), times the depth is looked up, how much finer a
+//    level is read than the pixel's size asks for
+
+#import rusty::types::Part
+#import rusty::material::{material, albedo, albedo_sampler, normal_map, normal_sampler, occlusion_map, occlusion_sampler}
+
+// How far the mesh reaches from its middle along `axis` (of unit length):
+// within its bounds, and within the cylinder around it.
+fn card_reach(axis: vec3<f32>) -> f32 {
+    let half = material.parameters[1];
+    return min(dot(abs(axis), half.xyz), half.w * length(axis.xz) + half.y * abs(axis.y));
+}
+
+// The right of a view seen from `toward`: level.
+fn card_right(toward: vec3<f32>) -> vec3<f32> {
+    let level = vec2<f32>(toward.z, -toward.x);
+    let across = length(level);
+    if across < 1e-4 {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    }
+    return vec3<f32>(level.x / across, 0.0, level.y / across);
+}
+
+// A direction from the mesh to its place in the grid, 0 to 1 each way: its
+// height above the lowest views stretched over the hemisphere, then
+// hemi-octahedrally. A direction below them has the place of the one above.
+fn card_place(toward: vec3<f32>) -> vec2<f32> {
+    let low = material.parameters[0].w;
+    let height = clamp((toward.y + low) / (1.0 + low), 0.0, 1.0);
+    let level = toward.xz * sqrt((1.0 - height * height) / max(1.0 - toward.y * toward.y, 1e-8));
+    let p = level / max(abs(level.x) + height + abs(level.y), 1e-6);
+    return vec2<f32>(p.x + p.y, p.x - p.y) * 0.5 + 0.5;
+}
+
+// The direction a place in the grid is seen from (render-wgpu
+// `impostor::card_direction` is the same).
+fn card_direction(place: vec2<f32>) -> vec3<f32> {
+    let low = material.parameters[0].w;
+    let f = place * 2.0 - 1.0;
+    let p = vec2<f32>(f.x + f.y, f.x - f.y) * 0.5;
+    let spread = normalize(vec3<f32>(p.x, max(1.0 - abs(p.x) - abs(p.y), 0.0), p.y));
+    let y = spread.y * (1.0 + low) - low;
+    let level = spread.xz * sqrt(max(1.0 - y * y, 0.0) / max(1.0 - spread.y * spread.y, 1e-8));
+    return vec3<f32>(level.x, y, level.y);
+}
+
+struct CardVertex {
+    // The corner, in the world before the wind.
+    world: vec3<f32>,
+    // The corner and the eye (`rusty::eye::projection_eye`), in the mesh's
+    // space as it stands before the wind leans it: a lean is the same shear
+    // of the mesh and of the rays that see it.
+    point: vec3<f32>,
+    eye: vec4<f32>,
+    // The mesh's space to the world, without the wind.
+    turn: mat3x3<f32>,
+    // The three views around the eye's direction: the lower corner of their
+    // cell in the grid, 1 for its upper triangle; and their shares.
+    cell: vec3<f32>,
+    shares: vec3<f32>,
+};
+
+// The quad's `corner` (-1 to 1 each way) of a copy placed by `row` and drawn
+// at `keep` of its size, for the eye at `eye` from the copy's origin, in the
+// world. `lean`: how far the wind moves each metre of its height.
+fn card_vertex(row: Part, corner: vec2<f32>, eye: vec4<f32>, lean: vec3<f32>, keep: f32) -> CardVertex {
+    let size = length(row.model[0].xyz);
+    let turn = mat3x3<f32>(row.model[0].xyz / size, row.model[1].xyz / size, row.model[2].xyz / size);
+    let drawn = size * max(keep, 1e-3);
+    var out: CardVertex;
+    out.turn = mat3x3<f32>(turn[0] * drawn, turn[1] * drawn, turn[2] * drawn);
+    out.eye = vec4<f32>(transpose(turn) * (eye.xyz - lean * eye.y) / select(1.0, drawn, eye.w > 0.0), eye.w);
+    let middle = material.parameters[0].xyz;
+    let offset_from_middle = out.eye.xyz - middle * eye.w;
+    let away = length(offset_from_middle);
+    let toward = offset_from_middle / max(away, 1e-6);
+    let right = card_right(toward);
+    let up = cross(toward, right);
+    // What stands nearer the eye than the middle shows wider than it is.
+    var widened = 1.0;
+    if eye.w > 0.0 {
+        widened = away / max(away - card_reach(toward), away * 0.2);
+    }
+    let offset = (right * corner.x * card_reach(right) + up * corner.y * card_reach(up)) * widened;
+    out.point = middle + offset;
+    out.world = row.model[3].xyz + out.turn * out.point;
+
+    let steps = max(material.parameters[2].x - 1.0, 1.0);
+    let place = card_place(toward) * steps;
+    let cell = clamp(floor(place), vec2<f32>(0.0), vec2<f32>(steps - 1.0));
+    let within = place - cell;
+    let upper = within.x + within.y > 1.0;
+    out.cell = vec3<f32>(cell, select(0.0, 1.0, upper));
+    out.shares = select(vec3<f32>(1.0 - within.x - within.y, within.x, within.y),
+        vec3<f32>(within.x + within.y - 1.0, 1.0 - within.x, 1.0 - within.y), upper);
+    if material.parameters[3].x < 2.0 {
+        let most = max(out.shares.x, max(out.shares.y, out.shares.z));
+        out.shares = select(vec3<f32>(0.0, 0.0, 1.0),
+            select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), out.shares.x == most),
+            max(out.shares.x, out.shares.y) == most);
+    }
+    return out;
+}
+
+struct CardLayer {
+    color: vec4<f32>,
+    normal: vec4<f32>,
+    surface: vec4<f32>,
+    // Where along the ray it was met: 0 at the card.
+    along: f32,
+};
+
+// What the view at `grid` shows a ray through `point` along `ray`, with
+// `pixel` the mesh's metres a pixel spans there.
+fn card_layer(grid: vec2<f32>, point: vec3<f32>, ray: vec3<f32>, pixel: f32) -> CardLayer {
+    let grid_shape = material.parameters[2];
+    let toward = card_direction(grid / max(grid_shape.x - 1.0, 1.0));
+    let right = card_right(toward);
+    let up = cross(toward, right);
+    let reach = vec3<f32>(card_reach(right), card_reach(up), card_reach(toward));
+    let offset_from_middle = point - material.parameters[0].xyz;
+    let start = vec3<f32>(dot(offset_from_middle, right), dot(offset_from_middle, up), dot(offset_from_middle, toward)) / reach;
+    var run = vec3<f32>(dot(ray, right), dot(ray, up), dot(ray, toward)) / reach;
+    run.z = min(run.z, -0.2 * length(ray) / reach.z);
+    let slope = run.xy / run.z;
+    // The texels a side the mesh spans, and the level whose texel is a pixel.
+    let texels = grid_shape.y - 2.0 * grid_shape.z;
+    let finest = log2(max(pixel * texels * 0.5 / sqrt(reach.x * reach.y), 1e-3)) - material.parameters[3].z;
+    let level = clamp(finest, 0.0, grid_shape.w);
+    var depth = 0.0;
+    var at = start.xy + slope * (depth - start.z);
+    let looks = i32(material.parameters[3].y);
+    for (var look = 0; look < looks; look++) {
+        // First over a wide patch, which has a depth beside a thin branch
+        // as well as on it; then finer.
+        let wide = min(max(level, 0.0) + f32(looks - look), grid_shape.w);
+        let met = textureSampleLevel(occlusion_map, occlusion_sampler, card_uv(grid, at, wide), wide);
+        if met.a > 0.02 {
+            depth = clamp(met.r / met.a, 0.0, 1.0) * 2.0 - 1.0;
+        }
+        at = start.xy + slope * (depth - start.z);
+    }
+    let uv = card_uv(grid, at, level);
+    var layer: CardLayer;
+    let inside = f32(all(abs(at) <= vec2<f32>(1.0 + 2.0 * grid_shape.z / texels)));
+    layer.color = textureSampleLevel(albedo, albedo_sampler, uv, level) * inside;
+    layer.normal = textureSampleLevel(normal_map, normal_sampler, uv, level) * inside;
+    layer.surface = textureSampleLevel(occlusion_map, occlusion_sampler, uv, level) * inside;
+    layer.along = (clamp(layer.surface.r / max(layer.surface.a, 1e-3), 0.0, 1.0) * 2.0 - 1.0 - start.z) / run.z;
+    return layer;
+}
+
+// The atlas place of `at` (-1 to 1 each way) in the view at `grid`, kept
+// where a filtered read at `level` stays within the view.
+fn card_uv(grid: vec2<f32>, at: vec2<f32>, level: f32) -> vec2<f32> {
+    let grid_shape = material.parameters[2];
+    let edge = 0.5 * exp2(ceil(level));
+    let within = grid_shape.y * 0.5 + vec2<f32>(at.x, -at.y) * (grid_shape.y * 0.5 - grid_shape.z);
+    return (grid * grid_shape.y + clamp(within, vec2<f32>(edge), vec2<f32>(grid_shape.y - edge))) / (grid_shape.x * grid_shape.y);
+}
+
+struct CardSurface {
+    color: vec3<f32>,
+    // The share of the pixel it covers.
+    coverage: f32,
+    // The mean normal in the mesh's space, shorter the more the normals it
+    // stands for differ.
+    normal: vec3<f32>,
+    transmission: f32,
+    roughness: f32,
+    occlusion: f32,
+    // From the card to the surface, in the mesh's space.
+    offset: vec3<f32>,
+};
+
+// How far behind the nearest a view's surface is, as a share of the mesh's
+// size, before it is taken for something behind it.
+const CARD_APART: f32 = 0.06;
+
+// The view of a triangle's corner: `corner` in the lower triangle of a cell,
+// the opposite corner in the upper; nothing where it has no share.
+fn card_shared_layer(cell: vec3<f32>, corner: vec2<f32>, share: f32, point: vec3<f32>, ray: vec3<f32>, pixel: f32) -> CardLayer {
+    if share <= 0.0 {
+        return CardLayer(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), 1e6);
+    }
+    return card_layer(cell.xy + select(corner, 1.0 - corner, cell.z > 0.5), point, ray, pixel);
+}
+
+// The mesh along the ray from `eye` through `point`. `pixel`: how far `point`
+// moves in a pixel. The three views are written out, never looped over in an
+// array: drivers keep those in memory.
+fn card_surface(point: vec3<f32>, eye: vec4<f32>, cell: vec3<f32>, shares: vec3<f32>, pixel: f32) -> CardSurface {
+    let ray = point * eye.w - eye.xyz;
+    let apart = CARD_APART * (material.parameters[1].y + material.parameters[1].w) / length(ray);
+    let a = card_shared_layer(cell, vec2<f32>(0.0, 0.0), shares.x, point, ray, pixel);
+    let b = card_shared_layer(cell, vec2<f32>(1.0, 0.0), shares.y, point, ray, pixel);
+    let c = card_shared_layer(cell, vec2<f32>(0.0, 1.0), shares.z, point, ray, pixel);
+    let covers = vec3<f32>(a.color.a, b.color.a, c.color.a);
+    let along = vec3<f32>(a.along, b.along, c.along);
+    let met = select(vec3<f32>(1e6), along, covers > vec3<f32>(0.1));
+    let nearest = min(met.x, min(met.y, met.z));
+    let shown = shares * exp(-max(along - nearest, vec3<f32>(0.0)) / apart);
+    let color = a.color * shown.x + b.color * shown.y + c.color * shown.z;
+    let normal = a.normal * shown.x + b.normal * shown.y + c.normal * shown.z;
+    let surface = a.surface * shown.x + b.surface * shown.y + c.surface * shown.z;
+    let whole = 1.0 / max(color.a, 1e-4);
+    var out: CardSurface;
+    out.color = color.rgb * whole;
+    out.coverage = dot(covers, shares);
+    out.normal = normal.xyz * whole * 2.0 - 1.0;
+    out.transmission = clamp(normal.w * whole, 0.0, 1.0);
+    out.roughness = clamp(surface.g * whole, 0.0, 1.0);
+    out.occlusion = clamp(surface.b * whole, 0.0, 1.0);
+    out.offset = ray * (dot(min(along, vec3<f32>(1e3)), covers * shown) * whole);
+    return out;
+}

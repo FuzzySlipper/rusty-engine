@@ -87,58 +87,6 @@ fn selected_copy(instance: u32) -> SelectedCopy {
     return SelectedCopy(copy_row(scattered), detail & 0xfffffu, tint, select(share, -share, (word >> 31u) != 0u), scattered.detail.y, scattered);
 }
 
-// Impostor views (render-wgpu `impostor.rs`): a direction at or above the
-// horizon of the mesh's own space to the unit square, hemi-octahedrally, and
-// a square's point back to its direction.
-fn hemi_octahedral(direction: vec3<f32>) -> vec2<f32> {
-    let d = vec3<f32>(direction.x, max(direction.y, 0.0), direction.z);
-    let p = d.xz / max(abs(d.x) + d.y + abs(d.z), 1e-6);
-    return vec2<f32>(p.x + p.y, p.x - p.y) * 0.5 + 0.5;
-}
-
-fn hemi_octahedral_direction(uv: vec2<f32>) -> vec3<f32> {
-    let f = uv * 2.0 - 1.0;
-    let p = vec2<f32>(f.x + f.y, f.x - f.y) * 0.5;
-    return normalize(vec3<f32>(p.x, 1.0 - abs(p.x) - abs(p.y), p.y));
-}
-
-// The right of a view looking back along `view`, in the mesh's own space
-// (up is +y, or +z looking straight down).
-fn impostor_right(view: vec3<f32>) -> vec3<f32> {
-    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(view.y) > 0.999);
-    return normalize(cross(up, view));
-}
-
-// A copy's impostor card at a quad corner: the baked view nearest the
-// camera's direction in the copy's own space, faced as it was baked, around
-// the mesh's bounding sphere (`shape`: centre, radius) in a grid of
-// `frames` views a side.
-struct ImpostorCard {
-    world: vec3<f32>,
-    normal: vec3<f32>,
-    uv: vec2<f32>,
-    turn: mat3x3<f32>,
-};
-
-fn impostor_card(row: Part, corner: vec3<f32>, shape: vec4<f32>, frames: f32) -> ImpostorCard {
-    let scale = length(row.model[0].xyz);
-    let turn = mat3x3<f32>(row.model[0].xyz / scale, row.model[1].xyz / scale, row.model[2].xyz / scale);
-    let center = (row.model * vec4<f32>(shape.xyz, 1.0)).xyz;
-    let toward = transpose(turn) * normalize(frame.camera.xyz - center);
-    let grid = max(frames, 1.0);
-    let cell = clamp(floor(hemi_octahedral(toward) * grid), vec2<f32>(0.0), vec2<f32>(grid - 1.0));
-    let view = hemi_octahedral_direction((cell + 0.5) / grid);
-    let right = impostor_right(view);
-    let up = cross(view, right);
-    let offset = corner.xy * 2.0;
-    var card: ImpostorCard;
-    card.world = center + turn * (right * offset.x + up * offset.y) * shape.w * scale;
-    card.normal = turn * view;
-    card.uv = (cell + vec2<f32>(offset.x * 0.5 + 0.5, 0.5 - offset.y * 0.5)) / grid;
-    card.turn = turn;
-    return card;
-}
-
 // The way an upright sprite faces, level and of unit length: `toward` (the
 // eye, or against the view) with its height dropped, turned back toward
 // `authored`, its own facing, by `keep` of the angle between them, taken the
@@ -263,23 +211,22 @@ fn world_equivalent(p: vec3<f32>) -> vec3<f32> {
     return p;
 }
 
-// Coverage for a masked surface's pixel (MASK, `fs_world_opaque`): the
-// alpha sharpened about the cutoff over one pixel's change of it, as a share
-// of the view's samples, so a leaf's edge resolves anti-aliased where the
-// cutoff alone would alias it. The surface writes alpha 1 to the samples it
-// covers: the finish pass reads the target's alpha as coverage. Call before
-// any discard: it takes a derivative.
 // A part's distance fade (`Part::fade`): its vertex drawn toward the part's
 // origin as the camera nears the fade's end (x to y), so a scattered copy
 // sinks into its spot rather than popping out, and grown out of it from the
 // near band's start to its end (z to w; whole from z when they are equal),
 // where another patch hands the copy over.
 fn fade_toward_origin(row: Part, world: vec3<f32>) -> vec3<f32> {
-    if (row.fade.y <= 0.0 && row.fade.w <= 0.0) {
-        return world;
-    }
     let origin = row.model[3].xyz;
-    let away = distance(origin, frame.camera.xyz);
+    return origin + (world - origin) * fade_keep(row);
+}
+
+// The share of its size a part keeps under its distance fade.
+fn fade_keep(row: Part) -> f32 {
+    if (row.fade.y <= 0.0 && row.fade.w <= 0.0) {
+        return 1.0;
+    }
+    let away = distance(row.model[3].xyz, frame.camera.xyz);
     var keep = 1.0;
     if (row.fade.y > 0.0) {
         keep = 1.0 - smoothstep(row.fade.x, row.fade.y, away);
@@ -291,7 +238,7 @@ fn fade_toward_origin(row: Part, world: vec3<f32>) -> vec3<f32> {
             keep *= step(row.fade.z, away);
         }
     }
-    return origin + (world - origin) * keep;
+    return keep;
 }
 
 // A morphing part's share of its targets at model-space position `p`
@@ -345,6 +292,12 @@ fn foliage_coverage(alpha: f32, cutoff: f32, texels: f32, pixel: vec2<f32>, worl
     return coverage_samples(mix(sharpened, alpha, clamp(log2(max(texels, 1.0)), 0.0, 1.0)), pixel, world);
 }
 
+// Coverage for a masked surface's pixel (MASK, `fs_world_opaque`): the
+// alpha sharpened about the cutoff over one pixel's change of it, as a share
+// of the view's samples, so a leaf's edge resolves anti-aliased where the
+// cutoff alone would alias it. The surface writes alpha 1 to the samples it
+// covers: the finish pass reads the target's alpha as coverage. Call before
+// any discard: it takes a derivative.
 fn mask_coverage(alpha: f32, cutoff: f32) -> u32 {
     let sharpened = clamp((alpha - cutoff) / max(fwidth(alpha), 1e-5) + 0.5, 0.0, 1.0);
     let samples = max(frame.counts.z, 1u);

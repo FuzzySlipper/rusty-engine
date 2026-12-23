@@ -1076,27 +1076,23 @@ impl Renderer {
         } else {
             Vec::new()
         };
-        // A scatter patch's impostor levels, baked before its parts are
-        // made (a level whose mesh or materials are not defined waits).
-        let impostor_levels: Vec<Option<String>> =
+        // The materials of a scatter patch's card levels, asked for before
+        // its parts are made: a level waits until its cards are baked.
+        let impostor_levels: Vec<String> =
             match self.tables.nodes.get(&handle).map(|node| &node.kind) {
                 Some(NodeKind::Scatter(patch)) if self.tables.parts.selecting => {
-                    let wanted_levels: Vec<(String, Vec<(u16, String)>)> = patch
-                        .lods
-                        .iter()
-                        .filter(|lod| lod.impostor)
-                        .map(|lod| {
-                            let overrides = lod
-                                .material_overrides
-                                .iter()
+                    let wanted: Vec<_> = (patch.lods.iter())
+                        .filter_map(|lod| {
+                            let overrides: Vec<_> = (lod.material_overrides.iter())
                                 .map(|slot| (slot.slot, slot.material.clone()))
                                 .collect();
-                            (lod.asset.clone(), overrides)
+                            Some((lod.asset.clone(), overrides, lod.impostor?))
                         })
                         .collect();
-                    wanted_levels
-                        .into_iter()
-                        .map(|(asset, overrides)| self.impostor_material(&asset, &overrides))
+                    (wanted.iter())
+                        .map(|(asset, overrides, impostor)| {
+                            self.impostor_material(asset, overrides, impostor)
+                        })
                         .collect()
                 }
                 _ => Vec::new(),
@@ -1330,7 +1326,7 @@ impl Renderer {
                 let mut impostors = impostor_levels.iter();
                 let levels = std::iter::once((&patch.asset, &patch.material_overrides, 0.0, None))
                     .chain(patch.lods.iter().map(|lod| {
-                        let impostor = lod.impostor.then(|| impostors.next().cloned().flatten());
+                        let impostor = lod.impostor.as_ref().map(|_| impostors.next());
                         (&lod.asset, &lod.material_overrides, lod.start, impostor)
                     }));
                 for (asset, overrides, start, impostor) in levels {
@@ -1344,8 +1340,8 @@ impl Renderer {
                     };
                     if let Some(baked) = impostor {
                         // A card on the quad, with the baked views' material;
-                        // its source's materials are named so their changes
-                        // bake it again.
+                        // its source's materials are named so defining them
+                        // asks for it again.
                         for (slot, _, _) in &mesh.groups {
                             if let Some(id) = overrides
                                 .iter()
@@ -1356,9 +1352,8 @@ impl Renderer {
                                 used.push(names.id(id));
                             }
                         }
-                        let Some((id, row)) = baked
-                            .as_ref()
-                            .and_then(|baked| wanted(names, materials, &mut used, baked))
+                        let Some((id, row)) =
+                            baked.and_then(|baked| wanted(names, materials, &mut used, baked))
                         else {
                             continue;
                         };
@@ -1993,6 +1988,11 @@ impl Renderer {
                 }
             }
             self.preparation.taken_in();
+            if wait && self.impostors_pending() {
+                // Its material asks for variants, waited for next.
+                self.advance_impostors(true);
+                continue;
+            }
             if !wait || !took || self.preparation.is_idle() {
                 return issues;
             }
@@ -2270,13 +2270,12 @@ impl Renderer {
             },
         );
         // Parts bound to this material carry its colour and emission in their
-        // rows, parts waiting for it draw the fallback, and impostors baked
-        // with it bake again: re-derive the nodes that name it.
+        // rows, parts waiting for it draw the fallback, and cards baked with
+        // it bake again: re-derive the nodes that name it.
         let name = self.tables.names.name(id).to_owned();
         self.volumes.material_changed(&name);
-        let mut rebuilt = self.forget_impostors(&name);
-        rebuilt.push(id);
-        self.rebuild_users(&rebuilt);
+        self.renew_impostors(&name);
+        self.rebuild_users(&[id]);
         error.map_or(Ok(()), Err)
     }
 
@@ -2566,10 +2565,9 @@ impl Renderer {
         self.static_pool_pending.push(id);
         // Its instances and scatter patches draw it, including those that
         // arrived before it (scatter patches come from another service's
-        // frames than the mesh's appearance), and its impostors bake again.
-        let mut rebuilt = self.forget_impostors(&asset.asset);
-        rebuilt.push(id);
-        self.rebuild_users(&rebuilt);
+        // frames than the mesh's appearance), and its cards bake again.
+        self.renew_impostors(&asset.asset);
+        self.rebuild_users(&[id]);
         Ok(())
     }
 
@@ -3146,12 +3144,19 @@ pub(crate) struct MaterialParams {
     /// A product shader's own textures (`product_map_a`, `product_map_b`).
     pub product_textures: [Option<String>; 2],
     pub maps: MaterialMaps,
-    /// Its normal map holds an impostor card's normals (`IMPOSTOR`), not a
-    /// tangent space map.
-    pub card_normals: bool,
+    /// It draws a mesh's cards (`IMPOSTOR`, `impostor.rs`): its maps are
+    /// their atlases.
+    pub card: Option<CardParams>,
     /// Terrain layers 1 to 31 over the material's own (a voxel surface's),
     /// drawn from its layer arrays (`layers.rs`).
     pub terrain_layers: Option<TerrainLayerParams>,
+}
+
+/// How a card's material draws.
+#[derive(Clone, Copy)]
+pub(crate) struct CardParams {
+    /// It writes the depth of the mesh it shows (`IMPOSTOR_DEPTH`).
+    pub depth: bool,
 }
 
 /// A material's terrain layers 1 to 31 and their weight contrast.
@@ -3288,7 +3293,7 @@ impl MaterialParams {
                     None => [a, b],
                 }
             },
-            card_normals: false,
+            card: None,
             terrain_layers: None,
             maps: MaterialMaps {
                 normal: descriptor.normal_map.as_ref().map(|map| {
@@ -3329,6 +3334,16 @@ impl MaterialParams {
     /// The standard shader features the material compiles in. An unlit
     /// material reads no maps beyond its base colour.
     pub(crate) fn features(&self) -> Features {
+        if let Some(card) = self.card {
+            // Its maps are read by `rusty::card`, on selected copies alone.
+            return (Features::IMPOSTOR
+                | Features::SCATTER
+                | Features::SCATTER_SELECTED
+                | Features::MASK)
+                .with(Features::IMPOSTOR_DEPTH, card.depth)
+                .with(Features::WIND, self.wind.is_some())
+                .with(Features::FOLIAGE, self.foliage.is_some());
+        }
         let base = Features::default()
             .with(Features::MASK, self.alpha_cutoff.is_some())
             .with(Features::VOXEL_SURFACE, self.voxel_surface.is_some())
@@ -3363,7 +3378,6 @@ impl MaterialParams {
             Features::NORMAL_MAP,
             !self.flat_shading
                 && self.water.is_none()
-                && !self.card_normals
                 && (self.maps.normal.is_some() || layer_normals),
         )
         .with(Features::FLAT_SHADING, self.flat_shading)
@@ -3633,7 +3647,7 @@ pub(crate) fn builtin_materials(
                 parameters: Default::default(),
                 product_textures: [None, None],
                 maps: MaterialMaps::default(),
-                card_normals: false,
+                card: None,
                 terrain_layers: None,
             },
             white,
@@ -3667,7 +3681,7 @@ pub(crate) fn builtin_materials(
                 parameters: Default::default(),
                 product_textures: [None, None],
                 maps: MaterialMaps::default(),
-                card_normals: false,
+                card: None,
                 terrain_layers: None,
             },
             white,

@@ -60,19 +60,57 @@ pub const MAX_SCATTER_LODS: usize = 3;
 /// The most points a thinning profile has.
 pub const MAX_SCATTER_THINNING_POINTS: usize = 4;
 
+/// How a level that draws its mesh as cards bakes and draws them: the
+/// renderer draws the mesh from a grid of `views` by `views` directions
+/// around it, `texels` a side each, and a copy is a quad facing the eye that
+/// looks up what the mesh shows from there. Its size decides its memory
+/// (12 bytes a texel and a third more for the smaller levels), once for each
+/// mesh and the materials it draws with, however many copies there are.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScatterImpostor {
+    /// Views a side of the grid, 2 to 32.
+    pub views: u16,
+    /// Texels a side of a view, a multiple of 8 from 16 to 1024; fewer
+    /// where the device's textures are smaller.
+    pub texels: u16,
+    /// How many degrees below level the lowest views look up from, 0 to 90:
+    /// a camera lower than that sees them from there.
+    pub lowest_elevation: f32,
+    /// Mix the three views around the eye's direction, so a copy turns
+    /// smoothly as the eye moves round it; without, the nearest view alone,
+    /// at a third of the texture reads.
+    pub blend: bool,
+    /// Write the depth of the mesh it shows, for a level near enough that
+    /// where a copy meets the ground and its neighbours shows; without, the
+    /// quad's, which the GPU can reject before shading.
+    pub depth: bool,
+}
+
+impl Default for ScatterImpostor {
+    fn default() -> Self {
+        Self {
+            views: 10,
+            texels: 96,
+            lowest_elevation: 30.0,
+            blend: true,
+            depth: false,
+        }
+    }
+}
+
 /// A farther level of detail: from `start` metres from the camera, copies
 /// draw `asset` (its slots bound as `material_overrides` say) in place of
 /// the level before, the two crossfading over the patch's `lod_band` metres
-/// before `start`. With `impostor`, the level is a camera-facing card
-/// showing `asset` from the nearest of the views the renderer bakes of it.
+/// before `start`. With `impostor`, the level draws `asset` as cards.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScatterLod {
     pub asset: String,
     pub material_overrides: Vec<MeshMaterialSlot>,
     pub start: f32,
-    #[serde(default)]
-    pub impostor: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impostor: Option<ScatterImpostor>,
 }
 
 /// Coverage-preserving thinning: the share of copies kept by distance from
@@ -207,7 +245,7 @@ mod tests {
             asset: "mesh/grass-far".into(),
             material_overrides: Vec::new(),
             start,
-            impostor: false,
+            impostor: None,
         };
         let none = ScatterThinning::default();
         assert_eq!(

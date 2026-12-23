@@ -1,421 +1,1105 @@
-//! Impostor levels of detail (#10017, `impostor_bake.wgsl`).
+//! Cards: scatter copies drawn as views of their mesh (`rusty::card`,
+//! `impostor_bake.wgsl`).
 //!
-//! A scatter patch's impostor level shows its mesh as a card: the renderer
-//! draws the mesh once from each of a hemi-octahedral grid of directions
-//! around its bounding sphere into two atlases (base colour with coverage,
-//! and normals in the mesh's own space), each mesh group with its own
-//! material, and keeps them as a material of their own: its base texture the
-//! colour atlas, its normal map the normal atlas, its parameters the sphere
-//! and the grid. A copy at that level draws a quad (IMPOSTOR) facing the
-//! camera and showing the view nearest the camera's direction in the copy's
-//! own space, lit by the baked normals turned with the copy. A mesh and its
-//! materials are baked once; what the atlases hold is derived from them
-//! alone (`impostor/<mesh>` and its materials), so the bake is reproducible
-//! and holds no authored art of its own.
+//! A scatter patch's card level shows its mesh as a quad facing the eye. The
+//! renderer draws the mesh from each of a grid of directions around it into
+//! three atlases: its colour and coverage, its normals and the light it lets
+//! through, and its depth, roughness and occlusion, each mesh group with its
+//! own material. The atlases are the textures of a material of their own,
+//! whose parameters say how the grid lies, and a fragment of the quad follows
+//! its ray through the views around its direction.
+//!
+//! A bake is spread over frames, as many views each as the GPU draws in
+//! [`BUDGET_MS`]. Until it is done, copies at that distance go on drawing the
+//! level before, and after a change to the mesh or its materials the cards
+//! baked before it. A change during a bake starts it again. What the atlases
+//! hold is derived from the mesh and its materials alone.
 
 use crate::Instant;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use glam::camera::rh::{proj::directx, view::look_at_mat4};
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_model::{
-    MaterialAlphaModeDescriptor, MaterialNormalMapDescriptor, RenderMaterialDescriptor,
+    MaterialAlphaModeDescriptor, MaterialFoliageDescriptor, MaterialNormalMapDescriptor,
+    MaterialOcclusionMapDescriptor, MaterialWindDescriptor, RenderMaterialDescriptor,
+    ScatterImpostor,
 };
 
 use crate::apply::MaterialParams;
 use crate::shaders::{Entry, Features};
-use crate::tables::{GpuTexture, MeshRef};
+use crate::tables::{GpuMesh, GpuTexture};
+use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Renderer;
 
-/// Views a side of an impostor's grid.
-pub(crate) const VIEWS: u32 = 8;
-/// Texels a side of one view: an impostor stands far enough off that a
-/// view rarely covers more of the screen (2 MiB an impostor).
-const VIEW_TEXELS: u32 = 64;
+/// What a frame's part of a bake may take of the GPU, in milliseconds.
+const BUDGET_MS: f64 = 1.0;
+/// Views a frame bakes before one has been timed, or where none can be.
+const UNTIMED_VIEWS: u32 = 2;
+/// The most views a frame bakes: their passes are recorded on the CPU.
+const MOST_VIEWS: u32 = 32;
+/// Samples a texel side a view is drawn at, each of [`SAMPLES`].
+const SUPERSAMPLED: u32 = 4;
+/// The widest a view is drawn; wider ones have fewer samples a texel.
+const WIDEST_VIEW: u32 = 1024;
+/// The bake's samples a pixel (`SAMPLES` in impostor_bake.wgsl).
+const SAMPLES: u32 = 4;
+/// Texels around a view the mesh never reaches: a filtered read at its edge
+/// finds nothing there.
+const GUARD: u32 = 2;
+/// A view's least side at its smallest level.
+const LEAST_CELL: u32 = 4;
+/// The bounds a view is fitted to, over the mesh's own.
+const MARGIN: f32 = 1.01;
 /// `Bake` in impostor_bake.wgsl, at a uniform offset each.
-const BAKE_BYTES: u64 = 96;
-const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const BAKE_BYTES: u64 = 112;
+/// `Reduce` in impostor_bake.wgsl.
+const REDUCE_BYTES: u64 = 16;
+const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const DATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The atlases' formats: colour; normal and transmission; depth, roughness
+/// and occlusion.
+const FORMATS: [wgpu::TextureFormat; 3] = [COLOR_FORMAT, DATA_FORMAT, DATA_FORMAT];
+const ATLASES: [&str; 3] = ["colour", "normals", "surface"];
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const PASS: &str = "impostor-bake";
 
-/// The impostors baked, for diagnostics.
+/// The cards baked and being baked, for diagnostics.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ImpostorReadout {
+    /// Meshes with cards, a mesh with other materials or other views again.
     pub impostors: u32,
-    /// The atlases' bytes.
+    /// Their atlases' bytes.
     pub bytes: u64,
-    /// The last bake's wall milliseconds.
-    pub bake_ms: f64,
+    /// Bakes asked for and not yet drawn.
+    pub pending: u32,
+    /// The most bytes the atlases and the targets baking draws into have
+    /// taken together.
+    pub peak_bytes: u64,
+    /// Cards this device had no memory for: their copies draw the level
+    /// before.
+    pub refused: u32,
+    /// The last bake's milliseconds from when it was asked for to when its
+    /// cards could draw, and the frames it was spread over.
+    pub ready_ms: f64,
+    pub frames: u32,
+    /// Bakes done since the renderer was made.
+    pub bakes: u64,
+}
+
+/// How a card's grid of views lies: everything a bake depends on beside the
+/// mesh and its materials.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Grid {
+    views: u32,
+    texels: u32,
+    /// Degrees below level the lowest views look up from.
+    lowest: f32,
+    levels: u32,
+}
+
+impl Grid {
+    /// What `asked` gives on a device whose textures are at most `widest`
+    /// texels a side: at least the least grid that surrounds a mesh.
+    fn of(asked: &ScatterImpostor, widest: u32) -> Self {
+        let views = u32::from(asked.views).clamp(2, 32);
+        let mut texels = (u32::from(asked.texels).clamp(16, 1024) / 8) * 8;
+        while views * texels > widest && texels > 16 {
+            texels -= 8;
+        }
+        let levels = (1..16)
+            .take_while(|level| texels % (1 << level) == 0 && texels >> level >= LEAST_CELL)
+            .count() as u32
+            + 1;
+        Self {
+            views,
+            texels,
+            lowest: asked.lowest_elevation.clamp(0.0, 90.0),
+            levels,
+        }
+    }
+
+    fn side(&self) -> u32 {
+        self.views * self.texels
+    }
+
+    /// The bytes of its three atlases with their levels.
+    fn bytes(&self) -> u64 {
+        (0..self.levels)
+            .map(|level| u64::from(self.side() >> level).pow(2) * 4 * 3)
+            .sum()
+    }
+
+    /// The side a view is drawn at, and its samples a texel side.
+    fn drawn(&self) -> (u32, u32) {
+        let across = (WIDEST_VIEW / self.texels).clamp(1, SUPERSAMPLED);
+        (self.texels * across, across)
+    }
+
+    /// The bytes of the targets a view is drawn into: three colours and a
+    /// depth at [`SAMPLES`], and the colours resolved.
+    fn scratch_bytes(&self) -> u64 {
+        let (side, _) = self.drawn();
+        u64::from(side).pow(2) * 4 * (4 * u64::from(SAMPLES) + 3)
+    }
+
+    /// The direction view `(x, y)` is seen from (`rusty::card`
+    /// `card_direction`).
+    fn direction(&self, x: u32, y: u32) -> Vec3 {
+        let low = self.lowest.to_radians().sin();
+        let f = Vec2::new(x as f32, y as f32) / (self.views - 1) as f32 * 2.0 - Vec2::ONE;
+        let p = Vec2::new(f.x + f.y, f.x - f.y) * 0.5;
+        let spread = Vec3::new(p.x, (1.0 - p.x.abs() - p.y.abs()).max(0.0), p.y).normalize();
+        let height = spread.y * (1.0 + low) - low;
+        let level =
+            ((1.0 - height * height).max(0.0) / (1.0 - spread.y * spread.y).max(1e-8)).sqrt();
+        Vec3::new(spread.x * level, height, spread.z * level)
+    }
+}
+
+/// The mesh's reach a view is fitted to (`rusty::card` `card_reach`).
+#[derive(Clone, Copy)]
+struct Extent {
+    middle: Vec3,
+    half: Vec3,
+    radius: f32,
+}
+
+impl Extent {
+    fn of(mesh: &GpuMesh) -> Self {
+        let middle = (mesh.bounds.min + mesh.bounds.max) * 0.5;
+        let radius = (mesh.cpu.positions.iter())
+            .map(|point| (point.x - middle.x).hypot(point.z - middle.z))
+            .fold(0.0, f32::max);
+        Self {
+            middle,
+            half: ((mesh.bounds.max - mesh.bounds.min) * 0.5 * MARGIN).max(Vec3::splat(1e-3)),
+            radius: (radius * MARGIN).max(1e-3),
+        }
+    }
+
+    fn reach(&self, axis: Vec3) -> f32 {
+        let level = Vec2::new(axis.x, axis.z).length();
+        (axis.abs().dot(self.half)).min(self.radius * level + self.half.y * axis.y.abs())
+    }
+
+    /// The mesh's space to the view from `toward`, at `share` of the view's
+    /// side.
+    fn view(&self, toward: Vec3, share: f32) -> Mat4 {
+        let level = Vec2::new(toward.z, -toward.x);
+        let right = match level.length() {
+            across if across < 1e-4 => Vec3::X,
+            across => Vec3::new(level.x / across, 0.0, level.y / across),
+        };
+        let up = toward.cross(right);
+        let row = |axis: Vec3, scale: f32, offset: f32| {
+            let axis = axis * scale;
+            axis.extend(offset - axis.dot(self.middle))
+        };
+        Mat4::from_cols(
+            row(right, share / self.reach(right), 0.0),
+            row(up, share / self.reach(up), 0.0),
+            row(toward, -0.5 / self.reach(toward), 0.5),
+            Vec4::W,
+        )
+        .transpose()
+    }
+}
+
+/// How a card draws what was baked: the same atlases under each.
+type Drawn = (bool, bool);
+
+/// One set of cards: a mesh under the materials its slots are bound to, seen
+/// from a grid.
+struct Card {
+    asset: String,
+    overrides: Vec<(u16, String)>,
+    grid: Grid,
+    /// The materials asked for it: views blended, depth written.
+    drawn: BTreeSet<Drawn>,
+    /// When it was asked for, or changed, and not yet baked since.
+    asked: Option<Instant>,
+    /// The mesh and materials the cards drawn now were baked from; empty
+    /// before the first bake.
+    sources: Vec<String>,
+    refused: bool,
+    /// The mesh's reach when it was last baked.
+    extent: Option<Extent>,
+}
+
+impl Card {
+    fn material(key: &str, (blended, depth): Drawn) -> String {
+        let views = if blended { "blended" } else { "nearest" };
+        let depth = if depth { "/depth" } else { "" };
+        format!("{key}/{views}{depth}")
+    }
+}
+
+/// One mesh group as a bake draws it.
+struct Group {
+    material: wgpu::BindGroup,
+    first: u32,
+    count: u32,
+}
+
+/// The bake under way: everything it reads, held as it was when it started.
+struct Bake {
+    key: String,
+    sources: Vec<String>,
+    mesh: std::sync::Arc<GpuMesh>,
+    groups: Vec<Group>,
+    extent: Extent,
+    /// The descriptor its materials are made from.
+    descriptor: RenderMaterialDescriptor,
+    atlases: [wgpu::Texture; 3],
+    /// Each atlas's first level, drawn into.
+    cells: [wgpu::TextureView; 3],
+    /// The view's targets: multisampled, resolved, and the depth.
+    targets: [wgpu::TextureView; 3],
+    resolved: [wgpu::TextureView; 3],
+    depth: wgpu::TextureView,
+    views: wgpu::BindGroup,
+    view_stride: u32,
+    reduces: wgpu::Buffer,
+    reduce_stride: u32,
+    grid: Grid,
+    /// The views drawn so far, and the frames they took.
+    done: u32,
+    frames: u32,
+}
+
+struct Pipelines {
+    bake: wgpu::RenderPipeline,
+    reduce: wgpu::RenderPipeline,
 }
 
 pub(crate) struct Impostors {
     layout: wgpu::BindGroupLayout,
-    pipeline: Option<wgpu::RenderPipeline>,
-    /// Each bake by key (the material it draws with): the mesh and the
-    /// materials it was baked from.
-    baked: HashMap<String, Vec<String>>,
+    reduce_layout: wgpu::BindGroupLayout,
+    pipelines: Option<Pipelines>,
+    /// Every card asked for, by the key its textures are named by.
+    cards: HashMap<String, Card>,
+    /// Those to bake, in the order they were asked for.
+    queue: VecDeque<String>,
+    baking: Option<Bake>,
+    timer: Option<PassTimer>,
+    /// The views the frame being timed baked.
+    timed: Option<u32>,
+    /// A view's measured GPU milliseconds.
+    view_ms: Option<f64>,
     readout: ImpostorReadout,
 }
 
 impl Impostors {
-    /// Forget the bakes made from `source` (a mesh or material defined anew
-    /// or released), answering their keys: the parts drawing them bake again
-    /// when rebuilt.
-    fn forget(&mut self, source: &str) -> Vec<String> {
-        let forgotten: Vec<String> = self
-            .baked
-            .iter()
-            .filter(|(_, sources)| sources.iter().any(|from| from == source))
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in &forgotten {
-            self.baked.remove(key);
-        }
-        let side = u64::from(VIEWS * VIEW_TEXELS);
-        self.readout.impostors -= forgotten.len() as u32;
-        self.readout.bytes -= forgotten.len() as u64 * side * side * 8;
-        forgotten
-    }
-
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(gpu: &crate::Gpu) -> Self {
+        let device = &gpu.device;
+        let uniform = |bytes, visibility| wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: wgpu::BufferSize::new(bytes),
+            },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("render-wgpu impostor bake"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: wgpu::BufferSize::new(BAKE_BYTES),
-                },
-                count: None,
-            }],
+            label: Some(PASS),
+            entries: &[uniform(BAKE_BYTES, wgpu::ShaderStages::VERTEX_FRAGMENT)],
+        });
+        let read = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let reduce_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("impostor-reduce"),
+            entries: &[
+                uniform(REDUCE_BYTES, wgpu::ShaderStages::FRAGMENT),
+                read(1),
+                read(2),
+                read(3),
+            ],
         });
         Self {
             layout,
-            pipeline: None,
-            baked: HashMap::new(),
+            reduce_layout,
+            pipelines: None,
+            cards: HashMap::new(),
+            queue: VecDeque::new(),
+            baking: None,
+            timer: PassTimer::new(gpu, PASS),
+            timed: None,
+            view_ms: None,
             readout: ImpostorReadout::default(),
         }
     }
 
     pub fn readout(&self) -> ImpostorReadout {
-        self.readout
+        let drawn = || self.cards.values().filter(|card| !card.sources.is_empty());
+        ImpostorReadout {
+            impostors: drawn().count() as u32,
+            bytes: drawn().map(|card| card.grid.bytes()).sum(),
+            pending: self.pending() as u32,
+            refused: self.cards.values().filter(|card| card.refused).count() as u32,
+            ..self.readout
+        }
+    }
+
+    pub fn timing(&self) -> GpuPassTiming {
+        self.timer
+            .as_ref()
+            .map_or_else(|| crate::timing::untimed(PASS), PassTimer::readout)
+    }
+
+    /// Bakes asked for and not yet drawn.
+    fn pending(&self) -> usize {
+        self.queue.len() + usize::from(self.baking.is_some())
+    }
+
+    /// Bake `key` again, or for the first time.
+    fn ask(&mut self, key: &str) {
+        if let Some(card) = self.cards.get_mut(key) {
+            card.asked.get_or_insert_with(Instant::now);
+            card.refused = false;
+        }
+        if self.baking.as_ref().is_some_and(|bake| bake.key == key) {
+            self.baking = None;
+        }
+        if !self.queue.iter().any(|queued| queued == key) {
+            self.queue.push_back(key.to_owned());
+        }
+    }
+
+    /// The keys baked, or being baked, from `source`.
+    fn made_from(&self, source: &str) -> Vec<String> {
+        let baking = (self.baking.iter())
+            .filter(|bake| bake.sources.iter().any(|from| from == source))
+            .map(|bake| bake.key.clone());
+        let baked = (self.cards.iter())
+            .filter(|(_, card)| card.sources.iter().any(|from| from == source))
+            .map(|(key, _)| key.clone());
+        baking
+            .chain(baked)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// How many views this frame bakes.
+    fn share(&self) -> u32 {
+        self.view_ms.map_or(UNTIMED_VIEWS, |ms| {
+            ((BUDGET_MS / ms.max(1e-3)) as u32).clamp(1, MOST_VIEWS)
+        })
+    }
+
+    fn collect(&mut self, gpu: &crate::Gpu) {
+        let Some(timer) = &mut self.timer else {
+            return;
+        };
+        if let (Some(ms), Some(views)) = (timer.collect_newest(gpu), self.timed) {
+            let ms = ms / f64::from(views);
+            // Smoothed: a view's cost varies with the mesh's side and what
+            // else the GPU does.
+            self.view_ms = Some(self.view_ms.map_or(ms, |before| before * 0.7 + ms * 0.3));
+        }
+    }
+
+    fn pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        layouts: &mut crate::pipelines::Layouts,
+    ) -> &Pipelines {
+        self.pipelines.get_or_insert_with(|| {
+            let shader = crate::pipelines::standard(layouts.shaders.module(
+                device,
+                Entry::ImpostorBake,
+                Features::default(),
+            ));
+            let targets = FORMATS.map(|format| Some(format.into()));
+            let make = |groups: &[Option<&wgpu::BindGroupLayout>],
+                        vertex,
+                        buffers: &[_],
+                        fragment,
+                        samples| {
+                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(fragment),
+                    bind_group_layouts: groups,
+                    immediate_size: 0,
+                });
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(fragment),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some(vertex),
+                        compilation_options: Default::default(),
+                        buffers,
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: (samples > 1).then_some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(fragment),
+                        compilation_options: Default::default(),
+                        targets: &targets,
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            Pipelines {
+                bake: make(
+                    &[Some(&self.layout), Some(&layouts.material)],
+                    "vs_bake",
+                    &crate::pipelines::mesh_buffers(Features::default(), false),
+                    "fs_bake",
+                    SAMPLES,
+                ),
+                reduce: make(
+                    &[None, None, Some(&self.reduce_layout)],
+                    "vs_reduce",
+                    &[],
+                    "fs_reduce",
+                    1,
+                ),
+            }
+        })
     }
 }
 
-/// The direction of a grid point (0 to 1 each way), at or above the
-/// horizon of the mesh's own space (`rusty::view::hemi_octahedral_direction`).
-fn hemi_octahedral_direction(uv: Vec2) -> Vec3 {
-    let f = uv * 2.0 - Vec2::ONE;
-    let p = Vec2::new(f.x + f.y, f.x - f.y) * 0.5;
-    Vec3::new(p.x, 1.0 - p.x.abs() - p.y.abs(), p.y).normalize()
+fn views<const N: usize>(textures: &[wgpu::Texture; N], level: u32) -> [wgpu::TextureView; N] {
+    textures.each_ref().map(|texture| {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: level,
+            mip_level_count: Some(1),
+            ..Default::default()
+        })
+    })
 }
 
-/// Up for a view looking back along `view` (`rusty::view::impostor_right`).
-fn view_up(view: Vec3) -> Vec3 {
-    if view.y.abs() > 0.999 {
-        Vec3::Z
-    } else {
-        Vec3::Y
+/// A buffer of uniforms, each at an aligned offset, and that stride.
+fn uniforms(gpu: &crate::Gpu, label: &str, rows: &[Vec<u8>]) -> (wgpu::Buffer, u32) {
+    let alignment = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
+    let stride = rows
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .next_multiple_of(alignment.max(1));
+    let mut bytes = vec![0u8; (stride * rows.len()).max(16)];
+    for (row, at) in rows.iter().zip((0..).step_by(stride)) {
+        bytes[at..at + row.len()].copy_from_slice(row);
     }
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.len() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue.write_buffer(&buffer, 0, &bytes);
+    (buffer, stride as u32)
 }
 
 impl Renderer {
-    /// Forget the impostors baked from `source` (a mesh or material defined
-    /// anew or released) and release what each holds, its two atlases and
-    /// its material, so a town's impostors go with its meshes. Answers the
-    /// released materials, whose users the caller rebuilds.
-    pub(crate) fn forget_impostors(&mut self, source: &str) -> Vec<u32> {
-        let mut released = Vec::new();
-        for key in self.impostors.forget(source) {
-            self.tables.textures.remove(&format!("{key}/colour"));
-            self.tables.textures.remove(&format!("{key}/normals"));
-            if let Some(id) = self.tables.names.get(&key) {
-                if self.tables.materials.remove(id) {
-                    released.push(id);
-                }
-            }
-        }
-        released
-    }
-
-    /// The material an impostor of static mesh `asset` draws with, its
-    /// slots bound as `overrides` say (its own bindings otherwise): baked
-    /// now if it was not. None while the mesh or a material it draws is
-    /// not defined, or waits to be; a part asks again when they are.
+    /// The material the cards of static mesh `asset` draw with, its slots
+    /// bound as `overrides` say (its own bindings otherwise): defined once
+    /// they are baked, which this asks for.
     pub(crate) fn impostor_material(
         &mut self,
         asset: &str,
         overrides: &[(u16, String)],
-    ) -> Option<String> {
-        let mut key = format!("impostor/{asset}");
+        asked: &ScatterImpostor,
+    ) -> String {
+        let grid = Grid::of(asked, self.gpu.device.limits().max_texture_dimension_2d);
+        let mut key = format!(
+            "impostor/{}x{}@{}/{asset}",
+            grid.views, grid.texels, grid.lowest
+        );
         for (slot, material) in overrides {
             key.push_str(&format!("/{slot}={material}"));
         }
-        if self.impostors.baked.contains_key(&key) {
-            return Some(key);
+        let drawn = (asked.blend, asked.depth);
+        let card = self
+            .impostors
+            .cards
+            .entry(key.clone())
+            .or_insert_with(|| Card {
+                asset: asset.to_owned(),
+                overrides: overrides.to_vec(),
+                grid,
+                drawn: BTreeSet::new(),
+                asked: None,
+                sources: Vec::new(),
+                refused: false,
+                extent: None,
+            });
+        let added = card.drawn.insert(drawn);
+        let material = Card::material(&key, drawn);
+        if card.sources.is_empty() {
+            if card.asked.is_none() && !card.refused {
+                self.impostors.ask(&key);
+            }
+        } else if added {
+            // Its atlases are there already: another material over them.
+            let made = (card.drawn.iter())
+                .find_map(|drawn| self.tables.names.get(&Card::material(&key, *drawn)))
+                .and_then(|id| self.tables.materials.get(id))
+                .map(|row| (row.descriptor.clone(), self.impostors.cards[&key].grid));
+            if let Some((descriptor, grid)) = made {
+                self.insert_card_material(&key, drawn, descriptor, grid);
+            }
         }
-        let mut sources = vec![asset.to_owned()];
-        let started = Instant::now();
-        let mesh_id = self.tables.names.get(asset)?;
-        let mesh = self.mesh(&MeshRef::Static(mesh_id))?;
-        let (vertices, indices, bounds) =
-            (mesh.vertices.clone(), mesh.indices.clone(), mesh.bounds);
-        // Each group's material: its bind group, colour and alpha cutoff. A
-        // card sinks under snow when a material it shows does.
-        let mut groups = Vec::new();
-        let mut sinks_under_snow = false;
+        material
+    }
+
+    /// Bake again what was baked from `source`, a mesh or material defined
+    /// anew: what was baked draws until then.
+    pub(crate) fn renew_impostors(&mut self, source: &str) {
+        for key in self.impostors.made_from(source) {
+            self.impostors.ask(&key);
+        }
+    }
+
+    /// Release what was baked from `source`, a mesh or material released.
+    /// Answers the released materials, whose users the caller rebuilds.
+    pub(crate) fn forget_impostors(&mut self, source: &str) -> Vec<u32> {
+        let made = self.impostors.made_from(source);
+        made.iter().flat_map(|key| self.release_card(key)).collect()
+    }
+
+    /// Let go of a card's atlases and materials, answering the materials.
+    fn release_card(&mut self, key: &str) -> Vec<u32> {
+        let impostors = &mut self.impostors;
+        impostors.queue.retain(|queued| queued != key);
+        if impostors
+            .baking
+            .as_ref()
+            .is_some_and(|bake| bake.key == key)
+        {
+            impostors.baking = None;
+        }
+        let Some(card) = impostors.cards.remove(key) else {
+            return Vec::new();
+        };
+        for atlas in ATLASES {
+            self.tables.textures.remove(&format!("{key}/{atlas}"));
+        }
+        (card.drawn.iter())
+            .filter_map(|drawn| self.tables.names.get(&Card::material(key, *drawn)))
+            .filter(|id| self.tables.materials.remove(*id))
+            .collect()
+    }
+
+    /// Bake the frame's share of the cards asked for; with `all`, every one
+    /// of them. Those done draw from this frame on.
+    pub(crate) fn advance_impostors(&mut self, all: bool) {
+        self.impostors.collect(&self.gpu);
+        loop {
+            if self.impostors.baking.is_none() && !self.start_bake() {
+                return;
+            }
+            let views = if all {
+                MOST_VIEWS
+            } else {
+                self.impostors.share()
+            };
+            if self.bake_views(views, !all) {
+                self.finish_bake();
+            }
+            if !all {
+                return;
+            }
+        }
+    }
+
+    /// Cards are asked for and not yet drawn.
+    pub(crate) fn impostors_pending(&self) -> bool {
+        self.impostors.pending() > 0
+    }
+
+    /// Start the first bake asked for whose mesh and materials are defined.
+    /// One whose are not is left out: the patch asks again when they are.
+    fn start_bake(&mut self) -> bool {
+        while let Some(key) = self.impostors.queue.pop_front() {
+            match self.prepare_bake(&key) {
+                Some(Ok(bake)) => {
+                    let baked: u64 = (self.impostors.cards.values())
+                        .filter(|card| !card.sources.is_empty())
+                        .map(|card| card.grid.bytes())
+                        .sum();
+                    let peak = &mut self.impostors.readout.peak_bytes;
+                    *peak = (*peak).max(baked + bake.grid.bytes() + bake.grid.scratch_bytes());
+                    self.impostors.baking = Some(bake);
+                    return true;
+                }
+                Some(Err(())) => {
+                    if let Some(card) = self.impostors.cards.get_mut(&key) {
+                        card.refused = true;
+                        card.asked = None;
+                    }
+                }
+                None => {
+                    if let Some(card) = self.impostors.cards.get_mut(&key) {
+                        card.asked = None;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Everything the bake of `key` reads and draws into: None while the
+    /// mesh or a material it draws is not defined, an error where the device
+    /// has no memory for it.
+    fn prepare_bake(&mut self, key: &str) -> Option<Result<Bake, ()>> {
+        let card = self.impostors.cards.get(key)?;
+        let grid = card.grid;
+        let mut sources = vec![card.asset.clone()];
+        let mesh_id = self.tables.names.get(&card.asset)?;
+        let mesh = self.tables.static_meshes.get(mesh_id)?.mesh.clone();
+        let extent = Extent::of(&mesh);
+        let mut rows = Vec::new();
         for (slot, first, count) in &mesh.groups {
-            let id = overrides
-                .iter()
+            let name = (card.overrides.iter())
                 .rfind(|(bound, _)| bound == slot)
                 .map(|(_, material)| material)
                 .or_else(|| mesh.slots.get(slot))?;
-            sources.push(id.clone());
-            let row = self.tables.materials.get(self.tables.names.get(id)?)?;
-            sinks_under_snow |= row.descriptor.sinks_under_snow;
-            let color = row.descriptor.color;
-            let tint = row.descriptor.texture_tint;
-            let cutoff = match row.descriptor.alpha_mode {
-                MaterialAlphaModeDescriptor::Mask { cutoff } => cutoff,
-                _ => 0.0,
-            };
-            groups.push((
-                row.bind_group.clone(),
-                *first,
-                *count,
-                [
+            sources.push(name.clone());
+            let id = self.tables.names.get(name)?;
+            if self.tables.materials.waiting().contains_key(&id) {
+                return None;
+            }
+            rows.push((self.tables.materials.get(id)?.clone(), *first, *count));
+        }
+        // What the whole card takes from the materials it shows: the most
+        // any of them has.
+        let mut transmission = [0f32; 3];
+        let mut bend = 0f32;
+        for (row, _, _) in &rows {
+            if let Some(foliage) = row.descriptor.foliage {
+                for (most, own) in transmission.iter_mut().zip(foliage.transmission) {
+                    *most = most.max(own);
+                }
+            }
+            bend = bend.max(row.descriptor.wind.map_or(0.0, |wind| wind.bend));
+        }
+        let most = transmission.iter().sum::<f32>();
+        let any = |held: fn(&RenderMaterialDescriptor) -> bool| {
+            rows.iter().any(|(row, _, _)| held(&row.descriptor))
+        };
+        let descriptor = RenderMaterialDescriptor {
+            texture: Some(format!("{key}/{}", ATLASES[0])),
+            roughness: 1.0,
+            alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
+            double_sided: true,
+            normal_map: Some(MaterialNormalMapDescriptor {
+                texture: format!("{key}/{}", ATLASES[1]),
+                scale: 1.0,
+            }),
+            occlusion_map: Some(MaterialOcclusionMapDescriptor {
+                texture: format!("{key}/{}", ATLASES[2]),
+                strength: 1.0,
+                roughness_metalness: false,
+            }),
+            foliage: (most > 0.0).then_some(MaterialFoliageDescriptor { transmission }),
+            wind: (bend != 0.0).then_some(MaterialWindDescriptor { bend, flutter: 0.0 }),
+            sinks_under_snow: any(|material| material.sinks_under_snow),
+            keep_dry: !rows.is_empty() && !any(|material| !material.keep_dry),
+            ..RenderMaterialDescriptor::plain(key.to_owned())
+        };
+        let gpu = self.gpu.clone();
+        let device = &gpu.device;
+        let layout = self.impostors.layout.clone();
+        self.impostors.pipelines(device, &mut self.layouts);
+
+        // Each view of each group.
+        let inner = grid.texels as f32;
+        let share = (inner - 2.0 * GUARD as f32) / inner;
+        let mut draws = Vec::new();
+        for view in 0..grid.views * grid.views {
+            let toward = grid.direction(view % grid.views, view / grid.views);
+            let to_view = extent.view(toward, share);
+            for (row, _, _) in &rows {
+                let material = &row.descriptor;
+                let [color, tint] = [material.color, material.texture_tint];
+                let cutoff = match material.alpha_mode {
+                    MaterialAlphaModeDescriptor::Mask { cutoff } => cutoff,
+                    _ => 0.0,
+                };
+                let lets = material.foliage.map_or(0.0, |foliage| {
+                    foliage.transmission.iter().sum::<f32>() / most.max(1e-6)
+                });
+                let occlusion = (material.occlusion_map.as_ref()).map_or(0.0, |map| {
+                    if map.roughness_metalness {
+                        2.0
+                    } else {
+                        1.0
+                    }
+                });
+                let mut floats = to_view.to_cols_array().to_vec();
+                floats.extend([
                     color[0] * tint[0],
                     color[1] * tint[1],
                     color[2] * tint[2],
                     1.0,
-                ],
-                cutoff,
-            ));
+                    cutoff,
+                    lets,
+                    0.0,
+                    0.0,
+                    f32::from(u8::from(material.normal_map.is_some())),
+                    occlusion,
+                    f32::from(u8::from(mesh.vertex_occlusion)),
+                    0.0,
+                ]);
+                draws.push(bytemuck::cast_slice(&floats).to_vec());
+            }
         }
-        let device = self.gpu.device.clone();
-        let device = &device;
-        let center = (bounds.min + bounds.max) * 0.5;
-        let radius = ((bounds.max - bounds.min) * 0.5).length().max(1e-3);
-        let side = VIEWS * VIEW_TEXELS;
-        let texture = |label, format, usage| {
-            device.create_texture(&wgpu::TextureDescriptor {
+        let (view_buffer, view_stride) = uniforms(&gpu, "impostor views", &draws);
+        // Each view's cell, then each level's.
+        let (side, across) = grid.drawn();
+        let mut reduces: Vec<Vec<u8>> = (0..grid.views * grid.views)
+            .map(|view| {
+                let first = [view % grid.views, view / grid.views].map(|at| -((at * side) as i32));
+                bytemuck::cast_slice(&[first[0], first[1], across as i32, 0]).to_vec()
+            })
+            .collect();
+        reduces.push(bytemuck::cast_slice(&[0i32, 0, 2, 0]).to_vec());
+        let (reduce_buffer, reduce_stride) = uniforms(&gpu, "impostor cells", &reduces);
+
+        let target = |label, format, side, samples, levels| {
+            let sampled = if samples == 1 {
+                wgpu::TextureUsages::TEXTURE_BINDING
+            } else {
+                wgpu::TextureUsages::empty()
+            };
+            wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
                     width: side,
                     height: side,
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: 1,
-                sample_count: 1,
+                mip_level_count: levels,
+                sample_count: samples,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | sampled,
                 view_formats: &[],
-            })
+            }
         };
-        let sampled = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let albedo = texture("render-wgpu impostor colour", ALBEDO_FORMAT, sampled);
-        let normal = texture("render-wgpu impostor normals", NORMAL_FORMAT, sampled);
-        let depth = texture(
-            "render-wgpu impostor depth",
-            DEPTH_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        );
-        let pipeline = self.impostors.pipeline.get_or_insert_with(|| {
-            let shader = crate::pipelines::standard(self.layouts.shaders.module(
-                device,
-                Entry::ImpostorBake,
-                Features::default(),
+        let mut wanted: Vec<wgpu::TextureDescriptor<'_>> = Vec::new();
+        for format in FORMATS {
+            wanted.push(target(
+                "impostor atlas",
+                format,
+                grid.side(),
+                1,
+                grid.levels,
             ));
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render-wgpu impostor bake"),
-                bind_group_layouts: &[Some(&self.impostors.layout), Some(&self.layouts.material)],
-                immediate_size: 0,
-            });
-            let buffers = crate::pipelines::mesh_buffers(Features::default(), false);
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("render-wgpu impostor bake"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_bake"),
-                    compilation_options: Default::default(),
-                    buffers: &buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_bake"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(ALBEDO_FORMAT.into()), Some(NORMAL_FORMAT.into())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
-        // Each view's and group's uniform, at aligned offsets.
-        let stride = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(BAKE_BYTES);
-        let draws = (VIEWS * VIEWS) as usize * groups.len();
-        let mut uniforms = vec![0u8; (stride as usize) * draws.max(1)];
-        let mut at = 0usize;
-        for view in 0..VIEWS * VIEWS {
-            let cell = Vec2::new((view % VIEWS) as f32, (view / VIEWS) as f32);
-            let direction = hemi_octahedral_direction((cell + 0.5) / VIEWS as f32);
-            let eye = center + direction * radius * 2.0;
-            let view_proj =
-                directx::orthographic(-radius, radius, -radius, radius, 0.0, radius * 4.0)
-                    * look_at_mat4(eye, center, view_up(direction));
-            for group in &groups {
-                let mut bytes = Vec::with_capacity(BAKE_BYTES as usize);
-                bytes.extend_from_slice(bytemuck::cast_slice(&view_proj.to_cols_array()));
-                bytes.extend_from_slice(bytemuck::cast_slice(&group.3));
-                bytes.extend_from_slice(bytemuck::cast_slice(&[group.4, 0.0, 0.0, 0.0]));
-                uniforms[at..at + bytes.len()].copy_from_slice(&bytes);
-                at += stride as usize;
+            wanted.push(target("impostor view", format, side, SAMPLES, 1));
+            wanted.push(target("impostor view resolved", format, side, 1, 1));
+        }
+        wanted.push(target("impostor depth", DEPTH_FORMAT, side, SAMPLES, 1));
+        let mut made = Vec::new();
+        for descriptor in &wanted {
+            match crate::gpu::allocating(device, || device.create_texture(descriptor)) {
+                Ok(texture) => made.push(texture),
+                Err(_) => return Some(Err(())),
             }
         }
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("render-wgpu impostor bake views"),
-            size: uniforms.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.gpu.queue.write_buffer(&uniform, 0, &uniforms);
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("render-wgpu impostor bake views"),
-            layout: &self.impostors.layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &uniform,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(BAKE_BYTES),
-                }),
-            }],
-        });
-        let albedo_view = albedo.create_view(&Default::default());
-        let normal_view = normal.create_view(&Default::default());
-        let depth_view = depth.create_view(&Default::default());
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("render-wgpu impostor bake"),
-        });
-        {
-            let clear = |view| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
+        let depth = made.pop()?;
+        let pick = |offset: usize| std::array::from_fn(|at| made[at * 3 + offset].clone());
+        let atlases: [wgpu::Texture; 3] = pick(0);
+        Some(Ok(Bake {
+            key: key.to_owned(),
+            sources,
+            groups: (rows.iter())
+                .map(|(row, first, count)| Group {
+                    material: row.bind_group.clone(),
+                    first: *first,
+                    count: *count,
                 })
+                .collect(),
+            mesh,
+            extent,
+            descriptor,
+            cells: views(&atlases, 0),
+            atlases,
+            targets: views(&pick(1), 0),
+            resolved: views(&pick(2), 0),
+            depth: depth.create_view(&Default::default()),
+            views: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("impostor views"),
+                layout: &layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &view_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(BAKE_BYTES),
+                    }),
+                }],
+            }),
+            view_stride,
+            reduces: reduce_buffer,
+            reduce_stride,
+            grid,
+            done: 0,
+            frames: 0,
+        }))
+    }
+
+    /// Draw the next `count` views of the bake under way; after the last,
+    /// the atlases' smaller levels. True when it is done.
+    fn bake_views(&mut self, count: u32, timed: bool) -> bool {
+        let device = &self.gpu.device;
+        let impostors = &mut self.impostors;
+        let (Some(bake), Some(pipelines)) = (&mut impostors.baking, &impostors.pipelines) else {
+            return false;
+        };
+        let grid = bake.grid;
+        let total = grid.views * grid.views;
+        let last = (bake.done + count).min(total);
+        let bind = |sources: &[wgpu::TextureView; 3]| {
+            let texture = |at: usize| wgpu::BindGroupEntry {
+                binding: at as u32 + 1,
+                resource: wgpu::BindingResource::TextureView(&sources[at]),
             };
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("impostor cells"),
+                layout: &impostors.reduce_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &bake.reduces,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(REDUCE_BYTES),
+                        }),
+                    },
+                    texture(0),
+                    texture(1),
+                    texture(2),
+                ],
+            })
+        };
+        let resolved = bind(&bake.resolved);
+        let timer = impostors.timer.as_ref().filter(|_| timed);
+        let writes = |begin, end| timer.and_then(|timer| timer.render_writes_between(begin, end));
+        let finishes = last == total;
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(PASS) });
+        for view in bake.done..last {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("render-wgpu impostor bake"),
-                color_attachments: &[clear(&albedo_view), clear(&normal_view)],
+                label: Some("impostor view"),
+                color_attachments: &std::array::from_fn::<_, 3, _>(|at| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &bake.targets[at],
+                        depth_slice: None,
+                        resolve_target: Some(&bake.resolved[at]),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Discard,
+                        },
+                    })
+                }),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
+                    view: &bake.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: writes(view == bake.done, false),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(pipeline);
-            pass.set_vertex_buffer(0, vertices.slice());
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            let mut offset = 0u64;
-            for view in 0..VIEWS * VIEWS {
-                let (x, y) = (view % VIEWS, view / VIEWS);
-                pass.set_viewport(
-                    (x * VIEW_TEXELS) as f32,
-                    (y * VIEW_TEXELS) as f32,
-                    VIEW_TEXELS as f32,
-                    VIEW_TEXELS as f32,
-                    0.0,
-                    1.0,
-                );
-                pass.set_scissor_rect(x * VIEW_TEXELS, y * VIEW_TEXELS, VIEW_TEXELS, VIEW_TEXELS);
-                for group in &groups {
-                    pass.set_bind_group(0, &bind_group, &[offset as u32]);
-                    pass.set_bind_group(1, &group.0, &[]);
-                    pass.draw_indexed(group.1..group.1 + group.2, 0, 0..1);
-                    offset += stride;
-                }
+            pass.set_pipeline(&pipelines.bake);
+            pass.set_vertex_buffer(0, bake.mesh.vertices.slice());
+            pass.set_index_buffer(bake.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            for (group, at) in bake.groups.iter().zip(view * bake.groups.len() as u32..) {
+                pass.set_bind_group(0, &bake.views, &[at * bake.view_stride]);
+                pass.set_bind_group(1, &group.material, &[]);
+                pass.draw_indexed(group.first..group.first + group.count, 0, 0..1);
+            }
+            drop(pass);
+            let mut pass = reduce_pass(
+                &mut encoder,
+                &bake.cells,
+                writes(false, view + 1 == last && !finishes),
+            );
+            pass.set_pipeline(&pipelines.reduce);
+            pass.set_bind_group(2, &resolved, &[view * bake.reduce_stride]);
+            let [x, y] = [view % grid.views, view / grid.views].map(|at| at * grid.texels);
+            pass.set_scissor_rect(x, y, grid.texels, grid.texels);
+            pass.draw(0..3, 0..1);
+        }
+        if finishes {
+            let mut above = views(&bake.atlases, 0);
+            for level in 1..grid.levels {
+                let sources = bind(&above);
+                let into = views(&bake.atlases, level);
+                let mut pass =
+                    reduce_pass(&mut encoder, &into, writes(false, level + 1 == grid.levels));
+                pass.set_pipeline(&pipelines.reduce);
+                pass.set_bind_group(2, &sources, &[total * bake.reduce_stride]);
+                pass.draw(0..3, 0..1);
+                drop(pass);
+                above = into;
+            }
+        }
+        let count = last - bake.done;
+        bake.done = last;
+        bake.frames += 1;
+        if let Some(timer) = impostors.timer.as_mut().filter(|_| timed) {
+            if timer.resolve(&mut encoder) {
+                impostors.timed = Some(count);
             }
         }
         self.gpu.queue.submit([encoder.finish()]);
-        // The atlases as textures, and the material that draws them.
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("render-wgpu impostor"),
+        if let Some(timer) = impostors.timer.as_mut().filter(|_| timed) {
+            timer.submitted();
+        }
+        finishes
+    }
+
+    /// Draw the bake under way in place of what its cards drew before.
+    fn finish_bake(&mut self) {
+        let Some(bake) = self.impostors.baking.take() else {
+            return;
+        };
+        let Some(card) = self.impostors.cards.get_mut(&bake.key) else {
+            return;
+        };
+        let side = bake.grid.side();
+        let sampler = self.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("impostor"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let albedo_id = format!("{key}/colour");
-        let normal_id = format!("{key}/normals");
-        for (id, texture, view) in [
-            (&albedo_id, albedo, albedo_view),
-            (&normal_id, normal, normal_view),
-        ] {
+        for (name, texture) in ATLASES.iter().zip(bake.atlases) {
+            let whole = texture.create_view(&Default::default());
             self.tables.textures.insert(
-                id.clone(),
+                format!("{}/{name}", bake.key),
                 GpuTexture {
+                    view: texture.create_view(&wgpu::TextureViewDescriptor {
+                        mip_level_count: Some(1),
+                        ..Default::default()
+                    }),
                     texture,
                     nearest: false,
-                    view,
                     sampler: sampler.clone(),
                     size: (side, side),
                     repeat: false,
-                    mipped: None,
+                    mipped: Some((whole, sampler.clone())),
                 },
             );
         }
-        let descriptor = RenderMaterialDescriptor {
-            texture: Some(albedo_id),
-            roughness: 0.9,
-            alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
-            double_sided: true,
-            normal_map: Some(MaterialNormalMapDescriptor {
-                texture: normal_id,
-                scale: 1.0,
-            }),
-            sinks_under_snow,
-            ..RenderMaterialDescriptor::plain(key.clone())
-        };
-        let mut params = MaterialParams::of(&descriptor, Some((side, side)));
-        params.parameters[0] = [center.x, center.y, center.z, radius];
-        params.parameters[1] = [VIEWS as f32, 0.0, 0.0, 0.0];
-        params.card_normals = true;
-        // Recorded first: the parts drawing an earlier bake of it are rebuilt
-        // as its material is inserted, and ask for it again.
-        self.impostors.baked.insert(key.clone(), sources);
-        if self.insert_material(descriptor, &params).is_err() {
-            self.impostors.baked.remove(&key);
-            return None;
-        }
+        let ready = card.asked.take().map(|asked| asked.elapsed());
+        card.sources = bake.sources;
+        card.extent = Some(bake.extent);
+        let drawn = card.drawn.clone();
+        let (asset, overrides) = (card.asset.clone(), card.overrides.clone());
         let readout = &mut self.impostors.readout;
-        readout.impostors += 1;
-        readout.bytes += u64::from(side * side) * 8;
-        readout.bake_ms = started.elapsed().as_secs_f64() * 1e3;
-        Some(key)
+        readout.ready_ms = ready.map_or(0.0, |ready| ready.as_secs_f64() * 1e3);
+        readout.frames = bake.frames;
+        readout.bakes += 1;
+        for drawn in drawn {
+            self.insert_card_material(&bake.key, drawn, bake.descriptor.clone(), bake.grid);
+        }
+        // The mesh's cards from another grid, which nothing draws any more.
+        let obsolete: Vec<String> = (self.impostors.cards.iter())
+            .filter(|(key, card)| {
+                **key != bake.key
+                    && card.asset == asset
+                    && card.overrides == overrides
+                    && !card.sources.is_empty()
+                    && !(card.drawn.iter()).any(|drawn| {
+                        (self.tables.names.get(&Card::material(key, *drawn)))
+                            .is_some_and(|id| !self.users_of(id).is_empty())
+                    })
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in obsolete {
+            self.release_card(&key);
+        }
     }
+
+    /// Define the material that draws `key`'s atlases as `drawn` says; the
+    /// patches waiting for it are rebuilt.
+    fn insert_card_material(
+        &mut self,
+        key: &str,
+        drawn: Drawn,
+        descriptor: RenderMaterialDescriptor,
+        grid: Grid,
+    ) {
+        let Some(extent) = self.impostors.cards.get(key).and_then(|card| card.extent) else {
+            return;
+        };
+        let (blended, depth) = drawn;
+        let descriptor = RenderMaterialDescriptor {
+            id: Card::material(key, drawn),
+            ..descriptor
+        };
+        let mut params = MaterialParams::of(&descriptor, Some((grid.side(), grid.side())));
+        let [middle, half] = [extent.middle, extent.half];
+        params.parameters[0] = [middle.x, middle.y, middle.z, grid.lowest.to_radians().sin()];
+        params.parameters[1] = [half.x, half.y, half.z, extent.radius];
+        params.parameters[2] = [
+            grid.views as f32,
+            grid.texels as f32,
+            GUARD as f32,
+            (grid.levels - 1) as f32,
+        ];
+        params.parameters[3] = [if blended { 3.0 } else { 1.0 }, 1.0, 0.0, 0.0];
+        params.card = Some(crate::apply::CardParams { depth });
+        // Its textures are the ones just made and it has no shader, so
+        // nothing about it can fail.
+        let _ = self.insert_material(descriptor, &params);
+    }
+}
+
+fn reduce_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    into: &'a [wgpu::TextureView; 3],
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("impostor cells"),
+        color_attachments: &std::array::from_fn::<_, 3, _>(|at| {
+            Some(wgpu::RenderPassColorAttachment {
+                view: &into[at],
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        }),
+        depth_stencil_attachment: None,
+        timestamp_writes,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }

@@ -99,14 +99,21 @@ impl PassTimer {
     /// Take the time of the pending timed frame if its readback has mapped,
     /// without waiting. Call once per frame before the pass.
     pub fn collect(&mut self, gpu: &Gpu) {
+        self.collect_newest(gpu);
+    }
+
+    /// The same, answering the milliseconds of the timed frame it took.
+    pub fn collect_newest(&mut self, gpu: &Gpu) -> Option<f64> {
         if !self.readback.in_flight() {
-            return;
+            return None;
         }
+        let mut newest = None;
         if let Some(words) = self.readback.take(&gpu.device) {
             let stamp =
                 |index: usize| u64::from(words[index * 2]) | u64::from(words[index * 2 + 1]) << 32;
             let ticks = stamp(1).saturating_sub(stamp(0));
             let ms = ticks as f64 * f64::from(self.period) / 1_000_000.0;
+            newest = Some(ms);
             if self.recent.len() == WINDOW {
                 self.recent.pop_front();
             }
@@ -118,6 +125,7 @@ impl PassTimer {
         if !self.readback.in_flight() {
             self.resolved = None;
         }
+        newest
     }
 
     /// Whether this frame's pass is timed: no earlier readback is mapping.
@@ -186,14 +194,16 @@ impl PassTimer {
     }
 
     /// After the pass, in the same encoder: bring the stamps to the
-    /// readback buffer.
-    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        if self.armed() {
+    /// readback buffer. Whether this frame's pass was timed.
+    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) -> bool {
+        let armed = self.armed();
+        if armed {
             self.within = self.frames.within();
             encoder.resolve_query_set(&self.queries, 0..STAMPS, &self.resolve, 0);
             self.readback.copy(encoder, &self.resolve, 0);
             self.resolved = Some(self.frames.now());
         }
+        armed
     }
 
     /// After the encoder was submitted: start reading the stamps back.

@@ -84,14 +84,32 @@ public readonly partial record struct VegetationTileRequest
 public readonly partial record struct VegetationLod
 {
     /// <summary>From <paramref name="start"/> metres, copies draw <paramref name="appearance"/> with its mesh's own materials.</summary>
-    public static VegetationLod Mesh(Appearance appearance, float start) => new(appearance, default(OptionalMaterial), start, false);
+    public static VegetationLod Mesh(Appearance appearance, float start) => new(appearance, default(OptionalMaterial), start, VegetationCards.None);
 
     /// <summary>
-    /// From <paramref name="start"/> metres, copies draw as a camera-facing card showing
-    /// <paramref name="appearance"/> (with its mesh's own materials) from the nearest of the views the
-    /// renderer bakes of it.
+    /// From <paramref name="start"/> metres, copies draw as <see cref="VegetationCards.Standard"/>
+    /// cards of <paramref name="appearance"/> (with its mesh's own materials).
     /// </summary>
-    public static VegetationLod ImpostorOf(Appearance appearance, float start) => new(appearance, default(OptionalMaterial), start, true);
+    public static VegetationLod ImpostorOf(Appearance appearance, float start) => ImpostorOf(appearance, start, VegetationCards.Standard);
+
+    /// <summary>
+    /// From <paramref name="start"/> metres, copies draw as <paramref name="cards"/> of
+    /// <paramref name="appearance"/> (with its mesh's own materials).
+    /// </summary>
+    public static VegetationLod ImpostorOf(Appearance appearance, float start, VegetationCards cards) =>
+        new(appearance, default(OptionalMaterial), start, cards);
+}
+
+public readonly partial record struct VegetationCards
+{
+    /// <summary>The level draws its mesh.</summary>
+    public static VegetationCards None => default;
+
+    /// <summary>
+    /// The measured choice for cards from about an eighth of the view's height down: smooth to turn
+    /// round and sharp enough to follow a mesh, about 15 MiB for each mesh and set of materials.
+    /// </summary>
+    public static VegetationCards Standard => new(10, 96, 30, true, false);
 }
 
 public readonly partial record struct VegetationLayerDetailRequest

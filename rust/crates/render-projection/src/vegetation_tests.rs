@@ -707,7 +707,7 @@ fn refuses_layers_and_samples_only_where_placing_would_not_end_or_break() {
                         asset: "mesh/grass-far".into(),
                         material_overrides: Vec::new(),
                         start: 10.0,
-                        impostor: false,
+                        impostor: None,
                     };
                     4
                 ],

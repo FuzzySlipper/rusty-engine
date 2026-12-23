@@ -924,7 +924,7 @@ impl Renderer {
             culling,
             scatter_select,
             backdrop_select,
-            impostors: impostor::Impostors::new(device),
+            impostors: impostor::Impostors::new(gpu),
             occlusion,
             mesh_pool: mesh_pool::MeshPool::new(gpu, "scatter"),
             static_pool: mesh_pool::MeshPool::new(gpu, "static"),
@@ -1590,6 +1590,7 @@ impl Renderer {
                     self.splats.timing(),
                     self.splats.occlusion_timing(),
                     self.skinning.timing(),
+                    self.impostors.timing(),
                 ])
                 .chain(self.ocean.iter().flat_map(ocean::Ocean::timings))
                 .chain(

@@ -211,10 +211,13 @@ snow?: ProductHostSnowStatistics,
 ocean: ProductHostOceanStatistics | null, decals: ProductHostDecalStatistics, partsRigGrid: ProductHostPartsRigGridStatistics, upscale: ProductHostUpscaleStatistics, };
 
 /**
- * The impostor levels' baked views: how many meshes are baked, their
- * atlases' GPU bytes and the last bake's wall time.
+ * The cards vegetation levels draw: how many meshes are baked (a mesh with
+ * other materials or other views again), their atlases' GPU bytes, the
+ * bakes waiting or under way, the most bytes atlases and bake targets have
+ * taken together, cards the device had no memory for, and the last bake's
+ * milliseconds from being asked for to drawing and the frames it took.
  */
-export type ProductHostImpostorStatistics = { impostors: number, bytes: number, bakeMs: number, };
+export type ProductHostImpostorStatistics = { impostors: number, bytes: number, pending: number, peakBytes: number, refused: number, readyMs: number, frames: number, bakes: number, };
 
 /**
  * The indirect light volume (`CameraView.SetIndirectLight`): its probes and

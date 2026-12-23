@@ -1049,7 +1049,12 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
         impostors: ProductHostImpostorStatistics {
             impostors: readout.impostors.impostors,
             bytes: readout.impostors.bytes,
-            bake_ms: readout.impostors.bake_ms,
+            pending: readout.impostors.pending,
+            peak_bytes: readout.impostors.peak_bytes,
+            refused: readout.impostors.refused,
+            ready_ms: readout.impostors.ready_ms,
+            frames: readout.impostors.frames,
+            bakes: readout.impostors.bakes,
         },
         indirect_light: ProductHostIndirectLightStatistics {
             enabled: readout.indirect_light.enabled,

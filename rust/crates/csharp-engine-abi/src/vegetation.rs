@@ -118,19 +118,37 @@ pub struct NativeVegetationLayerRequest {
     pub collider_reach: f32,
 }
 
+/// How a level that draws cards bakes them of its mesh and draws them:
+/// `views` a side of the grid of directions it is drawn from (2 to 32; 0:
+/// the level draws its mesh), `texels` a side of a view (16 to 1024, a
+/// multiple of 8), and how many degrees below level the lowest views look up
+/// from (0 to 90). `blend` mixes the three views around the eye's direction,
+/// so a copy turns smoothly, for three times the texture reads of the
+/// nearest alone. `depth` writes the depth of the mesh it shows, for cards
+/// near enough that where they meet the ground shows. The views of one mesh
+/// under one set of materials take `views` × `texels`, squared, × 16 bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeVegetationCards {
+    pub views: u32,
+    pub texels: u32,
+    pub lowest_elevation: f32,
+    pub blend: bool,
+    pub depth: bool,
+}
+
 /// A farther level of detail of a layer: from `start` metres its copies draw
 /// `appearance` (a static mesh appearance) with `material` (`default`: each
 /// mesh slot with the mesh's own material), crossfading with the level
-/// before over the layer's `lod_band`. With `impostor`, the level is a
-/// camera-facing card showing `appearance` from the nearest of the views the
-/// renderer bakes of it.
+/// before over the layer's `lod_band`. With `cards`, the level draws copies
+/// as cards the renderer bakes of `appearance`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVegetationLod {
     pub appearance: NativeAppearanceHandle,
     pub material: NativeOptionalMaterial,
     pub start: f32,
-    pub impostor: bool,
+    pub cards: NativeVegetationCards,
 }
 
 /// A thinning point: at `distance` metres from the camera, the share of a

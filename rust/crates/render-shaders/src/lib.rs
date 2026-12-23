@@ -189,12 +189,16 @@ impl Features {
     /// the cutoff. An impostor's card has it when a material it was baked
     /// from does.
     pub const FOLIAGE: Self = Self::bit(1 << 33);
+    /// An impostor's card writes the depth of the mesh it shows, for one
+    /// close enough that where it meets the ground can be seen; the early
+    /// depth test is lost to it.
+    pub const IMPOSTOR_DEPTH: Self = Self::bit(1 << 34);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE and RAY_GI.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 34] = [
+    const DEFS: [(Self, &'static str); 35] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -229,6 +233,7 @@ impl Features {
         (Self::WATER_BED, "WATER_BED"),
         (Self::VOLUME, "VOLUME"),
         (Self::FOLIAGE, "FOLIAGE"),
+        (Self::IMPOSTOR_DEPTH, "IMPOSTOR_DEPTH"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -399,6 +404,7 @@ impl Features {
             // A billboard is a scattered copy, and an impostor's card its own.
             self.contains(Self::BILLBOARD)
                 && (!self.contains(Self::SCATTER) || self.contains(Self::IMPOSTOR)),
+            self.contains(Self::IMPOSTOR_DEPTH) && !self.contains(Self::IMPOSTOR),
             // An impostor is a selected copy's card with its baked atlas: a
             // masked, lit, plain material.
             self.contains(Self::IMPOSTOR)
@@ -415,7 +421,6 @@ impl Features {
                             | Self::TRIPLANAR
                             | Self::STOCHASTIC_TILING
                             | Self::FLAT_SHADING
-                            | Self::WIND
                             | Self::VERTEX_OCCLUSION
                             | Self::SCREEN_REFLECTION)
                             .bits
@@ -470,7 +475,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 25] = [
+const MODULES: [(&str, &str); 27] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     (
@@ -518,6 +523,8 @@ const MODULES: [(&str, &str); 25] = [
         "shaders/splat_common.wgsl",
         include_str!("shaders/splat_common.wgsl"),
     ),
+    ("shaders/eye.wgsl", include_str!("shaders/eye.wgsl")),
+    ("shaders/card.wgsl", include_str!("shaders/card.wgsl")),
     ("shaders/volume.wgsl", include_str!("shaders/volume.wgsl")),
     (
         "shaders/volume_material.wgsl",
@@ -1143,6 +1150,23 @@ mod tests {
                 cases.push(FeatureCase::Caster(features.caster()));
             }
         }
+        // Cards past the bits above.
+        for material in [
+            Features::FOLIAGE,
+            Features::IMPOSTOR_DEPTH,
+            Features::FOLIAGE | Features::WIND | Features::IMPOSTOR_DEPTH,
+        ] {
+            let features = material
+                | Features::MASK
+                | Features::SCATTER
+                | Features::SCATTER_SELECTED
+                | Features::IMPOSTOR;
+            assert!(features.occurs(), "{features:?}");
+            cases.push(FeatureCase::Material(features));
+            if include_casters && casters.insert(features.caster()) {
+                cases.push(FeatureCase::Caster(features.caster()));
+            }
+        }
         // Leaves past the bits above, planted alone or scattered.
         for material in [
             Features::default(),
@@ -1216,6 +1240,13 @@ mod tests {
             Features::NORMAL_MAP,
             Features::MASK | Features::WIND,
             Features::MASK | Features::WIND | Features::FOLIAGE,
+            Features::MASK
+                | Features::WIND
+                | Features::FOLIAGE
+                | Features::SCATTER
+                | Features::SCATTER_SELECTED
+                | Features::IMPOSTOR
+                | Features::IMPOSTOR_DEPTH,
             Features::WATER,
             Features::SCREEN_REFLECTION | Features::NORMAL_MAP,
             Features::VOLUME,

@@ -256,20 +256,36 @@ thinning; setting the layer again keeps them.
   are held while the layer grows them. A `default` material (also the
   layer's own) draws each mesh slot with the mesh's own material, so a tree's
   bark and leaves keep theirs.
-- **Impostors.** `VegetationLod.ImpostorOf(appearance, start)`: from
-  `start`, a copy draws as a card facing the camera that shows the mesh from
-  the nearest of 64 views the renderer bakes of it (a hemi-octahedral grid
-  over the upper half of its bounding sphere, 64 texels a view, 2 MiB an
-  impostor), lit by
-  the baked normals turned with the copy. The bake draws each mesh group
-  with its own material once per mesh and set of materials, when a layer
-  first needs it; the atlases are derived from the mesh and its materials
-  alone and are not saved. Releasing or redefining the mesh or one of those
-  materials releases the atlases, and a layer that still needs them bakes
-  them again. A card casts no shadow: a copy at an impostor
-  level casts at the last mesh level, so keep the shadow distance short of
-  where that costs too much. `engine.renderer`'s `gpu.impostors` reports
-  the impostors baked, their atlases' bytes and the last bake's time.
+- **Cards.** `VegetationLod.ImpostorOf(appearance, start, cards)`: from
+  `start`, a copy draws as a quad facing the camera that shows the mesh from
+  the views the renderer bakes of it. `VegetationCards` says how: `Views` a
+  side of a grid of directions around the mesh, `Texels` a side of a view,
+  and how many degrees below level the lowest views look up from
+  (`LowestElevation`: a camera on a slope below a crown needs them). `Blend`
+  mixes the three views around the eye's direction, each looked up where the
+  mesh's baked depth puts it, so a copy turns smoothly as the camera moves;
+  without it the nearest view alone is read, and a copy steps from view to
+  view. `Depth` writes the mesh's depth instead of the quad's, for cards near
+  enough that where they meet the ground shows. `Standard`, `Near` and `Far`
+  are the measured choices.
+  - *What is baked.* Colour and coverage, normals (normal maps included),
+    how much light its leaves let through, roughness, occlusion and depth, so
+    a card is lit as its mesh is, from behind too, and leans in the wind with
+    it; it does not flutter. Each view has its own smaller levels that keep
+    its coverage, and shares no texel with its neighbours.
+  - *Memory.* `Views` × `Texels`, squared, × 16 bytes, once for each
+    distinct mesh and set of materials, however many copies draw it. The
+    atlases are derived from the mesh and its materials alone and are not
+    saved.
+  - *Time.* A bake is spread over frames, about a millisecond of GPU time
+    each. Until it is done, copies at the level draw the mesh level before
+    it; after a mesh or material is defined anew, the cards baked before go
+    on drawing until the new ones are ready, and a change during a bake
+    starts it again. A capture or a snapshot's render waits for them.
+    Releasing the mesh or a material releases them.
+  - *Readout.* `engine.renderer`'s `gpu.impostors` reports the cards and
+    their bytes, the bakes pending, the peak bytes, and how long the last one
+    took to be ready; the `impostor-bake` pass is timed with the others.
 - **Thinning.** Up to four `VegetationThinningPoint(distance, share)`, in
   increasing distance: the share of copies kept, linear between points and
   level beyond them. A copy is kept while its rank (drawn from its spot,

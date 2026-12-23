@@ -504,7 +504,13 @@ impl RuntimeVegetationBridge {
                 asset,
                 material_overrides,
                 start: level.start,
-                impostor: level.impostor,
+                impostor: (level.cards.views > 0).then(|| render_model::ScatterImpostor {
+                    views: level.cards.views.min(u32::from(u16::MAX)) as u16,
+                    texels: level.cards.texels.min(u32::from(u16::MAX)) as u16,
+                    lowest_elevation: level.cards.lowest_elevation,
+                    blend: level.cards.blend,
+                    depth: level.cards.depth,
+                }),
             });
         }
         let retained_layer = RetainedLayer {

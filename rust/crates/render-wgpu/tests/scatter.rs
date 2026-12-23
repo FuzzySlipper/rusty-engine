@@ -433,7 +433,7 @@ fn levels(
             asset: format!("mesh/{RED_POST}"),
             material_overrides: Vec::new(),
             start,
-            impostor: false,
+            impostor: None,
         }];
         patch.lod_band = band;
     }
@@ -531,7 +531,7 @@ fn a_thinner_level_shows_inside_the_one_it_replaces_within_the_band() {
             asset: format!("mesh/{RED_POST}"),
             material_overrides: Vec::new(),
             start: 5.0,
-            impostor: false,
+            impostor: None,
         }];
         patch.lod_band = 2.0;
     }
@@ -909,7 +909,7 @@ fn an_impostor_level_draws_the_posts_baked_views_as_cards() {
                 asset: format!("mesh/{POST}"),
                 material_overrides: Vec::new(),
                 start,
-                impostor: true,
+                impostor: Some(ScatterImpostor::default()),
             }];
         }
         ops.push(created);
@@ -1176,7 +1176,7 @@ fn an_impostor_bakes_again_when_its_material_is_defined_anew() {
             asset: format!("mesh/{POST}"),
             material_overrides: Vec::new(),
             start: 2.0,
-            impostor: true,
+            impostor: Some(ScatterImpostor::default()),
         }];
     }
     ops.push(created);
@@ -1200,6 +1200,71 @@ fn an_impostor_bakes_again_when_its_material_is_defined_anew() {
 }
 
 #[test]
+fn copies_draw_the_level_before_until_their_cards_are_baked_over_frames() {
+    // Nothing waits for a bake here, as the runtime does not: the posts draw
+    // as meshes while their cards are baked a few views a frame, and as the
+    // cards baked before while a new material's are.
+    let mut harness = harness(false);
+    let mut ops = stage(false);
+    let mut created = patch(20, 5, whole(), ScatterFade::default(), false);
+    if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+        patch.lods = vec![ScatterLod {
+            asset: format!("mesh/{POST}"),
+            material_overrides: Vec::new(),
+            start: 0.5,
+            impostor: Some(ScatterImpostor {
+                views: 6,
+                ..Default::default()
+            }),
+        }];
+    }
+    ops.push(created);
+    // The scene's variants are made; the bake is not waited for.
+    harness.apply(stage(false));
+    harness.settle = false;
+    harness.apply(ops.split_off(ops.len() - 1));
+    let (_, first) = render(&mut harness);
+    if !harness.renderer.gpu_readout().scatter_selection.enabled {
+        return;
+    }
+    let pending = harness.renderer.gpu_readout().impostors;
+    assert_eq!((pending.impostors, pending.pending), (0, 1), "{pending:?}");
+    assert!(bright(&first) > 0, "the posts draw as their mesh meanwhile");
+    let until_baked = |harness: &mut Harness| {
+        for frame in 0..200 {
+            let picture = render(harness).1;
+            if harness.renderer.gpu_readout().impostors.pending == 0 {
+                return (frame, picture);
+            }
+            assert!(bright(&picture) > 0, "frame {frame} draws the posts");
+        }
+        panic!("the cards were never baked");
+    };
+    until_baked(&mut harness);
+    let baked = harness.renderer.gpu_readout().impostors;
+    assert_eq!((baked.impostors, baked.bakes), (1, 1), "{baked:?}");
+    assert!(baked.frames > 1, "spread over frames: {baked:?}");
+    assert!(baked.peak_bytes > baked.bytes, "{baked:?}");
+    // Its material turns blue: the white cards draw until the blue ones are
+    // ready, never nothing.
+    let blue = |frame: &[u8]| {
+        frame
+            .chunks(4)
+            .filter(|p| p[2] > 120 && u16::from(p[2]) > u16::from(p[0]) + 60)
+            .count()
+    };
+    harness.apply(vec![
+        coloured_mesh(POST, post(), [0.1, 0.2, 0.9, 1.0])[0].clone()
+    ]);
+    let still = render(&mut harness).1;
+    assert_eq!(harness.renderer.gpu_readout().impostors.pending, 1);
+    assert_eq!(blue(&still), 0, "the cards baked before draw meanwhile");
+    until_baked(&mut harness);
+    let (_, after) = render(&mut harness);
+    assert!(blue(&after) > 100, "{} blue card pixels", blue(&after));
+}
+
+#[test]
 fn a_released_meshs_impostor_releases_its_atlases_and_material() {
     // A town's scatter meshes are released when the player travels on: the
     // cards baked from one go with it, not only the record of the bake, or
@@ -1212,7 +1277,7 @@ fn a_released_meshs_impostor_releases_its_atlases_and_material() {
             asset: format!("mesh/{POST}"),
             material_overrides: Vec::new(),
             start: 2.0,
-            impostor: true,
+            impostor: Some(ScatterImpostor::default()),
         }];
     }
     ops.push(created);
@@ -1233,11 +1298,7 @@ fn a_released_meshs_impostor_releases_its_atlases_and_material() {
     ]);
     render(&mut harness);
     let released = harness.renderer.table_counts();
-    assert_eq!(
-        released.textures,
-        baked.textures - 2,
-        "its colour and normal atlases"
-    );
+    assert_eq!(released.textures, baked.textures - 3, "its three atlases");
     assert_eq!(released.materials, baked.materials - 1, "its material");
     assert_eq!(harness.renderer.gpu_readout().impostors.impostors, 0);
 }
@@ -1467,7 +1528,7 @@ fn a_fixed_lights_shadow_follows_the_copies_level_as_the_eye_moves() {
                 asset: format!("mesh/{SLAB}"),
                 material_overrides: Vec::new(),
                 start: 7.0,
-                impostor: false,
+                impostor: None,
             }];
         }
         ops.push(created);
@@ -2047,7 +2108,7 @@ fn a_mesh_level_hands_over_to_a_billboard_level() {
             asset: format!("mesh/{FACING}"),
             material_overrides: Vec::new(),
             start: 1.0,
-            impostor: false,
+            impostor: None,
         }];
         patch.lod_band = 0.0;
     }
@@ -2168,7 +2229,7 @@ fn a_patch_over_an_empty_mesh_draws_nothing() {
         asset: format!("mesh/{RED_POST}"),
         material_overrides: Vec::new(),
         start: 0.0,
-        impostor: false,
+        impostor: None,
     };
     ops.push(over(20, EMPTY, Vec::new()));
     ops.push(over(21, EMPTY, vec![farther]));

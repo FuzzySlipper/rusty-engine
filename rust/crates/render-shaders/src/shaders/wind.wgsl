@@ -71,6 +71,12 @@ fn billboard_off_frame(uv: vec2<f32>, share: f32) -> bool {
     return share != 0.0 && (across < 0.0 || across > 1.0);
 }
 
+// How far the wind now moves each metre of height of what stands at
+// `origin`: a card's rays lean with the mesh it shows.
+fn wind_shear(origin: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(frame.wind.x, 0.0, frame.wind.y) * (wind_lean(origin, frame.time.x) * material.wind.x);
+}
+
 // The world position displaced: `world` after the part's transform,
 // `origin` the part's origin in the world, `weight` the vertex colour's
 // alpha (1 without vertex colours).
