@@ -363,9 +363,9 @@ Where the volume covers a surface the standard shader samples it trilinearly
 (offset along the normal) in place of the ambient and hemisphere rows and
 the sky's light, fading back to them over the last cell before the ground
 without probes; metals reflect it. Opaque and blended parts, lit splats,
-sprites and particles, and [volumetric fog](weather.md#volumetric-fog) all read
-it, so a figure and the mist beside it take on the same bounced colour and lose
-it together. With `IndirectAmbient.Sky` an enclosed room gets only what its
+sprites, an emitter's particles with `Lit`, and [volumetric
+fog](weather.md#volumetric-fog) all read it, so a figure and the mist beside
+it take on the same bounced colour and lose it together. With `IndirectAmbient.Sky` an enclosed room gets only what its
 torches bounce and what comes in through its openings, so a cave is dark by
 itself and a doorway spills daylight a few metres in. With
 `IndirectAmbient.Floor` the ambient light stays everywhere and the probes

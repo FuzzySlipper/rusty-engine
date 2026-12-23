@@ -355,6 +355,12 @@ pub struct NativePresentationParticleDescriptor {
     /// acceleration and sizes are in backdrop units, and collision is not
     /// taken.
     pub backdrop: bool,
+    /// The scene lights it: its colours are what it reflects of the lights
+    /// with their shadows, the indirect light volume, and the ambient and sky
+    /// light where that does not reach; a billboard takes them from all round,
+    /// a cube on its faces. False (the default) draws its
+    /// colours as they are, as a flame or spark is drawn.
+    pub lit: bool,
 }
 
 /// Direct particle emissions are cosmetic. Valid one-shots return an

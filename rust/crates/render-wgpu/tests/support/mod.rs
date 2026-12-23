@@ -1219,8 +1219,13 @@ pub fn ray_scene_readout(renderer: &Renderer) -> render_wgpu::RaySceneReadout {
 
 /// Writes `rgba` under `RENDER_WGPU_TEST_IMAGES` when it is set, to look at.
 pub fn keep(name: &str, rgba: &[u8]) {
+    keep_sized(name, WIDTH, HEIGHT, rgba);
+}
+
+/// `keep` for a picture of `width` by `height`.
+pub fn keep_sized(name: &str, width: u32, height: u32, rgba: &[u8]) {
     if let Some(directory) = std::env::var_os("RENDER_WGPU_TEST_IMAGES") {
-        let png = encode_png(WIDTH, HEIGHT, rgba).expect("png");
+        let png = encode_png(width, height, rgba).expect("png");
         std::fs::write(PathBuf::from(directory).join(format!("{name}.png")), png).expect("write");
     }
 }

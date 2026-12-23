@@ -484,6 +484,7 @@ fn emitter(
         visible: true,
         collision: None,
         backdrop: false,
+        lit: false,
     }
 }
 
@@ -3291,4 +3292,174 @@ fn a_batch_faded_by_its_tint_stops_and_resumes_casting() {
     assert!(shown > 600, "the batch casts {shown} pixels");
     assert_eq!(faded, 0, "a batch faded past its cutoff casts nothing");
     assert_eq!(returned, shown, "it casts again when it returns");
+}
+
+/// A particle the scene lights takes the mean of its light from all round: a
+/// quarter of a lamp's or the sun's, through its shadow, and all of the
+/// ambient light; a cube takes them on its faces, as a rough surface. An
+/// unlit one, the default, gives its colour whatever the light.
+#[test]
+fn lit_particles_take_the_scenes_light_and_unlit_ones_their_colour() {
+    const COLOR: f32 = 0.5;
+    const UNLIT: f32 = COLOR;
+    /// What `irradiance` from every side makes of the colour.
+    fn sent(irradiance: f32) -> f32 {
+        COLOR * irradiance / std::f32::consts::PI
+    }
+    let lamp = |range| LightDescriptor::Point {
+        enabled: true,
+        color: [1.0; 3],
+        intensity: 32.0,
+        position: [0.0, 2.0, -4.0],
+        range,
+        decay: 2.0,
+        shadow_intent: LightShadowIntent::Requested,
+        shadow: Default::default(),
+    };
+    let sun = |direction| LightDescriptor::Directional {
+        color: [1.0; 3],
+        intensity: 2.0,
+        enabled: true,
+        direction,
+        range: None,
+        shadow_intent: LightShadowIntent::Requested,
+        shadow: Default::default(),
+    };
+    let ambient = LightDescriptor::Ambient {
+        color: [1.0; 3],
+        intensity: 1.0,
+        enabled: true,
+        range: None,
+        shadow_intent: LightShadowIntent::Disabled,
+        shadow: Default::default(),
+    };
+    let down = [0.0, -1.0, 0.0];
+    #[derive(Clone, Copy, PartialEq)]
+    enum Drawn {
+        Cube,
+        Hard,
+        Soft,
+        SoftMultisampled,
+    }
+    let shown =
+        |drawn: Drawn, lit: bool, clustered: bool, roof: bool, light: Option<LightDescriptor>| {
+            let mut harness = Harness::new(RendererOptions {
+                default_world_lights: false,
+                settings: RendererSettingsDescriptor {
+                    antialiasing: if drawn == Drawn::SoftMultisampled {
+                        Antialiasing::Msaa4
+                    } else {
+                        Antialiasing::Off
+                    },
+                    shadows: true,
+                    clustered_lighting: clustered,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            });
+            harness.target =
+                OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, harness.renderer.samples());
+            let (texture, hash) = harness.resources.define_texture(
+                "texture/white",
+                1,
+                1,
+                &[255; 4],
+                TextureFilter::Nearest,
+            );
+            let mut ops = vec![texture];
+            ops.extend(light.map(|light| RenderDiff::CreateLight {
+                handle: RenderHandle::new(30),
+                parent: None,
+                light,
+            }));
+            if roof {
+                ops.extend(coloured_mesh(
+                    "roof",
+                    box_mesh([-3.0, 1.2, -7.0], [3.0, 1.4, -1.0], |_| 0),
+                    [0.0, 0.0, 0.0, 1.0],
+                ));
+                ops.push(instance(
+                    1,
+                    None,
+                    "mesh/roof",
+                    transform([0.0; 3], 0.0, [1.0; 3]),
+                ));
+            }
+            harness.apply(ops);
+            let visual = if drawn == Drawn::Cube {
+                ParticleVisual::Cube
+            } else {
+                ParticleVisual::Billboard {
+                    sprite: ParticleSpriteRef {
+                        asset: "texture/white".to_owned(),
+                        identity: hash,
+                        frame_count: 1,
+                    },
+                }
+            };
+            let still = ParticleEmitterDescriptor {
+                size_mode: ParticleSizeMode::World,
+                lit,
+                softness_metres: match drawn {
+                    Drawn::Cube | Drawn::Hard => 0.0,
+                    Drawn::Soft | Drawn::SoftMultisampled => 0.1,
+                },
+                velocity_min: [0.0; 3],
+                velocity_max: [0.0; 3],
+                acceleration: [0.0; 3],
+                size_curve: vec![ParticleScalarKey {
+                    age: 0.0,
+                    value: 0.4,
+                }],
+                color_curve: vec![ParticleColorKey {
+                    age: 0.0,
+                    color: [COLOR, COLOR, COLOR, 1.0],
+                }],
+                ..emitter(visual, [0.0, 0.0, -4.0], 1, 5)
+            };
+            let issues =
+                harness.apply_presentation(particle_frame(vec![ParticleProjectionOp::Emit {
+                    signal_id: "still".to_owned(),
+                    descriptor: still,
+                }]));
+            assert!(issues.is_empty(), "{issues:?}");
+            harness.renderer.advance_effects(0.01, NO_ENTITIES);
+            let light = harness.world_light(&camera([0.0; 3], 0.0, 0.0));
+            light[(HEIGHT / 2 * WIDTH + WIDTH / 2) as usize][0]
+        };
+    let close = |what: &str, seen: f32, wanted: f32| {
+        assert!(
+            (seen - wanted).abs() <= 0.03 * wanted + 1e-4,
+            "{what}: {seen}, not {wanted}"
+        );
+    };
+    for clustered in [true, false] {
+        let billboard = |lit, roof, light| shown(Drawn::Hard, lit, clustered, roof, light);
+        close("in the dark", billboard(true, false, None), 0.0);
+        close(
+            "ambient",
+            billboard(true, false, Some(ambient.clone())),
+            sent(1.0),
+        );
+        close("sun", billboard(true, false, Some(sun(down))), sent(0.5));
+        close("shade", billboard(true, true, Some(sun(down))), 0.0);
+        close("lamp", billboard(true, false, Some(lamp(None))), sent(2.0));
+        close("lamp's shade", billboard(true, true, Some(lamp(None))), 0.0);
+        let near = billboard(true, false, Some(lamp(Some(40.0))));
+        close("lamp with a range", near, sent(2.0));
+        close("unlit", billboard(false, true, None), UNLIT);
+    }
+    for drawn in [Drawn::Soft, Drawn::SoftMultisampled] {
+        let soft = |lit| shown(drawn, lit, true, false, Some(sun(down)));
+        close("a soft one", soft(true), sent(0.5));
+        close("an unlit soft one", soft(false), UNLIT);
+    }
+    let cube = |lit, light| shown(Drawn::Cube, lit, true, false, light);
+    let faced = cube(true, Some(sun([0.0, 0.0, -1.0])));
+    assert!(
+        (sent(2.0)..1.15 * sent(2.0)).contains(&faced),
+        "a cube's face toward the sun: {faced}"
+    );
+    close("a cube's side", cube(true, Some(sun(down))), 0.0);
+    close("an unlit cube", cube(false, None), UNLIT);
 }

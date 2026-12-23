@@ -114,6 +114,7 @@ fn particle_descriptor() -> ParticleEmitterDescriptor {
         visible: true,
         collision: None,
         backdrop: false,
+        lit: false,
     }
 }
 

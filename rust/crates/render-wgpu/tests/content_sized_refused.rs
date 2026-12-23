@@ -55,6 +55,7 @@ fn burst(visual: ParticleVisual) -> ParticleProjectionOp {
             visible: true,
             collision: None,
             backdrop: false,
+            lit: false,
         },
     }
 }

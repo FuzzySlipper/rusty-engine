@@ -18,8 +18,7 @@
 
 #import rusty::types::PI
 #import rusty::view::{frame, lights}
-#import rusty::lighting::{cascade_visibility, shadow_visibility, sky_visibility, distance_attenuation, point_face, probe_light, sky_irradiance_along}
-#import rusty::clouds::cloud_light
+#import rusty::lighting::{ambient_reaching, light_reaching, probe_light, sky_reaching}
 
 struct FogParams {
     // xyz: cells across, down and deep; w: fog volumes.
@@ -231,8 +230,6 @@ fn phase(cos_theta: f32, g: f32) -> f32 {
     return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4), 1.5));
 }
 
-const UP: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
-
 // The light the fog at `p` scatters toward the camera along `ray`, per unit
 // of scattering: each light row through its shadows and phase, plus the
 // ambient, sky and indirect light (radiance from all round, so its phase
@@ -246,55 +243,15 @@ fn in_scattered(p: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     var ambient = probe.diffuse * probe.coverage;
     for (var index = frame.counts.y; index < frame.counts.y + frame.counts.x; index = index + 1u) {
         let light = lights[index];
-        let kind = u32(light.color_kind.w);
-        let color = light.color_kind.rgb;
-        let shadow = u32(light.extra.w);
-        if kind == 0u {
-            var sky = 1.0;
-            if shadow > 0u {
-                sky = sky_visibility(shadow - 1u, p, UP);
-            }
-            ambient += color * sky * probe.ambient;
-        } else if kind == 1u {
-            ambient += 0.5 * (light.extra.rgb + color) * probe.outside;
+        if u32(light.color_kind.w) < 2u {
+            ambient += ambient_reaching(light, p, probe);
         } else {
-            var toward = -normalize(light.direction_decay.xyz);
-            var attenuation = 1.0;
-            if kind != 2u {
-                let to_light = light.position_range.xyz - p;
-                let distance = length(to_light);
-                toward = to_light / max(distance, 1e-6);
-                attenuation = distance_attenuation(distance, light.position_range.w, light.direction_decay.w);
-                if kind == 4u {
-                    let angle = dot(-toward, normalize(light.direction_decay.xyz));
-                    attenuation = attenuation * smoothstep(light.extra.x, light.extra.y, angle);
-                }
-            }
-            if attenuation <= 0.0 {
-                continue;
-            }
-            if shadow > 0u {
-                if kind == 2u {
-                    attenuation = attenuation
-                        * cascade_visibility(shadow - 1u, p, toward, light.position_range, light.extra.xyz);
-                } else {
-                    var layer = shadow - 1u;
-                    if kind == 3u {
-                        layer += point_face(p - light.position_range.xyz);
-                    }
-                    attenuation = attenuation * shadow_visibility(layer, p, toward);
-                }
-            }
-            if kind == 2u {
-                attenuation = attenuation * cloud_light(p, toward);
-            }
-            direct += color * attenuation * phase(dot(ray, toward), g);
+            var toward: vec3<f32>;
+            let reaching = light_reaching(light, p, &toward);
+            direct += reaching * phase(dot(ray, toward), g);
         }
     }
-    if frame.sky_light.x > 0.0 {
-        let sky = 0.5 * (sky_irradiance_along(UP) + sky_irradiance_along(-UP));
-        ambient += max(sky, vec3<f32>(0.0)) * frame.sky_light.x * probe.outside;
-    }
+    ambient += sky_reaching(probe);
     // Irradiance from all round over pi is the radiance of a uniform sky.
     return direct + ambient / PI * fog.extra.x;
 }

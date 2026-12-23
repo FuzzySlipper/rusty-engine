@@ -167,4 +167,63 @@ public readonly partial record struct PresentationParticleDescriptor
             false)
     {
     }
+
+    /// <summary>A descriptor whose colours are drawn as they are, not lit by the scene (<see cref="Lit"/> false).</summary>
+    public PresentationParticleDescriptor(
+        ulong logicalId,
+        string signalId,
+        PresentationAnchor anchor,
+        PresentationParticleVisual visual,
+        RenderResourceReference sprite,
+        ushort spriteFrameCount,
+        float ratePerSecond,
+        uint burstCount,
+        float lifetimeMinSeconds,
+        float lifetimeMaxSeconds,
+        Vector3 velocityMin,
+        Vector3 velocityMax,
+        Vector3 acceleration,
+        ReadOnlyMemory<PresentationParticleScalarKey> sizeCurve,
+        ReadOnlyMemory<PresentationParticleColorKey> colorCurve,
+        float flipbookFramesPerSecond,
+        ulong seed,
+        uint maxParticles,
+        bool visible,
+        bool hasCollision,
+        PresentationParticleCollision collision,
+        ReadOnlyMemory<PresentationParticleCollisionVolume> collisionVolumes,
+        PresentationParticleSizeMode sizeMode,
+        PresentationParticleBlendMode blend,
+        float softnessMetres,
+        bool backdrop)
+        : this(
+            logicalId,
+            signalId,
+            anchor,
+            visual,
+            sprite,
+            spriteFrameCount,
+            ratePerSecond,
+            burstCount,
+            lifetimeMinSeconds,
+            lifetimeMaxSeconds,
+            velocityMin,
+            velocityMax,
+            acceleration,
+            sizeCurve,
+            colorCurve,
+            flipbookFramesPerSecond,
+            seed,
+            maxParticles,
+            visible,
+            hasCollision,
+            collision,
+            collisionVolumes,
+            sizeMode,
+            blend,
+            softnessMetres,
+            backdrop,
+            false)
+    {
+    }
 }

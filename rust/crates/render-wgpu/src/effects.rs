@@ -196,26 +196,49 @@ pub(crate) struct EffectsPass {
 /// into (`Effects::particle_rows`).
 #[derive(Default)]
 struct ParticleRuns {
-    cubes: u32,
+    cubes: Vec<CubeRun>,
     /// Hard billboards, then soft ones.
     billboards: Vec<BillboardRun>,
 }
 
+/// Cube particles drawn by one call.
+#[derive(Clone, Copy)]
+struct CubeRun {
+    lit: bool,
+    first: u32,
+    count: u32,
+}
+
 impl ParticleRuns {
     fn is_empty(&self) -> bool {
-        self.cubes == 0 && self.billboards.is_empty()
+        self.cubes.is_empty() && self.billboards.is_empty()
+    }
+
+    /// Add the next cube row.
+    fn push_cube(&mut self, lit: bool) {
+        match self.cubes.last_mut() {
+            Some(run) if run.lit == lit => run.count += 1,
+            last => {
+                let first = last.map_or(0, |run| run.first + run.count);
+                self.cubes.push(CubeRun {
+                    lit,
+                    first,
+                    count: 1,
+                });
+            }
+        }
     }
 
     /// Add the billboard at row `row` of `order`'s (group, texture).
-    fn push(&mut self, row: u32, texture: u32, blend: ParticleBlendMode, soft: bool) {
+    fn push(&mut self, row: u32, texture: u32, blend: ParticleBlendMode, path: BillboardPath) {
         match self.billboards.last_mut() {
-            Some(run) if run.texture == texture && run.blend == blend && run.soft == soft => {
+            Some(run) if run.texture == texture && run.blend == blend && run.path == path => {
                 run.count += 1;
             }
             _ => self.billboards.push(BillboardRun {
                 texture,
                 blend,
-                soft,
+                path,
                 first: row,
                 count: 1,
             }),
@@ -233,13 +256,28 @@ pub(crate) struct SeaOver {
     pub layer: ColorTarget,
 }
 
+/// Which pipelines a billboard takes.
+#[derive(Clone, Copy, PartialEq)]
+struct BillboardPath {
+    /// Drawn in the particle pass after the world's, not in the world pass.
+    soft: bool,
+    /// The scene lights it.
+    lit: bool,
+}
+
+impl BillboardPath {
+    fn index(self) -> usize {
+        usize::from(self.soft) << 1 | usize::from(self.lit)
+    }
+}
+
 /// Billboard particles drawn by one call: they share a texture, a blend and
-/// a depth path (hard in the world pass, soft in the particle pass after it).
+/// a path.
 #[derive(Clone, Copy)]
 struct BillboardRun {
     texture: u32,
     blend: ParticleBlendMode,
-    soft: bool,
+    path: BillboardPath,
     first: u32,
     count: u32,
 }
@@ -313,8 +351,8 @@ impl EffectsPass {
             + self.blended.len()
             + self.soft_sprites.len()
             + self.finished.len()
-            + self.particles.billboards.len()) as u32
-            + u32::from(self.particles.cubes > 0)
+            + self.particles.billboards.len()
+            + self.particles.cubes.len()) as u32
     }
 
     /// Whether rigs placed in the viewport draw after the finish.
@@ -342,7 +380,7 @@ impl EffectsPass {
 
     /// Whether any sprite or billboard needs the particle pass after the world's.
     pub fn soft(&self) -> bool {
-        !self.soft_sprites.is_empty() || self.particles.billboards.iter().any(|run| run.soft)
+        !self.soft_sprites.is_empty() || self.particles.billboards.iter().any(|run| run.path.soft)
     }
 
     /// The particles drawn into `format`.
@@ -406,12 +444,13 @@ struct FormatPipelines {
     rigs: HashMap<RigState, wgpu::RenderPipeline>,
     /// Grid rigs' block quads, by depth test and write (`grid.rs`).
     grids: HashMap<(bool, bool), wgpu::RenderPipeline>,
-    /// Hard billboards, depth-tested by the world pass.
-    billboard: BlendPipelines,
-    /// Soft billboards, testing the world's depth themselves; made at the
-    /// first soft emitter.
-    soft: Option<BlendPipelines>,
-    cube: wgpu::RenderPipeline,
+    /// Billboards by path (`BillboardPath::index`): the hard, unlit ones made
+    /// with the format, the others at the first emitter that takes them. Hard
+    /// ones are depth-tested by the world pass; soft ones test the world's
+    /// depth themselves.
+    billboards: [Option<BlendPipelines>; 4],
+    /// Cubes, unlit and lit, the lit made at the first lit emitter.
+    cubes: [Option<wgpu::RenderPipeline>; 2],
 }
 
 /// The soft billboard pass's layouts for one depth sample count: the world's
@@ -907,8 +946,29 @@ impl Effects {
         if let Some(index) = self.formats.iter().position(|set| set.format == format) {
             return index;
         }
-        let billboard = [ParticleBlendMode::Alpha, ParticleBlendMode::Additive]
-            .map(|blend| self.billboard_pipeline(device, format, blend, None));
+        self.formats.push(FormatPipelines {
+            format,
+            sprites: HashMap::new(),
+            rigs: HashMap::new(),
+            grids: HashMap::new(),
+            billboards: Default::default(),
+            cubes: Default::default(),
+        });
+        let path = BillboardPath {
+            soft: false,
+            lit: false,
+        };
+        self.ensure_billboards(device, format, path);
+        self.ensure_cubes(device, format, false);
+        self.formats.len() - 1
+    }
+
+    /// The cube pipeline of this format.
+    fn ensure_cubes(&mut self, device: &wgpu::Device, format: ColorTarget, lit: bool) {
+        let index = self.format_index(device, format);
+        if self.formats[index].cubes[usize::from(lit)].is_some() {
+            return;
+        }
         let cube_vertex = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
         let cube_instance =
             wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
@@ -916,7 +976,11 @@ impl Effects {
             device,
             "render-wgpu particle cube",
             &self.cube_pipeline_layout,
-            ("vs_particle_cube", "fs_particle_cube"),
+            if lit {
+                ("vs_particle_cube_lit", "fs_particle_cube_lit")
+            } else {
+                ("vs_particle_cube", "fs_particle_cube")
+            },
             &[
                 Some(wgpu::VertexBufferLayout {
                     array_stride: (VERTEX_FLOATS * 4) as u64,
@@ -937,26 +1001,17 @@ impl Effects {
             Some(wgpu::BlendState::ALPHA_BLENDING),
             MotionWrite::Blend,
         );
-        self.formats.push(FormatPipelines {
-            format,
-            sprites: HashMap::new(),
-            rigs: HashMap::new(),
-            grids: HashMap::new(),
-            billboard,
-            soft: None,
-            cube,
-        });
-        self.formats.len() - 1
+        self.formats[index].cubes[usize::from(lit)] = Some(cube);
     }
 
     /// A billboard pipeline: depth-tested by the world pass, or, for the
-    /// particle pass over a depth of `soft` samples, by its own shader.
+    /// particle pass, whose depth has the format's samples, by its own shader.
     fn billboard_pipeline(
         &self,
         device: &wgpu::Device,
         format: ColorTarget,
         blend: ParticleBlendMode,
-        soft: Option<u32>,
+        path: BillboardPath,
     ) -> wgpu::RenderPipeline {
         let corner = wgpu::VertexBufferLayout {
             array_stride: 8,
@@ -966,24 +1021,35 @@ impl Effects {
         let particle_attributes = wgpu::vertex_attr_array![
             1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
         ];
-        let (layout, fragment, depth) = match soft {
-            None => (
-                &self.particle_pipeline_layout,
-                "fs_particle",
-                Some(depth_state(true, false)),
-            ),
-            Some(1) => (&self.soft_layouts[0].pipeline, "fs_particle_soft", None),
-            Some(_) => (
-                &self.soft_layouts[1].pipeline,
-                "fs_particle_soft_multisampled",
+        let (layout, depth) = if path.soft {
+            (
+                &self.soft_layouts[soft_index(format.samples)].pipeline,
                 None,
-            ),
+            )
+        } else {
+            (
+                &self.particle_pipeline_layout,
+                Some(depth_state(true, false)),
+            )
+        };
+        let fragment = match (path.soft, format.samples > 1, path.lit) {
+            (false, _, false) => "fs_particle",
+            (false, _, true) => "fs_particle_lit",
+            (true, false, false) => "fs_particle_soft",
+            (true, false, true) => "fs_particle_soft_lit",
+            (true, true, false) => "fs_particle_soft_multisampled",
+            (true, true, true) => "fs_particle_soft_multisampled_lit",
+        };
+        let vertex = if path.lit {
+            "vs_particle_lit"
+        } else {
+            "vs_particle"
         };
         self.pipeline(
             device,
             "render-wgpu particle billboard",
             layout,
-            ("vs_particle", fragment),
+            (vertex, fragment),
             &[
                 Some(corner),
                 Some(wgpu::VertexBufferLayout {
@@ -1001,16 +1067,20 @@ impl Effects {
         )
     }
 
-    /// The soft billboard pipelines of this format, made at the first soft
-    /// emitter. The view's depth has the format's sample count.
-    fn ensure_soft_pipelines(&mut self, device: &wgpu::Device, format: ColorTarget) {
+    /// The billboard pipelines of this format and path, for both blends.
+    fn ensure_billboards(
+        &mut self,
+        device: &wgpu::Device,
+        format: ColorTarget,
+        path: BillboardPath,
+    ) {
         let index = self.format_index(device, format);
-        if self.formats[index].soft.is_some() {
+        if self.formats[index].billboards[path.index()].is_some() {
             return;
         }
-        let soft = [ParticleBlendMode::Alpha, ParticleBlendMode::Additive]
-            .map(|blend| self.billboard_pipeline(device, format, blend, Some(format.samples)));
-        self.formats[index].soft = Some(soft);
+        let pipelines = [ParticleBlendMode::Alpha, ParticleBlendMode::Additive]
+            .map(|blend| self.billboard_pipeline(device, format, blend, path));
+        self.formats[index].billboards[path.index()] = Some(pipelines);
     }
 
     /// The layout of the world's depth for the particle pass, single-sample
@@ -1676,8 +1746,7 @@ impl Effects {
             return;
         };
         let particles = effects.particles_into(format);
-        if let (true, Some(cube)) = (particles.cubes > 0, cube) {
-            pass.set_pipeline(&set.cube);
+        if let (false, Some(cube)) = (particles.cubes.is_empty(), cube) {
             pass.set_vertex_buffer(0, cube.vertex_slice());
             pass.set_vertex_buffer(
                 1,
@@ -1687,9 +1756,14 @@ impl Effects {
             );
             pass.set_index_buffer(cube.indices.slice(..), wgpu::IndexFormat::Uint32);
             let count = cube.groups.first().map_or(0, |group| group.2);
-            pass.draw_indexed(0..count, 0, 0..particles.cubes);
+            for run in &particles.cubes {
+                if let Some(pipeline) = &set.cubes[usize::from(run.lit)] {
+                    pass.set_pipeline(pipeline);
+                    pass.draw_indexed(0..count, 0, run.first..run.first + run.count);
+                }
+            }
         }
-        self.draw_billboards(pass, format, effects, &set.billboard, false);
+        self.draw_billboards(pass, format, effects, &set.billboards, false);
     }
 
     /// Draw the soft billboards in the particle pass, the world's depth
@@ -1700,13 +1774,8 @@ impl Effects {
         format: ColorTarget,
         effects: &EffectsPass,
     ) {
-        if let Some(pipelines) = self
-            .formats
-            .iter()
-            .find(|set| set.format == format)
-            .and_then(|set| set.soft.as_ref())
-        {
-            self.draw_billboards(pass, format, effects, pipelines, true);
+        if let Some(set) = self.formats.iter().find(|set| set.format == format) {
+            self.draw_billboards(pass, format, effects, &set.billboards, true);
         }
     }
 
@@ -1715,23 +1784,26 @@ impl Effects {
         pass: &mut wgpu::RenderPass<'_>,
         format: ColorTarget,
         effects: &EffectsPass,
-        pipelines: &BlendPipelines,
+        pipelines: &[Option<BlendPipelines>; 4],
         soft: bool,
     ) {
         let rows = &self.particle_rows[usize::from(format.submerged)];
         let runs = &effects.particles_into(format).billboards;
         let mut bound = None;
-        for run in runs.iter().filter(|run| run.soft == soft) {
+        for run in runs.iter().filter(|run| run.path.soft == soft) {
             let Some(Some(texture)) = self.particle_textures.get(run.texture as usize) else {
+                continue;
+            };
+            let Some(pipelines) = &pipelines[run.path.index()] else {
                 continue;
             };
             if bound.is_none() {
                 pass.set_vertex_buffer(0, self.corners.slice(..));
                 pass.set_vertex_buffer(1, rows.buffer.slice(..));
             }
-            if bound != Some(run.blend) {
+            if bound != Some((run.blend, run.path)) {
                 pass.set_pipeline(&pipelines[blend_index(run.blend)]);
-                bound = Some(run.blend);
+                bound = Some((run.blend, run.path));
             }
             pass.set_bind_group(1, &texture.bind_group, &[]);
             pass.draw(0..4, run.first..run.first + run.count);
@@ -3321,29 +3393,25 @@ impl Renderer {
             );
             let mut order = std::mem::take(&mut self.effects.order_scratch);
             order.clear();
-            let mut soft = false;
             for (index, particle) in self.particles.particles.iter().enumerate() {
                 let descriptor = &particle.descriptor;
                 if descriptor.backdrop != backdrop {
                     continue;
                 }
                 let group = match &descriptor.visual {
-                    ParticleVisual::Cube => Some((0, 0)),
-                    // Hard billboards by blend then texture, then soft ones
-                    // the same way: each run is one draw.
+                    ParticleVisual::Cube => Some((0, u32::from(descriptor.lit))),
+                    // Hard billboards by blend, light and texture, then soft
+                    // ones the same way: each run is one draw.
                     ParticleVisual::Billboard { .. } => particle.texture.map(|slot| {
-                        let path = u32::from(descriptor.softness_metres > 0.0) << 1
-                            | u32::from(descriptor.blend == ParticleBlendMode::Additive);
+                        let path = u32::from(descriptor.softness_metres > 0.0) << 2
+                            | u32::from(descriptor.blend == ParticleBlendMode::Additive) << 1
+                            | u32::from(descriptor.lit);
                         (1 + path, slot)
                     }),
                 };
                 if let Some((group, texture)) = group {
-                    soft |= group >= 3;
                     order.push((group, texture, index as u32));
                 }
-            }
-            if soft {
-                self.effects.ensure_soft_pipelines(&self.gpu.device, format);
             }
             order.sort_unstable();
             rows.clear();
@@ -3353,7 +3421,7 @@ impl Renderer {
             // What may lie under the sea, again for its layer, whose cubes
             // hide each other by their order alone.
             let mut submerged_rows: Vec<f32> = Vec::new();
-            let mut submerged_cubes: Vec<(f32, [f32; CUBE_ROW_FLOATS])> = Vec::new();
+            let mut submerged_cubes: Vec<(f32, bool, [f32; CUBE_ROW_FLOATS])> = Vec::new();
             for (group, texture, index) in &order {
                 let live = &self.particles.particles[*index as usize];
                 let particle = live.view();
@@ -3362,13 +3430,18 @@ impl Renderer {
                 let p = particle.position;
                 let previous = live.previous;
                 let sinks = |reach: f32| sea.filter(|sea| p.y - reach < sea.crest);
+                let lit = live.descriptor.lit;
                 if *group == 0 {
                     let first = cubes.len();
+                    if lit {
+                        self.effects.ensure_cubes(&self.gpu.device, format, lit);
+                    }
+                    pass.particles.push_cube(lit);
                     cubes.extend_from_slice(&[p.x, p.y, p.z, particle.size.max(0.0)]);
                     cubes.extend_from_slice(&color);
                     if sinks(particle.size).is_some() {
                         let row = std::array::from_fn(|at| cubes[first + at]);
-                        submerged_cubes.push((p.distance_squared(view.camera.eye), row));
+                        submerged_cubes.push((p.distance_squared(view.camera.eye), lit, row));
                     }
                     if format.motion {
                         cubes.extend_from_slice(&[previous.x, previous.y, previous.z, 0.0]);
@@ -3376,8 +3449,15 @@ impl Renderer {
                 } else {
                     let descriptor = &live.descriptor;
                     let first = (rows.len() / row_floats) as u32;
-                    let soft = *group >= 3;
-                    pass.particles.push(first, *texture, descriptor.blend, soft);
+                    let path = BillboardPath {
+                        soft: descriptor.softness_metres > 0.0,
+                        lit,
+                    };
+                    if path.index() != 0 {
+                        self.effects
+                            .ensure_billboards(&self.gpu.device, format, path);
+                    }
+                    pass.particles.push(first, *texture, descriptor.blend, path);
                     let frames = match &descriptor.visual {
                         ParticleVisual::Billboard { sprite } => {
                             f32::from(sprite.frame_count.max(1))
@@ -3410,12 +3490,12 @@ impl Renderer {
                     ]);
                     // One sized on the screen counts by its middle.
                     if let Some(sea) = sinks(0.5 * size * world) {
-                        if soft {
+                        if path.index() != 0 {
                             self.effects
-                                .ensure_soft_pipelines(&self.gpu.device, sea.layer);
+                                .ensure_billboards(&self.gpu.device, sea.layer, path);
                         }
                         let at = (submerged_rows.len() / PARTICLE_ROW_FLOATS) as u32;
-                        pass.submerged.push(at, *texture, descriptor.blend, soft);
+                        pass.submerged.push(at, *texture, descriptor.blend, path);
                         submerged_rows.extend_from_slice(&rows[rows.len() - PARTICLE_ROW_FLOATS..]);
                     }
                     if format.motion {
@@ -3423,16 +3503,19 @@ impl Renderer {
                     }
                 }
             }
-            pass.particles.cubes = (cubes.len() / cube_row_floats(format)) as u32;
             self.effects.particle_rows[0].write(&self.gpu, &rows);
             self.effects.cube_rows[0].write(&self.gpu, &cubes);
-            pass.submerged.cubes = submerged_cubes.len() as u32;
             self.effects.particle_rows[1].write(&self.gpu, &submerged_rows);
             submerged_cubes.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let far_first: Vec<f32> = submerged_cubes
-                .into_iter()
-                .flat_map(|(_, row)| row)
-                .collect();
+            let mut far_first: Vec<f32> =
+                Vec::with_capacity(submerged_cubes.len() * CUBE_ROW_FLOATS);
+            for (_, lit, row) in submerged_cubes {
+                if let (true, Some(sea)) = (lit, &sea) {
+                    self.effects.ensure_cubes(&self.gpu.device, sea.layer, lit);
+                }
+                pass.submerged.push_cube(lit);
+                far_first.extend_from_slice(&row);
+            }
             self.effects.cube_rows[1].write(&self.gpu, &far_first);
             self.effects.cube_scratch = cubes;
             self.effects.order_scratch = order;

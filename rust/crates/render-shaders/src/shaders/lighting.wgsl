@@ -1124,6 +1124,102 @@ fn standard_radiance(
 #endif
 }
 
+// The sun, a point or a spot light's colour as it reaches `position`: through
+// its distance, its cone, its shadow and the clouds, on a surface that faces
+// it. `toward` is set to the way to it.
+fn light_reaching(light: Light, position: vec3<f32>, toward: ptr<function, vec3<f32>>) -> vec3<f32> {
+    let kind = u32(light.color_kind.w);
+    *toward = -normalize(light.direction_decay.xyz);
+    var attenuation = 1.0;
+    if kind != 2u {
+        let to_light = light.position_range.xyz - position;
+        let distance = length(to_light);
+        *toward = to_light / max(distance, 1e-6);
+        attenuation = distance_attenuation(distance, light.position_range.w, light.direction_decay.w);
+        if kind == 4u {
+            let angle = dot(-*toward, normalize(light.direction_decay.xyz));
+            attenuation = attenuation * smoothstep(light.extra.x, light.extra.y, angle);
+        }
+    }
+    let shadow = u32(light.extra.w);
+    if shadow > 0u && attenuation > 0.0 {
+        if kind == 2u {
+            attenuation = attenuation
+                * cascade_visibility(shadow - 1u, position, *toward, light.position_range, light.extra.xyz);
+        } else {
+            var layer = shadow - 1u;
+            if kind == 3u {
+                layer += point_face(position - light.position_range.xyz);
+            }
+            attenuation = attenuation * shadow_visibility(layer, position, *toward);
+        }
+    }
+    if kind == 2u {
+        attenuation = attenuation * cloud_light(world_equivalent(position), *toward);
+    }
+    return light.color_kind.rgb * attenuation;
+}
+
+// What an ambient or a hemisphere light gives `position`, in the mean over
+// every way a surface there may face, beside the indirect light volume's
+// `probe`.
+fn ambient_reaching(light: Light, position: vec3<f32>, probe: ProbeLight) -> vec3<f32> {
+    if u32(light.color_kind.w) == 1u {
+        return 0.5 * (light.extra.rgb + light.color_kind.rgb) * probe.outside;
+    }
+    var sky = 1.0;
+    let shadow = u32(light.extra.w);
+    if shadow > 0u {
+        sky = sky_visibility(shadow - 1u, position, vec3<f32>(0.0, 1.0, 0.0));
+    }
+    return light.color_kind.rgb * sky * probe.ambient;
+}
+
+// The sky's light, in the same mean, beside `probe`.
+fn sky_reaching(probe: ProbeLight) -> vec3<f32> {
+    if frame.sky_light.x <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let sky = 0.5 * (sky_irradiance_along(up) + sky_irradiance_along(-up));
+    return max(sky, vec3<f32>(0.0)) * frame.sky_light.x * probe.outside;
+}
+
+// The light on what has no side to face it with, a particle at `position`:
+// the mean over every way a surface there may face of what the pass's lights
+// and the indirect light volume give it, the ambient and sky light in the
+// volume's place where it does not reach.
+fn irradiance_round(position: vec3<f32>) -> vec3<f32> {
+    let probe = probe_light(position, vec3<f32>(0.0), vec3<f32>(0.0), false);
+    var irradiance = probe.diffuse * probe.coverage + sky_reaching(probe);
+    // As `standard_radiance` finds them: the global list, then the cluster's.
+    let clustered = frame.cluster_grid.w == 1u;
+    let global_base = frame.cluster_grid.x * frame.cluster_grid.y * frame.cluster_grid.z * CLUSTER_STRIDE;
+    var bases = vec2<u32>(global_base, global_base);
+    var counts = vec2<u32>(frame.counts.x, 0u);
+    if clustered {
+        bases.y = fragment_cluster(position) * CLUSTER_STRIDE;
+        counts = min(vec2<u32>(clusters[bases.x], clusters[bases.y]), vec2<u32>(CLUSTER_STRIDE - 1u));
+    }
+    for (var list = 0u; list < 2u; list++) {
+        for (var slot = 0u; slot < counts[list]; slot++) {
+            var index = frame.counts.y + slot;
+            if clustered {
+                index = clusters[bases[list] + 1u + slot];
+            }
+            let light = lights[index];
+            if u32(light.color_kind.w) < 2u {
+                irradiance += ambient_reaching(light, position, probe);
+            } else {
+                // A quarter of what it gives a surface that faces it.
+                var toward: vec3<f32>;
+                irradiance += 0.25 * light_reaching(light, position, &toward);
+            }
+        }
+    }
+    return irradiance;
+}
+
 // How open the sky is above `position`: the least of the ambient lights'
 // sky layers there (1 with none). Ambient lights cover the whole scene, so
 // in a clustered pass they are in the global list.

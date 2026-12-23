@@ -674,6 +674,7 @@ fn particles_move_from_where_they_were_drawn() {
         visible: true,
         collision: None,
         backdrop: false,
+        lit: false,
     };
     let issues = harness.renderer.apply_presentation(
         &PresentationFrameDiff::from_ops(vec![PresentationOp::Particle {

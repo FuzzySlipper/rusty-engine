@@ -4,7 +4,8 @@
 // module.
 
 #import rusty::view::{frame, world_fade, mask_coverage, wind_lean, upright_facing, shadow_views}
-#import rusty::lighting::standard_radiance
+#import rusty::lighting::{standard_radiance, irradiance_round}
+#import rusty::types::PI
 #import rusty::finish::finish
 #import rusty::types::REACTIVE_OVERLAY
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
@@ -889,8 +890,7 @@ struct ParticleOut {
 @group(2) @binding(30) var scene_depth: texture_depth_2d;
 @group(2) @binding(31) var scene_depth_multisampled: texture_depth_multisampled_2d;
 
-@vertex
-fn vs_particle(in: ParticleIn) -> ParticleOut {
+fn billboard_vertex(in: ParticleIn) -> ParticleOut {
     var clip = frame.view_proj * vec4<f32>(in.center.xyz, 1.0);
     let offset = (in.corner * 2.0 - 1.0) * vec2<f32>(in.center.w, in.flipbook.x);
     let depth_scale = select(clip.w, 1.0, in.flipbook.w > 0.5);
@@ -913,6 +913,25 @@ fn vs_particle(in: ParticleIn) -> ParticleOut {
     return out;
 }
 
+@vertex
+fn vs_particle(in: ParticleIn) -> ParticleOut {
+    return billboard_vertex(in);
+}
+
+// A billboard the scene lights: as the other, but each fragment stands at its
+// own place on it, for its light, rather than at its middle.
+@vertex
+fn vs_particle_lit(in: ParticleIn) -> ParticleOut {
+    var out = billboard_vertex(in);
+    let offset = (in.corner * 2.0 - 1.0) * vec2<f32>(in.center.w, in.flipbook.x)
+        * select(out.clip.w, 1.0, in.flipbook.w > 0.5);
+    // The world's way across and up the target, by which the corner went.
+    let across = vec3<f32>(frame.view_proj[0].x, frame.view_proj[1].x, frame.view_proj[2].x);
+    let up = vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y);
+    out.world_position += offset.x * across / dot(across, across) + offset.y * up / dot(up, up);
+    return out;
+}
+
 // The billboard's colour at `fade` of its alpha: premultiplied when it adds
 // to the frame, so a faded particle adds nothing.
 fn particle_color(in: ParticleOut, fade: f32) -> vec4<f32> {
@@ -922,6 +941,14 @@ fn particle_color(in: ParticleOut, fade: f32) -> vec4<f32> {
         color = vec4<f32>(color.rgb * color.a, color.a);
     }
     return color;
+}
+
+// `color` of a billboard in the light at the fragment.
+fn particle_lit(in: ParticleOut, color: vec4<f32>) -> vec4<f32> {
+    if color.a <= 0.001 {
+        return color;
+    }
+    return vec4<f32>(color.rgb * irradiance_round(in.world_position) / PI, color.a);
 }
 
 // A billboard's or cube's colour, and with MOTION its motion blended by
@@ -936,9 +963,7 @@ struct ParticleColor {
 #endif
 };
 
-@fragment
-fn fs_particle(in: ParticleOut) -> ParticleColor {
-    let color = particle_color(in, 1.0);
+fn particle_output(in: ParticleOut, color: vec4<f32>) -> ParticleColor {
     if color.a <= 0.001 {
         discard;
     }
@@ -954,26 +979,31 @@ fn fs_particle(in: ParticleOut) -> ParticleColor {
     return out;
 }
 
+@fragment
+fn fs_particle(in: ParticleOut) -> ParticleColor {
+    return particle_output(in, particle_color(in, 1.0));
+}
+
+@fragment
+fn fs_particle_lit(in: ParticleOut) -> ParticleColor {
+    return particle_output(in, particle_lit(in, particle_color(in, 1.0)));
+}
+
 // A soft billboard against the world's depth at its pixel: hidden where the
 // world is in front of it, faded out over `params.x` metres as it nears the
 // world behind it.
+fn soft_fade(in: ParticleOut) -> f32 {
+    return world_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0), in.params.x);
+}
+
 @fragment
 fn fs_particle_soft(in: ParticleOut) -> ParticleColor {
-    let fade = world_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0), in.params.x);
-    let color = particle_color(in, fade);
-    if fade <= 0.0 || color.a <= 0.001 {
-        discard;
-    }
-    var out: ParticleColor;
-    out.color = finish(color, in.world_position);
-#ifdef MOTION
-    out.motion = motion_output(in.clip, in.previous, color.a);
-#endif
-#ifdef SUBMERGED
-    out.color = vec4<f32>(out.color.rgb * submerged_light(in.world_position - frame.camera.xyz), out.color.a);
-    out.surface = submerged_surface(in.clip.z, color.a);
-#endif
-    return out;
+    return particle_output(in, particle_color(in, soft_fade(in)));
+}
+
+@fragment
+fn fs_particle_soft_lit(in: ParticleOut) -> ParticleColor {
+    return particle_output(in, particle_lit(in, particle_color(in, soft_fade(in))));
 }
 
 struct SoftMultisampledOut {
@@ -991,29 +1021,35 @@ struct SoftParticleMultisampledOut {
     @builtin(sample_mask) mask: u32,
 };
 
+// The samples of the pixel the world leaves a soft billboard uncovered at,
+// and its mean fade over them.
+struct SampleFade {
+    mask: u32,
+    fade: f32,
+};
+
 // The multisampled soft billboard: each of the world's samples at the pixel
 // is tested and faded on its own, the fragment covers the samples the world
 // is behind, and its colour fades by their mean gap.
-@fragment
-fn fs_particle_soft_multisampled(in: ParticleOut) -> SoftParticleMultisampledOut {
+fn sample_fade(in: ParticleOut) -> SampleFade {
     let samples = i32(textureNumSamples(scene_depth_multisampled));
     var mask = 0u;
     var fade = 0.0;
     var covered = 0.0;
     for (var sample = 0; sample < samples; sample++) {
         let scene = textureLoad(scene_depth_multisampled, vec2<i32>(in.clip.xy), sample);
-        let sample_fade = world_fade(in.clip.z, scene, in.params.x);
-        if sample_fade > 0.0 {
+        let gap = world_fade(in.clip.z, scene, in.params.x);
+        if gap > 0.0 {
             mask |= 1u << u32(sample);
-            fade += sample_fade;
+            fade += gap;
             covered += 1.0;
         }
     }
-    if covered <= 0.0 {
-        discard;
-    }
-    let color = particle_color(in, fade / covered);
-    if color.a <= 0.001 {
+    return SampleFade(mask, fade / max(covered, 1.0));
+}
+
+fn soft_multisampled_output(in: ParticleOut, mask: u32, color: vec4<f32>) -> SoftParticleMultisampledOut {
+    if mask == 0u || color.a <= 0.001 {
         discard;
     }
     var out: SoftParticleMultisampledOut;
@@ -1023,6 +1059,18 @@ fn fs_particle_soft_multisampled(in: ParticleOut) -> SoftParticleMultisampledOut
 #endif
     out.mask = mask;
     return out;
+}
+
+@fragment
+fn fs_particle_soft_multisampled(in: ParticleOut) -> SoftParticleMultisampledOut {
+    let seen = sample_fade(in);
+    return soft_multisampled_output(in, seen.mask, particle_color(in, seen.fade));
+}
+
+@fragment
+fn fs_particle_soft_multisampled_lit(in: ParticleOut) -> SoftParticleMultisampledOut {
+    let seen = sample_fade(in);
+    return soft_multisampled_output(in, seen.mask, particle_lit(in, particle_color(in, seen.fade)));
 }
 
 // A soft sprite against the world's depth at its pixel, as a soft billboard:
@@ -1086,8 +1134,7 @@ struct CubeParticleOut {
 #endif
 };
 
-@vertex
-fn vs_particle_cube(in: CubeParticleIn) -> CubeParticleOut {
+fn cube_vertex(in: CubeParticleIn) -> CubeParticleOut {
     var out: CubeParticleOut;
     out.world_position = in.center.xyz + in.position * in.center.w;
     out.clip = frame.view_proj * vec4<f32>(out.world_position, 1.0);
@@ -1098,19 +1145,69 @@ fn vs_particle_cube(in: CubeParticleIn) -> CubeParticleOut {
     return out;
 }
 
+@vertex
+fn vs_particle_cube(in: CubeParticleIn) -> CubeParticleOut {
+    return cube_vertex(in);
+}
+
+// A cube the scene lights, with its face's normal.
+struct LitCubeOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) world_position: vec3<f32>,
+#ifdef MOTION
+    @location(2) previous: vec4<f32>,
+#endif
+    @location(3) @interpolate(flat) normal: vec3<f32>,
+};
+
+@vertex
+fn vs_particle_cube_lit(in: CubeParticleIn) -> LitCubeOut {
+    let cube = cube_vertex(in);
+    var out: LitCubeOut;
+    out.clip = cube.clip;
+    out.color = cube.color;
+    out.world_position = cube.world_position;
+#ifdef MOTION
+    out.previous = cube.previous;
+#endif
+    out.normal = in.normal;
+    return out;
+}
+
+fn cube_output(cube: CubeParticleOut, color: vec3<f32>) -> ParticleColor {
+    var out: ParticleColor;
+    out.color = finish(vec4<f32>(color, cube.color.a), cube.world_position);
+#ifdef MOTION
+    out.motion = motion_output(cube.clip, cube.previous, cube.color.a);
+#endif
+#ifdef SUBMERGED
+    out.color = vec4<f32>(out.color.rgb * submerged_light(cube.world_position - frame.camera.xyz), out.color.a);
+    out.surface = submerged_surface(cube.clip.z, cube.color.a);
+#endif
+    return out;
+}
+
 @fragment
 fn fs_particle_cube(in: CubeParticleOut) -> ParticleColor {
     if in.color.a <= 0.001 {
         discard;
     }
-    var out: ParticleColor;
-    out.color = finish(in.color, in.world_position);
+    return cube_output(in, in.color.rgb);
+}
+
+// As a rough surface of its colour.
+@fragment
+fn fs_particle_cube_lit(in: LitCubeOut) -> ParticleColor {
+    if in.color.a <= 0.001 {
+        discard;
+    }
+    var cube: CubeParticleOut;
+    cube.clip = in.clip;
+    cube.color = in.color;
+    cube.world_position = in.world_position;
 #ifdef MOTION
-    out.motion = motion_output(in.clip, in.previous, in.color.a);
+    cube.previous = in.previous;
 #endif
-#ifdef SUBMERGED
-    out.color = vec4<f32>(out.color.rgb * submerged_light(in.world_position - frame.camera.xyz), out.color.a);
-    out.surface = submerged_surface(in.clip.z, in.color.a);
-#endif
-    return out;
+    return cube_output(cube, standard_radiance(in.color.rgb, in.normal, in.world_position, 1.0, 0.0, 1.0));
 }

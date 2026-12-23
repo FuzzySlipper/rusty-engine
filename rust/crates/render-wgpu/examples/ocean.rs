@@ -698,6 +698,7 @@ fn life(harness: &mut Harness) {
                     visible: true,
                     collision: None,
                     backdrop: false,
+                    lit: false,
                 },
             },
         }

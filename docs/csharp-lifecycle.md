@@ -321,6 +321,17 @@ any; hard ones draw in the world pass. The
 `lighting.torch.flame true` lights a torch of a soft additive flame flipbook,
 soft additive embers and soft alpha smoke against a wall.
 
+`Lit = true` has the scene light the particles, for smoke, dust and debris:
+their colours are then what they reflect. A billboard takes the mean of the
+light from all round it, a quarter of what each lamp and the sun give a
+surface that faces them, through their shadows, and the
+[indirect light volume](lighting.md#indirect-light-the-probe-volume)'s light,
+or the ambient and sky light where no volume reaches. A cube takes the light
+on its faces. Every billboard over a pixel is lit there on its own, so many
+large ones overlapping under many lamps cost several milliseconds. `false`
+(the default) draws the colours as they are, for flames and sparks, and costs
+nothing more.
+
 For billboard smoke, use an admitted `Graphics.OpenResource` image handle as
 `Sprite`; a `SpriteFrameCount` of 0 or 1 draws one frame. More frames play at
 a positive `FlipbookFramesPerSecond`; cubes ignore it. `HasCollision` enables the

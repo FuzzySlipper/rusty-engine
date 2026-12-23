@@ -137,6 +137,11 @@ pub struct ParticleEmitterDescriptor {
     /// Over how many metres a billboard fades out as it nears the opaque
     /// scene behind it; 0 draws it with a hard depth edge.
     pub softness_metres: f32,
+    /// The scene lights it: its colours are what it reflects of the lights
+    /// with their shadows, the indirect light volume, and the ambient and sky
+    /// light where that does not reach; a billboard takes them from all round,
+    /// a cube on its faces. False draws its colours as they are.
+    pub lit: bool,
     pub rate_per_second: f32,
     pub burst_count: u32,
     pub lifetime_seconds: [f32; 2],
@@ -172,6 +177,8 @@ struct ParticleEmitterDescriptorWire {
     blend: ParticleBlendMode,
     #[serde(default)]
     softness_metres: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lit: bool,
     rate_per_second: f32,
     burst_count: u32,
     lifetime_seconds: [f32; 2],
@@ -202,6 +209,7 @@ impl Serialize for ParticleEmitterDescriptor {
             size_mode: self.size_mode,
             blend: self.blend,
             softness_metres: self.softness_metres,
+            lit: self.lit,
             rate_per_second: self.rate_per_second,
             burst_count: self.burst_count,
             lifetime_seconds: self.lifetime_seconds,
@@ -247,6 +255,7 @@ impl<'de> Deserialize<'de> for ParticleEmitterDescriptor {
             size_mode: wire.size_mode,
             blend: wire.blend,
             softness_metres: wire.softness_metres,
+            lit: wire.lit,
             rate_per_second: wire.rate_per_second,
             burst_count: wire.burst_count,
             lifetime_seconds: wire.lifetime_seconds,
@@ -275,6 +284,7 @@ pub struct ParticleEmitterPatch {
     pub size_mode: Option<ParticleSizeMode>,
     pub blend: Option<ParticleBlendMode>,
     pub softness_metres: Option<f32>,
+    pub lit: Option<bool>,
     pub rate_per_second: Option<f32>,
     pub burst_count: Option<u32>,
     pub lifetime_seconds: Option<[f32; 2]>,
@@ -757,6 +767,9 @@ fn apply_patch(
     }
     if let Some(value) = patch.softness_metres {
         descriptor.softness_metres = value;
+    }
+    if let Some(value) = patch.lit {
+        descriptor.lit = value;
     }
     if let Some(value) = patch.rate_per_second {
         descriptor.rate_per_second = value;
