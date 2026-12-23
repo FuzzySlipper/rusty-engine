@@ -58,6 +58,10 @@ Live debug commands:
   `vegetation.invalidate <metres>`.
 - `heightfield.pick <x> <y> <z> <dx> <dy> <dz>`: pick the drawn ground.
 - `heightfield.height <metres>`: fly this high over the hills.
+- `heightfield.measure <0|1>`: 1 starts counting afresh, 0 reports: updates,
+  tiles committed, the product's sampling apart from the Engine's work in the
+  stream, page making and picks, and the time until ground first drew and
+  until `Settled`.
 - `decals.scatter <count> <size> <0|1>`: scatter decals from the
   `marks.png` atlas (a footprint, a scorch, a splash and an ash ring;
   `generate-textures.py` writes it) over the ground where the camera looks,

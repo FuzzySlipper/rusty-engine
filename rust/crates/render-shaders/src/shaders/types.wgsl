@@ -134,7 +134,8 @@ struct Part {
     // between x and y metres from the camera; y 0 keeps it whole. A MORPH
     // part's morph instead (`rusty::view::morph_share`).
     fade: vec4<f32>,
-    // An animated instance's product shader value (`Surface.instance_parameter`).
+    // An animated instance's product shader value
+    // (`Surface.instance_parameter`). A MORPH part's least morph instead.
     instance: vec4<f32>,
     // A layered mesh's palette (LAYER_WEIGHTS): the terrain layer each of its
     // sixteen weights stands for, a byte each, four to a word.

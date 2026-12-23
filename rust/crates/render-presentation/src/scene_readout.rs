@@ -70,6 +70,9 @@ pub struct SceneObjectDetail<'a> {
     pub material_parameters: &'a std::collections::BTreeMap<u16, MaterialInstanceParameters>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub morph_focus: Option<[f64; 2]>,
+    /// The least its mesh's corners have morphed (`SetMorphFloors`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub morph_floors: Option<[u32; 4]>,
     /// A mesh's material slots as committed: the asset's, with the
     /// instance's overrides over them, each resolved to its retained
     /// material, its shader features and any product shader.
@@ -263,6 +266,7 @@ impl PresentationWorld {
             material_override: node.material_override.as_ref(),
             material_parameters: &node.material_parameters,
             morph_focus: node.morph_focus,
+            morph_floors: (node.morph_floors != [0; 4]).then_some(node.morph_floors),
             materials: self.material_bindings(node),
             child_handles: self.scene_children(handle).map(RenderHandle::raw).collect(),
         })

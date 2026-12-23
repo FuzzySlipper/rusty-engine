@@ -1,7 +1,8 @@
 //! Heightfield terrain (#9842): the product samples tiles of its height
-//! field when the Engine asks; the Engine keeps their residency, meshes them
-//! (in parallel, as each call finishes), draws them in rings about a focus
-//! with every ring geomorphing onto the next, and picks the drawn surface.
+//! field when the Engine asks; the Engine keeps their residency, hands the
+//! renderer each tile's samples as a page to draw, draws them in rings about
+//! a focus with every ring geomorphing onto the next where it shows, and
+//! picks the drawn surface from the samples.
 //! The mechanism is `svc_mesh::heightfield_tiles`; nodes are projected by
 //! `render_projection::HeightfieldProjector`.
 
@@ -307,7 +308,9 @@ impl RuntimeHeightfieldBridge {
         retained.focus = focus;
         // A camera focus is measured as the call finishes.
         if let Focus::Point(point) = focus {
+            // A point has no height: nothing it draws depends on one.
             retained.tiles.set_focus(Some(point));
+            retained.tiles.set_eye(None);
         }
         Ok(readout(retained))
     }
@@ -526,8 +529,8 @@ impl RuntimeHeightfieldBridge {
 
     /// As a call finishes: resolve every heightfield's place (a rebase moves
     /// it) and focus (`camera` gives a camera's position in the world, or
-    /// with `true` where it stands in the backdrop), mesh what waits, and
-    /// project the changes.
+    /// with `true` where it stands in the backdrop) with the eye's height over
+    /// it, make the pages that wait, and project the changes.
     pub(crate) fn settle(
         &mut self,
         camera: impl Fn(u64, bool) -> Option<[f64; 3]>,
@@ -541,8 +544,11 @@ impl RuntimeHeightfieldBridge {
                 let eye = camera(camera_handle, retained.layer == RenderLayer::Backdrop);
                 let point = eye.map(|eye| retained.heightfield_point(placement, eye));
                 retained.tiles.set_focus(point);
+                retained
+                    .tiles
+                    .set_eye(eye.map(|eye| (eye[1] - placement[1]) / retained.scale));
             }
-            retained.tiles.mesh();
+            retained.tiles.page();
             let changes = retained.tiles.take_changes();
             let projector = &mut state.projector;
             operations.extend(projector.place(*handle, render_placement(retained, placement)));
@@ -553,14 +559,14 @@ impl RuntimeHeightfieldBridge {
             }
             let materials = retained.materials();
             let water = retained.water.as_ref().map(|(_, id)| id.as_str());
-            for key in changes.meshed {
+            for key in changes.paged {
                 let origin = retained.tiles.layout().origin(key);
-                match retained.tiles.mesh_of(key) {
-                    Some(mesh) => operations.extend(projector.mesh(
+                match retained.tiles.page_of(key) {
+                    Some(page) => operations.extend(projector.page(
                         *handle,
                         key,
                         origin,
-                        mesh,
+                        page,
                         &materials,
                         water,
                         retained.tiles.is_drawn(key),
@@ -575,6 +581,9 @@ impl RuntimeHeightfieldBridge {
             // takes the visibility it ends with.
             for key in changes.shown.into_iter().chain(changes.hidden) {
                 operations.extend(projector.show(*handle, key, retained.tiles.is_drawn(key)));
+            }
+            for (key, floors) in changes.levelled {
+                operations.extend(projector.level(*handle, key, floors));
             }
         }
         push_frame(&mut self.frames, operations)

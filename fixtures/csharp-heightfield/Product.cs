@@ -95,6 +95,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private DecalRequest[] coals = [];
     private double coalSeconds, coolSeconds;
     private double flightHeight = FlightHeight;
+    // What the ground cost since `heightfield.measure 1`: the streamer's calls (commits and requests), the
+    // Engine's meshing as it settles each call, picks, the whole update, and when the ground first drew.
+    private long measureStarted;
+    private double streamMs, streamMostMs, meshMs, meshMostMs, pickMs, updateMs, sampleMsBefore, firstDrawnMs, settledMs;
+    private long updates, picks, meshed, committedBefore;
 
     public Product(ProductCreateContext context)
     {
@@ -165,15 +170,53 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     public ProductUpdateResult Update(ProductUpdate update)
     {
+        long started = Stopwatch.GetTimestamp();
+        MeasureSettled();
         double seconds = update.Facts.FixedDeltaSeconds * update.Facts.AdmittedStepCount;
         if (flying) angle += seconds * Speed / Radius;
         if (panelLooks.Length == 0) Fly();
+        long streaming = Stopwatch.GetTimestamp();
         streamer!.Update();
+        double streamed = Stopwatch.GetElapsedTime(streaming).TotalMilliseconds;
+        streamMs += streamed;
+        streamMostMs = Math.Max(streamMostMs, streamed);
         vegetation.Update();
         Cool(seconds);
         if (double.IsNaN(settleSeconds) && engine.Heightfield.Read(heightfield!).Settled)
             settleSeconds = Stopwatch.GetElapsedTime(settleStarted).TotalSeconds;
+        updates++;
+        updateMs += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         return ProductUpdateResult.None;
+    }
+
+    /// <summary>Adds what the Engine did as the call before settled: its meshing, first draw and settling.</summary>
+    private void MeasureSettled()
+    {
+        HeightfieldReadout readout = engine.Heightfield.Read(heightfield!);
+        double sinceStart = Stopwatch.GetElapsedTime(measureStarted).TotalMilliseconds;
+        meshMs += readout.MeshMicroseconds / 1e3;
+        meshMostMs = Math.Max(meshMostMs, readout.MeshMicroseconds / 1e3);
+        meshed += readout.MeshedTiles;
+        if (double.IsNaN(firstDrawnMs) && readout.DrawnTiles > 0) firstDrawnMs = sinceStart;
+        if (double.IsNaN(settledMs) && readout.Settled) settledMs = sinceStart;
+    }
+
+    [DebugCommand("heightfield.measure", Description = "1 starts measuring what the ground costs, 0 reports it: tiles committed and meshed, the streamer's calls, meshing, picks, the update and sampling in milliseconds.")]
+    public string Measure(float on)
+    {
+        HeightfieldReadout readout = engine.Heightfield.Read(heightfield!);
+        string report = FormattableString.Invariant(
+            $"updates={updates} committed={streamer!.Committed - committedBefore} meshed={meshed} streamMs={streamMs:F2} streamMostMs={streamMostMs:F2} meshMs={meshMs:F2} meshMostMs={meshMostMs:F2} pickMs={pickMs:F3} picks={picks} updateMs={updateMs:F2} sampleMs={streamer.SampleMilliseconds - sampleMsBefore:F1} firstDrawnMs={firstDrawnMs:F0} settledMs={settledMs:F0} resident={readout.ResidentTiles} drawn={readout.DrawnTiles} vertices={readout.Vertices} indices={readout.Indices} sampleMB={readout.SampleBytes / 1e6:F2} meshMB={readout.MeshBytes / 1e6:F2} waterTiles={readout.WaterTiles}");
+        if (on != 0)
+        {
+            (streamMs, streamMostMs, meshMs, meshMostMs, pickMs, updateMs) = (0, 0, 0, 0, 0, 0);
+            (updates, picks, meshed) = (0, 0, 0);
+            committedBefore = streamer.Committed;
+            sampleMsBefore = streamer.SampleMilliseconds;
+            (firstDrawnMs, settledMs) = (double.NaN, double.NaN);
+            measureStarted = Stopwatch.GetTimestamp();
+        }
+        return report;
     }
 
     private double Radius => continent == 0 ? FlightRadius : ContinentFlightRadius;
@@ -185,8 +228,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         double x = Math.Cos(angle) * Radius, z = Math.Sin(angle) * Radius;
         // Picked in the heightfield's layer: the backdrop's units for the continent.
+        long picking = Stopwatch.GetTimestamp();
         HeightfieldPickResult ground = engine.Heightfield.Pick(new(heightfield!,
             new((float)(x * Scale), (float)(PickFrom * 10 * Scale), (float)(z * Scale)), -Vector3.UnitY, 0));
+        pickMs += Stopwatch.GetElapsedTime(picking).TotalMilliseconds;
+        picks++;
         if (ground.Hit) eyeHeight = ground.Height + (continent == 0 ? flightHeight : ContinentFlightHeight);
         eye = new((float)x, (float)eyeHeight, (float)z);
         double heading = flying ? angle + (Math.PI / 2) : angle;
@@ -283,7 +329,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public string Continent(float mode)
     {
         continent = Math.Clamp((int)mode, 0, 2);
+        Measure(1);
         Build();
+        committedBefore = 0;
+        sampleMsBefore = 0;
         return Inspect();
     }
 

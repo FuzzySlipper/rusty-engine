@@ -647,6 +647,10 @@ impl Renderer {
                     self.refresh_morph(child);
                 }
             }
+            RenderDiff::SetMorphFloors { handle, floors } => {
+                self.node_mut(*handle)?.morph_floors = *floors;
+                self.refresh_morph(*handle);
+            }
             RenderDiff::SetParentJoint { handle, joint } => {
                 // The child follows the named joint of its animated parent.
                 // Until the parent's asset has it (a deferred one is still
@@ -946,6 +950,7 @@ impl Renderer {
                 parts,
                 names: Vec::new(),
                 morph_focus: None,
+                morph_floors: [0; 4],
             },
         );
         self.tables.dirty_nodes.insert(handle);
@@ -1514,6 +1519,7 @@ impl Renderer {
             }
             if let Some(morph) = mesh.morph.as_ref() {
                 row.fade = self.morph_fade(handle, morph);
+                row.instance = self.morph_floors(handle, mesh.bounds);
             }
             if volume_bounds.is_none() {
                 row.palette = mesh.layer_palette;
@@ -2519,6 +2525,14 @@ impl Renderer {
             return Ok(());
         }
         self.preparation.forget(&asset.asset);
+        let expanded = match crate::heightfield_mesh::expanded(&asset.payload) {
+            std::borrow::Cow::Borrowed(_) => None,
+            std::borrow::Cow::Owned(payload) => Some(StaticMeshAsset {
+                payload,
+                ..asset.clone()
+            }),
+        };
+        let asset = expanded.as_ref().unwrap_or(asset);
         let streams = resources::mesh_streams(&asset.payload, resources)?;
         let mesh = upload_static_mesh(&self.gpu, asset, &streams)?;
         self.install_static_mesh(asset, mesh)
@@ -2574,22 +2588,56 @@ impl Renderer {
         }
     }
 
-    /// Rewrite the morph rows of `handle`'s parts (its focus or place moved).
+    /// The least a morphing mesh of `handle` has morphed over `bounds`, its
+    /// corners' floors spread between them: `c + x·X + z·Z + xz·XZ` as
+    /// (c, X, Z, XZ), in the mesh's own units (`rusty::view::morph_share`).
+    fn morph_floors(&self, handle: RenderHandle, bounds: Aabb) -> [f32; 4] {
+        let floors = self
+            .tables
+            .nodes
+            .get(&handle)
+            .map_or([0; 4], |node| node.morph_floors);
+        if floors == [0; 4] {
+            return [0.0; 4];
+        }
+        let steps = f64::from(svc_heightfield::FLOOR_STEPS);
+        let [a, b, c, d] = floors.map(|floor| f64::from(floor) / steps);
+        let across = f64::from(bounds.max.x - bounds.min.x);
+        let down = f64::from(bounds.max.z - bounds.min.z);
+        let (x0, z0) = (f64::from(bounds.min.x), f64::from(bounds.min.z));
+        let (x, z, xz) = (
+            (b - a) / across,
+            (c - a) / down,
+            (a - b - c + d) / (across * down),
+        );
+        [
+            a - x * x0 - z * z0 + xz * x0 * z0,
+            x - xz * z0,
+            z - xz * x0,
+            xz,
+        ]
+        .map(|value| value as f32)
+    }
+
+    /// Rewrite the morph rows of `handle`'s parts (its focus, its floors or
+    /// its place moved).
     fn refresh_morph(&mut self, handle: RenderHandle) {
         let Some(node) = self.tables.nodes.get(&handle) else {
             return;
         };
-        let rows: Vec<(crate::tables::PartId, [f32; 4])> = node
+        let rows: Vec<(crate::tables::PartId, [f32; 4], [f32; 4])> = node
             .parts
             .iter()
             .filter_map(|id| {
                 let part = self.tables.parts.meta[*id as usize].as_ref()?;
-                let morph = self.part_mesh(part)?.morph.as_ref()?;
-                Some((*id, self.morph_fade(handle, morph)))
+                let mesh = self.part_mesh(part)?;
+                let fade = self.morph_fade(handle, mesh.morph.as_ref()?);
+                Some((*id, fade, self.morph_floors(handle, mesh.bounds)))
             })
             .collect();
-        for (id, fade) in rows {
+        for (id, fade, floors) in rows {
             self.tables.parts.set_fade(id, fade);
+            self.tables.parts.set_instance(id, floors);
         }
     }
 
@@ -3881,6 +3929,7 @@ fn op_name(op: &RenderDiff) -> &'static str {
     match op {
         RenderDiff::SetParentJoint { .. } => "setParentJoint",
         RenderDiff::SetMorphFocus { .. } => "setMorphFocus",
+        RenderDiff::SetMorphFloors { .. } => "setMorphFloors",
         RenderDiff::Create { .. } => "create",
         RenderDiff::CreateSpriteBatch { .. } => "createSpriteBatch",
         RenderDiff::DefineVoxelVolume { .. } => "defineVoxelVolume",

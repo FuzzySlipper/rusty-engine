@@ -3,8 +3,8 @@
 `engine.Heightfield` draws a product's 2.5D ground (distant ranges, a world
 map, an open far field) as rings of grid tiles about a focus. The product owns
 the height function and the world map and samples tiles when the Engine asks;
-the Engine owns residency, meshing (on its own threads), GPU resources, level
-of detail and the geomorph that hides it, and picks the drawn surface. A drawn
+the Engine owns residency, GPU resources, level of detail and the geomorph
+that hides it, and picks the drawn surface. A drawn
 heightfield does not collide; a [heightfield collider](#collision) gives the
 same height function to Spatial.
 
@@ -48,6 +48,19 @@ tile is `TileCells` cells a side (1 to 256), so each ring's tile is
   finer ring's edge lies on the coarser ring's grid lines, and the coarser
   ring is unmorphed wherever a finer ring ends. Nothing pops and the product
   sinks nothing.
+- **Where the coarser tile will do.** A coarser tile gives way to the finer
+  ones within it only where they would show: not where the eye stands as high
+  over them as the ring's morph ends, nor where the coarser surface parts
+  from theirs by less than half a pixel of a 1080-line, 60° picture (a plain,
+  however steep). Holes, water, several materials, and colours or layers that
+  differ always show. Each reason eases in as a floor under the finer tiles'
+  morph, so nothing pops and tiles still meet along their edges.
+- **One answer.** Which tiles draw and how far each has morphed is a function
+  of the focus, the eye's height and the tiles held, worked out on the CPU
+  (`svc_mesh::heightfield_tiles`) and told to the renderer
+  (`RenderDiff::SetMorphFocus`, `SetMorphFloors`). A pick, every view and
+  every reading of the scene see the same ground; another view changes none
+  of it.
 - **Refusals.** A ring whose tile is not a whole number of the finer ring's,
   or that does not reach far enough past the finer ring to morph onto it, is
   refused with `CSHARP_HEIGHTFIELD` and names the ring. A ring must reach
@@ -126,16 +139,19 @@ and `SampleMilliseconds` report its work.
 
 ## Drawing
 
-- **Meshing.** Tiles committed during a call are meshed as it finishes, in
-  parallel: a vertex per sample, normals from the heights about it, each cell
-  split along the diagonal whose ends are nearer in height (a ridge or a gully
-  is not cut across), and a skirt hanging below each edge (as deep as the
-  coarser ring's cell) to cover what a tile waiting for its samples would
-  leave open. A tile below the coarsest ring meshes once its coarser tile has
-  samples; new samples remesh the tile and the finer tiles within it.
+- **Pages.** A tile committed during a call becomes a page as it finishes:
+  its samples, shared rather than copied, and the coarser ring's beneath it.
+  The renderer has the surface from them (`svc_heightfield`): a vertex per
+  sample, normals from the heights about it, each cell split along the
+  diagonal whose ends are nearer in height before any morph (a ridge or a
+  gully is not cut across), and a skirt hanging below each edge (as deep as
+  the coarser ring's cell) to cover what a tile waiting for its samples would
+  leave open. A tile below the coarsest ring has a page once its coarser tile
+  has samples; new samples renew the page of the tile and of the finer tiles
+  within it, and the old ones draw until then.
 - **What draws.** A ring draws the tiles of its region; a coarser tile keeps
-  drawing until every finer tile within it is meshed, then gives way to them
-  all at once, and a finer tile draws only where every coarser tile above it
+  drawing until every finer tile within it has a page, then gives way to them
+  all at once where they [would show](#rings), and a finer tile draws only where every coarser tile above it
   has given way. So the ground has no holes while a ring loads (after a
   teleport the coarsest ring covers everything first) and nothing overlaps,
   whatever order tiles land in. Tiles are
@@ -189,7 +205,7 @@ distant ring's cell still draws where it runs.
   colour where the depth copy is too coarse to see it. It reads the depth in
   the layer's units, as the depth copy would: a heightfield drawn at `Scale`
   2 shades as one drawn at 1 with twice the depth.
-- **Level of detail.** The water meshes, morphs onto the coarser ring's
+- **Level of detail.** The water draws, morphs onto the coarser ring's
   water (or stays put where that has none), shows, hides and goes with its
   ground tile, with the ground's morph carried into the bed. It has no
   skirts, casts no shadow and is not picked.
@@ -210,17 +226,21 @@ distant ring's cell still draws where it runs.
 `HeightfieldFocus.Following(camera)` centres the rings on where that camera
 stands, measured as each call finishes (so the requests of a heightfield made
 during a call come with the next one); a backdrop heightfield measures where
-the camera stands in the backdrop under its view's link. `HeightfieldFocus.At(x,
-z)` centres them on a point of the heightfield, which `SetFocus` moves. Both
-the tiles drawn and the geomorph follow the same focus.
+the camera stands in the backdrop under its view's link. The camera's height
+over the heightfield's zero is the eye's, so a climb draws the ground below
+it coarser. `HeightfieldFocus.At(x, z)` centres them on a point of the
+heightfield, which `SetFocus` moves; a point has no height, and distance over
+the ground alone decides. Both the tiles drawn and the geomorph follow the
+same focus.
 
 ## Pick
 
 `Pick` meets a ray in the heightfield's layer with the surface as drawn now,
 morph included: the hit in the layer, its normal, its distance in layer units,
 and where it is in the heightfield (`X`, `Z`, `Height`) and on which ring.
-`MaxDistance` 0 reaches as far as the heightfield does. It walks only the cells
-the ray crosses in the tiles its bounds meet.
+`MaxDistance` 0 reaches as far as the heightfield does. It reads the samples,
+in only the cells the ray crosses of the tiles its bounds meet; no mesh of
+them need exist.
 
 ## Collision
 
@@ -280,16 +300,17 @@ ground.Update();
 
 `Read` (and `SetFocus`, `Invalidate`) return the focus, the tiles held, drawn
 and waiting, whether every tile the rings want is drawn (`Settled`), the
-drawn geometry, the samples and meshes held in bytes, the last call's
-meshing time and tiles, and how many drawn tiles draw water (`WaterTiles`).
+drawn geometry, the samples held in bytes (`SampleBytes`) and what the pages
+hold beside them (`MeshBytes`), the last call's page making (`MeshMicroseconds`,
+`MeshedTiles`), and how many drawn tiles draw water (`WaterTiles`).
 
-- **Meshing.** Tiles mesh in parallel as a call finishes, and `Read`
-  reports the last call's meshing time. Sampling is the product's own cost,
-  on its workers.
+- **Page making.** Pages are made in parallel as a call finishes, and `Read`
+  reports the last call's. Sampling is the product's own cost, on its
+  workers.
 - **Memory.** A vertex costs 48 bytes on the GPU plus 12 for its morph target
   (rings with a coarser one), an index 4. The Engine also keeps each tile's
-  samples (4 bytes a height, 16 a colour or weight set) and its mesh on the
-  CPU, for remeshing finer tiles and for picking. A water vertex costs as a
+  samples on the CPU (4 bytes a height, 16 a colour or weight set), for the
+  finer tiles' morph and for picking. A water vertex costs as a
   ground vertex, plus 8 bytes for its bed and 16 with water data; its
   samples 4 bytes a water height and 16 a water data value. A tile carries a skirt of
   `4 × TileCells` quads: small tiles pay proportionally more for it.

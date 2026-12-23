@@ -3,8 +3,7 @@ use crate::composition::ABI_OK;
 use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet};
 use crate::operation_diagnostics::{empty_receipt, receipt_codes};
 use render_model::{
-    decode_mesh_resource_payload, pack_mesh_resources, MeshPayloadDescriptor, RenderDiff,
-    StaticMeshAsset, StaticMeshInstanceDescriptor,
+    MeshPayloadDescriptor, RenderDiff, StaticMeshAsset, StaticMeshInstanceDescriptor,
 };
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
@@ -340,7 +339,10 @@ fn a_heightfield_asks_for_its_tiles_meshes_them_as_the_call_ends_and_draws_its_r
     let defined = created
         .iter()
         .filter(|op| {
-            matches!(op, RenderDiff::DefineStaticMesh { asset } if asset.payload.morph.is_some())
+            matches!(op, RenderDiff::DefineStaticMesh { asset } if matches!(
+                &asset.payload.source,
+                render_model::MeshPayloadSource::Heightfield(page) if page.coarser.is_some()
+            ))
         })
         .count();
     assert_eq!(defined, 144, "every fine tile morphs onto the coarse ring");
@@ -898,11 +900,20 @@ fn a_water_channel_draws_beside_its_tiles_unshadowed_and_survives_packing() {
     for asset in &water_meshes {
         let payload = &asset.payload;
         let vertices = payload.layout.vertex_count as usize;
-        assert_eq!(payload.water_bed.as_ref().unwrap().len(), vertices * 2);
+        let render_model::MeshPayloadSource::Heightfield(page) = &payload.source else {
+            panic!("{} is its samples", asset.asset);
+        };
+        assert!(page.water);
+        assert_eq!(
+            page.water_heights.as_ref().unwrap().len(),
+            page.heights.len()
+        );
         assert_eq!(payload.product_data.as_ref().unwrap().len(), vertices * 4);
         // Fine tiles morph onto the coarse ring's water, coarse ones do not.
         assert_eq!(
-            payload.morph.is_some(),
+            page.coarser
+                .as_ref()
+                .is_some_and(|coarser| coarser.water_heights.is_some()),
             asset.asset.contains("/water/0/"),
             "{}",
             asset.asset
@@ -928,13 +939,10 @@ fn a_water_channel_draws_beside_its_tiles_unshadowed_and_survives_packing() {
         .filter(|instance| instance.visible)
         .count();
 
-    // Packed, as a snapshot carries it, the bed comes back.
-    let packed = pack_mesh_resources(&[water_meshes[0].payload.clone()], 1 << 24).unwrap();
+    // As a snapshot carries it, a dry sample among them, it comes back.
     let carried: MeshPayloadDescriptor =
-        serde_json::from_str(&serde_json::to_string(&packed.payloads[0]).unwrap()).unwrap();
-    let decoded = decode_mesh_resource_payload(&carried, &packed.resources[0].bytes).unwrap();
-    assert_eq!(decoded.water_bed, water_meshes[0].payload.water_bed);
-    assert_eq!(decoded.product_data, water_meshes[0].payload.product_data);
+        serde_json::from_str(&serde_json::to_string(&water_meshes[0].payload).unwrap()).unwrap();
+    assert_eq!(carried, water_meshes[0].payload);
 
     services.begin_call(binding());
     let api = services.api();

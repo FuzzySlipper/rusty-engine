@@ -1,7 +1,9 @@
 //! Heightfield terrain (#9842): square tiles of a product-sampled height
-//! field in clipmap rings about a focus, meshed with the coarser ring's
-//! surface as each vertex's morph target, so the renderer can ease every
-//! ring onto the next before its edge.
+//! field in clipmap rings about a focus, each a page of samples (#12193) with
+//! the coarser ring's samples beneath it as its morph's target, so the
+//! renderer can ease every ring onto the next before its edge. What a page's
+//! surface is (its triangles, normals, targets and picks) is
+//! `svc-heightfield`'s.
 //!
 //! Ring 0 is the finest. Each ring's tile is a whole number of the finer
 //! ring's tiles, and a ring covers a square of its next coarser ring's tiles
@@ -15,9 +17,15 @@
 //! wherever the finer ring reaches. Coordinates here are the heightfield's
 //! own units; vertices are tile-local.
 
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use crate::terrain_layers::MAX_TERRAIN_LAYERS;
+use svc_heightfield::{
+    coarse_error, is_hole, triangles, window_cells, CoarseLimits, Coarser, Heights, Look, Page,
+    SurfacePoint, HOLE,
+};
+pub use svc_heightfield::{TileHit, TileMesh, TileWater};
+
+use crate::terrain_layers::{CHUNK_TERRAIN_LAYERS, MAX_TERRAIN_LAYERS};
 
 /// The most rings a heightfield has.
 pub const MAX_HEIGHTFIELD_RINGS: usize = 8;
@@ -348,57 +356,6 @@ impl TileSamples {
         }
         Ok(())
     }
-
-    /// The height at vertex (i, j), −1 to `cells + 1`.
-    fn height(&self, side: usize, i: i64, j: i64) -> f32 {
-        self.heights[(j + 1) as usize * side + (i + 1) as usize]
-    }
-
-    /// The water's height at vertex (i, j), as [`Self::height`]; NaN when dry.
-    fn water_height(&self, side: usize, i: i64, j: i64) -> f32 {
-        self.water_heights.as_ref().map_or(f32::NAN, |water| {
-            water[(j + 1) as usize * side + (i + 1) as usize]
-        })
-    }
-}
-
-/// Each vertex's normal, `cells + 1` a side, x fastest, from heights at its
-/// vertices and the ring about them (`height(i, j)`, −1 to `cells + 1`):
-/// central differences, one-sided beside a NaN.
-fn vertex_normals(cells: usize, cell_size: f64, height: impl Fn(i64, i64) -> f32) -> Vec<[f32; 3]> {
-    let side = cells + 1;
-    let mut normals = Vec::with_capacity(side * side);
-    for j in 0..side as i64 {
-        for i in 0..side as i64 {
-            let h = |di: i64, dj: i64| height(i + di, j + dj);
-            let slope = |before: f32, here: f32, after: f32| -> f32 {
-                match (before.is_nan(), after.is_nan()) {
-                    (false, false) => (after - before) / 2.0,
-                    (true, false) => after - here,
-                    (false, true) => here - before,
-                    (true, true) => 0.0,
-                }
-            };
-            let here = h(0, 0);
-            let (sx, sz) = if here.is_nan() {
-                (0.0, 0.0)
-            } else {
-                (
-                    slope(h(-1, 0), here, h(1, 0)) / cell_size as f32,
-                    slope(h(0, -1), here, h(0, 1)) / cell_size as f32,
-                )
-            };
-            let length = (sx * sx + 1.0 + sz * sz).sqrt();
-            normals.push([-sx / length, 1.0 / length, -sz / length]);
-        }
-    }
-    normals
-}
-
-/// Whether a cell of corners a (i, j), b (i+1, j), c (i, j+1), d (i+1, j+1)
-/// is split along a–d: the diagonal whose ends are nearer in height.
-fn falling_diagonal(a: f32, b: f32, c: f32, d: f32) -> bool {
-    (a - d).abs() <= (b - c).abs()
 }
 
 /// A surface's vertices and triangles.
@@ -413,730 +370,460 @@ pub fn surface_triangles(
     cell_size: f64,
     heights: &[f32],
 ) -> Option<SurfaceTriangles> {
-    let height_side = cells + 3;
     let side = cells + 1;
-    let height = |i: usize, j: usize| heights[(j + 1) * height_side + i + 1];
+    let heights = Heights {
+        cells,
+        cell: cell_size,
+        values: heights,
+    };
     let mut grid = vec![u32::MAX; side * side];
     let mut positions = Vec::new();
-    let mut triangles = Vec::new();
+    let mut drawn = Vec::new();
     for j in 0..cells {
         for i in 0..cells {
-            let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)];
-            if corners.iter().any(|(x, z)| height(*x, *z).is_nan()) {
+            if heights.corners(i, j).into_iter().any(is_hole) {
                 continue;
             }
-            let [a, b, c, d] = corners.map(|(x, z)| {
+            let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(x, z)| {
                 let index = &mut grid[z * side + x];
                 if *index == u32::MAX {
                     *index = positions.len() as u32;
                     positions.push([
                         x as f64 * cell_size,
-                        f64::from(height(x, z)),
+                        f64::from(heights.height(x, z)),
                         z as f64 * cell_size,
                     ]);
                 }
                 *index
             });
-            let falling = falling_diagonal(
-                height(i, j),
-                height(i + 1, j),
-                height(i, j + 1),
-                height(i + 1, j + 1),
-            );
-            if falling {
-                triangles.extend([[a, c, d], [a, d, b]]);
-            } else {
-                triangles.extend([[a, c, b], [b, c, d]]);
-            }
+            drawn.extend(triangles(corners, heights.falling(i, j)));
         }
     }
-    (!triangles.is_empty()).then_some((positions, triangles))
+    (!drawn.is_empty()).then_some((positions, drawn))
 }
 
-/// A tile's samples with the normals its mesh is drawn with, which the
-/// finer ring's targets and picking read.
+/// A tile's samples as everything that reads it takes them: the picker, the
+/// finer ring's targets, planted vegetation, and the renderer, which shares
+/// them. A product's NaN is [`HOLE`] here, and its 32 layer weights are the
+/// 16 the tile weighs most.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TileSurface {
     cells: usize,
     cell_size: f64,
-    samples: TileSamples,
-    /// Each vertex's normal, `side()`², x fastest.
-    normals: Vec<[f32; 3]>,
-    /// The water's, where the samples have water heights.
-    water_normals: Option<Vec<[f32; 3]>>,
+    heights: Arc<Vec<f32>>,
+    colors: Option<Arc<Vec<f32>>>,
+    layer_weights: Option<Arc<Vec<u8>>>,
+    layer_palette: Vec<u8>,
+    materials: Option<Arc<Vec<u32>>>,
+    /// Each material index a vertex has, ascending; 0 alone without any.
+    material_set: Vec<u32>,
+    water_heights: Option<Arc<Vec<f32>>>,
+    water_data: Option<Arc<Vec<f32>>>,
+    /// The lowest and highest sample; none where all are holes.
+    range: Option<[f32; 2]>,
+    water_range: Option<[f32; 2]>,
+    /// Any cell draws ground, or water.
+    draws: bool,
+    draws_water: bool,
+}
+
+/// The lowest and highest of the samples that are no hole, and whether any
+/// is one.
+fn range(values: &[f32]) -> (Option<[f32; 2]>, bool) {
+    let mut low = f32::INFINITY;
+    let mut high = HOLE;
+    let mut lowest = f32::INFINITY;
+    for value in values {
+        // A hole is the lowest value there is, so it never raises `high`.
+        high = high.max(*value);
+        lowest = lowest.min(*value);
+        low = low.min(if *value > HOLE { *value } else { f32::INFINITY });
+    }
+    ((high > HOLE).then_some([low, high]), lowest <= HOLE)
 }
 
 impl TileSurface {
     pub fn new(layout: &HeightfieldLayout, ring: usize, samples: TileSamples) -> Self {
         let cells = layout.tile_cells as usize;
-        let cell_size = layout.rings[ring].cell_size;
-        let heights = cells + 3;
-        let normals = vertex_normals(cells, cell_size, |i, j| samples.height(heights, i, j));
-        let water_normals = samples
-            .water_heights
-            .is_some()
-            .then(|| vertex_normals(cells, cell_size, |i, j| samples.water_height(heights, i, j)));
-        Self {
-            cells,
-            cell_size,
-            samples,
-            normals,
-            water_normals,
-        }
-    }
-
-    pub fn samples(&self) -> &TileSamples {
-        &self.samples
-    }
-
-    fn side(&self) -> usize {
-        self.cells + 1
-    }
-
-    fn height(&self, i: usize, j: usize) -> f32 {
-        self.samples.height(self.cells + 3, i as i64, j as i64)
-    }
-
-    fn normal(&self, i: usize, j: usize) -> [f32; 3] {
-        self.normals[j * self.side() + i]
-    }
-
-    fn water_height(&self, i: usize, j: usize) -> f32 {
-        self.samples
-            .water_height(self.cells + 3, i as i64, j as i64)
-    }
-
-    fn water_normal(&self, i: usize, j: usize) -> [f32; 3] {
-        self.water_normals
-            .as_ref()
-            .map_or([0.0, 1.0, 0.0], |normals| normals[j * self.side() + i])
-    }
-
-    /// Whether cell (i, j) is split along its (0, 0)–(1, 1) diagonal: the
-    /// diagonal whose ends are nearer in height, so a ridge or a gully is
-    /// not cut across.
-    fn falling_diagonal(&self, i: usize, j: usize) -> bool {
-        falling_diagonal(
-            self.height(i, j),
-            self.height(i + 1, j),
-            self.height(i, j + 1),
-            self.height(i + 1, j + 1),
-        )
-    }
-
-    /// The corners of the cell holding tile-local (x, z) and their weights
-    /// in the triangle of it the point falls in, as the GPU interpolates.
-    /// None outside the tile or where the ground has a hole.
-    fn corner_weights(&self, x: f64, z: f64) -> Option<CornerWeights> {
-        let limit = self.cells as f64;
-        // A place on the tile's edge may round a hair past it.
-        let slack = limit * 1e-9;
-        let (u, v) = (x / self.cell_size, z / self.cell_size);
-        if ![u, v]
-            .iter()
-            .all(|value| (-slack..=limit + slack).contains(value))
-        {
-            return None;
-        }
-        let (u, v) = (u.clamp(0.0, limit), v.clamp(0.0, limit));
-        let i = (u.floor() as usize).min(self.cells - 1);
-        let j = (v.floor() as usize).min(self.cells - 1);
-        let (fu, fv) = ((u - i as f64) as f32, (v - j as f64) as f32);
-        let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)];
-        if corners.iter().any(|(a, b)| self.height(*a, *b).is_nan()) {
-            return None;
-        }
-        // Weights of corners a (i, j), b (i+1, j), c (i, j+1), d (i+1, j+1).
-        let weights = if self.falling_diagonal(i, j) {
-            if fv >= fu {
-                [1.0 - fv, 0.0, fv - fu, fu]
-            } else {
-                [1.0 - fu, fu - fv, 0.0, fv]
+        let marked = |mut heights: Vec<f32>| {
+            for height in &mut heights {
+                *height = if height.is_nan() { HOLE } else { *height };
             }
-        } else if fu + fv <= 1.0 {
-            [1.0 - fu - fv, fu, fv, 0.0]
-        } else {
-            [0.0, 1.0 - fv, 1.0 - fu, fu + fv - 1.0]
+            heights
         };
-        Some((corners, weights))
+        let heights = marked(samples.heights);
+        let (ground_range, holed) = range(&heights);
+        let water_heights = samples.water_heights.map(marked);
+        let (water_range, dry) = water_heights.as_deref().map_or((None, false), range);
+        let (layer_weights, layer_palette) = match samples.layer_weights {
+            Some(mut weights) => {
+                if holed {
+                    // Nothing draws a hole's vertex, so its weights choose
+                    // no layer.
+                    for (index, vertex) in weights
+                        .as_chunks_mut::<MAX_TERRAIN_LAYERS>()
+                        .0
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        let (i, j) = (index % (cells + 1), index / (cells + 1));
+                        if is_hole(heights[(j + 1) * (cells + 3) + i + 1]) {
+                            vertex.fill(0.0);
+                        }
+                    }
+                }
+                let (narrowed, palette) =
+                    crate::terrain_layers::narrow_wide(MAX_TERRAIN_LAYERS, &weights);
+                (Some(Arc::new(narrowed)), palette)
+            }
+            None => (None, Vec::new()),
+        };
+        let mut surface = Self {
+            cells,
+            cell_size: layout.rings[ring].cell_size,
+            heights: Arc::new(heights),
+            colors: samples
+                .colors
+                .map(|colors| Arc::new(colors.into_flattened())),
+            layer_weights,
+            layer_palette,
+            material_set: distinct(samples.materials.as_deref()),
+            materials: samples.materials.map(Arc::new),
+            water_heights: water_heights.map(Arc::new),
+            water_data: samples
+                .water_data
+                .map(|data| Arc::new(data.into_flattened())),
+            range: ground_range,
+            water_range,
+            draws: ground_range.is_some(),
+            draws_water: water_range.is_some() && ground_range.is_some(),
+        };
+        // A hole leaves its cells undrawn, which may be every one.
+        if holed || dry {
+            let page = surface.page();
+            let any = |drawn: &dyn Fn(usize, usize) -> bool| {
+                (0..cells).any(|j| (0..cells).any(|i| drawn(i, j)))
+            };
+            let draws = any(&|i, j| page.solid(i, j));
+            let draws_water = surface.draws_water && any(&|i, j| page.wet(i, j));
+            surface.draws = draws;
+            surface.draws_water = draws_water;
+        }
+        surface
+    }
+
+    /// Its heights, a hole's [`HOLE`].
+    pub fn ground(&self) -> Heights<'_> {
+        self.grid(&self.heights)
+    }
+
+    /// Its water's levels; a hole is dry.
+    pub fn water(&self) -> Option<Heights<'_>> {
+        self.water_heights.as_ref().map(|water| self.grid(water))
+    }
+
+    fn grid<'a>(&self, values: &'a [f32]) -> Heights<'a> {
+        Heights {
+            cells: self.cells,
+            cell: self.cell_size,
+            values,
+        }
+    }
+
+    /// Each vertex's material index, `(cells + 1)²`; none, all 0.
+    pub fn materials(&self) -> Option<&[u32]> {
+        self.materials.as_ref().map(|values| values.as_slice())
+    }
+
+    /// The samples alone, as a page without a coarser ring.
+    fn page(&self) -> Page<'_> {
+        Page {
+            ground: self.ground(),
+            skirt: 0.0,
+            colors: self.colors.as_ref().map(|values| values.as_slice()),
+            layer_weights: self
+                .layer_weights
+                .as_ref()
+                .map(|weights| (weights.as_slice(), CHUNK_TERRAIN_LAYERS)),
+            materials: self.materials(),
+            water: self.water(),
+            water_data: self.water_data.as_ref().map(|values| values.as_slice()),
+            coarser: None,
+        }
+    }
+
+    fn look(&self) -> Look<'_> {
+        Look {
+            cells: self.cells,
+            colors: self.colors.as_ref().map(|values| values.as_slice()),
+            layer_weights: self
+                .layer_weights
+                .as_ref()
+                .map(|weights| (weights.as_slice(), CHUNK_TERRAIN_LAYERS)),
+            palette: &self.layer_palette,
+            material: match self.material_set.as_slice() {
+                [only] => Some(*only),
+                _ => None,
+            },
+        }
     }
 
     /// The drawn surface's height and (unnormalized) normal at tile-local
     /// (x, z): the triangle of its cell it falls in, weighted as the GPU
     /// interpolates. None in a hole or outside the tile.
-    pub fn surface(&self, x: f64, z: f64) -> Option<(f32, [f32; 3])> {
-        let (corners, weights) = self.corner_weights(x, z)?;
-        let mut height = 0.0;
-        let mut normal = [0.0; 3];
-        for ((a, b), weight) in corners.into_iter().zip(weights) {
-            height += self.height(a, b) * weight;
-            let n = self.normal(a, b);
-            for axis in 0..3 {
-                normal[axis] += n[axis] * weight;
-            }
-        }
-        Some((height, normal))
+    pub fn surface(&self, x: f64, z: f64) -> Option<SurfacePoint> {
+        let ground = self.ground();
+        ground.surface(&ground, ground.place_at(x, z)?)
     }
 
     /// The drawn water's height and (unnormalized) normal at tile-local
     /// (x, z), on the ground's triangles. None where its cell draws no water.
-    pub fn water_surface(&self, x: f64, z: f64) -> Option<(f32, [f32; 3])> {
-        let (corners, weights) = self.corner_weights(x, z)?;
-        if corners
-            .iter()
-            .any(|(a, b)| self.water_height(*a, *b).is_nan())
-        {
-            return None;
-        }
-        let mut height = 0.0;
-        let mut normal = [0.0; 3];
-        for ((a, b), weight) in corners.into_iter().zip(weights) {
-            height += self.water_height(a, b) * weight;
-            let n = self.water_normal(a, b);
-            for axis in 0..3 {
-                normal[axis] += n[axis] * weight;
-            }
-        }
-        Some((height, normal))
+    pub fn water_surface(&self, x: f64, z: f64) -> Option<SurfacePoint> {
+        let ground = self.ground();
+        self.water()?.surface(&ground, ground.place_at(x, z)?)
+    }
+
+    /// The samples held, in bytes.
+    pub fn bytes(&self) -> usize {
+        let floats = |values: &Option<Arc<Vec<f32>>>| values.as_ref().map_or(0, |v| v.len() * 4);
+        self.heights.len() * 4
+            + floats(&self.colors)
+            + floats(&self.water_heights)
+            + floats(&self.water_data)
+            + self.layer_weights.as_ref().map_or(0, |v| v.len())
+            + self.materials.as_ref().map_or(0, |v| v.len() * 4)
     }
 }
 
-/// A cell's four corners (i, j) and their weights at a point in it.
-type CornerWeights = ([(usize, usize); 4], [f32; 4]);
-
-/// A meshed tile in its own coordinates (its first vertex at the origin).
-#[derive(Debug, Clone, PartialEq)]
-pub struct TileMesh {
-    pub positions: Vec<f32>,
-    pub normals: Vec<f32>,
-    /// The heightfield's own x and z at each vertex: the layers' tile
-    /// coordinates.
-    pub uvs: Vec<f32>,
-    /// Linear RGBA colours, a tint.
-    pub colors: Option<Vec<f32>>,
-    /// [`crate::CHUNK_TERRAIN_LAYERS`] unorm8 terrain layer weights per vertex, in
-    /// [`Self::layer_palette`]'s order; empty without weights.
-    pub layer_weights: Vec<u8>,
-    /// The layers the weights stand for: the 1 to [`crate::CHUNK_TERRAIN_LAYERS`]
-    /// the tile weighs most, in layer order.
-    pub layer_palette: Vec<u8>,
-    pub indices: Vec<u32>,
-    /// (material index, first index, index count), by material.
-    pub groups: Vec<(u32, u32, u32)>,
-    /// Each vertex's height change and target normal x and z, for a ring
-    /// with a coarser one.
-    pub morph: Option<Vec<f32>>,
-    /// The ring's morph range (`HeightfieldRing::morph`), with the targets.
-    pub morph_range: Option<(f64, f64)>,
-    /// Bounds of every vertex and its target.
-    pub min: [f32; 3],
-    pub max: [f32; 3],
-    /// The water channel's surface, where any cell draws water.
-    pub water: Option<TileWater>,
-    /// Each grid vertex's index, `side()`², x fastest; −1 in a hole.
-    grid: Vec<i32>,
-    cells: usize,
-    cell_size: f64,
+/// The values a tile's vertices have, ascending.
+fn distinct(materials: Option<&[u32]>) -> Vec<u32> {
+    let Some(materials) = materials else {
+        return vec![0];
+    };
+    let mut set: Vec<u32> = Vec::new();
+    let mut last = None;
+    for material in materials {
+        // Neighbours mostly agree.
+        if last == Some(*material) {
+            continue;
+        }
+        last = Some(*material);
+        if let Err(at) = set.binary_search(material) {
+            set.insert(at, *material);
+        }
+    }
+    set
 }
 
-/// A tile's water: the ground's grid over its wet cells, split by the
-/// ground's diagonals so water and ground are linear on the same triangles,
-/// without skirts. It morphs over the ground's range (`TileMesh::morph_range`)
-/// onto the coarser ring's water.
+/// The coarser ring's samples a tile's morph reads
+/// ([`svc_heightfield::Coarser`]): a copy, so a page stands alone wherever it
+/// goes.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TileWater {
-    pub positions: Vec<f32>,
-    /// From the water heights.
-    pub normals: Vec<f32>,
-    /// As the ground's: the heightfield's own x and z.
-    pub uvs: Vec<f32>,
-    /// Per vertex the bed depth (water over the drawn ground) and its change
-    /// by the morph's end, as the water and the ground both morph.
-    pub bed: Vec<f32>,
-    /// Four values per vertex for the material's shade stage.
-    pub data: Option<Vec<f32>>,
-    pub indices: Vec<u32>,
-    /// Each vertex's height change and target normal x and z, for a ring
-    /// with a coarser one.
-    pub morph: Option<Vec<f32>>,
-    /// Bounds of every vertex and its target.
-    pub min: [f32; 3],
-    pub max: [f32; 3],
+pub struct CoarserWindow {
+    pub ratio: u32,
+    pub offset: [u32; 2],
+    pub cells: u32,
+    pub cell_size: f64,
+    pub heights: Arc<Vec<f32>>,
+    pub water_heights: Option<Arc<Vec<f32>>>,
 }
 
-/// Mesh `key` from its samples, with targets on the coarser ring's surface
-/// (`parent`, its tile and where that tile stands) where it has one. None
-/// where nothing in it is sampled.
-pub fn mesh_tile(
+/// One tile as it is drawn and picked: its samples, shared with whoever holds
+/// them, and the coarser ring's beneath it. It holds no vertices: the GPU
+/// derives the surface from it, and so does a pick, as far as its ray goes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TilePage {
+    surface: Arc<TileSurface>,
+    pub coarser: Option<CoarserWindow>,
+    /// The ring's morph range, with a coarser ring.
+    pub morph: Option<(f64, f64)>,
+    pub skirt: f64,
+    /// Bounds of the ground, its skirts, and everywhere it morphs through.
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    /// Bounds of the water, where any cell draws some.
+    pub water: Option<([f32; 3], [f32; 3])>,
+    /// The most the coarser surface parts from this one
+    /// ([`svc_heightfield::coarse_error`]).
+    pub error: f32,
+}
+
+impl TilePage {
+    pub fn cells(&self) -> u32 {
+        self.surface.cells as u32
+    }
+
+    pub fn cell_size(&self) -> f64 {
+        self.surface.cell_size
+    }
+
+    /// The materials its triangles may draw with, ascending.
+    pub fn materials(&self) -> &[u32] {
+        &self.surface.material_set
+    }
+
+    pub fn layer_palette(&self) -> &[u8] {
+        &self.surface.layer_palette
+    }
+
+    pub fn heights(&self) -> &Arc<Vec<f32>> {
+        &self.surface.heights
+    }
+
+    pub fn colors(&self) -> Option<&Arc<Vec<f32>>> {
+        self.surface.colors.as_ref()
+    }
+
+    pub fn layer_weights(&self) -> Option<&Arc<Vec<u8>>> {
+        self.surface.layer_weights.as_ref()
+    }
+
+    pub fn vertex_materials(&self) -> Option<&Arc<Vec<u32>>> {
+        self.surface.materials.as_ref()
+    }
+
+    pub fn water_heights(&self) -> Option<&Arc<Vec<f32>>> {
+        self.surface.water_heights.as_ref()
+    }
+
+    pub fn water_data(&self) -> Option<&Arc<Vec<f32>>> {
+        self.surface.water_data.as_ref()
+    }
+
+    /// The lowest and highest of its own samples, unmorphed.
+    pub fn range(&self) -> [f32; 2] {
+        self.surface.range.unwrap_or([0.0; 2])
+    }
+
+    /// What the page is, to pick or expand.
+    pub fn view(&self) -> Page<'_> {
+        Page {
+            skirt: self.skirt as f32,
+            coarser: self.coarser.as_ref().map(|coarser| {
+                let grid = |values| Heights {
+                    cells: coarser.cells as usize,
+                    cell: coarser.cell_size,
+                    values,
+                };
+                Coarser {
+                    ratio: coarser.ratio,
+                    offset: coarser.offset,
+                    heights: grid(coarser.heights.as_slice()),
+                    water: coarser.water_heights.as_ref().map(|water| grid(water)),
+                }
+            }),
+            ..self.surface.page()
+        }
+    }
+}
+
+/// How far a projected edge may move before a coarser surface shows for one:
+/// half a pixel of a 1080-line picture 60 degrees high.
+pub const COARSE_ANGLE: f64 = 0.0005;
+
+/// How far a coarser surface's normals, and its colours and layers, may part
+/// from a tile's before it looks different however far off it is.
+const COARSE_NORMAL: f32 = 0.02;
+const COARSE_LOOK: f32 = 0.01;
+
+/// `key`'s page from its samples, with its coarser tile's beneath it where it
+/// has one. None where the tile draws nothing.
+pub fn page_tile(
     layout: &HeightfieldLayout,
     key: TileKey,
-    surface: &TileSurface,
-    parent: Option<(&TileSurface, [f64; 2])>,
-) -> Option<TileMesh> {
-    let ring = &layout.rings[key.ring as usize];
-    let cells = layout.tile_cells as usize;
-    let side = cells + 1;
-    let cell = ring.cell_size;
-    let origin = layout.origin(key);
-    let samples = surface.samples();
-    let mut grid = vec![-1_i32; side * side];
-    let mut positions = Vec::with_capacity(side * side * 3);
-    let mut normals = Vec::with_capacity(side * side * 3);
-    let mut uvs = Vec::with_capacity(side * side * 2);
-    let streamed = samples.colors.as_ref();
-    let mut colors = streamed.map(|_| Vec::with_capacity(side * side * 4));
-    let mut wide = samples
-        .layer_weights
-        .as_ref()
-        .map(|_| Vec::with_capacity(side * side * MAX_TERRAIN_LAYERS));
-    let mut materials = Vec::with_capacity(side * side);
-    let mut morph = parent.map(|_| Vec::with_capacity(side * side * 3));
-    // Each grid vertex's ground rise by the morph's end, for the water's bed.
-    let mut ground_rise = vec![0.0_f32; side * side];
-    for j in 0..side {
-        for i in 0..side {
-            let height = surface.height(i, j);
-            if height.is_nan() {
-                continue;
-            }
-            let at = j * side + i;
-            grid[at] = (positions.len() / 3) as i32;
-            let (x, z) = (i as f64 * cell, j as f64 * cell);
-            positions.extend_from_slice(&[x as f32, height, z as f32]);
-            let normal = surface.normal(i, j);
-            normals.extend_from_slice(&normal);
-            uvs.extend_from_slice(&[(origin[0] + x) as f32, (origin[1] + z) as f32]);
-            if let (Some(colors), Some(stream)) = (colors.as_mut(), streamed) {
-                colors.extend_from_slice(&stream[at]);
-            }
-            if let (Some(wide), Some(stream)) = (wide.as_mut(), &samples.layer_weights) {
-                wide.extend_from_slice(&stream[at * MAX_TERRAIN_LAYERS..][..MAX_TERRAIN_LAYERS]);
-            }
-            materials.push(samples.materials.as_ref().map_or(0, |values| values[at]));
-            if let (Some(morph), Some((coarser, at))) = (morph.as_mut(), parent) {
-                // The coarser surface where this vertex stands.
-                let target = coarser.surface(origin[0] + x - at[0], origin[1] + z - at[1]);
-                let targeted = morph_target(target, height, normal);
-                ground_rise[j * side + i] = targeted[0];
-                morph.extend_from_slice(&targeted);
-            }
-        }
-    }
-    let mut by_material: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for j in 0..cells {
-        for i in 0..cells {
-            let corner = |di: usize, dj: usize| grid[(j + dj) * side + i + di];
-            let (a, b, c, d) = (corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1));
-            if a < 0 || b < 0 || c < 0 || d < 0 {
-                continue;
-            }
-            let triangles = if surface.falling_diagonal(i, j) {
-                [[a, c, d], [a, d, b]]
-            } else {
-                [[a, c, b], [b, c, d]]
-            };
-            for triangle in triangles {
-                let material = triangle_material(triangle.map(|vertex| materials[vertex as usize]));
-                by_material
-                    .entry(material)
-                    .or_default()
-                    .extend(triangle.map(|vertex| vertex as u32));
-            }
-        }
-    }
-    if by_material.is_empty() {
-        return None;
-    }
-    // A skirt hangs below each edge, facing out, drawn as its top's material.
-    // (first vertex, step along the edge, wound the other way)
-    #[allow(clippy::type_complexity)]
-    let edges: [((usize, usize), (usize, usize), bool); 4] = [
-        ((0, 0), (1, 0), false),
-        ((cells, 0), (0, 1), false),
-        ((0, cells), (1, 0), true),
-        ((0, 0), (0, 1), true),
-    ];
-    let drop = ring.skirt as f32;
-    for ((x0, z0), (dx, dz), flip) in edges {
-        for step in 0..cells {
-            let (i, j) = (x0 + step * dx, z0 + step * dz);
-            let (a, b) = (grid[j * side + i], grid[(j + dz) * side + i + dx]);
-            if a < 0 || b < 0 {
-                continue;
-            }
-            let start = (positions.len() / 3) as u32;
-            for top in [a as usize, b as usize] {
-                positions.extend_from_slice(&[
-                    positions[top * 3],
-                    positions[top * 3 + 1] - drop,
-                    positions[top * 3 + 2],
-                ]);
-                normals.extend_from_slice(&[
-                    normals[top * 3],
-                    normals[top * 3 + 1],
-                    normals[top * 3 + 2],
-                ]);
-                uvs.extend_from_slice(&[uvs[top * 2], uvs[top * 2 + 1]]);
-                if let Some(colors) = colors.as_mut() {
-                    let rgba: [f32; 4] = colors[top * 4..top * 4 + 4].try_into().unwrap();
-                    colors.extend_from_slice(&rgba);
-                }
-                if let Some(morph) = morph.as_mut() {
-                    let target: [f32; 3] = morph[top * 3..top * 3 + 3].try_into().unwrap();
-                    morph.extend_from_slice(&target);
-                }
-                if let Some(wide) = wide.as_mut() {
-                    wide.extend_from_within(
-                        top * MAX_TERRAIN_LAYERS..(top + 1) * MAX_TERRAIN_LAYERS,
-                    );
-                }
-            }
-            let (a, b) = (a as u32, b as u32);
-            let quad = if flip {
-                [b, a, start + 1, start + 1, a, start]
-            } else {
-                [a, b, start, start, b, start + 1]
-            };
-            by_material
-                .entry(materials[a as usize])
-                .or_default()
-                .extend(quad);
-        }
-    }
-    let mut indices = Vec::new();
-    let mut groups = Vec::new();
-    for (material, triangles) in by_material {
-        groups.push((material, indices.len() as u32, triangles.len() as u32));
-        indices.extend(triangles);
-    }
-    let mut min = [f32::INFINITY; 3];
-    let mut max = [f32::NEG_INFINITY; 3];
-    for (index, point) in positions.as_chunks::<3>().0.iter().enumerate() {
-        let rise = morph.as_ref().map_or(0.0, |morph| morph[index * 3]);
-        for axis in 0..3 {
-            min[axis] = min[axis].min(point[axis]);
-            max[axis] = max[axis].max(point[axis]);
-        }
-        min[1] = min[1].min(point[1] + rise);
-        max[1] = max[1].max(point[1] + rise);
-    }
-    let (layer_weights, layer_palette) = wide.map_or_else(Default::default, |wide| {
-        crate::terrain_layers::narrow_wide(MAX_TERRAIN_LAYERS, &wide)
-    });
-    let water = samples
-        .water_heights
-        .as_ref()
-        .and_then(|_| mesh_water(layout, key, surface, parent, &grid, &ground_rise));
-    Some(TileMesh {
-        positions,
-        normals,
-        uvs,
-        colors,
-        layer_weights,
-        layer_palette,
-        indices,
-        groups,
-        morph_range: ring.morph.filter(|_| morph.is_some()),
-        morph,
+    surface: &Arc<TileSurface>,
+    parent: Option<&TileSurface>,
+) -> Option<TilePage> {
+    let range = surface.range.filter(|_| surface.draws)?;
+    let ring = &layout.rings[usize::from(key.ring)];
+    let cells = layout.tile_cells;
+    let ratio = ring.per_parent as u32;
+    // Where the tile stands in its coarser one, in its own cells.
+    let at = [key.x, key.z].map(|place| place.rem_euclid(ring.per_parent) as u32 * cells);
+    let coarser = parent.map(|parent| window(parent, cells, ratio, at, surface.draws_water));
+    let ground = |low: f32, high: f32, values: Option<&Arc<Vec<f32>>>| {
+        let morphed = values.and_then(|values| self::range(values).0);
+        let [low_end, high_end] = morphed.unwrap_or([low, high]);
+        [low.min(low_end), high.max(high_end)]
+    };
+    let extent = (f64::from(cells) * ring.cell_size) as f32;
+    let bounds = |[low, high]: [f32; 2]| ([0.0, low, 0.0], [extent, high, extent]);
+    let [low, high] = ground(
+        range[0],
+        range[1],
+        coarser.as_ref().map(|coarser| &coarser.heights),
+    );
+    let (min, max) = bounds([low - ring.skirt as f32, high]);
+    let water = surface
+        .water_range
+        .filter(|_| surface.draws_water)
+        .map(|[low, high]| {
+            let window = coarser.as_ref().and_then(|c| c.water_heights.as_ref());
+            bounds(ground(low, high, window))
+        });
+    let mut page = TilePage {
+        surface: surface.clone(),
+        coarser,
+        morph: ring.morph.filter(|_| parent.is_some()),
+        skirt: ring.skirt,
         min,
         max,
         water,
-        grid,
-        cells,
-        cell_size: cell,
-    })
-}
-
-/// A vertex's morph target from the coarser surface where it stands (its
-/// height there and unnormalized normal): its height change and target
-/// normal x and z; none, where the coarser surface has nothing there.
-fn morph_target(target: Option<(f32, [f32; 3])>, height: f32, normal: [f32; 3]) -> [f32; 3] {
-    match target {
-        Some((target, n)) => {
-            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            [target - height, n[0] / length, n[2] / length]
-        }
-        None => [0.0, normal[0], normal[2]],
-    }
-}
-
-/// The water over a tile's ground (`grid`: the ground mesh's vertex at each
-/// grid place, −1 in a hole; `ground_rise`: each place's ground rise by the
-/// morph's end). None where no cell draws water.
-fn mesh_water(
-    layout: &HeightfieldLayout,
-    key: TileKey,
-    surface: &TileSurface,
-    parent: Option<(&TileSurface, [f64; 2])>,
-    grid: &[i32],
-    ground_rise: &[f32],
-) -> Option<TileWater> {
-    let cell = layout.rings[key.ring as usize].cell_size;
-    let cells = layout.tile_cells as usize;
-    let side = cells + 1;
-    let origin = layout.origin(key);
-    let samples = surface.samples();
-    let wet = |i: usize, j: usize| grid[j * side + i] >= 0 && !surface.water_height(i, j).is_nan();
-    let mut indices = Vec::new();
-    let mut water_grid = vec![u32::MAX; side * side];
-    let mut count = 0_u32;
-    for j in 0..cells {
-        for i in 0..cells {
-            let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)];
-            if !corners.iter().all(|(a, b)| wet(*a, *b)) {
-                continue;
-            }
-            let [a, b, c, d] = corners.map(|(x, z)| {
-                let index = &mut water_grid[z * side + x];
-                if *index == u32::MAX {
-                    *index = count;
-                    count += 1;
-                }
-                *index
-            });
-            // The ground's diagonal, so the bed depth is linear on each
-            // triangle and its zero is where the drawn ground meets it.
-            if surface.falling_diagonal(i, j) {
-                indices.extend_from_slice(&[a, c, d, a, d, b]);
-            } else {
-                indices.extend_from_slice(&[a, c, b, b, c, d]);
-            }
-        }
-    }
-    if indices.is_empty() {
-        return None;
-    }
-    let vertices = count as usize;
-    let mut positions = vec![0.0; vertices * 3];
-    let mut normals = vec![0.0; vertices * 3];
-    let mut uvs = vec![0.0; vertices * 2];
-    let mut bed = vec![0.0; vertices * 2];
-    let mut data = samples.water_data.as_ref().map(|_| vec![0.0; vertices * 4]);
-    let mut morph = parent.map(|_| vec![0.0; vertices * 3]);
-    let mut min = [f32::INFINITY; 3];
-    let mut max = [f32::NEG_INFINITY; 3];
-    for j in 0..side {
-        for i in 0..side {
-            let at = j * side + i;
-            let vertex = water_grid[at];
-            if vertex == u32::MAX {
-                continue;
-            }
-            let v = vertex as usize;
-            let (x, z) = (i as f64 * cell, j as f64 * cell);
-            let level = surface.water_height(i, j);
-            let normal = surface.water_normal(i, j);
-            positions[v * 3..v * 3 + 3].copy_from_slice(&[x as f32, level, z as f32]);
-            normals[v * 3..v * 3 + 3].copy_from_slice(&normal);
-            uvs[v * 2..v * 2 + 2]
-                .copy_from_slice(&[(origin[0] + x) as f32, (origin[1] + z) as f32]);
-            let mut rise = 0.0;
-            if let (Some(morph), Some((coarser, parent_at))) = (morph.as_mut(), parent) {
-                // The coarser water where this vertex stands, on the coarser
-                // ground's triangles; the water stays where it has none.
-                let target = coarser
-                    .water_surface(origin[0] + x - parent_at[0], origin[1] + z - parent_at[1]);
-                let targeted = morph_target(target, level, normal);
-                rise = targeted[0];
-                morph[v * 3..v * 3 + 3].copy_from_slice(&targeted);
-            }
-            bed[v * 2..v * 2 + 2]
-                .copy_from_slice(&[level - surface.height(i, j), rise - ground_rise[at]]);
-            if let (Some(data), Some(stream)) = (data.as_mut(), &samples.water_data) {
-                data[v * 4..v * 4 + 4].copy_from_slice(&stream[at]);
-            }
-            for (axis, value) in [x as f32, level, z as f32].into_iter().enumerate() {
-                min[axis] = min[axis].min(value);
-                max[axis] = max[axis].max(value);
-            }
-            min[1] = min[1].min(level + rise);
-            max[1] = max[1].max(level + rise);
-        }
-    }
-    Some(TileWater {
-        positions,
-        normals,
-        uvs,
-        bed,
-        data,
-        indices,
-        morph,
-        min,
-        max,
-    })
-}
-
-/// A triangle's material: the one most of its corners have, else the
-/// highest, so a product orders its materials by which wins a three-way
-/// meeting.
-fn triangle_material(corners: [u32; 3]) -> u32 {
-    let [a, b, c] = corners;
-    if a == b || a == c {
-        a
-    } else if b == c {
-        b
-    } else {
-        a.max(b).max(c)
-    }
-}
-
-/// Where a ray first meets a tile's drawn surface.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TileHit {
-    /// Along the ray, in units of its direction's length.
-    pub distance: f64,
-    /// Tile-local.
-    pub point: [f64; 3],
-    pub normal: [f64; 3],
-}
-
-impl TileMesh {
-    /// The first point along a tile-local ray where the drawn surface is
-    /// met from above, its vertices raised by `share(x, z)` of their morph
-    /// (the morph share at a tile-local place, as the renderer reckons it).
-    pub fn pick(
-        &self,
-        origin: [f64; 3],
-        direction: [f64; 3],
-        share: impl Fn(f64, f64) -> f64,
-    ) -> Option<TileHit> {
-        let side = self.cells + 1;
-        let extent = self.cells as f64 * self.cell_size;
-        // The ray's span over the tile's square, in x and z.
-        let (mut enter, mut leave) = (0.0_f64, f64::INFINITY);
-        for axis in [0, 2] {
-            if direction[axis].abs() < 1e-12 {
-                if !(0.0..=extent).contains(&origin[axis]) {
-                    return None;
-                }
-            } else {
-                let a = (0.0 - origin[axis]) / direction[axis];
-                let b = (extent - origin[axis]) / direction[axis];
-                enter = enter.max(a.min(b));
-                leave = leave.min(a.max(b));
-            }
-        }
-        if enter > leave {
-            return None;
-        }
-        let vertex = |i: usize, j: usize| -> Option<[f64; 3]> {
-            let index = self.grid[j * side + i];
-            (index >= 0).then(|| {
-                let index = index as usize;
-                let p = &self.positions[index * 3..index * 3 + 3];
-                let (x, z) = (f64::from(p[0]), f64::from(p[2]));
-                let rise = self
-                    .morph
-                    .as_ref()
-                    .map_or(0.0, |morph| f64::from(morph[index * 3]) * share(x, z));
-                [x, f64::from(p[1]) + rise, z]
-            })
-        };
-        // Walk the cells the ray's shadow crosses, nearest first.
-        let point =
-            |t: f64| std::array::from_fn::<f64, 3, _>(|axis| origin[axis] + direction[axis] * t);
-        let cell_of =
-            |value: f64| ((value / self.cell_size).floor() as i64).clamp(0, self.cells as i64 - 1);
-        let start = point(enter);
-        let (mut i, mut j) = (cell_of(start[0]), cell_of(start[2]));
-        let step = |axis: usize| if direction[axis] > 0.0 { 1 } else { -1 };
-        let next_edge = |cell: i64, axis: usize| -> f64 {
-            if direction[axis].abs() < 1e-12 {
-                return f64::INFINITY;
-            }
-            let edge = if direction[axis] > 0.0 {
-                cell + 1
-            } else {
-                cell
-            } as f64
-                * self.cell_size;
-            (edge - origin[axis]) / direction[axis]
-        };
-        loop {
-            let (ci, cj) = (i as usize, j as usize);
-            let corners = [
-                vertex(ci, cj),
-                vertex(ci + 1, cj),
-                vertex(ci, cj + 1),
-                vertex(ci + 1, cj + 1),
-            ];
-            if let [Some(a), Some(b), Some(c), Some(d)] = corners {
-                // The diagonal `mesh_tile` drew, chosen from the unmorphed
-                // heights: a morph moves the corners, not the indices.
-                let base =
-                    |i: usize, j: usize| self.positions[self.grid[j * side + i] as usize * 3 + 1];
-                let falling = (base(ci, cj) - base(ci + 1, cj + 1)).abs()
-                    <= (base(ci + 1, cj) - base(ci, cj + 1)).abs();
-                let triangles = if falling {
-                    [[a, c, d], [a, d, b]]
-                } else {
-                    [[a, c, b], [b, c, d]]
-                };
-                let best = triangles
-                    .iter()
-                    .filter_map(|triangle| intersect(origin, direction, triangle))
-                    .min_by(|x, y| x.distance.total_cmp(&y.distance));
-                if best.is_some() {
-                    return best;
-                }
-            }
-            let (tx, tz) = (next_edge(i, 0), next_edge(j, 2));
-            if tx.min(tz) > leave {
-                return None;
-            }
-            if tx <= tz {
-                i += step(0);
-            } else {
-                j += step(2);
-            }
-            if !(0..self.cells as i64).contains(&i) || !(0..self.cells as i64).contains(&j) {
-                return None;
-            }
-        }
-    }
-}
-
-/// Where a ray meets a triangle's upper face (Möller–Trumbore).
-fn intersect(origin: [f64; 3], direction: [f64; 3], triangle: &[[f64; 3]; 3]) -> Option<TileHit> {
-    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    let cross = |a: [f64; 3], b: [f64; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
+        error: f32::INFINITY,
     };
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let [p0, p1, p2] = *triangle;
-    let (e1, e2) = (sub(p1, p0), sub(p2, p0));
-    let normal = cross(e1, e2);
-    // Only the upper face: the ray runs against the normal.
-    if dot(normal, direction) >= 0.0 {
-        return None;
+    let water = |surface: &TileSurface| surface.water_heights.is_some();
+    if let (Some(parent), Some((_, end))) = (
+        parent.filter(|parent| !water(parent) && !water(surface)),
+        page.morph,
+    ) {
+        let limits = CoarseLimits {
+            height: (end * COARSE_ANGLE) as f32,
+            normal: COARSE_NORMAL,
+            look: COARSE_LOOK,
+        };
+        page.error = coarse_error(&page.view(), surface.look(), parent.look(), at, limits);
     }
-    let h = cross(direction, e2);
-    let a = dot(e1, h);
-    let f = 1.0 / a;
-    let s = sub(origin, p0);
-    let u = f * dot(s, h);
-    if !(0.0..=1.0).contains(&u) {
-        return None;
+    Some(page)
+}
+
+/// The coarser tile's samples beneath the tile that stands `at` in it, in
+/// cells of its own of which `ratio` cross one of the coarser tile's, and the
+/// water's where it has `water` itself.
+fn window(
+    parent: &TileSurface,
+    cells: u32,
+    ratio: u32,
+    at: [u32; 2],
+    water: bool,
+) -> CoarserWindow {
+    let first = at.map(|value| value / ratio);
+    let offset = at.map(|value| value % ratio);
+    let across = window_cells(cells, ratio, offset);
+    let copy = |values: &Vec<f32>| {
+        let from = parent.cells + 3;
+        let side = across as usize + 3;
+        let mut window = vec![HOLE; side * side];
+        // Where one axis needs a cell fewer than the other, the last row or
+        // column may stand past the coarser tile's samples; nothing reads it.
+        let width = side.min(from - first[0] as usize);
+        for (row, copied) in window.chunks_exact_mut(side).enumerate() {
+            let source = (first[1] as usize + row) * from + first[0] as usize;
+            if let Some(values) = values.get(source..source + width) {
+                copied[..width].copy_from_slice(values);
+            }
+        }
+        Arc::new(window)
+    };
+    CoarserWindow {
+        ratio,
+        offset,
+        cells: across,
+        cell_size: parent.cell_size,
+        heights: copy(&parent.heights),
+        water_heights: water
+            .then(|| parent.water_heights.as_deref().map(copy))
+            .flatten(),
     }
-    let q = cross(s, e1);
-    let v = f * dot(direction, q);
-    if v < 0.0 || u + v > 1.0 {
-        return None;
-    }
-    let distance = f * dot(e2, q);
-    if distance < 0.0 {
-        return None;
-    }
-    let length = dot(normal, normal).sqrt();
-    Some(TileHit {
-        distance,
-        point: std::array::from_fn(|axis| origin[axis] + direction[axis] * distance),
-        normal: normal.map(|value| value / length),
-    })
 }
 
 #[cfg(test)]

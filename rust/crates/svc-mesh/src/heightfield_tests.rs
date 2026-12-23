@@ -1,4 +1,57 @@
+use svc_heightfield::{intersect, triangle_material};
+
 use super::*;
+
+/// The page of `key`, on its coarser tile `parent`.
+fn page(
+    layout: &HeightfieldLayout,
+    key: TileKey,
+    surface: &TileSurface,
+    parent: Option<&TileSurface>,
+) -> Option<TilePage> {
+    page_tile(layout, key, &Arc::new(surface.clone()), parent)
+}
+
+/// A page's ground and water as triangles.
+struct Meshed {
+    ground: TileMesh,
+    water: Option<TileWater>,
+}
+
+impl std::ops::Deref for Meshed {
+    type Target = TileMesh;
+    fn deref(&self) -> &TileMesh {
+        &self.ground
+    }
+}
+
+/// That page expanded to triangles.
+fn mesh_tile(
+    layout: &HeightfieldLayout,
+    key: TileKey,
+    surface: &TileSurface,
+    parent: Option<&TileSurface>,
+) -> Option<Meshed> {
+    let page = page(layout, key, surface, parent)?;
+    let mesh = Meshed {
+        ground: svc_heightfield::mesh(&page.view(), layout.origin(key)).unwrap(),
+        water: svc_heightfield::water_mesh(&page.view(), layout.origin(key)),
+    };
+    // The page's bounds hold everything it draws and morphs through.
+    for axis in 0..3 {
+        assert!(page.min[axis] <= mesh.min[axis] && page.max[axis] >= mesh.max[axis]);
+    }
+    assert_eq!(page.water.is_some(), mesh.water.is_some());
+    if let (Some((min, max)), Some(water)) = (page.water, &mesh.water) {
+        for axis in 0..3 {
+            assert!(min[axis] <= water.min[axis] && max[axis] >= water.max[axis]);
+        }
+    }
+    // Every material it draws with is one it says it may.
+    let drawn: Vec<u32> = mesh.groups.iter().map(|group| group.0).collect();
+    assert!(drawn.iter().all(|index| page.materials().contains(index)));
+    Some(mesh)
+}
 
 fn ground(x: f64, z: f64) -> f32 {
     (10.0 * (x / 37.0).sin() + 7.0 * (z / 23.0).cos() + 0.01 * x) as f32
@@ -136,7 +189,7 @@ fn neighbouring_tiles_share_their_edge_vertices_and_normals() {
     let (a, b) = (mesh(left), mesh(right));
     let side = layout.side();
     let at = |mesh: &TileMesh, key: TileKey, i: usize, j: usize| {
-        let index = mesh.grid[j * side + i] as usize;
+        let index = j * side + i;
         let origin = layout.origin(key);
         (
             [
@@ -175,12 +228,12 @@ fn targets_lie_on_the_coarser_surface_and_a_full_morph_meets_it_along_the_edge()
     );
     let coarse = surface(&layout, parent);
     let at = layout.origin(parent);
-    let mesh = mesh_tile(&layout, fine, &surface(&layout, fine), Some((&coarse, at))).unwrap();
+    let mesh = mesh_tile(&layout, fine, &surface(&layout, fine), Some(&coarse)).unwrap();
     let morph = mesh.morph.as_ref().unwrap();
     let origin = layout.origin(fine);
     let side = layout.side();
     for index in 0..side * side {
-        let vertex = mesh.grid[index] as usize;
+        let vertex = index;
         let p = &mesh.positions[vertex * 3..vertex * 3 + 3];
         let (x, z) = (origin[0] + f64::from(p[0]), origin[1] + f64::from(p[2]));
         let (target, _) = coarse.surface(x - at[0], z - at[1]).unwrap();
@@ -191,7 +244,7 @@ fn targets_lie_on_the_coarser_surface_and_a_full_morph_meets_it_along_the_edge()
     // is the coarse surface.
     for j in 0..side - 1 {
         let morphed = |j: usize| {
-            let vertex = mesh.grid[j * side + side - 1] as usize;
+            let vertex = j * side + side - 1;
             mesh.positions[vertex * 3 + 1] + morph[vertex * 3]
         };
         let z = origin[1] + (j as f64 + 0.5) * layout.rings[0].cell_size;
@@ -279,7 +332,8 @@ fn materials_group_triangles_by_majority_and_samples_are_validated() {
     assert_eq!(both.validate(&layout), Ok(()));
     let surface = TileSurface::new(&layout, 0, both);
     let mesh = mesh_tile(&layout, key, &surface, None).unwrap();
-    assert_eq!(mesh.layer_palette, [20]);
+    let tile = page(&layout, key, &surface, None).unwrap();
+    assert_eq!(tile.layer_palette(), [20]);
     // Skirt vertices carry their top vertex's weights as every other stream.
     assert_eq!(
         mesh.layer_weights.len(),
@@ -317,29 +371,40 @@ fn a_pick_meets_the_drawn_surface_with_its_morph_applied() {
     };
     let parent = layout.parent(fine).unwrap();
     let coarse = TileSurface::new(&layout, 1, sample(&layout, parent, |_, _| 5.0));
-    let mesh = mesh_tile(
+    let tile = page(
         &layout,
         fine,
         &TileSurface::new(&layout, 0, sample(&layout, fine, |_, _| 1.0)),
-        Some((&coarse, layout.origin(parent))),
+        Some(&coarse),
     )
     .unwrap();
     let down = [0.0, -1.0, 0.0];
-    let hit = mesh.pick([10.3, 50.0, 7.9], down, |_, _| 0.0).unwrap();
+    let hit = tile
+        .view()
+        .pick([10.3, 50.0, 7.9], down, |_, _| 0.0)
+        .unwrap();
     assert!((hit.point[1] - 1.0).abs() < 1e-9 && (hit.distance - 49.0).abs() < 1e-9);
     assert!((hit.normal[1] - 1.0).abs() < 1e-9);
-    let morphed = mesh.pick([10.3, 50.0, 7.9], down, |_, _| 0.5).unwrap();
+    let morphed = tile
+        .view()
+        .pick([10.3, 50.0, 7.9], down, |_, _| 0.5)
+        .unwrap();
     assert!((morphed.point[1] - 3.0).abs() < 1e-6);
     // A slanting ray from outside the tile meets the surface inside it.
-    let slant = mesh
+    let slant = tile
+        .view()
         .pick([-20.0, 21.0, 10.0], [1.0, -1.0, 0.0], |_, _| 0.0)
         .unwrap();
     assert!((slant.point[0] - 0.0).abs() < 1e-9 && (slant.point[1] - 1.0).abs() < 1e-9);
     // Upward and outside rays miss.
-    assert!(mesh
+    assert!(tile
+        .view()
         .pick([10.0, -5.0, 10.0], [0.0, 1.0, 0.0], |_, _| 0.0)
         .is_none());
-    assert!(mesh.pick([100.0, 50.0, 10.0], down, |_, _| 0.0).is_none());
+    assert!(tile
+        .view()
+        .pick([100.0, 50.0, 10.0], down, |_, _| 0.0)
+        .is_none());
 }
 
 #[test]
@@ -353,13 +418,9 @@ fn a_pick_keeps_the_drawn_diagonal_when_a_morph_would_prefer_the_other() {
     };
     let parent = layout.parent(fine).unwrap();
     let coarse = TileSurface::new(&layout, 1, sample(&layout, parent, rough));
-    let mesh = mesh_tile(
-        &layout,
-        fine,
-        &TileSurface::new(&layout, 0, sample(&layout, fine, rough)),
-        Some((&coarse, layout.origin(parent))),
-    )
-    .unwrap();
+    let surface = TileSurface::new(&layout, 0, sample(&layout, fine, rough));
+    let tile = page(&layout, fine, &surface, Some(&coarse)).unwrap();
+    let mesh = mesh_tile(&layout, fine, &surface, Some(&coarse)).unwrap();
     let morph = mesh.morph.as_ref().unwrap();
     let morphed = |index: u32| {
         let k = index as usize * 3;
@@ -389,7 +450,7 @@ fn a_pick_keeps_the_drawn_diagonal_when_a_morph_would_prefer_the_other() {
                 .filter_map(|t| intersect(origin, down, &t.map(morphed)))
                 .min_by(|x, y| x.distance.total_cmp(&y.distance))
                 .unwrap();
-            let picked = mesh.pick(origin, down, |_, _| 1.0).unwrap();
+            let picked = tile.view().pick(origin, down, |_, _| 1.0).unwrap();
             assert!(
                 (picked.point[1] - drawn.point[1]).abs() < 1e-5,
                 "cell {i},{j}: picked {} drawn {}",
@@ -484,7 +545,7 @@ fn water_draws_only_cells_wet_at_every_corner_on_the_grounds_diagonals() {
             (f64::from(p[2]) / cell).round() as usize,
         );
         assert_eq!(p[1], 5.0);
-        assert_eq!(water.bed[vertex * 2], 5.0 - surface.height(i, j));
+        assert_eq!(water.bed[vertex * 2], 5.0 - surface.ground().height(i, j));
         assert_eq!(water.bed[vertex * 2 + 1], 0.0);
         assert_eq!(data[vertex * 4..vertex * 4 + 2], [i as f32, j as f32]);
         assert_eq!(
@@ -550,7 +611,7 @@ fn water_morphs_onto_the_coarser_water_and_its_bed_follows_both_surfaces() {
                 coarse_samples
             },
         );
-        let mesh = mesh_tile(&layout, fine, &fine_surface, Some((&coarse, at))).unwrap();
+        let mesh = mesh_tile(&layout, fine, &fine_surface, Some(&coarse)).unwrap();
         let water = mesh.water.as_ref().unwrap();
         let morph = water.morph.as_ref().unwrap();
         for vertex in 0..water.positions.len() / 3 {
@@ -573,7 +634,7 @@ fn water_morphs_onto_the_coarser_water_and_its_bed_follows_both_surfaces() {
             // coarser ground.
             let (ground_target, _) = coarse.surface(x - at[0], z - at[1]).unwrap();
             let bed = &water.bed[vertex * 2..vertex * 2 + 2];
-            assert!((bed[0] - (p[1] - fine_surface.height(i, j))).abs() < 1e-5);
+            assert!((bed[0] - (p[1] - fine_surface.ground().height(i, j))).abs() < 1e-5);
             assert!((bed[0] + bed[1] - (morphed - ground_target)).abs() < 1e-4);
             assert!(water.min[1] <= p[1].min(morphed) && water.max[1] >= p[1].max(morphed));
         }

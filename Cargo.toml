@@ -48,6 +48,7 @@ members = [
     "rust/crates/svc-collision",
     "rust/crates/svc-mesh",
     "rust/crates/svc-implicit",
+    "rust/crates/svc-heightfield",
     "rust/crates/svc-ocean",
     "rust/crates/svc-pathfinding",
     "rust/crates/svc-rng",
@@ -101,6 +102,7 @@ svc-pathfinding = { path = "rust/crates/svc-pathfinding" }
 svc-rng = { path = "rust/crates/svc-rng" }
 svc-mesh = { path = "rust/crates/svc-mesh" }
 svc-implicit = { path = "rust/crates/svc-implicit" }
+svc-heightfield = { path = "rust/crates/svc-heightfield" }
 svc-ocean = { path = "rust/crates/svc-ocean" }
 svc-spatial = { path = "rust/crates/svc-spatial" }
 svc-volume = { path = "rust/crates/svc-volume" }
@@ -164,6 +166,10 @@ opt-level = 3
 
 # A sea is evaluated by inverse FFT, ten times slower without optimization.
 [profile.dev.package.svc-ocean]
+opt-level = 3
+
+# Every sample of a heightfield tile passes through it.
+[profile.dev.package.svc-heightfield]
 opt-level = 3
 
 [patch.crates-io]

@@ -172,7 +172,7 @@ impl Terrain {
             );
             assert!(self.tiles.commit(request.key, request.revision, samples));
         }
-        self.tiles.mesh();
+        self.tiles.page();
         let changes = self.tiles.take_changes();
         let mut ops = self.projector.place(
             1,
@@ -189,14 +189,14 @@ impl Terrain {
             let removals = self.projector.remove_tile(1, key);
             ops.extend(removals.early.into_iter().chain(removals.late));
         }
-        for key in changes.meshed {
+        for key in changes.paged {
             let origin = self.tiles.layout().origin(key);
-            match self.tiles.mesh_of(key) {
-                Some(mesh) => ops.extend(self.projector.mesh(
+            match self.tiles.page_of(key) {
+                Some(page) => ops.extend(self.projector.page(
                     1,
                     key,
                     origin,
-                    mesh,
+                    page,
                     &self.materials,
                     self.water.as_ref().map(|(_, material)| material.as_str()),
                     self.tiles.is_drawn(key),
@@ -209,6 +209,9 @@ impl Terrain {
         }
         for key in changes.shown.into_iter().chain(changes.hidden) {
             ops.extend(self.projector.show(1, key, self.tiles.is_drawn(key)));
+        }
+        for (key, floors) in changes.levelled {
+            ops.extend(self.projector.level(1, key, floors));
         }
         ops
     }

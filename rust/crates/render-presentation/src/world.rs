@@ -67,6 +67,8 @@ struct PresentationNode {
     parent_joint: Option<String>,
     /// The focus the node's children morph about (`SetMorphFocus`).
     morph_focus: Option<[f64; 2]>,
+    /// The least its own mesh's corners have morphed (`SetMorphFloors`).
+    morph_floors: [u32; 4],
     parent: Option<RenderHandle>,
     kind: NodeKind,
     mesh_payload: Option<MeshPayloadDescriptor>,
@@ -209,6 +211,7 @@ fn group_node(node: &PresentationNode) -> PresentationNode {
     PresentationNode {
         parent_joint: node.parent_joint.clone(),
         morph_focus: node.morph_focus,
+        morph_floors: [0; 4],
         parent: node.parent,
         kind: NodeKind::Primitive(group),
         mesh_payload: None,
@@ -355,6 +358,7 @@ impl PresentationWorld {
             // publishing a stale texture-version update to the realization.
             if matches!(&op, RenderDiff::SetParentJoint { handle, joint } if self.retained.nodes.get(handle).is_some_and(|node| &node.parent_joint == joint))
                 || matches!(&op, RenderDiff::SetMorphFocus { handle, focus } if self.retained.nodes.get(handle).is_some_and(|node| &node.morph_focus == focus))
+                || matches!(&op, RenderDiff::SetMorphFloors { handle, floors } if self.retained.nodes.get(handle).is_some_and(|node| &node.morph_floors == floors))
                 || matches!(&op, RenderDiff::DefineTexture { texture }
                 if self.retained.textures.get(&texture.id).is_some_and(|current| current.as_ref() == texture))
                 || matches!(&op, RenderDiff::SetOverlaySet { name, set } if self.retained.overlays.get(name).map_or(set.is_empty(), |current| current.as_ref() == set))
@@ -852,6 +856,12 @@ impl PresentationWorld {
                 focus: Some(focus),
             });
         }
+        if node.morph_floors != [0; 4] {
+            ops.push(RenderDiff::SetMorphFloors {
+                handle,
+                floors: node.morph_floors,
+            });
+        }
         if let Some(material) = node.material_override {
             ops.push(RenderDiff::Update {
                 handle,
@@ -919,6 +929,7 @@ impl PresentationWorld {
             Arc::new(PresentationNode {
                 parent_joint: None,
                 morph_focus: None,
+                morph_floors: [0; 4],
                 parent,
                 kind,
                 mesh_payload: None,
@@ -957,6 +968,9 @@ impl PresentationWorld {
             }
             RenderDiff::SetMorphFocus { handle, focus } => {
                 self.node_mut(*handle)?.morph_focus = *focus;
+            }
+            RenderDiff::SetMorphFloors { handle, floors } => {
+                self.node_mut(*handle)?.morph_floors = *floors;
             }
             RenderDiff::Create {
                 handle,
@@ -2793,6 +2807,37 @@ mod joint_attachment_tests {
             .ops
             .iter()
             .any(|op| matches!(op, RenderDiff::SetParentJoint { .. })));
+    }
+
+    #[test]
+    fn morph_floors_are_retained_once_and_replayed_after_their_node() {
+        let tile = RenderHandle::new(8);
+        let mut world = PresentationWorld::default();
+        let floors = |floors| {
+            RenderFrameDiff::from_ops(vec![RenderDiff::SetMorphFloors {
+                handle: tile,
+                floors,
+            }])
+        };
+        world
+            .apply(RenderFrameDiff::from_ops(vec![RenderDiff::Create {
+                handle: tile,
+                parent: None,
+                node: RenderNode::new(Geometry::Group),
+            }]))
+            .unwrap();
+        assert!(world.apply(floors([0; 4])).unwrap().ops.is_empty());
+        assert_eq!(world.apply(floors([1, 2, 3, 4])).unwrap().ops.len(), 1);
+        assert!(world.apply(floors([1, 2, 3, 4])).unwrap().ops.is_empty());
+        let replayed = |world: &PresentationWorld| {
+            world.snapshot().frame.ops.iter().any(|op| {
+                matches!(op, RenderDiff::SetMorphFloors { handle, floors: [1, 2, 3, 4] }
+                    if *handle == tile)
+            })
+        };
+        assert!(replayed(&world));
+        world.apply(floors([0; 4])).unwrap();
+        assert!(!replayed(&world));
     }
 
     #[test]

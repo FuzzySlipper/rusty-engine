@@ -1990,7 +1990,7 @@ fn place(
     let cells = layout.tile_cells as usize;
     let cell = size / cells as f64;
     let side = cells + 1;
-    let samples = content.surface.samples();
+    let materials = content.surface.materials();
     // The vertex nearest a tile-local place: its class and cover.
     let vertex = |local: f64| ((local / cell).round().max(0.0) as usize).min(cells);
     if layer.density > 0.0 {
@@ -2028,7 +2028,7 @@ fn place(
                     continue;
                 }
                 let at = vertex(local_z) * side + vertex(local_x);
-                let class = samples.materials.as_ref().map_or(0, |classes| classes[at]);
+                let class = materials.map_or(0, |classes| classes[at]);
                 // A class past 63 is no layer's ground.
                 if 1u64
                     .checked_shl(class)

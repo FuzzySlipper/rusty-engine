@@ -765,6 +765,9 @@ pub(crate) struct NodeRow {
     /// The focus its children's morphing meshes morph about, in its own
     /// space (`RenderDiff::SetMorphFocus`).
     pub morph_focus: Option<[f64; 2]>,
+    /// The least its own morphing mesh's corners have morphed
+    /// (`RenderDiff::SetMorphFloors`), in `svc_heightfield::FLOOR_STEPS`.
+    pub morph_floors: [u32; 4],
 }
 
 pub(crate) type PartId = u32;

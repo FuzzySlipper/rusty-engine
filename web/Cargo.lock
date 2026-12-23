@@ -4129,6 +4129,7 @@ dependencies = [
  "render-presentation",
  "render-shaders",
  "render-video",
+ "svc-heightfield",
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
@@ -4898,6 +4899,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "svc-heightfield"
+version = "0.1.0"
+
+[[package]]
 name = "svc-host"
 version = "0.1.0"
 dependencies = [
@@ -4929,6 +4934,7 @@ dependencies = [
  "core-space",
  "core-voxel",
  "rayon",
+ "svc-heightfield",
  "svc-spatial",
  "svc-volume",
 ]

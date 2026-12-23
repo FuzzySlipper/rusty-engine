@@ -1,7 +1,8 @@
 //! Heightfield terrain tiles as renderer nodes (#9842): a group node per
 //! heightfield, placed in its layer and focused for the tiles' geomorph
-//! (`RenderDiff::SetMorphFocus`), and beneath it one static mesh instance
-//! per meshed tile, shown while the tile is drawn. A tile with water has a
+//! (`RenderDiff::SetMorphFocus`, each tile's floors `SetMorphFloors`), and beneath it one static mesh instance
+//! per tile with a page, its samples the instance's asset
+//! (`render_model::HeightfieldPayload`), shown while the tile is drawn. A tile with water has a
 //! second instance beside it, its water channel's surface, shown, hidden and
 //! removed with it; it casts no shadow. Hiding the heightfield hides its
 //! node, and with it every tile and their shadows; the tiles stay.
@@ -14,13 +15,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use render_model::{
-    Geometry, MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
-    MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
-    MeshMorph, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, MeshTextureSpace,
-    RenderDiff, RenderHandle, RenderLayer, RenderMetadata, RenderNode, ShadowCasting,
-    StaticMeshAsset, StaticMeshInstanceDescriptor, Transform,
+    Geometry, HeightfieldCoarser, HeightfieldPayload, MeshAttribute, MeshAttributeKind,
+    MeshAttributeName, MeshBoundsDescriptor, MeshBufferLayout, MeshCollisionPolicy,
+    MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot, MeshPayloadDescriptor,
+    MeshPayloadSource, MeshProvenance, MeshTextureSpace, RenderDiff, RenderHandle, RenderLayer,
+    RenderMetadata, RenderNode, ShadowCasting, StaticMeshAsset, StaticMeshInstanceDescriptor,
+    Transform,
 };
-use svc_mesh::heightfield::{TileKey, TileMesh, TileWater};
+use svc_mesh::heightfield::{TileKey, TilePage};
 
 use crate::{RenderHandleNamespace, StableHandleRegistry};
 
@@ -47,6 +49,8 @@ struct ProjectedTile {
     shown: bool,
     /// It has a water node.
     water: bool,
+    /// The least its corners have morphed.
+    floors: [u32; 4],
 }
 
 #[derive(Debug, Clone)]
@@ -187,16 +191,16 @@ impl HeightfieldProjector {
             .collect()
     }
 
-    /// Define (or redefine) a tile's mesh, with its node where it stands,
+    /// Define (or redefine) a tile's page, with its node where it stands,
     /// shown or hidden; and its water's, drawn with `water` (the channel's
     /// material), or removed where the tile has none now.
     #[allow(clippy::too_many_arguments)]
-    pub fn mesh(
+    pub fn page(
         &mut self,
         heightfield: u64,
         key: TileKey,
         origin: [f64; 2],
-        mesh: &TileMesh,
+        page: &TilePage,
         materials: &BTreeMap<u32, String>,
         water: Option<&str>,
         shown: bool,
@@ -207,7 +211,7 @@ impl HeightfieldProjector {
         self.fresh.insert(NodeKey::Tile(heightfield, key));
         let asset = heightfield_tile_asset(heightfield, key);
         let mut operations = vec![RenderDiff::DefineStaticMesh {
-            asset: tile_asset(&asset, origin, mesh, materials),
+            asset: tile_asset(&asset, origin, page, materials),
         }];
         let placement = projected.placement;
         let parent = self.registry.handle_of(&NodeKey::Root(heightfield));
@@ -231,6 +235,7 @@ impl HeightfieldProjector {
                     ProjectedTile {
                         shown,
                         water: false,
+                        floors: [0; 4],
                     },
                 );
                 operations.push(RenderDiff::CreateStaticMeshInstance {
@@ -243,17 +248,21 @@ impl HeightfieldProjector {
             Some(tile) => tile.water,
         };
         let water_asset = heightfield_water_asset(heightfield, key);
-        match (mesh.water.as_ref().zip(water), had_water) {
-            (Some((surface, material)), _) => {
+        match (page.water.zip(water), had_water) {
+            (Some((bounds, material)), _) => {
                 operations.push(RenderDiff::DefineStaticMesh {
-                    asset: water_asset_of(&water_asset, origin, surface, mesh, material),
+                    asset: water_asset_of(&water_asset, origin, page, bounds, material),
                 });
                 if !had_water {
                     let node = NodeKey::Water(heightfield, key);
                     let handle = self.registry.allocate(node);
                     self.fresh.insert(node);
                     // Shown as the tile is now; `show` below moves both.
-                    let tile_shown = projected.tiles[&key].shown;
+                    let ProjectedTile {
+                        shown: tile_shown,
+                        floors,
+                        ..
+                    } = projected.tiles[&key];
                     let mut water_instance = instance(water_asset, ShadowCasting::None);
                     water_instance.visible = tile_shown;
                     operations.push(RenderDiff::CreateStaticMeshInstance {
@@ -261,6 +270,9 @@ impl HeightfieldProjector {
                         parent,
                         instance: water_instance,
                     });
+                    if floors != [0; 4] {
+                        operations.push(RenderDiff::SetMorphFloors { handle, floors });
+                    }
                     if let Some(tile) = projected.tiles.get_mut(&key) {
                         tile.water = true;
                     }
@@ -320,6 +332,29 @@ impl HeightfieldProjector {
         operations
     }
 
+    /// The least each of a tile's corners has morphed, and its water's
+    /// (`svc_heightfield::Level::floors`).
+    pub fn level(&mut self, heightfield: u64, key: TileKey, floors: [u32; 4]) -> Vec<RenderDiff> {
+        let Some(current) = self
+            .heightfields
+            .get_mut(&heightfield)
+            .and_then(|projected| projected.tiles.get_mut(&key))
+            .filter(|tile| tile.floors != floors)
+        else {
+            return Vec::new();
+        };
+        current.floors = floors;
+        [
+            Some(NodeKey::Tile(heightfield, key)),
+            current.water.then_some(NodeKey::Water(heightfield, key)),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|node| self.registry.handle_of(&node))
+        .map(|handle| RenderDiff::SetMorphFloors { handle, floors })
+        .collect()
+    }
+
     /// Remove a tile's node and mesh, and its water's.
     pub fn remove_tile(&mut self, heightfield: u64, key: TileKey) -> HeightfieldRemovals {
         let mut removals = HeightfieldRemovals::default();
@@ -376,143 +411,130 @@ impl HeightfieldProjector {
     }
 }
 
-/// A tile's mesh as a static mesh asset: its groups' material indices as
-/// slots bound to the heightfield's materials, its uvs and triplanar
-/// positions in the heightfield's own units.
+/// A tile's ground as a static mesh asset, its samples shared: a slot for
+/// each material index they name, bound to the heightfield's material, and
+/// triplanar positions in the heightfield's own units.
 fn tile_asset(
     asset: &str,
     origin: [f64; 2],
-    mesh: &TileMesh,
+    page: &TilePage,
     materials: &BTreeMap<u32, String>,
 ) -> StaticMeshAsset {
-    let vertex_count = (mesh.positions.len() / 3) as u32;
-    let attribute = |name, components| MeshAttribute {
-        name,
-        components,
-        kind: MeshAttributeKind::F32,
-    };
-    let mut attributes = vec![
-        attribute(MeshAttributeName::Position, 3),
-        attribute(MeshAttributeName::Normal, 3),
-        attribute(MeshAttributeName::Uv, 2),
-    ];
-    if mesh.colors.is_some() {
-        attributes.push(attribute(MeshAttributeName::Color, 4));
-    }
-    let groups: Vec<MeshGroupDescriptor> = mesh
-        .groups
+    let mut out = asset_of(asset, origin, page, false, (page.min, page.max));
+    let count = out.payload.layout.index_count;
+    out.payload.groups = page
+        .materials()
         .iter()
-        .map(|(material, start, count)| MeshGroupDescriptor {
-            material_slot: *material as u16,
-            start: *start,
-            count: *count,
-        })
+        .map(|material| group(*material as u16, count))
         .collect();
-    let material_slots = mesh
-        .groups
+    out.payload.layer_weights = page.layer_weights().cloned().map(Into::into);
+    out.payload.layer_palette = page.layer_palette().to_vec();
+    out.material_slots = page
+        .materials()
         .iter()
-        .filter_map(|(material, _, _)| {
+        .filter_map(|material| {
             Some(MeshMaterialSlot {
                 slot: *material as u16,
                 material: materials.get(material)?.clone(),
             })
         })
         .collect();
+    out
+}
+
+/// A tile's water as a static mesh asset of one slot drawn with the
+/// channel's material, with the product's water data if the samples gave it.
+fn water_asset_of(
+    asset: &str,
+    origin: [f64; 2],
+    page: &TilePage,
+    bounds: ([f32; 3], [f32; 3]),
+    material: &str,
+) -> StaticMeshAsset {
+    let mut out = asset_of(asset, origin, page, true, bounds);
+    out.payload.groups = vec![group(0, out.payload.layout.index_count)];
+    out.payload.product_data = page.water_data().cloned().map(Into::into);
+    out.material_slots = vec![MeshMaterialSlot {
+        slot: 0,
+        material: material.to_owned(),
+    }];
+    out
+}
+
+fn group(material_slot: u16, count: u32) -> MeshGroupDescriptor {
+    MeshGroupDescriptor {
+        material_slot,
+        start: 0,
+        count,
+    }
+}
+
+/// What a page's ground and its `water` share: the samples they draw from.
+fn asset_of(
+    asset: &str,
+    origin: [f64; 2],
+    page: &TilePage,
+    water: bool,
+    (min, max): ([f32; 3], [f32; 3]),
+) -> StaticMeshAsset {
+    let (vertex_count, index_count) = HeightfieldPayload::counts(page.cells(), water);
+    let coarser = page
+        .coarser
+        .as_ref()
+        .zip(page.morph)
+        .map(|(coarser, (start, end))| HeightfieldCoarser {
+            ratio: coarser.ratio,
+            offset: coarser.offset,
+            cells: coarser.cells,
+            heights: coarser.heights.clone().into(),
+            water_heights: coarser
+                .water_heights
+                .clone()
+                .filter(|_| water)
+                .map(Into::into),
+            start: start as f32,
+            end: end as f32,
+        });
+    let ground = !water;
     StaticMeshAsset {
         asset: asset.to_owned(),
         payload: MeshPayloadDescriptor {
             layout: MeshBufferLayout {
                 vertex_count,
-                index_count: mesh.indices.len() as u32,
+                index_count,
                 index_width: MeshIndexWidth::U32,
-                attributes,
+                attributes: [
+                    (MeshAttributeName::Position, 3),
+                    (MeshAttributeName::Normal, 3),
+                ]
+                .map(|(name, components)| MeshAttribute {
+                    name,
+                    components,
+                    kind: MeshAttributeKind::F32,
+                })
+                .into(),
             },
-            groups,
-            bounds: MeshBoundsDescriptor {
-                min: mesh.min,
-                max: mesh.max,
-            },
-            source: MeshPayloadSource::Inline {
-                positions: mesh.positions.clone().into(),
-                normals: mesh.normals.clone().into(),
-                uvs: Some(mesh.uvs.clone().into()),
-                colors: mesh.colors.clone().map(Into::into),
-                indices: mesh.indices.clone().into(),
-            },
-            provenance: MeshProvenance::Generated,
-            layer_weights: (!mesh.layer_weights.is_empty())
-                .then(|| mesh.layer_weights.clone().into()),
-            layer_palette: mesh.layer_palette.clone(),
-            billboard: false,
-            vertex_occlusion: false,
-            texture_space: Some(MeshTextureSpace {
-                cell_size: 1.0,
-                origin: [origin[0] as f32, 0.0, origin[1] as f32],
-                plane_uvs: true,
-            }),
-            distance_field: None,
-            morph: mesh
-                .morph
-                .as_ref()
-                .zip(mesh.morph_range)
-                .map(|(targets, (start, end))| MeshMorph {
-                    targets: targets.clone(),
-                    start: start as f32,
-                    end: end as f32,
-                }),
-            product_data: None,
-            water_bed: None,
-        },
-        material_slots,
-        collision: MeshCollisionPolicy::VisualOnly,
-        deferred: false,
-    }
-}
-
-/// A tile's water as a static mesh asset of one slot drawn with the
-/// channel's material: its bed depth per vertex and, if the samples gave
-/// it, the product's water data; its morph over the ground's range.
-fn water_asset_of(
-    asset: &str,
-    origin: [f64; 2],
-    water: &TileWater,
-    ground: &TileMesh,
-    material: &str,
-) -> StaticMeshAsset {
-    let attribute = |name, components| MeshAttribute {
-        name,
-        components,
-        kind: MeshAttributeKind::F32,
-    };
-    StaticMeshAsset {
-        asset: asset.to_owned(),
-        payload: MeshPayloadDescriptor {
-            layout: MeshBufferLayout {
-                vertex_count: (water.positions.len() / 3) as u32,
-                index_count: water.indices.len() as u32,
-                index_width: MeshIndexWidth::U32,
-                attributes: vec![
-                    attribute(MeshAttributeName::Position, 3),
-                    attribute(MeshAttributeName::Normal, 3),
-                    attribute(MeshAttributeName::Uv, 2),
-                ],
-            },
-            groups: vec![MeshGroupDescriptor {
-                material_slot: 0,
-                start: 0,
-                count: water.indices.len() as u32,
-            }],
-            bounds: MeshBoundsDescriptor {
-                min: water.min,
-                max: water.max,
-            },
-            source: MeshPayloadSource::Inline {
-                positions: water.positions.clone().into(),
-                normals: water.normals.clone().into(),
-                uvs: Some(water.uvs.clone().into()),
-                colors: None,
-                indices: water.indices.clone().into(),
-            },
+            groups: Vec::new(),
+            bounds: MeshBoundsDescriptor { min, max },
+            source: MeshPayloadSource::Heightfield(Box::new(HeightfieldPayload {
+                water,
+                cells: page.cells(),
+                cell_size: page.cell_size() as f32,
+                skirt: page.skirt as f32,
+                heights: page.heights().clone().into(),
+                water_heights: page
+                    .water_heights()
+                    .cloned()
+                    .filter(|_| water)
+                    .map(Into::into),
+                colors: page.colors().cloned().filter(|_| ground).map(Into::into),
+                materials: page
+                    .vertex_materials()
+                    .cloned()
+                    .filter(|_| ground)
+                    .map(Into::into),
+                coarser,
+            })),
             provenance: MeshProvenance::Generated,
             layer_weights: None,
             layer_palette: Vec::new(),
@@ -524,22 +546,11 @@ fn water_asset_of(
                 plane_uvs: true,
             }),
             distance_field: None,
-            morph: water
-                .morph
-                .as_ref()
-                .zip(ground.morph_range)
-                .map(|(targets, (start, end))| MeshMorph {
-                    targets: targets.clone(),
-                    start: start as f32,
-                    end: end as f32,
-                }),
-            product_data: water.data.clone().map(Into::into),
-            water_bed: Some(water.bed.clone().into()),
+            morph: None,
+            product_data: None,
+            water_bed: None,
         },
-        material_slots: vec![MeshMaterialSlot {
-            slot: 0,
-            material: material.to_owned(),
-        }],
+        material_slots: Vec::new(),
         collision: MeshCollisionPolicy::VisualOnly,
         deferred: false,
     }

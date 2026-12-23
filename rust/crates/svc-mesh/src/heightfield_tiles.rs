@@ -1,37 +1,41 @@
-//! Which tiles a heightfield holds, asks for, meshes and draws (#9842).
+//! Which tiles a heightfield holds, asks for, makes pages of and draws (#9842).
 //!
 //! Each ring wants the tiles of its region about the focus and keeps them a
 //! region tile beyond, so a focus wavering on a boundary samples nothing
 //! twice. A wanted tile without current samples is requested, coarsest ring
 //! first and nearest first; every request carries a revision unique to the
 //! heightfield, renewed when the tile is invalidated or comes back after
-//! leaving, so samples worked out before either are ignored. A tile is
-//! meshed once it has samples and, below the coarsest ring, its coarser
+//! leaving, so samples worked out before either are ignored. A tile has a
+//! page to draw once it has samples and, below the coarsest ring, its coarser
 //! tile has them too (its morph targets lie on that surface); new samples
-//! remesh the tile and the finer tiles within it. After an invalidation a
-//! tile is remeshed once, when its own new samples and its coarser tile's
-//! have both landed, rather than again as each arrives; it keeps drawing its
-//! old mesh until then. A coarser tile stays
-//! drawn until every finer tile within it is meshed, then gives way to
-//! them all at once; a finer tile draws only where every coarser tile above
-//! it has given way, so nothing overlaps and nothing goes missing.
+//! renew the page of the tile and of the finer tiles within it. After an
+//! invalidation a page is renewed once, when the tile's own new samples and
+//! its coarser tile's have both landed, rather than again as each arrives; the
+//! tile keeps drawing its old page until then. A coarser tile stays
+//! drawn until every finer tile within it has a page, then gives way to
+//! them all at once where they show (`heightfield_levels`); a finer tile
+//! draws only where every coarser tile above it has given way, so nothing
+//! overlaps and nothing goes missing.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use svc_heightfield::Level;
+
 use crate::heightfield::{
-    mesh_tile, HeightfieldLayout, TileHit, TileKey, TileMesh, TileRect, TileSamples, TileSurface,
+    page_tile, HeightfieldLayout, TileHit, TileKey, TilePage, TileRect, TileSamples, TileSurface,
 };
+use crate::heightfield_levels::{Held, Levels};
 
 #[derive(Debug, Clone, Default)]
 struct Tile {
     revision: u32,
     /// The samples last committed, and the revision they answered.
     surface: Option<(u32, Arc<TileSurface>)>,
-    mesh: Option<Arc<TileMesh>>,
-    /// Its samples or its coarser tile's changed since it was meshed.
-    remesh: bool,
+    page: Option<Arc<TilePage>>,
+    /// Its samples or its coarser tile's changed since its page was made.
+    renew: bool,
 }
 
 /// What changed for the renderer since the last [`HeightfieldTiles::take_changes`].
@@ -39,21 +43,20 @@ struct Tile {
 /// as [`HeightfieldTiles::is_drawn`] says.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HeightfieldChanges {
-    /// Tiles meshed anew or again (a meshless result removes the mesh).
-    pub meshed: Vec<TileKey>,
+    /// Tiles whose page is new (or gone, where the samples draw nothing).
+    pub paged: Vec<TileKey>,
     /// Tiles now drawn, and tiles no longer drawn but still held.
     pub shown: Vec<TileKey>,
     pub hidden: Vec<TileKey>,
-    /// Tiles let go, meshes and all.
+    /// Tiles let go, pages and all.
     pub evicted: Vec<TileKey>,
+    /// Drawn tiles whose morph's floors changed, with the floors
+    /// ([`Level::floors`]).
+    pub levelled: Vec<(TileKey, [u32; 4])>,
 }
 
-/// A tile to mesh: its samples, and its coarser tile's with where it stands.
-type MeshJob = (
-    TileKey,
-    Arc<TileSurface>,
-    Option<(Arc<TileSurface>, [f64; 2])>,
-);
+/// A page to make: a tile's samples, and its coarser tile's.
+type PageJob = (TileKey, Arc<TileSurface>, Option<Arc<TileSurface>>);
 
 /// A tile to sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,13 +70,23 @@ pub struct HeightfieldRequest {
 pub struct HeightfieldTiles {
     layout: HeightfieldLayout,
     focus: Option<[f64; 2]>,
+    /// How high over the ground's zero the eye at the focus stands, for a
+    /// focus that has one.
+    eye: Option<f64>,
     tiles: BTreeMap<TileKey, Tile>,
     drawn: BTreeSet<TileKey>,
+    /// What is drawn, with its page, for picking.
+    pages: Vec<(TileKey, Arc<TilePage>)>,
+    levels: Levels,
+    /// The floors the renderer was last told of, of the tiles that have any.
+    floors: BTreeMap<TileKey, [u32; 4]>,
     next_revision: u32,
     changes: HeightfieldChanges,
-    /// What is drawn may have changed since the last redraw.
+    /// The pages held or the regions changed since the last redraw.
     stale: bool,
-    /// The last meshing's summed time and tile count.
+    /// The focus or the eye moved since.
+    moved: bool,
+    /// The last call's page making: its summed time and tile count.
     pub mesh_microseconds: u64,
     pub meshed_tiles: u32,
 }
@@ -83,11 +96,16 @@ impl HeightfieldTiles {
         Self {
             layout,
             focus: None,
+            eye: None,
             tiles: BTreeMap::new(),
             drawn: BTreeSet::new(),
+            pages: Vec::new(),
+            levels: Levels::default(),
+            floors: BTreeMap::new(),
             next_revision: 1,
             changes: HeightfieldChanges::default(),
             stale: false,
+            moved: false,
             mesh_microseconds: 0,
             meshed_tiles: 0,
         }
@@ -121,19 +139,26 @@ impl HeightfieldTiles {
         })
     }
 
+    /// The height of an eye that looks from the focus, or none: the ground
+    /// far below it draws as coarse as ground as far to its side.
+    pub fn set_eye(&mut self, eye: Option<f64>) {
+        self.moved |= eye != self.eye;
+        self.eye = eye;
+    }
+
     /// Centre the rings on `focus` (None: want nothing, keep what is held).
     pub fn set_focus(&mut self, focus: Option<[f64; 2]>) {
         if focus == self.focus {
             return;
         }
+        self.moved = true;
         let before = self.focus.map(|focus| self.regions(focus));
         self.focus = focus;
         let Some(focus) = focus else {
             return;
         };
         let regions = self.regions(focus);
-        // What is held, wanted and drawn reads the focus only through the
-        // regions.
+        // What is held and wanted reads the focus only through the regions.
         if before.as_ref() == Some(&regions) {
             return;
         }
@@ -171,11 +196,12 @@ impl HeightfieldTiles {
             if self
                 .tiles
                 .remove(&key)
-                .is_some_and(|tile| tile.mesh.is_some())
+                .is_some_and(|tile| tile.page.is_some())
             {
                 self.changes.evicted.push(key);
             }
             self.drawn.remove(&key);
+            self.floors.remove(&key);
         }
     }
 
@@ -230,12 +256,12 @@ impl HeightfieldTiles {
             revision,
             Arc::new(TileSurface::new(&self.layout, ring, samples)),
         ));
-        tile.remesh = true;
+        tile.renew = true;
         self.stale = true;
         let children: Vec<TileKey> = self.layout.children(key).collect();
         for child in children {
             if let Some(child) = self.tiles.get_mut(&child) {
-                child.remesh = child.surface.is_some();
+                child.renew = child.surface.is_some();
             }
         }
         true
@@ -265,16 +291,16 @@ impl HeightfieldTiles {
         }
     }
 
-    /// Mesh every tile that waits for it and can be (its coarser tile has
-    /// samples), in parallel, then redraw. A tile whose own or coarser
-    /// tile's new samples are still to come waits for them, so it is meshed
-    /// once (#10700).
-    pub fn mesh(&mut self) {
-        let jobs: Vec<MeshJob> = self
+    /// Make the page of every tile that waits for one and can have it (its
+    /// coarser tile has samples), then redraw. A tile whose own or coarser
+    /// tile's new samples are still to come waits for them, so its page is
+    /// made once (#10700).
+    pub fn page(&mut self) {
+        let jobs: Vec<PageJob> = self
             .tiles
             .iter()
             .filter(|(key, tile)| {
-                tile.remesh
+                tile.renew
                     && !self.resampling(**key)
                     && self
                         .layout
@@ -284,10 +310,7 @@ impl HeightfieldTiles {
             .filter_map(|(key, tile)| {
                 let surface = tile.surface.as_ref()?.1.clone();
                 let parent = match self.layout.parent(*key) {
-                    Some(parent) => {
-                        let coarser = self.tiles.get(&parent)?.surface.as_ref()?.1.clone();
-                        Some((coarser, self.layout.origin(parent)))
-                    }
+                    Some(parent) => Some(self.tiles.get(&parent)?.surface.as_ref()?.1.clone()),
                     None => None,
                 };
                 Some((*key, surface, parent))
@@ -296,93 +319,99 @@ impl HeightfieldTiles {
         let layout = &self.layout;
         let results = in_parallel(&jobs, |(key, surface, parent)| {
             let started = Instant::now();
-            let mesh = mesh_tile(
-                layout,
-                *key,
-                surface,
-                parent.as_ref().map(|(coarser, at)| (coarser.as_ref(), *at)),
-            );
+            let page = page_tile(layout, *key, surface, parent.as_deref());
             (
                 *key,
-                mesh.map(Arc::new),
-                started.elapsed().as_micros() as u64,
+                page.map(Arc::new),
+                started.elapsed().as_nanos() as u64,
             )
         });
         self.meshed_tiles = results.len() as u32;
         self.stale |= !results.is_empty();
-        self.mesh_microseconds = results.iter().map(|result| result.2).sum();
-        for (key, mesh, _) in results {
+        self.mesh_microseconds = results.iter().map(|result| result.2).sum::<u64>() / 1000;
+        for (key, page, _) in results {
             if let Some(tile) = self.tiles.get_mut(&key) {
-                tile.remesh = false;
-                tile.mesh = mesh;
-                self.changes.meshed.push(key);
+                tile.renew = false;
+                if page.is_none() {
+                    // Its node goes, and a new one starts unmorphed.
+                    self.floors.remove(&key);
+                }
+                tile.page = page;
+                self.changes.paged.push(key);
             }
         }
         self.redraw();
     }
 
-    /// Draw each meshed tile of its ring's region unless a coarser tile
-    /// above it still draws, or it hands its square down: the finer ring's
-    /// region covers it, every finer tile within it is meshed (or is a
-    /// hole), and every coarser tile above it hands down too. Nothing to do
-    /// when nothing it reads has changed.
+    /// Draw each tile of its ring's region that has a page, unless a coarser
+    /// tile above it still draws or it gives way to the finer tiles within it
+    /// ([`Levels`]). Nothing to do when nothing it reads has changed.
     fn redraw(&mut self) {
-        if !self.stale {
+        if !(self.stale || self.moved) {
             return;
         }
         let Some(focus) = self.focus else {
             return;
         };
-        self.stale = false;
-        let regions = self.regions(focus);
-        // How many of each coarser tile's finer tiles are ready.
-        let mut ready: HashMap<TileKey, i64> = HashMap::new();
-        for (key, tile) in &self.tiles {
-            if tile.mesh.is_some() || (tile.surface.is_some() && !tile.remesh) {
-                if let Some(parent) = self.layout.parent(*key) {
-                    *ready.entry(parent).or_default() += 1;
+        if self.stale {
+            let tiles = &self.tiles;
+            self.levels.rebuild(
+                &self.layout,
+                &(0..self.layout.rings.len())
+                    .map(|ring| self.layout.region(ring, focus))
+                    .collect::<Vec<_>>(),
+                |key| match tiles.get(&key) {
+                    Some(Tile {
+                        page: Some(page), ..
+                    }) => Held::Page {
+                        error: page.error,
+                        range: page.range(),
+                    },
+                    Some(Tile {
+                        surface: Some(_),
+                        renew: false,
+                        ..
+                    }) => Held::Hole,
+                    _ => Held::Waiting,
+                },
+            );
+        }
+        let changed = self.levels.evaluate(&self.layout, focus, self.eye);
+        let redraw = self.stale || changed.handed;
+        (self.stale, self.moved) = (false, false);
+        if redraw {
+            self.draw_handed(focus);
+        }
+        if redraw || changed.floors {
+            for key in &self.drawn {
+                let floors = self.levels.floors(&self.layout, *key);
+                let told = self.floors.get(key).copied().unwrap_or_default();
+                if floors != told {
+                    self.changes.levelled.push((*key, floors));
+                    self.floors.insert(*key, floors);
                 }
             }
         }
-        let mut whole: Vec<TileKey> = ready
-            .into_iter()
-            .filter(|(key, count)| {
-                let k = self.layout.rings[usize::from(key.ring) - 1].per_parent;
-                *count == k * k
-            })
-            .map(|(key, _)| key)
-            .collect();
-        // Coarsest first, so each tile reads whether the one above hands down.
-        whole.sort_unstable_by_key(|key| std::cmp::Reverse(key.ring));
-        let mut handed = HashSet::new();
-        for key in whole {
-            let ring = usize::from(key.ring);
-            let k = self.layout.rings[ring - 1].per_parent;
-            let finer = &regions[ring - 1];
-            if finer.contains(key.x * k, key.z * k)
-                && finer.contains(key.x * k + k - 1, key.z * k + k - 1)
-                && self
-                    .layout
-                    .parent(key)
-                    .is_none_or(|parent| handed.contains(&parent))
-            {
-                handed.insert(key);
-            }
-        }
-        let drawn: BTreeSet<TileKey> = self
+    }
+
+    /// Take up the tiles the levels leave drawn.
+    fn draw_handed(&mut self, focus: [f64; 2]) {
+        let regions = self.regions(focus);
+        self.pages = self
             .tiles
             .iter()
-            .filter(|(key, tile)| {
-                tile.mesh.is_some()
-                    && regions[usize::from(key.ring)].contains(key.x, key.z)
-                    && !handed.contains(*key)
+            .filter_map(|(key, tile)| {
+                let page = tile.page.as_ref()?;
+                (regions[usize::from(key.ring)].contains(key.x, key.z)
+                    && !self.levels.hands_down(*key)
                     && self
                         .layout
-                        .parent(**key)
-                        .is_none_or(|parent| handed.contains(&parent))
+                        .parent(*key)
+                        .is_none_or(|parent| self.levels.hands_down(parent)))
+                .then(|| (*key, page.clone()))
             })
-            .map(|(key, _)| *key)
             .collect();
+        let drawn: BTreeSet<TileKey> = self.pages.iter().map(|(key, _)| *key).collect();
         self.changes
             .shown
             .extend(drawn.difference(&self.drawn).copied());
@@ -395,15 +424,27 @@ impl HeightfieldTiles {
         self.drawn = drawn;
     }
 
-    /// What changed for the renderer since the last call. A tile meshed and
-    /// shown in the same span is listed in both.
+    /// What changed for the renderer since the last call. A tile with a
+    /// new page and shown in the same span is listed in both.
     pub fn take_changes(&mut self) -> HeightfieldChanges {
         self.redraw();
         std::mem::take(&mut self.changes)
     }
 
-    pub fn mesh_of(&self, key: TileKey) -> Option<&Arc<TileMesh>> {
-        self.tiles.get(&key)?.mesh.as_ref()
+    pub fn page_of(&self, key: TileKey) -> Option<&Arc<TilePage>> {
+        self.tiles.get(&key)?.page.as_ref()
+    }
+
+    /// How far tile `key` has morphed, as the renderer morphs it.
+    pub fn level(&self, key: TileKey) -> Level {
+        let ring = &self.layout.rings[usize::from(key.ring)];
+        let at = self.layout.origin(key);
+        Level {
+            range: ring.morph,
+            focus: self.focus.map(|focus| [focus[0] - at[0], focus[1] - at[1]]),
+            floors: self.floors.get(&key).copied().unwrap_or_default(),
+            extent: ring.tile_size,
+        }
     }
 
     pub fn is_drawn(&self, key: TileKey) -> bool {
@@ -416,9 +457,9 @@ impl HeightfieldTiles {
 
     /// Drawn tiles that draw water.
     pub fn drawn_water(&self) -> usize {
-        self.drawn
+        self.pages
             .iter()
-            .filter(|key| self.mesh_of(**key).is_some_and(|mesh| mesh.water.is_some()))
+            .filter(|(_, page)| page.water.is_some())
             .count()
     }
 
@@ -454,115 +495,75 @@ impl HeightfieldTiles {
         })
     }
 
-    /// Every wanted tile has current samples and nothing waits to mesh.
+    /// Every wanted tile has current samples and nothing waits for a page.
     pub fn settled(&self) -> bool {
         self.focus.is_some()
             && self.waiting().next().is_none()
             && !self
                 .tiles
                 .iter()
-                .any(|(key, tile)| tile.remesh && self.wanted(*key))
+                .any(|(key, tile)| tile.renew && self.wanted(*key))
     }
 
-    /// The samples and meshes held, in bytes, and the meshes' vertices and
-    /// indices, their water's included.
+    /// The samples held, in bytes, what pages hold beside them, and the
+    /// vertices and indices the pages draw, their skirts and water included.
     pub fn footprint(&self) -> HeightfieldFootprint {
         let mut footprint = HeightfieldFootprint::default();
+        let cells = u64::from(self.layout.tile_cells);
+        let side = cells + 1;
         for tile in self.tiles.values() {
             if let Some((_, surface)) = &tile.surface {
-                let samples = surface.samples();
-                footprint.sample_bytes += (samples.heights.len() * 4
-                    + samples
-                        .colors
-                        .as_ref()
-                        .map_or(0, |values| values.len() * 16)
-                    + samples
-                        .layer_weights
-                        .as_ref()
-                        .map_or(0, |values| values.len() * 4)
-                    + samples
-                        .materials
-                        .as_ref()
-                        .map_or(0, |values| values.len() * 4)
-                    + samples
+                footprint.sample_bytes += surface.bytes() as u64;
+            }
+            if let Some(page) = &tile.page {
+                footprint.vertices += side * side + 8 * cells;
+                footprint.indices += 6 * (cells * cells + 4 * cells);
+                if page.water.is_some() {
+                    footprint.vertices += side * side;
+                    footprint.indices += 6 * cells * cells;
+                }
+                footprint.mesh_bytes += page.coarser.as_ref().map_or(0, |coarser| {
+                    let water = coarser
                         .water_heights
                         .as_ref()
-                        .map_or(0, |values| values.len() * 4)
-                    + samples
-                        .water_data
-                        .as_ref()
-                        .map_or(0, |values| values.len() * 16))
-                    as u64;
-            }
-            if let Some(mesh) = &tile.mesh {
-                let vertices = mesh.positions.len() / 3;
-                footprint.vertices += vertices as u64;
-                footprint.indices += mesh.indices.len() as u64;
-                let floats = mesh.positions.len()
-                    + mesh.normals.len()
-                    + mesh.uvs.len()
-                    + mesh.colors.as_ref().map_or(0, Vec::len)
-                    + mesh.morph.as_ref().map_or(0, Vec::len);
-                footprint.mesh_bytes +=
-                    (floats * 4 + mesh.layer_weights.len() + mesh.indices.len() * 4) as u64;
-                if let Some(water) = &mesh.water {
-                    footprint.vertices += (water.positions.len() / 3) as u64;
-                    footprint.indices += water.indices.len() as u64;
-                    let floats = water.positions.len()
-                        + water.normals.len()
-                        + water.uvs.len()
-                        + water.bed.len()
-                        + water.data.as_ref().map_or(0, Vec::len)
-                        + water.morph.as_ref().map_or(0, Vec::len);
-                    footprint.mesh_bytes += (floats * 4 + water.indices.len() * 4) as u64;
-                }
+                        .map_or(0, |water| water.len());
+                    ((coarser.heights.len() + water) * 4) as u64
+                });
             }
         }
         footprint
     }
 
     /// Where a ray (heightfield units) first meets the drawn surface, its
-    /// vertices morphed as the renderer morphs them about the focus.
+    /// vertices morphed as the renderer morphs them. It reads the drawn
+    /// tiles' samples: no mesh of them need exist.
     pub fn pick(&self, origin: [f64; 3], direction: [f64; 3]) -> Option<(TileKey, TileHit)> {
-        let focus = self.focus;
-        let mut candidates: Vec<(f64, TileKey, &Arc<TileMesh>)> = self
-            .drawn
+        let mut candidates: Vec<(f64, TileKey, &Arc<TilePage>)> = self
+            .pages
             .iter()
-            .filter_map(|key| {
-                let mesh = self.tiles.get(key)?.mesh.as_ref()?;
+            .filter_map(|(key, page)| {
                 let at = self.layout.origin(*key);
-                let min = [
-                    at[0] + f64::from(mesh.min[0]),
-                    f64::from(mesh.min[1]),
-                    at[1] + f64::from(mesh.min[2]),
-                ];
-                let max = [
-                    at[0] + f64::from(mesh.max[0]),
-                    f64::from(mesh.max[1]),
-                    at[1] + f64::from(mesh.max[2]),
-                ];
-                ray_box(origin, direction, min, max).map(|enter| (enter, *key, mesh))
+                let place = |bound: [f32; 3]| {
+                    [
+                        at[0] + f64::from(bound[0]),
+                        f64::from(bound[1]),
+                        at[1] + f64::from(bound[2]),
+                    ]
+                };
+                ray_box(origin, direction, place(page.min), place(page.max))
+                    .map(|enter| (enter, *key, page))
             })
             .collect();
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut best: Option<(TileKey, TileHit)> = None;
-        for (enter, key, mesh) in candidates {
+        for (enter, key, page) in candidates {
             if best.is_some_and(|(_, hit)| hit.distance < enter) {
                 break;
             }
             let at = self.layout.origin(key);
-            let morph = self.layout.rings[usize::from(key.ring)].morph;
-            let share = |x: f64, z: f64| match (focus, morph) {
-                (Some(focus), Some((start, end))) => {
-                    let reach = (at[0] + x - focus[0])
-                        .abs()
-                        .max((at[1] + z - focus[1]).abs());
-                    ((reach - start) / (end - start)).clamp(0.0, 1.0)
-                }
-                _ => 0.0,
-            };
+            let level = self.level(key);
             let local = [origin[0] - at[0], origin[1], origin[2] - at[1]];
-            if let Some(mut hit) = mesh.pick(local, direction, share) {
+            if let Some(mut hit) = page.view().pick(local, direction, |x, z| level.share(x, z)) {
                 hit.point[0] += at[0];
                 hit.point[2] += at[1];
                 if best.is_none_or(|(_, current)| hit.distance < current.distance) {

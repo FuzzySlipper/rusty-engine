@@ -813,6 +813,7 @@ impl<'a> Writer<'a> {
         &mut self,
         payload: &MeshPayloadDescriptor,
     ) -> Result<(Streams, Groups), String> {
+        let payload = &*cpu::expanded(payload);
         let streams = cpu::mesh_streams(payload, self.resources)
             .map_err(|detail| format!("exportGlb: mesh payload: {detail}"))?;
         let position = self

@@ -1663,6 +1663,15 @@ pub enum RenderDiff {
         handle: RenderHandle,
         focus: Option<[f64; 2]>,
     },
+    /// The least each corner of `handle`'s own morphing mesh has morphed,
+    /// at (0, 0), (1, 0), (0, 1) and (1, 1) of its extent in x and z, spread
+    /// evenly between them: a heightfield tile that need not draw as finely
+    /// as its distance from the focus asks (`svc_heightfield::Level`, in its
+    /// steps). All 0 leaves the distance alone.
+    SetMorphFloors {
+        handle: RenderHandle,
+        floors: [u32; 4],
+    },
     /// Many copies of a static mesh drawn as one node (`scatter`): grass,
     /// stones and flowers the Engine placed over a piece of ground.
     CreateScatterPatch {
@@ -1789,6 +1798,7 @@ impl RenderFrameDiff {
                 // Listed so that a new op carrying a payload is added here.
                 RenderDiff::SetParentJoint { .. }
                 | RenderDiff::SetMorphFocus { .. }
+                | RenderDiff::SetMorphFloors { .. }
                 | RenderDiff::ReplaceMeshDistanceField { .. }
                 | RenderDiff::Create { .. }
                 | RenderDiff::Update { .. }

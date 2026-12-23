@@ -238,6 +238,99 @@ pub enum MeshPayloadSource {
         colors_byte_offset: Option<u32>,
         indices_byte_offset: u32,
     },
+    /// A heightfield tile's samples, which the renderer draws from pages of
+    /// them or expands to triangles (`svc_heightfield`): no vertices. The
+    /// layout counts the vertices of its grid and the indices of the patch
+    /// every such tile shares, and each group draws the triangles of its own
+    /// material out of all of them. Its layer weights and product data are
+    /// the payload's, one per grid vertex.
+    Heightfield(Box<HeightfieldPayload>),
+}
+
+/// The samples of a heightfield tile's ground, or of its water.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeightfieldPayload {
+    /// It draws the water over the ground, not the ground.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub water: bool,
+    /// Cells along each side, each `cell_size` across.
+    pub cells: u32,
+    pub cell_size: f32,
+    /// How far the skirt below each edge hangs.
+    pub skirt: f32,
+    /// `(cells + 3)²` heights from sample (−1, −1), x fastest: f32::MIN
+    /// where there is no ground.
+    pub heights: MeshStream<f32>,
+    /// The water's levels over them, laid out alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_heights: Option<MeshStream<f32>>,
+    /// Linear RGBA per grid vertex, a tint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<MeshStream<f32>>,
+    /// Each grid vertex's material slot; none: all 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<MeshStream<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coarser: Option<HeightfieldCoarser>,
+}
+
+/// The samples of the coarser tile about one that morphs onto it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeightfieldCoarser {
+    /// The finer tile's cells across one of these.
+    pub ratio: u32,
+    /// Where the finer tile's first vertex stands among these cells, in its
+    /// own.
+    pub offset: [u32; 2],
+    pub cells: u32,
+    /// `(cells + 3)²`, as the finer tile's.
+    pub heights: MeshStream<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_heights: Option<MeshStream<f32>>,
+    /// The distances from the focus the morph starts and ends at.
+    pub start: f32,
+    pub end: f32,
+}
+
+impl HeightfieldPayload {
+    /// The vertices of its grid, and the indices of its ground's patch (with
+    /// skirts) or its water's.
+    pub fn counts(cells: u32, water: bool) -> (u32, u32) {
+        let quads = cells * cells + if water { 0 } else { 4 * cells };
+        ((cells + 1) * (cells + 1), quads * 6)
+    }
+
+    /// Its streams are the lengths its cells ask for: nothing reads past one.
+    fn validate(&self, layout: &MeshBufferLayout) -> Result<(), MeshDescriptorError> {
+        let padded = |cells: u32| (cells as usize + 3) * (cells as usize + 3);
+        let (vertices, indices) = Self::counts(self.cells, self.water);
+        let grid = vertices as usize;
+        let length = |expected: usize, actual: Option<usize>| match actual {
+            Some(actual) if actual != expected => {
+                Err(MeshDescriptorError::HeightfieldLengthMismatch { expected, actual })
+            }
+            _ => Ok(()),
+        };
+        length(grid, Some(layout.vertex_count as usize))?;
+        length(indices as usize, Some(layout.index_count as usize))?;
+        length(padded(self.cells), Some(self.heights.len()))?;
+        length(
+            padded(self.cells),
+            self.water_heights.as_ref().map(|v| v.len()),
+        )?;
+        length(grid * 4, self.colors.as_ref().map(|v| v.len()))?;
+        length(grid, self.materials.as_ref().map(|v| v.len()))?;
+        if let Some(coarser) = &self.coarser {
+            length(padded(coarser.cells), Some(coarser.heights.len()))?;
+            length(
+                padded(coarser.cells),
+                coarser.water_heights.as_ref().map(|v| v.len()),
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// How many terrain layer weights a mesh carries per vertex
@@ -520,6 +613,8 @@ impl MeshPayloadDescriptor {
                     indices_byte_offset: *indices_byte_offset,
                 },
             )?,
+            // Its groups share the patch.
+            MeshPayloadSource::Heightfield(page) => return page.validate(&self.layout),
         }
 
         let mut cursor = 0_u32;
@@ -819,6 +914,11 @@ pub enum MeshDescriptorError {
         actual: usize,
     },
     InvalidMorph,
+    /// A heightfield tile's stream of another length than its cells ask for.
+    HeightfieldLengthMismatch {
+        expected: usize,
+        actual: usize,
+    },
     LayerWeightsLengthMismatch {
         expected: usize,
         actual: usize,

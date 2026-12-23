@@ -8652,6 +8652,7 @@ dependencies = [
  "serde_json",
  "servo",
  "surfman",
+ "svc-heightfield",
  "svc-mesh",
  "url",
  "uuid 1.28.0",
@@ -11518,6 +11519,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "svc-heightfield"
+version = "0.1.0"
+
+[[package]]
 name = "svc-host"
 version = "0.1.0"
 dependencies = [
@@ -11551,6 +11556,7 @@ dependencies = [
  "core-space",
  "core-voxel",
  "rayon",
+ "svc-heightfield",
  "svc-spatial",
  "svc-volume",
 ]

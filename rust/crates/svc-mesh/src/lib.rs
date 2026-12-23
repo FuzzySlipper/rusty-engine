@@ -24,6 +24,7 @@ mod binary;
 pub mod distance_field;
 pub mod heightfield;
 pub mod heightfield_collider;
+mod heightfield_levels;
 pub mod heightfield_tiles;
 mod occlusion;
 mod reach;

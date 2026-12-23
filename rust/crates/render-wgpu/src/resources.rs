@@ -92,7 +92,7 @@ pub(crate) fn texture_resource(texture: &TextureDescriptor) -> Option<&str> {
 pub(crate) fn mesh_resource(payload: &MeshPayloadDescriptor) -> Option<&str> {
     match &payload.source {
         MeshPayloadSource::Resource { resource, .. } => Some(resource),
-        MeshPayloadSource::Inline { .. } => None,
+        MeshPayloadSource::Inline { .. } | MeshPayloadSource::Heightfield(_) => None,
     }
 }
 
@@ -370,6 +370,9 @@ pub fn mesh_streams(
                 )?
                 .into(),
             })
+        }
+        MeshPayloadSource::Heightfield(_) => {
+            mesh_streams(&crate::heightfield_mesh::expanded(payload), resources)
         }
     }
 }

@@ -19,6 +19,9 @@ render-video.workspace = true
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "gles", "wgsl", "naga-ir"] }
 # The standard shader family, composed into the modules pipelines take.
 render-shaders.workspace = true
+# Heightfield tiles: their triangles, their morph and a ray against them, as
+# the picker has them.
+svc-heightfield.workspace = true
 glam = { workspace = true, features = ["bytemuck"] }
 png.workspace = true
 jpeg-decoder = { version = "0.3.2", default-features = false }

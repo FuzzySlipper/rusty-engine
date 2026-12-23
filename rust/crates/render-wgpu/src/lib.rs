@@ -46,6 +46,7 @@ mod frame;
 mod ghost;
 mod glb;
 mod gpu;
+mod heightfield_mesh;
 mod image_effect;
 mod impostor;
 mod inspection;
@@ -121,6 +122,7 @@ pub mod cpu {
         Channel, GlbAlpha, GlbClip, GlbMaterial, GlbModel, GlbNode, GlbPrimitive, GlbSkin,
         GlbTexture, Interp, Path, Trs,
     };
+    pub use crate::heightfield_mesh::expanded;
     pub use crate::pipelines::VERTEX_FLOATS;
     pub use crate::primitives::{builtin, line, Geometry};
     pub use crate::resources::{mesh_streams, DecodedImage, MeshStreams};
