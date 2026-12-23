@@ -62,7 +62,11 @@ sample trilinear, and `voxelVolumes`, where a voxel body shown as a
 [volume](voxel-bodies.md#on-the-screen) still draws but costs the processor
 more than twice its meshes),
 `TooFewTextureBindings` (screen reflections on a device that binds fewer
-than 17 sampled textures per shader stage), `NoRayQueries` (a ray-traced setting on a device made without ray
+than 17 sampled textures per shader stage, and one no setting asks for,
+`voxelVolumeShaders`, on fewer than 22: a voxel body shown as a volume has
+the standard shading where its material has
+[a product's shader](voxel-bodies.md#cells-with-a-products-shader)),
+`NoRayQueries` (a ray-traced setting on a device made without ray
 queries, or not on Vulkan), `NeedsDlss` (global illumination without `Dlss`
 antialiasing), and for DLSS `NotBuilt`, `UnsupportedAdapter` and
 `InitializationFailed` ([DLSS](#dlss)). A refused

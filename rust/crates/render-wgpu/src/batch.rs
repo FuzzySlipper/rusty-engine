@@ -20,6 +20,7 @@ use render_model::RenderLayer;
 
 use crate::depth;
 use crate::frame::ViewLayer;
+use crate::pipelines::is_volume;
 use crate::shaders::Features;
 use crate::tables::{Aabb, PartClass, PartId, PartState, Parts};
 
@@ -172,7 +173,7 @@ pub(crate) fn view_list(
                 Features::default(),
                 farthest_first(center.distance_squared(eye)),
             )
-        } else if state.class.features.contains(Features::VOLUME) {
+        } else if is_volume(state.class.features) {
             (state.class.features, volume_order(bounds, eye))
         } else {
             (state.class.features, by_material(state))
@@ -225,10 +226,7 @@ pub(crate) fn order_volumes(
     eye: Vec3,
 ) -> Vec<std::ops::Range<usize>> {
     let base = list.batches.first().map_or(0, |batch| batch.first_instance);
-    let volumes = |batch: &&Batch| {
-        let class = parts.state[batch.part as usize].class;
-        class.features.contains(Features::VOLUME)
-    };
+    let volumes = |batch: &&Batch| is_volume(parts.state[batch.part as usize].class.features);
     let mut changed = Vec::new();
     for batch in list.batches.iter().filter(volumes) {
         let first = (batch.first_instance - base) as usize;

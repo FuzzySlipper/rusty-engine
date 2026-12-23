@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use core_space::{ChunkDims, Direction6};
 use core_voxel::{VoxelState, VoxelValue};
 use engine_spatial::VoxelBody;
-use render_model::{RenderLayer, RenderMaterialDescriptor, RenderMetadata, ShadowCasting};
+use render_model::{RenderLayer, RenderMetadata, ShadowCasting};
 
 /// What a body's cells are drawn with. The pieces that come off a body are
 /// shown the same way.
@@ -43,18 +43,14 @@ impl VoxelBodyLook {
             .map(String::as_str)
     }
 
-    /// The slots whose cells a volume does not show as meshes do: those with a
-    /// material of more than a standard surface. `material` gives a catalog
-    /// material by its id.
-    pub(crate) fn beyond_volumes<'m>(
-        &self,
-        material: impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
-    ) -> BTreeSet<u16> {
+    /// The slots whose cells a volume does not show as meshes do. `by_volumes`
+    /// says whether it does the catalog material of an id.
+    pub(crate) fn beyond_volumes(&self, by_volumes: impl Fn(&str) -> bool) -> BTreeSet<u16> {
         let slots = self.materials.iter().map(|(&slot, id)| (slot, id));
         let faces = (self.face_materials.iter()).map(|(&(slot, ..), id)| (slot, id));
         slots
             .chain(faces)
-            .filter(|(_, id)| material(id).is_some_and(|material| !material.volumes_show()))
+            .filter(|(_, id)| !by_volumes(id))
             .map(|(slot, _)| slot)
             .collect()
     }

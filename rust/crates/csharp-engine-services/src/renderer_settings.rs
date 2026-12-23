@@ -81,6 +81,7 @@ impl RuntimeRendererSettingsBridge {
                 global_illumination_refusal: NativeRendererSettingRefusal::None,
                 ray_traced_direct_light_refusal: NativeRendererSettingRefusal::None,
                 voxel_volumes_refusal: NativeRendererSettingRefusal::None,
+                voxel_volume_shaders_refusal: NativeRendererSettingRefusal::None,
             },
             catalogue: DescribedCatalogue::default(),
             warnings: Default::default(),
@@ -191,6 +192,11 @@ impl RuntimeRendererSettingsBridge {
     /// Whether the adapter draws voxel volumes at a sensible cost.
     pub(crate) fn draws_volumes(&self) -> bool {
         self.readout.voxel_volumes_refusal == NativeRendererSettingRefusal::None
+    }
+
+    /// Whether it draws their cells with product shaders.
+    pub(crate) fn shades_volumes(&self) -> bool {
+        self.readout.voxel_volume_shaders_refusal == NativeRendererSettingRefusal::None
     }
 
     /// The renderer's report of what it draws with, between calls.

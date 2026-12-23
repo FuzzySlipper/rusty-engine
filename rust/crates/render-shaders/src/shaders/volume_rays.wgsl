@@ -45,7 +45,7 @@ fn cs_walk(@builtin(global_invocation_id) id: vec3<u32>) {
     let grid = volume_grid(walked.words);
     let asked = u32(ray.direction.w);
     let sees_out = (asked & 1u) != 0u;
-#ifdef MASK
+#ifdef SEEN_THROUGH
     var sight = volume_sight(grid, ray.point.xyz, ray.direction.xyz, ray.point.w, sees_out);
     var hit: VolumeHit;
     for (var face = 0u; face <= asked >> 1u; face++) {

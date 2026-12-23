@@ -305,7 +305,7 @@ impl Shown {
         let mut projector = VoxelBodyDrawings::new("body", 16, SurfaceMeshOptions::default());
         let id = bodies.insert(body);
         let shown = bodies.get(id).expect("inserted");
-        harness.apply(projector.show(id, shown, look(), VoxelBodyDrawing::Volume, None, |_| None));
+        harness.apply(projector.show(id, shown, look(), VoxelBodyDrawing::Volume, None, |_| true));
         Self {
             harness,
             bodies,
@@ -473,7 +473,7 @@ fn a_map_looks_as_it_does_on_a_mesh_whatever_else_volumes_are_made_of() {
         VoxelBodyLook::default(),
         VoxelBodyDrawing::Volume,
         None,
-        |_| None,
+        |_| true,
     );
     shown.harness.apply(ops);
     for (index, (view, alone)) in views.iter().zip(&alone).enumerate() {
@@ -1038,6 +1038,213 @@ fn polished_cells_reflect_what_they_do_on_a_mesh() {
     }
 }
 
+/// A product's look: the standard light in three steps, a rim, thin lines
+/// between the cells by how fast they pass over the pixel, and a map of its
+/// own.
+const DRAWN: &str = "#import rusty::types::Surface
+#import rusty::material::{material, product_map_a, product_sampler_a}
+#import rusty::view::frame
+#import rusty::shade::standard_shade
+#import rusty::finish::finish
+
+fn shade(surface: Surface) -> vec4<f32> {
+    let look = material.parameters[0];
+    let own = textureSample(product_map_a, product_sampler_a, surface.uv * 0.5).rgb;
+    let lit = standard_shade(surface).rgb;
+    let steps = mix(lit, floor(lit * 3.0 + 0.5) / 3.0, look.x);
+    let toward = normalize(frame.camera.xyz - surface.world_position);
+    let rim = pow(1.0 - saturate(dot(surface.normal, toward)), 4.0) * look.y;
+    let middle = abs(fract(surface.uv) - 0.5);
+    let line = smoothstep(vec2<f32>(0.0), 1.5 * fwidth(surface.uv), 0.5 - middle);
+    let ink = min(line.x, line.y);
+    let colour = (steps * mix(vec3<f32>(1.0), own, 0.5) + rim) * mix(0.2, 1.0, ink);
+    return vec4<f32>(colour, surface.base.a);
+}
+";
+
+/// One colour, whatever the light: the order of a mesh's faces of it does not
+/// show.
+const TINTED: &str = "#import rusty::types::Surface
+#import rusty::material::material
+#import rusty::finish::finish
+
+fn shade(surface: Surface) -> vec4<f32> {
+    return finish(vec4<f32>(material.parameters[0].rgb, surface.base.a), surface.world_position);
+}
+";
+
+/// Shade the materials of `slots` by a product's shaders: glass by `TINTED`
+/// and the others by `DRAWN`. With `polished` they reflect the scene.
+fn drawn_by_a_product(harness: &mut Harness, slots: &[u16], polished: bool) {
+    let shader = |id: &str, source: &str| RenderDiff::DefineShader {
+        shader: ShaderDescriptor {
+            id: format!("shader/{id}"),
+            path: format!("shaders/{id}.wgsl"),
+            source: source.to_owned(),
+            keywords: Vec::new(),
+        },
+    };
+    let map = marked_texture(harness);
+    let own = TextureDescriptor {
+        id: "texture/own".to_owned(),
+        ..map.clone()
+    };
+    let mut ops = vec![
+        shader("drawn", DRAWN),
+        shader("tinted", TINTED),
+        RenderDiff::DefineTexture {
+            texture: own.clone(),
+        },
+    ];
+    for &slot in slots {
+        let mut material = match slot {
+            MARKED => marked(&map),
+            GLASS => glass(false),
+            _ => {
+                let mut plain = material(&format!("voxel-material/{slot}"), [1.0; 4], None);
+                plain.color = [0.8, 0.5, 0.3, 1.0];
+                plain
+            }
+        };
+        if polished {
+            material.roughness = 0.05;
+            material.screen_reflection = 0.4;
+        }
+        let (shader, first) = match slot {
+            GLASS => ("shader/tinted", [0.2, 0.7, 0.8, 0.0]),
+            MARKED => ("shader/drawn", [1.0, 0.6, 0.0, 0.0]),
+            _ => ("shader/drawn", [0.0, 1.0, 0.0, 0.0]),
+        };
+        let mut parameters = [[0.0; 4]; 8];
+        parameters[0] = first;
+        material.shader = Some(MaterialShaderDescriptor {
+            shader: shader.to_owned(),
+            parameters,
+            textures: [Some(own.id.clone()), None],
+            displacement_bound: 0.0,
+            skinned: false,
+        });
+        ops.push(RenderDiff::DefineMaterial { material });
+    }
+    harness.apply(ops);
+}
+
+/// Cells whose material has a product's shader look as they do on the cells'
+/// mesh: beside others and through glass, lit and reflecting, at one sample a
+/// pixel and at several, listed by the CPU and by the GPU.
+#[test]
+fn a_products_shader_shades_cells_as_it_does_a_mesh() {
+    let views = views();
+    for (samples, gpu_culling) in [(1, false), (1, true), (4, false)] {
+        for (name, cells, slots, polished) in [
+            ("walls", corridor(), &[MARKED][..], false),
+            ("all", corridor(), &[MARKED, PLAIN, GLOWING], false),
+            ("glass", greenhouse(), &[GLASS, PLAIN], false),
+            ("polished", greenhouse(), &[MARKED], true),
+        ] {
+            let what = format!("{name}-{samples}-{gpu_culling}");
+            let stage = |shaded: bool| {
+                let settings = RendererSettingsDescriptor {
+                    screen_reflections: ScreenReflectionsQuality::High,
+                    gpu_culling,
+                    ..RendererSettingsDescriptor::DEFAULT
+                };
+                let mut harness = Harness::new(options(settings));
+                harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+                self::stage(&mut harness);
+                glazed(&mut harness, true);
+                if shaded {
+                    drawn_by_a_product(&mut harness, slots, polished);
+                }
+                harness
+            };
+            let body = cells.body().with_pose(tilted());
+            let render = |harness: &mut Harness| -> Vec<_> {
+                views.iter().map(|view| harness.render(view).1).collect()
+            };
+            let meshes = cubes_on(stage(true), &body, &views);
+            // A volume shown before its materials have the shader takes it up.
+            let mut shown = Shown::on(stage(false), body);
+            let before = render(&mut shown.harness);
+            drawn_by_a_product(&mut shown.harness, slots, polished);
+            let volumes = render(&mut shown.harness);
+            for (index, (volume, mesh)) in volumes.iter().zip(&meshes).enumerate() {
+                keep(&format!("product-{what}-{index}"), volume);
+                keep(&format!("product-cubes-{what}-{index}"), mesh);
+                let differing = differing_fraction(mesh, volume);
+                let changed = differing_fraction(&before[index], volume);
+                println!("{what} {index}: {differing}, changed {changed}");
+            }
+            for (index, (volume, mesh)) in volumes.iter().zip(&meshes).enumerate() {
+                let differing = differing_fraction(mesh, volume);
+                assert!(
+                    differing < if samples == 1 { 4.0 } else { 40.0 } * EDGES,
+                    "{what}, {index}: {differing}"
+                );
+            }
+        }
+    }
+}
+
+/// They do too where rays bring the light, and once a temporal mode has
+/// settled, which goes by the motion they write.
+#[test]
+fn a_products_shader_shades_cells_as_a_meshs_in_traced_light_and_over_frames() {
+    const FRAMES: usize = 24;
+    let (_turn, gpu) = ray_gpu();
+    let maps = RendererSettingsDescriptor {
+        shadows: true,
+        ..RendererSettingsDescriptor::DEFAULT
+    };
+    let shadows = RendererSettingsDescriptor {
+        ray_traced_shadows: true,
+        ..maps
+    };
+    let direct = RendererSettingsDescriptor {
+        ray_traced_direct_light: true,
+        ..maps
+    };
+    let temporal = RendererSettingsDescriptor {
+        antialiasing: Antialiasing::Temporal,
+        ..maps
+    };
+    let modes = [
+        ("shadows", shadows, 4),
+        ("direct", direct, FRAMES),
+        ("temporal", temporal, FRAMES),
+    ];
+    let body = greenhouse().body().with_pose(tilted());
+    let views = views();
+    for (what, settings, frames) in modes {
+        let stage = || {
+            let mut harness = traced(&gpu, settings);
+            harness.apply(vec![lamp()]);
+            glazed(&mut harness, true);
+            drawn_by_a_product(&mut harness, &[MARKED, GLASS], false);
+            harness
+        };
+        for (index, view) in views.iter().enumerate() {
+            let settled = vec![view.clone(); frames];
+            let mesh = cubes_on(stage(), &body, &settled).pop().expect("frames");
+            let mut shown = Shown::on(stage(), body.clone());
+            let volume = (settled.iter())
+                .map(|view| shown.harness.render(view).1)
+                .last()
+                .expect("frames");
+            keep(&format!("product-{what}-{index}"), &volume);
+            keep(&format!("product-cubes-{what}-{index}"), &mesh);
+            let differing = differing_fraction(&mesh, &volume);
+            println!("{what} {index}: {differing}");
+            // The rays' light has no denoiser here, and a temporal mode keeps
+            // where a hole's edge fell between frames.
+            assert!(
+                differing < if frames < FRAMES { 4.0 } else { 40.0 } * EDGES,
+                "{what}, {index}: {differing}"
+            );
+        }
+    }
+}
+
 /// Views of the floor the windows let light onto.
 fn beside_the_windows() -> [RendererCompositionCamera; 2] {
     [
@@ -1225,7 +1432,7 @@ fn a_piece_waits_for_nothing_its_body_did_not() {
         let volume = VoxelBodyDrawing::Volume;
         let ops = shown
             .projector
-            .show(id, piece, look(), volume, None, |_| None);
+            .show(id, piece, look(), volume, None, |_| true);
         shown.harness.apply(ops);
         let pending = shown.harness.renderer.preparation_readout().pending;
         assert_eq!(pending, 0, "{what}");
@@ -1341,7 +1548,7 @@ fn volumes_through_one_another_draw_what_their_cube_meshes_do() {
             VoxelBodyLook::default(),
             VoxelBodyDrawing::Volume,
             None,
-            |_| None,
+            |_| true,
         ));
     }
     for (index, view) in views().iter().enumerate() {
@@ -1958,7 +2165,7 @@ fn a_volume_gives_the_reference_the_surface_it_draws() {
         VoxelBodyLook::default(),
         VoxelBodyDrawing::Volume,
         None,
-        |_| None,
+        |_| true,
     ));
     for view in [camera([1.2, 1.6, 4.6], 10.0, -14.0), views().remove(2)] {
         let light = harness.world_light(&view);

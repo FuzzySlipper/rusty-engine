@@ -737,11 +737,22 @@ fn is_zero(value: &f32) -> bool {
 
 impl RenderMaterialDescriptor {
     /// Whether a voxel volume ([`crate::VoxelVolume`]) shows the material as a
-    /// mesh does. It draws every material as a standard surface, its cells
-    /// where they are: one that is water, sways or has a shader of its own
-    /// loses that.
-    pub fn volumes_show(&self) -> bool {
-        self.water.is_none() && self.wind.is_none() && self.shader.is_none()
+    /// mesh does. Its cells stay where they are and are no water, so one that
+    /// sways or is water loses that. `shades` says of a product's shader, by
+    /// its id, whether cells look with it as a mesh does. It has no say in
+    /// where a volume's cells have holes, which on a mesh it has by the alpha
+    /// it returns.
+    pub fn volumes_show(&self, shades: impl Fn(&str) -> bool) -> bool {
+        let holes = matches!(self.alpha_mode, MaterialAlphaModeDescriptor::Mask { .. })
+            || (self.voxel_surface.as_ref()).is_some_and(|surface| {
+                matches!(
+                    surface.alpha_mode,
+                    VoxelSurfaceAlphaModeDescriptor::Mask { .. }
+                )
+            });
+        self.water.is_none()
+            && self.wind.is_none()
+            && (self.shader.as_ref()).is_none_or(|used| !holes && shades(&used.shader))
     }
 
     /// A white, fully rough, opaque material with nothing else to it: what

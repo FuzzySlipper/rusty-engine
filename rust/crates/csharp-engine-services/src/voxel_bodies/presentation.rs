@@ -7,7 +7,7 @@
 //! So any number of edits and moves in one call are one change to the drawing,
 //! and a body that came and went within it was never drawn.
 
-use std::collections::BTreeSet;
+use std::{cell::RefCell, collections::BTreeSet};
 
 use engine_spatial::{SurfaceMeshOptions, VoxelBodyEdit};
 use render_model::{
@@ -63,11 +63,37 @@ struct Drawn {
 }
 
 /// What the drawings left to the Engine depend on beside the bodies: where the
-/// primary view stands, and whether the adapter draws volumes.
+/// primary view stands, and whether the adapter draws volumes, and their cells
+/// with product shaders.
 pub(crate) struct Surroundings {
     pub scene: Option<VoxelBodyEye>,
     pub backdrop: Option<VoxelBodyEye>,
     pub volumes: bool,
+    pub volume_shaders: bool,
+}
+
+/// Which product shaders the cells of a volume look with as a mesh of them
+/// does, by id, which is of one source and its keywords: each is read once.
+#[derive(Default)]
+struct CellShaders(RefCell<BTreeMap<String, bool>>);
+
+impl CellShaders {
+    fn suit(&self, appearance: &RuntimeAppearanceBridge, id: &str) -> bool {
+        if let Some(&suits) = self.0.borrow().get(id) {
+            return suits;
+        }
+        let Some(shader) = appearance.catalog_shader(id) else {
+            return false;
+        };
+        let suits = render_shaders::ProductShader {
+            path: shader.path.clone(),
+            source: shader.source.clone(),
+            keywords: shader.keywords.clone(),
+        }
+        .suits_cells();
+        self.0.borrow_mut().insert(id.to_owned(), suits);
+        suits
+    }
 }
 
 pub(super) struct Presentations {
@@ -81,6 +107,7 @@ pub(super) struct Presentations {
     /// The bodies the call took out of a scene, which drew them until then.
     detached: BTreeSet<VoxelBodyId>,
     drawings: VoxelBodyDrawings,
+    cell_shaders: CellShaders,
     /// Removals ahead of the call's Graphics work, which may release a material
     /// they drew with.
     early: Vec<RenderDiff>,
@@ -104,6 +131,7 @@ impl Default for Presentations {
                 VOXEL_BODY_REGION_EDGE,
                 SurfaceMeshOptions::default(),
             ),
+            cell_shaders: CellShaders::default(),
             early: Vec::new(),
             frames: Vec::new(),
             microseconds: 0.0,
@@ -245,6 +273,13 @@ impl Presentations {
         let material = |id: &str| -> Option<&RenderMaterialDescriptor> {
             appearance.as_ref()?.catalog_material(id)
         };
+        let cell_shaders = &self.cell_shaders;
+        let shades = |id: &str| {
+            surroundings.volume_shaders
+                && (appearance.as_ref()).is_some_and(|appearance| cell_shaders.suit(appearance, id))
+        };
+        let by_volumes =
+            |id: &str| material(id).is_none_or(|material| material.volumes_show(shades));
         let mut late = Vec::new();
         // What a presentation drew goes with it, or with the look it had.
         let (looks, early) = (&self.presentations, &mut self.early);
@@ -314,7 +349,7 @@ impl Presentations {
                 if swatch.is_some() {
                     look.metadata.label = Some(SWATCH_LABEL.to_owned());
                 }
-                late.extend(drawings.show(id, body, look, drawing, in_place_of, material));
+                late.extend(drawings.show(id, body, look, drawing, in_place_of, by_volumes));
                 Drawn {
                     presentation: wanted.presentation,
                     revision: presentation.revision,
@@ -360,6 +395,7 @@ impl Presentations {
             scene: surroundings.scene,
             backdrop: surroundings.backdrop,
             volumes: surroundings.volumes,
+            by_volumes: &by_volumes,
             asleep,
             more: &mut |beyond| choosing.elapsed() < CHOICE_TIME + beyond,
         };

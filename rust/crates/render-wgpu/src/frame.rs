@@ -2496,7 +2496,7 @@ impl Renderer {
             .part_mesh(meta)
             .expect("a part's mesh is defined while it draws");
         let material = match &meta.material {
-            MaterialRef::Retained(_, row) => &row.bind_group,
+            MaterialRef::Retained(_, row) | MaterialRef::Cells(_, row) => &row.bind_group,
             MaterialRef::Unlit => &self.unlit_material,
             MaterialRef::LitFallback => &self.lit_fallback_material,
             MaterialRef::Volume(_) => self.volumes.bind_group(),

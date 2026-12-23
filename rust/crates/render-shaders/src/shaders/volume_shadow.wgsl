@@ -6,9 +6,9 @@
 #import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, SHADOW_FAR, SHADOW_NEAR, depth_farther, near_plane, shadow_far_plane}
 #import rusty::view::{parts, instances, shadow_views, caster_is_view}
 #import rusty::volume::{NEVER, CELLS_BEFORE, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, volume_until, near_crossing, volume_beside, volume_normal, entry_at, box_across, rays_across, sample_place, PixelRays, VolumeHit}
-#ifdef MASK
+#ifdef SEEN_THROUGH
 #import rusty::volume_material::{volume_see, is_whole, SEES_SHOWN, SEES_CASTERS, SEES_TOWARD}
-#ifdef FOLIAGE
+#ifdef CELLS_LEAVES
 #import rusty::view::turned_dither
 #import rusty::volume_material::foliage_ray
 #endif
@@ -27,7 +27,7 @@ struct VsOut {
     @location(2) @interpolate(flat) eye: vec4<f32>,
     @location(3) @interpolate(flat) clip_z: vec4<f32>,
     @location(4) @interpolate(flat) clip_w: vec4<f32>,
-#ifdef MASK
+#ifdef SEEN_THROUGH
     // The texture-space cell of the volume's first.
     @location(5) @interpolate(flat) origin: vec3<f32>,
 #endif
@@ -53,7 +53,7 @@ fn vs_shadow(
     out.eye = placed.eye;
     out.clip_z = rows[2];
     out.clip_w = rows[3];
-#ifdef MASK
+#ifdef SEEN_THROUGH
     out.origin = vec3<f32>(row.normal_x.w, row.normal_y.w, row.normal_z.w);
 #endif
     return out;
@@ -84,7 +84,7 @@ fn first_met(in: VsOut, rays: PixelRays, start: f32, sees_out: bool, casts: bool
         grid = volume_until(grid, rays.point, direction,
             near_crossing(rays.point, direction, shadow_far_plane(in.clip_z, in.clip_w)));
     }
-#ifdef MASK
+#ifdef SEEN_THROUGH
     return volume_see(grid, rays, in.origin, near, sees_out,
         select(SEES_SHOWN, select(SEES_CASTERS, SEES_TOWARD, sees_out), casts));
 #else
@@ -134,8 +134,8 @@ fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
 @early_depth_test(less_equal)
 #endif
 fn fs_depth(in: VsOut) -> @builtin(frag_depth) f32 {
-#ifdef MASK
-#ifdef FOLIAGE
+#ifdef SEEN_THROUGH
+#ifdef CELLS_LEAVES
     foliage_ray = vec3<f32>(turned_dither(in.clip.xy), 0.0, 1.0);
 #endif
 #endif
@@ -164,7 +164,7 @@ fn covered(in: VsOut, samples: u32) -> Covered {
         return out;
     }
     let grid = volume_grid(in.grid);
-#ifdef MASK
+#ifdef SEEN_THROUGH
     // As a mesh with holes hides nothing.
     if !is_whole(grid, own.entry, volume_normal(own)) {
         return out;
@@ -180,7 +180,7 @@ fn covered(in: VsOut, samples: u32) -> Covered {
         cell[own.axis] = own.cell[own.axis];
         let entry = entry_at(grid, cell);
         var ends = !own.back && entry != 0u;
-#ifdef MASK
+#ifdef SEEN_THROUGH
         ends = ends && is_whole(grid, entry, volume_normal(own));
 #endif
         if !ends {

@@ -146,8 +146,9 @@ struct Part {
     // and y, words of `rusty::terrain::row_word`), then its width, or a
     // TERRAIN_PAGE part's page and its material's place in it (z and w,
     // words too). A scatter part's: what its copies' rows are measured by
-    // (`unpack_copy`). A BLENDED_CELLS part's: which part draws its volume's
-    // opaque faces (x).
+    // (`unpack_copy`). A voxel volume's further part's: the volume's own part
+    // (x), and for one of a single material's cells (MATERIAL_CELLS) the
+    // material's place in the volume's (y).
     instance: vec4<f32>,
     // A layered mesh's palette (LAYER_WEIGHTS): the terrain layer each of its
     // sixteen weights stands for, a byte each, four to a word.

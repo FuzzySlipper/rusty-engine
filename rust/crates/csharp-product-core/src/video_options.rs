@@ -95,6 +95,7 @@ pub fn native_settings_readout(
         global_illumination_refusal: refusal(readout.global_illumination),
         ray_traced_direct_light_refusal: refusal(readout.ray_traced_direct_light),
         voxel_volumes_refusal: refusal(readout.voxel_volumes),
+        voxel_volume_shaders_refusal: refusal(readout.voxel_volume_shaders),
     }
 }
 
@@ -508,6 +509,7 @@ mod tests {
             global_illumination: None,
             anisotropic_filtering: None,
             voxel_volumes: None,
+            voxel_volume_shaders: None,
             ocean: None,
             fog_field_readback: None,
             ray_queries_after_restart: false,
@@ -589,6 +591,7 @@ mod tests {
                 global_illumination: None,
                 anisotropic_filtering: None,
                 voxel_volumes: None,
+                voxel_volume_shaders: None,
                 ocean: None,
                 fog_field_readback: None,
                 ray_queries_after_restart: false,
@@ -661,6 +664,7 @@ mod tests {
             global_illumination: Some(SettingRefusal::NoRayQueries),
             anisotropic_filtering: None,
             voxel_volumes: None,
+            voxel_volume_shaders: None,
             ocean: None,
             fog_field_readback: None,
             ray_queries_after_restart: after_restart,

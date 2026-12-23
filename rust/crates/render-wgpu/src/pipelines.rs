@@ -16,6 +16,7 @@ use crate::frame::ViewLayer;
 use crate::motion::MotionWrite;
 use crate::shaders::{Entry, Features, Shaders};
 use crate::target::{ColorTarget, DEPTH_FORMAT};
+use crate::volume_faces::FacesLayouts;
 
 /// Interleaved position (3), normal (3), uv (2), linear RGBA colour (4;
 /// white unless a static mesh supplies vertex colours).
@@ -174,13 +175,11 @@ pub(crate) struct Layouts {
     pub reflect: Option<wgpu::BindGroupLayout>,
     /// Group 2 of the pipelines of voxel volumes whose faces the view keeps
     /// (`VOLUME_FACES`, `volume_faces.rs`).
-    pub volume_faces: wgpu::BindGroupLayout,
-    /// Group 2 of a volume's blended faces: the opaque scene's depth and the
-    /// kept faces.
-    pub blended_cells: wgpu::BindGroupLayout,
-    /// Group 2 of the faces of a volume that reflect: `reflect`'s and the
-    /// kept faces.
-    pub reflect_faces: Option<wgpu::BindGroupLayout>,
+    pub volume_faces: FacesLayouts,
+    /// The same of the draws of a volume's faces that a product shader
+    /// shades (`Features::is_material_cells`): theirs has what finds a cell
+    /// of the volume too. None on a device that cannot bind it all.
+    pub material_cells: Option<FacesLayouts>,
     sky_pipeline: wgpu::PipelineLayout,
     /// The volumetric clouds' reduced march (`cloud_march.rs`): its group 2
     /// holds the view's history, and its pipeline draws into the reduced
@@ -309,15 +308,30 @@ pub(crate) fn depth_first(target: ColorTarget, features: Features, pass: Pass) -
         && !target.reference
 }
 
+/// Whether `features` draws what of a voxel volume draws for no one material:
+/// every face but those that draws of their own shade
+/// (`Features::is_material_cells`).
+pub(crate) fn is_volume(features: Features) -> bool {
+    features.contains(Features::VOLUME) && !features.is_material_cells()
+}
+
 /// Whether a view into `target` keeps the faces it sees of a voxel volume
 /// before it draws `features` of it (`volume_faces.rs`): where a pixel has
-/// several samples, and of a volume that can be seen through or reflects.
+/// several samples, and of a volume that can be seen through, reflects or
+/// leaves some of its faces to other draws.
 pub(crate) fn reads_faces(target: ColorTarget, features: Features) -> bool {
     features.contains(Features::VOLUME)
         && (target.samples > 1
             || features.contains(Features::MASK)
+            || features.contains(Features::PRODUCT_CELLS)
+            || features.is_material_cells()
             || reflects(target, features, Pass::Opaque))
         && !target.reference
+}
+
+/// Whether what `features` draws keeps them.
+pub(crate) fn keeps_faces(target: ColorTarget, features: Features) -> bool {
+    is_volume(features) && reads_faces(target, features)
 }
 
 /// Whether what `features` draws in `pass` on `target` reflects the opaque
@@ -355,9 +369,8 @@ impl Drawn {
         [
             Some(Self::Light),
             depth_first(target, features, pass).then_some(Self::Depth),
-            (reads_faces(target, features) && !pass.blends()).then_some(Self::Faces),
-            (features.contains(Features::VOLUME) && reflects(target, features, pass))
-                .then_some(Self::Reflection),
+            (keeps_faces(target, features) && !pass.blends()).then_some(Self::Faces),
+            (is_volume(features) && reflects(target, features, pass)).then_some(Self::Reflection),
         ]
         .into_iter()
         .flatten()
@@ -366,9 +379,12 @@ impl Drawn {
 
 impl Pipelines {
     /// Whether parts draw `features` in `pass` into this target: the
-    /// submerged layer takes blended parts alone, and no water.
+    /// submerged layer takes blended parts alone, and no water. The offline
+    /// reference lights the surface a product shader is handed, which a
+    /// voxel volume's own draw gives of all its faces.
     pub fn takes(&self, features: Features, pass: Pass) -> bool {
-        !self.target.submerged || (pass.blends() && !features.contains(Features::WATER))
+        (!self.target.submerged || (pass.blends() && !features.contains(Features::WATER)))
+            && !(self.target.reference && features.is_material_cells())
     }
 
     /// A pipeline `Layouts::prepare` made before the pass was encoded.
@@ -379,7 +395,7 @@ impl Pipelines {
     /// The pipeline that draws what of `features` reflects the scene: all of
     /// it, or some of a voxel volume's faces.
     pub fn reflection(&self, pass: Pass, features: Features) -> &wgpu::RenderPipeline {
-        match features.contains(Features::VOLUME) {
+        match is_volume(features) {
             true => &self.reflections[&(features, pass)],
             false => self.get(pass, features),
         }
@@ -586,8 +602,9 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 
 impl Layouts {
     /// `reflect`: the device can bind the opaque scene's copy beside a
-    /// world pass's own textures (`Gpu::reflect_refusal`).
-    pub fn new(device: &wgpu::Device, reflect: bool, ray: bool) -> Self {
+    /// world pass's own textures (`Gpu::reflect_refusal`); `cells`: a voxel
+    /// volume's too (`Gpu::material_cells_refusal`).
+    pub fn new(device: &wgpu::Device, reflect: bool, cells: bool, ray: bool) -> Self {
         // The frame is visible to compute passes too, which light from it
         // (`volumetric_fog.rs`).
         let frame_entries = [
@@ -782,38 +799,6 @@ impl Layouts {
                 Some(&decals),
             ],
         );
-        let volume_faces = crate::volume_faces::layout(device);
-        let volume_faces_pipeline =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render-wgpu volume faces"),
-                bind_group_layouts: &[
-                    Some(&frame),
-                    Some(&volumes),
-                    Some(&volume_faces),
-                    Some(&decals),
-                ],
-                immediate_size: 0,
-            });
-        let volume_faces_ray = with_ray(
-            "render-wgpu volume faces ray",
-            [
-                Some(&frame),
-                Some(&volumes),
-                Some(&volume_faces),
-                Some(&decals),
-            ],
-        );
-        let blended_cells = crate::volume_faces::blended_layout(device);
-        let blended_cells_pipeline =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render-wgpu blended cells"),
-                bind_group_layouts: &[Some(&frame), Some(&volumes), Some(&blended_cells)],
-                immediate_size: 0,
-            });
-        let blended_cells_ray = with_ray(
-            "render-wgpu blended cells ray",
-            [Some(&frame), Some(&volumes), Some(&blended_cells), None],
-        );
         let water_ray = with_ray(
             "render-wgpu water ray",
             [Some(&frame), Some(&material), Some(&water_depth), None],
@@ -833,19 +818,45 @@ impl Layouts {
                 [Some(&frame), Some(&material), Some(reflect), Some(&decals)],
             )
         });
-        let reflect_faces =
-            (reflect.as_ref()).map(|_| crate::volume_faces::reflecting_layout(device));
-        let reflect_faces_groups = (reflect_faces.as_ref())
-            .map(|reflect| [Some(&frame), Some(&volumes), Some(reflect), Some(&decals)]);
-        let volume_reflecting = reflect_faces_groups.map(|groups| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render-wgpu volume reflecting"),
-                bind_group_layouts: &groups,
-                immediate_size: 0,
-            })
-        });
-        let volume_reflecting_ray = reflect_faces_groups
-            .and_then(|groups| with_ray("render-wgpu volume reflecting ray", groups));
+        let volume_faces = FacesLayouts::new(device, reflect.is_some(), false);
+        let material_cells = cells.then(|| FacesLayouts::new(device, reflect.is_some(), true));
+        // The world pipelines' layouts with one of those in group 2, by
+        // what draws with it.
+        let faces_pipelines = |layouts: &FacesLayouts, beside: &wgpu::BindGroupLayout| {
+            let pair = |label, scene: Option<&wgpu::BindGroupLayout>| {
+                let groups = |scene| [Some(&frame), Some(beside), Some(scene), Some(&decals)];
+                RayPair {
+                    plain: scene.map(|scene| {
+                        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                            label: Some(label),
+                            bind_group_layouts: &groups(scene),
+                            immediate_size: 0,
+                        })
+                    }),
+                    traced: scene.and_then(|scene| with_ray(label, groups(scene))),
+                }
+            };
+            let blended = pair("render-wgpu blended cells", Some(&layouts.blended));
+            FacesPipelines {
+                opaque: pair("render-wgpu volume faces", Some(&layouts.opaque)),
+                reflecting: pair("render-wgpu volume reflecting", layouts.reflecting.as_ref()),
+                // Its rays bind what finds a cell.
+                blended: RayPair {
+                    traced: with_ray(
+                        "render-wgpu blended cells ray",
+                        [
+                            Some(&frame),
+                            Some(beside),
+                            Some(&volume_faces.blended),
+                            Some(&decals),
+                        ],
+                    ),
+                    ..blended
+                },
+            }
+        };
+        let faces = faces_pipelines(&volume_faces, &volumes);
+        let cells = (material_cells.as_ref()).map(|layouts| faces_pipelines(layouts, &material));
         let sky_pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu sky"),
             bind_group_layouts: &[Some(&frame), Some(&sky)],
@@ -1079,20 +1090,15 @@ impl Layouts {
                 shadow: shadow_pipeline,
                 volume,
                 volume_ray,
-                volume_faces: volume_faces_pipeline,
-                volume_faces_ray,
-                volume_reflecting,
-                volume_reflecting_ray,
-                blended_cells: blended_cells_pipeline,
-                blended_cells_ray,
+                faces,
+                cells,
                 volume_shadow,
             },
             volumes,
             ray,
             reflect,
             volume_faces,
-            blended_cells,
-            reflect_faces,
+            material_cells,
             sky_pipeline,
             cloud_march,
             cloud_march_pipeline,
@@ -1136,7 +1142,7 @@ impl Layouts {
                     self.shader_errors.push(error);
                     standard(
                         self.shaders
-                            .module(device, Entry::World, features.with_product(0)),
+                            .module(device, Entry::World, features.standard_shade()),
                     )
                 })
         })
@@ -1553,7 +1559,8 @@ impl Layouts {
 
     /// Make the pre-pass pipeline drawing `features` in `pass` (an opaque
     /// world pass) at `samples` per pixel: the caster shader with the world
-    /// pass's culling. Returns whether it was made now.
+    /// pass's culling. Returns whether it was made now. A volume's own part
+    /// has the depth of the faces its other draws shade, so those have none.
     fn prepare_depth_only(
         &mut self,
         device: &wgpu::Device,
@@ -1561,6 +1568,9 @@ impl Layouts {
         pass: Pass,
         samples: u32,
     ) -> bool {
+        if features.is_material_cells() {
+            return false;
+        }
         let features = features.caster();
         if self
             .prepass
@@ -1594,7 +1604,7 @@ pub(crate) fn compiled(
 ) -> Features {
     let reads_faces = reads_faces(target, features);
     let reflects = reflects(target, features, pass);
-    let apart = reflects && features.contains(Features::VOLUME) && drawn != Drawn::Reflection;
+    let apart = reflects && is_volume(features) && drawn != Drawn::Reflection;
     let features = if reflects && !apart {
         features
     } else {
@@ -1645,16 +1655,28 @@ pub(crate) struct VariantLayouts {
     volume: wgpu::PipelineLayout,
     volume_ray: Option<wgpu::PipelineLayout>,
     /// The world's again for one that reads the faces the view kept
-    /// (VOLUME_FACES).
-    volume_faces: wgpu::PipelineLayout,
-    volume_faces_ray: Option<wgpu::PipelineLayout>,
-    /// The same with the scene's copies, for the faces that reflect it.
-    volume_reflecting: Option<wgpu::PipelineLayout>,
-    volume_reflecting_ray: Option<wgpu::PipelineLayout>,
-    /// And for its blended faces (BLENDED_CELLS).
-    blended_cells: wgpu::PipelineLayout,
-    blended_cells_ray: Option<wgpu::PipelineLayout>,
+    /// (VOLUME_FACES), and for those of a material with a product shader,
+    /// where the device can bind what they need.
+    faces: FacesPipelines,
+    cells: Option<FacesPipelines>,
     volume_shadow: wgpu::PipelineLayout,
+}
+
+/// A pipeline layout, and the same with the ray scene in group 4; none on a
+/// device that cannot bind it.
+#[derive(Clone)]
+struct RayPair {
+    plain: Option<wgpu::PipelineLayout>,
+    traced: Option<wgpu::PipelineLayout>,
+}
+
+/// The pipeline layouts of what reads the faces a view kept, by its
+/// `FacesLayouts`.
+#[derive(Clone)]
+struct FacesPipelines {
+    opaque: RayPair,
+    reflecting: RayPair,
+    blended: RayPair,
 }
 
 impl VariantLayouts {
@@ -1754,15 +1776,24 @@ impl VariantLayouts {
                 ) {
                     // Keeping them reads none.
                     _ if drawn == Drawn::Faces => &self.volume,
-                    (_, _, ray) if compiled.contains(Features::VOLUME_FACES) => {
-                        let (plain, traced) = if compiled.contains(Features::BLENDED_CELLS) {
-                            (Some(&self.blended_cells), &self.blended_cells_ray)
-                        } else if drawn == Drawn::Reflection {
-                            (self.volume_reflecting.as_ref(), &self.volume_reflecting_ray)
-                        } else {
-                            (Some(&self.volume_faces), &self.volume_faces_ray)
+                    (_, reflects, ray) if compiled.contains(Features::VOLUME_FACES) => {
+                        let layouts = match compiled.is_material_cells() {
+                            true => self.cells.as_ref().expect("a device that shades cells"),
+                            false => &self.faces,
                         };
-                        (if ray { traced.as_ref() } else { plain }).expect("the device's layout")
+                        let (pair, ray) = if compiled.contains(Features::BLENDED_CELLS) {
+                            // Its light comes from maps where only opaque
+                            // surfaces trace theirs, and it finds its cells
+                            // as an untraced one does.
+                            (&layouts.blended, compiled.contains(Features::RAY_TRACE))
+                        } else if reflects {
+                            (&layouts.reflecting, ray)
+                        } else {
+                            (&layouts.opaque, ray)
+                        };
+                        (if ray { &pair.traced } else { &pair.plain })
+                            .as_ref()
+                            .expect("the device's layout")
                     }
                     (_, _, false) if features.contains(Features::VOLUME) => &self.volume,
                     (_, _, true) if features.contains(Features::VOLUME) => {

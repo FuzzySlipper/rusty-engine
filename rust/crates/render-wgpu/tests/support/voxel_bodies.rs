@@ -274,7 +274,9 @@ impl Projected {
     fn draw(&mut self, id: VoxelBodyId, way: VoxelBodyDrawing, in_place_of: Option<InPlaceOf>) {
         let (body, look) = (self.bodies.get(id).expect("a body"), self.look.clone());
         let materials = &self.materials;
-        let shown = (self.drawings).show(id, body, look, way, in_place_of, |id| materials.get(id));
+        let shown = (self.drawings).show(id, body, look, way, in_place_of, |id| {
+            is_by_volumes(materials.get(id))
+        });
         self.ops.extend(shown);
     }
 
@@ -383,6 +385,7 @@ impl BodyDrawing for Projected {
             scene: self.eye,
             backdrop: None,
             volumes: true,
+            by_volumes: &|id| is_by_volumes(material(id)),
             // A body at rest has no more moves in a replay.
             asleep: &|_| true,
             more: &mut |beyond| begun.elapsed() < time + beyond,
@@ -672,4 +675,10 @@ fn prop_mesh(parts: &[Part]) -> MeshPayloadDescriptor {
 
 fn prop_handle(index: usize) -> RenderHandle {
     RenderHandle::new(FIRST_PROP + index as u64)
+}
+
+/// Whether volumes show a material as meshes do. The scenes' shaders only light
+/// what they are handed.
+fn is_by_volumes(material: Option<&RenderMaterialDescriptor>) -> bool {
+    material.is_none_or(|material| material.volumes_show(|_| true))
 }

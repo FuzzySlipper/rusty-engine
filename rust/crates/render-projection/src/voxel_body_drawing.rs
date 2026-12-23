@@ -90,6 +90,9 @@ pub struct VoxelBodyConditions<'a> {
     /// Whether the adapter draws volumes at a sensible cost
     /// (`RendererSettingsReadout::voxel_volumes`).
     pub volumes: bool,
+    /// Whether volumes show the catalog material of an id as meshes do, as in
+    /// [`VoxelBodyDrawings::show`].
+    pub by_volumes: &'a dyn Fn(&str) -> bool,
     /// Whether the solver has a loose body at rest. One it does not hold is.
     pub asleep: &'a dyn Fn(VoxelBodyId) -> bool,
     /// Whether there is time for another piece of work, a volume or the mesh of
@@ -251,15 +254,17 @@ impl VoxelBodyDrawings {
     }
 
     /// Show `body` as it now is; `in_place_of` what the last frame drew of it,
-    /// if it drew it otherwise. `material` gives a catalog material by its id.
-    pub fn show<'m>(
+    /// if it drew it otherwise. `by_volumes` says of a catalog material, by its
+    /// id, whether volumes show it as meshes do
+    /// (`RenderMaterialDescriptor::volumes_show`).
+    pub fn show(
         &mut self,
         id: VoxelBodyId,
         body: &VoxelBody,
         look: VoxelBodyLook,
         choice: VoxelBodyDrawing,
         in_place_of: Option<InPlaceOf>,
-        material: impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
+        by_volumes: impl Fn(&str) -> bool,
     ) -> Vec<RenderDiff> {
         let mut ops = self.release(id);
         let known = self.looks.iter().find(|shared| *shared.look == look);
@@ -267,7 +272,7 @@ impl VoxelBodyDrawings {
             let look = Arc::new(look);
             self.looks.push(SharedLook {
                 look: look.clone(),
-                beyond_volumes: look.beyond_volumes(material),
+                beyond_volumes: look.beyond_volumes(by_volumes),
             });
             look
         });
@@ -462,7 +467,7 @@ impl VoxelBodyDrawings {
         meshed: &mut VoxelBodyMeshReadout,
     ) -> Result<VoxelBodyChoiceReadout, MeshError> {
         self.draws_volumes = conditions.volumes;
-        self.read_materials(bodies, &material);
+        self.read_materials(bodies, conditions.by_volumes);
         let (mut moving, mut resting) = (Vec::new(), Vec::new());
         for (&id, shown) in &mut self.shown {
             if shown.choice != VoxelBodyDrawing::Automatic {
@@ -594,15 +599,11 @@ impl VoxelBodyDrawings {
     }
 
     /// Find out again which slots only meshes show, and whose bodies have them.
-    fn read_materials<'m>(
-        &mut self,
-        bodies: &VoxelBodies,
-        material: &impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
-    ) {
+    fn read_materials(&mut self, bodies: &VoxelBodies, by_volumes: &dyn Fn(&str) -> bool) {
         self.looks
             .retain(|shared| Arc::strong_count(&shared.look) > 1);
         for shared in &mut self.looks {
-            let now = shared.look.beyond_volumes(material);
+            let now = shared.look.beyond_volumes(by_volumes);
             if shared.beyond_volumes == now {
                 continue;
             }

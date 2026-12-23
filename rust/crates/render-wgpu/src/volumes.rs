@@ -21,7 +21,9 @@
 //! on the built-in cube (VOLUME, `pipelines.rs`). One with cells a ray may go
 //! on through (glass, or a material with holes) draws with a walk that asks
 //! what each cell is of ([`Sees`]), and its blended faces with a second part.
-//! Every volume draws with one bind group.
+//! Those draw with one bind group, whatever volumes they are of. The faces of
+//! each material with a product shader have another part, which draws with the
+//! material's own ([`ProductCells`]).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
@@ -34,7 +36,7 @@ use render_model::{
 
 use crate::shaders::Features;
 use crate::tables::{Aabb, CellLook, Tables, VolumeSurface};
-use crate::volume_materials::VolumeMaterials;
+use crate::volume_materials::{ProductCells, VolumeMaterials};
 use crate::Gpu;
 
 /// `rusty::volume` `SLOTS_ACROSS`: slots along x and y of the atlases.
@@ -469,6 +471,10 @@ struct Stored {
     /// Each of its materials, by what the indirect light's bake reads of it.
     looks: Arc<[CellLook]>,
     sees: Sees,
+    /// The materials its cells have that are to draw apart.
+    products: Arc<[ProductCells]>,
+    /// The table's places of those that do ([`Volumes::draw_apart`]).
+    apart: Vec<u32>,
     /// Each entry's faces that give off light, a bit a face.
     glowing: Vec<u8>,
     /// The faces that do and are open to it, by the tile their cells are in,
@@ -489,7 +495,7 @@ pub(crate) struct Sees {
     /// It may go on through some of its cells: they do not hide what is
     /// beside them, or their faces have holes or blend.
     pub through: bool,
-    /// Some of them have blended faces.
+    /// Some of them have blended faces that its own draws show.
     pub blended: bool,
     /// What their materials have it compile in.
     pub features: Features,
@@ -509,6 +515,14 @@ impl Stored {
         let sees = self.seen_through(&features);
         anew |= sees != self.sees;
         self.sees = sees;
+        let mut faces: BTreeSet<u16> = BTreeSet::new();
+        faces.extend((self.volume.palette.iter().skip(1)).flat_map(|look| look.faces));
+        let products: Arc<[ProductCells]> = (faces.into_iter())
+            .filter_map(|material| self.materials.get(usize::from(material)))
+            .filter_map(|&place| materials.product(place, tables))
+            .collect();
+        anew |= products != self.products;
+        self.products = products;
         // A blended face gives no light to aim at, as a blended part does not.
         let faces = |look: &VolumePaletteEntry| {
             (look.faces.iter().enumerate())
@@ -536,10 +550,11 @@ impl Stored {
             sees.through |= look.see_through.is_some();
             for material in look.faces {
                 let look = self.cell_look(material);
-                sees.through |= look.masked || look.blended;
-                sees.blended |= look.blended;
                 let has = features.get(usize::from(material)).copied();
-                sees.features = sees.features | has.unwrap_or_default();
+                let has = has.unwrap_or_default();
+                sees.through |= look.masked || look.blended;
+                sees.blended |= look.blended && !has.contains(Features::PRODUCT_CELLS);
+                sees.features = sees.features | has;
             }
         }
         sees
@@ -702,6 +717,7 @@ pub(crate) struct VolumePart {
     pub texture_space: [f32; 4],
     pub bounds: Aabb,
     pub sees: Sees,
+    pub products: Arc<[ProductCells]>,
 }
 
 /// The voxel volumes, for diagnostics.
@@ -804,9 +820,31 @@ pub(crate) fn store_entries(
     })
 }
 
+/// Which of the store's entries find a cell and its holes: its rows, bricks
+/// and cells, its materials' base maps and their sampler.
+const WALKED: [usize; 5] = [0, 1, 2, 3, 7];
+
+/// Those of the store's layout, from binding `first` on ([`Volumes::walked`]).
+pub(crate) fn walked_entries(
+    first: u32,
+    visibility: wgpu::ShaderStages,
+) -> Vec<wgpu::BindGroupLayoutEntry> {
+    let store = store_entries(0, visibility);
+    (WALKED.into_iter().zip(first..))
+        .map(|(entry, binding)| wgpu::BindGroupLayoutEntry {
+            binding,
+            ..store[entry]
+        })
+        .collect()
+}
+
+const FACE_APART_SHIFT: u32 = 24;
+
 /// A palette entry's row: the table's place for each face's material, two to
-/// a word, then the turns and its kind (`rusty::volume` `see_through_kind`).
-fn palette_row(entry: &VolumePaletteEntry, materials: &[u32]) -> Row {
+/// a word, then the turns, its kind (`rusty::volume` `see_through_kind`) and a
+/// bit for each face whose material is of `apart`
+/// (`rusty::volume_material` `FACE_APART_SHIFT`).
+fn palette_row(entry: &VolumePaletteEntry, materials: &[u32], apart: &[u32]) -> Row {
     let place = |face: usize| {
         materials
             .get(usize::from(entry.faces[face]))
@@ -815,11 +853,13 @@ fn palette_row(entry: &VolumePaletteEntry, materials: &[u32]) -> Row {
     };
     let pair = |face: usize| place(face) | place(face + 1) << 16;
     let kind = (entry.see_through).map_or(0, |slot| u32::from(slot) + 1);
+    let faces = (0..entry.faces.len()).filter(|&face| apart.contains(&place(face)));
+    let faces = faces.fold(0, |faces, face| faces | 1 << face);
     [
         pair(0),
         pair(2),
         pair(4),
-        u32::from(entry.turns & 3) | kind << 2,
+        u32::from(entry.turns & 3) | kind << 2 | faces << FACE_APART_SHIFT,
     ]
 }
 
@@ -867,6 +907,8 @@ impl Volumes {
             number: self.readout.defined,
             looks: Arc::default(),
             sees: Sees::default(),
+            products: Arc::new([]),
+            apart: Vec::new(),
             glowing: Vec::new(),
             lit: BTreeMap::new(),
             faces: Arc::default(),
@@ -993,11 +1035,31 @@ impl Volumes {
         if let Some(start) = stored.palette {
             let rows: Vec<Row> = palette
                 .iter()
-                .map(|entry| palette_row(entry, &stored.materials))
+                .map(|entry| palette_row(entry, &stored.materials, &stored.apart))
                 .collect();
             self.rows.write(gpu, start + stored.entries, &rows);
         }
         stored.entries = entries;
+    }
+
+    /// The parts drawing a volume are now these for its materials that draw
+    /// apart. Until then the faces of a new one draw with the rest: its part
+    /// may wait for its shader.
+    pub fn draw_apart(&mut self, gpu: &Gpu, id: &str, products: &[ProductCells]) {
+        let Some(stored) = self.volumes.get_mut(id) else {
+            return;
+        };
+        let apart: Vec<u32> = products.iter().map(|cells| cells.place).collect();
+        if stored.apart == apart {
+            return;
+        }
+        stored.apart = apart;
+        if let Some(start) = stored.palette {
+            let rows: Vec<Row> = (stored.volume.palette.iter())
+                .map(|entry| palette_row(entry, &stored.materials, &stored.apart))
+                .collect();
+            self.rows.write(gpu, start, &rows);
+        }
     }
 
     /// Bring a stored volume to where `edit` left it: the boxes whose cells
@@ -1211,6 +1273,7 @@ impl Volumes {
             texture_space: [x, y, z, 1.0 / volume.cell_size],
             bounds: stored.metres(occupied),
             sees: stored.sees,
+            products: stored.products.clone(),
         })
     }
 
@@ -1319,6 +1382,16 @@ impl Volumes {
             .chain([wgpu::BindingResource::Sampler(&self.materials.sampler)])
             .zip(first..)
             .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
+    }
+
+    /// What of the store finds a cell, from binding `first` on
+    /// ([`walked_entries`]).
+    pub fn walked(&self, first: u32) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
+        let store: Vec<_> = self.bindings(0).collect();
+        (WALKED.into_iter().zip(first..)).map(move |(entry, binding)| wgpu::BindGroupEntry {
+            binding,
+            ..store[entry].clone()
+        })
     }
 
     /// Which of the store's textures a group made now binds.
@@ -2096,6 +2169,8 @@ mod tests {
             number: 0,
             looks: [look(0.0), look(2.0)].into(),
             sees: Sees::default(),
+            products: Arc::new([]),
+            apart: Vec::new(),
             glowing: vec![0, 0, 0b11_1111, 0b100],
             lit: BTreeMap::new(),
             faces: Arc::default(),

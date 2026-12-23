@@ -16,10 +16,15 @@
 //! walked to only where there are some, by a ray for each sample along their
 //! outline. The volumes keep their faces among themselves alone: a mesh in
 //! front of one is tested in the world pass.
+//!
+//! Which of the faces are of a material with a product shader is known then
+//! too: its own draw shades those (`volume_product.wgsl`), with the material
+//! in group 1 as a mesh has it, and what finds a cell after the faces here.
 
 use crate::frame::PixelRect;
 use crate::target::{extent, DEPTH_FORMAT};
 use crate::timing::{untimed, GpuPassTiming, PassTimer};
+use crate::volumes::Volumes;
 use crate::Gpu;
 
 /// `volume_world.wgsl` `FaceOut`: two words.
@@ -27,6 +32,13 @@ pub(crate) const FACES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Ui
 /// The kept faces beside the occlusion's entries, past those of a reflecting
 /// material's scene (`water::reflect_layout_descriptor`).
 const FACES_BINDING: u32 = 6;
+/// What finds a volume's cell, for the draws whose group 1 is a material's
+/// (`rusty::volume`, MATERIAL_CELLS).
+const CELLS_BINDING: u32 = 7;
+/// The sampled textures such a draw binds: a reflecting material's, the faces
+/// and the cells'.
+pub(crate) const MATERIAL_CELLS_SAMPLED_TEXTURES: u32 =
+    crate::water::REFLECT_SAMPLED_TEXTURES + 1 + 4;
 const PASS: &str = "volume-faces";
 
 struct Target {
@@ -35,36 +47,46 @@ struct Target {
     depth: wgpu::TextureView,
 }
 
-/// Group 2 of the world pipelines that read kept faces (VOLUME_FACES): the
-/// view's ambient occlusion, then the faces.
-pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let [map, sampler, params] = crate::ambient_occlusion::APPLY_ENTRIES;
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("render-wgpu volume faces"),
-        entries: &[map, sampler, params, FACES],
-    })
+/// Group 2 of the world pipelines that read kept faces (VOLUME_FACES): what
+/// they read of the view besides, then the faces, then with `cells` what finds
+/// a volume's cell.
+pub(crate) struct FacesLayouts {
+    /// After the view's ambient occlusion.
+    pub opaque: wgpu::BindGroupLayout,
+    /// Of the faces that reflect the scene, after what a reflecting material
+    /// binds; none on a device that cannot.
+    pub reflecting: Option<wgpu::BindGroupLayout>,
+    /// Of the blended faces, after the opaque scene's depth, as a water
+    /// material binds it.
+    pub blended: wgpu::BindGroupLayout,
 }
 
-/// Group 2 of the pipelines that draw a volume's blended faces over the
-/// opaque world: its depth, as a water material binds it, then the faces.
-pub(crate) fn blended_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let [depth, ..] = *crate::water::layout_descriptor().entries else {
-        unreachable!("water binds the scene's depth first");
-    };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("render-wgpu blended cells"),
-        entries: &[depth, FACES],
-    })
-}
-
-/// Group 2 of the pipelines that draw the faces that reflect the scene: as a
-/// reflecting material binds it, then the faces.
-pub(crate) fn reflecting_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let scene = crate::water::reflect_layout_descriptor().entries;
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("render-wgpu volume reflecting"),
-        entries: &[scene, &[FACES]].concat(),
-    })
+impl FacesLayouts {
+    pub fn new(device: &wgpu::Device, reflect: bool, cells: bool) -> Self {
+        let cells = if cells {
+            crate::volumes::walked_entries(CELLS_BINDING, wgpu::ShaderStages::FRAGMENT)
+        } else {
+            Vec::new()
+        };
+        let layout = |label, scene: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[scene, &[FACES], &cells].concat(),
+            })
+        };
+        let [depth, ..] = *crate::water::layout_descriptor().entries else {
+            unreachable!("water binds the scene's depth first");
+        };
+        let reflecting = crate::water::reflect_layout_descriptor().entries;
+        Self {
+            opaque: layout(
+                "render-wgpu volume faces",
+                &crate::ambient_occlusion::APPLY_ENTRIES,
+            ),
+            reflecting: reflect.then(|| layout("render-wgpu volume reflecting", reflecting)),
+            blended: layout("render-wgpu blended cells", &[depth]),
+        }
+    }
 }
 
 const FACES: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
@@ -169,48 +191,27 @@ impl VolumeFaces {
         }
     }
 
-    /// Group 2 of the world pass's volumes: `occlusion`'s entries and the
-    /// faces kept for the view.
-    pub fn bind_group(
-        &self,
+    /// Group 2 of what reads the faces kept for the view (`FacesLayouts`):
+    /// `scene`'s entries, the faces, and `cells`, whose layout has them.
+    pub fn bind_group<'a>(
+        &'a self,
         gpu: &Gpu,
         layout: &wgpu::BindGroupLayout,
-        occlusion: [wgpu::BindGroupEntry<'_>; 3],
+        scene: impl IntoIterator<Item = wgpu::BindGroupEntry<'a>>,
+        cells: Option<&'a Volumes>,
     ) -> wgpu::BindGroup {
-        let [map, sampler, params] = occlusion;
+        let target = self.target.as_ref().expect("prepared for this view");
+        let faces = wgpu::BindGroupEntry {
+            binding: FACES_BINDING,
+            resource: wgpu::BindingResource::TextureView(&target.faces),
+        };
+        let cells = (cells.into_iter()).flat_map(|volumes| volumes.walked(CELLS_BINDING));
+        let entries: Vec<_> = scene.into_iter().chain([faces]).chain(cells).collect();
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu volume faces"),
             layout,
-            entries: &[map, sampler, params, self.entry()],
+            entries: &entries,
         })
-    }
-
-    /// Group 2 of the blended faces over them (`blended_layout`): `depth` is
-    /// the opaque scene's.
-    pub fn blended_bind_group(
-        &self,
-        gpu: &Gpu,
-        layout: &wgpu::BindGroupLayout,
-        depth: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        let depth = wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(depth),
-        };
-        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("render-wgpu blended cells"),
-            layout,
-            entries: &[depth, self.entry()],
-        })
-    }
-
-    /// The kept faces as every layout here binds them.
-    pub fn entry(&self) -> wgpu::BindGroupEntry<'_> {
-        let target = self.target.as_ref().expect("prepared for this view");
-        wgpu::BindGroupEntry {
-            binding: FACES_BINDING,
-            resource: wgpu::BindingResource::TextureView(&target.faces),
-        }
     }
 
     /// After the encoder of a view that kept faces was submitted.

@@ -46,7 +46,7 @@ impl Slab {
                 look,
                 VoxelBodyDrawing::Meshes,
                 None,
-                |_| None,
+                |_| true,
             ),
             bodies,
             id,

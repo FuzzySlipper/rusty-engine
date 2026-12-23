@@ -932,6 +932,7 @@ fn settings_statistics(
         ("globalIllumination", readout.global_illumination),
         ("anisotropicFiltering", readout.anisotropic_filtering),
         ("voxelVolumes", readout.voxel_volumes),
+        ("voxelVolumeShaders", readout.voxel_volume_shaders),
         ("ocean", readout.ocean),
     ] {
         if let Some(refusal) = refusal {

@@ -271,7 +271,7 @@ mod tests {
             look(),
             VoxelBodyDrawing::Volume,
             None,
-            |_| None,
+            |_| true,
         );
         let [RenderDiff::DefineVoxelVolume { volume }, RenderDiff::CreateVoxelVolumeInstance { instance, .. }] =
             &ops[..]
@@ -305,7 +305,7 @@ mod tests {
             look(),
             VoxelBodyDrawing::Volume,
             None,
-            |_| None,
+            |_| true,
         );
         let node = projector.handle(id).unwrap();
         let mut volumes = BTreeMap::new();

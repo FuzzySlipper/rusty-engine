@@ -275,7 +275,9 @@ fn shade(surface: Surface) -> vec4<f32> {
   for them at its first draw. A shader that does not
   compose counts as failed there, its materials draw with the standard shade
   stage, and the renderer's skipped ops name its file, line and column. A
-  product shader draws in blended passes too.
+  product shader draws in blended passes too, and on
+  [the cells of a voxel body](voxel-bodies.md#cells-with-a-products-shader)
+  however it is drawn.
 - **Lifetime.** A shader resource is held while a material uses it. Under
   `rusty dev`, an edited loose `.wgsl` restarts the runtime and is checked
   again; the stream and the window draw it alike.

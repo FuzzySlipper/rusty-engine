@@ -160,7 +160,12 @@ fn opaque(id: &str) -> RenderMaterialDescriptor {
     RenderMaterialDescriptor::plain(id)
 }
 
-/// A material of a product's shader, which volumes do not draw.
+/// Whether volumes show it as meshes do, with no product's shader.
+fn is_by_volumes(material: Option<&RenderMaterialDescriptor>) -> bool {
+    material.is_none_or(|material| material.volumes_show(|_| false))
+}
+
+/// A material of a product's shader, which these volumes do not draw.
 fn shaded(id: &str) -> RenderMaterialDescriptor {
     RenderMaterialDescriptor {
         shader: Some(MaterialShaderDescriptor {
@@ -222,7 +227,9 @@ impl Scene {
         let id = self.bodies.insert(body);
         let (body, choice) = (self.bodies.get(id).unwrap(), self.choice);
         let materials = &self.materials;
-        let ops = (self.drawings).show(id, body, look, choice, None, |id| materials.get(id));
+        let ops = (self.drawings).show(id, body, look, choice, None, |id| {
+            is_by_volumes(materials.get(id))
+        });
         self.retained.apply(&ops);
         id
     }
@@ -248,6 +255,7 @@ impl Scene {
             scene: self.eye,
             backdrop: None,
             volumes: self.volumes,
+            by_volumes: &|id| is_by_volumes(materials.get(id)),
             asleep: &|id| !awake.contains(&id),
             more: &mut |beyond| {
                 most = most.max(beyond);

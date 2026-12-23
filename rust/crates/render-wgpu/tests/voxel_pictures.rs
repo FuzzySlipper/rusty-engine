@@ -229,7 +229,7 @@ fn drawn(way: Way, state: u16, picture: &[u8], relief: Option<&[u8]>) -> Harness
             let id = bodies.insert(body);
             let shown = bodies.get(id).expect("inserted");
             let mut drawings = VoxelBodyDrawings::new("block", 16, SurfaceMeshOptions::default());
-            let mut ops = drawings.show(id, shown, look, drawing, None, material);
+            let mut ops = drawings.show(id, shown, look, drawing, None, |_| true);
             ops.extend(drawings.draw(&bodies, material).expect("meshes").0);
             ops
         }

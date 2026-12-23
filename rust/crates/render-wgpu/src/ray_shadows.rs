@@ -837,7 +837,10 @@ impl Renderer {
                 }
                 // Lit but untextured, or flat: no texture, full roughness. A
                 // volume has no geometry to pool (`volume_row`).
-                MaterialRef::LitFallback | MaterialRef::Unlit | MaterialRef::Volume(_) => {
+                MaterialRef::LitFallback
+                | MaterialRef::Unlit
+                | MaterialRef::Volume(_)
+                | MaterialRef::Cells(..) => {
                     let mut row_words = [0u32; PART_WORDS];
                     row_words[..4].copy_from_slice(&[first_index, first_vertex, NO_TEXTURE, 0]);
                     row_words[23] = 1.0f32.to_bits();

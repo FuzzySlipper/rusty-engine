@@ -295,16 +295,13 @@ impl WaterScene {
         self.taken = 0;
     }
 
-    /// Group 2 of a reflecting opaque material's pipeline, after a
-    /// `capture` that took the colour: the view's occlusion (`occlusion`,
-    /// bindings 0 to 2) and the copies, then `more` that `layout` has.
-    pub fn reflect_bind_group(
-        &self,
-        gpu: &Gpu,
-        layout: &wgpu::BindGroupLayout,
-        occlusion: [wgpu::BindGroupEntry<'_>; 3],
-        more: Option<wgpu::BindGroupEntry<'_>>,
-    ) -> wgpu::BindGroup {
+    /// What a reflecting opaque material's pipeline reads of the scene, after
+    /// a `capture` that took the colour (`reflect_layout_descriptor`): the
+    /// view's `occlusion`, then the copies.
+    pub fn reflect_entries<'a>(
+        &'a self,
+        occlusion: [wgpu::BindGroupEntry<'a>; 3],
+    ) -> impl Iterator<Item = wgpu::BindGroupEntry<'a>> {
         let copy = self.copy.as_ref().expect("captured this view");
         let color = copy.color.as_ref().expect("captured the colour");
         let copies = [
@@ -315,11 +312,20 @@ impl WaterScene {
         let copies = (3..)
             .zip(copies)
             .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
-        let entries: Vec<_> = occlusion.into_iter().chain(copies).chain(more).collect();
+        occlusion.into_iter().chain(copies)
+    }
+
+    /// Group 2 of that pipeline.
+    pub fn reflect_bind_group(
+        &self,
+        gpu: &Gpu,
+        layout: &wgpu::BindGroupLayout,
+        occlusion: [wgpu::BindGroupEntry<'_>; 3],
+    ) -> wgpu::BindGroup {
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu reflecting scene"),
             layout,
-            entries: &entries,
+            entries: &self.reflect_entries(occlusion).collect::<Vec<_>>(),
         })
     }
 

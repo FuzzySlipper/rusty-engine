@@ -191,7 +191,8 @@ impl Features {
     /// own (`volume_world.wgsl`, `volume_shadow.wgsl`), and its materials are
     /// rows it reads for each fragment, so it has no other material or mesh
     /// feature but MASK, where a ray may go on through some of its cells, and
-    /// with that BLENDED_CELLS.
+    /// with that BLENDED_CELLS. With a product shader it is the faces of one
+    /// material alone, and has that one's features (`volume_product.wgsl`).
     pub const VOLUME: Self = Self::bit(1 << 32);
     /// A leaf or needle surface: light falling on its far side comes through
     /// (`rusty::lighting` `transmitted`), and a masked one keeps the share
@@ -244,13 +245,17 @@ impl Features {
     /// own, and reads no shadow map for them. A target's feature, as
     /// RAY_SHADOWS, on the opaque pipelines, which it stands in for there.
     pub const RAY_DIRECT: Self = Self::bit(1 << 42);
+    /// A voxel volume has cells of materials with product shaders, whose
+    /// faces draws of their own shade (`volume_product.wgsl`): this one
+    /// leaves them out. Only with VOLUME, and no such draw's own.
+    pub const PRODUCT_CELLS: Self = Self::bit(1 << 43);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, REFERENCE, EARLY_DEPTH,
-    /// SUBMERGED, VOLUME_FACES and REFLECTS_APART.
+    /// SUBMERGED, VOLUME_FACES, REFLECTS_APART and PRODUCT_CELLS.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 43] = [
+    const DEFS: [(Self, &'static str); 44] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -294,6 +299,7 @@ impl Features {
         (Self::VOLUME_FACES, "VOLUME_FACES"),
         (Self::REFLECTS_APART, "REFLECTS_APART"),
         (Self::RAY_DIRECT, "RAY_DIRECT"),
+        (Self::PRODUCT_CELLS, "PRODUCT_CELLS"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -329,6 +335,19 @@ impl Features {
 
     pub fn product(self) -> u32 {
         self.product
+    }
+
+    /// `self` with the standard shade stage in place of a product's.
+    pub fn standard_shade(self) -> Self {
+        let cells = self.is_material_cells();
+        self.with_product(if cells { PRODUCT_STANDARD } else { 0 })
+    }
+
+    /// Whether a voxel volume draws the faces that a material of these
+    /// features has by its product shader (`volume_product.wgsl`). One that
+    /// discards cannot: what a ray meets is known before it shades.
+    pub fn shades_cells(self) -> bool {
+        self.product != 0 && self.product & PRODUCT_DISCARDS == 0 && !self.contains(Self::WATER)
     }
 
     /// What the shadow caster pass compiles: only the alpha mask, the voxel
@@ -375,6 +394,13 @@ impl Features {
             || self.contains(Self::VOLUME)
             || self.product & PRODUCT_CASTS != 0
             || self.contains(Self::BILLBOARD | Self::WIND)
+    }
+
+    /// Whether the part is the faces of a voxel volume that one material
+    /// with a product shader has, drawn as `volume_product.wgsl` does: its
+    /// other features are the material's, as a mesh of the faces has them.
+    pub fn is_material_cells(self) -> bool {
+        self.contains(Self::VOLUME) && self.product != 0
     }
 
     /// Whether a blended part reads the opaque scene's depth, a copy of it
@@ -518,7 +544,7 @@ impl Features {
             .filter(|(feature, _)| self.contains(*feature))
             .map(|(_, name)| (name.to_string(), ShaderDefValue::Bool(true)))
             .collect();
-        if self.product != 0 {
+        if self.product & !PRODUCT_FLAGS != 0 {
             defs.insert("PRODUCT_SHADER".to_string(), ShaderDefValue::Bool(true));
         }
         if self.product & PRODUCT_CASTS != 0 {
@@ -538,19 +564,45 @@ impl Features {
         if self.contains(Self::WATER) || self.contains(Self::SCREEN_REFLECTION) {
             defs.insert("SCENE_COLOR".to_string(), ShaderDefValue::Bool(true));
         }
-        // Some of a volume's faces reflect the scene.
-        if self.contains(Self::REFLECTS_APART)
-            || self.contains(Self::VOLUME_FACES | Self::SCREEN_REFLECTION)
-        {
-            defs.insert("FACES_REFLECT".to_string(), ShaderDefValue::Bool(true));
+        // What a volume's walk meets: cells that can be seen through, read
+        // through stochastic tiles, and leaves. A draw of one material's
+        // faces has that material's features, and walks past any other's.
+        let of_material = self.is_material_cells();
+        for (feature, name) in [
+            (Self::MASK, "SEEN_THROUGH"),
+            (Self::STOCHASTIC_TILING, "CELLS_TILED"),
+            (Self::FOLIAGE, "CELLS_LEAVES"),
+        ] {
+            if of_material || self.contains(feature) {
+                defs.insert(name.to_string(), ShaderDefValue::Bool(true));
+            }
+        }
+        if of_material {
+            defs.insert("MATERIAL_CELLS".to_string(), ShaderDefValue::Bool(true));
+        }
+        // Some of a volume's faces draw apart from the rest: those that
+        // reflect the scene, and those of materials with product shaders.
+        let reflect = self.contains(Self::REFLECTS_APART)
+            || self.contains(Self::VOLUME_FACES | Self::SCREEN_REFLECTION);
+        let products = of_material || self.contains(Self::PRODUCT_CELLS);
+        for (apart, name) in [
+            (reflect, "FACES_REFLECT"),
+            (products, "CELLS_APART"),
+            (reflect || products, "FACES_APART"),
+        ] {
+            if apart {
+                defs.insert(name.to_string(), ShaderDefValue::Bool(true));
+            }
         }
         // The surface the shade stage was handed outlives it.
         if self.contains(Self::GUIDES) || self.contains(Self::REFERENCE) {
             defs.insert("SURFACE_KEPT".to_string(), ShaderDefValue::Bool(true));
         }
-        // An opaque pass covers a pixel's samples by the surface's alpha.
+        // An opaque pass covers a pixel's samples by the surface's alpha. A
+        // volume's rays have found what its samples see.
         if (self.contains(Self::MASK) || self.contains(Self::IMPOSTOR))
             && !self.contains(Self::REFERENCE)
+            && !self.contains(Self::VOLUME)
         {
             defs.insert("CUT_OUT".to_string(), ShaderDefValue::Bool(true));
         }
@@ -574,7 +626,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 35] = [
+const MODULES: [(&str, &str); 36] = [
     ("shaders/depth.wgsl", DEPTH),
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
@@ -614,6 +666,10 @@ const MODULES: [(&str, &str); 35] = [
     (
         "shaders/volume_material.wgsl",
         include_str!("shaders/volume_material.wgsl"),
+    ),
+    (
+        "shaders/volume_view.wgsl",
+        include_str!("shaders/volume_view.wgsl"),
     ),
     ("shaders/ray.wgsl", include_str!("shaders/ray.wgsl")),
     (
@@ -663,14 +719,30 @@ const PRODUCT_DISPLACES: u32 = 1 << 30;
 /// Set in a product id whose shader defines `displace_normal`, which the
 /// world pass's vertex stage calls (the shadow pass needs no normal).
 const PRODUCT_DISPLACES_NORMAL: u32 = 1 << 29;
+/// Set in a product id whose shader may `discard`.
+const PRODUCT_DISCARDS: u32 = 1 << 28;
+/// Of no shader: one material's faces of a voxel volume, shaded by the
+/// standard stage (`Features::standard_shade`).
+const PRODUCT_STANDARD: u32 = 1 << 27;
 /// The product id's flags; the rest is its index + 1.
-const PRODUCT_FLAGS: u32 = PRODUCT_CASTS | PRODUCT_DISPLACES | PRODUCT_DISPLACES_NORMAL;
+const PRODUCT_FLAGS: u32 = PRODUCT_CASTS
+    | PRODUCT_DISPLACES
+    | PRODUCT_DISPLACES_NORMAL
+    | PRODUCT_DISCARDS
+    | PRODUCT_STANDARD;
 
 /// Shader defs a product keyword may not take.
-const RESERVED_DEFS: [&str; 9] = [
+const RESERVED_DEFS: [&str; 16] = [
+    "CELLS_APART",
+    "CELLS_LEAVES",
+    "CELLS_TILED",
     "CUT_OUT",
     "DIFFUSE_WRAP",
+    "FACES_APART",
+    "FACES_REFLECT",
+    "MATERIAL_CELLS",
     "SCENE_COLOR",
+    "SEEN_THROUGH",
     "SURFACE_KEPT",
     "PRODUCT_SHADER",
     "PRODUCT_CASTS",
@@ -803,6 +875,13 @@ pub enum Entry {
 impl Entry {
     fn source(self, features: Features) -> (&'static str, &'static str) {
         match self {
+            Self::World if features.is_material_cells() => (
+                "shaders/volume_product.wgsl",
+                concat!(
+                    include_str!("shaders/world.wgsl"),
+                    include_str!("shaders/volume_product.wgsl")
+                ),
+            ),
             Self::World if features.contains(Features::VOLUME) => (
                 "shaders/volume_world.wgsl",
                 include_str!("shaders/volume_world.wgsl"),
@@ -989,10 +1068,28 @@ impl ProductShader {
         self.defines("displace_normal")
     }
 
-    /// Whether it defines `fn name` under its keywords: naga_oil's own
-    /// comment stripping, preprocessor and tokenizer, so any legal spelling
-    /// counts. A shader that does not preprocess fails composition instead.
+    /// Whether it has a `discard`, in whichever stage.
+    fn discards(&self) -> bool {
+        self.has(&["discard"])
+    }
+
+    /// Whether a voxel volume's cells look with it as a mesh of them does: it
+    /// shades what a ray meets, and neither moves it, cuts it out nor casts
+    /// its shadow.
+    pub fn suits_cells(&self) -> bool {
+        !(self.casts() || self.displaces() || self.displaces_normal() || self.discards())
+    }
+
+    /// Whether it defines `fn name` under its keywords.
     fn defines(&self, name: &str) -> bool {
+        self.has(&["fn", name])
+    }
+
+    /// Whether these words follow each other in it under its keywords:
+    /// naga_oil's own comment stripping, preprocessor and tokenizer, so any
+    /// legal spelling counts. A shader that does not preprocess fails
+    /// composition instead.
+    fn has(&self, words: &[&str]) -> bool {
         let mut lines = self.source.lines();
         let code: Vec<_> = lines.replace_comments().collect();
         let defs = self
@@ -1004,9 +1101,9 @@ impl ProductShader {
             return false;
         };
         let tokens: Vec<_> = Tokenizer::new(&output.preprocessed_source, false).collect();
-        tokens
-            .windows(2)
-            .any(|pair| pair[0].identifier() == Some("fn") && pair[1].identifier() == Some(name))
+        tokens.windows(words.len()).any(|tokens| {
+            (tokens.iter().zip(words)).all(|(token, word)| token.identifier() == Some(*word))
+        })
     }
 }
 
@@ -1100,6 +1197,11 @@ impl Shaders {
                 PRODUCT_DISPLACES_NORMAL
             } else {
                 0
+            }
+            | if shader.discards() {
+                PRODUCT_DISCARDS
+            } else {
+                0
             };
         let index = match self.products.iter().position(|known| *known == shader) {
             Some(index) => index,
@@ -1116,7 +1218,7 @@ impl Shaders {
     /// standard family always composes.
     pub fn compose(&mut self, entry: Entry, features: Features) -> Result<naga::Module, String> {
         let index = (features.product & !PRODUCT_FLAGS) as usize;
-        if features.product != 0 && self.current != Some(features.product) {
+        if index != 0 && self.current != Some(features.product) {
             let shader = &self.products[index - 1];
             self.current = None;
             let added = self
@@ -1158,7 +1260,7 @@ impl Shaders {
                 ..Default::default()
             })
             .map_err(|error| error.emit_to_string(&self.composer));
-        if features.product == 0 {
+        if index == 0 {
             return Ok(module.unwrap_or_else(|error| panic!("{error}")));
         }
         module
@@ -1207,6 +1309,18 @@ mod tests {
     enum FeatureCase {
         Material(Features),
         Caster(Features),
+    }
+
+    /// Those of [`exhaustive_feature_cases`] that a product shader's mesh draws
+    /// with: a volume's cells of its material have the material's features
+    /// (`product_cells_cases`).
+    fn mesh_feature_cases(include_casters: bool) -> Vec<FeatureCase> {
+        let mut cases = exhaustive_feature_cases(include_casters);
+        cases.retain(|case| {
+            let (FeatureCase::Material(features) | FeatureCase::Caster(features)) = case;
+            !features.contains(Features::VOLUME)
+        });
+        cases
     }
 
     /// The full family the renderer can ask the composer to build, plus one
@@ -1309,6 +1423,7 @@ mod tests {
                 ] {
                     let features = features | Features::VOLUME_FACES | reflecting;
                     cases.push(FeatureCase::Material(features));
+                    cases.push(FeatureCase::Material(features | Features::PRODUCT_CELLS));
                 }
                 if include_casters {
                     cases.push(FeatureCase::Caster(features));
@@ -1317,7 +1432,10 @@ mod tests {
             let blended = Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | look;
             let features = blended.with(Features::EARLY_DEPTH, early);
             cases.push(FeatureCase::Material(features));
-            cases.push(FeatureCase::Material(features | Features::VOLUME_FACES));
+            for apart in [Features::default(), Features::PRODUCT_CELLS] {
+                let features = features | Features::VOLUME_FACES | apart;
+                cases.push(FeatureCase::Material(features));
+            }
         }
         // Reflecting materials past the bits above: opaque and masked
         // surfaces of every kind that may gloss.
@@ -1472,6 +1590,7 @@ mod tests {
             Features::VOLUME | Features::VOLUME_FACES,
             Features::VOLUME | Features::MASK | Features::VOLUME_FACES,
             Features::VOLUME | Features::VOLUME_FACES | Features::REFLECTS_APART,
+            Features::VOLUME | Features::VOLUME_FACES | Features::PRODUCT_CELLS,
             Features::VOLUME | Features::VOLUME_FACES | Features::SCREEN_REFLECTION,
             Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | Features::VOLUME_FACES,
             Features::VOLUME
@@ -1691,7 +1810,7 @@ fn shade(surface: Surface) -> vec4<f32> {
     #[test]
     #[ignore = "exhaustive shader matrix; run through .github/workflows/shaders.yml"]
     fn product_shader_composes_under_every_feature_set() {
-        let cases = exhaustive_feature_cases(false);
+        let cases = mesh_feature_cases(false);
         every_feature_case(
             |shaders| shaders.product(rim_shader()),
             &cases,
@@ -1832,6 +1951,117 @@ fn shade(surface: Surface) -> vec4<f32> {
         );
     }
 
+    /// The features a voxel volume's part has that draws one material's
+    /// faces by a product's shader: the material's, on each target it
+    /// draws into.
+    fn product_cells_cases(materials: &[Features]) -> Vec<Features> {
+        let cells = Features::VOLUME | Features::VOLUME_FACES | Features::VERTEX_OCCLUSION;
+        let opaque = [Features::default(), Features::SCREEN_REFLECTION];
+        let blended = Features::BLENDED_CELLS;
+        let mut cases = Vec::new();
+        for material in materials {
+            for draw in opaque.into_iter().chain([blended]) {
+                if draw == Features::SCREEN_REFLECTION && material.contains(Features::UNLIT) {
+                    continue;
+                }
+                let mut targets =
+                    vec![Features::default(), Features::MOTION, Features::RAY_SHADOWS];
+                if draw == blended {
+                    targets.push(Features::RAY_SHADOWS | Features::RAY_TRACE);
+                    targets.push(Features::MOTION | Features::RAY_SHADOWS | Features::RAY_TRACE);
+                    targets.push(Features::SUBMERGED);
+                } else {
+                    targets.push(Features::MOTION | Features::GUIDES);
+                    targets.push(Features::MOTION | Features::GUIDES | Features::RAY_GI);
+                }
+                for target in targets {
+                    for early in [false, true] {
+                        let features = *material | cells | draw | target;
+                        cases.push(features.with(Features::EARLY_DEPTH, early));
+                    }
+                }
+            }
+        }
+        cases
+    }
+
+    #[test]
+    fn a_product_shader_shades_a_volumes_cells() {
+        let mut shaders = Shaders::new();
+        let data = shaders.product(data_shader());
+        for features in product_cells_cases(&[
+            Features::VOXEL_SURFACE | Features::NORMAL_MAP | Features::ORM_MAP,
+            Features::TRIPLANAR | Features::NORMAL_MAP | Features::STOCHASTIC_TILING,
+        ]) {
+            let features = features.with_product(data);
+            compose_case(&mut shaders, Entry::World, features);
+            // What draws where the shader does not compose.
+            compose_case(&mut shaders, Entry::World, features.standard_shade());
+        }
+    }
+
+    #[test]
+    fn a_product_shader_that_discards_shades_no_cells() {
+        let mut shaders = Shaders::new();
+        let mut id = |body: &str| {
+            let source = format!("{DATA}\nfn kept(a: f32) -> f32 {{\n{body}\n    return a;\n}}\n");
+            shaders.product(ProductShader {
+                source,
+                ..data_shader()
+            })
+        };
+        let shades = |id| Features::VOXEL_SURFACE.with_product(id).shades_cells();
+        assert!(shades(id("    // It may not discard;")));
+        assert!(!shades(id("    if a < 0.5 { discard; }")));
+        assert!(!Features::VOXEL_SURFACE.shades_cells());
+    }
+
+    #[test]
+    #[ignore = "exhaustive shader matrix; run through .github/workflows/shaders.yml"]
+    fn a_product_shader_shades_a_volumes_cells_of_every_material() {
+        let maps = [
+            Features::default(),
+            Features::NORMAL_MAP,
+            Features::OCCLUSION_MAP | Features::EMISSIVE_MAP,
+            Features::NORMAL_MAP | Features::ORM_MAP | Features::EMISSIVE_MAP,
+        ];
+        let placed = [
+            Features::default(),
+            Features::VOXEL_SURFACE,
+            Features::VOXEL_SURFACE | Features::TERRAIN_LAYERS,
+            Features::STOCHASTIC_TILING,
+            Features::TRIPLANAR,
+            Features::TRIPLANAR | Features::STOCHASTIC_TILING,
+        ];
+        let looks = [
+            Features::default(),
+            Features::MASK,
+            Features::FOLIAGE,
+            Features::MASK | Features::FOLIAGE,
+        ];
+        let mut materials = vec![Features::UNLIT, Features::UNLIT | Features::VOXEL_SURFACE];
+        materials.extend(placed.map(|placed| placed | Features::FLAT_SHADING));
+        for maps in maps {
+            for placed in placed {
+                materials.extend(looks.map(|look| maps | placed | look));
+            }
+        }
+        let cases = product_cells_cases(&materials);
+        every_feature_case(
+            |shaders| shaders.product(data_shader()),
+            &cases
+                .iter()
+                .map(|features| FeatureCase::Material(*features))
+                .collect::<Vec<_>>(),
+            |shaders, data, case| {
+                let FeatureCase::Material(features) = case else {
+                    unreachable!("this matrix has no caster cases")
+                };
+                compose_case(shaders, Entry::World, features.with_product(*data));
+            },
+        );
+    }
+
     const DISSOLVE: &str = "#import rusty::types::{Surface, Caster}
 #import rusty::material::{material, product_map_a, product_sampler_a}
 #import rusty::view::frame
@@ -1950,7 +2180,7 @@ fn cast_shadow(caster: Caster) {
                 .map(|name| name.to_string())
                 .collect::<Vec<_>>()
         };
-        let cases = exhaustive_feature_cases(true);
+        let cases = mesh_feature_cases(true);
         every_feature_case(
             |shaders| {
                 let dissolve = shaders.product(ProductShader {
@@ -2105,7 +2335,7 @@ fn shade(surface: Surface) -> vec4<f32> {
     #[test]
     #[ignore = "exhaustive shader matrix; run through .github/workflows/shaders.yml"]
     fn displace_product_shader_composes_under_every_feature_set() {
-        let cases = exhaustive_feature_cases(true);
+        let cases = mesh_feature_cases(true);
         every_feature_case(
             |shaders| {
                 shaders.product(ProductShader {

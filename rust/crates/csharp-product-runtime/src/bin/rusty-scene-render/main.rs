@@ -779,6 +779,7 @@ fn run() -> Result<(), String> {
         ("globalIllumination", settings.global_illumination),
         ("anisotropicFiltering", settings.anisotropic_filtering),
         ("voxelVolumes", settings.voxel_volumes),
+        ("voxelVolumeShaders", settings.voxel_volume_shaders),
         ("ocean", settings.ocean),
     ];
     // Built apart: the report is past `json!`'s recursion limit.

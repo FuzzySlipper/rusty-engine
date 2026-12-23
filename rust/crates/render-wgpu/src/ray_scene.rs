@@ -1128,6 +1128,7 @@ impl Renderer {
                 || (scattered && state.class.blend)
                 // A volume is one instance, by the part that draws the rest.
                 || (state.class.features).contains(crate::shaders::Features::BLENDED_CELLS)
+                || state.class.features.is_material_cells()
                 // Rays meet the level a copy draws at.
                 || state.scatter_level.is_some_and(|level| level >= crate::tables::CASTER_LEVELS)
                 || part.wireframe

@@ -37,15 +37,23 @@
 //
 // What draws a volume binds them in group 1, in place of a material. A pass
 // that traces rays (RAY_TRACE) has other things there and meets any volume,
-// so it has them beside the ray scene, in group 4 (`rusty::ray`).
+// so it has them beside the ray scene, in group 4 (`rusty::ray`). A draw of one
+// material's faces (MATERIAL_CELLS) has the material there, and those of these
+// that find a face after the faces the view kept, in group 2.
 #ifdef RAY_TRACE
 @group(4) @binding(11) var volume_rows: texture_2d<u32>;
 @group(4) @binding(12) var volume_bricks: texture_3d<u32>;
 @group(4) @binding(13) var volume_cells: texture_3d<u32>;
 #else
+#ifdef MATERIAL_CELLS
+@group(2) @binding(7) var volume_rows: texture_2d<u32>;
+@group(2) @binding(8) var volume_bricks: texture_3d<u32>;
+@group(2) @binding(9) var volume_cells: texture_3d<u32>;
+#else
 @group(1) @binding(0) var volume_rows: texture_2d<u32>;
 @group(1) @binding(1) var volume_bricks: texture_3d<u32>;
 @group(1) @binding(2) var volume_cells: texture_3d<u32>;
+#endif
 #endif
 
 const NO_SLOT: u32 = 0xffffffffu;
@@ -72,9 +80,9 @@ const DEPTH_HAIR_SHARE: f32 = 1e-5;
 const NO_AXIS: u32 = 3u;
 
 // Whether what is compiled may draw a volume with cells that can be seen
-// through (`VolumeGrid.see_through`): the parts of such volumes (MASK), and
-// rays, which meet any volume.
-#ifdef MASK
+// through (`VolumeGrid.see_through`): the parts of such volumes, and rays,
+// which meet any volume.
+#ifdef SEEN_THROUGH
 const MAY_SEE_THROUGH: bool = true;
 #else
 #ifdef RAY_TRACE
@@ -516,7 +524,7 @@ fn volume_sight(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, start:
 // 0 for a cell that hides every face it touches; one that is seen through
 // hides those of its own kind.
 fn see_through_kind(grid: VolumeGrid, entry: u32) -> u32 {
-    return volume_row(grid.palette + entry).w >> 2u;
+    return (volume_row(grid.palette + entry).w & 0xffffffu) >> 2u;
 }
 
 // Whether a cell of palette entry `own` has a face toward one of `beside`.
@@ -601,24 +609,25 @@ fn volume_next(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, sight: 
 // The opaque face each pixel's own ray meets, which a view finds once and
 // keeps (render-wgpu `volume_faces.rs`), in two words: one more than the
 // part's index in the low 22 bits, 7 of the cell's palette entry, whether the
-// face draws apart because it reflects the scene, whether the ray went through
-// a blended face before, and whether it met this one from inside; then the
+// face draws apart from the volume's others (`rusty::volume_view`), whether the
+// ray went through a blended face before, and whether it met this one from
+// inside; then the
 // cell, 10 bits an axis, and the face's axis, NO_AXIS where only blended faces
 // were met. Both are 0 where nothing was.
 
 const KEPT_PART: u32 = 0x3fffffu;
-const KEPT_REFLECTS: u32 = 0x20000000u;
+const KEPT_APART: u32 = 0x20000000u;
 const KEPT_THROUGH: u32 = 0x40000000u;
 const KEPT_BACK: u32 = 0x80000000u;
 
-fn kept_face(part: u32, hit: VolumeHit, reflects: bool) -> vec2<u32> {
+fn kept_face(part: u32, hit: VolumeHit, apart: bool) -> vec2<u32> {
     let cell = vec3<u32>(hit.cell);
     let first = (part + 1u) | select(0u, KEPT_THROUGH, hit.through);
     if !hit.found {
         return vec2<u32>(first, NO_AXIS << 30u);
     }
     return vec2<u32>(
-        first | ((hit.entry & 0x7fu) << 22u) | select(0u, KEPT_REFLECTS, reflects) | select(0u, KEPT_BACK, hit.back),
+        first | ((hit.entry & 0x7fu) << 22u) | select(0u, KEPT_APART, apart) | select(0u, KEPT_BACK, hit.back),
         cell.x | (cell.y << 10u) | (cell.z << 20u) | (hit.axis << 30u),
     );
 }
@@ -633,8 +642,8 @@ fn is_kept_of(face: vec2<u32>, part: u32) -> bool {
     return is_kept_by(face, part) && (face.y >> 30u) != NO_AXIS;
 }
 
-fn kept_reflects(face: vec2<u32>) -> bool {
-    return (face.x & KEPT_REFLECTS) != 0u;
+fn kept_apart(face: vec2<u32>) -> bool {
+    return (face.x & KEPT_APART) != 0u;
 }
 
 // Whether the ray of a kept face went through a blended one of `part`: known

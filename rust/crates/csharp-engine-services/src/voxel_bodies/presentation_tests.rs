@@ -28,9 +28,13 @@ type Operations = (Vec<RenderDiff>, Vec<RenderDiff>);
 
 impl Game {
     fn new() -> Self {
+        Self::of(BTreeMap::new())
+    }
+
+    fn of(content: BTreeMap<String, crate::ContentBytes>) -> Self {
         let mut services = EngineServiceSet::new(
             parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
+            content,
             None,
             RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
         )
@@ -114,6 +118,14 @@ impl Game {
         let appearance =
             unsafe { &mut *self.api.graphics.context.cast::<RuntimeAppearanceBridge>() };
         crate::appearance::tests::plain_material(appearance)
+    }
+
+    /// A material of the shader at `path`.
+    fn shaded(&self, path: &'static str) -> NativeMaterialHandle {
+        // SAFETY: the table's context is the bridge the service set keeps.
+        let appearance =
+            unsafe { &mut *self.api.graphics.context.cast::<RuntimeAppearanceBridge>() };
+        crate::appearance::tests::shaded_material(appearance, path)
     }
 
     fn drop_material(&self, material: NativeMaterialHandle) {
@@ -550,6 +562,82 @@ fn an_automatic_presentation_draws_each_body_as_what_it_does_makes_cheaper() {
     assert_eq!((game.volumes().len(), game.meshes()), (1, 1));
     game.call(|game| game.dispose_presentation(presentation));
     assert_eq!((game.volumes().len(), game.meshes()), (0, 0));
+}
+
+/// A loose body with a product's shader on it is a volume like any other, but
+/// for a shader that does more than light what a volume shows, and for a
+/// renderer that cannot bind what the cells need.
+#[test]
+fn an_automatic_body_is_meshes_for_the_shaders_only_they_show() {
+    const SHADE: &str = "#import rusty::types::Surface
+#import rusty::shade::standard_shade
+
+fn shade(surface: Surface) -> vec4<f32> {
+#ifdef NEVER
+    discard;
+#endif
+    return standard_shade(surface); // not discard
+}
+";
+    let dissolves = SHADE.replace("#ifdef NEVER", "#ifndef NEVER");
+    let sways = format!(
+        "#import rusty::types::Vertex
+fn displace(vertex: Vertex) -> vec3<f32> {{ return vertex.world_position; }}
+{SHADE}"
+    );
+    let content = [
+        ("rim.wgsl", SHADE),
+        ("dissolve.wgsl", &dissolves),
+        ("sway.wgsl", &sways),
+    ];
+    let mut game = Game::of(
+        content
+            .map(|(path, text)| {
+                let text = crate::ContentBytes::from(text.as_bytes().to_vec());
+                (path.to_owned(), text)
+            })
+            .into(),
+    );
+    for (path, volumes, meshes) in [
+        ("rim.wgsl", 1, 0),
+        ("dissolve.wgsl", 0, 1),
+        ("sway.wgsl", 0, 1),
+    ] {
+        let (presentation, _) = game.call(|game| {
+            let (body, material) = (game.beam(), game.shaded(path));
+            let presentation = game.presentation(material);
+            game.update(presentation, material, NativeVoxelBodyDrawing::Automatic);
+            game.show(presentation, body.value, true);
+            presentation
+        });
+        assert_eq!(
+            (game.volumes().len(), game.meshes()),
+            (volumes, meshes),
+            "{path}"
+        );
+        game.call(|game| game.dispose_presentation(presentation));
+    }
+
+    // SAFETY: a readout is plain values, which the call writes.
+    let mut readout = std::mem::MaybeUninit::uninit();
+    let readout = unsafe {
+        let settings = &game.api.renderer_settings;
+        let code = (settings.read)(settings.context, readout.as_mut_ptr(), null_mut());
+        assert_eq!(code, ABI_OK);
+        readout.assume_init()
+    };
+    game.services
+        .ingest_renderer_settings(NativeRendererSettingsReadout {
+            voxel_volume_shaders_refusal: NativeRendererSettingRefusal::TooFewTextureBindings,
+            ..readout
+        });
+    game.call(|game| {
+        let (body, material) = (game.beam(), game.shaded("rim.wgsl"));
+        let presentation = game.presentation(material);
+        game.update(presentation, material, NativeVoxelBodyDrawing::Automatic);
+        game.show(presentation, body.value, true);
+    });
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 1));
 }
 
 #[test]

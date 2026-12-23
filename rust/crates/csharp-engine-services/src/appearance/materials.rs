@@ -12,6 +12,11 @@ impl RuntimeAppearanceBridge {
     pub(crate) fn catalog_material(&self, id: &str) -> Option<&RenderMaterialDescriptor> {
         self.call.state.projector.resources().materials.get(id)
     }
+
+    /// The product shader of a catalog material that names it.
+    pub(crate) fn catalog_shader(&self, id: &str) -> Option<&render_model::ShaderDescriptor> {
+        self.call.state.projector.resources().shaders.get(id)
+    }
 }
 
 /// A material create that every refusal has passed, ready to install.

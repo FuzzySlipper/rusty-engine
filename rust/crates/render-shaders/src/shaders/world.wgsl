@@ -8,7 +8,8 @@
 // PRODUCT_DATA, WATER_BED (with WATER). A
 // product shader (PRODUCT_SHADER) shades the surface in place of
 // `rusty::shade`, and may place its vertices (PRODUCT_DISPLACES) and give
-// their normals (PRODUCT_DISPLACES_NORMAL).
+// their normals (PRODUCT_DISPLACES_NORMAL). Of a voxel volume's cells with such
+// a shader (VOLUME) `volume_product.wgsl` has the stages, over what is here.
 // With MOTION (a temporal stage's inputs, render-wgpu `motion.rs`) it also
 // writes each fragment's motion to location 1 (`rusty::motion`). With GUIDES
 // as well, the opaque passes write the surface's guides to locations 2 to 4
@@ -135,9 +136,11 @@ struct AmbientOcclusion {
 // `water.rs`). A reflecting opaque material (SCREEN_REFLECTION) binds the
 // copy after the occlusion.
 #ifndef WATER
+#ifndef BLENDED_CELLS
 @group(2) @binding(0) var ambient_occlusion_map: texture_2d<f32>;
 @group(2) @binding(1) var ambient_occlusion_sampler: sampler;
 @group(2) @binding(2) var<uniform> ambient_occlusion: AmbientOcclusion;
+#endif
 #endif
 
 struct VsOut {
@@ -222,6 +225,7 @@ fn slot_uv(in: VsOut, uv_set: u32) -> vec2<f32> {
 #endif
 }
 
+#ifndef VOLUME
 @vertex
 fn vs_world(
 #ifdef TERRAIN_PAGE
@@ -526,6 +530,7 @@ fn vs_world(
 #endif
     return out;
 }
+#endif
 
 // A material's map at a surface uv, through the map's own transform: tile
 // coordinates through the voxel surface tiling, or a mesh uv.
@@ -812,7 +817,9 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
     surface.product_data = in.product_data;
 #endif
 #ifndef MORPH
+#ifndef VOLUME
     surface.instance_parameter = row.instance;
+#endif
 #endif
     surface.world_position = in.world_position;
     surface.uv = in.uv;
@@ -1269,11 +1276,13 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #endif
 #ifndef UNLIT
 #ifndef WATER
+#ifndef BLENDED_CELLS
     // Screen-space occlusion scales the ambient and hemisphere light with
     // the occlusion map, through the same term.
     let screen_occlusion = textureSample(ambient_occlusion_map, ambient_occlusion_sampler,
         in.clip.xy * ambient_occlusion.params.yz).r;
     surface.occlusion *= mix(1.0, screen_occlusion, ambient_occlusion.params.x);
+#endif
     // Rain wets what stands under the open sky (`Frame.weather`), unless
     // the material keeps dry, and snow lies on what faces up there.
 #ifdef SCATTER
@@ -1338,6 +1347,7 @@ struct BlendedOut {
 #endif
 };
 
+#ifndef VOLUME
 // Blended passes: the colour and its alpha, blended over the world.
 @fragment
 fn fs_world(in: VsOut, @builtin(front_facing) front: bool) -> BlendedOut {
@@ -1359,6 +1369,7 @@ fn fs_world(in: VsOut, @builtin(front_facing) front: bool) -> BlendedOut {
 #endif
     return out;
 }
+#endif
 
 struct OpaqueOut {
     @location(0) color: vec4<f32>,
@@ -1401,6 +1412,7 @@ fn write_guides(out: ptr<function, OpaqueOut>) {
 }
 #endif
 
+#ifndef VOLUME
 // Opaque passes cover their pixel whatever the colour's alpha: the finish
 // pass composites the world over the background by its coverage. A masked
 // material covers its samples by its alpha instead (`mask_coverage`), so its
@@ -1556,4 +1568,5 @@ fn fs_reference_blended(in: VsOut, @builtin(front_facing) front: bool) -> Refere
     }
     return out;
 }
+#endif
 #endif

@@ -8,10 +8,12 @@ use super::*;
 use crate::ambient_occlusion::ViewOcclusion;
 use crate::effects::SeaOver;
 use crate::finish::HdrViews;
-use crate::pipelines::{reads_faces, reflects};
+use crate::pipelines::{is_volume, keeps_faces, reads_faces, reflects};
 use crate::shadow_readers::ViewReaders;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::target::depth_attachment;
+use crate::volume_faces::FacesLayouts;
+use crate::volumes::Volumes;
 use crate::volumetric_fog::{FogLookup, FogView};
 
 /// What a view pass draws, and what each of its stages reads of the others,
@@ -51,6 +53,8 @@ struct ViewPlan<'a> {
     /// The view keeps the faces of its voxel volumes before it lights them
     /// (`volume_faces.rs`).
     volume_faces: bool,
+    /// Some of them have a draw of their own, by a product shader.
+    material_cells: bool,
     occlusion: Option<ViewOcclusion>,
     rays: ViewRays,
     /// The background draws in the view's own encoder.
@@ -87,6 +91,27 @@ struct ViewPlan<'a> {
     /// Parts uploaded and pipelines compiled while deciding.
     instances_uploaded: u32,
     pipelines_created: u32,
+}
+
+/// Group 2 of what reads the faces a view kept, in one of its passes: a
+/// voxel volume's own draws, and those of one material's faces.
+#[derive(Default)]
+struct FacesGroups {
+    volumes: Option<wgpu::BindGroup>,
+    cells: Option<wgpu::BindGroup>,
+}
+
+impl FacesGroups {
+    /// What a draw of `features` into `target` binds of them.
+    fn of(&self, target: ColorTarget, features: Features) -> Option<&wgpu::BindGroup> {
+        if !reads_faces(target, features) {
+            None
+        } else if features.is_material_cells() {
+            self.cells.as_ref()
+        } else {
+            self.volumes.as_ref()
+        }
+    }
 }
 
 impl ViewPlan<'_> {
@@ -672,9 +697,13 @@ impl Renderer {
             Vec::new()
         };
         let cache = self.view_cache(view.layer);
-        let volume_faces = (cache.list.batches.iter())
+        let reading: Vec<Features> = (cache.list.batches.iter())
             .chain((cache.candidates.iter()).flat_map(|candidates| &candidates.list.batches))
-            .any(|draw| reads_faces(hdr_format, self.features_of(draw)));
+            .map(|draw| self.features_of(draw))
+            .filter(|features| reads_faces(hdr_format, *features))
+            .collect();
+        let volume_faces = !reading.is_empty();
+        let material_cells = reading.iter().any(|features| features.is_material_cells());
         if volume_faces {
             self.volume_faces.prepare(&self.gpu, size);
         }
@@ -706,7 +735,17 @@ impl Renderer {
                 .iter()
                 .map(|batch| self.tables.parts.state[batch.part as usize].class.features),
         );
-        let blended = self.blended_order(blended_batches, &effects, eye, &splats);
+        let mut blended = self.blended_order(blended_batches, &effects, eye, &splats);
+        if reference {
+            let set = &self.pipelines[pipelines];
+            blended.order.retain(|draw| match *draw {
+                Blended::Part(part) => {
+                    let batch = &blended_batches[part];
+                    set.takes(self.features_of(batch), batch.pass)
+                }
+                _ => true,
+            });
+        }
         let reflecting = self.reflecting_batches(view.layer, hdr_format, blend_start);
         self.splats.refused_instances(blended.refused);
         let submerged = sea_over.and_then(|sea| {
@@ -773,6 +812,7 @@ impl Renderer {
             occluding,
             prepass,
             volume_faces,
+            material_cells,
             occlusion,
             rays,
             background: world && !backdrop && view.reconstruct.is_none(),
@@ -999,7 +1039,7 @@ impl Renderer {
     /// The opaque batches in two where some draw reflections of the opaque
     /// scene (`water.rs`, `rusty::scene_reflection`), the culled ones too:
     /// what draws before it is copied, then what reflects it. Voxel volumes
-    /// that do are in both, for different faces of theirs.
+    /// that do are in both, for different faces of theirs (`is_volume`).
     fn reflecting_batches(
         &self,
         layer: ViewLayer,
@@ -1020,9 +1060,8 @@ impl Renderer {
                 .is_some_and(|candidates| candidates.list.batches.iter().any(part_reflects));
         any.then(|| {
             let opaque = || opaque.iter().copied();
-            let first = |batch: &batch::Batch| {
-                !part_reflects(batch) || self.features_of(batch).contains(Features::VOLUME)
-            };
+            let first =
+                |batch: &batch::Batch| !part_reflects(batch) || is_volume(self.features_of(batch));
             (
                 opaque().filter(first).collect(),
                 opaque().filter(part_reflects).collect(),
@@ -1084,6 +1123,8 @@ impl Renderer {
             .iter()
             .copied()
             .filter(|draw| draw.pass < batch::Pass::Lines)
+            // Whose depth the volume they are of has.
+            .filter(|draw| !self.features_of(draw).is_material_cells())
             .collect()
     }
 
@@ -1671,7 +1712,7 @@ impl Renderer {
             self.bind_parts(pass, plan, self.ambient_occlusion.apply_bind_group(None));
             let pipelines = &self.pipelines[plan.pipelines].faces;
             let pipeline = |pass, features| &pipelines[&(features, pass)];
-            let kept = |features: Features| reads_faces(plan.hdr_format, features);
+            let kept = |features: Features| keeps_faces(plan.hdr_format, features);
             if plan.culled {
                 let candidates = self.view_candidates(view.layer);
                 let bind = |_: &mut wgpu::RenderPass<'_>, _| {};
@@ -1700,17 +1741,18 @@ impl Renderer {
         self.bind_parts(pass, plan, scene);
         let pipelines = &self.pipelines[plan.pipelines];
         let pipeline = |pass, features| pipelines.get(pass, features);
-        let faces = plan.volume_faces.then(|| {
+        let faces = self.faces_groups(plan, |layouts, cells| {
             self.volume_faces.bind_group(
                 &self.gpu,
-                &self.layouts.volume_faces,
+                &layouts.opaque,
                 occlusion.apply_entries(plan.occlusion.as_ref()),
+                cells,
             )
         });
         let bind = |pass: &mut wgpu::RenderPass<'_>, features: Features| {
-            if let Some(faces) = &faces {
-                let reads = reads_faces(plan.hdr_format, features);
-                pass.set_bind_group(2, if reads { faces } else { scene }, &[]);
+            if faces.volumes.is_some() {
+                let faces = faces.of(plan.hdr_format, features);
+                pass.set_bind_group(2, faces.unwrap_or(scene), &[]);
             }
         };
         let mut drawn = PartsDrawn::default();
@@ -1722,8 +1764,9 @@ impl Renderer {
                 false,
                 false,
                 |features| {
-                    !reflects(plan.hdr_format, features, batch::Pass::Opaque)
-                        || features.contains(Features::VOLUME)
+                    (!reflects(plan.hdr_format, features, batch::Pass::Opaque)
+                        || is_volume(features))
+                        && pipelines.takes(features, batch::Pass::Opaque)
                 },
                 pipeline,
                 bind,
@@ -1735,9 +1778,18 @@ impl Renderer {
             Some((others, _)) => others,
             None => &self.view_cache(view.layer).list.batches[..plan.blend_start],
         };
+        // The reference draws no part of a volume's but its own.
+        let taken: Vec<batch::Batch>;
+        let opaque = if plan.hdr_format.reference {
+            let takes = |draw: &&batch::Batch| pipelines.takes(self.features_of(draw), draw.pass);
+            taken = opaque.iter().filter(takes).copied().collect();
+            &taken
+        } else {
+            opaque
+        };
         drawn.encoded +=
             self.draw_batches_bound(pass, opaque, pipeline, bind, &mut Bound::default());
-        if faces.is_some() {
+        if faces.volumes.is_some() {
             pass.set_bind_group(2, scene, &[]);
         }
         if plan.selected {
@@ -1796,17 +1848,21 @@ impl Renderer {
         };
         self.water
             .capture(&self.gpu, encoder, &view.target, Some(&hdr.color));
-        let group = |layout: &Option<wgpu::BindGroupLayout>, more| {
-            self.water.reflect_bind_group(
-                &self.gpu,
-                layout.as_ref().expect("a reflecting device's layout"),
-                (self.ambient_occlusion).apply_entries(plan.occlusion.as_ref()),
-                more,
-            )
+        let occlusion = || (self.ambient_occlusion).apply_entries(plan.occlusion.as_ref());
+        let layout = |layout: &'_ Option<wgpu::BindGroupLayout>| {
+            layout.clone().expect("a reflecting device's layout")
         };
-        let scene = group(&self.layouts.reflect, None);
-        let faces = (plan.volume_faces)
-            .then(|| group(&self.layouts.reflect_faces, Some(self.volume_faces.entry())));
+        let scene =
+            self.water
+                .reflect_bind_group(&self.gpu, &layout(&self.layouts.reflect), occlusion());
+        let faces = self.faces_groups(plan, |layouts, cells| {
+            self.volume_faces.bind_group(
+                &self.gpu,
+                &layout(&layouts.reflecting),
+                self.water.reflect_entries(occlusion()),
+                cells,
+            )
+        });
         let mut pass = later_pass(
             encoder,
             "render-wgpu world reflecting",
@@ -1820,9 +1876,9 @@ impl Renderer {
         let pipelines = &self.pipelines[plan.pipelines];
         let pipeline = |pass, features| pipelines.reflection(pass, features);
         let bind = |pass: &mut wgpu::RenderPass<'_>, features: Features| {
-            if let Some(faces) = &faces {
-                let volume = features.contains(Features::VOLUME);
-                pass.set_bind_group(2, if volume { faces } else { &scene }, &[]);
+            if faces.volumes.is_some() {
+                let faces = faces.of(plan.hdr_format, features);
+                pass.set_bind_group(2, faces.unwrap_or(&scene), &[]);
             }
         };
         if plan.culled {
@@ -1961,33 +2017,58 @@ impl Renderer {
             .drew_instances(plan.blended.runs.iter().map(Vec::len).sum::<usize>() as u32);
     }
 
-    /// Group 2 of the view's blended volume faces, once the opaque scene's
-    /// depth is copied.
-    fn blended_cells(&self, plan: &ViewPlan<'_>) -> Option<wgpu::BindGroup> {
-        (plan.water && plan.volume_faces).then(|| {
-            self.volume_faces.blended_bind_group(
-                &self.gpu,
-                &self.layouts.blended_cells,
-                self.water.depth(),
-            )
-        })
+    /// Group 2 of what draws in a pass with the faces the view kept, as
+    /// `group` makes it with a pass's layout of one kind of them.
+    fn faces_groups(
+        &self,
+        plan: &ViewPlan<'_>,
+        group: impl Fn(&FacesLayouts, Option<&Volumes>) -> wgpu::BindGroup,
+    ) -> FacesGroups {
+        let cells = (self.layouts.material_cells.as_ref()).filter(|_| plan.material_cells);
+        FacesGroups {
+            volumes: (plan.volume_faces).then(|| group(&self.layouts.volume_faces, None)),
+            cells: cells.map(|layouts| group(layouts, Some(&self.volumes))),
+        }
+    }
+
+    /// Those of the view's blended faces, once the opaque scene's depth is
+    /// copied. Rays find a volume's cells by what they bind.
+    fn blended_cells(&self, plan: &ViewPlan<'_>) -> FacesGroups {
+        if !plan.water {
+            return FacesGroups::default();
+        }
+        let groups = self.faces_groups(plan, |layouts, cells| {
+            let depth = wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(self.water.depth()),
+            };
+            self.volume_faces
+                .bind_group(&self.gpu, &layouts.blended, [depth], cells)
+        });
+        match plan.hdr_format.ray_shadows {
+            true => FacesGroups {
+                cells: groups.volumes.clone(),
+                ..groups
+            },
+            false => groups,
+        }
     }
 
     /// Bind in group 2 what a blended draw of `features` reads of the opaque
-    /// scene: a volume's faces `cells`, water its copies, and the others the
-    /// occlusion off, which stands unless one of those draws.
+    /// scene: a volume's faces their own of `faces`, water its copies, and the
+    /// others the occlusion off, which stands unless one of those draws.
     fn bind_scene_of(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         plan: &ViewPlan<'_>,
-        cells: Option<&wgpu::BindGroup>,
+        faces: &FacesGroups,
         features: Features,
     ) {
         if !plan.water {
             return;
         }
-        let scene = match cells {
-            Some(cells) if features.contains(Features::BLENDED_CELLS) => cells,
+        let scene = match faces.of(plan.hdr_format, features) {
+            Some(faces) => faces,
             _ if features.contains(Features::WATER) => self.water.bind_group(),
             _ => self.ambient_occlusion.apply_bind_group(None),
         };
@@ -2003,7 +2084,7 @@ impl Renderer {
         plan: &ViewPlan<'_>,
     ) -> Encoded {
         let pipelines = &self.pipelines[plan.pipelines];
-        let cells = self.blended_cells(plan);
+        let faces = self.blended_cells(plan);
         let mut encoded = self.draw_blended(
             pass,
             plan.hdr_format,
@@ -2012,7 +2093,7 @@ impl Renderer {
             &plan.blended.order,
             |pass, features| pipelines.get(pass, features),
             |pass, features| {
-                self.bind_scene_of(pass, plan, cells.as_ref(), features);
+                self.bind_scene_of(pass, plan, &faces, features);
             },
         );
         self.effects.draw_particles(
@@ -2160,7 +2241,7 @@ impl Renderer {
             self.ambient_occlusion.apply_bind_group(None),
         );
         let pipelines = &self.pipelines[submerged.pipelines];
-        let cells = self.blended_cells(plan);
+        let faces = self.blended_cells(plan);
         self.draw_blended(
             &mut pass,
             submerged.format,
@@ -2169,7 +2250,7 @@ impl Renderer {
             &submerged.order,
             |pass, features| pipelines.get(pass, features),
             |pass, features| {
-                self.bind_scene_of(pass, plan, cells.as_ref(), features);
+                self.bind_scene_of(pass, plan, &faces, features);
             },
         );
         self.effects.draw_particles(

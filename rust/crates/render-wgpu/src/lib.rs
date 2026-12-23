@@ -703,6 +703,7 @@ impl Renderer {
         let mut layouts = Layouts::new(
             device,
             gpu.reflect_refusal().is_none(),
+            gpu.material_cells_refusal().is_none(),
             ray_scene::refusal(gpu).is_none(),
         );
         let frame_buffer = frame::frame_uniform_buffer(device);
@@ -1603,6 +1604,8 @@ impl Renderer {
                 .gpu
                 .is_software()
                 .then_some(SettingRefusal::SoftwareAdapter),
+            voxel_volume_shaders: (self.gpu.material_cells_refusal())
+                .map(|_| SettingRefusal::TooFewTextureBindings),
             ocean: ocean::Ocean::refusal(&self.gpu).map(|_| SettingRefusal::NoComputeShaders),
             fog_field_readback: self.gpu.readback_refusal(),
             ray_queries_after_restart: ray_scene::after_restart(&self.gpu),

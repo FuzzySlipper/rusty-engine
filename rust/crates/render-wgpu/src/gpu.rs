@@ -638,6 +638,19 @@ impl Gpu {
         })
     }
 
+    /// Why a product shader cannot shade the cells of a voxel volume on this
+    /// device, if it cannot: what draws them binds the volume beside all that
+    /// a reflecting material does (`volume_faces.rs`).
+    pub(crate) fn material_cells_refusal(&self) -> Option<String> {
+        let granted = self.device.limits().max_sampled_textures_per_shader_stage;
+        let binds = crate::volume_faces::MATERIAL_CELLS_SAMPLED_TEXTURES;
+        (granted < binds).then(|| {
+            format!(
+                "the device binds {granted} sampled textures per shader stage; a product shader on a voxel volume's cells binds {binds}"
+            )
+        })
+    }
+
     /// Why this device cannot draw the guide targets, if it cannot: the
     /// world pass's colour, motion and guides take more bytes a sample than
     /// WebGPU guarantees.
@@ -724,8 +737,8 @@ impl Gpu {
 /// wgpu's default limits at the adapter's resolution, with the adapter's
 /// largest storage binding and buffer, so dense scatter holds as many
 /// copies as the device can bind (at most `binding_limit` bytes), the
-/// sampled textures a reflecting world pass with decals binds
-/// (`water::REFLECT_SAMPLED_TEXTURES`), when the adapter has
+/// sampled textures that the world pass's draw with the most of them binds
+/// (`volume_faces::MATERIAL_CELLS_SAMPLED_TEXTURES`), when the adapter has
 /// them (at most `texture_limit`), and the adapter's colour attachment
 /// bytes a sample, which the guide targets pass (`motion.rs`; at most
 /// `color_bytes_limit`).
@@ -757,7 +770,7 @@ fn limits(adapter: &wgpu::Limits, caps: Caps) -> wgpu::Limits {
             .min(caps.color_bytes.unwrap_or(u32::MAX)),
         max_sampled_textures_per_shader_stage: adapter
             .max_sampled_textures_per_shader_stage
-            .min(crate::water::REFLECT_SAMPLED_TEXTURES)
+            .min(crate::volume_faces::MATERIAL_CELLS_SAMPLED_TEXTURES)
             .max(defaults.max_sampled_textures_per_shader_stage)
             .min(caps.sampled_textures.unwrap_or(u32::MAX)),
         max_texture_array_layers: adapter

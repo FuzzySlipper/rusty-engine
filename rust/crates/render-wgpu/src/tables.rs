@@ -554,14 +554,18 @@ pub(crate) enum MaterialRef {
     /// A voxel volume's box: every volume's materials at once (`volumes.rs`),
     /// and which of the draws of a volume it is.
     Volume(VolumeDraw),
+    /// The same box for the faces of one material, which its product shader
+    /// shades: its `names` id and realization (`volume_product.wgsl`).
+    Cells(u32, Arc<MaterialRow>),
 }
 
 /// What a volume may compile in for the materials of its cells
 /// (`VolumeMaterials::features`).
-const MATERIAL_FEATURES: [Features; 3] = [
+const MATERIAL_FEATURES: [Features; 4] = [
     Features::SCREEN_REFLECTION,
     Features::STOCHASTIC_TILING,
     Features::FOLIAGE,
+    Features::PRODUCT_CELLS,
 ];
 
 /// What of a voxel volume a part draws (`volumes.rs`).
@@ -640,7 +644,7 @@ impl MaterialRef {
     /// its realization.
     pub fn bound(&self) -> (u32, usize) {
         match self {
-            Self::Retained(id, row) => (*id, Arc::as_ptr(row) as usize),
+            Self::Retained(id, row) | Self::Cells(id, row) => (*id, Arc::as_ptr(row) as usize),
             Self::Unlit => (u32::MAX, 0),
             Self::LitFallback => (u32::MAX - 1, 0),
             Self::Volume(draw) => (u32::MAX - 2, draw.order()),
@@ -1569,7 +1573,9 @@ impl Parts {
                 let (albedo, emission) = match part.material {
                     MaterialRef::Unlit => (Vec3::ZERO, color),
                     MaterialRef::LitFallback | MaterialRef::Volume(_) => (color, emission),
-                    MaterialRef::Retained(..) => (color * *mean, emission * *glow),
+                    MaterialRef::Retained(..) | MaterialRef::Cells(..) => {
+                        (color * *mean, emission * *glow)
+                    }
                 };
                 Shape::Mesh {
                     geometry: geometry.clone(),

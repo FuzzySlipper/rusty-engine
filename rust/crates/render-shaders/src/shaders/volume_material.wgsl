@@ -6,7 +6,7 @@
 
 #import rusty::types::Surface
 #import rusty::surface::{voxel_uv, mapped_normal}
-#ifdef STOCHASTIC_TILING
+#ifdef CELLS_TILED
 #import rusty::surface::{hex_tiles_across, hex_rotate, hex_blend, hex_tilt, HexTiles, HexSample}
 #endif
 #import rusty::volume::{volume_row, volume_direction, volume_sight, volume_next, volume_beside, volume_normal, PixelRays, VolumeGrid, VolumeHit, NO_AXIS, NO_SLOT}
@@ -19,11 +19,20 @@
 @group(4) @binding(17) var volume_emission: texture_2d_array<f32>;
 @group(4) @binding(18) var volume_linear: sampler;
 #else
+#ifdef MATERIAL_CELLS
+// Only the holes are looked for.
+@group(2) @binding(10) var volume_base: texture_2d_array<f32>;
+@group(2) @binding(11) var volume_linear: sampler;
+@group(2) @binding(12) var volume_normals: texture_2d_array<f32>;
+@group(2) @binding(13) var volume_orm: texture_2d_array<f32>;
+@group(2) @binding(14) var volume_emission: texture_2d_array<f32>;
+#else
 @group(1) @binding(3) var volume_base: texture_2d_array<f32>;
 @group(1) @binding(4) var volume_normals: texture_2d_array<f32>;
 @group(1) @binding(5) var volume_orm: texture_2d_array<f32>;
 @group(1) @binding(6) var volume_emission: texture_2d_array<f32>;
 @group(1) @binding(7) var volume_linear: sampler;
+#endif
 #endif
 
 // Rows of `volume_rows` a material takes (`VolumeMaterial`).
@@ -48,8 +57,8 @@ const MATERIAL_MAP_BITS: u32 = 8u;
 // Where the flags hold the roughness up to which it reflects the scene
 // (`MaterialUniform.weather` z), in 255ths: 0 for one that does not.
 const MATERIAL_REFLECTS_SHIFT: u32 = 24u;
-// Its maps are read through stochastic tiles (STOCHASTIC_TILING), and light
-// comes through it (FOLIAGE), as its last row says (`material_more`).
+// Its maps are read through stochastic tiles (CELLS_TILED), and light
+// comes through it (CELLS_LEAVES), as its last row says (`material_more`).
 const MATERIAL_TILED: u32 = 0x100000u;
 const MATERIAL_FOLIAGE: u32 = 0x200000u;
 const MAP_REPEATS: u32 = 1u;
@@ -226,6 +235,21 @@ fn read_map(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, p
     return mix(color, map_level(images, held, place.at, u32(level) + 1u, false), between);
 }
 
+// How the maps lie on a face, and a point's tile coordinate there: the uv a
+// mesh of it has.
+struct FacePlace {
+    basis: FaceBasis,
+    uv: vec2<f32>,
+};
+
+// `turns` are those of the face's cell, 0 where its maps do not turn with it,
+// and `point` is one of the texture space.
+fn face_place(normal: vec3<f32>, turns: u32, point: vec3<f32>) -> FacePlace {
+    let basis = face_basis(turned(normal, turns));
+    let place = turned(point, turns);
+    return FacePlace(basis, vec2<f32>(dot(place, basis.u), dot(place, basis.v)));
+}
+
 // How a face reads its maps.
 struct FaceMaps {
     basis: FaceBasis,
@@ -238,7 +262,7 @@ struct FaceMaps {
 // Its base map there, and through what it and the maps of its data were read.
 struct FaceBase {
     color: vec4<f32>,
-#ifdef STOCHASTIC_TILING
+#ifdef CELLS_TILED
     is_tiled: bool,
     tiles: HexTiles,
     shares: vec3<f32>,
@@ -261,9 +285,9 @@ fn face_maps(
     let turns = select(turned_by & 3u, 0u, (material.flags & MATERIAL_TRIPLANAR) != 0u);
     var out: FaceMaps;
     out.back = (4u - turns) & 3u;
-    out.basis = face_basis(turned(normal, turns));
-    let place = turned(point + origin, turns);
-    out.uv = vec2<f32>(dot(place, out.basis.u), dot(place, out.basis.v));
+    let place = face_place(normal, turns, point + origin);
+    out.basis = place.basis;
+    out.uv = place.uv;
     let across = turned(dx, turns);
     let down = turned(dy, turns);
     out.read.at = voxel_uv(out.uv, material.tile, material.rect);
@@ -272,7 +296,7 @@ fn face_maps(
     return out;
 }
 
-#ifdef STOCHASTIC_TILING
+#ifdef CELLS_TILED
 // Patch `i` of a map read through stochastic tiles.
 fn read_patch(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, tiles: HexTiles, i: u32) -> vec4<f32> {
     let turn = tiles.turn[i];
@@ -287,7 +311,7 @@ fn face_base(material: VolumeMaterial, index: u32, maps: FaceMaps) -> FaceBase {
     var out: FaceBase;
     out.color = vec4<f32>(1.0);
     let has_map = material.maps.x != NO_SLOT;
-#ifdef STOCHASTIC_TILING
+#ifdef CELLS_TILED
     out.is_tiled = (material.flags & MATERIAL_TILED) != 0u;
     if out.is_tiled {
         out.tiles = hex_tiles_across((maps.uv - material.tile.zw) / material.tile.xy, maps.read.dx, maps.read.dy);
@@ -311,7 +335,7 @@ fn face_base(material: VolumeMaterial, index: u32, maps: FaceMaps) -> FaceBase {
 
 // A face's sample of its normal map, in the map's own frame.
 fn face_normal_sample(material: VolumeMaterial, maps: FaceMaps, base: FaceBase) -> vec3<f32> {
-#ifdef STOCHASTIC_TILING
+#ifdef CELLS_TILED
     if base.is_tiled {
         let tiles = base.tiles;
         return (hex_tilt(tiles.turn[0], read_patch(volume_normals, 1u, material, tiles, 0u).xyz) * base.shares.x
@@ -326,7 +350,7 @@ fn face_normal_sample(material: VolumeMaterial, maps: FaceMaps, base: FaceBase) 
 // Of its occlusion map, which only with roughness and metalness in it is read
 // through the tiles.
 fn face_orm(material: VolumeMaterial, maps: FaceMaps, base: FaceBase) -> vec3<f32> {
-#ifdef STOCHASTIC_TILING
+#ifdef CELLS_TILED
     if base.is_tiled && (material.flags & MATERIAL_ORM) != 0u {
         return read_patch(volume_orm, 2u, material, base.tiles, 0u).rgb * base.shares.x
             + read_patch(volume_orm, 2u, material, base.tiles, 1u).rgb * base.shares.y
@@ -396,7 +420,7 @@ fn volume_surface(
         surface.normal = mapped_normal(normal, turned(maps.basis.u, maps.back), -turned(maps.basis.v, maps.back),
             face_normal_sample(material, maps, base), material.normal_scale);
     }
-#ifdef FOLIAGE
+#ifdef CELLS_LEAVES
     if (material.flags & MATERIAL_FOLIAGE) != 0u {
         surface.transmission = material_more(index).rgb;
     }
@@ -426,7 +450,7 @@ const FACE_UNSEEN: u32 = 0u;
 const FACE_BLENDED: u32 = 1u;
 const FACE_STOPS: u32 = 2u;
 
-#ifdef FOLIAGE
+#ifdef CELLS_LEAVES
 // How the ray is taken through leaves: its pixel's place in a dither, which of
 // the pixel's samples it is and of how many. Of none, they stop it where their
 // alpha is not under the cutoff.
@@ -477,7 +501,7 @@ fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32
             }
             let maps = face_maps(material, palette.w, hit.point, normal, dx, dy, origin);
             alpha *= face_base(material, index, maps).color.a;
-#ifdef FOLIAGE
+#ifdef CELLS_LEAVES
             if (flags & MATERIAL_FOLIAGE) != 0u && foliage_ray.z > 0.0 {
                 let across = max(abs(maps.read.dx) + abs(maps.read.dy), vec2<f32>(0.0));
                 let texels = across * vec2<f32>(vec2<u32>(material.sizes.x & 0xffffu, material.sizes.x >> 16u));
@@ -498,10 +522,27 @@ fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32
     return FACE_BLENDED;
 }
 
-// Whether the face with `normal` of a cell of `entry` reflects the scene.
-fn face_reflects(grid: VolumeGrid, entry: u32, normal: vec3<f32>) -> bool {
-    let index = face_material(volume_row(grid.palette + entry), face_of(normal));
-    return (volume_row(material_row(index)).w >> MATERIAL_REFLECTS_SHIFT) != 0u;
+// Where a palette entry's row has a bit for each of its faces whose material
+// has a draw of its own in this volume.
+const FACE_APART_SHIFT: u32 = 24u;
+
+// Which draw of a volume's the face with `normal` of a cell of `entry` is one
+// of: its own (0), that of the faces that reflect the scene (1), or two more
+// than the material, where that has a draw of its own.
+fn face_drawer(grid: VolumeGrid, entry: u32, normal: vec3<f32>) -> u32 {
+    let palette = volume_row(grid.palette + entry);
+    let face = face_of(normal);
+    let index = face_material(palette, face);
+#ifdef CELLS_APART
+    if ((palette.w >> (FACE_APART_SHIFT + face)) & 1u) != 0u {
+        return index + 2u;
+    }
+#endif
+#ifdef FACES_REFLECT
+    return u32((volume_row(material_row(index)).w >> MATERIAL_REFLECTS_SHIFT) != 0u);
+#else
+    return 0u;
+#endif
 }
 
 // Whether the face with `normal` of a cell of `entry` stops every ray.

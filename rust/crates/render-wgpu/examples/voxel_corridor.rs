@@ -11,7 +11,7 @@
 //!     [--shadows raster|traced] [--shadowed N]
 //!     [--antialiasing off|2x|4x|temporal|dlss] [--render-scale S]
 //!     [--glass NAME,...|all] [--grates NAME,...|all] [--polished NAME,...|all]
-//!     [--occlusion yes] [--gpu-culling yes]
+//!     [--shaded NAME,...|all] [--occlusion yes] [--gpu-culling yes]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -35,6 +35,8 @@
 //! - `--glass`, `--grates`: the materials of the bodies that light goes
 //!   through: blended all over, or by holes in a pattern of bars.
 //! - `--polished`: those that are smooth and reflect the scene.
+//! - `--shaded`: those with a product's shader, the standard shading in steps
+//!   with a bright rim and a line around each cell.
 //! - `--occlusion yes`: what is hidden behind the rest is not drawn.
 //! - `--gpu-culling yes`: the GPU chooses what is in view.
 //! - `--time`: draws no pictures but prints a line of JSON for each phase: the
@@ -57,9 +59,10 @@ mod voxel_bodies;
 use std::time::{Duration, Instant};
 
 use render_model::{
-    Antialiasing, EnvironmentOp, IndirectAmbient, IndirectLightDescriptor, RenderDiff,
-    RenderMaterialDescriptor, RendererSettingsDescriptor, TextureFilter, TextureWrap,
-    VoxelSurfaceAlphaModeDescriptor, VoxelSurfaceMappingDescriptor,
+    Antialiasing, EnvironmentOp, IndirectAmbient, IndirectLightDescriptor,
+    MaterialShaderDescriptor, RenderDiff, RenderMaterialDescriptor, RendererSettingsDescriptor,
+    ShaderDescriptor, TextureFilter, TextureWrap, VoxelSurfaceAlphaModeDescriptor,
+    VoxelSurfaceMappingDescriptor,
 };
 use render_projection::{voxel_material_id, VoxelBodyDrawing, VOXEL_BODY_REGION_EDGE};
 use render_wgpu::{encode_png, Gpu, OffscreenTarget, RendererOptions};
@@ -104,6 +107,7 @@ struct Arguments {
     glass: String,
     grates: String,
     polished: String,
+    shaded: String,
 }
 
 fn arguments() -> Arguments {
@@ -133,6 +137,7 @@ fn arguments() -> Arguments {
         glass: String::new(),
         grates: String::new(),
         polished: String::new(),
+        shaded: String::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -161,6 +166,7 @@ fn arguments() -> Arguments {
             "--glass" => parsed.glass = value,
             "--grates" => parsed.grates = value,
             "--polished" => parsed.polished = value,
+            "--shaded" => parsed.shaded = value,
             "--budget" => parsed.budget = Some(Duration::from_micros(number(&value).into())),
             "--time" => parsed.time = Some(number(&value)),
             "--wait" => parsed.wait = value == "yes",
@@ -230,6 +236,7 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
     let mut ops = dress(&mut harness.resources, &lights, props);
     clear(&mut harness, &mut ops, a);
     polish(&mut ops, a);
+    shade(&mut ops, a);
     let drawing: Box<dyn BodyDrawing> = match a.draw.as_str() {
         "chunks" => Box::new(ChunkMeshes::default()),
         names => {
@@ -283,6 +290,46 @@ fn polish(ops: &mut [RenderDiff], a: &Arguments) {
             }
         }
     }
+}
+
+/// The materials that `--shaded` names, with a product's shader.
+fn shade(ops: &mut Vec<RenderDiff>, a: &Arguments) {
+    const DRAWN: &str = "#import rusty::types::Surface
+#import rusty::view::frame
+#import rusty::shade::standard_shade
+
+fn shade(surface: Surface) -> vec4<f32> {
+    let lit = standard_shade(surface);
+    let brightest = max(max(lit.r, lit.g), max(lit.b, 0.001));
+    let steps = max(floor(brightest * 6.0 + 0.5) / 6.0, 0.03) / brightest;
+    let toward = normalize(frame.camera.xyz - surface.world_position);
+    let rim = pow(1.0 - saturate(dot(surface.normal, toward)), 5.0) * 0.4;
+    let beside = 0.5 - abs(fract(surface.uv) - 0.5);
+    let line = smoothstep(vec2<f32>(0.0), 1.5 * fwidth(surface.uv), beside);
+    return vec4<f32>((lit.rgb * steps + rim * brightest) * mix(0.4, 1.0, min(line.x, line.y)), lit.a);
+}
+";
+    let id = "shader/drawn".to_owned();
+    for op in ops.iter_mut() {
+        if let RenderDiff::DefineMaterial { material } = op {
+            if is_named(&a.shaded, material) {
+                material.shader = Some(MaterialShaderDescriptor {
+                    shader: id.clone(),
+                    parameters: Default::default(),
+                    textures: [None, None],
+                    displacement_bound: 0.0,
+                    skinned: false,
+                });
+            }
+        }
+    }
+    let shader = ShaderDescriptor {
+        id,
+        path: "shaders/drawn.wgsl".to_owned(),
+        source: DRAWN.to_owned(),
+        keywords: Vec::new(),
+    };
+    ops.insert(0, RenderDiff::DefineShader { shader });
 }
 
 /// The materials that `--glass` and `--grates` name, as light goes through

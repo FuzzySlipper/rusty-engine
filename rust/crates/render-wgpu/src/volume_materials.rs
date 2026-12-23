@@ -4,9 +4,11 @@
 //!
 //! A material is here while a volume names it, at a place that does not
 //! change. It is read as any part would draw it, but for what a cell has not
-//! got: it draws with the standard shading, whatever its product shader or its
-//! terrain layers. A material that is not defined draws in its fallback hue,
-//! as a mesh's slot does.
+//! got: it draws without its terrain layers' weights. The faces of one with a
+//! product shader have a draw of their own ([`ProductCells`]), and it is the
+//! standard shading of them that rays and the indirect light read here. A
+//! material that is not defined draws in its fallback hue, as a mesh's slot
+//! does.
 //!
 //! Each map has a rectangle of an array's slice of its own size, with the
 //! levels a surface reads, and is read inside it as its own texture is by a
@@ -16,8 +18,10 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use glam::Vec3;
+use render_model::RenderMaterialDescriptor;
 
 use crate::apply::{blends, instance_colors, slot_color, MaterialParams};
 use crate::layers::{array_view, Images, LayerArrays, LayerBuilder, Place};
@@ -65,6 +69,37 @@ struct Named {
     fallback: u16,
 }
 
+/// A material whose faces of a volume draw apart from the rest, by its product
+/// shader (`volume_product.wgsl`).
+#[derive(Clone)]
+pub(crate) struct ProductCells {
+    /// Its place among the volumes' materials.
+    pub place: u32,
+    /// Its `names` id and its realization.
+    pub id: u32,
+    pub row: Arc<MaterialRow>,
+}
+
+impl PartialEq for ProductCells {
+    fn eq(&self, other: &Self) -> bool {
+        self.place == other.place && Arc::ptr_eq(&self.row, &other.row)
+    }
+}
+
+/// What the draw of a volume's faces of `material` compiles in: the material's
+/// features, as a mesh of the cells has them.
+pub(crate) fn cells_features(material: &MaterialRow) -> Features {
+    // No leaf of a volume leans in the wind.
+    let features = material.features.without(Features::WIND);
+    (features | Features::VERTEX_OCCLUSION | Features::VOLUME)
+        .with(Features::BLENDED_CELLS, is_blended(&material.descriptor))
+}
+
+fn is_blended(descriptor: &RenderMaterialDescriptor) -> bool {
+    let ([.., alpha], _) = instance_colors(descriptor, None);
+    alpha < 1.0 || blends(descriptor)
+}
+
 /// One of the arrays.
 struct MapArray {
     texture: Option<wgpu::Texture>,
@@ -90,6 +125,9 @@ pub(crate) struct VolumeMaterials {
     changed: bool,
     maps: [MapArray; 4],
     pub sampler: wgpu::Sampler,
+    /// The device can draw materials' faces by their product shaders
+    /// (`Gpu::material_cells_refusal`).
+    draws_products: bool,
 }
 
 impl VolumeMaterials {
@@ -114,7 +152,19 @@ impl VolumeMaterials {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
+            draws_products: gpu.material_cells_refusal().is_none(),
         }
+    }
+
+    /// The material at `place` where its faces have a draw of their own.
+    pub fn product(&self, place: u32, tables: &Tables) -> Option<ProductCells> {
+        let named = self.named[place as usize].as_ref()?;
+        let (id, row) = named.defined(tables)?;
+        (self.draws_products && row.features.shades_cells()).then(|| ProductCells {
+            place,
+            id,
+            row: row.clone(),
+        })
     }
 
     /// Name material `id`, a volume's `index`th: its place, until it is given
@@ -198,13 +248,15 @@ impl VolumeMaterials {
     pub fn features(&self, place: u32, tables: &Tables) -> Features {
         let flags =
             (self.named[place as usize].as_ref()).map_or(0, |named| Look::of(named, tables).flags);
+        let apart = self.product(place, tables).is_some();
         Features::default()
             .with(
                 Features::SCREEN_REFLECTION,
-                flags >> MATERIAL_REFLECTS_SHIFT != 0,
+                flags >> MATERIAL_REFLECTS_SHIFT != 0 && !apart,
             )
             .with(Features::STOCHASTIC_TILING, flags & MATERIAL_TILED != 0)
             .with(Features::FOLIAGE, flags & MATERIAL_FOLIAGE != 0)
+            .with(Features::PRODUCT_CELLS, apart)
     }
 
     pub fn views(&self) -> [&wgpu::TextureView; 4] {
@@ -480,10 +532,14 @@ struct Look {
 }
 
 impl Named {
-    /// The material, if it is defined.
-    fn row<'a>(&self, tables: &'a Tables) -> Option<&'a MaterialRow> {
+    /// The material's `names` id and its row, if it is defined.
+    fn defined<'a>(&self, tables: &'a Tables) -> Option<(u32, &'a Arc<MaterialRow>)> {
         let id = tables.names.get(&self.id)?;
-        Some(tables.materials.get(id)?)
+        Some((id, tables.materials.get(id)?))
+    }
+
+    fn row<'a>(&self, tables: &'a Tables) -> Option<&'a MaterialRow> {
+        self.defined(tables).map(|(_, row)| row.as_ref())
     }
 }
 
@@ -511,7 +567,7 @@ impl Look {
         let size = |id: &String| tables.textures.get(id).map(|texture| texture.size);
         let params = MaterialParams::of(descriptor, descriptor.texture.as_ref().and_then(size));
         let ([r, g, b, alpha], emission) = instance_colors(descriptor, None);
-        let blended = alpha < 1.0 || blends(descriptor);
+        let blended = is_blended(descriptor);
         let (tile, rect) = match (&params.voxel_surface, &descriptor.texture_transform) {
             (Some(surface), _) => {
                 let ([width, height], [x, y]) = (surface.tile_scale, surface.tile_origin);

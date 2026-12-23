@@ -249,6 +249,7 @@ impl EngineServiceSet {
                     seen((camera, self.camera_view.backdrop_eye(camera, position)?))
                 }),
                 volumes: self.renderer_settings.draws_volumes(),
+                volume_shaders: self.renderer_settings.shades_volumes(),
             })?;
         self.ocean.settle();
         environment.extend(self.ocean.take_drawing(&self.appearance));

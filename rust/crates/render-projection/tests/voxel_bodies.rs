@@ -161,7 +161,7 @@ impl Drawing {
             let shown =
                 drawing
                     .meshes
-                    .show(id, body, look(), VoxelBodyDrawing::Meshes, None, |_| None);
+                    .show(id, body, look(), VoxelBodyDrawing::Meshes, None, |_| true);
             drawing.retained.apply(shown);
         }
         drawing.draw(bodies, materials);
@@ -404,7 +404,7 @@ fn the_corners_are_as_dark_as_the_look_says() {
             look,
             VoxelBodyDrawing::Meshes,
             None,
-            |_| None,
+            |_| true,
         );
         let (operations, _) = meshes.draw(&bodies, |_| None).unwrap();
         let payload = operations.iter().find_map(|operation| match operation {
@@ -441,7 +441,7 @@ fn a_see_through_cell_does_not_hide_the_face_behind_it() {
             look,
             VoxelBodyDrawing::Meshes,
             None,
-            |_| None,
+            |_| true,
         );
         meshes.draw(&bodies, |_| None).unwrap().1.triangles
     };
@@ -476,7 +476,7 @@ fn a_face_draws_with_its_own_material() {
             look,
             VoxelBodyDrawing::Meshes,
             None,
-            |_| None,
+            |_| true,
         );
         let (drawn, readout) = meshes.draw(&bodies, |id| materials.get(id)).unwrap();
         operations.extend(drawn);

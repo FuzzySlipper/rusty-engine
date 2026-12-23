@@ -196,6 +196,31 @@ pub(crate) fn appearance_fact(appearance: NativeAppearanceHandle) -> NativeAppea
 
 /// A plain opaque material for generated mesh tests.
 pub(crate) fn plain_material(bridge: &mut RuntimeAppearanceBridge) -> NativeMaterialHandle {
+    material_of(bridge, Default::default())
+}
+
+/// A plain material with the product shader at `path`.
+pub(crate) fn shaded_material(
+    bridge: &mut RuntimeAppearanceBridge,
+    path: &'static str,
+) -> NativeMaterialHandle {
+    let shader = bridge
+        .open_resource(&resource_request(path))
+        .expect("a shader");
+    let shader = NativeRenderResourceReference {
+        value: shader.handle.value,
+    };
+    let used = csharp_engine_abi::NativeMaterialShader {
+        shader,
+        ..Default::default()
+    };
+    material_of(bridge, used)
+}
+
+fn material_of(
+    bridge: &mut RuntimeAppearanceBridge,
+    shader: csharp_engine_abi::NativeMaterialShader,
+) -> NativeMaterialHandle {
     let white = NativeColor {
         r: 1.0,
         g: 1.0,
@@ -207,7 +232,7 @@ pub(crate) fn plain_material(bridge: &mut RuntimeAppearanceBridge) -> NativeMate
             texture_scale: NativeVec2::default(),
             texture_offset: NativeVec2::default(),
             stochastic_tiling: 0.0,
-            shader: Default::default(),
+            shader,
             triplanar_sharpness: 0.0,
             color: white,
             texture: NativeRenderResourceReference { value: 0 },

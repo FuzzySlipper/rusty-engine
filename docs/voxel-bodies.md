@@ -265,6 +265,34 @@ At 1920×1080 on a Radeon 8060S, polishing the floor of the fixture's corridor a
 0.8 ms to the 1.9 ms its volumes take, most of it to find each pixel's cell once for
 both passes. A volume with nothing polished pays nothing.
 
+### Cells with a product's shader
+
+A [product shader](materials-and-shaders.md#product-shaders) that lights what it is
+handed looks the same on a volume's cells as on their mesh: its maps and parameters,
+its lines by screen derivatives, `standard_shade` and all, blended or reflecting. It
+needs nothing written for volumes.
+
+A volume has no triangles to move and finds what lies behind a hole before the shader
+runs, so a few shaders are for meshes alone: those that define `cast_shadow`,
+`displace` or `displace_normal`, those that `discard`, and any on a `Mask` material,
+whose holes the shader's alpha cuts. `Automatic` draws a body with a cell of one as
+meshes. `Volume` draws the cell all the same, with the material's own mask, no
+displacement, and the standard shading where the shader discards.
+
+Each such material is a draw of its own over the volume's box. The fixture's corridor
+draws in 2.2 ms as volumes and in 1.2 ms as meshes, at 1920×1080 on a Radeon 8060S. As
+volumes it takes 0.6 ms more with its floor shaded, nearly all of it to find each
+pixel's cell once for all such draws; 0.9 ms more with its floor, wall panels and
+concrete shaded; and 2.4 ms more with all of its 21 materials. As meshes it stays under
+1.5 ms whichever are. A body
+covered in many shaded materials that stands still is one for meshes, which is what
+`Automatic` makes it.
+
+A device that binds fewer than 22 sampled textures per shader stage says
+`TooFewTextureBindings` for `voxelVolumeShaders` in its
+[settings readout](renderer-settings.md#renderer-settings). `Automatic` draws such
+bodies as meshes there, and `Volume` with the standard shading.
+
 ### Automatic
 
 The product shows a structure once and the Engine does the rest:
@@ -281,8 +309,9 @@ The product shows a structure once and the Engine does the rest:
   place where it lay, unless many do at once. A shot at the floor or a wall wakes all
   that rests on it and changes nothing.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
-  cell of a material that is water, sways in the wind or has a product shader. One
-  that comes to have such a cell as it moves, scorched say, is meshes in that frame.
+  cell of a material that is water, sways in the wind or has
+  [a shader for meshes alone](#cells-with-a-products-shader). One that comes to have
+  such a cell as it moves, scorched say, is meshes in that frame.
 
 The other changes are spread over updates, about half a millisecond of work in each,
 so a roomful of debris that falls asleep together is not meshed in one. A body stays

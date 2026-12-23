@@ -226,6 +226,11 @@ pub struct NativeRendererSettingsReadout {
     /// `VoxelBodyDrawing::Automatic` are all meshes there; one drawn `Volume`
     /// still draws.
     pub voxel_volumes_refusal: NativeRendererSettingRefusal,
+    /// Product shaders on the cells of a voxel volume, which no setting asks
+    /// for: `TooFewTextureBindings` on a device that cannot bind what they
+    /// need. Bodies drawn `VoxelBodyDrawing::Automatic` are meshes there where
+    /// a cell has one; one drawn `Volume` has the standard shading.
+    pub voxel_volume_shaders_refusal: NativeRendererSettingRefusal,
 }
 
 /// How a renderer setting is chosen.

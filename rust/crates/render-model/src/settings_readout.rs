@@ -83,6 +83,11 @@ pub struct RendererSettingsReadout {
     /// (`SoftwareAdapter`), so what chooses how a voxel body draws gives it
     /// a mesh there. A volume it is given still draws.
     pub voxel_volumes: Option<SettingRefusal>,
+    /// Product shaders on a volume's cells, which no setting asks for: a
+    /// device that binds too few textures for them draws those cells with the
+    /// standard shading (`TooFewTextureBindings`), and a body with such cells
+    /// is better a mesh there.
+    pub voxel_volume_shaders: Option<SettingRefusal>,
     /// The sea (`SetOcean`), which no setting asks for: its waves need
     /// compute shaders.
     pub ocean: Option<SettingRefusal>,

@@ -239,7 +239,7 @@ impl Drawing for Blocks {
                     let made = self.bodies.get(id).unwrap();
                     timed(&mut || {
                         let (look, way) = (self.look.clone(), VoxelBodyDrawing::Meshes);
-                        self.meshes.show(id, made, look, way, None, |_| None)
+                        self.meshes.show(id, made, look, way, None, |_| true)
                     });
                 }
                 Event::Edit { body, edit, .. } => {

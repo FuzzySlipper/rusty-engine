@@ -73,7 +73,7 @@ fn fresh(stage: &Stage) -> Vec<Block> {
             all_materials(),
             VoxelBodyDrawing::Meshes,
             None,
-            |_| None,
+            |_| true,
         );
     }
     blocks(&meshes.draw(&bodies, |_| None).unwrap().0)

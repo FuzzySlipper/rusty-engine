@@ -29,6 +29,7 @@ use crate::tables::{
     NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, StaticMeshRow, Surface,
     Topology, VolumeDraw, VolumeSurface, CASTER_LEVELS,
 };
+use crate::volume_materials::ProductCells;
 use crate::volumes::Sees;
 use crate::voxel::VoxelSurfaceUniform;
 use crate::Renderer;
@@ -1105,21 +1106,19 @@ impl Renderer {
                 continue;
             };
             let parts = &mut self.tables.parts;
-            let draws = (node.parts.iter()).map(|&part| match &parts.meta[part as usize] {
-                Some(Part {
-                    material: MaterialRef::Volume(draw),
-                    ..
-                }) => Some(*draw),
-                _ => None,
-            });
+            let drawn = (node.parts.iter())
+                .filter_map(|&part| Some(&parts.meta[part as usize].as_ref()?.material));
             match (&part, &surface) {
                 (Some(volume), Some(surface))
-                    if draws.eq(VolumeDraw::of(volume.sees).map(Some)) =>
+                    if drawn.eq(volume_draws(volume).iter().map(|(material, _)| material)) =>
                 {
                     for &part in &node.parts {
                         parts.reshape(part, volume.words, volume.bounds);
-                        parts.set_surface(part, Surface::Volume(surface.clone()));
-                        parts.carve(part, carved);
+                        let class = parts.state[part as usize].class;
+                        if !class.features.is_material_cells() {
+                            parts.set_surface(part, Surface::Volume(surface.clone()));
+                            parts.carve(part, carved);
+                        }
                     }
                     self.tables.dirty_nodes.insert(handle);
                 }
@@ -1234,6 +1233,7 @@ impl Renderer {
         let mut volume_bounds: Option<Aabb> = None;
         let mut volume_surface: Option<VolumeSurface> = None;
         let mut volume_sees: Option<Sees> = None;
+        let mut volume_apart: Option<(String, Arc<[ProductCells]>)> = None;
         match &node.kind {
             NodeKind::Primitive {
                 geometry,
@@ -1596,14 +1596,20 @@ impl Renderer {
                     volume_bounds = Some(volume.bounds);
                     volume_surface = self.volumes.surface(id);
                     volume_sees = Some(volume.sees);
-                    parts.extend(VolumeDraw::of(volume.sees).map(|draw| {
+                    volume_apart = Some((id.clone(), volume.products.clone()));
+                    parts.extend(volume_draws(&volume).into_iter().map(|(material, place)| {
+                        let mut row = row;
+                        if let MaterialRef::Cells(_, material) = &material {
+                            (row.color, row.emission) = instance_colors(&material.descriptor, None);
+                        }
+                        row.instance[1] = place as f32;
                         let part = Part {
                             mesh: MeshRef::Builtin(Builtin::Cube),
                             held: None,
                             first_index: 0,
                             index_count: 0,
                             owner: 0,
-                            material: MaterialRef::Volume(draw),
+                            material,
                             wireframe: false,
                         };
                         (part, row)
@@ -1709,6 +1715,10 @@ impl Renderer {
                 MaterialRef::Unlit => (None, Features::UNLIT, None),
                 MaterialRef::LitFallback => (None, Features::default(), None),
                 MaterialRef::Volume(draw) => (None, draw.features(), None),
+                MaterialRef::Cells(_, row) => {
+                    let features = crate::volume_materials::cells_features(row);
+                    (Some(&row.descriptor), features, None)
+                }
             };
             let impostor = part_impostors.get(index).copied().unwrap_or(false);
             let core = part_cores.get(index).copied().unwrap_or(false);
@@ -1739,7 +1749,10 @@ impl Renderer {
                 features.without(Features::LAYER_WEIGHTS)
             };
             let mean = mean.unwrap_or(crate::probes::MaterialMean::WHITE);
+            let material_cells = features.is_material_cells();
             let surface = match &volume_surface {
+                // The bake reads a volume whole.
+                Some(_) if material_cells => None,
                 Some(volume) => Some(Surface::Volume(volume.clone())),
                 None => (mesh.topology == Topology::Triangles).then(|| Surface::Mesh {
                     geometry: mesh.cpu.clone(),
@@ -1762,9 +1775,10 @@ impl Renderer {
                         .is_some_and(|level| *level >= CASTER_LEVELS))
                     && !billboard
                     && !core
-                    // What casts of a volume's blended faces does with the
+                    // What casts of a volume's other faces does with the
                     // rest of it (`volume_material.wgsl` `SEES_CASTERS`).
                     && !blended_cells
+                    && !material_cells
                     && descriptor.is_none_or(|descriptor| {
                         !blends(descriptor) || descriptor.translucent_shadow
                     }),
@@ -1841,6 +1855,9 @@ impl Renderer {
         // What drew goes on drawing while the new parts wait; otherwise it
         // goes first, so a patch's rows are free for its new parts.
         let held = (waits || waiting) && !kept.is_empty();
+        if let (Some((volume, products)), false) = (&volume_apart, waits || waiting) {
+            self.volumes.draw_apart(&self.gpu, volume, products);
+        }
         if !held {
             for part in kept.drain(..) {
                 self.tables.parts.remove(part);
@@ -1861,10 +1878,11 @@ impl Renderer {
             if let Some((_, _, measure)) = &scattered {
                 row.instance = *measure;
             }
-            if let (true, Some(&opaque)) =
-                (class.features.contains(Features::BLENDED_CELLS), ids.last())
-            {
-                row.instance[0] = opaque as f32;
+            // A volume's first part keeps the faces that its others draw.
+            let is_other = class.features.contains(Features::BLENDED_CELLS)
+                || class.features.is_material_cells();
+            if let (true, Some(&keeper)) = (is_other, ids.first()) {
+                row.instance[0] = keeper as f32;
             }
             let id = self
                 .tables
@@ -4092,6 +4110,15 @@ fn wanted<'a, T>(
     let id = names.id(name);
     used.push(id);
     Some((id, rows.get(id)?))
+}
+
+/// The parts of a volume's node, by what each draws with, and which of the
+/// volumes' materials it is of (`rusty::volume_material` `face_drawer`).
+fn volume_draws(volume: &crate::volumes::VolumePart) -> Vec<(MaterialRef, u32)> {
+    let whole = VolumeDraw::of(volume.sees).map(|draw| (MaterialRef::Volume(draw), 0));
+    let apart = (volume.products.iter())
+        .map(|cells| (MaterialRef::Cells(cells.id, cells.row.clone()), cells.place));
+    whole.chain(apart).collect()
 }
 
 /// The definition material `id` draws as, if it has one: one waiting for

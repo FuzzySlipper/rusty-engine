@@ -170,9 +170,10 @@ impl Layouts {
                     });
                 }
             }
-            if prepass && pass < Pass::Lines {
-                // A pre-pass draws every opaque part; the occluder depth only
-                // what occludes. Each at the sample counts views have drawn
+            if prepass && pass < Pass::Lines && !features.is_material_cells() {
+                // A pre-pass draws every opaque part but a volume's draws of
+                // its product shaders' cells, whose depth its own part has;
+                // the occluder depth only what occludes. Each at the sample counts views have drawn
                 // it with.
                 let mut counts = self.variants.prepass_samples.clone();
                 if crate::frame::occludes(features) {
@@ -325,7 +326,7 @@ impl VariantWork {
                 .unwrap_or_else(|error| {
                     made.errors.push(error);
                     family
-                        .module(device, entry, features.with_product(0))
+                        .module(device, entry, features.standard_shade())
                         .unwrap_or_else(|error| panic!("{error}"))
                 });
             match entry {
@@ -1397,7 +1398,7 @@ mod tests {
                 let body = VoxelBody::new(dims, 0.1, &[VoxelValue::solid_raw(SLOT); 512]);
                 let id = self.all.insert(body.unwrap());
                 let body = self.all.get(id).unwrap();
-                let mut ops = (self.drawn).show(id, body, look, way, in_place_of, |_| None);
+                let mut ops = (self.drawn).show(id, body, look, way, in_place_of, |_| true);
                 ops.extend(self.drawn.draw(&self.all, |_| None).unwrap().0);
                 (id, ops)
             }
@@ -1487,7 +1488,7 @@ mod tests {
         let mut ops = vec![RenderDiff::DefineMaterial {
             material: material(render_model::MaterialAlphaModeDescriptor::Opaque),
         }];
-        ops.extend(drawings.show(id, body, look, way, None, |_| None));
+        ops.extend(drawings.show(id, body, look, way, None, |_| true));
         renderer.apply(&RenderFrameDiff { ops }, &NoResources);
         assert!(renderer.settle_prepared().is_empty());
         let mut built = 0;
@@ -1496,6 +1497,7 @@ mod tests {
                 scene: None,
                 backdrop: None,
                 volumes: true,
+                by_volumes: &|_| true,
                 asleep: &|_| true,
                 more: &mut |_| false,
             };
@@ -1513,10 +1515,11 @@ mod tests {
         assert_eq!(built, 26);
     }
 
-    /// A moving volume that comes to have a cell of a product's shader is meshes
-    /// with it in that picture, where the look had the shader made. One new to
-    /// the renderer is made by the workers, and until then the meshes draw with
-    /// the material as it was: the body is in every picture.
+    /// A moving volume that comes to have a cell of a product's shader shows it
+    /// in that picture, where the look had the shader made: as meshes, if only
+    /// they do, and as the volume it is otherwise. One new to the renderer is
+    /// made by the workers, and until then the body draws without it: all of it
+    /// is in every picture, whatever other shaders its cells have.
     #[test]
     fn a_volume_that_comes_to_need_a_product_shader_never_leaves_the_picture() {
         use std::collections::BTreeMap;
@@ -1547,7 +1550,25 @@ mod tests {
             ..material(MaterialAlphaModeDescriptor::Opaque)
         };
         let (_turn, gpu) = crate::gpu::test_device::shared();
-        for case in ["scorched", "its shader", "a new shader"] {
+        let cases = [
+            "scorched",
+            "its shader",
+            "a new shader",
+            "a second shader",
+            "a second shader's glass",
+        ];
+        for (case, by_volumes) in cases
+            .into_iter()
+            .flat_map(|case| [(case, false), (case, true)])
+        {
+            let ashen = case.starts_with("a second shader");
+            if ashen && !by_volumes {
+                // It is meshes already.
+                continue;
+            }
+            let shown = |materials: &BTreeMap<&str, RenderMaterialDescriptor>, id: &str| {
+                materials[id].volumes_show(|_| by_volumes)
+            };
             let mut materials = BTreeMap::from([
                 ("stone", named("stone", None)),
                 ("ash", named("ash", Some(green("shader/one")))),
@@ -1556,7 +1577,9 @@ mod tests {
             renderer.name_world_targets();
             let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
             let mut bodies = VoxelBodies::default();
-            let values = vec![VoxelValue::solid_raw(1); (SIDE * SIDE * SIDE) as usize];
+            let values: Vec<_> = (0..SIDE * SIDE * SIDE)
+                .map(|at| VoxelValue::solid_raw(if ashen && at % SIDE < SIDE / 2 { 2 } else { 1 }))
+                .collect();
             let body = VoxelBody::new(ChunkDims::cubic(SIDE).unwrap(), 0.04, &values);
             let id = bodies.insert(body.unwrap());
             let look = VoxelBodyLook {
@@ -1588,13 +1611,13 @@ fn shade(surface: Surface) -> vec4<f32> {
                         material: material.clone(),
                     }),
             );
-            for (id, way) in [
-                (id, VoxelBodyDrawing::Automatic),
-                (swatch, VoxelBodyDrawing::Meshes),
-            ] {
+            let swatch_way = match by_volumes {
+                true => VoxelBodyDrawing::Volume,
+                false => VoxelBodyDrawing::Meshes,
+            };
+            for (id, way) in [(id, VoxelBodyDrawing::Automatic), (swatch, swatch_way)] {
                 let (body, look) = (bodies.get(id).unwrap(), look.clone());
-                let get = |id: &str| materials.get(id);
-                ops.extend(drawings.show(id, body, look, way, None, get));
+                ops.extend(drawings.show(id, body, look, way, None, |id| shown(&materials, id)));
             }
             ops.extend(drawings.set_visible(swatch, false));
             let call = |renderer: &mut Renderer,
@@ -1606,6 +1629,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     scene: None,
                     backdrop: None,
                     volumes: true,
+                    by_volumes: &|id| shown(materials, id),
                     asleep: &|_| false,
                     more: &mut |_| false,
                 };
@@ -1616,22 +1640,23 @@ fn shade(surface: Surface) -> vec4<f32> {
                 assert!(renderer.take_prepared().is_empty());
                 let issues = renderer.apply(&RenderFrameDiff { ops }, &NoResources);
                 assert!(issues.is_empty(), "{issues:?}");
-                let drawn = renderer.render_offscreen(&camera(), &target).instances;
+                renderer.render_offscreen(&camera(), &target);
                 let picture = target.read_rgba(&gpu);
-                let pixels = picture.as_chunks::<4>().0.iter();
+                let pixels = picture.as_chunks::<4>().0;
                 let is_green = |pixel: &&[u8; 4]| pixel[1] > 100 && pixel[0] < 50;
-                (drawn, pixels.filter(is_green).count())
+                let covered = pixels.iter().filter(|&pixel| *pixel != pixels[0]).count();
+                (covered, pixels.iter().filter(is_green).count())
             };
             call(&mut renderer, &mut drawings, &bodies, &materials, ops);
             assert!(renderer.settle_prepared().is_empty());
-            let (drawn, green_pixels) = call(
+            let (whole, before) = call(
                 &mut renderer,
                 &mut drawings,
                 &bodies,
                 &materials,
                 Vec::new(),
             );
-            assert!(drawn > 0 && green_pixels == 0);
+            assert!(whole > 0 && (before > 0) == ashen);
             assert_eq!(drawings.is_meshed(id), Some(false));
 
             let mut ops = Vec::new();
@@ -1650,7 +1675,10 @@ fn shade(surface: Surface) -> vec4<f32> {
                     "its shader" => "shader/one",
                     _ => "shader/two",
                 };
-                let stone = named("stone", Some(green(shader)));
+                let mut stone = named("stone", Some(green(shader)));
+                if case.ends_with("glass") {
+                    stone.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+                }
                 ops.push(RenderDiff::DefineMaterial {
                     material: stone.clone(),
                 });
@@ -1658,18 +1686,19 @@ fn shade(surface: Surface) -> vec4<f32> {
             }
             let mut calls = 0;
             loop {
-                let (drawn, green_pixels) = call(
+                let (covered, green_pixels) = call(
                     &mut renderer,
                     &mut drawings,
                     &bodies,
                     &materials,
                     std::mem::take(&mut ops),
                 );
-                assert!(drawn > 0, "{case}, call {calls}");
-                if green_pixels > 0 {
+                assert_eq!(covered, whole, "{case}, call {calls}");
+                assert_eq!(drawings.is_meshed(id), Some(!by_volumes));
+                if green_pixels > before {
                     break;
                 }
-                assert_eq!(case, "a new shader");
+                assert!(case.starts_with("a new") || ashen, "{case}");
                 calls += 1;
                 assert!(calls < 2000, "its shader is made");
                 std::thread::sleep(std::time::Duration::from_millis(5));
