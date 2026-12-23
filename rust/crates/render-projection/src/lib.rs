@@ -12,6 +12,7 @@ mod vegetation;
 mod voxel;
 mod voxel_body;
 mod voxel_scatter;
+mod voxel_volume;
 mod water_surface;
 
 pub use appearance::*;
@@ -27,4 +28,5 @@ pub use voxel_scatter::{
     VoxelScatter, VoxelScatterError, VoxelScatterExclusion, VoxelScatterField, VoxelScatterReadout,
     MAX_SCATTER_DENSITY, SCATTER_HYSTERESIS,
 };
+pub use voxel_volume::*;
 pub use water_surface::*;

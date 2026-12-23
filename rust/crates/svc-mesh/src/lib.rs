@@ -1810,9 +1810,11 @@ fn mesh_core(
     )
 }
 
-// Transform world faces and texture coordinates back into the authored local
-// orientation. Cube occupancy and geometric normals remain unchanged.
-fn state_direction(mut dir: Direction6, state: u16) -> Direction6 {
+/// The face of an unturned cell that a cell in `state` shows toward `dir`: what
+/// its group's direction, and so its material and texture axes, are looked up
+/// by. Its two low bits are quarter turns about the vertical; the cube itself
+/// and its normals stay as they are.
+pub fn state_direction(mut dir: Direction6, state: u16) -> Direction6 {
     for _ in 0..(state & 3) {
         dir = match dir {
             Direction6::PosX => Direction6::PosZ,

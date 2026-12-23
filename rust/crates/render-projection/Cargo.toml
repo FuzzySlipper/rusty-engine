@@ -10,6 +10,7 @@ workspace = true
 asset-catalog.workspace = true
 core-assets.workspace = true
 core-space.workspace = true
+core-voxel.workspace = true
 engine-spatial = { path = "../engine-spatial" }
 render-model.workspace = true
 serde = { workspace = true, features = ["rc"] }

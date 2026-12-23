@@ -17,6 +17,7 @@ impl RenderHandleNamespace {
     pub const HEIGHTFIELD: Self = Self(7);
     pub const WATER_SURFACE: Self = Self(8);
     pub const VEGETATION: Self = Self(9);
+    pub const VOXEL_BODY: Self = Self(10);
 
     pub const fn new(value: u8) -> Option<Self> {
         if value == 0 {

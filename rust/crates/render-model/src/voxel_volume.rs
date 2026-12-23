@@ -63,7 +63,7 @@ impl VolumeBox {
 }
 
 /// How one kind of cell looks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VolumePaletteEntry {
     /// The material each face draws with, by place in the volume's
