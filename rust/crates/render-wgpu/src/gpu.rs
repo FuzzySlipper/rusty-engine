@@ -440,9 +440,20 @@ impl Gpu {
         caps: Caps,
         ray_queries: bool,
     ) -> Result<Self, GpuError> {
-        let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, surface)
-            .await
-            .map_err(|error| GpuError::NoAdapter(error.to_string()))?;
+        // A laptop's drivers may list its integrated GPU first: ask for the
+        // fast one unless the environment names another.
+        let adapter = match wgpu::util::initialize_adapter_from_env(&instance, surface).await {
+            Ok(adapter) => adapter,
+            Err(_) => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::from_env()
+                        .unwrap_or(wgpu::PowerPreference::HighPerformance),
+                    compatible_surface: surface,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| GpuError::NoAdapter(error.to_string()))?,
+        };
         let mut descriptor = wgpu::DeviceDescriptor {
             label: Some("render-wgpu"),
             // Timestamp queries time the renderer's GPU passes
