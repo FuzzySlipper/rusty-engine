@@ -947,13 +947,15 @@ impl Renderer {
             // No distance fog in the water.
             bytes[4 * (frame_float::MODES + 1)..][..4].fill(0);
         }
-        if let Some(reference) = self
-            .ray_reference
-            .as_ref()
+        let phase = (self.temporal.frame())
+            .filter(|_| view.jitter.is_some())
+            .and_then(|frame| frame.phase);
+        let picture = (self.ray_reference.as_ref())
             .filter(|_| plan.hdr_format.reference)
-        {
+            .map_or(phase, |reference| Some(reference.sample_word()));
+        if let Some(word) = picture {
             let at = 4 * (frame_float::COUNTS + 3);
-            bytes[at..at + 4].copy_from_slice(&reference.sample_word().to_ne_bytes());
+            bytes[at..at + 4].copy_from_slice(&word.to_ne_bytes());
         }
         // The cluster fields follow once the view's clusters are encoded.
         self.gpu.queue.write_buffer(&self.frame_buffer, 0, &bytes);

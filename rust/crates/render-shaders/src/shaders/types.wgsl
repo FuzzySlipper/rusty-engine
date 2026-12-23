@@ -27,8 +27,10 @@ struct Frame {
     // view_proj taking a point's offset from the camera (`rusty::view::projected`).
     relative_view_proj: mat4x4<f32>,
     // x: light count, y: first light row (world lights, then viewmodel
-    // lights); z: the view's samples per pixel; w: what the offline
-    // reference draws its blended surfaces' chances from, new each sample.
+    // lights); z: the view's samples per pixel; w: which of the pictures
+    // averaged into one this is: the jitter's phase under a temporal stage,
+    // a word of the offline reference's sample, else 0
+    // (`rusty::view::turned_dither`).
     counts: vec4<u32>,
     // x: exposure; fog y: start, z: end (linear), w: density (exponential)
     finish: vec4<f32>,

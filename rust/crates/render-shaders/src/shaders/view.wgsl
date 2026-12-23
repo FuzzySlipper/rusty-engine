@@ -172,9 +172,7 @@ fn billboard(row: Part, corner: vec3<f32>, facing: vec2<f32>) -> BillboardVertex
 fn fade_mask(fade: f32, pixel: vec2<f32>) -> u32 {
     let samples = max(frame.counts.z, 1u);
     let all = (1u << samples) - 1u;
-    let p = vec2<u32>(pixel) & vec2<u32>(3u);
-    let bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
-    let rotation = (bayer[p.y * 4u + p.x] + 0.5) / 16.0;
+    let rotation = turned_dither(pixel);
     let count = f32(samples);
     if fade >= 0.0 {
         let covered = min(u32(floor(fade * count + rotation)), samples);
@@ -268,6 +266,14 @@ fn dither(pixel: vec2<f32>) -> f32 {
     return (bayer[p.y * 4u + p.x] + 0.5) / 16.0;
 }
 
+// The same, turned from one to the next of the pictures averaged into one
+// (`Frame.counts` w; by the golden ratio, so a few of them already spread
+// evenly): they come to the share itself, where a dither that held still
+// would stay as dots.
+fn turned_dither(pixel: vec2<f32>) -> f32 {
+    return fract(dither(pixel) + f32((frame.counts.w * 2654435769u) >> 8u) / 16777216.0);
+}
+
 // The samples a surface covering `share` of the pixel takes, the remainder
 // spread over pixels by a dither. Which samples follows from where it stands
 // (`world`), so surfaces behind each other cover the pixel together rather
@@ -277,7 +283,7 @@ fn coverage_samples(share: f32, pixel: vec2<f32>, world: vec3<f32>) -> u32 {
     let cell = vec3<i32>(floor(world * 4.0));
     let hash = (bitcast<u32>(cell.x) * 73856093u) ^ (bitcast<u32>(cell.y) * 19349663u) ^ (bitcast<u32>(cell.z) * 83492791u);
     let turn = (hash >> 7u) % samples;
-    let place = fract(dither(pixel) + f32((hash >> 13u) & 15u) / 16.0);
+    let place = fract(turned_dither(pixel) + f32((hash >> 13u) & 15u) / 16.0);
     let covered = min(u32(floor(share * f32(samples) + place)), samples);
     let low = (1u << covered) - 1u;
     return ((low << turn) | (low >> (samples - turn))) & ((1u << samples) - 1u);

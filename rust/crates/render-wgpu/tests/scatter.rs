@@ -475,6 +475,38 @@ fn copies_draw_the_level_their_distance_reaches_and_crossfade_between_levels() {
     assert_eq!(mid.drawn, 2 * SPOTS.len() as u32);
 }
 
+#[test]
+fn a_crossfade_settles_to_one_colour_under_a_temporal_stage() {
+    // One sample a pixel is one level or the other: which one turns from
+    // frame to frame, so the frames averaged come to the share itself, not
+    // to a pattern of dots.
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        settings: RendererSettingsDescriptor {
+            antialiasing: Antialiasing::Temporal,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        ..RendererOptions::default()
+    });
+    let (_, selection) = levels(&mut harness, 5.0, 2.0);
+    if !selection.enabled || harness.renderer.samples() > 1 {
+        return;
+    }
+    let mut frame = Vec::new();
+    for _ in 0..32 {
+        frame = render(&mut harness).1;
+    }
+    // Along each row, pixels with a post on both sides against those beside
+    // them. Green tells the levels apart: about 230 against 60.
+    let apart: Vec<i32> = (frame.as_chunks::<4>().0.windows(5))
+        .filter(|row| row.iter().all(|pixel| pixel[0] > 150))
+        .map(|row| i32::from(row[2][1]) - (i32::from(row[1][1]) + i32::from(row[3][1])) / 2)
+        .collect();
+    assert!(apart.len() > 200, "{} pixels", apart.len());
+    let mean = apart.iter().map(|apart| apart.abs()).sum::<i32>() as f32 / apart.len() as f32;
+    assert!(mean < 12.0, "neighbours lie {mean:.1} apart");
+}
+
 /// The posts ranked 0.1, 0.4 and 0.8, thinned to a share of a half past a
 /// metre, growing at most `max_scale`; their bright pixels and the counts.
 fn thinned(harness: &mut Harness, max_scale: f32) -> (usize, render_wgpu::ScatterSelectionReadout) {

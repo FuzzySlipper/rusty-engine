@@ -285,7 +285,8 @@ thinning; setting the layer again keeps them.
   mix both kinds, in the order they are reached. Within `lodBand` metres
   before the start (or the last `LodSizeBand` share of the size, a quarter
   unless set), it draws at both levels, which share each pixel's samples
-  by an ordered dither (complementary, so no pixel is covered twice). No
+  by an ordered dither (complementary, so no pixel is covered twice; under a
+  temporal stage it turns from frame to frame, and the two levels blend). No
   level shrinks or fades into the ground. A level's appearance and material
   are held while the layer grows them. A `default` material (also the
   layer's own) draws each mesh slot with the mesh's own material, so a tree's
@@ -306,7 +307,10 @@ thinning; setting the layer again keeps them.
   - *What is baked.* Colour and coverage, normals (normal maps included),
     how much light its leaves let through, roughness, occlusion and depth, so
     a card is lit as its mesh is, from behind too, and leans in the wind with
-    it; it does not flutter. Each view has its own smaller levels that keep
+    it; it does not flutter. A card lies in one plane, so two copies as far
+    from the eye as each other to within what the depth buffer tells apart
+    may take turns in front: about 15 cm at 500 m with the camera's near plane
+    at 0.1 m, a third of that at 0.3 m. Each view has its own smaller levels that keep
     its coverage, and shares no texel with its neighbours.
   - *Memory.* `Views` × `Texels`, squared, × 16 bytes, once for each
     distinct mesh and set of materials, however many copies draw it. The

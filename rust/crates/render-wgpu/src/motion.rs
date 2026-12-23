@@ -432,8 +432,10 @@ pub(crate) struct TemporalInputs<'a> {
 /// What draws the motion this primary frame.
 pub(crate) struct FrameMotion {
     target: MotionPass,
-    /// The jitter in render pixels, while a temporal stage jitters.
+    /// The jitter in render pixels, while a temporal stage jitters, and
+    /// its phase.
     pub jitter: Option<Vec2>,
+    pub phase: Option<u32>,
 }
 
 /// Each part's previous model matrix (`motion.wgsl` `previous_models`).
@@ -762,6 +764,7 @@ impl Temporal {
                 uniform: [0.0; UNIFORM_FLOATS],
             },
             jitter: phase.map(jitter),
+            phase,
         });
         self.shown = Some(MotionFrame {
             history_reset: self.reset,
