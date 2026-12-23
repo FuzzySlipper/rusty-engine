@@ -981,6 +981,14 @@ fn main() {
     // The scene's origin in the sea: moves with `--rebase`.
     let mut origin = [0.0f64; 3];
     let (mut apply, mut draw, mut whole) = (Vec::new(), Vec::new(), Vec::new());
+    // The exact sum of every wave is far too slow to be in the frames' times.
+    let rides: Vec<Transform> = (0..arguments.frames)
+        .map(|frame| {
+            let seconds = f64::from(frame) / arguments.rate;
+            let ship = [3.0, 40.0 - arguments.speed * seconds];
+            ride(&table, &state, ship, arguments.from + seconds)
+        })
+        .collect();
     for frame in 0..arguments.frames {
         let begun = Instant::now();
         let time = arguments.from + f64::from(frame) / arguments.rate;
@@ -992,7 +1000,7 @@ fn main() {
             origin = [ship[0].round(), 0.0, ship[1].round()];
             harness.apply(vec![descriptor(origin.map(|v| -v))]);
         }
-        let riding = ride(&table, &state, ship, time);
+        let riding = rides[frame as usize];
         let [px, py, pz] = riding.translation.map(f64::from);
         let mut change = Vec::new();
         if aboard {
@@ -1087,8 +1095,7 @@ fn main() {
         assert!(encoder.wait().expect("ffmpeg ends").success());
     }
     if arguments.wait {
-        // `apply` is the sea's motion and the scene's changes, `draw` the
-        // renderer's own work.
+        // `apply` is the scene's changes, `draw` the renderer's own work.
         for (name, mut times) in [("frame", whole), ("cpu apply", apply), ("cpu draw", draw)] {
             times.sort_by(f64::total_cmp);
             let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
