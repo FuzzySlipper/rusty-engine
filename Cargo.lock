@@ -11506,6 +11506,7 @@ dependencies = [
  "core-voxel",
  "parry3d-f64",
  "rapier3d-f64",
+ "serde_json",
  "svc-spatial",
  "svc-volume",
  "voxel-bodies-fixture",
