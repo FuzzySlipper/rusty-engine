@@ -21,16 +21,6 @@ heightfield, or the compound of merged boxes a scene chunk is):
   a sixtieth of a second a step, went through it from two or three of eight
   starting distances, and at 100 m/s from six or seven. None does now
   (`fast_pieces_stop_at_thin_walls_and_the_scene` in `svc-collision`).
-- **Seams.** A contact with a box is dropped when it would push a voxel along
-  one axis while the two hardly overlap along another (`grazes_side`). Boxes
-  side by side make one flat surface, and a piece that slid over it tripped on
-  the side of each next box
-  (`a_piece_slides_over_the_seams_of_the_scene`). `Voxels` avoids this among its
-  own voxels by knowing their neighbours; a compound knows nothing of them.
-  "Hardly" is a centimetre, or a quarter of the voxel or the box where that is
-  less, so a voxel of a few millimetres still stands on a floor
-  (`small_cells_hold_a_body_up`, `small_cells_slide_over_the_seams_of_the_scene`).
-  In a scene whose own voxels are 12 mm or less, seams still trip a body.
 
 Both there and against a single shape (`contact_manifolds_voxels_shape.rs`):
 

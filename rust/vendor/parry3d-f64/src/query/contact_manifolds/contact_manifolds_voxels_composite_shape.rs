@@ -1,5 +1,5 @@
 use crate::bounding_volume::{Aabb, BoundingVolume};
-use crate::math::{Pose, Real, Vector, DIM};
+use crate::math::{Pose, Real, Vector};
 use crate::query::details::{
     CanonicalVoxelShape, VoxelsShapeContactManifoldsWorkspace, VoxelsShapeSubDetector,
 };
@@ -255,20 +255,6 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                         manifold.local_n1
                     };
 
-                    if grazes_side(
-                        part_shape2,
-                        &relative_pos12.inverse(),
-                        vox1.center - canonical_center1,
-                        radius1,
-                        if flipped {
-                            manifold.local_n1
-                        } else {
-                            manifold.local_n2
-                        },
-                    ) {
-                        return;
-                    }
-
                     for (i, pt) in manifold.points.iter().enumerate() {
                         if pt.dist < 0.0 {
                             // If this is a penetration, double-check that we are not hitting the
@@ -339,36 +325,4 @@ pub(super) const NEAR_VOXELS: Real = 4.0;
 /// reaches a voxel past the grid, and a point down there is no contact of it.
 pub(super) fn point_slack(radius: Vector) -> Vector {
     Vector::splat(1.0e-2).min(radius * 0.5)
-}
-
-/// How much of a voxel and a box must lie side by side, across a contact's
-/// normal, for the contact to be one: this many metres, or [`SIDE_SHARE`] of
-/// the thinner of the two where that is less.
-const SIDE_OVERLAP: Real = 1.0e-2;
-
-/// The share of a small voxel, or of a thin box, that is enough to hold it.
-const SIDE_SHARE: Real = 0.25;
-
-/// Whether a contact with a box would push a voxel back from a side that it is
-/// passing over. Boxes that lie side by side in a composite shape make one flat
-/// surface, and what slides along it would trip on the side or the edge of each
-/// next box, by the little that it sinks in or hovers above.
-fn grazes_side(
-    part2: &dyn Shape,
-    pos21: &Pose,
-    center1: Vector,
-    radius1: Vector,
-    normal2: Vector,
-) -> bool {
-    let Some(cuboid2) = part2.as_cuboid() else {
-        return false;
-    };
-    let voxel = Cuboid::new(radius1).compute_aabb(&(*pos21 * Pose::from_translation(center1)));
-    (0..DIM).any(|side| {
-        let half = cuboid2.half_extents[side];
-        let thinner = (voxel.maxs[side] - voxel.mins[side]).min(2.0 * half);
-        normal2[side].abs() < 0.5
-            && voxel.maxs[side].min(half) - voxel.mins[side].max(-half)
-                < SIDE_OVERLAP.min(thinner * SIDE_SHARE)
-    })
 }

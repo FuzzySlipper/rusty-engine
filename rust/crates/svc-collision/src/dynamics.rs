@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use core_space::ChunkCoord;
 use rapier3d_f64::prelude::{
@@ -11,6 +11,7 @@ use rapier3d_f64::prelude::{
 
 use crate::hull::{DynamicsHull, SolverHull, WaterLoad};
 use crate::joint::{DynamicsJoint, DynamicsJointError, DynamicsJointMotor, SolverJoint};
+use crate::seams::{SceneBoxes, SceneContacts};
 use crate::soft_body::{
     soft_id, DynamicsSoftBodyError, DynamicsSoftBodyId, DynamicsSoftBodySettings, SolverSoftBody,
     TearEvents,
@@ -263,13 +264,17 @@ pub struct DynamicsSolver {
 
 impl DynamicsSolver {
     pub fn new(gravity: [f64; 3]) -> Self {
+        let environment = Environment::default();
+        let mut world = PhysicsWorld {
+            gravity: vector(gravity),
+            ..PhysicsWorld::default()
+        };
+        let contacts = SceneContacts(environment.boxes.clone());
+        world.narrow_phase.set_query_dispatcher(contacts);
         Self {
-            world: PhysicsWorld {
-                gravity: vector(gravity),
-                ..PhysicsWorld::default()
-            },
+            world,
             bodies: BTreeMap::new(),
-            environment: Environment::default(),
+            environment,
             tethers: BTreeMap::new(),
             joints: BTreeMap::new(),
             rope_solver: DynamicsRopeSolverConfig::default(),
@@ -317,12 +322,14 @@ impl DynamicsSolver {
     ) -> DynamicsEnvironmentReceipt {
         let mut receipt = DynamicsEnvironmentReceipt::default();
         let mut removed = Vec::new();
+        let mut changed = Vec::new();
         let chunks_at = projection.shape_pose().translation;
         // A world-origin rebase keeps the shapes and moves them.
         let moved = std::mem::replace(&mut self.environment.chunks_at, chunks_at) != chunks_at;
         self.environment.chunks.retain(|chunk, bound| {
             let kept = projection.chunks.contains_key(chunk);
             if !kept {
+                changed.push(*chunk);
                 removed.extend(bound.shapes.iter().map(|(_, collider)| *collider));
             }
             kept
@@ -336,6 +343,7 @@ impl DynamicsSolver {
                 }
                 continue;
             }
+            changed.push(*chunk);
             let previous = self.environment.chunks.remove(chunk);
             let shapes = bind_shapes(
                 &mut self.world,
@@ -353,6 +361,9 @@ impl DynamicsSolver {
                 },
             );
         }
+        let mut boxes = self.environment.boxes.write().expect("the scene's boxes");
+        boxes.follow(projection, &changed);
+        drop(boxes);
         self.environment.static_meshes = bind_shapes(
             &mut self.world,
             std::mem::take(&mut self.environment.static_meshes),
@@ -1789,6 +1800,8 @@ struct Environment {
     /// Where every chunk's shapes sit.
     chunks_at: Vector,
     static_meshes: BoundShapes,
+    /// The chunks' boxes, for the solver's contacts with them.
+    boxes: Arc<RwLock<SceneBoxes>>,
 }
 
 /// A chunk's collider as it was bound, and the world's collider for each of

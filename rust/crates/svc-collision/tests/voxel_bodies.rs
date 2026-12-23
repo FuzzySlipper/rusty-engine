@@ -1024,10 +1024,15 @@ fn a_fast_body_never_ends_inside_another() {
 /// And such a body slides over the seams of the scene.
 #[test]
 fn small_cells_slide_over_the_seams_of_the_scene() {
-    for scene in [0.05, 0.25] {
+    for (scene, speeds) in [
+        (0.004, &[0.5][..]),
+        (0.012, &[0.5]),
+        (0.05, &[0.5, 3.0]),
+        (0.25, &[0.5, 3.0]),
+    ] {
         let floor = floor_of(scene, |x, z| (x * 7 + z * 13 + x * z) % 5 < 2);
         for cell_size in [0.002, 0.004, 0.008, 0.012, 0.02] {
-            for speed in [0.5, 3.0] {
+            for &speed in speeds {
                 let input = DynamicsVoxelBodyInput {
                     linear_velocity: [speed, 0.0, 0.1 * speed],
                     friction: 0.0,

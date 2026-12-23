@@ -41,6 +41,7 @@ mod inspection;
 mod joint;
 mod model_surface;
 mod ragdoll;
+mod seams;
 mod soft_body;
 mod soft_body_skin;
 mod static_mesh;
