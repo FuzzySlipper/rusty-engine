@@ -42,6 +42,7 @@ mod ui;
 mod vegetation;
 mod video;
 mod voxel;
+mod voxel_bodies;
 mod voxel_content;
 mod voxel_scene_presentation;
 mod water_field;

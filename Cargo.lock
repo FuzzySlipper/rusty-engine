@@ -1977,6 +1977,7 @@ dependencies = [
  "core-math",
  "core-space",
  "core-time",
+ "core-voxel",
  "crc32fast",
  "csharp-engine-abi",
  "engine-spatial",

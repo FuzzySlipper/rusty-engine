@@ -15,6 +15,7 @@ core-ids.workspace = true
 core-math.workspace = true
 core-space.workspace = true
 core-time.workspace = true
+core-voxel.workspace = true
 crc32fast.workspace = true
 engine-spatial.workspace = true
 parahuman-core.workspace = true

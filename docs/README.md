@@ -48,6 +48,8 @@ The root [README](../README.md) is the repository landing page and
 - [Smooth voxel surfaces and densities](smooth-voxel-surfaces.md): surface
   modes and characters per material, densities and brush edits, and collision
   that follows the drawn surface.
+- [Voxel bodies](voxel-bodies.md): destructible objects made of cells, cut by
+  batches of hits and split into the pieces that come loose.
 - [Heightfield terrain](heightfield-terrain.md): product-sampled ground in
   geomorphing clipmap rings about a focus, drawn and picked by the Engine.
 - [Vegetation fields](vegetation-fields.md): grass, plants and placed things

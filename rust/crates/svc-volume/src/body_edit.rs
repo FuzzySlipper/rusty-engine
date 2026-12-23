@@ -191,6 +191,11 @@ impl VoxelBodies {
         id
     }
 
+    /// Whether `id` ever named a body here, live or gone.
+    pub fn issued(&self, id: VoxelBodyId) -> bool {
+        (1..=self.last_id).contains(&id.0)
+    }
+
     pub fn get(&self, id: VoxelBodyId) -> Option<&VoxelBody> {
         self.bodies.get(&id)
     }
