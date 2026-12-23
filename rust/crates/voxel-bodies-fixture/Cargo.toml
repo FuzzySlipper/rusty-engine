@@ -1,0 +1,12 @@
+[package]
+name = "voxel-bodies-fixture"
+version.workspace = true
+edition.workspace = true
+
+# Test and example data only: take it as a dev-dependency. It depends on no
+# other workspace crate, so any crate may use it, the ones below the renderer
+# included, without a second copy of its own types.
+[dependencies]
+
+[lints]
+workspace = true
