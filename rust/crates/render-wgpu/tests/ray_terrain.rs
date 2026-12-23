@@ -126,6 +126,9 @@ fn under(terrain: &Terrain, ray: &ProbeRay, distance: f32) -> bool {
 #[test]
 fn rays_meet_the_ground_the_picker_finds() {
     let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return; // Rays run on GPUs only.
+    }
     for (name, terrain) in [
         ("rough", Terrain::new(rough)),
         ("painted", painted(Terrain::new(rough))),
@@ -194,6 +197,9 @@ fn rays_meet_the_ground_the_picker_finds() {
 #[test]
 fn nothing_passes_between_cells() {
     let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return; // Rays run on GPUs only.
+    }
     let mut harness = harness(gpu, RendererSettingsDescriptor::DEFAULT);
     let mut terrain = painted(Terrain::new(rough));
     harness.apply(terrain.settle([1.3, 0.4]));
@@ -226,6 +232,9 @@ fn nothing_passes_between_cells() {
 #[test]
 fn a_page_lights_a_scene_as_its_triangles_do() {
     let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return; // Rays run on GPUs only.
+    }
     let still = RendererSettingsDescriptor {
         shadows: true,
         ..RendererSettingsDescriptor::DEFAULT
