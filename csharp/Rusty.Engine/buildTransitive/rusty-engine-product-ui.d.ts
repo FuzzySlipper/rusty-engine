@@ -597,6 +597,8 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         scatterSelection: ProductHostScatterSelectionStatistics;
         impostors: ProductHostImpostorStatistics;
         voxelVolumes: ProductHostVoxelVolumeStatistics;
+        terrainPages: ProductHostTerrainPageStatistics;
+        terrainShadows: ProductHostTerrainShadowStatistics;
         occlusion: ProductHostOcclusionStatistics;
         indirectLight: ProductHostIndirectLightStatistics;
         /**
@@ -1074,6 +1076,61 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          * are nested within the callback duration, not additional frame time.
          */
         updateAttribution: ProductHostUpdateAttributionSnapshot | null;
+    };
+    /**
+     * The heightfield tiles drawn from pages of their samples.
+     */
+    export type ProductHostTerrainPageStatistics = {
+        /**
+         * Why tiles draw as triangles made on the CPU instead, when they do.
+         */
+        refused: string | null;
+        /**
+         * Tiles held as pages (a ground and its water are two), and their bytes
+         * of the texture's.
+         */
+        pages: number;
+        pageBytes: number;
+        textureBytes: number;
+        /**
+         * Pages derived since the renderer was made, and the sample bytes sent
+         * for them.
+         */
+        derived: number;
+        stagedBytes: number;
+        /**
+         * Tiles no page had room for.
+         */
+        overflowed: number;
+        /**
+         * Pages turned into triangles for the ray scene and baked probes.
+         */
+        expanded: number;
+    };
+    /**
+     * The ground's shadows past the sun's cascades (`heightfieldShadows`).
+     */
+    export type ProductHostTerrainShadowStatistics = {
+        /**
+         * Why the maps are not drawn, though the setting asks for them.
+         */
+        refused: string | null;
+        /**
+         * The maps now looked up, and how far from the camera they reach.
+         */
+        maps: number;
+        reach: number;
+        /**
+         * The tiles drawn into them, and how far the resident ground stretches
+         * from the camera: a ridge past it shades nothing.
+         */
+        tiles: number;
+        ground: number;
+        /**
+         * Maps drawn since the renderer was made.
+         */
+        drawn: number;
+        bytes: number;
     };
     /**
      * A simulation step and when something happened to it, in Unix
