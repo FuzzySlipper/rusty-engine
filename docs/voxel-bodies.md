@@ -215,8 +215,8 @@ that sees one face is lit once, and one on an edge follows a ray for each sample
 The edges of the holes in a grate are smoothed too, which a mesh's are not, and
 the line where two volumes stand on or cut into each other. Where a volume and a
 mesh do, that line stays stepped: a volume has one depth in a pixel. At 1920×1080
-on a Radeon 8060S, 4× MSAA adds 1 ms to the 2 ms the fixture's corridor takes, and
-to its meshes next to none; the temporal modes smooth both for the same.
+on a Radeon 8060S, 4× MSAA adds 1.1 ms to the 2.2 ms the fixture's corridor takes,
+and 0.4 ms to the 1.1 ms of its meshes; the temporal modes smooth both for the same.
 
 `SeeThroughSlots` names the materials that do not hide the cell behind them, such
 as glass or a grate: those a scene has from `Voxel.ConfigureMaterialOcclusion`.
