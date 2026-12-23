@@ -65,11 +65,15 @@ const PREVIOUS_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array!
 /// product data (PRODUCT_DATA) at `PRODUCT_DATA_SLOT` and a water channel's
 /// bed (WATER_BED) at `WATER_BED_SLOT` (`GpuMesh::bind_streams`). The
 /// shadow and pre-pass pipelines take tangents never, nor product data,
-/// weights or a bed, which casters drop.
+/// weights or a bed, which casters drop. A heightfield page's parts
+/// (TERRAIN_PAGE) bind none.
 pub(crate) fn mesh_buffers(
     features: Features,
     tangents: bool,
 ) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
+    if features.contains(Features::TERRAIN_PAGE) {
+        return Vec::new();
+    }
     let mut buffers = vec![Some(wgpu::VertexBufferLayout {
         array_stride: (VERTEX_FLOATS * 4) as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -345,6 +349,19 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+fn terrain_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Uint,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
 fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -468,6 +485,9 @@ impl Layouts {
             // (`sky.wgsl` `fs_sky_motion`), which reads the uniform.
             uniform_entry(15),
             storage_entry(16),
+            // The heightfield pages (`terrain_pages.rs`), which only vertex
+            // stages read.
+            terrain_entry(17),
         ]
         .map(|mut entry| {
             entry.visibility |= wgpu::ShaderStages::COMPUTE;
@@ -506,6 +526,7 @@ impl Layouts {
                 storage_entry(3),
                 storage_entry(6),
                 storage_entry(14),
+                terrain_entry(17),
             ],
         });
         let shadow_layer = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

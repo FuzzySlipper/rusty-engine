@@ -244,7 +244,7 @@ impl HeightfieldTiles {
 
     /// Take a tile's samples. False, and nothing changes, when the revision
     /// is not the tile's (invalidated since, or no longer held).
-    pub fn commit(&mut self, key: TileKey, revision: u32, samples: TileSamples) -> bool {
+    pub fn commit(&mut self, key: TileKey, revision: u32, samples: TileSamples<'_>) -> bool {
         let ring = usize::from(key.ring);
         let Some(tile) = self.tiles.get_mut(&key) else {
             return false;

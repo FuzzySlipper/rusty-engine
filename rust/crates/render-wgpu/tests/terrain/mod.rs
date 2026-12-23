@@ -18,17 +18,22 @@ pub struct Layers {
     pub weights: fn(f64, f64) -> [f32; 6],
 }
 
+/// A tile's tint and hard material at a point.
+#[derive(Clone, Copy)]
+pub struct Paint {
+    pub tint: fn(f64, f64) -> [f32; 4],
+    pub material: fn(f64, f64) -> u32,
+}
+
 fn samples(
     ground: fn(f64, f64) -> f32,
     layers: Option<Layers>,
+    paint: Option<Paint>,
     water: Option<fn(f64, f64) -> f32>,
     layout: &HeightfieldLayout,
-    ring: u8,
-    x: i64,
-    z: i64,
-) -> TileSamples {
-    let key = svc_mesh::heightfield::TileKey { ring, x, z };
-    let cell = layout.rings[ring as usize].cell_size;
+    key: svc_mesh::heightfield::TileKey,
+) -> TileSamples<'static> {
+    let cell = layout.rings[key.ring as usize].cell_size;
     let origin = layout.origin(key);
     let side = layout.height_side() as i64;
     let layer_weights = layers.map(|layers| {
@@ -52,8 +57,17 @@ fn samples(
             })
             .collect()
     };
+    let points = || {
+        let vertices = layout.side() as i64;
+        (0..vertices * vertices).map(move |index| {
+            let (i, j) = (index % vertices, index / vertices);
+            (origin[0] + i as f64 * cell, origin[1] + j as f64 * cell)
+        })
+    };
     TileSamples {
         layer_weights,
+        colors: paint.map(|paint| points().map(|(x, z)| (paint.tint)(x, z)).collect()),
+        materials: paint.map(|paint| points().map(|(x, z)| (paint.material)(x, z)).collect()),
         heights: sampled(ground),
         water_heights: water.map(sampled),
         ..TileSamples::default()
@@ -67,6 +81,7 @@ type Height = fn(f64, f64) -> f32;
 pub struct Terrain {
     ground: fn(f64, f64) -> f32,
     layers: Option<Layers>,
+    paint: Option<Paint>,
     /// The water channel's level at a sample (NaN: dry) and its material.
     water: Option<(Height, String)>,
     tiles: HeightfieldTiles,
@@ -128,12 +143,24 @@ impl Terrain {
         Self {
             ground,
             layers,
+            paint: None,
             water: None,
             tiles: HeightfieldTiles::new(layout),
             projector: HeightfieldProjector::default(),
             materials: BTreeMap::from([(0, "material/ground".to_owned())]),
             origin: [0.0; 3],
             scale: 1.0,
+        }
+    }
+
+    /// The same, painted: `materials` are the names of materials 0 and on.
+    pub fn painted(self, paint: Paint, materials: &[&str]) -> Self {
+        Self {
+            paint: Some(paint),
+            materials: (0..)
+                .zip(materials.iter().map(|name| (*name).to_owned()))
+                .collect(),
+            ..self
         }
     }
 
@@ -164,11 +191,10 @@ impl Terrain {
             let samples = samples(
                 self.ground,
                 self.layers,
+                self.paint,
                 self.water.as_ref().map(|(level, _)| *level),
                 self.tiles.layout(),
-                request.key.ring,
-                request.key.x,
-                request.key.z,
+                request.key,
             );
             assert!(self.tiles.commit(request.key, request.revision, samples));
         }

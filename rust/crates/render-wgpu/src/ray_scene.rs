@@ -542,6 +542,8 @@ struct BlasKey {
     mesh: DrawnMesh,
     first_index: u32,
     index_count: u32,
+    /// `Part::owner`: the page's part whose triangles it holds.
+    owner: u32,
     opaque: bool,
 }
 
@@ -641,6 +643,8 @@ pub(crate) struct RayScene {
     blas_timer: Option<crate::timing::PassTimer>,
     probe: Option<wgpu::ComputePipeline>,
     waiting: u32,
+    /// Heightfield pages to have expanded to triangles, for their BLAS.
+    unexpanded: Vec<Arc<crate::terrain_pages::TerrainPage>>,
     /// Since which walk each range waiting for a build has waited.
     waiting_since: HashMap<BlasKey, u64>,
     walks: u64,
@@ -708,6 +712,7 @@ impl RayScene {
             blas_timer: crate::timing::PassTimer::new(gpu, "ray-blas"),
             probe: None,
             waiting: 0,
+            unexpanded: Vec::new(),
             waiting_since: HashMap::new(),
             walks: 0,
             blas_builds: 0,
@@ -913,6 +918,12 @@ impl Renderer {
             .retain(|(done, _)| !done.load(Ordering::Acquire));
         scene.built_this_frame = false;
         scene.stale |= changed;
+        for page in scene.unexpanded.drain(..) {
+            let gpu = self.gpu.clone();
+            self.preparation.aside(move || {
+                page.triangles(&gpu);
+            });
+        }
         let mut builds = Vec::new();
         if std::mem::take(&mut scene.stale) {
             builds = self.walk_parts(&mut scene);
@@ -940,6 +951,8 @@ impl Renderer {
         let mut used = HashSet::new();
         // Ranges needing a build, with their triangles and since when.
         let mut wanted: Vec<((BlasKey, &GpuMesh), u64, u64)> = Vec::new();
+        // Pages' parts whose triangles are still to come.
+        let (mut unexpanded, mut unbuilt) = (0, Vec::new());
         scene.walks += 1;
         let walk = scene.walks;
         for (id, part) in parts.meta.iter().enumerate() {
@@ -979,11 +992,24 @@ impl Renderer {
             if mesh.topology != Topology::Triangles {
                 continue;
             }
+            // A heightfield page is triangles once a worker has expanded it.
+            let page = mesh.terrain.as_ref().filter(|page| !page.is_expanded());
+            if let Some(page) = page {
+                unexpanded += 1;
+                if page.ask() {
+                    scene.unexpanded.push(page.clone());
+                }
+            }
             let key = blas_key(part, state);
             let current = scene.blases.get(&key).is_some_and(|entry| {
                 ptr_eq(&entry.source, &mesh.cpu) && entry.revision == mesh.revision
             });
-            if !current && used.insert(key.clone()) {
+            if page.is_some() {
+                // What its tile had before stands in for it (`take_over`).
+                if used.insert(key.clone()) {
+                    unbuilt.push(key.clone());
+                }
+            } else if !current && used.insert(key.clone()) {
                 wanted.push(((key.clone(), mesh), u64::from(part.index_count / 3), walk));
             } else {
                 used.insert(key.clone());
@@ -992,13 +1018,16 @@ impl Renderer {
                 .class
                 .features
                 .contains(crate::shaders::Features::MASK);
-            if masks || (scene.pool_all && mask & MASK_PATH != 0) {
-                masked.push(crate::ray_shadows::Masked {
-                    part: id as PartId,
-                    mesh: part.drawn_mesh(),
-                    first_index: part.first_index,
-                    index_count: part.index_count,
-                });
+            if page.is_none() && (masks || (scene.pool_all && mask & MASK_PATH != 0)) {
+                if let Some(triangles) = mesh.as_triangles(&self.gpu) {
+                    let (first_index, index_count) = mesh.triangle_range(part, triangles);
+                    masked.push(crate::ray_shadows::Masked {
+                        part: id as PartId,
+                        mesh: part.drawn_mesh(),
+                        first_index,
+                        index_count,
+                    });
+                }
             }
             if scattered {
                 continue;
@@ -1013,7 +1042,8 @@ impl Renderer {
                 bend: self.wind_bend(&part.material, state.class.features),
             });
         }
-        take_over(scene, &used, &wanted);
+        unbuilt.extend(wanted.iter().map(|((key, _), ..)| key.clone()));
+        take_over(scene, &used, &unbuilt);
         for ((key, _), _, since) in &mut wanted {
             *since = *scene.waiting_since.entry(key.clone()).or_insert(walk);
         }
@@ -1038,7 +1068,7 @@ impl Renderer {
         for (key, _) in &builds {
             scene.waiting_since.remove(key);
         }
-        scene.waiting = wanted.len() as u32;
+        scene.waiting = wanted.len() as u32 + unexpanded;
         scene.instances = instances;
         scene.masked = masked;
         scene.stale = scene.waiting > 0;
@@ -1063,12 +1093,20 @@ impl Renderer {
         let device = &gpu.device;
         // Make each BLAS to build, with its geometry's size.
         let mut made = Vec::new();
-        for (key, mesh) in builds {
+        for (key, drawn) in builds {
+            // A heightfield page's triangles, expanded for this.
+            let Some(mesh) = drawn.as_triangles(gpu) else {
+                continue;
+            };
+            let (first_index, index_count) = match &drawn.terrain {
+                Some(_) => drawn.owned_range(key.owner, mesh),
+                None => (key.first_index, key.index_count),
+            };
             let size = wgpu::BlasTriangleGeometrySizeDescriptor {
                 vertex_format: wgpu::VertexFormat::Float32x3,
                 vertex_count: (mesh.vertices.size / VERTEX_BYTES) as u32,
                 index_format: Some(wgpu::IndexFormat::Uint32),
-                index_count: Some(key.index_count),
+                index_count: Some(index_count),
                 flags: if key.opaque {
                     wgpu::AccelerationStructureGeometryFlags::OPAQUE
                 } else {
@@ -1097,25 +1135,35 @@ impl Renderer {
                 continue;
             };
             let bytes = built_bytes(device, &size, flags).unwrap_or(0);
-            made.push((key, *mesh, size, blas, bytes, compactable));
+            made.push((
+                key,
+                *drawn,
+                (mesh, first_index),
+                size,
+                blas,
+                bytes,
+                compactable,
+            ));
         }
         let entries: Vec<wgpu::BlasBuildEntry<'_>> = made
             .iter()
-            .map(|(key, mesh, size, blas, ..)| wgpu::BlasBuildEntry {
-                blas,
-                geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
-                    wgpu::BlasTriangleGeometry {
-                        size,
-                        vertex_buffer: &mesh.vertices.buffer,
-                        first_vertex: (mesh.vertices.offset / VERTEX_BYTES) as u32,
-                        vertex_stride: VERTEX_BYTES,
-                        index_buffer: Some(&mesh.indices),
-                        first_index: Some(key.first_index),
-                        transform_buffer: None,
-                        transform_buffer_offset: None,
-                    },
-                ]),
-            })
+            .map(
+                |(_, _, (mesh, first_index), size, blas, ..)| wgpu::BlasBuildEntry {
+                    blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
+                        wgpu::BlasTriangleGeometry {
+                            size,
+                            vertex_buffer: &mesh.vertices.buffer,
+                            first_vertex: (mesh.vertices.offset / VERTEX_BYTES) as u32,
+                            vertex_stride: VERTEX_BYTES,
+                            index_buffer: Some(&mesh.indices),
+                            first_index: Some(*first_index),
+                            transform_buffer: None,
+                            transform_buffer_offset: None,
+                        },
+                    ]),
+                },
+            )
             .collect();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("render-wgpu ray scene blas"),
@@ -1140,7 +1188,7 @@ impl Renderer {
             timer.submitted();
         }
         drop(entries);
-        for (key, mesh, _, blas, bytes, compactable) in made {
+        for (key, mesh, _, size, blas, bytes, compactable) in made {
             if compactable {
                 blas.prepare_compaction_async(|_| {});
             }
@@ -1150,7 +1198,7 @@ impl Renderer {
                     blas,
                     source: Arc::downgrade(&mesh.cpu),
                     revision: mesh.revision,
-                    triangles: u64::from(key.index_count / 3),
+                    triangles: u64::from(size.index_count.unwrap_or(0) / 3),
                     bytes,
                     compaction: if compactable {
                         Compaction::Preparing
@@ -1659,6 +1707,7 @@ fn blas_key(part: &crate::tables::Part, state: &crate::tables::PartState) -> Bla
         mesh: part.drawn_mesh(),
         first_index: part.first_index,
         index_count: part.index_count,
+        owner: part.owner,
         opaque: !state.class.blend && !state.class.features.caster_fragment(),
     }
 }
@@ -1772,19 +1821,15 @@ fn compact(gpu: &Gpu, scene: &mut RayScene) -> usize {
 /// the BLAS and the wait of the definition before it, once no part draws
 /// that one: over the budget, a mesh deformed every frame is still met by
 /// rays and still gets its turn.
-fn take_over(
-    scene: &mut RayScene,
-    used: &HashSet<BlasKey>,
-    wanted: &[((BlasKey, &GpuMesh), u64, u64)],
-) {
+fn take_over(scene: &mut RayScene, used: &HashSet<BlasKey>, wanted: &[BlasKey]) {
     let named = |key: &BlasKey| BlasKey {
         mesh: (key.mesh.0.clone(), 0),
         ..key.clone()
     };
     let next: HashMap<BlasKey, &BlasKey> = wanted
         .iter()
-        .filter(|((key, _), ..)| !scene.blases.contains_key(key))
-        .map(|((key, _), ..)| (named(key), key))
+        .filter(|key| !scene.blases.contains_key(key))
+        .map(|key| (named(key), key))
         .collect();
     if next.is_empty() {
         return;

@@ -624,7 +624,7 @@ impl Renderer {
     /// The mesh a masked part draws.
     fn masked_mesh(&self, masked: &Masked) -> Option<&GpuMesh> {
         let part = self.tables.parts.meta[masked.part as usize].as_ref()?;
-        self.part_mesh(part)
+        self.part_mesh(part)?.as_triangles(&self.gpu)
     }
 
     /// Each masked part's place in `pool`; none when the pool has no room

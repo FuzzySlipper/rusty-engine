@@ -43,7 +43,7 @@ fn a_weighted_tile_with_a_hole_is_its_samples_and_survives_a_snapshot() {
                     _ => (index % 5) as f32 * 0.3,
                 })
                 .collect(),
-            layer_weights: Some(weights),
+            layer_weights: Some(weights.into()),
             ..TileSamples::default()
         };
         assert!(tiles.commit(request.key, request.revision, samples));

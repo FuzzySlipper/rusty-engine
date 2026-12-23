@@ -143,3 +143,34 @@ pub fn expanded(payload: &MeshPayloadDescriptor) -> Cow<'_, MeshPayloadDescripto
     };
     Cow::Owned(out)
 }
+
+/// A heightfield payload's triangles for what reads positions alone, with the
+/// index range of each of its groups' materials.
+pub(crate) fn triangles(
+    payload: &MeshPayloadDescriptor,
+) -> (Vec<glam::Vec3>, Vec<u32>, Vec<(u32, u32)>) {
+    let expanded = expanded(payload);
+    let MeshPayloadSource::Inline {
+        positions, indices, ..
+    } = &expanded.source
+    else {
+        return Default::default();
+    };
+    let owned = payload
+        .groups
+        .iter()
+        .map(|group| {
+            expanded
+                .groups
+                .iter()
+                .find(|drawn| drawn.material_slot == group.material_slot)
+                .map_or((0, 0), |drawn| (drawn.start, drawn.count))
+        })
+        .collect();
+    let positions = positions.as_chunks::<3>().0;
+    (
+        positions.iter().map(|p| glam::Vec3::from(*p)).collect(),
+        indices.to_vec(),
+        owned,
+    )
+}

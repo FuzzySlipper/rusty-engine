@@ -5,6 +5,7 @@
 // at the same numbers (`Layouts::casters`).
 
 #import rusty::types::{Frame, Part, Light, ShadowView, CloudRegion, ScatterCopy, copy_turn, copy_place}
+#import rusty::terrain::morph_share
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> parts: array<Part>;
@@ -242,18 +243,11 @@ fn fade_keep(row: Part) -> f32 {
 }
 
 // A morphing part's share of its targets at model-space position `p`
-// (MORPH, a heightfield tile): `Part::fade` is then the range (x, y) and the
-// focus (z, w: x and z in the part's own space). 0 within x of the focus, 1
-// from y, linear between, by the larger horizontal distance; 0 without a
-// focus (y 0). Nowhere less than the part's floor, which `Part::instance`
-// spreads over it.
-fn morph_share(row: Part, p: vec3<f32>) -> f32 {
-    let least = row.instance.x + row.instance.y * p.x + (row.instance.z + row.instance.w * p.x) * p.z;
-    if (row.fade.y <= 0.0) {
-        return clamp(least, 0.0, 1.0);
-    }
-    let reach = max(abs(p.x - row.fade.z), abs(p.z - row.fade.w));
-    return clamp(max((reach - row.fade.x) / (row.fade.y - row.fade.x), least), 0.0, 1.0);
+// (MORPH, a heightfield tile drawn from streams): `Part::fade` is then the
+// range (x, y) and the focus (z, w: x and z in the part's own space), and
+// `Part::instance` its floors and its width.
+fn morph_share_at(row: Part, p: vec3<f32>) -> f32 {
+    return morph_share(row.fade.xy, row.fade.zw, row.instance.xy, p.xz, p.xz / row.instance.z);
 }
 
 // A morph target's normal from its x and z (the positive remainder is y).

@@ -278,11 +278,19 @@ pub(crate) fn narrow(layers: &TerrainLayers, weights: Vec<f32>) -> (Vec<u8>, Vec
 
 /// [`narrow`] for `width` weights per vertex in layer order.
 pub(crate) fn narrow_wide(width: usize, weights: &[f32]) -> (Vec<u8>, Vec<u8>) {
-    let mut totals = vec![0.0_f64; width];
-    for vertex in weights.chunks_exact(width) {
+    let mut totals = [0.0_f64; MAX_TERRAIN_LAYERS];
+    let mut add = |vertex: &[f32]| {
         for (total, weight) in totals.iter_mut().zip(vertex) {
             *total += f64::from(*weight);
         }
+    };
+    if width == MAX_TERRAIN_LAYERS {
+        // A width the compiler knows: a terrain tile's, on a call.
+        for vertex in weights.as_chunks::<MAX_TERRAIN_LAYERS>().0 {
+            add(vertex);
+        }
+    } else {
+        weights.chunks_exact(width).for_each(add);
     }
     let mut palette: Vec<u8> = (0..width as u8)
         .filter(|layer| totals[usize::from(*layer)] > 0.0)
@@ -301,24 +309,24 @@ pub(crate) fn narrow_wide(width: usize, weights: &[f32]) -> (Vec<u8>, Vec<u8>) {
 /// `weights`, `width` per vertex in layer order, as each vertex's unorm8
 /// shares of the layers in `palette`.
 pub(crate) fn narrow_to(palette: &[u8], width: usize, weights: &[f32]) -> Vec<u8> {
-    let mut narrowed = Vec::with_capacity(weights.len() / width * CHUNK_TERRAIN_LAYERS);
-    for vertex in weights.chunks_exact(width) {
-        let mut kept = [0.0_f32; CHUNK_TERRAIN_LAYERS];
-        for (weight, layer) in kept.iter_mut().zip(palette) {
-            *weight = vertex[usize::from(*layer)];
-        }
-        let total: f32 = kept.iter().sum();
+    let mut narrowed = vec![0; weights.len() / width * CHUNK_TERRAIN_LAYERS];
+    let vertices = narrowed.as_chunks_mut::<CHUNK_TERRAIN_LAYERS>().0;
+    for (kept, vertex) in vertices.iter_mut().zip(weights.chunks_exact(width)) {
+        let of = |layer: &u8| vertex[usize::from(*layer)];
+        let total: f32 = palette.iter().map(of).sum();
         if total > 0.0 {
-            kept = kept.map(|weight| weight / total);
+            for (kept, layer) in kept.iter_mut().zip(palette) {
+                *kept = unorm8(of(layer) / total);
+            }
         } else {
-            kept[0] = 1.0;
+            kept[0] = 255;
         }
-        narrowed.extend(kept.map(unorm8));
     }
     narrowed
 }
 
 /// A weight of 0 to 1 as unorm8.
 pub(crate) fn unorm8(weight: f32) -> u8 {
-    (weight.clamp(0.0, 1.0) * 255.0).round() as u8
+    // Not `round`, which is a call for each of a terrain tile's thousands.
+    (weight.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }

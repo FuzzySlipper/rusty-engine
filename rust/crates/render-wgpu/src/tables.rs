@@ -215,6 +215,11 @@ pub(crate) struct GpuMesh {
     /// Counts the poses the GPU has written into `vertices` (`skin.rs`):
     /// with `cpu`, what a ray scene BLAS built from them was built from.
     pub revision: u64,
+    /// The heightfield page it draws (TERRAIN_PAGE, `terrain_pages.rs`):
+    /// then it has no vertex stream, its indices are the patch every tile of
+    /// its size draws, and each group draws the triangles of its own
+    /// material out of all of them.
+    pub terrain: Option<Arc<crate::terrain_pages::TerrainPage>>,
 }
 
 /// A skinned mesh's vertices as the last frame with motion drew them
@@ -236,9 +241,10 @@ pub(crate) struct SkinnedHistory {
 }
 
 /// A mesh's morph targets on the GPU (`MORPH`, the second vertex stream:
-/// height change, target normal x and z) and its range.
+/// height change, target normal x and z; none for a heightfield page, which
+/// holds its own) and its range.
 pub(crate) struct MorphStream {
-    pub targets: wgpu::Buffer,
+    pub targets: Option<wgpu::Buffer>,
     pub start: f32,
     pub end: f32,
 }
@@ -246,7 +252,9 @@ pub(crate) struct MorphStream {
 impl GpuMesh {
     /// The standard shader features the mesh's vertex streams need.
     pub fn features(&self) -> crate::shaders::Features {
-        crate::shaders::Features::default()
+        self.terrain
+            .as_ref()
+            .map_or(crate::shaders::Features::default(), |page| page.features())
             .with(
                 crate::shaders::Features::VERTEX_TANGENTS,
                 self.extra.is_some(),
@@ -301,23 +309,54 @@ impl GpuMesh {
     /// The vertex stream bound after the interleaved one: tangents or a
     /// morph's targets.
     pub fn second_stream(&self) -> Option<wgpu::BufferSlice<'_>> {
-        self.extra
+        self.extra.as_ref().map(VertexStream::slice).or(self
+            .morph
             .as_ref()
-            .map(VertexStream::slice)
-            .or(self.morph.as_ref().map(|morph| morph.targets.slice(..)))
+            .and_then(|morph| morph.targets.as_ref())
+            .map(|targets| targets.slice(..)))
     }
 
-    /// Whether it binds a stream beside the interleaved one, which the
-    /// static pool (`mesh_pool.rs`) does not hold.
+    /// Whether it binds a stream beside the interleaved one, or none, which
+    /// the static pool (`mesh_pool.rs`) does not hold.
     pub fn has_further_streams(&self) -> bool {
-        self.second_stream().is_some()
+        self.terrain.is_some()
+            || self.second_stream().is_some()
             || self.layer_weights.is_some()
             || self.product_data.is_some()
             || self.water_bed.is_some()
     }
 
+    /// The mesh as triangles with a vertex stream: itself, or its page
+    /// expanded.
+    pub fn as_triangles(&self, gpu: &crate::Gpu) -> Option<&Self> {
+        match &self.terrain {
+            Some(page) => page.triangles(gpu).map(|mesh| &**mesh),
+            None => Some(self),
+        }
+    }
+
+    /// The first index and count `part`, which draws this mesh, has in
+    /// `triangles` (`as_triangles`).
+    pub fn triangle_range(&self, part: &Part, triangles: &Self) -> (u32, u32) {
+        match &self.terrain {
+            Some(_) => self.owned_range(part.owner, triangles),
+            None => (part.first_index, part.index_count),
+        }
+    }
+
+    /// `triangle_range` of a page's part drawing its material `owner`.
+    pub fn owned_range(&self, owner: u32, triangles: &Self) -> (u32, u32) {
+        self.groups
+            .get(owner as usize)
+            .and_then(|(slot, ..)| triangles.groups.iter().find(|(drawn, ..)| drawn == slot))
+            .map_or((0, 0), |(_, first, count)| (*first, *count))
+    }
+
     /// Bind its vertex streams at their slots (`pipelines::mesh_buffers`).
     pub fn bind_streams(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.terrain.is_some() {
+            return;
+        }
         pass.set_vertex_buffer(0, self.vertex_slice());
         if let Some(second) = self.second_stream() {
             pass.set_vertex_buffer(1, second);
@@ -344,10 +383,76 @@ impl GpuMesh {
     }
 }
 
+/// A mesh's triangles on the CPU. A heightfield page's are expanded from its
+/// samples when they are first read.
 #[derive(Default)]
 pub(crate) struct CpuGeometry {
+    page: Option<Arc<render_model::StaticMeshAsset>>,
+    triangles: std::sync::OnceLock<Triangles>,
+}
+
+#[derive(Default)]
+pub(crate) struct Triangles {
     pub positions: Vec<Vec3>,
     pub indices: Vec<u32>,
+    /// A page's index range for each of its materials (`Part::owner`).
+    owned: Vec<(u32, u32)>,
+}
+
+impl CpuGeometry {
+    pub fn new(positions: Vec<Vec3>, indices: Vec<u32>) -> Self {
+        Self {
+            page: None,
+            triangles: std::sync::OnceLock::from(Triangles {
+                positions,
+                indices,
+                owned: Vec::new(),
+            }),
+        }
+    }
+
+    pub fn page(asset: Arc<render_model::StaticMeshAsset>) -> Self {
+        Self {
+            page: Some(asset),
+            triangles: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Bytes it holds now.
+    pub fn bytes(&self) -> u64 {
+        self.triangles.get().map_or(0, |held| {
+            (held.positions.len() * 12 + held.indices.len() * 4) as u64
+        })
+    }
+
+    /// The indices a part draws: `count` from `first`, or on a page those of
+    /// the material `first` places (`Reading::first`).
+    pub fn range(&self, first: u32, count: u32) -> std::ops::Range<usize> {
+        let (first, count) = match &self.page {
+            Some(_) => self.owned.get(first as usize).copied().unwrap_or((0, 0)),
+            None => (first, count),
+        };
+        let end = self.indices.len();
+        (first as usize).min(end)..((first + count) as usize).min(end)
+    }
+}
+
+impl std::ops::Deref for CpuGeometry {
+    type Target = Triangles;
+
+    fn deref(&self) -> &Triangles {
+        self.triangles.get_or_init(|| {
+            self.page.as_ref().map_or_else(Triangles::default, |asset| {
+                let (positions, indices, owned) =
+                    crate::heightfield_mesh::triangles(&asset.payload);
+                Triangles {
+                    positions,
+                    indices,
+                    owned,
+                }
+            })
+        })
+    }
 }
 
 /// An axis-aligned box. `EMPTY` (min > max) contains nothing.
@@ -418,6 +523,9 @@ pub(crate) enum MeshRef {
     Static(u32),
     Payload(RenderHandle),
     Builtin(Builtin),
+    /// The patch every heightfield page of one shape draws
+    /// (`TerrainPage::shape`): a batch's mesh, never a part's own.
+    TerrainPatch(u32),
     /// An animated asset's unskinned primitive: (asset, mesh, primitive).
     AnimatedRigid(u32, u32, u32),
     /// An instance's CPU-skinned primitive: (instance, GLB node, primitive).
@@ -779,6 +887,9 @@ pub(crate) struct Part {
     /// Triangle index range; a wireframe part draws its edges instead.
     pub first_index: u32,
     pub index_count: u32,
+    /// A heightfield page's part draws the triangles of this material among
+    /// the page's (its place in `GpuMesh::groups`) out of the whole patch.
+    pub owner: u32,
     pub material: MaterialRef,
     /// Draw the range's triangle edges as lines (`Material.wireframe`,
     /// animated mesh inspection).
@@ -798,6 +909,15 @@ impl Part {
             .map_or(0, |mesh| Arc::as_ptr(mesh) as usize);
         (self.mesh.clone(), held)
     }
+
+    /// The mesh a batch of parts draws: every page of a shape draws one
+    /// patch, each part's row naming its page.
+    pub fn batch_mesh(&self) -> DrawnMesh {
+        match self.held.as_ref().and_then(|mesh| mesh.terrain.as_ref()) {
+            Some(page) => (MeshRef::TerrainPatch(page.shape), 0),
+            None => self.drawn_mesh(),
+        }
+    }
 }
 
 /// What a part is made of as the indirect light's bake sees it, fixed when
@@ -815,6 +935,7 @@ pub(crate) struct Surface {
 /// it was is no change to the volume (`probes`).
 pub(crate) struct Reading {
     pub geometry: std::sync::Arc<CpuGeometry>,
+    /// The part's range as `CpuGeometry::range` takes it.
     pub first: u32,
     pub count: u32,
     pub model: Mat4,
@@ -938,6 +1059,13 @@ pub(crate) const PART_ROW_FLOATS: usize = 16 + 12 + 4 + 4 + 4 + 4 + 4;
 /// 15.
 pub(crate) const IDENTITY_PALETTE: [u32; 4] = [0x0302_0100, 0x0706_0504, 0x0b0a_0908, 0x0f0e_0d0c];
 
+/// A word a part's row carries as a float (`rusty::terrain::row_word`): its
+/// low 29 bits, under an exponent that keeps it finite and normal, which a
+/// driver passes on as it is.
+pub(crate) fn row_word(word: u32) -> f32 {
+    f32::from_bits(0x4000_0000 | (word & 0x1fff_ffff))
+}
+
 /// `palette` packed four to a word, the first in the low byte; empty is
 /// the identity.
 pub(crate) fn packed_palette(palette: &[u8]) -> [u32; 4] {
@@ -1019,6 +1147,9 @@ pub(crate) struct Parts {
     /// Parts whose world transform was rewritten: culling and blend order
     /// may change, the batches do not.
     pub moved: HashSet<PartId>,
+    /// Parts whose morph changed since the last frame: their vertices move
+    /// though their model does not (`motion.rs`).
+    pub morphed: HashSet<PartId>,
     /// What the indirect light's bake reads of each part besides its row.
     surfaces: Vec<Option<Surface>>,
     /// There is an indirect light volume: the six below are kept for its
@@ -1177,7 +1308,8 @@ impl Parts {
         };
         Some(Reading {
             geometry: surface.geometry.clone(),
-            first: part.first_index,
+            // A page's part has one of the two.
+            first: part.first_index + part.owner,
             count: part.index_count,
             model: Mat4::from_cols_slice(&row[..16]),
             albedo: albedo.min(Vec3::ONE),
@@ -1188,20 +1320,27 @@ impl Parts {
         })
     }
 
-    /// Replace a part's fade (a morph's focus moved) and mark it for upload.
-    pub fn set_fade(&mut self, id: PartId, fade: [f32; 4]) {
-        self.rows[id as usize].fade = fade;
-        let start = id as usize * PART_ROW_FLOATS + 36;
-        self.gpu[start..start + 4].copy_from_slice(&fade);
-        self.dirty.insert(id);
-    }
-
     /// Replace a part's instance value and mark it for upload.
     pub fn set_instance(&mut self, id: PartId, instance: [f32; 4]) {
         self.rows[id as usize].instance = instance;
         let start = id as usize * PART_ROW_FLOATS + 40;
         self.gpu[start..start + 4].copy_from_slice(&instance);
         self.dirty.insert(id);
+    }
+
+    /// Replace a morphing part's fade and instance (its focus, its floors or
+    /// its place moved) and mark it for upload.
+    pub fn set_morph(&mut self, id: PartId, fade: [f32; 4], instance: [f32; 4]) {
+        let row = &mut self.rows[id as usize];
+        if (row.fade, row.instance) == (fade, instance) {
+            return;
+        }
+        (row.fade, row.instance) = (fade, instance);
+        let start = id as usize * PART_ROW_FLOATS + 36;
+        self.gpu[start..start + 4].copy_from_slice(&fade);
+        self.gpu[start + 4..start + 8].copy_from_slice(&instance);
+        self.dirty.insert(id);
+        self.morphed.insert(id);
     }
 
     /// Give a part another shape in place: a volume's, after an edit. Its next
@@ -1319,7 +1458,7 @@ impl Parts {
 
     fn acquire_key(&mut self, part: &Part) -> u32 {
         let key = BatchKey {
-            mesh: part.drawn_mesh(),
+            mesh: part.batch_mesh(),
             first_index: part.first_index,
             index_count: part.index_count,
             material: part.material.clone(),
@@ -1339,7 +1478,7 @@ impl Parts {
 
     fn release_key(&mut self, part: Part) {
         let key = BatchKey {
-            mesh: part.drawn_mesh(),
+            mesh: part.batch_mesh(),
             first_index: part.first_index,
             index_count: part.index_count,
             material: part.material,

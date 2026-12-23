@@ -340,6 +340,7 @@ impl Renderer {
                 compute_occlusion: false,
                 // Skinned as the scene it was captured from is.
                 cpu_skinning: self.options.cpu_skinning,
+                heightfield_triangles: self.options.heightfield_triangles,
             },
         ));
         source.set_animation_time(self.animation_time);
@@ -527,9 +528,8 @@ impl Renderer {
                 let world = Mat4::from_cols_slice(
                     &self.tables.parts.gpu[*part as usize * crate::tables::PART_ROW_FLOATS..][..16],
                 );
-                let first = meta.first_index as usize;
-                let last = (first + meta.index_count as usize).min(cpu.indices.len());
-                for index in &cpu.indices[first..last] {
+                let range = cpu.range(meta.first_index + meta.owner, meta.index_count);
+                for index in &cpu.indices[range] {
                     bounds.include(world.transform_point3(cpu.positions[*index as usize]));
                 }
             }

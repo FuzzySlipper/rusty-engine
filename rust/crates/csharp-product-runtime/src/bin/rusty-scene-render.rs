@@ -6,7 +6,7 @@
 //! rusty-scene-render <snapshot> <out.png> [--width W] [--height H] [--frames N]
 //!                    [--walk M] [--turn D] [--advance S] [--ambient-occlusion off|compute|raster|field] [--ambient-occlusion-strength S] [--ambient-occlusion-radius R]
 //!                    [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S]
-//!                    [--rerender-shadows] [--ray-scene] [--ray-reach M] [--gi-without-denoiser] [--choose ID=VALUE]...
+//!                    [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--gi-without-denoiser] [--choose ID=VALUE]...
 //! rusty-scene-render <snapshot> --gallery DIR [--width W] [--height H] [--frames N]
 //! ```
 //!
@@ -47,7 +47,7 @@ use serde_json::json;
 
 const USAGE: &str = "usage: rusty-scene-render <snapshot> <out.png> [--width W] [--height H] \
      [--frames N] [--walk M] [--turn D] [--advance S] [--ambient-occlusion off|compute|raster|field] [--ambient-occlusion-strength S] [--ambient-occlusion-radius R] \
-     [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S] [--rerender-shadows] [--ray-scene] [--ray-reach M] [--gi-without-denoiser] \
+     [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S] [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--gi-without-denoiser] \
      [--indirect-light cx,cy,cz,ex,ey,ez,spacing,bounces[,floor]] [--choose ID=VALUE]... \
      [--volumetric-fog-medium DENSITY[,ANISOTROPY]] [--motion OUT.png] [--guide diffuse|specular|normal|roughness OUT.png] [--last-frame OUT.png]\n\
        rusty-scene-render <snapshot> --gallery DIR [--width W] [--height H] [--frames N]";
@@ -83,6 +83,7 @@ struct Arguments {
     render_scale: Option<f32>,
     indirect_light: Option<IndirectLightDescriptor>,
     rerender_shadows: bool,
+    heightfield_triangles: bool,
     /// Video options chosen over the snapshot's settings.
     choices: Vec<(String, serde_json::Value)>,
     /// A volumetric fog medium in place of the snapshot's: density and
@@ -124,6 +125,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
     // Render every shadow layer in each timed frame, as a still snapshot
     // would otherwise reuse them all: the uncached shadow cost.
     let mut rerender_shadows = false;
+    let mut heightfield_triangles = false;
     let mut render_scale: Option<f32> = None;
     let mut indirect_light: Option<IndirectLightDescriptor> = None;
     let mut choices = Vec::new();
@@ -194,6 +196,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
                 indirect_light = Some(descriptor);
             }
             "--rerender-shadows" => rerender_shadows = true,
+            "--heightfield-triangles" => heightfield_triangles = true,
             "--ray-scene" => ray_scene = true,
             "--ray-reach" => {
                 let reach = number("--ray-reach")? as f32;
@@ -352,6 +355,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
         render_scale,
         indirect_light,
         rerender_shadows,
+        heightfield_triangles,
         choices,
         motion,
         guide,
@@ -382,6 +386,7 @@ fn run() -> Result<(), String> {
         render_scale,
         indirect_light,
         rerender_shadows,
+        heightfield_triangles,
         choices,
         motion,
         guide,
@@ -416,6 +421,7 @@ fn run() -> Result<(), String> {
 
     let options = RendererOptions {
         compute_occlusion: ambient_occlusion == Some(AmbientOcclusionPath::Compute),
+        heightfield_triangles,
         ..snapshot.metadata.options.into()
     };
     // The snapshot's player choices, and the flags as choices over them, so
@@ -812,6 +818,16 @@ fn run() -> Result<(), String> {
                 "atlasBricks": gpu_readout.distance_fields.atlas_bricks,
                 "atlasBytes": gpu_readout.distance_fields.atlas_bytes,
                 "lookupEntries": gpu_readout.distance_fields.lookup_entries,
+            },
+            "terrainPages": {
+                "refusal": gpu_readout.terrain_pages.refusal,
+                "pages": gpu_readout.terrain_pages.pages,
+                "pageBytes": gpu_readout.terrain_pages.page_bytes,
+                "textureBytes": gpu_readout.terrain_pages.texture_bytes,
+                "derived": gpu_readout.terrain_pages.derived,
+                "stagedBytes": gpu_readout.terrain_pages.staged_bytes,
+                "overflowed": gpu_readout.terrain_pages.overflowed,
+                "expanded": gpu_readout.terrain_pages.expanded,
             },
             "volumetricFog": {
                 "sceneHasFog": has_fog,

@@ -71,6 +71,14 @@ fn previous_time() -> f32 {
     return motion.previous_camera.w;
 }
 
+// How a MORPH part stood in the previous frame: its focus (x, y) and its
+// corner floors (z, w), as its row has them. They ride in the matrix's last
+// row, which every model leaves 0, 0, 0, 1 (render-wgpu `motion.rs`).
+fn previous_morph(part: u32) -> vec4<f32> {
+    let model = previous_models[part];
+    return vec4<f32>(model[0].w, model[1].w, model[2].w, model[3].w);
+}
+
 // A part's model matrix in the previous frame.
 fn previous_model(part: u32) -> mat4x4<f32> {
     return previous_models[part];

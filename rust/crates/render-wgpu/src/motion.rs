@@ -93,6 +93,7 @@ use glam::{DMat4, Mat4, Vec2, Vec3, Vec4};
 
 use crate::camera::CameraMatrices;
 use crate::frame::{PixelRect, ViewLayer};
+use crate::shaders::Features;
 use crate::tables::{PartId, Parts, PART_ROW_FLOATS};
 use crate::upscale::FrameResolution;
 use crate::{Gpu, RendererOptions};
@@ -526,23 +527,37 @@ impl PreviousModels {
         }
         dirty.sort_unstable();
         dirty.dedup();
-        for id in dirty {
+        // Neighbours go together.
+        for run in dirty.chunk_by(|id, next| id + 1 == *next) {
+            let (first, last) = (run[0], run[run.len() - 1]);
             gpu.queue.write_buffer(
                 &self.buffer,
-                u64::from(id) * (MODEL_FLOATS * 4) as u64,
-                bytemuck::cast_slice(&self.rows[id as usize]),
+                u64::from(first) * (MODEL_FLOATS * 4) as u64,
+                bytemuck::cast_slice(&self.rows[first as usize..=last as usize]),
             );
         }
         false
     }
 }
 
-/// A part's model matrix in its GPU row.
+/// A part's model matrix in its GPU row, and in its last row, which every
+/// model leaves 0, 0, 0, 1, how a morphing part stands: its focus and its
+/// corner floors (`rusty::motion::previous_morph`).
 fn model(parts: &Parts, id: usize) -> [f32; MODEL_FLOATS] {
     let start = id * PART_ROW_FLOATS;
     let mut model = [0.0; MODEL_FLOATS];
     if let Some(row) = parts.gpu.get(start..start + MODEL_FLOATS) {
         model.copy_from_slice(row);
+    }
+    let morphs = parts
+        .state
+        .get(id)
+        .is_some_and(|state| state.class.features.contains(Features::MORPH));
+    if morphs {
+        let row = &parts.gpu[start..start + PART_ROW_FLOATS];
+        for (column, value) in [row[38], row[39], row[40], row[41]].into_iter().enumerate() {
+            model[column * 4 + 3] = value;
+        }
     }
     model
 }

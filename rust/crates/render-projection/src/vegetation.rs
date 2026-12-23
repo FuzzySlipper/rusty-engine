@@ -306,7 +306,7 @@ pub struct VegetationRecord {
 /// placement records.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VegetationTileContent {
-    pub samples: TileSamples,
+    pub samples: TileSamples<'static>,
     pub cover: Option<Vec<f32>>,
     pub records: Vec<VegetationRecord>,
 }

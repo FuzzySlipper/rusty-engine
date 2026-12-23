@@ -193,12 +193,17 @@ impl Features {
     /// close enough that where it meets the ground can be seen; the early
     /// depth test is lost to it.
     pub const IMPOSTOR_DEPTH: Self = Self::bit(1 << 34);
+    /// The part is a heightfield tile drawn from its page (`rusty::terrain`,
+    /// render-wgpu `terrain_pages.rs`): it binds no vertex stream, and the
+    /// vertex stages read each vertex's attributes, layer weights, product
+    /// data and bed depth from there. Always with MORPH and PLANE_UVS.
+    pub const TERRAIN_PAGE: Self = Self::bit(1 << 35);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE and RAY_GI.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 35] = [
+    const DEFS: [(Self, &'static str); 36] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -234,6 +239,7 @@ impl Features {
         (Self::VOLUME, "VOLUME"),
         (Self::FOLIAGE, "FOLIAGE"),
         (Self::IMPOSTOR_DEPTH, "IMPOSTOR_DEPTH"),
+        (Self::TERRAIN_PAGE, "TERRAIN_PAGE"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -291,7 +297,8 @@ impl Features {
                     | Self::IMPOSTOR.bits
                     | Self::BILLBOARD.bits
                     | Self::PLANE_UVS.bits
-                    | Self::VOLUME.bits),
+                    | Self::VOLUME.bits
+                    | Self::TERRAIN_PAGE.bits),
             product: if self.product & (PRODUCT_CASTS | PRODUCT_DISPLACES) != 0 {
                 self.product
             } else {
@@ -401,6 +408,8 @@ impl Features {
                     | Self::VERTEX_TANGENTS,
             ),
             self.contains(Self::PLANE_UVS | Self::PRODUCT_DATA) && !self.contains(Self::WATER_BED),
+            // A page is a morphing heightfield tile's.
+            self.contains(Self::TERRAIN_PAGE) && !self.contains(Self::MORPH | Self::PLANE_UVS),
             // A billboard is a scattered copy, and an impostor's card its own.
             self.contains(Self::BILLBOARD)
                 && (!self.contains(Self::SCATTER) || self.contains(Self::IMPOSTOR)),
@@ -475,7 +484,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 27] = [
+const MODULES: [(&str, &str); 28] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     (
@@ -490,6 +499,7 @@ const MODULES: [(&str, &str); 27] = [
         "shaders/hiz_test.wgsl",
         include_str!("shaders/hiz_test.wgsl"),
     ),
+    ("shaders/terrain.wgsl", include_str!("shaders/terrain.wgsl")),
     ("shaders/view.wgsl", include_str!("shaders/view.wgsl")),
     ("shaders/motion.wgsl", include_str!("shaders/motion.wgsl")),
     ("shaders/clouds.wgsl", include_str!("shaders/clouds.wgsl")),
@@ -663,6 +673,9 @@ pub enum Entry {
     OceanUnder,
     /// Foam's lace, a texture made once (render-wgpu `ocean.rs`).
     OceanPattern,
+    /// A heightfield tile's page made from its samples
+    /// (`terrain_derive.wgsl`, compute).
+    TerrainDerive,
 }
 
 impl Entry {
@@ -783,6 +796,10 @@ impl Entry {
             Self::OceanMips => (
                 "shaders/ocean_mips.wgsl",
                 include_str!("shaders/ocean_mips.wgsl"),
+            ),
+            Self::TerrainDerive => (
+                "shaders/terrain_derive.wgsl",
+                include_str!("shaders/terrain_derive.wgsl"),
             ),
             Self::Upscale => ("shaders/upscale.wgsl", include_str!("shaders/upscale.wgsl")),
             Self::RayProbe => (
@@ -1093,8 +1110,8 @@ mod tests {
                 }
             }
         }
-        // Heightfield tiles past the bits above: plane uvs, morphing or not,
-        // under the materials ground draws with.
+        // Heightfield tiles past the bits above: plane uvs, morphing or not
+        // and from a page, under the materials ground draws with.
         for material in [
             Features::default(),
             Features::MASK,
@@ -1105,7 +1122,11 @@ mod tests {
             Features::TRIPLANAR | Features::NORMAL_MAP,
             Features::STOCHASTIC_TILING | Features::NORMAL_MAP,
         ] {
-            for morph in [Features::default(), Features::MORPH] {
+            for morph in [
+                Features::default(),
+                Features::MORPH,
+                Features::MORPH | Features::TERRAIN_PAGE,
+            ] {
                 let features = material | morph | Features::PLANE_UVS;
                 assert!(features.occurs(), "{features:?}");
                 cases.push(FeatureCase::Material(features));
@@ -1117,7 +1138,11 @@ mod tests {
         // Water channels past the bits above: a heightfield tile's water,
         // morphing or not, with the scene behind or without.
         for material in [Features::WATER, Features::WATER | Features::WATER_SCENE] {
-            for morph in [Features::default(), Features::MORPH] {
+            for morph in [
+                Features::default(),
+                Features::MORPH,
+                Features::MORPH | Features::TERRAIN_PAGE,
+            ] {
                 let features = material | morph | Features::PLANE_UVS | Features::WATER_BED;
                 assert!(features.occurs(), "{features:?}");
                 cases.push(FeatureCase::Material(features));
@@ -1318,6 +1343,7 @@ mod tests {
             Entry::OceanWaves,
             Entry::OceanFoam,
             Entry::OceanMips,
+            Entry::TerrainDerive,
             Entry::OceanUnder,
             Entry::OceanPattern,
         ] {

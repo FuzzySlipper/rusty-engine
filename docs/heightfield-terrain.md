@@ -102,7 +102,7 @@ Samples whose revision is no longer the tile's are ignored and the receipt
 says `Accepted: false`: the tile was invalidated since, or it left the rings
 and came back (revisions are unique to the heightfield). `Invalidate` asks
 again for every held tile overlapping a rectangle; each keeps drawing until
-its new samples land. A wrong count, a value outside 0 to 1, an unbound
+its new samples land. A wrong count, a colour outside 0 to 1, an unbound
 index, or water heights on a heightfield made without `Water` is refused.
 
 ### Layers across tiles

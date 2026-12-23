@@ -15,7 +15,7 @@
 // (`OpaqueOut`).
 
 #import rusty::types::{texture_space_position, Vertex}
-#import rusty::view::{frame, parts, instances, copies, copy_row, selected_copy, billboard, wind_lean, fade_mask, mask_coverage, foliage_coverage, fade_toward_origin, fade_keep, coverage_samples, morph_share, morph_normal, projected}
+#import rusty::view::{frame, parts, instances, copies, copy_row, selected_copy, billboard, wind_lean, fade_mask, mask_coverage, foliage_coverage, fade_toward_origin, fade_keep, coverage_samples, morph_share_at, morph_normal, projected}
 #ifdef IMPOSTOR
 #import rusty::eye::projection_eye
 #import rusty::card::{card_vertex, card_surface}
@@ -24,10 +24,19 @@
 #import rusty::wind::wind_shear
 #endif
 #endif
+#ifdef MORPH
+#import rusty::terrain::{morph_share, morphed}
+#endif
+#ifdef TERRAIN_PAGE
+#import rusty::terrain::{terrain_vertex, terrain_color, terrain_weights, terrain_bed, terrain_data}
+#endif
 #ifdef WIND
 #import rusty::wind::{wind_displace, billboard_lean, billboard_row_uv, billboard_off_frame, billboard_whole_texels}
 #endif
 #ifdef MOTION
+#ifdef MORPH
+#import rusty::motion::previous_morph
+#endif
 #import rusty::motion::{previous_pixel, previous_model, previous_copy_model, motion_output, surface_motion_output, reactive_motion_output}
 #import rusty::types::REACTIVE_WATER
 #ifdef WIND
@@ -197,6 +206,9 @@ fn slot_uv(in: VsOut, uv_set: u32) -> vec2<f32> {
 
 @vertex
 fn vs_world(
+#ifdef TERRAIN_PAGE
+    @builtin(vertex_index) vertex_index: u32,
+#else
     @location(0) mesh_position: vec3<f32>,
     @location(1) mesh_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
@@ -230,6 +242,7 @@ fn vs_world(
     @location(7) previous_position: vec3<f32>,
 #endif
 #endif
+#endif
     @builtin(instance_index) instance: u32,
 ) -> VsOut {
 #ifdef SCATTER_SELECTED
@@ -246,6 +259,28 @@ fn vs_world(
 #else
     let part = instances[instance];
     let row = parts[part];
+#endif
+#endif
+#ifdef TERRAIN_PAGE
+    let tile = terrain_vertex(row, vertex_index);
+    let mesh_position = tile.position;
+    let mesh_normal = tile.normal;
+    let uv = vec2<f32>(0.0);
+#ifdef WATER_BED
+    let color = vec4<f32>(1.0);
+    let water_bed = terrain_bed(tile);
+#else
+    let color = terrain_color(tile);
+#endif
+#ifdef PRODUCT_DATA
+    let product_data = terrain_data(tile);
+#endif
+#ifdef LAYER_WEIGHTS
+    let weights = terrain_weights(tile);
+    let layer_weights_0 = unpack4x8unorm(weights.x);
+    let layer_weights_1 = unpack4x8unorm(weights.y);
+    let layer_weights_2 = unpack4x8unorm(weights.z);
+    let layer_weights_3 = unpack4x8unorm(weights.w);
 #endif
 #endif
 #ifdef BILLBOARD
@@ -279,9 +314,17 @@ fn vs_world(
     var world = card.world;
 #else
 #ifdef MORPH
-    let share = morph_share(row, mesh_position);
-    let position = mesh_position + vec3<f32>(0.0, morph.x * share, 0.0);
-    let normal = normalize(mix(mesh_normal, morph_normal(morph), share));
+#ifdef TERRAIN_PAGE
+    let share = morph_share(row.fade.xy, row.fade.zw, row.instance.xy, mesh_position.xz, tile.across);
+    let change = tile.change;
+    let goal = tile.goal;
+#else
+    let share = morph_share_at(row, mesh_position);
+    let change = morph.x;
+    let goal = morph_normal(morph);
+#endif
+    let position = morphed(mesh_position, change, share);
+    let normal = normalize(mix(mesh_normal, goal, share));
     var world = (row.model * vec4<f32>(position, 1.0)).xyz;
 #else
     let position = mesh_position;
@@ -353,7 +396,19 @@ fn vs_world(
     // A skinned vertex also moves by its pose.
     let earlier_anchor = vec4<f32>(previous_position, 1.0);
 #else
+#ifdef MORPH
+    // A morphing one by its morph, whose focus moves with the camera.
+    let morph_then = previous_morph(part);
+#ifdef TERRAIN_PAGE
+    let across = tile.across;
+#else
+    let across = mesh_position.xz / row.instance.z;
+#endif
+    let share_then = morph_share(row.fade.xy, morph_then.xy, morph_then.zw, mesh_position.xz, across);
+    let earlier_anchor = vec4<f32>(morphed(mesh_position, change, share_then), 1.0);
+#else
     let earlier_anchor = anchor;
+#endif
 #endif
     let moved = (earlier * earlier_anchor).xyz - (row.model * anchor).xyz;
     var previous = world + moved;

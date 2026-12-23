@@ -1148,6 +1148,7 @@ impl Renderer {
                             held: None,
                             first_index,
                             index_count,
+                            owner: 0,
                             material: MaterialRef::Unlit,
                             wireframe,
                         },
@@ -1178,6 +1179,7 @@ impl Renderer {
                                     held: Some(mesh.clone()),
                                     first_index: *start,
                                     index_count: *count,
+                                    owner: 0,
                                     material: material_ref,
                                     // The node's view material, wireframe
                                     // included, applies to uploaded meshes.
@@ -1229,7 +1231,7 @@ impl Renderer {
                         Some(payload) => (MeshRef::Payload(handle), &payload.mesh),
                         None => (MeshRef::Static(mesh_id), mesh),
                     };
-                    for (slot, start, count) in &drawn.groups {
+                    for (place, (slot, start, count)) in drawn.groups.iter().enumerate() {
                         let id = (overrides.get(slot).or_else(|| mesh.slots.get(slot)))
                             .map(|name| names.id(name));
                         used.extend(id);
@@ -1249,6 +1251,11 @@ impl Renderer {
                                 held: Some(drawn.clone()),
                                 first_index: *start,
                                 index_count: *count,
+                                owner: if drawn.terrain.is_some() {
+                                    place as u32
+                                } else {
+                                    0
+                                },
                                 material: material_ref,
                                 wireframe: false,
                             },
@@ -1312,6 +1319,7 @@ impl Renderer {
                             held: None,
                             first_index: 0,
                             index_count,
+                            owner: 0,
                             material,
                             wireframe,
                         },
@@ -1373,6 +1381,7 @@ impl Renderer {
                                 held: None,
                                 first_index: 0,
                                 index_count: 0,
+                                owner: 0,
                                 material: MaterialRef::Retained(id, material),
                                 wireframe: false,
                             },
@@ -1436,6 +1445,7 @@ impl Renderer {
                                 held: Some(mesh.clone()),
                                 first_index: *first,
                                 index_count: *count,
+                                owner: 0,
                                 material: material_ref,
                                 wireframe: false,
                             },
@@ -1467,6 +1477,7 @@ impl Renderer {
                             held: None,
                             first_index: 0,
                             index_count: 0,
+                            owner: 0,
                             material: MaterialRef::Volume,
                             wireframe: false,
                         },
@@ -1505,6 +1516,15 @@ impl Renderer {
             if let MeshRef::Builtin(kind) = part.mesh {
                 part.index_count = self.builtins[&kind].groups[0].2;
             }
+            // A page has no edges to draw: its triangles do.
+            let page = (part.held.as_ref()).filter(|_| part.wireframe);
+            if let Some((held, range)) = page.and_then(|mesh| {
+                let triangles = mesh.terrain.as_ref()?.triangles(&self.gpu)?;
+                Some((triangles.clone(), mesh.triangle_range(&part, triangles)))
+            }) {
+                (part.first_index, part.index_count, part.owner) = (range.0, range.1, 0);
+                part.held = Some(held);
+            }
             let held = part.held.clone();
             let mesh = (held.as_deref())
                 .or_else(|| self.mesh(&part.mesh))
@@ -1523,7 +1543,7 @@ impl Renderer {
             }
             if let Some(morph) = mesh.morph.as_ref() {
                 row.fade = self.morph_fade(handle, morph);
-                row.instance = self.morph_floors(handle, mesh.bounds);
+                row.instance = self.morph_instance(handle, mesh, part.owner);
             }
             if volume_bounds.is_none() {
                 row.palette = mesh.layer_palette;
@@ -1823,6 +1843,7 @@ impl Renderer {
             }
             MeshRef::Builtin(kind) => self.builtins.get(kind),
             MeshRef::AnimatedRigid(..) | MeshRef::AnimatedSkinned(..) => self.animated_mesh(mesh),
+            MeshRef::TerrainPatch(_) => None,
         }
     }
 
@@ -2503,6 +2524,12 @@ impl Renderer {
         asset: &StaticMeshAsset,
         resources: &dyn ResourceSource,
     ) -> Result<(), String> {
+        if !self.options.heightfield_triangles {
+            if let Some(mesh) = self.terrain_pages.mesh(&self.gpu, asset) {
+                self.preparation.forget(&asset.asset);
+                return self.install_static_mesh(asset, mesh);
+            }
+        }
         if asset.deferred {
             // The work holds the resource, or the streams the call read when
             // it is not shared; it reads, interleaves and uploads.
@@ -2595,35 +2622,25 @@ impl Renderer {
         }
     }
 
-    /// The least a morphing mesh of `handle` has morphed over `bounds`, its
-    /// corners' floors spread between them: `c + x·X + z·Z + xz·XZ` as
-    /// (c, X, Z, XZ), in the mesh's own units (`rusty::view::morph_share`).
-    fn morph_floors(&self, handle: RenderHandle, bounds: Aabb) -> [f32; 4] {
-        let floors = self
+    /// What a morphing mesh's part under `handle` carries beside its fade
+    /// (`Part::instance`): its corners' floors, two to a word, and then its
+    /// width, or its page and `owner`.
+    fn morph_instance(&self, handle: RenderHandle, mesh: &GpuMesh, owner: u32) -> [f32; 4] {
+        let [a, b, c, d] = self
             .tables
             .nodes
             .get(&handle)
             .map_or([0; 4], |node| node.morph_floors);
-        if floors == [0; 4] {
-            return [0.0; 4];
+        let [x, y] = [a | b << 14, c | d << 14].map(crate::tables::row_word);
+        match &mesh.terrain {
+            Some(page) => [
+                x,
+                y,
+                crate::tables::row_word(page.base),
+                crate::tables::row_word(owner),
+            ],
+            None => [x, y, mesh.bounds.max.x - mesh.bounds.min.x, 0.0],
         }
-        let steps = f64::from(svc_heightfield::FLOOR_STEPS);
-        let [a, b, c, d] = floors.map(|floor| f64::from(floor) / steps);
-        let across = f64::from(bounds.max.x - bounds.min.x);
-        let down = f64::from(bounds.max.z - bounds.min.z);
-        let (x0, z0) = (f64::from(bounds.min.x), f64::from(bounds.min.z));
-        let (x, z, xz) = (
-            (b - a) / across,
-            (c - a) / down,
-            (a - b - c + d) / (across * down),
-        );
-        [
-            a - x * x0 - z * z0 + xz * x0 * z0,
-            x - xz * z0,
-            z - xz * x0,
-            xz,
-        ]
-        .map(|value| value as f32)
     }
 
     /// Rewrite the morph rows of `handle`'s parts (its focus, its floors or
@@ -2639,12 +2656,11 @@ impl Renderer {
                 let part = self.tables.parts.meta[*id as usize].as_ref()?;
                 let mesh = self.part_mesh(part)?;
                 let fade = self.morph_fade(handle, mesh.morph.as_ref()?);
-                Some((*id, fade, self.morph_floors(handle, mesh.bounds)))
+                Some((*id, fade, self.morph_instance(handle, mesh, part.owner)))
             })
             .collect();
-        for (id, fade, floors) in rows {
-            self.tables.parts.set_fade(id, fade);
-            self.tables.parts.set_instance(id, floors);
+        for (id, fade, instance) in rows {
+            self.tables.parts.set_morph(id, fade, instance);
         }
     }
 
@@ -2711,7 +2727,7 @@ fn thumb_of(texture: &TextureDescriptor, image: &resources::DecodedImage) -> cra
 }
 
 /// A static mesh's streams uploaded as it draws them.
-fn upload_static_mesh(
+pub(crate) fn upload_static_mesh(
     gpu: &crate::Gpu,
     asset: &StaticMeshAsset,
     streams: &resources::MeshStreams,
@@ -2775,7 +2791,7 @@ fn attach_morph(
             .include(*position + Vec3::new(0.0, target[0], 0.0));
     }
     mesh.morph = Some(crate::tables::MorphStream {
-        targets,
+        targets: Some(targets),
         start: morph.start,
         end: morph.end,
     });
@@ -2952,10 +2968,7 @@ pub(crate) fn upload_vertices(
     }
     Ok(GpuMesh {
         bounds,
-        cpu: std::sync::Arc::new(crate::tables::CpuGeometry {
-            positions,
-            indices: indices.to_vec(),
-        }),
+        cpu: std::sync::Arc::new(crate::tables::CpuGeometry::new(positions, indices.to_vec())),
         edges: Default::default(),
         extra: None,
         texture_space: None,
@@ -2969,6 +2982,7 @@ pub(crate) fn upload_vertices(
         skinned: None,
         deformed_from: Default::default(),
         revision: 0,
+        terrain: None,
         vertices: crate::tables::VertexStream::own(vertex_buffer),
         indices: index_buffer,
         topology,

@@ -17,6 +17,7 @@
 //! wherever the finer ring reaches. Coordinates here are the heightfield's
 //! own units; vertices are tile-local.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use svc_heightfield::{
@@ -267,14 +268,14 @@ impl HeightfieldLayout {
 /// material's product shader. A cell draws water where its ground draws and
 /// all four corners have a water height.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct TileSamples {
+pub struct TileSamples<'a> {
     pub heights: Vec<f32>,
     pub colors: Option<Vec<[f32; 4]>>,
     /// [`MAX_TERRAIN_LAYERS`] weights per vertex, 0 to 1, for layers 0 to
     /// 31 of a terrain layer material in order. The tile draws the
     /// [`crate::CHUNK_TERRAIN_LAYERS`] it weighs most (its palette), each vertex's
     /// weights normalized.
-    pub layer_weights: Option<Vec<f32>>,
+    pub layer_weights: Option<Cow<'a, [f32]>>,
     pub materials: Option<Vec<u32>>,
     /// `height_side()`² water heights from sample (−1, −1).
     pub water_heights: Option<Vec<f32>>,
@@ -297,11 +298,11 @@ pub enum TileSamplesError {
         expected: usize,
         actual: usize,
     },
-    /// A colour or weight outside 0 to 1, or a height that is infinite.
+    /// A colour outside 0 to 1, or a height that is infinite.
     Value,
 }
 
-impl TileSamples {
+impl TileSamples<'_> {
     pub fn validate(&self, layout: &HeightfieldLayout) -> Result<(), TileSamplesError> {
         let expected = layout.height_side().pow(2);
         if self.heights.len() != expected {
@@ -324,33 +325,27 @@ impl TileSamples {
         let lengths = [
             self.colors.as_ref().map(Vec::len),
             self.water_data.as_ref().map(Vec::len),
-            self.layer_weights
-                .as_ref()
-                .map(|weights| weights.len() / MAX_TERRAIN_LAYERS),
             self.materials.as_ref().map(Vec::len),
         ];
         if let Some(actual) = lengths.into_iter().flatten().find(|len| *len != expected) {
             return Err(TileSamplesError::StreamCount { expected, actual });
         }
         if let Some(weights) = &self.layer_weights {
-            if weights.len() % MAX_TERRAIN_LAYERS != 0 {
+            if weights.len() != expected * MAX_TERRAIN_LAYERS {
                 return Err(TileSamplesError::StreamCount {
                     expected,
                     actual: weights.len() / MAX_TERRAIN_LAYERS,
                 });
             }
         }
+        // Weights are not scanned: there are tens of thousands, and one
+        // outside 0 to 1 weighs as the nearer end.
         let unit = |value: &f32| (0.0..=1.0).contains(value);
         if self
             .colors
             .iter()
             .flatten()
             .any(|rgba| !rgba.iter().all(unit))
-            || self
-                .layer_weights
-                .iter()
-                .flatten()
-                .any(|weight| !unit(weight))
         {
             return Err(TileSamplesError::Value);
         }
@@ -443,7 +438,7 @@ fn range(values: &[f32]) -> (Option<[f32; 2]>, bool) {
 }
 
 impl TileSurface {
-    pub fn new(layout: &HeightfieldLayout, ring: usize, samples: TileSamples) -> Self {
+    pub fn new(layout: &HeightfieldLayout, ring: usize, samples: TileSamples<'_>) -> Self {
         let cells = layout.tile_cells as usize;
         let marked = |mut heights: Vec<f32>| {
             for height in &mut heights {
@@ -461,6 +456,7 @@ impl TileSurface {
                     // Nothing draws a hole's vertex, so its weights choose
                     // no layer.
                     for (index, vertex) in weights
+                        .to_mut()
                         .as_chunks_mut::<MAX_TERRAIN_LAYERS>()
                         .0
                         .iter_mut()

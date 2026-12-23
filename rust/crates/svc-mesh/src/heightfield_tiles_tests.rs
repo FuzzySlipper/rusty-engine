@@ -28,7 +28,7 @@ fn ground(x: f64, z: f64) -> f32 {
     (3.0 * (x / 11.0).sin() + 2.0 * (z / 7.0).cos()) as f32
 }
 
-fn samples(layout: &HeightfieldLayout, key: TileKey) -> TileSamples {
+fn samples(layout: &HeightfieldLayout, key: TileKey) -> TileSamples<'static> {
     let cell = layout.rings[key.ring as usize].cell_size;
     let origin = layout.origin(key);
     let side = layout.height_side() as i64;

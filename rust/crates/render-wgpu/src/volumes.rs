@@ -59,11 +59,11 @@ pub(crate) type Row = [u32; 4];
 
 /// Free runs of rows, by where they start.
 #[derive(Default)]
-struct Ranges(BTreeMap<u32, u32>);
+pub(crate) struct Ranges(BTreeMap<u32, u32>);
 
 impl Ranges {
     /// The first run with room for `count`.
-    fn take(&mut self, count: u32) -> Option<u32> {
+    pub fn take(&mut self, count: u32) -> Option<u32> {
         let (&start, &free) = self.0.iter().find(|(_, &free)| free >= count)?;
         self.0.remove(&start);
         if free > count {
@@ -72,7 +72,7 @@ impl Ranges {
         Some(start)
     }
 
-    fn give(&mut self, mut start: u32, mut count: u32) {
+    pub fn give(&mut self, mut start: u32, mut count: u32) {
         if count == 0 {
             return;
         }

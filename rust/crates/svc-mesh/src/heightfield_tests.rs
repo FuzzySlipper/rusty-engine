@@ -79,7 +79,7 @@ fn sample(
     layout: &HeightfieldLayout,
     key: TileKey,
     height: impl Fn(f64, f64) -> f32,
-) -> TileSamples {
+) -> TileSamples<'static> {
     let cell = layout.rings[key.ring as usize].cell_size;
     let origin = layout.origin(key);
     let side = layout.height_side() as i64;
@@ -328,7 +328,7 @@ fn materials_group_triangles_by_majority_and_samples_are_validated() {
     for vertex in weights.chunks_mut(crate::MAX_TERRAIN_LAYERS) {
         vertex[20] = 1.0;
     }
-    both.layer_weights = Some(weights);
+    both.layer_weights = Some(weights.into());
     assert_eq!(both.validate(&layout), Ok(()));
     let surface = TileSurface::new(&layout, 0, both);
     let mesh = mesh_tile(&layout, key, &surface, None).unwrap();
@@ -348,7 +348,8 @@ fn materials_group_triangles_by_majority_and_samples_are_validated() {
         .chunks(crate::CHUNK_TERRAIN_LAYERS)
         .all(|weights| weights[0] == 255 && weights[1..].iter().all(|weight| *weight == 0)));
     let mut short_weights = samples.clone();
-    short_weights.layer_weights = Some(vec![0.0; side * side * crate::MAX_TERRAIN_LAYERS - 1]);
+    short_weights.layer_weights =
+        Some(vec![0.0; side * side * crate::MAX_TERRAIN_LAYERS - 1].into());
     assert!(matches!(
         short_weights.validate(&layout),
         Err(TileSamplesError::StreamCount { .. })
@@ -469,9 +470,9 @@ fn a_pick_keeps_the_drawn_diagonal_when_a_morph_would_prefer_the_other() {
 fn with_water(
     layout: &HeightfieldLayout,
     key: TileKey,
-    mut samples: TileSamples,
+    mut samples: TileSamples<'static>,
     level: impl Fn(f64, f64) -> f32,
-) -> TileSamples {
+) -> TileSamples<'static> {
     let water = sample(layout, key, level).heights;
     samples.water_heights = Some(water);
     samples

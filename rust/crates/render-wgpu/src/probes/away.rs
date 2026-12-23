@@ -153,7 +153,9 @@ impl Away {
             match self.meshes.pop_front() {
                 Some((name, source)) => {
                     let mut words = Words(vec![MESH, name]);
-                    words.0.reserve((source.end - source.first) as usize * 3);
+                    words
+                        .0
+                        .reserve(source.cpu.range(source.first, source.count).len() * 3);
                     for corners in source.corners() {
                         words.floats(bytemuck::cast_slice(&corners));
                     }
@@ -560,13 +562,10 @@ mod tests {
     /// bricks, and a wall beyond them.
     fn room() -> Batch {
         let quad = |corners: [Vec3; 4], albedo: Vec3, emission: Vec3| Source {
-            cpu: Arc::new(CpuGeometry {
-                positions: corners.to_vec(),
-                indices: vec![0, 1, 2, 0, 2, 3],
-            }),
+            cpu: Arc::new(CpuGeometry::new(corners.to_vec(), vec![0, 1, 2, 0, 2, 3])),
             pose: None,
             first: 0,
-            end: 6,
+            count: 6,
             placed: Placed {
                 model: Mat4::IDENTITY,
                 albedo,
@@ -832,10 +831,7 @@ mod tests {
             assert_eq!(worker.counts(), (sent, 3));
             let wall = wall(&mut batch);
             let cpu = &wall.cpu;
-            wall.cpu = Arc::new(CpuGeometry {
-                positions: cpu.positions.clone(),
-                indices: cpu.indices.clone(),
-            });
+            wall.cpu = Arc::new(CpuGeometry::new(cpu.positions.clone(), cpu.indices.clone()));
         }
         // A batch replaced before its mesh was sent: the next one sends it.
         renderer.forget();

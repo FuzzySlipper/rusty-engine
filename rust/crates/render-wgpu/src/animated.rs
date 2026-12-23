@@ -1409,10 +1409,10 @@ impl Renderer {
                             );
                         }
                         mesh.bounds = vertex_bounds(&vertices);
-                        mesh.cpu = std::sync::Arc::new(crate::tables::CpuGeometry {
-                            positions: vertex_positions(&vertices),
-                            indices: mesh.cpu.indices.clone(),
-                        });
+                        mesh.cpu = std::sync::Arc::new(crate::tables::CpuGeometry::new(
+                            vertex_positions(&vertices),
+                            mesh.cpu.indices.clone(),
+                        ));
                     }
                     Skinned::Gpu {
                         pose,
@@ -1585,11 +1585,9 @@ impl Renderer {
                             if let Ok(buffer) = self.vertex_buffer(&label, &previous, true) {
                                 let history = mesh.skinned.get_or_insert_default();
                                 history.previous = Some(buffer);
-                                history.previous_positions =
-                                    Some(std::sync::Arc::new(crate::tables::CpuGeometry {
-                                        positions,
-                                        indices: Vec::new(),
-                                    }));
+                                history.previous_positions = Some(std::sync::Arc::new(
+                                    crate::tables::CpuGeometry::new(positions, Vec::new()),
+                                ));
                                 kept = true;
                             }
                         }
@@ -2535,10 +2533,10 @@ impl Renderer {
         .map_err(|error| format!("{label} could not be uploaded: {error}"))?;
         Ok(GpuMesh {
             bounds: vertex_bounds(vertices),
-            cpu: std::sync::Arc::new(crate::tables::CpuGeometry {
-                positions: vertex_positions(vertices),
-                indices: indices.to_vec(),
-            }),
+            cpu: std::sync::Arc::new(crate::tables::CpuGeometry::new(
+                vertex_positions(vertices),
+                indices.to_vec(),
+            )),
             edges: Default::default(),
             extra: None,
             texture_space: None,
@@ -2552,6 +2550,7 @@ impl Renderer {
             skinned: Some(SkinnedHistory::default()),
             deformed_from: Default::default(),
             revision: 0,
+            terrain: None,
             vertices: crate::tables::VertexStream::own(vertex_buffer),
             indices: index_buffer,
             topology: Topology::Triangles,
@@ -2600,7 +2599,7 @@ impl Renderer {
         let groups = vec![(0, 0, indices.len() as u32)];
         Ok(GpuMesh {
             bounds,
-            cpu: std::sync::Arc::new(crate::tables::CpuGeometry { positions, indices }),
+            cpu: std::sync::Arc::new(crate::tables::CpuGeometry::new(positions, indices)),
             edges: Default::default(),
             extra,
             texture_space: None,
@@ -2614,6 +2613,7 @@ impl Renderer {
             skinned: Some(SkinnedHistory::default()),
             deformed_from: Default::default(),
             revision: 0,
+            terrain: None,
             vertices,
             indices: index_buffer,
             topology: Topology::Triangles,
@@ -2633,10 +2633,10 @@ impl Renderer {
         let Some(pose) = self.skinned_pose(&part.mesh) else {
             return Some(mesh.cpu.clone());
         };
-        Some(std::sync::Arc::new(crate::tables::CpuGeometry {
-            positions: pose.positions(),
-            indices: mesh.cpu.indices.clone(),
-        }))
+        Some(std::sync::Arc::new(crate::tables::CpuGeometry::new(
+            pose.positions(),
+            mesh.cpu.indices.clone(),
+        )))
     }
 
     /// The pose a mesh skinned on the GPU is drawn in, for whoever wants its

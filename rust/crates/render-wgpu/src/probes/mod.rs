@@ -662,13 +662,13 @@ struct MeshRange {
     /// The pose it is drawn in, as a mesh of its own.
     pose: Option<Weak<SkinnedPose>>,
     first: u32,
-    end: u32,
+    count: u32,
 }
 
 impl MeshRange {
     fn id(&self) -> (*const CpuGeometry, Option<*const SkinnedPose>, u32, u32) {
         let pose = self.pose.as_ref().map(Weak::as_ptr);
-        (self.geometry.as_ptr(), pose, self.first, self.end)
+        (self.geometry.as_ptr(), pose, self.first, self.count)
     }
 }
 
@@ -697,8 +697,9 @@ pub(crate) struct Source {
     cpu: Arc<CpuGeometry>,
     /// What a skinned mesh's positions come from in place of its own.
     pose: Option<Arc<SkinnedPose>>,
+    /// `CpuGeometry::range`'s.
     first: u32,
-    end: u32,
+    count: u32,
     placed: Placed,
 }
 
@@ -708,7 +709,7 @@ impl Source {
             geometry: Arc::downgrade(&self.cpu),
             pose: self.pose.as_ref().map(Arc::downgrade),
             first: self.first,
-            end: self.end,
+            count: self.count,
         }
     }
 
@@ -718,7 +719,7 @@ impl Source {
             Some(pose) => Cow::Owned(pose.positions()),
             None => Cow::Borrowed(&self.cpu.positions[..]),
         };
-        let indices = &self.cpu.indices[self.first as usize..self.end as usize];
+        let indices = &self.cpu.indices[self.cpu.range(self.first, self.count)];
         (indices.as_chunks::<3>().0.iter())
             .map(move |corners| corners.map(|index| positions[index as usize]))
     }
@@ -1515,7 +1516,7 @@ impl Renderer {
             .map_or(read.geometry, |mesh| mesh.cpu.clone());
         Some(Source {
             first: read.first,
-            end: (read.first + read.count).min(cpu.indices.len() as u32),
+            count: read.count,
             cpu,
             pose: self.skinned_pose(&part.mesh).map(Arc::new),
             placed: Placed {
@@ -1531,6 +1532,10 @@ impl Renderer {
     /// what the bake reads of it: where it was and where it is. A part
     /// written again as it was, or made again (a material stepping its
     /// texture through a flipbook), marks nothing.
+    #[allow(
+        clippy::mutable_key_type,
+        reason = "a reading hashes and compares its geometry by address"
+    )]
     pub(crate) fn mark_part_changes(&mut self) -> bool {
         let parts = &mut self.tables.parts;
         let former: HashSet<Reading> = parts.former.drain(..).collect();

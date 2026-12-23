@@ -700,10 +700,15 @@ impl Renderer {
         );
         self.volumes
             .prepare(&self.gpu, &self.layer_builder, &self.tables);
+        if self.terrain_pages.prepare(&self.gpu) {
+            self.rebind_frame();
+        }
         let regrouped = std::mem::take(&mut self.tables.parts.regrouped);
         let moved = std::mem::take(&mut self.tables.parts.moved);
         let created = std::mem::take(&mut self.tables.parts.created);
+        let morphed = std::mem::take(&mut self.tables.parts.morphed);
         self.temporal.note_parts(&moved, &created);
+        self.temporal.note_parts(&morphed, &[]);
         let runs_changed = std::mem::take(&mut self.tables.scatter_runs_changed);
         if self.tables.parts.selecting {
             // The selection gathers its runs again when they or their parts
@@ -1815,6 +1820,7 @@ impl Renderer {
                 cloud_regions: &self.cloud_regions_buffer,
                 copies: self.scatter_copies.buffer(),
                 temporal: &self.temporal,
+                terrain: self.terrain_pages.view(),
             },
         );
         self.caster_bind_group = caster_bind_group(
@@ -1825,6 +1831,7 @@ impl Renderer {
             &self.instances_buffer,
             &self.shadows,
             self.scatter_copies.buffer(),
+            self.terrain_pages.view(),
         );
     }
 
@@ -1990,7 +1997,7 @@ impl Renderer {
                     features,
                     part.material.clone(),
                     part.wireframe,
-                    (part.wireframe || self.pooled(part).is_none()).then(|| part.drawn_mesh()),
+                    (part.wireframe || self.pooled(part).is_none()).then(|| part.batch_mesh()),
                 )
             },
         )
@@ -3837,6 +3844,8 @@ pub(crate) struct FrameBindings<'a> {
     pub cloud_regions: &'a wgpu::Buffer,
     pub copies: &'a wgpu::Buffer,
     pub temporal: &'a crate::motion::Temporal,
+    /// The heightfield pages (`terrain_pages.rs`).
+    pub terrain: &'a wgpu::TextureView,
 }
 
 pub(crate) fn frame_bind_group(
@@ -3916,10 +3925,15 @@ pub(crate) fn frame_bind_group(
                 binding: 16,
                 resource: bindings.temporal.previous_models().as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 17,
+                resource: wgpu::BindingResource::TextureView(bindings.terrain),
+            },
         ],
     })
 }
 
+#[allow(clippy::too_many_arguments, reason = "one bind group's resources")]
 pub(crate) fn caster_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -3928,6 +3942,7 @@ pub(crate) fn caster_bind_group(
     instances: &wgpu::Buffer,
     shadows: &ShadowMaps,
     copies: &wgpu::Buffer,
+    terrain: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("render-wgpu casters"),
@@ -3952,6 +3967,10 @@ pub(crate) fn caster_bind_group(
             wgpu::BindGroupEntry {
                 binding: 14,
                 resource: copies.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 17,
+                resource: wgpu::BindingResource::TextureView(terrain),
             },
         ],
     })

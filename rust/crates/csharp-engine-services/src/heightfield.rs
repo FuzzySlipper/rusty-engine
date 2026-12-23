@@ -416,7 +416,7 @@ impl RuntimeHeightfieldBridge {
             heights: heights.to_vec(),
             colors: (!colors.is_empty())
                 .then(|| colors.iter().map(|c| [c.r, c.g, c.b, c.a]).collect()),
-            layer_weights: (!weights.is_empty()).then(|| weights.to_vec()),
+            layer_weights: (!weights.is_empty()).then_some(weights.into()),
             materials: (!materials.is_empty()).then(|| materials.to_vec()),
             water_heights: (!water_heights.is_empty()).then(|| water_heights.to_vec()),
             water_data: (!water_data.is_empty())

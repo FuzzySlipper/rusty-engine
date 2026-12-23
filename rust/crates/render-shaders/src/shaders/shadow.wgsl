@@ -6,7 +6,13 @@
 // product's `cast_shadow` may discard.
 
 #import rusty::types::{texture_space_position, Caster, Vertex}
-#import rusty::view::{parts, instances, copies, copy_row, selected_copy, billboard, shadow_views, fade_toward_origin, fade_keep, dither, morph_share, morph_normal}
+#import rusty::view::{parts, instances, copies, copy_row, selected_copy, billboard, shadow_views, fade_toward_origin, fade_keep, dither, morph_share_at, morph_normal}
+#ifdef MORPH
+#import rusty::terrain::{morph_share, morphed}
+#endif
+#ifdef TERRAIN_PAGE
+#import rusty::terrain::{terrain_vertex, terrain_color}
+#endif
 #import rusty::material::{material, albedo, albedo_sampler}
 #import rusty::surface::{transform_uv, voxel_uv, triplanar_uvs, triplanar_weights, hex_tiles, hex_texture}
 #ifdef IMPOSTOR
@@ -64,12 +70,16 @@ struct VsOut {
 
 @vertex
 fn vs_shadow(
+#ifdef TERRAIN_PAGE
+    @builtin(vertex_index) vertex_index: u32,
+#else
     @location(0) mesh_position: vec3<f32>,
     @location(1) mesh_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) color: vec4<f32>,
 #ifdef MORPH
     @location(6) morph: vec3<f32>,
+#endif
 #endif
     @builtin(instance_index) instance: u32,
 ) -> VsOut {
@@ -86,6 +96,13 @@ fn vs_shadow(
     let part = instances[instance];
     let row = parts[part];
 #endif
+#endif
+#ifdef TERRAIN_PAGE
+    let tile = terrain_vertex(row, vertex_index);
+    let mesh_position = tile.position;
+    let mesh_normal = tile.normal;
+    let uv = vec2<f32>(0.0);
+    let color = terrain_color(tile);
 #endif
 #ifdef BILLBOARD
     // As the world pass places it, so the depth is the picture's.
@@ -117,9 +134,17 @@ fn vs_shadow(
     var world = card.world;
 #else
 #ifdef MORPH
-    let share = morph_share(row, mesh_position);
-    let position = mesh_position + vec3<f32>(0.0, morph.x * share, 0.0);
-    let normal = normalize(mix(mesh_normal, morph_normal(morph), share));
+#ifdef TERRAIN_PAGE
+    let share = morph_share(row.fade.xy, row.fade.zw, row.instance.xy, mesh_position.xz, tile.across);
+    let change = tile.change;
+    let goal = tile.goal;
+#else
+    let share = morph_share_at(row, mesh_position);
+    let change = morph.x;
+    let goal = morph_normal(morph);
+#endif
+    let position = morphed(mesh_position, change, share);
+    let normal = normalize(mix(mesh_normal, goal, share));
     var world = (row.model * vec4<f32>(position, 1.0)).xyz;
 #else
     let position = mesh_position;

@@ -82,6 +82,7 @@ mod stars;
 mod surface;
 mod tables;
 mod target;
+mod terrain_pages;
 mod texture_period;
 mod timing;
 mod upscale;
@@ -152,6 +153,7 @@ pub use ray_gi::RayGiReadout;
 pub use ray_scene::{ProbeHit, ProbeRay, RaySceneReadout};
 pub use scatter_select::ScatterSelectionReadout;
 pub use splats::SplatReadout;
+pub use terrain_pages::TerrainPageReadout;
 pub use volumes::VolumeReadout;
 
 /// Scatter patches taken in since the renderer was made (cumulative: read
@@ -246,6 +248,7 @@ pub struct GpuReadout {
     pub distance_fields: DistanceFieldReadout,
     /// The voxel volumes drawn from their cells.
     pub volumes: VolumeReadout,
+    pub terrain_pages: TerrainPageReadout,
     pub light_clusters: LightClusterReadout,
     pub gpu_culling: GpuCullingReadout,
     /// The per-copy selection of scatter runs (`scatter_select.rs`): the
@@ -343,6 +346,11 @@ pub struct RendererOptions {
     /// does, instead of on the GPU (`skin.rs`): for comparing the two. Not
     /// a product setting.
     pub cpu_skinning: bool,
+    /// Draw heightfield tiles as triangles expanded on the CPU, as a device
+    /// without compute shaders does, instead of from pages of their samples
+    /// (`terrain_pages.rs`): for comparing the two. Not a product setting.
+    /// Tiles defined before it changes keep the way they were defined.
+    pub heightfield_triangles: bool,
 }
 
 impl Default for RendererOptions {
@@ -353,6 +361,7 @@ impl Default for RendererOptions {
             settings: RendererSettingsDescriptor::DEFAULT,
             compute_occlusion: false,
             cpu_skinning: false,
+            heightfield_triangles: false,
         }
     }
 }
@@ -551,6 +560,7 @@ pub struct Renderer {
     finish: finish::Finish,
     distance_fields: distance_fields::DistanceFields,
     volumes: volumes::Volumes,
+    terrain_pages: terrain_pages::TerrainPages,
     /// The world boxes of the resident distance fields, at the scene
     /// generation they were gathered at (`frame.rs` `gather_field_entries`).
     field_entries: Option<(u64, Vec<distance_fields::FieldEntry>)>,
@@ -702,6 +712,13 @@ impl Renderer {
             ),
         );
         let temporal = motion::Temporal::new(gpu);
+        let terrain_pages = terrain_pages::TerrainPages::new(gpu, || {
+            pipelines::standard(layouts.shaders.module(
+                device,
+                Entry::TerrainDerive,
+                Features::default(),
+            ))
+        });
         let frame_bind_group = frame::frame_bind_group(
             device,
             &layouts.frame,
@@ -717,6 +734,7 @@ impl Renderer {
                 cloud_regions: &cloud_regions_buffer,
                 copies: scatter_copies.buffer(),
                 temporal: &temporal,
+                terrain: terrain_pages.view(),
             },
         );
         let caster_bind_group = frame::caster_bind_group(
@@ -727,6 +745,7 @@ impl Renderer {
             &instances_buffer,
             &shadows,
             scatter_copies.buffer(),
+            terrain_pages.view(),
         );
         let white = white_texture(gpu);
         let decals = decals::Decals::new(gpu, &layouts.decals, &white);
@@ -919,6 +938,7 @@ impl Renderer {
             finish,
             distance_fields,
             volumes,
+            terrain_pages,
             field_entries: None,
             light_clusters,
             culling,
@@ -1591,6 +1611,7 @@ impl Renderer {
                     self.splats.occlusion_timing(),
                     self.skinning.timing(),
                     self.impostors.timing(),
+                    self.terrain_pages.timing(),
                 ])
                 .chain(self.ocean.iter().flat_map(ocean::Ocean::timings))
                 .chain(
@@ -1616,6 +1637,7 @@ impl Renderer {
             ambient_occlusion: self.ambient_occlusion.readout(),
             distance_fields: self.distance_fields.readout(),
             volumes: self.volumes.readout(),
+            terrain_pages: self.terrain_pages.readout(),
             light_clusters: self.light_clusters.readout(),
             gpu_culling: self.culling.readout(),
             scatter_selection: self.scatter_select.readout(self.scatter_copies.refused),
@@ -1745,10 +1767,13 @@ impl Renderer {
         let mut seen = std::collections::HashSet::new();
         let mut count = |mesh: &tables::GpuMesh| {
             memory.meshes += 1;
-            memory.gpu_bytes += mesh.vertices.size + mesh.indices.size();
+            // A page's texels and the patch it shares are the pages' own
+            // (`GpuReadout::terrain_pages`).
+            if mesh.terrain.is_none() {
+                memory.gpu_bytes += mesh.vertices.size + mesh.indices.size();
+            }
             if seen.insert(std::sync::Arc::as_ptr(&mesh.cpu)) {
-                memory.cpu_geometry_bytes +=
-                    (mesh.cpu.positions.len() * 12 + mesh.cpu.indices.len() * 4) as u64;
+                memory.cpu_geometry_bytes += mesh.cpu.bytes();
             }
         };
         let static_meshes = self.tables.static_meshes.values().map(|row| &row.mesh);
