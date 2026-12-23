@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use core_space::ChunkCoord;
 use rapier3d_f64::prelude::{
-    ColliderBuilder, ColliderHandle, Group, IntegrationParameters, InteractionGroups,
+    ActiveHooks, ColliderBuilder, ColliderHandle, Group, IntegrationParameters, InteractionGroups,
     InteractionTestMode, LockedAxes, MassProperties, PhysicsWorld, Pose, RigidBody,
     RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle, RigidBodyType, Rotation, SharedShape,
     Vector,
@@ -251,6 +251,9 @@ pub struct DynamicsSolver {
     hulls: BTreeMap<DynamicsBodyId, SolverHull>,
     /// The bodies the wind blows on.
     blown: BTreeMap<DynamicsBodyId, DynamicsWind>,
+    /// Colliders of the bodies the last step swept
+    /// ([`Self::look_again_at_swept`]).
+    swept: Vec<ColliderHandle>,
     /// Where kinematic bodies are to be by the end of the next step.
     kinematic_targets: BTreeMap<DynamicsBodyId, Pose>,
     pub(crate) soft_bodies: BTreeMap<DynamicsSoftBodyId, SolverSoftBody>,
@@ -280,6 +283,7 @@ impl DynamicsSolver {
             hulls: BTreeMap::new(),
             floating: BTreeMap::new(),
             blown: BTreeMap::new(),
+            swept: Vec::new(),
             kinematic_targets: BTreeMap::new(),
             soft_bodies: BTreeMap::new(),
             soft_settings: DynamicsSoftBodySettings::default(),
@@ -1233,6 +1237,7 @@ impl DynamicsSolver {
                 body.add_force(-force, false);
                 body.add_torque(-torque, false);
             }
+            self.look_again_at_swept();
             self.resist_rolling(dt);
             for tether in self.tethers.values_mut() {
                 tether.accumulate(&self.world);
@@ -1303,6 +1308,32 @@ impl DynamicsSolver {
                 0
             },
         })
+    }
+
+    /// Have what the last step swept looked at in full in the next one.
+    ///
+    /// Rapier stops a fast body 5 mm short of what it would have gone through,
+    /// and leaves the rest to the contact found there. But a pair without
+    /// contacts is not looked at again until it has moved 20 mm, so a body that
+    /// was 20 to 25 mm away went on through. A collider with any hook is always
+    /// looked at, and this one does nothing to a solid collider.
+    fn look_again_at_swept(&mut self) {
+        for collider in self.swept.drain(..) {
+            if let Some(collider) = self.world.colliders.get_mut(collider) {
+                collider.set_active_hooks(ActiveHooks::empty());
+            }
+        }
+        for handle in self.world.islands.active_bodies() {
+            let body = &self.world.bodies[handle];
+            if body.is_ccd_active() {
+                self.swept.extend(body.colliders());
+            }
+        }
+        for collider in &self.swept {
+            if let Some(collider) = self.world.colliders.get_mut(*collider) {
+                collider.set_active_hooks(ActiveHooks::FILTER_INTERSECTION_PAIR);
+            }
+        }
     }
 
     /// Rolling resistance, which Rapier has none of: a sphere or capsule
@@ -2769,6 +2800,48 @@ mod tests {
         let rest = output(&solver, ball.id.0).translation;
         assert!(output(&solver, ball.id.0).sleeping);
         assert!((rest[1] - 0.5).abs() < 0.05, "rests on the floor: {rest:?}");
+    }
+
+    /// A fast body stops at a thin one, held in place or loose, however near
+    /// to it a step leaves it.
+    #[test]
+    fn fast_bodies_stop_at_thin_ones() {
+        const TICK: f64 = 1.0 / 60.0;
+        let thin = DynamicsBodyInput {
+            id: DynamicsBodyId(2),
+            translation: [0.0, 0.0, -0.0625],
+            shape: DynamicsShape::Cuboid {
+                half_extents: [2.0, 2.0, 0.0625],
+            },
+            mass: 1.0e6,
+            ..body()
+        };
+        for held in [false, true] {
+            for speed in [10.0, 40.0] {
+                for half_millimetres in 0..60 {
+                    let mut solver = DynamicsSolver::new([0.0; 3]);
+                    solver.insert_body(thin).unwrap();
+                    if held {
+                        let place = Some((thin.translation, thin.rotation));
+                        solver.set_body_kinematic(thin.id, place).unwrap();
+                    }
+                    let gap = 0.0005 * f64::from(half_millimetres);
+                    let thrown = DynamicsBodyInput {
+                        translation: [0.03, 0.02, 0.1 + speed * TICK + gap],
+                        linear_velocity: [0.0, 0.0, -speed],
+                        shape: DynamicsShape::Cuboid {
+                            half_extents: [0.1; 3],
+                        },
+                        continuous_collision: true,
+                        ..body()
+                    };
+                    solver.insert_body(thrown).unwrap();
+                    solver.step(TICK, 6, &[]).unwrap();
+                    let at = output(&solver, thrown.id.0).translation[2];
+                    assert!(at > 0.0, "held {held}, {speed} m/s from {gap}: {at}");
+                }
+            }
+        }
     }
 
     /// Static meshes get the same colliders whatever order their shapes were
