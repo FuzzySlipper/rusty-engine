@@ -1091,6 +1091,8 @@ impl Renderer {
                     .features
                     .contains(crate::shaders::Features::BILLBOARD)
                 || (scattered && state.class.blend)
+                // A volume is one instance, by the part that draws the rest.
+                || (state.class.features).contains(crate::shaders::Features::BLENDED_CELLS)
                 // Rays meet the level a copy draws at.
                 || state.scatter_level.is_some_and(|level| level >= crate::tables::CASTER_LEVELS)
                 || part.wireframe
@@ -1995,10 +1997,10 @@ pub(crate) fn part_mask(state: &crate::tables::PartState) -> u8 {
     }
     if mask == MASK_SHADOW | MASK_GI {
         mask |= MASK_PATH;
-        if !state
-            .class
-            .features
-            .contains(crate::shaders::Features::MASK)
+        // A volume's cells say which of them have holes (`ray_volume`).
+        let features = state.class.features;
+        if !features.contains(crate::shaders::Features::MASK)
+            || features.contains(crate::shaders::Features::VOLUME)
         {
             mask |= MASK_SOLID;
         }

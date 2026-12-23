@@ -383,7 +383,7 @@ impl Renderer {
                 |pass, features| pipelines.get(pass, features),
                 |pass, features| {
                     if plan.water {
-                        let group = if features.contains(Features::WATER) {
+                        let group = if features.reads_scene_depth() {
                             self.water.bind_group()
                         } else {
                             occlusion_off
@@ -1778,8 +1778,8 @@ impl Renderer {
         plan: &ViewPlan<'_>,
     ) -> Encoded {
         let pipelines = &self.pipelines[plan.pipelines];
-        // A water batch takes the depth copy in group 2; the others the
-        // occlusion off.
+        // A water batch and a volume's blended faces take the depth copy in
+        // group 2; the others the occlusion off.
         let occlusion_off = self.ambient_occlusion.apply_bind_group(None);
         let mut encoded = self.draw_blended(
             pass,
@@ -1792,7 +1792,7 @@ impl Renderer {
                 if plan.water {
                     pass.set_bind_group(
                         2,
-                        if features.contains(Features::WATER) {
+                        if features.reads_scene_depth() {
                             self.water.bind_group()
                         } else {
                             occlusion_off
@@ -1954,7 +1954,15 @@ impl Renderer {
             &plan.effects,
             &submerged.order,
             |pass, features| pipelines.get(pass, features),
-            |_, _| {},
+            |pass, features| {
+                if plan.water {
+                    let scene = match features.reads_scene_depth() {
+                        true => self.water.bind_group(),
+                        false => self.ambient_occlusion.apply_bind_group(None),
+                    };
+                    pass.set_bind_group(2, scene, &[]);
+                }
+            },
         );
         self.effects.draw_particles(
             &mut pass,

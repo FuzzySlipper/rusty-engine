@@ -668,6 +668,15 @@ impl Layouts {
                 Some(&decals),
             ],
         );
+        let blended_cells = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("render-wgpu blended cells"),
+            bind_group_layouts: &[Some(&frame), Some(&volumes), Some(&water_depth)],
+            immediate_size: 0,
+        });
+        let blended_cells_ray = with_ray(
+            "render-wgpu blended cells ray",
+            [Some(&frame), Some(&volumes), Some(&water_depth), None],
+        );
         let water_ray = with_ray(
             "render-wgpu water ray",
             [Some(&frame), Some(&material), Some(&water_depth), None],
@@ -921,6 +930,8 @@ impl Layouts {
                 shadow: shadow_pipeline,
                 volume,
                 volume_ray,
+                blended_cells,
+                blended_cells_ray,
                 volume_shadow,
             },
             volumes,
@@ -1478,10 +1489,13 @@ pub(crate) struct VariantLayouts {
     reflecting_ray: Option<wgpu::PipelineLayout>,
     /// Shadow casters and the pre-pass: parts, instances, shadow views.
     shadow: wgpu::PipelineLayout,
-    /// The same three with a voxel volume's group in place of the material
-    /// (VOLUME): the world's, traced or not, and the casters'.
+    /// The same with a voxel volume's group in place of the material
+    /// (VOLUME): the world's, and water's for its blended faces
+    /// (BLENDED_CELLS), each traced or not, and the casters'.
     volume: wgpu::PipelineLayout,
     volume_ray: Option<wgpu::PipelineLayout>,
+    blended_cells: wgpu::PipelineLayout,
+    blended_cells_ray: Option<wgpu::PipelineLayout>,
     volume_shadow: wgpu::PipelineLayout,
 }
 
@@ -1575,6 +1589,12 @@ impl VariantLayouts {
                     compiled.contains(Features::SCREEN_REFLECTION),
                     target.ray_shadows,
                 ) {
+                    (_, _, false) if features.contains(Features::BLENDED_CELLS) => {
+                        &self.blended_cells
+                    }
+                    (_, _, true) if features.contains(Features::BLENDED_CELLS) => {
+                        (self.blended_cells_ray.as_ref()).expect("a ray device's layout")
+                    }
                     (_, _, false) if features.contains(Features::VOLUME) => &self.volume,
                     (_, _, true) if features.contains(Features::VOLUME) => {
                         self.volume_ray.as_ref().expect("a ray device's layout")

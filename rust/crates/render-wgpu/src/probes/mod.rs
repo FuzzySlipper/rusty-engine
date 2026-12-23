@@ -56,7 +56,7 @@ use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle, Voxel
 
 use crate::animated::SkinnedPose;
 use crate::sky_light::SkySource;
-use crate::tables::{CpuGeometry, Look, PartId, Reading, Shape};
+use crate::tables::{CellLook, CpuGeometry, Look, PartId, Reading, Shape};
 use crate::{Gpu, Renderer};
 use away::Away;
 pub use away::{bake_indirect_light_in, BakeWorker, Baker};
@@ -729,7 +729,7 @@ pub(crate) struct Source {
 enum Form {
     Mesh(MeshSource, Look),
     /// The volume of a number (`Batch::volumes`), and its materials' looks.
-    Volume(u64, Arc<[Look]>),
+    Volume(u64, Arc<[CellLook]>),
 }
 
 #[derive(Clone)]

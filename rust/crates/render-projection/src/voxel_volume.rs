@@ -64,6 +64,7 @@ impl Looks {
         let look = VolumePaletteEntry {
             faces,
             turns: state.quarter_turns(),
+            see_through: Some(material.raw()).filter(|slot| shown.see_through.contains(slot)),
         };
         // A body would need 65,535 looks at once to run out.
         let next = self.entries.len().min(usize::from(u16::MAX)) as u16;

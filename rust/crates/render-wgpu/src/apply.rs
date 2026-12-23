@@ -27,7 +27,7 @@ use crate::shaders::Features;
 use crate::tables::{
     Aabb, Builtin, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshField, MeshRef, NodeKind,
     NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, StaticMeshRow, Surface,
-    Topology, VolumeSurface, CASTER_LEVELS,
+    Topology, VolumeDraw, VolumeSurface, CASTER_LEVELS,
 };
 use crate::voxel::VoxelSurfaceUniform;
 use crate::Renderer;
@@ -1093,8 +1093,9 @@ impl Renderer {
 
     /// Volume `id` is not what it was, within the boxes `carved` when it was
     /// edited (`Volumes::update`): the nodes drawing it draw it as it is now.
-    /// A part stays through an edit, so its motion history does too, and is
-    /// written again, which redraws the shadows it casts.
+    /// Its parts stay through an edit, so their motion history does too, and
+    /// are written again, which redraws the shadows they cast; but one that is
+    /// now seen through another way has others.
     fn volume_changed(&mut self, id: &str, carved: &[(Aabb, f32)]) {
         let part = self.volumes.part(id);
         let surface = self.volumes.surface(id);
@@ -1102,12 +1103,23 @@ impl Renderer {
             let Some(node) = self.tables.nodes.get(&handle) else {
                 continue;
             };
-            match (&part, &surface, node.parts.as_slice()) {
-                (Some(volume), Some(surface), &[part]) => {
-                    let parts = &mut self.tables.parts;
-                    parts.reshape(part, volume.words, volume.bounds);
-                    parts.set_surface(part, Surface::Volume(surface.clone()));
-                    parts.carve(part, carved);
+            let parts = &mut self.tables.parts;
+            let draws = (node.parts.iter()).map(|&part| match &parts.meta[part as usize] {
+                Some(Part {
+                    material: MaterialRef::Volume(draw),
+                    ..
+                }) => Some(*draw),
+                _ => None,
+            });
+            match (&part, &surface) {
+                (Some(volume), Some(surface))
+                    if draws.eq(VolumeDraw::of(volume.sees).iter().map(|draw| Some(*draw))) =>
+                {
+                    for &part in &node.parts {
+                        parts.reshape(part, volume.words, volume.bounds);
+                        parts.set_surface(part, Surface::Volume(surface.clone()));
+                        parts.carve(part, carved);
+                    }
                     self.tables.dirty_nodes.insert(handle);
                 }
                 _ => self.rebuild_parts(handle),
@@ -1119,16 +1131,7 @@ impl Renderer {
     /// it draw it as it is now, and light the indirect light's bake so.
     fn volumes_material_changed(&mut self, id: &str) {
         for volume in self.volumes.material_changed(id, &self.tables) {
-            let Some(surface) = self.volumes.surface(&volume) else {
-                continue;
-            };
-            for handle in self.volumes.drawn_by(&volume) {
-                let parts = (self.tables.nodes.get(&handle)).map(|node| node.parts.clone());
-                for part in parts.into_iter().flatten() {
-                    let surface = Surface::Volume(surface.clone());
-                    self.tables.parts.set_surface(part, surface);
-                }
-            }
+            self.volume_changed(&volume, &[]);
         }
     }
 
@@ -1587,18 +1590,18 @@ impl Renderer {
                     row.texture_space = volume.texture_space;
                     volume_bounds = Some(volume.bounds);
                     volume_surface = self.volumes.surface(id);
-                    parts.push((
-                        Part {
+                    parts.extend(VolumeDraw::of(volume.sees).iter().map(|&draw| {
+                        let part = Part {
                             mesh: MeshRef::Builtin(Builtin::Cube),
                             held: None,
                             first_index: 0,
                             index_count: 0,
                             owner: 0,
-                            material: MaterialRef::Volume,
+                            material: MaterialRef::Volume(draw),
                             wireframe: false,
-                        },
-                        row,
-                    ));
+                        };
+                        (part, row)
+                    }));
                 }
             }
             NodeKind::Group | NodeKind::Light(_) | NodeKind::Sprite(_) | NodeKind::PartsRig(_) => {}
@@ -1699,7 +1702,7 @@ impl Renderer {
                 MaterialRef::Retained(_, row) => (Some(&row.descriptor), row.features, row.mean),
                 MaterialRef::Unlit => (None, Features::UNLIT, None),
                 MaterialRef::LitFallback => (None, Features::default(), None),
-                MaterialRef::Volume => (None, Features::VOLUME, None),
+                MaterialRef::Volume(draw) => (None, draw.features(), None),
             };
             let impostor = part_impostors.get(index).copied().unwrap_or(false);
             let core = part_cores.get(index).copied().unwrap_or(false);
@@ -1730,8 +1733,8 @@ impl Renderer {
                 features.without(Features::LAYER_WEIGHTS)
             };
             let mean = mean.unwrap_or(crate::probes::MaterialMean::WHITE);
-            let surface = match volume_surface.take() {
-                Some(volume) => Some(Surface::Volume(volume)),
+            let surface = match &volume_surface {
+                Some(volume) => Some(Surface::Volume(volume.clone())),
                 None => (mesh.topology == Topology::Triangles).then(|| Surface::Mesh {
                     geometry: mesh.cpu.clone(),
                     mean: Vec3::from(mean.albedo),
@@ -1742,8 +1745,9 @@ impl Renderer {
                 .and_then(|descriptor| descriptor.shader.as_ref())
                 // A negative bound would shrink the culling box; it grows none.
                 .map_or(0.0, |shader| shader.displacement_bound.max(0.0));
+            let blended_cells = features.contains(Features::BLENDED_CELLS);
             let class = PartClass {
-                blend: row.color[3] < 1.0 || descriptor.is_some_and(blends),
+                blend: row.color[3] < 1.0 || blended_cells || descriptor.is_some_and(blends),
                 // A level's cards cast no shadow: its copies cast at the last
                 // mesh level (`scatter_select.wgsl`), or as their casters.
                 shadow: (!impostor
@@ -1752,6 +1756,9 @@ impl Renderer {
                         .is_some_and(|level| *level >= CASTER_LEVELS))
                     && !billboard
                     && !core
+                    // What casts of a volume's blended faces does with the
+                    // rest of it (`volume_material.wgsl` `SEES_CASTERS`).
+                    && !blended_cells
                     && descriptor.is_none_or(|descriptor| {
                         !blends(descriptor) || descriptor.translucent_shadow
                     }),

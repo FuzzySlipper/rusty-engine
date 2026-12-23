@@ -19,7 +19,7 @@ use std::time::Duration;
 use glam::{Mat4, Vec3};
 use render_model::{IndirectAmbient, VolumeBox, VolumeTile};
 
-use crate::tables::Look;
+use crate::tables::{CellLook, Look};
 use crate::Instant;
 
 use super::bake::{ms, Block, BrickBaked, Field, Fill, Settled};
@@ -184,7 +184,10 @@ impl Away {
                     words.flags(&[true]);
                     words.number(*number);
                     words.0.push(looks.len() as u32);
-                    looks.iter().for_each(|look| words.look(look));
+                    for cell in &**looks {
+                        words.look(&cell.look);
+                        words.flags(&[cell.blended, cell.masked, cell.two_sided]);
+                    }
                 }
             }
             words.placed(&source.placed);
@@ -422,7 +425,7 @@ impl Baker {
 /// number.
 enum Told {
     Mesh(u32, Look),
-    Volume(u64, Arc<[Look]>),
+    Volume(u64, Arc<[CellLook]>),
 }
 
 /// A message being written.
@@ -524,6 +527,7 @@ impl Words {
         for faces in &head.palette {
             self.u32s(&bytemuck::cast::<[u16; 6], [u32; 3]>(*faces));
         }
+        self.u32s(&head.kinds);
     }
 
     fn look(&mut self, look: &Look) {
@@ -665,16 +669,21 @@ impl<'a> Read<'a> {
 
     fn head(&mut self) -> Head {
         let corner = |read: &mut Self| [(); 3].map(|()| read.u32());
+        let dims = corner(self);
+        let cell_size = self.f32();
+        let occupied = self.flag().then(|| VolumeBox {
+            min: corner(self),
+            max: corner(self),
+        });
+        let palette: Vec<_> = (0..self.u32())
+            .map(|_| bytemuck::cast::<[u32; 3], [u16; 6]>(corner(self)))
+            .collect();
         Head {
-            dims: corner(self),
-            cell_size: self.f32(),
-            occupied: self.flag().then(|| VolumeBox {
-                min: corner(self),
-                max: corner(self),
-            }),
-            palette: (0..self.u32())
-                .map(|_| bytemuck::cast::<[u32; 3], [u16; 6]>(corner(self)))
-                .collect(),
+            dims,
+            cell_size,
+            occupied,
+            kinds: self.words(palette.len()).to_vec(),
+            palette,
         }
     }
 
@@ -692,11 +701,20 @@ impl<'a> Read<'a> {
         }
     }
 
+    fn cell_look(&mut self) -> CellLook {
+        CellLook {
+            look: self.look(),
+            blended: self.flag(),
+            masked: self.flag(),
+            two_sided: self.flag(),
+        }
+    }
+
     /// A part: what it is and where.
     fn part(&mut self) -> (Told, Placed) {
         let told = if self.flag() {
             let number = self.number();
-            Told::Volume(number, (0..self.u32()).map(|_| self.look()).collect())
+            Told::Volume(number, (0..self.u32()).map(|_| self.cell_look()).collect())
         } else {
             Told::Mesh(self.u32(), self.look())
         };
@@ -1004,7 +1022,7 @@ mod tests {
         });
         let entry = |face| VolumePaletteEntry {
             faces: [face; 6],
-            turns: 0,
+            ..VolumePaletteEntry::default()
         };
         let volume = VoxelVolume {
             id: "wall".to_owned(),
@@ -1019,9 +1037,12 @@ mod tests {
             }),
             cells,
         };
-        let look = |albedo, emission| Look {
-            albedo: Vec3::splat(albedo),
-            emission: Vec3::splat(emission),
+        let look = |albedo, emission| CellLook {
+            look: Look {
+                albedo: Vec3::splat(albedo),
+                emission: Vec3::splat(emission),
+            },
+            ..CellLook::default()
         };
         let mut batch = room();
         Arc::make_mut(&mut batch.sources).push(Some(Source {

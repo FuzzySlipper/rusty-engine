@@ -355,7 +355,7 @@ fn sample_cell_face(source: GiSource, rng: ptr<function, u32>) -> GiLight {
     var normal = vec3<f32>(0.0);
     normal[axis] = side;
     let still = vec3<f32>(0.0);
-    let hit = VolumeHit(true, cell, axis, side, 0.0, point, listed.y >> 3u);
+    let hit = VolumeHit(true, cell, axis, side, 0.0, point, listed.y >> 3u, false);
     let emission = volume_surface(volume_grid(part.slots), hit, normal, still, still, part.tile.xyz).surface.emission;
     let place = vec4<f32>(point, 1.0);
     let edge_u = vec3<f32>(source.row_x[u], source.row_y[u], source.row_z[u]);

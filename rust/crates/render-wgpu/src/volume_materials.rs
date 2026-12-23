@@ -4,9 +4,9 @@
 //!
 //! A material is here while a volume names it, at a place that does not
 //! change. It is read as any part would draw it, but for what a cell has not
-//! got: it draws opaque with the standard shading, whatever its alpha, its
-//! product shader or its terrain layers. A material that is not defined draws
-//! in its fallback hue, as a mesh's slot does.
+//! got: it draws with the standard shading, whatever its product shader or its
+//! terrain layers. A material that is not defined draws in its fallback hue,
+//! as a mesh's slot does.
 //!
 //! Each map has a rectangle of an array's slice of its own size, with the
 //! levels a surface reads, and is read inside it as its own texture is by a
@@ -19,10 +19,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use glam::Vec3;
 
-use crate::apply::{instance_colors, slot_color, MaterialParams};
+use crate::apply::{blends, instance_colors, slot_color, MaterialParams};
 use crate::layers::{array_view, Images, LayerArrays, LayerBuilder, Place};
 use crate::probes::MaterialMean;
-use crate::tables::{GpuTexture, Look as Mean, MaterialRow, Tables};
+use crate::tables::{CellLook, GpuTexture, Look as Mean, MaterialRow, Tables};
 use crate::volumes::{Row, Rows, NO_SLOT};
 use crate::Gpu;
 
@@ -31,6 +31,10 @@ const MATERIAL_ROWS: u32 = 7;
 const MATERIAL_UNLIT: u32 = 1;
 const MATERIAL_KEEPS_DRY: u32 = 2;
 const MATERIAL_ORM: u32 = 4;
+const MATERIAL_MASKED: u32 = 8;
+const MATERIAL_BLENDED: u32 = 16;
+const MATERIAL_CASTS: u32 = 32;
+const MATERIAL_TWO_SIDED: u32 = 64;
 const MATERIAL_MAP_BITS: u32 = 8;
 const MAP_REPEATS: u32 = 1;
 const MAP_NEAREST: u32 = 2;
@@ -153,24 +157,32 @@ impl VolumeMaterials {
         place
     }
 
-    /// The light of the material at `place`, over all of it, as the indirect
-    /// light's bake has it of a mesh.
-    pub fn mean(&self, place: u32, tables: &Tables) -> Mean {
+    /// The material at `place` as the indirect light's bake has it of a mesh,
+    /// its light the mean over all of it, and what shows through it.
+    pub fn look(&self, place: u32, tables: &Tables) -> CellLook {
         let Some(named) = &self.named[place as usize] else {
-            return Mean::default();
+            return CellLook::default();
         };
         let Some(row) = named.row(tables) else {
             let [r, g, b, _] = slot_color(named.fallback);
-            return Mean {
-                albedo: Vec3::new(r, g, b),
-                emission: Vec3::ZERO,
+            return CellLook {
+                look: Mean {
+                    albedo: Vec3::new(r, g, b),
+                    emission: Vec3::ZERO,
+                },
+                ..CellLook::default()
             };
         };
         let mean = row.mean.unwrap_or(MaterialMean::WHITE);
-        let ([r, g, b, _], emission) = instance_colors(&row.descriptor, None);
-        Mean {
-            albedo: (Vec3::new(r, g, b) * Vec3::from(mean.albedo)).min(Vec3::ONE),
-            emission: Vec3::from(emission) * Vec3::from(mean.emission),
+        let look = Look::of(named, tables);
+        CellLook {
+            look: Mean {
+                albedo: (Vec3::from(look.color) * Vec3::from(mean.albedo)).min(Vec3::ONE),
+                emission: Vec3::from(look.emission) * Vec3::from(mean.emission),
+            },
+            blended: look.flags & MATERIAL_BLENDED != 0,
+            masked: look.flags & MATERIAL_MASKED != 0,
+            two_sided: look.flags & MATERIAL_TWO_SIDED != 0,
         }
     }
 
@@ -429,6 +441,9 @@ fn room(held: &[Held], size: (u32, u32), within: (u32, u32), slices: u32) -> Opt
 /// A material as its rows say it.
 struct Look {
     color: [f32; 3],
+    /// Its colour's alpha, and that under which it has a hole.
+    alpha: f32,
+    cutoff: f32,
     emission: [f32; 3],
     flags: u32,
     roughness: f32,
@@ -455,6 +470,8 @@ impl Look {
             let [r, g, b, _] = slot_color(named.fallback);
             return Self {
                 color: [r, g, b],
+                alpha: 1.0,
+                cutoff: 0.0,
                 emission: [0.0; 3],
                 flags: 0,
                 roughness: 1.0,
@@ -469,7 +486,8 @@ impl Look {
         let descriptor = &row.descriptor;
         let size = |id: &String| tables.textures.get(id).map(|texture| texture.size);
         let params = MaterialParams::of(descriptor, descriptor.texture.as_ref().and_then(size));
-        let ([r, g, b, _], emission) = instance_colors(descriptor, None);
+        let ([r, g, b, alpha], emission) = instance_colors(descriptor, None);
+        let blended = alpha < 1.0 || blends(descriptor);
         let (tile, rect) = match (&params.voxel_surface, &descriptor.texture_transform) {
             (Some(surface), _) => {
                 let ([width, height], [x, y]) = (surface.tile_scale, surface.tile_origin);
@@ -491,10 +509,19 @@ impl Look {
         let maps = &params.maps;
         Self {
             color: [r, g, b],
+            alpha,
+            cutoff: params.alpha_cutoff.unwrap_or(0.0),
             emission,
             flags: flag(params.unlit, MATERIAL_UNLIT)
                 | flag(params.keep_dry, MATERIAL_KEEPS_DRY)
-                | flag(maps.occlusion_roughness_metalness, MATERIAL_ORM),
+                | flag(maps.occlusion_roughness_metalness, MATERIAL_ORM)
+                | flag(params.alpha_cutoff.is_some(), MATERIAL_MASKED)
+                | flag(blended, MATERIAL_BLENDED)
+                | flag(
+                    !blends(descriptor) || descriptor.translucent_shadow,
+                    MATERIAL_CASTS,
+                )
+                | flag(descriptor.double_sided, MATERIAL_TWO_SIDED),
             roughness: params.roughness,
             metalness: params.metalness,
             normal_scale: maps.normal.as_ref().map_or(1.0, |(_, scale)| *scale),
@@ -542,6 +569,8 @@ impl Look {
         }
         let [r, g, b] = self.color.map(f32::to_bits);
         let [emitted_r, emitted_g, emitted_b] = self.emission.map(f32::to_bits);
+        let [alpha, cutoff] =
+            [self.alpha, self.cutoff].map(|share| (share.clamp(0.0, 1.0) * 65535.0).round() as u32);
         [
             [r, g, b, flags],
             [emitted_r, emitted_g, emitted_b, self.normal_scale.to_bits()],
@@ -549,7 +578,7 @@ impl Look {
                 self.roughness.to_bits(),
                 self.metalness.to_bits(),
                 self.occlusion.to_bits(),
-                0,
+                alpha | cutoff << 16,
             ],
             self.tile.map(f32::to_bits),
             self.rect.map(f32::to_bits),

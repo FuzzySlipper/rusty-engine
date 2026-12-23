@@ -9,6 +9,7 @@
 //!     [--draw chunks|volumes|meshes|automatic|volumes+meshes|meshes+volumes]
 //!     [--time STILL] [--wait yes] [--region CELLS] [--shadows raster|traced]
 //!     [--shadowed N] [--antialiasing off|temporal|dlss] [--render-scale S]
+//!     [--glass NAME,...|all] [--grates NAME,...|all] [--occlusion yes]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -27,6 +28,9 @@
 //! - `--shadows`: the sun's shadows from its cascades or traced as rays.
 //! - `--shadowed`: how many of the scene's lights that cast shadows do, the
 //!   sun first; the rest light without.
+//! - `--glass`, `--grates`: the materials of the bodies that light goes
+//!   through: blended all over, or by holes in a pattern of bars.
+//! - `--occlusion yes`: what is hidden behind the rest is not drawn.
 //! - `--time`: draws no pictures but prints a line of JSON for each phase: the
 //!   named camera (`--camera`) on STILL frames of the undamaged corridor, then
 //!   every tick of the run as one frame, then STILL frames of the wreckage,
@@ -48,13 +52,15 @@ use std::time::Instant;
 
 use render_model::{
     Antialiasing, EnvironmentOp, IndirectAmbient, IndirectLightDescriptor, RenderDiff,
-    RendererSettingsDescriptor,
+    RenderMaterialDescriptor, RendererSettingsDescriptor, TextureFilter, TextureWrap,
+    VoxelSurfaceAlphaModeDescriptor, VoxelSurfaceMappingDescriptor,
 };
-use render_projection::{VoxelBodyDrawing, VOXEL_BODY_REGION_EDGE};
+use render_projection::{voxel_material_id, VoxelBodyDrawing, VOXEL_BODY_REGION_EDGE};
 use render_wgpu::{encode_png, Gpu, OffscreenTarget, RendererOptions};
 use support::Harness;
 use voxel_bodies::{camera_of, dress, play, settings, BodyDrawing, ChunkMeshes, Projected};
 use voxel_bodies_fixture::{
+    material::palette,
     replay::{hero_replay, Event, Stage},
     staging::{walk, Camera, Light, CAMERAS, LIGHTS},
     stress::{
@@ -86,6 +92,9 @@ struct Arguments {
     /// A probe volume over the corridor at this spacing, the ambient light
     /// its sky.
     probes: Option<f32>,
+    occlusion: bool,
+    glass: String,
+    grates: String,
 }
 
 fn arguments() -> Arguments {
@@ -109,6 +118,9 @@ fn arguments() -> Arguments {
         antialiasing: Antialiasing::Off,
         render_scale: 1.0,
         probes: None,
+        occlusion: false,
+        glass: String::new(),
+        grates: String::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -132,6 +144,9 @@ fn arguments() -> Arguments {
             "--camera" => parsed.camera = value,
             "--replay" => parsed.replay = Some(value.into()),
             "--draw" => parsed.draw = value,
+            "--occlusion" => parsed.occlusion = value == "yes",
+            "--glass" => parsed.glass = value,
+            "--grates" => parsed.grates = value,
             "--time" => parsed.time = Some(number(&value)),
             "--wait" => parsed.wait = value == "yes",
             "--region" => parsed.region = number(&value),
@@ -180,6 +195,7 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
             default_world_lights: false,
             settings: RendererSettingsDescriptor {
                 ray_traced_shadows: a.traced,
+                occlusion_culling: a.occlusion,
                 antialiasing: a.antialiasing,
                 render_scale: a.render_scale,
                 ..settings()
@@ -192,7 +208,8 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
     for light in (lights.iter_mut().filter(|light| light.shadow)).skip(a.shadowed) {
         light.shadow = false;
     }
-    let ops = dress(&mut harness.resources, &lights, props);
+    let mut ops = dress(&mut harness.resources, &lights, props);
+    clear(&mut harness, &mut ops, a);
     let drawing: Box<dyn BodyDrawing> = match a.draw.as_str() {
         "chunks" => Box::new(ChunkMeshes::default()),
         names => {
@@ -221,6 +238,57 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
         )]);
     }
     (harness, drawing)
+}
+
+/// The materials that `--glass` and `--grates` name, as light goes through
+/// them.
+fn clear(harness: &mut Harness, ops: &mut Vec<RenderDiff>, a: &Arguments) {
+    const GLASS: f32 = 0.25;
+    const EDGE: u32 = 64;
+    let bars: Vec<u8> = (0..EDGE * EDGE)
+        .flat_map(|texel| {
+            let (x, y) = (texel % EDGE, texel / EDGE);
+            let bar = x % 16 < 5 || y % 16 < 5;
+            [150, 140, 130, if bar { 255 } else { 0 }]
+        })
+        .collect();
+    let bars = harness.resources.filtered_texture(
+        "texture/voxel-bodies/bars",
+        [EDGE, EDGE],
+        &bars,
+        TextureFilter::Linear,
+        TextureWrap::Repeat,
+    );
+    let named = |names: &str, material: &RenderMaterialDescriptor| {
+        (palette()).any(|(id, entry)| {
+            voxel_material_id(id.into()) == material.id
+                && (names == "all" || names.split(',').any(|name| name == entry.name))
+        })
+    };
+    for op in ops.iter_mut() {
+        let RenderDiff::DefineMaterial { material } = op else {
+            continue;
+        };
+        let (glass, grate) = (named(&a.glass, material), named(&a.grates, material));
+        let Some(surface) = material.voxel_surface.as_mut().filter(|_| glass || grate) else {
+            continue;
+        };
+        if glass {
+            surface.alpha_mode = VoxelSurfaceAlphaModeDescriptor::Blend;
+            material.color[3] = GLASS;
+            continue;
+        }
+        surface.alpha_mode = VoxelSurfaceAlphaModeDescriptor::Mask { cutoff: 0.5 };
+        surface.mapping = VoxelSurfaceMappingDescriptor::Repeat {
+            texture: bars.id.clone(),
+            texture_version: bars.version,
+            texture_identity: bars.identity.clone().expect("admitted"),
+            tile_scale_cells: [8.0; 2],
+            tile_origin_cells: [0.0; 2],
+        };
+        material.texture = Some(bars.id.clone());
+    }
+    ops.insert(0, RenderDiff::DefineTexture { texture: bars });
 }
 
 fn save(a: &Arguments, harness: &mut Harness, camera: &Camera, name: String) {
@@ -380,6 +448,7 @@ fn time(
     });
     let line = serde_json::json!({
         "phase": phase, "frames": frames, "frame_ms": frame_ms, "draws": draws,
+        "hidden": readout.gpu_culling.occluded,
         "frame": spread(&frame_times), "apply": spread(&apply), "draw": spread(&draw),
         "changed": part(&changed), "switched": part(&switched),
         "to_meshes": switches(&to_meshes), "to_volumes": switches(&to_volumes),

@@ -14,7 +14,7 @@ use glam::{Mat3, Mat4, Vec3};
 use super::bake::parallel;
 use super::cells::{Cells, Met};
 use super::{LEAF, LIGHT_ROW, SURFACE_OFFSET};
-use crate::tables::Look;
+use crate::tables::{CellLook, Look};
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -360,7 +360,7 @@ pub(super) enum Solid {
     /// Triangles of one look.
     Mesh(Arc<MeshTree>, Look),
     /// A voxel volume's cells, and the look of each of its materials.
-    Cells(Arc<Cells>, Arc<[Look]>),
+    Cells(Arc<Cells>, Arc<[CellLook]>),
 }
 
 /// Where a part is.
@@ -383,7 +383,7 @@ struct Part {
 /// What of a part a ray met.
 enum Side<'a> {
     Triangle(&'a Corners, Look),
-    Cell(Met, Look),
+    Cell(Met, CellLook),
 }
 
 impl Part {
@@ -432,14 +432,19 @@ impl Part {
     fn cmp(&self, other: &Self) -> Ordering {
         let placed = |part: &Self| {
             let Placed { model, two_sided } = part.placed;
-            let looks = match &part.solid {
-                Solid::Mesh(_, look) => std::slice::from_ref(look),
-                Solid::Cells(_, looks) => looks,
+            let light = |look: &Look| {
+                let (albedo, emission) = (look.albedo.to_array(), look.emission.to_array());
+                albedo.into_iter().chain(emission)
             };
-            let looks: Vec<f32> = (looks.iter())
-                .flat_map(|look| [look.albedo, look.emission])
-                .flat_map(|colour| colour.to_array())
-                .collect();
+            let looks: Vec<f32> = match &part.solid {
+                Solid::Mesh(_, look) => light(look).collect(),
+                Solid::Cells(_, looks) => (looks.iter())
+                    .flat_map(|cell| {
+                        let shows = [cell.blended, cell.two_sided];
+                        light(&cell.look).chain(shows.map(|on| f32::from(u8::from(on))))
+                    })
+                    .collect(),
+            };
             (model.to_cols_array().into_iter())
                 .chain([f32::from(u8::from(two_sided)), looks.len() as f32])
                 .chain(looks)
@@ -496,26 +501,27 @@ impl Part {
                 best.map(|triangle| Side::Triangle(triangle, *look))
             }
             Solid::Cells(cells, looks) => {
-                let met = cells.trace(origin, direction, *nearest)?;
+                let met = cells.trace(origin, direction, *nearest, looks)?;
                 *nearest = met.distance;
-                let look = looks.get(cells.material(&met)).copied();
-                Some(Side::Cell(met, look.unwrap_or_default()))
+                let look = cells.look(&met, looks);
+                Some(Side::Cell(met, look))
             }
         }
     }
 
     /// Its hit where a ray met `side` of it at `distance`.
     fn hit(&self, side: &Side, distance: f32) -> Hit {
-        let (normal, look) = match side {
+        let (normal, look, two_sided) = match side {
             Side::Triangle([_, e1, e2], look) => {
                 let model = &self.placed.model;
                 let normal = (model.transform_vector3(*e1)).cross(model.transform_vector3(*e2));
                 // A mirrored part winds the other way.
-                (if self.mirrored { -normal } else { normal }, look)
+                let normal = if self.mirrored { -normal } else { normal };
+                (normal, look, self.placed.two_sided)
             }
             Side::Cell(met, look) => {
                 let out = Mat3::from_mat4(self.inverse).transpose() * met.normal();
-                (out, look)
+                (out, &look.look, look.two_sided)
             }
         };
         Hit {
@@ -523,7 +529,7 @@ impl Part {
             normal: normal.normalize_or_zero(),
             albedo: look.albedo,
             emission: look.emission,
-            two_sided: self.placed.two_sided,
+            two_sided,
         }
     }
 }

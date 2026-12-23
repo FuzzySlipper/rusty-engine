@@ -207,12 +207,34 @@ of it keeps its shade. The cells of a body shade each other, not the scene aroun
 them: where the section met the rest, the shade goes with the contact.
 
 `SeeThroughSlots` names the materials that do not hide the cell behind them, such
-as glass: those a scene has from `Voxel.ConfigureMaterialOcclusion`. It is for
-`Meshes`. A volume draws every cell opaque, with the standard surface.
+as glass or a grate: those a scene has from `Voxel.ConfigureMaterialOcclusion`.
+Two cells of one such slot still hide their shared face. A material that blends or
+has holes needs its slot there, or the cells behind it are missing where it is
+looked through. [Windows and grates](#windows-and-grates) says how each drawing
+shows them.
 
 A software adapter draws a volume correctly but slowly, and says so by refusing
 `voxelVolumes` in its [settings readout](renderer-settings.md#renderer-settings).
 `Meshes` costs less than half as much there, and `Automatic` draws nothing else.
+
+### Windows and grates
+
+A cell of a material with holes (`Mask`) or one that blends (`Blend`) looks the
+same in a mesh and a volume, and light, rays and the probe volume's bake pass both
+alike. Where they differ, the volume is the more exact:
+
+- **Panes behind panes.** A volume blends the faces a ray meets from far to near. A
+  mesh blends them in the order they lie in it, which is wrong from some sides.
+- **The shadow of a one-sided grate.** A mesh's shadow map draws only the faces
+  turned away from the light, and a grate that lies against a wall has none there, so
+  it casts nothing on it. A volume's casts its bars.
+
+A blended cell casts no shadow unless its material has `TranslucentShadow`.
+
+Windows cost a volume more than walls: each pixel of glass is one more lit surface.
+In the fixture's corridor at 1920×1080 on an RX 9070 XT, the world pass takes 1.0 ms
+as volumes, and 2.3 ms with panes along both walls and grates in the ceiling. Meshes
+take 0.6 ms for the same windows. A pane that covers little of the view adds little.
 
 ### Automatic
 
@@ -230,9 +252,9 @@ The product shows a structure once and the Engine does the rest:
   where it lay is within a few. A nudge changes nothing, and neither does a shot at
   the floor or a wall, which wakes all that rests on it.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
-  cell of `SeeThroughSlots`, or of a material that is more than an opaque surface
-  (blended, water, foliage, a product shader, terrain layers, triplanar or
-  stochastic tiling, screen reflections).
+  cell of a material that is more than a standard surface (water, foliage, wind, a
+  product shader, terrain layers, triplanar or stochastic tiling, screen
+  reflections).
 
 The changes are spread over updates, about half a millisecond of work in each, so a
 roomful of debris that falls asleep together is not meshed in one. A body stays on

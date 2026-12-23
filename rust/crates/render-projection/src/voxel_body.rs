@@ -25,7 +25,6 @@ pub struct VoxelBodyLook {
     pub corner_occlusion: f32,
     /// The slots that do not hide the face of a cell beside them, such as
     /// glass: what `svc_mesh::SurfaceMeshOptions::non_occluding` is to a scene.
-    /// A volume draws every cell opaque and has no use for them.
     pub see_through: BTreeSet<u16>,
     pub layer: RenderLayer,
     pub shadow_casting: ShadowCasting,
@@ -44,9 +43,9 @@ impl VoxelBodyLook {
             .map(String::as_str)
     }
 
-    /// The slots whose cells a volume does not show as meshes do: the
-    /// see-through ones, and those with a material of more than an opaque
-    /// surface. `material` gives a catalog material by its id.
+    /// The slots whose cells a volume does not show as meshes do: those with a
+    /// material of more than a standard surface. `material` gives a catalog
+    /// material by its id.
     pub(crate) fn beyond_volumes<'m>(
         &self,
         material: impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
@@ -57,7 +56,6 @@ impl VoxelBodyLook {
             .chain(faces)
             .filter(|(_, id)| material(id).is_some_and(|material| !material.volumes_show()))
             .map(|(slot, _)| slot)
-            .chain(self.see_through.iter().copied())
             .collect()
     }
 

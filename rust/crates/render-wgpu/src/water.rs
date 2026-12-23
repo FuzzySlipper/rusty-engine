@@ -125,12 +125,12 @@ impl WaterScene {
         }
     }
 
-    /// Whether a blended draw list holds a water material, and whether one
-    /// of them reads the scene's colour.
+    /// Whether a blended draw list holds what reads the scene's depth, and
+    /// whether one of them reads its colour.
     pub fn wanted(features: impl Iterator<Item = Features>) -> (bool, bool) {
         features.fold((false, false), |(water, scene), features| {
             (
-                water || features.contains(Features::WATER),
+                water || features.reads_scene_depth(),
                 scene || features.contains(Features::WATER_SCENE),
             )
         })

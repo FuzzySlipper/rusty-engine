@@ -28,7 +28,8 @@
 //   a bit for each of its 64 bricks that has a solid cell; w the slot with
 //   the high bytes of its entries, or NO_SLOT when they fit in one.
 // - a palette entry: xyz the material row of each face (+X, -X, +Y, -Y, +Z,
-//   -Z), 16 bits each; w its quarter turns.
+//   -Z), 16 bits each; w its quarter turns, two bits, then its kind
+//   (`see_through_kind`).
 //
 // `volume_bricks` has four texels an axis for each slot: a brick's solid
 // cells, a bit each. `volume_cells` has sixteen: a cell's palette entry.
@@ -67,6 +68,19 @@ const DEPTH_HAIR: f32 = 1e-6;
 // The axis of a hit on the solid cell the ray started inside.
 const NO_AXIS: u32 = 3u;
 
+// Whether what is compiled may draw a volume with cells that can be seen
+// through (`VolumeGrid.see_through`): the parts of such volumes (MASK), and
+// rays, which meet any volume.
+#ifdef MASK
+const MAY_SEE_THROUGH: bool = true;
+#else
+#ifdef RAY_TRACE
+const MAY_SEE_THROUGH: bool = true;
+#else
+const MAY_SEE_THROUGH: bool = false;
+#endif
+#endif
+
 // A volume's part as it is packed in its row's `palette` (render-wgpu
 // `volumes::part_words`).
 struct VolumeGrid {
@@ -80,6 +94,8 @@ struct VolumeGrid {
     // The box around its solid cells, `high` past the last.
     low: vec3<i32>,
     high: vec3<i32>,
+    // A ray may go on through some of its cells (`volume_next`).
+    see_through: bool,
 };
 
 fn unpack_cell(word: u32) -> vec3<i32> {
@@ -94,6 +110,7 @@ fn volume_grid(words: vec4<u32>) -> VolumeGrid {
         f32(words.y >> 24u) / 255.0,
         unpack_cell(words.z),
         unpack_cell(words.w) + 1,
+        (words.z >> 30u) != 0u,
     );
 }
 
@@ -179,6 +196,8 @@ struct VolumeHit {
     point: vec3<f32>,
     // The cell's palette entry.
     entry: u32,
+    // It met the face from inside the cell, on its way out (`volume_next`).
+    back: bool,
 };
 
 // A ray ready to be walked: `inverse` is one over its direction, and `ahead`
@@ -288,106 +307,266 @@ fn cell_entry(tile: vec4<u32>, cell: vec3<i32>) -> u32 {
     return entry | (textureLoad(volume_cells, vec3<i32>(slot_corner(tile.w) * 16u + within), 0).x << 8u);
 }
 
-// The first solid cell on the ray through `point` along `direction`, from the
-// time `start` on (which may be before `point`). A ray that starts in solid
-// cells `sees_out` of them, as an eye sees out through the back faces of a
-// mesh, or stops there, as a light in them is shut in.
-fn volume_trace(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, start: f32, sees_out: bool) -> VolumeHit {
-    var hit: VolumeHit;
-    let walk = walk_along(point, direction);
-    let climbs = walk.ahead == vec3<i32>(1);
-    let enters = crossing(walk, select(grid.high, grid.low, climbs));
-    let leaves = crossing(walk, select(grid.low, grid.high, climbs));
+// Where a ray is in a volume: in `cell`, which it came into at `time` across
+// `axis`, NO_AXIS for one that started inside the box.
+struct Entered {
+    walk: Walk,
+    // It meets the box at all.
+    inside: bool,
+    cell: vec3<i32>,
+    axis: u32,
+    time: f32,
+};
+
+// The ray through `point` along `direction` where it comes into the box, from
+// the time `start` on (which may be before `point`).
+fn volume_enter(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, start: f32) -> Entered {
+    var out: Entered;
+    out.walk = walk_along(point, direction);
+    let climbs = out.walk.ahead == vec3<i32>(1);
+    let enters = crossing(out.walk, select(grid.high, grid.low, climbs));
+    let leaves = crossing(out.walk, select(grid.low, grid.high, climbs));
     let entered = last_axis(enters);
     let left = first_axis(leaves);
     let entry_time = enters[entered];
     let exit_time = leaves[left];
     if entry_time > exit_time || (entry_time == exit_time && entered > left) || exit_time <= start {
-        return hit;
+        return out;
     }
+    out.inside = true;
     // Into the box by a face, or inside it from the start, where a ray on a
     // plane is in the cell it goes on into.
-    var time = start;
-    var axis = NO_AXIS;
+    out.time = start;
+    out.axis = NO_AXIS;
     var also = vec3<bool>(true);
     if entry_time > start {
-        time = entry_time;
-        axis = entered;
+        out.time = entry_time;
+        out.axis = entered;
         also = before(entered);
     }
-    var cell = cell_after(walk, time, also, grid.low, grid.high - 1);
-    if axis != NO_AXIS {
-        cell[axis] = select(grid.high[axis] - 1, grid.low[axis], climbs[axis]);
+    out.cell = cell_after(out.walk, out.time, also, grid.low, grid.high - 1);
+    if out.axis != NO_AXIS {
+        out.cell[out.axis] = select(grid.high[out.axis] - 1, grid.low[out.axis], climbs[out.axis]);
     }
-    // Still in the solid cells it started in.
-    var within = sees_out && axis == NO_AXIS;
-    var tile = tile_row(grid, cell);
-    var tile_at = cell >> vec3<u32>(4u);
-    // Every pass leaves the block the ray is in, so the walk ends with the box.
-    loop {
-        let at = cell >> vec3<u32>(4u);
-        if any(at != tile_at) {
-            tile_at = at;
-            tile = tile_row(grid, cell);
-        }
-        var size = 16;
-        if tile.x != NO_SLOT {
-            // The bricks of the tile's octant around the cell, in the half
-            // of the bits its z is in.
-            let bricks = select(tile.y, tile.z, (cell.z & 8) != 0);
-            let brick_at = (cell >> vec3<u32>(2u)) & vec3<i32>(3);
-            let octant = 0x00330033u << u32((brick_at.x & 2) + (brick_at.y & 2) * 4);
-            size = select(4, 8, (bricks & octant) == 0u);
-            if size == 4 && has_bit(tile.yz, bit_of(brick_at)) {
-                let solid = brick_cells(tile.x, cell);
-                let brick = cell >> vec3<u32>(2u);
-                var times = crossing(walk, cell + walk.ahead);
-                loop {
-                    let is_solid = has_bit(solid, bit_of(cell & vec3<i32>(3)));
-                    if is_solid && !within {
-                        hit.found = true;
-                        hit.cell = cell;
-                        hit.axis = axis;
-                        hit.time = time;
-                        hit.point = point + direction * time;
-                        hit.entry = cell_entry(tile, cell);
-                        if axis != NO_AXIS {
-                            hit.side = -f32(walk.step[axis]);
-                            // On the face itself, whatever the time rounds to.
-                            hit.point[axis] = f32(cell[axis] + 1 - walk.ahead[axis]);
-                        }
-                        return hit;
-                    }
-                    within &= is_solid;
-                    axis = first_axis(times);
-                    time = times[axis];
-                    cell[axis] += walk.step[axis];
-                    if (cell[axis] >> 2u) != brick[axis] {
-                        break;
-                    }
-                    times[axis] = crossing(walk, cell + walk.ahead)[axis];
-                }
-                if any(cell < grid.low) || any(cell >= grid.high) {
-                    return hit;
-                }
-                continue;
-            }
-        }
-        // Over an empty block, to the face the ray leaves it by.
-        within = false;
-        let low = cell & vec3<i32>(-size);
-        let high = low + size;
-        let out = crossing(walk, select(low, high, climbs));
-        axis = first_axis(out);
-        time = out[axis];
-        let next = select(low[axis] - 1, high[axis], climbs[axis]);
-        cell = cell_after(walk, time, before(axis), select(low, cell, climbs), select(cell, high - 1, climbs));
-        cell[axis] = next;
-        if any(cell < grid.low) || any(cell >= grid.high) {
-            return hit;
+    return out;
+}
+
+// How far the ray may step from `cell`, whose tile's row is `tile`: over the
+// empty block of so many cells an edge it is in, or 1 where the brick around
+// it has a solid cell.
+fn empty_around(tile: vec4<u32>, cell: vec3<i32>) -> i32 {
+    if tile.x == NO_SLOT {
+        return 16;
+    }
+    // The bricks of the tile's octant around the cell, in the half of the
+    // bits its z is in.
+    let bricks = select(tile.y, tile.z, (cell.z & 8) != 0);
+    let brick = (cell >> vec3<u32>(2u)) & vec3<i32>(3);
+    let octant = 0x00330033u << u32((brick.x & 2) + (brick.y & 2) * 4);
+    if (bricks & octant) == 0u {
+        return 8;
+    }
+    return select(4, 1, has_bit(tile.yz, bit_of(brick)));
+}
+
+// Over the empty block of `size` cells an edge around `cell`, to the face the
+// ray leaves it by.
+fn volume_over(at: Entered, size: i32) -> Entered {
+    let climbs = at.walk.ahead == vec3<i32>(1);
+    let low = at.cell & vec3<i32>(-size);
+    let high = low + size;
+    var out = at;
+    let leaves = crossing(at.walk, select(low, high, climbs));
+    out.axis = first_axis(leaves);
+    out.time = leaves[out.axis];
+    let next = select(low[out.axis] - 1, high[out.axis], climbs[out.axis]);
+    out.cell = cell_after(at.walk, out.time, before(out.axis), select(low, at.cell, climbs),
+        select(at.cell, high - 1, climbs));
+    out.cell[out.axis] = next;
+    return out;
+}
+
+fn outside(grid: VolumeGrid, cell: vec3<i32>) -> bool {
+    return any(cell < grid.low) || any(cell >= grid.high);
+}
+
+// The hit of a ray on the face it crosses into `at.cell`, whose palette entry
+// is `entry`, or by which it leaves the cell `back` from there.
+fn volume_met(at: Entered, point: vec3<f32>, direction: vec3<f32>, entry: u32, back: bool) -> VolumeHit {
+    var hit: VolumeHit;
+    hit.found = true;
+    hit.cell = at.cell;
+    hit.axis = at.axis;
+    hit.time = at.time;
+    hit.point = point + direction * at.time;
+    hit.entry = entry;
+    hit.back = back;
+    if at.axis != NO_AXIS {
+        let onward = at.walk.step[at.axis];
+        hit.side = f32(select(-onward, onward, back));
+        // On the face itself, whatever the time rounds to.
+        hit.point[at.axis] = f32(at.cell[at.axis] + 1 - at.walk.ahead[at.axis]);
+        if back {
+            hit.cell[at.axis] -= onward;
         }
     }
     return hit;
+}
+
+// The first solid cell on the ray through `point` along `direction`, from the
+// time `start` on. A ray that starts in solid cells `sees_out` of them, as an
+// eye sees out through the back faces of a mesh, or stops there, as a light
+// in them is shut in. For a volume with no cell a ray goes on through.
+fn volume_trace(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, start: f32, sees_out: bool) -> VolumeHit {
+    var nothing: VolumeHit;
+    var at = volume_enter(grid, point, direction, start);
+    if !at.inside {
+        return nothing;
+    }
+    // Still in the solid cells it started in.
+    var within = sees_out && at.axis == NO_AXIS;
+    var tile = tile_row(grid, at.cell);
+    var tile_at = at.cell >> vec3<u32>(4u);
+    // Every pass leaves the block the ray is in, so the walk ends with the box.
+    loop {
+        if any((at.cell >> vec3<u32>(4u)) != tile_at) {
+            tile_at = at.cell >> vec3<u32>(4u);
+            tile = tile_row(grid, at.cell);
+        }
+        let size = empty_around(tile, at.cell);
+        if size == 1 {
+            let solid = brick_cells(tile.x, at.cell);
+            let brick = at.cell >> vec3<u32>(2u);
+            var times = crossing(at.walk, at.cell + at.walk.ahead);
+            loop {
+                let is_solid = has_bit(solid, bit_of(at.cell & vec3<i32>(3)));
+                if is_solid && !within {
+                    return volume_met(at, point, direction, cell_entry(tile, at.cell), false);
+                }
+                within &= is_solid;
+                at.axis = first_axis(times);
+                at.time = times[at.axis];
+                at.cell[at.axis] += at.walk.step[at.axis];
+                if (at.cell[at.axis] >> 2u) != brick[at.axis] {
+                    break;
+                }
+                times[at.axis] = crossing(at.walk, at.cell + at.walk.ahead)[at.axis];
+            }
+        } else {
+            within = false;
+            at = volume_over(at, size);
+        }
+        if outside(grid, at.cell) {
+            return nothing;
+        }
+    }
+    return nothing;
+}
+
+// Cells seen through --------------------------------------------------------
+//
+// A ray that goes on through cells, of glass or with holes in them, meets the
+// faces a mesh of the cells has (svc-mesh `binary.rs`), one after another. A
+// cell hides the faces of what is beside it, but one that is seen through
+// those of its own kind alone: glass in glass has none, and stone behind it
+// shows.
+
+// A ray on its way through a volume.
+struct Sight {
+    at: Entered,
+    // The entry of the cell it came from, 0 for air.
+    left: u32,
+    // It has met the face it left that cell by.
+    past: bool,
+    // It goes on out of the solid cells it starts in.
+    sees_out: bool,
+};
+
+fn volume_sight(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, start: f32, sees_out: bool) -> Sight {
+    return Sight(volume_enter(grid, point, direction, start), 0u, false, sees_out);
+}
+
+// 0 for a cell that hides every face it touches; one that is seen through
+// hides those of its own kind.
+fn see_through_kind(grid: VolumeGrid, entry: u32) -> u32 {
+    return volume_row(grid.palette + entry).w >> 2u;
+}
+
+// Whether a cell of palette entry `own` has a face toward one of `beside`.
+fn has_face(grid: VolumeGrid, own: u32, beside: u32) -> bool {
+    if own == 0u || own == beside {
+        return false;
+    }
+    if beside == 0u {
+        return true;
+    }
+    let kind = see_through_kind(grid, beside);
+    return kind != 0u && kind != see_through_kind(grid, own);
+}
+
+// The next face on the ray through `point` along `direction`, from inside its
+// cell (`VolumeHit.back`) or from outside; no more once it is not `found`.
+fn volume_next(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, sight: ptr<function, Sight>) -> VolumeHit {
+    var nothing: VolumeHit;
+    var at = (*sight).at;
+    var left = (*sight).left;
+    var past = (*sight).past;
+    if !at.inside {
+        return nothing;
+    }
+    var tile = vec4<u32>(NO_SLOT);
+    var tile_at = vec3<i32>(-1);
+    var solid = vec2<u32>(0u);
+    var brick = vec3<i32>(-1);
+    loop {
+        let gone = outside(grid, at.cell);
+        var entry = 0u;
+        var size = 16;
+        if !gone {
+            if any((at.cell >> vec3<u32>(4u)) != tile_at) {
+                tile_at = at.cell >> vec3<u32>(4u);
+                tile = tile_row(grid, at.cell);
+            }
+            size = empty_around(tile, at.cell);
+            if size == 1 {
+                if any((at.cell >> vec3<u32>(2u)) != brick) {
+                    brick = at.cell >> vec3<u32>(2u);
+                    solid = brick_cells(tile.x, at.cell);
+                }
+                if has_bit(solid, bit_of(at.cell & vec3<i32>(3))) {
+                    entry = cell_entry(tile, at.cell);
+                }
+            }
+        }
+        if at.axis == NO_AXIS {
+            if entry != 0u && !(*sight).sees_out && see_through_kind(grid, entry) == 0u {
+                (*sight).at.inside = false;
+                return volume_met(at, point, direction, entry, false);
+            }
+        } else if entry != left {
+            let back = !past && has_face(grid, left, entry);
+            if back || has_face(grid, entry, left) {
+                (*sight).at = at;
+                (*sight).left = select(entry, left, back);
+                (*sight).past = back;
+                return volume_met(at, point, direction, select(entry, left, back), back);
+            }
+        }
+        if gone {
+            return nothing;
+        }
+        left = entry;
+        past = false;
+        if size == 1 {
+            let times = crossing(at.walk, at.cell + at.walk.ahead);
+            at.axis = first_axis(times);
+            at.time = times[at.axis];
+            at.cell[at.axis] += at.walk.step[at.axis];
+        } else {
+            at = volume_over(at, size);
+        }
+    }
+    return nothing;
 }
 
 // Where the ray through `point` from `eye` meets the plane of `hit`'s face,
@@ -420,7 +599,8 @@ const RING_V: u32 = 0x6a40u;
 // How light the corners between the cells leave a hit, 1 in the open: what a
 // mesh of the cells has at the same point (svc-mesh `cube_corner_levels`). A
 // corner of the face is as dark as the three cells that meet there over it are
-// solid, and wholly where the two beside the face are. The face is two
+// solid, and wholly where the two beside the face are; one that is seen
+// through darkens none. The face is two
 // triangles, split between its lighter pair of corners.
 fn volume_corner_light(grid: VolumeGrid, hit: VolumeHit) -> f32 {
     if grid.corner_occlusion == 0.0 || hit.axis == NO_AXIS {
@@ -445,7 +625,11 @@ fn volume_corner_light(grid: VolumeGrid, hit: VolumeHit) -> f32 {
             brick = cell >> vec3<u32>(2u);
             solid = solid_around(grid, cell);
         }
-        ring |= u32(has_bit(solid, bit_of(cell & vec3<i32>(3)))) << index;
+        var closes = has_bit(solid, bit_of(cell & vec3<i32>(3)));
+        if MAY_SEE_THROUGH && grid.see_through && closes {
+            closes = see_through_kind(grid, cell_entry(tile_row(grid, cell), cell)) == 0u;
+        }
+        ring |= u32(closes) << index;
     }
     if ring == 0u {
         return 1.0;

@@ -72,6 +72,11 @@ pub struct VolumePaletteEntry {
     /// Quarter turns about +Y the cell carries its textures by, 0 to 3, as a
     /// voxel's state turns its faces (svc-mesh `voxel_tile_offset`).
     pub turns: u8,
+    /// The slot of a cell that does not hide what is beside it, such as
+    /// glass: it hides the faces of cells of its own slot alone, and darkens
+    /// no corner. `None` for a cell that hides every face it touches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub see_through: Option<u16>,
 }
 
 /// The entries of a tile's cells, X-fastest.

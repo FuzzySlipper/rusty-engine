@@ -9,8 +9,8 @@ use engine_spatial::{
     SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyId, VoxelBodyPlan, VoxelBodyPose,
 };
 use render_model::{
-    InPlaceOf, MaterialAlphaModeDescriptor, MeshPayloadDescriptor, RenderDiff, RenderHandle,
-    RenderMaterialDescriptor, Transform, VoxelVolume,
+    InPlaceOf, MaterialAlphaModeDescriptor, MaterialShaderDescriptor, MeshPayloadDescriptor,
+    RenderDiff, RenderHandle, RenderMaterialDescriptor, Transform, VoxelVolume,
 };
 use render_projection::{
     VoxelBodyConditions, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyEye, VoxelBodyLook,
@@ -159,12 +159,27 @@ fn opaque(id: &str) -> RenderMaterialDescriptor {
     RenderMaterialDescriptor::plain(id)
 }
 
+/// A material of a product's shader, which volumes do not draw.
+fn shaded(id: &str) -> RenderMaterialDescriptor {
+    RenderMaterialDescriptor {
+        shader: Some(MaterialShaderDescriptor {
+            shader: "shader/any".to_owned(),
+            parameters: Default::default(),
+            textures: Default::default(),
+            displacement_bound: 0.0,
+            skinned: false,
+        }),
+        ..opaque(id)
+    }
+}
+
 struct Scene {
     bodies: VoxelBodies,
     drawings: VoxelBodyDrawings,
     retained: Retained,
     choice: VoxelBodyDrawing,
     materials: BTreeMap<String, RenderMaterialDescriptor>,
+    see_through: BTreeSet<u16>,
     awake: BTreeSet<VoxelBodyId>,
     volumes: bool,
     eye: Option<VoxelBodyEye>,
@@ -182,6 +197,7 @@ impl Scene {
             retained: Retained::default(),
             choice: VoxelBodyDrawing::Automatic,
             materials: materials.into(),
+            see_through: BTreeSet::new(),
             awake: BTreeSet::new(),
             volumes: true,
             eye: Some(VoxelBodyEye {
@@ -196,6 +212,7 @@ impl Scene {
     fn show(&mut self, body: VoxelBody) -> VoxelBodyId {
         let look = VoxelBodyLook {
             materials: [(STONE, "stone".into()), (GLASS, "glass".into())].into(),
+            see_through: self.see_through.clone(),
             ..VoxelBodyLook::default()
         };
         let id = self.bodies.insert(body);
@@ -462,12 +479,8 @@ fn a_large_body_is_a_volume_until_its_last_mesh_is_made() {
 #[test]
 fn what_a_volume_cannot_show_is_meshes_as_it_moves() {
     let mut scene = Scene::new();
-    // A pane beside stone, in a loose body: glass that hides nothing.
-    let blend = RenderMaterialDescriptor {
-        alpha_mode: MaterialAlphaModeDescriptor::Blend,
-        ..opaque("glass")
-    };
-    scene.materials.insert("glass".to_owned(), blend.clone());
+    // A pane beside stone, in a loose body: a product's shader.
+    scene.materials.insert("glass".to_owned(), shaded("glass"));
     let mut wall = pillar([8, 8, 1], 5.0, false);
     let values: Vec<_> = (wall.cells().iter())
         .map(|(cell, value)| match cell.x < 4 {
@@ -492,15 +505,29 @@ fn what_a_volume_cannot_show_is_meshes_as_it_moves() {
     scene.awake.insert(piece);
     scene.settle();
     assert!(scene.meshed(id) && !scene.meshed(piece));
-    // A material that turns to glass takes the body it is on with it.
-    let stone = RenderMaterialDescriptor {
-        id: "stone".to_owned(),
-        ..blend
-    };
-    scene.materials.insert("stone".to_owned(), stone);
+    // A material that is given the shader takes the body it is on with it.
+    scene.materials.insert("stone".to_owned(), shaded("stone"));
     scene.settle();
     assert!(scene.meshed(piece));
     assert_eq!(scene.retained.picture(), scene.afresh());
+}
+
+/// A volume shows glass, and cells that do not hide those beside them.
+#[test]
+fn a_moving_body_of_glass_is_a_volume() {
+    let mut scene = Scene::new();
+    let glass = RenderMaterialDescriptor {
+        alpha_mode: MaterialAlphaModeDescriptor::Blend,
+        ..opaque("stone")
+    };
+    scene.materials.insert("stone".to_owned(), glass);
+    scene.see_through = [STONE].into();
+    let id = scene.show(pillar([8, 8, 1], 5.0, false));
+    scene.awake.insert(id);
+    scene.settle_for(LONG);
+    assert!(!scene.meshed(id));
+    let volume = scene.retained.volumes.values().next().expect("a volume");
+    assert_eq!(volume.palette[1].see_through, Some(STONE));
 }
 
 /// Its meshes take several calls, and it goes on moving in each.
@@ -510,11 +537,7 @@ fn a_body_changes_to_meshes_where_it_has_moved_to() {
     let id = scene.show(pillar([24, 24, 24], 5.0, false));
     scene.awake.insert(id);
     scene.settle();
-    let blend = RenderMaterialDescriptor {
-        alpha_mode: MaterialAlphaModeDescriptor::Blend,
-        ..opaque("stone")
-    };
-    scene.materials.insert("stone".to_owned(), blend);
+    scene.materials.insert("stone".to_owned(), shaded("stone"));
     scene.time = 2;
     let mut calls = 0;
     while !scene.meshed(id) {

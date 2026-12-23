@@ -1,12 +1,14 @@
 // Rays walked through one voxel volume (`rusty::volume`): each ray's first
-// solid cell, for tests that compare the walk with a plain one.
+// solid cell, or with cells that can be seen through (MASK) one of the faces
+// it meets, for tests that compare the walk with a plain one.
 
-#import rusty::volume::{volume_grid, volume_trace, volume_corner_light}
+#import rusty::volume::{volume_grid, volume_trace, volume_sight, volume_next, volume_corner_light, VolumeHit}
 
 struct Ray {
     // A point the ray passes through, in cells, and the time it starts at
     // (w), along `direction` from there; whether it sees out of the solid
-    // cells it starts in (w not 0).
+    // cells it starts in (w odd), and after how many faces the one asked for
+    // comes (w's half).
     point: vec4<f32>,
     direction: vec4<f32>,
 };
@@ -41,8 +43,17 @@ fn cs_walk(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let ray = rays[id.x];
     let grid = volume_grid(walked.words);
-    let hit = volume_trace(grid, ray.point.xyz, ray.direction.xyz, ray.point.w,
-        ray.direction.w != 0.0);
+    let asked = u32(ray.direction.w);
+    let sees_out = (asked & 1u) != 0u;
+#ifdef MASK
+    var sight = volume_sight(grid, ray.point.xyz, ray.direction.xyz, ray.point.w, sees_out);
+    var hit: VolumeHit;
+    for (var face = 0u; face <= asked >> 1u; face++) {
+        hit = volume_next(grid, ray.point.xyz, ray.direction.xyz, &sight);
+    }
+#else
+    let hit = volume_trace(grid, ray.point.xyz, ray.direction.xyz, ray.point.w, sees_out);
+#endif
     hits[id.x] = Hit(hit.cell, hit.axis, vec4<f32>(hit.point, hit.time), hit.entry, u32(hit.found), hit.side,
         volume_corner_light(grid, hit));
 }

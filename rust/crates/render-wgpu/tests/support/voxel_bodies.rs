@@ -221,12 +221,19 @@ impl Projected {
         region_edge: u32,
         dressed: &[RenderDiff],
     ) -> Self {
-        let materials = dressed.iter().filter_map(|op| match op {
-            RenderDiff::DefineMaterial { material } => {
-                Some((material.id.clone(), material.clone()))
-            }
-            _ => None,
-        });
+        let materials: BTreeMap<_, _> = (dressed.iter())
+            .filter_map(|op| match op {
+                RenderDiff::DefineMaterial { material } => {
+                    Some((material.id.clone(), material.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        // What light goes through hides nothing beside it.
+        let clear = |slot: &u16| {
+            let surface = materials[&voxel_material_id(*slot)].voxel_surface.as_ref();
+            surface.is_some_and(|it| it.alpha_mode != VoxelSurfaceAlphaModeDescriptor::Opaque)
+        };
         let options = SurfaceMeshOptions::default();
         let mut drawn = Self {
             whole,
@@ -240,11 +247,12 @@ impl Projected {
                 materials: palette()
                     .map(|(id, _)| (u16::from(id), voxel_material_id(u16::from(id))))
                     .collect(),
+                see_through: palette().map(|(id, _)| id.into()).filter(clear).collect(),
                 corner_occlusion: CORNER_OCCLUSION,
                 ..VoxelBodyLook::default()
             },
             ops: Vec::new(),
-            materials: materials.collect(),
+            materials,
         };
         // As a presentation has them (`VoxelBodyLook::swatch`).
         let ways = match (whole, pieces) {

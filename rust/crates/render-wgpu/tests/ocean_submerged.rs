@@ -86,6 +86,49 @@ fn sheet(harness: &mut Harness, at: [f32; 3], upright: bool) {
     ]);
 }
 
+/// The same sheet as cells of a voxel volume.
+fn cells(harness: &mut Harness, at: [f32; 3]) {
+    const DIMS: [u32; 3] = [15, 1, 15];
+    const VOLUME: &str = "volume/sheet";
+    let palette = [None, Some(1)].map(|see_through| VolumePaletteEntry {
+        see_through,
+        ..Default::default()
+    });
+    harness.apply(vec![
+        RenderDiff::DefineMaterial {
+            material: blended("material/sheet", RED),
+        },
+        RenderDiff::DefineVoxelVolume {
+            volume: VoxelVolume {
+                id: VOLUME.to_owned(),
+                cell_size: 0.1,
+                texture_origin: [0; 3],
+                occupied: Some(VolumeBox {
+                    min: [0; 3],
+                    max: DIMS,
+                }),
+                corner_occlusion: 0.0,
+                palette: palette.into(),
+                materials: vec!["material/sheet".to_owned()],
+                cells: VolumeCells::from_fn(DIMS, |_| 1),
+            },
+        },
+        RenderDiff::CreateVoxelVolumeInstance {
+            handle: RenderHandle::new(THING),
+            parent: None,
+            instance: VoxelVolumeInstanceDescriptor {
+                volume: VOLUME.to_owned(),
+                transform: transform([at[0] - 0.75, at[1] - 0.05, at[2] - 0.75], 0.0, [1.0; 3]),
+                visible: true,
+                metadata: RenderMetadata::default(),
+                layer: RenderLayer::Scene,
+                shadow_casting: Default::default(),
+                in_place_of: None,
+            },
+        },
+    ]);
+}
+
 fn white(harness: &mut Harness) -> String {
     let (texture, hash) =
         harness
@@ -222,8 +265,9 @@ fn splat(harness: &mut Harness, at: [f32; 3]) {
 
 type Put = fn(&mut Harness, [f32; 3]);
 
-const KINDS: [(&str, Put); 8] = [
+const KINDS: [(&str, Put); 9] = [
     ("part", |harness, at| sheet(harness, at, false)),
+    ("cells", cells),
     ("sprite", |harness, at| sprite(harness, at, 0.0)),
     ("soft sprite", |harness, at| sprite(harness, at, 0.2)),
     ("cube", |harness, at| {
@@ -274,10 +318,10 @@ fn red(picture: &[u8]) -> f32 {
 }
 
 /// Each kind of blended draw shows through the surface, the fainter the
-/// deeper it lies; multisampled, a part and a splat, whose passes differ.
+/// deeper it lies; multisampled, a part, cells and a splat, whose passes differ.
 #[test]
 fn what_blends_under_the_sea_shows_through_it() {
-    let one_of_each = [KINDS[0], KINDS[7]];
+    let one_of_each = [KINDS[0], KINDS[1], KINDS[8]];
     for (samples, kinds) in [
         (Antialiasing::Off, &KINDS[..]),
         (Antialiasing::Msaa4, &one_of_each),
@@ -319,7 +363,7 @@ fn nothing_shows_through_the_bed() {
     let bare = harness.render(&overhead()).1;
     let without = bytes(&harness);
     for (place, layer) in [([30.0, 6.0, 0.0], false), ([0.0, -15.0, 0.0], true)] {
-        for (kind, put) in [KINDS[0], KINDS[4], KINDS[7]] {
+        for (kind, put) in [KINDS[0], KINDS[1], KINDS[5], KINDS[8]] {
             put(&mut harness, place);
             let hidden = harness.render(&overhead()).1;
             clear(&mut harness, kind);

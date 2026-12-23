@@ -1633,7 +1633,7 @@ fn cells(
     let mut palette = vec![VolumePaletteEntry::default()];
     palette.extend((0..materials.len() as u16).map(|face| VolumePaletteEntry {
         faces: [face; 6],
-        turns: 0,
+        ..VolumePaletteEntry::default()
     }));
     let cells = VolumeCells::from_fn(dims, entry);
     VoxelVolume {

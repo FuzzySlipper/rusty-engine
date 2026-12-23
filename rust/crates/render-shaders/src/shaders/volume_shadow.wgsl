@@ -5,6 +5,9 @@
 
 #import rusty::view::{parts, instances, shadow_views}
 #import rusty::volume::{volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside}
+#ifdef MASK
+#import rusty::volume_material::{volume_see, PixelRays, SEES_SHOWN, SEES_CASTERS}
+#endif
 
 struct Layer {
     index: u32,
@@ -19,6 +22,10 @@ struct VsOut {
     @location(2) @interpolate(flat) eye: vec4<f32>,
     @location(3) @interpolate(flat) clip_z: vec4<f32>,
     @location(4) @interpolate(flat) clip_w: vec4<f32>,
+#ifdef MASK
+    // The texture-space cell of the volume's first.
+    @location(5) @interpolate(flat) origin: vec3<f32>,
+#endif
 };
 
 @vertex
@@ -33,7 +40,17 @@ fn vs_shadow(
         * cells_from(row.model, size, shadow_views[layer.index].origin.xyz);
     let placed = volume_corner(volume_grid(row.palette), corner, normal, to_clip);
     let rows = transpose(to_clip);
-    return VsOut(placed.clip, placed.point, row.palette, placed.eye, rows[2], rows[3]);
+    var out: VsOut;
+    out.clip = placed.clip;
+    out.point = placed.point;
+    out.grid = row.palette;
+    out.eye = placed.eye;
+    out.clip_z = rows[2];
+    out.clip_w = rows[3];
+#ifdef MASK
+    out.origin = vec3<f32>(row.normal_x.w, row.normal_y.w, row.normal_z.w);
+#endif
+    return out;
 }
 
 struct Met {
@@ -52,7 +69,14 @@ fn met(in: VsOut, sees_out: bool) -> Met {
     let right = in.point + dpdx(in.point);
     let below = in.point + dpdy(in.point);
     let direction = volume_direction(in.point, in.eye);
-    let hit = volume_trace(volume_grid(in.grid), in.point, direction, near_crossing(in.point, direction, in.clip_z), sees_out);
+    let near = near_crossing(in.point, direction, in.clip_z);
+#ifdef MASK
+    // The eye sees out of the cells it is in, and a light does not.
+    let hit = volume_see(volume_grid(in.grid), PixelRays(in.point, right, below, in.eye), in.origin, near, sees_out,
+        select(SEES_CASTERS, SEES_SHOWN, sees_out));
+#else
+    let hit = volume_trace(volume_grid(in.grid), in.point, direction, near, sees_out);
+#endif
     if !hit.found {
         return Met(false, 1.0, 0.0);
     }

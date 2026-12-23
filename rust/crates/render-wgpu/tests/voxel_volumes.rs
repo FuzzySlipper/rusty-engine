@@ -19,13 +19,28 @@ use render_projection::{
     VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook, VoxelProjectionInstance,
     VoxelRenderProjector,
 };
-use render_wgpu::{OffscreenTarget, RendererOptions};
+use render_wgpu::{Gpu, OffscreenTarget, RendererOptions};
 use support::*;
 
 const CELL: f64 = 0.125;
 const MARKED: u16 = 1;
 const PLAIN: u16 = 2;
 const GLOWING: u16 = 3;
+/// Glass, a grate (a map with holes), a grate that shows from both sides, and
+/// stone that does not hide what is beside it all the same.
+const GLASS: u16 = 10;
+const GRATE: u16 = 11;
+const MESHWORK: u16 = 12;
+const FROSTED: u16 = 13;
+const SEEN_THROUGH: [u16; 4] = [GLASS, GRATE, MESHWORK, FROSTED];
+
+/// A look whose cells of the slots above do not hide those beside them.
+fn look() -> VoxelBodyLook {
+    VoxelBodyLook {
+        see_through: SEEN_THROUGH.into(),
+        ..VoxelBodyLook::default()
+    }
+}
 
 /// A cell's material and its quarter turns; none for an empty one.
 type Cell = Option<(u16, u16)>;
@@ -76,7 +91,10 @@ fn cubes(body: &VoxelBody) -> VoxelCollisionScene {
         CELL,
         32,
         solids,
-        SurfaceMeshOptions::default(),
+        SurfaceMeshOptions {
+            non_occluding: SEEN_THROUGH.into(),
+            ..SurfaceMeshOptions::default()
+        },
     )
     .expect("a scene of cubes")
 }
@@ -172,15 +190,28 @@ const FLOOR: f32 = -1.0;
 /// A stage without multisampling: a volume's edges are smoothed only where
 /// its box's are.
 fn staged(shadows: bool) -> Harness {
-    let mut harness = Harness::new(RendererOptions {
-        default_world_lights: false,
-        settings: RendererSettingsDescriptor {
-            shadows,
-            ..RendererSettingsDescriptor::DEFAULT
-        },
-        ..RendererOptions::default()
-    });
+    let settings = RendererSettingsDescriptor {
+        shadows,
+        ..RendererSettingsDescriptor::DEFAULT
+    };
+    let mut harness = Harness::new(options(settings));
     harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 1);
+    stage(&mut harness);
+    harness
+}
+
+fn options(settings: RendererSettingsDescriptor) -> RendererOptions {
+    RendererOptions {
+        default_world_lights: false,
+        settings,
+        ..RendererOptions::default()
+    }
+}
+
+/// [`staged`] on `gpu`, which traces rays.
+fn traced(gpu: &Gpu, settings: RendererSettingsDescriptor) -> Harness {
+    let mut harness = Harness::on(gpu.clone(), options(settings));
+    harness.target = OffscreenTarget::new(gpu, WIDTH, HEIGHT, 1);
     stage(&mut harness);
     harness
 }
@@ -189,7 +220,12 @@ fn staged(shadows: bool) -> Harness {
 /// before its door.
 fn shadowed() -> Harness {
     let mut harness = staged(true);
-    harness.apply(vec![RenderDiff::CreateLight {
+    harness.apply(vec![lamp()]);
+    harness
+}
+
+fn lamp() -> RenderDiff {
+    RenderDiff::CreateLight {
         handle: RenderHandle::new(3),
         parent: None,
         light: LightDescriptor::Point {
@@ -202,8 +238,7 @@ fn shadowed() -> Harness {
             shadow_intent: LightShadowIntent::Requested,
             shadow: Default::default(),
         },
-    }]);
-    harness
+    }
 }
 
 fn tilted() -> VoxelBodyPose {
@@ -270,14 +305,7 @@ impl Shown {
         let mut projector = VoxelBodyDrawings::new("body", 16, SurfaceMeshOptions::default());
         let id = bodies.insert(body);
         let shown = bodies.get(id).expect("inserted");
-        harness.apply(projector.show(
-            id,
-            shown,
-            VoxelBodyLook::default(),
-            VoxelBodyDrawing::Volume,
-            None,
-            |_| None,
-        ));
+        harness.apply(projector.show(id, shown, look(), VoxelBodyDrawing::Volume, None, |_| None));
         Self {
             harness,
             bodies,
@@ -537,6 +565,356 @@ fn emission_and_occlusion_maps_follow_the_base_textures_tile() {
         println!("{index}: {differing}");
         assert!(differing < BLENDS, "view {index} differs in {differing}");
     }
+}
+
+/// The glass, whose light is its own or the scene's, both grates and the
+/// frosted stone.
+fn glazed(harness: &mut Harness, unlit: bool) {
+    const SIZE: u32 = 32;
+    // Bars along two edges of a cell, holes between them.
+    let bars: Vec<u8> = (0..SIZE * SIZE)
+        .flat_map(|texel| {
+            let (x, y) = (texel % SIZE, texel / SIZE);
+            match x < 8 || y < 12 {
+                true => [200, 150, 60, 255],
+                false => [200, 150, 60, 0],
+            }
+        })
+        .collect();
+    let texture = harness.resources.filtered_texture(
+        "texture/bars",
+        [SIZE, SIZE],
+        &bars,
+        TextureFilter::Nearest,
+        TextureWrap::Repeat,
+    );
+    let grate = |slot: u16, double_sided: bool| {
+        let mut grate = material(
+            &format!("voxel-material/{slot}"),
+            [1.0; 4],
+            Some(texture.id.as_str()),
+        );
+        grate.double_sided = double_sided;
+        grate.voxel_surface = Some(VoxelSurfaceDescriptor {
+            schema_version: 1,
+            filter: TextureFilter::Nearest,
+            wrap: TextureWrap::Repeat,
+            alpha_mode: VoxelSurfaceAlphaModeDescriptor::Mask { cutoff: 0.5 },
+            mapping: VoxelSurfaceMappingDescriptor::Repeat {
+                texture: texture.id.clone(),
+                texture_version: texture.version,
+                texture_identity: texture.identity.clone().expect("admitted"),
+                tile_scale_cells: [1.0, 1.0],
+                tile_origin_cells: [0.0, 0.0],
+            },
+        });
+        RenderDiff::DefineMaterial { material: grate }
+    };
+    let frosted = material("voxel-material/13", [0.9, 0.9, 1.0, 1.0], None);
+    harness.apply(vec![
+        RenderDiff::DefineTexture {
+            texture: texture.clone(),
+        },
+        RenderDiff::DefineMaterial {
+            material: glass(unlit),
+        },
+        grate(GRATE, false),
+        grate(MESHWORK, true),
+        RenderDiff::DefineMaterial { material: frosted },
+    ]);
+}
+
+fn glass(unlit: bool) -> RenderMaterialDescriptor {
+    let mut glass = material("voxel-material/10", [0.3, 0.8, 0.9, 0.4], None);
+    glass.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+    glass.unlit = unlit;
+    glass.roughness = 0.5;
+    glass
+}
+
+/// The corridor with windows of glass, both grates and frosted stone in its
+/// walls and door, against each other and the stone.
+fn greenhouse() -> Cells {
+    let mut cells = corridor();
+    let [width, height, _] = cells.dims;
+    for (at, cell) in cells.cells.iter_mut().enumerate() {
+        let at = at as u32;
+        let [x, y, z] = [at % width, at / width % height, at / (width * height)];
+        let window = (x == 0 || x == 17) && (3..14).contains(&y);
+        let door = z == 20 && (6..12).contains(&x) && (1..11).contains(&y);
+        // A block of glass two cells thick, by the end wall.
+        let block = (26..28).contains(&z) && (3..9).contains(&x) && (1..7).contains(&y);
+        let slot = match z {
+            _ if block => GLASS,
+            _ if door && x < 9 => GLASS,
+            _ if door => GRATE,
+            2..9 if window => GLASS,
+            9..14 if window => GRATE,
+            14..19 if window => MESHWORK,
+            22..26 if window => FROSTED,
+            26..32 if window && x == 0 => GLASS,
+            _ => continue,
+        };
+        *cell = Some((slot, 0));
+    }
+    cells
+}
+
+/// Glass, holes and what they show of the cells behind them look as they do on
+/// the cells' mesh, whose blended faces have one light all over, so that their
+/// order does not show.
+#[test]
+fn cells_seen_through_look_as_they_do_on_a_mesh() {
+    for samples in [1, 4] {
+        let body = greenhouse().body().with_pose(tilted());
+        let views = views();
+        let stage = || {
+            let mut harness = staged(false);
+            harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+            glazed(&mut harness, true);
+            harness
+        };
+        let meshes = cubes_on(stage(), &body, &views);
+        let mut shown = Shown::on(stage(), body);
+        for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
+            let (_, volume) = shown.harness.render(view);
+            keep(&format!("glass-{samples}-{index}"), &volume);
+            keep(&format!("glass-cubes-{samples}-{index}"), mesh);
+            let differing = differing_fraction(mesh, &volume);
+            println!("{samples} samples, {index}: {differing}");
+            assert!(
+                differing < if samples == 1 { 3.0 } else { 30.0 } * EDGES,
+                "view {index} differs in {differing}"
+            );
+        }
+    }
+}
+
+/// Views of the floor the windows let light onto.
+fn beside_the_windows() -> [RendererCompositionCamera; 2] {
+    [
+        camera([4.0, 3.0, 3.5], -48.0, -36.0),
+        camera([-3.6, 2.6, 3.0], 48.0, -36.0),
+    ]
+}
+
+/// The sun and a lamp shine out through windows as they do through those of a
+/// mesh: by their holes and their glass, till the glass is made to cast.
+#[test]
+fn light_passes_through_a_volumes_windows_as_through_a_meshs() {
+    let (_turn, gpu) = ray_gpu();
+    let settings = |rays| RendererSettingsDescriptor {
+        shadows: true,
+        ray_traced_shadows: rays,
+        ..RendererSettingsDescriptor::DEFAULT
+    };
+    let views = beside_the_windows();
+    let mut casts = glass(true);
+    casts.translucent_shadow = true;
+    for (what, rays) in [("maps", false), ("rays", true)] {
+        let stage = |cast: bool| {
+            let mut harness = traced(&gpu, settings(rays));
+            harness.apply(vec![lamp()]);
+            glazed(&mut harness, true);
+            if cast {
+                let material = casts.clone();
+                harness.apply(vec![RenderDiff::DefineMaterial { material }]);
+            }
+            harness
+        };
+        let body = greenhouse().body().with_pose(tilted());
+        let stone = Cells {
+            cells: (greenhouse().cells.iter())
+                .map(|cell| cell.map(|_| (PLAIN, 0)))
+                .collect(),
+            ..greenhouse()
+        };
+        let stone = cubes_on(stage(false), &stone.body().with_pose(tilted()), &views);
+        let mut shown = Shown::on(stage(false), body);
+        for cast in [false, true] {
+            if cast {
+                let material = casts.clone();
+                (shown.harness).apply(vec![RenderDiff::DefineMaterial { material }]);
+            }
+            let meshes = cubes_on(stage(cast), shown.body(), &views);
+            for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
+                for _ in 0..2 {
+                    shown.harness.render(view);
+                }
+                let volume = shown.harness.render(view).1;
+                keep(&format!("windows-{what}-{cast}-{index}"), &volume);
+                keep(&format!("windows-{what}-{cast}-cubes-{index}"), mesh);
+                let differing = differing_fraction(mesh, &volume);
+                let through = differing_fraction(&stone[index], &volume);
+                println!("{what}, {cast}, {index}: {differing}, stone {through}");
+                assert_eq!(
+                    differing_pixels(&shown.harness.render_fresh(view).1, &volume),
+                    0,
+                    "{what}, {cast}: a renderer given the scene now draws view {index} so"
+                );
+                assert!(differing < 0.03, "{what}, {cast}, {index}: {differing}");
+                assert!(through > 0.05, "{what}, {cast}, {index}: {through}");
+            }
+        }
+    }
+}
+
+/// Traced light, which has no denoiser here, comes out of the windows as it
+/// does out of a mesh's: blocks of the pictures hold the same.
+#[test]
+fn traced_light_passes_through_a_volumes_windows_as_through_a_meshs() {
+    const FRAMES: u32 = 120;
+    const BLOCK: u32 = 20;
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return;
+    }
+    let stage = || {
+        let settings = RendererSettingsDescriptor {
+            shadows: true,
+            ray_traced_shadows: true,
+            antialiasing: Antialiasing::Temporal,
+            global_illumination: GlobalIllumination::RayTraced,
+            ..RendererSettingsDescriptor::DEFAULT
+        };
+        let mut harness = traced(&gpu, settings);
+        harness.renderer.set_ray_gi_without_denoiser(true);
+        harness.apply(vec![RenderDiff::CreateLight {
+            handle: RenderHandle::new(4),
+            parent: None,
+            light: LightDescriptor::Ambient {
+                color: [1.0; 3],
+                intensity: 0.6,
+                enabled: true,
+                shadow_intent: LightShadowIntent::Disabled,
+                shadow: Default::default(),
+                range: None,
+            },
+        }]);
+        glazed(&mut harness, true);
+        harness
+    };
+    let body = greenhouse().body().with_pose(tilted());
+    let views = [views().remove(3), beside_the_windows()[1].clone()];
+    let mut most = 0.0f32;
+    for (index, view) in views.iter().enumerate() {
+        let settled = vec![view.clone(); FRAMES as usize];
+        let mesh = cubes_on(stage(), &body, &settled).pop().expect("frames");
+        let mut shown = Shown::on(stage(), body.clone());
+        let volume = (settled.iter())
+            .map(|view| shown.harness.render(view).1)
+            .last()
+            .expect("frames");
+        keep(&format!("windows-paths-{index}"), &volume);
+        keep(&format!("windows-paths-cubes-{index}"), &mesh);
+        for (x, y) in (0..WIDTH / BLOCK).flat_map(|x| (0..HEIGHT / BLOCK).map(move |y| (x, y))) {
+            let of = |picture: &[u8]| {
+                let across = |at: u32| at * BLOCK..(at + 1) * BLOCK;
+                mean(picture, across(x), across(y))
+            };
+            let (mesh, volume) = (of(&mesh), of(&volume));
+            let apart = (0..3).map(|channel| (mesh[channel] - volume[channel]).abs());
+            let apart = apart.fold(0.0, f32::max);
+            most = most.max(apart);
+            assert!(
+                apart < 8.0,
+                "view {index}, block {x} {y}: {mesh:?} and {volume:?}"
+            );
+        }
+        println!("paths {index}: {most} levels");
+    }
+}
+
+/// What the eye sees through glass and holes is what the offline reference
+/// has of it, in the volume as in a mesh.
+#[test]
+fn a_volumes_windows_are_to_the_reference_what_they_are_to_the_eye() {
+    let (_turn, gpu) = ray_gpu();
+    let settings = RendererSettingsDescriptor {
+        specular_antialiasing: false,
+        shadows: true,
+        ray_traced_shadows: true,
+        ..RendererSettingsDescriptor::DEFAULT
+    };
+    let stage = || {
+        let mut harness = traced(&gpu, settings);
+        glazed(&mut harness, false);
+        harness
+    };
+    let mut shown = Shown::on(stage(), greenhouse().body().with_pose(tilted()));
+    for (index, view) in [views().remove(1), views().remove(4)].iter().enumerate() {
+        let light = shown.harness.world_light(view);
+        let Some(reference) = shown.harness.rows_reference(view) else {
+            return;
+        };
+        let apart = light_apart(&light, &reference, 0..WIDTH, 0..HEIGHT);
+        println!("windows {index}: {apart}");
+        assert!(apart.abs() < 0.02, "view {index}: {apart} apart");
+    }
+}
+
+/// Cells of stone are hit away and replaced by the first glass a body has, and
+/// the glass by stone again, and its stone turns to glass by its material
+/// alone: each time it draws as its mesh does, and as in a renderer that is
+/// given it so.
+#[test]
+fn a_volume_starts_and_ends_being_seen_through() {
+    let views = views();
+    let stage = || {
+        let mut harness = staged(true);
+        glazed(&mut harness, true);
+        harness
+    };
+    let mut shown = Shown::on(stage(), corridor().body().with_pose(tilted()));
+    for view in &views {
+        shown.harness.render(view);
+    }
+    let window = |cell: &LocalVoxelCoord| {
+        let [x, y, z] = cell.to_array();
+        x == 17 && (4..13).contains(&y) && (3..11).contains(&z)
+    };
+    let agree = |shown: &mut Shown, stage: &dyn Fn() -> Harness, what: &str| {
+        let meshes = cubes_on(stage(), shown.body(), &views);
+        for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
+            for _ in 0..2 {
+                shown.harness.render(view);
+            }
+            let volume = shown.harness.render(view).1;
+            keep(&format!("turns-{what}-{index}"), &volume);
+            keep(&format!("turns-{what}-cubes-{index}"), mesh);
+            let differing = differing_fraction(mesh, &volume);
+            println!("{what}, {index}: {differing}");
+            let fresh = shown.harness.render_fresh(view).1;
+            assert_eq!(differing_pixels(&fresh, &volume), 0, "{what}, {index}");
+            assert!(differing < 0.02, "{what}, {index}: {differing}");
+        }
+        shown.harness.render(&views[1]).1
+    };
+    let stone = agree(&mut shown, &stage, "stone");
+    for (what, slot) in [("grate", GRATE), ("glass", GLASS), ("walled", PLAIN)] {
+        let cells: Vec<_> = shown.body().solid().iter().filter(window).collect();
+        shown.commit(VoxelBodyPlan {
+            repainted: cells
+                .into_iter()
+                .map(|cell| (cell, VoxelValue::solid_raw(slot)))
+                .collect(),
+            ..VoxelBodyPlan::default()
+        });
+        let now = agree(&mut shown, &stage, what);
+        assert!(differing_fraction(&stone, &now) > 0.01, "{what}");
+    }
+    let clear = |harness: &mut Harness| {
+        let mut plain = material("voxel-material/2", [0.8, 0.5, 0.3, 0.5], None);
+        plain.unlit = true;
+        harness.apply(vec![RenderDiff::DefineMaterial { material: plain }]);
+    };
+    clear(&mut shown.harness);
+    let stage = || {
+        let mut harness = stage();
+        clear(&mut harness);
+        harness
+    };
+    agree(&mut shown, &stage, "clear");
 }
 
 /// Several bodies through and behind one another, some with the camera in

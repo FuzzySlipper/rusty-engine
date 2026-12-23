@@ -6,7 +6,7 @@
 
 #import rusty::types::Surface
 #import rusty::surface::{voxel_uv, mapped_normal}
-#import rusty::volume::{volume_row, VolumeGrid, VolumeHit, NO_SLOT}
+#import rusty::volume::{volume_row, volume_direction, volume_sight, volume_next, volume_beside, volume_normal, VolumeGrid, VolumeHit, NO_AXIS, NO_SLOT}
 
 // The groups are `rusty::volume`'s.
 #ifdef RAY_TRACE
@@ -30,6 +30,13 @@ const MATERIAL_UNLIT: u32 = 1u;
 const MATERIAL_KEEPS_DRY: u32 = 2u;
 // Its occlusion map also holds roughness and metalness.
 const MATERIAL_ORM: u32 = 4u;
+// It has holes where its alpha is under `VolumeMaterial.cutoff`.
+const MATERIAL_MASKED: u32 = 8u;
+// It is blended over what is behind it, and may cast a shadow even so.
+const MATERIAL_BLENDED: u32 = 16u;
+const MATERIAL_CASTS: u32 = 32u;
+// Its faces show from inside their cells too.
+const MATERIAL_TWO_SIDED: u32 = 64u;
 // How each of its maps is sampled, three bits a map from this one on: it
 // repeats, it is magnified to square texels, and it has no smaller levels.
 const MATERIAL_MAP_BITS: u32 = 8u;
@@ -45,6 +52,8 @@ struct VolumeMaterial {
     roughness: f32,
     metalness: f32,
     occlusion: f32,
+    alpha: f32,
+    cutoff: f32,
     // As `MaterialUniform.tile` and `sample_rect`.
     tile: vec4<f32>,
     rect: vec4<f32>,
@@ -54,11 +63,17 @@ struct VolumeMaterial {
     sizes: vec4<u32>,
 };
 
+fn material_row(index: u32) -> u32 {
+    return volume_row(0u).x + index * MATERIAL_ROWS;
+}
+
 fn volume_material(index: u32) -> VolumeMaterial {
-    let row = volume_row(0u).x + index * MATERIAL_ROWS;
+    let row = material_row(index);
     let color = volume_row(row);
     let emission = bitcast<vec4<f32>>(volume_row(row + 1u));
-    let factors = bitcast<vec4<f32>>(volume_row(row + 2u));
+    let packed = volume_row(row + 2u);
+    let factors = bitcast<vec4<f32>>(packed);
+    let alphas = unpack2x16unorm(packed.w);
     return VolumeMaterial(
         bitcast<vec3<f32>>(color.xyz),
         color.w,
@@ -67,6 +82,8 @@ fn volume_material(index: u32) -> VolumeMaterial {
         factors.x,
         factors.y,
         factors.z,
+        alphas.x,
+        alphas.y,
         bitcast<vec4<f32>>(volume_row(row + 3u)),
         bitcast<vec4<f32>>(volume_row(row + 4u)),
         volume_row(row + 5u),
@@ -145,7 +162,7 @@ fn held_map(material: VolumeMaterial, map: u32, bits: u32) -> HeldMap {
 // One level of a map at `at` in it, as a sampler of the map's own texture
 // reads it: past the middle of its last texel lies that texel, or the first
 // where the map repeats. `whole` reads the one texel `at` is in.
-fn map_level(images: texture_2d_array<f32>, map: HeldMap, at: vec2<f32>, level: u32, whole: bool) -> vec3<f32> {
+fn map_level(images: texture_2d_array<f32>, map: HeldMap, at: vec2<f32>, level: u32, whole: bool) -> vec4<f32> {
     let size = vec2<f32>(max(map.size >> vec2<u32>(level), vec2<u32>(1u)));
     let corner = vec2<f32>(map.corner >> vec2<u32>(level));
     let across = 1.0 / vec2<f32>(textureDimensions(images, level));
@@ -155,24 +172,24 @@ fn map_level(images: texture_2d_array<f32>, map: HeldMap, at: vec2<f32>, level: 
         texel = floor(texel) + 0.5;
     }
     let near = clamp(texel, vec2<f32>(0.5), last);
-    let color = textureSampleLevel(images, volume_linear, (corner + near) * across, map.slice, f32(level)).rgb;
+    let color = textureSampleLevel(images, volume_linear, (corner + near) * across, map.slice, f32(level));
     let past = max(max(0.5 - texel, texel - last), vec2<f32>(0.0));
     if !map.repeats || all(past <= vec2<f32>(0.0)) {
         return color;
     }
     let far = select(vec2<f32>(0.5), last, texel < vec2<f32>(0.5));
     let beside = textureSampleLevel(images, volume_linear, (corner + vec2<f32>(far.x, near.y)) * across,
-        map.slice, f32(level)).rgb;
+        map.slice, f32(level));
     let below = textureSampleLevel(images, volume_linear, (corner + vec2<f32>(near.x, far.y)) * across,
-        map.slice, f32(level)).rgb;
+        map.slice, f32(level));
     let opposite = textureSampleLevel(images, volume_linear, (corner + far) * across,
-        map.slice, f32(level)).rgb;
+        map.slice, f32(level));
     return mix(mix(color, beside, past.x), mix(below, opposite, past.x), past.y);
 }
 
 // Map `map` (0 to 3, `VolumeMaterial.maps`) of `material`, at the mip level
 // `rusty::surface::voxel_lod` picks a mesh.
-fn read_map(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, place: MapPlace) -> vec3<f32> {
+fn read_map(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, place: MapPlace) -> vec4<f32> {
     let bits = material.flags >> (MATERIAL_MAP_BITS + map * 3u);
     let held = held_map(material, map, bits);
     let texels = (material.rect.zw - material.rect.xy) * vec2<f32>(held.size);
@@ -192,17 +209,49 @@ fn read_map(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, p
     return mix(color, map_level(images, held, place.at, u32(level) + 1u, false), between);
 }
 
+// How a face reads its maps.
+struct FaceMaps {
+    basis: FaceBasis,
+    uv: vec2<f32>,
+    read: MapPlace,
+};
+
+// `normal` is the way the hit's face looks and `turns` its cell's; `dx` and
+// `dy` say how the hit moves over the pixel's right and lower neighbour, in
+// cells; `origin` is the texture-space cell of the volume's first.
+fn face_maps(
+    material: VolumeMaterial,
+    turns: u32,
+    point: vec3<f32>,
+    normal: vec3<f32>,
+    dx: vec3<f32>,
+    dy: vec3<f32>,
+    origin: vec3<f32>,
+) -> FaceMaps {
+    var out: FaceMaps;
+    out.basis = face_basis(turned(normal, turns));
+    let place = turned(point + origin, turns);
+    out.uv = vec2<f32>(dot(place, out.basis.u), dot(place, out.basis.v));
+    let across = turned(dx, turns);
+    let down = turned(dy, turns);
+    out.read.at = voxel_uv(out.uv, material.tile, material.rect);
+    out.read.dx = vec2<f32>(dot(across, out.basis.u), dot(across, out.basis.v)) / material.tile.xy;
+    out.read.dy = vec2<f32>(dot(down, out.basis.u), dot(down, out.basis.v)) / material.tile.xy;
+    return out;
+}
+
 struct VolumeSurface {
     // Its normal and position are still in the volume's own space, the
     // position in cells.
     surface: Surface,
     unlit: bool,
     keeps_dry: bool,
+    // Its material has holes.
+    masked: bool,
 };
 
-// The surface where a ray hit, facing `normal`. `dx` and `dy` say how the hit
-// moves over the pixel's right and lower neighbour, in cells; `origin` is the
-// texture-space cell of the volume's first.
+// The surface where a ray hit a face that looks along `normal`; the rest is
+// `face_maps`'.
 fn volume_surface(
     grid: VolumeGrid,
     hit: VolumeHit,
@@ -213,33 +262,27 @@ fn volume_surface(
 ) -> VolumeSurface {
     let palette = volume_row(grid.palette + hit.entry);
     let material = volume_material(face_material(palette, face_of(normal)));
-    let turns = palette.w;
-    let basis = face_basis(turned(normal, turns));
-    let place = turned(hit.point + origin, turns);
-    let uv = vec2<f32>(dot(place, basis.u), dot(place, basis.v));
-    let across = turned(dx, turns);
-    let down = turned(dy, turns);
-    var read: MapPlace;
-    read.at = voxel_uv(uv, material.tile, material.rect);
-    read.dx = vec2<f32>(dot(across, basis.u), dot(across, basis.v)) / material.tile.xy;
-    read.dy = vec2<f32>(dot(down, basis.u), dot(down, basis.v)) / material.tile.xy;
+    let turns = palette.w & 3u;
+    let maps = face_maps(material, turns, hit.point, normal, dx, dy, origin);
+    let read = maps.read;
 
     var out: VolumeSurface;
     out.unlit = (material.flags & MATERIAL_UNLIT) != 0u;
     out.keeps_dry = (material.flags & MATERIAL_KEEPS_DRY) != 0u;
+    out.masked = (material.flags & MATERIAL_MASKED) != 0u;
     var surface: Surface;
     surface.world_position = hit.point;
     surface.normal = normal;
-    surface.uv = uv;
+    surface.uv = maps.uv;
     surface.occlusion = 1.0;
-    surface.tint = vec4<f32>(material.color, 1.0);
+    surface.tint = vec4<f32>(material.color, material.alpha);
     surface.base = surface.tint;
     if material.maps.x != NO_SLOT {
-        surface.base *= vec4<f32>(read_map(volume_base, 0u, material, read), 1.0);
+        surface.base *= read_map(volume_base, 0u, material, read);
     }
     surface.emission = material.emission;
     if material.maps.w != NO_SLOT {
-        surface.emission *= read_map(volume_emission, 3u, material, read);
+        surface.emission *= read_map(volume_emission, 3u, material, read).rgb;
     }
     var roughness = material.roughness;
     surface.metalness = material.metalness;
@@ -256,9 +299,84 @@ fn volume_surface(
         // The basis back in the volume's space: a turn less makes up for the
         // turns before.
         let back = (4u - turns) & 3u;
-        surface.normal = mapped_normal(normal, turned(basis.u, back), -turned(basis.v, back),
-            read_map(volume_normals, 1u, material, read), material.normal_scale);
+        surface.normal = mapped_normal(normal, turned(maps.basis.u, back), -turned(maps.basis.v, back),
+            read_map(volume_normals, 1u, material, read).rgb, material.normal_scale);
+    }
+    if hit.back {
+        surface.normal = -surface.normal;
     }
     out.surface = surface;
     return out;
+}
+
+// Cells seen through --------------------------------------------------------
+
+// What a ray stops at that goes on through some of a volume's cells: what an
+// eye is shown opaque, the holes and the unseen backs of faces aside; what is
+// opaque from either side, as a mesh is to any ray; with that, what casts a
+// shadow though it blends; or only what has no holes at all.
+const SEES_SHOWN: u32 = 0u;
+const SEES_OPAQUE: u32 = 1u;
+const SEES_CASTERS: u32 = 2u;
+const SEES_SOLID: u32 = 3u;
+
+// What a ray's hit on a face means to it.
+const FACE_UNSEEN: u32 = 0u;
+const FACE_BLENDED: u32 = 1u;
+const FACE_STOPS: u32 = 2u;
+
+// The rays of a pixel, by a point on each and their eye (`VolumeCorner`): its
+// own, and its right and lower neighbours', which say how a surface runs on
+// beside it. All one ray where nothing is beside it: maps are then read at
+// their largest.
+struct PixelRays {
+    point: vec3<f32>,
+    right: vec3<f32>,
+    below: vec3<f32>,
+    eye: vec4<f32>,
+};
+
+// What `hit` is to a ray that stops at what `sees` says.
+fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32>, sees: u32) -> u32 {
+    let palette = volume_row(grid.palette + hit.entry);
+    let normal = volume_normal(hit);
+    let index = face_material(palette, face_of(normal));
+    let flags = volume_row(material_row(index)).w;
+    if hit.back && sees == SEES_SHOWN && (flags & MATERIAL_TWO_SIDED) == 0u {
+        return FACE_UNSEEN;
+    }
+    if (flags & MATERIAL_MASKED) != 0u {
+        if sees == SEES_SOLID {
+            return FACE_UNSEEN;
+        }
+        let material = volume_material(index);
+        var alpha = material.alpha;
+        if material.maps.x != NO_SLOT {
+            let dx = volume_beside(hit, rays.right, rays.eye) - hit.point;
+            let dy = volume_beside(hit, rays.below, rays.eye) - hit.point;
+            let maps = face_maps(material, palette.w & 3u, hit.point, normal, dx, dy, origin);
+            alpha *= read_map(volume_base, 0u, material, maps.read).a;
+        }
+        if alpha < material.cutoff {
+            return FACE_UNSEEN;
+        }
+    }
+    if (flags & MATERIAL_BLENDED) == 0u || (sees == SEES_CASTERS && (flags & MATERIAL_CASTS) != 0u) {
+        return FACE_STOPS;
+    }
+    return FACE_BLENDED;
+}
+
+// The first face that stops the ray, as `rusty::volume` `volume_trace` finds
+// the first of a volume no ray goes through.
+fn volume_see(grid: VolumeGrid, rays: PixelRays, origin: vec3<f32>, start: f32, sees_out: bool, sees: u32) -> VolumeHit {
+    let direction = volume_direction(rays.point, rays.eye);
+    var sight = volume_sight(grid, rays.point, direction, start, sees_out);
+    loop {
+        let hit = volume_next(grid, rays.point, direction, &sight);
+        if !hit.found || hit.axis == NO_AXIS || face_seen(grid, hit, rays, origin, sees) == FACE_STOPS {
+            return hit;
+        }
+    }
+    return VolumeHit();
 }

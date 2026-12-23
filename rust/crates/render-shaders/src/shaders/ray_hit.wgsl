@@ -83,7 +83,10 @@ fn resolve_volume(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surfa
     var face = vec3<f32>(0.0);
     face[axis] = select(hit.volume.side, 1.0, hit.volume.axis == NO_AXIS);
     let still = vec3<f32>(0.0);
-    let found = volume_surface(grid, hit.volume, face, still, still, part.tile.xyz).surface;
+    let drawn = volume_surface(grid, hit.volume, face, still, still, part.tile.xyz);
+    let found = drawn.surface;
+    // Toward the ray, as a mesh's.
+    let toward = select(face, -face, hit.volume.back);
     // Its instance's space is the box around its cells, one along each edge.
     let edges = vec3<f32>(grid.high - grid.low);
     let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
@@ -93,10 +96,10 @@ fn resolve_volume(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surfa
     return SurfaceHit(
         origin + direction * hit.t,
         normalize((found.normal * edges) * from_world),
-        normalize((face * edges) * from_world),
+        normalize((toward * edges) * from_world),
         found.emission,
         HitMaterial(found.base.rgb, found.metalness, found.roughness, found.roughness * found.roughness),
-        false,
+        drawn.masked,
         0.5 * side,
         f32(part.source.x),
     );

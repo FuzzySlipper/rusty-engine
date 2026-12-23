@@ -2561,7 +2561,7 @@ impl Renderer {
             MaterialRef::Retained(_, row) => &row.bind_group,
             MaterialRef::Unlit => &self.unlit_material,
             MaterialRef::LitFallback => &self.lit_fallback_material,
-            MaterialRef::Volume => self.volumes.bind_group(),
+            MaterialRef::Volume(_) => self.volumes.bind_group(),
         };
         let features = self.tables.parts.state[part as usize].class.features;
         (meta, mesh, material, features)

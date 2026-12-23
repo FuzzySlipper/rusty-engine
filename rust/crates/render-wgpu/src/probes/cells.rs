@@ -10,6 +10,7 @@ use render_model::{VolumeBox, VolumeTile, VoxelVolume, VOLUME_BRICK_CELLS, VOLUM
 
 use super::bake::parallel;
 use super::trace::NEAREST;
+use crate::tables::CellLook;
 
 const TILE: i32 = VOLUME_TILE_CELLS as i32;
 const BRICK: i32 = VOLUME_BRICK_CELLS as i32;
@@ -27,6 +28,9 @@ pub(super) struct Head {
     /// The material of each face of each entry, by its place among the
     /// volume's.
     pub palette: Vec<[u16; 6]>,
+    /// The slot of each entry that hides only the faces of its own
+    /// (`VolumePaletteEntry::see_through`), after 0 for the others.
+    pub kinds: Vec<u32>,
 }
 
 impl Head {
@@ -36,6 +40,9 @@ impl Head {
             cell_size: volume.cell_size,
             occupied: volume.occupied,
             palette: volume.palette.iter().map(|entry| entry.faces).collect(),
+            kinds: (volume.palette.iter())
+                .map(|entry| entry.see_through.map_or(0, |slot| u32::from(slot) + 1))
+                .collect(),
         }
     }
 }
@@ -133,10 +140,18 @@ impl Cells {
         Some((metres(min), metres(max)))
     }
 
-    /// The place among the volume's materials of what a ray met.
-    pub fn material(&self, met: &Met) -> usize {
+    /// What a ray met is of, by the looks of the volume's materials.
+    pub fn look(&self, met: &Met, looks: &[CellLook]) -> CellLook {
         let faces = self.head.palette.get(usize::from(met.entry));
-        faces.map_or(0, |faces| usize::from(faces[met.face]))
+        let material = faces.map_or(0, |faces| usize::from(faces[met.face]));
+        looks.get(material).copied().unwrap_or_default()
+    }
+
+    /// Whether a cell of palette entry `own` has a face toward one of
+    /// `beside` (`rusty::volume` `has_face`).
+    fn has_face(&self, own: u16, beside: u16) -> bool {
+        let kind = |entry: u16| self.head.kinds.get(usize::from(entry)).copied();
+        own != 0 && (beside == 0 || kind(beside) != Some(0) && kind(beside) != kind(own))
     }
 
     /// The block around a cell of the grid that holds the same throughout as
@@ -157,8 +172,15 @@ impl Cells {
 
     /// The first face the ray meets before `limit`, as the mesh of the solid
     /// cells' outsides would have it: one that starts in solid cells comes
-    /// out by a face it sees from behind.
-    pub fn trace(&self, origin: Vec3, direction: Vec3, limit: f32) -> Option<Met> {
+    /// out by a face it sees from behind. A face of a material that blends
+    /// does not stop it.
+    pub fn trace(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        limit: f32,
+        looks: &[CellLook],
+    ) -> Option<Met> {
         let occupied = self.head.occupied?;
         let (low, high) = (
             occupied.min.map(|at| at as i32),
@@ -221,19 +243,30 @@ impl Cells {
                 high[axis] - 1
             };
         }
-        // Still in the solid cells it started in.
-        let mut within = entered.is_none();
+        // What it came from across `axis`, and nothing where it starts.
+        let mut left = entered.map(|_| 0);
         loop {
-            let (size, entry) = self.block(cell);
-            within &= entry != 0;
-            if entry != 0 && !within {
-                let face = axis * 2 + usize::from(climbs[axis]);
-                return Some(Met {
-                    distance: time,
-                    face,
-                    entry,
-                });
+            let gone = !(low[axis]..high[axis]).contains(&cell[axis]);
+            let (size, entry) = if gone { (1, 0) } else { self.block(cell) };
+            if let Some(left) = left.filter(|left| *left != entry) {
+                // The one it leaves by, then the one it comes in by.
+                let out = (left, entry, usize::from(!climbs[axis]));
+                let into = (entry, left, usize::from(climbs[axis]));
+                for (entry, beside, side) in [out, into] {
+                    let met = Met {
+                        distance: time,
+                        face: axis * 2 + side,
+                        entry,
+                    };
+                    if self.has_face(entry, beside) && !self.look(&met, looks).blended {
+                        return Some(met);
+                    }
+                }
             }
+            if gone {
+                return None;
+            }
+            left = Some(entry);
             // To the face of the block it leaves by.
             let corner = cell.map(|at| at & -size);
             let out: [f32; 3] = std::array::from_fn(|axis| {
@@ -263,18 +296,6 @@ impl Cells {
             } else {
                 corner[axis] - 1
             };
-            let gone = !(low[axis]..high[axis]).contains(&cell[axis]);
-            if within && (gone || self.block(cell).1 == 0) {
-                let face = axis * 2 + usize::from(!climbs[axis]);
-                return Some(Met {
-                    distance: time,
-                    face,
-                    entry,
-                });
-            }
-            if gone {
-                return None;
-            }
         }
     }
 
@@ -284,6 +305,7 @@ impl Cells {
         (own.dims.cmp(&others.dims))
             .then_with(|| own.cell_size.total_cmp(&others.cell_size))
             .then_with(|| own.palette.cmp(&others.palette))
+            .then_with(|| own.kinds.cmp(&others.kinds))
             .then_with(|| {
                 let cells = |tile: &Option<Tile>| tile.as_ref().map(|tile| tile.cells.clone());
                 (self.tiles.iter().map(cells)).cmp(other.tiles.iter().map(cells))
@@ -301,7 +323,8 @@ mod tests {
     use crate::tables::Look;
 
     /// Walls, a floor and scattered cells of two entries, whose faces are of
-    /// three materials.
+    /// three materials, with lumps of two more that are seen through: one
+    /// with holes, and glass, whose material blends.
     fn volume() -> VoxelVolume {
         let mut seed = 7_u32;
         let cells = VolumeCells::from_fn([37, 21, 26], |[x, y, z]| {
@@ -309,20 +332,36 @@ mod tests {
             let wall = x == 0 || y == 0 || z == 0 || x == 20 && !(9..14).contains(&z);
             let floor = y < 5 && x > 24;
             let scattered = seed >> 16 < 1200;
+            let lump = (x / 3 + y / 2 + z / 4) % 11;
             match (wall || floor, scattered) {
                 (_, true) => 2,
                 (true, false) => 1,
+                (false, false) if lump == 3 => 3,
+                (false, false) if lump == 4 && x % 5 != 0 => 4,
                 (false, false) => 0,
             }
         });
-        let entry = |faces| VolumePaletteEntry { faces, turns: 0 };
+        let entry = |faces| VolumePaletteEntry {
+            faces,
+            ..VolumePaletteEntry::default()
+        };
+        let through = |material, slot| VolumePaletteEntry {
+            see_through: Some(slot),
+            ..entry([material; 6])
+        };
         VoxelVolume {
             id: "volume".to_owned(),
             cell_size: 0.25,
             texture_origin: [0; 3],
             corner_occlusion: 0.0,
-            materials: ["a", "b", "c"].map(str::to_owned).to_vec(),
-            palette: vec![entry([0; 6]), entry([0, 1, 2, 0, 1, 2]), entry([2; 6])],
+            materials: ["a", "b", "c", "d", "e"].map(str::to_owned).to_vec(),
+            palette: vec![
+                entry([0; 6]),
+                entry([0, 1, 2, 0, 1, 2]),
+                entry([2; 6]),
+                through(3, 7),
+                through(4, 9),
+            ],
             occupied: Some(VolumeBox {
                 min: [0; 3],
                 max: [37, 21, 26],
@@ -331,16 +370,27 @@ mod tests {
         }
     }
 
-    fn looks() -> Arc<[Look]> {
-        [0.2, 0.5, 0.8]
-            .map(|albedo| Look {
+    fn looks() -> Arc<[CellLook]> {
+        [
+            (0.2, false),
+            (0.5, false),
+            (0.8, false),
+            (0.6, false),
+            (0.4, true),
+        ]
+        .map(|(albedo, blended)| CellLook {
+            look: Look {
                 albedo: Vec3::splat(albedo),
                 emission: Vec3::X * (albedo - 0.2),
-            })
-            .into()
+            },
+            blended,
+            ..CellLook::default()
+        })
+        .into()
     }
 
-    /// The outsides of the solid cells, as a mesh of each material.
+    /// The outsides of the solid cells, as a mesh of each material that does
+    /// not blend.
     fn meshes(volume: &VoxelVolume) -> Vec<(MeshTree, Look)> {
         let dims = volume.cells.dims().map(|edge| edge as i32);
         let entry = |cell: [i32; 3]| {
@@ -350,15 +400,17 @@ mod tests {
                 0
             }
         };
-        let mut sides = vec![Vec::new(); 3];
+        let kind = |entry: u16| volume.palette[usize::from(entry)].see_through;
+        let mut sides = vec![Vec::new(); 5];
         for at in 0..dims.iter().product::<i32>() {
             let cell = [at % dims[0], at / dims[0] % dims[1], at / dims[0] / dims[1]];
-            let own = usize::from(entry(cell));
+            let own = entry(cell);
             for face in (0..6).filter(|_| own != 0) {
                 let (axis, up) = (face / 2, face % 2 == 0);
                 let mut beside = cell;
                 beside[axis] += if up { 1 } else { -1 };
-                if entry(beside) != 0 {
+                let beside = entry(beside);
+                if beside != 0 && (kind(beside).is_none() || kind(beside) == kind(own)) {
                     continue;
                 }
                 let corner = |(u, v): (f32, f32)| {
@@ -373,12 +425,13 @@ mod tests {
                     quad.reverse();
                 }
                 let [a, b, c, d] = quad;
-                let material = usize::from(volume.palette[own].faces[face]);
+                let material = usize::from(volume.palette[usize::from(own)].faces[face]);
                 sides[material].extend([[a, b, c], [a, c, d]]);
             }
         }
         (sides.into_iter().zip(looks().iter()))
-            .filter_map(|(sides, look)| Some((MeshTree::over(sides.into_iter())?, *look)))
+            .filter(|(_, cell)| !cell.blended)
+            .filter_map(|(sides, cell)| Some((MeshTree::over(sides.into_iter())?, cell.look)))
             .collect()
     }
 
@@ -409,7 +462,7 @@ mod tests {
                 let solid = Solid::Mesh(Arc::new(tree), look);
                 (solid, placed(model))
             }));
-            let (mut met, mut behind) = (0, 0);
+            let (mut met, mut behind, mut rounded) = (0, 0, 0);
             for (index, direction) in fibonacci(6000).into_iter().enumerate() {
                 // From cells, solid and not, from beyond them, and from the
                 // faces and corners between them.
@@ -428,6 +481,12 @@ mod tests {
                     match hits {
                         [Some(a), Some(b)] => {
                             assert!(any.is_some());
+                            // One that starts on a plane and all but runs along it
+                            // meets it or not by rounding.
+                            if a.distance.min(b.distance) < 2.0 * NEAREST {
+                                rounded += 1;
+                                continue;
+                            }
                             assert!((a.distance - b.distance).abs() < 1e-3, "{at} {direction}");
                             assert!(a.normal.dot(b.normal) > 0.999, "{at} {direction}");
                             assert_eq!((a.albedo, a.emission), (b.albedo, b.emission));
@@ -443,6 +502,7 @@ mod tests {
                 }
             }
             assert!(met > 3000 && behind > 300, "{met} met, {behind} behind");
+            assert!(rounded < 5, "{rounded}");
         }
     }
 
@@ -467,7 +527,7 @@ mod tests {
             materials: Vec::new(),
         });
         let through = |cells: &Cells| {
-            let met = cells.trace(Vec3::new(4.9, 1.6, 1.6), Vec3::X, 0.3);
+            let met = cells.trace(Vec3::new(4.9, 1.6, 1.6), Vec3::X, 0.3, &looks());
             met.map(|met| (met.distance, met.normal()))
         };
         let (distance, normal) = through(&cells).expect("the wall");

@@ -18,8 +18,10 @@
 //! 3D texture; past it a tile draws empty and says so.
 //!
 //! A volume is drawn as the box around its solid cells, one part of its node
-//! on the built-in cube (VOLUME, `pipelines.rs`). Every volume draws with one
-//! bind group.
+//! on the built-in cube (VOLUME, `pipelines.rs`). One with cells a ray may go
+//! on through (glass, or a material with holes) draws with a walk that asks
+//! what each cell is of ([`Sees`]), and its blended faces with a second part.
+//! Every volume draws with one bind group.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
@@ -30,7 +32,7 @@ use render_model::{
     VOLUME_BRICK_CELLS, VOLUME_TILE_CELLS,
 };
 
-use crate::tables::{Aabb, Look, Tables, VolumeSurface};
+use crate::tables::{Aabb, CellLook, Tables, VolumeSurface};
 use crate::volume_materials::VolumeMaterials;
 use crate::Gpu;
 
@@ -463,8 +465,9 @@ struct Stored {
     volume: Arc<VoxelVolume>,
     /// Its number among all that were defined.
     number: u64,
-    /// The light of each of its materials.
-    looks: Arc<[Look]>,
+    /// Each of its materials, by what the indirect light's bake reads of it.
+    looks: Arc<[CellLook]>,
+    sees: Sees,
     /// Each entry's faces that give off light, a bit a face.
     glowing: Vec<u8>,
     /// The faces that do and are open to it, by the tile their cells are in,
@@ -479,17 +482,30 @@ struct Stored {
 pub(crate) type GlowingFace = [u32; 2];
 const FACE_BITS: u32 = 3;
 
+/// What a ray may see through a volume, by the looks its cells may have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sees {
+    /// It may go on through some of its cells: they do not hide what is
+    /// beside them, or their faces have holes or blend.
+    pub through: bool,
+    /// Some of them have blended faces.
+    pub blended: bool,
+}
+
 impl Stored {
-    /// Read the light of its materials. Whether it is not what it was.
+    /// Read what its materials are. Whether that is not what it was.
     fn look(&mut self, materials: &VolumeMaterials, tables: &Tables) -> bool {
-        let looks: Arc<[Look]> = (self.materials.iter())
-            .map(|&place| materials.mean(place, tables))
+        let looks: Arc<[CellLook]> = (self.materials.iter())
+            .map(|&place| materials.look(place, tables))
             .collect();
         let anew = looks != self.looks;
         self.looks = looks;
+        self.sees = self.seen_through();
+        // A blended face gives no light to aim at, as a blended part does not.
         let faces = |look: &VolumePaletteEntry| {
             (look.faces.iter().enumerate())
                 .filter(|(_, &material)| self.luminance(material) > 0.0)
+                .filter(|(_, &material)| !self.cell_look(material).blended)
                 .fold(0, |faces, (face, _)| faces | 1 << face)
         };
         let entries = self.volume.palette.iter().enumerate();
@@ -505,8 +521,31 @@ impl Stored {
         anew
     }
 
+    fn seen_through(&self) -> Sees {
+        let mut sees = Sees::default();
+        for look in self.volume.palette.iter().skip(1) {
+            sees.through |= look.see_through.is_some();
+            for look in look.faces.map(|material| self.cell_look(material)) {
+                sees.through |= look.masked || look.blended;
+                sees.blended |= look.blended;
+            }
+        }
+        sees
+    }
+
+    fn cell_look(&self, material: u16) -> CellLook {
+        (self.looks.get(usize::from(material)).copied()).unwrap_or_default()
+    }
+
     fn glows(&self) -> bool {
         self.glowing.iter().any(|&faces| faces != 0)
+    }
+
+    /// Whether a cell of palette entry `own` has a face toward one of
+    /// `beside` (`rusty::volume` `has_face`).
+    fn has_face(&self, own: u16, beside: u16) -> bool {
+        let kind = |entry: u16| self.volume.palette[usize::from(entry)].see_through;
+        beside == 0 || kind(beside).is_some_and(|slot| kind(own) != Some(slot))
     }
 
     /// Find all the faces that give off light.
@@ -525,8 +564,7 @@ impl Stored {
 
     /// The luminance of a material's mean emission.
     fn luminance(&self, material: u16) -> f32 {
-        let look = self.looks.get(usize::from(material));
-        look.map_or(0.0, |look| crate::probes::luminance_of(look.emission))
+        crate::probes::luminance_of(self.cell_look(material).look.emission)
     }
 
     /// The light `faces` give off: their luminance times their area.
@@ -572,7 +610,7 @@ impl Stored {
                     let step = if face % 2 == 0 { 1 } else { u32::MAX };
                     beside[axis] = beside[axis].wrapping_add(step);
                     let open = beside[axis] >= self.volume.cells.dims()[axis]
-                        || self.volume.cells.get(beside) == 0;
+                        || self.has_face(entry, self.volume.cells.get(beside));
                     if open {
                         lit.push([packed_cell(cell), face | u32::from(entry) << FACE_BITS]);
                     }
@@ -651,6 +689,7 @@ pub(crate) struct VolumePart {
     pub words: [u32; 4],
     pub texture_space: [f32; 4],
     pub bounds: Aabb,
+    pub sees: Sees,
 }
 
 /// The voxel volumes, for diagnostics.
@@ -754,7 +793,7 @@ pub(crate) fn store_entries(
 }
 
 /// A palette entry's row: the table's place for each face's material, two to
-/// a word, then the turns.
+/// a word, then the turns and its kind (`rusty::volume` `see_through_kind`).
 fn palette_row(entry: &VolumePaletteEntry, materials: &[u32]) -> Row {
     let place = |face: usize| {
         materials
@@ -763,7 +802,13 @@ fn palette_row(entry: &VolumePaletteEntry, materials: &[u32]) -> Row {
             .unwrap_or(0)
     };
     let pair = |face: usize| place(face) | place(face + 1) << 16;
-    [pair(0), pair(2), pair(4), u32::from(entry.turns & 3)]
+    let kind = (entry.see_through).map_or(0, |slot| u32::from(slot) + 1);
+    [
+        pair(0),
+        pair(2),
+        pair(4),
+        u32::from(entry.turns & 3) | kind << 2,
+    ]
 }
 
 fn packed_cell(cell: [u32; 3]) -> u32 {
@@ -809,6 +854,7 @@ impl Volumes {
             volume: Arc::new(volume.clone()),
             number: self.readout.defined,
             looks: Arc::default(),
+            sees: Sees::default(),
             glowing: Vec::new(),
             lit: BTreeMap::new(),
             faces: Arc::default(),
@@ -1147,11 +1193,12 @@ impl Volumes {
                 tiles | (stored.across[0] - 1) << 20 | (stored.across[1] - 1) << 26,
                 // In steps of 1/255, over the most rows there are.
                 palette | ((volume.corner_occlusion.clamp(0.0, 1.0) * 255.0).round() as u32) << 24,
-                packed_cell(occupied.min),
+                packed_cell(occupied.min) | u32::from(stored.sees.through) << 30,
                 packed_cell(occupied.max.map(|at| at - 1)),
             ],
             texture_space: [x, y, z, 1.0 / volume.cell_size],
             bounds: stored.metres(occupied),
+            sees: stored.sees,
         })
     }
 
@@ -1205,14 +1252,18 @@ impl Volumes {
     }
 
     /// Material `id` was defined, defined again or released. The volumes that
-    /// have another light for it.
+    /// have another light for it, or that a ray sees through another way.
     pub fn material_changed(&mut self, id: &str, tables: &Tables) -> Vec<String> {
         let Some(place) = self.materials.changed(id) else {
             return Vec::new();
         };
         (self.volumes.iter_mut())
             .filter(|(_, stored)| stored.materials.contains(&place))
-            .filter_map(|(id, stored)| stored.look(&self.materials, tables).then(|| id.clone()))
+            .filter_map(|(id, stored)| {
+                // Where its holes are is in its map too.
+                let anew = stored.look(&self.materials, tables) || stored.sees.through;
+                anew.then(|| id.clone())
+            })
             .collect()
     }
 
@@ -1309,6 +1360,9 @@ mod tests {
         start: f32,
         direction: [f32; 3],
         sees_out: bool,
+        /// After how many others the face it asks for comes, of a volume that
+        /// is seen through.
+        face: u32,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1332,17 +1386,14 @@ mod tests {
     }
 
     impl Fixture {
-        fn new(gpu: &Gpu) -> Self {
+        /// The walk of `features`: MASK for volumes that are seen through.
+        fn new(gpu: &Gpu, features: crate::shaders::Features) -> Self {
             let device = &gpu.device;
             let builder = crate::layers::LayerBuilder::new(device, &gpu.queue);
             let volumes_layout = layout(device);
             let volumes = Volumes::new(gpu, &volumes_layout, &builder.defaults);
             let module = crate::shaders::Shaders::new()
-                .module(
-                    device,
-                    crate::shaders::Entry::VolumeRays,
-                    crate::shaders::Features::default(),
-                )
+                .module(device, crate::shaders::Entry::VolumeRays, features)
                 .expect("the ray walk composes");
             let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -1396,7 +1447,8 @@ mod tests {
                 .iter()
                 .flat_map(|ray| {
                     let ([x, y, z], [dx, dy, dz]) = (ray.point, ray.direction);
-                    [x, y, z, ray.start, dx, dy, dz, f32::from(ray.sees_out)]
+                    let asked = f32::from(ray.sees_out) + 2.0 * ray.face as f32;
+                    [x, y, z, ray.start, dx, dy, dz, asked]
                 })
                 .collect();
             let input = |contents: &[u8], usage| {
@@ -1522,28 +1574,33 @@ mod tests {
     /// on a plane is in the cell it goes on into, one running along a plane is
     /// in the higher cell, and planes crossed at once are crossed x, y, z. In
     /// whole numbers of 1/8 cells, so nothing rounds; `direction` in whole
-    /// cells. One that `sees_out` passes the solid cells it starts in.
-    fn reference(
+    /// cells. Each cell is visited with the axis it was come into across, 3 at
+    /// first, and its entry, to the first past the grid or the one that ends
+    /// it.
+    fn plain_walk<T>(
         cells: &VolumeCells,
         point: [i64; 3],
         direction: [i64; 3],
-        sees_out: bool,
-    ) -> Option<([i32; 3], u32)> {
+        mut visit: impl FnMut([i32; 3], usize, u16) -> Option<T>,
+    ) -> Option<T> {
         const UNIT: i64 = 8;
         let dims = cells.dims().map(i64::from);
         let mut cell: [i64; 3] = std::array::from_fn(|axis| {
             (point[axis] - i64::from(direction[axis] < 0)).div_euclid(UNIT)
         });
-        let solid = |cell: [i64; 3]| {
-            (0..3).all(|axis| (0..dims[axis]).contains(&cell[axis]))
-                && cells.get(cell.map(|at| at as u32)) != 0
+        let entry = |cell: [i64; 3]| {
+            let within = (0..3).all(|axis| (0..dims[axis]).contains(&cell[axis]));
+            within.then(|| cells.get(cell.map(|at| at as u32)))
         };
         let mut axis = 3;
-        let mut within = sees_out;
         loop {
-            within &= solid(cell);
-            if solid(cell) && !within {
-                return Some((cell.map(|at| at as i32), axis));
+            let ended = visit(
+                cell.map(|at| at as i32),
+                axis as usize,
+                entry(cell).unwrap_or(0),
+            );
+            if ended.is_some() {
+                return ended;
             }
             // The next plane: the least (plane - point) / direction, as a
             // fraction over a positive denominator.
@@ -1570,6 +1627,58 @@ mod tests {
         }
     }
 
+    /// The first solid cell a ray meets. One that `sees_out` passes those it
+    /// starts in.
+    fn reference(
+        cells: &VolumeCells,
+        point: [i64; 3],
+        direction: [i64; 3],
+        sees_out: bool,
+    ) -> Option<([i32; 3], u32)> {
+        let mut within = sees_out;
+        plain_walk(cells, point, direction, |cell, axis, entry| {
+            within &= entry != 0;
+            (entry != 0 && !within).then_some((cell, axis as u32))
+        })
+    }
+
+    /// Every face a ray meets of cells that may be seen through, by the cell
+    /// it is of, its axis and the way it looks.
+    fn reference_faces(
+        volume: &VoxelVolume,
+        point: [i64; 3],
+        direction: [i64; 3],
+        sees_out: bool,
+    ) -> Vec<([i32; 3], u32, f32)> {
+        let kind = |entry: u16| volume.palette[usize::from(entry)].see_through;
+        let has_face = |own: u16, beside: u16| {
+            own != 0 && (beside == 0 || kind(beside).is_some() && kind(beside) != kind(own))
+        };
+        let mut faces = Vec::new();
+        let mut left = 0;
+        plain_walk(&volume.cells, point, direction, |cell, axis, entry| {
+            if axis == 3 {
+                if entry != 0 && !sees_out && kind(entry).is_none() {
+                    faces.push((cell, 3, 0.0));
+                    return Some(());
+                }
+            } else {
+                let onward = direction[axis].signum() as i32;
+                if has_face(left, entry) {
+                    let mut out = cell;
+                    out[axis] -= onward;
+                    faces.push((out, axis as u32, onward as f32));
+                }
+                if has_face(entry, left) {
+                    faces.push((cell, axis as u32, -onward as f32));
+                }
+            }
+            left = entry;
+            None
+        });
+        faces
+    }
+
     /// Tiles of every kind: a thin floor, a wall one cell thick with a door,
     /// a diagonal of cells that touch along edges, and scattered cells, over
     /// a grid that ends inside a brick.
@@ -1588,44 +1697,105 @@ mod tests {
         })
     }
 
+    /// Rays that ask for one of the first `faces` they meet, each with what
+    /// `expected` makes of its point, direction, whether it sees out and which
+    /// face it asks for.
+    fn exact_rays<T>(
+        dims: [u32; 3],
+        faces: u32,
+        expected: impl Fn([i64; 3], [i64; 3], bool, u32) -> T,
+    ) -> (Vec<Ray>, Vec<T>) {
+        let mut random = Random(99);
+        // Directions whose times are exact in floats: along an axis, and
+        // diagonals that cross two and three planes at once, over and over.
+        (0..60_000)
+            .filter_map(|_| {
+                let direction: [i64; 3] =
+                    std::array::from_fn(|_| [0, 1, -1, 2, -2, 4][(random.next() % 6) as usize]);
+                if direction == [0; 3] {
+                    return None;
+                }
+                // On planes and edges as often as not.
+                let point: [i64; 3] = std::array::from_fn(|axis| {
+                    let edge = i64::from(dims[axis]) + 8;
+                    let cell = i64::from(random.next()) % edge - 4;
+                    cell * 8 + [0, 0, 0, 1, 4, 6][(random.next() % 6) as usize]
+                });
+                // Told from another point of its line than the one it starts at.
+                let start = [0, 0, 3, -5][(random.next() % 4) as usize];
+                let sees_out = random.next().is_multiple_of(2);
+                let face = random.next() % faces;
+                let ray = Ray {
+                    point: std::array::from_fn(|axis| {
+                        (point[axis] - start * direction[axis] * 8) as f32 / 8.0
+                    }),
+                    start: start as f32,
+                    direction: direction.map(|along| along as f32),
+                    sees_out,
+                    face,
+                };
+                Some((ray, expected(point, direction, sees_out, face)))
+            })
+            .unzip()
+    }
+
+    /// Glass, more of it that turns its maps, and cells with holes stand among
+    /// the solid ones, against them and against each other. A ray that goes on
+    /// through them meets the faces their mesh has, each in its turn.
+    #[test]
+    fn a_ray_that_goes_on_meets_every_face_a_plain_walk_does() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut fixture = Fixture::new(&gpu, crate::shaders::Features::MASK);
+        let solid = corridor();
+        let mut random = Random(23);
+        let cells = VolumeCells::from_fn(solid.dims(), |cell @ [x, y, z]| {
+            let lump = (x / 3 + y / 5 + z / 4) % 7;
+            match (solid.get(cell), lump) {
+                (0, 1) => 2,
+                (0, 2) => 3,
+                (0, 3) if random.next().is_multiple_of(3) => 4,
+                (own, _) => own,
+            }
+        });
+        let mut volume = volume("glass", cells);
+        volume.palette = vec![VolumePaletteEntry::default(); 301];
+        for (entry, slot) in [(2, 5), (3, 9), (4, 5)] {
+            volume.palette[entry].see_through = Some(slot);
+        }
+        volume.palette[4].turns = 1;
+        fixture.volumes.define(&gpu, &fixture.tables, &volume);
+        let (rays, expected) = exact_rays(
+            volume.cells.dims(),
+            7,
+            |point, direction, sees_out, face| {
+                let faces = reference_faces(&volume, point, direction, sees_out);
+                faces.get(face as usize).copied()
+            },
+        );
+        let met = fixture.walk("glass", &rays);
+        let hits = expected.iter().flatten().count();
+        assert!((10_000..50_000).contains(&hits), "{hits} rays meet a face");
+        for ((ray, met), expected) in rays.iter().zip(&met).zip(&expected) {
+            let face = met.map(|hit| (hit.cell, hit.axis, hit.side));
+            assert_eq!(face, *expected, "{ray:?} met {met:?}");
+            if let Some(hit) = met {
+                let entry = volume.cells.get(hit.cell.map(|at| at as u32));
+                assert_eq!(hit.entry, u32::from(entry), "{ray:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_ray_meets_the_cell_a_plain_walk_does() {
         let (_turn, gpu) = crate::gpu::test_device::shared();
-        let mut fixture = Fixture::new(&gpu);
+        let mut fixture = Fixture::new(&gpu, Default::default());
         let cells = corridor();
         fixture
             .volumes
             .define(&gpu, &fixture.tables, &volume("corridor", cells.clone()));
-        let mut random = Random(99);
-        let mut rays = Vec::new();
-        let mut expected = Vec::new();
-        // Directions whose times are exact in floats: along an axis, and
-        // diagonals that cross two and three planes at once, over and over.
-        for _ in 0..60_000 {
-            let direction: [i64; 3] =
-                std::array::from_fn(|_| [0, 1, -1, 2, -2, 4][(random.next() % 6) as usize]);
-            if direction == [0; 3] {
-                continue;
-            }
-            // On planes and edges as often as not.
-            let point: [i64; 3] = std::array::from_fn(|axis| {
-                let edge = i64::from(cells.dims()[axis]) + 8;
-                let cell = i64::from(random.next()) % edge - 4;
-                cell * 8 + [0, 0, 0, 1, 4, 6][(random.next() % 6) as usize]
-            });
-            // Told from another point of its line than the one it starts at.
-            let start = [0, 0, 3, -5][(random.next() % 4) as usize];
-            let sees_out = random.next().is_multiple_of(2);
-            expected.push(reference(&cells, point, direction, sees_out));
-            rays.push(Ray {
-                point: std::array::from_fn(|axis| {
-                    (point[axis] - start * direction[axis] * 8) as f32 / 8.0
-                }),
-                start: start as f32,
-                direction: direction.map(|along| along as f32),
-                sees_out,
-            });
-        }
+        let (rays, expected) = exact_rays(cells.dims(), 1, |point, direction, sees_out, _| {
+            reference(&cells, point, direction, sees_out)
+        });
         let met = fixture.walk("corridor", &rays);
         let hits = expected.iter().flatten().count();
         assert!((10_000..50_000).contains(&hits), "{hits} rays meet a cell");
@@ -1729,7 +1899,7 @@ mod tests {
     fn corners_are_as_dark_as_a_cube_meshs() {
         const STRENGTH: f32 = 0.8;
         let (_turn, gpu) = crate::gpu::test_device::shared();
-        let mut fixture = Fixture::new(&gpu);
+        let mut fixture = Fixture::new(&gpu, Default::default());
         // Cells one in five: every arrangement of neighbours.
         let mut random = Random(3);
         let cells =
@@ -1746,6 +1916,7 @@ mod tests {
                     start: 0.0,
                     direction: std::array::from_fn(|_| random() + 0.001),
                     sees_out: true,
+                    face: 0,
                 }
             })
             .collect();
@@ -1792,6 +1963,7 @@ mod tests {
                     start: 0.0,
                     direction: [0.0, 0.0, 1.0],
                     sees_out: true,
+                    face: 0,
                 }
             })
             .collect();
@@ -1819,7 +1991,7 @@ mod tests {
     #[test]
     fn volumes_keep_their_cells_as_the_atlases_grow_and_say_when_they_cannot() {
         let (_turn, gpu) = crate::gpu::test_device::shared();
-        let mut fixture = Fixture::new(&gpu);
+        let mut fixture = Fixture::new(&gpu, Default::default());
         let first = INITIAL_LAYERS * SLOTS_PER_LAYER;
         // More tiles than the first atlases hold, over several volumes no
         // wider than a grid may be, one with entries past a byte.
@@ -1883,13 +2055,23 @@ mod tests {
         let mut random = Random(0x51ab_3e77);
         let mut volume = volume("volume/lit", VolumeCells::empty(DIMS));
         volume.materials.push("voxel-material/2".to_owned());
-        let faces = |faces| VolumePaletteEntry { faces, turns: 0 };
+        let faces = |faces| VolumePaletteEntry {
+            faces,
+            ..VolumePaletteEntry::default()
+        };
         volume.palette = [[0; 6], [0; 6], [1; 6], [0, 0, 1, 0, 0, 0]]
             .map(faces)
             .into();
-        let look = |emission| Look {
-            albedo: glam::Vec3::ONE,
-            emission: glam::Vec3::splat(emission),
+        // Seen through, and of one kind.
+        for entry in [1, 3] {
+            volume.palette[entry].see_through = Some(4);
+        }
+        let look = |emission| CellLook {
+            look: crate::tables::Look {
+                albedo: glam::Vec3::ONE,
+                emission: glam::Vec3::splat(emission),
+            },
+            ..CellLook::default()
         };
         let mut stored = Stored {
             across: DIMS.map(|edge| edge.div_ceil(VOLUME_TILE_CELLS)),
@@ -1901,6 +2083,7 @@ mod tests {
             volume: Arc::new(volume),
             number: 0,
             looks: [look(0.0), look(2.0)].into(),
+            sees: Sees::default(),
             glowing: vec![0, 0, 0b11_1111, 0b100],
             lit: BTreeMap::new(),
             faces: Arc::default(),
@@ -1944,7 +2127,10 @@ mod tests {
                     beside[face as usize / 2] += 1 - i64::from(face % 2) * 2;
                     let within =
                         (0..3).all(|axis| (0..i64::from(DIMS[axis])).contains(&beside[axis]));
-                    let open = !within || cells.get(beside.map(|at| at as u32)) == 0;
+                    let open = match within.then(|| cells.get(beside.map(|at| at as u32))) {
+                        None | Some(0) => true,
+                        Some(beside) => entry == 2 && beside != 2,
+                    };
                     if open && (entry == 2 || entry == 3 && face == 2) {
                         expected.insert([packed_cell(cell), face | entry << FACE_BITS]);
                     }
@@ -1966,7 +2152,7 @@ mod tests {
     #[test]
     fn an_edit_sends_its_bricks_and_empties_what_it_clears() {
         let (_turn, gpu) = crate::gpu::test_device::shared();
-        let mut fixture = Fixture::new(&gpu);
+        let mut fixture = Fixture::new(&gpu, Default::default());
         let mut held = beads("beads", 3, |_| 7);
         fixture.volumes.define(&gpu, &fixture.tables, &held);
         let defined = fixture.volumes.readout();

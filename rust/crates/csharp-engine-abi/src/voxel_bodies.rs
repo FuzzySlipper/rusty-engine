@@ -486,8 +486,8 @@ pub enum NativeVoxelBodyDrawing {
     /// is meshes. A piece that breaks off, and a body that moves, is a volume.
     /// One that has come to rest near the camera is given meshes again, a few a
     /// frame, and stays the volume it was until they are made. A body that only
-    /// meshes show as it is, with see-through cells or a material that is more
-    /// than an opaque surface, is always meshes. Its physics are not touched.
+    /// meshes show as it is, with a material that is more than a standard
+    /// surface, is always meshes. Its physics are not touched.
     Automatic = 2,
 }
 
@@ -504,7 +504,7 @@ pub struct NativeVoxelBodyPresentationCreateRequest {
     pub face_materials_len: usize,
     /// The slots that do not hide the face of a cell beside them, such as
     /// glass: those `Voxel.ConfigureMaterialOcclusion` says do not occlude in a
-    /// scene. For `Meshes`; a `Volume` draws every cell opaque.
+    /// scene.
     pub see_through_slots: *const u32,
     pub see_through_slots_len: usize,
     pub drawing: NativeVoxelBodyDrawing,
@@ -529,7 +529,7 @@ pub struct NativeVoxelBodyPresentationUpdateRequest {
     pub face_materials_len: usize,
     /// The slots that do not hide the face of a cell beside them, such as
     /// glass: those `Voxel.ConfigureMaterialOcclusion` says do not occlude in a
-    /// scene. For `Meshes`; a `Volume` draws every cell opaque.
+    /// scene.
     pub see_through_slots: *const u32,
     pub see_through_slots_len: usize,
     pub drawing: NativeVoxelBodyDrawing,

@@ -57,7 +57,8 @@ use render_model::{
 };
 
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
-use crate::volumes::GlowingFace;
+use crate::shaders::Features;
+use crate::volumes::{GlowingFace, Sees};
 
 pub(crate) struct GpuTexture {
     /// The texture itself: decals view it as an array and copy it into
@@ -550,8 +551,40 @@ pub(crate) enum MaterialRef {
     Unlit,
     /// Payload groups with no `voxel-material/<slot>` descriptor: lit, untextured.
     LitFallback,
-    /// A voxel volume's box: every volume's materials at once (`volumes.rs`).
-    Volume,
+    /// A voxel volume's box: every volume's materials at once (`volumes.rs`),
+    /// and which of the draws of a volume it is.
+    Volume(VolumeDraw),
+}
+
+/// A draw of a voxel volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VolumeDraw {
+    /// Its cells, none of which a ray goes on through.
+    Solid,
+    /// What of its cells draws opaque, past the holes and the blended faces
+    /// of others.
+    Past,
+    /// Its blended faces.
+    Blended,
+}
+
+impl VolumeDraw {
+    /// The draws of a volume a ray `sees` through so.
+    pub fn of(sees: Sees) -> &'static [Self] {
+        match (sees.through, sees.blended) {
+            (_, true) => &[Self::Past, Self::Blended],
+            (true, false) => &[Self::Past],
+            (false, false) => &[Self::Solid],
+        }
+    }
+
+    pub fn features(self) -> Features {
+        match self {
+            Self::Solid => Features::VOLUME,
+            Self::Past => Features::VOLUME | Features::MASK,
+            Self::Blended => Features::VOLUME | Features::MASK | Features::BLENDED_CELLS,
+        }
+    }
 }
 
 impl MaterialRef {
@@ -567,7 +600,7 @@ impl MaterialRef {
             Self::Retained(id, row) => (*id, Arc::as_ptr(row) as usize),
             Self::Unlit => (u32::MAX, 0),
             Self::LitFallback => (u32::MAX - 1, 0),
-            Self::Volume => (u32::MAX - 2, 0),
+            Self::Volume(draw) => (u32::MAX - 2, *draw as usize),
         }
     }
 }
@@ -946,6 +979,19 @@ pub(crate) struct Look {
     pub emission: Vec3,
 }
 
+/// A material of a voxel volume's: its light, and what shows through it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CellLook {
+    pub look: Look,
+    /// Its faces blend over what is behind them. The bake leaves them out, as
+    /// it does a blended part.
+    pub blended: bool,
+    /// It has holes where its alpha is under a cutoff.
+    pub masked: bool,
+    /// Its faces show from inside their cells too.
+    pub two_sided: bool,
+}
+
 /// A voxel volume as the indirect light's bake reads it. Its cells are not
 /// here: an edit says where they changed (`Parts::carve`).
 #[derive(Clone, Debug)]
@@ -953,7 +999,7 @@ pub(crate) struct VolumeSurface {
     /// The volume's own number: one defined again has another.
     pub number: u64,
     /// Its materials', in its order. An edit adds to them at the end.
-    pub looks: std::sync::Arc<[Look]>,
+    pub looks: std::sync::Arc<[CellLook]>,
     /// The open faces of its cells that give off light.
     pub faces: std::sync::Arc<[GlowingFace]>,
     /// The luminance of those, times their area in the volume's own space.
@@ -1459,7 +1505,7 @@ impl Parts {
                 let emission = Vec3::from_slice(&row[32..35]);
                 let (albedo, emission) = match part.material {
                     MaterialRef::Unlit => (Vec3::ZERO, color),
-                    MaterialRef::LitFallback | MaterialRef::Volume => (color, emission),
+                    MaterialRef::LitFallback | MaterialRef::Volume(_) => (color, emission),
                     MaterialRef::Retained(..) => (color * *mean, emission * *glow),
                 };
                 Shape::Mesh {

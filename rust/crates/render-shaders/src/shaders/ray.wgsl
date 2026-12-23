@@ -22,6 +22,7 @@ enable wgpu_binding_array;
 #ifdef RAY_TRACE
 #import rusty::terrain_ray::{terrain_alpha, terrain_block_hit, terrain_uv}
 #import rusty::volume::{volume_grid, volume_trace, VolumeHit}
+#import rusty::volume_material::{volume_see, PixelRays, SEES_OPAQUE, SEES_CASTERS, SEES_SOLID}
 #endif
 
 // A part a ray may hit, by part id (the instance's custom data). Only a
@@ -172,17 +173,26 @@ fn ray_page_hit(candidate: RayIntersection, origin: vec3<f32>, direction: vec3<f
     return -1.0;
 }
 
-// The first solid cell a ray from `origin` along `direction` meets in the
-// volume whose box is `candidate`. The scene holds the box around the solid
-// cells as the unit cube, so distances along the ray are the world's. A ray
-// that starts in a solid cell stops there.
-fn ray_volume(candidate: RayIntersection, origin: vec3<f32>, direction: vec3<f32>) -> VolumeHit {
-    let grid = volume_grid(ray_parts[candidate.instance_custom_data].slots);
+// The first solid cell a ray that `sees` has bits of, from `origin` along
+// `direction`, meets in the volume whose box is `candidate`. The scene holds
+// the box around the solid cells as the unit cube, so distances along the ray
+// are the world's. A ray that starts in a solid cell stops there, unless it
+// is one that is seen through.
+fn ray_volume(candidate: RayIntersection, sees: u32, origin: vec3<f32>, direction: vec3<f32>) -> VolumeHit {
+    let part = ray_parts[candidate.instance_custom_data];
+    let grid = volume_grid(part.slots);
     let low = vec3<f32>(grid.low);
     let size = vec3<f32>(grid.high) - low;
     let at = candidate.world_to_object * vec4<f32>(origin, 1.0);
     let along = candidate.world_to_object * vec4<f32>(direction, 0.0);
-    return volume_trace(grid, low + at * size, along * size, 0.0, false);
+    let point = low + at * size;
+    if grid.see_through {
+        let stops = select(select(SEES_OPAQUE, SEES_CASTERS, sees == RAY_MASK_SHADOW), SEES_SOLID,
+            sees == RAY_MASK_SOLID);
+        let rays = PixelRays(point, point, point, vec4<f32>(-along * size, 0.0));
+        return volume_see(grid, rays, part.tile.xyz, 0.0, false, stops);
+    }
+    return volume_trace(grid, point, along * size, 0.0, false);
 }
 
 // What a ray met. A `RayIntersection` does not cross modules, so the passes
@@ -218,7 +228,7 @@ fn ray_trace(flags: u32, sees: u32, origin: vec3<f32>, direction: vec3<f32>, rea
                 rayQueryConfirmIntersection(&query);
             }
         } else if candidate.sbt_record_offset == RAY_VOLUME {
-            let met = ray_volume(candidate, origin, direction);
+            let met = ray_volume(candidate, sees, origin, direction);
             // Named first: naga loses an argument worked out in the call.
             let time = met.time;
             if met.found && time < far {

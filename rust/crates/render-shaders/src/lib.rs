@@ -180,7 +180,8 @@ impl Features {
     /// walk the grid (`rusty::volume`). Its world and caster passes are their
     /// own (`volume_world.wgsl`, `volume_shadow.wgsl`), and its materials are
     /// rows it reads for each fragment, so it has no other material or mesh
-    /// feature.
+    /// feature but MASK, where a ray may go on through some of its cells, and
+    /// with that BLENDED_CELLS.
     pub const VOLUME: Self = Self::bit(1 << 32);
     /// A leaf or needle surface: light falling on its far side comes through
     /// (`rusty::lighting` `transmitted`), and a masked one keeps the share
@@ -213,12 +214,16 @@ impl Features {
     /// colour it writes where it stands: a target's feature, as MOTION,
     /// which never joins it.
     pub const SUBMERGED: Self = Self::bit(1 << 38);
+    /// The part is the blended faces of a voxel volume, each fragment all
+    /// that its ray meets in front of the opaque scene, whose depth it reads
+    /// as WATER does. Only with VOLUME and MASK, in a blended pass.
+    pub const BLENDED_CELLS: Self = Self::bit(1 << 39);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, REFERENCE, EARLY_DEPTH and SUBMERGED.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 39] = [
+    const DEFS: [(Self, &'static str); 40] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -258,6 +263,7 @@ impl Features {
         (Self::REFERENCE, "REFERENCE"),
         (Self::EARLY_DEPTH, "EARLY_DEPTH"),
         (Self::SUBMERGED, "SUBMERGED"),
+        (Self::BLENDED_CELLS, "BLENDED_CELLS"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -335,6 +341,12 @@ impl Features {
             || self.contains(Self::BILLBOARD | Self::WIND)
     }
 
+    /// Whether a blended part reads the opaque scene's depth, a copy of it
+    /// bound in place of the view's occlusion (render-wgpu `water.rs`).
+    pub fn reads_scene_depth(self) -> bool {
+        self.contains(Self::WATER) || self.contains(Self::BLENDED_CELLS)
+    }
+
     /// Whether the vertices move with presentation time, so shadow maps
     /// redraw as it moves: the wind, or a product shader's displace stage.
     pub fn moves_with_time(self) -> bool {
@@ -364,7 +376,13 @@ impl Features {
         let layers_without_surface =
             self.contains(Self::TERRAIN_LAYERS) && !self.contains(Self::VOXEL_SURFACE);
         let exclusions = [
-            self.contains(Self::VOLUME) && self.bits != Self::VOLUME.bits,
+            self.contains(Self::VOLUME)
+                && ![
+                    Self::VOLUME,
+                    Self::VOLUME | Self::MASK,
+                    Self::VOLUME | Self::MASK | Self::BLENDED_CELLS,
+                ]
+                .contains(&self),
             excluded(Self::UNLIT, unlit_never),
             excluded(Self::OCCLUSION_MAP, Self::ORM_MAP),
             excluded(Self::FLAT_SHADING, Self::NORMAL_MAP),
@@ -1211,11 +1229,17 @@ mod tests {
         }
         // A voxel volume, whose materials are data, on a device that tests
         // its depth early or does not.
-        for volume in [Features::VOLUME, Features::VOLUME | Features::EARLY_DEPTH] {
-            cases.push(FeatureCase::Material(volume));
-            if include_casters {
-                cases.push(FeatureCase::Caster(volume));
+        for early in [false, true] {
+            for volume in [Features::VOLUME, Features::VOLUME | Features::MASK] {
+                let features = volume.with(Features::EARLY_DEPTH, early);
+                cases.push(FeatureCase::Material(features));
+                if include_casters {
+                    cases.push(FeatureCase::Caster(features));
+                }
             }
+            let blended = Features::VOLUME | Features::MASK | Features::BLENDED_CELLS;
+            let features = blended.with(Features::EARLY_DEPTH, early);
+            cases.push(FeatureCase::Material(features));
         }
         // Reflecting materials past the bits above: opaque and masked
         // surfaces of every kind that may gloss.
@@ -1323,12 +1347,14 @@ mod tests {
     fn a_volume_promises_the_depth_it_was_drawn_at_where_the_device_tests_it_early() {
         let mut shaders = Shaders::new();
         for early in [false, true] {
-            let features = Features::VOLUME.with(Features::EARLY_DEPTH, early);
-            for entry in [Entry::World, Entry::Shadow] {
-                let module = shaders.compose(entry, features).expect("composes");
-                for stage in &module.entry_points {
-                    let promises = early && stage.stage == naga::ShaderStage::Fragment;
-                    assert_eq!(stage.early_depth_test.is_some(), promises, "{}", stage.name);
+            for volume in [Features::VOLUME, Features::VOLUME | Features::MASK] {
+                let features = volume.with(Features::EARLY_DEPTH, early);
+                for entry in [Entry::World, Entry::Shadow] {
+                    let module = shaders.compose(entry, features).expect("composes");
+                    for stage in &module.entry_points {
+                        let promises = early && stage.stage == naga::ShaderStage::Fragment;
+                        assert_eq!(stage.early_depth_test.is_some(), promises, "{}", stage.name);
+                    }
                 }
             }
         }
@@ -1355,6 +1381,8 @@ mod tests {
             Features::SCREEN_REFLECTION | Features::NORMAL_MAP,
             Features::VOLUME,
             Features::VOLUME | Features::EARLY_DEPTH,
+            Features::VOLUME | Features::MASK,
+            Features::VOLUME | Features::MASK | Features::BLENDED_CELLS,
             Features::WATER
                 | Features::WATER_SCENE
                 | Features::WATER_BED
@@ -1432,6 +1460,7 @@ mod tests {
         for entry in [Entry::RayMask, Entry::RayGi, Entry::RayReference] {
             compose_case(&mut shaders, entry, Features::RAY_TRACE);
         }
+        compose_case(&mut shaders, Entry::VolumeRays, Features::MASK);
         // The passes that draw into a world target with its motion target.
         for entry in [Entry::Effects, Entry::Ghost, Entry::Precipitation] {
             compose_case(&mut shaders, entry, Features::MOTION);
