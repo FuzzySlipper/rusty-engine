@@ -132,7 +132,8 @@ the way, compare `Distance` with a `Spatial.CastRay` along the same line.
 fast from passing through a thin wall.
 
 Disposing the `DynamicsBody` takes the body out of the world and leaves it where
-it last stood. Disposing the `VoxelBody`, or cutting its last cell, removes both.
+it last stood; destroying the world does so to every body in it. Disposing the
+`VoxelBody`, or cutting its last cell, removes both.
 
 ## On the screen
 
@@ -211,7 +212,7 @@ What this keeps and what it does not:
 - **The scene's voxels and the body's cells are of one size.**
 - **There is no count to stay under, but the call does the work.** Taking a
   section out or putting it back costs what `ApplyEdits` does on as many voxels:
-  well under a millisecond for a few thousand, several milliseconds for tens of
+  well under a millisecond for a few thousand, a few milliseconds for tens of
   thousands. A body is a box of cells around the section, empty ones included, so
   a long diagonal branch costs more than its voxels do.
 
