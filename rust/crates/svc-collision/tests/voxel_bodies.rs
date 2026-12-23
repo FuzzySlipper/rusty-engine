@@ -779,3 +779,61 @@ fn water_and_wind_take_the_cells_that_are_left() {
     assert!((push(false) - 60.0).abs() < 0.5, "a square metre of it");
     assert!((push(true) - 45.0).abs() < 0.5, "a quarter less");
 }
+
+/// Debris and a whole door thrown faster than their own thickness a tick, from
+/// distances that put the wall at every part of a tick's travel.
+#[test]
+fn fast_pieces_stop_at_thin_walls_and_the_scene() {
+    const TICKS: u32 = 8;
+    let thrown = |dims: [u32; 3], towards: [f64; 3], from: [f64; 3], speed: f64, wall: usize| {
+        let mut solver = DynamicsSolver::new([0.0; 3]);
+        match wall {
+            0 => {
+                solver.bind_environment(&floor());
+            }
+            1 => {
+                let shape = DynamicsShape::Cuboid {
+                    half_extents: [4.0, 4.0, 0.05],
+                };
+                let wall = DynamicsBodyInput {
+                    locked_translation_axes: [true; 3],
+                    locked_rotation_axes: [true; 3],
+                    ..solid_body(OTHER, shape, [0.0, 0.0, -0.05])
+                };
+                solver.insert_body(wall).unwrap();
+            }
+            _ => {
+                let wall =
+                    block([32, 32, 1], at(-2.0, -2.0, -VOXEL_SIZE)).with_support([l(0, 0, 0)]);
+                let input = DynamicsVoxelBodyInput::new(OTHER, DOOR.density);
+                solver.insert_voxel_body(input, &wall).unwrap();
+            }
+        }
+        let input = DynamicsVoxelBodyInput {
+            linear_velocity: towards.map(|axis| axis * speed),
+            continuous_collision: true,
+            ..DynamicsVoxelBodyInput::new(BODY, DOOR.density)
+        };
+        let [x, y, z] = from;
+        solver
+            .insert_voxel_body(input, &block(dims, at(x, y, z)))
+            .unwrap();
+        step(&mut solver, TICKS);
+        let at = solver.body(BODY).unwrap().translation;
+        // How far its near face is past the wall's.
+        (0..3).map(|axis| at[axis] * towards[axis]).sum::<f64>()
+    };
+    for dims in [[2, 2, 2], [8, 16, 2]] {
+        for speed in [20.0, 40.0, 100.0] {
+            for part in 0..5 {
+                let gap = 1.0 + f64::from(part) / 5.0 * speed * TICK;
+                let down = thrown(dims, [0.0, -1.0, 0.0], [0.0, gap, 0.0], speed, 0);
+                assert!(down < 0.05, "the floor at {speed} m/s: {down}");
+                for wall in [1, 2] {
+                    let past = thrown(dims, [0.0, 0.0, -1.0], [0.0, 0.0, gap], speed, wall);
+                    assert!(past < 0.05, "wall {wall} at {speed} m/s: {past}");
+                }
+            }
+        }
+    }
+}

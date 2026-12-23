@@ -14,6 +14,9 @@ opt-level = 3
 fidget-mesh = { path = "../rust/vendor/fidget-mesh" }
 # opus-decoder with its transforms on rustfft (rust/vendor/opus-decoder/RUSTY_PATCH.md).
 opus-decoder = { path = "../rust/vendor/opus-decoder" }
+# parry with predicted contacts between voxels and the scene
+# (rust/vendor/parry3d-f64/RUSTY_PATCH.md).
+parry3d-f64 = { path = "../rust/vendor/parry3d-f64" }
 # kira with streaming sounds in a Wasm build (vendor/kira/RUSTY_PATCH.md).
 kira = { path = "vendor/kira" }
 # wgpu with asynchronous render pipeline creation in a browser

@@ -147,10 +147,12 @@ impl DynamicsVoxelBodyInput {
     }
 }
 
-/// How far ahead, in cells, a fast voxel body with `continuous_collision`
-/// looks for contacts. Rapier never sweeps a voxel shape against what it
-/// flies into; it meets thin things in time only by predicting its contacts.
-const LOOK_AHEAD_CELLS: f64 = 16.0;
+/// How far ahead, in metres, a voxel body with `continuous_collision` looks for
+/// contacts at most: a tick at 120 m/s and 60 Hz. It looks only as far as its
+/// velocity takes it in the tick, so a slow body pays nothing. Rapier never
+/// sweeps a voxel shape against what it flies into; it meets thin things in
+/// time only by predicting its contacts.
+const LOOK_AHEAD: f64 = 2.0;
 
 /// What the solver keeps of a voxel body beside its rigid body and collider.
 pub(crate) struct SolverVoxelBody {
@@ -425,7 +427,7 @@ impl DynamicsSolver {
         );
         let (handle, _) = self.world.insert(builder, collider);
         apply_sleep(&mut self.world.bodies[handle], input.sleep);
-        look_ahead(&mut self.world, handle, &input, cell_size);
+        look_ahead(&mut self.world, handle, &input);
         self.bodies.insert(input.id, handle);
         self.voxels.insert(input.id, voxels);
     }
@@ -478,7 +480,7 @@ impl DynamicsSolver {
         } else {
             self.world.wake_up(handle, true);
         }
-        look_ahead(&mut self.world, handle, &input, voxels.cell_size);
+        look_ahead(&mut self.world, handle, &input);
         Ok(perceived)
     }
 
@@ -664,15 +666,10 @@ impl DynamicsSolver {
     }
 }
 
-/// See [`LOOK_AHEAD_CELLS`].
-fn look_ahead(
-    world: &mut PhysicsWorld,
-    handle: RigidBodyHandle,
-    input: &DynamicsVoxelBodyInput,
-    cell_size: f64,
-) {
+/// See [`LOOK_AHEAD`].
+fn look_ahead(world: &mut PhysicsWorld, handle: RigidBodyHandle, input: &DynamicsVoxelBodyInput) {
     world.bodies[handle].set_soft_ccd_prediction(if input.continuous_collision {
-        LOOK_AHEAD_CELLS * cell_size
+        LOOK_AHEAD
     } else {
         0.0
     });
