@@ -1,0 +1,12 @@
+[package]
+name = "voxel-pockets"
+version.workspace = true
+edition.workspace = true
+
+# What a coarse cell knows about the fine voxels in it. It depends on nothing,
+# so the experiments with water (#12263) and with smoke and heat (#12274) read
+# the same facts and keep their own amounts.
+[dependencies]
+
+[lints]
+workspace = true

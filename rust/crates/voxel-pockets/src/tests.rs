@@ -1,0 +1,208 @@
+use crate::{Change, Moved, Node, Pockets, Voxels, AIR};
+
+const SIDE: usize = 8;
+const STONE: u8 = 1;
+const METAL: u8 = 2;
+
+/// A passage three cells long and one across, along x.
+fn passage() -> Voxels {
+    Voxels::filled([3 * SIDE, SIDE, SIDE], AIR)
+}
+
+/// The cells' air reached from one end of the passage by openings.
+fn reaches_far_end(pockets: &Pockets) -> bool {
+    let mut seen = vec![Node { cell: 0, index: 0 }];
+    let mut next = 0;
+    while let Some(&from) = seen.get(next) {
+        next += 1;
+        for opening in pockets.openings_of(from.cell) {
+            for (a, b) in [(opening.low, opening.high), (opening.high, opening.low)] {
+                if let (true, Some(to)) = (a == Some(from), b) {
+                    if !seen.contains(&to) {
+                        seen.push(to);
+                    }
+                }
+            }
+        }
+    }
+    let end = pockets
+        .pocket_at([3 * SIDE - 1, SIDE / 2, SIDE / 2])
+        .expect("the far end is air");
+    seen.contains(&end)
+}
+
+#[test]
+fn a_wall_one_voxel_thick_parts_the_air_wherever_it_stands() {
+    for offset in 1..3 * SIDE - 1 {
+        let mut voxels = passage();
+        voxels.fill([offset, 0, 0], [offset + 1, SIDE, SIDE], STONE);
+        assert!(
+            !reaches_far_end(&Pockets::read(&voxels, SIDE)),
+            "at {offset}"
+        );
+        voxels.set([offset, 3, 5], AIR);
+        assert!(
+            reaches_far_end(&Pockets::read(&voxels, SIDE)),
+            "holed at {offset}"
+        );
+    }
+}
+
+#[test]
+fn as_many_voxels_in_a_corner_part_nothing() {
+    let mut voxels = passage();
+    voxels.fill([SIDE, 0, 0], [SIDE + 4, 4, 4], STONE);
+    let pockets = Pockets::read(&voxels, SIDE);
+    assert_eq!(pockets.pockets(1).len(), 1);
+    assert_eq!(pockets.pockets(1)[0].voxels, 512 - 64);
+    assert!(reaches_far_end(&pockets));
+}
+
+#[test]
+fn an_opening_says_its_sill_and_its_lintel() {
+    let mut voxels = passage();
+    // A wall on the cells' face with a window from layer 2 to layer 5.
+    voxels.fill([SIDE - 1, 0, 0], [SIDE, SIDE, SIDE], STONE);
+    voxels.fill([SIDE - 1, 2, 1], [SIDE, 5, 4], AIR);
+    let pockets = Pockets::read(&voxels, SIDE);
+    let opening = pockets
+        .openings()
+        .find(|opening| {
+            opening.low.is_some_and(|low| low.cell == 0)
+                && opening.high.is_some_and(|high| high.cell == 1)
+        })
+        .expect("the window opens into the next cell");
+    assert_eq!(opening.faces, 9);
+    assert_eq!(opening.by_layer[..SIDE], [0, 0, 3, 3, 3, 0, 0, 0]);
+}
+
+#[test]
+fn a_plate_has_half_its_thickness_to_either_side() {
+    let mut voxels = passage();
+    voxels.fill([10, 0, 0], [12, SIDE, SIDE], METAL);
+    let pockets = Pockets::read(&voxels, SIDE);
+    let contacts: Vec<_> = pockets.contacts().collect();
+    assert_eq!(contacts.len(), 2, "one for each side's air: {contacts:?}");
+    for contact in contacts {
+        assert_eq!(contact.faces, 64);
+        assert!((contact.part_depth - 1.0).abs() < 1e-6, "{contact:?}");
+        assert!(!contact.other_is_part);
+    }
+    // Across the faces of cells a plate is one part to the next.
+    let mut voxels = Voxels::filled([SIDE, 2 * SIDE, SIDE], AIR);
+    voxels.fill([3, 0, 0], [4, 2 * SIDE, SIDE], METAL);
+    let pockets = Pockets::read(&voxels, SIDE);
+    let between: Vec<_> = pockets
+        .contacts()
+        .filter(|contact| contact.other_is_part)
+        .collect();
+    assert_eq!(between.len(), 1);
+    assert_eq!(between[0].faces, 8);
+    assert_eq!((between[0].part_depth, between[0].other_depth), (4.0, 4.0));
+}
+
+#[test]
+fn every_voxel_is_in_one_node() {
+    let mut voxels = passage();
+    // A sieve with holes, of two materials.
+    for z in 0..SIDE {
+        for y in 0..SIDE {
+            for x in 6..14 {
+                if (x * 7 + y * 13 + z * 5) % 3 != 0 {
+                    voxels.set([x, y, z], if (x + y + z) % 5 == 0 { METAL } else { STONE });
+                }
+            }
+        }
+    }
+    let pockets = Pockets::read(&voxels, SIDE);
+    let air: u32 = (0..3)
+        .flat_map(|cell| pockets.pockets(cell))
+        .map(|p| p.voxels)
+        .sum();
+    let solid: u32 = (0..3)
+        .flat_map(|cell| pockets.parts(cell))
+        .map(|p| p.voxels)
+        .sum();
+    let open = voxels
+        .materials()
+        .iter()
+        .filter(|material| **material == AIR)
+        .count();
+    assert_eq!(
+        (air as usize, solid as usize),
+        (open, voxels.materials().len() - open)
+    );
+    for z in 0..SIDE {
+        for y in 0..SIDE {
+            for x in 0..3 * SIDE {
+                let at = [x, y, z];
+                assert_eq!(pockets.pocket_at(at).is_some(), voxels.is_air(at));
+                assert_eq!(pockets.part_at(at).is_some(), !voxels.is_air(at));
+            }
+        }
+    }
+}
+
+/// Every voxel of the old and the new nodes of the touched cells is counted
+/// once.
+fn balanced(before: &Pockets, after: &Pockets, change: &Change) {
+    for &cell in &change.cells {
+        for (space, side) in [(before, 0), (after, 1)] {
+            let count = |moved: &[Moved], node: Node| -> u32 {
+                moved
+                    .iter()
+                    .filter(|moved| [moved.from, moved.to][side] == Some(node))
+                    .map(|moved| moved.voxels)
+                    .sum()
+            };
+            for (index, pocket) in space.pockets(cell).iter().enumerate() {
+                let node = Node {
+                    cell,
+                    index: index as u16,
+                };
+                assert_eq!(count(&change.pockets, node), pocket.voxels);
+            }
+            for (index, part) in space.parts(cell).iter().enumerate() {
+                let node = Node {
+                    cell,
+                    index: index as u16,
+                };
+                assert_eq!(count(&change.parts, node), part.voxels);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edit_reads_what_a_fresh_reading_does_and_shares_every_voxel() {
+    let mut voxels = passage();
+    voxels.fill([11, 0, 0], [12, SIDE, SIDE], STONE);
+    let mut pockets = Pockets::read(&voxels, SIDE);
+    assert_eq!(pockets.pockets(1).len(), 2);
+
+    // A hole joins the two pockets, and a plug parts them again.
+    for material in [AIR, METAL] {
+        let before = pockets.clone();
+        voxels.fill([11, 2, 2], [12, 5, 5], material);
+        let touched = pockets.cells_of([11, 2, 2], [12, 5, 5]);
+        assert_eq!(touched, [1]);
+        let change = pockets.edit(&voxels, touched);
+        balanced(&before, &pockets, &change);
+        let fresh = Pockets::read(&voxels, SIDE);
+        assert_eq!(pockets.pockets(1), fresh.pockets(1));
+        assert_eq!(pockets.parts(1), fresh.parts(1));
+        assert!(pockets.openings().eq(fresh.openings()));
+        assert!(pockets.contacts().eq(fresh.contacts()));
+        let joined = material == AIR;
+        assert_eq!(pockets.pockets(1).len(), if joined { 1 } else { 2 });
+        assert_eq!(reaches_far_end(&pockets), joined);
+        // Nine voxels changed between air and solid.
+        let turned: u32 = change
+            .pockets
+            .iter()
+            .filter(|moved| moved.from.is_none() || moved.to.is_none())
+            .map(|moved| moved.voxels)
+            .sum();
+        assert_eq!(turned, 9);
+    }
+}

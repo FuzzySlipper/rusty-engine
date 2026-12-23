@@ -1,0 +1,269 @@
+use crate::MAX_SIDE;
+
+/// A pocket or a part of one coarse cell: which it is follows from where the
+/// node is named. Its index holds until its cell is next edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Node {
+    /// The coarse cell, x fastest, then y, then z.
+    pub cell: u32,
+    pub index: u16,
+}
+
+/// Air connected by whole voxel faces inside one cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pocket {
+    /// Its volume in fine voxels.
+    pub voxels: u32,
+    /// Its voxels in each layer of the cell, from the floor up.
+    pub by_layer: [u16; MAX_SIDE],
+    /// The middle of its voxels, in fine voxels from the space's corner.
+    pub middle: [f32; 3],
+}
+
+/// Solid of one material, connected by whole voxel faces inside one cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Part {
+    pub material: u8,
+    pub voxels: u32,
+    /// The middle of its voxels, in fine voxels from the space's corner.
+    pub middle: [f32; 3],
+}
+
+/// Where a pocket meets a pocket of the next cell along an axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Opening {
+    /// The axis it is crossed along; 1 is up.
+    pub axis: u8,
+    /// The pocket on its low side, none beyond the space's edge.
+    pub low: Option<Node>,
+    pub high: Option<Node>,
+    /// Its area in fine faces.
+    pub faces: u32,
+    /// For a side face, its fine faces in each layer of the cell, from the
+    /// floor up. For a floor or a ceiling, nothing.
+    pub by_layer: [u16; MAX_SIDE],
+}
+
+/// Where a part touches a pocket or another part, in one cell or across the
+/// face between two.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Contact {
+    pub part: Node,
+    /// The pocket it touches, or the other part.
+    pub other: Node,
+    pub other_is_part: bool,
+    /// The area they share, in fine faces.
+    pub faces: u32,
+    /// How far heat goes from the shared faces to the middle of `part`, along
+    /// their normals and on average, in fine voxels: half the thickness of a
+    /// plate.
+    pub part_depth: f32,
+    /// The same into `other` when it is a part; 0 into a pocket.
+    pub other_depth: f32,
+}
+
+/// Fine voxels an old node and a new one share, or that one has no more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    /// None for voxels that were not of this kind before.
+    pub from: Option<Node>,
+    /// None for voxels that are not of this kind any more.
+    pub to: Option<Node>,
+    pub voxels: u32,
+}
+
+/// What an edit did to the pockets and parts of the cells it touched. Every
+/// voxel of an old pocket of a touched cell is counted once, and every voxel
+/// of a new one; the same for parts. Node indices are the old ones in `from`
+/// and the new ones in `to`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Change {
+    /// The cells read again, in order.
+    pub cells: Vec<u32>,
+    pub pockets: Vec<Moved>,
+    pub parts: Vec<Moved>,
+}
+
+/// One coarse cell as read.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Cell {
+    pub pockets: Vec<Pocket>,
+    pub parts: Vec<Part>,
+    /// Each fine voxel's node: a pocket by its index, a part by its index
+    /// from the top down. None when the whole cell is one node.
+    pub labels: Option<Box<[u16]>>,
+    /// Contacts between this cell's own nodes.
+    pub contacts: Vec<Contact>,
+}
+
+/// One face between two cells, or at the space's edge.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Face {
+    pub openings: Vec<Opening>,
+    pub contacts: Vec<Contact>,
+}
+
+/// The facts of a whole space, cell by cell.
+#[derive(Debug, Clone)]
+pub struct Pockets {
+    pub(crate) side: usize,
+    pub(crate) dims: [usize; 3],
+    pub(crate) cells: Vec<Cell>,
+    /// By axis, the faces low to high: one more along the axis than cells.
+    pub(crate) faces: [Vec<Face>; 3],
+}
+
+impl Pockets {
+    /// Fine voxels along a cell's side.
+    pub fn side(&self) -> usize {
+        self.side
+    }
+
+    /// Cells along x, y and z.
+    pub fn dims(&self) -> [usize; 3] {
+        self.dims
+    }
+
+    pub fn cell_count(&self) -> usize {
+        self.cells.len()
+    }
+
+    pub fn cell_at(&self, at: [usize; 3]) -> u32 {
+        (at[0] + self.dims[0] * (at[1] + self.dims[1] * at[2])) as u32
+    }
+
+    pub fn cell_place(&self, cell: u32) -> [usize; 3] {
+        let cell = cell as usize;
+        [
+            cell % self.dims[0],
+            cell / self.dims[0] % self.dims[1],
+            cell / (self.dims[0] * self.dims[1]),
+        ]
+    }
+
+    pub fn pockets(&self, cell: u32) -> &[Pocket] {
+        &self.cells[cell as usize].pockets
+    }
+
+    pub fn parts(&self, cell: u32) -> &[Part] {
+        &self.cells[cell as usize].parts
+    }
+
+    /// The pocket a fine voxel is in; none in solid.
+    pub fn pocket_at(&self, voxel: [usize; 3]) -> Option<Node> {
+        self.node_at(voxel, true)
+    }
+
+    /// The part a fine voxel is in; none in air.
+    pub fn part_at(&self, voxel: [usize; 3]) -> Option<Node> {
+        self.node_at(voxel, false)
+    }
+
+    fn node_at(&self, voxel: [usize; 3], pocket: bool) -> Option<Node> {
+        let cell = self.cell_at(voxel.map(|along| along / self.side));
+        let [x, y, z] = voxel.map(|along| along % self.side);
+        let label = self.cells[cell as usize].label(x + self.side * (y + self.side * z));
+        match (label, pocket) {
+            (Label::Pocket(index), true) | (Label::Part(index), false) => {
+                Some(Node { cell, index })
+            }
+            _ => None,
+        }
+    }
+
+    /// Every opening between two pockets, or from one to beyond the space.
+    pub fn openings(&self) -> impl Iterator<Item = &Opening> {
+        self.faces.iter().flatten().flat_map(|face| &face.openings)
+    }
+
+    /// Every contact of a part.
+    pub fn contacts(&self) -> impl Iterator<Item = &Contact> {
+        self.cells
+            .iter()
+            .flat_map(|cell| &cell.contacts)
+            .chain(self.faces.iter().flatten().flat_map(|face| &face.contacts))
+    }
+
+    /// The openings of one cell's six faces.
+    pub fn openings_of(&self, cell: u32) -> impl Iterator<Item = &Opening> {
+        let at = self.cell_place(cell);
+        (0..3)
+            .flat_map(move |axis| {
+                let mut next = at;
+                next[axis] += 1;
+                [(axis, at), (axis, next)]
+            })
+            .flat_map(|(axis, at)| &self.faces[axis][self.face_index(axis, at)].openings)
+    }
+
+    /// The bytes the facts hold.
+    pub fn bytes(&self) -> usize {
+        use std::mem::{size_of, size_of_val};
+        let cells: usize = self
+            .cells
+            .iter()
+            .map(|cell| {
+                size_of::<Cell>()
+                    + size_of_val(cell.pockets.as_slice())
+                    + size_of_val(cell.parts.as_slice())
+                    + size_of_val(cell.contacts.as_slice())
+                    + cell
+                        .labels
+                        .as_ref()
+                        .map_or(0, |labels| size_of_val(&**labels))
+            })
+            .sum();
+        let faces: usize = self
+            .faces
+            .iter()
+            .flatten()
+            .map(|face| {
+                size_of::<Face>()
+                    + size_of_val(face.openings.as_slice())
+                    + size_of_val(face.contacts.as_slice())
+            })
+            .sum();
+        cells + faces
+    }
+
+    /// The face at the low side of the cell `at`, along `axis`.
+    pub(crate) fn face_index(&self, axis: usize, at: [usize; 3]) -> usize {
+        let mut dims = self.dims;
+        dims[axis] += 1;
+        at[0] + dims[0] * (at[1] + dims[1] * at[2])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Label {
+    Pocket(u16),
+    Part(u16),
+}
+
+impl Label {
+    pub fn pack(self) -> u16 {
+        match self {
+            Self::Pocket(index) => index,
+            Self::Part(index) => u16::MAX - index,
+        }
+    }
+
+    pub fn unpack(label: u16) -> Self {
+        // A cell of 16³ voxels has far fewer nodes than half the numbers.
+        if label < u16::MAX / 2 {
+            Self::Pocket(label)
+        } else {
+            Self::Part(u16::MAX - label)
+        }
+    }
+}
+
+impl Cell {
+    pub fn label(&self, voxel: usize) -> Label {
+        match &self.labels {
+            Some(labels) => Label::unpack(labels[voxel]),
+            None if self.pockets.is_empty() => Label::Part(0),
+            None => Label::Pocket(0),
+        }
+    }
+}
