@@ -172,7 +172,7 @@ impl Rows {
         let mut at = start;
         while at < end {
             // Whole lines go together.
-            let whole = at % ROWS_ACROSS == 0 && end - at >= ROWS_ACROSS;
+            let whole = at.is_multiple_of(ROWS_ACROSS) && end - at >= ROWS_ACROSS;
             let (width, lines) = if whole {
                 (ROWS_ACROSS, (end - at) / ROWS_ACROSS)
             } else {
@@ -383,7 +383,7 @@ impl Run {
     fn holds(&self, slot: u32) -> bool {
         !self.cells.is_empty()
             && slot == self.first + self.cells.len() as u32
-            && slot % SLOTS_ACROSS != 0
+            && !slot.is_multiple_of(SLOTS_ACROSS)
     }
 
     fn write(&mut self, gpu: &Gpu, atlas: &mut Atlas) {
@@ -1252,10 +1252,6 @@ mod tests {
             self.0 ^= self.0 >> 17;
             self.0 ^= self.0 << 5;
             self.0
-        }
-
-        fn unit(&mut self) -> f32 {
-            (self.next() >> 8) as f32 / 16_777_216.0
         }
     }
 

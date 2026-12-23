@@ -410,7 +410,12 @@ fn a_wall_one_cell_thick_never_opens_as_it_turns() {
         }]);
         let (volume, cubes) = (covered(&volume, &background), covered(&cubes, &background));
         let width = WIDTH as usize;
-        for at in width + 1..volume.len() - width - 1 {
+        let inner = width + 1..volume.len() - width - 1;
+        for (at, &drawn) in volume
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| inner.contains(at))
+        {
             // Off the slab's outline by a pixel, both cover it.
             let around = [
                 at - width - 1,
@@ -424,7 +429,7 @@ fn a_wall_one_cell_thick_never_opens_as_it_turns() {
             .chain([at + width - 1, at + width, at + width + 1]);
             if around.clone().all(|at| cubes[at]) {
                 assert!(
-                    volume[at],
+                    drawn,
                     "step {step} shows through at {}, {}",
                     at % width,
                     at / width
@@ -433,7 +438,7 @@ fn a_wall_one_cell_thick_never_opens_as_it_turns() {
             }
             if around.clone().all(|at| !cubes[at]) {
                 assert!(
-                    !volume[at],
+                    !drawn,
                     "step {step} draws past it at {}, {}",
                     at % width,
                     at / width
