@@ -691,20 +691,24 @@ fn in_place(ops: &[RenderDiff]) -> Vec<InPlaceOf> {
         .collect()
 }
 
-/// A post on a floor, in a scene the game draws: taken out it is a volume and
-/// nothing of it is left in the scene's meshes, and put back it is the other way
-/// round. Each happens within one call.
-#[test]
-fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
-    const TOP: i64 = 4;
-    let mut game = Game::new();
-    let ((session, drawn, presentation), _) = game.call(|game| {
-        let (spatial, voxel) = (&game.api.spatial, &game.api.voxel);
+/// A post on a floor, in a scene the game draws.
+const TOP: i64 = 4;
+
+impl Game {
+    fn post(
+        &self,
+        mode: NativeVoxelSurfaceMode,
+    ) -> (
+        NativeSpatialSessionHandle,
+        NativeVoxelScenePresentationHandle,
+        NativeVoxelBodyPresentationHandle,
+    ) {
+        let (spatial, voxel) = (&self.api.spatial, &self.api.voxel);
         let mut session = NativeSpatialSessionHandle::default();
         let config = NativeSpatialSessionConfig {
             collision_voxel_size: 1.0,
             collision_chunk_size: 8,
-            voxel_surface_mode: NativeVoxelSurfaceMode::GreedyCubes,
+            voxel_surface_mode: mode,
         };
         let code =
             unsafe { (spatial.create_session)(spatial.context, config, &mut session, null_mut()) };
@@ -727,9 +731,9 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
             unsafe { (voxel.apply_edits)(voxel.context, &request, &mut receipt, null_mut()) };
         assert_eq!(code, ABI_OK);
 
-        let material = game.material();
+        let material = self.material();
         let bound = [binding(material)];
-        let scenes = &game.api.voxel_scene_presentation;
+        let scenes = &self.api.voxel_scene_presentation;
         let mut drawn = NativeVoxelScenePresentationHandle::default();
         let code = unsafe {
             let request = NativeProjectVoxelSceneRequest {
@@ -740,28 +744,24 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
             (scenes.project_scene)(scenes.context, &request, &mut drawn, null_mut())
         };
         assert_eq!(code, ABI_OK);
-        (session, drawn, game.presentation(material))
-    });
-    let refresh = |game: &Game| {
-        let scenes = &game.api.voxel_scene_presentation;
+        (session, drawn, self.presentation(material))
+    }
+
+    fn refresh(&self, drawn: NativeVoxelScenePresentationHandle) {
+        let scenes = &self.api.voxel_scene_presentation;
         let mut readout = NativeVoxelScenePresentationReadout::default();
         let code =
             unsafe { (scenes.refresh_scene)(scenes.context, drawn, &mut readout, null_mut()) };
         assert_eq!(code, ABI_OK);
-    };
-    // How high the scene's meshes reach, and how many cells volumes draw.
-    let on_screen = |game: &Game| {
-        let scene = game.scene();
-        let height = scene.iter().filter_map(|op| match op {
-            RenderDiff::ReplaceMeshPayload { payload, .. } => Some(payload.bounds.max[1]),
-            _ => None,
-        });
-        let cells: usize = game.volumes().iter().map(solid).sum();
-        (height.fold(0.0, f32::max), cells)
-    };
-    assert_eq!(on_screen(&game), (TOP as f32, 0));
+    }
 
-    let detach = |game: &Game, min, max| {
+    fn detach(
+        &self,
+        session: NativeSpatialSessionHandle,
+        drawn: NativeVoxelScenePresentationHandle,
+        min: NativeVoxelAddress,
+        max: NativeVoxelAddress,
+    ) -> NativeVoxelBodyReference {
         let region = NativeVoxelBodySceneRegion { min, max };
         let request = NativeVoxelBodyDetachRequest {
             session,
@@ -776,30 +776,21 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
             protected_regions: null(),
             protected_regions_len: 0,
         };
-        let bodies = game.bodies();
+        let bodies = self.bodies();
         let mut receipt = NativeVoxelBodyDetachReceipt::default();
         let code = unsafe { (bodies.detach)(bodies.context, &request, &mut receipt, null_mut()) };
         assert_eq!(code, ABI_OK);
-        refresh(game);
+        self.refresh(drawn);
         receipt.body
-    };
-    let at = |x, y, z| NativeVoxelAddress { x, y, z };
-    let (body, (_, late)) = game.call(|game| {
-        let body = detach(game, at(1, 1, 1), at(2, TOP, 2));
-        game.show(presentation, body.value, true);
-        body
-    });
-    // The scene drew it until now, so it is not to wait for its shaders.
-    assert_eq!(in_place(&late), [InPlaceOf::Scene]);
-    assert_eq!(on_screen(&game), (1.0, 3));
+    }
 
-    game.call(|game| {
+    fn settle(&self, session: NativeSpatialSessionHandle, body: NativeVoxelBodyReference) {
         let request = NativeVoxelBodySettleRequest {
             body,
             session,
             drop_blocked: false,
         };
-        let bodies = game.bodies();
+        let bodies = self.bodies();
         let mut result = std::mem::MaybeUninit::<NativeVoxelBodySettleResult>::zeroed();
         // SAFETY: a zeroed result is one of null arrays that settled nothing.
         let result = unsafe {
@@ -808,19 +799,99 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
             result.assume_init()
         };
         assert!(result.settled);
-        refresh(game);
+    }
+}
+
+/// Taken out of the scene the post is a volume and nothing of it is left in the
+/// scene's meshes, and put back it is the other way round. Each happens within
+/// one call.
+#[test]
+fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
+    let mut game = Game::new();
+    let ((session, drawn, presentation), _) =
+        game.call(|game| game.post(NativeVoxelSurfaceMode::GreedyCubes));
+    // How high the scene's meshes reach, and how many cells volumes draw.
+    let on_screen = |game: &Game| {
+        let scene = game.scene();
+        let height = scene.iter().filter_map(|op| match op {
+            RenderDiff::ReplaceMeshPayload { payload, .. } => Some(payload.bounds.max[1]),
+            _ => None,
+        });
+        let cells: usize = game.volumes().iter().map(solid).sum();
+        (height.fold(0.0, f32::max), cells)
+    };
+    assert_eq!(on_screen(&game), (TOP as f32, 0));
+
+    let at = |x, y, z| NativeVoxelAddress { x, y, z };
+    let (body, (_, late)) = game.call(|game| {
+        let body = game.detach(session, drawn, at(1, 1, 1), at(2, TOP, 2));
+        game.show(presentation, body.value, true);
+        body
+    });
+    // The scene drew it until now, so it is not to wait for its shaders.
+    assert_eq!(in_place(&late), [InPlaceOf::Scene]);
+    assert_eq!(on_screen(&game), (1.0, 3));
+
+    game.call(|game| {
+        game.settle(session, body);
+        game.refresh(drawn);
     });
     assert_eq!(on_screen(&game), (TOP as f32, 0));
 
     // A row of the floor, cut as it is taken out: the scene drew both ends.
     let (_, (_, late)) = game.call(|game| {
-        let row = detach(game, at(0, 0, 0), at(4, 1, 1));
+        let row = game.detach(session, drawn, at(0, 0, 0), at(4, 1, 1));
         game.show(presentation, row.value, true);
         let end = game.cut(row.value, 1.5 - 0.5 * CELL, 0..1);
         game.show(game.presentation(game.material()), end[0], true);
     });
     assert_eq!(in_place(&late), [InPlaceOf::Scene; 2]);
     assert_eq!(on_screen(&game), (TOP as f32, 3));
+}
+
+/// The same post in a smooth scene is a mesh on its surface, in the call that
+/// takes it out, whatever way of drawing is asked for, and so are its halves.
+#[test]
+fn a_piece_of_a_smooth_scene_is_drawn_with_its_surface() {
+    let mut game = Game::new();
+    let ((session, drawn, presentation), _) =
+        game.call(|game| game.post(NativeVoxelSurfaceMode::DualContouring));
+    let at = |x, y, z| NativeVoxelAddress { x, y, z };
+    let (body, (_, late)) = game.call(|game| {
+        let body = game.detach(session, drawn, at(1, 1, 1), at(2, TOP, 2));
+        game.show(presentation, body.value, true);
+        body
+    });
+    assert_eq!(in_place(&late), [InPlaceOf::Scene]);
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 1));
+    let slanting = |ops: &[RenderDiff]| {
+        let normals = ops.iter().filter_map(|op| match op {
+            RenderDiff::ReplaceMeshPayload { payload, .. } => match &payload.source {
+                render_model::MeshPayloadSource::Inline { normals, .. } => Some(normals.to_vec()),
+                _ => None,
+            },
+            _ => None,
+        });
+        normals
+            .flatten()
+            .any(|part| (0.2..0.8).contains(&part.abs()))
+    };
+    assert!(slanting(&late));
+    game.call(|game| {
+        game.settle(session, body);
+        game.refresh(drawn);
+    });
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 0));
+
+    // A row of the floor, cut as it is taken out.
+    let (_, (_, late)) = game.call(|game| {
+        let row = game.detach(session, drawn, at(0, 0, 0), at(4, 1, 1));
+        game.show(presentation, row.value, true);
+        let end = game.cut(row.value, 1.5 - 0.5 * CELL, 0..1);
+        game.show(game.presentation(game.material()), end[0], true);
+    });
+    assert_eq!(in_place(&late), [InPlaceOf::Scene; 2]);
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 2));
 }
 
 /// The shaders a presentation's bodies draw with are asked for as it is made,

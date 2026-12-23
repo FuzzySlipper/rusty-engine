@@ -359,6 +359,9 @@ step height as it does a cube ledge. A dual-contoured riser leans a little, so
 the capsule's sweep down meets the riser below its edge; the step takes the
 tread above that contact. A ledge above the step height stays a wall.
 
+Voxels taken out of the scene as a body keep this surface, to be drawn and to
+collide: see [pieces of a smooth scene](voxel-bodies.md#pieces-of-a-smooth-scene).
+
 ## Distance level of detail
 
 `VoxelScenePresentation.SetLevelOfDetail(new(presentation, coarseDistance))`
