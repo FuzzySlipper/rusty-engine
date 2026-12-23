@@ -79,6 +79,10 @@ Three captures are available, and they show different things:
     the frame header carries its step and held flag as for any capture.
   - **Window output.** A window capture holds the world only; the UI
     overlay is not in it.
+  - **With no viewer** the captures are the only frames drawn. What the
+    renderer spreads over frames, such as the sky's light after the sky has
+    changed, is then as old as the last capture: keep a viewer attached, or
+    capture several times and keep the last.
   - **Tying a capture to a step.** Hold time with `engine.time.mode manual`,
     advance it with `engine.time.advance`, and capture: the header's step is
     the one `engine.time` reports.
