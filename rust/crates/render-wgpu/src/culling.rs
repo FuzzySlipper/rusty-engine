@@ -459,6 +459,14 @@ impl GpuCulling {
         );
     }
 
+    /// Replace the ids of the uploaded candidates from `first` on: what
+    /// changed places within a batch.
+    pub fn upload_ids(&self, gpu: &Gpu, layer: ViewLayer, first: u64, ids: &[u32]) {
+        let buffer = &self.layers[layer as usize].candidates;
+        gpu.queue
+            .write_buffer(buffer, first * 4, bytemuck::cast_slice(ids));
+    }
+
     /// Upload a layer's candidate list: ids, each one's batch, and the
     /// argument template.
     pub fn upload_candidates(&mut self, gpu: &Gpu, layer: ViewLayer, candidates: &CandidateList) {

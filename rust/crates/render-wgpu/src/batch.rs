@@ -173,9 +173,7 @@ pub(crate) fn view_list(
                 farthest_first(center.distance_squared(eye)),
             )
         } else if state.class.features.contains(Features::VOLUME) {
-            let nearest = eye.clamp(bounds.min, bounds.max);
-            let order = nearest_first(nearest.distance_squared(eye), VOLUME_ORDER_BITS);
-            (state.class.features, order)
+            (state.class.features, volume_order(bounds, eye))
         } else {
             (state.class.features, by_material(state))
         };
@@ -211,10 +209,44 @@ fn nearest_first(distance: f32, bits: u32) -> u64 {
     u64::from(distance.max(0.0).to_bits() >> bits)
 }
 
+/// A volume's order in a view from `eye`.
+fn volume_order(bounds: &Aabb, eye: Vec3) -> u64 {
+    let nearest = eye.clamp(bounds.min, bounds.max);
+    nearest_first(nearest.distance_squared(eye), VOLUME_ORDER_BITS)
+}
+
+/// Bring the volumes of a list of `opaque_candidates`, which outlives the
+/// eye it was made for, to the order `view_list` draws them in from `eye`:
+/// each kind of them is one batch, whose ids change places. Returns where
+/// ids changed.
+pub(crate) fn order_volumes(
+    parts: &Parts,
+    list: &mut DrawList,
+    eye: Vec3,
+) -> Vec<std::ops::Range<usize>> {
+    let base = list.batches.first().map_or(0, |batch| batch.first_instance);
+    let volumes = |batch: &&Batch| {
+        let class = parts.state[batch.part as usize].class;
+        class.features.contains(Features::VOLUME)
+    };
+    let mut changed = Vec::new();
+    for batch in list.batches.iter().filter(volumes) {
+        let first = (batch.first_instance - base) as usize;
+        let range = first..first + batch.instances as usize;
+        let ids = &mut list.ids[range.clone()];
+        let order = |id: &PartId| (volume_order(parts.cull_bounds(*id), eye), *id);
+        if !ids.is_sorted_by_key(order) {
+            ids.sort_unstable_by_key(order);
+            changed.push(range);
+        }
+    }
+    changed
+}
+
 /// The opaque parts a view layer may draw, grouped as `view_list` groups
 /// them but not culled: the GPU cull (`culling.rs`) tests each against the
-/// frustum. Rebuilt only when the parts regroup. A scatter run is not a
-/// candidate: its copies draw from their own rows, so the CPU list keeps it
+/// frustum. Rebuilt only when the parts regroup, the volumes among them in no
+/// order of the eye's (`order_volumes`). A scatter run is not a candidate: its copies draw from their own rows, so the CPU list keeps it
 /// (`cpu_list`).
 pub(crate) fn opaque_candidates(parts: &Parts, layer: ViewLayer, base: u32) -> DrawList {
     let mut entries: Vec<Entry> = Vec::new();
@@ -523,5 +555,110 @@ mod tests {
         // A box straddling the near plane and the left edge is kept.
         assert!(frustum.intersects(&aabb([-50.0, -1.0, -3.0], [-1.0, 1.0, 1.0])));
         assert!(!frustum.intersects(&Aabb::EMPTY));
+    }
+
+    /// With GPU culling a view's volumes draw nearest first from wherever it
+    /// is, as those of the CPU's list do.
+    #[test]
+    fn volumes_stay_nearest_first_under_gpu_culling_as_the_eye_moves() {
+        use render_host_contracts::{
+            RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
+        };
+        use render_model::{
+            RenderDiff, RenderFrameDiff, RenderHandle, RendererSettingsDescriptor, Transform,
+            VolumeBox, VolumeCells, VolumePaletteEntry, VoxelVolume, VoxelVolumeInstanceDescriptor,
+        };
+        const DIMS: [u32; 3] = [4; 3];
+        const COUNT: u64 = 40;
+        const NEAR: f64 = 2.0;
+
+        let (_turn, gpu) = crate::gpu::test_device::alone();
+        let settings = RendererSettingsDescriptor {
+            gpu_culling: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        };
+        let options = crate::RendererOptions {
+            settings,
+            ..Default::default()
+        };
+        let mut renderer = crate::Renderer::new(&gpu, options);
+        let mut ops = vec![RenderDiff::DefineVoxelVolume {
+            volume: VoxelVolume {
+                id: "volume/block".to_owned(),
+                cell_size: 0.1,
+                texture_origin: [0; 3],
+                corner_occlusion: 0.0,
+                materials: vec!["material/none".to_owned()],
+                palette: vec![VolumePaletteEntry::default(); 2],
+                occupied: Some(VolumeBox {
+                    min: [0; 3],
+                    max: DIMS,
+                }),
+                cells: VolumeCells::from_fn(DIMS, |_| 1),
+            },
+        }];
+        // Along a line, in no order of it.
+        ops.extend(
+            (0..COUNT).map(|index| RenderDiff::CreateVoxelVolumeInstance {
+                handle: RenderHandle::new(1 + index),
+                parent: None,
+                instance: VoxelVolumeInstanceDescriptor {
+                    volume: "volume/block".to_owned(),
+                    transform: Transform {
+                        translation: [(index * 17 % COUNT) as f32, 0.0, 0.0],
+                        ..Transform::IDENTITY
+                    },
+                    visible: true,
+                    layer: RenderLayer::Scene,
+                    shadow_casting: Default::default(),
+                    metadata: Default::default(),
+                    in_place_of: None,
+                },
+            }),
+        );
+        let _ = renderer.apply(&RenderFrameDiff { ops }, &crate::NoResources);
+        let target = crate::OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        for x in [-5.0, 45.0, 20.0] {
+            let pose = RendererCameraPose {
+                position: [x, 0.0, NEAR],
+                pitch_degrees: 0.0,
+                yaw_degrees: 0.0,
+            };
+            let projection = RendererCameraProjection::Perspective {
+                fov_y_degrees: 60.0,
+                near: 0.1,
+                far: 200.0,
+            };
+            let camera = RendererCompositionCamera {
+                id: "camera".to_owned(),
+                pose,
+                basis: None,
+                projection,
+                motion: None,
+                viewmodel_fov_y_degrees: 0.0,
+            };
+            renderer.render_offscreen(&camera, &target);
+            let view = renderer.views[ViewLayer::World as usize].as_ref();
+            let Some(candidates) = view.and_then(|view| view.candidates.as_ref()) else {
+                eprintln!(
+                    "no GPU culling here: {:?}",
+                    renderer.gpu_readout().gpu_culling
+                );
+                return;
+            };
+            let eye = Vec3::new(x as f32, 0.0, NEAR as f32);
+            let away: Vec<f32> = (candidates.list.ids.iter())
+                .map(|&id| {
+                    let bounds = renderer.tables.parts.state[id as usize].world_bounds;
+                    eye.clamp(bounds.min, bounds.max).distance_squared(eye)
+                })
+                .collect();
+            assert_eq!(away.len(), COUNT as usize);
+            // An order's step is a quarter of the squared distance.
+            assert!(
+                away.windows(2).all(|pair| pair[0] <= pair[1] * 1.25),
+                "from {x}: {away:?}"
+            );
+        }
     }
 }

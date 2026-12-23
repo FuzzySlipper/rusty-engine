@@ -2078,9 +2078,9 @@ impl Renderer {
                 }
             }
         } else if gpu_culled {
-            // The candidates survive a camera move and a part move; they
-            // follow a regroup.
-            let candidates = match previous {
+            // The candidates survive a camera move and a part move, but for
+            // the volumes' order; they follow a regroup.
+            let mut candidates = match previous {
                 Some(ViewCache {
                     candidates: Some(candidates),
                     frustum: None,
@@ -2098,6 +2098,15 @@ impl Renderer {
                     candidates
                 }
             };
+            let started = crate::Instant::now();
+            let ordered = batch::order_volumes(&self.tables.parts, &mut candidates.list, eye);
+            self.batch_time += started.elapsed();
+            for range in ordered {
+                let ids = &candidates.list.ids[range.clone()];
+                uploaded += self.upload_instances(base + range.start as u32, ids);
+                self.culling
+                    .upload_ids(&self.gpu, layer, range.start as u64, ids);
+            }
             // Scatter runs and blended parts follow the candidates in the list
             // region.
             let blended_base = base + candidates.list.instances();

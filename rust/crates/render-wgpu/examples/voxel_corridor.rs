@@ -11,6 +11,7 @@
 //!     [--shadows raster|traced] [--shadowed N]
 //!     [--antialiasing off|temporal|dlss] [--render-scale S]
 //!     [--glass NAME,...|all] [--grates NAME,...|all] [--occlusion yes]
+//!     [--gpu-culling yes]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -34,6 +35,7 @@
 //! - `--glass`, `--grates`: the materials of the bodies that light goes
 //!   through: blended all over, or by holes in a pattern of bars.
 //! - `--occlusion yes`: what is hidden behind the rest is not drawn.
+//! - `--gpu-culling yes`: the GPU chooses what is in view.
 //! - `--time`: draws no pictures but prints a line of JSON for each phase: the
 //!   named camera (`--camera`) on STILL frames of the undamaged corridor, then
 //!   every tick of the run as one frame, then STILL frames of the wreckage,
@@ -97,6 +99,7 @@ struct Arguments {
     /// its sky.
     probes: Option<f32>,
     occlusion: bool,
+    gpu_culling: bool,
     glass: String,
     grates: String,
 }
@@ -124,6 +127,7 @@ fn arguments() -> Arguments {
         render_scale: 1.0,
         probes: None,
         occlusion: false,
+        gpu_culling: false,
         glass: String::new(),
         grates: String::new(),
     };
@@ -150,6 +154,7 @@ fn arguments() -> Arguments {
             "--replay" => parsed.replay = Some(value.into()),
             "--draw" => parsed.draw = value,
             "--occlusion" => parsed.occlusion = value == "yes",
+            "--gpu-culling" => parsed.gpu_culling = value == "yes",
             "--glass" => parsed.glass = value,
             "--grates" => parsed.grates = value,
             "--budget" => parsed.budget = Some(Duration::from_micros(number(&value).into())),
@@ -202,6 +207,7 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
             settings: RendererSettingsDescriptor {
                 ray_traced_shadows: a.traced,
                 occlusion_culling: a.occlusion,
+                gpu_culling: a.gpu_culling,
                 antialiasing: a.antialiasing,
                 render_scale: a.render_scale,
                 ..settings()
