@@ -320,6 +320,41 @@ impl WaterScene {
         })
     }
 
+    /// The depth copy, after `capture`.
+    pub fn depth(&self) -> &wgpu::TextureView {
+        &self.copy.as_ref().expect("captured this view").depth
+    }
+
+    /// Group 2 of the sea's surface (`sea_layout`), after a `capture` that
+    /// took the colour: the copies, then what lies under the sea.
+    pub fn sea_bind_group(
+        &self,
+        gpu: &Gpu,
+        layout: &wgpu::BindGroupLayout,
+        submerged: [&wgpu::TextureView; 2],
+    ) -> wgpu::BindGroup {
+        let copy = self.copy.as_ref().expect("captured this view");
+        let color = copy.color.as_ref().expect("captured the colour");
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu ocean scene"),
+            layout,
+            entries: &[
+                view(0, &copy.depth),
+                view(1, color),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                view(3, submerged[0]),
+                view(4, submerged[1]),
+            ],
+        })
+    }
+
     /// Group 2 of a water pipeline, after `capture`: with the colour copy
     /// when this view's capture took it.
     pub fn bind_group(&self) -> &wgpu::BindGroup {
@@ -461,6 +496,19 @@ pub(crate) fn layout_descriptor() -> wgpu::BindGroupLayoutDescriptor<'static> {
         label: Some("render-wgpu water scene"),
         entries: &SCENE,
     }
+}
+
+/// Group 2 of the sea's surface: water's, then the layer of what lies under
+/// it (`ocean/submerged.rs`).
+pub(crate) fn sea_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let submerged = [3, 4].map(|binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        ..SCENE[1]
+    });
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("render-wgpu ocean scene"),
+        entries: &[&SCENE[..], &submerged].concat(),
+    })
 }
 
 /// Water's group 2: the depth copy, the colour copy and its sampler.

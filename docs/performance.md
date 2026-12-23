@@ -113,8 +113,8 @@ compute limits are beside the passes. The passes are:
   ([occlusion culling](#occlusion-culling));
 - the frame's shadow-layer passes together (`shadows`, and `backdrop-shadows`
   for [the backdrop](skies.md#the-backdrop)'s cascades);
-- a shown sea's `ocean-waves`, `ocean-surface` and `ocean-under`
-  ([oceans](ocean.md#what-drawing-costs));
+- a shown sea's `ocean-waves`, `ocean-submerged`, `ocean-surface` and
+  `ocean-under` ([oceans](ocean.md#what-drawing-costs));
 - the first world view's `world` pass, and inside it (`within: "world"`)
   the [water](materials-and-shaders.md#water)'s copy of the opaque scene
   (`water-copy`), the [splats](splat-characters.md)' passes (`splats`,

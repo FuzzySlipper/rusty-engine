@@ -6,6 +6,7 @@ use render_model::{AutoExposureDescriptor, BloomDescriptor, PrecipitationDescrip
 
 use super::*;
 use crate::ambient_occlusion::ViewOcclusion;
+use crate::effects::SeaOver;
 use crate::finish::HdrViews;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::volumetric_fog::{FogLookup, FogView};
@@ -64,6 +65,8 @@ struct ViewPlan<'a> {
     /// The view's eye is in the sea, whose light and haze stand in for the
     /// air's.
     wet: bool,
+    /// What may lie under a sea the view looks down on.
+    submerged: Option<SubmergedPlan>,
     splats: Vec<SplatInstance>,
     /// The blended draws and the splat runs among them; `splats_read` says
     /// of each run whether anything after it reads its depth and motion.
@@ -100,6 +103,18 @@ impl ViewPlan<'_> {
     fn target_size(&self) -> (u32, u32) {
         (self.size.0, self.size.1)
     }
+}
+
+/// What the sea's submerged layer draws (`ocean/submerged.rs`), beside the
+/// view's particles and soft sprites that `EffectsPass` lists for it.
+struct SubmergedPlan {
+    format: ColorTarget,
+    /// Into `Renderer::pipelines`.
+    pipelines: usize,
+    /// Of the view's blended draws, in their order.
+    order: Vec<Blended>,
+    /// Some are splat runs, which all draw their layers before the sea then.
+    splats: bool,
 }
 
 /// See [`ViewPlan::output`].
@@ -510,14 +525,38 @@ impl Renderer {
                 screen_reflections: self.screen_reflection_march().is_some()
                     && self.layouts.reflect.is_some(),
                 reference: false,
+                submerged: false,
             }
         };
         let output = self.view_output(view);
+        let sea_time = self
+            .ocean
+            .as_ref()
+            .map(|sea| sea.time(self.presentation_time));
+        let ocean = match self
+            .ocean
+            .as_mut()
+            .filter(|ocean| world && !reference && ocean.active())
+        {
+            Some(ocean) => {
+                ocean.prepare_target(&self.gpu, &mut self.layouts.shaders, hdr_format);
+                true
+            }
+            None => false,
+        };
+        let sea = self.ocean.as_ref().filter(|_| ocean).zip(sea_time);
+        let wet = sea.is_some_and(|(sea, time)| sea.wets(eye, time, &self.ocean_dry_volumes()));
+        // Under a sea seen from the air, what blends draws into the sea's
+        // layer first.
+        let sea_over = sea.filter(|_| !wet).map(|(sea, time)| SeaOver {
+            crest: sea.crest(time),
+            layer: hdr_format.submerged(),
+        });
         // The reference draws parts alone: `ReferenceGaps` names the rest.
         let effects = if reference {
             EffectsPass::default()
         } else {
-            self.prepare_effects(view, hdr_format, output.rig_format)
+            self.prepare_effects(view, hdr_format, output.rig_format, sea_over)
         };
         // Ray Reconstruction would take lines for its picture: they draw
         // after it.
@@ -594,11 +633,6 @@ impl Renderer {
         } else {
             Vec::new()
         };
-        if !splats.is_empty() {
-            let lit = splats.iter().any(|instance| instance.light.is_some());
-            self.splats
-                .prepare_target(&self.gpu.device, hdr_format, lit);
-        }
         let batches = &self.view_cache(view.layer).list.batches;
         let blend_start = batches
             .iter()
@@ -613,25 +647,28 @@ impl Renderer {
         let blended = self.blended_order(blended_batches, &effects, eye, &splats);
         let reflecting = self.reflecting_batches(view.layer, hdr_format, blend_start);
         self.splats.refused_instances(blended.refused);
-        let ocean = match self
-            .ocean
-            .as_mut()
-            .filter(|ocean| world && !reference && ocean.active())
-        {
-            Some(ocean) => {
-                ocean.prepare_target(&self.gpu, &mut self.layouts.shaders, hdr_format);
-                true
+        let submerged = sea_over.and_then(|sea| {
+            self.plan_submerged(sea, view.layer, blend_start, &effects, &blended, &splats)
+        });
+        if !splats.is_empty() {
+            let device = &self.gpu.device;
+            let lit = splats.iter().any(|instance| instance.light.is_some());
+            let under = submerged.as_ref().filter(|submerged| submerged.splats);
+            self.splats
+                .prepare_target(device, hdr_format, lit, under.is_some());
+            if let Some(under) = under {
+                self.splats.prepare_target(device, under.format, lit, false);
             }
-            None => false,
-        };
-        let wet = ocean
-            && self.ocean.as_ref().is_some_and(|sea| {
-                sea.wets(
-                    eye,
-                    sea.time(self.presentation_time),
-                    &self.ocean_dry_volumes(),
-                )
-            });
+        }
+        if let Some(submerged) = &submerged {
+            if (submerged.order.iter()).any(|draw| matches!(draw, Blended::Part(_))) {
+                pipelines_created += self.layouts.draw_world_on(
+                    &self.gpu.device,
+                    &mut self.pipelines[submerged.pipelines],
+                    view.layer,
+                );
+            }
+        }
 
         let precipitation = self
             .tables
@@ -639,12 +676,13 @@ impl Renderer {
             .precipitation
             .filter(|precipitation| precipitation.drops > 0 && world);
         // A splat run's depth and motion are read by a draw blended after
-        // it, and once all are drawn by the finish's fog, a temporal stage or
-        // Ray Reconstruction (both draw motion), an image effect, or a draw
-        // that tests against the depth.
+        // it, and once all are drawn by the finish's fog, the sea's water, a
+        // temporal stage or Ray Reconstruction (both draw motion), an image
+        // effect, or a draw that tests against the depth.
         let read_after = view.motion.is_some()
             || view.reconstruct.is_some()
             || self.tables.environment.fog.is_some()
+            || wet
             || (world && self.volumetric_fog_reach().is_some())
             || self.image_effect.active()
             || effects.particles()
@@ -685,6 +723,7 @@ impl Renderer {
             water_color: water && (reads_scene || self.screen_reflection_march().is_some()),
             ocean,
             wet,
+            submerged,
             splats,
             blended,
             splats_read,
@@ -692,6 +731,46 @@ impl Renderer {
             post: self.plan_post(view),
             instances_uploaded,
             pipelines_created,
+        })
+    }
+
+    /// The view's blended draws that may lie under `sea`, whose waves come up
+    /// to its crest; none when nothing does.
+    fn plan_submerged(
+        &mut self,
+        sea: SeaOver,
+        layer: ViewLayer,
+        blend_start: usize,
+        effects: &EffectsPass,
+        blended: &BlendedOrder,
+        splats: &[SplatInstance],
+    ) -> Option<SubmergedPlan> {
+        let parts = &self.view_cache(layer).list.batches[blend_start..];
+        let under = |draw: &Blended| match *draw {
+            Blended::Part(part) => {
+                let state = &self.tables.parts.state[parts[part].part as usize];
+                !state.class.features.contains(Features::WATER)
+                    && state.world_bounds.min.y < sea.crest
+            }
+            Blended::Sprite(sprite) => effects.sprite_submerged(sprite),
+            Blended::Splats(run) => blended.runs[run]
+                .iter()
+                .any(|&instance| splats[instance].bounds.min.y < sea.crest),
+        };
+        let order: Vec<Blended> = blended
+            .order
+            .iter()
+            .filter(|draw| under(draw))
+            .copied()
+            .collect();
+        if order.is_empty() && !effects.particles_submerged() {
+            return None;
+        }
+        Some(SubmergedPlan {
+            format: sea.layer,
+            pipelines: self.pipeline_set(sea.layer),
+            splats: order.iter().any(|draw| matches!(draw, Blended::Splats(_))),
+            order,
         })
     }
 
@@ -1326,7 +1405,9 @@ impl Renderer {
                     plan.water_color.then_some(&hdr.color),
                 );
             }
-            self.encode_splat_runs(encoder, view, plan);
+            if !plan.submerged.as_ref().is_some_and(|under| under.splats) {
+                self.encode_splat_runs(encoder, view, plan);
+            }
             let mut pass = later_pass(
                 encoder,
                 "render-wgpu world blended",
@@ -1681,6 +1762,7 @@ impl Renderer {
                     .then(|| self.occlusion.pipelines())
                     .flatten(),
                 card_level_bias: self.options.settings.splat_card_level_bias,
+                before_sea: (plan.submerged.as_ref()).is_some_and(|under| under.splats),
             },
         );
         self.splats
@@ -1837,8 +1919,64 @@ impl Renderer {
         );
     }
 
-    /// The sea's surface over a copy of the opaque scene, with depth, so
-    /// what blends after it lies over or under it.
+    /// What blends under the sea, into the layer its surface shows, over the
+    /// copy of the opaque depth the surface reads too.
+    fn encode_submerged(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        let Some(submerged) = &plan.submerged else {
+            return;
+        };
+        if submerged.splats {
+            self.encode_splat_runs(encoder, view, plan);
+        }
+        let Some(mut ocean) = self.ocean.take() else {
+            return;
+        };
+        let depth = self.water.depth();
+        let mut pass = ocean
+            .submerged
+            .begin(&self.gpu, encoder, plan.target_size(), depth);
+        view.viewport.set_on(&mut pass);
+        self.bind_parts(
+            &mut pass,
+            plan,
+            self.ambient_occlusion.apply_bind_group(None),
+        );
+        let pipelines = &self.pipelines[submerged.pipelines];
+        self.draw_blended(
+            &mut pass,
+            submerged.format,
+            &self.view_cache(view.layer).list.batches[plan.blend_start..],
+            &plan.effects,
+            &submerged.order,
+            |pass, features| pipelines.get(pass, features),
+            |_, _| {},
+        );
+        self.effects.draw_particles(
+            &mut pass,
+            submerged.format,
+            &plan.effects,
+            self.builtins.get(&Builtin::Cube),
+        );
+        let scene_depth = self
+            .effects
+            .scene_depth_bind_group(&self.gpu.device, 1, depth);
+        pass.set_bind_group(2, &scene_depth, &[]);
+        self.effects
+            .draw_soft_sprites(&mut pass, submerged.format, &plan.effects);
+        self.effects
+            .draw_soft_particles(&mut pass, submerged.format, &plan.effects);
+        drop(pass);
+        ocean.submerged.end(encoder);
+        self.ocean = Some(ocean);
+    }
+
+    /// The sea's surface over a copy of the opaque scene and what blends
+    /// under it, with depth, so what blends after it lies over it.
     fn encode_ocean_surface(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1846,11 +1984,20 @@ impl Renderer {
         plan: &ViewPlan<'_>,
         hdr: &HdrViews,
     ) {
-        let Some(ocean) = self.ocean.as_mut().filter(|_| plan.ocean) else {
+        if !plan.ocean {
             return;
-        };
+        }
         self.water
             .capture(&self.gpu, encoder, &view.target, Some(&hdr.color));
+        self.encode_submerged(encoder, view, plan);
+        let Some(ocean) = self.ocean.as_mut() else {
+            return;
+        };
+        let scene = self.water.sea_bind_group(
+            &self.gpu,
+            &ocean.scene_layout,
+            ocean.submerged.views(plan.submerged.is_some()),
+        );
         let mut pass = later_pass(
             encoder,
             "render-wgpu ocean surface",
@@ -1861,7 +2008,7 @@ impl Renderer {
             ocean.surface_writes(),
         );
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
-        pass.set_bind_group(2, self.water.bind_group(), &[]);
+        pass.set_bind_group(2, &scene, &[]);
         if let Some(ray_shadows) = &plan.rays.shadows {
             pass.set_bind_group(4, ray_shadows, &[]);
         }

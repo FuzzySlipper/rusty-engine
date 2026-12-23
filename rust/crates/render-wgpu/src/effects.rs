@@ -134,6 +134,9 @@ struct SpriteDraw {
     finished: bool,
     /// A rig drawn on a screen-pixel grid, where it draws this view.
     grid: Option<grid::GridPlacement>,
+    /// The height in the world of its lowest point; infinite for one placed
+    /// in the viewport, which no sea lies over.
+    lowest: f32,
 }
 
 impl SpriteDraw {
@@ -176,13 +179,56 @@ pub(crate) struct EffectsPass {
     /// width, height in target pixels) of the scratch image before the
     /// world pass (`grid.rs`); their block quads are among the solid draws.
     grid: Vec<(SpriteInstance, [u32; 4])>,
-    cubes: u32,
-    /// Runs into the particle rows: hard billboards, then soft ones.
-    billboards: Vec<BillboardRun>,
+    particles: ParticleRuns,
+    /// The soft sprites and the particles that may lie under the sea, which
+    /// its submerged layer draws as well (`ocean/submerged.rs`).
+    submerged_sprites: Vec<SpriteInstance>,
+    submerged: ParticleRuns,
     /// Sprite nodes examined for this pass.
     pub sprite_candidates: u32,
     /// Sprites the pass's batches draw.
     pub batch_instances: u32,
+}
+
+/// Particles by their runs in the particle and cube rows of what they draw
+/// into (`Effects::particle_rows`).
+#[derive(Default)]
+struct ParticleRuns {
+    cubes: u32,
+    /// Hard billboards, then soft ones.
+    billboards: Vec<BillboardRun>,
+}
+
+impl ParticleRuns {
+    fn is_empty(&self) -> bool {
+        self.cubes == 0 && self.billboards.is_empty()
+    }
+
+    /// Add the billboard at row `row` of `order`'s (group, texture).
+    fn push(&mut self, row: u32, texture: u32, blend: ParticleBlendMode, soft: bool) {
+        match self.billboards.last_mut() {
+            Some(run) if run.texture == texture && run.blend == blend && run.soft == soft => {
+                run.count += 1;
+            }
+            _ => self.billboards.push(BillboardRun {
+                texture,
+                blend,
+                soft,
+                first: row,
+                count: 1,
+            }),
+        }
+    }
+}
+
+/// The sea a view looks down on: what may lie under it, blended, draws into
+/// its submerged layer too.
+#[derive(Clone, Copy)]
+pub(crate) struct SeaOver {
+    /// No wave stands higher.
+    pub crest: f32,
+    /// The layer's target.
+    pub layer: ColorTarget,
 }
 
 /// Billboard particles drawn by one call: they share a texture, a blend and
@@ -207,6 +253,8 @@ struct BlendedSprite {
     instance: u32,
     batch: Option<RenderHandle>,
     rig: Option<RigKey>,
+    /// It may lie under the sea.
+    submerged: bool,
 }
 
 /// One sprite's draw: its pipeline state, textures and row, or the batch
@@ -263,8 +311,8 @@ impl EffectsPass {
             + self.blended.len()
             + self.soft_sprites.len()
             + self.finished.len()
-            + self.billboards.len()) as u32
-            + u32::from(self.cubes > 0)
+            + self.particles.billboards.len()) as u32
+            + u32::from(self.particles.cubes > 0)
     }
 
     /// Whether rigs placed in the viewport draw after the finish.
@@ -275,12 +323,33 @@ impl EffectsPass {
     /// Whether the pass draws particles or soft sprites, which read the
     /// world's depth after its blended draws.
     pub fn particles(&self) -> bool {
-        self.cubes > 0 || !self.billboards.is_empty() || !self.soft_sprites.is_empty()
+        !self.particles.is_empty() || !self.soft_sprites.is_empty()
+    }
+
+    /// Whether the `index`th blended sprite may lie under the sea.
+    pub fn sprite_submerged(&self, index: usize) -> bool {
+        self.blended
+            .get(index)
+            .is_some_and(|sprite| sprite.submerged)
+    }
+
+    /// Whether any particle or soft sprite may lie under the sea.
+    pub fn particles_submerged(&self) -> bool {
+        !self.submerged.is_empty() || !self.submerged_sprites.is_empty()
     }
 
     /// Whether any sprite or billboard needs the particle pass after the world's.
     pub fn soft(&self) -> bool {
-        !self.soft_sprites.is_empty() || self.billboards.iter().any(|run| run.soft)
+        !self.soft_sprites.is_empty() || self.particles.billboards.iter().any(|run| run.soft)
+    }
+
+    /// The particles drawn into `format`.
+    fn particles_into(&self, format: ColorTarget) -> &ParticleRuns {
+        if format.submerged {
+            &self.submerged
+        } else {
+            &self.particles
+        }
     }
 }
 
@@ -360,6 +429,9 @@ pub(crate) struct Effects {
     /// The same with MOTION, for particles beside a motion target, made
     /// when one first draws (`prepare_effects`).
     motion_shader: Option<wgpu::ShaderModule>,
+    /// The same with SUBMERGED, for the sea's submerged layer, made when
+    /// something first lies there.
+    submerged_shader: Option<wgpu::ShaderModule>,
     sprite_layout: wgpu::BindGroupLayout,
     particle_layout: wgpu::BindGroupLayout,
     sprite_pipeline_layout: wgpu::PipelineLayout,
@@ -370,8 +442,9 @@ pub(crate) struct Effects {
     cube_pipeline_layout: wgpu::PipelineLayout,
     corners: wgpu::Buffer,
     sprite_rows: Rows,
-    particle_rows: Rows,
-    cube_rows: Rows,
+    /// The view's, and those its submerged layer draws.
+    particle_rows: [Rows; 2],
+    cube_rows: [Rows; 2],
     formats: Vec<FormatPipelines>,
     sprite_bind_groups: HashMap<SpriteTextures, wgpu::BindGroup>,
     /// The rows of the sprites and rigs that cast, as each shadow layer's
@@ -491,6 +564,7 @@ impl Effects {
         Self {
             shader,
             motion_shader: None,
+            submerged_shader: None,
             sprite_pipeline_layout: pipeline_layout(
                 "render-wgpu sprite",
                 &[Some(frame_layout), Some(&sprite_layout)],
@@ -516,8 +590,14 @@ impl Effects {
                 },
             ),
             sprite_rows: Rows::new(device, "render-wgpu sprite rows"),
-            particle_rows: Rows::new(device, "render-wgpu particle rows"),
-            cube_rows: Rows::new(device, "render-wgpu particle cube rows"),
+            particle_rows: [
+                Rows::new(device, "render-wgpu particle rows"),
+                Rows::new(device, "render-wgpu submerged particle rows"),
+            ],
+            cube_rows: [
+                Rows::new(device, "render-wgpu particle cube rows"),
+                Rows::new(device, "render-wgpu submerged particle cube rows"),
+            ],
             formats: Vec::new(),
             sprite_bind_groups: HashMap::new(),
             caster_rows: Rows::new(device, "render-wgpu sprite caster rows"),
@@ -814,6 +894,10 @@ impl Effects {
                 .any(|run| run.blend != PartsRigBlend::Normal),
             finished: descriptor.viewport_placement.is_some(),
             grid,
+            lowest: match &descriptor.viewport_placement {
+                Some(_) => f32::INFINITY,
+                None => lowest_corner(&model, [x0 * mirror, y0, x1 * mirror, y1]),
+            },
         })
     }
 
@@ -1172,9 +1256,24 @@ impl Effects {
         motion: MotionWrite,
     ) -> wgpu::RenderPipeline {
         // Only a pipeline writing motion needs the shader that writes it.
-        let shader = match &self.motion_shader {
-            Some(shader) if format.motion && motion != MotionWrite::None => shader,
+        let shader = match (&self.motion_shader, &self.submerged_shader) {
+            (_, Some(shader)) if format.submerged => shader,
+            (Some(shader), _) if format.motion && motion != MotionWrite::None => shader,
             _ => &self.shader,
+        };
+        // Into the submerged layer each writes where it stands, tests the
+        // depth of the opaque scene, which the sea reads after it, and
+        // leaves it as it is.
+        let (depth_stencil, blend, motion) = if format.submerged {
+            let test = depth_stencil
+                .is_some_and(|state| state.depth_compare != Some(wgpu::CompareFunction::Always));
+            (
+                Some(depth_state(test, false)),
+                blend.map(submerged_blend_state),
+                MotionWrite::Blend,
+            )
+        } else {
+            (depth_stencil, blend, motion)
         };
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
@@ -1255,7 +1354,12 @@ impl Effects {
         format: ColorTarget,
         effects: &EffectsPass,
     ) {
-        for sprite in &effects.soft_sprites {
+        let sprites = if format.submerged {
+            &effects.submerged_sprites
+        } else {
+            &effects.soft_sprites
+        };
+        for sprite in sprites {
             self.draw_sprite(pass, format, sprite);
         }
     }
@@ -1569,15 +1673,21 @@ impl Effects {
         let Some(set) = self.formats.iter().find(|set| set.format == format) else {
             return;
         };
-        if let (true, Some(cube)) = (effects.cubes > 0, cube) {
+        let particles = effects.particles_into(format);
+        if let (true, Some(cube)) = (particles.cubes > 0, cube) {
             pass.set_pipeline(&set.cube);
             pass.set_vertex_buffer(0, cube.vertex_slice());
-            pass.set_vertex_buffer(1, self.cube_rows.buffer.slice(..));
+            pass.set_vertex_buffer(
+                1,
+                self.cube_rows[usize::from(format.submerged)]
+                    .buffer
+                    .slice(..),
+            );
             pass.set_index_buffer(cube.indices.slice(..), wgpu::IndexFormat::Uint32);
             let count = cube.groups.first().map_or(0, |group| group.2);
-            pass.draw_indexed(0..count, 0, 0..effects.cubes);
+            pass.draw_indexed(0..count, 0, 0..particles.cubes);
         }
-        self.draw_billboards(pass, effects, &set.billboard, false);
+        self.draw_billboards(pass, format, effects, &set.billboard, false);
     }
 
     /// Draw the soft billboards in the particle pass, the world's depth
@@ -1594,25 +1704,28 @@ impl Effects {
             .find(|set| set.format == format)
             .and_then(|set| set.soft.as_ref())
         {
-            self.draw_billboards(pass, effects, pipelines, true);
+            self.draw_billboards(pass, format, effects, pipelines, true);
         }
     }
 
     fn draw_billboards(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
+        format: ColorTarget,
         effects: &EffectsPass,
         pipelines: &BlendPipelines,
         soft: bool,
     ) {
+        let rows = &self.particle_rows[usize::from(format.submerged)];
+        let runs = &effects.particles_into(format).billboards;
         let mut bound = None;
-        for run in effects.billboards.iter().filter(|run| run.soft == soft) {
+        for run in runs.iter().filter(|run| run.soft == soft) {
             let Some(Some(texture)) = self.particle_textures.get(run.texture as usize) else {
                 continue;
             };
             if bound.is_none() {
                 pass.set_vertex_buffer(0, self.corners.slice(..));
-                pass.set_vertex_buffer(1, self.particle_rows.buffer.slice(..));
+                pass.set_vertex_buffer(1, rows.buffer.slice(..));
             }
             if bound != Some(run.blend) {
                 pass.set_pipeline(&pipelines[blend_index(run.blend)]);
@@ -1661,6 +1774,22 @@ fn blend_state(blend: ParticleBlendMode) -> wgpu::BlendState {
             },
             alpha: wgpu::BlendState::ALPHA_BLENDING.alpha,
         },
+    }
+}
+
+/// `state` in the submerged layer, whose alpha is what covers the water
+/// behind it: an added colour covers nothing.
+fn submerged_blend_state(state: wgpu::BlendState) -> wgpu::BlendState {
+    if state.color.dst_factor != wgpu::BlendFactor::One {
+        return state;
+    }
+    wgpu::BlendState {
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        ..state
     }
 }
 
@@ -2008,6 +2137,14 @@ fn sprite_row(
         (color, detail, resolved.tint_mask, resolved.emission_map),
         state,
     ))
+}
+
+/// The lowest height of a quad (x0, y0, x1, y1) in `model`'s plane.
+fn lowest_corner(model: &Mat4, [x0, y0, x1, y1]: [f32; 4]) -> f32 {
+    [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]
+        .map(|[x, y]| model.transform_point3(Vec3::new(x, y, 0.0)).y)
+        .into_iter()
+        .fold(f32::INFINITY, f32::min)
 }
 
 fn sprite_quad(
@@ -2799,14 +2936,28 @@ impl Renderer {
     /// pipelines and bindings ready. Runs before the pass is encoded.
     /// `format` is the world's HDR target the view draws effects into,
     /// `finished` the finished image rigs placed in the viewport draw into
-    /// after the finish.
+    /// after the finish, `sea` the one the view looks down on.
     pub(crate) fn prepare_effects(
         &mut self,
         view: &ViewPass<'_>,
         format: ColorTarget,
         finished: ColorTarget,
+        sea: Option<SeaOver>,
     ) -> EffectsPass {
         let mut pass = EffectsPass::default();
+        // A sea's layer is ready with the sea, not when something first
+        // sinks.
+        if let Some(sea) = sea {
+            if self.effects.submerged_shader.is_none() {
+                self.effects.submerged_shader =
+                    Some(crate::pipelines::standard(self.layouts.shaders.module(
+                        &self.gpu.device,
+                        crate::shaders::Entry::Effects,
+                        crate::shaders::Features::SUBMERGED,
+                    )));
+            }
+            self.effects.format_index(&self.gpu.device, sea.layer);
+        }
         if format.motion && self.effects.motion_shader.is_none() {
             self.effects.motion_shader =
                 Some(crate::pipelines::standard(self.layouts.shaders.module(
@@ -2956,6 +3107,12 @@ impl Renderer {
                     blends_over: false,
                     finished: false,
                     grid: None,
+                    lowest: node.world.transform_point3(rows.center).y
+                        - rows.radius
+                            * [node.world.x_axis, node.world.y_axis, node.world.z_axis]
+                                .map(|axis| axis.truncate().length())
+                                .into_iter()
+                                .fold(0.0, f32::max),
                 });
                 continue;
             }
@@ -2969,6 +3126,7 @@ impl Renderer {
             ) else {
                 continue;
             };
+            let quad = std::array::from_fn(|side| row[24 + side]);
             draws.push(SpriteDraw {
                 state,
                 textures,
@@ -2980,6 +3138,10 @@ impl Renderer {
                 blends_over: false,
                 finished: false,
                 grid: None,
+                lowest: match sprite.viewport_placement {
+                    Some(_) => f32::INFINITY,
+                    None => lowest_corner(&model, quad),
+                },
             });
         }
         // Solid front to back, blended back to front, each by render order.
@@ -3013,6 +3175,13 @@ impl Renderer {
                 row[18..20].copy_from_slice(&shift);
                 Some((index, region))
             });
+            // What the depth never hides shows over the sea as it is.
+            let submerged = sea.filter(|sea| {
+                (draw.state.soft || draw.late())
+                    && draw.state.depth_test
+                    && admitted.is_none()
+                    && draw.lowest < sea.crest
+            });
             match draw.rig.and_then(|key| self.effects.rigs.get(&key)) {
                 Some(rig) => {
                     let detail = rig.detail;
@@ -3025,8 +3194,11 @@ impl Renderer {
                     };
                     for run in rig.runs.clone() {
                         let state = rig_state(draw.state, run.blend, draw.finished);
-                        self.effects
-                            .ensure_rig_pipeline(&self.gpu.device, format, state);
+                        for format in std::iter::once(format).chain(submerged.map(|sea| sea.layer))
+                        {
+                            self.effects
+                                .ensure_rig_pipeline(&self.gpu.device, format, state);
+                        }
                         self.ensure_sprite_bindings(rig_textures(&run, detail));
                     }
                     if let Some(depth) = rig_depth_state(draw.state) {
@@ -3035,8 +3207,10 @@ impl Renderer {
                     }
                 }
                 None => {
-                    self.effects
-                        .ensure_sprite_pipeline(&self.gpu.device, format, draw.state);
+                    for format in std::iter::once(format).chain(submerged.map(|sea| sea.layer)) {
+                        self.effects
+                            .ensure_sprite_pipeline(&self.gpu.device, format, draw.state);
+                    }
                     self.ensure_sprite_bindings(draw.textures);
                 }
             }
@@ -3067,6 +3241,9 @@ impl Renderer {
                 pass.finished.push(sprite);
             } else if draw.state.soft {
                 pass.soft_sprites.push(sprite);
+                if submerged.is_some() {
+                    pass.submerged_sprites.push(sprite);
+                }
             } else if draw.late() {
                 pass.blended.push(BlendedSprite {
                     state: draw.state,
@@ -3076,6 +3253,7 @@ impl Renderer {
                     instance,
                     batch: draw.batch,
                     rig: draw.rig,
+                    submerged: submerged.is_some(),
                 });
             } else {
                 pass.solid.push(sprite);
@@ -3133,6 +3311,10 @@ impl Renderer {
             let mut cubes = std::mem::take(&mut self.effects.cube_scratch);
             cubes.clear();
             let row_floats = particle_row_floats(format);
+            // What may lie under the sea, again for its layer, whose cubes
+            // hide each other by their order alone.
+            let mut submerged_rows: Vec<f32> = Vec::new();
+            let mut submerged_cubes: Vec<(f32, [f32; CUBE_ROW_FLOATS])> = Vec::new();
             for (group, texture, index) in &order {
                 let live = &self.particles.particles[*index as usize];
                 let particle = live.view();
@@ -3140,31 +3322,23 @@ impl Renderer {
                 let color = particle.color;
                 let p = particle.position;
                 let previous = live.previous;
+                let sinks = |reach: f32| sea.filter(|sea| p.y - reach < sea.crest);
                 if *group == 0 {
+                    let first = cubes.len();
                     cubes.extend_from_slice(&[p.x, p.y, p.z, particle.size.max(0.0)]);
                     cubes.extend_from_slice(&color);
+                    if sinks(particle.size).is_some() {
+                        let row = std::array::from_fn(|at| cubes[first + at]);
+                        submerged_cubes.push((p.distance_squared(view.camera.eye), row));
+                    }
                     if format.motion {
                         cubes.extend_from_slice(&[previous.x, previous.y, previous.z, 0.0]);
                     }
                 } else {
                     let descriptor = &live.descriptor;
                     let first = (rows.len() / row_floats) as u32;
-                    match pass.billboards.last_mut() {
-                        Some(run)
-                            if run.texture == *texture
-                                && run.blend == descriptor.blend
-                                && run.soft == (*group >= 3) =>
-                        {
-                            run.count += 1;
-                        }
-                        _ => pass.billboards.push(BillboardRun {
-                            texture: *texture,
-                            blend: descriptor.blend,
-                            soft: *group >= 3,
-                            first,
-                            count: 1,
-                        }),
-                    }
+                    let soft = *group >= 3;
+                    pass.particles.push(first, *texture, descriptor.blend, soft);
                     let frames = match &descriptor.visual {
                         ParticleVisual::Billboard { sprite } => {
                             f32::from(sprite.frame_count.max(1))
@@ -3195,14 +3369,32 @@ impl Renderer {
                         0.0,
                         0.0,
                     ]);
+                    // One sized on the screen counts by its middle.
+                    if let Some(sea) = sinks(0.5 * size * world) {
+                        if soft {
+                            self.effects
+                                .ensure_soft_pipelines(&self.gpu.device, sea.layer);
+                        }
+                        let at = (submerged_rows.len() / PARTICLE_ROW_FLOATS) as u32;
+                        pass.submerged.push(at, *texture, descriptor.blend, soft);
+                        submerged_rows.extend_from_slice(&rows[rows.len() - PARTICLE_ROW_FLOATS..]);
+                    }
                     if format.motion {
                         rows.extend_from_slice(&[previous.x, previous.y, previous.z, 0.0]);
                     }
                 }
             }
-            pass.cubes = (cubes.len() / cube_row_floats(format)) as u32;
-            self.effects.particle_rows.write(&self.gpu, &rows);
-            self.effects.cube_rows.write(&self.gpu, &cubes);
+            pass.particles.cubes = (cubes.len() / cube_row_floats(format)) as u32;
+            self.effects.particle_rows[0].write(&self.gpu, &rows);
+            self.effects.cube_rows[0].write(&self.gpu, &cubes);
+            pass.submerged.cubes = submerged_cubes.len() as u32;
+            self.effects.particle_rows[1].write(&self.gpu, &submerged_rows);
+            submerged_cubes.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let far_first: Vec<f32> = submerged_cubes
+                .into_iter()
+                .flat_map(|(_, row)| row)
+                .collect();
+            self.effects.cube_rows[1].write(&self.gpu, &far_first);
             self.effects.cube_scratch = cubes;
             self.effects.order_scratch = order;
         }

@@ -34,6 +34,10 @@ pub(crate) struct ColorTarget {
     /// (`REFERENCE`, `ray_reference.rs`) in place of a colour, blended ones
     /// too.
     pub reference: bool,
+    /// The layer of what blends under the sea (`SUBMERGED`,
+    /// `ocean/submerged.rs`): blended draws alone, each writing where it
+    /// stands beside its colour.
+    pub submerged: bool,
 }
 
 impl ColorTarget {
@@ -48,6 +52,7 @@ impl ColorTarget {
             ray_gi: false,
             screen_reflections: false,
             reference: false,
+            submerged: false,
         }
     }
 
@@ -59,6 +64,19 @@ impl ColorTarget {
         }
     }
 
+    /// The submerged layer of a view drawing into this one: a sample a
+    /// pixel, and lit as the view is.
+    pub fn submerged(self) -> Self {
+        Self {
+            samples: 1,
+            motion: false,
+            guides: false,
+            screen_reflections: false,
+            submerged: true,
+            ..self
+        }
+    }
+
     pub fn multisample(self) -> wgpu::MultisampleState {
         wgpu::MultisampleState {
             count: self.samples,
@@ -67,7 +85,8 @@ impl ColorTarget {
     }
 
     /// The colour targets a pipeline drawing here declares: `color`, then
-    /// the motion target written as `motion` says, when there is one, then
+    /// the motion target written as `motion` says, when there is one (or the
+    /// submerged layer's surface, by what would write a motion), then
     /// the guide targets, unwritten (only the opaque world writes them,
     /// `pipelines.rs`).
     pub fn targets(
@@ -78,6 +97,17 @@ impl ColorTarget {
         let mut targets = vec![Some(color)];
         if self.motion {
             targets.push(Some(motion.target_state()));
+        }
+        if self.submerged {
+            targets.push(Some(wgpu::ColorTargetState {
+                format: crate::ocean::SURFACE_FORMAT,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: if motion == crate::motion::MotionWrite::None {
+                    wgpu::ColorWrites::empty()
+                } else {
+                    wgpu::ColorWrites::ALL
+                },
+            }));
         }
         if self.guides {
             targets.extend(crate::motion::GUIDE_FORMATS.map(|format| {

@@ -65,7 +65,11 @@ fn target_pixel(point: vec3<f32>, viewport: vec4<f32>) -> vec4<f32> {
 
 // The world point the depth copy holds at target pixel `pixel`.
 fn scene_point(pixel: vec2<f32>, viewport: vec4<f32>) -> vec3<f32> {
-    let z = textureLoad(scene_depth, vec2<i32>(pixel), 0);
+    return point_at(pixel, textureLoad(scene_depth, vec2<i32>(pixel), 0), viewport);
+}
+
+// The world point at depth `z` behind target pixel `pixel`.
+fn point_at(pixel: vec2<f32>, z: f32, viewport: vec4<f32>) -> vec3<f32> {
     let ndc = ((pixel - viewport.xy) / viewport.zw - 0.5) * vec2<f32>(2.0, -2.0);
     let behind = frame.inv_view_proj * vec4<f32>(ndc, z, 1.0);
     return behind.xyz / behind.w;

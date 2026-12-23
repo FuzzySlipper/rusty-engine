@@ -12,6 +12,7 @@
 #import rusty::lighting::{standard_radiance, diffuse_wrap}
 #import rusty::types::REACTIVE_OVERLAY
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
+#import rusty::submerged::submerged_surface
 #import rusty::splat_layer::{layer, surface_layer, grid, normal_at, material_at, facing_normal, block_sums, snapped, layer_opacity}
 
 struct CompositeVarying {
@@ -74,6 +75,37 @@ fn fs_composite_lit_reactive(in: CompositeVarying) -> ReactiveComposite {
     return ReactiveComposite(color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, color.a));
 }
 
+// The layer's depth at the fragment, where it covers any of it.
+fn mean_depth(position: vec4<f32>) -> f32 {
+    let pixel = vec2<i32>(position.xy);
+    return 1.0 - textureLoad(surface_layer, pixel, 0).x / textureLoad(layer, pixel, 0).a;
+}
+
+struct SubmergedComposite {
+    @location(0) color: vec4<f32>,
+    @location(1) surface: vec4<f32>,
+};
+
+// As `splats.wgsl` `fs_composite_submerged`, lit.
+@fragment
+fn fs_composite_lit_submerged(in: CompositeVarying) -> SubmergedComposite {
+    let color = lit_composite(in.position);
+    return SubmergedComposite(color, submerged_surface(mean_depth(in.position), color.a));
+}
+
+// As `splats.wgsl` `fs_composite_tested`, lit.
+@fragment
+fn fs_composite_lit_tested(in: CompositeVarying) -> DepthComposite {
+    let color = lit_composite(in.position);
+    return DepthComposite(mean_depth(in.position), color);
+}
+
+@fragment
+fn fs_composite_lit_tested_reactive(in: CompositeVarying) -> MotionComposite {
+    let color = lit_composite(in.position);
+    return MotionComposite(mean_depth(in.position), color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, color.a));
+}
+
 struct Block {
     // Linear, opaque.
     color: vec3<f32>,
@@ -107,6 +139,20 @@ struct DepthComposite {
 fn fs_composite_grid_lit(in: CompositeVarying) -> DepthComposite {
     let block = lit_block(in.position);
     return DepthComposite(block.depth, vec4<f32>(block.color, 1.0) * layer_opacity());
+}
+
+struct SubmergedBlock {
+    @builtin(frag_depth) depth: f32,
+    @location(0) color: vec4<f32>,
+    @location(1) surface: vec4<f32>,
+};
+
+@fragment
+fn fs_composite_grid_lit_submerged(in: CompositeVarying) -> SubmergedBlock {
+    let block = lit_block(in.position);
+    let opacity = layer_opacity();
+    return SubmergedBlock(block.depth, vec4<f32>(block.color, 1.0) * opacity,
+        submerged_surface(block.depth, opacity));
 }
 
 struct MotionComposite {

@@ -3,7 +3,8 @@
 //! (`ocean/waves.rs`), a mesh that stands still in the sea around each
 //! view's eye (`ocean/grid.rs`), and two passes over a world view. The
 //! surface (`ocean_surface.wgsl`) draws after the opaque scene, over a copy
-//! of it, and writes depth, so what blends later lies over or under it; the
+//! of it and of what blends under it (`ocean/submerged.rs`), and writes
+//! depth, so what blends later lies over it; the
 //! water between the eye and what it sees (`ocean_under.wgsl`) draws last,
 //! where the eye may be in it.
 //!
@@ -25,8 +26,10 @@ use crate::target::{ColorTarget, DEPTH_FORMAT};
 use crate::timing::{GpuPassTiming, PassTimer};
 
 mod grid;
+mod submerged;
 pub(crate) mod waves;
 
+pub(crate) use submerged::{Submerged, SURFACE_FORMAT};
 use waves::{Memory, Spread, Waves};
 
 /// Rows of `Ocean` in `ocean.wgsl`: its own, two a band and four a dry
@@ -96,6 +99,10 @@ struct CoastMap {
 pub(crate) struct Ocean {
     waves: Waves,
     layout: wgpu::BindGroupLayout,
+    /// Group 2 of the surface: the opaque scene's copies and the submerged
+    /// layer (`water::sea_layout`).
+    pub scene_layout: wgpu::BindGroupLayout,
+    pub submerged: Submerged,
     /// The surface's pipeline layout, and the one with traced shadows.
     surface_layouts: [Option<wgpu::PipelineLayout>; 2],
     /// The under pass's, by single-sample or multisampled depth.
@@ -185,11 +192,12 @@ impl Ocean {
                 texture(9, fragment, filtered, plain),
             ],
         });
+        let scene_layout = crate::water::sea_layout(device);
         let surface_layout = |ray: Option<&wgpu::BindGroupLayout>| {
             let groups = [
                 Some(&layouts.frame),
                 Some(&layout),
-                Some(&layouts.water_scene),
+                Some(&scene_layout),
                 None,
                 ray,
             ];
@@ -248,6 +256,8 @@ impl Ocean {
         Self {
             waves,
             layout,
+            scene_layout,
+            submerged: Submerged::new(gpu),
             surface_layouts,
             under_layouts,
             under_shader,
@@ -296,6 +306,7 @@ impl Ocean {
         {
             timer.collect(gpu);
         }
+        self.submerged.collect(gpu);
         if !reading {
             self.waves.begin_frame(gpu);
             self.placed[1] = self.placed[0];
@@ -344,6 +355,15 @@ impl Ocean {
     /// The sea's time at a presentation time.
     pub fn time(&self, presentation: f64) -> f64 {
         presentation + self.sea.as_ref().map_or(0.0, |sea| sea.epoch)
+    }
+
+    /// The height in the scene no wave stands over at sea time `time`.
+    pub fn crest(&self, time: f64) -> f32 {
+        let Some(sea) = &self.sea else {
+            return f32::NEG_INFINITY;
+        };
+        let deviation = self.spread.deviation(sea.sea.blend(time));
+        (sea.anchor[1] + sea.sea.level(time) + HIGHEST * deviation) as f32
     }
 
     /// Whether an eye at `eye` is in the water at sea time `time`: under the waves
@@ -726,7 +746,7 @@ impl Ocean {
     }
 
     /// Draw the surface into a pass over `target` with depth, the frame in
-    /// group 0 and the opaque scene's copy in group 2.
+    /// group 0 and what shows through it (`scene_layout`) in group 2.
     pub fn draw_surface(&self, pass: &mut wgpu::RenderPass<'_>, target: ColorTarget) {
         let pipeline = self
             .surface_pipelines
@@ -787,6 +807,7 @@ impl Ocean {
     /// After the view's encoder was submitted.
     pub fn submitted(&mut self) {
         self.waves.submitted();
+        self.submerged.submitted();
         for (timer, timed) in [&mut self.surface_timer, &mut self.under_timer]
             .into_iter()
             .zip(&mut self.timed)
@@ -798,7 +819,7 @@ impl Ocean {
         }
     }
 
-    pub fn timings(&self) -> [GpuPassTiming; 3] {
+    pub fn timings(&self) -> [GpuPassTiming; 4] {
         let timing = |timer: &Option<PassTimer>, pass| {
             timer
                 .as_ref()
@@ -806,6 +827,7 @@ impl Ocean {
         };
         [
             self.waves.timing(),
+            self.submerged.timing(),
             timing(&self.surface_timer, SURFACE),
             timing(&self.under_timer, UNDER),
         ]
@@ -820,6 +842,7 @@ impl Ocean {
             patches: self.selected.len() as u32,
             foam_steps: self.waves.last_steps,
             bytes: self.waves.bytes()
+                + self.submerged.bytes()
                 + pattern
                 + self.patches.size()
                 + self.indices.size()

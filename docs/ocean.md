@@ -199,17 +199,28 @@ draws the same sea, foam included.
 - **Under the surface** the water takes over from the scene's distance and
   volumetric fog. A camera half under sees both, split where the wave stands
   on its lens.
+- **What lives in it** shows through from above: solid parts, and blended
+  materials, sprites, particles and splats too, each bent, lit and tinted by
+  the water over it. What stands half out of the water shows on both sides of
+  the waterline. Where blended things overlap in a pixel, the water takes
+  them at one distance, the mean of theirs.
 
-What is drawn after the sea and lies below its surface does not show through
-it: blended materials, particles and splats under water are hidden from above.
+Other [water materials](materials-and-shaders.md#water) that lie under the sea
+do not show through it. Seen from inside the water, blended materials, sprites
+and particles take the haze of the solid scene behind them, so they fade over
+open water; splats take their own.
 
 ## What drawing costs
 
 `gpu.passes` times `ocean-waves` (the wave maps, once a frame however many
-views there are), `ocean-surface`, and `ocean-under` while the camera is in or
-near the water. `gpu.ocean` reports the maps' size, the patches drawn and the
-bytes held. The first frame after a start or a jump costs several
-milliseconds more, for its foam.
+views there are), `ocean-surface`, `ocean-submerged` while something blended
+may lie in the water of a view from above, and `ocean-under` while the camera
+is in or near the water. `ocean-submerged` draws those things a second time,
+so it costs what they cost, and holds 13 bytes a pixel once there is
+something to draw. Splats are drawn once and only laid over the view twice.
+`gpu.ocean` reports the maps' size, the patches drawn and the bytes held. The
+first frame after a start or a jump costs several milliseconds more, for its
+foam.
 
 The renderer needs compute shaders for its waves. Without them it draws no sea
 and says so under `ocean` in the
@@ -219,4 +230,5 @@ waves. No renderer setting changes the waves a boat floats on.
 
 The example `cargo run --release -p render-wgpu --example ocean -- --shot deck`
 sails over a sea without a product and renders stills or a video; its header
-lists the views.
+lists the views. `--shot bayreef --sea bay` looks down on fish, weed and
+bubbles.

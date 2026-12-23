@@ -749,6 +749,10 @@ pub(crate) struct SplatTarget<'a> {
     /// Levels a minified card's level of detail moves by
     /// (`RendererSettingsDescriptor::splat_card_level_bias`).
     pub card_level_bias: f32,
+    /// The runs are drawn before the view's sea, whose submerged layer takes
+    /// some (`ocean/submerged.rs`): each keeps its surface, and tests it
+    /// against the sea's depth as it is composited over it.
+    pub before_sea: bool,
 }
 
 /// A view's previous projection (`motion.rs` `MotionPass`), for the motion
@@ -1083,12 +1087,15 @@ pub(crate) struct Splats {
     /// The viewport the view's runs were drawn for, which a grid's scissor
     /// is put back to.
     viewport: crate::frame::PixelRect,
-    /// By target: the colour composite, the depth and motion one, a pixel
-    /// grid's, and a see-through pixel grid's.
-    composites: HashMap<ColorTarget, [wgpu::RenderPipeline; 4]>,
-    /// By target: a lit run's colour composite, its pixel grid's and its
+    /// Its layers were drawn before the view's sea ([`SplatTarget::before_sea`]).
+    before_sea: bool,
+    /// By target, and whether the layers are `before_sea`: the colour
+    /// composite, the depth and motion one, a pixel grid's, and a
+    /// see-through pixel grid's.
+    composites: HashMap<(ColorTarget, bool), [wgpu::RenderPipeline; 4]>,
+    /// The same: a lit run's colour composite, its pixel grid's and its
     /// see-through pixel grid's (`splat_light.wgsl`).
-    lit_composites: HashMap<ColorTarget, [wgpu::RenderPipeline; 3]>,
+    lit_composites: HashMap<(ColorTarget, bool), [wgpu::RenderPipeline; 3]>,
     /// Each drawn set's placing, while frames draw motion.
     history: HashMap<(render_model::RenderHandle, usize), History>,
     /// Counts the run buffers made: the casters' bind groups name one.
@@ -1169,6 +1176,7 @@ impl Splats {
             bindings_used: 0,
             layer_serial: 0,
             viewport: crate::frame::PixelRect::whole(1, 1),
+            before_sea: false,
             composites: HashMap::new(),
             lit_composites: HashMap::new(),
             history: HashMap::new(),
@@ -1758,8 +1766,16 @@ impl Splats {
     }
 
     /// Make the composite's pipelines for a pass drawing into `format`
-    /// before the pass borrows the renderer, a lit run's too when `lit`.
-    pub fn prepare_target(&mut self, device: &wgpu::Device, format: ColorTarget, lit: bool) {
+    /// before the pass borrows the renderer, a lit run's too when `lit`;
+    /// those of layers `tested` as they are composited
+    /// ([`SplatTarget::before_sea`]).
+    pub fn prepare_target(
+        &mut self,
+        device: &wgpu::Device,
+        format: ColorTarget,
+        lit: bool,
+        tested: bool,
+    ) {
         let Some(pipelines) = &self.pipelines else {
             return;
         };
@@ -1776,16 +1792,48 @@ impl Splats {
         };
         let either = |with: MotionWrite| if motion { with } else { MotionWrite::None };
         let pick = |with: &'static str, without: &'static str| if motion { with } else { without };
-        self.composites.entry(format).or_insert_with(|| {
+        // The submerged layer's composites write where the run stands beside
+        // its colour, and no depth.
+        let submerged = format.submerged;
+        let smooth_depth = tested.then_some((wgpu::CompareFunction::LessEqual, false));
+        let own = |entry: &'static str, submerged_entry: &'static str| {
+            if submerged {
+                submerged_entry
+            } else {
+                entry
+            }
+        };
+        let (block, colour_write, block_write) = if submerged {
+            (&blended, MotionWrite::Blend, MotionWrite::Blend)
+        } else {
+            (
+                &opaque,
+                either(MotionWrite::Reactive),
+                either(MotionWrite::Cover),
+            )
+        };
+        let through_write = if submerged {
+            MotionWrite::Blend
+        } else {
+            either(MotionWrite::Reactive)
+        };
+        self.composites.entry((format, tested)).or_insert_with(|| {
             let colour = composite_pipeline(
                 device,
                 pipelines,
                 format,
                 ("render-wgpu splat composite", &pipelines.module),
-                pick("fs_composite_reactive", "fs_composite"),
-                None,
+                own(
+                    if tested {
+                        pick("fs_composite_tested_reactive", "fs_composite_tested")
+                    } else {
+                        pick("fs_composite_reactive", "fs_composite")
+                    },
+                    "fs_composite_submerged",
+                ),
+                smooth_depth,
                 blended.clone(),
-                either(MotionWrite::Reactive),
+                colour_write,
             );
             // Where the layer covers at least half a pixel: its depth, for
             // the finish's fog and what draws after, and its motion.
@@ -1795,7 +1843,11 @@ impl Splats {
                 format,
                 ("render-wgpu splat depth", &pipelines.module),
                 pick("fs_composite_depth_motion", "fs_composite_depth"),
-                Some((wgpu::CompareFunction::Always, true)),
+                Some(if tested {
+                    (wgpu::CompareFunction::LessEqual, true)
+                } else {
+                    (wgpu::CompareFunction::Always, true)
+                }),
                 wgpu::ColorTargetState {
                     write_mask: wgpu::ColorWrites::empty(),
                     ..opaque.clone()
@@ -1808,10 +1860,13 @@ impl Splats {
                 pipelines,
                 format,
                 ("render-wgpu splat grid", &pipelines.module),
-                pick("fs_composite_grid_motion", "fs_composite_grid"),
-                Some((wgpu::CompareFunction::LessEqual, true)),
-                opaque.clone(),
-                either(MotionWrite::Cover),
+                own(
+                    pick("fs_composite_grid_motion", "fs_composite_grid"),
+                    "fs_composite_grid_submerged",
+                ),
+                Some((wgpu::CompareFunction::LessEqual, !submerged)),
+                block.clone(),
+                block_write,
             );
             // A see-through figure's blocks, blended at its opacity, tested
             // against the world but writing no depth.
@@ -1820,34 +1875,51 @@ impl Splats {
                 pipelines,
                 format,
                 ("render-wgpu splat grid see-through", &pipelines.module),
-                pick("fs_composite_grid_motion", "fs_composite_grid"),
+                own(
+                    pick("fs_composite_grid_motion", "fs_composite_grid"),
+                    "fs_composite_grid_submerged",
+                ),
                 Some((wgpu::CompareFunction::LessEqual, false)),
                 blended.clone(),
-                either(MotionWrite::Reactive),
+                through_write,
             );
             [colour, surface, grid, grid_through]
         });
         if lit {
-            self.lit_composites.entry(format).or_insert_with(|| {
+            let key = (format, tested);
+            self.lit_composites.entry(key).or_insert_with(|| {
                 let colour = composite_pipeline(
                     device,
                     pipelines,
                     format,
                     ("render-wgpu splat lit composite", &pipelines.light_module),
-                    pick("fs_composite_lit_reactive", "fs_composite_lit"),
-                    None,
+                    own(
+                        if tested {
+                            pick(
+                                "fs_composite_lit_tested_reactive",
+                                "fs_composite_lit_tested",
+                            )
+                        } else {
+                            pick("fs_composite_lit_reactive", "fs_composite_lit")
+                        },
+                        "fs_composite_lit_submerged",
+                    ),
+                    smooth_depth,
                     blended.clone(),
-                    either(MotionWrite::Reactive),
+                    colour_write,
                 );
                 let grid = composite_pipeline(
                     device,
                     pipelines,
                     format,
                     ("render-wgpu splat lit grid", &pipelines.light_module),
-                    pick("fs_composite_grid_lit_motion", "fs_composite_grid_lit"),
-                    Some((wgpu::CompareFunction::LessEqual, true)),
-                    opaque.clone(),
-                    either(MotionWrite::Cover),
+                    own(
+                        pick("fs_composite_grid_lit_motion", "fs_composite_grid_lit"),
+                        "fs_composite_grid_lit_submerged",
+                    ),
+                    Some((wgpu::CompareFunction::LessEqual, !submerged)),
+                    block.clone(),
+                    block_write,
                 );
                 let grid_through = composite_pipeline(
                     device,
@@ -1857,10 +1929,13 @@ impl Splats {
                         "render-wgpu splat lit grid see-through",
                         &pipelines.light_module,
                     ),
-                    pick("fs_composite_grid_lit_motion", "fs_composite_grid_lit"),
+                    own(
+                        pick("fs_composite_grid_lit_motion", "fs_composite_grid_lit"),
+                        "fs_composite_grid_lit_submerged",
+                    ),
                     Some((wgpu::CompareFunction::LessEqual, false)),
                     blended.clone(),
-                    either(MotionWrite::Reactive),
+                    through_write,
                 );
                 [colour, grid, grid_through]
             });
@@ -1968,7 +2043,8 @@ impl Splats {
                         },
                         Some(GridPlacement::Off) => Finish::Off,
                         Some(GridPlacement::Smooth) | None => Finish::Smooth {
-                            surface: (motion || run.read_after) && run.opacity >= 1.0,
+                            surface: target.before_sea
+                                || (motion || run.read_after) && run.opacity >= 1.0,
                             lit: run.light.is_some(),
                             based: run.opacity < 1.0 && !run.base.is_empty(),
                             see_through: run.opacity < 1.0,
@@ -1976,6 +2052,7 @@ impl Splats {
                     }),
             );
         self.viewport = target.viewport;
+        self.before_sea = target.before_sea;
         // A card run draws with its asset's atlas.
         let atlases: Vec<Option<&CardAtlas>> = runs
             .iter()
@@ -2549,7 +2626,8 @@ impl Splats {
     /// pass drawing into `format` (the frame's bind group in group 0).
     pub fn draw_composite(&self, pass: &mut wgpu::RenderPass<'_>, format: ColorTarget, run: usize) {
         let (Some(pipelines), Some(Some((_, group))), Some(finish)) = (
-            self.composites.get(&format),
+            self.composites
+                .get(&(format, self.before_sea && !format.submerged)),
             self.pages
                 .get(run)
                 .and_then(|page| page.and(self.bindings.get(run)))
@@ -2562,7 +2640,10 @@ impl Splats {
         // depth and motion as an unlit run's.
         let lit = finish
             .lit()
-            .then(|| self.lit_composites.get(&format))
+            .then(|| {
+                self.lit_composites
+                    .get(&(format, self.before_sea && !format.submerged))
+            })
             .flatten();
         if finish.lit() && lit.is_none() {
             return;
@@ -2583,7 +2664,7 @@ impl Splats {
                 pass.draw(0..3, 0..1);
                 // A see-through layer leaves the view's depth and motion as
                 // the world left them.
-                if finish.keeps_surface() && !finish.see_through() {
+                if finish.keeps_surface() && !finish.see_through() && !format.submerged {
                     pass.set_pipeline(&pipelines[1]);
                     pass.draw(0..3, 0..1);
                 }
@@ -4983,6 +5064,7 @@ mod tests {
                 width: 64,
                 height: 64,
                 samples: 1,
+                before_sea: false,
                 viewport: PixelRect::whole(64, 64),
                 camera,
                 render_scale: 1.0,

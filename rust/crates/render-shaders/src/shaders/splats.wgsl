@@ -28,6 +28,7 @@
 // reactive mask.
 
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
+#import rusty::submerged::submerged_surface
 #import rusty::splat_layer::{layer, surface_layer, grid, block_sums, snapped, layer_opacity}
 #import rusty::splat_common::{project, project_keys, project_values, draw_args, palettes, skin_of, surface_of, CULLED, ALPHA_MIN, rotation_matrix, half_float, blended_rows, blended_turn, moved, cull, octahedral, group_tint, color_set, keep, hidden}
 
@@ -754,6 +755,38 @@ fn fs_composite_reactive(in: CompositeVarying) -> ReactiveComposite {
     return ReactiveComposite(color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, color.a));
 }
 
+struct SubmergedComposite {
+    @location(0) color: vec4<f32>,
+    @location(1) surface: vec4<f32>,
+};
+
+// A run under the sea, into its submerged layer.
+@fragment
+fn fs_composite_submerged(in: CompositeVarying) -> SubmergedComposite {
+    let color = composited(in.position);
+    return SubmergedComposite(color, submerged_surface(mean_depth(in.position), color.a));
+}
+
+// The layer's depth at the fragment, where it covers any of it.
+fn mean_depth(position: vec4<f32>) -> f32 {
+    let pixel = vec2<i32>(position.xy);
+    return 1.0 - textureLoad(surface_layer, pixel, 0).x / textureLoad(layer, pixel, 0).a;
+}
+
+// The composite of a run whose layer was drawn before the sea was, which
+// may hide it now: at the layer's own depth, for the depth test.
+@fragment
+fn fs_composite_tested(in: CompositeVarying) -> DepthComposite {
+    let color = composited(in.position);
+    return DepthComposite(mean_depth(in.position), color);
+}
+
+@fragment
+fn fs_composite_tested_reactive(in: CompositeVarying) -> MotionComposite {
+    let color = composited(in.position);
+    return MotionComposite(mean_depth(in.position), color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, color.a));
+}
+
 // The layer's depth and motion at the fragment where it covers at least
 // half of it (its colour's alpha), each its Gaussians' weighted by their
 // shares; none (discarded) elsewhere.
@@ -817,6 +850,20 @@ fn grid_block(position: vec4<f32>) -> Block {
 fn fs_composite_grid(in: CompositeVarying) -> DepthComposite {
     let block = grid_block(in.position);
     return DepthComposite(block.depth, vec4<f32>(block.color, 1.0) * layer_opacity());
+}
+
+struct SubmergedBlock {
+    @builtin(frag_depth) depth: f32,
+    @location(0) color: vec4<f32>,
+    @location(1) surface: vec4<f32>,
+};
+
+@fragment
+fn fs_composite_grid_submerged(in: CompositeVarying) -> SubmergedBlock {
+    let block = grid_block(in.position);
+    let opacity = layer_opacity();
+    return SubmergedBlock(block.depth, vec4<f32>(block.color, 1.0) * opacity,
+        submerged_surface(block.depth, opacity));
 }
 
 // Beside a temporal stage's motion target its blocks mark the reactive

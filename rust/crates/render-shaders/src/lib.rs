@@ -208,12 +208,17 @@ impl Features {
     /// (`rusty::volume` `volume_corner`): render-wgpu compiles a volume so
     /// where the device can.
     pub const EARLY_DEPTH: Self = Self::bit(1 << 37);
+    /// A blended draw into the layer of what lies under the sea
+    /// (`rusty::submerged`, render-wgpu `ocean/submerged.rs`), beside whose
+    /// colour it writes where it stands: a target's feature, as MOTION,
+    /// which never joins it.
+    pub const SUBMERGED: Self = Self::bit(1 << 38);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
-    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, REFERENCE and EARLY_DEPTH.
+    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, REFERENCE, EARLY_DEPTH and SUBMERGED.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 38] = [
+    const DEFS: [(Self, &'static str); 39] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -252,6 +257,7 @@ impl Features {
         (Self::TERRAIN_PAGE, "TERRAIN_PAGE"),
         (Self::REFERENCE, "REFERENCE"),
         (Self::EARLY_DEPTH, "EARLY_DEPTH"),
+        (Self::SUBMERGED, "SUBMERGED"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -506,10 +512,14 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 31] = [
+const MODULES: [(&str, &str); 32] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     ("shaders/random.wgsl", include_str!("shaders/random.wgsl")),
+    (
+        "shaders/submerged.wgsl",
+        include_str!("shaders/submerged.wgsl"),
+    ),
     (
         "shaders/depth_texels.wgsl",
         include_str!("shaders/depth_texels.wgsl"),

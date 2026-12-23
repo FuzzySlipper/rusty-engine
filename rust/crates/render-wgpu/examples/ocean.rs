@@ -7,7 +7,7 @@
 //!     --shot NAME [--sea bay|swell|rough] [--sun noon|low] [--clouds]
 //!     [--from SECONDS] [--frames N] [--rate FPS] [--save 0,59] [--video]
 //!     [--size 1920x1080] [--taau SCALE] [--speed M/S]
-//!     [--rebase] [--foam F] [--msaa 1|2|4] [--read]
+//!     [--rebase] [--foam F] [--msaa 1|2|4] [--read] [--bare]
 //! ```
 //!
 //! - `--shot`: `deck` (a look ahead from 4 m up, sailing), `aft` (astern
@@ -15,24 +15,33 @@
 //!   (over its side), `high` (60 m up), `top` (420 m up), `low` (1 m up),
 //!   `line` (the lens half under), `under` (6 m down), `up` (from below,
 //!   looking up), `far` (a long lens on the horizon), and at a shore with a
-//!   river's mouth `bay`, `bayhigh`, `baywash` and `bayriver`.
+//!   river's mouth `bay`, `bayhigh`, `baywash` and `bayriver`, and over a
+//!   shoal of splat fish, blended weed and bubbles `bayreef` and `bayover`.
 //! - `--video`: writes `SHOT.mp4` with ffmpeg; `--save` names the frames
 //!   written as PNG (the last by default).
 //! - `--rebase`: moves the world's origin under the eye every 40 frames.
 //! - `--read`: a second view and a reading of every frame, which must
 //!   change nothing.
+//! - `--bare`: leaves out the fish, the weed and the bubbles.
 //!
 //! Prints the passes' median GPU times and the sea's readout.
 
 #[path = "../tests/support/mod.rs"]
 mod support;
 
+use std::f32::consts::TAU;
 use std::io::Write as _;
 use std::sync::Arc;
 
 use render_host_contracts::{RendererCameraProjection, RendererCompositionCamera};
 use render_model::*;
+use render_presentation::{
+    ParticleAnchor, ParticleBlendMode, ParticleColorKey, ParticleEmitterDescriptor,
+    ParticleProjectionOp, ParticleScalarKey, ParticleSizeMode, ParticleSpriteRef, ParticleVisual,
+    PresentationFrameDiff, PresentationOp, PresentationOpMeta,
+};
 use render_wgpu::{encode_png, OffscreenTarget, RendererOptions};
+use support::splat_glb::{splat_glb, Gaussian};
 use support::*;
 use svc_ocean::{direct, Coast, Sea, SeaConditions, SeaState, SeaTable, BANDS};
 
@@ -67,6 +76,7 @@ struct Arguments {
     rebase: bool,
     foam: f32,
     read: bool,
+    bare: bool,
 }
 
 fn arguments() -> Result<Arguments, String> {
@@ -89,6 +99,7 @@ fn arguments() -> Result<Arguments, String> {
         rebase: false,
         foam: 1.0,
         read: false,
+        bare: false,
     };
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} takes a value"));
@@ -120,6 +131,7 @@ fn arguments() -> Result<Arguments, String> {
             "--video" => a.video = true,
             "--rebase" => a.rebase = true,
             "--read" => a.read = true,
+            "--bare" => a.bare = true,
             "--size" => {
                 let text = value()?;
                 let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -439,6 +451,279 @@ fn ride(table: &SeaTable, state: &SeaState, at: [f64; 2], time: f64) -> Transfor
     }
 }
 
+/// The shoal's middle on the bay's bed, and its handles.
+const REEF: [f64; 2] = [0.0, 8.0];
+const FISH: u64 = 1000;
+const FISHES: u32 = 48;
+const WEED: u64 = 2000;
+const WEEDS: u32 = 46;
+const VENTS: u32 = 5;
+
+/// A share of 1 that stays with `seed`.
+fn share(seed: u32) -> f32 {
+    let mut state = seed.wrapping_mul(0x9E37_79B9) ^ 0x5bd1_e995;
+    state ^= state >> 15;
+    state = state.wrapping_mul(0x85EB_CA6B);
+    state ^= state >> 13;
+    f32::from((state >> 8) as u16) / 65536.0
+}
+
+/// A fish half a metre long, nose along −z, of Gaussians.
+fn fish() -> Vec<Gaussian> {
+    let mut body = Vec::new();
+    let mut put = |centre: [f32; 3], scale: [f32; 3], color: [u8; 3]| {
+        let [r, g, b] = color;
+        body.push(Gaussian {
+            scale,
+            ..Gaussian::round(centre, 0.01, [r, g, b, 250])
+        });
+    };
+    for ring in 0..18u16 {
+        let along = f32::from(ring) / 17.0;
+        let girth = (along * 0.93 * std::f32::consts::PI + 0.12).sin().max(0.12);
+        for spoke in 0..10u16 {
+            let (sin, cos) = (f32::from(spoke) / 10.0 * TAU).sin_cos();
+            let banded = matches!(ring, 4 | 5 | 10 | 11);
+            let color = match (banded, sin > 0.55) {
+                (true, _) => [250, 244, 232],
+                (false, true) => [214, 84, 14],
+                (false, false) => [250, 128, 22],
+            };
+            put(
+                [
+                    cos * 0.035 * girth,
+                    sin * 0.085 * girth,
+                    (along - 0.45) * 0.42,
+                ],
+                [0.010, 0.016, 0.014],
+                color,
+            );
+        }
+    }
+    for fin in 0..14u16 {
+        let up = f32::from(fin) / 13.0 * 2.0 - 1.0;
+        put(
+            [0.0, up * 0.09, 0.26 + 0.05 * up.abs()],
+            [0.004, 0.012, 0.03],
+            [236, 110, 18],
+        );
+        put(
+            [0.0, 0.085 + 0.02 * (1.0 - up * up), up * 0.09],
+            [0.004, 0.022, 0.012],
+            [236, 110, 18],
+        );
+    }
+    body
+}
+
+/// A blade of weed, root at the bottom: leaves aside of a stalk.
+fn weed() -> (u32, u32, Vec<u8>) {
+    let (width, height) = (128u16, 512u16);
+    let mut pixels = Vec::new();
+    for row in 0..height {
+        let up = 1.0 - f32::from(row) / f32::from(height);
+        for column in 0..width {
+            let x = f32::from(column) / f32::from(width) * 2.0 - 1.0;
+            let stalk = 0.14 * (up * 9.0).sin();
+            let leaf = (up * 13.0 + 0.5 * (x - stalk).signum()).fract();
+            let reach = (0.75 * (1.0 - leaf).powf(0.6)) * (1.0 - 0.6 * up);
+            let aside = (x - stalk).abs();
+            let blade = ((reach - aside) * 9.0).clamp(0.0, 1.0) * (leaf * 9.0).clamp(0.0, 1.0);
+            let alpha = blade.max(((0.05 - aside) * 40.0).clamp(0.0, 1.0));
+            let light = 0.65 + 0.35 * leaf + 0.25 * up;
+            pixels.extend([96.0, 112.0, 26.0].map(|v| (v * light).min(255.0) as u8));
+            pixels.push((alpha * 235.0) as u8);
+        }
+    }
+    (u32::from(width), u32::from(height), pixels)
+}
+
+/// An upright quad a metre high on its root.
+fn blade() -> MeshPayloadDescriptor {
+    payload(
+        vec![-0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.5, 1.0, 0.0, -0.5, 1.0, 0.0],
+        [0.0, 0.45, 0.89].repeat(4),
+        vec![0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+        vec![0, 1, 2, 0, 2, 3],
+        &[(0, 6)],
+    )
+}
+
+/// Where fish `fish` swims at `time`: round the shoal at its own depth.
+fn swims(fish: u32, time: f64) -> Transform {
+    let [ring, phase, deep, pace] = [0, 1, 2, 3].map(|of| share(fish * 7 + of));
+    let radius = 1.4 + 4.6 * ring;
+    let way = if fish.is_multiple_of(5) { -1.0 } else { 1.0 };
+    let time = time as f32;
+    let turn = phase * TAU + way * time * (0.55 + 0.35 * pace) / radius;
+    let [x, z] = [
+        REEF[0] as f32 + radius * turn.cos(),
+        REEF[1] as f32 + 0.8 * radius * turn.sin(),
+    ];
+    let bed = ground(f64::from(x), f64::from(z)) as f32;
+    let y = bed * (0.18 + 0.62 * deep) + 0.12 * (time * 0.7 + phase * TAU).sin();
+    // Nose along its way, its tail's beat a sway of the whole.
+    let heading = [-turn.sin() * way, 0.8 * turn.cos() * way];
+    let yaw = (-heading[0]).atan2(-heading[1]) + 0.2 * (time * 9.0 + phase * 40.0).sin();
+    transform([x, y, z], yaw.to_degrees(), [1.3 + 0.7 * pace; 3])
+}
+
+/// The shoal, the weed and the bubbles.
+fn life(harness: &mut Harness) {
+    let glb = splat_glb(&fish(), [0.0; 3]);
+    let asset = open_glb(&glb);
+    let hash = asset.identity.clone().expect("identity");
+    harness.resources.insert(
+        &format!(
+            "animated-mesh-resource/{}",
+            hash.trim_start_matches("sha256:")
+        ),
+        glb,
+    );
+    let (width, height, pixels) = weed();
+    let leaves = harness.resources.filtered_texture(
+        "texture/weed",
+        [width, height],
+        &pixels,
+        TextureFilter::Linear,
+        TextureWrap::Clamp,
+    );
+    let mut ops = vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: asset.clone(),
+        },
+        RenderDiff::DefineTexture { texture: leaves },
+        RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                alpha_mode: MaterialAlphaModeDescriptor::Blend,
+                double_sided: true,
+                roughness: 0.8,
+                ..material("material/weed", [1.0; 4], Some("texture/weed"))
+            },
+        },
+        static_mesh("mesh/weed", blade(), "material/weed"),
+    ];
+    for fish in 0..FISHES {
+        ops.push(animated(
+            FISH + u64::from(fish),
+            None,
+            &asset,
+            swims(fish, 0.0),
+        ));
+    }
+    for weed in 0..WEEDS {
+        ops.push(instance(
+            WEED + u64::from(weed),
+            None,
+            "mesh/weed",
+            sways(weed, 0.0),
+        ));
+    }
+    harness.apply(ops);
+
+    let side = 32u16;
+    let mut ring = Vec::new();
+    for row in 0..side {
+        for column in 0..side {
+            let [x, y] = [column, row].map(|v| (f32::from(v) + 0.5) / f32::from(side) * 2.0 - 1.0);
+            let out = x.hypot(y);
+            let rim = (1.0 - ((out - 0.78) / 0.16).powi(2)).max(0.0);
+            let glint = (1.0 - (x + 0.3).hypot(y + 0.35) / 0.2).max(0.0);
+            let alpha = (rim * 0.75 + glint + 0.12 * f32::from(u8::from(out < 0.8))).min(1.0);
+            ring.extend([235, 248, 255, (alpha * 255.0) as u8]);
+        }
+    }
+    let (texture, identity) = harness.resources.define_texture(
+        "texture/bubble",
+        u32::from(side),
+        u32::from(side),
+        &ring,
+        TextureFilter::Linear,
+    );
+    harness.apply(vec![texture]);
+    let vents = (0..VENTS).map(|vent| {
+        let [x, z] = [
+            REEF[0] + 7.0 * f64::from(share(900 + vent)) - 3.5,
+            REEF[1] + 6.0 * f64::from(share(950 + vent)) - 3.0,
+        ];
+        let bed = ground(x, z) as f32;
+        PresentationOp::Particle {
+            meta: PresentationOpMeta::new(vent),
+            op: ParticleProjectionOp::Create {
+                handle: render_presentation::ParticleEmitterHandle::new(u64::from(vent) + 1),
+                descriptor: ParticleEmitterDescriptor {
+                    anchor: ParticleAnchor::World {
+                        position: [x as f32, bed + 0.05, z as f32],
+                    },
+                    visual: ParticleVisual::Billboard {
+                        sprite: ParticleSpriteRef {
+                            asset: "texture/bubble".to_owned(),
+                            identity: identity.clone(),
+                            frame_count: 1,
+                        },
+                    },
+                    size_mode: ParticleSizeMode::World,
+                    blend: ParticleBlendMode::Alpha,
+                    softness_metres: 0.05,
+                    rate_per_second: 14.0,
+                    burst_count: 0,
+                    lifetime_seconds: [bed.abs() / 0.75, bed.abs() / 0.6],
+                    velocity_min: [-0.07, 0.55, -0.07],
+                    velocity_max: [0.07, 0.75, 0.07],
+                    acceleration: [0.0; 3],
+                    size_curve: vec![
+                        ParticleScalarKey {
+                            age: 0.0,
+                            value: 0.035,
+                        },
+                        ParticleScalarKey {
+                            age: 1.0,
+                            value: 0.11,
+                        },
+                    ],
+                    color_curve: vec![ParticleColorKey {
+                        age: 0.0,
+                        color: [1.0; 4],
+                    }],
+                    flipbook_frames_per_second: 0.0,
+                    seed: u64::from(vent) + 5,
+                    max_particles: 256,
+                    visible: true,
+                    collision: None,
+                    backdrop: false,
+                },
+            },
+        }
+    });
+    let issues = harness.apply_presentation(PresentationFrameDiff::from_ops(vents.collect()));
+    assert!(issues.is_empty(), "{issues:?}");
+    for _ in 0..240 {
+        harness.renderer.advance_effects(1.0 / 30.0, NO_ENTITIES);
+    }
+}
+
+/// Weed `weed` on the bed, leaning with the swell: some of it reaches out of
+/// the water.
+fn sways(weed: u32, time: f64) -> Transform {
+    let [x, z, tall, turned] = [0, 1, 2, 3].map(|of| share(300 + weed * 5 + of));
+    let [x, z] = [
+        REEF[0] + 13.0 * f64::from(x) - 6.5,
+        REEF[1] + 10.0 * f64::from(z) - 4.0,
+    ];
+    let bed = ground(x, z) as f32;
+    let height = bed.abs() * (0.45 + 0.75 * tall);
+    let lean = 0.16 * (time as f32 * 0.9 + x as f32 * 0.4 + turned).sin();
+    let turned = transform([0.0; 3], turned * 360.0, [1.0; 3]).rotation;
+    let (sin, cos) = (lean * 0.5).sin_cos();
+    let [_, y, _, w] = turned;
+    Transform {
+        translation: [x as f32, bed - 0.05, z as f32],
+        // Turned, then leaned about z.
+        rotation: [-sin * y, cos * y, sin * w, cos * w],
+        scale: [0.55 + 0.4 * tall, height, 1.0],
+    }
+}
+
 fn eye(position: [f64; 3], yaw: f64, pitch: f64, fov: f64) -> RendererCompositionCamera {
     RendererCompositionCamera {
         projection: RendererCameraProjection::Perspective {
@@ -644,6 +929,10 @@ fn main() {
         ]);
     }
     harness.apply(ops);
+    let alive = bay && !arguments.bare && matches!(arguments.shot.as_str(), "bayreef" | "bayover");
+    if alive {
+        life(&mut harness);
+    }
     let (width, height) = arguments.size;
     harness.target = OffscreenTarget::new(&harness.gpu, width, height, harness.renderer.samples());
 
@@ -705,6 +994,21 @@ fn main() {
                 metadata: None,
             });
         }
+        if alive {
+            let moves = (0..FISHES)
+                .map(|fish| (FISH + u64::from(fish), swims(fish, time)))
+                .chain((0..WEEDS).map(|weed| (WEED + u64::from(weed), sways(weed, time))));
+            change.extend(moves.map(|(handle, transform)| RenderDiff::Update {
+                handle: RenderHandle::new(handle),
+                transform: Some(transform),
+                material: None,
+                visible: None,
+                metadata: None,
+            }));
+            harness
+                .renderer
+                .advance_effects(1.0 / arguments.rate, NO_ENTITIES);
+        }
         harness.apply(change);
         let level = state.level(time);
         let mut view = match arguments.shot.as_str() {
@@ -727,6 +1031,8 @@ fn main() {
             "bayhigh" => eye([20.0 + run, 75.0, -90.0], 180.0, -30.0, 60.0),
             "baywash" => eye([10.0 + run * 0.1, 2.2, 32.0], 130.0, -14.0, 60.0),
             "bayriver" => eye([44.0, 9.0, 76.0 + run * 0.3], 155.0, -24.0, 60.0),
+            "bayreef" => eye([-1.5 + run * 0.1, 3.2, 0.5], 176.0, -30.0, 60.0),
+            "bayover" => eye([0.0, 7.0, 7.0 + run * 0.05], 180.0, -82.0, 55.0),
             other => panic!("no shot {other}"),
         };
         for axis in 0..3 {

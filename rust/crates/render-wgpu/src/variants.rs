@@ -142,7 +142,10 @@ impl Layouts {
         let prepass = self.variants.prepass && wanted.in_world();
         for &pass in passes {
             for (set, pipelines) in sets.iter().enumerate() {
-                if wanted.on(pipelines.layers) && !pipelines.world.contains_key(&(features, pass)) {
+                if wanted.on(pipelines.layers)
+                    && pipelines.takes(features, pass)
+                    && !pipelines.world.contains_key(&(features, pass))
+                {
                     let mut need = |drawn| {
                         needs.push(Need::World {
                             set,

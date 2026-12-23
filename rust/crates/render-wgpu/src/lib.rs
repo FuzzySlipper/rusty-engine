@@ -1229,12 +1229,16 @@ impl Renderer {
             ..picture
         };
         let viewmodel = if reconstruct { plain(1) } else { picture };
+        let submerged = (self.ocean.as_ref())
+            .filter(|_| self.tables.environment.ocean.is_some())
+            .map(|_| (world.submerged(), frame::ViewLayer::World.bit()));
         let backdrop = plain(samples);
         let mut named = vec![
             (world, frame::ViewLayer::World.bit()),
             (viewmodel, frame::ViewLayer::Viewmodel.bit()),
             (backdrop, frame::ViewLayer::Backdrop.bit()),
         ];
+        named.extend(submerged);
         if self
             .tables
             .environment

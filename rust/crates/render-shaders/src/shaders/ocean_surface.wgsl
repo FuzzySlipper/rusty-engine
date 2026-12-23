@@ -9,10 +9,11 @@
 // toward the viewer, so a rough sea's horizon is darker than its sky and
 // nothing shimmers there.
 
-#import rusty::types::{PI, Light, REACTIVE_WATER}
+#import rusty::types::{PI, Light, REACTIVE_WATER, REACTIVE_JITTERED}
+#import rusty::submerged::submerged_depth
 #import rusty::view::{frame, lights, clusters, sky_specular, sky_sampler}
 #import rusty::lighting::{add_light, add_ranged_light, fragment_cluster, sky_irradiance_along, CLUSTER_STRIDE}
-#import rusty::scene_reflection::{scene_reflection, scene_reflection_of, viewport_of, target_pixel, scene_point, scene_depth, scene_color, scene_sampler}
+#import rusty::scene_reflection::{scene_reflection, scene_reflection_of, viewport_of, target_pixel, scene_point, point_at, scene_depth, scene_color, scene_sampler}
 #ifdef MOTION
 #import rusty::motion::{previous_pixel_from, reactive_motion_output}
 #endif
@@ -53,6 +54,21 @@ const RIPPLE_TURNS: array<vec2<f32>, 2> = array<vec2<f32>, 2>(vec2<f32>(0.8, 0.6
 
 // How far, in metres, the sea laps over another water that meets it level.
 const LAPS_OVER: f32 = 0.05;
+
+// How far along the ray the surface bends, in metres, what it shows is
+// looked for aside of the pixel.
+const BENDS_WITHIN: f32 = 12.0;
+// The places along that ray the submerged layer is looked at.
+const SUBMERGED_LOOKS: u32 = 12u;
+// Waves shorter than this share of a thing's distance behind the surface
+// break its image up finer than the eye follows: they do not bend it.
+const BLURS_WITHIN: f32 = 0.05;
+
+// What blends under the surface (render-wgpu `ocean/submerged.rs`): its
+// colour, premultiplied, and where it stands (`rusty::submerged`); one empty
+// texel where nothing does.
+@group(2) @binding(3) var submerged_color: texture_2d<f32>;
+@group(2) @binding(4) var submerged_surface: texture_2d<f32>;
 
 struct PatchIn {
     @builtin(vertex_index) vertex: u32,
@@ -251,7 +267,11 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     var hidden = vec2<f32>(0.0);
     var crushed = vec2<f32>(0.0);
     var crushed_hidden = vec2<f32>(0.0);
+    var long: LongWaves;
     for (var band = 0u; band < OCEAN_BANDS; band++) {
+        if band == OCEAN_BANDS - 1u {
+            long = LongWaves(slope, squeeze, shear);
+        }
         let calm = shore.calm[band];
         let uv = ocean_uv(band, in.flat);
         let scale = ocean.bands[band].place.z;
@@ -285,12 +305,7 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     }
     hidden += 0.5 * ocean.detail.z * shore.calm[near];
     // `svc_ocean::Motion::normal`; a fold keeps its facets the right way up.
-    let stretch = max(1.0 + squeeze, vec2<f32>(0.25));
-    let normal = normalize(vec3<f32>(
-        slope.y * shear - slope.x * stretch.y,
-        max(stretch.x * stretch.y - shear * shear, 0.06),
-        slope.x * shear - slope.y * stretch.x,
-    ));
+    let normal = normal_of(slope, squeeze, shear);
 
     // A crest's far side shows past its edge now and then; the surface is
     // seen from below only by an eye in the water.
@@ -320,7 +335,9 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     // What lies behind, seen along the ray the surface bends.
     let straight_z = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
     let straight = scene_point(in.clip.xy, viewport);
-    let bent = refract(-view, normal, 1.0 / 1.333);
+    let pixel_size = max(length(across), length(down));
+    let first_guess = min(shore.depth, distance_or_far(straight, world));
+    let bent = bent_by(long, in.flat, shore.calm[near], first_guess, pixel_size, view);
     // The bent ray is steeper, so it meets the bed sooner than the straight
     // one: after the water's depth there along its own way down.
     let down_bent = max(-bent.y, 0.3);
@@ -333,12 +350,9 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
         straight_z >= 1.0,
     );
     var seen = in.clip.xy;
-    let at = target_pixel(world + bent * min(through, 12.0), viewport);
+    let at = target_pixel(world + bent * min(through, BENDS_WITHIN), viewport);
     if at.w > 0.0 {
-        // Short of the view's edge, the shorter the nearer the edge.
-        let shift = at.xy - in.clip.xy;
-        let room = select(in.clip.xy - viewport.xy, viewport.xy + viewport.zw - in.clip.xy, shift > vec2<f32>(0.0)) - 0.5;
-        let shifted = in.clip.xy + shift * room / (room + abs(shift) + 1e-3);
+        let shifted = within(at.xy, in.clip.xy, viewport);
         // What stands out of the water there is not seen through it.
         if textureLoad(scene_depth, vec2<i32>(shifted), 0) > in.clip.z
             && (scene_point(shifted, viewport).y <= world.y || straight.y > world.y) {
@@ -364,8 +378,29 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     let steep = clamp(0.5 - 0.5 * dot(frame.sun.xyz, normal), 0.0, 1.0);
     let glow = (0.04 + 0.6 * min(height, 1.6) * toward_sun * (0.4 + 2.2 * steep))
         * frame.sun.w * clamp(frame.sun.y * 6.0, 0.0, 1.0) * min(shore.depth * 0.5, 1.0);
-    body += ocean.crest.rgb * lit.irradiance * glow;
-    let water = shown.rgb * light_play * kept + body;
+    let crest = ocean.crest.rgb * lit.irradiance * glow;
+    body += crest;
+    var water = shown.rgb * light_play * kept + body;
+    // What blends in the water stands before the bed, each under its own
+    // depth of it.
+    var behind = shown.rgb;
+    var veiled = 0.0;
+    if textureDimensions(submerged_color).x > 1u {
+        let thing = submerged_along(world, long, in.flat, shore.calm[near], pixel_size, view, bent,
+            min(through, BENDS_WITHIN), in.clip, viewport);
+        if thing.found {
+            let deep = sunk(thing.place, world, down_bent, column);
+            let way = min(distance_or_far(thing.place, world), deep / down_bent);
+            let thing_flat = thing.place.xz - frame.camera.xz
+                + frame.sun.xz * (min(deep, 40.0) / max(frame.sun.y, 0.3)) * 0.75;
+            let light = ocean_caustics(thing_flat, shore.calm, min(deep, 60.0))
+                * exp(-ocean.absorption.rgb * (way + deep));
+            let before = ocean.water.rgb * down_light * (1.0 - exp(-ocean.absorption.rgb * way * 1.6)) + crest;
+            veiled = thing.color.a;
+            water = mix(water, before, veiled) + thing.color.rgb * light;
+            behind = behind * (1.0 - veiled) + thing.color.rgb;
+        }
+    }
 
     // Foam where the bands together have lately crushed the surface past
     // breaking, and where it runs up the shore or a hull.
@@ -380,13 +415,15 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     let film = smoothstep(0.0, 0.06, min(below, path));
     var color = mix(water, sky, mirror) + lit.specular;
     color = mix(color, foam_light, foam);
-    color = mix(shown.rgb, color, max(film, foam * 0.8 * step(0.0005, below)));
+    color = mix(behind, color, max(film, foam * 0.8 * step(0.0005, below)));
 
     var out: SurfaceColor;
     out.color = vec4<f32>(color, 1.0);
 #ifdef MOTION
-    // The waves move as they say; what shows through and reflects does not.
-    out.motion = reactive_motion_output(in.clip, in.previous, 1.0, 0.4 * REACTIVE_WATER);
+    // The waves move as they say; what shows through and reflects does not,
+    // least of all what swims there.
+    out.motion = reactive_motion_output(in.clip, in.previous, 1.0,
+        max(0.4 * REACTIVE_WATER, veiled * REACTIVE_JITTERED));
 #endif
 #ifdef GUIDES
     out.diffuse_albedo = vec4<f32>(mix(ocean.water.rgb, vec3<f32>(0.9), foam), 1.0);
@@ -394,6 +431,123 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     out.normal_roughness = vec4<f32>(normal, roughness);
 #endif
     return out;
+}
+
+// The slopes of every band but the finest.
+struct LongWaves {
+    slope: vec2<f32>,
+    squeeze: vec2<f32>,
+    shear: f32,
+};
+
+fn normal_of(slope: vec2<f32>, squeeze: vec2<f32>, shear: f32) -> vec3<f32> {
+    let stretch = max(1.0 + squeeze, vec2<f32>(0.25));
+    return normalize(vec3<f32>(
+        slope.y * shear - slope.x * stretch.y,
+        max(stretch.x * stretch.y - shear * shear, 0.06),
+        slope.x * shear - slope.y * stretch.x,
+    ));
+}
+
+// The sight line `-view` past the surface at `flat`, bent by the waves that
+// still show an image of what is `away` metres behind it.
+fn bent_by(long: LongWaves, flat: vec2<f32>, calm: f32, away: f32, pixel_size: f32, view: vec3<f32>) -> vec3<f32> {
+    let near = OCEAN_BANDS - 1u;
+    let blur = max(BLURS_WITHIN * away, pixel_size) * f32(textureDimensions(ocean_gradient).x);
+    let scale = ocean.bands[near].place.z;
+    let gradient = textureSampleLevel(ocean_gradient, ocean_sampler, ocean_uv(near, flat), near, log2(max(blur * scale, 1.0)));
+    var slope = long.slope + calm * gradient.xy;
+    for (var layer = 0u; layer < 2u; layer++) {
+        let turn = RIPPLE_TURNS[layer];
+        let fine = scale * RIPPLE_SCALES[layer];
+        let along = vec2<f32>(dot(turn, flat), dot(vec2<f32>(-turn.y, turn.x), flat));
+        let ripple = textureSampleLevel(ocean_gradient, ocean_sampler, ocean_ripple_place(layer) + along * fine, near,
+            log2(max(blur * fine, 1.0))).xy * ocean.ripples.x * calm;
+        slope += vec2<f32>(turn.x * ripple.x - turn.y * ripple.y, turn.y * ripple.x + turn.x * ripple.y);
+    }
+    return refract(-view, normal_of(slope, long.squeeze + calm * gradient.zw, long.shear), 1.0 / 1.333);
+}
+
+// `place` as far from `pixel` as it stays inside the view: short of the
+// view's edge, the shorter the nearer the edge.
+fn within(place: vec2<f32>, pixel: vec2<f32>, viewport: vec4<f32>) -> vec2<f32> {
+    let shift = place - pixel;
+    let room = select(pixel - viewport.xy, viewport.xy + viewport.zw - pixel, shift > vec2<f32>(0.0)) - 0.5;
+    return pixel + shift * room / (room + abs(shift) + 1e-3);
+}
+
+struct SubmergedThing {
+    found: bool,
+    color: vec4<f32>,
+    place: vec3<f32>,
+};
+
+// How far from `world` the layer stands about the pixel `at`, over texels of
+// `level`; negative where it is empty there or stands before the surface.
+fn submerged_away(at: vec2<f32>, level: f32, world: vec3<f32>, surface_z: f32, viewport: vec4<f32>) -> f32 {
+    let uv = at / vec2<f32>(textureDimensions(submerged_surface));
+    let surface = textureSampleLevel(submerged_surface, scene_sampler, uv, level);
+    if surface.y <= 0.01 || submerged_depth(surface) <= surface_z {
+        return -1.0;
+    }
+    return distance(point_at(at, submerged_depth(surface), viewport), world);
+}
+
+// What the submerged layer shows along the sight line from the surface at
+// `world`, seen at `clip`, out to `reach` metres: the first thing the line
+// `bent` passes, or the one it comes nearest, and the layer read where the
+// line bent for that distance is as far. What stands before the surface is
+// not in the water.
+fn submerged_along(
+    world: vec3<f32>,
+    long: LongWaves,
+    flat: vec2<f32>,
+    calm: f32,
+    pixel_size: f32,
+    view: vec3<f32>,
+    bent: vec3<f32>,
+    reach: f32,
+    clip: vec4<f32>,
+    viewport: vec4<f32>,
+) -> SubmergedThing {
+    var thing: SubmergedThing;
+    // Looks as wide as the pixels between them leave nothing out.
+    let end = within(target_pixel(world + bent * reach, viewport).xy, clip.xy, viewport);
+    let level = clamp(log2(distance(end, clip.xy) / f32(SUBMERGED_LOOKS)), 0.0, 4.0);
+    var nearest = 1e9;
+    var far = 0.0;
+    for (var look = 0u; look < SUBMERGED_LOOKS; look++) {
+        let share = f32(look) / f32(SUBMERGED_LOOKS - 1u);
+        let along = reach * share * (0.4 + 0.6 * share);
+        let at = within(target_pixel(world + bent * along, viewport).xy, clip.xy, viewport);
+        let away = submerged_away(at, level, world, clip.z, viewport);
+        if away >= 0.0 && abs(away - along) < nearest {
+            nearest = abs(away - along);
+            far = away;
+            // The line has passed it: what is farther stands behind.
+            if away <= along {
+                break;
+            }
+        }
+    }
+    if nearest >= 1e9 {
+        return thing;
+    }
+    let line = bent_by(long, flat, calm, far, pixel_size, view);
+    var at = within(target_pixel(world + line * min(far, reach), viewport).xy, clip.xy, viewport);
+    let closer = submerged_away(at, 0.5 * level, world, clip.z, viewport);
+    if closer >= 0.0 {
+        at = within(target_pixel(world + line * min(0.5 * (far + closer), reach), viewport).xy, clip.xy, viewport);
+    }
+    let uv = at / vec2<f32>(textureDimensions(submerged_color));
+    let surface = textureSampleLevel(submerged_surface, scene_sampler, uv, 0.0);
+    if surface.y <= 1e-4 || submerged_depth(surface) <= clip.z {
+        return thing;
+    }
+    thing.found = true;
+    thing.color = textureSampleLevel(submerged_color, scene_sampler, uv, 0.0);
+    thing.place = point_at(at, submerged_depth(surface), viewport);
+    return thing;
 }
 
 // How deep the bent ray from `start` lies when it is as far as `thing`,

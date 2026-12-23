@@ -167,9 +167,6 @@ pub(crate) struct Layouts {
     /// (`RAY_SHADOWS`, `ray_scene.rs`); none on a device without ray
     /// queries.
     pub ray: Option<wgpu::BindGroupLayout>,
-    /// Group 2 of what draws as water: the opaque scene's copies
-    /// (`water.rs`).
-    pub water_scene: wgpu::BindGroupLayout,
     /// Group 2 of a reflecting opaque material's pipelines
     /// (`SCREEN_REFLECTION`, `water.rs`): the view's occlusion and the
     /// opaque scene's copies; none on a device that cannot bind them.
@@ -305,6 +302,12 @@ pub(crate) enum Drawn {
 }
 
 impl Pipelines {
+    /// Whether parts draw `features` in `pass` into this target: the
+    /// submerged layer takes blended parts alone, and no water.
+    pub fn takes(&self, features: Features, pass: Pass) -> bool {
+        !self.target.submerged || (pass.blends() && !features.contains(Features::WATER))
+    }
+
     /// A pipeline `Layouts::prepare` made before the pass was encoded.
     pub fn get(&self, pass: Pass, features: Features) -> &wgpu::RenderPipeline {
         &self.world[&(features, pass)]
@@ -922,7 +925,6 @@ impl Layouts {
             },
             volumes,
             ray,
-            water_scene: water_depth,
             reflect,
             sky_pipeline,
             cloud_march,
@@ -1213,7 +1215,10 @@ impl Layouts {
         *noted |= noting;
         let mut made = 0;
         if before & layer.bit() == 0 {
-            for set in sets.iter_mut().filter(|set| set.layers & layer.bit() != 0) {
+            for set in sets
+                .iter_mut()
+                .filter(|set| set.layers & layer.bit() != 0 && set.takes(features, pass))
+            {
                 made += u32::from(self.prepare(device, set, features, pass));
             }
         }
@@ -1240,17 +1245,16 @@ impl Layouts {
         layer: ViewLayer,
     ) -> u32 {
         set.layers |= layer.bit();
-        let drawn = |(variant, layers): (&(Features, Pass), &u8)| {
-            *layers & layer.bit() == 0 || set.world.contains_key(variant)
-        };
-        if self.variants.known.iter().all(drawn) {
+        if !self.lacks(set, layer) {
             return 0;
         }
         let known: Vec<(Features, Pass)> = self
             .variants
             .known
             .iter()
-            .filter(|(_, layers)| **layers & layer.bit() != 0)
+            .filter(|((features, pass), layers)| {
+                **layers & layer.bit() != 0 && set.takes(*features, *pass)
+            })
             .map(|(variant, _)| *variant)
             .collect();
         known
@@ -1261,10 +1265,11 @@ impl Layouts {
 
     /// Whether `set` lacks a known variant of `layer`'s parts.
     pub fn lacks(&self, set: &Pipelines, layer: ViewLayer) -> bool {
-        self.variants
-            .known
-            .iter()
-            .any(|(variant, noted)| noted & layer.bit() != 0 && !set.world.contains_key(variant))
+        self.variants.known.iter().any(|(variant, noted)| {
+            noted & layer.bit() != 0
+                && set.takes(variant.0, variant.1)
+                && !set.world.contains_key(variant)
+        })
     }
 
     /// Shadow casters draw from now on: make the caster pipeline of every
@@ -1450,6 +1455,7 @@ pub(crate) fn compiled(target: ColorTarget, features: Features, pass: Pass) -> F
     .with(Features::RAY_GI, target.ray_gi && !pass.blends())
     .with(Features::RAY_TRACE, target.ray_shadows && pass.blends())
     .with(Features::REFERENCE, target.reference)
+    .with(Features::SUBMERGED, target.submerged)
 }
 
 /// The pipeline layouts world, caster and pre-pass pipelines are made with,

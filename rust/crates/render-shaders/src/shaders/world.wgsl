@@ -107,6 +107,9 @@
 #import rusty::ray::ray_pixel
 #endif
 #import rusty::decals::decaled
+#ifdef SUBMERGED
+#import rusty::submerged::submerged_surface
+#endif
 #ifdef PRODUCT_SHADER
 #import rusty::product::shade
 #endif
@@ -1326,6 +1329,9 @@ struct BlendedOut {
     // Blended over the opaque motion by the colour's alpha.
     @location(1) motion: vec4<f32>,
 #endif
+#ifdef SUBMERGED
+    @location(1) surface: vec4<f32>,
+#endif
 };
 
 // Blended passes: the colour and its alpha, blended over the world.
@@ -1342,6 +1348,9 @@ fn fs_world(in: VsOut, @builtin(front_facing) front: bool) -> BlendedOut {
 #else
     out.motion = motion_output(in.clip, in.previous, out.color.a);
 #endif
+#endif
+#ifdef SUBMERGED
+    out.surface = submerged_surface(in.clip.z, out.color.a);
 #endif
     return out;
 }

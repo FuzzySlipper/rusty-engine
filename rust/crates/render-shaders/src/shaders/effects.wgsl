@@ -8,6 +8,9 @@
 #import rusty::finish::finish
 #import rusty::types::REACTIVE_OVERLAY
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
+#ifdef SUBMERGED
+#import rusty::submerged::submerged_surface
+#endif
 #ifdef MOTION
 #import rusty::motion::{previous_clip, target_pixel_of, previous_pixel, motion_output}
 #endif
@@ -358,16 +361,47 @@ fn faded_sprite(in: SpriteOut, front: bool, fade: f32) -> vec4<f32> {
     return color;
 }
 
+// A blended sprite's or piece's colour, and in the sea's submerged layer
+// where it stands.
+struct SpriteColor {
+    @location(0) color: vec4<f32>,
+#ifdef SUBMERGED
+    @location(1) surface: vec4<f32>,
+#endif
+};
+
+fn sprite_out(color: vec4<f32>, z: f32) -> SpriteColor {
+    var out: SpriteColor;
+    out.color = color;
+#ifdef SUBMERGED
+    out.surface = submerged_surface(z, color.a);
+#endif
+    return out;
+}
+
 // Blended sprites: the colour and its alpha, blended over (or added to) the world.
 @fragment
-fn fs_sprite(in: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return faded_sprite(in, front, 1.0);
+fn fs_sprite(in: SpriteOut, @builtin(front_facing) front: bool) -> SpriteColor {
+    return sprite_out(faded_sprite(in, front, 1.0), in.clip.z);
 }
 
 struct OpaqueSpriteOut {
     @location(0) color: vec4<f32>,
+#ifdef SUBMERGED
+    @location(1) surface: vec4<f32>,
+#endif
     @builtin(sample_mask) mask: u32,
 };
+
+fn opaque_sprite_out(color: vec3<f32>, z: f32, mask: u32) -> OpaqueSpriteOut {
+    var out: OpaqueSpriteOut;
+    out.color = vec4<f32>(color, 1.0);
+#ifdef SUBMERGED
+    out.surface = submerged_surface(z, 1.0);
+#endif
+    out.mask = mask;
+    return out;
+}
 
 // Solid sprites cover their pixel (`world.wgsl` `fs_world_opaque`); a masked
 // one (a cutoff) covers its samples by its alpha, so its cut edge resolves
@@ -380,7 +414,7 @@ fn fs_sprite_opaque(in: SpriteOut, @builtin(front_facing) front: bool) -> Opaque
     if cutoff > 0.0 {
         mask = mask_coverage(color.a, cutoff);
     }
-    return OpaqueSpriteOut(vec4<f32>(color.rgb, 1.0), mask);
+    return opaque_sprite_out(color.rgb, in.clip.z, mask);
 }
 
 // Parts rig: a posed figure's pieces on one plane, placed per view by a
@@ -533,9 +567,9 @@ fn shaded_parts_rig(in: PartsRigOut, masked: bool) -> vec4<f32> {
 // Blended pieces, premultiplied: each slot blend mode is a blend state over
 // this (`parts_rigs.rs`).
 @fragment
-fn fs_parts_rig(in: PartsRigOut) -> @location(0) vec4<f32> {
+fn fs_parts_rig(in: PartsRigOut) -> SpriteColor {
     let color = shaded_parts_rig(in, true);
-    return vec4<f32>(color.rgb * color.a, color.a);
+    return sprite_out(vec4<f32>(color.rgb * color.a, color.a), in.clip.z);
 }
 
 // Solid pieces, as solid sprites are drawn. A texel-snapped rig's alpha
@@ -550,7 +584,7 @@ fn fs_parts_rig_opaque(in: PartsRigOut) -> OpaqueSpriteOut {
     if cutoff > 0.0 {
         mask = select(edge, select(0u, 0xffffffffu, color.a >= cutoff), in.snap.x > 0.0);
     }
-    return OpaqueSpriteOut(vec4<f32>(color.rgb, 1.0), mask);
+    return opaque_sprite_out(color.rgb, in.clip.z, mask);
 }
 
 // A rig placed in the viewport draws after its view's finish, into the
@@ -896,6 +930,9 @@ struct ParticleColor {
 #ifdef MOTION
     @location(1) motion: vec4<f32>,
 #endif
+#ifdef SUBMERGED
+    @location(1) surface: vec4<f32>,
+#endif
 };
 
 @fragment
@@ -908,6 +945,9 @@ fn fs_particle(in: ParticleOut) -> ParticleColor {
     out.color = finish(color, in.world_position);
 #ifdef MOTION
     out.motion = motion_output(in.clip, in.previous, color.a);
+#endif
+#ifdef SUBMERGED
+    out.surface = submerged_surface(in.clip.z, color.a);
 #endif
     return out;
 }
@@ -926,6 +966,9 @@ fn fs_particle_soft(in: ParticleOut) -> ParticleColor {
     out.color = finish(color, in.world_position);
 #ifdef MOTION
     out.motion = motion_output(in.clip, in.previous, color.a);
+#endif
+#ifdef SUBMERGED
+    out.surface = submerged_surface(in.clip.z, color.a);
 #endif
     return out;
 }
@@ -982,13 +1025,13 @@ fn fs_particle_soft_multisampled(in: ParticleOut) -> SoftParticleMultisampledOut
 // A soft sprite against the world's depth at its pixel, as a soft billboard:
 // hidden where the world is in front, faded over `soft.x` metres toward it.
 @fragment
-fn fs_sprite_soft(in: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_sprite_soft(in: SpriteOut, @builtin(front_facing) front: bool) -> SpriteColor {
     let fade = world_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0), in.soft.x);
     let color = faded_sprite(in, front, fade);
     if fade <= 0.0 || color.a <= 0.001 {
         discard;
     }
-    return color;
+    return sprite_out(color, in.clip.z);
 }
 
 @fragment
@@ -1061,6 +1104,9 @@ fn fs_particle_cube(in: CubeParticleOut) -> ParticleColor {
     out.color = finish(in.color, in.world_position);
 #ifdef MOTION
     out.motion = motion_output(in.clip, in.previous, in.color.a);
+#endif
+#ifdef SUBMERGED
+    out.surface = submerged_surface(in.clip.z, in.color.a);
 #endif
     return out;
 }
