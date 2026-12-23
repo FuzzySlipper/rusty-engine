@@ -1,6 +1,10 @@
 //! Where a cell's open voxels part into rooms: by how wide it is around each
 //! voxel, looked at together with the cells about it, so that it matters
 //! neither how a wall lies in the cell nor which way it runs.
+//!
+//! These are the rooms `voxel_pockets` reads for smoke and heat, here for one
+//! cell at a time from its bits, as the other splits it is compared with are
+//! made. A test in `split` holds the two together.
 
 use super::{Mask, CELL_VOXELS};
 
