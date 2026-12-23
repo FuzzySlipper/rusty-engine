@@ -576,16 +576,7 @@ impl Renderer {
     /// The sky's light follows the background while it is on, or its capture
     /// while the clouds or a backdrop draw (`capture_sky`).
     pub(crate) fn progress_sky_light(&mut self) {
-        let wanted = self
-            .tables
-            .environment
-            .sky_light
-            .filter(|sky_light| sky_light.intensity > 0.0)
-            .map(|_| {
-                self.sky_light
-                    .captured()
-                    .unwrap_or_else(|| self.sky_source())
-            });
+        let wanted = self.sky_light_source();
         let textures = &self.tables.textures;
         if self.sky_light.progress(
             &self.gpu,
@@ -600,6 +591,30 @@ impl Renderer {
         if self.sky_light.caught_up() {
             self.touch_indirect_light();
         }
+    }
+
+    /// The sky a frame builds the light of, while the sky's light is on.
+    fn sky_light_source(&self) -> Option<crate::sky_light::SkySource> {
+        let sky_light = self.tables.environment.sky_light.as_ref();
+        sky_light
+            .filter(|sky_light| sky_light.intensity > 0.0)
+            .map(|_| {
+                self.sky_light
+                    .captured()
+                    .unwrap_or_else(|| self.sky_source())
+            })
+    }
+
+    /// Whether later frames change the sky's light of an unchanged scene. One
+    /// of a panorama whose texture is not there is not built.
+    pub(crate) fn sky_light_unfinished(&self) -> bool {
+        use crate::sky_light::SkySource;
+        let there = |id: &String| self.tables.textures.contains_key(id);
+        let wanted = self.sky_light_source().filter(|source| match source {
+            SkySource::Panorama { first, second, .. } => there(first) && there(second),
+            _ => true,
+        });
+        self.sky_light.unfinished(wanted.as_ref())
     }
 
     /// The spaces the sea stays out of, with their nodes' places.

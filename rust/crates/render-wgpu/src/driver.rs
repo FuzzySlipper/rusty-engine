@@ -135,8 +135,8 @@ pub struct SceneDriver {
 struct Beside {
     /// Something changed since the last frame was drawn.
     changed: bool,
-    /// The scene is held, and frames go on settling to it (`still.rs`).
-    settling: bool,
+    /// The scene is held, and from then on frames settle to it (`still.rs`).
+    settles: Option<Instant>,
     /// Handed over and not yet taken up.
     edits: Vec<Edit>,
     /// Whether the simulation is held, and the step the scene shows, as
@@ -148,7 +148,7 @@ struct Beside {
 impl Beside {
     /// Whether another frame would show something the last one did not.
     fn unshown(&self) -> bool {
-        self.changed || self.settling
+        self.changed || (self.settles).is_some_and(|from| from <= Instant::now())
     }
 }
 
@@ -239,7 +239,7 @@ impl SceneDriver {
         Arc::new(Self {
             beside: Mutex::new(Beside {
                 changed: true,
-                settling: false,
+                settles: None,
                 edits: Vec::new(),
                 simulation: (true, 0),
                 readings,
@@ -631,7 +631,11 @@ impl SceneDriver {
         let result = draw(&mut scene.renderer, now);
         let left = (!changed).then_some(scene.to_settle);
         scene.to_settle = scene.renderer.frames_to_settle(left);
-        self.beside().settling = scene.held && scene.to_settle > 0;
+        self.beside().settles = match scene.held {
+            true if scene.to_settle > 0 => Some(Instant::now()),
+            true => scene.renderer.settles_again(),
+            false => None,
+        };
         scene.realized_seconds = scene.elapsed_seconds;
         scene.collect_facts();
         let shown = SceneFrame {

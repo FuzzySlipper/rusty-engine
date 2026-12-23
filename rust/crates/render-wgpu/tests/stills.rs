@@ -91,6 +91,22 @@ fn sky_light() -> RenderDiff {
     })
 }
 
+fn no_clouds() -> RenderDiff {
+    environment(EnvironmentOp::SetClouds { clouds: None })
+}
+
+fn volume() -> RenderDiff {
+    environment(EnvironmentOp::SetIndirectLight {
+        indirect_light: Some(IndirectLightDescriptor {
+            center: [0.0, 2.0, -3.0],
+            extent: [5.0, 2.0, 5.0],
+            spacing: 1.0,
+            bounces: 1,
+            ambient: IndirectAmbient::Sky,
+        }),
+    })
+}
+
 /// A driver, and an output's target that a test draws or leaves.
 struct Stage {
     gpu: Gpu,
@@ -181,6 +197,22 @@ impl Stage {
         self.output()
     }
 
+    /// The frames an output that draws only what changed draws until it rests,
+    /// and the last of them.
+    fn streamed(&self) -> (u32, Vec<u8>) {
+        let started = Instant::now();
+        let (mut frames, mut last) = (0, Vec::new());
+        while (self.driver)
+            .wait_for_change(Duration::from_millis(600), |shown| shown.then_some(()))
+            .is_some()
+        {
+            last = self.output();
+            frames += 1;
+            assert!(started.elapsed() < Duration::from_secs(60), "it rests");
+        }
+        (frames, last)
+    }
+
     fn capture(&self) -> Vec<u8> {
         self.driver.capture(Some((WIDTH, HEIGHT)), false).rgba
     }
@@ -225,21 +257,10 @@ fn captures_alone_show_what_frames_settle_to(
 
 #[test]
 fn a_capture_nobody_watched_is_lit_by_the_sky_it_shows() {
-    let volume = environment(EnvironmentOp::SetIndirectLight {
-        indirect_light: Some(IndirectLightDescriptor {
-            center: [0.0, 2.0, -3.0],
-            extent: [5.0, 2.0, 5.0],
-            spacing: 1.0,
-            bounces: 1,
-            ambient: IndirectAmbient::Sky,
-        }),
-    });
-    for added in [vec![sky_light()], vec![sky_light(), volume]] {
-        captures_alone_show_what_frames_settle_to(
-            RendererSettingsDescriptor::DEFAULT,
-            &added,
-            &[sky(RED)],
-        );
+    let plain = RendererSettingsDescriptor::DEFAULT;
+    for added in [vec![sky_light()], vec![sky_light(), volume()]] {
+        captures_alone_show_what_frames_settle_to(plain, &added, &[sky(RED)]);
+        captures_alone_show_what_frames_settle_to(plain, &added, &[no_clouds(), sky(RED)]);
     }
 }
 
@@ -336,51 +357,63 @@ fn a_capture_beside_a_watched_output_settles_only_a_held_scene() {
 fn a_watched_output_settles_to_a_held_change(
     settings: RendererSettingsDescriptor,
     added: &[RenderDiff],
-    change: RenderDiff,
+    change: &[RenderDiff],
 ) {
     let mut stage = Stage::new(settings, added.to_vec());
     stage.held = true;
     stage.settled();
-    stage.change(vec![change]);
-    let started = Instant::now();
-    let (mut frames, mut last) = (0, Vec::new());
-    while (stage.driver)
-        .wait_for_change(Duration::from_millis(600), |shown| shown.then_some(()))
-        .is_some()
-    {
-        last = stage.output();
-        frames += 1;
-        assert!(started.elapsed() < Duration::from_secs(60), "it rests");
-    }
+    stage.change(change.to_vec());
+    let (frames, last) = stage.streamed();
     let off = mean_difference(&stage.settled(), &last);
     assert!(off < 0.3, "{off:.2} levels off after {frames} frames");
 }
 
 #[test]
 fn a_watched_output_settles_to_what_a_held_change_leaves() {
-    let volume = environment(EnvironmentOp::SetIndirectLight {
-        indirect_light: Some(IndirectLightDescriptor {
-            center: [0.0, 2.0, -3.0],
-            extent: [5.0, 2.0, 5.0],
-            spacing: 1.0,
-            bounces: 1,
-            ambient: IndirectAmbient::Sky,
-        }),
-    });
     let plain = RendererSettingsDescriptor::DEFAULT;
-    a_watched_output_settles_to_a_held_change(plain, &[], sky(RED));
-    a_watched_output_settles_to_a_held_change(plain, &[sky_light()], sky(RED));
-    a_watched_output_settles_to_a_held_change(plain, &[sky_light(), volume], sky(RED));
+    a_watched_output_settles_to_a_held_change(plain, &[], &[sky(RED)]);
+    a_watched_output_settles_to_a_held_change(plain, &[sky_light()], &[sky(RED)]);
+    a_watched_output_settles_to_a_held_change(plain, &[sky_light(), volume()], &[sky(RED)]);
+    // The light goes from the captured sky back to the plain one.
+    let clear = [no_clouds(), sky(RED)];
+    a_watched_output_settles_to_a_held_change(plain, &[sky_light()], &clear);
     let marched = RendererSettingsDescriptor {
         volumetric_clouds: VolumetricCloudsQuality::High,
         ..plain
     };
-    a_watched_output_settles_to_a_held_change(marched, &[sky_light()], sky(RED));
+    a_watched_output_settles_to_a_held_change(marched, &[sky_light()], &[sky(RED)]);
     let temporal = RendererSettingsDescriptor {
         antialiasing: Antialiasing::Temporal,
         ..plain
     };
-    a_watched_output_settles_to_a_held_change(temporal, &[sky_light()], sky(RED));
+    a_watched_output_settles_to_a_held_change(temporal, &[sky_light()], &[sky(RED)]);
+}
+
+/// A light that changes too little to bake at once is baked once it has kept
+/// still for ten seconds, by the output that rested meanwhile too.
+#[test]
+fn a_watched_output_shows_what_a_held_light_drifted_to() {
+    let settings = RendererSettingsDescriptor::DEFAULT;
+    let drift = RenderDiff::UpdateLight {
+        handle: SUN,
+        light: sun(1.04),
+    };
+    let added = [sky_light(), volume()];
+    let mut stage = Stage::new(settings, added.to_vec());
+    stage.held = true;
+    stage.settled();
+    let bakes = |stage: &Stage| {
+        (stage.driver)
+            .draw(|renderer, _| renderer.indirect_light_readout().bakes)
+            .0
+    };
+    let before = bakes(&stage);
+    stage.change(vec![drift]);
+    stage.streamed();
+    assert_eq!(bakes(&stage), before, "it rests before the bake");
+    std::thread::sleep(Duration::from_secs(10));
+    stage.streamed();
+    assert_eq!(bakes(&stage), before + 1);
 }
 
 /// Hills in place of the scene's ground and wall, and a sun behind a ridge
@@ -430,5 +463,5 @@ fn long_shadows_settle_to_a_sun_that_turned() {
         ..RendererSettingsDescriptor::DEFAULT
     };
     captures_alone_show_what_frames_settle_to(settings, &hills(), &[low_sun(0.115)]);
-    a_watched_output_settles_to_a_held_change(settings, &hills(), low_sun(0.115));
+    a_watched_output_settles_to_a_held_change(settings, &hills(), &[low_sun(0.115)]);
 }

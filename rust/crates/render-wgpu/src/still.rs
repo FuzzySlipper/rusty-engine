@@ -16,10 +16,12 @@
 //! make them whether or not anything draws.
 //!
 //! An output that draws only what changed (the stream) goes on drawing a held
-//! scene until it has settled too ([`Renderer::frames_to_settle`]).
+//! scene until it has settled too ([`Renderer::frames_to_settle`]), and again
+//! when a small change of light has waited long enough to be baked
+//! ([`Renderer::settles_again`]).
 
 use crate::camera;
-use crate::Renderer;
+use crate::{Instant, Renderer};
 
 /// The frames' shares a still takes at most: it draws what there is after.
 const SETTLE_FRAMES: u32 = 512;
@@ -42,7 +44,7 @@ impl Renderer {
         let after = if filtered { FILTER_FRAMES } else { 0 };
         let tracing = (self.ray_scene_readout())
             .is_some_and(|scene| scene.refused.is_none() && scene.waiting > 0);
-        let building = self.sky_light.unfinished()
+        let building = self.sky_light_unfinished()
             || self.probes.readout().pending
             || self.impostors.readout().pending > 0
             || self.terrain_horizon.unfinished()
@@ -53,6 +55,13 @@ impl Renderer {
         } else {
             left.map_or(after, |left| left.saturating_sub(1))
         }
+    }
+
+    /// When a frame of an unchanged scene next has something to do, once it
+    /// has settled: the indirect light volume follows a light that drifted.
+    pub(crate) fn settles_again(&self) -> Option<Instant> {
+        self.tables.environment.indirect_light?;
+        self.probes.drift_due()
     }
 
     /// Whether no output frame has drawn the last changes, or any at all.
@@ -90,7 +99,7 @@ impl Renderer {
                 .ray_scene_readout()
                 .is_some_and(|scene| scene.refused.is_none() && scene.waiting > 0);
             let lit = std::mem::replace(&mut light, self.sky_light.front()) != light;
-            let sky = captured || lit || self.sky_light.building();
+            let sky = captured || lit || self.sky_light_unfinished();
             if tracing {
                 self.gpu.wait();
             }

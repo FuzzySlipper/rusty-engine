@@ -48,7 +48,10 @@ Three captures are available, and they show different things:
   time is held, a change draws one frame, and more of the same step only
   while they still settle: light, cards and the ray scene that are built over
   frames, and what the clouds, the fog and a temporal stage filter over them.
-  The last frame shows the change in full, and then none follow.
+  The last frame shows the change in full, and then none follow, but for the
+  bake of a light that changed only a little
+  ([what rebakes](lighting.md#indirect-light-the-probe-volume)), whose frames
+  come ten seconds later.
 - **Tool captures.**
   `GET /__rusty/product/runtime/frames/capture?format=png|rgba[&width=W&height=H][&overlays=1][&view=ID]`
   draws one world frame for a tool, in stream or window output.

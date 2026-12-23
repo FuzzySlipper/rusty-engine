@@ -452,12 +452,12 @@ impl SkyLight {
         self.building.is_some()
     }
 
-    /// Whether later frames change the light of an unchanged scene: of a
-    /// capture or a build under way, or a capture no build has begun of.
-    pub fn unfinished(&self) -> bool {
-        let shown = self.copies[self.front].source.as_ref();
+    /// Whether later frames change the light of an unchanged scene, whose sky
+    /// is `wanted`: of a capture or a build under way, or a sky no build has
+    /// begun of.
+    pub fn unfinished(&self, wanted: Option<&SkySource>) -> bool {
         self.building()
-            || (self.captured()).is_some_and(|captured| shown != Some(&captured))
+            || (wanted.is_some() && self.copies[self.front].source.as_ref() != wanted)
             || (self.capture.as_ref()).is_some_and(|capture| self.capturing && capture.next > 0)
     }
 

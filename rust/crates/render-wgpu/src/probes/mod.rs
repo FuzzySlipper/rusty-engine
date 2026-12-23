@@ -827,6 +827,11 @@ impl ProbeVolume {
             .is_some_and(|volume| volume.mark_bounds(min, max, beyond))
     }
 
+    /// When what a light of the sky drifted to is baked, if one did.
+    pub fn drift_due(&self) -> Option<Instant> {
+        self.schedule.drifted.map(|last| last + DRIFT_OVER)
+    }
+
     /// A light changed and lights the world with `row` now (`None`: not at
     /// all): the bricks within reach of its old and new row rebake, unless it
     /// only flickers or drifts.
