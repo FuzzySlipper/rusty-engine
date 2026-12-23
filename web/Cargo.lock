@@ -4124,6 +4124,7 @@ dependencies = [
  "fontdue",
  "glam 0.33.12",
  "gltf",
+ "half",
  "image-webp",
  "jpeg-decoder",
  "png",

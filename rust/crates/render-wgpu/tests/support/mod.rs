@@ -193,6 +193,50 @@ impl Harness {
         Self::on(gpu(), options)
     }
 
+    /// The world's linear light from `camera`, before fog, exposure and tone
+    /// mapping, and without the background.
+    pub fn world_light(&mut self, camera: &RendererCompositionCamera) -> Vec<[f32; 3]> {
+        self.renderer.set_linear_tap(true);
+        self.render(camera);
+        let picture = self.renderer.linear_picture().expect("a frame drew");
+        self.renderer.set_linear_tap(false);
+        picture
+            .light
+            .iter()
+            .map(|&[r, g, b, _]| [r, g, b])
+            .collect()
+    }
+
+    /// The offline reference of the light rows' light straight on what
+    /// `camera` sees, and what that gives off itself, at the harness's size;
+    /// `None` on a device without rays.
+    pub fn rows_reference(&mut self, camera: &RendererCompositionCamera) -> Option<Vec<[f32; 3]>> {
+        self.renderer.ray_reference_refusal().is_none().then(|| {
+            self.renderer
+                .set_view_composition(&composition_of(camera.clone()), 0.0);
+            let request = render_wgpu::ReferenceRequest {
+                width: WIDTH,
+                height: HEIGHT,
+                samples: 32,
+                batches: 4,
+                surfaces: 1,
+                ..Default::default()
+            };
+            let light = self
+                .renderer
+                .render_reference(request, 0.0, |_| {})
+                .expect("the reference renders");
+            let mut sum = light.light(render_wgpu::ReferencePart::Emission);
+            let rows = light.light(render_wgpu::ReferencePart::LightRows);
+            for (sum, more) in sum.iter_mut().zip(rows) {
+                for (sum, more) in sum.iter_mut().zip(more) {
+                    *sum += more;
+                }
+            }
+            sum
+        })
+    }
+
     /// A harness on its own device: one a test binary makes once.
     pub fn on(gpu: Gpu, options: RendererOptions) -> Self {
         Self {
@@ -929,6 +973,37 @@ pub fn assert_screenshot_within(name: &str, width: u32, height: u32, rgba: &[u8]
             out.display()
         );
     }
+}
+
+/// How far the mean light of the pixels in `x` and `y` lies from the
+/// reference's, over it, the farthest channel.
+pub fn light_apart(
+    light: &[[f32; 3]],
+    reference: &[[f32; 3]],
+    x: std::ops::Range<u32>,
+    y: std::ops::Range<u32>,
+) -> f32 {
+    let mean = |light: &[[f32; 3]], channel: usize| {
+        let pixels = y
+            .clone()
+            .flat_map(|row| x.clone().map(move |column| (row * WIDTH + column) as usize));
+        let (sum, count) = pixels.fold((0.0, 0.0), |(sum, count), at| {
+            (sum + light[at][channel], count + 1.0)
+        });
+        sum / count
+    };
+    (0..3)
+        .map(|channel| {
+            let wanted = mean(reference, channel);
+            (mean(light, channel) - wanted) / wanted.max(1e-3)
+        })
+        .fold(0.0, |most: f32, apart| {
+            if apart.abs() > most.abs() {
+                apart
+            } else {
+                most
+            }
+        })
 }
 
 /// Pixels of two RGBA8 frames that differ by more than `CHANNEL_TOLERANCE`

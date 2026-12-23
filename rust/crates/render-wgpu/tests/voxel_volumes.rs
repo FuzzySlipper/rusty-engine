@@ -626,3 +626,43 @@ fn a_volume_gives_back_what_it_held() {
     let empty = shown.harness.renderer.gpu_readout().volumes;
     assert_eq!((empty.volumes, empty.slots_used), (0, 0));
 }
+
+/// Nothing bounces, so the offline reference of the volume's light is what
+/// the world pass draws of it.
+#[test]
+fn a_volume_gives_the_reference_the_surface_it_draws() {
+    let body = corridor().body().with_pose(tilted());
+    let mut bodies = VoxelBodies::default();
+    let mut projector = VoxelVolumeProjector::new("body");
+    let id = bodies.insert(body);
+    let (_turn, gpu) = ray_gpu();
+    let mut harness = Harness::on(
+        gpu,
+        RendererOptions {
+            default_world_lights: false,
+            settings: RendererSettingsDescriptor {
+                specular_antialiasing: false,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
+            ..RendererOptions::default()
+        },
+    );
+    stage(&mut harness);
+    let shown = bodies.get(id).expect("inserted");
+    harness.apply(projector.show(id, shown, VoxelBodyLook::default(), None));
+    for view in [camera([1.2, 1.6, 4.6], 10.0, -14.0), views().remove(2)] {
+        let light = harness.world_light(&view);
+        let Some(reference) = harness.rows_reference(&view) else {
+            return;
+        };
+        let (width, height) = (WIDTH / 2, HEIGHT / 2);
+        let apart = light_apart(
+            &light,
+            &reference,
+            width - 40..width + 40,
+            height - 30..height + 30,
+        );
+        println!("volume: {apart}");
+        assert!(apart.abs() < 0.01, "{apart} apart");
+    }
+}

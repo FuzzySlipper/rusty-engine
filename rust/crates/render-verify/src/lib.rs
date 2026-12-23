@@ -6,5 +6,6 @@ pub mod font;
 pub mod gallery;
 pub mod image;
 pub mod lane;
+pub mod linear;
 
 pub use image::{compare, heat_map, Image, ImageDiff};

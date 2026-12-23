@@ -2,11 +2,13 @@
 //! known without it: a point light and the sun over a matt floor, a square
 //! lamp by Lambert's formula for a polygon, the same behind a straight edge,
 //! white furnaces, a glowing closed box, and the material's lobes by
-//! numerical integration in double precision. Then its own claims: batches
+//! numerical integration in double precision; and, for what the world pass
+//! draws other than as opaque parts, that pass itself. Then its own claims: batches
 //! that share no sample agree within the error it reports, and that error
 //! falls as the root of the samples.
 
 mod support;
+mod terrain;
 
 use std::f64::consts::PI;
 
@@ -341,10 +343,10 @@ fn a_square_lamp_lights_a_matt_floor_as_lamberts_formula_says() {
     let Some(lit) = reference(&gpu, scene, &view, request(ReferenceLobes::Diffuse, 1)) else {
         return;
     };
-    for channel in 0..3 {
+    for (channel, lamp) in LAMP.into_iter().enumerate() {
         let radiance = |point: V, _: V| {
             f64::from(FLOOR_ALBEDO) / PI
-                * f64::from(LAMP[channel])
+                * f64::from(lamp)
                 * polygon_light(point, &lamp_corners(1.0))
         };
         let found = agreement(&lit, channel, 1, &|x, y| {
@@ -788,6 +790,188 @@ fn a_glossy_floor_shows_the_lamp_as_the_integral_over_it_says() {
     }
 }
 
+/// Straight light on panes that are unlit, cut out, blended and behind one
+/// another, and on water that shows and bends what lies under it: nothing
+/// bounces, so the reference is what the world pass draws.
+#[test]
+fn panes_and_water_take_direct_light_as_the_world_pass_lights_them() {
+    let (_turn, gpu) = ray_gpu();
+    let mut harness = Harness::on(
+        gpu,
+        RendererOptions {
+            default_world_lights: false,
+            settings: RendererSettingsDescriptor {
+                screen_reflections: ScreenReflectionsQuality::Off,
+                specular_antialiasing: false,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
+            ..RendererOptions::default()
+        },
+    );
+    // Stripes a quarter open.
+    let stripes: Vec<u8> = (0..64 * 64)
+        .flat_map(|at| [200, 90, 60, if at % 16 < 4 { 0 } else { 255 }])
+        .collect();
+    let (stripes, _) = harness.resources.define_texture(
+        "texture/stripes",
+        64,
+        64,
+        &stripes,
+        TextureFilter::Linear,
+    );
+    let pane = |id: &str, look: RenderMaterialDescriptor| RenderDiff::DefineMaterial {
+        material: RenderMaterialDescriptor {
+            id: id.to_owned(),
+            ..look
+        },
+    };
+    let mut scene = ground("material/floor");
+    scene.extend([
+        stripes,
+        surface("material/floor", 0.5, 0.9, 0.0),
+        pane(
+            "material/unlit",
+            RenderMaterialDescriptor {
+                unlit: true,
+                ..material("", [0.2, 0.7, 0.4, 1.0], None)
+            },
+        ),
+        pane(
+            "material/cut",
+            RenderMaterialDescriptor {
+                alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
+                ..material("", [1.0; 4], Some("texture/stripes"))
+            },
+        ),
+        pane(
+            "material/glass",
+            RenderMaterialDescriptor {
+                alpha_mode: MaterialAlphaModeDescriptor::Blend,
+                ..material("", [0.8, 0.3, 0.2, 0.4], None)
+            },
+        ),
+        pane(
+            "material/tint",
+            RenderMaterialDescriptor {
+                alpha_mode: MaterialAlphaModeDescriptor::Blend,
+                emission_color: [0.1, 0.2, 0.9],
+                emission_intensity: 1.0,
+                ..material("", [0.1, 0.2, 0.9, 0.7], None)
+            },
+        ),
+        pane(
+            "material/water",
+            RenderMaterialDescriptor {
+                alpha_mode: MaterialAlphaModeDescriptor::Blend,
+                water: Some(MaterialWaterDescriptor {
+                    shallow_color: [0.1, 0.4, 0.4],
+                    deep_color: [0.0, 0.05, 0.2],
+                    depth_scale: 1.0,
+                    shoreline_width: 0.0,
+                    foam_threshold: 1.0,
+                    foam_scroll: [0.0; 2],
+                    normal_scroll_a: [0.0; 2],
+                    normal_scroll_b: [0.0; 2],
+                    wave_scale: 2.0,
+                    foam_texture: None,
+                    ripple_texture: None,
+                    ripple_scale: 0.1,
+                    absorption_color: [0.7, 0.9, 0.95],
+                    absorption_distance: 0.5,
+                    refraction: 0.1,
+                }),
+                ..material("", [1.0, 1.0, 1.0, 0.3], None)
+            },
+        ),
+        static_mesh("mesh/water", floor(1.0), "material/water"),
+        instance(
+            2,
+            None,
+            "mesh/water",
+            transform([0.0, 0.3, -1.7], 0.0, [3.2, 1.0, 1.6]),
+        ),
+        // Low behind the camera: what stands casts its shadow away from it.
+        directional([0.0, -0.4, -1.0], false),
+    ]);
+    let across = [-2.1f32, -0.7, 0.7, 2.1];
+    let panes = [
+        ("unlit", 0, 0.0),
+        ("cut", 1, 0.0),
+        ("glass", 2, 0.0),
+        ("glass", 3, 0.0),
+        ("tint", 3, -0.3),
+    ];
+    for (index, (look, place, back)) in panes.into_iter().enumerate() {
+        let mesh = format!("mesh/pane-{index}");
+        scene.push(static_mesh(
+            &mesh,
+            box_mesh([-0.5, 0.0, -0.02], [0.5, 1.6, 0.02], |_| 0),
+            &format!("material/{look}"),
+        ));
+        let mut standing = instance(
+            10 + index as u64,
+            None,
+            &mesh,
+            transform([across[place], 0.4, -3.2 + back], 0.0, [1.0; 3]),
+        );
+        // The world pass draws no shadows here, and one would show through
+        // what is cut out.
+        if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut standing {
+            instance.shadow_casting = ShadowCasting::None;
+        }
+        scene.push(standing);
+    }
+    harness.apply(scene);
+    let view = camera([0.0, 1.5, 1.0], 0.0, -12.0);
+    let light = harness.world_light(&view);
+    // Water reads the depth behind it from a pixel's first sample, which with
+    // several stands off the middle it draws at: 1.5% of its light here.
+    harness.target =
+        render_wgpu::OffscreenTarget::new(&harness.gpu, support::WIDTH, support::HEIGHT, 1);
+    let light_of_one = harness.world_light(&view);
+    let Some(reference) = harness.rows_reference(&view) else {
+        return;
+    };
+    // Where a place in the world shows, in the harness's own size.
+    let shown = |[x, y, z]: V| {
+        let (sin, cos) = view.pose.pitch_degrees.to_radians().sin_cos();
+        let from = sub([x, y, z], view.pose.position);
+        let (up, ahead) = (
+            from[1] * cos + -from[2] * -sin,
+            -from[2] * cos + from[1] * sin,
+        );
+        let half = 30f64.to_radians().tan();
+        let (width, height) = (f64::from(support::WIDTH), f64::from(support::HEIGHT));
+        (
+            (width * 0.5 + from[0] / ahead / half * height * 0.5) as u32,
+            (height * 0.5 - up / ahead / half * height * 0.5) as u32,
+        )
+    };
+    let over = |light: &[[f32; 3]], low: V, high: V| {
+        let ((left, bottom), (right, top)) = (shown(low), shown(high));
+        light_apart(light, &reference, left..right, top..bottom)
+    };
+    let standing = |place: usize| {
+        let x = f64::from(across[place]);
+        over(&light, [x - 0.4, 0.6, -3.15], [x + 0.4, 1.8, -3.15])
+    };
+    let found = [
+        ("unlit", standing(0)),
+        ("cut out", standing(1)),
+        ("glass", standing(2)),
+        ("glass before a glowing pane", standing(3)),
+        (
+            "water",
+            over(&light_of_one, [-1.2, 0.3, -1.3], [1.2, 0.3, -2.2]),
+        ),
+        ("floor", over(&light, [2.1, 0.0, -1.8], [2.6, 0.0, -2.3])),
+    ];
+    println!("{found:?}");
+    for (what, apart) in found {
+        assert!(apart.abs() < 0.01, "{what} is {apart} apart");
+    }
+}
+
 #[test]
 fn batches_that_share_no_sample_agree_within_the_error_they_report() {
     let (_turn, gpu) = ray_gpu();
@@ -853,4 +1037,159 @@ fn batches_that_share_no_sample_agree_within_the_error_they_report() {
         steps.iter().all(|fell| (1.6..2.5).contains(fell)),
         "{steps:?}"
     );
+}
+
+/// A leaf whose texels are far smaller than a pixel covers in the reference
+/// the share of it that the world pass gives it.
+#[test]
+fn a_far_leaf_covers_its_share_of_a_pixel() {
+    let (_turn, gpu) = ray_gpu();
+    let mut harness = Harness::on(
+        gpu,
+        RendererOptions {
+            default_world_lights: false,
+            ..RendererOptions::default()
+        },
+    );
+    // One texel in three, 256 of them across some sixty pixels.
+    let texels: Vec<u8> = (0..256 * 256)
+        .flat_map(|at| [255, 255, 255, if at % 256 % 3 == 0 { 255 } else { 0 }])
+        .collect();
+    let (stripes, _) = harness.resources.define_texture(
+        "texture/stripes",
+        256,
+        256,
+        &texels,
+        TextureFilter::Linear,
+    );
+    let mut scene = vec![
+        stripes,
+        RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
+                foliage: Some(MaterialFoliageDescriptor {
+                    transmission: [0.0; 3],
+                }),
+                ..material(
+                    "material/leaf",
+                    [0.3, 0.8, 0.2, 1.0],
+                    Some("texture/stripes"),
+                )
+            },
+        },
+    ];
+    scene.extend([
+        static_mesh(
+            "mesh/leaf",
+            box_mesh([-0.5, -0.5, -0.02], [0.5, 0.5, 0.02], |_| 0),
+            "material/leaf",
+        ),
+        instance(
+            1,
+            None,
+            "mesh/leaf",
+            transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
+        ),
+        directional([0.0, 0.0, -1.0], false),
+    ]);
+    harness.apply(scene);
+    let view = named_camera("eye", [0.0; 3], 0.0, 0.0);
+    let light = harness.world_light(&view);
+    let Some(reference) = harness.rows_reference(&view) else {
+        return;
+    };
+    let (width, height) = (support::WIDTH, support::HEIGHT);
+    let apart = light_apart(
+        &light,
+        &reference,
+        width / 2 - 20..width / 2 + 20,
+        height / 2 - 20..height / 2 + 20,
+    );
+    assert!(apart.abs() < 0.02, "a far leaf is {apart} apart");
+}
+
+/// Lights and no shadows, for what the world pass draws beside what the
+/// reference makes of it.
+fn beside() -> Option<(std::sync::MutexGuard<'static, ()>, Harness)> {
+    let (turn, gpu) = ray_gpu();
+    let harness = Harness::on(
+        gpu,
+        RendererOptions {
+            default_world_lights: false,
+            settings: RendererSettingsDescriptor {
+                screen_reflections: ScreenReflectionsQuality::Off,
+                specular_antialiasing: false,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
+            ..RendererOptions::default()
+        },
+    );
+    let traces = harness.renderer.ray_reference_refusal().is_none();
+    traces.then_some((turn, harness))
+}
+
+#[test]
+fn ground_drawn_from_its_page_takes_light_as_the_world_pass_lights_it() {
+    let Some((_turn, mut harness)) = beside() else {
+        return;
+    };
+    harness.apply(vec![
+        surface("material/ground", 0.5, 0.9, 0.0),
+        directional([-0.3, -1.0, -0.2], false),
+    ]);
+    let gentle = |x: f64, z: f64| (0.3 * (x * 0.5).sin() * (z * 0.4).cos()) as f32;
+    let ground = terrain::Terrain::new(gentle).settle([16.0, 0.0]);
+    harness.apply(ground);
+    // Within the fine ring's unmorphed reach: rays meet ground as it stands
+    // before its morph.
+    let view = camera([16.0, 5.0, 2.0], 0.0, -70.0);
+    let light = harness.world_light(&view);
+    assert!(harness.renderer.gpu_readout().terrain_pages.pages > 0);
+    let reference = harness.rows_reference(&view).expect("the device has rays");
+    let apart = light_apart(&light, &reference, 0..support::WIDTH, 0..support::HEIGHT);
+    assert!(apart.abs() < 0.005, "ground is {apart} apart");
+}
+
+#[test]
+fn a_card_takes_light_as_the_world_pass_lights_it() {
+    let Some((_turn, mut harness)) = beside() else {
+        return;
+    };
+    let mut scene = coloured_mesh("post", post(), [0.8, 0.5, 0.3, 1.0]);
+    scene.extend([
+        group(5, None, transform([0.0, -0.5, -4.0], 0.0, [1.0; 3])),
+        directional([0.4, -0.5, -0.7], false),
+        RenderDiff::CreateScatterPatch {
+            handle: RenderHandle::new(20),
+            parent: Some(RenderHandle::new(5)),
+            patch: ScatterPatchDescriptor {
+                asset: "mesh/post".to_owned(),
+                material_overrides: Vec::new(),
+                instances: vec![ScatterInstance {
+                    translation: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                    tint: [1.0; 3],
+                    rank: 0.5,
+                }],
+                fade: ScatterFade::default(),
+                shadow_casting: ShadowCasting::Cast,
+                lods: vec![ScatterLod {
+                    asset: "mesh/post".to_owned(),
+                    material_overrides: Vec::new(),
+                    start: 1.0,
+                    impostor: Some(ScatterImpostor::default()),
+                }],
+                lod_band: 0.0,
+                thinning: Default::default(),
+            },
+        },
+    ]);
+    harness.apply(scene);
+    let view = named_camera("eye", [0.0; 3], 0.0, 0.0);
+    let light = harness.world_light(&view);
+    assert_eq!(harness.renderer.gpu_readout().impostors.impostors, 1);
+    let reference = harness.rows_reference(&view).expect("the device has rays");
+    let apart = light_apart(&light, &reference, 0..support::WIDTH, 0..support::HEIGHT);
+    assert!(apart.abs() < 0.03, "a card is {apart} apart");
 }

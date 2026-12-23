@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! rusty-scene-render <snapshot> <out.png> [--width W] [--height H] [--frames N]
-//!                    [--walk M] [--turn D] [--advance S] [--ambient-occlusion off|compute|raster|field] [--ambient-occlusion-strength S] [--ambient-occlusion-radius R]
+//!                    [--walk M] [--turn D] [--advance S] [--still N] [--ambient-occlusion off|compute|raster|field] [--ambient-occlusion-strength S] [--ambient-occlusion-radius R]
 //!                    [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S]
 //!                    [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--gi-without-denoiser] [--choose ID=VALUE]...
 //! rusty-scene-render <snapshot> --gallery DIR [--width W] [--height H] [--frames N]
@@ -16,7 +16,9 @@
 //! frames, from the snapshot's first camera, for the cost of a moving view
 //! (culling, shadow cascades). `--advance S` moves presentation time on S
 //! seconds before each of them from the snapshot's, which it otherwise
-//! holds (clouds drift, wind sways), the same in every run. `--ambient-occlusion` overrides the
+//! holds (clouds drift, wind sways), the same in every run. `--still N` keeps
+//! all three back until N of the frames are drawn, so light that gathers over
+//! frames has settled before the view moves. `--ambient-occlusion` overrides the
 //! snapshot's path (at its strength, or 1 when it was off), so the two paths
 //! compare on one scene. `--choose ID=VALUE` sets any video option of the
 //! renderer settings catalogue as a player's choice (`--choose
@@ -28,8 +30,26 @@
 //! under any temporal stage, on a GPU without Ray Reconstruction.
 //! `--gallery DIR` draws the feature gallery instead: the scene as it is and
 //! once per feature it leaves off (docs/performance.md, "Feature gallery").
+//!
+//! The view's light can be judged before exposure and tone mapping hide it
+//! (docs/lighting.md, "A reference to judge by"):
+//!
+//! ```text
+//! --reference OUT.exr [--reference-spp N] [--reference-batches N] [--reference-seed N] [--reference-direct]
+//! --linear OUT.exr    [--variance-frames N] [--compare-reference REF.exr] [--lights-alone] [--region NAME=X,Y,W,H]...
+//! ```
+//!
+//! `--reference` traces independent paths of the view and writes their light;
+//! `--linear` writes the mean light of the last `--variance-frames` frames
+//! drawn, and `--compare-reference` reports how far they lie from a
+//! reference. Presentation time stands still for all of them but for
+//! `--advance`. A `{frame}` in a reference's path is the frame's number: one
+//! reference for each measured frame of a view that moves.
+//!
 //! Select the adapter as for any wgpu program (for example
 //! `WGPU_BACKEND=vulkan`).
+
+mod light;
 
 use std::{path::PathBuf, time::Instant};
 
@@ -46,10 +66,12 @@ use render_wgpu::{
 use serde_json::json;
 
 const USAGE: &str = "usage: rusty-scene-render <snapshot> <out.png> [--width W] [--height H] \
-     [--frames N] [--walk M] [--turn D] [--advance S] [--ambient-occlusion off|compute|raster|field] [--ambient-occlusion-strength S] [--ambient-occlusion-radius R] \
+     [--frames N] [--walk M] [--turn D] [--advance S] [--still N] [--ambient-occlusion off|compute|raster|field] [--ambient-occlusion-strength S] [--ambient-occlusion-radius R] \
      [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S] [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--gi-without-denoiser] \
      [--indirect-light cx,cy,cz,ex,ey,ez,spacing,bounces[,floor]] [--choose ID=VALUE]... \
-     [--volumetric-fog-medium DENSITY[,ANISOTROPY]] [--motion OUT.png] [--guide diffuse|specular|normal|roughness OUT.png] [--last-frame OUT.png]\n\
+     [--volumetric-fog-medium DENSITY[,ANISOTROPY]] [--motion OUT.png] [--guide diffuse|specular|normal|roughness OUT.png] [--last-frame OUT.png] \
+     [--reference OUT.exr] [--reference-spp N] [--reference-batches N] [--reference-seed N] [--reference-direct] \
+     [--linear OUT.exr] [--variance-frames N] [--compare-reference REF.exr] [--lights-alone] [--region NAME=X,Y,W,H]...\n\
        rusty-scene-render <snapshot> --gallery DIR [--width W] [--height H] [--frames N]";
 
 /// Frames each gallery variant draws for its timings when `--frames` is not
@@ -75,6 +97,8 @@ struct Arguments {
     turn: f64,
     /// Seconds of presentation time each timed frame moves on.
     advance: f64,
+    /// Timed frames drawn before the view and its time move.
+    still: u32,
     ambient_occlusion: Option<AmbientOcclusionPath>,
     ambient_occlusion_strength: Option<f32>,
     ambient_occlusion_radius: Option<f32>,
@@ -107,6 +131,8 @@ struct Arguments {
     ray_reach: Option<f32>,
     /// Draw global illumination without its denoiser, for GPUs without one.
     gi_without_denoiser: bool,
+    /// The reference and the frames' linear light.
+    light: light::LightArguments,
 }
 
 /// Parses the command line; `None` when it asked for help. A render scale is
@@ -117,6 +143,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
     let mut positional = Vec::new();
     let (mut width, mut height, mut frames) = (1920_u32, 1080_u32, 0_u32);
     let (mut walk, mut turn, mut advance) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut still = 0_u32;
     let mut ambient_occlusion: Option<AmbientOcclusionPath> = None;
     let mut ambient_occlusion_strength: Option<f32> = None;
     let mut ambient_occlusion_radius: Option<f32> = None;
@@ -137,7 +164,14 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
     let mut ray_scene = false;
     let mut ray_reach = None;
     let mut gi_without_denoiser = false;
+    let mut light = light::LightArguments::default();
     while let Some(argument) = arguments.next() {
+        if light
+            .take(&argument, &mut arguments)
+            .map_err(|error| format!("{error}\n{USAGE}"))?
+        {
+            continue;
+        }
         let mut number = |name: &str| -> Result<f64, String> {
             arguments
                 .next()
@@ -151,6 +185,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
             "--walk" => walk = number("--walk")?,
             "--turn" => turn = number("--turn")?,
             "--advance" => advance = number("--advance")?,
+            "--still" => still = number("--still")? as u32,
             "--render-scale" => {
                 let scale = number("--render-scale")? as f32;
                 let min = RendererSettingsDescriptor::MIN_RENDER_SCALE;
@@ -347,6 +382,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
         walk,
         turn,
         advance,
+        still,
         ambient_occlusion,
         ambient_occlusion_strength,
         ambient_occlusion_radius,
@@ -365,6 +401,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
         ray_scene,
         ray_reach,
         gi_without_denoiser,
+        light,
     }))
 }
 
@@ -378,6 +415,7 @@ fn run() -> Result<(), String> {
         walk,
         turn,
         advance,
+        still,
         ambient_occlusion,
         ambient_occlusion_strength,
         ambient_occlusion_radius,
@@ -396,6 +434,7 @@ fn run() -> Result<(), String> {
         ray_scene,
         ray_reach,
         gi_without_denoiser,
+        light,
     }) = parse(std::env::args().skip(1))?
     else {
         println!("{USAGE}");
@@ -414,6 +453,9 @@ fn run() -> Result<(), String> {
         println!("{}", render_verify::gallery::markdown(&report));
         return Ok(());
     }
+
+    let moving = walk != 0.0 || turn != 0.0;
+    light.check(frames, moving || advance != 0.0)?;
 
     let opened = Instant::now();
     let snapshot = std::sync::Arc::new(SceneSnapshot::open(&snapshot_path)?);
@@ -450,7 +492,8 @@ fn run() -> Result<(), String> {
     }
     // A device for ray tracing when asked for, or when these trace rays.
     let traced = player.apply(options.settings).ray_traced();
-    let gpu = Gpu::headless_for(ray_scene || traced).map_err(|error| format!("{error:?}"))?;
+    let gpu = Gpu::headless_for(ray_scene || traced || light.reference.is_some())
+        .map_err(|error| format!("{error:?}"))?;
     let adapter = gpu.adapter_summary();
     let software_adapter = gpu.is_software();
     if software_adapter {
@@ -489,6 +532,8 @@ fn run() -> Result<(), String> {
             renderer.set_ray_scene(ray_scene);
             renderer.set_ray_reach(ray_reach);
             renderer.set_ray_gi_without_denoiser(gi_without_denoiser);
+            renderer.set_ray_gi_withheld(light.lights_alone);
+            renderer.set_linear_tap(light.measures());
             renderer.bake_indirect_light_now()
         })
         .0;
@@ -541,11 +586,59 @@ fn run() -> Result<(), String> {
     if let Some(refused) = driver.gpu_readout().guides_refused {
         return Err(format!("--guide: {refused}"));
     }
-    if frames > 0 {
-        let moving = walk != 0.0 || turn != 0.0;
-        if moving && start.is_none() {
-            return Err("--walk and --turn need a camera in the snapshot".to_owned());
+    if moving && start.is_none() {
+        return Err("--walk and --turn need a camera in the snapshot".to_owned());
+    }
+    // How many steps the view and its time have made by frame `frame`.
+    let steps_by = |frame: u32| f64::from(frame.saturating_sub(still));
+    // Where frame `frame` is seen from, of a camera that moves.
+    let pose_at = |frame: u32| {
+        start.filter(|_| moving).map(|start| {
+            // Engine yaw zero faces -Z; positive yaw turns toward +X.
+            let distance = walk * steps_by(frame);
+            let [x, y, z] = start.position;
+            let radians = start.yaw_degrees.to_radians();
+            RendererCameraPose {
+                position: [
+                    x + radians.sin() * distance,
+                    y,
+                    z - radians.cos() * distance,
+                ],
+                pitch_degrees: start.pitch_degrees,
+                yaw_degrees: start.yaw_degrees + turn * steps_by(frame),
+            }
+        })
+    };
+    // With `--advance` the frames' presentation time runs on from the
+    // snapshot's held time, not the wall clock, so every run (and every
+    // machine) draws the same moments; light that is measured or traced
+    // stands still but for that.
+    let held = (advance != 0.0 || light.measures() || light.reference.is_some())
+        .then(|| driver.draw(|_, _| ()).1.presentation_seconds);
+    let time_at = |frame: u32| held.map(|held| held + advance * steps_by(frame));
+    let mut references = Vec::new();
+    if let Some(path) = &light.reference {
+        let measured = match frames {
+            0 => 0..=0,
+            _ if moving || advance != 0.0 => light.first_measured(frames)..=frames,
+            _ => frames..=frames,
+        };
+        for frame in measured {
+            driver.set_observer(pose_at(frame));
+            references.push(light::write_reference(
+                &driver,
+                &light,
+                path,
+                frame,
+                (width, height),
+                time_at(frame).expect("held for a reference"),
+            )?);
         }
+    }
+    let mut measured_light = serde_json::Value::Null;
+    if frames > 0 && light.reference.is_none() {
+        let first_measured = light.first_measured(frames);
+        let mut measured = light::Measured::new(&light, first_measured, moving || advance != 0.0);
         let target = OffscreenTarget::new(driver.gpu(), width, height, driver.primary_samples());
         let mut pixels = Vec::new();
         let mut costs = Vec::with_capacity(frames as usize);
@@ -554,42 +647,21 @@ fn run() -> Result<(), String> {
         let mut draw_calls = Vec::new();
         let mut history_resets = 0u32;
         let mut last_stats = render_wgpu::FrameStats::default();
-        // With `--advance` the frames' presentation time runs on from the
-        // snapshot's held time, not the wall clock, so every run (and every
-        // machine) draws the same moments.
-        let held = if advance != 0.0 {
-            driver.draw(|_, _| ()).1.presentation_seconds
-        } else {
-            0.0
-        };
         for frame in 1..=frames {
-            if let (true, Some(start)) = (moving, start) {
-                // Engine yaw zero faces -Z; positive yaw turns toward +X.
-                let yaw = start.yaw_degrees + turn * f64::from(frame);
-                let distance = walk * f64::from(frame);
-                let [x, y, z] = start.position;
-                let radians = start.yaw_degrees.to_radians();
-                driver.set_observer(Some(RendererCameraPose {
-                    position: [
-                        x + radians.sin() * distance,
-                        y,
-                        z - radians.cos() * distance,
-                    ],
-                    pitch_degrees: start.pitch_degrees,
-                    yaw_degrees: yaw,
-                }));
+            if moving {
+                driver.set_observer(pose_at(frame));
             }
             if rerender_shadows {
                 driver.draw(|renderer, _| renderer.rerender_shadows());
             }
             let started = Instant::now();
             let (stats, _) = driver.draw(|renderer, now| {
-                let at = if advance != 0.0 {
-                    let at = held + advance * f64::from(frame);
-                    renderer.set_animation_time(at);
-                    at
-                } else {
-                    now
+                let at = match time_at(frame) {
+                    Some(at) => {
+                        renderer.set_animation_time(at);
+                        at
+                    }
+                    None => now,
                 };
                 renderer.render_view_composition(&target, at)
             });
@@ -602,6 +674,12 @@ fn run() -> Result<(), String> {
             batch_us.push(stats.cpu_batch_us);
             history_resets += u32::from(stats.motion.is_some_and(|motion| motion.history_reset));
             last_stats = stats;
+            if light.measures() && frame >= first_measured {
+                measured.frame(&driver, frame)?;
+            }
+        }
+        if light.measures() {
+            measured_light = measured.finish()?;
         }
         costs.sort_by(f64::total_cmp);
         draw_costs.sort_by(f64::total_cmp);
@@ -624,6 +702,7 @@ fn run() -> Result<(), String> {
             "walkMetres": walk,
             "turnDegrees": turn,
             "advanceSeconds": advance,
+            "stillFrames": still,
             "rerenderShadows": rerender_shadows,
             "motion": motion.is_some(),
             "guide": guide.as_ref().map(|(kind, _)| format!("{kind:?}")),
@@ -767,7 +846,7 @@ fn run() -> Result<(), String> {
             "bytes": gpu_readout.terrain_shadows.bytes,
         },
     });
-    let report = json!({
+    let mut report = json!({
         "snapshot": snapshot_path.display().to_string(),
         "product": snapshot.metadata.product,
         "writtenOnAdapter": snapshot.metadata.adapter,
@@ -888,6 +967,10 @@ fn run() -> Result<(), String> {
             "rayScene": ray_scene_report,
         },
     });
+    // The references written, and the frames' own light against one; apart
+    // for the same limit.
+    report["references"] = json!(references);
+    report["linearLight"] = measured_light;
     println!(
         "{}",
         serde_json::to_string_pretty(&report).expect("report encodes")

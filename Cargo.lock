@@ -8604,6 +8604,7 @@ dependencies = [
 name = "render-verify"
 version = "0.1.0"
 dependencies = [
+ "half",
  "png",
  "render-model",
  "serde",
@@ -8639,6 +8640,7 @@ dependencies = [
  "gleam",
  "glow",
  "gltf",
+ "half",
  "image-webp",
  "jpeg-decoder",
  "jpeg-encoder",

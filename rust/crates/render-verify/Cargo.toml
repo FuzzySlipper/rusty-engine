@@ -8,6 +8,7 @@ edition.workspace = true
 # separate process so a baseline renderer and a candidate can be compared on
 # one machine.
 [dependencies]
+half.workspace = true
 png.workspace = true
 render-model.workspace = true
 serde.workspace = true

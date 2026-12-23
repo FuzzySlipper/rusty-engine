@@ -1862,6 +1862,14 @@ impl Renderer {
         (!bounds.is_empty() && finite).then_some(bounds)
     }
 
+    /// Whether any instance has splats to draw.
+    pub(crate) fn has_splats(&self) -> bool {
+        self.tables.animated.iter().any(|(_, instance)| {
+            let asset = self.tables.animated_assets.get(instance.slot);
+            asset.is_some_and(|asset| !asset.splat_nodes.is_empty())
+        })
+    }
+
     /// The splat instances a view of `layer` draws: each visible animated
     /// instance with splat sets whose bounds meet the frustum of
     /// `view_proj`, farthest first.

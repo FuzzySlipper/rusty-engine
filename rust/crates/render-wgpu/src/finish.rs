@@ -111,6 +111,8 @@ pub(crate) struct Finish {
     /// (`clear_viewport`).
     clears: Vec<(ClearKey, wgpu::RenderPipeline)>,
     targets: Vec<HdrTarget>,
+    /// The targets are copied from (`linear_tap.rs`).
+    read_back: bool,
     pub post: Post,
     frame: u64,
     world_timer: Option<PassTimer>,
@@ -242,6 +244,7 @@ impl Finish {
             pipelines: Vec::new(),
             clears: Vec::new(),
             targets: Vec::new(),
+            read_back: false,
             post: Post::new(gpu, shaders),
             frame: 0,
             world_timer: PassTimer::new(gpu, WORLD),
@@ -293,6 +296,15 @@ impl Finish {
         })
     }
 
+    /// Whether the targets are copied from: they are made again when it
+    /// changes.
+    pub fn set_read_back(&mut self, read_back: bool) {
+        if self.read_back != read_back {
+            self.read_back = read_back;
+            self.targets.clear();
+        }
+    }
+
     /// The HDR target for a view target of this size and sample count, made
     /// if new; with `resolved`, its single-sample resolve too.
     pub fn target(
@@ -303,6 +315,11 @@ impl Finish {
         samples: u32,
         resolved: bool,
     ) -> HdrViews {
+        let read_back = if self.read_back {
+            wgpu::TextureUsages::COPY_SRC
+        } else {
+            wgpu::TextureUsages::empty()
+        };
         let texture = |samples| {
             gpu.device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -315,7 +332,8 @@ impl Finish {
                     // Copied into from Ray Reconstruction's result.
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_DST,
+                        | wgpu::TextureUsages::COPY_DST
+                        | read_back,
                     view_formats: &[],
                 })
                 .create_view(&Default::default())

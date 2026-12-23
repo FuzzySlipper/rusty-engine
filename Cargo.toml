@@ -126,6 +126,7 @@ bytemuck = "1"
 # Private to render-wgpu (scripts/dependency_boundary_check.py, #8846).
 glam = "0.33"
 png = "0.18"
+half = "2.7"
 pollster = "1"
 
 [workspace.lints.rust]

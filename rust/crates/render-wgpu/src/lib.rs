@@ -53,6 +53,7 @@ mod inspection;
 mod labels;
 mod layers;
 mod light_clusters;
+mod linear_tap;
 mod mesh_pool;
 mod motion;
 mod occlusion;
@@ -179,6 +180,7 @@ pub use ghost::GhostPlateReadout;
 pub use gpu::{AdapterSummary, ComputeLimits, Gpu, GpuError};
 pub use inspection::InspectionView;
 pub use light_clusters::LightClusterReadout;
+pub use linear_tap::LinearPicture;
 pub use motion::MotionFrame;
 pub use overlays::{
     CollisionShown, Guide, LandmarkDrawn, LandmarkMeasure, LandmarkSetReadout, OverlayLine,
@@ -630,6 +632,11 @@ pub struct Renderer {
     /// refuses it, and the tools' asking for it without its denoiser.
     ray_gi: Option<ray_gi::RayGi>,
     ray_gi_without_denoiser: bool,
+    /// The tools' leaving its light out of the picture, which then holds the
+    /// direct light it is added to.
+    ray_gi_withheld: bool,
+    /// A frame's linear light kept for the tools (`linear_tap.rs`).
+    linear_tap: Option<linear_tap::LinearTap>,
     /// The offline reference is asked for, so the ray scene holds what its
     /// paths read; and its targets and tables while one renders
     /// (`ray_reference.rs`).
@@ -916,6 +923,8 @@ impl Renderer {
             ray_scene_wanted: false,
             ray_gi: None,
             ray_gi_without_denoiser: false,
+            ray_gi_withheld: false,
+            linear_tap: None,
             ray_reference_wanted: false,
             ray_reference: None,
             ray_shadows: None,
@@ -1357,6 +1366,13 @@ impl Renderer {
     #[doc(hidden)]
     pub fn set_ray_gi_without_denoiser(&mut self, wanted: bool) {
         self.ray_gi_without_denoiser = wanted;
+    }
+
+    /// Trace global illumination but leave it out of the picture, which then
+    /// shows the direct light alone that it would be added to: for tools.
+    #[doc(hidden)]
+    pub fn set_ray_gi_withheld(&mut self, withheld: bool) {
+        self.ray_gi_withheld = withheld;
     }
 
     /// Why DLSS does not draw the temporal stage, if it cannot

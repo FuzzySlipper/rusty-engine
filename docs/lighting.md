@@ -377,6 +377,78 @@ pond, cave and lamp views:
   fails on unsafe code anywhere else in the crate.
 - **Steam Deck:** its cost is unknown; nothing here has been measured on one.
 
+## A reference to judge by
+
+`rusty-scene-render --reference` renders a snapshot's view by independent
+paths, many a pixel, and writes the light they gather. It is what the live
+lighting is judged against: nothing is shared between pixels or frames,
+filtered, clamped or cut short, so its mean nears one answer as samples gather.
+It runs offline on any GPU with ray queries on Vulkan, without DLSS.
+
+```sh
+cargo run --release -p csharp-product-runtime --example lighting-scenes -- scenes
+rusty-scene-render scenes/colour-room.rscene frame.png \
+  --reference room.exr --reference-spp 16384 --reference-batches 32
+rusty-scene-render scenes/colour-room.rscene frame.png --frames 240 --variance-frames 64 \
+  --linear live.exr --compare-reference room.exr --region silver=250,840,340,240
+```
+
+- **What is compared:** linear light before fog, bloom, exposure and tone
+  mapping, without the background. Under Ray Reconstruction the live side is
+  its result; with `--gi-without-denoiser` it is the raw frames.
+- **How near it is:** the samples come in batches that share none, and their
+  spread is each pixel's standard error (`error.*` in the file). The report's
+  `convergence` halves its error for every four times the samples.
+  `--reference-seed` gives samples of their own; the same seed on the same
+  device gives the same file.
+- **What is written:** an uncompressed OpenEXR file. `R`, `G`, `B` are the whole
+  light, and `emission`, `lightRows`, `area` (emissive parts, the sky and the
+  ambient rows, straight on a surface) and `indirect` its parts.
+  `--reference-direct` stops at the first surface. A PNG beside it is for
+  looking at only.
+- **What the comparison says:** `meanFrame` is what stays when the measured
+  frames are averaged (bias, and the root mean square error, which says
+  nothing below `referenceError`), `singleFrame` and `worstFrame` what one
+  frame shows, with the 16-pixel block farthest off, and `noise.flashes` the
+  blocks that strayed most from their own mean. `notNumbers` counts pixels
+  that held none. `--region` names parts of the picture to report alone.
+- **Which light is off:** `--lights-alone` leaves the traced light out of the
+  live frames and compares them with the light rows and emission. Water and
+  blended parts keep the sky's light they draw with, so only opaque surfaces
+  compare that way.
+- **A moving view:** with `--walk`, `--turn` or `--advance`, a `{frame}` in the
+  reference's path is the frame's number. Render one reference for each
+  measured frame, then compare with the same flags. `--still N` holds the view
+  for N frames first: traced light takes a few hundred frames to settle after a
+  start, which is an error of its own.
+
+The scene stands still: camera, time, lights and geometry are the snapshot's,
+and it waits for textures, acceleration structures and the sky's light before
+it samples. The first surface is the world pass's own, maps, blending, cut-outs,
+water and voxel volumes included. Beyond it a path meets the ray scene, as the
+live rays do, so what that lacks or simplifies is an error neither picture
+shows. The report counts it (`leftOut`, `afterTheFirstSurface`), and `absent`
+and `covered` mark the pixels whose own surface the ray scene lacks or hides:
+
+- Not in the reference at all: fog, particles, sprites, splats, precipitation,
+  the sea, the viewmodel, the backdrop and light coming through a leaf.
+- Only seen directly: blended parts and water, voxel volumes, and parts that
+  cast no shadow. Light passes them.
+- Simpler to a later bounce: base colour from one texture level, one roughness,
+  metalness and emission for a material, no normal maps, layers, decals or
+  weather; a product's shader by its material alone.
+- Met as it stands before its morph: heightfield ground nearing a coarser ring.
+  Where it is drawn lower, its own unmorphed ground shades it.
+- One surface where the world pass has many: a distant plant's card is lit at
+  the mean of the normals it stands for, without their spread.
+- The reference blocks every light by the geometry, whether or not the light
+  asks for shadows.
+
+`lighting-scenes` writes the scenes lighting is judged on: a cave of blocks lit
+by torches, a room whose one light is a glowing panel, and a pond that reflects
+a tower standing outside the picture. The reference itself is checked against
+cases with known answers in `render-wgpu/tests/ray_reference.rs`.
+
 ## Contact darkening: ray-traced ambient occlusion
 
 `AmbientOcclusionMode.RayTraced` (`rayTraced` in the manifest and the video

@@ -208,6 +208,7 @@ pub struct ReferenceGaps {
     pub sprites: u32,
     pub particles: bool,
     pub splats: bool,
+    pub sea: bool,
     pub precipitation: bool,
     pub ghost_plates: u32,
     pub viewmodel_parts: u32,
@@ -225,9 +226,19 @@ pub struct ReferenceGaps {
     /// World parts whose normal, roughness, occlusion or emission maps,
     /// layers or triplanar colour a path sees at the first surface only.
     pub mapped_parts: u32,
+    /// Heightfield tiles that morph toward a coarser ring, which rays meet as
+    /// they stand before it: ground drawn lower is covered by its own.
+    pub morphing_parts: u32,
     /// World parts a product's shader shades, which a path meets later by
     /// the material alone.
     pub product_shaded_parts: u32,
+    /// World parts light comes through from behind (leaves): the reference
+    /// lights the side it falls on.
+    pub leaf_parts: u32,
+    /// Scatter patches drawn as cards (`impostor.rs`): the reference lights
+    /// what a card's fragment shows as one surface at its mean normal, where
+    /// the world pass spreads the light over the normals it stands for.
+    pub card_parts: u32,
     /// World parts shown at one colour whatever lights them, which a path
     /// meets later as a matt surface of it.
     pub unlit_parts: u32,
@@ -1101,7 +1112,8 @@ impl Renderer {
         let environment = &self.tables.environment;
         gaps.sprites = self.tables.sprites.len() as u32;
         gaps.particles = !self.particles.is_empty();
-        gaps.splats = self.splats.draws();
+        gaps.splats = self.has_splats();
+        gaps.sea = self.ocean.as_ref().is_some_and(|sea| sea.active());
         gaps.precipitation = environment.precipitation.is_some();
         gaps.ghost_plates = self.ghosts.len() as u32;
         gaps.fog = environment.fog != Default::default();
@@ -1131,7 +1143,10 @@ impl Renderer {
                         gaps.parts_casting_nothing += 1;
                     }
                     gaps.mapped_parts += u32::from(maps.iter().any(|map| features.contains(*map)));
+                    gaps.morphing_parts += u32::from(features.contains(Features::MORPH));
                     gaps.product_shaded_parts += u32::from(features.product() != 0);
+                    gaps.leaf_parts += u32::from(features.contains(Features::FOLIAGE));
+                    gaps.card_parts += u32::from(features.contains(Features::IMPOSTOR));
                     gaps.unlit_parts += u32::from(features.contains(Features::UNLIT));
                 }
             }

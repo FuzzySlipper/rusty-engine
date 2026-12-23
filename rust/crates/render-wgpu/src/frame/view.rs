@@ -258,7 +258,9 @@ impl Renderer {
         // Made after the occlusion's own targets: where a driver places it
         // moves their passes' cost.
         let (width, height, samples) = plan.size;
-        let resolved = plan.post.reads_resolved();
+        // The tap reads a frame's output, not the readings beside it.
+        let tapped = plan.world && self.linear_tap.is_some() && !self.reading;
+        let resolved = plan.post.reads_resolved() || tapped;
         let hdr = &self
             .finish
             .target(&self.gpu, width, height, samples, resolved);
@@ -289,6 +291,14 @@ impl Renderer {
             let (lines, next) = self.reconstruct_view(view, reconstruct, hdr, plan.size, encoder);
             overlay_lines += lines;
             encoder = next;
+        }
+        if tapped {
+            let (width, height, samples) = plan.output.size;
+            let hdr = self.finish.target(&self.gpu, width, height, samples, true);
+            let picture = hdr.resolve.as_ref().unwrap_or(&hdr.color);
+            if let Some(tap) = &mut self.linear_tap {
+                tap.encode(&self.gpu, &mut encoder, picture.texture(), plan.output.area);
+            }
         }
         self.encode_view_post(&mut encoder, view, &plan);
         self.encode_finish(&mut encoder, view, &plan, fog);
@@ -1570,7 +1580,9 @@ impl Renderer {
             .and_then(crate::ray_shadows::RayShadows::trace_group);
         if let (Some(gi), Some(rays)) = (self.ray_gi.as_mut(), rays) {
             gi.encode(encoder, &self.frame_bind_group, rays);
-            gi.composite(encoder, &hdr.color);
+            if !self.ray_gi_withheld {
+                gi.composite(encoder, &hdr.color);
+            }
         }
     }
 

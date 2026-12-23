@@ -118,3 +118,7 @@ a headless device and writes a PNG, drawn as a tool capture is. Effects run on
 the renderer's own clock, so particles and other time-driven presentation can
 differ from a live capture of the same held step; retained geometry, lights and
 ghost plates match on the same adapter.
+
+With `--reference` it renders a converged picture of the view's light instead,
+and with `--linear` and `--compare-reference` it measures the frames it draws
+against one ([a reference to judge by](lighting.md#a-reference-to-judge-by)).
