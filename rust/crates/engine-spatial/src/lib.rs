@@ -1445,8 +1445,8 @@ impl VoxelCollisionScene {
     }
 
     /// Chunks whose mesh depends on voxels in `owner`: the owner and its
-    /// resident face neighbours (all 26 neighbours for reconstructed
-    /// surfaces, whose samples cross edges and corners).
+    /// resident face neighbours, or all 26 where meshes read across edges and
+    /// corners ([`Self::meshes_read_diagonally`]).
     pub(crate) fn mesh_neighbourhood(&self, owner: ChunkCoord) -> Vec<ChunkCoord> {
         const FACES: [(i64, i64, i64); 6] = [
             (-1, 0, 0),
@@ -1463,7 +1463,7 @@ impl VoxelCollisionScene {
                 chunks.push(candidate);
             }
         };
-        if self.mesh_options.all_greedy() {
+        if !self.meshes_read_diagonally() {
             FACES.into_iter().for_each(&mut consider);
         } else {
             for x in -1..=1 {
@@ -1477,27 +1477,33 @@ impl VoxelCollisionScene {
         chunks
     }
 
+    /// Whether a chunk's mesh reads the cells diagonal to its own: the samples
+    /// of a reconstructed surface, and the shade at a cube's corner.
+    fn meshes_read_diagonally(&self) -> bool {
+        !self.mesh_options.all_greedy() || self.mesh_options.vertex_occlusion > 0.0
+    }
+
     /// Chunks whose mesh depends on the voxel at `voxel`: its own chunk, plus
     /// a resident neighbour only when the voxel lies on their shared boundary
-    /// (edges and corners too for reconstructed surfaces), or within terrain
-    /// layers' reach of it.
+    /// (edges and corners too as in [`Self::mesh_neighbourhood`]), or within
+    /// the reach of a reconstructed surface's terrain layers or occlusion.
     pub(crate) fn mesh_neighbourhood_of_voxel(&self, voxel: VoxelCoord) -> Vec<ChunkCoord> {
         let grid = self.voxel_world.grid();
         let [width, height, depth] = grid.chunk_dims().to_array();
         let (owner, local) = grid.voxel_to_chunk_local(voxel);
-        // A neighbour's vertices lie within a voxel of this chunk and weigh
-        // the voxels within a transition of them (one more for margin), or
-        // within their occlusion's reach.
-        let reach = self
-            .mesh_options
-            .terrain_layers
-            .as_ref()
-            .map_or(1, |layers| 1 + u32::from(layers.transition_cells()))
-            .max(if self.mesh_options.vertex_occlusion > 0.0 {
-                svc_mesh::VERTEX_OCCLUSION_REACH
-            } else {
-                1
-            });
+        // Cubes read one cell past their chunk. A neighbour's reconstructed
+        // vertices lie within a voxel of this chunk and weigh the voxels
+        // within a transition of them (one more for margin), or within their
+        // occlusion's reach.
+        let mut reach = 1;
+        if !self.mesh_options.all_greedy() {
+            if let Some(layers) = &self.mesh_options.terrain_layers {
+                reach = 1 + u32::from(layers.transition_cells());
+            }
+            if self.mesh_options.vertex_occlusion > 0.0 {
+                reach = reach.max(svc_mesh::VERTEX_OCCLUSION_REACH);
+            }
+        }
         let offsets = |at: u32, extent: u32| {
             let mut offsets = vec![0i64];
             if at < reach {
@@ -1520,7 +1526,7 @@ impl VoxelCollisionScene {
                 chunks.push(candidate);
             }
         };
-        if self.mesh_options.all_greedy() {
+        if !self.meshes_read_diagonally() {
             xs.iter().skip(1).for_each(|x| consider(*x, 0, 0));
             ys.iter().skip(1).for_each(|y| consider(0, *y, 0));
             zs.iter().skip(1).for_each(|z| consider(0, 0, *z));

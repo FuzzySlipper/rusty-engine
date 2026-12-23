@@ -110,6 +110,67 @@ fn assert_same_projections(scene: &VoxelCollisionScene, fresh: &VoxelCollisionSc
     }
 }
 
+/// A cube's corner is shaded by cells diagonal to it, across a chunk's edges
+/// and corners too, so a change there remeshes those neighbours.
+#[test]
+fn occluded_cubes_match_a_scene_built_in_one_pass_after_every_edit() {
+    let options = SurfaceMeshOptions {
+        vertex_occlusion: 0.5,
+        ..SurfaceMeshOptions::default()
+    };
+    let occluded = |voxels: Vec<MaterialVoxel>| {
+        VoxelCollisionScene::from_material_voxels_with_mesh_options(
+            1.0,
+            CHUNK as u32,
+            voxels,
+            options.clone(),
+        )
+        .unwrap()
+    };
+    let meshes = |scene: &VoxelCollisionScene| {
+        scene
+            .mesh_chunks()
+            .map(|chunk| (chunk.chunk, chunk.content_hash))
+            .collect::<Vec<_>>()
+    };
+    let mut scene = occluded(terrain(3, 3).material_voxels());
+    // Cells on the terrain about the middle chunk's edges and corners.
+    for (x, z) in [(8, 8), (7, 16), (15, 15), (16, 9), (11, 8), (9, 12)] {
+        for address in [[x, 7, z], [x, 6, z], [x, 5, z]] {
+            VoxelEditService::apply(
+                &mut scene,
+                &[VoxelEdit::Set {
+                    address,
+                    material_slot: 1,
+                }],
+            )
+            .unwrap();
+            let fresh = occluded(scene.material_voxels());
+            assert_eq!(meshes(&scene), meshes(&fresh), "after {address:?}");
+        }
+    }
+    // Admitting a chunk shades all 26 around it.
+    let mut payload = VoxelChunkPayload::new([CHUNK as u32; 3], vec![0; 512]);
+    for voxel in scene.material_voxels() {
+        if voxel.address.map(|axis| axis.div_euclid(CHUNK)) == [1, 0, 1] {
+            let [x, y, z] = voxel.address.map(|axis| axis.rem_euclid(CHUNK));
+            payload.material_slots[(x + CHUNK * (y + CHUNK * z)) as usize] = voxel.material_slot;
+        }
+    }
+    let mut without = scene.material_voxels();
+    without.retain(|voxel| voxel.address.map(|axis| axis.div_euclid(CHUNK)) != [1, 0, 1]);
+    let mut admitted = occluded(without);
+    VoxelChunkResidencyService::apply(
+        &mut admitted,
+        &[VoxelChunkResidencyOperation::Admit {
+            chunk: VoxelChunkIdentity::new(1, 0, 1),
+            payload,
+        }],
+    )
+    .unwrap();
+    assert_eq!(meshes(&admitted), meshes(&scene));
+}
+
 #[test]
 fn many_local_changes_match_a_scene_built_in_one_pass() {
     let mut scene = terrain(4, 4);
