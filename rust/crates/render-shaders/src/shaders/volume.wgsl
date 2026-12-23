@@ -656,6 +656,14 @@ fn kept_clear(face: vec2<u32>, part: u32) -> bool {
     return face.x == 0u || (is_kept_by(face, part) && (face.x & KEPT_THROUGH) == 0u);
 }
 
+// The part whose opaque face it is, met from outside; none for any other.
+const NO_PART: u32 = 0xffffffffu;
+
+fn kept_part(face: vec2<u32>) -> u32 {
+    let is_met = (face.x & KEPT_BACK) == 0u && (face.y >> 30u) != NO_AXIS;
+    return select(NO_PART, (face.x & KEPT_PART) - 1u, is_met);
+}
+
 // The bits of a kept face's second word that say which plane it is in.
 fn plane_bits(cell: u32) -> u32 {
     return 0xc0000000u | (0x3ffu << ((cell >> 30u) * 10u));
@@ -671,10 +679,14 @@ fn is_one_surface(a: vec2<u32>, b: vec2<u32>) -> bool {
 // face.
 fn kept_time(face: vec2<u32>, point: vec3<f32>, direction: vec3<f32>) -> f32 {
     let axis = face.y >> 30u;
-    let climbs = direction[axis] >= 0.0;
+    return (kept_plane(face, direction[axis] >= 0.0) - point[axis]) / direction[axis];
+}
+
+// Where along its axis the plane of a kept face is, to a ray that climbs there
+// or one that descends.
+fn kept_plane(face: vec2<u32>, climbs: bool) -> f32 {
     let back = (face.x & KEPT_BACK) != 0u;
-    let plane = unpack_cell(face.y)[axis] + select(1, 0, climbs != back);
-    return (f32(plane) - point[axis]) / direction[axis];
+    return f32(unpack_cell(face.y)[face.y >> 30u] + select(1, 0, climbs != back));
 }
 
 // Where the ray through `point` along `direction` meets a kept face, or its
@@ -760,6 +772,37 @@ fn sample_place(index: u32, samples: u32) -> vec2<f32> {
     }
     let across = vec2<u32>((0x4062u >> (index * 4u)) & 7u, index * 2u);
     return (vec2<f32>(across) - 3.0) * 0.125;
+}
+
+// The share of the numbers it is worked out from that a place on a ray, taken
+// from the cells of one volume to those of another, is out by at most.
+const PLACE_HAIR_SHARE: f32 = 4e-6;
+
+// How far off, either way, the time may be when a ray crosses a plane that it
+// nears by `along` in one unit of time, for places worked out from numbers of
+// the size of `reach`.
+fn time_hair(reach: f32, along: f32) -> f32 {
+    return reach * PLACE_HAIR_SHARE / abs(along);
+}
+
+// Whether a ray that crosses the plane of a kept face at `place`, or up to
+// `hair` from there, meets a cell there that nothing is seen through.
+fn is_met_beside(grid: VolumeGrid, face: vec2<u32>, place: vec3<f32>, hair: f32) -> bool {
+    let axis = face.y >> 30u;
+    let kept = unpack_cell(face.y);
+    var first = vec3<i32>(floor(place - hair));
+    var last = vec3<i32>(floor(place + hair));
+    first[axis] = kept[axis];
+    last[axis] = kept[axis];
+    if !grid.see_through && all(first == kept) && all(last == kept) {
+        return true;
+    }
+    return stops(grid, first) && (all(first == last) || stops(grid, last));
+}
+
+fn stops(grid: VolumeGrid, cell: vec3<i32>) -> bool {
+    let entry = entry_at(grid, cell);
+    return entry != 0u && (!grid.see_through || see_through_kind(grid, entry) == 0u);
 }
 
 // The palette entry of `cell`, which may lie outside the grid: 0 for an empty

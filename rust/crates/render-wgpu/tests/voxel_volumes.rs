@@ -913,13 +913,21 @@ fn cells_seen_through_look_as_they_do_on_a_mesh() {
     }
 }
 
+/// The share of pixels as far apart as an edge stepped in one picture and
+/// smooth in the other leaves them.
+fn stepped_fraction(a: &[u8], b: &[u8]) -> f64 {
+    const STEPPED: u8 = 32;
+    (a.as_chunks::<4>().0.iter())
+        .zip(b.as_chunks::<4>().0)
+        .filter(|(a, b)| (0..3).any(|channel| a[channel].abs_diff(b[channel]) > STEPPED))
+        .count() as f64
+        / f64::from(WIDTH * HEIGHT)
+}
+
 /// On a multisampled target the outlines of a volume's cells and of its glass
 /// are as smooth as those of the cells' mesh.
 #[test]
 fn a_volumes_edges_are_as_smooth_as_its_meshs() {
-    /// How far apart, in a channel, an edge stepped in one picture and smooth
-    /// in the other leaves its pixels.
-    const STEPPED: u8 = 32;
     /// The share of such pixels allowed: with one ray a pixel most views have
     /// 0.01 to 0.02 of them.
     const SMOOTH: f64 = 0.0025;
@@ -946,11 +954,7 @@ fn a_volumes_edges_are_as_smooth_as_its_meshs() {
             let (_, volume) = shown.harness.render(view);
             keep(&format!("edges-{samples}-{index}"), &volume);
             keep(&format!("edges-cubes-{samples}-{index}"), mesh);
-            let stepped = (volume.as_chunks::<4>().0.iter())
-                .zip(mesh.as_chunks::<4>().0)
-                .filter(|(a, b)| (0..3).any(|channel| a[channel].abs_diff(b[channel]) > STEPPED))
-                .count() as f64
-                / f64::from(WIDTH * HEIGHT);
+            let stepped = stepped_fraction(&volume, mesh);
             assert!(stepped < SMOOTH, "view {index} differs in {stepped}");
         }
     }
@@ -1512,11 +1516,43 @@ fn a_volume_starts_and_ends_being_seen_through() {
     agree(&mut shown, &stage, "clear");
 }
 
+/// `bodies` on the stage as volumes, and as cube meshes, on targets of so many
+/// samples.
+fn drawn_both_ways(bodies: &[VoxelBody], samples: u32) -> [Harness; 2] {
+    let stage = || {
+        let mut harness = staged(false);
+        harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+        harness
+    };
+    let (mut volumes, mut meshes) = (stage(), stage());
+    let scenes: Vec<_> = bodies.iter().map(cubes).collect();
+    let instances: Vec<_> = (bodies.iter().zip(&scenes).enumerate())
+        .map(|(index, (body, scene))| VoxelProjectionInstance {
+            instance_id: format!("body-{index}"),
+            asset_id: format!("body-{index}"),
+            transform: transform_of(body.pose()),
+            scene,
+        })
+        .collect();
+    let projected = VoxelRenderProjector::default().project(&instances, &BTreeMap::new());
+    meshes.apply(projected.frame.ops);
+    let mut held = VoxelBodies::default();
+    let mut projector = VoxelBodyDrawings::new("body", 16, SurfaceMeshOptions::default());
+    for body in bodies {
+        let id = held.insert(body.clone());
+        let shown = held.get(id).expect("inserted");
+        volumes.apply(projector.show(id, shown, look(), VoxelBodyDrawing::Volume, None, |_| true));
+    }
+    [volumes, meshes]
+}
+
 /// Several bodies through and behind one another, some with the camera in
 /// their boxes: a volume behind what is drawn already is dropped before it
 /// walks, and nothing else is.
 #[test]
 fn volumes_through_one_another_draw_what_their_cube_meshes_do() {
+    /// Where a body meets the scene's floor, a mesh, one of them is stepped.
+    const STEPPED: f64 = 0.003;
     let bodies: Vec<VoxelBody> = [
         ([-1.1, -0.9, -1.3], 12.5f64),
         ([-0.4, -0.8, -3.6], -30.0),
@@ -1532,43 +1568,57 @@ fn volumes_through_one_another_draw_what_their_cube_meshes_do() {
         })
     })
     .collect();
-    let mut volumes = staged(false);
-    let mut meshes = staged(false);
-    let scenes: Vec<_> = bodies.iter().map(cubes).collect();
-    let instances: Vec<_> = (bodies.iter().zip(&scenes).enumerate())
-        .map(|(index, (body, scene))| VoxelProjectionInstance {
-            instance_id: format!("body-{index}"),
-            asset_id: format!("body-{index}"),
-            transform: transform_of(body.pose()),
-            scene,
-        })
-        .collect();
-    let projected = VoxelRenderProjector::default().project(&instances, &BTreeMap::new());
-    meshes.apply(projected.frame.ops);
-    let mut held = VoxelBodies::default();
-    let mut projector = VoxelBodyDrawings::new("body", 16, SurfaceMeshOptions::default());
-    for body in bodies {
-        let id = held.insert(body);
-        let shown = held.get(id).expect("inserted");
-        volumes.apply(projector.show(
-            id,
-            shown,
-            VoxelBodyLook::default(),
-            VoxelBodyDrawing::Volume,
-            None,
-            |_| true,
-        ));
+    for samples in [1, 4] {
+        let [mut volumes, mut meshes] = drawn_both_ways(&bodies, samples);
+        for (index, view) in views().iter().enumerate() {
+            let (_, mesh) = meshes.render(view);
+            let (_, volume) = volumes.render(view);
+            keep(&format!("through-{samples}-{index}"), &volume);
+            keep(&format!("through-cubes-{samples}-{index}"), &mesh);
+            let differing = differing_fraction(&mesh, &volume);
+            assert!(
+                differing < if samples == 1 { 2.0 } else { 20.0 } * EDGES,
+                "{samples} samples: view {index} differs in {differing}"
+            );
+            let stepped = stepped_fraction(&volume, &mesh);
+            assert!(
+                stepped < STEPPED,
+                "{samples} samples: view {index} differs in {stepped}"
+            );
+        }
     }
-    for (index, view) in views().iter().enumerate() {
-        let (_, mesh) = meshes.render(view);
-        let (_, volume) = volumes.render(view);
-        keep(&format!("through-{index}"), &volume);
-        keep(&format!("through-cubes-{index}"), &mesh);
-        let differing = differing_fraction(&mesh, &volume);
-        assert!(
-            differing < 2.0 * EDGES,
-            "view {index} differs in {differing}"
-        );
+}
+
+/// Crates standing on a floor, each a volume of its own: the floor goes on
+/// behind their feet, and does not draw over them there on a multisampled
+/// target.
+#[test]
+fn a_floor_does_not_draw_over_the_feet_on_it() {
+    /// The share of stepped pixels allowed: with one depth a pixel for a floor
+    /// and what stands on it each view has 0.002 of them.
+    const SMOOTH: f64 = 0.0004;
+    let stands = |dims: [u32; 3], slot, [x, y, z]: [f64; 3]| {
+        let pose = VoxelBodyPose::at(WorldPos::new(x, y, z));
+        Cells::new(dims, |_| Some((slot, 0))).body().with_pose(pose)
+    };
+    let mut bodies = vec![stands([80, 2, 80], PLAIN, [-4.0, -0.2, -8.0])];
+    bodies.extend((0..12).map(|index| {
+        let (column, row) = (f64::from(index % 4), f64::from(index / 4));
+        stands(
+            [6, 6, 6],
+            GLOWING,
+            [-2.6 + 1.3 * column, 0.0, -2.0 - 1.4 * row],
+        )
+    }));
+    let [mut volumes, mut meshes] = drawn_both_ways(&bodies, 4);
+    for (index, yaw) in [-14.0, 3.0, 21.0].into_iter().enumerate() {
+        let view = camera([0.1 + index as f64 * 0.3, 1.5, 1.2], yaw, -16.0);
+        let (_, mesh) = meshes.render(&view);
+        let (_, volume) = volumes.render(&view);
+        keep(&format!("feet-{index}"), &volume);
+        keep(&format!("feet-cubes-{index}"), &mesh);
+        let stepped = stepped_fraction(&volume, &mesh);
+        assert!(stepped < SMOOTH, "view {index} differs in {stepped}");
     }
 }
 

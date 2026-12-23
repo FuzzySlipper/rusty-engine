@@ -24,7 +24,7 @@
 #endif
 #endif
 #ifdef VOLUME_FACES
-#import rusty::volume::{point_across, rays_across, sample_place, kept_face, kept_hit, kept_time, is_kept_of, is_one_surface, Across, CELLS_BEFORE}
+#import rusty::volume::{point_across, rays_across, sample_place, kept_face, kept_hit, kept_time, kept_plane, kept_part, is_kept_of, is_one_surface, is_met_beside, time_hair, Across, CELLS_BEFORE, NO_PART}
 #ifdef BLENDED_CELLS
 #import rusty::volume::{DEPTH_HAIR, DEPTH_HAIR_SHARE, kept_through, kept_clear}
 #endif
@@ -192,6 +192,49 @@ fn kept_start(in: VolumeFragment, box: Across, face: vec2<u32>, at: vec2<f32>) -
     return select(NEVER, kept_time(face, point, volume_direction(point, in.eye)), is_kept_of(face, keeper(in.part)));
 }
 
+// Which of a pixel's samples, whose rays meet this volume no sooner than at
+// `times`, meet `part`, another, before: in the plane of its face `beside` that
+// is kept in the pixel or next to it. Its draw is given them, since a pixel has
+// one depth, which cannot say that of two surfaces one is in front in some of
+// the samples and the other in the rest.
+fn samples_behind(in: VolumeFragment, box: Across, beside: vec2<u32>, part: u32, times: vec4<f32>, samples: u32) -> u32 {
+    let own = parts[in.part];
+    let other = parts[part];
+    // This volume's cells to the other's; a ray's times are the same in both.
+    let from_world = transpose(mat3x3<f32>(other.normal_x.xyz, other.normal_y.xyz, other.normal_z.xyz)) * other.emission.w;
+    let turn = from_world * (mat3x3<f32>(own.model[0].xyz, own.model[1].xyz, own.model[2].xyz) * (1.0 / own.emission.w));
+    let shift = from_world * (own.model[3].xyz - other.model[3].xyz);
+    let axis = beside.y >> 30u;
+    let across = vec4<f32>(turn[0][axis], turn[1][axis], turn[2][axis], shift[axis]);
+    let near = near_plane(in.clip_z, in.clip_w, true);
+    var met = vec4<f32>(0.0);
+    var hairs = vec4<f32>(0.0);
+    var before = 0u;
+    for (var index = 0u; index < samples; index++) {
+        let point = point_across(box, sample_place(index, samples));
+        let direction = volume_direction(point, in.eye);
+        let along = dot(across.xyz, direction);
+        met[index] = (kept_plane(beside, along >= 0.0) - dot(across, vec4<f32>(point, 1.0))) / along;
+        // Where either may be before the other, both draw.
+        hairs[index] = time_hair((length(direction) + length(point)) * length(turn[0]) + 2.0 * length(shift), along);
+        before |= u32(met[index] + hairs[index] < times[index]
+            && met[index] - hairs[index] > near_crossing(point, direction, near)) << index;
+    }
+    if before == 0u {
+        return 0u;
+    }
+    let grid = volume_grid(other.palette);
+    for (var index = 0u; index < samples; index++) {
+        if (before & (1u << index)) != 0u {
+            let point = point_across(box, sample_place(index, samples));
+            let direction = turn * volume_direction(point, in.eye);
+            let place = turn * point + shift + direction * met[index];
+            before &= ~(u32(!is_met_beside(grid, beside, place, hairs[index] * length(direction))) << index);
+        }
+    }
+    return before;
+}
+
 // Those of the draw `drawer` in the fragment's pixel. Where its neighbours see
 // the surface it does, so do its samples; where they do not, each has a ray.
 fn seen_faces(in: VolumeFragment, grid: VolumeGrid, box: Across, drawer: u32) -> SeenFaces {
@@ -242,19 +285,37 @@ fn seen_faces(in: VolumeFragment, grid: VolumeGrid, box: Across, drawer: u32) ->
     start = min(start, kept_start(in, box, below, vec2<f32>(0.0, 1.0)));
     start = min(start, kept_start(in, box, above, vec2<f32>(0.0, -1.0)));
     start -= CELLS_BEFORE / length(volume_direction(in.point, in.eye));
+    var times = vec4<f32>(0.0);
     for (var index = 0u; index < samples; index++) {
         follow_ray(in, index, samples);
-        let hit = first_face(in, grid, rays_across(box, sample_place(index, samples), in.eye), start);
+        let rays = rays_across(box, sample_place(index, samples), in.eye);
+        let hit = first_face(in, grid, rays, start);
         if hit.found && depth_of(in, vec4<f32>(hit.point, 1.0)) >= DEPTH_FAR {
             let by = hit_drawer(grid, hit);
             let face = kept_face(keeper(in.part), hit, by != DRAWER_OWN);
             out.words[index] = face.x;
             out.cells[index] = face.y;
+            let direction = volume_direction(rays.point, rays.eye);
+            times[index] = hit.time - time_hair(length(direction) + length(rays.point), direction[hit.axis]);
             var is_seen = by == drawer;
 #ifdef FACES_APART
             is_seen = is_seen || (drawer == DRAWER_OWN && by != own && all(beside != vec4<u32>(by)));
 #endif
             out.covers |= u32(is_seen) << index;
+        }
+    }
+    if out.covers == 0u {
+        return out;
+    }
+    // Where another volume is seen beside it, the nearer has each sample.
+    var faces = array<vec2<u32>, 5>(out.own, right, left, below, above);
+    var tried = vec2<u32>(0u);
+    for (var index = 0u; index < 5u; index++) {
+        let face = faces[index];
+        let part = kept_part(face);
+        if part != NO_PART && part != keeper(in.part) && !is_one_surface(face, tried) {
+            tried = face;
+            out.covers &= ~samples_behind(in, box, face, part, times, samples);
         }
     }
     return out;
@@ -271,8 +332,10 @@ fn samples_seeing(seen: SeenFaces, face: vec2<u32>, of_these: u32) -> u32 {
     return dot(vec4<u32>(same), vec4<u32>(1u, 2u, 4u, 8u)) & of_these;
 }
 
-// Where a pixel's depth is, in cells: where its own ray ends, or the nearest of
-// its samples' if that misses.
+// Where a pixel's depth is, in cells: where its own ray ends, or if that misses
+// in the midst of the samples that see the nearest surface. What goes on behind
+// the foot of another volume is behind it there, though its nearest sample is
+// not.
 fn seen_place(in: VolumeFragment, grid: VolumeGrid, box: Across, seen: SeenFaces) -> vec4<f32> {
     if seen.is_own {
         return vec4<f32>(kept_hit(grid, seen.own, in.point, volume_direction(in.point, in.eye)).point, 1.0);
@@ -280,15 +343,28 @@ fn seen_place(in: VolumeFragment, grid: VolumeGrid, box: Across, seen: SeenFaces
     var nearest = vec4<f32>(0.0);
     var depth = DEPTH_FAR;
     let samples = frame.counts.z;
-    for (var index = 0u; index < samples; index++) {
-        if (seen.covers & (1u << index)) == 0u {
-            continue;
+    var remain = seen.covers;
+    loop {
+        if remain == 0u {
+            break;
         }
-        let point = point_across(box, sample_place(index, samples));
-        let place = vec4<f32>(kept_hit(grid, sample_face(seen, index), point, volume_direction(point, in.eye)).point, 1.0);
-        if nearest.w == 0.0 || depth_behind(depth, depth_of(in, place)) {
-            nearest = place;
-            depth = depth_of(in, place);
+        let face = sample_face(seen, countTrailingZeros(remain));
+        let these = samples_seeing(seen, face, remain);
+        remain &= ~these;
+        // A plane's depth is even across the screen, so that in their midst is
+        // the mean of theirs: `depth_of` a sum of places, each over its `w`.
+        var midst = vec4<f32>(0.0);
+        for (var index = 0u; index < samples; index++) {
+            if (these & (1u << index)) != 0u {
+                let point = point_across(box, sample_place(index, samples));
+                let hit = kept_hit(grid, sample_face(seen, index), point, volume_direction(point, in.eye));
+                let place = vec4<f32>(hit.point, 1.0);
+                midst += place / dot(in.clip_w, place);
+            }
+        }
+        if nearest.w == 0.0 || depth_behind(depth, depth_of(in, midst)) {
+            nearest = midst;
+            depth = depth_of(in, midst);
         }
     }
     return nearest;
