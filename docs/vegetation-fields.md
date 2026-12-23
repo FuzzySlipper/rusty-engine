@@ -22,7 +22,8 @@ var streamer = new VegetationStreamer(engine.Vegetation, field, new MyGround(), 
 streamer.Update();
 ```
 
-`fixtures/csharp-heightfield` grows grass and trees over its hills with two
+`fixtures/csharp-forest` grows a wooded valley of four species at every level
+below, beside a plot that compares them. `fixtures/csharp-heightfield` grows grass and trees over its hills with two
 fields that hand over to each other (`vegetation.inspect`,
 `vegetation.tune <density> <reach>`, `vegetation.invalidate <metres>`).
 
@@ -408,12 +409,14 @@ copies more than their area.
   takes in placements keeps that choice and changes what they touch: their
   tile layers, and the layers whose budgets they push past or that leave
   copies out. Otherwise a call costs nothing.
-- Device ceiling: every scatter copy held is a 64-byte row per mesh group
-  in one buffer the renderer binds whole, so a device holds as many rows as
-  its largest storage binding, at most 16.7 million (2^24, what a selection
-  entry names): 2 million on a device binding 128 MiB (llvmpipe, and
-  WebGPU's default), all 16.7 million on one binding 1 GiB or more (RADV
-  binds 2 GiB). A patch that would pass it is refused whole and draws nothing until it is
+- Device ceiling: a scatter copy held is one 16-byte row (its place in its
+  tile, turn, scale, tint and rank), whatever its levels, materials and
+  casters. The rows are one buffer the renderer binds whole, so a device
+  holds as many as its largest storage binding, at most 16.7 million (2^24,
+  what a selection entry names): 8.4 million on a device binding 128 MiB
+  (llvmpipe, and WebGPU's default), all 16.7 million on one binding 256 MiB
+  or more. A place is held to a 65,535th of its patch's extent and a turn to
+  about a fifth of a degree. A patch that would pass it is refused whole and draws nothing until it is
   made again; the selection leaves out a run whose entries (two for each
   level part's copies) would pass the same binding. Both count in
   `gpu.scatterSelection.overLimit`; keep layer budgets (`MaximumInstances`)
