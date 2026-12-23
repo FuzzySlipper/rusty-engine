@@ -513,6 +513,48 @@ fn a_carved_volumes_shadows_let_the_light_through() {
     }
 }
 
+/// What falls after a hit redraws its own shadow, not the body's it fell off.
+#[test]
+fn an_edited_volume_stays_in_its_lights_cached_shadows() {
+    const CRATE: u64 = 9;
+    let body = corridor().body().with_pose(tilted());
+    let mut shown = Shown::on(shadowed(), body);
+    let place = |y: f32| transform([0.4, y, 1.4], 0.0, [1.0; 3]);
+    shown.harness.apply(vec![
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(1),
+        },
+        static_mesh(
+            "static-mesh/crate",
+            box_mesh([-0.1; 3], [0.1; 3], |_| 0),
+            "material/floor",
+        ),
+        instance(CRATE, None, "static-mesh/crate", place(0.5)),
+    ]);
+    let view = camera([4.0, 3.0, 3.5], -48.0, -36.0);
+    shown.harness.render(&view);
+    let fall = |shown: &mut Shown, y: f32| {
+        shown.harness.apply(vec![RenderDiff::Update {
+            handle: RenderHandle::new(CRATE),
+            transform: Some(place(y)),
+            material: None,
+            visible: None,
+            metadata: None,
+        }]);
+        let picture = shown.harness.render(&view).1;
+        let fresh = shown.harness.render_fresh(&view).1;
+        assert_eq!(differing_pixels(&fresh, &picture), 0, "at {y}");
+        shown.harness.renderer.shadow_report()
+    };
+    fall(&mut shown, 0.4);
+    carve(&mut shown);
+    let edited = fall(&mut shown, 0.3);
+    assert!(edited.rendered_casters > edited.rendered_layers);
+    let after = fall(&mut shown, 0.2);
+    assert!(after.rendered_layers > 0);
+    assert_eq!(after.rendered_casters, after.rendered_layers, "{after:?}");
+}
+
 /// Pixels a frame shows something but the background in.
 fn covered(frame: &[u8], background: &[u8]) -> Vec<bool> {
     frame

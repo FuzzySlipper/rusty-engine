@@ -1147,6 +1147,9 @@ pub(crate) struct Parts {
     /// Parts whose world transform was rewritten: culling and blend order
     /// may change, the batches do not.
     pub moved: HashSet<PartId>,
+    /// The parts among them given another shape in place (`reshape`): they
+    /// are written, but need not have moved.
+    pub reshaped: HashSet<PartId>,
     /// Parts whose morph changed since the last frame: their vertices move
     /// though their model does not (`motion.rs`).
     pub morphed: HashSet<PartId>,
@@ -1362,6 +1365,7 @@ impl Parts {
     pub fn reshape(&mut self, id: PartId, palette: [u32; 4], bounds: Aabb) {
         self.rows[id as usize].palette = palette;
         self.state[id as usize].local_bounds = bounds;
+        self.reshaped.insert(id);
     }
 
     /// Write a part's world state into its GPU row and mark it for upload.
