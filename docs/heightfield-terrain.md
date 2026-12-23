@@ -251,8 +251,8 @@ needs shadows), scene heightfields shade everything past the cascades:
   many have been drawn, and `gpu.passes` times them as `terrain-shadows`.
 - **Cost.** At 1920×1080 the world pass reads them in 0.15 ms on an RTX 3080
   and 0.04 to 0.14 ms on a Radeon 8060S. Flying at 60 m/s redraws a map a
-  frame, 0.35 ms on the Radeon; standing still redraws none. The maps are
-  22 MB.
+  frame, 0.17 ms on the Radeon, and standing still redraws none; all of them
+  at once take 0.8 ms. The maps are 22 MB.
 - **Soft edges** are a map's texel wide: 0.4 m by the cascades and tens of
   metres kilometres off. A peak narrower than that, seen from the sun, may
   fall between two lines and cast nothing.
