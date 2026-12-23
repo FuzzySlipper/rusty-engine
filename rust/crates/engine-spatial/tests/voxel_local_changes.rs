@@ -231,6 +231,40 @@ fn many_local_changes_match_a_scene_built_in_one_pass() {
     assert_same_projections(&scene, &rebuilt(&scene));
 }
 
+/// A batch's order counts for each cell and not between cells, over chunk
+/// borders, in a chunk nothing was in and back to how a cell was.
+#[test]
+fn the_last_edit_of_a_cell_in_a_batch_wins() {
+    let mut scene = terrain(2, 1);
+    let set = |address, material_slot| VoxelEdit::Set {
+        address,
+        material_slot,
+    };
+    let clear = |address| VoxelEdit::Clear { address };
+    let (left, right, above) = ([7, 0, 3], [8, 0, 3], [7, 9, 3]);
+    let was = scene.material_voxel(right).expect("ground").material_slot;
+    let receipt = VoxelEditService::apply(
+        &mut scene,
+        &[
+            set(above, 4),
+            clear(right),
+            set(left, 5),
+            clear(left),
+            set(above, 6),
+            set(right, was),
+            clear([40, 0, 0]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(receipt.fact.changed_voxels, 2);
+    assert_eq!(receipt.fact.changed_min, left);
+    assert_eq!(receipt.fact.changed_max_inclusive, above);
+    let slot = |address| Some(scene.material_voxel(address)?.material_slot);
+    assert_eq!((slot(left), slot(right)), (None, Some(was)));
+    assert_eq!(slot(above), Some(6));
+    assert_same_projections(&scene, &rebuilt(&scene));
+}
+
 #[test]
 fn an_eviction_leaves_its_neighbours_as_they_were() {
     let mut scene = terrain(4, 4);

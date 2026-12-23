@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::{CollisionSceneError, VoxelCollisionScene};
-use core_space::{ChunkCoord, VoxelCoord};
+use core_space::{ChunkCoord, LocalVoxelCoord, VoxelCoord};
 use core_voxel::{VoxelMaterialId, VoxelState, VoxelValue};
 use serde::{Deserialize, Serialize};
 use svc_mesh::VoxelChange;
@@ -219,7 +219,10 @@ pub struct VoxelEditReceipt {
 
 type Cell = Option<(u16, u16)>;
 
+/// A cell the batch changes.
 struct Change {
+    chunk: ChunkCoord,
+    local: LocalVoxelCoord,
     address: [i64; 3],
     before: Cell,
     after: Cell,
@@ -235,14 +238,24 @@ impl VoxelEditService {
         scene: &mut VoxelCollisionScene,
         edits: &[VoxelEdit],
     ) -> Result<VoxelEditReceipt, VoxelEditApplyError> {
-        let mut canonical = BTreeMap::new();
+        let grid = scene.voxel_world.grid();
+        // By chunk, so that each is looked up once and not for every cell.
+        let mut chunks = BTreeMap::<ChunkCoord, Vec<_>>::new();
         for (edit_index, edit) in edits.iter().copied().enumerate() {
             validate_edit(edit_index, edit).map_err(VoxelEditApplyError::Rejected)?;
-            canonical.insert(edit.address(), edit);
+            let [x, y, z] = edit.address();
+            let (chunk, local) = grid.voxel_to_chunk_local(VoxelCoord::new(x, y, z));
+            chunks.entry(chunk).or_default().push((local, edit));
         }
-        let changes: Vec<_> = canonical
-            .into_iter()
-            .filter_map(|(address, edit)| {
+        let mut changes = Vec::with_capacity(edits.len());
+        for (chunk, mut cells) in chunks {
+            // Stable: the last edit of a cell stays its last.
+            cells.sort_by_key(|(local, _)| (local.z, local.y, local.x));
+            let resident = scene.voxel_world.get(chunk);
+            for (at, &(local, edit)) in cells.iter().enumerate() {
+                if cells.get(at + 1).is_some_and(|(next, _)| *next == local) {
+                    continue;
+                }
                 let after = match edit {
                     VoxelEdit::Set { material_slot, .. } => Some((material_slot, 0)),
                     VoxelEdit::SetState {
@@ -252,25 +265,27 @@ impl VoxelEditService {
                     } => Some((material_slot, state)),
                     VoxelEdit::Clear { .. } => None,
                 };
-                let before = scene
-                    .material_voxel(address)
-                    .map(|voxel| (voxel.material_slot, voxel.state));
-                (before != after).then_some(Change {
-                    address,
-                    before,
-                    after,
-                })
-            })
-            .collect();
+                let before = resident
+                    .and_then(|cells| cells.get(local))
+                    .and_then(|value| Some((value.material()?.raw(), value.state().raw())));
+                if before != after {
+                    changes.push(Change {
+                        chunk,
+                        local,
+                        address: edit.address(),
+                        before,
+                        after,
+                    });
+                }
+            }
+        }
         if changes.is_empty() {
             return Err(VoxelEditApplyError::Rejected(VoxelEditRejection::NoChanges));
         }
 
         let revision_before = scene.source_revision;
         let mut created = Vec::new();
-        for change in &changes {
-            write_cell(scene, change.address, change.after, &mut created);
-        }
+        write_cells(scene, &changes, |change| change.after, &mut created);
         let changed: Vec<_> = changes
             .iter()
             .map(|change| {
@@ -287,25 +302,19 @@ impl VoxelEditService {
         let rebuild = match scene.rebuild_edited(&edit) {
             Ok(rebuild) => rebuild,
             Err(error) => {
-                for change in changes.iter().rev() {
-                    write_cell(scene, change.address, change.before, &mut Vec::new());
-                }
+                write_cells(scene, &changes, |change| change.before, &mut Vec::new());
                 for coordinate in created {
                     scene.voxel_world.remove(coordinate);
                 }
                 return Err(VoxelEditApplyError::ProjectionBuild(error));
             }
         };
-        for change in &changes {
-            let [x, y, z] = change.address;
-            scene.account_voxels(
-                scene
-                    .voxel_world
-                    .grid()
-                    .voxel_to_chunk(VoxelCoord::new(x, y, z)),
-                usize::from(change.after.is_some()),
-                usize::from(change.before.is_some()),
-            );
+        for run in runs(&changes) {
+            let solid = |cell: fn(&Change) -> Cell| {
+                run.iter().filter(|change| cell(change).is_some()).count()
+            };
+            let (added, removed) = (solid(|change| change.after), solid(|change| change.before));
+            scene.account_voxels(run[0].chunk, added, removed);
         }
         scene.publish_local_change(&edit.dirty, rebuild);
 
@@ -367,38 +376,59 @@ fn validate_edit(edit_index: usize, edit: VoxelEdit) -> Result<(), VoxelEditReje
     Ok(())
 }
 
-/// Write one cell, creating its chunk when a solid voxel lands outside the
-/// resident set.
-fn write_cell(
+/// The changes of each chunk.
+fn runs(changes: &[Change]) -> impl Iterator<Item = &[Change]> {
+    changes.chunk_by(|a, b| a.chunk == b.chunk)
+}
+
+/// Write each change's `cell`, creating a chunk when a solid voxel lands
+/// outside the resident set.
+fn write_cells(
     scene: &mut VoxelCollisionScene,
-    address: [i64; 3],
-    cell: Cell,
+    changes: &[Change],
+    cell: impl Fn(&Change) -> Cell,
     created: &mut Vec<ChunkCoord>,
 ) {
     let grid = scene.voxel_world.grid();
-    let (coordinate, local) =
-        grid.voxel_to_chunk_local(VoxelCoord::new(address[0], address[1], address[2]));
-    let value = match cell {
-        Some((material_slot, state)) => VoxelValue::solid(VoxelMaterialId::new(material_slot))
-            .with_state(VoxelState::from_raw(state).expect("validated state")),
-        None => VoxelValue::EMPTY,
-    };
-    if scene.voxel_world.get(coordinate).is_none() {
-        if cell.is_none() {
-            return;
+    for run in runs(changes) {
+        let coordinate = run[0].chunk;
+        if scene.voxel_world.get(coordinate).is_none() {
+            if run.iter().all(|change| cell(change).is_none()) {
+                continue;
+            }
+            scene
+                .voxel_world
+                .insert(coordinate, VoxelChunk::from_spec(&grid));
+            created.push(coordinate);
         }
-        scene
+        let chunk = scene
             .voxel_world
-            .insert(coordinate, VoxelChunk::from_spec(&grid));
-        created.push(coordinate);
+            .get_mut(coordinate)
+            .expect("resident chunk");
+        for change in run {
+            let value = match cell(change) {
+                Some((material_slot, state)) => {
+                    VoxelValue::solid(VoxelMaterialId::new(material_slot))
+                        .with_state(VoxelState::from_raw(state).expect("validated state"))
+                }
+                None => VoxelValue::EMPTY,
+            };
+            chunk
+                .set(change.local, value)
+                .expect("local coordinate from the grid");
+        }
+        // The surface through these voxels is no longer the shape that wrote
+        // its crossing normals. A voxel's edges are its own chunk's or a lower
+        // neighbour's, and few chunks have any.
+        let ChunkCoord { x, y, z } = coordinate;
+        let has_normals = [(x, y, z), (x - 1, y, z), (x, y - 1, z), (x, y, z - 1)]
+            .into_iter()
+            .filter_map(|(x, y, z)| scene.voxel_world.get(ChunkCoord::new(x, y, z)))
+            .any(|chunk| chunk.edge_crossing_count() > 0);
+        if has_normals {
+            for change in run {
+                crate::voxel_density::clear_voxel_edge_normals(scene, change.address);
+            }
+        }
     }
-    scene
-        .voxel_world
-        .get_mut(coordinate)
-        .expect("resident chunk")
-        .set(local, value)
-        .expect("local coordinate from the grid");
-    // The surface through this voxel is no longer the shape that wrote its
-    // crossing normals.
-    crate::voxel_density::clear_voxel_edge_normals(scene, address);
 }

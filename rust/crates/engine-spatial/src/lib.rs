@@ -1448,18 +1448,36 @@ impl VoxelCollisionScene {
     pub(crate) fn edit_reach(&self, changes: &[(VoxelCoord, VoxelChange)]) -> EditReach {
         let grid = self.voxel_world.grid();
         let mut edit = EditReach::default();
-        // Changes come in runs of one chunk.
+        // Changes come in runs of one chunk, and those at the same sides of it
+        // reach the same neighbours.
+        let extent = grid.chunk_dims().to_array();
+        let field_reach = svc_mesh::distance_field_reach_voxels(self.chunk_size);
+        let sides = |local: [u32; 3], reach: u32| {
+            let near = |axis: usize| {
+                let (low, high) = (local[axis] < reach, local[axis] + reach >= extent[axis]);
+                (u32::from(low) | u32::from(high) << 1) << (2 * axis)
+            };
+            1u64 << (near(0) | near(1) | near(2))
+        };
         let mut last = None;
+        let (mut meshed, mut fields) = (0u64, 0u64);
         for (voxel, change) in changes {
-            let chunk = grid.voxel_to_chunk(*voxel);
+            let (chunk, local) = grid.voxel_to_chunk_local(*voxel);
             if last != Some(chunk) {
                 edit.changed.insert(chunk);
                 last = Some(chunk);
+                (meshed, fields) = (0, 0);
             }
-            if self.mesh_options.all_greedy() {
+            let local = [local.x, local.y, local.z];
+            // Cubes read one cell past their chunk.
+            let at = sides(local, 1);
+            if self.mesh_options.all_greedy() && meshed & at == 0 {
+                meshed |= at;
                 edit.dirty.extend(self.mesh_neighbourhood_of_voxel(*voxel));
             }
-            if *change == VoxelChange::Solidity {
+            let at = sides(local, field_reach);
+            if *change == VoxelChange::Solidity && fields & at == 0 {
+                fields |= at;
                 edit.field_dirty
                     .extend(self.field_neighbourhood_of_voxel(*voxel));
             }

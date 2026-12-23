@@ -209,6 +209,11 @@ What this keeps and what it does not:
   product with a variant for lying wood can write it with the addresses in
   `Placed`; `Transform` says which way the body lay.
 - **The scene's voxels and the body's cells are of one size.**
+- **There is no count to stay under, but the call does the work.** Taking a
+  section out or putting it back costs what `ApplyEdits` does on as many voxels:
+  well under a millisecond for a few thousand, several milliseconds for tens of
+  thousands. A body is a box of cells around the section, empty ones included, so
+  a long diagonal branch costs more than its voxels do.
 
 ## Handles
 
