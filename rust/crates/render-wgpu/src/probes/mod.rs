@@ -22,10 +22,10 @@
 //! the mesh, under a tree over the parts that each batch makes (`trace.rs`):
 //! a part that moves and a volume that does rebuild no mesh's tree. The
 //! volume is kept in 16 m bricks: a change re-traces the probes of those it
-//! can reach (its own and one around, or a light's range), each relaxing
-//! against its neighbours' current probes and uploading alone while the old
-//! probes keep drawing. The volume is one RGBA16F 3D texture, the three
-//! colour channels stacked along its depth (on a software adapter one
+//! can reach (its own and one around, or a light's range). Those baked
+//! together bounce light between them, and off what the bricks beside them
+//! hold, and a few upload at a time while the old probes keep drawing. The
+//! volume is one RGBA16F 3D texture, the three colour channels stacked along its depth (on a software adapter one
 //! slab: the ambient coefficient in colour and the vertical coefficient's
 //! luminance, so a fragment reads one texel instead of three), that the
 //! shader samples trilinearly at the
@@ -38,7 +38,7 @@ pub(crate) mod thumb;
 mod trace;
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -96,8 +96,8 @@ const OPEN_SIDE: f32 = 0.25;
 const LEAF: usize = 4;
 /// Light rows are 16 floats (`frame.rs`).
 const LIGHT_ROW: usize = 16;
-/// Bricks a batch bakes at a time: enough that its threads seldom wait for
-/// each other, few enough that the first light comes soon.
+/// Bricks a batch sends at a time: few enough that a frame takes them in its
+/// share.
 const TOGETHER: usize = 8;
 /// Probes baked at a time: a full brick's at the finest spacing. Each keeps
 /// the records of its rays until its brick is done.
@@ -549,6 +549,22 @@ impl Volume {
                 state.probes_dirty = !state.baked || old.probes_dirty || old.in_flight;
             }
         }
+        // A brick beside one new to the volume bounced no light off it.
+        if request.bounces > 1 {
+            let new: Vec<usize> = (0..next.bricks.len())
+                .filter(|index| !next.states[*index].baked)
+                .collect();
+            for index in new {
+                let coords = next.bricks.coords(index);
+                for step in cells_in([[0, 2]; 3]) {
+                    let at = [0, 1, 2].map(|axis| coords[axis] as i32 + step[axis] as i32 - 1);
+                    if (0..3).all(|axis| (0..next.bricks.nb[axis] as i32).contains(&at[axis])) {
+                        let beside = next.bricks.index_of(IVec3::from_array(at));
+                        next.states[beside].probes_dirty = true;
+                    }
+                }
+            }
+        }
         next.complete = self.complete;
         next
     }
@@ -774,28 +790,75 @@ enum BrickResult {
 }
 
 /// How many of the bricks of these `ranges` bake next: the first, and those
-/// after it that fit beside it.
+/// after it that fit beside it. They bounce light between them, so what they
+/// hold does not depend on their order.
 fn together(ranges: impl Iterator<Item = [[u32; 2]; 3]>) -> usize {
     let mut probes = 0;
-    let fitting = ranges.take(TOGETHER).take_while(|range| {
+    let fitting = ranges.take_while(|range| {
         probes += range.map(|[lo, hi]| hi + 1 - lo).iter().product::<u32>();
         probes <= PROBES_TOGETHER
     });
     fitting.count().max(1)
 }
 
+/// A batch on its way, on the threads or in the host's worker.
+struct Run {
+    batch: Batch,
+    /// The volume as its bricks come, which the render thread follows.
+    field: Field,
+    /// How many of the batch's bricks are baked.
+    done: usize,
+    /// Those baked and not sent yet.
+    baked: VecDeque<(usize, BrickBaked)>,
+}
+
+impl Run {
+    fn new(mut batch: Batch) -> Self {
+        let field = Field::clone(&batch.snapshot);
+        batch.snapshot = Arc::new(if batch.bounces > 1 {
+            field.clone()
+        } else {
+            Field::new(batch.grid)
+        });
+        Self {
+            batch,
+            field,
+            done: 0,
+            baked: VecDeque::new(),
+        }
+    }
+
+    /// The batch's next few bricks, baked with those beside them once none
+    /// is left of the ones before; `None` at its end.
+    fn next(&mut self, scene: &Scene) -> Option<Settled> {
+        let batch = &mut self.batch;
+        if self.baked.is_empty() {
+            let left = &batch.bake[self.done..];
+            if left.is_empty() {
+                return None;
+            }
+            // These bounce light off what the bricks before them hold now.
+            if self.done > 0 && batch.bounces > 1 {
+                batch.snapshot = Arc::new(self.field.clone());
+            }
+            let next = together(left.iter().map(|brick| batch.bricks.ranges[*brick]));
+            let bricks = &left[..next];
+            let baked = batch.bake_bricks(scene, bricks);
+            self.baked.extend(bricks.iter().copied().zip(baked));
+            self.done += next;
+        }
+        let some = self.baked.drain(..self.baked.len().min(TOGETHER)).collect();
+        Some(self.field.settle(&batch.bricks, some, batch.compact))
+    }
+}
+
 /// Run a batch: build the trees of the meshes `trees` does not have, then
-/// bake its bricks a few at a time. `emit` answers whether the batch is
-/// still wanted; once it is not, the batch stops after the bricks it is at.
-fn run_batch(mut batch: Batch, trees: &Trees, emit: &mut dyn FnMut(BrickResult) -> bool) {
+/// bake its bricks. `emit` answers whether the batch is still wanted; once it
+/// is not, the batch stops after the bricks it is at.
+fn run_batch(batch: Batch, trees: &Trees, emit: &mut dyn FnMut(BrickResult) -> bool) {
     let started = Instant::now();
-    // The volume as its bricks come, which the render thread follows.
-    let mut field = Field::clone(&batch.snapshot);
-    batch.snapshot = if batch.bounces > 1 {
-        Arc::new(Field::clone(&batch.snapshot))
-    } else {
-        Arc::new(Field::new(batch.grid))
-    };
+    let mut run = Run::new(batch);
+    let batch = &run.batch;
     let scene = {
         let mut trees = trees.lock().unwrap_or_else(PoisonError::into_inner);
         let missing = trees.keep(batch.sources.iter().flatten(), Source::range);
@@ -806,22 +869,15 @@ fn run_batch(mut batch: Batch, trees: &Trees, emit: &mut dyn FnMut(BrickResult) 
         }));
         scene
     };
-    let mut left = &batch.bake[..];
-    while !left.is_empty() {
-        let next = together(left.iter().map(|brick| batch.bricks.ranges[*brick]));
-        let (bricks, after) = left.split_at(next);
-        left = after;
-        let baked = batch.bake_bricks(&scene, bricks);
-        let baked = bricks.iter().copied().zip(baked).collect();
-        let settled = field.settle(&batch.bricks, baked, batch.compact);
+    while let Some(settled) = run.next(&scene) {
         if !emit(BrickResult::Baked(settled)) {
             return;
         }
     }
-    let ms = batch.collect_ms + ms(started);
+    let ms = run.batch.collect_ms + ms(started);
     let triangles = scene.triangles() as u32;
     // The parts are the render thread's alone again when it hears of it.
-    drop(batch);
+    drop(run);
     emit(BrickResult::Done { ms, triangles });
 }
 
@@ -1857,7 +1913,8 @@ mod tests {
         // The densest volume there can be: eight full bricks, one at a time.
         assert_eq!(groups(16.0, 15.875, 0.5), [(1, 32 * 32 * 32); 8]);
         assert_eq!(groups(16.0, 15.75, 1.0), [(8, 8 * 16 * 16 * 16)]);
-        assert_eq!(groups(32.0, 31.5, 2.0), [(8, 8 * 8 * 8 * 8); 8]);
+        assert_eq!(groups(32.0, 31.5, 2.0), [(64, 64 * 8 * 8 * 8)]);
+        assert_eq!(groups(64.0, 63.5, 2.0), [(64, 64 * 8 * 8 * 8); 8]);
     }
 
     #[test]

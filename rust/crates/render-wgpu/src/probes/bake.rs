@@ -265,28 +265,18 @@ pub(super) fn cells_in(range: [[u32; 2]; 3]) -> Vec<[u32; 3]> {
         .collect()
 }
 
-/// A probe's index within a brick's range, or `None` outside it.
-fn local_index(range: [[u32; 2]; 3], [x, y, z]: [u32; 3]) -> Option<usize> {
-    let inside = |axis: usize, v: u32| (range[axis][0]..=range[axis][1]).contains(&v);
-    (inside(0, x) && inside(1, y) && inside(2, z)).then(|| {
-        let w = range[0][1] - range[0][0] + 1;
-        let h = range[1][1] - range[1][0] + 1;
-        (((z - range[2][0]) * h + (y - range[1][0])) * w + (x - range[0][0])) as usize
-    })
-}
-
 /// A brick being baked: its probes, and the rays each has traced.
 struct Baking {
-    range: [[u32; 2]; 3],
     cells: Vec<[u32; 3]>,
     records: Vec<RayRecord>,
     baked: BrickBaked,
 }
 
 /// Bake the bricks of these `ranges`: trace every probe in them, relax the
-/// bounces of each against its own first pass and the rest of the volume's
-/// current probes. Several at once share the threads, which start once for
-/// each pass.
+/// bounces against the pass before of all of them and, beyond them, the rest
+/// of the volume's current probes: what a brick beside them holds, never the
+/// placeholders of one not baked yet. The bricks share the threads, which
+/// start once for each pass.
 pub(super) fn bake_bricks(
     scene: &Scene,
     grid: &Grid,
@@ -312,7 +302,6 @@ pub(super) fn bake_bricks(
             let cells = cells_in(range);
             let probes = cells.len();
             Baking {
-                range,
                 cells,
                 records: vec![miss; probes * RAYS as usize],
                 baked: BrickBaked {
@@ -326,15 +315,19 @@ pub(super) fn bake_bricks(
             }
         })
         .collect();
+    // Where each of the grid's probes is among those baked here.
+    const ELSEWHERE: u32 = u32::MAX;
+    let mut here = vec![ELSEWHERE; grid.probes()];
+    for (at, cell) in (0..).zip(bricks.iter().flat_map(|brick| &brick.cells)) {
+        here[grid.index(*cell)] = at;
+    }
     for pass in 0..bounces.max(1) {
-        let previous: Vec<_> = (bricks.iter())
-            .map(|brick| {
-                let baked = &brick.baked;
-                (brick.range, baked.sh.clone(), baked.raw_valid.clone())
-            })
+        let previous: Vec<Option<Sh>> = (bricks.iter())
+            .flat_map(|brick| brick.baked.sh.iter().zip(&brick.baked.raw_valid))
+            .map(|(sh, valid)| valid.then_some(*sh))
             .collect();
-        let mut items: Vec<_> = (bricks.iter_mut().zip(&previous))
-            .flat_map(|(brick, previous)| {
+        let mut items: Vec<_> = (bricks.iter_mut())
+            .flat_map(|brick| {
                 let baked = &mut brick.baked;
                 (brick.records.chunks_mut(RAYS as usize))
                     .zip(&mut baked.sh)
@@ -343,17 +336,17 @@ pub(super) fn bake_bricks(
                     .zip(&mut baked.exits)
                     .zip(&mut baked.reach)
                     .zip(&brick.cells)
-                    .map(move |probe| (probe, previous))
             })
             .collect();
         parallel(
             &mut items,
-            |(((((((records, sh), valid), open), exit), reach), cell), previous)| {
-                let (range, previous_sh, previous_valid) = previous;
+            |((((((records, sh), valid), open), exit), reach), cell)| {
                 let lookup = |index: usize| -> Option<Sh> {
-                    match local_index(*range, grid.coords(index)) {
-                        Some(local) => previous_valid[local].then(|| previous_sh[local]),
-                        None => snapshot.lit(index).then(|| snapshot.sh[index]),
+                    match here[index] {
+                        ELSEWHERE => {
+                            (snapshot.ring[index] < PLACEHOLDER).then(|| snapshot.sh[index])
+                        }
+                        at => previous[at as usize],
                     }
                 };
                 let origin = grid.position(**cell);
