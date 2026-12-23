@@ -969,6 +969,42 @@ mod tests {
         assert!(slope < 0.006 && speed < 0.05, "{slope} {speed}");
     }
 
+    /// The waves only the picture has, where its maps are finer than
+    /// gameplay's: ripples to look at, too low for a boat to miss.
+    #[test]
+    fn a_finer_picture_adds_ripples_and_moves_no_wave() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut waves = Waves::new(&gpu, &mut Shaders::new());
+        let sea = SeaState::new(SHARED_SEA, reference::shared_conditions());
+        let [shared, finer] = [128, 256].map(|size| {
+            waves.set_sea(&gpu, &sea, size);
+            evaluate(&mut waves, &gpu, TIMES[1], &STILL, false);
+            drawn(&gpu, &waves)
+        });
+        let (mut height, mut slope, mut count) = (0.0, 0.0, 0.0);
+        for j in 0..128 {
+            for i in 0..128 {
+                let mut apart = [0.0; 8];
+                for (band, patch) in PATCH.into_iter().enumerate() {
+                    let step = patch / 128.0;
+                    let q = [f64::from(i) * step, f64::from(j) * step];
+                    // Every second texel of the finer map is one of the other's.
+                    let (_, more) = texel(&finer, 256, band, q);
+                    let (_, less) = texel(&shared, 128, band, q);
+                    for field in 0..8 {
+                        apart[field] += more[field] - less[field];
+                    }
+                }
+                height += apart[1] * apart[1];
+                slope += apart[4] * apart[4] + apart[5] * apart[5];
+                count += 1.0;
+            }
+        }
+        let [height, slope] = [height, slope].map(|sum: f64| (sum / count).sqrt());
+        println!("the picture's own ripples: {height:.4} m rms, slope {slope:.4} rms");
+        assert!(height > 0.0 && height < 0.02, "{height}");
+    }
+
     /// Halfway through a change of conditions, and where the chop is not 1,
     /// every wave stands between its two amplitudes.
     #[test]
