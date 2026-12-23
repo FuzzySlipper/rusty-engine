@@ -687,6 +687,8 @@ where
                 self, pos12, shape1, shape2, prediction, manifolds, workspace,
             ),
             (ShapeType::Voxels, ShapeType::Ball) | (ShapeType::Ball, ShapeType::Voxels) => {
+                // Not used, but it is how Rapier knows that the manifolds are made anew each time.
+                VoxelsShapeContactManifoldsWorkspace::<2>::ensure_exists(workspace);
                 contact_manifolds_voxels_ball_shapes(pos12, shape1, shape2, prediction, manifolds)
             }
             (ShapeType::Voxels, _) | (_, ShapeType::Voxels) => {

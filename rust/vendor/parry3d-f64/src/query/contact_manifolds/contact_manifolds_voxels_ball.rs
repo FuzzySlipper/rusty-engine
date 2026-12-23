@@ -51,8 +51,9 @@ pub fn contact_manifolds_voxels_ball<'a, ManifoldData, ContactData>(
     let radius1 = voxels1.voxel_size() / 2.0;
 
     // FIXME: optimize this.
-    let aabb1 = voxels1.local_aabb().loosened(prediction / 2.0);
-    let aabb2 = ball2.aabb(pos12).loosened(prediction / 2.0);
+    // The voxels up to `prediction` away: Rapier takes no contact to mean that much room.
+    let aabb1 = voxels1.local_aabb();
+    let aabb2 = ball2.aabb(pos12).loosened(prediction);
     if let Some(aabb_intersection) = aabb1.intersection(&aabb2) {
         for vox1 in voxels1.voxels_intersecting_local_aabb(&aabb_intersection) {
             match vox1.state.voxel_type() {

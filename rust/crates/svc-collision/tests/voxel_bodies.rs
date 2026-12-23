@@ -970,3 +970,48 @@ fn a_wall_that_slaps_down_stays_out_of_the_ground() {
     assert!(deepest < 0.01, "{deepest}");
     assert!(world_of(&wall, [8.0, 0.0, 0.0])[1] < 0.01, "it lies down");
 }
+
+/// Whatever is thrown at a wall of voxels stops at it, however near the wall a
+/// step leaves it, and bounces along it without upsetting the solver.
+#[test]
+fn ordinary_bodies_thrown_at_voxels_stop_at_them() {
+    let shapes = [
+        (DynamicsShape::Sphere { radius: 0.1 }, 0.1),
+        (DynamicsShape::Sphere { radius: 0.25 }, 0.25),
+        (
+            DynamicsShape::Cuboid {
+                half_extents: [0.1; 3],
+            },
+            0.1,
+        ),
+        (
+            DynamicsShape::CapsuleY {
+                half_height: 0.2,
+                radius: 0.1,
+            },
+            0.1,
+        ),
+    ];
+    let wall = block([32, 32, 1], at(-2.0, -2.0, -VOXEL_SIZE)).with_support([l(0, 0, 0)]);
+    for (shape, reach) in shapes {
+        for speed in [10.0, 20.0, 40.0] {
+            for sideways in [0.0, 3.0] {
+                for millimetres in 0..30 {
+                    let mut solver = DynamicsSolver::new([0.0; 3]);
+                    let input = DynamicsVoxelBodyInput::new(OTHER, DOOR.density);
+                    solver.insert_voxel_body(input, &wall).unwrap();
+                    let gap = 0.001 * f64::from(millimetres) + speed * TICK;
+                    let thrown = DynamicsBodyInput {
+                        linear_velocity: [sideways, 0.0, -speed],
+                        continuous_collision: true,
+                        ..solid_body(BODY, shape, [0.013, 0.021, gap + reach])
+                    };
+                    solver.insert_body(thrown).unwrap();
+                    step(&mut solver, 6);
+                    let past = reach - solver.body(BODY).unwrap().translation[2];
+                    assert!(past < 0.02, "{shape:?} at {speed} from {gap}: {past}");
+                }
+            }
+        }
+    }
+}

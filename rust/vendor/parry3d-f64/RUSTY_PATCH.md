@@ -37,6 +37,18 @@ Both there and against a single shape (`contact_manifolds_voxels_shape.rs`):
   the far end of a face that slaps down
   (`a_wall_that_slaps_down_stays_out_of_the_ground`).
 
+Against a ball (`contact_manifolds_voxels_ball.rs`, and its call in
+`src/query/default_query_dispatcher.rs`), both held by
+`ordinary_bodies_thrown_at_voxels_stop_at_them`:
+
+- **Half the prediction.** Contacts were found up to half of `prediction` away.
+  Rapier reuses the answer "no contact" until the pair has moved `prediction`, so
+  a ball swept up to a wall from 10 to 20 mm away went through it in the next
+  step: one throw in seventeen at 10 m/s.
+- **Manifolds made anew.** The pair keeps a workspace it does not use. Rapier
+  takes one as the sign that a pair's manifolds are rebuilt each time. Without it
+  the solver went on using a manifold that was gone.
+
 In `src/shape/voxels/voxels_neighborhood.rs`:
 
 - **Neighbours in the same chunk** are found by their place in it, not by a
@@ -47,7 +59,8 @@ In `src/shape/voxels/voxels_neighborhood.rs`:
 ## When the copy goes
 
 When a `parry3d-f64` release finds predicted contacts here, slides over the
-seams of a compound and does not scan the whole shape. Upstream's `master` did
-none of it on 2026-12-23. Offering
+seams of a compound, does not scan the whole shape and gets balls right.
+Upstream's `master` did none of the first three on 2026-12-23; the ball was
+only read in 0.31.1. Offering
 the changes upstream is Patch's call, and has not been done. Keep the version
 at the one `Cargo.lock` names.
