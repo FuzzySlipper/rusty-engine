@@ -738,7 +738,7 @@ fn is_zero(value: &f32) -> bool {
 impl RenderMaterialDescriptor {
     /// Whether a voxel volume ([`crate::VoxelVolume`]) shows the material as a
     /// mesh does. It draws every material as a standard surface with its maps,
-    /// holes and blending, and one that shows more loses that.
+    /// holes, blending and reflections, and one that shows more loses that.
     pub fn volumes_show(&self) -> bool {
         self.water.is_none()
             && self.foliage.is_none()
@@ -747,7 +747,6 @@ impl RenderMaterialDescriptor {
             && self.terrain_layers.is_none()
             && self.triplanar.is_none()
             && self.stochastic_tiling.is_none()
-            && self.screen_reflection == 0.0
     }
 
     /// A white, fully rough, opaque material with nothing else to it: what

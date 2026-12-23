@@ -234,13 +234,17 @@ impl Features {
     /// for where there are some, at each sample where pixels beside each
     /// other see different ones. Only with VOLUME.
     pub const VOLUME_FACES: Self = Self::bit(1 << 40);
+    /// The faces of a voxel volume that reflect the scene draw apart, after a
+    /// copy of it (SCREEN_REFLECTION): this draw is of the others, or keeps
+    /// which are which. Only with VOLUME_FACES.
+    pub const REFLECTS_APART: Self = Self::bit(1 << 41);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
-    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, REFERENCE, EARLY_DEPTH, SUBMERGED and
-    /// VOLUME_FACES.
+    /// RAY_SHADOWS, RAY_TRACE, RAY_GI, REFERENCE, EARLY_DEPTH, SUBMERGED,
+    /// VOLUME_FACES and REFLECTS_APART.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 41] = [
+    const DEFS: [(Self, &'static str); 42] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -282,6 +286,7 @@ impl Features {
         (Self::SUBMERGED, "SUBMERGED"),
         (Self::BLENDED_CELLS, "BLENDED_CELLS"),
         (Self::VOLUME_FACES, "VOLUME_FACES"),
+        (Self::REFLECTS_APART, "REFLECTS_APART"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -398,6 +403,8 @@ impl Features {
                 && ![
                     Self::VOLUME,
                     Self::VOLUME | Self::MASK,
+                    Self::VOLUME | Self::SCREEN_REFLECTION,
+                    Self::VOLUME | Self::MASK | Self::SCREEN_REFLECTION,
                     Self::VOLUME | Self::MASK | Self::BLENDED_CELLS,
                 ]
                 .contains(&self),
@@ -517,6 +524,12 @@ impl Features {
         // reflecting material.
         if self.contains(Self::WATER) || self.contains(Self::SCREEN_REFLECTION) {
             defs.insert("SCENE_COLOR".to_string(), ShaderDefValue::Bool(true));
+        }
+        // Some of a volume's faces reflect the scene.
+        if self.contains(Self::REFLECTS_APART)
+            || self.contains(Self::VOLUME_FACES | Self::SCREEN_REFLECTION)
+        {
+            defs.insert("FACES_REFLECT".to_string(), ShaderDefValue::Bool(true));
         }
         // The surface the shade stage was handed outlives it.
         if self.contains(Self::GUIDES) || self.contains(Self::REFERENCE) {
@@ -1252,7 +1265,14 @@ mod tests {
             for volume in [Features::VOLUME, Features::VOLUME | Features::MASK] {
                 let features = volume.with(Features::EARLY_DEPTH, early);
                 cases.push(FeatureCase::Material(features));
-                cases.push(FeatureCase::Material(features | Features::VOLUME_FACES));
+                for reflecting in [
+                    Features::default(),
+                    Features::SCREEN_REFLECTION,
+                    Features::REFLECTS_APART,
+                ] {
+                    let features = features | Features::VOLUME_FACES | reflecting;
+                    cases.push(FeatureCase::Material(features));
+                }
                 if include_casters {
                     cases.push(FeatureCase::Caster(features));
                 }
@@ -1414,6 +1434,8 @@ mod tests {
             Features::VOLUME | Features::MASK,
             Features::VOLUME | Features::VOLUME_FACES,
             Features::VOLUME | Features::MASK | Features::VOLUME_FACES,
+            Features::VOLUME | Features::VOLUME_FACES | Features::REFLECTS_APART,
+            Features::VOLUME | Features::VOLUME_FACES | Features::SCREEN_REFLECTION,
             Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | Features::VOLUME_FACES,
             Features::WATER
                 | Features::WATER_SCENE

@@ -29,6 +29,7 @@ use crate::tables::{
     NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, StaticMeshRow, Surface,
     Topology, VolumeDraw, VolumeSurface, CASTER_LEVELS,
 };
+use crate::volumes::Sees;
 use crate::voxel::VoxelSurfaceUniform;
 use crate::Renderer;
 
@@ -1113,7 +1114,7 @@ impl Renderer {
             });
             match (&part, &surface) {
                 (Some(volume), Some(surface))
-                    if draws.eq(VolumeDraw::of(volume.sees).iter().map(|draw| Some(*draw))) =>
+                    if draws.eq(VolumeDraw::of(volume.sees).map(Some)) =>
                 {
                     for &part in &node.parts {
                         parts.reshape(part, volume.words, volume.bounds);
@@ -1232,6 +1233,7 @@ impl Renderer {
         // and what the indirect light's bake reads in place of that.
         let mut volume_bounds: Option<Aabb> = None;
         let mut volume_surface: Option<VolumeSurface> = None;
+        let mut volume_sees: Option<Sees> = None;
         match &node.kind {
             NodeKind::Primitive {
                 geometry,
@@ -1593,7 +1595,8 @@ impl Renderer {
                     row.texture_space = volume.texture_space;
                     volume_bounds = Some(volume.bounds);
                     volume_surface = self.volumes.surface(id);
-                    parts.extend(VolumeDraw::of(volume.sees).iter().map(|&draw| {
+                    volume_sees = Some(volume.sees);
+                    parts.extend(VolumeDraw::of(volume.sees).map(|draw| {
                         let part = Part {
                             mesh: MeshRef::Builtin(Builtin::Cube),
                             held: None,
@@ -1808,6 +1811,26 @@ impl Renderer {
                 self.prepare_part(selected_class, view_layer, selected_may_cast);
             }
             made.push((part, row, bounds, displacement, class, surface));
+        }
+        if let Some(sees) = volume_sees {
+            // A piece of it is drawn from the frame it breaks off in: what
+            // draws it is made by then.
+            for draw in VolumeDraw::of_pieces(sees) {
+                let class = PartClass {
+                    blend: false,
+                    double_sided: true,
+                    lines: false,
+                    shadow: true,
+                    features: draw.features(),
+                };
+                let view_layer = ViewLayer::of(layer);
+                let may_cast = crate::batch::may_cast(class, casts, layer);
+                if self.part_variant_ready(class, Some(view_layer), may_cast) {
+                    self.prepare_part(class, view_layer, may_cast);
+                } else {
+                    self.waiting_for_variants.insert(handle);
+                }
+            }
         }
         // Rebuilt when a variant is taken in (`install_prepared`).
         if waiting {

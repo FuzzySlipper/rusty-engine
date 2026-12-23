@@ -8,7 +8,7 @@ use super::*;
 use crate::ambient_occlusion::ViewOcclusion;
 use crate::effects::SeaOver;
 use crate::finish::HdrViews;
-use crate::pipelines::reads_faces;
+use crate::pipelines::{reads_faces, reflects};
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::volumetric_fog::{FogLookup, FogView};
 
@@ -938,7 +938,8 @@ impl Renderer {
 
     /// The opaque batches in two where some draw reflections of the opaque
     /// scene (`water.rs`, `rusty::scene_reflection`), the culled ones too:
-    /// those that do not, then those that do.
+    /// what draws before it is copied, then what reflects it. Voxel volumes
+    /// that do are in both, for different faces of theirs.
     fn reflecting_batches(
         &self,
         layer: ViewLayer,
@@ -950,20 +951,22 @@ impl Renderer {
         }
         let cache = self.view_cache(layer);
         let opaque = &cache.list.batches[..blend_start];
-        let part_reflects = |batch: &batch::Batch| {
-            let class = &self.tables.parts.state[batch.part as usize].class;
-            reflects(format, class.features)
-        };
+        let part_reflects =
+            |batch: &batch::Batch| reflects(format, self.features_of(batch), batch.pass);
         let any = opaque.iter().any(part_reflects)
             || cache
                 .candidates
                 .as_ref()
                 .is_some_and(|candidates| candidates.list.batches.iter().any(part_reflects));
         any.then(|| {
-            opaque
-                .iter()
-                .copied()
-                .partition(|batch| !part_reflects(batch))
+            let opaque = || opaque.iter().copied();
+            let first = |batch: &batch::Batch| {
+                !part_reflects(batch) || self.features_of(batch).contains(Features::VOLUME)
+            };
+            (
+                opaque().filter(first).collect(),
+                opaque().filter(part_reflects).collect(),
+            )
         })
     }
 
@@ -1606,7 +1609,10 @@ impl Renderer {
                 self.view_candidates(view.layer),
                 false,
                 false,
-                |features| plan.reflecting.is_none() || !reflects(plan.hdr_format, features),
+                |features| {
+                    !reflects(plan.hdr_format, features, batch::Pass::Opaque)
+                        || features.contains(Features::VOLUME)
+                },
                 pipeline,
                 bind,
             );
@@ -1678,15 +1684,17 @@ impl Renderer {
         };
         self.water
             .capture(&self.gpu, encoder, &view.target, Some(&hdr.color));
-        let scene = self.water.reflect_bind_group(
-            &self.gpu,
-            self.layouts
-                .reflect
-                .as_ref()
-                .expect("a reflecting device's layout"),
-            self.ambient_occlusion
-                .apply_entries(plan.occlusion.as_ref()),
-        );
+        let group = |layout: &Option<wgpu::BindGroupLayout>, more| {
+            self.water.reflect_bind_group(
+                &self.gpu,
+                layout.as_ref().expect("a reflecting device's layout"),
+                (self.ambient_occlusion).apply_entries(plan.occlusion.as_ref()),
+                more,
+            )
+        };
+        let scene = group(&self.layouts.reflect, None);
+        let faces = (plan.volume_faces)
+            .then(|| group(&self.layouts.reflect_faces, Some(self.volume_faces.entry())));
         let mut pass = later_pass(
             encoder,
             "render-wgpu world reflecting",
@@ -1698,7 +1706,13 @@ impl Renderer {
         );
         self.bind_parts(&mut pass, plan, &scene);
         let pipelines = &self.pipelines[plan.pipelines];
-        let pipeline = |pass, features| pipelines.get(pass, features);
+        let pipeline = |pass, features| pipelines.reflection(pass, features);
+        let bind = |pass: &mut wgpu::RenderPass<'_>, features: Features| {
+            if let Some(faces) = &faces {
+                let volume = features.contains(Features::VOLUME);
+                pass.set_bind_group(2, if volume { faces } else { &scene }, &[]);
+            }
+        };
         if plan.culled {
             (drawn.encoded, drawn.multi_draws) = self.draw_batches_indirect(
                 &mut pass,
@@ -1706,12 +1720,13 @@ impl Renderer {
                 self.view_candidates(view.layer),
                 false,
                 false,
-                |features| reflects(plan.hdr_format, features),
+                |features| reflects(plan.hdr_format, features, batch::Pass::Opaque),
                 pipeline,
-                |_, _| {},
+                bind,
             );
         }
-        drawn.encoded += self.draw_batches(&mut pass, reflecting, pipeline);
+        let bound = &mut Bound::default();
+        drawn.encoded += self.draw_batches_bound(&mut pass, reflecting, pipeline, bind, bound);
         drawn
     }
 
@@ -2390,12 +2405,6 @@ fn splat_depth_range<'a>(
         }
     }
     (near.max(0.0).min(far), far)
-}
-
-/// Whether an opaque part of `features` marches the copied scene.
-fn reflects(format: ColorTarget, features: Features) -> bool {
-    crate::pipelines::compiled(format, features, batch::Pass::Opaque)
-        .contains(Features::SCREEN_REFLECTION)
 }
 
 /// Begin a later pass over what the view drew, keeping it: its HDR colour,

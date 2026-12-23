@@ -57,6 +57,16 @@ pub(crate) fn blended_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+/// Group 2 of the pipelines that draw the faces that reflect the scene: as a
+/// reflecting material binds it, then the faces.
+pub(crate) fn reflecting_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let scene = crate::water::reflect_layout_descriptor().entries;
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("render-wgpu volume reflecting"),
+        entries: &[scene, &[FACES]].concat(),
+    })
+}
+
 const FACES: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
     binding: FACES_BINDING,
     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -194,7 +204,8 @@ impl VolumeFaces {
         })
     }
 
-    fn entry(&self) -> wgpu::BindGroupEntry<'_> {
+    /// The kept faces as every layout here binds them.
+    pub fn entry(&self) -> wgpu::BindGroupEntry<'_> {
         let target = self.target.as_ref().expect("prepared for this view");
         wgpu::BindGroupEntry {
             binding: FACES_BINDING,

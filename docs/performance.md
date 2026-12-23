@@ -113,8 +113,8 @@ compute limits are beside the passes. The passes are:
   ([occlusion culling](#occlusion-culling));
 - `volume-faces`, which finds the face each pixel sees of the
   [voxel volumes](voxel-bodies.md#on-the-screen) for the world pass to light:
-  of every volume under MSAA, and otherwise of those with cells that can be
-  seen through;
+  of every volume under MSAA, and otherwise of those with cells that reflect
+  the view or can be seen through;
 - the frame's shadow-layer passes together (`shadows`, and `backdrop-shadows`
   for [the backdrop](skies.md#the-backdrop)'s cascades);
 - a shown sea's `ocean-waves`, `ocean-submerged`, `ocean-surface` and

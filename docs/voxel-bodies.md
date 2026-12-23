@@ -246,6 +246,18 @@ In the fixture's corridor at 1920×1080 on an RX 9070 XT, the world pass takes 1
 as volumes, and 2.3 ms with panes along both walls and grates in the ceiling. Meshes
 take 0.6 ms for the same windows. A pane that covers little of the view adds little.
 
+### Polished cells
+
+A cell of a material with a [`ScreenReflection`](materials-and-shaders.md#screen-reflections)
+limit reflects what the view shows, in a volume as in a mesh. The one difference is
+what hides behind a polished cell: a mesh is left out of the picture it reflects, so
+other polished cells see past it, and a volume keeps only the first cell in a pixel,
+so they see the sky there.
+
+At 1920×1080 on a Radeon 8060S, polishing the floor of the fixture's corridor adds
+0.8 ms to the 1.9 ms its volumes take, most of it to find each pixel's cell once for
+both passes. A volume with nothing polished pays nothing.
+
 ### Automatic
 
 The product shows a structure once and the Engine does the rest:
@@ -263,8 +275,7 @@ The product shows a structure once and the Engine does the rest:
   that rests on it and changes nothing.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
   cell of a material that is more than a standard surface (water, foliage, wind, a
-  product shader, terrain layers, triplanar or stochastic tiling, screen
-  reflections).
+  product shader, terrain layers, triplanar or stochastic tiling).
 
 The changes are spread over updates, about half a millisecond of work in each, so a
 roomful of debris that falls asleep together is not meshed in one. A body stays on

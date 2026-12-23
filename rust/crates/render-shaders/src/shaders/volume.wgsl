@@ -589,23 +589,25 @@ fn volume_next(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, sight: 
 //
 // The opaque face each pixel's own ray meets, which a view finds once and
 // keeps (render-wgpu `volume_faces.rs`), in two words: one more than the
-// part's index in the low 22 bits, 8 of the cell's palette entry, whether the
-// ray went through a blended face before, and whether it met this one from
-// inside; then the cell, 10 bits an axis, and the face's axis, NO_AXIS where
-// only blended faces were met. Both are 0 where nothing was.
+// part's index in the low 22 bits, 7 of the cell's palette entry, whether the
+// face draws apart because it reflects the scene, whether the ray went through
+// a blended face before, and whether it met this one from inside; then the
+// cell, 10 bits an axis, and the face's axis, NO_AXIS where only blended faces
+// were met. Both are 0 where nothing was.
 
 const KEPT_PART: u32 = 0x3fffffu;
+const KEPT_REFLECTS: u32 = 0x20000000u;
 const KEPT_THROUGH: u32 = 0x40000000u;
 const KEPT_BACK: u32 = 0x80000000u;
 
-fn kept_face(part: u32, hit: VolumeHit) -> vec2<u32> {
+fn kept_face(part: u32, hit: VolumeHit, reflects: bool) -> vec2<u32> {
     let cell = vec3<u32>(hit.cell);
     let first = (part + 1u) | select(0u, KEPT_THROUGH, hit.through);
     if !hit.found {
         return vec2<u32>(first, NO_AXIS << 30u);
     }
     return vec2<u32>(
-        first | ((hit.entry & 0xffu) << 22u) | select(0u, KEPT_BACK, hit.back),
+        first | ((hit.entry & 0x7fu) << 22u) | select(0u, KEPT_REFLECTS, reflects) | select(0u, KEPT_BACK, hit.back),
         cell.x | (cell.y << 10u) | (cell.z << 20u) | (hit.axis << 30u),
     );
 }
@@ -618,6 +620,10 @@ fn is_kept_by(face: vec2<u32>, part: u32) -> bool {
 
 fn is_kept_of(face: vec2<u32>, part: u32) -> bool {
     return is_kept_by(face, part) && (face.y >> 30u) != NO_AXIS;
+}
+
+fn kept_reflects(face: vec2<u32>) -> bool {
+    return (face.x & KEPT_REFLECTS) != 0u;
 }
 
 // Whether the ray of a kept face went through a blended one of `part`: known

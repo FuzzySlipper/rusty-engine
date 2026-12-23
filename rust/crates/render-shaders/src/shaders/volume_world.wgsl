@@ -13,6 +13,10 @@
 // (VOLUME_FACES): no ray is followed twice, nor where nothing is blended. A
 // multisampled pixel whose neighbours see what it does is lit as it is kept,
 // and one where they do not follows a ray through each of its samples.
+//
+// The faces that reflect the scene draw after the others, over a copy of what
+// is drawn by then (SCREEN_REFLECTION, `rusty::scene_reflection`), as a mesh
+// that does; the others leave them out (REFLECTS_APART).
 
 #import rusty::types::Surface
 #ifdef REFERENCE
@@ -29,10 +33,17 @@
 #ifdef BLENDED_CELLS
 #import rusty::volume::{DEPTH_HAIR, DEPTH_HAIR_SHARE, kept_hit, is_kept_of, kept_through, kept_clear}
 #else
-#import rusty::volume::{kept_face, kept_hit, kept_time, CELLS_BEFORE, is_kept_of, is_one_surface}
+#import rusty::volume::{kept_face, kept_hit, kept_time, kept_reflects, CELLS_BEFORE, is_kept_of, is_one_surface}
 #endif
 #endif
 #import rusty::volume_material::volume_surface
+#ifdef FACES_REFLECT
+#import rusty::volume_material::face_reflects
+#endif
+#ifdef SCREEN_REFLECTION
+#import rusty::view::projected
+#import rusty::scene_reflection::{reflection_viewport, reflection_pixel, viewport_of}
+#endif
 #ifdef MASK
 #import rusty::volume_material::{volume_see, face_seen, SEES_SHOWN, FACE_STOPS, FACE_BLENDED}
 #endif
@@ -136,6 +147,8 @@ fn previous_of(in: VsOut, place: vec4<f32>) -> vec4<f32> {
 // The surface of a face a fragment's ray met.
 struct Shown {
     unlit: bool,
+    // The roughness up to which it reflects the scene.
+    reflects: f32,
     surface: Surface,
 };
 
@@ -170,7 +183,7 @@ fn shown_surface(in: VsOut, grid: VolumeGrid, hit: VolumeHit, right: vec3<f32>, 
         surface = decaled_across(surface, to_world * dx, to_world * dy, false, false);
 #endif
     }
-    return Shown(drawn.unlit, surface);
+    return Shown(drawn.unlit, drawn.reflects, surface);
 }
 
 // The light a surface sends to the eye, finished.
@@ -309,7 +322,25 @@ fn fs_faces(in: VsOut) -> FaceOut {
     if !hit.found && !hit.through {
         discard;
     }
-    return FaceOut(kept_face(in.part, hit), min(depth, DEPTH_NEAR));
+    return FaceOut(kept_face(in.part, hit, draws_apart(in, hit)), min(depth, DEPTH_NEAR));
+}
+
+// Whether the face that was hit, if one was, draws after the others.
+fn draws_apart(in: VsOut, hit: VolumeHit) -> bool {
+#ifdef FACES_REFLECT
+    return hit.found && face_reflects(volume_grid(parts[in.part].palette), hit.entry, volume_normal(hit));
+#else
+    return false;
+#endif
+}
+
+// Whether a kept face is one of those this draw is of.
+fn draws(in: VsOut, face: vec2<u32>) -> bool {
+#ifdef SCREEN_REFLECTION
+    return is_kept_of(face, in.part) && kept_reflects(face);
+#else
+    return is_kept_of(face, in.part) && !kept_reflects(face);
+#endif
 }
 
 // When the ray `at` so many pixels from the pixel's middle meets the face kept
@@ -327,7 +358,7 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
     let box = box_across(in.point, in.clip_w);
     let pixel = vec2<i32>(in.clip.xy);
     let own = kept_at(pixel);
-    let is_own = is_kept_of(own, in.part);
+    let is_own = draws(in, own);
     // What a pixel of one sample sees is known.
     let samples = frame.counts.z;
     var right = own;
@@ -341,8 +372,13 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
         above = kept_at(pixel - vec2<i32>(0, 1));
     }
     var out: VolumeOut;
-    if !is_own && !is_kept_of(right, in.part) && !is_kept_of(left, in.part) && !is_kept_of(below, in.part)
-        && !is_kept_of(above, in.part) {
+#ifdef SCREEN_REFLECTION
+    // Any point of the ray is where the fragment is on the screen.
+    let model = parts[in.part].model;
+    let clip = projected((model * vec4<f32>(in.point / parts[in.part].emission.w, 1.0)).xyz);
+    reflection_viewport = viewport_of(clip.xy / clip.w, in.clip.xy);
+#endif
+    if !is_own && !draws(in, right) && !draws(in, left) && !draws(in, below) && !draws(in, above) {
         discard;
         return out;
     }
@@ -365,10 +401,10 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
         for (var index = 0u; index < samples; index++) {
             let hit = first_face(in, grid, rays_across(box, sample_place(index, samples), in.eye), start);
             if hit.found && depth_of(in, vec4<f32>(hit.point, 1.0)) >= DEPTH_FAR {
-                let face = kept_face(in.part, hit);
+                let face = kept_face(in.part, hit, draws_apart(in, hit));
                 words[index] = face.x;
                 cells[index] = face.y;
-                out.covers |= 1u << index;
+                out.covers |= u32(draws(in, face)) << index;
             }
         }
     }
@@ -408,6 +444,9 @@ fn fs_world_opaque(in: VsOut) -> VolumeOut {
             out.depth = depth_of(in, place);
         }
         let shown = shown_surface(in, grid, hit, rays.right, rays.below);
+#ifdef SCREEN_REFLECTION
+        reflection_pixel = vec3<f32>(in.clip.xy, shown.reflects);
+#endif
         color += shaded(shown) * f32(countOneBits(seen));
 #ifdef GUIDES
         out = guided(out, shown);

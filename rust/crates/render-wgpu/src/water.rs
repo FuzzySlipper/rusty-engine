@@ -297,36 +297,29 @@ impl WaterScene {
 
     /// Group 2 of a reflecting opaque material's pipeline, after a
     /// `capture` that took the colour: the view's occlusion (`occlusion`,
-    /// bindings 0 to 2) and the copies.
+    /// bindings 0 to 2) and the copies, then `more` that `layout` has.
     pub fn reflect_bind_group(
         &self,
         gpu: &Gpu,
         layout: &wgpu::BindGroupLayout,
         occlusion: [wgpu::BindGroupEntry<'_>; 3],
+        more: Option<wgpu::BindGroupEntry<'_>>,
     ) -> wgpu::BindGroup {
         let copy = self.copy.as_ref().expect("captured this view");
         let color = copy.color.as_ref().expect("captured the colour");
-        let [map, sampler, params] = occlusion;
+        let copies = [
+            wgpu::BindingResource::TextureView(&copy.depth),
+            wgpu::BindingResource::TextureView(color),
+            wgpu::BindingResource::Sampler(&self.sampler),
+        ];
+        let copies = (3..)
+            .zip(copies)
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
+        let entries: Vec<_> = occlusion.into_iter().chain(copies).chain(more).collect();
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu reflecting scene"),
             layout,
-            entries: &[
-                map,
-                sampler,
-                params,
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&copy.depth),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(color),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
+            entries: &entries,
         })
     }
 

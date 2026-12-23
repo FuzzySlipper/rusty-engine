@@ -10,8 +10,8 @@
 //!     [--budget MICROSECONDS] [--time STILL] [--wait yes] [--region CELLS]
 //!     [--shadows raster|traced] [--shadowed N]
 //!     [--antialiasing off|2x|4x|temporal|dlss] [--render-scale S]
-//!     [--glass NAME,...|all] [--grates NAME,...|all] [--occlusion yes]
-//!     [--gpu-culling yes]
+//!     [--glass NAME,...|all] [--grates NAME,...|all] [--polished NAME,...|all]
+//!     [--occlusion yes] [--gpu-culling yes]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -34,6 +34,7 @@
 //!   sun first; the rest light without.
 //! - `--glass`, `--grates`: the materials of the bodies that light goes
 //!   through: blended all over, or by holes in a pattern of bars.
+//! - `--polished`: those that are smooth and reflect the scene.
 //! - `--occlusion yes`: what is hidden behind the rest is not drawn.
 //! - `--gpu-culling yes`: the GPU chooses what is in view.
 //! - `--time`: draws no pictures but prints a line of JSON for each phase: the
@@ -102,6 +103,7 @@ struct Arguments {
     gpu_culling: bool,
     glass: String,
     grates: String,
+    polished: String,
 }
 
 fn arguments() -> Arguments {
@@ -130,6 +132,7 @@ fn arguments() -> Arguments {
         gpu_culling: false,
         glass: String::new(),
         grates: String::new(),
+        polished: String::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -157,6 +160,7 @@ fn arguments() -> Arguments {
             "--gpu-culling" => parsed.gpu_culling = value == "yes",
             "--glass" => parsed.glass = value,
             "--grates" => parsed.grates = value,
+            "--polished" => parsed.polished = value,
             "--budget" => parsed.budget = Some(Duration::from_micros(number(&value).into())),
             "--time" => parsed.time = Some(number(&value)),
             "--wait" => parsed.wait = value == "yes",
@@ -225,6 +229,7 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
     }
     let mut ops = dress(&mut harness.resources, &lights, props);
     clear(&mut harness, &mut ops, a);
+    polish(&mut ops, a);
     let drawing: Box<dyn BodyDrawing> = match a.draw.as_str() {
         "chunks" => Box::new(ChunkMeshes::default()),
         names => {
@@ -257,6 +262,28 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
     (harness, drawing)
 }
 
+/// Whether `names`, as an option lists them, has the body material `material`.
+fn is_named(names: &str, material: &RenderMaterialDescriptor) -> bool {
+    (palette()).any(|(id, entry)| {
+        voxel_material_id(id.into()) == material.id
+            && (names == "all" || names.split(',').any(|name| name == entry.name))
+    })
+}
+
+/// The materials that `--polished` names, smooth and reflecting the scene.
+fn polish(ops: &mut [RenderDiff], a: &Arguments) {
+    const ROUGHNESS: f32 = 0.08;
+    const REFLECTS_TO: f32 = 0.5;
+    for op in ops {
+        if let RenderDiff::DefineMaterial { material } = op {
+            if is_named(&a.polished, material) {
+                material.roughness = ROUGHNESS;
+                material.screen_reflection = REFLECTS_TO;
+            }
+        }
+    }
+}
+
 /// The materials that `--glass` and `--grates` name, as light goes through
 /// them.
 fn clear(harness: &mut Harness, ops: &mut Vec<RenderDiff>, a: &Arguments) {
@@ -276,17 +303,11 @@ fn clear(harness: &mut Harness, ops: &mut Vec<RenderDiff>, a: &Arguments) {
         TextureFilter::Linear,
         TextureWrap::Repeat,
     );
-    let named = |names: &str, material: &RenderMaterialDescriptor| {
-        (palette()).any(|(id, entry)| {
-            voxel_material_id(id.into()) == material.id
-                && (names == "all" || names.split(',').any(|name| name == entry.name))
-        })
-    };
     for op in ops.iter_mut() {
         let RenderDiff::DefineMaterial { material } = op else {
             continue;
         };
-        let (glass, grate) = (named(&a.glass, material), named(&a.grates, material));
+        let (glass, grate) = (is_named(&a.glass, material), is_named(&a.grates, material));
         let Some(surface) = material.voxel_surface.as_mut().filter(|_| glass || grate) else {
             continue;
         };

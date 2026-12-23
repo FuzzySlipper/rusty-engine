@@ -209,9 +209,10 @@ impl Layouts {
                     target,
                     features,
                     pass,
+                    drawn,
                     ..
                 } => {
-                    let compiled = compiled(target, features, pass);
+                    let compiled = compiled(target, features, pass, drawn);
                     if let Some(module) = self.world_shaders.get(&compiled) {
                         world_shaders.push((compiled, module.clone()));
                     }
@@ -346,8 +347,9 @@ impl VariantWork {
                     target,
                     features,
                     pass,
+                    drawn,
                     ..
-                } => (Entry::World, compiled(target, features, pass)),
+                } => (Entry::World, compiled(target, features, pass, drawn)),
                 Need::Caster { features, .. } | Need::DepthOnly { features, .. } => {
                     (Entry::Shadow, features)
                 }

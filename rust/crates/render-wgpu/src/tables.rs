@@ -556,33 +556,52 @@ pub(crate) enum MaterialRef {
     Volume(VolumeDraw),
 }
 
-/// A draw of a voxel volume.
+/// What of a voxel volume a part draws (`volumes.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VolumeDraw {
-    /// Its cells, none of which a ray goes on through.
-    Solid,
-    /// What of its cells draws opaque, past the holes and the blended faces
-    /// of others.
-    Past,
+    /// What of its cells draws opaque.
+    Opaque {
+        /// Past the holes and the blended faces of others.
+        through: bool,
+        /// Some of it reflects the scene.
+        reflects: bool,
+    },
     /// Its blended faces.
     Blended,
 }
 
 impl VolumeDraw {
-    /// The draws of a volume a ray `sees` through so.
-    pub fn of(sees: Sees) -> &'static [Self] {
-        match (sees.through, sees.blended) {
-            (_, true) => &[Self::Past, Self::Blended],
-            (true, false) => &[Self::Past],
-            (false, false) => &[Self::Solid],
-        }
+    /// The draws of a volume a ray `sees` so.
+    pub fn of(sees: Sees) -> impl Iterator<Item = Self> {
+        let opaque = Self::Opaque {
+            through: sees.through || sees.blended,
+            reflects: sees.reflects,
+        };
+        std::iter::once(opaque).chain(sees.blended.then_some(Self::Blended))
+    }
+
+    /// The opaque draws of the bodies that may be made of some of its cells.
+    pub fn of_pieces(sees: Sees) -> impl Iterator<Item = Self> {
+        let some = |is: bool| [false, true].into_iter().take(1 + usize::from(is));
+        some(sees.reflects).flat_map(move |reflects| {
+            some(sees.through || sees.blended)
+                .map(move |through| Self::Opaque { through, reflects })
+        })
     }
 
     pub fn features(self) -> Features {
         match self {
-            Self::Solid => Features::VOLUME,
-            Self::Past => Features::VOLUME | Features::MASK,
+            Self::Opaque { through, reflects } => Features::VOLUME
+                .with(Features::MASK, through)
+                .with(Features::SCREEN_REFLECTION, reflects),
             Self::Blended => Features::VOLUME | Features::MASK | Features::BLENDED_CELLS,
+        }
+    }
+
+    fn order(self) -> usize {
+        match self {
+            Self::Opaque { through, reflects } => usize::from(through) | usize::from(reflects) << 1,
+            Self::Blended => 4,
         }
     }
 }
@@ -600,7 +619,7 @@ impl MaterialRef {
             Self::Retained(id, row) => (*id, Arc::as_ptr(row) as usize),
             Self::Unlit => (u32::MAX, 0),
             Self::LitFallback => (u32::MAX - 1, 0),
-            Self::Volume(draw) => (u32::MAX - 2, *draw as usize),
+            Self::Volume(draw) => (u32::MAX - 2, draw.order()),
         }
     }
 }

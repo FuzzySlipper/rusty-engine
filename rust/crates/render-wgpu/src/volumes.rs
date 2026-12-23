@@ -490,6 +490,8 @@ pub(crate) struct Sees {
     pub through: bool,
     /// Some of them have blended faces.
     pub blended: bool,
+    /// Some of them have opaque faces that reflect the scene.
+    pub reflects: bool,
 }
 
 impl Stored {
@@ -498,9 +500,14 @@ impl Stored {
         let looks: Arc<[CellLook]> = (self.materials.iter())
             .map(|&place| materials.look(place, tables))
             .collect();
-        let anew = looks != self.looks;
+        let mut anew = looks != self.looks;
         self.looks = looks;
-        self.sees = self.seen_through();
+        let reflects: Vec<bool> = (self.materials.iter())
+            .map(|&place| materials.reflects(place, tables))
+            .collect();
+        let sees = self.seen_through(&reflects);
+        anew |= sees != self.sees;
+        self.sees = sees;
         // A blended face gives no light to aim at, as a blended part does not.
         let faces = |look: &VolumePaletteEntry| {
             (look.faces.iter().enumerate())
@@ -521,13 +528,16 @@ impl Stored {
         anew
     }
 
-    fn seen_through(&self) -> Sees {
+    /// `reflects`: which of its materials do.
+    fn seen_through(&self, reflects: &[bool]) -> Sees {
         let mut sees = Sees::default();
         for look in self.volume.palette.iter().skip(1) {
             sees.through |= look.see_through.is_some();
-            for look in look.faces.map(|material| self.cell_look(material)) {
+            for material in look.faces {
+                let look = self.cell_look(material);
                 sees.through |= look.masked || look.blended;
                 sees.blended |= look.blended;
+                sees.reflects |= reflects.get(usize::from(material)) == Some(&true);
             }
         }
         sees

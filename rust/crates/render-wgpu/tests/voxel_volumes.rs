@@ -733,6 +733,88 @@ fn a_volumes_edges_are_as_smooth_as_its_meshs() {
     }
 }
 
+/// Polish the marked cells, or the plain ones.
+fn polish(harness: &mut Harness, slot: u16) {
+    let mut polished = match slot {
+        MARKED => {
+            let texture = marked_texture(harness);
+            marked(&texture)
+        }
+        _ => material("voxel-material/2", [0.8, 0.5, 0.3, 1.0], None),
+    };
+    polished.roughness = 0.05;
+    polished.screen_reflection = 0.4;
+    harness.apply(vec![RenderDiff::DefineMaterial { material: polished }]);
+}
+
+/// Cells that reflect the scene show the same of it as those of the cells'
+/// mesh: beside the cells that do not and glass, at one sample a pixel and at
+/// several, listed by the CPU and by the GPU. A volume starts to by its
+/// material alone.
+#[test]
+fn polished_cells_reflect_what_they_do_on_a_mesh() {
+    let views = views();
+    for (samples, gpu_culling) in [(1, false), (1, true), (4, false)] {
+        let what = format!("{samples}-{gpu_culling}");
+        let stage = |slot: Option<u16>| {
+            let settings = RendererSettingsDescriptor {
+                screen_reflections: ScreenReflectionsQuality::High,
+                gpu_culling,
+                ..RendererSettingsDescriptor::DEFAULT
+            };
+            let mut harness = Harness::new(options(settings));
+            harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+            self::stage(&mut harness);
+            glazed(&mut harness, true);
+            if let Some(slot) = slot {
+                polish(&mut harness, slot);
+            }
+            harness
+        };
+        for (name, cells) in [("corridor", corridor()), ("greenhouse", greenhouse())] {
+            let body = cells.body().with_pose(tilted());
+            let mut shown = Shown::on(stage(None), body.clone());
+            let render = |harness: &mut Harness| -> Vec<_> {
+                views.iter().map(|view| harness.render(view).1).collect()
+            };
+            let dull = render(&mut shown.harness);
+            for slot in [MARKED, PLAIN] {
+                let mut shown = Shown::on(stage(None), body.clone());
+                render(&mut shown.harness);
+                polish(&mut shown.harness, slot);
+                let volumes = render(&mut shown.harness);
+                let meshes = cubes_on(stage(Some(slot)), &body, &views);
+                let mut most = 0.0f64;
+                for (index, (volume, mesh)) in volumes.iter().zip(&meshes).enumerate() {
+                    keep(&format!("polished-{name}-{slot}-{what}-{index}"), volume);
+                    keep(
+                        &format!("polished-{name}-{slot}-cubes-{what}-{index}"),
+                        mesh,
+                    );
+                    let fresh = shown.harness.render_fresh(&views[index]).1;
+                    assert_eq!(
+                        differing_pixels(&fresh, volume),
+                        0,
+                        "{name}, {slot}, {what}, {index}"
+                    );
+                    let differing = differing_fraction(mesh, volume);
+                    let changed = differing_fraction(&dull[index], volume);
+                    assert!(
+                        differing < if samples == 1 { 3.0 } else { 30.0 } * EDGES,
+                        "{name}, {slot}, {what}, {index}: {differing}"
+                    );
+                    most = most.max(changed);
+                }
+                // A software adapter reflects nothing.
+                assert!(
+                    most > 0.05 || shown.harness.gpu.is_software(),
+                    "{name}, {slot}, {what}: {most}"
+                );
+            }
+        }
+    }
+}
+
 /// Views of the floor the windows let light onto.
 fn beside_the_windows() -> [RendererCompositionCamera; 2] {
     [
@@ -893,6 +975,38 @@ fn a_volumes_windows_are_to_the_reference_what_they_are_to_the_eye() {
         let apart = light_apart(&light, &reference, 0..WIDTH, 0..HEIGHT);
         println!("windows {index}: {apart}");
         assert!(apart.abs() < 0.02, "view {index}: {apart} apart");
+    }
+}
+
+/// A piece that breaks off a body with windows and polished stone draws in that
+/// frame, whichever of them it is made of.
+#[test]
+fn a_piece_waits_for_nothing_its_body_did_not() {
+    let mut harness = staged(true);
+    glazed(&mut harness, true);
+    polish(&mut harness, MARKED);
+    let mut shown = Shown::on(harness, greenhouse().body());
+    shown.harness.settle = false;
+    let view = camera([1.2, 1.6, 4.6], 10.0, -14.0);
+    shown.harness.render(&view);
+    for (what, slots) in [
+        ("plain", [PLAIN; 2]),
+        ("polished", [MARKED; 2]),
+        ("grate", [PLAIN, GRATE]),
+        ("polished grate", [MARKED, GRATE]),
+        ("glass", [GLASS; 2]),
+    ] {
+        let piece = Cells::new([2; 3], |[x, ..]| Some((slots[x as usize], 0))).body();
+        let id = shown.bodies.insert(piece);
+        let piece = shown.bodies.get(id).expect("inserted");
+        let volume = VoxelBodyDrawing::Volume;
+        let ops = shown
+            .projector
+            .show(id, piece, look(), volume, None, |_| None);
+        shown.harness.apply(ops);
+        let pending = shown.harness.renderer.preparation_readout().pending;
+        assert_eq!(pending, 0, "{what}");
+        assert_eq!(shown.harness.render(&view).0.pipelines_created, 0, "{what}");
     }
 }
 

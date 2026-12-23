@@ -40,6 +40,9 @@ const MATERIAL_TWO_SIDED: u32 = 64u;
 // How each of its maps is sampled, three bits a map from this one on: it
 // repeats, it is magnified to square texels, and it has no smaller levels.
 const MATERIAL_MAP_BITS: u32 = 8u;
+// Where the flags hold the roughness up to which it reflects the scene
+// (`MaterialUniform.weather` z), in 255ths: 0 for one that does not.
+const MATERIAL_REFLECTS_SHIFT: u32 = 24u;
 const MAP_REPEATS: u32 = 1u;
 const MAP_NEAREST: u32 = 2u;
 const MAP_ONE_LEVEL: u32 = 4u;
@@ -248,6 +251,8 @@ struct VolumeSurface {
     keeps_dry: bool,
     // Its material has holes.
     masked: bool,
+    // The roughness up to which it reflects the scene.
+    reflects: f32,
 };
 
 // The surface where a ray hit a face that looks along `normal`; the rest is
@@ -270,6 +275,7 @@ fn volume_surface(
     out.unlit = (material.flags & MATERIAL_UNLIT) != 0u;
     out.keeps_dry = (material.flags & MATERIAL_KEEPS_DRY) != 0u;
     out.masked = (material.flags & MATERIAL_MASKED) != 0u;
+    out.reflects = f32(material.flags >> MATERIAL_REFLECTS_SHIFT) / 255.0;
     var surface: Surface;
     surface.world_position = hit.point;
     surface.normal = normal;
@@ -358,6 +364,12 @@ fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32
         return FACE_STOPS;
     }
     return FACE_BLENDED;
+}
+
+// Whether the face with `normal` of a cell of `entry` reflects the scene.
+fn face_reflects(grid: VolumeGrid, entry: u32, normal: vec3<f32>) -> bool {
+    let index = face_material(volume_row(grid.palette + entry), face_of(normal));
+    return (volume_row(material_row(index)).w >> MATERIAL_REFLECTS_SHIFT) != 0u;
 }
 
 // Whether the face with `normal` of a cell of `entry` stops every ray.

@@ -36,6 +36,9 @@ const MATERIAL_BLENDED: u32 = 16;
 const MATERIAL_CASTS: u32 = 32;
 const MATERIAL_TWO_SIDED: u32 = 64;
 const MATERIAL_MAP_BITS: u32 = 8;
+/// Where the flags hold the roughness up to which it reflects the scene, in
+/// 255ths.
+const MATERIAL_REFLECTS_SHIFT: u32 = 24;
 const MAP_REPEATS: u32 = 1;
 const MAP_NEAREST: u32 = 2;
 const MAP_ONE_LEVEL: u32 = 4;
@@ -184,6 +187,13 @@ impl VolumeMaterials {
             masked: look.flags & MATERIAL_MASKED != 0,
             two_sided: look.flags & MATERIAL_TWO_SIDED != 0,
         }
+    }
+
+    /// Whether the material at `place` reflects the scene where it is smooth
+    /// enough, which the bake does not read.
+    pub fn reflects(&self, place: u32, tables: &Tables) -> bool {
+        (self.named[place as usize].as_ref())
+            .is_some_and(|named| Look::of(named, tables).flags >> MATERIAL_REFLECTS_SHIFT != 0)
     }
 
     pub fn views(&self) -> [&wgpu::TextureView; 4] {
@@ -506,6 +516,10 @@ impl Look {
             (None, None) => ([1.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 1.0]),
         };
         let flag = |on: bool, bit: u32| if on { bit } else { 0 };
+        let reflects = match blended || params.unlit {
+            true => 0,
+            false => (params.screen_reflection.clamp(0.0, 1.0) * 255.0).round() as u32,
+        };
         let maps = &params.maps;
         Self {
             color: [r, g, b],
@@ -521,7 +535,8 @@ impl Look {
                     !blends(descriptor) || descriptor.translucent_shadow,
                     MATERIAL_CASTS,
                 )
-                | flag(descriptor.double_sided, MATERIAL_TWO_SIDED),
+                | flag(descriptor.double_sided, MATERIAL_TWO_SIDED)
+                | reflects << MATERIAL_REFLECTS_SHIFT,
             roughness: params.roughness,
             metalness: params.metalness,
             normal_scale: maps.normal.as_ref().map_or(1.0, |(_, scale)| *scale),
