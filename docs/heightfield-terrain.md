@@ -160,8 +160,8 @@ and `SampleMilliseconds` report its work.
   --heightfield-triangles` draws a
   [scene snapshot](presentation-capture.md#scene-snapshots) from triangles
   throughout, to compare the two on one adapter.
-- **Rays.** Ray-traced shadows, occlusion and global illumination meet the
-  ground in the pages too (`rusty::terrain_ray`), where it draws, morph
+- **Rays.** Ray-traced shadows, direct light, reflections, occlusion and global
+  illumination meet the ground in the pages too (`rusty::terrain_ray`), where it draws, morph
   and a masked material's cut-outs included. Glowing ground gives its light
   through the bounced rays that hit it alone, as it isn't sampled as a light:
   a small bright patch is noisy. The

@@ -328,8 +328,7 @@ fn cut(harness: &mut Harness) -> Terrain {
     )
 }
 
-/// Traced shadows, occlusion and light over pages, as over the triangles
-/// they are expanded to: whole ground with holes, and ground with cut-outs.
+/// Every kind of ray over pages, as over the triangles they are expanded to: whole ground with holes, and ground with cut-outs.
 #[test]
 fn a_page_lights_a_scene_as_its_triangles_do() {
     let (_turn, gpu) = ray_gpu();
@@ -356,6 +355,25 @@ fn a_page_lights_a_scene_as_its_triangles_do() {
                 ambient_occlusion: AmbientOcclusionMode::RayTraced,
                 // As far as the hills are apart.
                 ambient_occlusion_radius: 6.0,
+                ..still
+            },
+            2,
+            0.3,
+        ),
+        (
+            "direct",
+            RendererSettingsDescriptor {
+                ray_traced_direct_light: true,
+                ..still
+            },
+            2,
+            0.3,
+        ),
+        (
+            "reflections",
+            RendererSettingsDescriptor {
+                ray_traced_reflections: true,
+                screen_reflections: ScreenReflectionsQuality::Off,
                 ..still
             },
             2,
@@ -397,6 +415,23 @@ fn a_page_lights_a_scene_as_its_triangles_do() {
                     _ => painted(Terrain::rings(holed, 8, &[(0.5, 32.0)])),
                 };
                 harness.apply(terrain.settle([0.0, 0.0]));
+                // A mirror that has the ground before it in it.
+                harness.apply(vec![
+                    RenderDiff::DefineMaterial {
+                        material: RenderMaterialDescriptor {
+                            metalness: 1.0,
+                            roughness: 0.05,
+                            screen_reflection: 0.4,
+                            ..material("material/mirror", [1.0; 4], None)
+                        },
+                    },
+                    static_mesh(
+                        "mesh/mirror",
+                        box_mesh([-8.0, -4.0, -12.2], [8.0, 6.0, -12.0], |_| 0),
+                        "material/mirror",
+                    ),
+                    instance(502, None, "mesh/mirror", transform([0.0; 3], 0.0, [1.0; 3])),
+                ]);
                 let camera = camera([0.0, 7.0, 13.0], 0.0, -28.0);
                 build(&mut harness, &camera);
                 for _ in 0..frames {
@@ -417,6 +452,7 @@ fn a_page_lights_a_scene_as_its_triangles_do() {
             let [pages, expanded] = [false, true].map(|triangles| draw(settings, triangles));
             let without = RendererSettingsDescriptor {
                 antialiasing: settings.antialiasing,
+                screen_reflections: settings.screen_reflections,
                 ..still
             };
             let apart = mean_byte_difference(&pages, &expanded);
