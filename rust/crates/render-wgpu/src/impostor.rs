@@ -10,7 +10,8 @@
 //! its ray through the views around its direction.
 //!
 //! A bake is spread over frames, as many views each as the GPU draws in
-//! [`BUDGET_MS`]. Until it is done, copies at that distance go on drawing the
+//! [`BUDGET_MS`], or in [`BUDGET_SHARE`] of the frame before where that is
+//! more, the smallest cards first. Until it is done, copies at that distance go on drawing the
 //! level before, and after a change to the mesh or its materials the cards
 //! baked before it. A change during a bake starts it again. What the atlases
 //! hold is derived from the mesh and its materials alone.
@@ -33,9 +34,17 @@ use crate::Renderer;
 
 /// What a frame's part of a bake may take of the GPU, in milliseconds.
 const BUDGET_MS: f64 = 1.0;
-/// Views a frame bakes before one has been timed, or where none can be.
+/// Or as a share of the time since the frame before, up to
+/// [`LONGEST_FRAME_MS`] of it: copies whose cards are not baked draw as
+/// meshes, and a wood of them makes frames so slow that a millisecond of each
+/// would keep them so for long.
+const BUDGET_SHARE: f64 = 0.1;
+const LONGEST_FRAME_MS: f64 = 250.0;
+/// Views a frame bakes for each [`BUDGET_MS`] before one has been timed, or
+/// where none can be.
 const UNTIMED_VIEWS: u32 = 2;
-/// The most views a frame bakes: their passes are recorded on the CPU.
+/// The most views a frame bakes for each [`BUDGET_MS`]: their passes are
+/// recorded on the CPU.
 const MOST_VIEWS: u32 = 32;
 /// Samples a texel side a view is drawn at, each of [`SAMPLES`].
 const SUPERSAMPLED: u32 = 4;
@@ -278,8 +287,10 @@ pub(crate) struct Impostors {
     pipelines: Option<Pipelines>,
     /// Every card asked for, by the key its textures are named by.
     cards: HashMap<String, Card>,
-    /// Those to bake, in the order they were asked for.
+    /// Those to bake.
     queue: VecDeque<String>,
+    /// When a frame last baked its share.
+    advanced: Option<Instant>,
     baking: Option<Bake>,
     timer: Option<PassTimer>,
     /// The views the frame being timed baked.
@@ -331,6 +342,7 @@ impl Impostors {
             pipelines: None,
             cards: HashMap::new(),
             queue: VecDeque::new(),
+            advanced: None,
             baking: None,
             timer: PassTimer::new(gpu, PASS),
             timed: None,
@@ -391,10 +403,24 @@ impl Impostors {
     }
 
     /// How many views this frame bakes.
-    fn share(&self) -> u32 {
-        self.view_ms.map_or(UNTIMED_VIEWS, |ms| {
-            ((BUDGET_MS / ms.max(1e-3)) as u32).clamp(1, MOST_VIEWS)
-        })
+    fn share(&mut self) -> u32 {
+        let frame = (self.advanced.replace(Instant::now()))
+            .map_or(0.0, |before| before.elapsed().as_secs_f64() * 1e3);
+        let budget = (frame.min(LONGEST_FRAME_MS) * BUDGET_SHARE).max(BUDGET_MS);
+        let most = budget / BUDGET_MS * f64::from(MOST_VIEWS);
+        let views = self.view_ms.map_or_else(
+            || budget / BUDGET_MS * f64::from(UNTIMED_VIEWS),
+            |ms| budget / ms.max(1e-3),
+        );
+        views.clamp(1.0, most) as u32
+    }
+
+    /// The smallest card waiting: it is the soonest done, and the farther
+    /// copies' cards, which most copies draw, are the smaller.
+    fn next(&mut self) -> Option<String> {
+        let bytes = |key: &String| self.cards.get(key).map_or(0, |card| card.grid.bytes());
+        let (at, _) = (self.queue.iter().enumerate()).min_by_key(|(_, key)| bytes(key))?;
+        self.queue.remove(at)
     }
 
     fn collect(&mut self, gpu: &crate::Gpu) {
@@ -609,20 +635,25 @@ impl Renderer {
     /// of them. Those done draw from this frame on.
     pub(crate) fn advance_impostors(&mut self, all: bool) {
         self.impostors.collect(&self.gpu);
-        loop {
+        let mut share = if all {
+            u32::MAX
+        } else {
+            self.impostors.share()
+        };
+        let mut timed = !all;
+        while share > 0 {
             if self.impostors.baking.is_none() && !self.start_bake() {
                 return;
             }
-            let views = if all {
-                MOST_VIEWS
-            } else {
-                self.impostors.share()
-            };
-            if self.bake_views(views, !all) {
+            let left = (self.impostors.baking.as_ref())
+                .map_or(0, |bake| bake.grid.views * bake.grid.views - bake.done);
+            let views = left.min(share).min(if all { MOST_VIEWS } else { u32::MAX });
+            if self.bake_views(views, timed) {
                 self.finish_bake();
             }
+            timed = false;
             if !all {
-                return;
+                share -= views;
             }
         }
     }
@@ -635,7 +666,7 @@ impl Renderer {
     /// Start the first bake asked for whose mesh and materials are defined.
     /// One whose are not is left out: the patch asks again when they are.
     fn start_bake(&mut self) -> bool {
-        while let Some(key) = self.impostors.queue.pop_front() {
+        while let Some(key) = self.impostors.next() {
             match self.prepare_bake(&key) {
                 Some(Ok(bake)) => {
                     let baked: u64 = (self.impostors.cards.values())

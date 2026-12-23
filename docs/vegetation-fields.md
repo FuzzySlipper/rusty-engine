@@ -316,8 +316,9 @@ thinning; setting the layer again keeps them.
     distinct mesh and set of materials, however many copies draw it. The
     atlases are derived from the mesh and its materials alone and are not
     saved.
-  - *Time.* A bake is spread over frames, about a millisecond of GPU time
-    each. Until it is done, copies at the level draw the mesh level before
+  - *Time.* A bake is spread over frames, a millisecond of GPU time each or a
+    tenth of the frame before where that is more, the smallest cards first.
+    Until it is done, copies at the level draw the mesh level before
     it; after a mesh or material is defined anew, the cards baked before go
     on drawing until the new ones are ready, and a change during a bake
     starts it again. A capture or a snapshot's render waits for them.
