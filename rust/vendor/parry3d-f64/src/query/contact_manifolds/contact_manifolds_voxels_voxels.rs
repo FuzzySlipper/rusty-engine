@@ -6,6 +6,7 @@ use crate::query::{
     ContactManifold, ContactManifoldsWorkspace, TrackedContact, TypedWorkspaceData, WorkspaceData,
 };
 use crate::shape::{AxisMask, Cuboid, PolygonalFeature, Shape, VoxelData, VoxelType, Voxels};
+use crate::utils::hashmap::HashMap;
 use alloc::{boxed::Box, vec::Vec};
 use arrayvec::ArrayVec;
 
@@ -78,7 +79,6 @@ impl Reach {
 
 /// The box a voxel is tested as: it reaches on wherever the voxel has a neighbor.
 struct CanonicalBox {
-    key: [u32; 2],
     center: Vector,
     half: Vector,
 }
@@ -101,6 +101,8 @@ struct Side<'a> {
     cells: Vec<Cell>,
     /// Their boxes, which end in `domain`.
     boxes: Vec<CanonicalBox>,
+    /// Where each is in `boxes`, by its `workspace_key`.
+    known: HashMap<[u32; 2], u32>,
     domain: Aabb,
     /// The range of the grid they are in, and where each row of it along X starts in `cells`.
     range: [IVector; 2],
@@ -151,6 +153,7 @@ impl<'a> Side<'a> {
             voxels,
             cells,
             boxes: Vec::new(),
+            known: HashMap::default(),
             domain,
             range: [mins, maxs],
             rows: Vec::new(),
@@ -178,16 +181,14 @@ impl<'a> Side<'a> {
         if cell.canonical == usize::MAX {
             let shape = CanonicalVoxelShape::from_voxel(self.voxels, &cell.data);
             let key = shape.workspace_key;
-            let known = self.boxes.iter().position(|a| a.key == key);
-            cell.canonical = known.unwrap_or_else(|| {
+            cell.canonical = *self.known.entry(key).or_insert_with(|| {
                 let (center, cuboid) = shape.cuboid(self.voxels, &cell.data, self.domain);
                 self.boxes.push(CanonicalBox {
-                    key,
                     center,
                     half: cuboid.half_extents,
                 });
-                self.boxes.len() - 1
-            });
+                self.boxes.len() as u32 - 1
+            }) as usize;
         }
         cell.canonical
     }
@@ -315,8 +316,7 @@ struct Point<ContactData> {
     claimed: bool,
 }
 
-const NOT_YET: u32 = u32::MAX;
-const APART: u32 = u32::MAX - 1;
+const APART: u32 = u32::MAX;
 
 /// How alike two normals are that count as one, and how close two points.
 const SAME_NORMAL: Real = 1.0 - 1.0e-9;
@@ -437,8 +437,8 @@ pub fn contact_manifolds_voxels_voxels<ManifoldData, ContactData>(
     let closer2 = axes.turn.transpose() * center;
 
     let mut meetings: Vec<Meeting> = Vec::new();
-    // For each box of the first, all there can be of the second.
-    let mut met: Vec<u32> = Vec::new();
+    // Which of the meetings two boxes have, or that they are apart.
+    let mut met: HashMap<[u32; 2], u32> = HashMap::default();
     let mut points: Vec<Point<ContactData>> = Vec::new();
     let mut clipped = ContactManifold::<(), ContactData>::new();
 
@@ -486,33 +486,30 @@ pub fn contact_manifolds_voxels_voxels<ManifoldData, ContactData>(
                 let (cell1, cell2) = (&side1.cells[at1], &side2.cells[at2]);
                 let (box1, box2) = (&side1.boxes[canonical1], &side2.boxes[canonical2]);
                 let between = pos12 * cell2.data.center - center1;
-                let stride = side2.cells.len();
-                if met.len() < side1.boxes.len() * stride {
-                    met.resize(side1.boxes.len() * stride, NOT_YET);
-                }
-                let met = &mut met[canonical1 * stride + canonical2];
-                if *met == NOT_YET {
-                    let between = pos12 * box2.center - box1.center;
-                    *met = match axes.separation(box1.half, box2.half, between, prediction) {
-                        Some((apart, normal)) => {
-                            meetings.push(Meeting {
-                                apart,
-                                normal,
-                                points: None,
-                            });
-                            meetings.len() as u32 - 1
+                let met = *met
+                    .entry([canonical1 as u32, canonical2 as u32])
+                    .or_insert_with(|| {
+                        let between = pos12 * box2.center - box1.center;
+                        match axes.separation(box1.half, box2.half, between, prediction) {
+                            Some((apart, normal)) => {
+                                meetings.push(Meeting {
+                                    apart,
+                                    normal,
+                                    points: None,
+                                });
+                                meetings.len() as u32 - 1
+                            }
+                            None => APART,
                         }
-                        None => APART,
-                    };
-                }
-                if *met == APART {
+                    });
+                if met == APART {
                     continue;
                 }
                 let Meeting {
                     apart,
                     normal,
                     points: found,
-                } = &mut meetings[*met as usize];
+                } = &mut meetings[met as usize];
                 let normal = *normal;
 
                 // The points of a contact are `normal` times its width apart, and one is only of
@@ -576,6 +573,10 @@ pub fn contact_manifolds_voxels_voxels<ManifoldData, ContactData>(
                 }
             }
         }
+    }
+    let mut order = Vec::new();
+    for manifold in manifolds.iter_mut() {
+        merge_same_points(manifold, &mut order);
     }
     if manifolds.len() == 1 {
         manifolds.push(ContactManifold::new());
@@ -660,13 +661,44 @@ fn add<ManifoldData: Default, ContactData: Default + Copy>(
         manifolds.push(manifold);
         manifolds.len() - 1
     });
-    let points = &mut manifolds[at].points;
-    let known = points
-        .iter_mut()
-        .find(|point| point.local_p1.distance_squared(contact.local_p1) < SAME_POINT * SAME_POINT);
-    match known {
-        Some(point) if contact.dist < point.dist => *point = *contact,
-        Some(_) => {}
-        None => points.push(*contact),
+    manifolds[at].points.push(*contact);
+}
+
+/// Keeps the closest of the points that count as one, in the place of the first.
+fn merge_same_points<ManifoldData, ContactData: Copy>(
+    manifold: &mut ContactManifold<ManifoldData, ContactData>,
+    order: &mut Vec<usize>,
+) {
+    // Along an axis the contact spreads out in, those that may be the same are next to each other.
+    let axis = manifold.local_n1.abs().min_position();
+    let points = &mut manifold.points;
+    let along = |point: &TrackedContact<ContactData>| point.local_p1[axis];
+    order.clear();
+    order.extend(0..points.len());
+    order.sort_unstable_by(|a, b| {
+        let places = along(&points[*a]).total_cmp(&along(&points[*b]));
+        places.then(a.cmp(b))
+    });
+    const GONE: Real = Real::MAX;
+    for i in 1..order.len() {
+        let at = order[i];
+        for &other in order[..i].iter().rev() {
+            if along(&points[at]) - along(&points[other]) >= SAME_POINT {
+                break;
+            }
+            let apart = points[at].local_p1.distance_squared(points[other].local_p1);
+            if points[other].dist == GONE || apart >= SAME_POINT * SAME_POINT {
+                continue;
+            }
+            let (first, second) = (at.min(other), at.max(other));
+            if points[second].dist < points[first].dist {
+                points[first] = points[second];
+            }
+            points[second].dist = GONE;
+            if second == at {
+                break;
+            }
+        }
     }
+    points.retain(|point| point.dist != GONE);
 }

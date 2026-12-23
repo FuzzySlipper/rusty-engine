@@ -107,8 +107,11 @@ all of it here. What differs:
 - **Boxes once.** A voxel is tested as a box that reaches on wherever it has a
   neighbor, so most of a shape's voxels are tested as the same few. Two boxes are
   tested once a step, and the voxels then share out the points between them.
-- **A manifold for each normal,** not for each pair of voxels. Rapier merges what
-  is alike, and spent as long on that as was spent here. There are never fewer
+- **A manifold for each normal,** not for each pair of voxels, with a point where
+  several voxels share one there once. What is kept grows with the voxels that
+  meet: two plates of 128 by 128 voxels, studded like a checkerboard, touch at
+  16,639 points in 65 ms (`two_studded_plates_touch_once_at_each_corner_of_a_stud`).
+  Rapier merges what is alike, which this saves it. There are never fewer
   than two, the second one empty: with one, Rapier does not carry its impulses
   over by where they are.
 - **`VoxelsMotion`.** With it, contacts that the motion does not bring or leave
