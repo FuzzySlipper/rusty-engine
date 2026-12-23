@@ -7,8 +7,9 @@
 //!     [--frames FROM..TO [--every N] [--camera NAME|walk]]
 //!     [--crowd 4,32,128,384,768] [--stress 0,500] [--replay FILE]
 //!     [--draw chunks|volumes|meshes|automatic|volumes+meshes|meshes+volumes]
-//!     [--time STILL] [--wait yes] [--region CELLS] [--shadows raster|traced]
-//!     [--shadowed N] [--antialiasing off|temporal|dlss] [--render-scale S]
+//!     [--budget MICROSECONDS] [--time STILL] [--wait yes] [--region CELLS]
+//!     [--shadows raster|traced] [--shadowed N]
+//!     [--antialiasing off|temporal|dlss] [--render-scale S]
 //!     [--glass NAME,...|all] [--grates NAME,...|all] [--occlusion yes]
 //! ```
 //!
@@ -24,6 +25,8 @@
 //!   volumes walked cell by cell, as meshes of their blocks of cells, or as
 //!   each one's doings choose. Of two joined by a `+`, the second draws the
 //!   pieces that break off.
+//! - `--budget`: how long a frame goes on changing how bodies are drawn, where
+//!   that is `automatic`.
 //! - `--region`: the edge of those blocks.
 //! - `--shadows`: the sun's shadows from its cascades or traced as rays.
 //! - `--shadowed`: how many of the scene's lights that cast shadows do, the
@@ -48,7 +51,7 @@ mod support;
 #[path = "../tests/support/voxel_bodies.rs"]
 mod voxel_bodies;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use render_model::{
     Antialiasing, EnvironmentOp, IndirectAmbient, IndirectLightDescriptor, RenderDiff,
@@ -82,6 +85,7 @@ struct Arguments {
     stress: Vec<u32>,
     replay: Option<std::path::PathBuf>,
     draw: String,
+    budget: Option<Duration>,
     time: Option<u32>,
     wait: bool,
     region: u32,
@@ -110,6 +114,7 @@ fn arguments() -> Arguments {
         stress: Vec::new(),
         replay: None,
         draw: "chunks".to_owned(),
+        budget: None,
         time: None,
         wait: false,
         region: VOXEL_BODY_REGION_EDGE,
@@ -147,6 +152,7 @@ fn arguments() -> Arguments {
             "--occlusion" => parsed.occlusion = value == "yes",
             "--glass" => parsed.glass = value,
             "--grates" => parsed.grates = value,
+            "--budget" => parsed.budget = Some(Duration::from_micros(number(&value).into())),
             "--time" => parsed.time = Some(number(&value)),
             "--wait" => parsed.wait = value == "yes",
             "--region" => parsed.region = number(&value),
@@ -220,7 +226,9 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
                 other => panic!("no way to draw {other}"),
             };
             let (whole, pieces) = names.split_once('+').unwrap_or((names, names));
-            Box::new(Projected::new(named(whole), named(pieces), a.region, &ops))
+            let mut drawn = Projected::new(named(whole), named(pieces), a.region, &ops);
+            drawn.choice_time = a.budget.unwrap_or(drawn.choice_time);
+            Box::new(drawn)
         }
     };
     harness.apply(ops);

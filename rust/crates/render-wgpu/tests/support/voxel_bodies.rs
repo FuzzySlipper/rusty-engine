@@ -192,12 +192,11 @@ impl BodyDrawing for ChunkMeshes {
     }
 }
 
-/// The Engine's two ways of drawing a voxel body, through the projectors the
-/// voxel body service drives.
 /// How long a publish goes on changing drawings, as a service call does.
 const CHOICE_TIME: Duration = Duration::from_micros(500);
 
-/// The bodies a replay starts with drawn one way, and the pieces that break
+/// The Engine's ways of drawing a voxel body, through the projector the voxel
+/// body service drives. The bodies a replay starts with drawn one way, and the pieces that break
 /// off them the same way or another.
 pub struct Projected {
     whole: VoxelBodyDrawing,
@@ -207,6 +206,7 @@ pub struct Projected {
     drawings: VoxelBodyDrawings,
     eye: Option<VoxelBodyEye>,
     choice: VoxelBodyChoiceReadout,
+    pub choice_time: Duration,
     look: VoxelBodyLook,
     ops: Vec<RenderDiff>,
     materials: BTreeMap<String, RenderMaterialDescriptor>,
@@ -243,6 +243,7 @@ impl Projected {
             drawings: VoxelBodyDrawings::new("corridor", region_edge, options),
             eye: None,
             choice: VoxelBodyChoiceReadout::default(),
+            choice_time: CHOICE_TIME,
             look: VoxelBodyLook {
                 materials: palette()
                     .map(|(id, _)| (u16::from(id), voxel_material_id(u16::from(id))))
@@ -377,14 +378,14 @@ impl BodyDrawing for Projected {
     fn publish(&mut self) -> Vec<RenderDiff> {
         let materials = &self.materials;
         let material = |id: &str| materials.get(id);
-        let begun = Instant::now();
+        let (begun, time) = (Instant::now(), self.choice_time);
         let conditions = VoxelBodyConditions {
             scene: self.eye,
             backdrop: None,
             volumes: true,
             // A body at rest has no more moves in a replay.
             asleep: &|_| true,
-            more: &mut || begun.elapsed() < CHOICE_TIME,
+            more: &mut || begun.elapsed() < time,
         };
         let mut meshed = VoxelBodyMeshReadout::default();
         self.choice = (self.drawings)
