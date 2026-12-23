@@ -25,12 +25,13 @@ const LAMP_LAYERS: u32 = 6;
 const LAMP_AT: [f32; 3] = [-4.0, 3.0, -12.0];
 const LAMP_RANGE: f32 = 12.0;
 
-fn harness(steady_sun_shadows: bool) -> Harness {
+fn harness(steady_sun_shadows: bool, shadow_budget: Option<u32>) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
         settings: RendererSettingsDescriptor {
             shadows: true,
             steady_sun_shadows,
+            shadow_budget,
             ..RendererSettingsDescriptor::DEFAULT
         },
         ..RendererOptions::default()
@@ -161,7 +162,7 @@ fn a_moving_caster_draws_as_a_scene_drawn_anew() {
         (&slide, 0.0, true),
         (&jumps, 0.0, true),
     ] {
-        let mut harness = harness(steady);
+        let mut harness = harness(steady, None);
         harness.apply(scene(path[0]));
         harness.render(&view(-4.0));
         let near = |x: f32| (-16.5..8.5).contains(&x);
@@ -180,7 +181,7 @@ fn a_moving_caster_draws_as_a_scene_drawn_anew() {
 #[test]
 fn parts_that_come_and_go_draw_as_a_scene_drawn_anew() {
     for steady in [false, true] {
-        let mut harness = harness(steady);
+        let mut harness = harness(steady, None);
         harness.apply(scene(-6.0));
         harness.render(&view(-4.0));
         let (post, crate_) = ("mesh/post", "mesh/crate");
@@ -199,4 +200,33 @@ fn parts_that_come_and_go_draw_as_a_scene_drawn_anew() {
         ];
         follow(&mut harness, steps, |_| -4.0);
     }
+}
+
+/// A lamp past the budget keeps a small shadow of what stands still: a crate
+/// that sets off leaves it, moves without redrawing it, and is in it again
+/// once it has rested.
+#[test]
+fn a_small_shadow_holds_what_stands_still() {
+    let mut harness = harness(false, Some(SUN_LAYERS));
+    let view = view(-4.0);
+    let as_anew = |harness: &mut Harness, when: &str| {
+        let (_, picture) = harness.render(&view);
+        let (fresh, _) = harness.fresh(&view);
+        let anew = harness.target.read_rgba(&harness.gpu);
+        assert_eq!(differing_pixels(&picture, &anew), 0, "{when}");
+        harness.assert_shadow_maps(&fresh, when);
+    };
+    harness.apply(scene(-6.0));
+    as_anew(&mut harness, "standing");
+    assert_eq!(harness.renderer.shadow_report().casting_small, 1);
+    for step in 0..5 {
+        harness.apply(vec![update(CRATE, Some(-5.8 + 0.2 * step as f32), None)]);
+        let (drawn, _) = harness.render(&view);
+        let most = SUN_LAYERS + if step == 0 { LAMP_LAYERS } else { 0 };
+        assert!(drawn.shadow_layers <= most, "step {step}: {drawn:?}");
+    }
+    for _ in 0..30 {
+        harness.render(&view);
+    }
+    as_anew(&mut harness, "at rest");
 }

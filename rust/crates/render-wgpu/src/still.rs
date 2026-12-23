@@ -51,6 +51,7 @@ impl Renderer {
             // A frame without a world view draws none of these maps.
             || (self.horizon_followed && self.terrain_horizon.unfinished())
             || self.squares_wait
+            || self.shadows.layers.iter().any(|layer| layer.awaits_rest())
             || tracing;
         if building {
             // One more shows what the last share finished.

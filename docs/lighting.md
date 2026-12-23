@@ -91,10 +91,18 @@ copies cast only from half a metre out.
 requesting lights cast each frame: higher `ShadowPriority` first, then nearer
 the camera (a directional or ambient light counts as nearest), each while its
 layers fit; a light already casting counts a metre nearer so the choice does
-not flicker. The others light without a shadow. A product keeps its intents and
+not flicker. A point or spot light the budget leaves out keeps a small shadow,
+64 texels a map: its edge is coarse, but its light stays behind walls. It holds
+the meshes that stand still. One that moves leaves it, and is back half a second
+after it comes to rest; scatter copies, sprites and splat figures are never in
+it, so nothing that moves costs a lamp past the budget anything. Small maps come
+on top of the budget and share one page of the atlas, room for 170 point lights,
+in the same order; what is past that, and a sun or an ambient light left out,
+lights without a shadow. A product keeps its intents and
 priorities and needs no nearest-N policy of its own. `engine.renderer.status`
 reports the layers, pages, budget, casting lights, the renderer handles of
-lights the budget left out, the layers and casters re-rendered last frame, and
+lights the budget left out and how many of those cast a small shadow
+(`smallShadowLights`), the layers and casters re-rendered last frame, and
 the atlas's GPU bytes (`atlasBytes`, every allocated depth page). `readers`
 names what read the layers last frame, how many each did and how many nothing
 else read (`alone`), and `unreadLayers` counts those nothing read, which are

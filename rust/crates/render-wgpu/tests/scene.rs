@@ -3252,17 +3252,21 @@ fn a_shadow_budget_casts_the_nearest_lamps_and_reports_the_rest() {
         ..RendererOptions::default()
     });
     lamp_row(&mut harness, 4, 0);
-    // Near the first two lamps: they cast, the far two are skipped.
+    // Near the first two lamps: they cast, the far two are skipped and cast
+    // small shadows.
     harness.render(&camera([3.0, 3.0, 6.0], 0.0, -25.0));
     let report = harness.renderer.shadow_report();
     assert_eq!(
-        (report.casting, report.layers, report.budget),
-        (2, 12, Some(12))
+        (report.casting, report.casting_small, report.layers),
+        (2, 2, 24)
     );
+    assert_eq!(report.budget, Some(12));
     assert_eq!(report.skipped, vec![1002, 1003]);
     // Walking to the far end swaps them.
     harness.render(&camera([15.0, 3.0, 6.0], 0.0, -25.0));
-    assert_eq!(harness.renderer.shadow_report().skipped, vec![1000, 1001]);
+    let report = harness.renderer.shadow_report();
+    assert_eq!(report.skipped, vec![1000, 1001]);
+    assert_eq!(report.casting_small, 2);
     // Without a budget every lamp casts.
     let mut unlimited = Harness::new(RendererOptions {
         default_world_lights: false,
@@ -3276,6 +3280,57 @@ fn a_shadow_budget_casts_the_nearest_lamps_and_reports_the_rest() {
     unlimited.render(&camera([3.0, 3.0, 6.0], 0.0, -25.0));
     let report = unlimited.renderer.shadow_report();
     assert_eq!((report.casting, report.skipped.len()), (4, 0));
+    assert_eq!(report.casting_small, 0);
+}
+
+/// A lamp left out of a budget lights the floor before a wall 20 cm thick,
+/// and none of it behind, as it does with a shadow of its own.
+#[test]
+fn a_lamp_past_the_budget_keeps_its_light_behind_a_wall() {
+    let draw = |shadows, shadow_budget| {
+        let mut harness = Harness::new(RendererOptions {
+            default_world_lights: false,
+            settings: RendererSettingsDescriptor {
+                shadows,
+                shadow_budget,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
+            ..RendererOptions::default()
+        });
+        lamp_row(&mut harness, 1, 0);
+        harness.apply(vec![
+            static_mesh(
+                "mesh/wall",
+                box_mesh([-4.0, 0.0, -0.1], [4.0, 3.0, 0.1], |_| 0),
+                "material/floor",
+            ),
+            instance(
+                2,
+                None,
+                "mesh/wall",
+                transform([0.0, 0.0, -1.5], 0.0, [1.0; 3]),
+            ),
+        ]);
+        // From above, the wall across the middle: rows by metres behind it.
+        let (_, frame) = harness.render(&camera([0.0, 9.0, -1.5], 0.0, -90.0));
+        let row =
+            |z: f32| (HEIGHT as f32 * 0.5 * (1.0 - z / 9.0 / 30f32.to_radians().tan())) as u32;
+        let across = WIDTH / 2 - 10..WIDTH / 2 + 10;
+        let floor = |far, near| mean(&frame, across.clone(), row(far)..row(near))[1];
+        let (behind, before) = (floor(1.6, 0.4), floor(-0.4, -1.6));
+        let report = harness.renderer.shadow_report();
+        (behind, before, (report.casting, report.casting_small))
+    };
+    let (dark, lit, casting) = draw(true, None);
+    let (dark_small, lit_small, small) = draw(true, Some(4));
+    let (through, ..) = draw(false, None);
+    assert_eq!((casting, small), ((1, 0), (0, 1)));
+    assert!(
+        through > dark + 40.0,
+        "{through} without a shadow, {dark} with"
+    );
+    assert!((dark_small - dark).abs() < 1.0, "{dark_small} for {dark}");
+    assert!((lit_small - lit).abs() < 1.0, "{lit_small} for {lit}");
 }
 
 #[test]

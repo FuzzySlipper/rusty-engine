@@ -2083,7 +2083,10 @@ impl Renderer {
             .layers
             .iter()
             .map(|layer| {
-                let draws = !layer.is_backdrop() && layer.has_view() && !layer.readers.is_empty();
+                let draws = !layer.is_backdrop()
+                    && layer.is_fine()
+                    && layer.has_view()
+                    && !layer.readers.is_empty();
                 (casting && draws).then(|| {
                     (
                         layer.light_camera(),

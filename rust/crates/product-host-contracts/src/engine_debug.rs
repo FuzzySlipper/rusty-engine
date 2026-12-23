@@ -118,6 +118,8 @@ pub struct ProductHostShadowStatistics {
     pub casting_lights: usize,
     #[ts(type = "number[]")]
     pub skipped_lights: Vec<u64>,
+    /// How many of the lights left out cast a small shadow.
+    pub small_shadow_lights: usize,
     /// Layers re-rendered in the last frame and the casters drawn into them.
     pub rendered_layers: u32,
     pub rendered_casters: u32,

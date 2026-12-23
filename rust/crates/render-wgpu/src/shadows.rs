@@ -9,9 +9,10 @@
 //! Every shown scene part casts and every lit part receives, so a new object
 //! needs no shadow setup. Each layer draws only the casters inside its view
 //! and, for a point or spot light with a range, inside that range. With a
-//! budget (`RendererSettingsDescriptor::shadow_budget`), only the lights `choose` keeps
-//! cast; the rest light without a shadow. So do the lights whose layers
-//! would take more pages than the device's texture arrays have layers.
+//! budget (`RendererSettingsDescriptor::shadow_budget`), only the lights
+//! `choose` keeps cast so; the lamps left out cast through tiles of 64 texels,
+//! which keep their light behind walls. So do those whose layers would take
+//! more pages than the device's texture arrays have layers.
 //!
 //! The shadow cameras: spot lights over twice the cone angle; point lights
 //! over six 90° faces; both with near 0.5 and far = range, or 500 without
@@ -79,7 +80,14 @@ use crate::target::DEPTH_FORMAT;
 pub(crate) const PAGE_SIZE: u32 = 2048;
 /// The smallest layer; a resolution rounds up to a power of two between
 /// this and a page.
-const MIN_LAYER_SIZE: u32 = 256;
+const MIN_LAYER_SIZE: u32 = SMALL_LAYER_SIZE;
+/// The least a light may ask for.
+const MIN_ASKED_SIZE: u32 = 256;
+/// A layer of a lamp that a budget, or the device's pages, leave out: enough
+/// that its light stays behind walls.
+const SMALL_LAYER_SIZE: u32 = 64;
+/// The most of those: what one page holds, 170 point lamps' faces.
+const SMALL_LAYERS: u32 = (PAGE_SIZE / SMALL_LAYER_SIZE).pow(2);
 /// Layer sizes by light kind when the light names none.
 const DEFAULT_LAYER_SIZE: u32 = 512;
 const DEFAULT_CASCADE_SIZE: u32 = 1024;
@@ -136,7 +144,7 @@ impl LayerSettings {
         let size = match settings.resolution {
             0 => default_size,
             resolution => resolution
-                .clamp(MIN_LAYER_SIZE, PAGE_SIZE)
+                .clamp(MIN_ASKED_SIZE, PAGE_SIZE)
                 .next_power_of_two(),
         };
         Self {
@@ -488,15 +496,39 @@ pub(crate) struct ShadowCandidate {
     pub ray_reach: Option<f32>,
 }
 
+/// What a candidate casts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Casts {
+    /// Layers as large as it asks.
+    Full,
+    /// A lamp left out of those: small ones.
+    Small,
+    Nothing,
+}
+
+impl ShadowCandidate {
+    /// Its layers when it casts so.
+    pub fn sources(&self, casts: Casts) -> impl Iterator<Item = LayerSource> + '_ {
+        (self.layers.iter().copied())
+            .filter(move |_| casts != Casts::Nothing)
+            .map(move |mut source| {
+                if let (Casts::Small, LayerSource::Fixed { settings, .. }) = (casts, &mut source) {
+                    settings.size = SMALL_LAYER_SIZE;
+                }
+                source
+            })
+    }
+}
+
 /// How much nearer a light that already casts counts, so the choice does
 /// not flicker as the camera moves.
 const CASTING_HYSTERESIS: f32 = 1.0;
 
-/// Layers of each size (256, 512, 1024, 2048).
-type SizeCounts = [u32; 4];
+/// Layers of each size, from 64 to 2048.
+type SizeCounts = [u32; 6];
 
-fn count_layers(counts: &mut SizeCounts, candidate: &ShadowCandidate) {
-    for layer in &candidate.layers {
+fn count_layers(counts: &mut SizeCounts, candidate: &ShadowCandidate, casts: Casts) {
+    for layer in candidate.sources(casts) {
         let size = layer.settings().size;
         counts[(size / MIN_LAYER_SIZE).trailing_zeros() as usize] += 1;
     }
@@ -515,25 +547,27 @@ fn packed_pages(counts: &SizeCounts) -> u32 {
         .sum()
 }
 
-/// Which candidates cast: those whose layers fit `pages` atlas pages (the
+/// What each candidate casts with. In full, those whose layers fit `pages` atlas pages (the
 /// device's texture array layers) packed afresh, and with a budget, at
 /// most that many layers casters draw into. All of them where they fit; else by priority
 /// (higher first), then distance from `eye` (a light in `casting` counted
-/// CASTING_HYSTERESIS nearer), each while its layers still fit.
+/// CASTING_HYSTERESIS nearer), each while its layers still fit. The lamps left
+/// out cast through small layers, in that order while one page holds those and
+/// the device has it.
 pub(crate) fn choose(
     candidates: &[ShadowCandidate],
     budget: Option<u32>,
     pages: u32,
     eye: Vec3,
     casting: &HashSet<RenderHandle>,
-) -> Vec<bool> {
+) -> Vec<Casts> {
     if budget.is_none() {
         let mut all = SizeCounts::default();
         for candidate in candidates {
-            count_layers(&mut all, candidate);
+            count_layers(&mut all, candidate, Casts::Full);
         }
         if packed_pages(&all) <= pages {
-            return vec![true; candidates.len()];
+            return vec![Casts::Full; candidates.len()];
         }
     }
     let budget = budget.unwrap_or(u32::MAX);
@@ -554,19 +588,30 @@ pub(crate) fn choose(
             .cmp(&a.priority)
             .then(distance(a).total_cmp(&distance(b)))
     });
-    let mut chosen = vec![false; candidates.len()];
+    let mut chosen = vec![Casts::Nothing; candidates.len()];
     let (mut used, mut counts) = (0, SizeCounts::default());
-    for index in order {
+    for &index in &order {
         let layers = candidates[index]
             .layers
             .iter()
             .filter(|layer| !matches!(layer, LayerSource::Horizon { .. }))
             .count() as u32;
         let mut with = counts;
-        count_layers(&mut with, &candidates[index]);
+        count_layers(&mut with, &candidates[index], Casts::Full);
         if used + layers <= budget && packed_pages(&with) <= pages {
-            chosen[index] = true;
+            chosen[index] = Casts::Full;
             used += layers;
+            counts = with;
+        }
+    }
+    for index in order {
+        if chosen[index] == Casts::Full || candidates[index].position.is_none() {
+            continue;
+        }
+        let mut with = counts;
+        count_layers(&mut with, &candidates[index], Casts::Small);
+        if with[0] <= SMALL_LAYERS && packed_pages(&with) <= pages {
+            chosen[index] = Casts::Small;
             counts = with;
         }
     }
@@ -931,12 +976,26 @@ impl ShadowLayer {
         )
     }
 
+    /// Whether its map is fine enough for more than walls. A small one holds
+    /// the meshes that stand still, as they were when it was drawn, whatever
+    /// time and the wind bend. It leaves out what moves, and the selected
+    /// scatter copies, sprites and splat figures: each of those would cost
+    /// every lamp past the budget something in every frame.
+    pub fn is_fine(&self) -> bool {
+        self.tile.size > SMALL_LAYER_SIZE
+    }
+
     /// A square whose static cache holds the selected scatter copies as well:
     /// they are as the camera saw them when it was drawn, which it stays near
     /// enough to. Where copies `sway`, only a square whose texels are too
     /// wide to show it.
     pub fn keeps_copies(&self, sway: bool) -> bool {
         self.is_square() && (!sway || self.texels_a_metre() < SWAY_TEXELS)
+    }
+
+    /// Whether the selected scatter copies redraw it as the wind moves them.
+    pub fn follows_copies(&self) -> bool {
+        self.is_fine() && !self.keeps_copies(true)
     }
 
     /// A cascade has a view once a world view fitted it.
@@ -1229,7 +1288,7 @@ impl ShadowMaps {
     /// The ground's own maps hold none of it.
     pub fn recast_scatter(&mut self) {
         for layer in &mut self.layers {
-            if layer.is_backdrop() || layer.is_horizon() {
+            if layer.is_backdrop() || layer.is_horizon() || !layer.is_fine() {
                 continue;
             }
             layer.stale = Stale::Whole;
@@ -1663,12 +1722,9 @@ mod tests {
         }));
     }
 
-    /// #11841: the atlas's pages are one texture array's layers. Lights
-    /// whose layers fit the device's, packed afresh, all cast; past them,
-    /// the priority and nearer lights cast, as under a budget.
-    #[test]
-    fn the_devices_array_layers_keep_the_lights_whose_pages_fit() {
-        let lamp = |raw: u64, x: f32, faces: usize, size: u32| ShadowCandidate {
+    /// A light `x` metres along that asks for `faces` layers.
+    fn lamp(raw: u64, x: f32, faces: usize, size: u32) -> ShadowCandidate {
+        ShadowCandidate {
             light: RenderHandle::new(raw),
             row: raw as u32,
             layers: (0..faces).map(|_| layer(size).source).collect(),
@@ -1676,7 +1732,15 @@ mod tests {
             position: Some(Vec3::new(x, 0.0, 0.0)),
             backdrop_row: None,
             ray_reach: None,
-        };
+        }
+    }
+
+    /// #11841: the atlas's pages are one texture array's layers. Lights
+    /// whose layers fit the device's, packed afresh, all cast; past them,
+    /// the priority and nearer lights cast, as under a budget.
+    #[test]
+    fn the_devices_array_layers_keep_the_lights_whose_pages_fit() {
+        use Casts::{Full, Nothing, Small};
         let none = HashSet::new();
         // Two point lamps' twelve 512 faces share a page; a 2048 spot takes
         // one of its own.
@@ -1685,7 +1749,7 @@ mod tests {
             lamp(2, 2.0, 6, 512),
             lamp(3, 3.0, 1, 2048),
         ];
-        assert_eq!(choose(&fit, None, 2, Vec3::ZERO, &none), [true; 3]);
+        assert_eq!(choose(&fit, None, 2, Vec3::ZERO, &none), [Full; 3]);
         // A second 2048 spot needs a third page. Nearest first: the spot
         // that would take it is left out, and the farthest lamp, whose faces
         // share the 512 page, still casts.
@@ -1697,47 +1761,63 @@ mod tests {
         ];
         assert_eq!(
             choose(&over, None, 2, Vec3::ZERO, &none),
-            [true, true, false, true]
+            [Full, Full, Nothing, Full]
         );
-        // With a budget of twelve layers too, that lamp is past it.
+        // With a budget of twelve layers too, that lamp is past it. With two
+        // pages more the spot casts, and the lamp through small layers.
         assert_eq!(
             choose(&over, Some(12), 2, Vec3::ZERO, &none),
-            [false, true, false, true]
+            [Nothing, Full, Nothing, Full]
+        );
+        assert_eq!(
+            choose(&over, Some(12), 4, Vec3::ZERO, &none),
+            [Small, Full, Full, Full]
         );
     }
 
     #[test]
+    fn small_layers_fill_one_page() {
+        use Casts::{Full, Nothing, Small};
+        let mut lamps: Vec<_> = (0..200).map(|n| lamp(n, n as f32, 6, 512)).collect();
+        lamps.push(ShadowCandidate {
+            position: None,
+            ..lamp(200, 0.0, 4, 2048)
+        });
+        let chosen = choose(&lamps, Some(12), PAGES, Vec3::ZERO, &HashSet::new());
+        let count = |casts| chosen.iter().filter(|chosen| **chosen == casts).count();
+        // The sun and a lamp, 170 lamps more, and the farthest without.
+        assert_eq!((count(Full), count(Small), count(Nothing)), (2, 170, 29));
+        assert_eq!((chosen[170], chosen[171]), (Small, Nothing));
+    }
+
+    #[test]
     fn a_budget_keeps_priority_then_the_nearest_lights() {
-        let lamp = |raw: u64, x: f32, priority: i32| ShadowCandidate {
-            light: RenderHandle::new(raw),
-            row: raw as u32,
-            layers: (0..6).map(|_| layer(512).source).collect(),
+        use Casts::{Full, Small};
+        let lamp = |raw, x, priority| ShadowCandidate {
             priority,
-            position: Some(Vec3::new(x, 0.0, 0.0)),
-            backdrop_row: None,
-            ray_reach: None,
+            ..lamp(raw, x, 6, 512)
         };
         let candidates = [lamp(1, 10.0, 0), lamp(2, 3.0, 0), lamp(3, 20.0, 1)];
         let none = HashSet::new();
         assert_eq!(
             choose(&candidates, None, PAGES, Vec3::ZERO, &none),
-            [true; 3]
+            [Full; 3]
         );
         // Room for two lamps: the priority one, then the nearer.
         assert_eq!(
             choose(&candidates, Some(12), PAGES, Vec3::ZERO, &none),
-            [false, true, true]
+            [Small, Full, Full]
         );
         // A lamp casting keeps its place against one slightly nearer.
         let near_tie = [lamp(1, 5.5, 0), lamp(2, 5.0, 0)];
         let casting = HashSet::from([RenderHandle::new(1)]);
         assert_eq!(
             choose(&near_tie, Some(6), PAGES, Vec3::ZERO, &casting),
-            [true, false]
+            [Full, Small]
         );
         assert_eq!(
             choose(&near_tie, Some(6), PAGES, Vec3::ZERO, &none),
-            [false, true]
+            [Small, Full]
         );
     }
 

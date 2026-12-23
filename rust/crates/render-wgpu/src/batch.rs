@@ -422,8 +422,12 @@ pub(crate) fn within_reach(
 }
 
 /// Whether a part's bounds touch a sphere (centre, radius).
-pub(crate) fn touches(parts: &Parts, id: PartId, (centre, radius): (Vec3, f32)) -> bool {
-    let bounds = parts.cull_bounds(id);
+pub(crate) fn touches(parts: &Parts, id: PartId, reach: (Vec3, f32)) -> bool {
+    meets(parts.cull_bounds(id), reach)
+}
+
+/// Whether a box touches a sphere (centre, radius).
+pub(crate) fn meets(bounds: &Aabb, (centre, radius): (Vec3, f32)) -> bool {
     !bounds.is_empty()
         && (bounds.min.max(centre.min(bounds.max))).distance_squared(centre) <= radius * radius
 }

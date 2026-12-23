@@ -17,8 +17,23 @@ use crate::tables::{PartId, Parts};
 use crate::volumes::Volumes;
 
 /// How many frames a caster lies still before a layer whose view changes
-/// anyway counts it among its static casters again.
+/// anyway counts it among its static casters again, and before a small layer
+/// takes it in.
 const RESTED_FRAMES: u64 = 30;
+
+/// The frame, and how many a caster has lain still once it rests.
+#[derive(Clone, Copy)]
+pub(crate) struct Rest {
+    frame: u64,
+    after: u64,
+}
+
+impl Rest {
+    /// Whether what last moved in frame `moved` rests.
+    fn holds(self, moved: u64) -> bool {
+        self.frame - moved >= self.after
+    }
+}
 
 /// The parts whose casting may have changed since the layers were listed.
 #[derive(Default)]
@@ -53,22 +68,49 @@ impl Changes {
 
 /// The caster candidates of a render layer: gathered by the first shadow
 /// layer that asks, and once for the layers of a light that share a reach, as
-/// a point light's six faces do.
+/// a point light's six faces do. So the changes about a light.
 struct Pool<'a> {
     parts: &'a Parts,
     world: OnceCell<Vec<PartId>>,
     backdrop: OnceCell<Vec<PartId>>,
     reached: Option<((Vec3, f32), Vec<PartId>)>,
+    changed: Vec<PartId>,
+    changed_about: Option<((Vec3, f32), Vec<PartId>)>,
 }
 
 impl<'a> Pool<'a> {
-    fn new(parts: &'a Parts) -> Self {
+    fn new(parts: &'a Parts, changes: &Changes) -> Self {
         Self {
             parts,
             world: OnceCell::new(),
             backdrop: OnceCell::new(),
             reached: None,
+            changed: changes.iter().collect(),
+            changed_about: None,
         }
+    }
+
+    /// The parts changed that `layer` may hold or draw now: those that stand
+    /// within its light's reach, or did when the layers were last listed.
+    fn changed(&mut self, layer: &ShadowLayer) -> &[PartId] {
+        let Some(reach) = layer.reach() else {
+            return &self.changed;
+        };
+        if self
+            .changed_about
+            .as_ref()
+            .is_none_or(|(at, _)| *at != reach)
+        {
+            let state = &self.parts.state;
+            let about = (self.changed.iter().copied())
+                .filter(|&id| {
+                    batch::meets(&state[id as usize].listed_bounds, reach)
+                        || batch::touches(self.parts, id, reach)
+                })
+                .collect();
+            self.changed_about = Some((reach, about));
+        }
+        &self.changed_about.as_ref().expect("gathered").1
     }
 
     /// Those of `layer`'s render layer.
@@ -101,6 +143,14 @@ fn timed(parts: &Parts, id: PartId) -> bool {
 }
 
 impl Renderer {
+    /// What rests now: in a still, whatever its scene holds.
+    pub(crate) fn rest(&self) -> Rest {
+        Rest {
+            frame: self.shadow_frame,
+            after: if self.still { 0 } else { RESTED_FRAMES },
+        }
+    }
+
     /// Bring the shadow layers' casters up to date with the `changes` of the
     /// parts and the views the layers have now. A layer whose casters differ,
     /// or hold one that changed, is stale; the others keep their maps.
@@ -109,8 +159,9 @@ impl Renderer {
             return;
         }
         let started = crate::Instant::now();
+        let rest = self.rest();
         let (parts, volumes) = (&self.tables.parts, &self.volumes);
-        let mut candidates = Pool::new(parts);
+        let mut candidates = Pool::new(parts, changes);
         // Casters follow the world and viewmodel lists in the instance
         // buffer: fixed layers' first, then cascades', so a fit moves no
         // fixed layer's list.
@@ -121,12 +172,17 @@ impl Renderer {
                 .filter(|layer| layer.is_cascade() == cascades && layer.has_view());
             for layer in layers {
                 if std::mem::take(&mut layer.refit) {
-                    layer.settle(self.shadow_frame);
+                    layer.settle(rest);
                     let candidates = candidates.of(layer);
-                    changed |=
-                        layer.list_all(parts, volumes, candidates, changes, self.shadow_frame);
-                } else if !changes.is_empty() {
-                    changed |= layer.list_changes(parts, volumes, changes, self.shadow_frame);
+                    changed |= layer.list_all(parts, volumes, candidates, changes, rest);
+                } else {
+                    let mut rested = layer.take_rested(rest);
+                    let ids = candidates.changed(layer);
+                    rested.retain(|id| !ids.contains(id));
+                    if !ids.is_empty() || !rested.is_empty() {
+                        let ids = ids.iter().chain(&rested).copied();
+                        changed |= layer.list_changes(parts, volumes, ids, changes, rest);
+                    }
                 }
                 changed |= layer.rebase(parts, base);
                 base += layer.instances();
@@ -165,30 +221,63 @@ impl ShadowLayer {
 
     /// Count what has not moved for a while among the static casters again:
     /// for a layer that draws those anew.
-    fn settle(&mut self, frame: u64) {
-        (self.moving).retain(|_, moved| frame.saturating_sub(*moved) < RESTED_FRAMES);
+    fn settle(&mut self, rest: Rest) {
+        self.moving.retain(|_, moved| !rest.holds(*moved));
+    }
+
+    /// Whether a caster a small layer left out has come to rest.
+    pub fn has_rested(&self, rest: Rest) -> bool {
+        !self.is_fine() && self.moving.values().any(|moved| rest.holds(*moved))
+    }
+
+    /// Whether it leaves one out that has yet to.
+    pub fn awaits_rest(&self) -> bool {
+        !self.is_fine() && !self.moving.is_empty()
+    }
+
+    /// Whether a caster that moves is drawn apart from its static ones, or in
+    /// a small layer not at all.
+    fn parts_movers(&self, rest: Rest) -> bool {
+        self.is_fine() || rest.after > 0
+    }
+
+    /// Those that have, which it takes in now.
+    fn take_rested(&mut self, rest: Rest) -> Vec<PartId> {
+        let mut rested = Vec::new();
+        if self.has_rested(rest) {
+            self.moving.retain(|&id, moved| {
+                let rests = rest.holds(*moved);
+                rested.extend(rests.then_some(id));
+                !rests
+            });
+        }
+        rested
     }
 
     /// List the casters of all `candidates`. Returns whether a list differs.
     ///
     /// A caster that moves turns dynamic for the layer: its moves then
     /// redraw only the dynamic casters over the cached static ones. A caster
-    /// whose stage reads time is dynamic everywhere, so time moving redraws
-    /// it alone. An edited volume stays where it was: the cache takes it
-    /// anew, and what falls off it redraws without it.
+    /// whose stage reads time is dynamic in every fine layer, so time moving
+    /// redraws it alone. An edited volume stays where it was: the cache takes
+    /// it anew, and what falls off it redraws without it. A small layer holds
+    /// no dynamic casters: what moves stays out of it until it rests.
     fn list_all(
         &mut self,
         parts: &Parts,
         volumes: &Volumes,
         candidates: &[PartId],
         changes: &Changes,
-        frame: u64,
+        rest: Rest,
     ) -> bool {
         // Only a caster the layer already drew: a part arriving (or every
         // part, at the first upload) is not moving.
         for &id in &changes.moved {
-            if !parts.reshaped.contains_key(&id) && self.holds(id) {
-                self.moving.insert(id, frame);
+            if !parts.reshaped.contains_key(&id)
+                && self.parts_movers(rest)
+                && (self.holds(id) || self.moving.contains_key(&id))
+            {
+                self.moving.insert(id, rest.frame);
             }
         }
         let mut statics = Vec::with_capacity(candidates.len());
@@ -198,8 +287,8 @@ impl ShadowLayer {
         for &id in candidates {
             if let Some(moved) = self.moving.get(&id) {
                 moving.insert(id, *moved);
-                dynamics.push(id);
-            } else if timed(parts, id) {
+                dynamics.extend(self.is_fine().then_some(id));
+            } else if self.is_fine() && timed(parts, id) {
                 self.timed_parts.insert(id);
                 dynamics.push(id);
             } else {
@@ -221,8 +310,8 @@ impl ShadowLayer {
         changed
     }
 
-    /// List again what the `changes` alone changed. Returns whether a list
-    /// differs.
+    /// List again what the parts `ids` of the `changes` alone changed.
+    /// Returns whether a list differs.
     ///
     /// A caster that moved turns dynamic, as in `list_all`. One that came or
     /// went leaves the static casters to be drawn anew.
@@ -230,18 +319,18 @@ impl ShadowLayer {
         &mut self,
         parts: &Parts,
         volumes: &Volumes,
+        ids: impl Iterator<Item = PartId>,
         changes: &Changes,
-        frame: u64,
+        rest: Rest,
     ) -> bool {
         let (reach, of) = (self.reach(), self.casters_of());
         let near = (self.near_view()).map(|view| NearView::new(&view, volumes));
         let views = batch::CasterViews::new(&self.view_proj, near.as_ref());
         let mut touched = false;
-        // The static casters that go or stay but changed, and those that come.
-        let mut leaves = HashSet::new();
-        let mut recast = false;
-        let mut joins = Vec::new();
-        for id in changes.iter() {
+        // The static casters that go and those that come; one that stays but
+        // changed does both.
+        let (mut gone, mut come) = (Vec::new(), Vec::new());
+        for id in ids {
             let inside = batch::casts(parts, id, of)
                 && reach.is_none_or(|reach| batch::touches(parts, id, reach));
             let still = self.casters.holds(id);
@@ -254,6 +343,15 @@ impl ShadowLayer {
                 self.timed_parts.remove(&id);
             }
             if !held && !(inside && views.see(parts, id)) {
+                continue;
+            }
+            let moves = self.moving.contains_key(&id)
+                || (changes.moved.contains(&id)
+                    && self.parts_movers(rest)
+                    && !parts.reshaped.contains_key(&id)
+                    && (held || !changes.relisted.contains(&id)));
+            if moves && inside && !held && !self.is_fine() {
+                self.moving.insert(id, rest.frame);
                 continue;
             }
             touched = true;
@@ -274,26 +372,21 @@ impl ShadowLayer {
             self.stale.add(under);
             if still {
                 self.recast.add(under);
+                gone.push(id);
             }
             if !inside {
-                leaves.extend(still.then_some(id));
-            } else if timed(parts, id) {
+                continue;
+            }
+            if self.is_fine() && timed(parts, id) {
                 self.moving.remove(&id);
                 self.timed_parts.insert(id);
-                leaves.extend(still.then_some(id));
-            } else if self.moving.contains_key(&id)
-                || (changes.moved.contains(&id)
-                    && !parts.reshaped.contains_key(&id)
-                    && (held || !changes.relisted.contains(&id)))
-            {
-                self.moving.insert(id, frame);
+            } else if moves {
+                self.moving.insert(id, rest.frame);
                 self.timed_parts.remove(&id);
-                leaves.extend(still.then_some(id));
             } else {
                 self.timed_parts.remove(&id);
-                recast = true;
                 self.recast.add(under);
-                joins.extend((!still).then_some(id));
+                come.push(id);
             }
         }
         if !touched {
@@ -302,9 +395,10 @@ impl ShadowLayer {
         let list =
             |ids: &[PartId], base| Casters::new(parts, ids, &self.view_proj, near.as_ref(), base);
         let mut changed = false;
-        if recast || !leaves.is_empty() {
-            let mut ids: Vec<PartId> = (self.casters.parts().chain(joins))
-                .filter(|id| !leaves.contains(id))
+        if !gone.is_empty() || !come.is_empty() {
+            let mut ids: Vec<PartId> = (self.casters.parts())
+                .filter(|id| !gone.contains(id))
+                .chain(come)
                 .collect();
             ids.sort_unstable();
             ids.dedup();
@@ -312,8 +406,11 @@ impl ShadowLayer {
             changed = casters != self.casters;
             self.casters = casters;
         }
-        let dynamics: Vec<PartId> =
-            (self.timed_parts.iter().chain(self.moving.keys()).copied()).collect();
+        let dynamics: Vec<PartId> = if self.is_fine() {
+            (self.timed_parts.iter().chain(self.moving.keys()).copied()).collect()
+        } else {
+            Vec::new()
+        };
         let dynamic = list(&dynamics, self.casters_base + self.casters.instances());
         changed |= dynamic != self.dynamic;
         self.set_dynamic(parts, dynamic);
@@ -325,7 +422,7 @@ impl ShadowLayer {
     }
 
     fn set_dynamic(&mut self, parts: &Parts, dynamic: Casters) {
-        self.timed = dynamic.batches().any(|draw| timed(parts, draw.part));
+        self.timed = self.is_fine() && dynamic.batches().any(|draw| timed(parts, draw.part));
         self.dynamic = dynamic;
     }
 }

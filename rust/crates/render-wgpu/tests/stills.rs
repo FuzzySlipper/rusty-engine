@@ -553,3 +553,50 @@ fn a_still_has_every_square_of_a_sun_that_turned() {
     alone.driver.advance_undrawn();
     assert!(alone.capture() == expected, "a still has them all");
 }
+
+/// A lamp past the shadow budget takes a wall that moved into its small shadow
+/// once the wall rests: a held output goes on until then, and a capture that
+/// nobody watched has it at once.
+#[test]
+fn a_still_has_what_moved_in_a_small_shadow() {
+    let settings = RendererSettingsDescriptor {
+        shadows: true,
+        shadow_budget: Some(1),
+        ..RendererSettingsDescriptor::DEFAULT
+    };
+    let lamp = RenderDiff::CreateLight {
+        handle: RenderHandle::new(11),
+        parent: None,
+        light: LightDescriptor::Point {
+            color: [1.0, 0.8, 0.6],
+            intensity: 80.0,
+            enabled: true,
+            position: [0.0, 2.0, -9.0],
+            range: Some(20.0),
+            decay: 2.0,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+        },
+    };
+    let aside = RenderDiff::Update {
+        handle: RenderHandle::new(2),
+        transform: Some(transform([5.0, 0.0, 0.0], 0.0, [1.0; 3])),
+        material: None,
+        visible: None,
+        metadata: None,
+    };
+    let moved = vec![lamp.clone(), aside.clone()];
+    let expected = Stage::new(settings, moved).settled();
+    let mut watched = Stage::new(settings, vec![lamp.clone()]);
+    watched.held = true;
+    watched.settled();
+    watched.change(vec![aside.clone()]);
+    assert!(watched.output() != expected, "it has yet to rest");
+    let (frames, last) = watched.streamed();
+    assert!(last == expected, "{frames} frames more");
+    let mut alone = Stage::new(settings, vec![lamp]);
+    alone.settled();
+    alone.change(vec![aside]);
+    alone.driver.advance_undrawn();
+    assert!(alone.capture() == expected, "a still has it");
+}

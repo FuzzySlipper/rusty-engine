@@ -1253,6 +1253,7 @@ fn shadow_statistics(driver: &SceneDriver) -> ProductHostShadowStatistics {
         budget: report.budget,
         casting_lights: report.casting,
         skipped_lights: report.skipped,
+        small_shadow_lights: report.casting_small,
         rendered_layers: report.rendered_layers,
         rendered_casters: report.rendered_casters,
         atlas_bytes: report.atlas_bytes,

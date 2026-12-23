@@ -919,6 +919,7 @@ fn run() -> Result<(), String> {
             "atlasBytes": shadows.atlas_bytes,
             "staticCacheBytes": shadows.static_cache_bytes,
             "castingLights": shadows.casting,
+            "smallShadowLights": shadows.casting_small,
             "renderedLayers": shadows.rendered_layers,
             "renderedCasters": shadows.rendered_casters,
             "unreadLayers": shadows.unread_layers,

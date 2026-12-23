@@ -1370,8 +1370,8 @@ a directional light, one map for a spot light, six for a point light and one
 sky layer for an ambient light. A directional light's cascades follow the
 camera out to its `Range` (100 m by default). Set
 `RustyEngineProductShadowBudget` to a number of shadow layers to have the
-Engine choose which requesting lights cast, by `ShadowPriority` then distance
-(0, the default, for no limit).
+Engine choose which requesting lights cast in full, by `ShadowPriority` then
+distance (0, the default, for no limit); the lamps left out keep a small shadow.
 `RustyEngineProductBackdropShadows`, `enabled` (the default) or `disabled`,
 lets the brightest casting sun shadow
 [the backdrop](skies.md#the-backdrop) too. See

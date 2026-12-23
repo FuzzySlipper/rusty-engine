@@ -2753,7 +2753,7 @@ impl Renderer {
         };
         for layer in &mut self.shadows.layers {
             // It keeps what it last drew until a view reads it again.
-            if layer.readers.is_empty() {
+            if layer.readers.is_empty() || !layer.is_fine() {
                 continue;
             }
             let (mut casters, mut signature) = (Vec::new(), Vec::new());

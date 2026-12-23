@@ -575,6 +575,10 @@ budget: number | null,
  */
 castingLights: number, skippedLights: number[], 
 /**
+ * How many of the lights left out cast a small shadow.
+ */
+smallShadowLights: number, 
+/**
  * Layers re-rendered in the last frame and the casters drawn into them.
  */
 renderedLayers: number, renderedCasters: number, 

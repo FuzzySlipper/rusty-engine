@@ -37,7 +37,7 @@ use crate::light_clusters::{ClusterUniform, CLUSTER_CAPACITY};
 use crate::pipelines::CastFaces;
 use crate::shaders::Features;
 use crate::shadow_area::Stale;
-use crate::shadows::{self, ShadowMaps};
+use crate::shadows::{self, Casts, ShadowMaps};
 use crate::tables::{
     Builtin, GpuMesh, MaterialRef, MeshRef, NodeKind, Part, PartId, Parts, PART_ROW_FLOATS,
 };
@@ -820,7 +820,9 @@ impl Renderer {
         // relisted.
         self.shadow_frame += 1;
         let changes = Changes::new(&self.tables.parts, moved, relisted);
-        if layers_changed || !changes.is_empty() {
+        let rest = self.rest();
+        let rested = |layer: &shadows::ShadowLayer| layer.has_rested(rest);
+        if layers_changed || !changes.is_empty() || self.shadows.layers.iter().any(rested) {
             self.cull_casters(&changes);
         }
         self.tables.parts.note_listed(changes.iter());
@@ -1459,26 +1461,24 @@ impl Renderer {
             self.shadow_eye,
             &self.casting,
         );
-        self.shadows_limited = chosen.contains(&false);
-        let casting: HashSet<RenderHandle> = self
-            .shadow_candidates
-            .iter()
-            .zip(&chosen)
-            .filter(|(_, chosen)| **chosen)
-            .map(|(candidate, _)| candidate.light)
-            .collect();
-        if rows.is_none() && casting == self.casting {
+        self.shadows_limited = chosen.iter().any(|casts| *casts != Casts::Full);
+        let [casting, casting_small] = [Casts::Full, Casts::Small].map(|casts| {
+            (self.shadow_candidates.iter().zip(&chosen))
+                .filter(|(_, chosen)| **chosen == casts)
+                .map(|(candidate, _)| candidate.light)
+                .collect::<HashSet<_>>()
+        });
+        if rows.is_none() && casting == self.casting && casting_small == self.casting_small {
             return false;
         }
         let mut sources = Vec::new();
         let mut firsts = Vec::with_capacity(chosen.len());
-        for (candidate, chosen) in self.shadow_candidates.iter().zip(&chosen) {
-            firsts.push(if *chosen {
-                sources.extend(candidate.layers.iter().copied());
-                (sources.len() - candidate.layers.len() + 1) as f32
-            } else {
-                0.0
+        for (candidate, &casts) in self.shadow_candidates.iter().zip(&chosen) {
+            firsts.push(match casts {
+                Casts::Nothing => 0.0,
+                Casts::Full | Casts::Small => (sources.len() + 1) as f32,
             });
+            sources.extend(candidate.sources(casts));
         }
         match rows {
             Some(rows) => {
@@ -1498,6 +1498,7 @@ impl Renderer {
             }
         }
         self.casting = casting;
+        self.casting_small = casting_small;
         let (replaced, changed) = self.shadows.set_layers(
             &self.gpu.device,
             &self.gpu.queue,
@@ -2287,7 +2288,7 @@ impl Renderer {
         // casters or the timed selected copies all is: the wind bends them
         // past their bounds.
         let stale = |layer: &shadows::ShadowLayer| {
-            let sways = selected_timed && !layer.keeps_copies(true);
+            let sways = selected_timed && layer.follows_copies();
             match ours(layer) {
                 false => Stale::No,
                 true if retimed && (layer.timed || sways) => Stale::Whole,
@@ -2307,7 +2308,7 @@ impl Renderer {
             (layer.dynamic.batches().next().is_some()
                 || !layer.sprites.is_empty()
                 || layer.splat_casters
-                || (selected_shadows && !layer.keeps_copies(selected_timed)))
+                || (selected_shadows && layer.is_fine() && !layer.keeps_copies(selected_timed)))
                 && (!layer.is_cascade() || layer.is_square() || layer.view_proj == layer.drawn_view)
         };
         // The first of the cache's pages that is wanted and missing, one a
@@ -2392,7 +2393,7 @@ impl Renderer {
             // after `casters_into` (whose bindings they draw with); they
             // follow the camera, so into a square's static cache alone.
             let selected_into = |pass: &mut wgpu::RenderPass<'_>| {
-                if selected_shadows {
+                if selected_shadows && layer.is_fine() {
                     self.draw_selected(pass, true, ViewLayer::World, |pass, features| {
                         Some(self.layouts.shadow.get(pass, features, faces))
                     })
@@ -2471,7 +2472,7 @@ impl Renderer {
             }
             if layer.readers.is_empty() {
                 // Time moved on past what it holds.
-                let sways = selected_timed && !layer.keeps_copies(true);
+                let sways = selected_timed && layer.follows_copies();
                 if retimed && (layer.timed || sways) {
                     layer.stale = Stale::Whole;
                 }

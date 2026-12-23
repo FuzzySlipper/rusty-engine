@@ -476,15 +476,17 @@ pub struct Renderer {
     skies: Vec<(render_model::RenderHandle, bool)>,
     /// World lights requesting shadows, by light row.
     shadow_candidates: Vec<shadows::ShadowCandidate>,
-    /// The candidates casting now.
+    /// The candidates casting now, and those casting small shadows.
     casting: std::collections::HashSet<render_model::RenderHandle>,
+    casting_small: std::collections::HashSet<render_model::RenderHandle>,
     /// The eye a shadow budget last chose from, and whether this frame chose.
     shadow_eye: glam::Vec3,
     /// Frames prepared, for how long a caster has lain still (`frame/casters.rs`).
     shadow_frame: u64,
     shadows_chosen: bool,
-    /// The last choice left a light out (a budget's, or the device's atlas
-    /// pages'), so each frame chooses again from its first world view.
+    /// The last choice left a light out of the full shadows (a budget's, or
+    /// the device's atlas pages'), so each frame chooses again from its first
+    /// world view.
     shadows_limited: bool,
     /// Shadow layers and casters rendered since the frame began.
     shadows_rendered: (u32, u32),
@@ -938,6 +940,7 @@ impl Renderer {
             skies: Vec::new(),
             shadow_candidates: Vec::new(),
             casting: Default::default(),
+            casting_small: Default::default(),
             shadow_eye: glam::Vec3::ZERO,
             shadow_frame: 0,
             shadows_chosen: false,
@@ -1936,6 +1939,7 @@ impl Renderer {
             pages: self.shadows.pages(),
             budget: self.options.settings.shadow_budget,
             casting: self.casting.len(),
+            casting_small: self.casting_small.len(),
             skipped: self
                 .shadow_candidates
                 .iter()
@@ -1992,6 +1996,8 @@ pub struct ShadowReport {
     /// out (by render handle).
     pub casting: usize,
     pub skipped: Vec<u64>,
+    /// How many of the skipped cast a small shadow.
+    pub casting_small: usize,
     /// Layers re-rendered in the last frame and the casters drawn into them.
     pub rendered_layers: u32,
     pub rendered_casters: u32,
