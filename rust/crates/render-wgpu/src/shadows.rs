@@ -38,7 +38,9 @@
 //! snapped to whole texels so moving the camera does not shimmer. It reaches
 //! 500 toward the light, so casters outside the slice still cast into it.
 //! Receivers pick a cascade by view depth and blend into the next over the
-//! last tenth of each; past the last there is no shadow.
+//! last tenth of each; past the last there is no shadow. With
+//! `steady_sun_shadows` they are squares held to the world instead
+//! (`sun_squares.rs`).
 //!
 //! An ambient light that requests shadows casts one sky layer: straight down
 //! from 250 above its place over a ±32 box, snapped to its texels
@@ -48,7 +50,8 @@
 //!
 //! A layer is re-rendered only when its view changed or a caster in it was
 //! added, removed, moved or posed; a light changing colour or intensity
-//! re-renders nothing. Cascades change view as the camera moves.
+//! re-renders nothing. Cascades change view as the camera moves, squares now
+//! and then.
 //!
 //! Past the layers' capacity the views buffer and layer uniform hold the
 //! camera slot, which the ambient occlusion pre-pass writes a view's camera
@@ -111,6 +114,8 @@ pub(crate) fn sky_square(
 /// How far above its place an ambient light's sky layer looks
 /// down from; it sees as far below.
 const SKY_HEIGHT: f32 = 250.0;
+/// Fewer texels a metre than this show no plant swaying in the wind.
+const SWAY_TEXELS: f32 = 20.0;
 /// Dynamic uniform offsets must be 256-byte aligned.
 const LAYER_UNIFORM_STRIDE: u64 = 256;
 
@@ -151,16 +156,15 @@ pub(crate) enum LayerSource {
         reach: Option<(Vec3, f32)>,
         settings: LayerSettings,
     },
-    /// Cascade `index` of the directional light in light row `row`, fitted
-    /// to each world view's camera, or in `backdrop` to each backdrop camera
-    /// (`frame.rs` `backdrop_camera`) and cast by the backdrop's parts.
+    /// Cascade `index` of the directional light in light row `row`, which
+    /// `fit` places as the camera moves.
     Cascade {
         direction: Vec3,
         distance: f32,
         index: u32,
         row: u32,
         settings: LayerSettings,
-        backdrop: bool,
+        fit: Fit,
     },
     /// Map `index` of how high the ground's shadow stands under the
     /// directional light in light row `row`, whose cascades reach `distance`
@@ -173,7 +177,36 @@ pub(crate) enum LayerSource {
     },
 }
 
+/// What a directional light's cascade follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fit {
+    /// A slice of each world view (`cascade_view`).
+    View,
+    /// The world: a square about the camera, one of `count`
+    /// (`sun_squares.rs`).
+    World { count: u32 },
+    /// A slice of each backdrop view (`frame.rs` `backdrop_camera`), and the
+    /// backdrop's parts cast into it.
+    Backdrop,
+}
+
 impl LayerSource {
+    /// A directional light's direction and range, of a cascade the world is
+    /// drawn with.
+    pub fn world_sun(&self) -> Option<(Vec3, f32)> {
+        match *self {
+            Self::Cascade {
+                fit: Fit::Backdrop, ..
+            } => None,
+            Self::Cascade {
+                direction,
+                distance,
+                ..
+            } => Some((direction, distance)),
+            Self::Fixed { .. } | Self::Horizon { .. } => None,
+        }
+    }
+
     pub fn settings(&self) -> LayerSettings {
         match self {
             Self::Fixed { settings, .. } | Self::Cascade { settings, .. } => *settings,
@@ -189,9 +222,12 @@ impl LayerSource {
         matches!(
             (self, other),
             (
-                Self::Cascade { index, row, .. },
-                Self::Cascade { index: other_index, row: other_row, .. },
-            ) | (
+                Self::Cascade { index, row, fit, .. },
+                Self::Cascade { index: other_index, row: other_row, fit: other_fit, .. },
+            ) if index == other_index && row == other_row && fit == other_fit
+        ) || matches!(
+            (self, other),
+            (
                 Self::Horizon { index, row, .. },
                 Self::Horizon { index: other_index, row: other_row, .. },
             ) if index == other_index && row == other_row
@@ -204,11 +240,12 @@ impl LayerSource {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum CopyReach {
     /// Within `distance` of the camera: a cascade, which ends `end` deep in
-    /// the view and has `texels` a metre.
+    /// the view, or that far `about` the camera, and has `texels` a metre.
     Camera {
         distance: f32,
         cascade: u32,
         end: f32,
+        about: bool,
         texels: f32,
     },
     /// Within this sphere, `texels` a metre: over the distance from its
@@ -223,7 +260,13 @@ pub(crate) enum CopyReach {
 
 /// The layers a light casts through; empty for a light that casts none.
 /// `row` is the light's row in the lights buffer.
-pub(crate) fn light_layers(light: &LightDescriptor, world: &Mat4, row: u32) -> Vec<LayerSource> {
+/// `squares`: a directional light's are held to the world.
+pub(crate) fn light_layers(
+    light: &LightDescriptor,
+    world: &Mat4,
+    row: u32,
+    squares: bool,
+) -> Vec<LayerSource> {
     if light.shadow_intent() != LightShadowIntent::Requested {
         return Vec::new();
     }
@@ -273,14 +316,22 @@ pub(crate) fn light_layers(light: &LightDescriptor, world: &Mat4, row: u32) -> V
             let direction = world
                 .transform_vector3(crate::convert::vec3(*direction))
                 .normalize_or(Vec3::NEG_Y);
-            (0..CASCADES)
+            let distance = range.unwrap_or(DIRECTIONAL_SHADOW_DISTANCE);
+            let settings = LayerSettings::of(light, DEFAULT_CASCADE_SIZE);
+            let (cascades, fit) = if squares {
+                let count = crate::sun_squares::count(distance, settings.size);
+                (count, Fit::World { count })
+            } else {
+                (CASCADES, Fit::View)
+            };
+            (0..cascades)
                 .map(|index| LayerSource::Cascade {
                     direction,
-                    distance: range.unwrap_or(DIRECTIONAL_SHADOW_DISTANCE),
+                    distance,
                     index,
                     row,
-                    settings: LayerSettings::of(light, DEFAULT_CASCADE_SIZE),
-                    backdrop: false,
+                    settings,
+                    fit,
                 })
                 .collect()
         }
@@ -326,27 +377,21 @@ pub(crate) fn light_layers(light: &LightDescriptor, world: &Mat4, row: u32) -> V
 }
 
 /// A directional light's cascades in the backdrop, for its backdrop copy in
-/// light row `row`: one more for each of its world cascades `layers`, each
-/// fitted over the whole of the backdrop camera's depth range.
+/// light row `row`: as `layers`, its own, have it, fitted over the whole of
+/// the backdrop camera's depth range.
 pub(crate) fn backdrop_cascades(layers: &[LayerSource], row: u32) -> Vec<LayerSource> {
-    layers
-        .iter()
-        .filter_map(|source| match *source {
-            LayerSource::Cascade {
-                direction,
-                index,
-                settings,
-                backdrop: false,
-                ..
-            } => Some(LayerSource::Cascade {
-                direction,
-                distance: f32::INFINITY,
-                index,
-                row,
-                settings,
-                backdrop: true,
-            }),
-            _ => None,
+    let Some((direction, _)) = layers.iter().find_map(LayerSource::world_sun) else {
+        return Vec::new();
+    };
+    let settings = layers[0].settings();
+    (0..CASCADES)
+        .map(|index| LayerSource::Cascade {
+            direction,
+            distance: f32::INFINITY,
+            index,
+            row,
+            settings,
+            fit: Fit::Backdrop,
         })
         .collect()
 }
@@ -537,7 +582,7 @@ const CUBE_FACES: [(Vec3, Vec3); 6] = [
 
 /// A camera look-at with up +Y, falling back to +Z when the view is
 /// vertical.
-fn look_at(eye: Vec3, target: Vec3) -> Mat4 {
+pub(crate) fn look_at(eye: Vec3, target: Vec3) -> Mat4 {
     let forward = (target - eye).normalize_or(Vec3::NEG_Z);
     let up = if forward.y.abs() > 0.999 {
         Vec3::Z
@@ -569,8 +614,12 @@ pub(crate) struct ShadowLayer {
     pub source: LayerSource,
     /// The source's view, or the cascade's last fit (zero before one).
     pub view_proj: Mat4,
-    /// How deep in the view the cascade ends, at its last fit.
+    /// How deep in the view the cascade ends, at its last fit; how far about
+    /// the camera a square reaches.
     pub end: f32,
+    /// The frame (`Renderer::shadow_frame`) since when a square's view is not
+    /// the one it wants.
+    pub waits_since: Option<u64>,
     /// No tile yet (size 0) until `set_layers` places it.
     pub tile: Tile,
     /// Casters inside the view and reach, offset into the instance buffer:
@@ -686,6 +735,7 @@ impl ShadowLayer {
                 LayerSource::Cascade { .. } | LayerSource::Horizon { .. } => Mat4::ZERO,
             },
             end: 0.0,
+            waits_since: None,
             tile: Tile::default(),
             casters: Casters::default(),
             dynamic: Casters::default(),
@@ -797,17 +847,20 @@ impl ShadowLayer {
     pub fn copy_reach(&self) -> Option<CopyReach> {
         match self.source {
             LayerSource::Cascade {
+                fit: Fit::Backdrop, ..
+            } => None,
+            LayerSource::Cascade {
                 distance,
                 index,
-                backdrop: false,
+                fit,
                 ..
             } => Some(CopyReach::Camera {
                 distance,
                 cascade: index,
                 end: self.end,
+                about: fit != Fit::View,
                 texels: self.texels_a_metre(),
             }),
-            LayerSource::Cascade { .. } => None,
             LayerSource::Fixed { reach, .. } if self.has_view() => Some({
                 let (centre, radius) = reach.unwrap_or_else(|| {
                     let inverse = self.view_proj.inverse();
@@ -852,7 +905,32 @@ impl ShadowLayer {
 
     /// A cascade fitted to the backdrop, drawn by its casters.
     pub fn is_backdrop(&self) -> bool {
-        matches!(self.source, LayerSource::Cascade { backdrop: true, .. })
+        matches!(
+            self.source,
+            LayerSource::Cascade {
+                fit: Fit::Backdrop,
+                ..
+            }
+        )
+    }
+
+    /// A sun's square (`sun_squares.rs`): its view holds for many frames.
+    pub fn is_square(&self) -> bool {
+        matches!(
+            self.source,
+            LayerSource::Cascade {
+                fit: Fit::World { .. },
+                ..
+            }
+        )
+    }
+
+    /// A square whose static cache holds the selected scatter copies as well:
+    /// they are as the camera saw them when it was drawn, which it stays near
+    /// enough to. Where copies `sway`, only a square whose texels are too
+    /// wide to show it.
+    pub fn keeps_copies(&self, sway: bool) -> bool {
+        self.is_square() && (!sway || self.texels_a_metre() < SWAY_TEXELS)
     }
 
     /// A cascade has a view once a world view fitted it.
@@ -1142,7 +1220,11 @@ impl ShadowMaps {
     /// The ground's own maps hold none of it.
     pub fn recast_scatter(&mut self) {
         for layer in &mut self.layers {
-            layer.stale |= !layer.is_backdrop() && !layer.is_horizon();
+            if layer.is_backdrop() || layer.is_horizon() {
+                continue;
+            }
+            layer.stale = true;
+            layer.casters_revision += u64::from(layer.is_square());
         }
     }
 
@@ -1373,7 +1455,7 @@ mod tests {
 
     #[test]
     fn only_requested_lights_cast() {
-        let layers = |light: &LightDescriptor| light_layers(light, &Mat4::IDENTITY, 0).len();
+        let layers = |light: &LightDescriptor| light_layers(light, &Mat4::IDENTITY, 0, false).len();
         assert_eq!(
             layers(&directional([0.0, -1.0, 0.0], LightShadowIntent::Disabled)),
             0
@@ -1416,7 +1498,7 @@ mod tests {
             shadow: Default::default(),
         };
         let covers = |range, x: f32| {
-            let view = fixed_view(&light_layers(&sky(range), &Mat4::IDENTITY, 0)[0]);
+            let view = fixed_view(&light_layers(&sky(range), &Mat4::IDENTITY, 0, false)[0]);
             let clip = view.project_point3(Vec3::new(x, 0.0, 0.0));
             clip.x.abs() <= 1.0 && (0.0..=1.0).contains(&clip.z)
         };
@@ -1442,7 +1524,12 @@ mod tests {
         };
         let at = |x: f32| {
             fixed_view(
-                &light_layers(&ambient, &Mat4::from_translation(Vec3::new(x, 4.0, 0.0)), 0)[0],
+                &light_layers(
+                    &ambient,
+                    &Mat4::from_translation(Vec3::new(x, 4.0, 0.0)),
+                    0,
+                    false,
+                )[0],
             )
         };
         // Higher is nearer the sky.
@@ -1468,7 +1555,7 @@ mod tests {
             range: None,
         };
         assert_eq!(
-            fixed_view(&light_layers(&placed, &Mat4::IDENTITY, 0)[0]),
+            fixed_view(&light_layers(&placed, &Mat4::IDENTITY, 0, false)[0]),
             view
         );
     }

@@ -366,6 +366,7 @@
     <ItemGroup>
       <_RustyEngineRendererSetting Include="shadows" Value="$(RustyEngineProductSceneShadows)" />
       <_RustyEngineRendererSetting Include="backdropShadows" Value="$(RustyEngineProductBackdropShadows)" />
+      <_RustyEngineRendererSetting Include="steadySunShadows" Value="$(RustyEngineProductSteadySunShadows)" />
       <_RustyEngineRendererSetting Include="heightfieldShadows" Value="$(RustyEngineProductHeightfieldShadows)" />
       <_RustyEngineRendererSetting Include="shadowBudget" Value="$(RustyEngineProductShadowBudget)" />
       <_RustyEngineRendererSetting Include="ambientOcclusion" Value="$(RustyEngineProductAmbientOcclusion)" />

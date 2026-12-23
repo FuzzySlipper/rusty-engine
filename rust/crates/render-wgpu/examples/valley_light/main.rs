@@ -6,7 +6,8 @@
 //! ```text
 //! cargo run --release -p render-wgpu --example valley_light -- MODE --out DIR
 //!     [--size 1920x1080] [--hour day|night] [--hatch shut|open]
-//!     [--sun-range M] [--sun-texels N] [--sun-soft on] [--shadows raster|traced]
+//!     [--sun-range M] [--sun-texels N] [--sun-soft on] [--steady yes]
+//!     [--shadows raster|traced]
 //!     [--sky-range M] [--sky-texels N] [--probes EX,EY,EZ,SPACING[,BOUNCES]|off]
 //!     [--anchor X,Y,Z] [--budget LAYERS] [--lamp-texels N] [--fill LEVEL] [--trees N]
 //!     [--occlusion off|screen|traced] [--antialiasing off|msaa|temporal]
@@ -18,6 +19,8 @@
 //!   indirect light settled.
 //! - `sweep`: the way in as a video whose every frame is settled, so what
 //!   changes is the distance's doing alone, and `sweep.csv`.
+//! - `fly`: the same way in, each frame drawn once, as a camera in flight
+//!   draws it, so what waits its turn shows; and `fly.csv`.
 //! - `walk`: the last 90 m in and back out at a run in real time, indirect
 //!   light following as it does in a product, and `walk.csv`.
 //! - `breach`: from each `--stand`, the hatch opened and shut again in real
@@ -55,6 +58,7 @@ struct Arguments {
     size: [u32; 2],
     open: bool,
     traced: bool,
+    steady: bool,
     budget: Option<u32>,
     occlusion: AmbientOcclusionMode,
     antialiasing: Antialiasing,
@@ -70,11 +74,12 @@ fn arguments() -> Arguments {
     let mut parsed = Arguments {
         mode: args
             .next()
-            .expect("a mode: stills, sweep, walk, breach, cost"),
+            .expect("a mode: stills, sweep, fly, walk, breach, cost"),
         out: PathBuf::new(),
         size: [1920, 1080],
         open: false,
         traced: false,
+        steady: false,
         budget: Some(32),
         occlusion: AmbientOcclusionMode::ScreenSpace,
         antialiasing: Antialiasing::Msaa4,
@@ -123,6 +128,7 @@ fn arguments() -> Arguments {
             "--sun-range" => light.sun_range = number(),
             "--sun-texels" => light.sun_texels = number() as u32,
             "--sun-soft" => light.sun_soft = value == "on",
+            "--steady" => parsed.steady = value == "yes",
             "--shadows" => parsed.traced = value == "traced",
             "--sky-range" => light.sky_range = number(),
             "--sky-texels" => light.sky_texels = number() as u32,
@@ -242,6 +248,7 @@ impl Stage {
                     shadows: true,
                     shadow_budget: a.budget,
                     ray_traced_shadows: a.traced,
+                    steady_sun_shadows: a.steady,
                     ambient_occlusion: a.occlusion,
                     ambient_occlusion_radius: 1.0,
                     antialiasing: a.antialiasing,
@@ -496,22 +503,30 @@ fn sweep_at(share: f64) -> f64 {
     }
 }
 
-fn sweep(a: &Arguments) {
+/// The way in, every frame settled or, in flight, drawn once.
+fn sweep(a: &Arguments, settled: bool) {
     let mut stage = Stage::new(a);
-    let video = Video::new(a.out.join("sweep.mp4"), a.size, a.rate);
+    let name = if settled { "sweep" } else { "fly" };
+    let video = Video::new(a.out.join(format!("{name}.mp4")), a.size, a.rate);
     let frames = (a.seconds * f64::from(a.rate)) as u32;
     let rows = recorded(Recorder::new(a.size, Some(video)), |send, spare| {
         for frame in 0..frames {
             let z = sweep_at(f64::from(frame) / f64::from(frames - 1));
             let camera = camera(z);
             stage.rgba = spare.try_recv().unwrap_or_default();
-            stage.settled(&camera);
+            if settled || frame == 0 {
+                stage.settled(&camera);
+            } else {
+                stage.follow(&camera);
+                stage.draw(&camera);
+                stage.read();
+            }
             let seconds = f64::from(frame) / f64::from(a.rate);
             send.send(stage.frame(seconds, z, &camera))
                 .expect("the recorder listens");
         }
     });
-    std::fs::write(a.out.join("sweep.csv"), rows).expect("write the measurements");
+    std::fs::write(a.out.join(format!("{name}.csv")), rows).expect("write the measurements");
 }
 
 /// Frames at `rate` from when it was made: each waits for its own moment, so
@@ -619,7 +634,7 @@ fn cost(a: &Arguments) {
     let mut stage = Stage::new(a);
     // What a frame does: the camera's distance and what else changes.
     type Phase = (&'static str, fn(u32) -> f64, fn(&mut Stage, u32));
-    let phases: [Phase; 7] = [
+    let phases: [Phase; 8] = [
         ("still at 60 m", |_| 60.0, |_, _| ()),
         (
             "running from 60 m",
@@ -650,6 +665,17 @@ fn cost(a: &Arguments) {
                 let turned = frame as f32 / 400.0;
                 let turn = stage.lighting.turn_sun(turned);
                 stage.harness.apply(vec![turn]);
+            },
+        ),
+        (
+            "still, sun stepping",
+            |_| 60.0,
+            |stage, frame| {
+                // As a day of 24 minutes turns it, once a second.
+                if frame.is_multiple_of(60) {
+                    let turn = stage.lighting.turn_sun((frame / 60) as f32 / 4.0);
+                    stage.harness.apply(vec![turn]);
+                }
             },
         ),
         ("still at 400 m", |_| 400.0, |_, _| ()),
@@ -732,7 +758,8 @@ fn main() {
     }
     match a.mode.as_str() {
         "stills" => stills(&a),
-        "sweep" => sweep(&a),
+        "sweep" => sweep(&a, true),
+        "fly" => sweep(&a, false),
         "walk" => walk(&a),
         "breach" => breach(&a),
         "cost" => cost(&a),

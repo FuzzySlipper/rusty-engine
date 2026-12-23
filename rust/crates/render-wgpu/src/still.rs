@@ -3,7 +3,8 @@
 //! the scene, and none follow, so it is settled first ([`Renderer::settle`]):
 //! the sky's light, the indirect light volume, the cards of scatter copies,
 //! the ground's long shadows and the ray scene, which frames build a share at
-//! a time, are finished.
+//! a time, are finished, and a sun's squares (`sun_squares.rs`) are drawn
+//! together.
 //! The volumetric clouds and fog filter over frames, and the ones they hold
 //! may be of the scene as somebody last watched it, so a still draws without.
 //!
@@ -47,8 +48,9 @@ impl Renderer {
         let building = self.sky_light_unfinished()
             || self.probes.readout().pending
             || self.impostors.readout().pending > 0
-            // A frame without a world view draws none of the maps.
+// A frame without a world view draws none of these maps.
             || (self.horizon_followed && self.terrain_horizon.unfinished())
+            || self.squares_wait
             || tracing;
         if building {
             // One more shows what the last share finished.

@@ -345,6 +345,16 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: Some("shadows"), setup: Some(GallerySetup::Product("a backdrop (CameraView.SetBackdrop)")) },
     },
     RendererSettingOption {
+        id: "steadySunShadows",
+        label: "Steady sun shadows",
+        group: "Quality",
+        description: "The sun's shadows hold still on the ground as you move and look around, and reach further at the same cost.",
+        kind: RendererSettingKind::Toggle,
+        restart: false,
+        cost: "Less than the cascades it replaces. At 1920×1080 on a Radeon 8060S, a valley of 12,000 trees with shadows to 1 km: running through it 0.05 ms of maps and 0.5 ms of CPU a frame (cascades 0.76 and 2.2 ms), a turning sun 0.29 and 1.0 ms (1.02 and 2.0). Nothing while camera, sun and casters stand. A map of 2048 takes 32 MB, twice a cascade's.",
+        gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: Some("shadows"), setup: Some(GallerySetup::Product("a sun that casts (LightShadowIntent.Requested)")) },
+    },
+    RendererSettingOption {
         id: "heightfieldShadows",
         label: "Long terrain shadows",
         group: "Quality",

@@ -1711,14 +1711,7 @@ impl Renderer {
         self.shadow_candidates
             .iter()
             .flat_map(|candidate| &candidate.layers)
-            .filter_map(|layer| match layer {
-                crate::shadows::LayerSource::Cascade {
-                    distance,
-                    backdrop: false,
-                    ..
-                } => Some(*distance),
-                _ => None,
-            })
+            .filter_map(|layer| Some(layer.world_sun()?.1))
             .chain(traced)
             .reduce(f32::max)
             .unwrap_or(DEFAULT_REACH)

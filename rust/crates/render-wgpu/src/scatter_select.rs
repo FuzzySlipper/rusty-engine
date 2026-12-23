@@ -37,6 +37,7 @@ use crate::occlusion::Occluders;
 use crate::readback::CounterReadback;
 use crate::shaders::Features;
 use crate::shadows::CopyReach;
+use crate::sun_squares::SQUARES;
 use crate::tables::{GpuMesh, MeshRef};
 use crate::tables::{PartId, Tables};
 use crate::timing::{GpuPassTiming, PassTimer};
@@ -53,7 +54,7 @@ const SPHERES: usize = 16;
 /// texels, the cascades' ends and texels, the measure and the camera's
 /// direction.
 const PARAMS_BYTES: u64 =
-    6 * 16 + 16 + 16 + SPHERES as u64 * 16 + 64 + 16 + 16 + SPHERES as u64 * 16 + 4 * 16;
+    6 * 16 + 16 + 16 + SPHERES as u64 * 16 + 64 + 16 + 16 + SPHERES as u64 * 16 + 5 * 16 + 2 * 16;
 /// `Run`: eleven vectors.
 const RUN_FLOATS: usize = 44;
 /// `wgpu::util::DrawIndexedIndirectArgs`.
@@ -820,19 +821,22 @@ impl ScatterSelect {
         let mut reach = 0.0f32;
         let mut spheres: Vec<(Vec3, f32, [f32; 2])> = Vec::new();
         // Of several suns, a cascade's farthest end and finest texels.
-        let (mut ends, mut cascade_texels) = ([0.0f32; 4], [0.0f32; 4]);
+        let mut cascades = [[0.0f32; 4]; SQUARES];
+        let mut ends_about = false;
         for layer in reaches {
             match layer {
                 CopyReach::Camera {
                     distance,
                     cascade,
                     end,
+                    about,
                     texels,
                 } => {
-                    let cascade = cascade.min(3) as usize;
                     reach = reach.max(distance);
-                    ends[cascade] = ends[cascade].max(end);
-                    cascade_texels[cascade] = cascade_texels[cascade].max(texels);
+                    ends_about |= about;
+                    let held = &mut cascades[cascade as usize];
+                    held[0] = held[0].max(end);
+                    held[1] = held[1].max(texels);
                 }
                 CopyReach::Sphere {
                     centre,
@@ -849,6 +853,12 @@ impl ScatterSelect {
                         }
                     }
                 }
+            }
+        }
+        // What there is no cascade for is as the last one.
+        for cascade in 1..SQUARES {
+            if cascades[cascade][1] == 0.0 {
+                cascades[cascade] = cascades[cascade - 1];
             }
         }
         spheres.sort_by(|a, b| (a.0.distance(eye) - a.1).total_cmp(&(b.0.distance(eye) - b.1)));
@@ -886,7 +896,7 @@ impl ScatterSelect {
             let [texels, spreads] = spheres.get(index).map_or([0.0; 2], |sphere| sphere.2);
             params.extend_from_slice(bytemuck::cast_slice(&[texels, spreads, 0.0, 0.0]));
         }
-        params.extend_from_slice(bytemuck::cast_slice(&[ends, cascade_texels]));
+        params.extend_from_slice(bytemuck::cast_slice(&cascades));
         let [height, perspective] = view_measure(&camera.projection);
         // The corner of a perspective's view looks furthest aside.
         let aside = Vec3::new(
@@ -902,7 +912,12 @@ impl ScatterSelect {
         let forward = -camera.view.row(2).truncate() * perspective;
         params.extend_from_slice(bytemuck::cast_slice(&[
             [height, perspective, deep, 0.0],
-            [forward.x, forward.y, forward.z, 0.0],
+            [
+                forward.x,
+                forward.y,
+                forward.z,
+                f32::from(u8::from(ends_about)),
+            ],
         ]));
         debug_assert_eq!(params.len() as u64, PARAMS_BYTES);
         gpu.queue.write_buffer(&self.params, 0, &params);

@@ -3511,7 +3511,7 @@ mod tests {
             index: 0,
             row: 0,
             settings,
-            backdrop: false,
+            fit: crate::shadows::Fit::View,
         });
         sun.view_proj =
             glam::camera::rh::proj::directx::orthographic(-10.0, 10.0, -10.0, 10.0, -50.0, 50.0)

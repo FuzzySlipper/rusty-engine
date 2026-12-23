@@ -85,6 +85,7 @@ mod sky_light;
 mod splats;
 mod stars;
 mod still;
+mod sun_squares;
 mod surface;
 mod tables;
 mod target;
@@ -594,6 +595,9 @@ pub struct Renderer {
     terrain_horizon: terrain_horizon::TerrainHorizon,
     volume_faces: volume_faces::VolumeFaces,
     horizon_followed: bool,
+    /// The frame's world view left a sun's square to a later one
+    /// (`sun_squares.rs`).
+    squares_wait: bool,
     /// The world boxes of the resident distance fields, at the scene
     /// generation they were gathered at (`frame.rs` `gather_field_entries`).
     field_entries: Option<(u64, Vec<distance_fields::FieldEntry>)>,
@@ -1005,6 +1009,7 @@ impl Renderer {
             terrain_horizon: Default::default(),
             volume_faces: volume_faces::VolumeFaces::new(gpu),
             horizon_followed: false,
+            squares_wait: false,
             field_entries: None,
             light_clusters,
             culling,

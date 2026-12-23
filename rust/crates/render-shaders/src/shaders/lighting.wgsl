@@ -29,6 +29,8 @@
 const SHADOW_PAGE_SIZE: f32 = 2048.0;
 // A directional light's cascades (`shadows.rs`).
 const CASCADES: u32 = 4u;
+// A sun's squares held to the world, at most (render-wgpu `sun_squares.rs`).
+const SQUARES: u32 = 5u;
 // Over the last tenth of each cascade, blend into the next; past the last,
 // to the ground's shadow in the horizon maps, or to none.
 const CASCADE_BLEND: f32 = 0.1;
@@ -238,7 +240,10 @@ fn horizon_visibility(first: u32, count: u32, position: vec3<f32>) -> f32 {
 
 // Fraction of a directional light reaching `position` through its cascades
 // from layer `first`, picked by the view depth along `forward` (the axis the
-// cascades were fitted to); `splits` holds each cascade's far depth.
+// cascades were fitted to); `splits` holds each cascade's far depth. A sun of
+// squares held to the world has one more than their count in `forward.x`,
+// which no axis reaches, and `splits`, then `forward.y`, hold how far about
+// the camera each reaches.
 fn cascade_visibility(
     first: u32,
     position: vec3<f32>,
@@ -246,19 +251,27 @@ fn cascade_visibility(
     splits: vec4<f32>,
     forward: vec3<f32>,
 ) -> f32 {
-    let depth = dot(position - frame.camera.xyz, forward);
+    let along = position - frame.camera.xyz;
+    var depth = dot(along, forward);
+    var count = CASCADES;
+    var ends = array<f32, SQUARES>(splits.x, splits.y, splits.z, splits.w, 0.0);
+    if forward.x > 1.5 {
+        depth = length(along);
+        count = u32(forward.x) - 1u;
+        ends[4] = forward.y;
+    }
     // The horizon maps' first layer and how many there are, on the last
     // cascade's row.
-    let horizon = vec2<u32>(shadow_views[first + CASCADES - 1u].params.zw);
+    let horizon = vec2<u32>(shadow_views[first + count - 1u].params.zw);
     var start = 0.0;
-    for (var index = 0u; index < CASCADES; index = index + 1u) {
-        let end = splits[index];
+    for (var index = 0u; index < count; index = index + 1u) {
+        let end = ends[index];
         if depth <= end {
             var visibility = shadow_visibility(first + index, position, normal);
             let blend = end - (end - start) * CASCADE_BLEND;
             if depth > blend {
                 var next: f32;
-                if index + 1u < CASCADES {
+                if index + 1u < count {
                     next = shadow_visibility(first + index + 1u, position, normal);
                 } else {
                     next = horizon_visibility(horizon.x, horizon.y, position);

@@ -610,6 +610,7 @@ mod tests {
             let mut settings = RendererSettingsDescriptor {
                 shadows: true,
                 backdrop_shadows: true,
+                steady_sun_shadows: true,
                 heightfield_shadows: true,
                 clustered_lighting: true,
                 gpu_culling: true,

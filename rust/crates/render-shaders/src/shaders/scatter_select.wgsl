@@ -42,14 +42,13 @@ struct Params {
     // How many shadow texels a metre covers in each fixed layer: x: over
     // its distance from the sphere's centre when y is 1, everywhere when 0.
     sphere_texels: array<vec4<f32>, 16>,
-    // The cascades: how deep in the view each ends, and how many of its
-    // texels a metre covers.
-    cascade_ends: vec4<f32>,
-    cascade_texels: vec4<f32>,
+    // The cascades: x: how deep in the view each ends, or how far about the
+    // camera where `forward.w` is 1, y: how many of its texels a metre covers.
+    cascades: array<vec4<f32>, 5>,
     // x, y: `rusty::types::shown_share`'s measure; z: the least share of its
     // distance that anything in the view is deep.
     measure: vec4<f32>,
-    // Which way the camera looks (0 for a parallel projection).
+    // xyz: which way the camera looks (0 for a parallel projection).
     forward: vec4<f32>,
 };
 
@@ -209,11 +208,12 @@ fn sum_lanes(lane: u32, value: vec2<u32>) -> vec2<u32> {
 fn cast_texels(origin: vec3<f32>, away: f32, radius: f32) -> f32 {
     var most = -1.0;
     if away - radius <= params.eye.w {
-        let depth = max(dot(origin - params.eye.xyz, params.forward.xyz), away * params.measure.z) - radius;
-        var texels = params.cascade_texels.w;
-        for (var cascade = 3; cascade > 0; cascade--) {
-            if depth <= params.cascade_ends[cascade - 1] {
-                texels = params.cascade_texels[cascade - 1];
+        let deep = max(dot(origin - params.eye.xyz, params.forward.xyz), away * params.measure.z);
+        let depth = select(deep, away, params.forward.w > 0.0) - radius;
+        var texels = params.cascades[4].y;
+        for (var cascade = 4; cascade > 0; cascade--) {
+            if depth <= params.cascades[cascade - 1].x {
+                texels = params.cascades[cascade - 1].y;
             }
         }
         most = texels * radius;

@@ -76,6 +76,12 @@ renderer_settings! {
     /// With `shadows`, the brightest casting sun also shadows the backdrop
     /// (`SetBackdrop`) through cascades of its own.
     backdrop_shadows: bool = true,
+    /// A sun's shadow maps are squares about the camera that hold to the
+    /// world (render-wgpu `sun_squares.rs`), up to five of them reaching the
+    /// light's range, instead of cascades fitted to each view: a shadow
+    /// looks the same however the camera turns and moves, and a map is drawn
+    /// again only as the camera has gone an eighth of its reach.
+    steady_sun_shadows: bool = false,
     /// The ground shades what lies past the sun's cascades, and the sun's
     /// cascades from farther than they reach toward it: a low sun's ridges
     /// throw shadows as long as the heightfield goes. For heightfields the

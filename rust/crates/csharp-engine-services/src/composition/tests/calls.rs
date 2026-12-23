@@ -541,6 +541,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
     let request = NativeRendererSettingsRequest {
         shadows: true,
         backdrop_shadows: false,
+        steady_sun_shadows: true,
         heightfield_shadows: true,
         shadow_budget: 3,
         ambient_occlusion: NativeAmbientOcclusionMode::DistanceField,
@@ -575,6 +576,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
             settings: render_model::RendererSettingsDescriptor {
                 shadows: true,
                 backdrop_shadows: false,
+                steady_sun_shadows: true,
                 heightfield_shadows: true,
                 shadow_budget: Some(3),
                 ambient_occlusion: render_model::AmbientOcclusionMode::DistanceField,

@@ -677,6 +677,7 @@ impl Renderer {
         self.report_pending_bounds();
         self.shadows_chosen = false;
         self.horizon_followed = false;
+        self.squares_wait = false;
         self.sky_captured = false;
         self.shadows_rendered = (0, 0);
         for layer in &mut self.shadows.layers {
@@ -962,15 +963,25 @@ impl Renderer {
             eye,
         );
         self.terrain_horizon = horizon;
-        let last = shadows::CASCADES - 1;
         let told = [first as u32, maps as u32];
         for index in 0..self.shadows.layers.len() {
             let layer = &mut self.shadows.layers[index];
-            let sun = matches!(
-                layer.source,
-                shadows::LayerSource::Cascade { index, row: of, backdrop: false, .. }
-                    if index == last && of == row
-            );
+            let sun = match layer.source {
+                shadows::LayerSource::Cascade {
+                    index,
+                    row: of,
+                    fit,
+                    ..
+                } => {
+                    let last = match fit {
+                        shadows::Fit::View => Some(shadows::CASCADES - 1),
+                        shadows::Fit::World { count } => Some(count - 1),
+                        shadows::Fit::Backdrop => None,
+                    };
+                    last == Some(index) && of == row
+                }
+                _ => false,
+            };
             if sun && layer.horizon != told {
                 layer.horizon = told;
                 self.shadows.write_view(&self.gpu.queue, index);
@@ -1024,11 +1035,19 @@ impl Renderer {
     /// with `backdrop` (the extent of what it shows) the backdrop cascades
     /// to a backdrop camera, and give the light row the split depths and the
     /// view axis receivers pick a cascade by. A cascade whose view changed
-    /// is culled again and re-renders.
+    /// is culled again and re-renders. A sun held to the world has its
+    /// squares brought along instead (`fit_squares`).
     fn fit_cascades(&mut self, camera: &CameraMatrices, backdrop: Option<f32>) {
         let (near, far, _) = depth::near_far(&camera.projection);
         let forward = -camera.view.row(2).truncate();
+        if backdrop.is_none() {
+            self.fit_squares(camera.eye);
+        }
         let mut fitted = false;
+        let slices = match backdrop {
+            Some(_) => shadows::Fit::Backdrop,
+            None => shadows::Fit::View,
+        };
         for index in 0..self.shadows.layers.len() {
             let shadows::LayerSource::Cascade {
                 direction,
@@ -1036,12 +1055,12 @@ impl Renderer {
                 index: cascade,
                 row,
                 settings,
-                backdrop: in_backdrop,
+                fit,
             } = self.shadows.layers[index].source
             else {
                 continue;
             };
-            if in_backdrop != backdrop.is_some() {
+            if fit != slices {
                 continue;
             }
             // A backdrop cascade reaches across everything the backdrop
@@ -1072,23 +1091,24 @@ impl Renderer {
                 fitted = true;
             }
             if cascade == 0 {
-                // A directional row's position_range and extra.xyz
-                // (`rusty::types::Light`).
-                let at = u64::from(row) * LIGHT_ROW_FLOATS as u64 * 4;
-                self.gpu.queue.write_buffer(
-                    &self.lights_buffer,
-                    at + 16,
-                    bytemuck::cast_slice(&splits),
-                );
-                self.gpu.queue.write_buffer(
-                    &self.lights_buffer,
-                    at + 48,
-                    bytemuck::cast_slice(&forward.to_array()),
-                );
+                self.write_sun_row(row, splits, forward.to_array());
             }
         }
         if fitted {
             self.cull_casters(&Changes::default());
+        }
+    }
+
+    /// What receivers pick a sun's cascade or square by: a directional light
+    /// row's `position_range` and `extra.xyz` (`rusty::types::Light`).
+    pub(crate) fn write_sun_row(&self, row: u32, ends: [f32; 4], extra: [f32; 3]) {
+        let at = u64::from(row) * LIGHT_ROW_FLOATS as u64 * 4;
+        for (offset, values) in [(16, &ends[..]), (48, &extra[..])] {
+            (self.gpu.queue).write_buffer(
+                &self.lights_buffer,
+                at + offset,
+                bytemuck::cast_slice(values),
+            );
         }
     }
 
@@ -1293,22 +1313,9 @@ impl Renderer {
                     .copied()
                     .fold(0.0, f32::max)
             };
-            let world_cascade = |source: &shadows::LayerSource| match source {
-                shadows::LayerSource::Cascade {
-                    distance,
-                    backdrop: false,
-                    ..
-                } => Some(*distance),
-                _ => None,
-            };
             let sun = candidates
                 .iter_mut()
-                .filter(|candidate| {
-                    candidate
-                        .layers
-                        .iter()
-                        .any(|source| world_cascade(source).is_some())
-                })
+                .filter(|candidate| (candidate.layers.iter()).any(|of| of.world_sun().is_some()))
                 .reduce(|best, candidate| {
                     if brightness(candidate) > brightness(best) {
                         candidate
@@ -1318,16 +1325,10 @@ impl Renderer {
                 });
             self.ray_sun_toward = None;
             if let Some(sun) = sun {
-                sun.ray_reach = sun.layers.iter().filter_map(world_cascade).reduce(f32::max);
-                self.ray_sun_toward = sun.layers.iter().find_map(|source| match source {
-                    shadows::LayerSource::Cascade {
-                        direction,
-                        backdrop: false,
-                        ..
-                    } => Some(-*direction),
-                    _ => None,
-                });
-                sun.layers.retain(|source| world_cascade(source).is_none());
+                let cast = sun.layers.iter().find_map(shadows::LayerSource::world_sun);
+                sun.ray_reach = cast.map(|(_, distance)| distance);
+                self.ray_sun_toward = cast.map(|(direction, _)| -direction);
+                sun.layers.retain(|source| source.world_sun().is_none());
             }
         } else {
             self.ray_sun_toward = None;
@@ -1338,15 +1339,8 @@ impl Renderer {
             let sun = candidates
                 .iter_mut()
                 .filter_map(|candidate| {
-                    let cascade = candidate.layers.iter().find_map(|source| match source {
-                        shadows::LayerSource::Cascade {
-                            direction,
-                            distance,
-                            backdrop: false,
-                            ..
-                        } => Some((*direction, *distance)),
-                        _ => None,
-                    })?;
+                    let cascade =
+                        (candidate.layers.iter()).find_map(shadows::LayerSource::world_sun)?;
                     let bright = world_rows[candidate.row as usize][..3]
                         .iter()
                         .copied()
@@ -1520,10 +1514,13 @@ impl Renderer {
             .flat_map(|(candidate, &first)| {
                 // A sun whose world shadows rays trace has only its
                 // backdrop cascades.
+                let cascades = (candidate.layers.iter())
+                    .filter(|source| source.world_sun().is_some())
+                    .count();
                 let (world, cascade) = match (first > 0.0, candidate.ray_reach) {
                     (false, _) => (shadows::CASTS_UNMAPPED, 0.0),
                     (true, Some(_)) => (crate::ray_shadows::RAY_SUN, first),
-                    (true, None) => (first, first + shadows::CASCADES as f32),
+                    (true, None) => (first, first + cascades as f32),
                 };
                 let backdrop = candidate.backdrop_row.map(|row| (row, cascade));
                 std::iter::once((candidate.row, world)).chain(backdrop)
@@ -1584,7 +1581,12 @@ impl Renderer {
                             (self.options.settings.shadows, candidates.as_mut())
                         {
                             let index = (rows.len() / LIGHT_ROW_FLOATS) as u32;
-                            let layers = shadows::light_layers(light, &node.world, index);
+                            let layers = shadows::light_layers(
+                                light,
+                                &node.world,
+                                index,
+                                self.options.settings.steady_sun_shadows,
+                            );
                             if !layers.is_empty() {
                                 candidates.push(shadows::ShadowCandidate {
                                     light: *handle,
@@ -1656,7 +1658,7 @@ impl Renderer {
             visible
                 && ViewLayer::of(layer) == ViewLayer::World
                 && light_row(light, &world).is_some()
-                && !shadows::light_layers(light, &world, 0).is_empty()
+                && !shadows::light_layers(light, &world, 0, false).is_empty()
         })
     }
 
@@ -2274,7 +2276,8 @@ impl Renderer {
         // As time moves, only a layer with timed casters (or the timed
         // selected copies) redraws.
         let redraws = |layer: &shadows::ShadowLayer| {
-            ours(layer) && (layer.stale || (retimed && (layer.timed || selected_timed)))
+            let sways = selected_timed && !layer.keeps_copies(true);
+            ours(layer) && (layer.stale || (retimed && (layer.timed || sways)))
         };
         // A layer with dynamic casters (timed or moved) keeps its static
         // casters' depth in the static cache; so does a layer the selected
@@ -2283,13 +2286,14 @@ impl Renderer {
         // cast into: they redraw as they move and pose, over the static
         // depth. A cascade whose view moved since it last drew renders
         // directly: it refits with the camera, so the cache would hold its
-        // depth for one frame only.
+        // depth for one frame only. A sun's square keeps its view for many
+        // frames, and so the copies too, but for a near one's in the wind.
         let cached_path = |layer: &shadows::ShadowLayer| {
             (layer.dynamic.batches().next().is_some()
                 || !layer.sprites.is_empty()
                 || layer.splat_casters
-                || selected_shadows)
-                && (!layer.is_cascade() || layer.view_proj == layer.drawn_view)
+                || (selected_shadows && !layer.keeps_copies(selected_timed)))
+                && (!layer.is_cascade() || layer.is_square() || layer.view_proj == layer.drawn_view)
         };
         // The first of the cache's pages that is wanted and missing, one a
         // frame: a page is quickly made, but video memory comes in blocks,
@@ -2364,7 +2368,7 @@ impl Renderer {
             };
             // Every world layer takes the selected scatter copies that cast,
             // after `casters_into` (whose bindings they draw with); they
-            // follow the camera, so never into a static cache.
+            // follow the camera, so into a square's static cache alone.
             let selected_into = |pass: &mut wgpu::RenderPass<'_>| {
                 if selected_shadows {
                     self.draw_selected(pass, true, ViewLayer::World, |pass, features| {
@@ -2396,6 +2400,7 @@ impl Renderer {
                 draws
             };
             let ends_frame = last == Some(index);
+            let keeps_copies = layer.keeps_copies(selected_timed);
             if let Some(cache) = cache {
                 if layer.cached != Some(token) {
                     // The static casters alone, into the layer's cache tile.
@@ -2406,6 +2411,9 @@ impl Renderer {
                     }
                     drawn.encoded += casters_into(&mut pass, &layer.casters);
                     drawn.casters += layer.casters.drawn();
+                    if keeps_copies {
+                        drawn.encoded += selected_into(&mut pass);
+                    }
                     cached.push((index, token));
                 }
                 // The tile: the static depth restored, the dynamic casters
@@ -2423,7 +2431,9 @@ impl Renderer {
                 pass.set_bind_group(0, &cache.bind_group, &[]);
                 pass.draw(0..3, 0..1);
                 drawn.encoded += casters_into(&mut pass, &layer.dynamic);
-                drawn.encoded += selected_into(&mut pass);
+                if !keeps_copies {
+                    drawn.encoded += selected_into(&mut pass);
+                }
                 drawn.casters += layer.dynamic.drawn() + sprites_into(&mut pass);
             } else {
                 if splats {

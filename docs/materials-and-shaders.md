@@ -184,7 +184,8 @@ fn shade(surface: Surface) -> vec4<f32> {
   (its roughness [widened](#glossy-highlights-specular-antialiasing) first),
   `rusty::lighting` has `standard_radiance` and the light rows (laid out
   in `rusty::types::Light`; a shadowed directional light's row carries its
-  cascades' split depths and view axis rather than a position and range),
+  cascades' split depths and view axis, or how far its squares reach, rather
+  than a position and range),
   `rusty::finish::finish` returns its colour unchanged (the finish pass
   finishes everything the world draws), and `rusty::material` has the
   material's textures and samplers.

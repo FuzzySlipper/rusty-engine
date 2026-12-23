@@ -44,7 +44,9 @@ A longer range spreads the same maps over more ground, so near shadows get
 coarser. Each world view, a capture included, fits the cascades to its own
 camera, so a composition that draws several world views a frame renders them
 once for each. The brightest casting sun also casts in
-[the backdrop](skies.md#the-backdrop), through four cascades of its own.
+[the backdrop](skies.md#the-backdrop), through four cascades of its own. For
+shadows that hold still as the camera moves, see
+[steady sun shadows](#steady-sun-shadows).
 
 A blended material's parts cast no shadow (a lake does not shadow its bed,
 glass throws no block of dark) unless the material sets
@@ -120,6 +122,44 @@ turned. Each turn of a sun culls and redraws its cascades' static casters,
 so a product that turns its sun by small steps many times a second pays
 that every few frames; the sun's direction needs to change only as fast as
 the shadow visibly moves.
+
+### Steady sun shadows
+
+`SteadySunShadows` (`RustyEngineProductSteadySunShadows`, off by default)
+draws the suns' shadows in the world into square maps about the camera that
+hold to the world, in place of the cascades. A shadow then stays as it is
+while the camera turns, walks and flies; with cascades its edge crawls and
+changes with the view. The first square is 32 m across, each next one up to
+three times as wide, and the last reaches the light's `Range`: three squares
+for the default 100 m, five for a kilometre, five at most. A receiver takes
+the finest square that reaches it, so a texel of a 1024 map is 3 cm near the
+camera, and 2 m at a kilometre: ask for a `ShadowResolution` of 2048 with a
+long range.
+
+- A square stands on a grid of an eighth of half its side and is drawn again
+  when the camera is past the next line: every 2 m for the first, every 125 m
+  for the widest of a kilometre. Turning the camera draws nothing. A still
+  camera, or one that walks between lines, costs what moving casters do.
+- One square is drawn a frame, the one that waited longest; the others keep the
+  map they have, which is as right where it lies. So a sun that turns by small
+  steps costs a frame no more than one square, and its shadows follow within
+  five frames. A sun set more than five degrees elsewhere, and a camera that
+  jumped, have every square at once, and so has a [capture](presentation-capture.md) of
+  held time.
+- An edit, and a caster that comes or goes, shows in the next frame in every
+  square it is in.
+- Scatter copies are kept in the squares too. As the wind moves them, only
+  squares of 20 texels a metre and more redraw them each frame.
+- Several world views a frame draw the squares again for each, as they do
+  cascades. The backdrop keeps its own cascades.
+- On a Radeon 8060S at 1920×1080, in a valley of 12,000 trees with shadows to
+  a kilometre, running takes 0.05 ms of GPU for the maps and 0.5 ms of CPU a
+  frame (cascades: 0.76 and 2.2 ms), and a turning sun 0.29 and 1.0 ms (1.02
+  and 2.0). Each map has a second one beside it for what stands still, so five
+  squares of 2048 take 160 MB.
+- Reading shadows a kilometre away costs wide views 0.25 ms there, as it does
+  with cascades. A GTX 1050 pays 2 to 5 ms for a kilometre and at most 0.7 ms
+  for 250 m: give a weak card a shorter `Range`.
 
 ### Ray-traced sun shadows
 

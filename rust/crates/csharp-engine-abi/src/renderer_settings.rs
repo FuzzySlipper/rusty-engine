@@ -106,6 +106,10 @@ pub struct NativeRendererSettingsRequest {
     /// With `shadows`, the brightest casting sun also shadows the backdrop
     /// (`CameraView.SetBackdrop`) through cascades of its own.
     pub backdrop_shadows: bool,
+    /// With `shadows`, the suns' shadow maps hold to the world while the
+    /// camera moves, in up to five squares about it that reach the light's
+    /// range, instead of being fitted to each view.
+    pub steady_sun_shadows: bool,
     /// With `shadows`, the ground of the heightfields the world draws
     /// (`engine.Heightfield`) shades what lies past that sun's cascades,
     /// from as far as the ground goes: under a low sun a ridge's shadow is

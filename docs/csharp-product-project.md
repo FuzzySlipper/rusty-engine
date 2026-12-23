@@ -1379,7 +1379,9 @@ lets the brightest casting sun shadow
 budget. `RustyEngineProductHeightfieldShadows`, `disabled` (the default) or
 `enabled`, carries the shadows of
 [heightfield terrain](heightfield-terrain.md#long-shadows) past that sun's
-cascades.
+cascades. `RustyEngineProductSteadySunShadows`, `disabled` (the default) or
+`enabled`, holds the suns' shadow maps to the world while the camera moves
+([steady sun shadows](lighting.md#steady-sun-shadows)).
 
 `RustyEngineProductRayTracedShadows`, `disabled` (the default) or `enabled`,
 traces the brightest casting sun's

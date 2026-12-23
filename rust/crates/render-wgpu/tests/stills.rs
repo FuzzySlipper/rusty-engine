@@ -506,3 +506,50 @@ fn long_shadows_settle_to_a_crest_that_melted_on_as_they_were_drawn() {
     let further = terrain.settle([0.0, -20.0]);
     a_watched_output_settles_to_the_last_held_change(LONG_SHADOWS, &scene, &[&melted, &further]);
 }
+
+/// A sun held to the world by squares, turned a little, has one drawn anew a
+/// frame. A held output goes on until it has them all, and a capture that
+/// nobody watched has them at once. A second wall stands past the first
+/// square, which is drawn first.
+#[test]
+fn a_still_has_every_square_of_a_sun_that_turned() {
+    let settings = RendererSettingsDescriptor {
+        shadows: true,
+        steady_sun_shadows: true,
+        ..RendererSettingsDescriptor::DEFAULT
+    };
+    let stands = |across: f32| {
+        let mut light = sun(2.0);
+        if let LightDescriptor::Directional {
+            direction,
+            shadow_intent,
+            ..
+        } = &mut light
+        {
+            direction[0] = across;
+            *shadow_intent = LightShadowIntent::Requested;
+        }
+        RenderDiff::UpdateLight { handle: SUN, light }
+    };
+    let far = || {
+        instance(
+            3,
+            None,
+            "mesh/wall",
+            transform([23.0, 0.0, -20.0], 0.0, [1.0; 3]),
+        )
+    };
+    let expected = Stage::new(settings, vec![far(), stands(0.06)]).settled();
+    let mut watched = Stage::new(settings, vec![far(), stands(0.0)]);
+    watched.held = true;
+    watched.settled();
+    watched.change(vec![stands(0.06)]);
+    assert!(watched.output() != expected, "spread over frames");
+    let (frames, last) = watched.streamed();
+    assert!(last == expected, "{frames} frames more");
+    let mut alone = Stage::new(settings, vec![far(), stands(0.0)]);
+    alone.settled();
+    alone.change(vec![stands(0.06)]);
+    alone.driver.advance_undrawn();
+    assert!(alone.capture() == expected, "a still has them all");
+}
