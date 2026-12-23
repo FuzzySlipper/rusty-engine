@@ -95,15 +95,18 @@ fn marked_tile() -> Vec<u8> {
         .collect()
 }
 
-/// The materials, a floor to be shadowed and a tilted sun.
-fn stage(harness: &mut Harness) {
-    let texture = harness.resources.filtered_texture(
+fn marked_texture(harness: &mut Harness) -> TextureDescriptor {
+    harness.resources.filtered_texture(
         "texture/marked",
         [32, 32],
         &marked_tile(),
         TextureFilter::Linear,
         TextureWrap::Repeat,
-    );
+    )
+}
+
+/// The marked material, its texture over two by three cells.
+fn marked(texture: &TextureDescriptor) -> RenderMaterialDescriptor {
     let mut marked = material("voxel-material/1", [1.0; 4], Some(texture.id.as_str()));
     marked.roughness = 0.6;
     marked.voxel_surface = Some(VoxelSurfaceDescriptor {
@@ -119,6 +122,13 @@ fn stage(harness: &mut Harness) {
             tile_origin_cells: [1.0, 0.0],
         },
     });
+    marked
+}
+
+/// The materials, a floor to be shadowed and a tilted sun.
+fn stage(harness: &mut Harness) {
+    let texture = marked_texture(harness);
+    let marked = marked(&texture);
     let plain = material("voxel-material/2", [0.8, 0.5, 0.3, 1.0], None);
     let mut glowing = material("voxel-material/3", [0.1, 0.1, 0.1, 1.0], None);
     glowing.emission_color = [0.2, 0.8, 1.0];
@@ -429,6 +439,87 @@ fn a_map_looks_as_it_does_on_a_mesh_whatever_else_volumes_are_made_of() {
             .max();
         println!("{index}: {apart:?}");
         assert!(apart <= Some(1), "view {index} is {apart:?} apart");
+    }
+}
+
+/// The marked material glowing in one corner of its two-by-three-cell tile and
+/// shaded in another, under ambient light alone.
+fn cornered(harness: &mut Harness) {
+    const SIZE: u32 = 32;
+    let mut corner = |id: &str, space, inside: [u8; 4], outside: [u8; 4], right: bool| {
+        let texels: Vec<u8> = (0..SIZE * SIZE)
+            .flat_map(|texel| {
+                let (x, y) = (texel % SIZE, texel / SIZE);
+                if (x >= SIZE / 2) == right && y < SIZE / 3 {
+                    inside
+                } else {
+                    outside
+                }
+            })
+            .collect();
+        let mut texture = harness.resources.filtered_texture(
+            id,
+            [SIZE, SIZE],
+            &texels,
+            TextureFilter::Linear,
+            TextureWrap::Repeat,
+        );
+        texture.payload.as_mut().expect("a payload").color_space = space;
+        texture
+    };
+    const LIT: [u8; 4] = [255; 4];
+    const DARK: [u8; 4] = [0, 0, 0, 255];
+    let glow = corner("texture/glow", TextureColorSpace::Srgb, LIT, DARK, false);
+    let shade = corner("texture/shade", TextureColorSpace::Linear, DARK, LIT, true);
+    let mut cornered = marked(&marked_texture(harness));
+    cornered.emission_color = [0.2, 0.9, 0.4];
+    cornered.emission_intensity = 1.5;
+    cornered.emission_map = Some(MaterialEmissionMapDescriptor {
+        texture: glow.id.clone(),
+    });
+    cornered.occlusion_map = Some(MaterialOcclusionMapDescriptor::occlusion(shade.id.clone()));
+    harness.apply(vec![
+        RenderDiff::DefineTexture { texture: glow },
+        RenderDiff::DefineTexture { texture: shade },
+        RenderDiff::DefineMaterial { material: cornered },
+        RenderDiff::CreateLight {
+            handle: RenderHandle::new(4),
+            parent: None,
+            light: LightDescriptor::Ambient {
+                color: [1.0; 3],
+                intensity: 1.0,
+                enabled: true,
+                range: None,
+                shadow_intent: LightShadowIntent::Disabled,
+                shadow: Default::default(),
+            },
+        },
+    ]);
+}
+
+/// What glows and what is shaded follow the base texture's tile, on a mesh as
+/// in a volume.
+#[test]
+fn emission_and_occlusion_maps_follow_the_base_textures_tile() {
+    // A sampler may blend a texture's levels in coarser steps than a volume
+    // does, which shows along edges as strong as these corners'.
+    const BLENDS: f64 = 0.02;
+    let body = corridor().body().with_pose(tilted());
+    let views = views();
+    let stage = || {
+        let mut harness = staged(false);
+        cornered(&mut harness);
+        harness
+    };
+    let meshes = cubes_on(stage(), &body, &views);
+    let mut shown = Shown::on(stage(), body);
+    for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
+        let (_, volume) = shown.harness.render(view);
+        keep(&format!("cornered-volume-{index}"), &volume);
+        keep(&format!("cornered-cubes-{index}"), mesh);
+        let differing = differing_fraction(mesh, &volume);
+        println!("{index}: {differing}");
+        assert!(differing < BLENDS, "view {index} differs in {differing}");
     }
 }
 

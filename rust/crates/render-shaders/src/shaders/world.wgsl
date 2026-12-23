@@ -515,41 +515,29 @@ fn vs_world(
     return out;
 }
 
-// The base texture at a surface uv: tile coordinates through the voxel
-// surface tiling, or a mesh uv.
+// A material's map at a surface uv, through the map's own transform: tile
+// coordinates through the voxel surface tiling, or a mesh uv.
+fn surface_map(map: texture_2d<f32>, map_sampler: sampler, to_u: vec4<f32>, to_v: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
+#ifdef VOXEL_SURFACE
+    return textureSampleLevel(map, map_sampler,
+        transform_uv(to_u, to_v, voxel_uv(uv, material.tile, material.sample_rect)),
+        voxel_lod(uv, material.tile, material.sample_rect, vec2<f32>(textureDimensions(map, 0))));
+#else
+    return textureSample(map, map_sampler, transform_uv(to_u, to_v, uv));
+#endif
+}
+
 fn base_texture(uv: vec2<f32>) -> vec4<f32> {
-#ifdef VOXEL_SURFACE
-    return textureSampleLevel(albedo, albedo_sampler,
-        transform_uv(material.base_uv_u, material.base_uv_v, voxel_uv(uv, material.tile, material.sample_rect)),
-        voxel_lod(uv, material.tile, material.sample_rect, vec2<f32>(textureDimensions(albedo, 0))));
-#else
-    return textureSample(albedo, albedo_sampler, transform_uv(material.base_uv_u, material.base_uv_v, uv));
-#endif
+    return surface_map(albedo, albedo_sampler, material.base_uv_u, material.base_uv_v, uv);
 }
 
-// The normal map at a surface uv, as `base_texture` samples.
 fn normal_texture(uv: vec2<f32>) -> vec3<f32> {
-#ifdef VOXEL_SURFACE
-    return textureSampleLevel(normal_map, normal_sampler,
-        transform_uv(material.normal_uv_u, material.normal_uv_v, voxel_uv(uv, material.tile, material.sample_rect)),
-        voxel_lod(uv, material.tile, material.sample_rect, vec2<f32>(textureDimensions(normal_map, 0)))).rgb;
-#else
-    return textureSample(normal_map, normal_sampler,
-        transform_uv(material.normal_uv_u, material.normal_uv_v, uv)).rgb;
-#endif
+    return surface_map(normal_map, normal_sampler, material.normal_uv_u, material.normal_uv_v, uv).rgb;
 }
 
-// The occlusion, roughness, metalness map at a surface uv, as `base_texture`
-// samples (ORM_MAP).
-fn orm_texture(uv: vec2<f32>) -> vec3<f32> {
-#ifdef VOXEL_SURFACE
-    return textureSampleLevel(occlusion_map, occlusion_sampler,
-        transform_uv(material.occlusion_uv_u, material.occlusion_uv_v, voxel_uv(uv, material.tile, material.sample_rect)),
-        voxel_lod(uv, material.tile, material.sample_rect, vec2<f32>(textureDimensions(occlusion_map, 0)))).rgb;
-#else
-    return textureSample(occlusion_map, occlusion_sampler,
-        transform_uv(material.occlusion_uv_u, material.occlusion_uv_v, uv)).rgb;
-#endif
+// Occlusion, and with ORM_MAP roughness and metalness.
+fn occlusion_texture(uv: vec2<f32>) -> vec3<f32> {
+    return surface_map(occlusion_map, occlusion_sampler, material.occlusion_uv_u, material.occlusion_uv_v, uv).rgb;
 }
 
 // The base texture at a mesh uv as hex tiles, and the normal map read through
@@ -839,15 +827,14 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
     surface.normal = select(-geometric, geometric, front);
 #else
 #ifdef EMISSIVE_MAP
-    let emissive = textureSample(emissive_map, emissive_sampler,
-        transform_uv(material.emissive_uv_u, material.emissive_uv_v, slot_uv(in, material.tex_coords.y))).rgb;
+    let emissive = surface_map(emissive_map, emissive_sampler,
+        material.emissive_uv_u, material.emissive_uv_v, slot_uv(in, material.tex_coords.y)).rgb;
 #else
     let emissive = vec3<f32>(1.0);
 #endif
     surface.emission = row.emission.rgb * emissive;
 #ifdef OCCLUSION_MAP
-    let occlusion_sample = textureSample(occlusion_map, occlusion_sampler,
-        transform_uv(material.occlusion_uv_u, material.occlusion_uv_v, slot_uv(in, material.tex_coords.w))).r;
+    let occlusion_sample = occlusion_texture(slot_uv(in, material.tex_coords.w)).r;
     // Multiplied into the baked vertex occlusion (VERTEX_OCCLUSION), so a
     // neutral map keeps it.
     surface.occlusion *= 1.0 + material.factors.x * (occlusion_sample - 1.0);
@@ -860,17 +847,17 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
         + hex_data(occlusion_map, occlusion_sampler, tiled[1].tiles, tiled[1].base.shares) * weights.y
         + hex_data(occlusion_map, occlusion_sampler, tiled[2].tiles, tiled[2].base.shares) * weights.z;
 #else
-    let orm = orm_texture(planes[0]) * weights.x + orm_texture(planes[1]) * weights.y
-        + orm_texture(planes[2]) * weights.z;
+    let orm = occlusion_texture(planes[0]) * weights.x + occlusion_texture(planes[1]) * weights.y
+        + occlusion_texture(planes[2]) * weights.z;
 #endif
 #else
 #ifdef VOXEL_SURFACE
-    let orm = orm_texture(in.uv);
+    let orm = occlusion_texture(in.uv);
 #else
 #ifdef STOCHASTIC_TILING
     let orm = hex_data(occlusion_map, occlusion_sampler, tiled.tiles, tiled.base.shares);
 #else
-    let orm = orm_texture(slot_uv(in, material.tex_coords.w));
+    let orm = occlusion_texture(slot_uv(in, material.tex_coords.w));
 #endif
 #endif
 #endif
