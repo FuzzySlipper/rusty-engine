@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Mat4, Vec3};
 use render_model::{
-    EnvironmentOp, Geometry, LightDescriptor, MaterialAlphaModeDescriptor, RenderDiff,
-    RenderHandle, RenderLayer, RenderMaterialDescriptor, SceneBackground, SceneEnvironment,
-    ShadowCasting, StaticMeshAsset, TextureColorSpace, TextureDescriptor, TextureFilter,
-    TextureWrap, VoxelSurfaceAlphaModeDescriptor, PAYLOAD_SLOT_MATERIAL_PREFIX,
+    EnvironmentOp, Geometry, LightDescriptor, MaterialAlphaModeDescriptor, MeshProvenance,
+    RenderDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor, SceneBackground,
+    SceneEnvironment, ShadowCasting, StaticMeshAsset, TextureColorSpace, TextureDescriptor,
+    TextureFilter, TextureWrap, VoxelSurfaceAlphaModeDescriptor, PAYLOAD_SLOT_MATERIAL_PREFIX,
 };
 use wgpu::util::DeviceExt;
 
@@ -699,10 +699,12 @@ impl Renderer {
                     .distance_field
                     .as_ref()
                     .map(|field| self.mesh_field(field));
-                let deformed = matches!(
-                    self.tables.nodes.get(handle).map(|node| &node.kind),
-                    Some(NodeKind::StaticMesh { .. })
-                );
+                // A cut voxel body has other vertices, not moved ones.
+                let deformed = payload.provenance != MeshProvenance::VoxelChunk
+                    && matches!(
+                        self.tables.nodes.get(handle).map(|node| &node.kind),
+                        Some(NodeKind::StaticMesh { .. })
+                    );
                 let previous = self.tables.payload_meshes.remove(handle);
                 if deformed {
                     let drawn = previous.as_ref().map(|row| &*row.mesh);
