@@ -22,6 +22,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const CAPTURES_FILE: &str = "captures.json";
 /// The product host's line naming where it serves.
@@ -33,6 +34,8 @@ pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Seconds a product settles after it serves and before the first step,
 /// unless its recipe says otherwise.
 const DEFAULT_SETTLE_SECONDS: f64 = 3.0;
+/// The longest advance the host takes at once.
+pub(crate) const LONGEST_ADVANCE_MS: f64 = 2000.0;
 
 /// An installed (or locally built) Engine SDK/runtime pair.
 #[derive(Debug, Clone, PartialEq)]
@@ -114,15 +117,22 @@ pub(crate) fn executable(name: &str) -> String {
     }
 }
 
-/// One step of a recipe: a live-debug command line, a pause, or a command
-/// polled until its answer contains one of some texts (a world loading, a
-/// dungeon entered).
+/// One step of a recipe: a live-debug command line, a pause, the moment to
+/// hold the world at, or a command polled until its answer contains one of
+/// some texts (a world loading, a dungeon entered).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Step {
     Command(String),
     Wait {
         wait: f64,
+    },
+    /// Holds time with the world this many seconds after its start, so what
+    /// follows the world's time (wind, clouds, a sea) is captured the same
+    /// each time.
+    HoldAt {
+        #[serde(rename = "holdAt")]
+        hold_at: f64,
     },
     WaitFor {
         #[serde(rename = "waitFor")]
@@ -359,6 +369,19 @@ fn capture_one(request: &CaptureRequest<'_>, recipe: &Capture) -> Result<String,
         for step in &recipe.steps {
             match step {
                 Step::Wait { wait } => pause(*wait),
+                Step::HoldAt { hold_at } => hold_time(
+                    |line| live_debug(pair, &origin, line),
+                    |step, hz| {
+                        let to = (hold_at * hz).round() as u64;
+                        if step > to {
+                            return Err(format!(
+                                "the world is {:.1} s old already, so it cannot be held at {hold_at} s",
+                                step as f64 / hz
+                            ));
+                        }
+                        Ok(to)
+                    },
+                )?,
                 Step::Command(line) => {
                     live_debug(pair, &origin, &substitute(line, &values))?;
                 }
@@ -672,6 +695,34 @@ fn live_debug(pair: &Pair, origin: &str, line: &str) -> Result<String, String> {
     Ok(text)
 }
 
+/// Holds time and brings the world to the step `stop_at` gives for the one it
+/// stands at and the steps in a second.
+pub(crate) fn hold_time(
+    say: impl Fn(&str) -> Result<String, String>,
+    stop_at: impl FnOnce(u64, f64) -> Result<u64, String>,
+) -> Result<(), String> {
+    say("engine.time.mode manual")?;
+    let time: Value = serde_json::from_str(&say("engine.time")?)
+        .map_err(|error| format!("`engine.time`: {error}"))?;
+    let step: u64 = time["simulationStep"]
+        .as_str()
+        .and_then(|step| step.parse().ok())
+        .ok_or("engine.time names no step")?;
+    let hz = time["fixedStepHz"]
+        .as_f64()
+        .ok_or("engine.time names no rate")?;
+    let mut left = stop_at(step, hz)? - step;
+    let most = (LONGEST_ADVANCE_MS * hz / 1000.0) as u64;
+    while left > 0 {
+        let steps = left.min(most);
+        // Half a step short, since the host rounds up to whole steps.
+        let milliseconds = (steps as f64 - 0.5) * 1000.0 / hz;
+        say(&format!("engine.time.advance {milliseconds}"))?;
+        left -= steps;
+    }
+    Ok(())
+}
+
 fn pause(seconds: f64) {
     if seconds > 0.0 {
         std::thread::sleep(Duration::from_secs_f64(seconds));
@@ -705,7 +756,7 @@ mod tests {
     #[test]
     fn recipes_read_commands_and_waits_and_refuse_unknown_fields() {
         let manifest: CaptureManifest = serde_json::from_str(
-            r#"{"captures":[{"file":"scenes/a.rscene","project":"{engine}/fixtures/x/X.csproj","settle":2,"steps":["lighting.sky 0.3",{"wait":4.5},"lighting.backdrop 1000"]}]}"#,
+            r#"{"captures":[{"file":"scenes/a.rscene","project":"{engine}/fixtures/x/X.csproj","settle":2,"steps":["lighting.sky 0.3",{"wait":4.5},{"holdAt":20},"lighting.backdrop 1000"]}]}"#,
         )
         .unwrap();
         let recipe = &manifest.captures[0];
@@ -714,6 +765,7 @@ mod tests {
             [
                 Step::Command("lighting.sky 0.3".to_owned()),
                 Step::Wait { wait: 4.5 },
+                Step::HoldAt { hold_at: 20.0 },
                 Step::Command("lighting.backdrop 1000".to_owned()),
             ]
         );
@@ -768,6 +820,28 @@ mod tests {
             ),
             "craft.player.teleport 1004 130 605"
         );
+    }
+
+    #[test]
+    fn held_time_stops_on_the_step_asked_for() {
+        let step = std::cell::Cell::new(431_u64);
+        let say = |line: &str| {
+            if let Some(milliseconds) = line.strip_prefix("engine.time.advance ") {
+                let milliseconds: f64 = milliseconds.parse().unwrap();
+                assert!(milliseconds <= LONGEST_ADVANCE_MS);
+                // As the host does: up to whole steps.
+                step.set(step.get() + (milliseconds * 60.0 / 1000.0).ceil() as u64);
+            }
+            Ok(format!(
+                r#"{{"simulationStep":"{}","fixedStepHz":60}}"#,
+                step.get()
+            ))
+        };
+        hold_time(say, |_, hz| Ok((20.0 * hz) as u64)).unwrap();
+        assert_eq!(step.get(), 1200);
+        hold_time(say, |step, _| Ok(step)).unwrap();
+        assert_eq!(step.get(), 1200, "already there");
+        assert!(hold_time(say, |_, _| Err("too late".to_owned())).is_err());
     }
 
     #[test]

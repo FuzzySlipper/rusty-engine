@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    capture::{dotnet_root, stage, wait_for_origin, Pair, STOP_TIMEOUT},
+    capture::{dotnet_root, hold_time, stage, wait_for_origin, Pair, STOP_TIMEOUT},
     lane::{
         judge, median, pass_medians, review_prompt, unix_seconds, Judged, LaneSettings,
         RenderReadout, RenderRun, RunReport, SceneResult, TimingDelta, Verdict,
@@ -34,8 +34,6 @@ pub const DEMOS_FILE: &str = "fixtures/demos.json";
 /// world's time (wind, clouds) stands the same in each: a product serves well
 /// within the first.
 const START_STEPS: u64 = 600;
-/// The longest advance the host takes at once.
-const LONGEST_ADVANCE_MS: f64 = 2000.0;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const SLOWEST_FRAME: &str = "slowest frame";
@@ -543,24 +541,10 @@ impl Host {
 
     /// Holds time and brings the world to the step every play starts at.
     fn hold_at_start(&self) -> Result<(), String> {
-        self.say("engine.time.mode manual")?;
-        let time = self.say_json("engine.time")?;
-        let step: u64 = time["simulationStep"]
-            .as_str()
-            .and_then(|step| step.parse().ok())
-            .ok_or("engine.time names no step")?;
-        let hz = time["fixedStepHz"]
-            .as_f64()
-            .ok_or("engine.time names no rate")?;
-        let mut left = START_STEPS - step % START_STEPS;
-        let most = (LONGEST_ADVANCE_MS * hz / 1000.0) as u64;
-        while left > 0 {
-            let steps = left.min(most);
-            // Half a step short, since the host rounds up to whole steps.
-            self.advance((steps as f64 - 0.5) * 1000.0 / hz)?;
-            left -= steps;
-        }
-        Ok(())
+        hold_time(
+            |line| self.say(line),
+            |step, _| Ok(step + START_STEPS - step % START_STEPS),
+        )
     }
 
     fn advance(&self, milliseconds: f64) -> Result<(), String> {
@@ -827,6 +811,7 @@ pub fn markdown(report: &RunReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::LONGEST_ADVANCE_MS;
 
     fn checkout() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")

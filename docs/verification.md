@@ -219,8 +219,9 @@ is accepted with that reason.
 
 `captures.json` gives each scene file a recipe: the product's project
 (`{engine}` for this checkout's fixtures), any MSBuild properties it stages
-with, seconds to settle, and steps: live-debug command lines and
-`{"wait": seconds}` pauses. `rusty-gpu-lane capture --root DIR --pair PAIR
+with, seconds to settle, and steps: live-debug command lines,
+`{"wait": seconds}` pauses and `{"holdAt": seconds}`, which holds time with
+the world at that age. `rusty-gpu-lane capture --root DIR --pair PAIR
 [--checkout DIR] [--scene NAME]...` captures each one:
 1. It stages the product on the pair's SDK, with live debug admitted.
 2. It runs the product headless on the pair's runtime.
@@ -234,7 +235,7 @@ fails keeps its scene, and a `--scene` that names no recipe is refused.
 
 Wind, clouds and rain stand where the world's time puts them, so a scene that
 shows them captures the same each time only if its recipe holds the world at a
-set time first, as the canyon scenes do with the scatter fixture's
+set time: `holdAt`, or for the canyon scenes the scatter fixture's
 `scatter.holdat`.
 
 When the snapshot format changes, or a scene should show something new,
