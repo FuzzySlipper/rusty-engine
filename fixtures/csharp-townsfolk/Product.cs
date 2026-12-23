@@ -22,15 +22,16 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly RenderResource day, night;
     private readonly Camera camera;
     private readonly Light sun, skyLight;
-    private readonly Town town;
-    private readonly Crowd crowd;
     private readonly FpsInput input = new(FpsInputConfig.Standard);
 
+    private Town town;
+    private Crowd crowd;
     private LookState look;
     private Vector3 eye;
     private float heading, rise;
     private double seconds, strolled;
-    private bool strolling, row, dark;
+    private bool strolling, row, dark, away;
+    private int visits = 1;
 
     public Product(ProductCreateContext context)
     {
@@ -39,9 +40,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         night = engine.Graphics.OpenResource(new("night.png", TextureFilter.Linear, TextureWrap.Clamp)).Handle;
         sun = engine.Graphics.CreateLight(Sun());
         skyLight = engine.Graphics.CreateLight(SkyLight());
-        town = new(engine.Graphics);
-        crowd = new(engine);
-        engine.Graphics.PublishSnapshot(town.Still);
+        (town, crowd) = Build();
         See("market");
         camera = engine.CameraView.CreateCamera(Camera());
         engine.CameraView.SetActiveCamera(camera);
@@ -62,6 +61,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (keys.Pressed(KeyboardControl.Digit3)) See("far");
         if (keys.Pressed(KeyboardControl.KeyP)) Walk();
         if (keys.Pressed(KeyboardControl.KeyT)) Dark(!dark);
+        if (keys.Pressed(KeyboardControl.KeyL)) _ = away ? Enter() : Leave();
+        if (away) return ProductUpdateResult.None;
         if (keys.Pressed(KeyboardControl.KeyG)) Finish((crowd.Finish.Grid + 2) % 6);
         if (keys.Pressed(KeyboardControl.KeyC)) People(crowd.Count >= Crowd.Most ? 16 : crowd.Count * 2);
         if (frame.Movement.LengthSquared() > 0) strolling = false;
@@ -78,10 +79,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     public void Dispose()
     {
-        engine.Graphics.PublishSnapshot([]);
+        if (!away) Leave();
         engine.CameraView.ClearSkyBackground(default);
-        crowd.Dispose();
-        town.Dispose();
         camera.Dispose();
         sun.Dispose();
         skyLight.Dispose();
@@ -93,12 +92,39 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     [DebugCommand("folk.inspect", Description = "Read-only: how many people there are, how many are near enough to exist, how often one arrived, and how they are drawn.")]
     public string Inspect() =>
-        $"{crowd.Here} of {crowd.Count} people here, {crowd.Arrived} arrivals; {crowd.Finish}; {(dark ? "night" : "day")}, eye {eye}, "
+        $"{crowd.Here} of {crowd.Count} people here, {crowd.Arrived} arrivals; {crowd.Finish}; {(dark ? "night" : "day")}, {(away ? "away" : $"visit {visits}")}, eye {eye}, "
         + (strolling ? $"{strolled:0.0} of {Stroll.Seconds:0.0} s walked" : "standing");
+
+    [DebugCommand("folk.leave", Description = "Leaves the town: its people, houses, lamps and textures are all let go.")]
+    public string Leave()
+    {
+        if (away) return "already away";
+        away = true;
+        engine.Graphics.PublishSnapshot([]);
+        crowd.Dispose();
+        town.Dispose();
+        return $"left after {visits} visits";
+    }
+
+    [DebugCommand("folk.enter", Description = "Comes back to the town, all of it opened again.")]
+    public string Enter()
+    {
+        if (!away) return "already here";
+        int count = crowd.Count;
+        Finish finish = crowd.Finish;
+        (town, crowd) = Build();
+        crowd.Resize(count);
+        crowd.Look(finish);
+        (away, visits) = (false, visits + 1);
+        town.Light(dark);
+        Publish();
+        return $"visit {visits}";
+    }
 
     [DebugCommand("folk.count", Description = "How many people the town has, up to 256. Half of them stand in the market, half walk.")]
     public string People(int count)
     {
+        if (away) return "away";
         crowd.Resize(count);
         return Inspect();
     }
@@ -106,6 +132,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("folk.grid", Description = "Draws the people on blocks of this many pixels, 0 to 16; 0 is smooth.")]
     public string Finish(uint pixels)
     {
+        if (away) return "away";
         crowd.Look(crowd.Finish with { Grid = Math.Min(pixels, 16) });
         return Inspect();
     }
@@ -113,6 +140,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("folk.lit", Description = "Lights the people by the world's lights, or draws them as they were painted.")]
     public string Lit(bool lit)
     {
+        if (away) return "away";
         crowd.Look(crowd.Finish with { Lit = lit });
         return Inspect();
     }
@@ -125,7 +153,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine.Graphics.UpdateLight(new(skyLight, SkyLight()));
         engine.CameraView.SetSkyBackground(dark ? night : day);
         engine.CameraView.SetToneMapping(new(ToneMappingOperator.AcesFilmic, dark ? NightExposure : 1));
-        town.Light(dark);
+        if (!away) town.Light(dark);
         return Inspect();
     }
 
@@ -149,6 +177,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         (strolling, strolled, row, look) = (true, 0, false, default);
         Follow();
         return $"{Stroll.Seconds:0.0} seconds";
+    }
+
+    private (Town, Crowd) Build()
+    {
+        Town built = new(engine.Graphics);
+        engine.Graphics.PublishSnapshot(built.Still);
+        return (built, new Crowd(engine));
     }
 
     private void Move(Vector2 stick, float speed, float passed)
@@ -178,6 +213,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private void Publish()
     {
+        if (away) return;
         List<AppearanceFact> facts = [.. town.Signs(seconds)];
         List<ulong> gone = [];
         crowd.Follow(seconds, eye, row, facts, gone);

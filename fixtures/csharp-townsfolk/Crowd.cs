@@ -37,8 +37,9 @@ internal sealed class Crowd : IDisposable
     public Crowd(IEngineContext engine)
     {
         this.engine = engine;
-        clips = engine.Animation.OpenAnimationClipPack(new("clips.glb"));
-        bodies = Array.ConvertAll(Names, name => engine.Animation.OpenAnimatedMesh(new(name + ".glb")));
+        // From a reference, which opens at any time: the town is left and entered again.
+        clips = Open("clips.glb", file => engine.Animation.OpenAnimationClipPackFromContent(new(file)));
+        bodies = Array.ConvertAll(Names, name => Open(name + ".glb", file => engine.Animation.OpenAnimatedMeshFromContent(new(file))));
         looks = Array.ConvertAll(bodies, body =>
         {
             engine.Animation.AssociateAnimationClipPackByJointNames(new(body, clips, Producer, Licence));
@@ -113,6 +114,12 @@ internal sealed class Crowd : IDisposable
         foreach (Appearance look in looks) look.Dispose();
         foreach (RenderResource body in bodies) body.Dispose();
         clips.Dispose();
+    }
+
+    private RenderResource Open(string path, Func<ContentReference, RenderResource> open)
+    {
+        using ContentReference file = engine.Content.OpenReference(new(path));
+        return open(file);
     }
 
     private static Person Someone(int index)

@@ -1,6 +1,7 @@
 const KEYS = [
   ['W A S D', 'walk'], ['shift', 'run'], ['mouse', 'look about'], ['1 2 3', 'market, the six close up, from afar'],
   ['P', 'walk through the town'], ['T', 'day or night'], ['G', 'pixel blocks, or smooth'], ['C', 'more people'],
+  ['L', 'leave the town, or come back'],
 ];
 
 export function mountProductUi(root) {

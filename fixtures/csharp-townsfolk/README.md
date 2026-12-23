@@ -21,6 +21,7 @@ rusty demo townsfolk
 | T | day or night |
 | G | the people on pixel blocks of 2 or 4, or smooth |
 | C | twice as many people: 64, 128, 256, then 16 |
+| L | leave the town, or come back |
 
 What costs what:
 
@@ -32,13 +33,16 @@ What costs what:
   the view, and the market's crowd hung a card of 16 GB: play only
   `townsfolk/six` on a pair older than that.
 - **Coming and going** (`Crowd.Follow`). Only people within 120 m exist, so a
-  walk makes and drops their instances. The six figures stay loaded.
+  walk makes and drops their instances.
+- **Leaving and entering** lets everything go and opens it again. The process's
+  memory should stop growing after a few visits.
 
 Live-debug commands:
 
 - `folk.inspect` is read-only: how many people there are and how many are near,
   how often one arrived, and how they are drawn.
 - `folk.view market|row|far`, `folk.walk`, `folk.night true|false`.
+- `folk.leave` and `folk.enter`.
 - `folk.count <0 to 256>`, `folk.grid <0 to 16>` (0 is smooth) and
   `folk.lit true|false`.
 

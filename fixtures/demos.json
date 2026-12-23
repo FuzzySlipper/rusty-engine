@@ -538,6 +538,73 @@
               "at": 90
             }
           ]
+        },
+        {
+          "name": "trips",
+          "setup": [
+            "folk.view market"
+          ],
+          "settle": 2,
+          "cues": [
+            {
+              "at": 4,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 8,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 9,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 12,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 13,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 16,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 17,
+              "say": [
+                "folk.enter"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "first",
+              "at": 4
+            },
+            {
+              "name": "fifth",
+              "at": 20
+            }
+          ]
         }
       ]
     },
@@ -814,6 +881,18 @@
               "say": [
                 "land.ride 0"
               ]
+            },
+            {
+              "at": 79,
+              "say": [
+                "land.ride 20"
+              ]
+            },
+            {
+              "at": 112,
+              "say": [
+                "land.ride 0"
+              ]
             }
           ],
           "moments": [
@@ -836,6 +915,10 @@
             {
               "name": "beyond",
               "at": 79.0
+            },
+            {
+              "name": "far",
+              "at": 114
             }
           ]
         },
