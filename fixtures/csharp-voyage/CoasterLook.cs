@@ -23,8 +23,9 @@ internal sealed class CoasterLook
     // The hatch over the hold.
     private const float HatchHalfWidth = 1.7f, HatchAft = -5, HatchFore = 5.5f, Coaming = 0.45f;
     private const float HoldAft = -8, HoldFore = 9.5f, FrameSpacing = 1.5f, FrameDepth = 0.14f, FrameWidth = 0.09f, BarrelRadius = 0.36f;
-    // The wheelhouse, open where its windows are.
+    // The wheelhouse, open where its windows and its door are.
     private const float HouseHalfWidth = 2.2f, HouseAft = -12.6f, HouseFore = -8.6f, SillHeight = DeckHeight + 0.98f, WindowHeight = 1.2f, Wall = 0.07f, Lining = 0.02f;
+    private const float DoorAft = -11.7f, DoorFore = -10.8f;
     private const float WheelHeight = DeckHeight + 1.0f, WheelRadius = 0.4f, WheelAt = HouseFore - 0.95f;
     private const int WheelParts = 20, WheelSpokes = 4;
     private const uint Paint = 0, Antifouling = 1, Planks = 2, Deck = 3, White = 4, Iron = 5, Lamp = 6, Crates = 7, Red = 8, Green = 9;
@@ -217,11 +218,15 @@ internal sealed class CoasterLook
         float sill = (SillHeight - DeckHeight) / 2, lintel = (RoofHeight - (SillHeight + WindowHeight)) / 2;
         foreach (int side in (int[])[-1, 1])
         {
-            ship.Box(White, new(side * HouseHalfWidth, DeckHeight + sill, centre), new(Wall, sill, reach));
             ship.Box(White, new(side * HouseHalfWidth, RoofHeight - lintel, centre), new(Wall, lintel, reach));
             // Boarded inside, up to the windows and over them.
             float lined = side * (HouseHalfWidth - Wall - Lining);
-            ship.Box(Crates, new(lined, DeckHeight + sill, centre), new(Lining, sill, reach));
+            // The port side stops at the doorway and goes on after it.
+            foreach ((float from, float to) in side > 0 ? [(HouseAft, DoorAft), (DoorFore, HouseFore)] : new[] { (HouseAft, HouseFore) })
+            {
+                ship.Box(White, new(side * HouseHalfWidth, DeckHeight + sill, (from + to) / 2), new(Wall, sill, (to - from) / 2));
+                ship.Box(Crates, new(lined, DeckHeight + sill, (from + to) / 2), new(Lining, sill, (to - from) / 2));
+            }
             ship.Box(Crates, new(lined, RoofHeight - lintel, centre), new(Lining, lintel, reach));
             foreach (float z in (float[])[HouseAft, centre, HouseFore])
                 ship.Box(White, new(side * HouseHalfWidth, (DeckHeight + RoofHeight) / 2, z), new(Wall + 0.03f, (RoofHeight - DeckHeight) / 2, 0.08f));
@@ -235,6 +240,8 @@ internal sealed class CoasterLook
             ship.Box(Crates, new(0, DeckHeight + sill, lined), new(HouseHalfWidth, sill, Lining));
             ship.Box(Crates, new(0, RoofHeight - lintel, lined), new(HouseHalfWidth, lintel, Lining));
         }
+        foreach (float post in (float[])[DoorAft, DoorFore])
+            ship.Box(White, new(HouseHalfWidth, (DeckHeight + RoofHeight) / 2, post), new(Wall + 0.02f, (RoofHeight - DeckHeight) / 2, 0.05f));
         ship.Box(Paint, new(0, RoofHeight + 0.05f, centre), new(HouseHalfWidth + 0.25f, 0.06f, reach + 0.3f));
         // The wheel and its stand.
         ship.Box(Planks, new(0, DeckHeight + 0.5f, WheelAt + 0.14f), new(0.09f, 0.5f, 0.08f));
