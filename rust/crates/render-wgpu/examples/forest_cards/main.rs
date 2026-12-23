@@ -10,7 +10,6 @@
 //! Writes `turntable.csv` (a row a view), prints the means, and leaves
 //! contact sheets of chosen views: reference, mesh, card.
 
-#[allow(dead_code)]
 #[path = "../../tests/support/mod.rs"]
 mod support;
 

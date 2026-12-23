@@ -87,10 +87,13 @@ fn a_masked_leaf_keeps_its_share_of_the_pixels_it_shrinks_to() {
     let texels: Vec<u8> = (0..256 * 256)
         .flat_map(|at| [255, 255, 255, if at % 256 % 3 == 0 { 255 } else { 0 }])
         .collect();
-    let (define, _) =
-        harness
-            .resources
-            .define_texture("texture/stripes", 256, 256, &texels, TextureFilter::Linear);
+    let (define, _) = harness.resources.define_texture(
+        "texture/stripes",
+        256,
+        256,
+        &texels,
+        TextureFilter::Linear,
+    );
     let mut covered = |foliage| {
         harness.clear();
         let mut ops = leaf(false, foliage);
