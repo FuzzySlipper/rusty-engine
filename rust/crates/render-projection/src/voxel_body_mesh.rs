@@ -163,8 +163,8 @@ pub struct VoxelBodyMeshes {
 impl VoxelBodyMeshes {
     /// Meshes of blocks `region_edge` cells long (at most
     /// [`svc_mesh::CUBE_REGION_MAX_EDGE`]), or of the whole body for one no
-    /// longer than two. `options` gives the corner shade
-    /// and the see-through slots ([`mesh_cube_region`]).
+    /// longer than two. `options` gives the see-through slots
+    /// ([`mesh_cube_region`]); the corner shade is each look's.
     pub fn new(region_edge: u32, options: SurfaceMeshOptions) -> Self {
         Self {
             region_edge,
@@ -366,6 +366,10 @@ impl VoxelBodyMeshes {
         let shared = self.looks.iter().find(|(look, _)| Arc::ptr_eq(look, bound));
         let (_, periods) = shared.expect("a drawn body's look is kept");
         let (dims, edge) = (body.dims().to_array(), drawn.edge);
+        let options = SurfaceMeshOptions {
+            vertex_occlusion: bound.look.corner_occlusion,
+            ..self.options.clone()
+        };
         let regions: Vec<[u32; 3]> =
             match std::mem::replace(&mut drawn.stale, Stale::Regions(BTreeSet::new())) {
                 Stale::Regions(regions) => regions.into_iter().collect(),
@@ -389,7 +393,7 @@ impl VoxelBodyMeshes {
                 body.cells(),
                 LocalVoxelRegion::new(corner(min), corner(max)),
                 body.cell_size(),
-                &self.options,
+                &options,
             )?;
             readout.meshed_regions += 1;
             let key = BodyMeshKey::Region(id, region);

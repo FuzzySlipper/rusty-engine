@@ -196,8 +196,9 @@ impl Blocks {
         Self {
             bodies: VoxelBodies::default(),
             ids: BTreeMap::new(),
-            meshes: VoxelBodyMeshes::new(edge, options()),
+            meshes: VoxelBodyMeshes::new(edge, SurfaceMeshOptions::default()),
             look: VoxelBodyLook {
+                corner_occlusion: SHADE,
                 materials: ids().collect(),
                 ..VoxelBodyLook::default()
             },
