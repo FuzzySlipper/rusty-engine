@@ -6,7 +6,7 @@
 #import rusty::view::{parts, instances, shadow_views}
 #import rusty::volume::{volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, volume_beside}
 #ifdef MASK
-#import rusty::volume_material::{volume_see, PixelRays, SEES_SHOWN, SEES_CASTERS}
+#import rusty::volume_material::{volume_see, PixelRays, SEES_SHOWN, SEES_CASTERS, SEES_TOWARD}
 #endif
 
 struct Layer {
@@ -65,15 +65,16 @@ fn depth_of(in: VsOut, point: vec3<f32>) -> f32 {
     return dot(in.clip_z, place) / dot(in.clip_w, place);
 }
 
-fn met(in: VsOut, sees_out: bool) -> Met {
+// `sees_out`: a ray that starts in solid cells leaves them first, an eye's or
+// that of a lamp's near view. `casts`: it is a light's.
+fn met(in: VsOut, sees_out: bool, casts: bool) -> Met {
     let right = in.point + dpdx(in.point);
     let below = in.point + dpdy(in.point);
     let direction = volume_direction(in.point, in.eye);
     let near = near_crossing(in.point, direction, in.clip_z);
 #ifdef MASK
-    // The eye sees out of the cells it is in, and a light does not.
     let hit = volume_see(volume_grid(in.grid), PixelRays(in.point, right, below, in.eye), in.origin, near, sees_out,
-        select(SEES_CASTERS, SEES_SHOWN, sees_out));
+        select(SEES_SHOWN, select(SEES_CASTERS, SEES_TOWARD, sees_out), casts));
 #else
     let hit = volume_trace(volume_grid(in.grid), in.point, direction, near, sees_out);
 #endif
@@ -96,9 +97,15 @@ const CASTER_SLOPE_BIAS: f32 = 1.5;
 @early_depth_test(greater_equal)
 #endif
 fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
-    let met = met(in, false);
+    // A lamp's near view, which has no tile, casts from the faces toward the
+    // lamp at the nearest depth.
+    let near = shadow_views[layer.index].tile.z == 0.0;
+    let met = met(in, near, true);
     if !met.found {
         discard;
+    }
+    if near {
+        return 0.0;
     }
     return clamp(met.depth + met.slope * CASTER_SLOPE_BIAS, 0.0, 1.0);
 }
@@ -109,7 +116,7 @@ fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
 @early_depth_test(greater_equal)
 #endif
 fn fs_depth(in: VsOut) -> @builtin(frag_depth) f32 {
-    let met = met(in, true);
+    let met = met(in, true, false);
     if !met.found {
         discard;
     }

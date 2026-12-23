@@ -32,6 +32,7 @@ use crate::distance_fields::{world_box, FieldEntry};
 use crate::effects::EffectsPass;
 use crate::finish::{FinishPost, HDR_FORMAT};
 use crate::light_clusters::{ClusterUniform, CLUSTER_CAPACITY};
+use crate::pipelines::CastFaces;
 use crate::shaders::Features;
 use crate::shadows::{self, ShadowMaps};
 use crate::tables::{
@@ -873,7 +874,7 @@ impl Renderer {
                     continue;
                 }
                 if cascades_only && (!cascades || (!layer.refit && layer.casters_base == base)) {
-                    base += layer.casters.instances() + layer.dynamic.instances();
+                    base += layer.instances();
                     continue;
                 }
                 layer.refit = false;
@@ -903,11 +904,7 @@ impl Renderer {
                     // Only a caster the layer already drew: a part arriving
                     // (or every part, at the first upload) is not moving.
                     let drew = |id: &PartId| {
-                        let [casters, dynamic] = [&layer.casters, &layer.dynamic];
-                        casters.ids.contains(id)
-                            || dynamic.ids.contains(id)
-                            || casters.runs.contains(id)
-                            || dynamic.runs.contains(id)
+                        (layer.casters.parts().chain(layer.dynamic.parts())).any(|part| part == *id)
                     };
                     let moving: Vec<PartId> = inside
                         .iter()
@@ -927,38 +924,30 @@ impl Renderer {
                 let (dynamic_ids, static_ids): (Vec<PartId>, Vec<PartId>) = inside
                     .iter()
                     .partition(|&&id| timed(id) || layer.dynamic_parts.contains(&id));
-                let frustum = Frustum::new(&layer.view_proj);
-                let list = batch::caster_list(parts, &static_ids, &frustum, base);
-                base += list.instances();
-                let dynamic = batch::caster_list(parts, &dynamic_ids, &frustum, base);
+                let near_view = layer.near_view();
+                let list = |ids: &[PartId], base| {
+                    batch::Casters::new(parts, ids, &layer.view_proj, near_view.as_ref(), base)
+                };
+                let casters = list(&static_ids, base);
+                base += casters.instances();
+                let dynamic = list(&dynamic_ids, base);
                 base += dynamic.instances();
-                if list.ids != layer.casters.ids
-                    || dynamic.ids != layer.dynamic.ids
-                    || list.runs != layer.casters.runs
-                    || dynamic.runs != layer.dynamic.runs
-                    || list
-                        .ids
-                        .iter()
-                        .chain(&dynamic.ids)
-                        .chain(&list.runs)
-                        .chain(&dynamic.runs)
-                        .any(|id| moved.contains(id))
+                let holds_moved =
+                    |casters: &batch::Casters| casters.parts().any(|id| moved.contains(&id));
+                if !casters.same_parts(&layer.casters)
+                    || !dynamic.same_parts(&layer.dynamic)
+                    || holds_moved(&casters)
+                    || holds_moved(&dynamic)
                 {
                     layer.stale = true;
                 }
                 // A caster whose stage reads time redraws as time moves.
-                layer.timed = dynamic.batches.iter().any(|draw| timed(draw.part));
-                if list != layer.casters
-                    || list
-                        .ids
-                        .iter()
-                        .chain(&list.runs)
-                        .any(|id| moved.contains(id))
-                {
+                layer.timed = dynamic.batches().any(|draw| timed(draw.part));
+                if casters != layer.casters || holds_moved(&casters) {
                     layer.casters_revision += 1;
                 }
-                if list != layer.casters || dynamic != layer.dynamic {
-                    layer.casters = list;
+                if casters != layer.casters || dynamic != layer.dynamic {
+                    layer.casters = casters;
                     layer.dynamic = dynamic;
                     changed = true;
                 }
@@ -2008,7 +1997,7 @@ impl Renderer {
                         .iter()
                         .filter(move |layer| layer.is_cascade() == cascades)
                 })
-                .flat_map(|layer| layer.casters.ids.iter().chain(&layer.dynamic.ids).copied())
+                .flat_map(shadows::ShadowLayer::listed)
                 .collect();
             uploaded += self.upload_instances(VIEW_REGIONS * slots, &ids);
             self.casters_uploaded = true;
@@ -2354,7 +2343,7 @@ impl Renderer {
         // directly: it refits with the camera, so the cache would hold its
         // depth for one frame only.
         let cached_path = |layer: &shadows::ShadowLayer| {
-            (!layer.dynamic.batches.is_empty()
+            (layer.dynamic.batches().next().is_some()
                 || !layer.sprites.is_empty()
                 || layer.splat_casters
                 || selected_shadows)
@@ -2382,7 +2371,12 @@ impl Renderer {
         for index in rendered {
             let layer = &self.shadows.layers[index];
             drawn.layers += 1;
-            let (tile, sky) = (layer.tile, layer.is_sky());
+            let tile = layer.tile;
+            let faces = if layer.is_sky() {
+                CastFaces::Back
+            } else {
+                CastFaces::Both
+            };
             let layer_index = index as u32;
             let use_cache = cached_path(layer);
             let token = shadows::CachedStatic {
@@ -2402,16 +2396,30 @@ impl Renderer {
                 let begin = !std::mem::replace(&mut begun, true);
                 timer.and_then(|timer| timer.render_writes_between(begin, end))
             };
-            let casters_into = |pass: &mut wgpu::RenderPass<'_>, list: &batch::DrawList| {
-                pass.set_bind_group(0, &self.caster_bind_group, &[]);
-                pass.set_bind_group(
-                    2,
-                    &self.shadows.layer_bind_group,
-                    &[ShadowMaps::layer_offset(layer_index)],
-                );
-                self.draw_depth(pass, &list.batches, |pass, features| {
-                    self.layouts.shadow.get(pass, features, sky)
-                })
+            let list_into =
+                |pass: &mut wgpu::RenderPass<'_>, list: &batch::DrawList, slot: u32, faces| {
+                    pass.set_bind_group(0, &self.caster_bind_group, &[]);
+                    pass.set_bind_group(
+                        2,
+                        &self.shadows.layer_bind_group,
+                        &[ShadowMaps::layer_offset(slot)],
+                    );
+                    self.draw_depth(pass, &list.batches, |pass, features| {
+                        self.layouts.shadow.get(pass, features, faces)
+                    })
+                };
+            // What stands right by a lamp first, at the map's nearest depth.
+            let casters_into = |pass: &mut wgpu::RenderPass<'_>, casters: &batch::Casters| {
+                let mut encoded = Encoded::default();
+                if !casters.near.batches.is_empty() {
+                    let (x, y, size) = (tile.x as f32, tile.y as f32, tile.size as f32);
+                    pass.set_viewport(x, y, size, size, 0.0, 0.0);
+                    let slot = self.shadows.near_slot(layer_index);
+                    encoded += list_into(pass, &casters.near, slot, CastFaces::Toward);
+                    pass.set_viewport(x, y, size, size, 0.0, 1.0);
+                }
+                encoded += list_into(pass, &casters.own, layer_index, faces);
+                encoded
             };
             // Every world layer takes the selected scatter copies that cast,
             // after `casters_into` (whose bindings they draw with); they
@@ -2419,7 +2427,7 @@ impl Renderer {
             let selected_into = |pass: &mut wgpu::RenderPass<'_>| {
                 if selected_shadows {
                     self.draw_selected(pass, true, ViewLayer::World, |pass, features| {
-                        Some(self.layouts.shadow.get(pass, features, sky))
+                        Some(self.layouts.shadow.get(pass, features, faces))
                     })
                 } else {
                     Encoded::default()

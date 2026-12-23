@@ -3482,6 +3482,7 @@ mod tests {
         let lamp = ShadowLayer::new(LayerSource::Fixed {
             view_proj: glam::camera::rh::proj::directx::perspective(1.2, 1.0, 0.5, 30.0)
                 * glam::camera::rh::view::look_to_mat4(eye, (-eye).normalize(), Vec3::Y),
+            near: None,
             reach: None,
             settings,
         });

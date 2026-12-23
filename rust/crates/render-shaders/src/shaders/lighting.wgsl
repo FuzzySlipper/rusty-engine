@@ -142,7 +142,10 @@ fn shadow_lookup(layer: u32, position: vec3<f32>, normal: vec3<f32>, offset: f32
     }
     let ndc = clip.xyz / clip.w;
     let local = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if any(local < vec2<f32>(0.0)) || any(local > vec2<f32>(1.0)) || ndc.z > 1.0 || ndc.z < 0.0 {
+    // The step along the normal may leave the view, as it does by the edge of
+    // a point light's face; the filter keeps to the tile.
+    let step = 2.0 * offset / view.params.y;
+    if any(local < vec2<f32>(-step)) || any(local > vec2<f32>(1.0 + step)) || ndc.z > 1.0 || ndc.z < 0.0 {
         return lookup;
     }
     let half_texel = 0.5 / SHADOW_PAGE_SIZE;

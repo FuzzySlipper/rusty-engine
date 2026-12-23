@@ -314,11 +314,13 @@ fn volume_surface(
 // What a ray stops at that goes on through some of a volume's cells: what an
 // eye is shown opaque, the holes and the unseen backs of faces aside; what is
 // opaque from either side, as a mesh is to any ray; with that, what casts a
-// shadow though it blends; or only what has no holes at all.
+// shadow though it blends; only what has no holes at all; or what casts by the
+// faces toward a lamp alone, as a mesh through the lamp's near view.
 const SEES_SHOWN: u32 = 0u;
 const SEES_OPAQUE: u32 = 1u;
 const SEES_CASTERS: u32 = 2u;
 const SEES_SOLID: u32 = 3u;
+const SEES_TOWARD: u32 = 4u;
 
 // What a ray's hit on a face means to it.
 const FACE_UNSEEN: u32 = 0u;
@@ -342,7 +344,8 @@ fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32
     let normal = volume_normal(hit);
     let index = face_material(palette, face_of(normal));
     let flags = volume_row(material_row(index)).w;
-    if hit.back && sees == SEES_SHOWN && (flags & MATERIAL_TWO_SIDED) == 0u {
+    let one_sided = (flags & MATERIAL_TWO_SIDED) == 0u;
+    if hit.back && (sees == SEES_TOWARD || (sees == SEES_SHOWN && one_sided)) {
         return FACE_UNSEEN;
     }
     if (flags & MATERIAL_MASKED) != 0u {
@@ -361,7 +364,8 @@ fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32
             return FACE_UNSEEN;
         }
     }
-    if (flags & MATERIAL_BLENDED) == 0u || (sees == SEES_CASTERS && (flags & MATERIAL_CASTS) != 0u) {
+    let casters = sees == SEES_CASTERS || sees == SEES_TOWARD;
+    if (flags & MATERIAL_BLENDED) == 0u || (casters && (flags & MATERIAL_CASTS) != 0u) {
         return FACE_STOPS;
     }
     return FACE_BLENDED;

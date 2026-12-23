@@ -24,7 +24,7 @@ use std::cell::RefCell;
 use crate::batch::Pass;
 use crate::frame::ViewLayer;
 use crate::pipelines::{
-    compiled, depth_first, Drawn, Layouts, Pipelines, ShadowPipelines, VariantLayouts,
+    compiled, depth_first, CastFaces, Drawn, Layouts, Pipelines, ShadowPipelines, VariantLayouts,
 };
 use crate::shaders::{Entry, Features, ProductShader, Shaders};
 use crate::target::ColorTarget;
@@ -162,8 +162,8 @@ impl Layouts {
                 }
             }
             let caster = features.caster();
-            for sky in [false, true] {
-                let cull = ShadowPipelines::cull(pass, sky);
+            for faces in CastFaces::of(caster) {
+                let cull = ShadowPipelines::cull(pass, caster, *faces);
                 let asked = |need: &Need| matches!(need, Need::Caster { cull: asked, .. } if *asked == cull);
                 if casters
                     && !self.shadow.pipelines.contains_key(&(caster, cull))

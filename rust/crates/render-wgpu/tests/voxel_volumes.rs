@@ -1236,6 +1236,93 @@ fn a_volume_hides_what_is_behind_it_until_it_is_cut() {
     }
 }
 
+/// A lamp in an open box of a room lights what its cells let it, though some
+/// stand within half a metre: 18 cm from a wall, and in a cell of its own.
+#[test]
+fn a_volume_casts_right_by_a_lamp_as_the_faces_of_its_cells_do() {
+    const UP: f32 = 3.5;
+    let room = |cell: u16| {
+        let cells = Cells::new([16, 12, 16], |[x, y, z]| {
+            let shell = y == 0 || [x, z].iter().any(|at| [0, 15].contains(at));
+            match [x, y, z] == [8, 6, 8] {
+                true => Some((cell, 0)),
+                false => shell.then_some((PLAIN, 0)),
+            }
+        });
+        cells.body().with_pose(VoxelBodyPose {
+            translation: WorldPos::new(-1.0, f64::from(FLOOR), -1.0),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        })
+    };
+    let view = camera([0.0, f64::from(UP), 0.0], 0.0, -89.99);
+    let green = |picture: &[u8], x: f32, y: f32| {
+        let across = (UP - y) * 2.0 * 30f32.to_radians().tan() / HEIGHT as f32;
+        rgb(picture, ((160.0 + x / across) as u32, 90))[1]
+    };
+    let lamp_at = |what: &str, cell: u16, position: [f32; 3]| {
+        let body = room(cell);
+        let lit = || {
+            let mut harness = shadowed();
+            let lamp = LightDescriptor::Point {
+                color: [1.0; 3],
+                intensity: 6.0,
+                enabled: true,
+                position,
+                range: Some(9.0),
+                decay: 2.0,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: Default::default(),
+            };
+            glazed(&mut harness, true);
+            harness.apply(vec![
+                RenderDiff::Destroy {
+                    handle: RenderHandle::new(1),
+                },
+                RenderDiff::Destroy {
+                    handle: RenderHandle::new(3),
+                },
+                RenderDiff::CreateLight {
+                    handle: RenderHandle::new(3),
+                    parent: None,
+                    light: lamp,
+                },
+            ]);
+            harness
+        };
+        let mesh = cubes_on(lit(), &body, std::slice::from_ref(&view)).remove(0);
+        let volume = Shown::on(lit(), body.clone()).harness.render(&view).1;
+        keep(&format!("near-{what}-volume"), &volume);
+        keep(&format!("near-{what}-cubes"), &mesh);
+        let differing = differing_fraction(&mesh, &volume);
+        assert!(differing < 2.0 * EDGES, "{what}: {differing} differs");
+        [volume, mesh]
+    };
+    let [by_wall, _] = lamp_at("wall", PLAIN, [-0.7, FLOOR + 0.9, 0.06]);
+    let floor = FLOOR + CELL as f32;
+    assert!(green(&by_wall, -0.4, floor) > 60, "the room");
+    assert_eq!(green(&by_wall, -2.0, FLOOR), 0, "behind the wall");
+    let [in_cell, _] = lamp_at("cell", PLAIN, [0.06, FLOOR + 0.81, 0.06]);
+    assert!(green(&in_cell, -0.6, floor) > 60, "around the cell");
+    // Its light falls through the holes of a grate under it, whose far bars,
+    // turned from the lamp, throw no shadow of their own.
+    let over = [0.06, FLOOR + 1.1, 0.06];
+    let [cell, grate] = [PLAIN, GRATE].map(|cell| {
+        lamp_at(&format!("over-{cell}"), cell, over).map(|picture| {
+            let dark = |at: &(u32, u32)| rgb(&picture, *at)[1] == 0;
+            (150..180)
+                .flat_map(|x| (75..115).map(move |y| (x, y)))
+                .filter(dark)
+                .count()
+        })
+    });
+    assert_eq!(cell[0], cell[1], "under a cell");
+    assert_eq!(grate[0], grate[1], "under a grate");
+    assert!(
+        cell[0] * 2 > grate[0] * 3,
+        "{cell:?} under a cell, {grate:?} under a grate"
+    );
+}
+
 /// Pixels a frame shows something but the background in.
 fn covered(frame: &[u8], background: &[u8]) -> Vec<bool> {
     frame

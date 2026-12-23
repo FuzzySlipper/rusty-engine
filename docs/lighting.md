@@ -75,6 +75,15 @@ moved one and a half of its texels along their normal (two and a half for a
 soft light) and half a texel nearer the light, so lit surfaces do not shadow
 themselves at any resolution or distance.
 
+A lamp may stand inside its own lantern or flame. What is nearer a point or
+spot light than half a metre casts on everything past that half metre, and
+only from its faces toward the lamp: a torch under its flame throws a shadow,
+while the shell around a lamp, seen from within, does not shut it in. A
+lantern modelled with inner faces casts from those, so its frame shows as bars
+of shadow and a solid pane there would keep the light in. Nothing is lit or
+shaded by what is nearer than a centimetre. Sprites, rigs, splats and scatter
+copies cast only from half a metre out.
+
 `RustyEngineProductShadowBudget` caps the shadow layers rendered at once
 (0, the default, for no limit). With a budget, the Engine chooses which
 requesting lights cast each frame: higher `ShadowPriority` first, then nearer

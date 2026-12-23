@@ -382,6 +382,71 @@ pub(crate) fn caster_list(
     group(parts, entries, base)
 }
 
+/// What a shadow layer draws of some casters: those its own view holds, and
+/// those its light's near view does (`shadows.rs`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Casters {
+    pub own: DrawList,
+    pub near: DrawList,
+}
+
+impl Casters {
+    pub fn new(
+        parts: &Parts,
+        candidates: &[PartId],
+        view: &Mat4,
+        near: Option<&Mat4>,
+        base: u32,
+    ) -> Self {
+        let own = caster_list(parts, candidates, &Frustum::new(view), base);
+        let near = near.map_or_else(DrawList::default, |near| {
+            let near_ids: Vec<PartId> = (candidates.iter().copied())
+                .filter(|&id| casts_near(parts.state[id as usize].class.features))
+                .collect();
+            let base = base + own.instances();
+            caster_list(parts, &near_ids, &Frustum::new(near), base)
+        });
+        Self { own, near }
+    }
+
+    /// The ids they take in the instance buffer, in its order.
+    pub fn ids(&self) -> impl Iterator<Item = PartId> + '_ {
+        self.own.ids.iter().chain(&self.near.ids).copied()
+    }
+
+    /// The parts and scatter runs they draw.
+    pub fn parts(&self) -> impl Iterator<Item = PartId> + '_ {
+        self.ids().chain(self.own.runs.iter().copied())
+    }
+
+    pub fn batches(&self) -> impl Iterator<Item = &Batch> {
+        self.own.batches.iter().chain(&self.near.batches)
+    }
+
+    pub fn instances(&self) -> u32 {
+        self.own.instances() + self.near.instances()
+    }
+
+    pub fn drawn(&self) -> u32 {
+        self.own.drawn() + self.near.drawn()
+    }
+
+    /// Whether they draw what `other` does, wherever in the buffer.
+    pub fn same_parts(&self, other: &Self) -> bool {
+        self.own.ids == other.own.ids
+            && self.near.ids == other.near.ids
+            && self.own.runs == other.own.runs
+    }
+}
+
+/// Whether what draws with `features` may cast through a lamp's near view: a
+/// scatter copy or a distant tree's card casts through its layer's own alone.
+pub(crate) fn casts_near(features: Features) -> bool {
+    !features.contains(Features::SCATTER)
+        && !features.contains(Features::SCATTER_SELECTED)
+        && !features.contains(Features::IMPOSTOR)
+}
+
 /// Batch sorted entries into instance runs. A scatter run is a batch of its
 /// own, its instances its copies (`scatter.rs`), not ids.
 fn group(parts: &Parts, mut entries: Vec<Entry>, base: u32) -> DrawList {

@@ -22,6 +22,14 @@
 //! soft light) with linear comparison filtering, kept inside the layer's
 //! tile.
 //!
+//! What stands nearer a spot or point light than that casts through a second
+//! view of the layer, from 0.01 to 0.5, into the same tile at the map's
+//! nearest depth: everything past 0.5 behind it is in its shadow. Only faces
+//! toward the light cast there, so the shell of a lantern around its lamp,
+//! seen from within, does not shut it in, nor do the solid cells of a voxel
+//! volume it is in. Sprites, rigs, splats and scatter copies cast through the
+//! first view alone.
+//!
 //! A directional light's cascades follow each world view's camera. They split
 //! the view depth from the camera's near plane to the light's range (100 m by
 //! default, never past the camera's far plane) with a practical split. Each
@@ -42,10 +50,10 @@
 //! added, removed, moved or posed; a light changing colour or intensity
 //! re-renders nothing. Cascades change view as the camera moves.
 //!
-//! The views buffer and layer uniform hold one slot past the layers'
-//! capacity: the camera slot, which the ambient occlusion pre-pass writes a
-//! view's camera into so the caster shaders draw the view's depth
-//! (`ambient_occlusion.rs`).
+//! Past the layers' capacity the views buffer and layer uniform hold the
+//! camera slot, which the ambient occlusion pre-pass writes a view's camera
+//! into so the caster shaders draw the view's depth
+//! (`ambient_occlusion.rs`), then a slot for each layer's near view.
 
 use std::collections::HashSet;
 
@@ -53,7 +61,7 @@ use glam::camera::rh::{proj::directx, view::look_to_mat4};
 use glam::{Mat4, Vec3};
 use render_model::{LightDescriptor, LightShadowIntent, RenderHandle};
 
-use crate::batch::DrawList;
+use crate::batch::Casters;
 use crate::camera::CameraMatrices;
 use crate::target::DEPTH_FORMAT;
 
@@ -66,6 +74,8 @@ const MIN_LAYER_SIZE: u32 = 256;
 const DEFAULT_LAYER_SIZE: u32 = 512;
 const DEFAULT_CASCADE_SIZE: u32 = 1024;
 const SHADOW_NEAR: f32 = 0.5;
+/// Where a layer's near view starts.
+const NEAR_VIEW_NEAR: f32 = 0.01;
 pub(crate) const SHADOW_FAR: f32 = 500.0;
 /// A directional light's cascades, as `lighting.wgsl` reads them.
 pub(crate) const CASCADES: u32 = 4;
@@ -113,6 +123,8 @@ pub(crate) enum LayerSource {
     /// (nothing outside it casts into the layer).
     Fixed {
         view_proj: Mat4,
+        /// A spot or point light's view of what is nearer than `SHADOW_NEAR`.
+        near: Option<Mat4>,
         reach: Option<(Vec3, f32)>,
         settings: LayerSettings,
     },
@@ -227,6 +239,7 @@ pub(crate) fn light_layers(light: &LightDescriptor, world: &Mat4, row: u32) -> V
             let eye = centre + Vec3::Y * height;
             vec![LayerSource::Fixed {
                 view_proj: projection * look_at(eye, centre),
+                near: None,
                 reach: None,
                 settings,
             }]
@@ -259,14 +272,11 @@ pub(crate) fn light_layers(light: &LightDescriptor, world: &Mat4, row: u32) -> V
             let eye = world.transform_point3(position_local);
             let target = world
                 .transform_point3(position_local + crate::convert::vec3(*direction).normalize());
-            let projection = directx::perspective(
-                (outer_angle_radians * 2.0).min(std::f32::consts::PI - 1e-3),
-                1.0,
-                SHADOW_NEAR,
-                far(range),
-            );
+            let angle = (outer_angle_radians * 2.0).min(std::f32::consts::PI - 1e-3);
+            let view = look_at(eye, target);
             vec![LayerSource::Fixed {
-                view_proj: projection * look_at(eye, target),
+                view_proj: directx::perspective(angle, 1.0, SHADOW_NEAR, far(range)) * view,
+                near: Some(directx::perspective(angle, 1.0, NEAR_VIEW_NEAR, SHADOW_NEAR) * view),
                 reach: reach(position, range),
                 settings,
             }]
@@ -275,12 +285,15 @@ pub(crate) fn light_layers(light: &LightDescriptor, world: &Mat4, row: u32) -> V
             position, range, ..
         } => {
             let eye = world.transform_point3(crate::convert::vec3(*position));
-            let projection =
-                directx::perspective(std::f32::consts::FRAC_PI_2, 1.0, SHADOW_NEAR, far(range));
+            let angle = std::f32::consts::FRAC_PI_2;
+            let projection = directx::perspective(angle, 1.0, SHADOW_NEAR, far(range));
+            let near = directx::perspective(angle, 1.0, NEAR_VIEW_NEAR, SHADOW_NEAR);
             CUBE_FACES
                 .iter()
-                .map(|(forward, up)| LayerSource::Fixed {
-                    view_proj: projection * look_to_mat4(eye, *forward, *up),
+                .map(|(forward, up)| look_to_mat4(eye, *forward, *up))
+                .map(|view| LayerSource::Fixed {
+                    view_proj: projection * view,
+                    near: Some(near * view),
                     reach: reach(position, range),
                     settings,
                 })
@@ -548,8 +561,8 @@ pub(crate) struct ShadowLayer {
     /// the static ones. A layer keeps the casters whose stage reads time
     /// (`timed`), and a light's layer those that have moved (posed, moved,
     /// added), in `dynamic`, after these in the buffer.
-    pub casters: DrawList,
-    pub dynamic: DrawList,
+    pub casters: Casters,
+    pub dynamic: Casters,
     /// Counts changes to what `casters` draws: a different list, or one of
     /// its casters moved. The static cache names the count it holds.
     pub casters_revision: u64,
@@ -655,8 +668,8 @@ impl ShadowLayer {
             },
             end: 0.0,
             tile: Tile::default(),
-            casters: DrawList::default(),
-            dynamic: DrawList::default(),
+            casters: Casters::default(),
+            dynamic: Casters::default(),
             casters_revision: 0,
             drawn_view: Mat4::ZERO,
             casters_base: 0,
@@ -727,6 +740,24 @@ impl ShadowLayer {
     /// Its view widens with the distance from its light.
     fn spreads(&self) -> bool {
         self.view_proj.row(3).truncate() != Vec3::ZERO
+    }
+
+    /// Its view of what is nearer its light than `SHADOW_NEAR`.
+    pub fn near_view(&self) -> Option<Mat4> {
+        match self.source {
+            LayerSource::Fixed { near, .. } => near,
+            LayerSource::Cascade { .. } | LayerSource::Horizon { .. } => None,
+        }
+    }
+
+    /// The instances its lists take in the instance buffer.
+    pub fn instances(&self) -> u32 {
+        self.casters.instances() + self.dynamic.instances()
+    }
+
+    /// The parts of its lists in the instance buffer.
+    pub fn listed(&self) -> impl Iterator<Item = crate::tables::PartId> + '_ {
+        self.casters.ids().chain(self.dynamic.ids())
     }
 
     pub fn is_horizon(&self) -> bool {
@@ -824,6 +855,14 @@ impl ShadowLayer {
         row[20..24].copy_from_slice(&[soft, tile.size as f32, first, maps]);
         row
     }
+
+    /// The row its near view draws with: no tile, since nothing looks it up,
+    /// which tells a caster that writes its own depth to write the nearest.
+    fn near_row(&self) -> [f32; VIEW_ROW_FLOATS] {
+        let mut row = [0.0; VIEW_ROW_FLOATS];
+        row[..16].copy_from_slice(&self.near_view().unwrap_or(Mat4::ZERO).to_cols_array());
+        row
+    }
 }
 
 /// Floats per `rusty::types::ShadowView`: the view, the tile, the filter,
@@ -874,8 +913,8 @@ impl ShadowMaps {
                 })
             })
             .collect();
-        // One slot past the layers: the camera slot.
-        let slots = layer_capacity + 1;
+        // Past the layers' slots: the camera slot, then their near views'.
+        let slots = 2 * layer_capacity + 1;
         let views_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-wgpu shadow views"),
             size: u64::from(slots) * (VIEW_ROW_FLOATS * 4) as u64,
@@ -998,6 +1037,12 @@ impl ShadowMaps {
         if (changed || placed || replaced) && !layers.is_empty() {
             let floats: Vec<f32> = layers.iter().flat_map(ShadowLayer::row).collect();
             queue.write_buffer(&self.views_buffer, 0, bytemuck::cast_slice(&floats));
+            let floats: Vec<f32> = layers.iter().flat_map(ShadowLayer::near_row).collect();
+            queue.write_buffer(
+                &self.views_buffer,
+                u64::from(self.near_slot(0)) * (VIEW_ROW_FLOATS * 4) as u64,
+                bytemuck::cast_slice(&floats),
+            );
         }
         self.layers = layers;
         (replaced, changed)
@@ -1010,7 +1055,7 @@ impl ShadowMaps {
             return;
         }
         for layer in &mut self.layers {
-            let holds = |list: &DrawList| list.ids.iter().any(|id| parts.contains(id));
+            let holds = |list: &Casters| list.ids().any(|id| parts.contains(&id));
             let cast = holds(&layer.casters);
             layer.casters_revision += u64::from(cast);
             layer.stale |= cast || holds(&layer.dynamic);
@@ -1028,10 +1073,7 @@ impl ShadowMaps {
 
     /// Caster ids across layers.
     pub fn caster_instances(&self) -> u32 {
-        self.layers
-            .iter()
-            .map(|layer| layer.casters.instances() + layer.dynamic.instances())
-            .sum()
+        self.layers.iter().map(ShadowLayer::instances).sum()
     }
 
     /// Build the static cache if there is none, laid out as the atlas, and
@@ -1124,6 +1166,11 @@ impl ShadowMaps {
     /// The view slot after the layers' capacity, for a view's camera.
     pub fn camera_slot(&self) -> u32 {
         self.layer_capacity
+    }
+
+    /// The view slot of layer `layer`'s near view.
+    pub fn near_slot(&self, layer: u32) -> u32 {
+        self.camera_slot() + 1 + layer
     }
 
     /// Put a view's camera in the camera slot for a depth pre-pass, which
@@ -1349,6 +1396,7 @@ mod tests {
     fn layer(size: u32) -> ShadowLayer {
         ShadowLayer::new(LayerSource::Fixed {
             view_proj: Mat4::IDENTITY,
+            near: None,
             reach: None,
             settings: LayerSettings { size, soft: false },
         })

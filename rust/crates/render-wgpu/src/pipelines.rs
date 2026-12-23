@@ -328,33 +328,61 @@ pub(crate) const CASTER_SLOPE_BIAS: f32 = 1.5;
 /// the surfaces they could shade.
 const BACK_FACE_SLOPE_BIAS: f32 = 1.0;
 
-/// Depth-only caster pipelines by caster features and face culling. In a
-/// sun's or a lamp's layer every part casts from both its faces: from its
-/// back faces alone, light comes in under a slab just off the floor and along
-/// the foot of a wall, where the back face lies behind what it should shade.
-/// In a sky layer single-sided parts cast from their back faces alone. Its
-/// filter reaches several texels to the side, where a slope's or a wall's own
-/// front faces would shade it (`rusty::lighting::sky_visibility`).
+/// Which faces a part casts from into a shadow layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CastFaces {
+    /// Both, into a sun's or a lamp's layer: from its back faces alone,
+    /// light comes in under a slab just off the floor and along the foot of a
+    /// wall, where the back face lies behind what it should shade.
+    Both,
+    /// Those away from the light if it is single-sided, into a sky's layer,
+    /// whose filter reaches several texels to the side, where a slope's or a
+    /// wall's own front faces would shade it
+    /// (`rusty::lighting::sky_visibility`).
+    Back,
+    /// Those toward the light, through a lamp's near view (`shadows.rs`): a
+    /// lamp sees the shell of the lantern it is in from the back.
+    Toward,
+}
+
+impl CastFaces {
+    /// Those `features` may cast from.
+    pub(crate) fn of(features: Features) -> &'static [Self] {
+        if crate::batch::casts_near(features) {
+            &[Self::Both, Self::Back, Self::Toward]
+        } else {
+            &[Self::Both, Self::Back]
+        }
+    }
+}
+
+/// Depth-only caster pipelines by caster features and face culling.
 #[derive(Default)]
 pub(crate) struct ShadowPipelines {
     pub(crate) pipelines: HashMap<(Features, Option<wgpu::Face>), wgpu::RenderPipeline>,
 }
 
 impl ShadowPipelines {
-    /// The faces a part of `pass` leaves out of a layer, a `sky` layer or
-    /// not. Caster lists only hold the opaque passes.
-    pub(crate) fn cull(pass: Pass, sky: bool) -> Option<wgpu::Face> {
-        match pass {
-            _ if !sky => None,
-            Pass::OpaqueMirrored | Pass::BlendMirrored => Some(wgpu::Face::Back),
-            Pass::OpaqueDoubleSided | Pass::BlendDoubleSided => None,
-            Pass::Opaque | Pass::Blend | Pass::Lines => Some(wgpu::Face::Front),
+    /// The faces a part of `pass` with `features` that casts from `faces`
+    /// leaves out. Caster lists only hold the opaque passes. A voxel volume
+    /// leaves none out: they are its box's, and its shader finds the cells'.
+    pub(crate) fn cull(pass: Pass, features: Features, faces: CastFaces) -> Option<wgpu::Face> {
+        let mirrored = matches!(pass, Pass::OpaqueMirrored | Pass::BlendMirrored);
+        let double_sided = matches!(pass, Pass::OpaqueDoubleSided | Pass::BlendDoubleSided);
+        match faces {
+            _ if features.contains(Features::VOLUME) => None,
+            CastFaces::Both => None,
+            CastFaces::Back if double_sided => None,
+            CastFaces::Back if mirrored => Some(wgpu::Face::Back),
+            CastFaces::Back => Some(wgpu::Face::Front),
+            CastFaces::Toward if mirrored => Some(wgpu::Face::Front),
+            CastFaces::Toward => Some(wgpu::Face::Back),
         }
     }
 
     /// A pipeline `Layouts::prepare_caster` made before the pass was encoded.
-    pub fn get(&self, pass: Pass, features: Features, sky: bool) -> &wgpu::RenderPipeline {
-        &self.pipelines[&(features.caster(), Self::cull(pass, sky))]
+    pub fn get(&self, pass: Pass, features: Features, faces: CastFaces) -> &wgpu::RenderPipeline {
+        &self.pipelines[&(features.caster(), Self::cull(pass, features, faces))]
     }
 }
 
@@ -1369,14 +1397,14 @@ impl Layouts {
     }
 
     /// Make the caster pipelines drawing `features` in `pass` (opaque passes
-    /// only select the culling), into a sky layer and into the others.
+    /// only select the culling), from each choice of faces it may cast from.
     /// Casters without an alpha mask write depth with no fragment stage.
     /// Returns how many were made now.
     pub fn prepare_caster(&mut self, device: &wgpu::Device, features: Features, pass: Pass) -> u32 {
         let features = features.caster();
         let mut made = 0;
-        for sky in [false, true] {
-            let cull_mode = ShadowPipelines::cull(pass, sky);
+        for faces in CastFaces::of(features) {
+            let cull_mode = ShadowPipelines::cull(pass, features, *faces);
             if self.shadow.pipelines.contains_key(&(features, cull_mode)) {
                 continue;
             }
