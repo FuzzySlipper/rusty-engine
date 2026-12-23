@@ -9055,6 +9055,7 @@ name = "rusty-cli"
 version = "0.1.0"
 dependencies = [
  "asset-import",
+ "lzma-rust2",
  "product-container",
  "product-host",
  "product-host-contracts",

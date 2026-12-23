@@ -10,10 +10,11 @@
 //! access or another payload pass.
 
 use std::{
-    env, fs,
-    io::Read,
+    env,
+    fs::{self, File},
+    io::{self, BufReader, Read},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use serde_json::Value;
@@ -696,21 +697,32 @@ fn download_archive(url: &str, name: &str, directory: &Path) -> Result<Option<Pa
     Ok(Some(archive))
 }
 
+/// Decompresses here and has tar unpack the rest: Windows 10's tar opens no xz.
 fn extract_xz(archive: &Path, directory: &Path) -> Result<(), String> {
-    let status = Command::new("tar")
-        .arg("-xJf")
-        .arg(archive)
-        .arg("-C")
-        .arg(directory)
-        .status()
-        .map_err(|error| format!("RUSTY_PREREQUISITE: could not run tar: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "RUSTY_PACK_ARCHIVE: tar could not extract `{}` ({status}); tar needs xz",
+    let failed = |reason: String| {
+        format!(
+            "RUSTY_PACK_ARCHIVE: could not extract `{}`: {reason}",
             archive.file_name().unwrap_or_default().to_string_lossy()
-        ))
+        )
+    };
+    let packed = File::open(archive).map_err(|error| failed(error.to_string()))?;
+    let mut tar = Command::new("tar")
+        .args(["-xf", "-", "-C"])
+        .arg(directory)
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("RUSTY_PREREQUISITE: could not run tar: {error}"))?;
+    let mut entries = lzma_rust2::XzReader::new(BufReader::new(packed), true);
+    let copied = tar
+        .stdin
+        .take()
+        .map_or(Ok(0), |mut input| io::copy(&mut entries, &mut input));
+    let status = tar.wait().map_err(|error| failed(error.to_string()))?;
+    match copied {
+        // tar closes its input at the last entry, or when it fails.
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(failed(error.to_string())),
+        _ if !status.success() => Err(failed(format!("tar exited with {status}"))),
+        _ => Ok(()),
     }
 }
 
