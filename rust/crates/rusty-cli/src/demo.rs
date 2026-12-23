@@ -141,8 +141,7 @@ fn source_at_pair(
         .map_err(|error| format!("RUSTY_DEMO: git: {error}"))?;
     if !output.status.success() || !place.join(project).is_file() {
         return Err(format!(
-            "RUSTY_DEMO: `{directory}` is newer than pair {version}: wait for the next pair, or try the checkout's with --here {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            "RUSTY_DEMO: `{directory}` is newer than pair {version}: wait for the next pair, or try the checkout's with --here"
         ));
     }
     eprintln!(
