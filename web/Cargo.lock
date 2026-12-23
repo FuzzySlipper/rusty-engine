@@ -838,6 +838,7 @@ dependencies = [
  "core-math",
  "core-space",
  "core-time",
+ "core-voxel",
  "crc32fast",
  "csharp-engine-abi",
  "engine-spatial",
@@ -859,6 +860,7 @@ dependencies = [
  "svc-http",
  "svc-implicit",
  "svc-mesh",
+ "svc-ocean",
  "svc-pathfinding",
  "svc-rng",
  "svc-session",
@@ -4069,6 +4071,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "svc-ocean",
 ]
 
 [[package]]
@@ -4088,6 +4091,7 @@ dependencies = [
  "asset-catalog",
  "core-assets",
  "core-space",
+ "core-voxel",
  "engine-spatial",
  "render-model",
  "serde",
@@ -4130,6 +4134,7 @@ dependencies = [
  "render-shaders",
  "render-video",
  "svc-heightfield",
+ "svc-ocean",
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
@@ -4937,6 +4942,14 @@ dependencies = [
  "svc-heightfield",
  "svc-spatial",
  "svc-volume",
+]
+
+[[package]]
+name = "svc-ocean"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "svc-rng",
 ]
 
 [[package]]
