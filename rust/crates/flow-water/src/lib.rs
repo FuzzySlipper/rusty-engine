@@ -39,11 +39,11 @@ pub use edit::Edited;
 
 const LAYERS: usize = CELL_VOXELS;
 const GRAVITY: f32 = 9.81;
-/// What a stream loses on its way through an opening beyond the speed it
-/// gains: 1 / (2 Cd²) for a sharp edge's discharge coefficient of 0.61.
-const ENTRY: f32 = 1.35;
-/// The share of its energy that a stream keeps through a node.
-const TURN: f32 = 0.9;
+/// How much of an opening a stream fills that comes to its sharp edges from
+/// all round. The more of the way the opening takes up, the more it fills.
+const SQUEEZE: f32 = 0.61;
+/// The share of its energy that a stream keeps where it turns.
+const TURN: f32 = 0.8;
 /// The fastest that water falls through air, m/s.
 const FALL_LIMIT: f32 = 12.0;
 /// The highest head a filled node presses with above its top, m, so that a
@@ -55,6 +55,13 @@ const FILM: f32 = 1.0e-3;
 const DRY: f64 = 1.0e-6;
 /// The share of a head difference that one link may undo in a step.
 const SWING: f32 = 0.3;
+/// The most that a node's head may rise in a step from what flows in, m.
+/// Water that closes the last air of a node would strike it like a hammer;
+/// it is stopped as in a blow that nothing springs back from.
+const BLOW: f32 = 0.5;
+/// How much more than flows out may flow in besides: what streams through a
+/// small node steadily is not stopped by its own unevenness.
+const THROUGH: f32 = 1.3;
 /// The share of a node under an opening that may be air when it counts as
 /// full.
 const NEARLY: f32 = 0.05;
@@ -85,8 +92,9 @@ pub struct Sample {
     /// The point is under standing water.
     pub wet: bool,
     /// The height of the water's free surface over the point, or below it
-    /// where the point is in the air of a node that holds water.
-    pub surface: f32,
+    /// where the point is in the air of a node that holds water; none where
+    /// none stands here.
+    pub surface: Option<f32>,
     /// How deep under the surface the water presses like, m of water; zero in
     /// the air.
     pub pressure: f32,
@@ -116,6 +124,8 @@ struct Basin {
     /// The area of its lowest layer, and the share of it that is solid.
     foot: f32,
     bed: f32,
+    /// How far it reaches along each axis.
+    reach: [f32; 3],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -132,6 +142,8 @@ struct NodeState {
     /// Water taken and given this step, m³.
     out: f32,
     into: f32,
+    /// The share of what would flow in that it lets in.
+    takes: f32,
     carried: [f32; 3],
     /// The volume at the last look at what rests.
     looked: f64,
@@ -350,13 +362,16 @@ impl Water {
         let falling = state.falling > 0.5;
         let share = (state.volume as f32 / basin.volume).min(1.0);
         let wet = !falling && point[1] < state.level;
+        let stands = !falling && f64::from(share) > DRY;
         Some(Sample {
             wet,
-            surface: if share >= 1.0 {
-                self.surface_over(space, voxel, node)
-            } else {
-                state.level
-            },
+            surface: stands.then(|| {
+                if share >= 1.0 {
+                    self.surface_over(space, voxel, node)
+                } else {
+                    state.level
+                }
+            }),
             pressure: if wet { state.head - point[1] } else { 0.0 },
             falling: if falling { share } else { 0.0 },
             velocity: state.through,
@@ -409,6 +424,7 @@ impl Water {
                 .find(|&area| area > 0.0)
                 .unwrap_or(0.0),
             bed: 1.0,
+            reach: node.reach,
         };
         self.look(id);
     }
@@ -595,14 +611,33 @@ impl Water {
                 *sum += moved * speed;
             }
         }
+        for &node in &self.awake_nodes {
+            let full = self.basins[node as usize].volume;
+            let state = &mut self.nodes[node as usize];
+            let room = (full - state.volume as f32).max(0.0) + THROUGH * state.out;
+            let takes = room + BLOW * self.params.give * full;
+            state.takes = if state.held || state.into <= takes {
+                1.0
+            } else {
+                takes / state.into
+            };
+        }
         // The volumes, in one place, so each gives exactly what the other
         // takes.
         for &id in &self.awake_links {
-            let moved = f64::from(self.links[id as usize].flow) * f64::from(dt);
-            if moved == 0.0 {
+            let link = space.link(id);
+            let state = &mut self.links[id as usize];
+            if state.flow == 0.0 {
                 continue;
             }
-            let link = space.link(id);
+            let back = usize::from(state.flow < 0.0);
+            let share = self.nodes[link.nodes[1 - back] as usize].takes;
+            if share < 1.0 {
+                self.nodes[link.nodes[back] as usize].out -= (1.0 - share) * state.flow.abs() * dt;
+                state.flow *= share;
+                state.speed *= share;
+            }
+            let moved = f64::from(state.flow) * f64::from(dt);
             for (node, moved) in [(link.nodes[0], -moved), (link.nodes[1], moved)] {
                 let state = &mut self.nodes[node as usize];
                 if state.held {
@@ -616,6 +651,8 @@ impl Water {
             let node = self.awake_nodes[at];
             let state = &mut self.nodes[node as usize];
             state.volume = state.volume.max(0.0);
+            state.into *= state.takes;
+            state.carried = state.carried.map(|sum| sum * state.takes);
             let turned = state.into.max(state.out);
             for axis in 0..3 {
                 state.through[axis] = if turned > 0.0 {
@@ -649,6 +686,23 @@ impl Water {
         self.nodes[node].head >= height - NEARLY * (height - self.basins[node].floor)
     }
 
+    /// What a metre of head a stream pays for the square of the speed it
+    /// takes on through an opening of `area` out of a node: a half where the
+    /// opening is as wide as the node's water, and more the more it squeezes.
+    fn entry(&self, node: usize, axis: usize, area: f32) -> f32 {
+        let basin = &self.basins[node];
+        // A side opening meets the water that stands there, one in the floor
+        // all that is above it.
+        let held = if axis == 1 {
+            basin.volume
+        } else {
+            (self.nodes[node].volume as f32).min(basin.volume)
+        };
+        let share = (area * basin.reach[axis] / held.max(f32::MIN_POSITIVE)).min(1.0);
+        let fills = SQUEEZE + (1.0 - SQUEEZE) * share * share * share;
+        0.5 / (fills * fills)
+    }
+
     fn vertical(&self, link: &Link, speed: f32, dt: f32) -> (f32, f32) {
         let [low, high] = link.nodes.map(|node| node as usize);
         let (below, above) = (&self.nodes[low], &self.nodes[high]);
@@ -663,7 +717,8 @@ impl Water {
                 return (0.0, 0.0);
             }
             let over = answer(link.area, link.length, below, above, dt) / link.length;
-            let next = carry(speed, GRAVITY * drive * over, from, 1, 0.0, over);
+            let entry = self.entry(if up { low } else { high }, 1, link.area);
+            let next = carry(speed, GRAVITY * drive * over, from, 1, entry, 0.0, over);
             return (next, next * link.area);
         }
         let basin = &self.basins[high];
@@ -675,16 +730,27 @@ impl Water {
         // the time its speed gives it.
         let arrives = (-above.through[1]).max(0.0);
         let drop = basin.top - height;
-        let drains = (energy(above) + GRAVITY * depth / ENTRY).sqrt();
+        let entry = self.entry(high, 1, link.area);
+        let drains = (energy(above, 1) + GRAVITY * depth / entry).sqrt();
         let falls = (arrives * arrives + 2.0 * GRAVITY * drop).sqrt();
         let falls = falls.max(drains).min(FALL_LIMIT);
         let drains = drains.min(FALL_LIMIT);
         let pool = drains * link.area;
         let stream = held / drop * falls + 0.01 * link.area;
-        let room = (volume_below(&self.basins[low], height) - below.volume as f32).max(0.0);
-        let flow = pool.min(stream).min(held / dt).min(room / dt);
-        // A node with little room below takes less of a stream as fast.
-        (-if pool < stream { drains } else { falls }, -flow)
+        let room = (volume_below(&self.basins[low], height) - below.volume as f32).max(0.0) / dt;
+        let (falls, wants) = if pool < stream {
+            (drains, pool)
+        } else {
+            (falls, stream)
+        };
+        let flow = wants.min(held / dt).min(room);
+        let speed = if room < wants {
+            // What finds little room keeps the speed it had and gains none.
+            falls.min(speed.abs()).max(flow / link.area)
+        } else {
+            falls
+        };
+        (-speed, -flow)
     }
 
     fn sideways(&self, link: &Link, speed: f32, dt: f32) -> (f32, f32) {
@@ -732,15 +798,18 @@ impl Water {
         let step = answer(wet, link.length, from, to, dt);
         let over = step / link.length;
         let gain = sign * GRAVITY * drive * over;
-        let next = carry(speed, gain, source, axis, rough * step, over);
+        let entry = self.entry(link.nodes[usize::from(speed < 0.0)] as usize, axis, wet);
+        let next = carry(speed, gain, source, axis, entry, rough * step, over);
         (next, next * wet)
     }
 }
 
 /// The square of the speed that what flows into a node brings with it, as far
-/// as it keeps it on its way through.
-fn energy(node: &NodeState) -> f32 {
-    TURN * node.through.iter().map(|way| way * way).sum::<f32>()
+/// as it keeps it where it leaves along an axis.
+fn energy(node: &NodeState, axis: usize) -> f32 {
+    let all: f32 = node.through.iter().map(|way| way * way).sum();
+    let along = node.through[axis] * node.through[axis];
+    along + TURN * (all - along)
 }
 
 /// A link's speed a step on, given what the heads add to it.
@@ -748,13 +817,21 @@ fn energy(node: &NodeState) -> f32 {
 /// Water that must speed up to get through pays for the speed it has not got
 /// yet, whichever way it came; water that slows down pushes on what is ahead
 /// of it with the speed it had that way.
-fn carry(speed: f32, gain: f32, from: &NodeState, axis: usize, rough: f32, over: f32) -> f32 {
+fn carry(
+    speed: f32,
+    gain: f32,
+    from: &NodeState,
+    axis: usize,
+    entry: f32,
+    rough: f32,
+    over: f32,
+) -> f32 {
     let fast = speed.abs();
     let sign = if speed >= 0.0 { 1.0 } else { -1.0 };
     let along = (from.through[axis] * sign).max(0.0);
-    let had = energy(from);
+    let had = energy(from, axis);
     let (kept, paid) = if fast * fast > had {
-        (ENTRY * had, ENTRY * fast)
+        (entry * had, entry * fast)
     } else if fast < along {
         (fast * along, fast)
     } else {

@@ -144,8 +144,13 @@ impl Water {
                     let gone = change.removed.iter().find(|(old, _)| *old == beyond);
                     match gone {
                         None => room.push((beyond, f64::from(link.area))),
+                        // Not what is across a wall in the same cell.
                         Some((_, node)) => room.extend(
                             (space.cell_nodes(node.cell as usize).iter())
+                                .filter(|&&heir| {
+                                    let now = &space.node(heir).voxels;
+                                    node.voxels.iter().zip(now).any(|(old, now)| old & now != 0)
+                                })
                                 .map(|&heir| (heir, f64::from(link.area))),
                         ),
                     }

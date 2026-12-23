@@ -60,6 +60,8 @@ pub struct Node {
     pub top: f32,
     pub volume: f32,
     pub centre: [f32; 3],
+    /// How far it reaches along each axis, m.
+    pub reach: [f32; 3],
 }
 
 /// An opening between two nodes.
@@ -355,6 +357,7 @@ impl Space {
                 node.floor = base[1];
                 node.top = base[1] + CELL_METRES;
                 node.centre = base.map(|at| at + CELL_METRES * 0.5);
+                node.reach = [CELL_METRES; 3];
             }
             let id = place(&mut self.nodes, &mut self.free_nodes, node);
             self.records[cell].nodes.push(id);
@@ -583,6 +586,8 @@ fn measure(cell: u32, voxels: Mask, base: [f32; 3]) -> Node {
     }
     let first = voxels.iter().position(|&word| word != 0).unwrap_or(0);
     let last = voxels.iter().rposition(|&word| word != 0).unwrap_or(0);
+    let all = voxels.iter().fold(0, |all, word| all | word);
+    let lines = |first: u64, step: usize| (0..N).filter(|k| all & first << (k * step) != 0).count();
     Node {
         cell,
         voxels,
@@ -590,6 +595,12 @@ fn measure(cell: u32, voxels: Mask, base: [f32; 3]) -> Node {
         floor: base[1] + first as f32 * VOXEL_METRES,
         top: base[1] + (last + 1) as f32 * VOXEL_METRES,
         volume: count as f32 * VOXEL_VOLUME,
+        reach: [
+            lines(split::COLUMN, 1),
+            last + 1 - first,
+            lines(split::ROW, N),
+        ]
+        .map(|voxels| voxels as f32 * VOXEL_METRES),
         centre: std::array::from_fn(|k| {
             base[k] + sum[k] as f32 / (2 * count.max(1)) as f32 * VOXEL_METRES
         }),

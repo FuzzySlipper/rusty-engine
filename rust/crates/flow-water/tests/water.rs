@@ -44,7 +44,7 @@ fn surface(run: &Run, voxel: [f32; 3]) -> f32 {
     let point = voxel.map(|at| (at + 0.5) * 0.125);
     let sample = run.water.sample(&run.space, point).expect("open");
     assert!(sample.wet, "{voxel:?} is dry");
-    sample.surface
+    sample.surface.expect("wet")
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn two_shafts_joined_under_a_wall_level_out() {
     );
     for split in COARSE.into_iter().chain([Split::Blocks(4)]) {
         let mut run = Run::new(&scene, split, Params::default());
-        run.advance(20.0);
+        run.advance(40.0);
         let [left, right] = [5.0, 17.0].map(|x| surface(&run, [x, 3.0, 3.0]));
         assert!((left - right).abs() < 0.04, "{split:?}: {left} {right}");
         assert!(run.balance().abs() < 1.0e-6, "{split:?}");
