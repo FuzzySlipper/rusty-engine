@@ -147,6 +147,22 @@ once), and `ResidentBytes` the memory.
 
 Samples and rays need neither a renderer nor a Dynamics world.
 
+On one CCX of a Ryzen 7 3700X, in a rough sea:
+
+| What | Costs |
+| --- | --- |
+| an instant, on the worker, 8 a second | 1.1 ms each |
+| a change of conditions | 12 ms, once |
+| 1000 samples | 2.2 ms |
+| 100 rays of 500 m | 6.8 ms |
+| an update that steps 1, 4 or 16 hulls of 64 cells | 0.1, 0.35, 1.25 ms |
+| the same for 1 or 16, with a tether or limited joint in the world | 0.2, 2.5 ms |
+| memory | 9 MB an ocean |
+
+A tether or a limited joint has its whole world step four times as finely
+([rope physics](rope-physics.md)). The sea is still read once a step, and the
+rest of a hull's work is done at every substep.
+
 ## On the screen
 
 `Show(ocean, look)` draws an ocean, from the horizon to under its surface. A
