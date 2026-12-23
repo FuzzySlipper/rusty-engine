@@ -88,6 +88,8 @@ pub struct GarmentSettings {
     /// Whether the cloth holds itself off itself and other garments, and by
     /// how much.
     pub self_contact: Option<f32>,
+    /// Substeps between searches for what the cloth touches of itself.
+    pub search_every: u32,
 }
 
 impl Default for GarmentSettings {
@@ -102,6 +104,7 @@ impl Default for GarmentSettings {
             friction: 0.55,
             floor: Some(0.0),
             self_contact: None,
+            search_every: 2,
         }
     }
 }
@@ -141,6 +144,7 @@ struct Kernels {
     body_near: wgpu::ComputePipeline,
     cloth_cells: wgpu::ComputePipeline,
     cloth_near: wgpu::ComputePipeline,
+    cloth_push: wgpu::ComputePipeline,
 }
 
 /// The garments being solved and what the kernels read.
@@ -301,6 +305,15 @@ impl Renderer {
             .map_or((0, 0.0), |garments| (garments.dispatches, garments.cpu_ms))
     }
 
+    /// Milliseconds a dispatch of each kernel takes with what the last frame
+    /// left, the next waiting for it as in a solve; waits for the GPU. The
+    /// garments are not where they were after it.
+    pub fn profile_garments(&self) -> Vec<(&'static str, f64)> {
+        self.garments
+            .as_ref()
+            .map_or_else(Vec::new, |garments| garments.profile(&self.gpu))
+    }
+
     /// The GPU time of the garments' pass.
     pub fn garment_timing(&self) -> Option<crate::timing::GpuPassTiming> {
         Some(self.garments.as_ref()?.timer.as_ref()?.readout())
@@ -442,7 +455,7 @@ impl Garments {
             rows += count;
             first
         };
-        tables.partials = take(vertices / WORKGROUP + vertices / 32 * network::LANES as u32);
+        tables.partials = take(vertices / WORKGROUP * (1 + network::LANES as u32));
         tables.scales = take(garments.len() as u32);
         tables.body = [take(body_vertices), take(body_vertices)];
 
@@ -491,7 +504,7 @@ impl Garments {
         let frame = empty("render-wgpu garment frame", frame_rows as u64 * 16, storage);
         let grid = empty(
             "render-wgpu garment cells",
-            u64::from(2 * CELLS * SLOTS) * 4,
+            u64::from(2 * CELLS * SLOTS + 3 * vertices) * 4,
             storage,
         );
         let stride = u64::from(device.limits().min_uniform_buffer_offset_alignment)
@@ -499,7 +512,7 @@ impl Garments {
         let most = 16
             + garments.len() as u64 * 2
             + bodies.len() as u64
-            + u64::from(settings.substeps) * (5 + 4 * u64::from(settings.iterations));
+            + u64::from(settings.substeps) * (5 + 5 * u64::from(settings.iterations));
         let steps = empty(
             "render-wgpu garment steps",
             most * stride,
@@ -597,6 +610,7 @@ impl Garments {
             body_near: kernel("cs_body_near", &alone),
             cloth_cells: kernel("cs_cloth_cells", &alone),
             cloth_near: kernel("cs_cloth_near", &alone),
+            cloth_push: kernel("cs_cloth_push", &alone),
         };
         Ok(Self {
             settings,
@@ -624,7 +638,7 @@ impl Garments {
     fn told(&self, dt: f32, told: Told) -> [u32; STEP_WORDS] {
         let settings = &self.settings;
         let share = |substep: u32| substep as f32 / settings.substeps as f32;
-        let query: f32 = 0.04;
+        let query: f32 = 0.06;
         let flags = u32::from(settings.floor.is_some())
             | u32::from(self.body_triangles > 0) << 1
             | u32::from(settings.self_contact.is_some()) << 2;
@@ -783,7 +797,7 @@ impl Garments {
                 break;
             }
             work.push((&kernels.predict, Told { substep, ..last }, all, None));
-            if settings.self_contact.is_some() {
+            if settings.self_contact.is_some() && substep % settings.search_every == 0 {
                 let told = Told {
                     candidate: 1,
                     ..Told::default()
@@ -801,9 +815,12 @@ impl Garments {
                     garment: 0,
                 };
                 self.iterations += 1;
+                if settings.self_contact.is_some() {
+                    work.push((&kernels.cloth_push, told, all, None));
+                }
                 work.push((&kernels.gradient, told, all, None));
                 work.push((&kernels.encode, told, all, None));
-                work.push((&kernels.update, told, self.vertices.div_ceil(32), None));
+                work.push((&kernels.update, told, all, None));
                 work.push((&kernels.scale, told, self.garments.len() as u32, None));
             }
             // The last iteration read one section, wrote its vertices moved
@@ -901,6 +918,69 @@ impl Garments {
         }
         self.frames += 1;
         self.cpu_ms = began.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    fn profile(&self, gpu: &Gpu) -> Vec<(&'static str, f64)> {
+        const TIMES: u32 = 200;
+        let kernels = &self.kernels;
+        let all = self.vertices.div_ceil(WORKGROUP);
+        let told = Told {
+            gradient: self.body_triangles,
+            ..Told::default()
+        };
+        let mut rows = vec![
+            ("predict", &kernels.predict, all, Told::default()),
+            ("gradient", &kernels.gradient, all, Told::default()),
+            ("encode", &kernels.encode, all, Told::default()),
+            ("update", &kernels.update, all, Told::default()),
+            ("scale", &kernels.scale, self.garments.len() as u32, Told::default()),
+        ];
+        if self.body_triangles > 0 {
+            rows.extend([
+                ("clear", &kernels.clear, CELLS.div_ceil(WORKGROUP), told),
+                ("body cells", &kernels.body_cells, self.body_triangles.div_ceil(WORKGROUP), told),
+                ("body near", &kernels.body_near, all, told),
+            ]);
+        }
+        if self.settings.self_contact.is_some() {
+            let told = Told {
+                candidate: 1,
+                ..Told::default()
+            };
+            rows.extend([
+                ("cloth cells", &kernels.cloth_cells, all, told),
+                ("cloth near", &kernels.cloth_near, all, told),
+                ("cloth push", &kernels.cloth_push, all, Told::default()),
+            ]);
+        }
+        rows.into_iter()
+            .map(|(name, kernel, groups, told)| {
+                gpu.queue.write_buffer(
+                    &self.steps,
+                    0,
+                    bytemuck::cast_slice(&self.told(1.0 / 240.0, told)),
+                );
+                let run = |times: u32| {
+                    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(kernel);
+                        pass.set_bind_group(0, &self.group, &[0]);
+                        for _ in 0..times {
+                            pass.dispatch_workgroups(groups, 1, 1);
+                        }
+                    }
+                    let began = crate::Instant::now();
+                    gpu.queue.submit([encoder.finish()]);
+                    gpu.wait();
+                    began.elapsed().as_secs_f64() * 1000.0
+                };
+                // Once to bring the clocks up; the least of a few after.
+                run(TIMES);
+                let least = |times| (0..5).map(|_| run(times)).fold(f64::MAX, f64::min);
+                (name, (least(2 * TIMES) - least(TIMES)) / f64::from(TIMES))
+            })
+            .collect()
     }
 
     /// `count` rows of `state` from `first`, once the GPU has them.

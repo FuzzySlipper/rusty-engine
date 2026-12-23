@@ -376,8 +376,9 @@ struct Loose {
 }
 
 /// The triangles of `worn` that nothing else among them covers: not a boot's
-/// lining, nor the skin inside it.
-fn outermost(body: &Body, worn: &[(u32, u32)]) -> Vec<((u32, u32), Vec<u32>)> {
+/// lining, nor the skin inside it. Of a garment that is solved itself, those
+/// it is held by.
+fn outermost(body: &Body, worn: &[(u32, u32)], loose: &[Loose]) -> Vec<((u32, u32), Vec<u32>)> {
     const COVER: f32 = 0.03;
     // Across the inside of anything worn round a limb.
     const ACROSS: f32 = 0.25;
@@ -386,6 +387,12 @@ fn outermost(body: &Body, worn: &[(u32, u32)]) -> Vec<((u32, u32), Vec<u32>)> {
     for key in worn {
         let skinned = &body.skinned[key];
         for ids in skinned.indices.as_chunks::<3>().0 {
+            let solved = loose.iter().find(|garment| garment.key == *key);
+            if solved.is_some_and(|garment| {
+                ids.iter().any(|id| garment.held[*id as usize] < 0.5)
+            }) {
+                continue;
+            }
             let corners = ids.map(|id| Vec3::from(skinned.positions[id as usize]));
             triangles.push((*key, *ids, corners));
         }
@@ -417,13 +424,18 @@ fn outermost(body: &Body, worn: &[(u32, u32)]) -> Vec<((u32, u32), Vec<u32>)> {
         (det.abs() > 1e-12 && u >= 0.0 && v >= 0.0 && u + v <= 1.0)
             .then_some((ac.dot(q) / det, det > 0.0))
     };
-    let skin = body.primitives["skin"][0];
+    let lined: Vec<(u32, u32)> = body
+        .primitives
+        .iter()
+        .filter(|(material, _)| material.starts_with("boots"))
+        .flat_map(|(_, keys)| keys.iter().copied())
+        .collect();
     let covered = |index: usize| {
         let (key, _, [a, b, c]) = triangles[index];
         let normal = (b - a).cross(c - a).normalize_or_zero();
         let from = (a + b + c) / 3.0 + normal * 1e-4;
         // A lining sees the lining across from it.
-        if key != skin
+        if lined.contains(&key)
             && (0..triangles.len()).any(|other| {
                 triangles[other].0 == key
                     && meets(from, normal, other)
@@ -463,6 +475,8 @@ struct Walker {
     heading: f32,
     speed: f32,
     leg: usize,
+    /// Where the chasing camera has turned to.
+    behind: f32,
     /// How long after the first it starts.
     late: f64,
 }
@@ -603,7 +617,7 @@ fn main() {
         .flat_map(|names| names.split(','))
         .flat_map(|name| body.primitives[name].iter().copied())
         .collect();
-    let bodies = outermost(&body, &worn);
+    let bodies = outermost(&body, &worn, &loose);
     let fabric = Fabric {
         density: options.number("density", 0.36) as f32,
         stretch: options.number("stretch", 42.0) as f32,
@@ -615,6 +629,7 @@ fn main() {
         iterations: options.number("iterations", 5.0) as u32,
         contact_radius: options.number("radius", 0.005) as f32,
         friction: options.number("friction", 0.55) as f32,
+        search_every: options.number("search", 2.0) as u32,
         self_contact: options
             .text("self")
             .map(|text| text.parse().expect("a radius")),
@@ -679,7 +694,7 @@ fn main() {
         })
         .unwrap_or_default();
     // What the cloth is measured against, whatever it was solved against.
-    let surface = outermost(&body, &shown);
+    let surface = outermost(&body, &shown, &loose);
     let mut report = Vec::new();
     let mut before: Vec<Vec<Vec3>> = Vec::new();
     let (mut whole, mut cpu, mut garment_cpu, mut rapier_ms) = (vec![], vec![], vec![], vec![]);
@@ -778,6 +793,11 @@ fn main() {
                 "dispatches": harness.renderer.garment_cost().0,
             })
         );
+        if options.text("profile").is_some() {
+            for (kernel, ms) in harness.renderer.profile_garments() {
+                println!("  kernel {kernel} {:.1} us", ms * 1000.0);
+            }
+        }
         for pass in harness.renderer.gpu_readout().passes {
             if pass.timed_frames > 0 && pass.median_gpu_ms > 0.02 {
                 println!("  {} {:.3} ms", pass.pass, pass.median_gpu_ms);
@@ -991,6 +1011,7 @@ fn stage(
             heading: 0.0,
             speed: 0.0,
             leg: usize::MAX,
+            behind: 0.0,
             late: index as f64 * 0.13,
         });
     }
@@ -1045,6 +1066,7 @@ fn walk(
     let rate = STEP as f32 / row.fade.max(0.2);
     walker.speed += (row.speed - walker.speed).clamp(-rate * HURRY, rate * HURRY);
     walker.heading += row.turn * STEP as f32;
+    walker.behind += (walker.heading - walker.behind) * 0.04;
     let ahead = Quat::from_rotation_y(walker.heading) * Vec3::Z;
     walker.place += ahead * walker.speed * STEP as f32;
     harness.apply(vec![RenderDiff::Update {
@@ -1072,6 +1094,13 @@ fn view(
         "side" => (90.0, 4.0, 3.0, 0.85),
         "back" => (150.0, 8.0, 3.0, 0.95),
         "close" => (35.0, 0.0, 1.6, 0.55),
+        // Behind and to the side, turning after the character.
+        "chase" => (
+            152.0 + f64::from(walkers[0].behind).to_degrees(),
+            8.0,
+            3.0,
+            0.95,
+        ),
         "crowd" => (30.0, 22.0, 11.0, 0.6),
         other => panic!("no view {other}"),
     };

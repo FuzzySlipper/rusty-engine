@@ -426,11 +426,43 @@ fn against_body(p: vec3<f32>, before: vec3<f32>, vertex: u32) -> vec3<f32> {
         step.contact_radius, step.contact_stiffness);
 }
 
-// Against the cloth's own nearest triangles, on the side it was on. Each side
-// feels the other's triangles, so nothing is scattered; the two pushes are
-// equal only on average.
-fn against_cloth(p: vec3<f32>, before: vec3<f32>, vertex: u32, scale: vec3<f32>) -> vec3<f32> {
-    var gradient = vec3<f32>(0.0);
+// What a vertex's own contacts and those on triangles around it add to its
+// gradient, summed after the two grids: whole parts of this many to a newton.
+const PUSHES: u32 = 2u * CELLS * SLOTS;
+const PUSH_PARTS: f32 = 1e6;
+
+fn push(vertex: u32, gradient: vec3<f32>) {
+    let parts = vec3<i32>(clamp(gradient, vec3<f32>(-500.0), vec3<f32>(500.0)) * PUSH_PARTS);
+    let at = PUSHES + vertex * 3u;
+    atomicAdd(&grid[at], bitcast<u32>(parts.x));
+    atomicAdd(&grid[at + 1u], bitcast<u32>(parts.y));
+    atomicAdd(&grid[at + 2u], bitcast<u32>(parts.z));
+}
+
+fn pushed(vertex: u32) -> vec3<f32> {
+    let at = PUSHES + vertex * 3u;
+    return vec3<f32>(
+        f32(bitcast<i32>(atomicExchange(&grid[at], 0u))),
+        f32(bitcast<i32>(atomicExchange(&grid[at + 1u], 0u))),
+        f32(bitcast<i32>(atomicExchange(&grid[at + 2u], 0u))),
+    ) / PUSH_PARTS;
+}
+
+// Each loose vertex against the cloth's nearest triangles, on the side it
+// was on; a triangle's corners take the push back between them. Before
+// `cs_gradient`, at the same places.
+@compute @workgroup_size(64)
+fn cs_cloth_push(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
+    let vertex = id.x;
+    if held(vertex) >= 1.0 {
+        return;
+    }
+    let scale = scale_of(rest[step.groups_at + group.x]);
+    against_cloth(moved(vertex, scale), state[row(POSITION, vertex)].xyz, vertex, scale);
+}
+
+fn against_cloth(p: vec3<f32>, before: vec3<f32>, vertex: u32, scale: vec3<f32>) {
+    var sum = vec3<f32>(0.0);
     for (var slot = 0u; slot < CLOTH_CONTACTS; slot += 1u) {
         let near = state[row(CLOTH_CONTACT + slot, vertex)];
         if near.w == 0.0 {
@@ -456,9 +488,15 @@ fn against_cloth(p: vec3<f32>, before: vec3<f32>, vertex: u32, scale: vec3<f32>)
         }
         let was = on.x * state[row(POSITION, ids.x)].xyz + on.y * state[row(POSITION, ids.y)].xyz
             + on.z * state[row(POSITION, ids.z)].xyz;
-        gradient += contact(gap, normal, (p - before) - (q - was), step.cloth_radius, step.cloth_stiffness);
+        let gradient = contact(gap, normal, (p - before) - (q - was), step.cloth_radius, step.cloth_stiffness);
+        if dot(gradient, gradient) > 0.0 {
+            sum += gradient;
+            push(ids.x, -on.x * gradient);
+            push(ids.y, -on.y * gradient);
+            push(ids.z, -on.z * gradient);
+        }
     }
-    return gradient;
+    push(vertex, sum);
 }
 
 var<workgroup> squares: array<f32, 64>;
@@ -502,7 +540,7 @@ fn cs_gradient(
             gradient += against_body(p, before, vertex);
         }
         if (step.flags & 4u) != 0u {
-            gradient += against_cloth(p, before, vertex, scale);
+            gradient += pushed(vertex);
         }
     }
     state[row(GRADIENT + step.gradient, vertex)] = vec4<f32>(gradient, 0.0);
@@ -546,10 +584,19 @@ fn cs_encode(
     let vertex = id.x;
     let index = rest[step.groups_at + group.x];
     let garment = garment_of(index);
+    // Each lane its share of the garment's groups: loads one after another
+    // take longer than the network.
+    let groups = (garment.count + 63u) / 64u;
+    var share = 0.0;
+    for (var at = lane; at < groups; at += 64u) {
+        share += state[step.partials_at + garment.first / 64u + at].x;
+    }
+    squares[lane] = share;
+    workgroupBarrier();
     if lane == 0u {
         var total = 0.0;
-        for (var at = 0u; at < (garment.count + 63u) / 64u; at += 1u) {
-            total += state[step.partials_at + garment.first / 64u + at].x;
+        for (var at = 0u; at < min(groups, 64u); at += 1u) {
+            total += squares[at];
         }
         size = max(sqrt(total / f32(3u * garment.free)), TINY);
     }
@@ -569,9 +616,10 @@ fn cs_encode(
     );
 }
 
-var<workgroup> pool: array<array<vec4<f32>, 24>, 32>;
+// A group's normalized channels, to be summed.
+var<workgroup> pool: array<array<vec4<h>, 24>, 64>;
 
-@compute @workgroup_size(32)
+@compute @workgroup_size(64)
 fn cs_update(
     @builtin(global_invocation_id) id: vec3<u32>,
     @builtin(workgroup_id) group: vec3<u32>,
@@ -589,37 +637,49 @@ fn cs_update(
     workgroupBarrier();
     if lane < 24u {
         var total = vec4<f32>(0.0);
-        for (var at = 0u; at < 32u; at += 1u) {
-            total += pool[at][lane];
+        for (var at = 0u; at < 64u; at += 1u) {
+            total += vec4<f32>(pool[at][lane]);
         }
         state[step.partials_at + step.vertices / 64u + group.x * 24u + lane] = total;
     }
 }
 
+var<workgroup> parts: array<array<vec4<f32>, 24>, 8>;
 var<workgroup> channels: array<vec4<f32>, 24>;
 var<workgroup> scaled: array<vec4<f32>, 24>;
 
-// A garment's step scale, from its vertices' mean channels.
-@compute @workgroup_size(24)
+// A garment's step scale, from its vertices' mean channels: eight lanes to a
+// row of them, each its share of the groups.
+@compute @workgroup_size(192)
 fn cs_scale(
     @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
+    @builtin(local_invocation_index) index: u32,
 ) {
     let garment = garment_of(group.x);
-    let first = garment.first / 32u;
-    var total = vec4<f32>(0.0);
-    for (var at = first; at < first + (garment.count + 31u) / 32u; at += 1u) {
-        total += state[step.partials_at + step.vertices / 64u + at * 24u + lane];
+    let lane = index % 24u;
+    let part = index / 24u;
+    let first = garment.first / 64u;
+    var share = vec4<f32>(0.0);
+    for (var at = first + part; at < first + (garment.count + 63u) / 64u; at += 8u) {
+        share += state[step.partials_at + step.vertices / 64u + at * 24u + lane];
     }
-    channels[lane] = total / f32(garment.count);
+    parts[part][lane] = share;
     workgroupBarrier();
-    var out = biases[SCALE0_BIASES + lane];
-    for (var lane_in = 0u; lane_in < 24u; lane_in += 1u) {
-        out += vec4<f32>(weights[SCALE0_BLOCKS + lane * 24u + lane_in] * vec4<h>(channels[lane_in]));
+    if part == 0u {
+        let total = parts[0][lane] + parts[1][lane] + parts[2][lane] + parts[3][lane]
+            + parts[4][lane] + parts[5][lane] + parts[6][lane] + parts[7][lane];
+        channels[lane] = total / f32(garment.count);
     }
-    scaled[lane] = silu(out);
     workgroupBarrier();
-    if lane == 0u {
+    if part == 0u {
+        var out = biases[SCALE0_BIASES + lane];
+        for (var lane_in = 0u; lane_in < 24u; lane_in += 1u) {
+            out += vec4<f32>(weights[SCALE0_BLOCKS + lane * 24u + lane_in] * vec4<h>(channels[lane_in]));
+        }
+        scaled[lane] = silu(out);
+    }
+    workgroupBarrier();
+    if index == 0u {
         var step_out = biases[SCALE2_BIASES];
         for (var lane_in = 0u; lane_in < 24u; lane_in += 1u) {
             step_out += vec4<f32>(weights[SCALE2_BLOCKS + lane_in] * vec4<h>(scaled[lane_in]));
@@ -738,11 +798,12 @@ fn cs_body_near(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let p = state[row(POSITION, vertex)].xyz;
-    let middle = cell_of(p);
+    // The eight cells about it: all within half a cell.
+    let corner_cell = cell_of(p - 0.5 * step.query);
     var best = step.query;
     var found = vec4<f32>(0.0);
-    for (var n = 0; n < 27; n += 1) {
-        let cell = middle + vec3<i32>(n % 3, (n / 3) % 3, n / 9) - 1;
+    for (var n = 0; n < 8; n += 1) {
+        let cell = corner_cell + vec3<i32>(n & 1, (n >> 1u) & 1, n >> 2u);
         let at = slot_of(cell, 0u);
         let count = min(atomicLoad(&grid[at]), SLOTS - 1u);
         for (var slot = 0u; slot < count; slot += 1u) {
@@ -788,17 +849,30 @@ fn cs_cloth_near(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgrou
     }
     let p = state[row(POSITION, vertex)].xyz;
     let mine = rest_place(vertex);
-    let middle = cell_of(p);
-    var far = array<f32, 4>(step.query, step.query, step.query, step.query);
-    var found = array<vec4<f32>, 4>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
-    for (var n = 0; n < 27; n += 1) {
-        let cell = middle + vec3<i32>(n % 3, (n / 3) % 3, n / 9) - 1;
+    // The eight cells about it: all within half a cell.
+    let corner_cell = cell_of(p - 0.5 * step.query);
+    var far = vec4<f32>(step.query);
+    var first = vec4<f32>(0.0);
+    var second = vec4<f32>(0.0);
+    var third = vec4<f32>(0.0);
+    var fourth = vec4<f32>(0.0);
+    for (var n = 0; n < 8; n += 1) {
+        let cell = corner_cell + vec3<i32>(n & 1, (n >> 1u) & 1, n >> 2u);
         let at = CELLS * SLOTS + slot_of(cell, 1u);
         let count = min(atomicLoad(&grid[at]), SLOTS - 1u);
         for (var slot = 0u; slot < count; slot += 1u) {
             let corner = step.corners_at + atomicLoad(&grid[at + 1u + slot]);
             let ids = vec3<u32>(rest[corner + 8u], rest[corner], rest[corner + 1u]);
             if ids.x == vertex || ids.y == vertex || ids.z == vertex {
+                continue;
+            }
+            let a = state[row(POSITION, ids.x)].xyz;
+            let b = state[row(POSITION, ids.y)].xyz;
+            let c = state[row(POSITION, ids.z)].xyz;
+            let on = nearest(p, a, b, c);
+            let away = p - (on.x * a + on.y * b + on.z * c);
+            let gap = length(away);
+            if gap >= far.w {
                 continue;
             }
             // Cloth this near at rest is its own neighbourhood, not a contact.
@@ -808,27 +882,31 @@ fn cs_cloth_near(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgrou
             if same && near_at_rest < 4.0 * step.cloth_radius {
                 continue;
             }
-            let a = state[row(POSITION, ids.x)].xyz;
-            let b = state[row(POSITION, ids.y)].xyz;
-            let c = state[row(POSITION, ids.z)].xyz;
-            let on = nearest(p, a, b, c);
-            let away = p - (on.x * a + on.y * b + on.z * c);
-            let gap = length(away);
-            if gap >= far[3] {
-                continue;
-            }
             let side = select(-1.0, 1.0, dot(away, cross(b - a, c - a)) >= 0.0);
-            var into = 3u;
-            while into > 0u && gap < far[into - 1u] {
-                far[into] = far[into - 1u];
-                found[into] = found[into - 1u];
-                into -= 1u;
+            let it = vec4<f32>(vec3<f32>(ids), side);
+            if gap < far.x {
+                far = vec4<f32>(gap, far.xyz);
+                fourth = third;
+                third = second;
+                second = first;
+                first = it;
+            } else if gap < far.y {
+                far = vec4<f32>(far.x, gap, far.yz);
+                fourth = third;
+                third = second;
+                second = it;
+            } else if gap < far.z {
+                far = vec4<f32>(far.xy, gap, far.z);
+                fourth = third;
+                third = it;
+            } else {
+                far.w = gap;
+                fourth = it;
             }
-            far[into] = gap;
-            found[into] = vec4<f32>(vec3<f32>(ids), side);
         }
     }
-    for (var slot = 0u; slot < 4u; slot += 1u) {
-        state[row(CLOTH_CONTACT + slot, vertex)] = found[slot];
-    }
+    state[row(CLOTH_CONTACT, vertex)] = first;
+    state[row(CLOTH_CONTACT + 1u, vertex)] = second;
+    state[row(CLOTH_CONTACT + 2u, vertex)] = third;
+    state[row(CLOTH_CONTACT + 3u, vertex)] = fourth;
 }

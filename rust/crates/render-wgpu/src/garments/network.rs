@@ -314,7 +314,7 @@ impl Layers {
                 ))
                 .collect::<String>(),
             normalize("z", "o"),
-            each("pool[lane][#] = z# * counted;"),
+            each("pool[lane][#] = vec4<h>(z# * counted);"),
             halves("k", "z"),
             linear("e", "k", self.direction0, LANES, LANES),
             each("let g# = vec4<h>(silu(e#));"),
