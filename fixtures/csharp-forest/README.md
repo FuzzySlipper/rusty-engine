@@ -9,9 +9,8 @@ an opaque mesh and, far from the camera, cards facing the sun. Each tree can be
 felled and stays felled. Every way of drawing them is behind the same views and
 camera routes, so each can be held against the trees' own meshes.
 
-```sh
-RustyEngineFixtureSdkVersion=<version> RestoreAdditionalProjectSources=<feed> \
-  rusty dev --project fixtures/csharp-forest/CsharpForest.csproj --live-debug --output window
+```bash
+rusty demo forest
 ```
 
 | Key | Does |
