@@ -18,6 +18,7 @@ use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 use texture_mapping::project_voxel_surface_tile_point;
 
+mod binary;
 pub mod distance_field;
 pub mod heightfield;
 pub mod heightfield_collider;
@@ -1153,23 +1154,8 @@ pub fn mesh_chunk_in_world_with_options(
     let chunk = world.get(coord)?;
     let spec = world.grid();
     let around = Neighbourhood::around(world, &spec, coord);
-    let field = occlusion_field(
-        world,
-        &spec,
-        options,
-        spec.chunk_origin_voxel(coord).to_array(),
-        spec.chunk_dims().to_array().map(i64::from),
-    );
     let meshed = if options.all_greedy() {
-        mesh_core(
-            &spec,
-            coord,
-            chunk,
-            |_| true,
-            |slot, voxel, _| around.slot(voxel).is_some_and(|n| options.hides(slot, n)),
-            field.as_ref(),
-        )
-        .map(|mut cubes| {
+        mesh_greedy_chunk(world, &spec, coord, chunk, &around, options).map(|mut cubes| {
             if let Some(layers) = &options.terrain_layers {
                 cube_layer_weights(&mut cubes, layers);
             }
@@ -1270,6 +1256,35 @@ impl<'a> Neighbourhood<'a> {
         ))
     }
 
+    /// Put the chunk and the one-cell halo of its resident neighbours in the
+    /// mesher's boards, which hold a chunk of its size.
+    fn put_cells(&self, boards: &mut binary::Boards, non_occluding: &BTreeSet<u16>) {
+        // Where a neighbour's cells within the halo are: the first one's
+        // place in the padded box, and those cells.
+        let [width, height, depth] = self.size.map(|edge| edge as u32);
+        let span = |offset: usize, edge: u32| match offset {
+            0 => (0, edge - 1..edge),
+            1 => (1, 0..edge),
+            _ => (edge as usize + 1, 0..1),
+        };
+        for (index, chunk) in self.chunks.iter().enumerate() {
+            let Some(chunk) = chunk else { continue };
+            let (x, columns) = span(index % 3, width);
+            let (y, rows) = span(index / 3 % 3, height);
+            let (z, layers) = span(index / 9, depth);
+            let columns = columns.start as usize..columns.end as usize;
+            for (layer_index, layer) in layers.enumerate() {
+                for (row_index, row) in rows.clone().enumerate() {
+                    boards.put_row(
+                        [x, y + row_index, z + layer_index],
+                        &chunk.row(row, layer)[columns.clone()],
+                        non_occluding,
+                    );
+                }
+            }
+        }
+    }
+
     /// The material slot of a resident voxel, if solid.
     fn slot(&self, voxel: VoxelCoord) -> Option<u16> {
         let mut index = 0;
@@ -1294,6 +1309,56 @@ impl<'a> Neighbourhood<'a> {
             .and_then(|value| value.material())
             .map(|material| material.raw())
     }
+}
+
+/// Mesh a chunk whose materials are all cubes: on bitboards, or, for a chunk
+/// whose rows do not fit a word with their halo, cell by cell.
+fn mesh_greedy_chunk(
+    world: &VoxelWorld,
+    spec: &VoxelGridSpec,
+    coord: ChunkCoord,
+    chunk: &VoxelChunk,
+    around: &Neighbourhood<'_>,
+    options: &SurfaceMeshOptions,
+) -> Result<MeshPayload, MeshError> {
+    let size = around.size.map(|edge| edge as usize);
+    if size.iter().any(|edge| *edge > binary::MAX_EDGE) {
+        return mesh_greedy_chunk_by_cell(world, spec, coord, chunk, around, options);
+    }
+    let occlusion = (options.vertex_occlusion > 0.0).then_some(options.vertex_occlusion);
+    let faces = binary::with_boards(size, |boards| {
+        around.put_cells(boards, &options.non_occluding);
+        boards.faces(occlusion.is_some())
+    });
+    emit_quads(
+        &faces.quads,
+        spec.voxel_size(),
+        around.origin,
+        faces.source_faces,
+        faces.faces_culled,
+        SurfaceMeshLimits::default(),
+        occlusion,
+    )
+}
+
+/// [`mesh_greedy_chunk`] cell by cell, for a chunk of any size.
+fn mesh_greedy_chunk_by_cell(
+    world: &VoxelWorld,
+    spec: &VoxelGridSpec,
+    coord: ChunkCoord,
+    chunk: &VoxelChunk,
+    around: &Neighbourhood<'_>,
+    options: &SurfaceMeshOptions,
+) -> Result<MeshPayload, MeshError> {
+    let field = occlusion_field(world, spec, options, around.origin, around.size);
+    mesh_core(
+        spec,
+        coord,
+        chunk,
+        |_| true,
+        |slot, voxel, _| around.slot(voxel).is_some_and(|n| options.hides(slot, n)),
+        field.as_ref(),
+    )
 }
 
 fn mesh_chunk_reconstructed(
@@ -1623,12 +1688,11 @@ fn mesh_core(
     emit_quads(
         &quads,
         spec.voxel_size(),
-        [0.0; 3],
         spec.chunk_origin_voxel(coord).to_array(),
         source_faces,
         faces_culled,
         SurfaceMeshLimits::default(),
-        occlusion,
+        occlusion.map(occlusion::OcclusionField::strength),
     )
 }
 
@@ -1653,16 +1717,17 @@ fn state_tile_point(dir: Direction6, mut point: [i64; 3], state: u16) -> [f32; 2
     project_voxel_surface_tile_point(state_direction(dir, state), point, [0; 3])
 }
 
-#[allow(clippy::too_many_arguments, reason = "one payload")]
+/// The payload of `quads`, which are in chunk cells and ordered by slot,
+/// state and direction: positions and tile coordinates from the chunk's own
+/// `origin` voxel, and with `occlusion` its strength over their corner levels.
 fn emit_quads(
     quads: &[Quad],
     cell_size: f64,
-    pivot: [f64; 3],
-    texture_coordinate_origin: [i64; 3],
+    origin: [i64; 3],
     source_faces: u32,
     faces_culled: u32,
     limits: SurfaceMeshLimits,
-    occlusion: Option<&occlusion::OcclusionField>,
+    occlusion: Option<f32>,
 ) -> Result<MeshPayload, MeshError> {
     let vertex_count = quads.len() as u64 * 4;
     if vertex_count > u64::from(limits.max_vertices) {
@@ -1702,6 +1767,8 @@ fn emit_quads(
     let mut groups: Vec<MeshGroup> = Vec::new();
     let mut bmin = [f32::INFINITY; 3];
     let mut bmax = [f32::NEG_INFINITY; 3];
+    let corner_light =
+        [0, 1, 2, 3].map(|level| occlusion::cube_occlusion(occlusion.unwrap_or(0.0), level));
 
     let mut cur_group: Option<(u16, u16, Direction6)> = None;
     let mut group_start: u32 = 0;
@@ -1726,11 +1793,10 @@ fn emit_quads(
         let normal = quad.dir.normal();
         let [nx, ny, nz] = [normal.x as f32, normal.y as f32, normal.z as f32];
         for (corner, point) in quad_corners(*quad).into_iter().enumerate() {
-            if let Some(field) = occlusion {
-                occlusions.push(field.cube_occlusion(quad.occlusion[corner]));
+            if occlusion.is_some() {
+                occlusions.push(corner_light[usize::from(quad.occlusion[corner])]);
             }
-            let p: [f32; 3] =
-                std::array::from_fn(|axis| ((point[axis] as f64 - pivot[axis]) * cell_size) as f32);
+            let p = point.map(|value| (value as f64 * cell_size) as f32);
             for axis in 0..3 {
                 bmin[axis] = bmin[axis].min(p[axis]);
                 bmax[axis] = bmax[axis].max(p[axis]);
@@ -1741,9 +1807,7 @@ fn emit_quads(
         }
         // Two CCW triangles of the quad: (0,1,2) (0,2,3).
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-        let owner = std::array::from_fn(|axis| {
-            quad.coordinate[axis].saturating_add(texture_coordinate_origin[axis])
-        });
+        let owner = std::array::from_fn(|axis| quad.coordinate[axis].saturating_add(origin[axis]));
         triangle_owners.extend_from_slice(&[owner, owner]);
     }
     if let Some((slot, state, direction)) = cur_group {

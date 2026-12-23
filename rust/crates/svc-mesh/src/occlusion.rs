@@ -207,14 +207,26 @@ impl OcclusionField {
         levels
     }
 
-    /// A cube corner's occlusion from its level, baked with the strength.
-    pub(crate) fn cube_occlusion(&self, level: u8) -> f32 {
-        self.bake(CUBE_CLOSED_VISIBILITY + (1.0 - CUBE_CLOSED_VISIBILITY) * f32::from(level) / 3.0)
+    pub(crate) fn strength(&self) -> f32 {
+        self.strength
     }
 
     fn bake(&self, visibility: f32) -> f32 {
-        1.0 - self.strength * (1.0 - visibility.clamp(0.0, 1.0))
+        bake(self.strength, visibility)
     }
+}
+
+/// A cube corner's occlusion from its level (0 closed to 3 open), baked with
+/// `strength`.
+pub(crate) fn cube_occlusion(strength: f32, level: u8) -> f32 {
+    bake(
+        strength,
+        CUBE_CLOSED_VISIBILITY + (1.0 - CUBE_CLOSED_VISIBILITY) * f32::from(level) / 3.0,
+    )
+}
+
+fn bake(strength: f32, visibility: f32) -> f32 {
+    1.0 - strength * (1.0 - visibility.clamp(0.0, 1.0))
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -400,7 +412,7 @@ mod tests {
         // loop order (-z,-x), (+z,-x), (+z,+x), (-z,+x).
         let levels = field.cube_corner_levels(VoxelCoord::new(3, 0, 3), Direction6::PosY);
         assert_eq!(levels, [2, 3, 2, 2]);
-        assert!(field.cube_occlusion(0) < field.cube_occlusion(3));
-        assert_eq!(field.cube_occlusion(3), 1.0);
+        assert!(cube_occlusion(1.0, 0) < cube_occlusion(1.0, 3));
+        assert_eq!(cube_occlusion(1.0, 3), 1.0);
     }
 }

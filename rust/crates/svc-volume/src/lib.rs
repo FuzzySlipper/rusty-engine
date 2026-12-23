@@ -236,6 +236,14 @@ impl VoxelChunk {
         self.index(local).map(|i| self.cells[i])
     }
 
+    /// The voxels of the row along x at `y`, `z`, which are within the chunk.
+    #[inline]
+    pub fn row(&self, y: u32, z: u32) -> &[VoxelValue] {
+        let (dx, dy) = (self.dims.x() as usize, self.dims.y() as usize);
+        let start = dx * (y as usize + dy * z as usize);
+        &self.cells[start..start + dx]
+    }
+
     /// Set the voxel at `local`. Returns whether the value changed.
     pub fn set(&mut self, local: LocalVoxelCoord, value: VoxelValue) -> Result<bool, VolumeError> {
         let idx = self.index(local).ok_or(VolumeError::OutOfBounds {
