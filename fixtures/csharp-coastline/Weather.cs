@@ -26,8 +26,8 @@ internal sealed class Weather
     /// <summary>What finds its way in under a roof or a crown from the side, off the sea and the ground.</summary>
     private const float FillLight = 0.45f, FillUnderStorm = 0.7f;
     private static readonly Vector3 GroundBounce = new(0.62f, 0.52f, 0.40f);
-    /// <summary>Foliage takes a wind's strength in tens of metres a second.</summary>
-    private const float FoliageWind = 0.1f, Gusts = 0.5f;
+    /// <summary>A wind presses with the square of its speed: this one, in metres a second, bends foliage by what its materials say.</summary>
+    private const float FoliageWind = 10, Gusts = 0.5f;
     private const float MistDensity = 0.0028f, StormMist = 0.004f, MistHeight = 45, MistReach = 220, MistForward = 0.72f;
     // The sea is told of a wind that has turned or freshened by this much, and takes this long to answer.
     private const float ToldTurn = 0.2f, ToldSpeed = 1.5f, SeaSeconds = 24;
@@ -113,7 +113,7 @@ internal sealed class Weather
         engine.CameraView.SetPrecipitation(new((uint)(Drops * rain), PrecipitationShape.Streak, new(wind.X * RainLean, RainFall, wind.Y * RainLean),
             RainSize, RainStreak, new(0.8f * drop, 0.85f * drop, 0.95f * drop, 0.35f), false, RainRadius, RainHeight, 0));
         engine.CameraView.SetWetness(new(0.85f * float.Clamp(storm * 2, 0, 1), 0, 0));
-        engine.CameraView.SetWind(new(wind, wind.Length() * FoliageWind, Gusts));
+        engine.CameraView.SetWind(new(wind, wind.LengthSquared() / (FoliageWind * FoliageWind), Gusts));
     }
 
     private LightRequest Sun()
