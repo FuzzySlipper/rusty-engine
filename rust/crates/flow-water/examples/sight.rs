@@ -11,7 +11,7 @@ use flow_water::{
     scenes::{cistern, Act, Scene},
     space::{open_masks, NodeId, Space, Split, CELL_METRES, CELL_VOXELS, VOXEL_METRES},
 };
-use voxel_bodies_fixture::Grid;
+use voxel_bodies_fixture::{CellBox, Grid};
 
 const SPLITS: [Split; 7] = [
     Split::Fraction,
@@ -26,9 +26,16 @@ const SPLITS: [Split; 7] = [
 /// A line through the middles of voxels often runs along an edge, m.
 const EDGE: f32 = 1.0e-3;
 
+/// Lets light through and nothing else.
+const PANE: u8 = 200;
+
 fn read(grid: &Grid, split: Split) -> Space {
+    read_open(grid, split, |cell| cell == 0)
+}
+
+fn read_open(grid: &Grid, split: Split, is_open: impl Fn(u8) -> bool) -> Space {
     let cells = grid.dims.map(|edge| edge as usize / CELL_VOXELS);
-    let open = |at: [usize; 3]| grid.get(at.map(|at| at as u32)) == 0;
+    let open = |at: [usize; 3]| is_open(grid.get(at.map(|at| at as u32)));
     Space::new(cells, open_masks(cells, open), split)
 }
 
@@ -72,7 +79,7 @@ fn clear(grid: &Grid, from: [f32; 3], to: [f32; 3]) -> bool {
         let share = step as f32 / steps as f32;
         let at =
             std::array::from_fn(|k| ((from[k] + (to[k] - from[k]) * share) / VOXEL_METRES) as u32);
-        grid.get(at) == 0
+        matches!(grid.get(at), 0 | PANE)
     })
 }
 
@@ -141,7 +148,99 @@ fn by_share(space: &Space, from: [f32; 3], to: [f32; 3]) -> bool {
     passes > 0.5
 }
 
+/// Which nodes each link joins, by the node.
+fn joins_of(space: &Space) -> Vec<Vec<u32>> {
+    let mut joins = vec![Vec::new(); space.nodes().len()];
+    for (id, link) in space.links().iter().enumerate() {
+        for node in link.iter().flat_map(|link| link.nodes) {
+            joins[node as usize].push(id as u32);
+        }
+    }
+    joins
+}
+
+/// Two rooms with one partition between them, asked by water, by smoke and
+/// by light. Each asker says which materials are open to it.
+fn partitions() {
+    const ROOM: [u32; 3] = [56, 24, 24];
+    type Cut = (&'static str, fn(&mut Grid));
+    let cuts: [Cut; 6] = [
+        ("sealed", |_| ()),
+        ("a vent near the ceiling", |grid| {
+            grid.fill(CellBox::new([27, 17, 9], [28, 21, 15]), 0);
+        }),
+        ("a breach at the floor", |grid| {
+            grid.fill(CellBox::new([27, 1, 9], [28, 5, 15]), 0);
+        }),
+        ("both", |grid| {
+            grid.fill(CellBox::new([27, 17, 9], [28, 21, 15]), 0);
+            grid.fill(CellBox::new([27, 1, 9], [28, 5, 15]), 0);
+        }),
+        ("a bend", |grid| {
+            grid.fill(CellBox::new([33, 1, 1], [34, 23, 23]), 1);
+            grid.fill(CellBox::new([27, 1, 2], [28, 9, 5]), 0);
+            grid.fill(CellBox::new([33, 1, 19], [34, 9, 22]), 0);
+        }),
+        ("a pane of glass", |grid| {
+            grid.fill(CellBox::new([27, 5, 5], [28, 19, 19]), PANE);
+        }),
+    ];
+    println!("## one partition, three questions: by the voxels, then by the rooms");
+    println!(
+        "{:26}{:>22}{:>22}{:>30}",
+        "", "water stands at, m", "smoke hangs to, m", "in sight across, %"
+    );
+    let mut seed = 11_u32;
+    let mut roll = |low: u32, high: u32| {
+        seed = seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        low + (seed >> 12) % (high - low)
+    };
+    for (name, cut) in cuts {
+        let mut grid = Grid::filled(ROOM, 1);
+        grid.fill(CellBox::new([1, 1, 1], [27, 23, 23]), 0);
+        grid.fill(CellBox::new([28, 1, 1], [55, 23, 23]), 0);
+        cut(&mut grid);
+        let mut heights = [Vec::new(), Vec::new()];
+        for split in [Split::Blocks(1), Split::Rooms] {
+            let space = read(&grid, split);
+            for (smoke, heights) in [false, true].into_iter().zip(&mut heights) {
+                let y = if smoke { 22 } else { 1 };
+                let height = passes(&space, [4, y, 12], [50, y, 12], smoke);
+                heights.push(height.map_or("shut".into(), |at| format!("{at:.2}")));
+            }
+        }
+        let space = read_open(&grid, Split::Rooms, |cell| matches!(cell, 0 | PANE));
+        let joins = joins_of(&space);
+        let pairs = 20_000;
+        let (mut true_sight, mut says, mut wrong) = (0, 0, 0);
+        for _ in 0..pairs {
+            let mut point = |low, high| {
+                [roll(low, high), roll(1, 23), roll(1, 23)]
+                    .map(|at| (at as f32 + 0.5) * VOXEL_METRES)
+            };
+            let (a, b) = (point(14, 27), point(35, 48));
+            let (is, said) = (clear(&grid, a, b), in_sight(&space, &joins, a, b));
+            true_sight += u32::from(is);
+            says += u32::from(said);
+            wrong += u32::from(is != said);
+        }
+        let share = |count: u32| 100.0 * f64::from(count) / f64::from(pairs);
+        let [water, smoke] = heights.map(|heights| heights.join("  "));
+        println!(
+            "{name:26}{water:>22}{smoke:>22}{:>30}",
+            format!(
+                "{:.1}  {:.1}  ({:.1} wrong)",
+                share(true_sight),
+                share(says),
+                share(wrong)
+            )
+        );
+    }
+    println!();
+}
+
 fn main() {
+    partitions();
     let scene = cistern();
     let mut grid = scene.grid.clone();
     // A voxel at the foot of each and one under its ceiling.
@@ -211,12 +310,7 @@ fn main() {
             pairs.len()
         );
         for (split, space) in SPLITS.iter().zip(&spaces) {
-            let mut joins = vec![Vec::new(); space.nodes().len()];
-            for (id, link) in space.links().iter().enumerate() {
-                for node in link.iter().flat_map(|link| link.nodes) {
-                    joins[node as usize].push(id as u32);
-                }
-            }
+            let joins = joins_of(space);
             let (mut open, mut shut) = (0, 0);
             let start = std::time::Instant::now();
             for &(a, b, clear) in &pairs {

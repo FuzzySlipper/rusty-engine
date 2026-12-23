@@ -16,6 +16,7 @@
 #[path = "../tests/support/mod.rs"]
 mod support;
 #[path = "../tests/support/voxel_bodies.rs"]
+#[allow(dead_code, reason = "a cistern has no bodies that move")]
 mod voxel_bodies;
 
 use std::{
