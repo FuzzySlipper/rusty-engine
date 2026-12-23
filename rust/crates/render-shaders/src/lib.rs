@@ -480,6 +480,12 @@ impl Features {
         if self.contains(Self::GUIDES) || self.contains(Self::REFERENCE) {
             defs.insert("SURFACE_KEPT".to_string(), ShaderDefValue::Bool(true));
         }
+        // An opaque pass covers a pixel's samples by the surface's alpha.
+        if (self.contains(Self::MASK) || self.contains(Self::IMPOSTOR))
+            && !self.contains(Self::REFERENCE)
+        {
+            defs.insert("CUT_OUT".to_string(), ShaderDefValue::Bool(true));
+        }
         // The shadow pass has a fragment stage only to discard.
         if self.caster_fragment() {
             defs.insert("CASTER_FRAGMENT".to_string(), ShaderDefValue::Bool(true));
@@ -580,7 +586,8 @@ const PRODUCT_DISPLACES_NORMAL: u32 = 1 << 29;
 const PRODUCT_FLAGS: u32 = PRODUCT_CASTS | PRODUCT_DISPLACES | PRODUCT_DISPLACES_NORMAL;
 
 /// Shader defs a product keyword may not take.
-const RESERVED_DEFS: [&str; 8] = [
+const RESERVED_DEFS: [&str; 9] = [
+    "CUT_OUT",
     "DIFFUSE_WRAP",
     "SCENE_COLOR",
     "SURFACE_KEPT",

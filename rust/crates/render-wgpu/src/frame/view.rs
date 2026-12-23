@@ -1153,7 +1153,9 @@ impl Renderer {
         }
         self.draw_depth(pass, &plan.prepass, pipeline);
         if plan.selected {
-            self.draw_selected(pass, false, layer, pipeline);
+            self.draw_selected(pass, false, layer, |pass, features| {
+                Some(pipeline(pass, features))
+            });
         }
     }
 
@@ -1477,7 +1479,12 @@ impl Renderer {
         };
         drawn.encoded += self.draw_batches(pass, opaque, pipeline);
         if plan.selected {
-            drawn.encoded += self.draw_selected(pass, false, view.layer, pipeline);
+            // Leaves lie many deep: the nearest is found before any is lit
+            // (`pipelines::depth_first`).
+            let depth = |pass, features| pipelines.cut_out.get(&(features, pass));
+            let light = |pass, features| Some(pipeline(pass, features));
+            drawn.encoded += self.draw_selected(pass, false, view.layer, depth);
+            drawn.encoded += self.draw_selected(pass, false, view.layer, light);
         }
         if plan.world && !plan.hdr_format.reference {
             drawn.encoded.draws += self.draw_ghost_plates(pass, plan.hdr_format);

@@ -268,10 +268,40 @@ pub(crate) struct Pipelines {
     /// each made as a view first draws it (`Layouts::prepare_sky_motion`).
     sky_motion: [Option<wgpu::RenderPipeline>; 3],
     pub(crate) world: HashMap<(Features, Pass), wgpu::RenderPipeline>,
+    /// The depth of the variants in `world` that draw it first
+    /// (`depth_first`).
+    pub(crate) cut_out: HashMap<(Features, Pass), wgpu::RenderPipeline>,
     /// The view layers whose passes draw into this target
     /// (`ViewLayer::bit`): it holds every known variant of their parts,
     /// and of no other layer's.
     pub layers: u8,
+}
+
+/// Whether the selected copies `features` draws in `pass` are cut out by
+/// their alpha: leaves and cards, many of them one behind another. They draw
+/// on a colour target twice, their depth and then, where that is the
+/// nearest, their light (`Pipelines::cut_out`), so a leaf behind others is
+/// not lit. What writes a depth of its own is lit before the depth is known,
+/// a billboard finds what it covers and a product's shader may settle its
+/// alpha as it lights, and the offline reference keeps surfaces: these draw
+/// once.
+pub(crate) fn depth_first(target: ColorTarget, features: Features, pass: Pass) -> bool {
+    features.contains(Features::SCATTER_SELECTED)
+        && (features.contains(Features::MASK) || features.contains(Features::IMPOSTOR))
+        && !features.contains(Features::IMPOSTOR_DEPTH)
+        && !features.contains(Features::BILLBOARD)
+        && features.product() == 0
+        && !pass.blends()
+        && !target.reference
+}
+
+/// What of a surface a world pipeline draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drawn {
+    /// Its light; of a `depth_first` one, where its depth stands already.
+    Light,
+    /// The depth of a `depth_first` one, and nothing on any other target.
+    Depth,
 }
 
 impl Pipelines {
@@ -1095,6 +1125,7 @@ impl Layouts {
             ),
             sky_motion: [None, None, None],
             world: HashMap::new(),
+            cut_out: HashMap::new(),
             layers: 0,
         }
     }
@@ -1292,13 +1323,21 @@ impl Layouts {
         }
         let compiled = compiled(pipelines.target, features, pass);
         self.world_shader(device, compiled);
-        let pipeline = self.variant_layouts.world_pipeline(
-            device,
-            pipelines.target,
-            &self.world_shaders[&compiled],
-            features,
-            pass,
-        );
+        let make = |drawn| {
+            self.variant_layouts.world_pipeline(
+                device,
+                pipelines.target,
+                &self.world_shaders[&compiled],
+                features,
+                pass,
+                drawn,
+            )
+        };
+        let pipeline = make(Drawn::Light);
+        if depth_first(pipelines.target, features, pass) {
+            let depth = make(Drawn::Depth);
+            pipelines.cut_out.insert((features, pass), depth);
+        }
         pipelines.world.insert((features, pass), pipeline);
         true
     }
@@ -1459,8 +1498,9 @@ impl VariantLayouts {
         shader: &wgpu::ShaderModule,
         features: Features,
         pass: Pass,
+        drawn: Drawn,
     ) -> wgpu::RenderPipeline {
-        self.world_pipeline_with(target, shader, features, pass, |descriptor| {
+        self.world_pipeline_with(target, shader, features, pass, drawn, |descriptor| {
             device.create_render_pipeline(descriptor)
         })
     }
@@ -1473,6 +1513,7 @@ impl VariantLayouts {
         shader: &wgpu::ShaderModule,
         features: Features,
         pass: Pass,
+        drawn: Drawn,
         make: impl FnOnce(&wgpu::RenderPipelineDescriptor<'_>) -> R,
     ) -> R {
         // Beside a motion target the variant writes motion too, and an
@@ -1489,6 +1530,36 @@ impl VariantLayouts {
             Pass::BlendMirrored => (TRIANGLES, BACK, CW, true),
             Pass::BlendDoubleSided => (TRIANGLES, None, CCW, true),
         };
+        // Its depth was drawn before it.
+        let stands = drawn == Drawn::Light && depth_first(target, features, pass);
+        let mut targets = if target.reference {
+            crate::ray_reference::SURFACE_FORMATS
+                .map(|format| Some(format.into()))
+                .to_vec()
+        } else {
+            guided(
+                target.targets(
+                    wgpu::ColorTargetState {
+                        format: target.format,
+                        blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    },
+                    // Water writes its own motion and the reactive mask
+                    // wherever it draws (`motion.rs`).
+                    if blend {
+                        MotionWrite::Blend
+                    } else {
+                        MotionWrite::Cover
+                    },
+                ),
+                opaque_guides,
+            )
+        };
+        if drawn == Drawn::Depth {
+            for target in targets.iter_mut().flatten() {
+                target.write_mask = wgpu::ColorWrites::empty();
+            }
+        }
         let buffers = mesh_buffers(compiled, true);
         make(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu world"),
@@ -1532,8 +1603,12 @@ impl VariantLayouts {
                 format: DEPTH_FORMAT,
                 // Of the reference's blended surfaces the nearest chosen
                 // shows.
-                depth_write_enabled: Some(!blend || target.reference),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_write_enabled: Some(!stands && (!blend || target.reference)),
+                depth_compare: Some(if stands {
+                    wgpu::CompareFunction::Equal
+                } else {
+                    wgpu::CompareFunction::LessEqual
+                }),
                 stencil: Default::default(),
                 // A water channel stands a few depth steps toward the eye,
                 // so the bed just under it never wins the depth test where
@@ -1553,35 +1628,14 @@ impl VariantLayouts {
                 module: shader,
                 // Opaque passes cover their pixel (`finish.rs`).
                 entry_point: Some(match (target.reference, blend) {
+                    _ if drawn == Drawn::Depth => "fs_world_cut_out",
                     (false, true) => "fs_world",
                     (false, false) => "fs_world_opaque",
                     (true, true) => "fs_reference_blended",
                     (true, false) => "fs_reference",
                 }),
                 compilation_options: Default::default(),
-                targets: &if target.reference {
-                    crate::ray_reference::SURFACE_FORMATS
-                        .map(|format| Some(format.into()))
-                        .to_vec()
-                } else {
-                    guided(
-                        target.targets(
-                            wgpu::ColorTargetState {
-                                format: target.format,
-                                blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                                write_mask: wgpu::ColorWrites::ALL,
-                            },
-                            // Water writes its own motion and the reactive mask
-                            // wherever it draws (`motion.rs`).
-                            if blend {
-                                MotionWrite::Blend
-                            } else {
-                                MotionWrite::Cover
-                            },
-                        ),
-                        opaque_guides,
-                    )
-                },
+                targets: &targets,
             }),
             multiview_mask: None,
             cache: None,

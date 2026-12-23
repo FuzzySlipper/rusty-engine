@@ -23,7 +23,9 @@ use std::cell::RefCell;
 
 use crate::batch::Pass;
 use crate::frame::ViewLayer;
-use crate::pipelines::{compiled, Layouts, Pipelines, ShadowPipelines, VariantLayouts};
+use crate::pipelines::{
+    compiled, depth_first, Drawn, Layouts, Pipelines, ShadowPipelines, VariantLayouts,
+};
 use crate::shaders::{Entry, Features, ProductShader, Shaders};
 use crate::target::ColorTarget;
 
@@ -78,6 +80,7 @@ enum Need {
         target: ColorTarget,
         features: Features,
         pass: Pass,
+        drawn: Drawn,
     },
     Caster {
         features: Features,
@@ -107,7 +110,8 @@ pub(crate) struct VariantWork {
 pub(crate) struct MadeVariant {
     world_shaders: Vec<(Features, wgpu::ShaderModule)>,
     shadow_shaders: Vec<(Features, wgpu::ShaderModule)>,
-    world: Vec<(usize, ColorTarget, (Features, Pass), wgpu::RenderPipeline)>,
+    /// Each with the `Need::World` it was made for.
+    world: Vec<(Need, wgpu::RenderPipeline)>,
     casters: Vec<((Features, Option<wgpu::Face>), wgpu::RenderPipeline)>,
     depth_only: Vec<((Features, Pass, u32), wgpu::RenderPipeline)>,
     /// The shader did not compose under some of the features; those draw
@@ -139,12 +143,19 @@ impl Layouts {
         for &pass in passes {
             for (set, pipelines) in sets.iter().enumerate() {
                 if wanted.on(pipelines.layers) && !pipelines.world.contains_key(&(features, pass)) {
-                    needs.push(Need::World {
-                        set,
-                        target: pipelines.target,
-                        features,
-                        pass,
-                    });
+                    let mut need = |drawn| {
+                        needs.push(Need::World {
+                            set,
+                            target: pipelines.target,
+                            features,
+                            pass,
+                            drawn,
+                        });
+                    };
+                    need(Drawn::Light);
+                    if depth_first(pipelines.target, features, pass) {
+                        need(Drawn::Depth);
+                    }
                 }
             }
             let caster = features.caster();
@@ -230,9 +241,24 @@ impl Layouts {
         for (features, module) in made.shadow_shaders {
             self.shadow_shaders.entry(features).or_insert(module);
         }
-        for (set, target, key, pipeline) in made.world {
+        for (need, pipeline) in made.world {
+            let Need::World {
+                set,
+                target,
+                features,
+                pass,
+                drawn,
+            } = need
+            else {
+                continue;
+            };
             if let Some(pipelines) = sets.get_mut(set).filter(|set| set.target == target) {
-                pipelines.world.entry(key).or_insert(pipeline);
+                match drawn {
+                    Drawn::Light => &mut pipelines.world,
+                    Drawn::Depth => &mut pipelines.cut_out,
+                }
+                .entry((features, pass))
+                .or_insert(pipeline);
             }
         }
         for (key, pipeline) in made.casters {
@@ -348,8 +374,9 @@ fn pipeline_with<R>(
             target,
             features,
             pass,
+            drawn,
             ..
-        } => layouts.world_pipeline_with(target, shader, features, pass, make),
+        } => layouts.world_pipeline_with(target, shader, features, pass, drawn, make),
         Need::Caster { features, cull } => {
             layouts.caster_pipeline_with(shader, features, cull, make)
         }
@@ -366,12 +393,7 @@ impl MadeVariant {
     fn keep(&mut self, need: Need, pipeline: wgpu::RenderPipeline) {
         match need {
             Need::Module(_) => {}
-            Need::World {
-                set,
-                target,
-                features,
-                pass,
-            } => self.world.push((set, target, (features, pass), pipeline)),
+            Need::World { .. } => self.world.push((need, pipeline)),
             Need::Caster { features, cull } => self.casters.push(((features, cull), pipeline)),
             Need::DepthOnly {
                 features,

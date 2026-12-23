@@ -2417,7 +2417,7 @@ impl Renderer {
             let selected_into = |pass: &mut wgpu::RenderPass<'_>| {
                 if selected_shadows {
                     self.draw_selected(pass, true, ViewLayer::World, |pass, features| {
-                        self.layouts.shadow.get(pass, features)
+                        Some(self.layouts.shadow.get(pass, features))
                     })
                 } else {
                     Encoded::default()
@@ -2568,13 +2568,14 @@ impl Renderer {
     /// Draw the scatter selection from the camera's list or the shadows'
     /// (only draws that cast). A run of pooled draws sharing pass, features
     /// and material (`ScatterSelect::pool_meshes`), their arguments side by
-    /// side, is one multi-draw from the mesh pool.
+    /// side, is one multi-draw from the mesh pool. What `pipeline` gives no
+    /// pipeline is not drawn.
     fn draw_selected<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'_>,
         shadow: bool,
         layer: ViewLayer,
-        pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
+        pipeline: impl Fn(batch::Pass, Features) -> Option<&'a wgpu::RenderPipeline>,
     ) -> Encoded {
         let selection = self.selection(layer);
         let draws = &selection.draws;
@@ -2605,7 +2606,11 @@ impl Renderer {
             let draw_pass = batch::Pass::of(state.class, state.mirrored);
             let features = features | Features::SCATTER_SELECTED;
             if current != Some((draw_pass, features)) {
-                pass.set_pipeline(pipeline(draw_pass, features));
+                let Some(pipeline) = pipeline(draw_pass, features) else {
+                    index = end;
+                    continue;
+                };
+                pass.set_pipeline(pipeline);
                 current = Some((draw_pass, features));
                 encoded.pipeline_binds += 1;
             }

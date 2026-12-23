@@ -135,7 +135,13 @@ struct AmbientOcclusion {
 #endif
 
 struct VsOut {
+#ifdef CUT_OUT
+    // Its light draws where its depth, drawn before by another pipeline, is
+    // equal.
+    @invariant @builtin(position) clip: vec4<f32>,
+#else
     @builtin(position) clip: vec4<f32>,
+#endif
     @location(0) world_position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
@@ -1169,6 +1175,36 @@ fn billboard_normal(in: VsOut, facing: vec3<f32>) -> vec3<f32> {
 }
 #endif
 
+#ifdef CUT_OUT
+// What `cut_out_samples` found for the surface drawn, unless a product's
+// shader settles its alpha.
+var<private> cut_out: u32;
+
+// The samples a cut-out surface in an opaque pass covers, by its alpha.
+// Call before any discard: it takes derivatives.
+fn cut_out_samples(in: VsOut, alpha: f32) -> u32 {
+#ifdef SCATTER_SELECTED
+    // A copy crossfading between levels covers its share of the samples.
+    let selected = fade_mask(in.fade, in.clip.xy);
+#else
+    let selected = 0xffffffffu;
+#endif
+#ifdef IMPOSTOR
+    // It covers the share of its samples the mesh would, the same ones all
+    // over a copy.
+    return coverage_samples(alpha, in.clip.xy, normalize(in.turn_x) * 50.0) & selected;
+#else
+#ifdef FOLIAGE
+    let across = fwidth(in.uv) * vec2<f32>(textureDimensions(albedo));
+    return foliage_coverage(alpha, material.alpha_cutoff, max(across.x, across.y), in.clip.xy, in.world_position)
+        & selected;
+#else
+    return mask_coverage(alpha, material.alpha_cutoff) & selected;
+#endif
+#endif
+}
+#endif
+
 // `opaque`: the part draws in an opaque pass, so decals lay over it.
 fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f32> {
 #ifdef BILLBOARD
@@ -1212,6 +1248,17 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     if masked && surface.base.a < material.alpha_cutoff {
         discard;
     }
+#endif
+#ifdef CUT_OUT
+#ifndef PRODUCT_SHADER
+    // A leaf card is mostly empty: what covers nothing is not lit.
+    if opaque {
+        cut_out = cut_out_samples(drawn, surface.base.a);
+        if cut_out == 0u {
+            discard;
+        }
+    }
+#endif
 #endif
 #ifndef UNLIT
 #ifndef WATER
@@ -1346,38 +1393,24 @@ fn write_guides(out: ptr<function, OpaqueOut>) {
 // cut edges resolve anti-aliased under multisampling.
 @fragment
 fn fs_world_opaque(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
-#ifdef SCATTER_SELECTED
-    // A copy crossfading between levels covers its share of the samples.
-    let selected = fade_mask(in.fade, in.clip.xy);
-#else
-    let selected = 0xffffffffu;
-#endif
     var out: OpaqueOut;
-#ifdef IMPOSTOR
-    // It covers the share of its samples the mesh would, the same ones all
-    // over a copy.
+#ifdef CUT_OUT
     let color = world_color(in, front, false, true);
     out.color = vec4<f32>(color.rgb, 1.0);
-    out.mask = coverage_samples(color.a, in.clip.xy, normalize(in.turn_x) * 50.0) & selected;
+#ifdef PRODUCT_SHADER
+    out.mask = cut_out_samples(in, color.a);
+#else
+    out.mask = cut_out;
+#endif
 #ifdef IMPOSTOR_DEPTH
     out.depth = card_depth;
 #endif
 #else
-#ifdef MASK
-#ifdef FOLIAGE
-    let across = fwidth(in.uv) * vec2<f32>(textureDimensions(albedo));
-#endif
-    let color = world_color(in, front, false, true);
-    out.color = vec4<f32>(color.rgb, 1.0);
-#ifdef FOLIAGE
-    out.mask = foliage_coverage(color.a, material.alpha_cutoff, max(across.x, across.y), in.clip.xy, in.world_position)
-        & selected;
-#else
-    out.mask = mask_coverage(color.a, material.alpha_cutoff) & selected;
-#endif
-#else
     out.color = vec4<f32>(world_color(in, front, true, true).rgb, 1.0);
-    out.mask = selected;
+#ifdef SCATTER_SELECTED
+    out.mask = fade_mask(in.fade, in.clip.xy);
+#else
+    out.mask = 0xffffffffu;
 #endif
 #endif
 #ifdef MOTION
@@ -1388,6 +1421,19 @@ fn fs_world_opaque(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
 #endif
     return out;
 }
+
+#ifdef CUT_OUT
+struct CutOut {
+    @builtin(sample_mask) mask: u32,
+};
+
+// The samples `fs_world_opaque` covers: its depth, drawn before its light
+// (render-wgpu `pipelines::depth_first`).
+@fragment
+fn fs_world_cut_out(in: VsOut, @builtin(front_facing) front: bool) -> CutOut {
+    return CutOut(cut_out_samples(in, standard_surface(in, front).base.a));
+}
+#endif
 
 #ifdef REFERENCE
 // The surface the offline reference lights where this fragment shows
