@@ -121,7 +121,7 @@ other lights and the [backdrop](skies.md#the-backdrop) keep their shadow maps.
 The rays meet what the cascades would draw, from the renderer's
 [ray scene](performance.md#renderer-statistics): the scene layer's shown
 parts that cast, swaying with the wind, and the scatter copies within the
-sun's reach. A masked material casts where its base texture's alpha, times
+sun's reach, and heightfield tiles [as their pages draw](heightfield-terrain.md#drawing). A masked material casts where its base texture's alpha, times
 its part's and vertices' colour alpha, reaches the cutoff, read at the
 mesh's uv through the sampler its material binds, a voxel surface's tiling
 included (a triplanar material's projection is not followed). Per-vertex flutter, morph targets and a product shader's

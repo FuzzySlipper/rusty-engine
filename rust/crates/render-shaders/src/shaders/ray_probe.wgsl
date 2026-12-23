@@ -4,6 +4,8 @@
 
 enable wgpu_ray_query;
 
+#import rusty::terrain_ray::terrain_block_hit
+
 struct Ray {
     // Origin (xyz) and the farthest distance a hit counts at (w).
     origin: vec4<f32>,
@@ -36,7 +38,25 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         scene,
         RayDesc(RAY_FLAG_FORCE_OPAQUE, u32(ray.direction.w), 0.0, ray.origin.w, ray.origin.xyz, ray.direction.xyz),
     );
-    rayQueryProceed(&query);
+    // Triangles are opaque here: only a heightfield page's boxes come back.
+    var far = ray.origin.w;
+    while rayQueryProceed(&query) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind == RAY_QUERY_INTERSECTION_AABB {
+            let t = terrain_block_hit(
+                candidate.instance_custom_data,
+                candidate.primitive_index,
+                candidate.world_to_object * vec4<f32>(ray.origin.xyz, 1.0),
+                candidate.world_to_object * vec4<f32>(ray.direction.xyz, 0.0),
+                0.0,
+                far,
+            );
+            if t >= 0.0 {
+                far = t;
+                rayQueryGenerateIntersection(&query, t);
+            }
+        }
+    }
     let hit = rayQueryGetCommittedIntersection(&query);
     var out = Hit(-1.0, 0u, 0u, 0u);
     if hit.kind != RAY_QUERY_INTERSECTION_NONE {

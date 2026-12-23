@@ -10,7 +10,7 @@
 //! A page is written once: a tile sampled again is another page, and its
 //! texels are free when nothing draws the one before.
 //!
-//! What reads triangles (rays, the indirect light's bake, a wireframe, a
+//! What reads triangles (a masked tile's rays, the indirect light's bake, a wireframe, a
 //! ghost plate) has the tile expanded on the CPU when it first asks
 //! (`TerrainPage::triangles`, `CpuGeometry::page`). So does the whole tile
 //! where no page can hold it: a device without the kernel, a texture as

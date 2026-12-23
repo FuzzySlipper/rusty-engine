@@ -4,9 +4,10 @@
 // paths of global illumination (`ray_gi.wgsl`) and of the offline reference
 // (`ray_reference.wgsl`) read it: the part's rows and pooled vertices
 // (render-wgpu `ray_shadows.rs` `pooled_rows`), which hold less than the
-// world pass draws.
+// world pass draws, or a heightfield tile's page.
 
-#import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, NO_TEXTURE, PART_MASKED, VERTEX_FLOATS}
+#import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, NO_TEXTURE, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
+#import rusty::terrain_ray::{ray_rows, terrain_point}
 
 // The floats of a pooled vertex's normal and colour (`pipelines.rs`).
 const NORMAL_FLOAT: u32 = 3u;
@@ -30,7 +31,8 @@ struct SurfaceHit {
     material: HitMaterial,
     masked: bool,
     triangle_area: f32,
-    // The triangles of its part when it is a source, else 0.
+    // The triangles of its part when it is a source, else 0. A page is none:
+    // only the rays that reach it find its light.
     triangles: f32,
 };
 
@@ -39,10 +41,44 @@ fn pooled_vec3(vertex: u32, float: u32) -> vec3<f32> {
     return vec3<f32>(ray_vertices[at], ray_vertices[at + 1u], ray_vertices[at + 2u]);
 }
 
+// The same of a heightfield page.
+fn resolve_page_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
+    let part = ray_parts[hit.part];
+    let position = origin + direction * hit.t;
+    let point = terrain_point(hit.part, hit.primitive, hit.world_to_object * vec4<f32>(position, 1.0));
+    let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
+    var geometric = normalize(point.geometric * from_world);
+    geometric = select(geometric, -geometric, dot(geometric, direction) > 0.0);
+    var normal = normalize(point.normal * from_world);
+    normal = select(normal, -normal, dot(normal, direction) > 0.0);
+    var base = part.surface.rgb * point.color;
+    if part.slots.z != NO_TEXTURE {
+        let row = ray_rows[hit.part];
+        let uv = point.uv + vec2<f32>(row.normal_x.w, row.normal_z.w);
+        base *= textureSampleLevel(
+            ray_textures[part.slots.z], ray_samplers[part.slots.z], ray_voxel_uv(part, uv), 0.0,
+        ).rgb;
+    }
+    let roughness = part.surface.w;
+    return SurfaceHit(
+        position,
+        normal,
+        geometric,
+        part.emission.rgb,
+        HitMaterial(base, part.emission.w, roughness, roughness * roughness),
+        false,
+        0.5 * point.width * point.width,
+        0.0,
+    );
+}
+
 // What a ray from `origin` along `direction` hit, facing it. Its albedo is
 // the base texture at the mesh's uv, or the material's mean past the slots.
 fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
     let part = ray_parts[hit.part];
+    if (part.slots.w & PART_PAGE) != 0u {
+        return resolve_page_hit(hit, origin, direction);
+    }
     let first = part.slots.x + hit.primitive * 3u;
     let a = part.slots.y + ray_indices[first];
     let b = part.slots.y + ray_indices[first + 1u];

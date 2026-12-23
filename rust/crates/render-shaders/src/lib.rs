@@ -494,7 +494,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 30] = [
+const MODULES: [(&str, &str); 31] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     ("shaders/random.wgsl", include_str!("shaders/random.wgsl")),
@@ -520,6 +520,10 @@ const MODULES: [(&str, &str); 30] = [
     ),
     ("shaders/wind.wgsl", include_str!("shaders/wind.wgsl")),
     ("shaders/surface.wgsl", include_str!("shaders/surface.wgsl")),
+    (
+        "shaders/terrain_ray.wgsl",
+        include_str!("shaders/terrain_ray.wgsl"),
+    ),
     ("shaders/ray.wgsl", include_str!("shaders/ray.wgsl")),
     ("shaders/ray_hit.wgsl", include_str!("shaders/ray_hit.wgsl")),
     (
@@ -692,6 +696,8 @@ pub enum Entry {
     /// A heightfield tile's page made from its samples
     /// (`terrain_derive.wgsl`, compute).
     TerrainDerive,
+    /// The boxes a page is to the ray scene (`terrain_boxes.wgsl`, compute).
+    TerrainBoxes,
     /// How high the ground's shadow stands under a low sun
     /// (`terrain_horizon.wgsl`).
     TerrainHorizon,
@@ -819,6 +825,10 @@ impl Entry {
             Self::TerrainHorizon => (
                 "shaders/terrain_horizon.wgsl",
                 include_str!("shaders/terrain_horizon.wgsl"),
+            ),
+            Self::TerrainBoxes => (
+                "shaders/terrain_boxes.wgsl",
+                include_str!("shaders/terrain_boxes.wgsl"),
             ),
             Self::TerrainDerive => (
                 "shaders/terrain_derive.wgsl",
@@ -1372,6 +1382,7 @@ mod tests {
             Entry::OceanFoam,
             Entry::OceanMips,
             Entry::TerrainDerive,
+            Entry::TerrainBoxes,
             Entry::TerrainHorizon,
             Entry::OceanUnder,
             Entry::OceanPattern,

@@ -1103,7 +1103,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         overflowed: number;
         /**
-         * Pages turned into triangles for the ray scene and baked probes.
+         * Pages turned into triangles, for baked probes and a masked tile's rays.
          */
         expanded: number;
     };

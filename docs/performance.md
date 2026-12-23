@@ -214,7 +214,8 @@ scatter copies within the reach and their instances, and the builds' CPU
 time, and the `ray-blas` and `ray-scene` passes the GPU time of the BLAS
 builds (the first frame's) and of each frame's TLAS build. `--ray-reach M`
 takes scatter copies within M metres of the camera into the TLAS instead
-of the sun's shadow reach.
+of the sun's shadow reach, and `--ray-terrain-triangles` has rays meet
+heightfield tiles as triangles made on the CPU instead of in their pages.
 A snapshot or `--choose` selecting a ray-traced setting
 (`--choose rayTracedShadows=true`) draws on a device with ray queries too.
 `--choose globalIllumination=rayTraced --choose antialiasing=dlss` draws

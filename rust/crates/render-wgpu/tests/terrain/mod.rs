@@ -183,6 +183,13 @@ impl Terrain {
         }
     }
 
+    /// How far along a ray the drawn ground is, as the services pick it.
+    pub fn pick(&self, origin: [f32; 3], direction: [f32; 3]) -> Option<f64> {
+        self.tiles
+            .pick(origin.map(f64::from), direction.map(f64::from))
+            .map(|(_, hit)| hit.distance)
+    }
+
     /// Focus on `focus`, sample every tile asked for, and project as the
     /// services settle a call.
     pub fn settle(&mut self, focus: [f64; 2]) -> Vec<RenderDiff> {

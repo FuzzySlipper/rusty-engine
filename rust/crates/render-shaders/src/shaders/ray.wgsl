@@ -18,6 +18,7 @@ enable wgpu_binding_array;
 // part, which the mask does not hold, traces its own ray (RAY_TRACE).
 
 #import rusty::surface::voxel_uv
+#import rusty::terrain_ray::terrain_block_hit
 
 // A part a ray may hit, by part id (the instance's custom data). Only a
 // masked part's row is read, or under ray-traced global illumination
@@ -27,7 +28,8 @@ struct RayPart {
     // first vertex in `ray_vertices`; z: its base texture's slot
     // (`NO_TEXTURE`: none); w: `PART_MASKED` when its material is masked,
     // and `PART_VOXEL` when a voxel surface, which tiles by `tile` and
-    // `sample_rect`.
+    // `sample_rect`, and `PART_PAGE` when a heightfield tile's page, which
+    // has no place in the pools.
     slots: vec4<u32>,
     // The base uv transform's rows (`rusty::surface::transform_uv`), then
     // the alpha cutoff (u.w) and the part's colour alpha (v.w), which
@@ -80,6 +82,7 @@ const RAY_MASK_SOLID: u32 = 8u;
 const NO_TEXTURE: u32 = 0xffffffffu;
 const PART_MASKED: u32 = 1u;
 const PART_VOXEL: u32 = 2u;
+const PART_PAGE: u32 = 4u;
 // Floats in a pooled vertex, and where its uv and its colour's alpha are
 // (`pipelines.rs`).
 const VERTEX_FLOATS: u32 = 12u;
@@ -119,6 +122,19 @@ fn ray_hit_opaque(candidate: RayIntersection) -> bool {
     return alpha >= part.uv_u.w;
 }
 
+// How far along the ray a candidate box's piece of a heightfield page is met,
+// within `far`; negative for not at all.
+fn ray_page_hit(candidate: RayIntersection, origin: vec3<f32>, direction: vec3<f32>, far: f32) -> f32 {
+    return terrain_block_hit(
+        candidate.instance_custom_data,
+        candidate.primitive_index,
+        candidate.world_to_object * vec4<f32>(origin, 1.0),
+        candidate.world_to_object * vec4<f32>(direction, 0.0),
+        0.0,
+        far,
+    );
+}
+
 // Two numbers in [0, 1) at `pixel`: its blue noise, turned each frame by a
 // low-discrepancy step (the R2 sequence, 16 bits) so a temporal stage
 // gathers every value while each frame stays blue.
@@ -152,8 +168,16 @@ fn ray_sun_visibility(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, 
         ray_scene,
         RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, 0.0, RAY_FAR, origin, direction),
     );
+    var far = RAY_FAR;
     while rayQueryProceed(&query) {
-        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind == RAY_QUERY_INTERSECTION_AABB {
+            let t = ray_page_hit(candidate, origin, direction, far);
+            if t >= 0.0 {
+                far = t;
+                rayQueryGenerateIntersection(&query, t);
+            }
+        } else if ray_hit_opaque(candidate) {
             rayQueryConfirmIntersection(&query);
         }
     }
@@ -169,8 +193,16 @@ fn ray_distance(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> f32 {
         ray_scene,
         RayDesc(RAY_FLAG_NONE, RAY_MASK_OPAQUE, 0.0, reach, origin, direction),
     );
+    var far = reach;
     while rayQueryProceed(&query) {
-        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind == RAY_QUERY_INTERSECTION_AABB {
+            let t = ray_page_hit(candidate, origin, direction, far);
+            if t >= 0.0 {
+                far = t;
+                rayQueryGenerateIntersection(&query, t);
+            }
+        } else if ray_hit_opaque(candidate) {
             rayQueryConfirmIntersection(&query);
         }
     }
@@ -184,6 +216,7 @@ struct RayHit {
     hit: bool,
     t: f32,
     part: u32,
+    // Its triangle and the place on it, or a page's block.
     primitive: u32,
     barycentrics: vec2<f32>,
     object_to_world: mat4x3<f32>,
@@ -198,8 +231,16 @@ fn ray_closest(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> RayHit {
         ray_scene,
         RayDesc(RAY_FLAG_NONE, RAY_MASK_PATH, 0.0, reach, origin, direction),
     );
+    var far = reach;
     while rayQueryProceed(&query) {
-        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind == RAY_QUERY_INTERSECTION_AABB {
+            let t = ray_page_hit(candidate, origin, direction, far);
+            if t >= 0.0 {
+                far = t;
+                rayQueryGenerateIntersection(&query, t);
+            }
+        } else if ray_hit_opaque(candidate) {
             rayQueryConfirmIntersection(&query);
         }
     }
@@ -224,8 +265,16 @@ fn ray_clear(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> bool {
         ray_scene,
         RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, 0.0, reach, origin, direction),
     );
+    var far = reach;
     while rayQueryProceed(&query) {
-        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind == RAY_QUERY_INTERSECTION_AABB {
+            let t = ray_page_hit(candidate, origin, direction, far);
+            if t >= 0.0 {
+                far = t;
+                rayQueryGenerateIntersection(&query, t);
+            }
+        } else if ray_hit_opaque(candidate) {
             rayQueryConfirmIntersection(&query);
         }
     }
@@ -241,8 +290,16 @@ fn ray_open(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> bool {
         ray_scene,
         RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_PATH, 0.0, reach, origin, direction),
     );
+    var far = reach;
     while rayQueryProceed(&query) {
-        if ray_hit_opaque(rayQueryGetCandidateIntersection(&query)) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind == RAY_QUERY_INTERSECTION_AABB {
+            let t = ray_page_hit(candidate, origin, direction, far);
+            if t >= 0.0 {
+                far = t;
+                rayQueryGenerateIntersection(&query, t);
+            }
+        } else if ray_hit_opaque(candidate) {
             rayQueryConfirmIntersection(&query);
         }
     }
@@ -259,7 +316,17 @@ fn ray_past_leaves(origin: vec3<f32>, direction: vec3<f32>) -> bool {
         ray_scene,
         RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, RAY_MASK_SOLID, 0.0, RAY_FAR, origin, direction),
     );
-    while rayQueryProceed(&query) {}
+    var far = RAY_FAR;
+    while rayQueryProceed(&query) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind == RAY_QUERY_INTERSECTION_AABB {
+            let t = ray_page_hit(candidate, origin, direction, far);
+            if t >= 0.0 {
+                far = t;
+                rayQueryGenerateIntersection(&query, t);
+            }
+        }
+    }
     return rayQueryGetCommittedIntersection(&query).kind == RAY_QUERY_INTERSECTION_NONE;
 }
 

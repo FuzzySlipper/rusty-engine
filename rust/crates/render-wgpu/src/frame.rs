@@ -1938,6 +1938,9 @@ impl Renderer {
     }
 
     pub(crate) fn rebind_frame(&mut self) {
+        if let Some(shadows) = &mut self.ray_shadows {
+            shadows.rebind();
+        }
         self.frame_bind_group = frame_bind_group(
             &self.gpu.device,
             &self.layouts.frame,

@@ -62,6 +62,7 @@ const NO_TEXTURE: u32 = u32::MAX;
 /// `RayPart.slots.w` (`ray.wgsl` `PART_MASKED`, `PART_VOXEL`).
 const PART_MASKED: u32 = 1;
 const PART_VOXEL: u32 = 2;
+const PART_PAGE: u32 = 4;
 /// The ray's start off the surface along its normal at the camera, and how
 /// much it grows a metre away, metres: past self-intersection with the
 /// surface's own triangles at the depths the world pass draws.
@@ -82,6 +83,9 @@ pub(crate) struct Masked {
     pub mesh: DrawnMesh,
     pub first_index: u32,
     pub index_count: u32,
+    /// A heightfield page's part, which rays meet in the page: it has a row
+    /// and no geometry here.
+    pub page: bool,
 }
 
 /// The pooled vertices and indices of the masked ranges.
@@ -290,6 +294,11 @@ impl RayShadows {
             timer: crate::timing::PassTimer::new(gpu, "ray-mask"),
             frames: 0,
         }
+    }
+
+    /// The parts' rows or the terrain pages lie elsewhere now.
+    pub fn rebind(&mut self) {
+        self.changes += 1;
     }
 
     /// Whether a TLAS is built for this frame's rays.
@@ -552,6 +561,17 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 count: None,
             },
             storage(8),
+            storage(9),
+            wgpu::BindGroupLayoutEntry {
+                binding: 10,
+                visibility: fragment,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     })
 }
@@ -579,10 +599,14 @@ impl Renderer {
         // the pool out again once they outnumber the live.
         let drawn: HashSet<(DrawnMesh, u32, u32)> = masked
             .iter()
+            .filter(|masked| !masked.page)
             .map(|masked| (masked.mesh.clone(), masked.first_index, masked.index_count))
             .collect();
-        let meshes: HashMap<&DrawnMesh, &Masked> =
-            masked.iter().map(|masked| (&masked.mesh, masked)).collect();
+        let meshes: HashMap<&DrawnMesh, &Masked> = masked
+            .iter()
+            .filter(|masked| !masked.page)
+            .map(|masked| (&masked.mesh, masked))
+            .collect();
         let pool = &mut shadows.pool;
         pool.ranges.retain(|range, _| drawn.contains(range));
         pool.meshes.retain(|mesh, _| meshes.contains_key(mesh));
@@ -637,6 +661,10 @@ impl Renderer {
     ) -> Option<Vec<(&'a Masked, u32, u32)>> {
         let mut placed = Vec::with_capacity(masked.len());
         for entry in masked {
+            if entry.page {
+                placed.push((entry, 0, 0));
+                continue;
+            }
             let Some(mesh) = self.masked_mesh(entry) else {
                 continue;
             };
@@ -750,14 +778,17 @@ impl Renderer {
                     (row_words, [1.0; 3])
                 }
             };
+            row[3] |= u32::from(entry.page) * PART_PAGE;
             row[11] = colour[3].to_bits();
             for channel in 0..3 {
                 row[20 + channel] = (colour[channel] * mean[channel]).to_bits();
                 row[24 + channel] = emission[channel].to_bits();
             }
             // A part scattered in copies is found by rays alone: its row has
-            // no one transform to sample a light from.
+            // no one transform to sample a light from. A page is too: it has
+            // no pooled triangles.
             if emission.iter().any(|channel| *channel > 0.0)
+                && !entry.page
                 && parts.state[entry.part as usize].scatter_level.is_none()
             {
                 let triangles = entry.index_count / 3;
@@ -907,6 +938,11 @@ impl Renderer {
                             resource: wgpu::BindingResource::TextureView(mask),
                         },
                         entry(8, &shadows.blue_noise),
+                        entry(9, &self.parts_buffer),
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::TextureView(self.terrain_pages.view()),
+                        },
                     ],
                 }),
         )
