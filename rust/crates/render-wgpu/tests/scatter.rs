@@ -1187,6 +1187,88 @@ fn a_bowed_post_bends_toward_its_top_and_its_card_bends_alike() {
     }
 }
 
+#[test]
+fn a_bowed_posts_shadow_bends_as_it_does_cast_as_its_mesh_and_as_its_card() {
+    // The sun lays the post's shadow away along the floor, 1.4 m for each
+    // metre of its height; an eye 2.5 m over it looks straight down. The
+    // shadow's middle where each of `heights` falls, in metres across.
+    let heights = [0.7f32, 1.2, 1.7];
+    let over = 5.8;
+    let middles = |bow: f32, carded: bool| {
+        let mut harness = harness(true);
+        let mut ops = stage(false);
+        let mut own = coloured_mesh(POST, ringed_post(), [0.9, 0.9, 0.9, 1.0]);
+        if let RenderDiff::DefineMaterial { material } = &mut own[0] {
+            material.double_sided = true;
+            material.wind = Some(MaterialWindDescriptor {
+                bend: 0.4,
+                flutter: 0.0,
+                bow,
+            });
+        }
+        ops.extend(own);
+        ops.retain(|op| !matches!(op, RenderDiff::CreateLight { .. }));
+        ops.push(directional([0.0, -0.5, -0.7], true));
+        ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
+            wind: Some(WindDescriptor {
+                direction: [1.0, 0.0],
+                strength: 1.0,
+                gust: 0.0,
+            }),
+        }));
+        let post = vec![copy([0.0; 3], [1.0; 3])];
+        let mut created = patch(20, 5, post, ScatterFade::default(), true);
+        if let (RenderDiff::CreateScatterPatch { patch, .. }, true) = (&mut created, carded) {
+            patch.casters = vec![ScatterCaster {
+                asset: format!("mesh/{POST}"),
+                material_overrides: Vec::new(),
+                texels: 0.0,
+                impostor: Some(ScatterImpostor {
+                    texels: 256,
+                    ..ScatterImpostor::default()
+                }),
+            }];
+        }
+        ops.push(created);
+        harness.apply(ops);
+        let eye = named_camera("eye", [0.0, 1.5, -over], 0.0, -90.0);
+        harness.renderer.render_offscreen(&eye, &harness.target);
+        let readout = harness.renderer.gpu_readout();
+        assert_eq!(
+            readout.impostors.impostors,
+            u32::from(carded && readout.scatter_selection.enabled)
+        );
+        let frame = harness.target.read_rgba(&harness.gpu);
+        let metre = HEIGHT as f32 / (2.0 * 2.5 * 30.0f32.to_radians().tan());
+        heights.map(|height| {
+            let y = HEIGHT as f32 / 2.0 - (4.0 + 1.4 * height - over as f32) * metre;
+            let row: Vec<u8> = (0..WIDTH)
+                .map(|x| pixel(&frame, WIDTH, x, y as u32)[1])
+                .collect();
+            let (dark, light) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
+            assert!(
+                light > dark + 40,
+                "a shadow at {height} m: {dark} to {light}"
+            );
+            let half = dark + (light - dark) / 2;
+            let shadow: Vec<usize> = (0..row.len()).filter(|&x| row[x] < half).collect();
+            let middle = shadow.iter().sum::<usize>() as f32 / shadow.len() as f32 + 0.5;
+            (middle - WIDTH as f32 / 2.0) / metre
+        })
+    };
+    for carded in [false, true] {
+        for bow in [0.0, 1.0] {
+            for (height, middle) in heights.iter().zip(middles(bow, carded)) {
+                let leans = 0.4 * height * height / (height + bow);
+                assert!(
+                    (middle - leans).abs() < 0.04,
+                    "{middle} for {leans} at {height} m, bow {bow}, as its card: {carded}"
+                );
+            }
+        }
+    }
+}
+
 /// An opaque wall 5 m wide and 2 m tall across the view, 3 m off.
 fn wall() -> MeshPayloadDescriptor {
     let mut payload = cube();
