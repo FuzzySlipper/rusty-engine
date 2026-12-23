@@ -49,6 +49,8 @@ pub trait BodyDrawing {
     }
     /// The edit to come takes a body's last support.
     fn free(&mut self, _body: u32) {}
+    /// That edit is made: the body is loose, and drawn as the pieces are.
+    fn freed(&mut self, _body: u32) {}
     /// `edit` as a replay records it; `grid` is the body after it.
     fn edit(&mut self, body: u32, edit: &Edit, grid: &Grid);
     fn place(&mut self, body: u32, pose: &Pose);
@@ -92,7 +94,7 @@ pub fn play(
             }
             Event::Move { body, pose } => drawing.place(*body, pose),
             Event::Destroy { body } => drawing.destroy(*body),
-            Event::Freed { .. } => {}
+            Event::Freed { body } => drawing.freed(*body),
             Event::MoveProp { name, pose } => {
                 let index = PROPS.iter().position(|prop| prop.name == name);
                 ops.push(RenderDiff::Update {
@@ -196,8 +198,9 @@ impl BodyDrawing for ChunkMeshes {
 const CHOICE_TIME: Duration = Duration::from_micros(500);
 
 /// The Engine's ways of drawing a voxel body, through the projector the voxel
-/// body service drives. The bodies a replay starts with drawn one way, and the pieces that break
-/// off them the same way or another.
+/// body service drives. The bodies a replay starts with are drawn one way, and
+/// what is loose, a piece that broke off or a body that lost its last support,
+/// the same way or another.
 pub struct Projected {
     whole: VoxelBodyDrawing,
     pieces: VoxelBodyDrawing,
@@ -329,6 +332,12 @@ impl BodyDrawing for Projected {
     fn free(&mut self, body: u32) {
         if let Some(body) = self.bodies.get_mut(self.ids[&body]) {
             *body = body.clone().with_support([]);
+        }
+    }
+
+    fn freed(&mut self, body: u32) {
+        if self.whole != self.pieces {
+            self.draw(self.ids[&body], self.pieces, Some(InPlaceOf::Scene));
         }
     }
 

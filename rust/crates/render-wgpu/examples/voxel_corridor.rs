@@ -24,8 +24,8 @@
 //!   after each of those many batches instead, as `<sustained|perforation>-<n>.png`.
 //! - `--draw`: how the bodies are drawn: as scenes of chunks (the default), as
 //!   volumes walked cell by cell, as meshes of their blocks of cells, or as
-//!   each one's doings choose. Of two joined by a `+`, the second draws the
-//!   pieces that break off.
+//!   each one's doings choose. Of two joined by a `+`, the second draws what
+//!   is loose: the pieces that break off, and a body once nothing holds it.
 //! - `--budget`: how long a frame goes on changing how bodies are drawn, where
 //!   that is `automatic`.
 //! - `--region`: the edge of those blocks.
@@ -469,7 +469,7 @@ fn time(
             frame_times.push(begun.elapsed().as_secs_f64() * 1e3);
         }
     }
-    let _ = harness.target.read_rgba(&harness.gpu);
+    harness.gpu.wait();
     let frame_ms = started.elapsed().as_secs_f64() * 1e3 / f64::from(frames);
     let slowest =
         |values: &[f64]| (0..values.len()).max_by(|a, b| values[*a].total_cmp(&values[*b]));
