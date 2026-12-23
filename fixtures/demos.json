@@ -330,7 +330,7 @@
             "rockfall.play"
           ],
           "frameMs": 100,
-          "settle": 2,
+          "settle": 0.4,
           "moments": [
             {
               "name": "whole",
