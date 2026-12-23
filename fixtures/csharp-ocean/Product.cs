@@ -6,7 +6,7 @@ using Rusty.Engine.Debugging;
 namespace CsharpOcean;
 
 /// <summary>
-/// A sea off a beach. Buoys stand on the heights gameplay samples, white above their waterline and red
+/// A sea off a beach, with a ship on it whose open hold lies below the waterline. Buoys stand on the heights gameplay samples, white above their waterline and red
 /// below it, so the drawn sea shows at once whether it is the one the product was told about.
 /// </summary>
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
@@ -32,13 +32,17 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private static readonly AtmosphereRequest Air =
         new(0, 0, default, 0, 0.6f, 0.5f) { SunRadiance = 60 };
     private const float FieldOfView = 60, EyeHeight = 2.6f, LensHeight = 0.05f;
-    private const ulong SunId = 1, GroundId = 2, FirstBuoyId = 10;
+    private const ulong SunId = 1, GroundId = 2, ShipId = 3, FirstBuoyId = 10;
+    // The ship, across the swell off the deck camera, and the eyes that look at it and out of its hold.
+    private static readonly Vector3 Mooring = new(26, 0, -62), Alongside = new(-14, 5, 13), InTheHold = new(0, -0.85f, -5.5f), OverTheBow = new(0, 0.35f, 9);
+    private const float ShipHeading = 2.2f;
 
     private readonly IEngineContext engine;
     private readonly Camera camera;
     private readonly Appearance ground;
     private readonly Appearance[] buoys;
     private readonly Ocean ocean;
+    private readonly Ship ship;
     private OceanPreset sea = OceanPreset.OpenSwell;
     private OceanLook look;
     private string view = "deck";
@@ -71,6 +75,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         look = engine.Ocean.PresetLook(OceanWater.Temperate);
         engine.Ocean.Show(ocean, look);
 
+        Material wood = engine.Graphics.CreateMaterial(new(new Color(0.36f, 0.2f, 0.1f, 1), default, 0.75f, white, Vector3.Zero, 0, false));
+        ship = new Ship(engine, ocean, ShipId, Mooring, Quaternion.CreateFromAxisAngle(Vector3.UnitY, ShipHeading), wood);
+
         camera = engine.CameraView.CreateCamera(Look(new(0, EyeHeight, 0), new(0, 0, -50)));
         engine.CameraView.SetActiveCamera(camera);
         engine.Graphics.PublishChanges(new(new[] { Fact(GroundId, ground, Vector3.Zero) }, ReadOnlyMemory<ulong>.Empty,
@@ -81,8 +88,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     public ProductUpdateResult Update(ProductUpdate update)
     {
+        AppearanceFact hull = ship.Sail((float)update.Facts.FixedDeltaSeconds, update.Facts.AdmittedStepCount);
         (Vector3 eye, Vector3 target, bool rides) = view switch
         {
+            "ship" => (ship.Transform.Translation + Alongside, ship.Transform.Translation, false),
+            "hold" => (ship.Place(InTheHold), ship.Place(OverTheBow), false),
             "high" => (new Vector3(0, 28, 20), new Vector3(0, 0, -120), false),
             "shore" => (new Vector3(-46, 7, 432), new Vector3(20, 0, 350), false),
             "lens" => (new Vector3(0, LensHeight, 0), new Vector3(-3, 0.2f, -50), false),
@@ -92,7 +102,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         // One batch: the water at every buoy, and under the camera.
         Vector3[] points = [.. Buoys.Select(at => new Vector3(at.X, 0, at.Y)), eye];
         ReadOnlySpan<OceanSample> water = engine.Ocean.Sample(new OceanSampleRequest(ocean, points, 0)).Span;
-        AppearanceFact[] facts = new AppearanceFact[Buoys.Length];
+        AppearanceFact[] facts = new AppearanceFact[Buoys.Length + 1];
+        facts[^1] = hull;
         for (int i = 0; i < Buoys.Length; i++)
         {
             facts[i] = Fact(FirstBuoyId + (ulong)i, buoys[i], points[i] with { Y = MathF.Max(water[i].Surface, water[i].Bed + BuoyBelow) });
@@ -108,7 +119,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void Resume() { }
     public void Restart() { }
     public void Shutdown() { }
-    public void Dispose() => ocean.Dispose();
+    public void Dispose()
+    {
+        ship.Dispose();
+        ocean.Dispose();
+    }
 
     private static CameraDescriptor Look(Vector3 eye, Vector3 target)
     {
@@ -207,14 +222,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             shown,
             now.SignificantHeight,
             now.Change,
-            underEye = new { underEye.Surface, underEye.Submerged, underEye.Time },
+            underEye = new { underEye.Surface, underEye.Submerged, underEye.Dry, underEye.Time },
         });
     }
 
-    [DebugCommand("ocean.view", Description = "Where the camera stands: deck (riding the waves), high, shore, lens (half under) or under.")]
+    [DebugCommand("ocean.view", Description = "Where the camera stands: deck (riding the waves), high, shore, lens (half under), under, ship or hold (in the ship, below the sea).")]
     public string View(string next)
     {
-        if (next is not ("deck" or "high" or "shore" or "lens" or "under")) return "the view is deck, high, shore, lens or under";
+        if (next is not ("deck" or "high" or "shore" or "lens" or "under" or "ship" or "hold")) return "the view is deck, high, shore, lens, under, ship or hold";
         view = next;
         return Inspect();
     }
