@@ -160,7 +160,6 @@ pub use world_origin::{
     WorldOriginRebaseService, WorldOriginState, DEFAULT_LOCAL_COORDINATE_ENVELOPE,
 };
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
@@ -2044,8 +2043,16 @@ impl RebuildSource<'_> {
         mesh: Option<&VoxelMeshChunk>,
     ) -> Option<PreparedChunkParts> {
         if self.options.all_greedy() {
-            let collided = collision_chunk(self.world, self.noncollidable, coordinate)?;
-            return Some(self.projection.prepare_chunk(coordinate, &collided));
+            let chunk = self.world.get(coordinate)?;
+            return Some(
+                self.projection
+                    .prepare_colliding_chunk(coordinate, chunk, |value| {
+                        self.noncollidable.is_empty()
+                            || value.material().is_some_and(|material| {
+                                !self.noncollidable.contains(&material.raw())
+                            })
+                    }),
+            );
         }
         // A chunk that is not resident has no collider.
         self.world.get(coordinate)?;
@@ -2208,35 +2215,6 @@ fn material_voxel_at(
         address: grid.chunk_local_to_voxel(coordinate, local).to_array(),
         material_slot: material.raw(),
     })
-}
-
-/// A chunk as collision sees it: noncollidable materials cleared. Borrowed
-/// when nothing is excluded.
-fn collision_chunk<'a>(
-    world: &'a VoxelWorld,
-    noncollidable: &BTreeSet<u16>,
-    coordinate: ChunkCoord,
-) -> Option<Cow<'a, VoxelChunk>> {
-    let chunk = world.get(coordinate)?;
-    let excluded: Vec<_> = chunk
-        .iter()
-        .filter(|(_, value)| {
-            value
-                .material()
-                .is_some_and(|material| noncollidable.contains(&material.raw()))
-        })
-        .map(|(local, _)| local)
-        .collect();
-    if excluded.is_empty() {
-        return Some(Cow::Borrowed(chunk));
-    }
-    let mut filtered = chunk.clone();
-    for local in excluded {
-        filtered
-            .set(local, VoxelValue::EMPTY)
-            .expect("local coordinate came from chunk");
-    }
-    Some(Cow::Owned(filtered))
 }
 
 fn voxel_mesh_chunk(

@@ -1181,8 +1181,21 @@ impl CollisionProjection {
     /// The parts [`Self::set_chunk`] would install for a chunk of cube
     /// voxels, built without changing the projection.
     pub fn prepare_chunk(&self, coord: ChunkCoord, chunk: &VoxelChunk) -> PreparedChunkParts {
-        let voxels = solid_voxels(&self.grid, coord, chunk);
-        self.prepare_chunk_parts(coord, &voxels, 0, || None)
+        self.prepare_colliding_chunk(coord, chunk, |_| true)
+    }
+
+    /// [`Self::prepare_chunk`] with only the solid voxels `collides` takes.
+    pub fn prepare_colliding_chunk(
+        &self,
+        coord: ChunkCoord,
+        chunk: &VoxelChunk,
+        collides: impl Fn(VoxelValue) -> bool,
+    ) -> PreparedChunkParts {
+        let mut cells = CellRows::new(&self.grid);
+        cells.put_chunk(chunk, |value| {
+            collision_class(value) == CollisionClass::Solid && collides(value)
+        });
+        self.prepare_parts(coord, cells, 0, || None)
     }
 
     /// Reconcile a batch of changed chunks (e.g. the partition's drained dirty set)
@@ -1208,7 +1221,22 @@ impl CollisionProjection {
         surface_key: u64,
         surface: impl FnOnce() -> Option<ChunkSurfaceCollider>,
     ) -> PreparedChunkParts {
-        let boxes = merge_boxes(&self.grid, coord, cube_voxels);
+        let mut cells = CellRows::new(&self.grid);
+        let origin = self.grid.chunk_origin_voxel(coord);
+        for voxel in cube_voxels {
+            cells.put([voxel.x - origin.x, voxel.y - origin.y, voxel.z - origin.z]);
+        }
+        self.prepare_parts(coord, cells, surface_key, surface)
+    }
+
+    fn prepare_parts(
+        &self,
+        coord: ChunkCoord,
+        cells: CellRows,
+        surface_key: u64,
+        surface: impl FnOnce() -> Option<ChunkSurfaceCollider>,
+    ) -> PreparedChunkParts {
+        let boxes = cells.merge_boxes(self.grid.chunk_origin_voxel(coord));
         let previous = self.chunks.get(&coord);
         let kept_cubes = previous
             .filter(|previous| *previous.boxes == *boxes)
@@ -1728,75 +1756,94 @@ fn span_cells(span: ChunkRegion) -> f64 {
     .product()
 }
 
-/// Merge one chunk's voxels into boxes: each grows along X, then whole rows
-/// along Y, then whole slabs along Z. Deterministic for a given voxel set.
-fn merge_boxes(grid: &VoxelGridSpec, chunk: ChunkCoord, voxels: &[VoxelCoord]) -> Vec<VoxelBox> {
-    if voxels.is_empty() {
-        return Vec::new();
+/// One chunk's colliding cells: a bit each, in words along X.
+struct CellRows {
+    size: [usize; 3],
+    /// Words in a row along X.
+    row_words: usize,
+    /// Rows along X, then along Y, then along Z.
+    words: Vec<u64>,
+}
+
+impl CellRows {
+    fn new(grid: &VoxelGridSpec) -> Self {
+        let size = grid.chunk_dims().to_array().map(|value| value as usize);
+        let row_words = size[0].div_ceil(u64::BITS as usize);
+        Self {
+            size,
+            row_words,
+            words: vec![0; row_words * size[1] * size[2]],
+        }
     }
-    let size = grid.chunk_dims().to_array().map(|value| value as usize);
-    let origin = grid.chunk_origin_voxel(chunk);
-    let index = |x: usize, y: usize, z: usize| (z * size[1] + y) * size[0] + x;
-    let mut open = vec![false; size[0] * size[1] * size[2]];
-    for voxel in voxels {
-        let local = [voxel.x - origin.x, voxel.y - origin.y, voxel.z - origin.z];
-        debug_assert!((0..3).all(|axis| (0..size[axis] as i64).contains(&local[axis])));
-        open[index(local[0] as usize, local[1] as usize, local[2] as usize)] = true;
+
+    fn put(&mut self, cell: [i64; 3]) {
+        debug_assert!((0..3).all(|axis| (0..self.size[axis] as i64).contains(&cell[axis])));
+        let [x, y, z] = cell.map(|value| value as usize);
+        let row = (z * self.size[1] + y) * self.row_words;
+        self.words[row + x / 64] |= 1 << (x % 64);
     }
-    let mut boxes = Vec::new();
-    for z in 0..size[2] {
-        for y in 0..size[1] {
-            for x in 0..size[0] {
-                if !open[index(x, y, z)] {
-                    continue;
-                }
-                let mut end_x = x + 1;
-                while end_x < size[0] && open[index(end_x, y, z)] {
-                    end_x += 1;
-                }
-                let row =
-                    |y: usize, z: usize, open: &[bool]| (x..end_x).all(|x| open[index(x, y, z)]);
-                let mut end_y = y + 1;
-                while end_y < size[1] && row(end_y, z, &open) {
-                    end_y += 1;
-                }
-                let mut end_z = z + 1;
-                while end_z < size[2] && (y..end_y).all(|y| row(y, end_z, &open)) {
-                    end_z += 1;
-                }
-                for zz in z..end_z {
-                    for yy in y..end_y {
-                        for xx in x..end_x {
-                            open[index(xx, yy, zz)] = false;
-                        }
+
+    fn put_chunk(&mut self, chunk: &VoxelChunk, collides: impl Fn(VoxelValue) -> bool) {
+        for z in 0..self.size[2] {
+            for y in 0..self.size[1] {
+                let row = (z * self.size[1] + y) * self.row_words;
+                let cells = chunk.row(y as u32, z as u32).chunks(64);
+                for (word, cells) in self.words[row..].iter_mut().zip(cells) {
+                    for (bit, value) in cells.iter().enumerate() {
+                        *word |= u64::from(collides(*value)) << bit;
                     }
                 }
-                let at = |x: usize, y: usize, z: usize| {
-                    VoxelCoord::new(
-                        origin.x + x as i64,
-                        origin.y + y as i64,
-                        origin.z + z as i64,
-                    )
-                };
-                boxes.push(VoxelBox {
-                    min: at(x, y, z),
-                    max: at(end_x - 1, end_y - 1, end_z - 1),
-                });
             }
         }
     }
-    boxes
-}
 
-/// Build the parry `Compound` of world-positioned cuboids for one chunk's solid
-/// voxels, or `None` if the chunk has no solids.
-/// The collidable voxels of one chunk, in storage order.
-fn solid_voxels(spec: &VoxelGridSpec, coord: ChunkCoord, chunk: &VoxelChunk) -> Vec<VoxelCoord> {
-    chunk
-        .iter()
-        .filter(|(_, value)| collision_class(*value) == CollisionClass::Solid)
-        .map(|(local, _)| spec.chunk_local_to_voxel(coord, local))
-        .collect()
+    /// Merge the cells into boxes in a chunk at `origin`: each grows along X
+    /// within a word, then whole rows along Y, then whole slabs along Z.
+    /// Deterministic for a given set of cells.
+    fn merge_boxes(mut self, origin: VoxelCoord) -> Vec<VoxelBox> {
+        let [_, height, depth] = self.size;
+        let mut boxes = Vec::new();
+        for z in 0..depth {
+            for y in 0..height {
+                for word in 0..self.row_words {
+                    let at = |y: usize, z: usize| (z * height + y) * self.row_words + word;
+                    while self.words[at(y, z)] != 0 {
+                        let open = self.words[at(y, z)];
+                        let first = open.trailing_zeros();
+                        let length = (open >> first).trailing_ones();
+                        let run = (u64::MAX >> (u64::BITS - length)) << first;
+                        let covered = |y, z| self.words[at(y, z)] & run == run;
+                        let mut end_y = y + 1;
+                        while end_y < height && covered(end_y, z) {
+                            end_y += 1;
+                        }
+                        let mut end_z = z + 1;
+                        while end_z < depth && (y..end_y).all(|y| covered(y, end_z)) {
+                            end_z += 1;
+                        }
+                        for z in z..end_z {
+                            for y in y..end_y {
+                                self.words[at(y, z)] &= !run;
+                            }
+                        }
+                        let first = word * 64 + first as usize;
+                        let cell = |x: usize, y: usize, z: usize| {
+                            VoxelCoord::new(
+                                origin.x + x as i64,
+                                origin.y + y as i64,
+                                origin.z + z as i64,
+                            )
+                        };
+                        boxes.push(VoxelBox {
+                            min: cell(first, y, z),
+                            max: cell(first + length as usize - 1, end_y - 1, end_z - 1),
+                        });
+                    }
+                }
+            }
+        }
+        boxes
+    }
 }
 
 fn shape_world_aabb(shape: &dyn Shape) -> Option<WorldAabb> {
@@ -2098,6 +2145,71 @@ mod tests {
 
     fn spec() -> VoxelGridSpec {
         VoxelGridSpec::new(GridId::new(0), 1.0, ChunkDims::cubic(8).unwrap()).unwrap()
+    }
+
+    /// Boxes grown one cell at a time: along X, then Y, then Z.
+    fn boxes_by_cell(size: [usize; 3], mut open: BTreeSet<[usize; 3]>) -> Vec<VoxelBox> {
+        let mut boxes = Vec::new();
+        // The first open cell in storage order.
+        while let Some([z, y, x]) = open.first().copied() {
+            let covered = |x_end: usize, ys: std::ops::Range<usize>, zs: std::ops::Range<usize>| {
+                zs.clone().all(|z| {
+                    ys.clone()
+                        .all(|y| (x..x_end).all(|x| open.contains(&[z, y, x])))
+                })
+            };
+            let grow = |from: usize, size: usize, fits: &dyn Fn(usize) -> bool| {
+                (from + 1..=size).take_while(|end| fits(*end)).last()
+            };
+            let end_x = grow(x, size[0], &|end| covered(end, y..y + 1, z..z + 1)).unwrap();
+            let end_y = grow(y, size[1], &|end| covered(end_x, y..end, z..z + 1)).unwrap();
+            let end_z = grow(z, size[2], &|end| covered(end_x, y..end_y, z..end)).unwrap();
+            open.retain(|[cz, cy, cx]| {
+                !((x..end_x).contains(cx) && (y..end_y).contains(cy) && (z..end_z).contains(cz))
+            });
+            let at = |x, y, z| VoxelCoord::new(x as i64, y as i64, z as i64);
+            boxes.push(VoxelBox {
+                min: at(x, y, z),
+                max: at(end_x - 1, end_y - 1, end_z - 1),
+            });
+        }
+        boxes
+    }
+
+    /// Words merge a chunk into the boxes a cell at a time would.
+    #[test]
+    fn chunks_merge_into_the_same_boxes_as_cell_by_cell() {
+        type Shape = fn([usize; 3]) -> bool;
+        let shapes: [(&str, Shape); 5] = [
+            ("block", |_| true),
+            ("checkerboard", |[x, y, z]| (x + y + z) % 2 == 0),
+            ("hills", |[x, y, z]| y < 3 + (x * 5 + z * 3) % 4),
+            ("room", |cell| !cell.iter().all(|at| (1..4).contains(at))),
+            ("noise", |[x, y, z]| {
+                (x * 7 + y * 13 + z * 29 + x * y * z) % 5 != 0
+            }),
+        ];
+        for size in [[16, 16, 16], [5, 8, 6], [64, 5, 4]] {
+            let dims = ChunkDims::new(size[0] as u32, size[1] as u32, size[2] as u32).unwrap();
+            let grid = VoxelGridSpec::new(GridId::new(0), 1.0, dims).unwrap();
+            for (name, shape) in shapes {
+                let mut cells = CellRows::new(&grid);
+                let mut open = BTreeSet::new();
+                for z in 0..size[2] {
+                    for y in 0..size[1] {
+                        for x in (0..size[0]).filter(|x| shape([*x, y, z])) {
+                            cells.put([x, y, z].map(|at| at as i64));
+                            open.insert([z, y, x]);
+                        }
+                    }
+                }
+                assert_eq!(
+                    cells.merge_boxes(VoxelCoord::new(0, 0, 0)),
+                    boxes_by_cell(size, open),
+                    "{name} {size:?}"
+                );
+            }
+        }
     }
 
     fn world_with(coord: ChunkCoord, solids: &[LocalVoxelCoord]) -> VoxelWorld {
