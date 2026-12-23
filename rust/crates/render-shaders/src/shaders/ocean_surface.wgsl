@@ -237,7 +237,9 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
         let uv = ocean_uv(band, in.flat);
         let scale = ocean.bands[band].place.z;
         let gradient = textureSampleGrad(ocean_gradient, ocean_sharp_sampler, uv, band, across * scale, down * scale);
-        let moments = textureSampleGrad(ocean_moments, ocean_sharp_sampler, uv, band, across * scale, down * scale);
+        // Squares are only averaged, so they do without the anisotropy, which
+        // is most of what the surface costs.
+        let moments = textureSampleGrad(ocean_moments, ocean_sampler, uv, band, across * scale, down * scale);
         let foam = textureSampleGrad(ocean_foam, ocean_sharp_sampler, uv + ocean.bands[band].foam.xy, band,
             across * scale, down * scale);
         slope += calm * gradient.xy;
@@ -257,7 +259,7 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
         let dx = vec2<f32>(dot(turn, across), dot(vec2<f32>(-turn.y, turn.x), across)) * scale;
         let dy = vec2<f32>(dot(turn, down), dot(vec2<f32>(-turn.y, turn.x), down)) * scale;
         let gradient = textureSampleGrad(ocean_gradient, ocean_sharp_sampler, uv, near, dx, dy).xy * size;
-        let square = textureSampleGrad(ocean_moments, ocean_sharp_sampler, uv, near, dx, dy).xy * size * size;
+        let square = textureSampleGrad(ocean_moments, ocean_sampler, uv, near, dx, dy).xy * size * size;
         slope += vec2<f32>(turn.x * gradient.x - turn.y * gradient.y, turn.y * gradient.x + turn.x * gradient.y);
         let rough = max(square - gradient * gradient, vec2<f32>(0.0));
         hidden += vec2<f32>(turn.x * turn.x * rough.x + turn.y * turn.y * rough.y, turn.y * turn.y * rough.x + turn.x * turn.x * rough.y);
