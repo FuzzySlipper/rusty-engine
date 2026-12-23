@@ -9,7 +9,7 @@ namespace CsharpVoyage;
 /// </summary>
 internal sealed class Sky
 {
-    private const ulong SunId = 1, OverheadId = 2;
+    private const ulong SunId = 1, OverheadId = 2, FillId = 3;
     private static readonly Vector3 NoonToSun = Vector3.Normalize(new(0.38f, 0.80f, -0.46f)), SunsetToSun = Vector3.Normalize(new(-0.60f, 0.10f, -0.79f));
     private static readonly Vector3 NoonColor = new(1, 0.95f, 0.87f), SunsetColor = new(1, 0.52f, 0.24f);
     private const float NoonIntensity = 3.3f, SunsetIntensity = 1.9f, StormShare = 0.45f;
@@ -23,10 +23,13 @@ internal sealed class Sky
     private const float RainBegins = 0.55f, RainSize = 0.022f, RainStreak = 0.045f, RainRadius = 18, RainHeight = 12;
     /// <summary>The square of sky looked down over for what stands under it: a hold, a wheelhouse.</summary>
     private const float OverheadReach = 40, OverheadLight = 0.02f;
+    /// <summary>What finds its way in under a roof from the side, off the sea and the planks.</summary>
+    private const float FillLight = 0.35f, FillUnderStorm = 0.7f;
+    private static readonly Vector3 PlankBounce = new(0.62f, 0.52f, 0.40f);
 
     private readonly IEngineContext engine;
     private readonly RenderResource noon, sunset;
-    private readonly Light sun, overhead;
+    private readonly Light sun, overhead, fill;
 
     public Sky(IEngineContext engine)
     {
@@ -35,6 +38,7 @@ internal sealed class Sky
         sunset = engine.Graphics.OpenResource(new("sunset.png", TextureFilter.Linear, TextureWrap.Clamp)).Handle;
         sun = engine.Graphics.CreateLight(Sun(0, 0));
         overhead = engine.Graphics.CreateLight(Overhead(Vector3.Zero));
+        fill = engine.Graphics.CreateLight(Fill(0, 0));
         engine.CameraView.SetSkyLight(new(1));
         engine.CameraView.SetBloom(new(1, 0.35f));
         engine.CameraView.SetSunShafts(new(0.35f, 0));
@@ -46,6 +50,7 @@ internal sealed class Sky
         engine.CameraView.SetSkyBackgroundBlend(new(noon, sunset, day));
         engine.Graphics.UpdateLight(new(sun, Sun(day, storm)));
         engine.Graphics.UpdateLight(new(overhead, Overhead(eye)));
+        engine.Graphics.UpdateLight(new(fill, Fill(day, storm)));
         Vector3 air = Vector3.Lerp(Vector3.Lerp(NoonAir, SunsetAir, day), StormGrey * float.Lerp(1, 0.55f, day), float.Lerp(NoonGreying, SunsetGreying, day) * storm);
         engine.CameraView.SetFog(new(FogMode.Exponential, new(air.X, air.Y, air.Z, 1), 0, 0, 1 / (FairSight * MathF.Pow(StormSight / FairSight, storm))));
         Vector3 haze = Vector3.Lerp(NoonAir, SunsetColor, day) * float.Lerp(1, 0.6f, storm);
@@ -67,6 +72,12 @@ internal sealed class Sky
         return new(SunId, false, 0, new LightDescriptor(LightKind.Directional, Vector3.Lerp(NoonColor, SunsetColor, late),
             float.Lerp(NoonIntensity, SunsetIntensity, late) * float.Lerp(1, StormShare, storm), true, Vector3.Zero, -toSun, false, 0, 0, 0, 0,
             LightShadowIntent.Requested));
+    }
+
+    private static LightRequest Fill(float day, float storm)
+    {
+        Vector3 air = Vector3.Lerp(NoonAir, SunsetAir, day);
+        return new(FillId, false, 0, LightDescriptor.Hemisphere(air, air * PlankBounce, FillLight * float.Lerp(1, FillUnderStorm, storm)));
     }
 
     private static LightRequest Overhead(Vector3 at) => new(OverheadId, false, 0, new LightDescriptor(LightKind.Ambient, Vector3.One, OverheadLight, true,
