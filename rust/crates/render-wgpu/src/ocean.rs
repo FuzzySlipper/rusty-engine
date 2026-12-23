@@ -480,7 +480,7 @@ impl Ocean {
             state.sea.depth as f32,
             breaking(&sea.look),
         ];
-        let dry = view.dry.iter().take(DRY_VOLUMES);
+        let dry = nearest_dry(eye, view.dry);
         rows[1] = [
             moved.x as f32,
             moved.y as f32,
@@ -540,7 +540,7 @@ impl Ocean {
                 svc_ocean::coast::SHELTERED[band] as f32,
             ];
         }
-        for (slot, (node, volume)) in dry.enumerate() {
+        for (slot, (node, volume)) in dry.into_iter().enumerate() {
             let at = OWN + 2 * BANDS + 4 * slot;
             rows[at..at + 4].copy_from_slice(&dry_rows(eye, node, volume));
         }
@@ -871,6 +871,27 @@ fn mixed(state: &SeaState, time: f64, value: impl Fn(&SeaConditions) -> [f64; 2]
     })
 }
 
+/// The dry volumes a view draws: all of them, or of a fleet's the nearest the
+/// shader has room for, by the way from the eye to their boxes.
+fn nearest_dry(
+    eye: DVec3,
+    dry: &[(Mat4, OceanDryVolumeDescriptor)],
+) -> Vec<&(Mat4, OceanDryVolumeDescriptor)> {
+    let mut nearest: Vec<_> = dry.iter().collect();
+    if nearest.len() > DRY_VOLUMES {
+        nearest.sort_by_cached_key(|(node, volume)| {
+            let rows = dry_rows(eye, node, volume);
+            let away = Vec3::from_array(std::array::from_fn(|axis| {
+                (rows[axis][3].abs() - 1.0).max(0.0) * volume.half_extents[axis]
+            }));
+            // Whole millimetres order as well as metres do.
+            (away.length() * 1000.0) as u64
+        });
+        nearest.truncate(DRY_VOLUMES);
+    }
+    nearest
+}
+
 /// A dry volume's rows: offsets from the eye to its own box, and its shape.
 fn dry_rows(eye: DVec3, node: &Mat4, volume: &OceanDryVolumeDescriptor) -> [[f32; 4]; 4] {
     let [x, y, z, w] = volume.rotation.map(f64::from);
@@ -997,4 +1018,42 @@ fn pattern(gpu: &Gpu, shaders: &mut Shaders) -> wgpu::TextureView {
     }
     gpu.queue.submit([encoder.finish()]);
     texture.create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fleet_keeps_the_holds_nearest_the_eye_dry() {
+        let volume = OceanDryVolumeDescriptor {
+            node: None,
+            center: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            half_extents: [4.0, 2.0, 15.0],
+            ends: [1.0; 2],
+            floor: 1.0,
+        };
+        // A line of ships, the furthest first.
+        let fleet: Vec<_> = (0..12)
+            .map(|at| {
+                let place = Vec3::new(40.0 * (11 - at) as f32, 0.0, 0.0);
+                (Mat4::from_translation(place), volume)
+            })
+            .collect();
+        let places = |eye: DVec3, dry| {
+            nearest_dry(eye, dry)
+                .iter()
+                .map(|(node, _)| node.w_axis.x)
+                .collect::<Vec<_>>()
+        };
+        let aboard_the_last = places(DVec3::ZERO, &fleet);
+        assert_eq!(aboard_the_last.len(), DRY_VOLUMES);
+        assert_eq!(aboard_the_last[..3], [0.0, 40.0, 80.0]);
+        // Off a ship's stern, that ship is the first.
+        let astern = places(DVec3::new(400.0, 0.0, 30.0), &fleet);
+        assert_eq!(astern[0], 400.0);
+        // As few as there is room for keep their order.
+        assert_eq!(places(DVec3::ZERO, &fleet[..2]), [440.0, 400.0]);
+    }
 }

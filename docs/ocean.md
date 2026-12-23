@@ -123,7 +123,7 @@ published. Without an object it stands in the scene, as a dry dock does.
 The sea is not drawn there, and a camera inside sees air even below the waves.
 A sample inside is `Dry` and neither `Wet` nor `Submerged`, whatever the waves
 do outside; its other values are the sea's beside the hull. A ray passes
-through. The renderer draws eight dry volumes at once.
+through. A view draws the eight dry volumes nearest its camera.
 
 A dry volume is not what floats the ship. `HullForm` makes both from one shape.
 
