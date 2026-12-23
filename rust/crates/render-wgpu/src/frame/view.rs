@@ -676,13 +676,12 @@ impl Renderer {
             .precipitation
             .filter(|precipitation| precipitation.drops > 0 && world);
         // A splat run's depth and motion are read by a draw blended after
-        // it, and once all are drawn by the finish's fog, the sea's water, a
-        // temporal stage or Ray Reconstruction (both draw motion), an image
-        // effect, or a draw that tests against the depth.
+        // it, and once all are drawn by the finish's fog, a temporal stage or
+        // Ray Reconstruction (both draw motion), an image effect, or a draw
+        // that tests against the depth.
         let read_after = view.motion.is_some()
             || view.reconstruct.is_some()
             || self.tables.environment.fog.is_some()
-            || wet
             || (world && self.volumetric_fog_reach().is_some())
             || self.image_effect.active()
             || effects.particles()

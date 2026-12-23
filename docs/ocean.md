@@ -210,7 +210,8 @@ draws the same sea, foam included.
 Other [water materials](materials-and-shaders.md#water) that lie under the sea
 do not show through it. Seen from inside the water, blended materials, sprites
 and particles take the haze of the solid scene behind them, so they fade over
-open water; splats take their own.
+open water. A splat does too where nothing else reads its depth (fog, a
+temporal stage, particles).
 
 ## What drawing costs
 
