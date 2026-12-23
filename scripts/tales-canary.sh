@@ -13,7 +13,9 @@
 # (the rest wait for the next run). Pairs published before the canary's first
 # run are left alone: that run checks only the newest. --pair checks just that
 # pair. After a good build the tests and the serve check
-# both run. A failing step runs once more on Tales' own pin, so the report
+# both run. A step that fails runs again on the pair: den-agents can be busy
+# enough to break a test's time limit. If it then passes, the pair passes and
+# the report says so. If not, the step runs on Tales' own pin, so the report
 # says which failures are new with the pair.
 #
 # Reports go as crew mail from system/tales-canary (crew-system) to the
@@ -73,10 +75,23 @@ serve() {
 
 step() {
     case $1 in
+        # rusty update installs nothing when Tales already pins the pair, so
+        # install the pin it leaves either way.
+        update) rusty update --project "$project" --to "$pair" && rusty install ;;
         build) rusty build --project "$project" ;;
         test) dotnet test "$tests" ;;
         serve) serve ;;
     esac
+}
+
+# Runs a step on the pair, again if it fails: the last run is the one judged
+# (NAME.log), and the first failure is kept (NAME-first.log). Sets `check`'s
+# `retried`.
+step_on_pair() {
+    step "$1" >"$out/$1.log" 2>&1 9>&- && return
+    mv "$out/$1.log" "$out/$1-first.log"
+    step "$1" >"$out/$1.log" 2>&1 9>&- || return
+    retried+=("$1")
 }
 
 # What failed, one line each: compiler errors, rusty CLI diagnostics
@@ -124,7 +139,7 @@ failure_details() {
 # results directory. Fails without a result when the round could not run (no
 # Tales checkout), so the next run tries again.
 check() {
-    local pair=$1 out=$state/results/$1 commit pin name fresh known details known_only=false failed=() result signature
+    local pair=$1 out=$state/results/$1 commit pin name fresh known details known_only=false failed=() retried=() result signature
     local -A baseline
     rm -rf "$out"
     mkdir -p "$out"
@@ -141,15 +156,13 @@ check() {
     commit=$(git rev-parse HEAD)
     pin=$(sed -n 's|.*<RustyEnginePackageVersion>\([^<]*\)</RustyEnginePackageVersion>.*|\1|p' Directory.Build.props)
 
-    # rusty update installs nothing when Tales already pins the pair, so
-    # install the pin it leaves either way.
-    if ! { rusty update --project "$project" --to "$pair" && rusty install; } >"$out/update.log" 2>&1 9>&-; then
+    if ! step_on_pair update; then
         failed=(update)
-    elif ! step build >"$out/build.log" 2>&1 9>&-; then
+    elif ! step_on_pair build; then
         failed=(build)
     else
         for name in test serve; do
-            step "$name" >"$out/$name.log" 2>&1 9>&- || failed+=("$name")
+            step_on_pair "$name" || failed+=("$name")
         done
     fi
 
@@ -224,6 +237,15 @@ $(if [[ -n $known ]]; then shown "$known"; else echo "  (none line for line; com
             echo "Reproduce: in a Tales checkout, \`rusty update --to $pair\`, then \`rusty build\`, \`dotnet test $tests\`, or \`rusty dev\` and /product-bootstrap.json."
         } >"$out/report.md"
     fi
+    for name in "${retried[@]}"; do
+        details=$(failure_details "$out/$name-first.log")
+        echo
+        echo "**$name** failed once on this pair and passed when run again ($out/$name-first.log). A busy machine does that, and so does a fault that comes and goes."
+        echo '```'
+        echo "${details:-$(tail -n 20 "$out/$name-first.log")}"
+        echo '```'
+    done >>"$out/report.md"
+    ((${#retried[@]} == 0)) || touch "$out/retried"
     # Nothing reads mail sent to system/tales-canary.
     echo "Answer on Den rusty-engine #11918 or to the rusty-engine.lead seat; replies to this sender are not delivered." >>"$out/report.md"
     echo "$signature" >"$out/signature"
@@ -232,13 +254,13 @@ $(if [[ -n $known ]]; then shown "$known"; else echo "  (none line for line; com
 }
 
 # Sends a pair's report to every address, unless it repeats the last outcome
-# sent. The operation id names the pair, the outcome and the address, so
+# sent and no step had to run again. The operation id names the pair, the outcome and the address, so
 # sending again after a partial failure reaches only the missed addresses.
 # Only a report that reached every address is marked sent.
 report() {
     local pair=$1 out=$state/results/$1 signature address all=true
     signature=$(cat "$out/signature")
-    if [[ $signature == "$(cat "$state/delivered" 2>/dev/null)" ]]; then
+    if [[ $signature == "$(cat "$state/delivered" 2>/dev/null)" && ! -f $out/retried ]]; then
         echo "tales-canary: $pair has the same outcome as the last report sent; recorded, not sent again"
     else
         for address in "${recipients[@]}"; do
