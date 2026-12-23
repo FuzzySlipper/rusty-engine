@@ -3,7 +3,7 @@
 //! Iteration is **X-fastest, then Y, then Z** (`z` outermost). The order is fixed
 //! so meshing, generation, hashing, and golden fixtures are reproducible.
 
-use crate::voxel::{ChunkCoord, VoxelCoord};
+use crate::voxel::{ChunkCoord, LocalVoxelCoord, VoxelCoord};
 
 /// A half-open box of voxel cells: `[min, max)` on each axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +17,14 @@ pub struct VoxelRegion {
 pub struct ChunkRegion {
     pub min: ChunkCoord,
     pub max: ChunkCoord,
+}
+
+/// A half-open box of cells inside one chunk or voxel body: `[min, max)` on
+/// each axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalVoxelRegion {
+    pub min: LocalVoxelCoord,
+    pub max: LocalVoxelCoord,
 }
 
 /// Deterministic [min, max) iterator over integer triples (X-fastest).
@@ -167,6 +175,66 @@ impl ChunkRegion {
     }
 }
 
+impl LocalVoxelRegion {
+    pub const fn new(min: LocalVoxelCoord, max: LocalVoxelCoord) -> Self {
+        Self { min, max }
+    }
+
+    /// The box holding `cell` alone.
+    pub const fn of(cell: LocalVoxelCoord) -> Self {
+        Self {
+            min: cell,
+            max: LocalVoxelCoord::new(cell.x + 1, cell.y + 1, cell.z + 1),
+        }
+    }
+
+    /// The smallest box holding this one and `cell`.
+    pub fn including(self, cell: LocalVoxelCoord) -> Self {
+        let (min, max) = (self.min, self.max);
+        Self {
+            min: LocalVoxelCoord::new(min.x.min(cell.x), min.y.min(cell.y), min.z.min(cell.z)),
+            max: LocalVoxelCoord::new(
+                max.x.max(cell.x + 1),
+                max.y.max(cell.y + 1),
+                max.z.max(cell.z + 1),
+            ),
+        }
+    }
+
+    /// Cells along each axis (0 where empty).
+    pub fn size(&self) -> [u32; 3] {
+        [
+            self.max.x.saturating_sub(self.min.x),
+            self.max.y.saturating_sub(self.min.y),
+            self.max.z.saturating_sub(self.min.z),
+        ]
+    }
+
+    /// Number of cells in the region (0 if empty).
+    pub fn len(&self) -> u64 {
+        self.size().into_iter().map(u64::from).product()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.size().contains(&0)
+    }
+
+    pub fn contains(&self, cell: LocalVoxelCoord) -> bool {
+        (self.min.x..self.max.x).contains(&cell.x)
+            && (self.min.y..self.max.y).contains(&cell.y)
+            && (self.min.z..self.max.z).contains(&cell.z)
+    }
+
+    /// Deterministic iterator over the contained cells (X-fastest, Z-outermost).
+    pub fn iter(&self) -> impl Iterator<Item = LocalVoxelCoord> {
+        TripleIter::new(
+            self.min.to_array().map(i64::from),
+            self.max.to_array().map(i64::from),
+        )
+        .map(|[x, y, z]| LocalVoxelCoord::new(x as u32, y as u32, z as u32))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +273,18 @@ mod tests {
         assert_eq!(r.len(), 4 * 3 * 2);
         // size_hint is exact.
         assert_eq!(r.iter().size_hint(), (24, Some(24)));
+    }
+
+    #[test]
+    fn a_local_region_grows_to_the_cells_it_includes() {
+        let region = LocalVoxelRegion::of(LocalVoxelCoord::new(3, 0, 2))
+            .including(LocalVoxelCoord::new(1, 1, 2));
+        assert_eq!(region.min, LocalVoxelCoord::new(1, 0, 2));
+        assert_eq!(region.max, LocalVoxelCoord::new(4, 2, 3));
+        assert_eq!(region.size(), [3, 2, 1]);
+        assert_eq!(region.iter().count() as u64, region.len());
+        assert!(region.contains(LocalVoxelCoord::new(2, 1, 2)));
+        assert!(!region.contains(LocalVoxelCoord::new(4, 1, 2)));
     }
 
     #[test]

@@ -1,0 +1,578 @@
+//! A destructible voxel body: a small dense grid with a pose, shot apart by
+//! edits ([`crate::VoxelBodies::commit`]).
+//!
+//! # Coordinates
+//!
+//! Right-handed and Y-up. A body's local origin is the minimum corner of cell
+//! `(0, 0, 0)`, so cell `i` covers `i * cell_size` to `(i + 1) * cell_size` and
+//! has its centre at `(i + 0.5) * cell_size`. The collider, the drawing and the
+//! crop offset of a piece all use this frame, and the body's pose places its
+//! origin, not its centre of mass. Dense transfers go X-fastest, then Y, then
+//! Z.
+//!
+//! A body's grid never changes shape. An edit empties cells and the occupied
+//! bounds shrink inside the same grid, so a cell keeps its coordinates and the
+//! origin keeps its place for as long as the body lives. A piece that comes
+//! loose is a new body cropped to its own cells.
+//!
+//! # Materials
+//!
+//! A cell is the scene's own [`VoxelValue`]: its material slot and its state,
+//! which holds the quarter turns and the variant that a presentation's face
+//! bindings are looked up by. Nothing in a body narrows it. [`VoxelPalette`] is
+//! the separate, smaller encoding a renderer may upload.
+
+use std::collections::HashMap;
+
+use core_space::{
+    ChunkDims, GridId, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, WorldPos, WorldVec,
+};
+use core_voxel::VoxelValue;
+
+use crate::{VolumeError, VoxelChunk};
+
+/// One body's identity, kept by the surviving piece through every edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VoxelBodyId(pub u64);
+
+/// Where a body's local origin stands in the world, and how it is turned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VoxelBodyPose {
+    pub translation: WorldPos,
+    /// Unit quaternion in x/y/z/w order.
+    pub rotation: [f64; 4],
+}
+
+impl VoxelBodyPose {
+    pub const IDENTITY: Self = Self::at(WorldPos::ORIGIN);
+
+    /// Unturned, with its origin at `translation`.
+    pub const fn at(translation: WorldPos) -> Self {
+        Self {
+            translation,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    /// The world place of a point in the body's frame, in metres.
+    pub fn to_world(self, local: [f64; 3]) -> WorldPos {
+        let [x, y, z] = rotate(self.rotation, local);
+        self.translation + WorldVec::new(x, y, z)
+    }
+
+    /// The point of the body's frame, in metres, at a place in the world.
+    pub fn to_local(self, world: WorldPos) -> [f64; 3] {
+        let [x, y, z, w] = self.rotation;
+        let from = world - self.translation;
+        rotate([-x, -y, -z, w], [from.x, from.y, from.z])
+    }
+}
+
+fn rotate([qx, qy, qz, qw]: [f64; 4], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let axis = [qx, qy, qz];
+    let twice = cross(axis, [x, y, z]).map(|value| value * 2.0);
+    let turned = cross(axis, twice);
+    [
+        x + twice[0] * qw + turned[0],
+        y + twice[1] * qw + turned[1],
+        z + twice[2] * qw + turned[2],
+    ]
+}
+
+/// One count for each kind of fact about a body, raised when that fact changes
+/// and never otherwise. A commit raises each at most once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VoxelBodyRevisions {
+    /// The body moved or turned.
+    pub pose: u64,
+    /// Cells that stayed solid changed value: drawing changes, collision and
+    /// mass do not.
+    pub material: u64,
+    /// Cells became empty.
+    pub occupancy: u64,
+}
+
+/// Whether a body is held where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoxelBodyMotion {
+    /// It has a support cell left.
+    Fixed,
+    /// It has none, and is free to fall.
+    Moving,
+}
+
+/// A body's counts, bounds and revisions at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoxelBodyState {
+    pub solid_count: u32,
+    /// The smallest box holding every solid cell; `None` for a body without
+    /// one.
+    pub occupied: Option<LocalVoxelRegion>,
+    /// How many support cells are still solid.
+    pub support_count: u32,
+    pub revisions: VoxelBodyRevisions,
+}
+
+impl VoxelBodyState {
+    pub const fn motion(&self) -> VoxelBodyMotion {
+        if self.support_count > 0 {
+            VoxelBodyMotion::Fixed
+        } else {
+            VoxelBodyMotion::Moving
+        }
+    }
+}
+
+/// A set of a body's cells, one bit each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellMask {
+    dims: ChunkDims,
+    /// Rows along x, Y then Z, each starting on a new word.
+    words: Vec<u64>,
+    count: u32,
+}
+
+impl CellMask {
+    pub fn new(dims: ChunkDims) -> Self {
+        let words = dims.x().div_ceil(64) as usize * dims.y() as usize * dims.z() as usize;
+        Self {
+            dims,
+            words: vec![0; words],
+            count: 0,
+        }
+    }
+
+    pub fn dims(&self) -> ChunkDims {
+        self.dims
+    }
+
+    /// How many cells are in the set.
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// The row of cells along x at `y`, `z`: bit `x % 64` of word `x / 64`.
+    pub fn row(&self, y: u32, z: u32) -> &[u64] {
+        let width = self.dims.x().div_ceil(64) as usize;
+        let start = width * (y as usize + self.dims.y() as usize * z as usize);
+        &self.words[start..start + width]
+    }
+
+    fn bit(&self, cell: LocalVoxelCoord) -> Option<(usize, u64)> {
+        (cell.x < self.dims.x() && cell.y < self.dims.y() && cell.z < self.dims.z()).then(|| {
+            let width = self.dims.x().div_ceil(64) as usize;
+            let row = cell.y as usize + self.dims.y() as usize * cell.z as usize;
+            (width * row + (cell.x / 64) as usize, 1 << (cell.x % 64))
+        })
+    }
+
+    /// Whether `cell` is in the set; false outside the grid.
+    pub fn contains(&self, cell: LocalVoxelCoord) -> bool {
+        self.bit(cell)
+            .is_some_and(|(word, bit)| self.words[word] & bit != 0)
+    }
+
+    /// Add `cell`. Returns whether it was new; a cell outside the grid is not
+    /// added.
+    pub fn insert(&mut self, cell: LocalVoxelCoord) -> bool {
+        let Some((word, bit)) = self.bit(cell) else {
+            return false;
+        };
+        let new = self.words[word] & bit == 0;
+        self.words[word] |= bit;
+        self.count += u32::from(new);
+        new
+    }
+
+    /// Take `cell` out. Returns whether it was there.
+    pub fn remove(&mut self, cell: LocalVoxelCoord) -> bool {
+        let held = self.contains(cell);
+        if let (true, Some((word, bit))) = (held, self.bit(cell)) {
+            self.words[word] &= !bit;
+            self.count -= 1;
+        }
+        held
+    }
+
+    /// The cells in the set, X-fastest, then Y, then Z.
+    pub fn iter(&self) -> impl Iterator<Item = LocalVoxelCoord> + '_ {
+        let width = self.dims.x().div_ceil(64) as usize;
+        let rows = self.dims.y() as usize;
+        self.words.iter().enumerate().flat_map(move |(at, &word)| {
+            let row = at / width;
+            std::iter::successors((word != 0).then_some(word), |rest| {
+                let rest = rest & (rest - 1);
+                (rest != 0).then_some(rest)
+            })
+            .map(move |rest| {
+                LocalVoxelCoord::new(
+                    (at % width) as u32 * 64 + rest.trailing_zeros(),
+                    (row % rows) as u32,
+                    (row / rows) as u32,
+                )
+            })
+        })
+    }
+}
+
+/// Small numbers for the distinct cell values of a body, for a renderer that
+/// uploads less than a whole [`VoxelValue`] per cell.
+///
+/// Entry 0 is always empty. Entries are only added, so a number means the same
+/// value for as long as the body lives, and a piece starts with its parent's
+/// palette, so its cells keep their numbers. Two different values never share
+/// one: a palette past 256 entries needs wider indices, not a second meaning
+/// for a byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoxelPalette {
+    values: Vec<VoxelValue>,
+    entries: HashMap<VoxelValue, u32>,
+}
+
+impl Default for VoxelPalette {
+    fn default() -> Self {
+        Self {
+            values: vec![VoxelValue::EMPTY],
+            entries: HashMap::from([(VoxelValue::EMPTY, 0)]),
+        }
+    }
+}
+
+impl VoxelPalette {
+    /// Every value, by entry.
+    pub fn values(&self) -> &[VoxelValue] {
+        &self.values
+    }
+
+    /// The entry of a value the body has held.
+    pub fn entry(&self, value: VoxelValue) -> Option<u32> {
+        self.entries.get(&value).copied()
+    }
+
+    fn add(&mut self, value: VoxelValue) {
+        let next = self.values.len() as u32;
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.entries.entry(value) {
+            entry.insert(next);
+            self.values.push(value);
+        }
+    }
+}
+
+/// A destructible voxel object. See the [module](self) for its coordinates and
+/// materials.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoxelBody {
+    cells: VoxelChunk,
+    cell_size: f64,
+    texture_origin: VoxelCoord,
+    pub(crate) palette: VoxelPalette,
+    solid: CellMask,
+    support: CellMask,
+    /// How many solid cells stand in each plane across x, y and z, so the
+    /// occupied bounds follow an edit without a scan of the grid.
+    planes: [Vec<u32>; 3],
+    pose: VoxelBodyPose,
+    pub(crate) revisions: VoxelBodyRevisions,
+}
+
+impl VoxelBody {
+    /// A body of `dims` cells of `cell_size` metres from its values, X-fastest.
+    /// It stands at the origin without support.
+    pub fn new(
+        dims: ChunkDims,
+        cell_size: f64,
+        values: &[VoxelValue],
+    ) -> Result<Self, VolumeError> {
+        let cells = VoxelChunk::from_values(GridId::new(0), dims, values)?;
+        let mut palette = VoxelPalette::default();
+        let mut solid = CellMask::new(dims);
+        let mut planes = dims.to_array().map(|size| vec![0; size as usize]);
+        for (cell, value) in cells.iter().filter(|(_, value)| value.is_solid()) {
+            palette.add(value);
+            solid.insert(cell);
+            for (plane, at) in planes.iter_mut().zip(cell.to_array()) {
+                plane[at as usize] += 1;
+            }
+        }
+        Ok(Self {
+            cells,
+            cell_size,
+            texture_origin: VoxelCoord::ORIGIN,
+            palette,
+            solid,
+            support: CellMask::new(dims),
+            planes,
+            pose: VoxelBodyPose::IDENTITY,
+            revisions: VoxelBodyRevisions::default(),
+        })
+    }
+
+    /// The same body held by the solid cells among `cells`. It stays fixed
+    /// while one of them is left.
+    pub fn with_support(mut self, cells: impl IntoIterator<Item = LocalVoxelCoord>) -> Self {
+        self.support = CellMask::new(self.dims());
+        for cell in cells {
+            if self.solid.contains(cell) {
+                self.support.insert(cell);
+            }
+        }
+        self
+    }
+
+    /// The same body standing at `pose`.
+    pub fn with_pose(mut self, pose: VoxelBodyPose) -> Self {
+        self.pose = pose;
+        self
+    }
+
+    /// The same body with its textures placed as if cell `(0, 0, 0)` were cell
+    /// `origin` of a scene.
+    pub fn with_texture_origin(mut self, origin: VoxelCoord) -> Self {
+        self.texture_origin = origin;
+        self
+    }
+
+    pub fn dims(&self) -> ChunkDims {
+        self.cells.dims()
+    }
+
+    /// The edge of a cell in metres.
+    pub fn cell_size(&self) -> f64 {
+        self.cell_size
+    }
+
+    /// The value of every cell.
+    pub fn cells(&self) -> &VoxelChunk {
+        &self.cells
+    }
+
+    /// The value at `cell`: empty outside the grid.
+    pub fn value(&self, cell: LocalVoxelCoord) -> VoxelValue {
+        self.cells.get(cell).unwrap_or_default()
+    }
+
+    /// The solid cells.
+    pub fn solid(&self) -> &CellMask {
+        &self.solid
+    }
+
+    /// The support cells that are still solid. A body without any is free.
+    pub fn support(&self) -> &CellMask {
+        &self.support
+    }
+
+    pub fn palette(&self) -> &VoxelPalette {
+        &self.palette
+    }
+
+    /// The cell that cell `(0, 0, 0)` is for placing textures: tile coordinates
+    /// come from a cell's coordinates plus this
+    /// (`svc_mesh::texture_mapping::voxel_tile_offset`). A body taken from a
+    /// scene keeps the address it came from and a piece its place in its
+    /// parent, so a texture does not jump when either comes loose.
+    pub fn texture_origin(&self) -> VoxelCoord {
+        self.texture_origin
+    }
+
+    pub fn pose(&self) -> VoxelBodyPose {
+        self.pose
+    }
+
+    /// Move the body. An edit places its pieces from this pose, so a simulated
+    /// body takes its solver's pose before it is edited.
+    pub fn set_pose(&mut self, pose: VoxelBodyPose) {
+        if self.pose != pose {
+            self.pose = pose;
+            self.revisions.pose += 1;
+        }
+    }
+
+    pub fn revisions(&self) -> VoxelBodyRevisions {
+        self.revisions
+    }
+
+    /// The smallest box holding every solid cell; `None` when none is left.
+    pub fn occupied(&self) -> Option<LocalVoxelRegion> {
+        let mut min = [0; 3];
+        let mut max = [0; 3];
+        for (axis, plane) in self.planes.iter().enumerate() {
+            min[axis] = plane.iter().position(|&count| count > 0)? as u32;
+            max[axis] = plane.iter().rposition(|&count| count > 0)? as u32 + 1;
+        }
+        let corner = |[x, y, z]: [u32; 3]| LocalVoxelCoord::new(x, y, z);
+        Some(LocalVoxelRegion::new(corner(min), corner(max)))
+    }
+
+    pub fn state(&self) -> VoxelBodyState {
+        VoxelBodyState {
+            solid_count: self.solid.count(),
+            occupied: self.occupied(),
+            support_count: self.support.count(),
+            revisions: self.revisions,
+        }
+    }
+
+    /// A cell's minimum corner in the body's frame, in metres.
+    pub fn cell_min(&self, cell: LocalVoxelCoord) -> [f64; 3] {
+        cell.to_array().map(|at| f64::from(at) * self.cell_size)
+    }
+
+    /// A cell's centre in the body's frame, in metres.
+    pub fn cell_center(&self, cell: LocalVoxelCoord) -> [f64; 3] {
+        cell.to_array()
+            .map(|at| (f64::from(at) + 0.5) * self.cell_size)
+    }
+
+    /// Empty a solid cell. Returns the value it had, or `None` for a cell that
+    /// was not solid.
+    pub(crate) fn vacate(&mut self, cell: LocalVoxelCoord) -> Option<VoxelValue> {
+        if !self.solid.remove(cell) {
+            return None;
+        }
+        self.support.remove(cell);
+        for (plane, at) in self.planes.iter_mut().zip(cell.to_array()) {
+            plane[at as usize] -= 1;
+        }
+        let value = self.value(cell);
+        self.write(cell, VoxelValue::EMPTY);
+        Some(value)
+    }
+
+    /// Give a solid cell another solid value. Returns the value it had, or
+    /// `None` when nothing changed.
+    pub(crate) fn repaint(
+        &mut self,
+        cell: LocalVoxelCoord,
+        value: VoxelValue,
+    ) -> Option<VoxelValue> {
+        let before = self.value(cell);
+        if before.is_empty() || value.is_empty() || before == value {
+            return None;
+        }
+        self.palette.add(value);
+        self.write(cell, value);
+        Some(before)
+    }
+
+    fn write(&mut self, cell: LocalVoxelCoord, value: VoxelValue) {
+        self.cells
+            .set(cell, value)
+            .expect("a solid cell is inside the grid");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn l(x: u32, y: u32, z: u32) -> LocalVoxelCoord {
+        LocalVoxelCoord::new(x, y, z)
+    }
+
+    #[test]
+    fn values_arrive_x_fastest_and_the_first_cell_starts_at_the_origin() {
+        let dims = ChunkDims::new(3, 2, 1).unwrap();
+        let values: Vec<_> = (0..6)
+            .map(|at| match at {
+                0 => VoxelValue::EMPTY,
+                slot => VoxelValue::solid_raw(slot),
+            })
+            .collect();
+        let body = VoxelBody::new(dims, 0.125, &values).unwrap();
+        assert_eq!(body.value(l(2, 0, 0)), VoxelValue::solid_raw(2));
+        assert_eq!(body.value(l(0, 1, 0)), VoxelValue::solid_raw(3));
+        assert_eq!(body.value(l(3, 0, 0)), VoxelValue::EMPTY, "outside");
+        assert_eq!(body.cell_min(l(0, 0, 0)), [0.0; 3]);
+        assert_eq!(body.cell_center(l(2, 1, 0)), [0.3125, 0.1875, 0.0625]);
+        let state = body.state();
+        assert_eq!(state.solid_count, 5);
+        assert_eq!(state.motion(), VoxelBodyMotion::Moving);
+        assert!(VoxelBody::new(dims, 0.125, &values[1..]).is_err());
+    }
+
+    #[test]
+    fn bounds_shrink_with_the_cells_and_an_empty_body_has_none() {
+        let dims = ChunkDims::new(4, 3, 2).unwrap();
+        let mut values = vec![VoxelValue::EMPTY; 24];
+        let solid = [l(0, 1, 0), l(3, 1, 1)];
+        for cell in solid {
+            values[(cell.x + 4 * (cell.y + 3 * cell.z)) as usize] = VoxelValue::solid_raw(1);
+        }
+        let mut body = VoxelBody::new(dims, 1.0, &values).unwrap();
+        assert_eq!(
+            body.occupied(),
+            Some(LocalVoxelRegion::new(l(0, 1, 0), l(4, 2, 2)))
+        );
+        assert_eq!(body.vacate(solid[0]), Some(VoxelValue::solid_raw(1)));
+        assert_eq!(body.occupied(), Some(LocalVoxelRegion::of(solid[1])));
+        assert_eq!(body.vacate(solid[0]), None);
+        body.vacate(solid[1]);
+        assert_eq!(body.occupied(), None);
+        assert_eq!(body.state().solid_count, 0);
+    }
+
+    #[test]
+    fn a_mask_wider_than_a_word_lists_its_cells_in_storage_order() {
+        let mut mask = CellMask::new(ChunkDims::new(70, 2, 2).unwrap());
+        let cells = [
+            l(0, 0, 0),
+            l(63, 0, 0),
+            l(64, 0, 0),
+            l(69, 1, 0),
+            l(5, 0, 1),
+        ];
+        for cell in cells.iter().rev() {
+            assert!(mask.insert(*cell));
+            assert!(!mask.insert(*cell));
+        }
+        assert!(!mask.insert(l(70, 0, 0)), "outside the grid");
+        assert_eq!(mask.iter().collect::<Vec<_>>(), cells);
+        assert_eq!(mask.row(0, 0), [1 | 1 << 63, 1]);
+        assert!(mask.remove(l(64, 0, 0)));
+        assert!(!mask.remove(l(64, 0, 0)));
+        assert_eq!(mask.count(), 4);
+    }
+
+    #[test]
+    fn support_is_the_solid_cells_named() {
+        let dims = ChunkDims::new(2, 1, 1).unwrap();
+        let body = VoxelBody::new(dims, 1.0, &[VoxelValue::EMPTY, VoxelValue::solid_raw(1)])
+            .unwrap()
+            .with_support([l(0, 0, 0), l(9, 0, 0)]);
+        assert_eq!(body.support().count(), 0, "neither holds anything");
+        let body = body.with_support([l(1, 0, 0)]);
+        assert_eq!(body.state().motion(), VoxelBodyMotion::Fixed);
+    }
+
+    #[test]
+    fn only_a_move_raises_the_pose_revision_and_a_pose_goes_both_ways() {
+        let dims = ChunkDims::cubic(1).unwrap();
+        let mut body = VoxelBody::new(dims, 1.0, &[VoxelValue::solid_raw(1)]).unwrap();
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        // A quarter turn about +Y carries +X to -Z.
+        let pose = VoxelBodyPose {
+            translation: WorldPos::new(1.0, 2.0, 3.0),
+            rotation: [0.0, half, 0.0, half],
+        };
+        body.set_pose(pose);
+        body.set_pose(pose);
+        assert_eq!(
+            body.revisions(),
+            VoxelBodyRevisions {
+                pose: 1,
+                ..Default::default()
+            }
+        );
+        let world = pose.to_world([2.0, 0.0, 0.0]);
+        assert!((world.x - 1.0).abs() < 1e-12 && (world.z - 1.0).abs() < 1e-12);
+        let local = pose.to_local(world);
+        assert!((local[0] - 2.0).abs() < 1e-12 && local[2].abs() < 1e-12);
+    }
+}

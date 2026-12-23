@@ -18,8 +18,23 @@
 //! - **Deterministic.** Storage index order is **X-fastest, then Y, then Z**,
 //!   matching `core-space` region iteration, so iteration and fixtures are
 //!   reproducible.
+//!
+//! A [`VoxelBody`] is a destructible object of its own: one small dense grid
+//! with a pose, support and revisions, edited through [`VoxelBodies::commit`].
 
 #![forbid(unsafe_code)]
+
+mod body;
+mod body_edit;
+
+pub use body::{
+    CellMask, VoxelBody, VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyRevisions,
+    VoxelBodyState, VoxelPalette,
+};
+pub use body_edit::{
+    RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBodyChild, VoxelBodyEdit,
+    VoxelBodyPlan, VoxelBodyRubble,
+};
 
 use core_space::{ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec};
 use core_voxel::VoxelValue;

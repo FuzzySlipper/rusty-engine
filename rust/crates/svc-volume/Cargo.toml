@@ -9,3 +9,6 @@ workspace = true
 [dependencies]
 core-space = { path = "../core-space" }
 core-voxel = { path = "../core-voxel" }
+
+[dev-dependencies]
+voxel-bodies-fixture.workspace = true

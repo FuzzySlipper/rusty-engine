@@ -46,7 +46,7 @@ mod world;
 pub use direction::{Axis, Direction6, Face};
 pub use grid::{ChunkDims, GridId, SpatialCellCoord, SpatialGridSpec, VoxelGridSpec};
 pub use origin::{GlobalPosition, GlobalPositionError, WorldOrigin};
-pub use region::{ChunkRegion, VoxelRegion};
+pub use region::{ChunkRegion, LocalVoxelRegion, VoxelRegion};
 pub use voxel::{ChunkCoord, LocalVoxelCoord, VoxelCoord, MAX_VOXEL_COORDINATE_ABS};
 pub use world::{WorldPos, WorldScalar, WorldVec};
 

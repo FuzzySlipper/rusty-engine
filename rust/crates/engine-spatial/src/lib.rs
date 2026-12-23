@@ -46,6 +46,7 @@ pub use surface_navigation::{
 mod transform;
 pub use transform::{EntityTransform, Quat};
 mod trigger;
+mod voxel_body;
 mod voxel_density;
 mod voxel_edit;
 mod voxel_picking;
@@ -130,7 +131,11 @@ pub use svc_mesh::{
     SurfaceMeshLimits, SurfaceMeshOptions, SurfaceMode, TerrainLayers, VertexPlacement,
     MAX_TERRAIN_LAYERS, MAX_TERRAIN_LAYER_SLOTS, MAX_TERRAIN_TRANSITION_CELLS,
 };
-pub use svc_volume::DEFAULT_DENSITY_MAGNITUDE;
+pub use svc_volume::{
+    CellMask, RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBody, VoxelBodyChild,
+    VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion, VoxelBodyPlan, VoxelBodyPose, VoxelBodyRevisions,
+    VoxelBodyRubble, VoxelBodyState, VoxelPalette, DEFAULT_DENSITY_MAGNITUDE,
+};
 pub use voxel_density::{
     density_stamp_box, density_voxel_center, voxel_count, EdgeCrossing, StampCrossing,
     VoxelDensityApplyError, VoxelDensityEdit, VoxelDensityEditService, VoxelDensityOperation,
