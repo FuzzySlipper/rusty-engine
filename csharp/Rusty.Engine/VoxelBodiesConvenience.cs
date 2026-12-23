@@ -51,9 +51,9 @@ public readonly partial record struct VoxelBodySceneRegion
 
 public readonly partial record struct VoxelBodyPresentationCreateRequest
 {
-    /// <summary>One material for each material slot, its bodies drawn as volumes in the scene with shadows.</summary>
+    /// <summary>One material for each material slot, its bodies drawn as volumes in the scene with shadows and no corner shade.</summary>
     public VoxelBodyPresentationCreateRequest(ReadOnlyMemory<VoxelSceneMaterialBinding> Materials)
-        : this(Materials, default, VoxelBodyDrawing.Volume, RenderLayer.Scene, ShadowCasting.Cast)
+        : this(Materials, default, VoxelBodyDrawing.Volume, RenderLayer.Scene, ShadowCasting.Cast, 0)
     {
     }
 }
@@ -62,7 +62,7 @@ public readonly partial record struct VoxelBodyPresentationUpdateRequest
 {
     /// <summary>Gives <paramref name="Presentation"/> the look another would be made with.</summary>
     public VoxelBodyPresentationUpdateRequest(VoxelBodyPresentation Presentation, VoxelBodyPresentationCreateRequest Look)
-        : this(Presentation, Look.Materials, Look.FaceMaterials, Look.Drawing, Look.Layer, Look.ShadowCasting)
+        : this(Presentation, Look.Materials, Look.FaceMaterials, Look.Drawing, Look.Layer, Look.ShadowCasting, Look.CornerOcclusion)
     {
     }
 }

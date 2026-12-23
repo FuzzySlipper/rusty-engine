@@ -229,6 +229,8 @@ impl Presentations {
                     NativeShadowCasting::Cast => ShadowCasting::Cast,
                     NativeShadowCasting::None => ShadowCasting::None,
                 },
+                // Not a number is no shade.
+                corner_occlusion: look.corner_occlusion.clamp(0.0, 1.0).max(0.0),
                 ..VoxelBodyLook::default()
             },
             drawing: look.drawing,
@@ -437,6 +439,7 @@ impl RuntimeVoxelBodiesBridge {
             drawing: request.drawing,
             layer: request.layer,
             shadow_casting: request.shadow_casting,
+            corner_occlusion: request.corner_occlusion,
         };
         let presentation = self.presentations.resolve(&look)?;
         let handle = request.presentation.value;

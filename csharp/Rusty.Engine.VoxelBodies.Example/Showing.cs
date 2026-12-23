@@ -87,6 +87,7 @@ internal sealed class Showing
     {
         // Burnt plaster is black on the side that faces the room.
         FaceMaterials = new[] { new VoxelSceneFaceMaterialBinding(BurntVariant, Plaster, SpatialFace.NegZ, _soot!) },
+        CornerOcclusion = 1,
     };
 
     private VoxelBodyEditResult Hit(IEngineContext engine, params VoxelBodyBrush[] brushes) =>

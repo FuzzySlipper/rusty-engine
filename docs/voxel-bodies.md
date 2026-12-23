@@ -178,8 +178,14 @@ every frame that shadow casters move, so hundreds of pieces in the air at once
 are where `Volume` is cheaper, unless they are close: a volume costs the GPU by
 the pixels its bodies cover, in the view and in each shadow map.
 
-Neither darkens the corners between cells: a section taken out of a scene with
-`Voxel.ConfigureVertexOcclusion` loses that shade while it is a body.
+`CornerOcclusion` darkens the corners between the cells, either way. With the
+strength the scene has from `Voxel.ConfigureVertexOcclusion`, a section taken out
+of it keeps its shade. The cells of a body shade each other, not the scene around
+them: where the section met the rest, the shade goes with the contact.
+
+A software adapter draws a volume correctly but slowly, and says so by refusing
+`voxelVolumes` in its [settings readout](renderer-settings.md#renderer-settings).
+`Meshes` costs less than half as much there.
 
 ## Out of a scene and back
 
