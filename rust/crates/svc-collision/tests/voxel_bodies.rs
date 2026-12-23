@@ -3,11 +3,12 @@
 
 use core_space::{ChunkCoord, ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec, WorldPos};
 use core_voxel::VoxelValue;
+use parry3d_f64::math::{Pose, Rotation, Vector};
 use svc_collision::{
     CollisionProjection, DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsJoint,
-    DynamicsJointFrame, DynamicsJointLimit, DynamicsRayFilter, DynamicsShape, DynamicsSolver,
-    DynamicsTether, DynamicsTetherEndpoint, DynamicsVoxelBodyInput, DynamicsWaterPlane,
-    DynamicsWind,
+    DynamicsJointFrame, DynamicsJointLimit, DynamicsRayFilter, DynamicsShape, DynamicsSleep,
+    DynamicsSolver, DynamicsTether, DynamicsTetherEndpoint, DynamicsVoxelBodyInput,
+    DynamicsWaterPlane, DynamicsWind,
 };
 use svc_spatial::VoxelWorld;
 use svc_volume::{
@@ -29,9 +30,13 @@ fn l(x: u32, y: u32, z: u32) -> LocalVoxelCoord {
 
 /// A solid block of the campaign's voxels at `pose`.
 fn block(dims: [u32; 3], pose: VoxelBodyPose) -> VoxelBody {
+    block_of(VOXEL_SIZE, dims, pose)
+}
+
+fn block_of(cell_size: f64, dims: [u32; 3], pose: VoxelBodyPose) -> VoxelBody {
     let [x, y, z] = dims;
     let values = vec![STONE; (x * y * z) as usize];
-    VoxelBody::new(ChunkDims::new(x, y, z).unwrap(), VOXEL_SIZE, &values)
+    VoxelBody::new(ChunkDims::new(x, y, z).unwrap(), cell_size, &values)
         .unwrap()
         .with_pose(pose)
 }
@@ -738,6 +743,50 @@ fn new_properties_leave_the_shape_and_its_ropes_alone() {
         .is_err());
 }
 
+/// Sleep set and then set back to the default is the default, for the body and
+/// for the pieces that come off it.
+#[test]
+fn sleep_set_back_to_the_default_is_the_default() {
+    let falls_asleep = |custom: Option<DynamicsSleep>| {
+        let mut solver = world();
+        let input = DynamicsVoxelBodyInput::new(BODY, PILLAR.density);
+        let first = DynamicsVoxelBodyInput {
+            sleep: custom.unwrap_or_default(),
+            ..input
+        };
+        let body = block([8, 4, 4], at(0.0, 0.0, 0.0));
+        let mut edited = Edited::insert(&mut solver, first, body);
+        if custom.is_some() {
+            solver.set_voxel_body_properties(input).unwrap();
+        }
+        edited.cut(&mut solver, |[x, _, _]| x == 3);
+        let mut asleep = [None; 2];
+        for tick in 0..120 {
+            step(&mut solver, 1);
+            for (asleep, id) in asleep.iter_mut().zip([BODY, PIECE]) {
+                if solver.body(id).unwrap().sleeping {
+                    asleep.get_or_insert(tick);
+                }
+            }
+        }
+        asleep
+    };
+    let new = falls_asleep(None);
+    assert!(new.iter().all(Option::is_some), "{new:?}");
+    for sleep in [
+        DynamicsSleep {
+            linear_speed: 0.0,
+            seconds: 30.0,
+        },
+        DynamicsSleep {
+            linear_speed: 1e-9,
+            seconds: 0.0,
+        },
+    ] {
+        assert_eq!(falls_asleep(Some(sleep)), new, "{sleep:?}");
+    }
+}
+
 /// Half as dense as water, a slab floats half under; with cells shot out of
 /// it, the wind has less to push on and the water less to hold.
 #[test]
@@ -882,6 +931,127 @@ fn a_piece_slides_over_the_seams_of_the_scene() {
                 // stops it in 1.84 m.
                 assert!((end[0] + 2.4131 - 1.84).abs() < 0.05, "{dims:?}: {end:?}");
                 assert!(highest < 0.004, "{dims:?}: {highest}");
+            }
+        }
+    }
+}
+
+/// Cells of a few millimetres hold a body up: on one large box of the scene,
+/// on boxes as small as they are, and on another body's cells.
+#[test]
+fn small_cells_hold_a_body_up() {
+    for cell_size in [0.002, 0.004, 0.006, 0.008, 0.012] {
+        let uneven = floor_of(cell_size, |x, z| (x * 7 + z * 13 + x * z) % 5 < 2);
+        for (floor, name) in [(floor(), "one box"), (uneven, "many boxes")] {
+            let size = 16.0 * cell_size;
+            let mut solver = DynamicsSolver::new(GRAVITY);
+            solver.bind_environment(&floor);
+            for (id, height) in [(BODY, 0.05), (OTHER, size + 0.01)] {
+                let input = DynamicsVoxelBodyInput {
+                    // It moves further in a step than half of such a cell.
+                    continuous_collision: id == OTHER,
+                    ..DynamicsVoxelBodyInput::new(id, PILLAR.density)
+                };
+                let pose = at(0.3 * cell_size, height, 0.3 * cell_size);
+                solver
+                    .insert_voxel_body(input, &block_of(cell_size, [16; 3], pose))
+                    .unwrap();
+                step(&mut solver, 120);
+            }
+            for (id, height) in [(BODY, 0.0), (OTHER, size)] {
+                let off = solver.body(id).unwrap().translation[1] - height;
+                assert!(off.abs() < 0.0015, "{cell_size}, {name}, {id:?}: {off}");
+            }
+        }
+    }
+}
+
+/// Whether the cells of two cubes of `count` cells a side share any space.
+fn overlap(solver: &DynamicsSolver, count: u32, cell_size: f64) -> bool {
+    let pose = |id| {
+        let body = solver.body(id).unwrap();
+        Pose::from_parts(
+            Vector::from(body.translation),
+            Rotation::from_array(body.rotation),
+        )
+    };
+    let between = pose(BODY).inverse() * pose(OTHER);
+    let middle = |at: u32| (f64::from(at) + 0.5) * cell_size;
+    let within = 0.25 * cell_size..(f64::from(count) - 0.25) * cell_size;
+    (0..count.pow(3)).any(|cell| {
+        let (x, y, z) = (
+            cell % count,
+            cell / count % count,
+            cell / count.pow(2) % count,
+        );
+        let at = between * Vector::new(middle(x), middle(y), middle(z));
+        (0..3).all(|axis| within.contains(&at[axis]))
+    })
+}
+
+/// Dropped from high enough to fall far more than a cell in a tick, a body
+/// stops on another one, whatever part of a tick is left when it gets there.
+#[test]
+fn a_fast_body_never_ends_inside_another() {
+    for (cell_size, heights) in [
+        (VOXEL_SIZE, [10.0, 15.0, 30.0]),
+        (0.012, [0.033, 0.3, 1.0]),
+        (0.004, [0.033, 0.1, 0.3]),
+    ] {
+        for height in heights {
+            for part in 0..3 {
+                let height = height * (1.0 + 0.03 * f64::from(part));
+                let mut solver = world();
+                for (id, above) in [(BODY, 0.0), (OTHER, 16.0 * cell_size + height)] {
+                    let input = DynamicsVoxelBodyInput {
+                        continuous_collision: true,
+                        ..DynamicsVoxelBodyInput::new(id, PILLAR.density)
+                    };
+                    let body = block_of(cell_size, [16; 3], at(0.0, above, 0.0));
+                    solver.insert_voxel_body(input, &body).unwrap();
+                }
+                let falls = (2.0 * height / 9.81).sqrt() / TICK;
+                step(&mut solver, falls as u32 + 60);
+                assert!(
+                    !overlap(&solver, 16, cell_size),
+                    "{cell_size} from {height}"
+                );
+            }
+        }
+    }
+}
+
+/// And such a body slides over the seams of the scene.
+#[test]
+fn small_cells_slide_over_the_seams_of_the_scene() {
+    for scene in [0.05, 0.25] {
+        let floor = floor_of(scene, |x, z| (x * 7 + z * 13 + x * z) % 5 < 2);
+        for cell_size in [0.002, 0.004, 0.008, 0.012, 0.02] {
+            for speed in [0.5, 3.0] {
+                let input = DynamicsVoxelBodyInput {
+                    linear_velocity: [speed, 0.0, 0.1 * speed],
+                    friction: 0.0,
+                    ..DynamicsVoxelBodyInput::new(BODY, PILLAR.density)
+                };
+                let start = -24.0 * scene;
+                let pose = at(start, 0.0005, 0.3 * cell_size);
+                let mut solver = DynamicsSolver::new(GRAVITY);
+                solver.bind_environment(&floor);
+                solver
+                    .insert_voxel_body(input, &block_of(cell_size, [8; 3], pose))
+                    .unwrap();
+                let mut highest = 0.0_f64;
+                for _ in 0..90 {
+                    step(&mut solver, 1);
+                    highest = highest.max(solver.body(BODY).unwrap().translation[1]);
+                }
+                let slid = solver.body(BODY).unwrap().translation[0] - start;
+                // As far as half the scene's friction lets it.
+                let expected = speed * speed * 1.84 / 9.0;
+                assert!(
+                    (slid - expected).abs() < 0.01 && highest < 0.0008,
+                    "{cell_size} on {scene} at {speed} m/s: slid {slid}, up {highest}"
+                );
             }
         }
     }

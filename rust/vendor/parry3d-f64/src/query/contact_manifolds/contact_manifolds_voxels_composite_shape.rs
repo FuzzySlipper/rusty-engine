@@ -248,7 +248,7 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                     /*
                      * Filter-out points that don’t belong to this block.
                      */
-                    let test_voxel = Cuboid::new(radius1 + Vector::splat(1.0e-2));
+                    let test_voxel = Cuboid::new(radius1 + point_slack(radius1));
                     let penetration_dir1 = if flipped {
                         manifold.local_n2
                     } else {
@@ -334,9 +334,20 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
 /// How many voxels away the other shape may be from a chunk that is looked at.
 pub(super) const NEAR_VOXELS: Real = 4.0;
 
+/// How far outside a voxel a contact point still belongs to it: a centimetre,
+/// or a quarter of a voxel where that is less. The shape a voxel is tested as
+/// reaches a voxel past the grid, and a point down there is no contact of it.
+pub(super) fn point_slack(radius: Vector) -> Vector {
+    Vector::splat(1.0e-2).min(radius * 0.5)
+}
+
 /// How much of a voxel and a box must lie side by side, across a contact's
-/// normal, for the contact to be one.
+/// normal, for the contact to be one: this many metres, or [`SIDE_SHARE`] of
+/// the thinner of the two where that is less.
 const SIDE_OVERLAP: Real = 1.0e-2;
+
+/// The share of a small voxel, or of a thin box, that is enough to hold it.
+const SIDE_SHARE: Real = 0.25;
 
 /// Whether a contact with a box would push a voxel back from a side that it is
 /// passing over. Boxes that lie side by side in a composite shape make one flat
@@ -355,7 +366,9 @@ fn grazes_side(
     let voxel = Cuboid::new(radius1).compute_aabb(&(*pos21 * Pose::from_translation(center1)));
     (0..DIM).any(|side| {
         let half = cuboid2.half_extents[side];
+        let thinner = (voxel.maxs[side] - voxel.mins[side]).min(2.0 * half);
         normal2[side].abs() < 0.5
-            && voxel.maxs[side].min(half) - voxel.mins[side].max(-half) < SIDE_OVERLAP
+            && voxel.maxs[side].min(half) - voxel.mins[side].max(-half)
+                < SIDE_OVERLAP.min(thinner * SIDE_SHARE)
     })
 }

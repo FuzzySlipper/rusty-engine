@@ -69,7 +69,9 @@ pub struct DynamicsVoxelBodyInput {
     pub collision_mask: u32,
     pub enabled: bool,
     pub sleeping: bool,
-    /// Look ahead along a fast body's path for what it is about to hit.
+    /// Look ahead along a fast body's path for what it is about to hit. Without
+    /// it, a body that moves more than half a cell in a tick may end inside
+    /// another voxel body.
     pub continuous_collision: bool,
     pub sleep: DynamicsSleep,
 }

@@ -5,7 +5,8 @@ use core_space::ChunkCoord;
 use rapier3d_f64::prelude::{
     ColliderBuilder, ColliderHandle, Group, IntegrationParameters, InteractionGroups,
     InteractionTestMode, LockedAxes, MassProperties, PhysicsWorld, Pose, RigidBody,
-    RigidBodyBuilder, RigidBodyHandle, RigidBodyType, Rotation, SharedShape, Vector,
+    RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle, RigidBodyType, Rotation, SharedShape,
+    Vector,
 };
 
 use crate::hull::{against, DynamicsHull, SolverHull, WaterLoad};
@@ -1392,12 +1393,17 @@ impl DynamicsSolver {
 /// farthest point moves slower than twice its threshold, so the threshold is
 /// half the speed.
 pub(crate) fn apply_sleep(body: &mut RigidBody, sleep: DynamicsSleep) {
-    if sleep.linear_speed > 0.0 {
-        body.activation_mut().normalized_linear_threshold = sleep.linear_speed / 2.0;
-    }
-    if sleep.seconds > 0.0 {
-        body.activation_mut().time_until_sleep = sleep.seconds;
-    }
+    let activation = body.activation_mut();
+    activation.normalized_linear_threshold = if sleep.linear_speed > 0.0 {
+        sleep.linear_speed / 2.0
+    } else {
+        RigidBodyActivation::default_normalized_linear_threshold()
+    };
+    activation.time_until_sleep = if sleep.seconds > 0.0 {
+        sleep.seconds
+    } else {
+        RigidBodyActivation::default_time_until_sleep()
+    };
 }
 
 /// The rigid body `body` asks for, without its shape or mass.

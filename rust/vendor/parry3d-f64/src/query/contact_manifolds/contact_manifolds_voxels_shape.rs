@@ -1,4 +1,4 @@
-use super::contact_manifolds_voxels_composite_shape::NEAR_VOXELS;
+use super::contact_manifolds_voxels_composite_shape::{point_slack, NEAR_VOXELS};
 use crate::bounding_volume::{Aabb, BoundingVolume};
 use crate::math::{IVector, IVectorExt, Int, Pose, Real, Vector, VectorExt, DIM};
 use crate::query::{
@@ -281,7 +281,7 @@ pub fn contact_manifolds_voxels_shape<ManifoldData, ContactData>(
             /*
              * Filter-out points that don’t belong to this block.
              */
-            let test_voxel = Cuboid::new(radius1 + Vector::splat(1.0e-2));
+            let test_voxel = Cuboid::new(radius1 + point_slack(radius1));
             let penetration_dir1 = if flipped {
                 manifold.local_n2
             } else {

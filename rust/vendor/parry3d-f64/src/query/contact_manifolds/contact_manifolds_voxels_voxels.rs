@@ -1,3 +1,4 @@
+use super::contact_manifolds_voxels_composite_shape::point_slack;
 use crate::bounding_volume::BoundingVolume;
 use crate::math::{Pose, Real, Vector};
 use crate::query::contact_manifolds::{CanonicalVoxelShape, VoxelsShapeContactManifoldsWorkspace};
@@ -66,8 +67,10 @@ pub fn contact_manifolds_voxels_voxels<'a, ManifoldData, ContactData>(
     let radius1 = voxels1.voxel_size() / 2.0;
     let radius2 = voxels2.voxel_size() / 2.0;
 
-    let aabb1 = voxels1.local_aabb().loosened(prediction / 2.0);
-    let aabb2 = voxels2.local_aabb().loosened(prediction / 2.0);
+    // Each by all of `prediction`: voxels are looked for where these meet, and halfway between
+    // two shapes further apart than half of it there are none.
+    let aabb1 = voxels1.local_aabb().loosened(prediction);
+    let aabb2 = voxels2.local_aabb().loosened(prediction);
 
     let pos21 = pos12.inverse();
 
@@ -193,8 +196,8 @@ pub fn contact_manifolds_voxels_voxels<'a, ManifoldData, ContactData>(
             /*
              * Filter-out points that don’t belong to this block.
              */
-            let test_voxel1 = Cuboid::new(radius1 + Vector::splat(1.0e-2));
-            let test_voxel2 = Cuboid::new(radius2 + Vector::splat(1.0e-2));
+            let test_voxel1 = Cuboid::new(radius1 + point_slack(radius1));
+            let test_voxel2 = Cuboid::new(radius2 + point_slack(radius2));
             let penetration_dir1 = manifold.local_n1;
 
             for (i, pt) in manifold.points.iter().enumerate() {

@@ -27,6 +27,10 @@ heightfield, or the compound of merged boxes a scene chunk is):
   the side of each next box
   (`a_piece_slides_over_the_seams_of_the_scene`). `Voxels` avoids this among its
   own voxels by knowing their neighbours; a compound knows nothing of them.
+  "Hardly" is a centimetre, or a quarter of the voxel or the box where that is
+  less, so a voxel of a few millimetres still stands on a floor
+  (`small_cells_hold_a_body_up`, `small_cells_slide_over_the_seams_of_the_scene`).
+  In a scene whose own voxels are 12 mm or less, seams still trip a body.
 
 Both there and against a single shape (`contact_manifolds_voxels_shape.rs`):
 
@@ -36,6 +40,22 @@ Both there and against a single shape (`contact_manifolds_voxels_shape.rs`):
   a scene chunk is most of a tumbling body. The four voxels keep the contacts at
   the far end of a face that slaps down
   (`a_wall_that_slaps_down_stays_out_of_the_ground`).
+
+There and between two `Voxels` (`contact_manifolds_voxels_voxels.rs`):
+
+- **Slack in proportion.** A contact point belonged to a voxel up to a
+  centimetre outside it. The shape a voxel is tested as reaches one voxel past
+  the grid, so with voxels under 5 mm those points counted too, and a body stood
+  a voxel above the floor. The slack is now at most a quarter of a voxel
+  (`small_cells_hold_a_body_up`).
+
+Between two `Voxels`:
+
+- **Half the prediction.** Each shape's bounds grew by half of `prediction`, and
+  voxels were looked for only where they overlapped, which between two shapes
+  further apart than that holds none. A block of 2 m that fell 10 m or more ended
+  inside the one it landed on in 8 drops of 168
+  (`a_fast_body_never_ends_inside_another`).
 
 Against a ball (`contact_manifolds_voxels_ball.rs`, and its call in
 `src/query/default_query_dispatcher.rs`), both held by
