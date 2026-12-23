@@ -1782,8 +1782,9 @@ impl Renderer {
     }
 
     /// Bake the volume's dirty bricks now, those of a bake that a frame
-    /// started among them, on this thread's workers, and upload them: for tools and tests that want the volume before the
-    /// next frame. `None` without a request.
+    /// started among them, on this thread's workers, and upload them: for
+    /// tools and tests that want the volume before the next frame. `None`
+    /// without a request.
     pub fn bake_indirect_light_now(&mut self) -> Option<IndirectLightReadout> {
         self.tables.environment.indirect_light?;
         self.probes.recall();

@@ -1298,9 +1298,6 @@ impl ProbeVolume {
         if self.job.take().is_none() {
             return;
         }
-        if let Some(away) = &mut self.away {
-            away.forget();
-        }
         for state in self.volume.iter_mut().flat_map(|volume| &mut volume.states) {
             state.probes_dirty |= std::mem::take(&mut state.in_flight);
         }
@@ -1312,6 +1309,10 @@ impl ProbeVolume {
         self.schedule.dirty = None;
         self.baked_generation = batch.generation;
         self.batch_bricks = 0;
+        // The host's worker does not see these bricks, baking or not.
+        if let Some(away) = &mut self.away {
+            away.forget();
+        }
         let mut results = Vec::new();
         run_batch(batch, &self.solids, &mut |result| {
             results.push(result);
