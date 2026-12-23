@@ -121,7 +121,10 @@ other lights and the [backdrop](skies.md#the-backdrop) keep their shadow maps.
 The rays meet what the cascades would draw, from the renderer's
 [ray scene](performance.md#renderer-statistics): the scene layer's shown
 parts that cast, swaying with the wind, and the scatter copies within the
-sun's reach, and heightfield tiles [as their pages draw](heightfield-terrain.md#drawing). A masked material casts where its base texture's alpha, times
+sun's reach, and heightfield tiles [as their pages draw](heightfield-terrain.md#drawing).
+A voxel body [shown as a volume](voxel-bodies.md#on-the-screen) has no
+triangles: a ray that enters its box walks its cells, so an edit shows in the
+next frame and builds nothing. A masked material casts where its base texture's alpha, times
 its part's and vertices' colour alpha, reaches the cutoff, read at the
 mesh's uv through the sampler its material binds, a voxel surface's tiling
 included (a triplanar material's projection is not followed). Per-vertex flutter, morph targets and a product shader's
@@ -179,7 +182,9 @@ extent, spacing, bounces, ambient))` asks for one volume over the box
 `center ± extent`. The Engine places probes `spacing` apart (0.5 to 8 m, at
 most 262,144 probes) on a world lattice, traces 64 rays from each through
 the world's shown opaque triangles, and keeps what arrives as low-order
-spherical harmonics (four RGB coefficients a probe). A ray that leaves the scene sees the sky:
+spherical harmonics (four RGB coefficients a probe). A voxel body shown as a
+volume has no triangles, so it takes the probes' light and neither stops nor
+gives any. A ray that leaves the scene sees the sky:
 the hemisphere light, the sky's light when it is on, and the ambient light
 when `ambient` is `IndirectAmbient.Sky`. A ray that hits a surface sees its
 emission (times its emission map's mean) and its colour (times its texture's
@@ -321,7 +326,10 @@ sky's light. It is a port of Bevy's Solari without its ReSTIR.
   `gi-paths` are its passes.
 - **What rays meet:** the opaque parts that cast shadows, the
   [ray scene](performance.md#renderer-statistics)'s rest geometry and scatter
-  copies within the sun's reach. Grass that casts no shadow stops no path. A
+  copies within the sun's reach, and voxel volumes, with their materials' maps.
+  Grass that casts no shadow stops no path. Paths aim at a glowing mesh's
+  triangles but only happen on a volume's glowing cells, so the light of those
+  is noisier and the temporal stage loses some of it. A
   hit reads its base texture at the mesh's uv, or its material's mean past 256
   textures; a product shader's material reads as its mean. Every ray tests
   masks.
@@ -432,11 +440,12 @@ and `covered` mark the pixels whose own surface the ray scene lacks or hides:
 
 - Not in the reference at all: fog, particles, sprites, splats, precipitation,
   the sea, the viewmodel, the backdrop and light coming through a leaf.
-- Only seen directly: blended parts and water, voxel volumes, and parts that
-  cast no shadow. Light passes them.
+- Only seen directly: blended parts and water, and parts that cast no shadow.
+  Light passes them.
 - Simpler to a later bounce: base colour from one texture level, one roughness,
-  metalness and emission for a material, no normal maps, layers, decals or
-  weather; a product's shader by its material alone.
+  metalness and emission for a material, no normal maps (a voxel volume keeps
+  all its maps), layers, decals or weather; a product's shader by its material
+  alone.
 - Met as it stands before its morph: heightfield ground nearing a coarser ring.
   Where it is drawn lower, its own unmorphed ground shades it.
 - One surface where the world pass has many: a distant plant's card is lit at

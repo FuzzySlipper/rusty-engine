@@ -627,8 +627,8 @@ fn a_volume_gives_back_what_it_held() {
     assert_eq!((empty.volumes, empty.slots_used), (0, 0));
 }
 
-/// Nothing bounces, so the offline reference of the volume's light is what
-/// the world pass draws of it.
+/// Nothing bounces, so the offline reference of the volume's light, its own
+/// shade on itself included, is what the world pass draws of it.
 #[test]
 fn a_volume_gives_the_reference_the_surface_it_draws() {
     let body = corridor().body().with_pose(tilted());
@@ -642,6 +642,8 @@ fn a_volume_gives_the_reference_the_surface_it_draws() {
             default_world_lights: false,
             settings: RendererSettingsDescriptor {
                 specular_antialiasing: false,
+                shadows: true,
+                ray_traced_shadows: true,
                 ..RendererSettingsDescriptor::DEFAULT
             },
             ..RendererOptions::default()
@@ -663,6 +665,8 @@ fn a_volume_gives_the_reference_the_surface_it_draws() {
             height - 30..height + 30,
         );
         println!("volume: {apart}");
-        assert!(apart.abs() < 0.01, "{apart} apart");
+        // The live rays start further off a surface than the reference's, which
+        // moves the edges of the shade by a part of a pixel.
+        assert!(apart.abs() < 0.02, "{apart} apart");
     }
 }

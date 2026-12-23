@@ -248,7 +248,6 @@ pub fn write_reference(
             "volumetricFog": gaps.volumetric_fog,
         },
         "afterTheFirstSurface": {
-            "volumesLeftOut": gaps.volumes,
             "blendedPartsLeftOut": gaps.blended_parts,
             "partsCastingNothing": gaps.parts_casting_nothing,
             "mappedPartsSimpler": gaps.mapped_parts,

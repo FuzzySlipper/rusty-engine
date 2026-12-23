@@ -29,11 +29,22 @@
 //   the high bytes of its entries, or NO_SLOT when they fit in one.
 // - a palette entry: xyz the material row of each face (+X, -X, +Y, -Y, +Z,
 //   -Z), 16 bits each; w its quarter turns.
+//
+// `volume_bricks` has four texels an axis for each slot: a brick's solid
+// cells, a bit each. `volume_cells` has sixteen: a cell's palette entry.
+//
+// What draws a volume binds them in group 1, in place of a material. A pass
+// that traces rays (RAY_TRACE) has other things there and meets any volume,
+// so it has them beside the ray scene, in group 4 (`rusty::ray`).
+#ifdef RAY_TRACE
+@group(4) @binding(11) var volume_rows: texture_2d<u32>;
+@group(4) @binding(12) var volume_bricks: texture_3d<u32>;
+@group(4) @binding(13) var volume_cells: texture_3d<u32>;
+#else
 @group(1) @binding(0) var volume_rows: texture_2d<u32>;
-// Four texels an axis for each slot: a brick's solid cells, a bit each.
 @group(1) @binding(1) var volume_bricks: texture_3d<u32>;
-// Sixteen texels an axis for each slot: a cell's palette entry.
 @group(1) @binding(2) var volume_cells: texture_3d<u32>;
+#endif
 
 const NO_SLOT: u32 = 0xffffffffu;
 // Rows across `volume_rows`, a power of two (render-wgpu

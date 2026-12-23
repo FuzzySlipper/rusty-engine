@@ -22,6 +22,10 @@
 //!   A tile whose material masks or casts through a product stage, or all of
 //!   them under [`Renderer::set_ray_terrain_triangles`], are expanded to
 //!   triangles by a worker instead.
+//! - **Voxel volumes** (`volumes.rs`) have no triangles: each is an
+//!   instance of one BLAS they all share, a box, stretched over its solid
+//!   cells. A ray that comes to the box walks the cells (`rusty::ray`), so
+//!   an edit builds nothing.
 //! - **TLAS:** rebuilt each frame at the first world view, through
 //!   wgpu-hal from an instance buffer: wgpu's safe path re-serialises and
 //!   re-validates every instance on the CPU, which scatter copies make
@@ -408,6 +412,9 @@ const VERTEX_BYTES: u64 = (crate::pipelines::VERTEX_FLOATS * 4) as u64;
 /// `VkAccelerationStructureInstanceKHR`: a 3×4 transform, custom data and
 /// mask, offset and flags, and the BLAS's device address.
 const INSTANCE_WORDS: usize = 16;
+/// The offset a voxel volume's instance carries, which a ray tells its box
+/// from a heightfield page's by (`ray.wgsl` `RAY_VOLUME`).
+const VOLUME_OFFSET: u32 = 1;
 const INSTANCE_BYTES: u64 = (INSTANCE_WORDS * 4) as u64;
 /// The fewest rows the instance buffer and TLAS are made for; they grow to
 /// the rows a frame needed, and half again.
@@ -446,17 +453,19 @@ pub(crate) fn request(adapter: &wgpu::Adapter, descriptor: &mut wgpu::DeviceDesc
         .max_binding_array_elements_per_shader_stage =
         granted.max_binding_array_elements_per_shader_stage;
     // The traced shadows bind a fifth group, of six more storage buffers,
-    // the mask's texture and the terrain pages' (`ray_shadows.rs`); global
-    // illumination's
-    // passes four more of each (`ray_gi.rs`).
+    // the mask's texture, the terrain pages', and the voxel volumes' seven and
+    // three samplers (`ray_shadows.rs`); global illumination's passes four more
+    // buffers and textures (`ray_gi.rs`).
     let limits = &mut descriptor.required_limits;
     limits.max_bind_groups = limits.max_bind_groups.max(5).min(granted.max_bind_groups);
     limits.max_storage_buffers_per_shader_stage = (limits.max_storage_buffers_per_shader_stage
         + 10)
         .min(granted.max_storage_buffers_per_shader_stage);
     limits.max_sampled_textures_per_shader_stage = (limits.max_sampled_textures_per_shader_stage
-        + 6)
-    .min(granted.max_sampled_textures_per_shader_stage);
+        + 13)
+        .min(granted.max_sampled_textures_per_shader_stage);
+    limits.max_samplers_per_shader_stage =
+        (limits.max_samplers_per_shader_stage + 3).min(granted.max_samplers_per_shader_stage);
     // The paths write eight targets' worth of light and guides.
     limits.max_storage_textures_per_shader_stage = limits
         .max_storage_textures_per_shader_stage
@@ -619,10 +628,17 @@ enum Compaction {
 /// A range to build: its mesh, and whether as a heightfield page's boxes.
 type Build<'a> = (BlasKey, &'a GpuMesh, bool);
 
+/// What an instance is made of.
+enum Shape {
+    Range(BlasKey),
+    /// A voxel volume, in the box all volumes share.
+    Volume,
+}
+
 /// A shown part's instance: its BLAS, transform (3×4, row-major), mask and
 /// its material's wind bend (0: no wind).
 struct Instance {
-    key: BlasKey,
+    shape: Shape,
     part: PartId,
     transform: [f32; 12],
     mask: u8,
@@ -663,6 +679,10 @@ pub(crate) struct RayScene {
     /// The shown masked parts rays meet, from the last walk
     /// (`ray_shadows.rs`).
     masked: Vec<crate::ray_shadows::Masked>,
+    /// The shown voxel volumes' parts, from the last walk.
+    volumes: Vec<PartId>,
+    /// The unit box their instances stretch, once one is shown.
+    volume_box: Option<wgpu::Blas>,
     /// Counts the TLAS made, so what binds it knows when it is another.
     generation: u64,
     /// The TLAS has been built, so a ray may trace it.
@@ -730,6 +750,8 @@ impl RayScene {
             built: None,
             instances: Vec::new(),
             masked: Vec::new(),
+            volumes: Vec::new(),
+            volume_box: None,
             generation: 0,
             traceable: false,
             runs: None,
@@ -782,6 +804,11 @@ impl RayScene {
     /// The shown masked parts rays meet, from the last walk.
     pub fn masked(&self) -> &[crate::ray_shadows::Masked] {
         &self.masked
+    }
+
+    /// The shown voxel volumes' parts, as the last walk found them.
+    pub fn volumes(&self) -> &[PartId] {
+        &self.volumes
     }
 
     /// Counts the walks of the parts.
@@ -1037,6 +1064,9 @@ impl Renderer {
             self.build_blases(&mut scene, &builds);
             scene.runs_stale = true;
         }
+        if scene.volume_box.is_none() && !scene.volumes.is_empty() {
+            scene.volume_box = volume_box(&self.gpu);
+        }
         self.ray_scene = Some(scene);
         self.prepare_ray_shadows();
     }
@@ -1049,6 +1079,7 @@ impl Renderer {
         let parts = &self.tables.parts;
         let mut instances = Vec::new();
         let mut masked = Vec::new();
+        let mut volumes = Vec::new();
         let mut used = HashSet::new();
         // Ranges needing a build, with their triangles and since when.
         let mut wanted: Vec<(Build<'a>, u64, u64)> = Vec::new();
@@ -1071,20 +1102,38 @@ impl Renderer {
                     .class
                     .features
                     .contains(crate::shaders::Features::BILLBOARD)
-                // A volume's part is the box around its cells.
-                || state
-                    .class
-                    .features
-                    .contains(crate::shaders::Features::VOLUME)
                 || (scattered && state.class.blend)
                 || part.wireframe
-                || part.index_count < 3
                 || id >= 1 << 24
             {
                 continue;
             }
             let mask = part_mask(state);
             if mask == 0 {
+                continue;
+            }
+            let row = id * crate::tables::PART_ROW_FLOATS;
+            let model = &parts.gpu[row..row + 16];
+            if state
+                .class
+                .features
+                .contains(crate::shaders::Features::VOLUME)
+            {
+                let solid = &state.local_bounds;
+                let stretched = glam::Mat4::from_cols_slice(model)
+                    * glam::Mat4::from_translation(solid.min)
+                    * glam::Mat4::from_scale(solid.max - solid.min);
+                volumes.push(id as PartId);
+                instances.push(Instance {
+                    shape: Shape::Volume,
+                    part: id as PartId,
+                    transform: rows_of(&stretched.to_cols_array()),
+                    mask,
+                    bend: 0.0,
+                });
+                continue;
+            }
+            if part.index_count < 3 {
                 continue;
             }
             let Some(mesh) = self.part_mesh(part) else {
@@ -1152,12 +1201,10 @@ impl Renderer {
             if scattered {
                 continue;
             }
-            let row = id * crate::tables::PART_ROW_FLOATS;
-            let model = &parts.gpu[row..row + 16];
             instances.push(Instance {
-                key,
+                shape: Shape::Range(key),
                 part: id as PartId,
-                transform: std::array::from_fn(|index| model[(index % 4) * 4 + index / 4]),
+                transform: rows_of(model),
                 mask,
                 bend: self.wind_bend(&part.material, state.class.features),
             });
@@ -1191,6 +1238,7 @@ impl Renderer {
         scene.waiting = wanted.len() as u32 + unexpanded;
         scene.instances = instances;
         scene.masked = masked;
+        scene.volumes = volumes;
         scene.stale = scene.waiting > 0;
         builds
     }
@@ -1436,18 +1484,18 @@ impl Renderer {
         let time = self.presentation_time as f32;
         let mut rows: Vec<u32> = Vec::with_capacity(scene.instances.len() * INSTANCE_WORDS);
         for instance in &scene.instances {
-            let Some(address) = scene
-                .blases
-                .get(&instance.key)
-                .and_then(|entry| entry.blas.handle())
-            else {
+            let (blas, offset) = match &instance.shape {
+                Shape::Range(key) => (scene.blases.get(key).map(|entry| &entry.blas), 0),
+                Shape::Volume => (scene.volume_box.as_ref(), VOLUME_OFFSET),
+            };
+            let Some(address) = blas.and_then(wgpu::Blas::handle) else {
                 continue;
             };
             let transform = leaning(instance.transform, instance.bend, wind, time);
             rows.extend(transform.map(f32::to_bits));
             rows.extend_from_slice(&[
                 instance.part | (u32::from(instance.mask) << 24),
-                0,
+                offset,
                 address as u32,
                 (address >> 32) as u32,
             ]);
@@ -1902,6 +1950,60 @@ fn blas_key(part: &crate::tables::Part, state: &crate::tables::PartState) -> Bla
         owner: part.owner,
         opaque: !state.class.blend && !state.class.features.caster_fragment(),
     }
+}
+
+/// A 4×4 column-major transform as an instance's 3×4 row-major one.
+fn rows_of(model: &[f32]) -> [f32; 12] {
+    std::array::from_fn(|index| model[(index % 4) * 4 + index / 4])
+}
+
+/// The unit box voxel volumes' instances stretch over their cells, built;
+/// none when the device has no room for it.
+fn volume_box(gpu: &Gpu) -> Option<wgpu::Blas> {
+    let device = &gpu.device;
+    let size = wgpu::BlasAABBGeometrySizeDescriptor {
+        primitive_count: 1,
+        flags: wgpu::AccelerationStructureGeometryFlags::empty(),
+    };
+    let blas = crate::gpu::allocating(device, || {
+        device.create_blas(
+            &wgpu::CreateBlasDescriptor {
+                label: Some("render-wgpu ray volume"),
+                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            },
+            wgpu::BlasGeometrySizeDescriptors::AABBs {
+                descriptors: vec![size.clone()],
+            },
+        )
+    })
+    .ok()?;
+    let corners: [f32; 6] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let corners = crate::gpu::buffer_init(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some("render-wgpu ray volume"),
+            contents: bytemuck::cast_slice(&corners),
+            usage: wgpu::BufferUsages::BLAS_INPUT,
+        },
+    );
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("render-wgpu ray volume"),
+    });
+    encoder.build_acceleration_structures(
+        [&wgpu::BlasBuildEntry {
+            blas: &blas,
+            geometry: wgpu::BlasGeometries::AabbGeometries(vec![wgpu::BlasAabbGeometry {
+                size: &size,
+                stride: wgpu::AABB_GEOMETRY_MIN_STRIDE,
+                aabb_buffer: &corners,
+                primitive_offset: 0,
+            }]),
+        }],
+        std::iter::empty(),
+    );
+    gpu.queue.submit([encoder.finish()]);
+    Some(blas)
 }
 
 /// What a part is to a ray: it casts (honouring `shadowCasting`), and it

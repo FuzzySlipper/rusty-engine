@@ -986,7 +986,11 @@ fn previous_hit_position(ray: RayHit, position: vec3<f32>) -> vec3<f32> {
     if ray_parts[ray.part].source.y != 0u {
         return position;
     }
-    let local = ray.world_to_object * vec4<f32>(position, 1.0);
+    var local = ray.world_to_object * vec4<f32>(position, 1.0);
+    if ray.in_volume {
+        // Its instance's space is not its model's (`resolve_volume`).
+        local = ray.volume.point * ray_parts[ray.part].tile.w;
+    }
     return (previous_models[ray.part] * vec4<f32>(local, 1.0)).xyz;
 }
 

@@ -168,9 +168,11 @@ receive shadows and take decals:
   An edit uploads the cells it changed and builds no mesh.
 - **`Meshes`** merges the cells' faces into one mesh for each block of 16 cells a
   side, or one for all of a body of 32 or fewer a side. An edit meshes the blocks
-  it reached, once for a whole call. Only these are in the ray scene, so
-  ray-traced shadows and reflections and the indirect light's bake see a body
-  drawn this way and not a volume.
+  it reached, once for a whole call.
+
+Ray-traced shadows, occlusion and global illumination meet a body either way.
+The [probe volume](lighting.md#indirect-light-the-probe-volume)'s bake traces
+triangles, so it sees a body drawn as meshes and not one drawn as a volume.
 
 Choose `Meshes` for what stands still or fills the view: walls, cover, a room
 being shot apart, a heap that has come to rest. It costs the CPU by the mesh in

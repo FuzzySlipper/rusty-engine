@@ -135,9 +135,9 @@ impl Features {
     /// (render-wgpu `ray_shadows.rs`). The pipeline reads the mask pass's
     /// result.
     pub const RAY_SHADOWS: Self = Self::bit(16777216);
-    /// With RAY_SHADOWS, the fragment traces its own ray: the blended
-    /// pipelines only, which the mask does not hold. The opaque ones ran
-    /// three to five times slower with a ray in them.
+    /// The pass traces rays itself: every compute pass that does, and with
+    /// RAY_SHADOWS the blended pipelines, which the mask does not hold. The
+    /// opaque ones ran three to five times slower with a ray in them.
     pub const RAY_TRACE: Self = Self::bit(33554432);
     /// The opaque world draws direct light alone: rays bring the indirect
     /// light after it (render-wgpu `ray_gi.rs`). A target's feature, as
@@ -524,6 +524,12 @@ const MODULES: [(&str, &str); 31] = [
         "shaders/terrain_ray.wgsl",
         include_str!("shaders/terrain_ray.wgsl"),
     ),
+    ("shaders/eye.wgsl", include_str!("shaders/eye.wgsl")),
+    ("shaders/volume.wgsl", include_str!("shaders/volume.wgsl")),
+    (
+        "shaders/volume_material.wgsl",
+        include_str!("shaders/volume_material.wgsl"),
+    ),
     ("shaders/ray.wgsl", include_str!("shaders/ray.wgsl")),
     ("shaders/ray_hit.wgsl", include_str!("shaders/ray_hit.wgsl")),
     (
@@ -549,13 +555,7 @@ const MODULES: [(&str, &str); 31] = [
         "shaders/splat_common.wgsl",
         include_str!("shaders/splat_common.wgsl"),
     ),
-    ("shaders/eye.wgsl", include_str!("shaders/eye.wgsl")),
     ("shaders/card.wgsl", include_str!("shaders/card.wgsl")),
-    ("shaders/volume.wgsl", include_str!("shaders/volume.wgsl")),
-    (
-        "shaders/volume_material.wgsl",
-        include_str!("shaders/volume_material.wgsl"),
-    ),
 ];
 
 /// The import path a product shader's module takes.
@@ -1367,10 +1367,7 @@ mod tests {
             Entry::Upscale,
             Entry::RayProbe,
             Entry::RayInstances,
-            Entry::RayMask,
-            Entry::RayGi,
             Entry::RayGiComposite,
-            Entry::RayReference,
             Entry::Splats,
             Entry::SplatCards,
             Entry::SplatLight,
@@ -1388,6 +1385,9 @@ mod tests {
             Entry::OceanPattern,
         ] {
             compose_case(&mut shaders, entry, Features::default());
+        }
+        for entry in [Entry::RayMask, Entry::RayGi, Entry::RayReference] {
+            compose_case(&mut shaders, entry, Features::RAY_TRACE);
         }
         // The passes that draw into a world target with its motion target.
         for entry in [Entry::Effects, Entry::Ghost, Entry::Precipitation] {

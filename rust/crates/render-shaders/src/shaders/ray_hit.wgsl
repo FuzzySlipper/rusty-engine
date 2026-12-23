@@ -4,10 +4,12 @@
 // paths of global illumination (`ray_gi.wgsl`) and of the offline reference
 // (`ray_reference.wgsl`) read it: the part's rows and pooled vertices
 // (render-wgpu `ray_shadows.rs` `pooled_rows`), which hold less than the
-// world pass draws, or a heightfield tile's page.
+// world pass draws, a heightfield tile's page or a voxel volume's cell.
 
 #import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, NO_TEXTURE, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
 #import rusty::terrain_ray::{ray_rows, terrain_point}
+#import rusty::volume::{volume_grid, NO_AXIS}
+#import rusty::volume_material::volume_surface
 
 // The floats of a pooled vertex's normal and colour (`pipelines.rs`).
 const NORMAL_FLOAT: u32 = 3u;
@@ -72,9 +74,38 @@ fn resolve_page_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Sur
     );
 }
 
+// What a ray hit of a voxel volume: the cell's face and its material's maps,
+// as the volume draws them.
+fn resolve_volume(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
+    let part = ray_parts[hit.part];
+    let grid = volume_grid(part.slots);
+    // Whichever way the ray leaves the cell it started in.
+    let axis = select(hit.volume.axis, 1u, hit.volume.axis == NO_AXIS);
+    var face = vec3<f32>(0.0);
+    face[axis] = select(hit.volume.side, 1.0, hit.volume.axis == NO_AXIS);
+    let still = vec3<f32>(0.0);
+    let found = volume_surface(grid, hit.volume, face, still, still, part.tile.xyz).surface;
+    // Its instance's space is the box around its cells, one along each edge.
+    let edges = vec3<f32>(grid.high - grid.low);
+    let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
+    return SurfaceHit(
+        origin + direction * hit.t,
+        normalize((found.normal * edges) * from_world),
+        normalize((face * edges) * from_world),
+        found.emission,
+        HitMaterial(found.base.rgb, found.metalness, found.roughness, found.roughness * found.roughness),
+        false,
+        0.0,
+        0.0,
+    );
+}
+
 // What a ray from `origin` along `direction` hit, facing it. Its albedo is
 // the base texture at the mesh's uv, or the material's mean past the slots.
 fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
+    if hit.in_volume {
+        return resolve_volume(hit, origin, direction);
+    }
     let part = ray_parts[hit.part];
     if (part.slots.w & PART_PAGE) != 0u {
         return resolve_page_hit(hit, origin, direction);

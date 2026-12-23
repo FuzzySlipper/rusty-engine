@@ -507,47 +507,69 @@ pub(crate) struct Volumes {
     drawn: HashMap<String, BTreeSet<RenderHandle>>,
     materials: VolumeMaterials,
     layout: wgpu::BindGroupLayout,
+    /// The rows', brick atlas's and cell atlas's textures as bound.
+    views: [wgpu::TextureView; 3],
     bind_group: Option<wgpu::BindGroup>,
+    /// Counts the times what a group binds was made anew.
+    bound: u64,
     readout: VolumeReadout,
+}
+
+fn store_views(rows: &Rows, atlas: &Atlas) -> [wgpu::TextureView; 3] {
+    [&rows.texture, &atlas.bricks, &atlas.cells]
+        .map(|texture| texture.create_view(&Default::default()))
 }
 
 /// What a volume's passes bind in group 1 (`rusty::volume`,
 /// `rusty::volume_material`).
 pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let visibility = wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE;
-    let texture = |binding, sample_type, view_dimension| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Texture {
-            sample_type,
-            view_dimension,
-            multisampled: false,
-        },
-        count: None,
-    };
-    let uint = wgpu::TextureSampleType::Uint;
-    let color = wgpu::TextureSampleType::Float { filterable: true };
-    let array = wgpu::TextureViewDimension::D2Array;
-    let sampler = |binding| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-        count: None,
-    };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("render-wgpu volumes"),
-        entries: &[
-            texture(0, uint, wgpu::TextureViewDimension::D2),
-            texture(1, uint, wgpu::TextureViewDimension::D3),
-            texture(2, uint, wgpu::TextureViewDimension::D3),
-            texture(3, color, array),
-            texture(4, color, array),
-            texture(5, color, array),
-            texture(6, color, array),
-            sampler(7),
-            sampler(8),
-            sampler(9),
-        ],
+        entries: &store_entries(
+            0,
+            wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+        ),
+    })
+}
+
+/// The store's part of a group's layout, from binding `first` on
+/// ([`Volumes::bindings`]).
+pub(crate) fn store_entries(
+    first: u32,
+    visibility: wgpu::ShaderStages,
+) -> [wgpu::BindGroupLayoutEntry; 10] {
+    let texture = |sample_type, view_dimension| wgpu::BindingType::Texture {
+        sample_type,
+        view_dimension,
+        multisampled: false,
+    };
+    let uint = wgpu::TextureSampleType::Uint;
+    let color = texture(
+        wgpu::TextureSampleType::Float { filterable: true },
+        wgpu::TextureViewDimension::D2Array,
+    );
+    let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+    let mut binding = first;
+    [
+        texture(uint, wgpu::TextureViewDimension::D2),
+        texture(uint, wgpu::TextureViewDimension::D3),
+        texture(uint, wgpu::TextureViewDimension::D3),
+        color,
+        color,
+        color,
+        color,
+        sampler,
+        sampler,
+        sampler,
+    ]
+    .map(|ty| {
+        binding += 1;
+        wgpu::BindGroupLayoutEntry {
+            binding: binding - 1,
+            visibility,
+            ty,
+            count: None,
+        }
     })
 }
 
@@ -574,14 +596,17 @@ impl Volumes {
         layout: &wgpu::BindGroupLayout,
         defaults: &crate::layers::LayerArrays,
     ) -> Self {
+        let (rows, atlas) = (Rows::new(gpu), Atlas::new(gpu));
         Self {
-            rows: Rows::new(gpu),
-            atlas: Atlas::new(gpu),
+            views: store_views(&rows, &atlas),
+            rows,
+            atlas,
             volumes: HashMap::new(),
             drawn: HashMap::new(),
             materials: VolumeMaterials::new(gpu, defaults),
             layout: layout.clone(),
             bind_group: None,
+            bound: 0,
             readout: VolumeReadout::default(),
         }
     }
@@ -983,40 +1008,48 @@ impl Volumes {
         builder: &crate::layers::LayerBuilder,
         tables: &crate::tables::Tables,
     ) {
-        if self.volumes.is_empty() {
-            return;
-        }
-        let mut stale = self.materials.prepare(gpu, builder, tables, &mut self.rows);
+        let mut stale = !self.volumes.is_empty()
+            && (self.materials).prepare(gpu, builder, tables, &mut self.rows);
         stale |= std::mem::take(&mut self.rows.grown);
         if std::mem::take(&mut self.atlas.grown) {
             self.readout.grown += 1;
             stale = true;
         }
         if stale || self.bind_group.is_none() {
+            self.views = store_views(&self.rows, &self.atlas);
             self.bind_group = Some(self.bind(gpu));
+            self.bound += 1;
         }
     }
 
     fn bind(&self, gpu: &Gpu) -> wgpu::BindGroup {
-        let views = [&self.rows.texture, &self.atlas.bricks, &self.atlas.cells]
-            .map(|texture| texture.create_view(&Default::default()));
-        let textures = views.iter().chain(self.materials.views());
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu volumes"),
+            layout: &self.layout,
+            entries: &self.bindings(0).collect::<Vec<_>>(),
+        })
+    }
+
+    /// The store as a group binds it, from binding `first` on
+    /// ([`store_entries`]), until [`Self::bound`] counts another.
+    pub fn bindings(&self, first: u32) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
         let samplers = [
             &self.materials.smooth,
             &self.materials.repeating,
             &self.materials.nearest,
         ];
-        let entries: Vec<wgpu::BindGroupEntry<'_>> = textures
+        self.views
+            .iter()
+            .chain(self.materials.views())
             .map(wgpu::BindingResource::TextureView)
             .chain(samplers.map(wgpu::BindingResource::Sampler))
-            .zip(0..)
+            .zip(first..)
             .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
-            .collect();
-        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("render-wgpu volumes"),
-            layout: &self.layout,
-            entries: &entries,
-        })
+    }
+
+    /// Which of the store's textures a group made now binds.
+    pub fn bound(&self) -> u64 {
+        self.bound
     }
 
     /// What every volume's draw binds in group 1. A volume's part is made

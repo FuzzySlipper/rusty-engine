@@ -45,6 +45,9 @@ use std::sync::{Arc, Weak};
 use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId};
 use crate::Renderer;
 
+/// Where group 4 binds the voxel volumes' store (`volume.wgsl`,
+/// `volume_material.wgsl`).
+const VOLUMES_BINDING: u32 = 11;
 /// Base textures a ray reads masks from, at most (`ray.wgsl`
 /// `ray_textures`).
 pub(crate) const RAY_TEXTURES: u32 = 256;
@@ -197,9 +200,10 @@ struct Mask {
     world: Option<(Bound, wgpu::BindGroup)>,
 }
 
-/// What a group binds: the changes to the pool, rows and textures, and the
-/// TLAS (`RayScene::traced`).
-type Bound = (u64, u64);
+/// What a group binds: the changes to the pool, rows and textures, the
+/// TLAS (`RayScene::traced`), and the voxel volumes' store
+/// (`Volumes::bound`).
+type Bound = (u64, u64, u64);
 
 pub(crate) struct RayShadows {
     pool: Pool,
@@ -572,7 +576,11 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 },
                 count: None,
             },
-        ],
+        ]
+        .into_iter()
+        // The voxel volumes' store, which a ray walks where it meets one.
+        .chain(crate::volumes::store_entries(VOLUMES_BINDING, fragment))
+        .collect::<Vec<_>>(),
     })
 }
 
@@ -639,7 +647,8 @@ impl Renderer {
             });
             placed = self.place_masked(&mut shadows.pool, &mut encoder, masked);
         }
-        let rows = self.pooled_rows(&mut shadows, placed.unwrap_or_default());
+        let mut rows = self.pooled_rows(&mut shadows, placed.unwrap_or_default());
+        rows.extend((scene.volumes().iter()).map(|&part| (part, self.volume_row(part))));
         self.write_ray_rows(&mut shadows, rows);
         self.gpu.queue.submit([encoder.finish()]);
         self.ray_shadows = Some(shadows);
@@ -769,8 +778,8 @@ impl Renderer {
                         .unwrap_or([1.0; 3]);
                     (row_words, mean)
                 }
-                // Lit but untextured, or flat: no texture, full roughness. The
-                // ray scene holds no volume.
+                // Lit but untextured, or flat: no texture, full roughness. A
+                // volume has no geometry to pool (`volume_row`).
                 MaterialRef::LitFallback | MaterialRef::Unlit | MaterialRef::Volume => {
                     let mut row_words = [0u32; PART_WORDS];
                     row_words[..4].copy_from_slice(&[first_index, first_vertex, NO_TEXTURE, 0]);
@@ -811,6 +820,17 @@ impl Renderer {
             shadows.changes += 1;
         }
         rows
+    }
+
+    /// A voxel volume's row: where its cells are in the store, and what a
+    /// path reads of its materials' places.
+    fn volume_row(&self, part: PartId) -> [u32; PART_WORDS] {
+        let drawn = &self.tables.parts.rows[part as usize];
+        let [x, y, z, across] = drawn.texture_space;
+        let mut row = [0u32; PART_WORDS];
+        row[..4].copy_from_slice(&drawn.palette);
+        row[12..16].copy_from_slice(&[x, y, z, 1.0 / across].map(f32::to_bits));
+        row
     }
 
     /// Write the rows that changed, and clear those of parts no longer
@@ -866,7 +886,7 @@ impl Renderer {
         };
         shadows.bound = scene
             .traced()
-            .map(|(_, generation)| (shadows.changes, generation));
+            .map(|(_, generation)| (shadows.changes, generation, self.volumes.bound()));
         shadows.frames = (shadows.frames + 1) % (1 << 20);
         // Without a temporal stage to gather it, noise that changes each
         // frame would flicker.
@@ -943,7 +963,10 @@ impl Renderer {
                             binding: 10,
                             resource: wgpu::BindingResource::TextureView(self.terrain_pages.view()),
                         },
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(self.volumes.bindings(VOLUMES_BINDING))
+                    .collect::<Vec<_>>(),
                 }),
         )
     }
@@ -997,7 +1020,11 @@ impl Renderer {
             let module = self
                 .layouts
                 .shaders
-                .module(device, crate::shaders::Entry::RayMask, Default::default())
+                .module(
+                    device,
+                    crate::shaders::Entry::RayMask,
+                    crate::shaders::Features::RAY_TRACE,
+                )
                 .expect("the ray mask composes");
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("render-wgpu ray occlusion"),
@@ -1153,7 +1180,11 @@ impl Renderer {
             let module = self
                 .layouts
                 .shaders
-                .module(device, crate::shaders::Entry::RayMask, Default::default())
+                .module(
+                    device,
+                    crate::shaders::Entry::RayMask,
+                    crate::shaders::Features::RAY_TRACE,
+                )
                 .expect("the ray mask composes");
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("render-wgpu ray mask"),

@@ -4,6 +4,7 @@
 
 enable wgpu_ray_query;
 
+#import rusty::ray::RAY_VOLUME
 #import rusty::terrain_ray::terrain_block_hit
 
 struct Ray {
@@ -38,11 +39,12 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         scene,
         RayDesc(RAY_FLAG_FORCE_OPAQUE, u32(ray.direction.w), 0.0, ray.origin.w, ray.origin.xyz, ray.direction.xyz),
     );
-    // Triangles are opaque here: only a heightfield page's boxes come back.
+    // Triangles are opaque here: only boxes come back, a heightfield page's
+    // and a voxel volume's, which is not met here.
     var far = ray.origin.w;
     while rayQueryProceed(&query) {
         let candidate = rayQueryGetCandidateIntersection(&query);
-        if candidate.kind == RAY_QUERY_INTERSECTION_AABB {
+        if candidate.kind == RAY_QUERY_INTERSECTION_AABB && candidate.sbt_record_offset != RAY_VOLUME {
             let t = terrain_block_hit(
                 candidate.instance_custom_data,
                 candidate.primitive_index,
