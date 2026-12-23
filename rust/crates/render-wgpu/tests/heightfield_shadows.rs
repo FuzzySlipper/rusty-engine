@@ -36,6 +36,11 @@ fn shadow(x: f64, z: f64) -> f64 {
 }
 
 fn harness(heightfield_shadows: bool) -> Harness {
+    under([1.0, RISE as f32, 0.0], heightfield_shadows)
+}
+
+/// A renderer with the sun over `toward`.
+fn under(toward: [f32; 3], heightfield_shadows: bool) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
         settings: RendererSettingsDescriptor {
@@ -49,7 +54,7 @@ fn harness(heightfield_shadows: bool) -> Harness {
         RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [1.0, 0.0, 1.0, 1.0],
         }),
-        directional([-1.0, -RISE as f32, 0.0], true),
+        directional(toward.map(|axis| -axis), true),
         RenderDiff::DefineMaterial {
             material: material("material/ground", [0.8, 0.8, 0.8, 1.0], None),
         },
@@ -189,4 +194,233 @@ fn the_maps_follow_the_camera_to_what_a_fresh_renderer_draws() {
     );
     let differing = differing_pixels(&frame, &expected);
     assert!(differing < 40, "{differing}");
+}
+
+/// How the picture's shadows compare with the ground's as the picker knows
+/// it: drawn, morph included, and followed to the sun from each pixel.
+#[derive(Debug, Default)]
+struct Verdict {
+    light: usize,
+    dark: usize,
+    /// Lit in the picture though the ground hides the sun.
+    missed: usize,
+    /// Drawn less than wholly lit though it is.
+    dimmed: usize,
+}
+
+impl Verdict {
+    fn judged(&self) -> usize {
+        self.light + self.dark
+    }
+
+    fn wrong(&self) -> usize {
+        self.dimmed + self.missed
+    }
+}
+
+/// Judge every third pixel of `frame`, seen by `above(eye)`, that lies
+/// farther than `clear` from a shadow's edge. `open` is the same picture
+/// without the ground's shadows.
+fn against_the_ground(
+    terrain: &Terrain,
+    toward: [f32; 3],
+    frame: &[u8],
+    open: &[u8],
+    eye: [f64; 3],
+    clear: f32,
+) -> Verdict {
+    let half = 30f64.to_radians().tan();
+    let aspect = f64::from(WIDTH) / f64::from(support::HEIGHT);
+    let (sin, cos) = 89.9f64.to_radians().sin_cos();
+    let shaded = |[x, y, z]: [f32; 3]| terrain.pick([x, y + 0.05, z], toward).is_some();
+    let ground = |x: f32, z: f32| terrain.pick([x, 5000.0, z], [0.0, -1.0, 0.0]);
+    let mut verdict = Verdict::default();
+    for row in (1..support::HEIGHT).step_by(3) {
+        for column in (1..WIDTH).step_by(3) {
+            let to = |at: u32, size: u32| (f64::from(at) + 0.5) / f64::from(size) * 2.0 - 1.0;
+            let (right, down) = (
+                to(column, WIDTH) * half * aspect,
+                to(row, support::HEIGHT) * half,
+            );
+            let look = [right, -sin - down * cos, -cos + down * sin];
+            let [lit, drawn] =
+                [open, frame].map(|picture| u32::from(pixel(picture, WIDTH, column, row)[1]));
+            // Turned from the sun, it says nothing of a shadow.
+            if lit < 24 {
+                continue;
+            }
+            let Some(far) = terrain.pick(eye.map(|at| at as f32), look.map(|at| at as f32)) else {
+                continue;
+            };
+            let at: [f32; 3] = std::array::from_fn(|axis| (eye[axis] + look[axis] * far) as f32);
+            let dark = shaded(at);
+            let edge = [[clear, 0.0], [-clear, 0.0], [0.0, clear], [0.0, -clear]]
+                .iter()
+                .any(|by| {
+                    let (x, z) = (at[0] + by[0], at[2] + by[1]);
+                    ground(x, z).is_none_or(|down| shaded([x, 5000.0 - down as f32, z]) != dark)
+                });
+            if edge {
+                continue;
+            }
+            verdict.dimmed += usize::from(!dark && drawn * 20 < lit * 19);
+            verdict.light += usize::from(!dark);
+            verdict.dark += usize::from(dark);
+            verdict.missed += usize::from(dark && 2 * drawn >= lit);
+        }
+    }
+    verdict
+}
+
+/// A crest 20 high, a cell to either side of x = 976 and so between the
+/// vertices of the ring beyond, whose ground there is flat.
+fn melting(x: f64, _z: f64) -> f32 {
+    20.0 * (1.0 - ((x - 976.0) / 8.0).abs()).max(0.0) as f32
+}
+
+/// The crest sinks into the coarser ring as the focus goes, and its shadow
+/// with it: a tenth of it is left where nine tenths of the morph are done.
+#[test]
+fn a_crest_shades_as_high_as_its_morph_leaves_it() {
+    let toward = [1.0, RISE as f32, 0.0];
+    let eye = [850.0, 260.0, 0.0];
+    let camera = above(eye[0], eye[1], eye[2]);
+    let mut terrain = Terrain::rings(melting, 32, &[(2.0, 200.0), (8.0, 1000.0), (32.0, 4000.0)]);
+    let (mut shading, mut open) = (under(toward, true), under(toward, false));
+    let mut darkest = 0;
+    let mut wrong = Vec::new();
+    for step in 0..24 {
+        // From all of the crest to none.
+        let focus = 520.0 - f64::from(step) * 25.0;
+        let ops = terrain.settle([focus, 0.0]);
+        shading.apply(ops.clone());
+        open.apply(ops);
+        let mut frame = shading.render(&camera).1;
+        for _ in 0..7 {
+            frame = shading.render(&camera).1;
+        }
+        keep(&format!("melting-{step:02}"), &frame);
+        let open = open.render(&camera).1;
+        let verdict = against_the_ground(&terrain, toward, &frame, &open, eye, 6.0);
+        eprintln!("focus {focus}: {verdict:?}");
+        assert!(verdict.judged() > 4000, "{verdict:?}");
+        darkest = darkest.max(verdict.dark);
+        if verdict.wrong() * 200 > verdict.judged() {
+            wrong.push((focus, verdict));
+        }
+    }
+    assert!(darkest > 1000, "{darkest}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A fence of a crest, one cell to either side of its line, 1200 off.
+fn fence(x: f64, _z: f64) -> f32 {
+    60.0 * (1.0 - ((x - 1200.0) / 4.0).abs()).max(0.0) as f32
+}
+
+/// The maps' texels are 8 across there, and the fence stands between their
+/// middles.
+#[test]
+fn a_crest_between_a_maps_texels_shades() {
+    let eye = [0.0, 400.0, 0.0];
+    let camera = above(eye[0], eye[1], eye[2]);
+    let mut terrain = Terrain::rings(fence, 32, &[(4.0, 1400.0)]);
+    let ops = terrain.settle([0.0, 0.0]);
+    for toward in [[1.0, 0.05, 0.0], [1.0, 0.05, 0.3]] {
+        let (mut shading, mut open) = (under(toward, true), under(toward, false));
+        shading.apply(ops.clone());
+        open.apply(ops.clone());
+        let frame = shading.render(&camera).1;
+        keep(&format!("fence-{}", toward[2]), &frame);
+        let open = open.render(&camera).1;
+        let verdict = against_the_ground(&terrain, toward, &frame, &open, eye, 12.0);
+        eprintln!("{toward:?}: {verdict:?}");
+        assert!(verdict.light > 1000 && verdict.dark > 1000, "{verdict:?}");
+        assert!(verdict.wrong() * 200 < verdict.judged(), "{verdict:?}");
+    }
+}
+
+/// Hills over hills, some between the vertices of the farther rings.
+fn hills(x: f64, z: f64) -> f32 {
+    let wave = |x: f64, z: f64, long: f64| {
+        (x / long * std::f64::consts::TAU).sin() * (z / long * std::f64::consts::TAU + 0.7).cos()
+    };
+    (90.0 * wave(x + 0.4 * z, z - 0.3 * x, 1900.0)
+        + 24.0 * wave(x - 0.7 * z, z + 0.5 * x, 430.0)
+        + 7.0 * wave(x + 0.2 * z, z - 0.9 * x, 110.0)) as f32
+}
+
+/// Whatever way the sun stands, and wherever the camera, so each map's edge
+/// falls anywhere on the hills.
+#[test]
+fn hills_shade_each_other_as_they_are_drawn() {
+    let rings = [(2.0, 200.0), (8.0, 1000.0), (32.0, 4000.0)];
+    let mut total = Verdict::default();
+    let suns = [[1.0, 0.12, 0.0], [-0.6, 0.12, 0.8], [0.3, 0.15, -1.0]];
+    for (index, toward) in suns.into_iter().enumerate() {
+        let (mut shading, mut open) = (under(toward, true), under(toward, false));
+        let place = [index as f64 * 230.0 - 200.0, index as f64 * -170.0];
+        let mut terrain = Terrain::rings(hills, 32, &rings);
+        let ops = terrain.settle(place);
+        shading.apply(ops.clone());
+        open.apply(ops);
+        for (height, clear) in [(400.0, 8.0), (1100.0, 20.0)] {
+            let eye = [place[0], height, place[1]];
+            let camera = above(eye[0], eye[1], eye[2]);
+            let mut frame = shading.render(&camera).1;
+            for _ in 0..8 {
+                frame = shading.render(&camera).1;
+            }
+            keep(&format!("hills-{index}-{height}"), &frame);
+            let open = open.render(&camera).1;
+            let verdict = against_the_ground(&terrain, toward, &frame, &open, eye, clear);
+            eprintln!("{toward:?} from {height}: {verdict:?}");
+            total.light += verdict.light;
+            total.dark += verdict.dark;
+            total.dimmed += verdict.dimmed;
+            total.missed += verdict.missed;
+        }
+    }
+    eprintln!("{total:?}");
+    assert!(total.light > 2000 && total.dark > 2000, "{total:?}");
+    assert!(total.wrong() * 100 < total.judged(), "{total:?}");
+}
+
+/// What grows on the ground casts into the cascades, never into its maps.
+#[test]
+fn planting_draws_no_map_again() {
+    let mut harness = harness(true);
+    harness.apply(plain().settle([0.0, 0.0]));
+    harness.apply(coloured_mesh("post", cube(), [0.9, 0.9, 0.9, 1.0]));
+    let camera = above(0.0, 60.0, 0.0);
+    harness.render(&camera);
+    let drawn = |harness: &Harness| harness.renderer.gpu_readout().terrain_shadows.drawn;
+    let before = drawn(&harness);
+    assert!(before > 0);
+    for step in 0..3u8 {
+        harness.apply(vec![RenderDiff::CreateScatterPatch {
+            handle: RenderHandle::new(50 + u64::from(step)),
+            parent: None,
+            patch: ScatterPatchDescriptor {
+                asset: "mesh/post".to_owned(),
+                material_overrides: Vec::new(),
+                instances: vec![ScatterInstance {
+                    translation: [f32::from(step) * 4.0, 0.5, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                    tint: [1.0; 3],
+                    rank: 0.5,
+                }],
+                fade: ScatterFade::default(),
+                shadow_casting: ShadowCasting::Cast,
+                lods: Vec::new(),
+                lod_band: 0.0,
+                lod_size_band: 0.0,
+                casters: Vec::new(),
+                thinning: Default::default(),
+            },
+        }]);
+        harness.render(&camera);
+    }
+    assert_eq!(drawn(&harness), before);
 }

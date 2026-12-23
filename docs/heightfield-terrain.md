@@ -225,34 +225,37 @@ needs shadows), scene heightfields shade everything past the cascades:
 
 - **How.** Up to eight square maps about the camera, 512 texels a side and
   each twice as wide as the last, hold how high the ground's shadow stands
-  over each place: the drawn ground from above, spread away from the sun by
-  the slope of its rays. A fragment under that height is shaded, whatever it
-  belongs to: ground, a tree, a tower whose top is still in the light. The
-  finest map lies over the cascades, and shadows blend from one to the other
-  over the cascades' end.
+  over each place: the drawn triangles, cut along lines a texel apart that run
+  toward the sun, and spread away from it by the slope of its rays. A crest
+  across such a line is found however narrow it is. A fragment under that
+  height is shaded, whatever it belongs to: ground, a tree, a tower whose top
+  is still in the light. The finest map lies over the cascades, and shadows
+  blend from one to the other over the cascades' end.
 - **Within the cascades** a ridge farther toward the sun than their casters
   reach shades too, from a map of its own.
 - **What casts.** Heightfields of the scene layer made to cast, where their
-  tiles are resident, without their skirts or morph; nothing else casts past
-  the cascades. Ground with no tile, and holes, cast nothing, so a ridge
-  shades only once the coarsest ring reaches it: give that ring the reach of
-  the longest shadow, the tallest relief over the tangent of the sun's
-  height. The readout's `ground` says how far the resident ground reaches.
+  tiles are resident, as they draw: morph included, skirts left out. Nothing
+  else casts past the cascades. Ground with no tile, and holes, cast nothing,
+  so a ridge shades only once the coarsest ring reaches it: give that ring the
+  reach of the longest shadow, the tallest relief over the tangent of the
+  sun's height. The readout's `ground` says how far the resident ground
+  reaches.
 - **Which light.** The brightest directional light that casts, as for
   ray-traced shadows. Traced sun rays (`RayTracedShadows`) cross the whole
   scene already and need no maps, and a backdrop's cascades span its depth.
-- **When they redraw.** A map redraws when a tile under it comes, goes or
-  changes, the camera has moved an eighth of its width, or the sun has
-  turned, one map a frame; a cut to another place, or a sun that jumped,
-  redraws all of them at once. `engine.renderer`'s `gpu.terrainShadows`
-  gives the maps, their reach and how many have been drawn, and `gpu.passes`
-  times them as `terrain-shadows`.
+- **When they redraw.** A map redraws when a tile comes, goes or changes, a
+  tile has gone a sixty-fourth of its morph, the camera has moved a sixteenth
+  of the map's width, or the sun has turned, one map a frame; a cut to another
+  place, or a sun that jumped, redraws all of them at once.
+  `engine.renderer`'s `gpu.terrainShadows` gives the maps, their reach and how
+  many have been drawn, and `gpu.passes` times them as `terrain-shadows`.
 - **Cost.** At 1920×1080 the world pass reads them in 0.15 ms on an RTX 3080
-  and 0.04 to 0.14 ms on a Radeon 8060S. Redrawing six maps at once takes
-  0.5 ms and 0.6 to 0.75 ms; flying at 60 m/s, a frame's redrawing averages
-  0.13 ms on the Radeon. The maps are 20 MB.
+  and 0.04 to 0.14 ms on a Radeon 8060S. Flying at 60 m/s redraws a map a
+  frame, 0.35 ms on the Radeon; standing still redraws none. The maps are
+  22 MB.
 - **Soft edges** are a map's texel wide: 0.4 m by the cascades and tens of
-  metres kilometres off.
+  metres kilometres off. A peak narrower than that, seen from the sun, may
+  fall between two lines and cast nothing.
 
 `fixtures/csharp-heightfield` turns them on; `heightfield.sun 6 240` lowers
 its sun.

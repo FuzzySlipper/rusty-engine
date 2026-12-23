@@ -1049,6 +1049,14 @@ impl ShadowMaps {
         }
     }
 
+    /// The world's layers draw the selected scatter copies' shadow list again.
+    /// The ground's own maps hold none of it.
+    pub fn recast_scatter(&mut self) {
+        for layer in &mut self.layers {
+            layer.stale |= !layer.is_backdrop() && !layer.is_horizon();
+        }
+    }
+
     /// Write one layer's view after a cascade fit.
     pub fn write_view(&self, queue: &wgpu::Queue, layer: usize) {
         queue.write_buffer(

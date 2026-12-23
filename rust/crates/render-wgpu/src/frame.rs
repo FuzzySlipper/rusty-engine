@@ -733,11 +733,7 @@ impl Renderer {
                     .iter()
                     .any(|id| state[*id as usize].scatter_level.is_some())
             {
-                for layer in &mut self.shadows.layers {
-                    if !layer.is_backdrop() {
-                        layer.stale = true;
-                    }
-                }
+                self.shadows.recast_scatter();
             }
         }
         if self.tables.environment.indirect_light.is_some() {
@@ -966,11 +962,7 @@ impl Renderer {
                 > self.selection_budget()
         {
             self.select_runs();
-            for layer in &mut self.shadows.layers {
-                if !layer.is_backdrop() {
-                    layer.stale = true;
-                }
-            }
+            self.shadows.recast_scatter();
         }
         self.reserve_instances();
     }
@@ -1053,8 +1045,8 @@ impl Renderer {
         };
         // Taken out while the scene is read beside it.
         let mut horizon = std::mem::take(&mut self.terrain_horizon);
-        let revision = self.tables.parts.terrain_revision;
-        let ground = horizon.ground(revision, || self.shown_ground());
+        let parts = &self.tables.parts;
+        let ground = horizon.ground(parts.terrain_revision, &parts.rows, || self.shown_ground());
         let maps = horizon.draw(
             &self.gpu,
             || {
@@ -1115,14 +1107,20 @@ impl Renderer {
             if page.is_water() || !seen.insert(page.base) {
                 continue;
             }
-            let row = id as usize * crate::tables::PART_ROW_FLOATS;
-            let model = &parts.gpu[row..row + 16];
+            let start = id as usize * crate::tables::PART_ROW_FLOATS;
+            let model = &parts.gpu[start..start + 16];
+            let row = &parts.rows[id as usize];
             ground.min = ground.min.min(state.world_bounds.min);
             ground.max = ground.max.max(state.world_bounds.max);
-            ground
-                .places
-                .push([model[12], model[13], model[14], model[0]]);
+            ground.tiles.push(crate::terrain_horizon::GroundTile {
+                place: [model[12], model[13], model[14], model[0]],
+                fade: row.fade,
+                floors: [row.instance[0], row.instance[1]],
+                base: page.base,
+                unused: 0,
+            });
             ground.pages.push(page);
+            ground.parts.push(id);
         }
         ground
     }

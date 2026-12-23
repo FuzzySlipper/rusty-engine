@@ -12,13 +12,13 @@
 //! - within the cascades it looks in one more, over the finest's place, of
 //!   only the ground farther toward the sun than the cascades' casters.
 //!
-//! The maps are drawn from the shown tiles' pages (`terrain_pages.rs`),
-//! unmorphed, so they hold while the camera and the levels move. They are
-//! drawn again when a tile changes, the sun turns or the camera leaves the
-//! middle of a map: the widest first, as the finer ones read on in it, one a
-//! frame. What a new ridge shades beside its own tile comes with it, and
-//! until the last is drawn the maps before stand. A cut, or a sun set anew,
-//! draws them all at once.
+//! The maps are drawn from the shown tiles' pages (`terrain_pages.rs`) as the
+//! tiles stand, morph included. They are drawn again when a tile changes or
+//! has morphed on, the sun turns or the camera leaves the middle of a map:
+//! the widest first, as the finer ones read on in it, one a frame. What a new
+//! ridge shades beside its own tile comes with it, and until the last is
+//! drawn the maps before stand. A cut, or a sun set anew, draws them all at
+//! once.
 //!
 //! Only shown ground casts. Where no tile has any, nothing is known and
 //! nothing shades; the readout says how far the ground reaches.
@@ -27,7 +27,9 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec3};
 
+use crate::depth;
 use crate::shadows::{LayerSource, ShadowMaps, Tile};
+use crate::tables::{PartId, PartRow};
 use crate::target::DEPTH_FORMAT;
 use crate::terrain_pages::TerrainPage;
 use crate::timing::PassTimer;
@@ -54,10 +56,16 @@ const CASCADE_CASTERS: f32 = 0.9 * crate::shadows::SHADOW_FAR;
 const CUT: f32 = 0.5;
 /// A sun turned farther than this between frames was set anew.
 const SUN_JUMP_COS: f32 = 0.9998;
-/// Most doublings of a march: they reach across a map.
-const MARCHES: usize = SIZE.ilog2() as usize;
+/// The maps are drawn again once a tile has gone this much farther of its
+/// morph, or back: a walk need not draw one every frame.
+const DRIFT: f32 = 1.0 / 64.0;
+/// Most marches of a map, each four times as far as the last: they reach
+/// across it.
+const MARCHES: usize = SIZE.ilog2().div_ceil(2) as usize;
 const FIELD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-const PARAMS_BYTES: u64 = 48 + 16 * LEVELS as u64;
+/// Which of the tiles on a texel's stretch stands highest is told by depth.
+const HIGHEST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const PARAMS_BYTES: u64 = 64 + 16 * LEVELS as u64;
 const PARAMS_STRIDE: u64 = 256;
 const WORKGROUP: u32 = 8;
 /// No ground (`terrain_horizon.wgsl` `MISSING`).
@@ -85,10 +93,36 @@ pub struct TerrainShadowReadout {
 pub(crate) struct Ground {
     /// Its tiles' pages, held so their texels stay theirs.
     pub pages: Vec<Arc<TerrainPage>>,
-    /// Each tile's origin and scale.
-    pub places: Vec<[f32; 4]>,
+    /// A part each tile draws as, and the tile as it stood.
+    pub parts: Vec<PartId>,
+    pub tiles: Vec<GroundTile>,
     pub min: Vec3,
     pub max: Vec3,
+}
+
+/// A shown tile as `terrain_horizon.wgsl` `Tile` reads it.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GroundTile {
+    /// Its origin and scale.
+    pub place: [f32; 4],
+    /// Its morph, as its part's row has it.
+    pub fade: [f32; 4],
+    pub floors: [f32; 2],
+    /// Its page's first texel.
+    pub base: u32,
+    pub unused: u32,
+}
+
+impl GroundTile {
+    /// Whether it has morphed on enough since, by its part's row now.
+    fn drifted(&self, row: &PartRow) -> bool {
+        let [start, end, x, z] = row.fade;
+        let gone = (x - self.fade[2]).abs().max((z - self.fade[3]).abs());
+        self.fade[..2] != row.fade[..2]
+            || self.floors != row.instance[..2]
+            || (end > 0.0 && gone > DRIFT * (end - start))
+    }
 }
 
 /// The sun as the layers name it.
@@ -190,14 +224,14 @@ impl Key {
         (step, step.length(), (toward.y / along).max(0.0))
     }
 
-    /// How many doublings map `level`'s march takes: as far as the highest
-    /// ground can shade the lowest.
+    /// How many marches map `level` takes: as far as the highest ground can
+    /// shade the lowest.
     fn marches(&self, level: usize) -> usize {
         let (_, length, rise) = self.step();
         let texel = self.windows[level][2];
         let relief = self.ground.max.y - self.ground.min.y;
         let texels = relief / (rise * length * texel).max(1e-6);
-        ((texels.min(SIZE as f32) + 1.0).log2().ceil() as usize).min(MARCHES)
+        ((texels.min(SIZE as f32) + 1.0).log2() / 2.0).ceil() as usize
     }
 }
 
@@ -224,8 +258,9 @@ struct Pipelines {
     march_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
-    /// The map being drawn, and what its marches write in turn.
-    scratch: [wgpu::Texture; 2],
+    /// The ground of the map being drawn, and what its marches write in turn.
+    scratch: [wgpu::Texture; 3],
+    highest: wgpu::TextureView,
     /// Each map, spread.
     levels: wgpu::Texture,
 }
@@ -247,16 +282,27 @@ pub(crate) struct TerrainHorizon {
 }
 
 impl TerrainHorizon {
-    /// The ground gathered at `revision`, or what `gather` finds.
-    pub fn ground(&mut self, revision: u64, gather: impl FnOnce() -> Ground) -> Arc<Ground> {
-        match &self.ground {
-            Some((at, ground)) if *at == revision => ground.clone(),
-            _ => {
-                let ground = Arc::new(gather());
-                self.ground = Some((revision, ground.clone()));
-                ground
+    /// The ground gathered at `revision`, or what `gather` finds where it has
+    /// changed or morphed on since. A drawing under way ends with the ground
+    /// it began with, however that morphs.
+    pub fn ground(
+        &mut self,
+        revision: u64,
+        rows: &[PartRow],
+        gather: impl FnOnce() -> Ground,
+    ) -> Arc<Ground> {
+        if let Some((at, ground)) = &self.ground {
+            let drifted = || {
+                let mut tiles = ground.parts.iter().zip(&ground.tiles);
+                tiles.any(|(&part, tile)| tile.drifted(&rows[part as usize]))
+            };
+            if *at == revision && (self.cycle.is_some() || !drifted()) {
+                return ground.clone();
             }
         }
+        let ground = Arc::new(gather());
+        self.ground = Some((revision, ground.clone()));
+        ground
     }
 
     /// No sun asks for maps: let the ground go.
@@ -330,17 +376,7 @@ impl TerrainHorizon {
         if self.timer.is_none() {
             self.timer = PassTimer::new(gpu, "terrain-shadows");
         }
-        let tiles: Vec<[u32; 8]> = key
-            .ground
-            .places
-            .iter()
-            .zip(&key.ground.pages)
-            .map(|(place, page)| {
-                let [x, y, z, scale] = place.map(f32::to_bits);
-                [x, y, z, scale, page.base, 0, 0, 0]
-            })
-            .collect();
-        let bytes: &[u8] = bytemuck::cast_slice(&tiles);
+        let bytes: &[u8] = bytemuck::cast_slice(&key.ground.tiles);
         if self
             .tiles
             .as_ref()
@@ -461,7 +497,7 @@ impl TerrainHorizon {
             bytes: self
                 .pipelines
                 .as_ref()
-                .map_or(0, |_| texels * 4 * (LEVELS as u64 * 2 + 1 + 2)),
+                .map_or(0, |_| texels * 4 * (LEVELS as u64 * 2 + 1 + 4)),
         }
     }
 }
@@ -470,6 +506,14 @@ impl TerrainHorizon {
 /// also draw its heights), then the shadows of each and of the far ground.
 fn march_slot(level: usize, march: usize) -> usize {
     level * MARCHES + march
+}
+
+/// The scratch texture march `march` reads.
+fn turn(march: usize) -> usize {
+    match march {
+        0 => 0,
+        _ => 2 - march % 2,
+    }
 }
 
 fn shadow_slot(map: usize) -> usize {
@@ -481,22 +525,28 @@ const SLOTS: usize = LEVELS * MARCHES + LEVELS + 1;
 fn params(key: &Key) -> Vec<u8> {
     let (top, down) = key.heights();
     let (step, length, rise) = key.step();
+    let along_x = step.x.abs() >= step.y.abs();
+    let sun = [step.x, step.y, length * rise, f32::from(u8::from(along_x))];
     let mut bytes = vec![0u8; SLOTS * PARAMS_STRIDE as usize];
     let mut write = |slot: usize, level: usize, step: [f32; 3], from: usize| {
         let mut floats = [0.0f32; PARAMS_BYTES as usize / 4];
         floats[..4].copy_from_slice(&key.windows[level]);
         floats[4..7].copy_from_slice(&step);
-        floats[8..12].copy_from_slice(&[top, 1.0 / down, from as f32, key.count as f32]);
-        floats[12..].copy_from_slice(key.windows.as_flattened());
+        floats[8..12].copy_from_slice(&sun);
+        floats[12..16].copy_from_slice(&[top, 1.0 / down, from as f32, key.count as f32]);
+        floats[16..].copy_from_slice(key.windows.as_flattened());
         let at = slot * PARAMS_STRIDE as usize;
         bytes[at..at + PARAMS_BYTES as usize].copy_from_slice(bytemuck::cast_slice(&floats));
     };
     for (level, [_, _, texel, _]) in key.windows.into_iter().enumerate().take(key.count) {
         for march in 0..MARCHES {
-            let far = (march as f32).exp2();
-            let fall = far * length * texel * rise;
-            let slot = march_slot(level, march);
-            write(slot, level, [step.x * far, step.y * far, fall], level + 1);
+            let quarter = (2.0 * march as f32).exp2();
+            write(
+                march_slot(level, march),
+                level,
+                [quarter, 0.0, 0.0],
+                level + 1,
+            );
         }
         let near = step * texel;
         write(
@@ -519,8 +569,9 @@ fn params(key: &Key) -> Vec<u8> {
 /// One drawing's bindings.
 struct Groups {
     height: wgpu::BindGroup,
-    /// From the first scratch texture to the second, and back.
-    marches: [wgpu::BindGroup; 2],
+    /// From the ground to the second scratch texture, on to the third, and
+    /// back.
+    marches: [wgpu::BindGroup; 3],
     shadow: wgpu::BindGroup,
     height_view: wgpu::TextureView,
 }
@@ -549,7 +600,7 @@ impl Groups {
             .each_ref()
             .map(|texture| texture.create_view(&Default::default()));
         let levels = pipelines.levels.create_view(&Default::default());
-        let march = |from: usize| {
+        let march = |from: usize, to: usize| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("render-wgpu terrain shadow march"),
                 layout: &pipelines.march_layout,
@@ -557,7 +608,7 @@ impl Groups {
                     params.clone(),
                     texture(2, &views[from]),
                     texture(3, &levels),
-                    texture(4, &views[1 - from]),
+                    texture(4, &views[to]),
                 ],
             })
         };
@@ -574,11 +625,11 @@ impl Groups {
                     texture(17, pages),
                 ],
             }),
-            marches: [march(0), march(1)],
+            marches: [march(0, 1), march(1, 2), march(2, 1)],
             shadow: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("render-wgpu terrain shadow"),
                 layout: &pipelines.shadow_layout,
-                entries: &[params.clone(), texture(3, &levels)],
+                entries: &[params.clone(), texture(2, &views[0]), texture(3, &levels)],
             }),
             height_view: views[0].clone(),
         }
@@ -609,6 +660,14 @@ impl Groups {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &pipelines.highest,
+                    depth_ops: Some(wgpu::Operations {
+                        load: depth::shadow::CLEAR,
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
                 timestamp_writes: stamps,
                 ..Default::default()
             });
@@ -626,7 +685,7 @@ impl Groups {
             for march in 0..marches {
                 pass.set_bind_group(
                     0,
-                    &self.marches[march % 2],
+                    &self.marches[turn(march)],
                     &[offset(march_slot(level, march))],
                 );
                 let groups = SIZE.div_ceil(WORKGROUP);
@@ -634,7 +693,7 @@ impl Groups {
             }
         }
         encoder.copy_texture_to_texture(
-            pipelines.scratch[marches % 2].as_image_copy(),
+            pipelines.scratch[turn(marches)].as_image_copy(),
             wgpu::TexelCopyTextureInfo {
                 texture: &pipelines.levels,
                 mip_level: 0,
@@ -743,6 +802,7 @@ impl Pipelines {
             "render-wgpu terrain shadow",
             &[
                 params(Stages::FRAGMENT),
+                field(2, Stages::FRAGMENT, wgpu::TextureViewDimension::D2),
                 field(3, Stages::FRAGMENT, wgpu::TextureViewDimension::D2Array),
             ],
         );
@@ -753,7 +813,7 @@ impl Pipelines {
                 immediate_size: 0,
             })
         };
-        let texture = |label, layers, usage| {
+        let texture = |label, layers, format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
@@ -764,8 +824,8 @@ impl Pipelines {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: FIELD_FORMAT,
-                usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
+                format,
+                usage,
                 view_formats: &[],
             })
         };
@@ -782,7 +842,13 @@ impl Pipelines {
                 topology: wgpu::PrimitiveTopology::TriangleStrip,
                 ..Default::default()
             },
-            depth_stencil: None,
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: HIGHEST_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(depth::shadow::NO_FARTHER),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module,
@@ -828,7 +894,8 @@ impl Pipelines {
             multiview_mask: None,
             cache: None,
         });
-        let marched = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
+        let read = wgpu::TextureUsages::TEXTURE_BINDING;
+        let marched = read | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
         Self {
             height,
             march,
@@ -846,14 +913,24 @@ impl Pipelines {
                 texture(
                     "render-wgpu terrain shadow heights",
                     1,
+                    FIELD_FORMAT,
                     marched | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 ),
-                texture("render-wgpu terrain shadow march", 1, marched),
+                texture("render-wgpu terrain shadow march", 1, FIELD_FORMAT, marched),
+                texture("render-wgpu terrain shadow march", 1, FIELD_FORMAT, marched),
             ],
+            highest: texture(
+                "render-wgpu terrain shadow highest",
+                1,
+                HIGHEST_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            )
+            .create_view(&Default::default()),
             levels: texture(
                 "render-wgpu terrain shadow heights spread",
                 LEVELS as u32,
-                wgpu::TextureUsages::COPY_DST,
+                FIELD_FORMAT,
+                read | wgpu::TextureUsages::COPY_DST,
             ),
         }
     }
@@ -926,7 +1003,7 @@ mod tests {
         assert_eq!(low.marches(0), MARCHES);
         let high = key(Vec3::new(1.0, 1.0, 0.0), Vec3::ZERO);
         let texel = high.windows[2][2];
-        assert!((1 << high.marches(2)) as f32 * texel >= 400.0);
-        assert!((1 << high.marches(2)) as f32 * texel <= 1700.0);
+        assert!((1 << (2 * high.marches(2))) as f32 * texel >= 400.0);
+        assert!((1 << (2 * high.marches(2))) as f32 * texel <= 3400.0);
     }
 }

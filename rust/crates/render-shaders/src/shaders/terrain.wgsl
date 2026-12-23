@@ -210,3 +210,72 @@ fn terrain_data(v: TerrainVertex) -> vec4<f32> {
     }
     return bitcast<vec4<f32>>(terrain_texel(v.detail + 1u));
 }
+
+// The ground read cell by cell along a line, for whatever follows one over it
+// (`rusty::terrain_ray`, `terrain_horizon.wgsl`).
+
+// A vertex as it draws: its height, and its bits.
+struct TerrainCorner {
+    height: f32,
+    bits: u32,
+};
+
+// The heights of a cell's corners (0, 0), (1, 0), (0, 1) and (1, 1), and the
+// corners' bits: the first's are the cell's.
+struct TerrainCell {
+    heights: vec4<f32>,
+    bits: vec4<u32>,
+};
+
+fn cell_falls(cell: TerrainCell) -> bool {
+    return (cell.bits.x & TERRAIN_FALLING) != 0u;
+}
+
+// The two corners of `cell` that the cell before it, a step along x or z,
+// does not share.
+fn cell_far_side(cell: vec2<u32>, along_x: bool, forward: bool) -> array<vec2<u32>, 2> {
+    let side = select(0u, 1u, forward);
+    return array<vec2<u32>, 2>(
+        cell + select(vec2<u32>(0u, side), vec2<u32>(side, 0u), along_x),
+        cell + select(vec2<u32>(1u, side), vec2<u32>(side, 1u), along_x),
+    );
+}
+
+// The cell a step along x or z from `held`: the side they share, and its own.
+fn cell_beside(held: TerrainCell, first: TerrainCorner, second: TerrainCorner, along_x: bool, forward: bool) -> TerrainCell {
+    let h = held.heights;
+    let b = held.bits;
+    if along_x {
+        if forward {
+            return TerrainCell(vec4<f32>(h.y, first.height, h.w, second.height), vec4<u32>(b.y, first.bits, b.w, second.bits));
+        }
+        return TerrainCell(vec4<f32>(first.height, h.x, second.height, h.z), vec4<u32>(first.bits, b.x, second.bits, b.z));
+    }
+    if forward {
+        return TerrainCell(vec4<f32>(h.zw, first.height, second.height), vec4<u32>(b.zw, first.bits, second.bits));
+    }
+    return TerrainCell(vec4<f32>(first.height, second.height, h.xy), vec4<u32>(first.bits, second.bits, b.xy));
+}
+
+// The plane of one of a cell's triangles over the cell's u and v (0 to 1):
+// its height at the corner (0, 0), and its rise along each
+// (`terrain_vertex` names the triangles' corners).
+fn cell_plane(cell: TerrainCell, second: bool) -> vec3<f32> {
+    let h = cell.heights;
+    if cell_falls(cell) {
+        // a, c, d, then a, d, b.
+        return select(vec3<f32>(h.x, h.w - h.z, h.z - h.x), vec3<f32>(h.x, h.y - h.x, h.w - h.y), second);
+    }
+    // b, a, c, then b, c, d.
+    return select(
+        vec3<f32>(h.x, h.y - h.x, h.z - h.x),
+        vec3<f32>(h.y + h.z - h.w, h.w - h.z, h.w - h.y),
+        second,
+    );
+}
+
+// Whether the cell's second triangle lies under (u, v), and how far (u, v) is
+// from the diagonal.
+fn cell_side(cell: TerrainCell, at: vec2<f32>) -> f32 {
+    return select(at.x + at.y - 1.0, at.x - at.y, cell_falls(cell));
+}
