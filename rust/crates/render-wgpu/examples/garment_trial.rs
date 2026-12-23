@@ -388,9 +388,7 @@ fn outermost(body: &Body, worn: &[(u32, u32)], loose: &[Loose]) -> Vec<((u32, u3
         let skinned = &body.skinned[key];
         for ids in skinned.indices.as_chunks::<3>().0 {
             let solved = loose.iter().find(|garment| garment.key == *key);
-            if solved.is_some_and(|garment| {
-                ids.iter().any(|id| garment.held[*id as usize] < 0.5)
-            }) {
+            if solved.is_some_and(|garment| ids.iter().any(|id| garment.held[*id as usize] < 0.5)) {
                 continue;
             }
             let corners = ids.map(|id| Vec3::from(skinned.positions[id as usize]));

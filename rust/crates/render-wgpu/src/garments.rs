@@ -40,7 +40,8 @@ const STEP_WORDS: usize = 32;
 const SECTIONS: u32 = 17;
 /// Rows of a garment in `frame`.
 const FRAME_ROWS: usize = 7;
-/// Hashed cells and their slots, for the body's grid and the cloth's.
+/// Hashed cells for each character, and their slots, for the bodies' grid
+/// and the cloth's.
 const CELLS: u32 = 16_384;
 const SLOTS: u32 = 32;
 
@@ -161,6 +162,7 @@ pub(crate) struct Garments {
     state: wgpu::Buffer,
     vertices: u32,
     body_triangles: u32,
+    cells: u32,
     /// Word offsets of `rest`'s tables and row offsets of `state`'s.
     tables: Tables,
     /// Seconds admitted and not yet solved.
@@ -359,8 +361,12 @@ impl Garments {
             return Err("the device has no 16-bit floats in shaders".to_owned());
         }
         let (packed, functions) = network::Packed::read(weights)?;
+        let characters: BTreeSet<RenderHandle> =
+            requests.iter().map(|request| request.character).collect();
+        let cells = CELLS * (characters.len() as u32).next_power_of_two();
         let source = format!(
-            "enable f16;\nalias h = f16;\n{}\n{functions}",
+            "enable f16;\nalias h = f16;\nconst CELLS: u32 = {cells}u;\n\
+             const SLOTS: u32 = {SLOTS}u;\n{}\n{functions}",
             include_str!("garments/garments.wgsl")
         );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -504,7 +510,7 @@ impl Garments {
         let frame = empty("render-wgpu garment frame", frame_rows as u64 * 16, storage);
         let grid = empty(
             "render-wgpu garment cells",
-            u64::from(2 * CELLS * SLOTS + 3 * vertices) * 4,
+            u64::from(2 * cells * SLOTS + 3 * vertices) * 4,
             storage,
         );
         let stride = u64::from(device.limits().min_uniform_buffer_offset_alignment)
@@ -625,6 +631,7 @@ impl Garments {
             state,
             vertices,
             body_triangles,
+            cells,
             tables,
             owed: 0.0,
             iterations: 0,
@@ -787,7 +794,7 @@ impl Garments {
                 gradient: self.body_triangles,
                 ..Told::default()
             };
-            work.push((&kernels.clear, told, groups(CELLS), None));
+            work.push((&kernels.clear, told, groups(self.cells), None));
             work.push((&kernels.body_cells, told, groups(self.body_triangles), None));
             work.push((&kernels.body_near, told, all, None));
         }
@@ -802,7 +809,7 @@ impl Garments {
                     candidate: 1,
                     ..Told::default()
                 };
-                work.push((&kernels.clear, told, groups(CELLS), None));
+                work.push((&kernels.clear, told, groups(self.cells), None));
                 work.push((&kernels.cloth_cells, told, all, None));
                 work.push((&kernels.cloth_near, told, all, None));
             }
@@ -933,12 +940,27 @@ impl Garments {
             ("gradient", &kernels.gradient, all, Told::default()),
             ("encode", &kernels.encode, all, Told::default()),
             ("update", &kernels.update, all, Told::default()),
-            ("scale", &kernels.scale, self.garments.len() as u32, Told::default()),
+            (
+                "scale",
+                &kernels.scale,
+                self.garments.len() as u32,
+                Told::default(),
+            ),
         ];
         if self.body_triangles > 0 {
             rows.extend([
-                ("clear", &kernels.clear, CELLS.div_ceil(WORKGROUP), told),
-                ("body cells", &kernels.body_cells, self.body_triangles.div_ceil(WORKGROUP), told),
+                (
+                    "clear",
+                    &kernels.clear,
+                    self.cells.div_ceil(WORKGROUP),
+                    told,
+                ),
+                (
+                    "body cells",
+                    &kernels.body_cells,
+                    self.body_triangles.div_ceil(WORKGROUP),
+                    told,
+                ),
                 ("body near", &kernels.body_near, all, told),
             ]);
         }

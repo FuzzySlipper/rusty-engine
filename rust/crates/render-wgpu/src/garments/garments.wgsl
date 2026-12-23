@@ -735,8 +735,6 @@ fn nearest(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> 
 
 // Triangles by the cell their middle is in, hashed: `SLOTS` to a cell, the
 // first word how many. The body's cells, then the cloth's.
-const CELLS: u32 = 16384u;
-const SLOTS: u32 = 32u;
 
 fn cell_of(p: vec3<f32>) -> vec3<i32> {
     return vec3<i32>(floor(p / step.query));
