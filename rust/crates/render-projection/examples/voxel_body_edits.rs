@@ -237,7 +237,7 @@ impl Drawing for Blocks {
                     let id = self.bodies.insert(made.with_pose(body_pose(pose)));
                     self.ids.insert(*body, id);
                     let made = self.bodies.get(id).unwrap();
-                    timed(&mut || self.meshes.show(id, made, self.look.clone(), None));
+                    timed(&mut || self.meshes.show(id, made, self.look.clone(), None, None));
                 }
                 Event::Edit { body, edit, .. } => {
                     let id = self.ids[body];

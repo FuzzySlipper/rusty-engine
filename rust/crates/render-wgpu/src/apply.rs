@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Mat4, Vec3};
 use render_model::{
-    EnvironmentOp, Geometry, LightDescriptor, MaterialAlphaModeDescriptor, MeshProvenance,
-    RenderDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor, SceneBackground,
-    SceneEnvironment, ShadowCasting, StaticMeshAsset, TextureColorSpace, TextureDescriptor,
-    TextureFilter, TextureWrap, VoxelSurfaceAlphaModeDescriptor, MAX_SCATTER_CASTERS,
-    MAX_SCATTER_LODS, PAYLOAD_SLOT_MATERIAL_PREFIX,
+    EnvironmentOp, Geometry, InPlaceOf, LightDescriptor, MaterialAlphaModeDescriptor,
+    MeshProvenance, RenderDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor,
+    SceneBackground, SceneEnvironment, ShadowCasting, StaticMeshAsset, TextureColorSpace,
+    TextureDescriptor, TextureFilter, TextureWrap, VoxelSurfaceAlphaModeDescriptor,
+    MAX_SCATTER_CASTERS, MAX_SCATTER_LODS, PAYLOAD_SLOT_MATERIAL_PREFIX,
 };
 use wgpu::util::DeviceExt;
 
@@ -39,10 +39,21 @@ struct Gone {
     /// (`NodeRow::succeeds_drawn`), with a static mesh instance's parts,
     /// which the entity's next node draws while its own wait.
     drawn: HashMap<u64, Vec<PartId>>,
+    /// The nodes it made in place of something (`InPlaceOf`), whose children
+    /// made in it are too.
+    in_place: HashMap<RenderHandle, Before>,
     /// The names of the meshes and materials it released. What drew one is
     /// derived again at the end alone: a node made meanwhile in place of it
     /// keeps its parts, which hold what they draw.
     released: Vec<u32>,
+}
+
+/// What was where a new node now is.
+#[derive(Clone, Copy)]
+struct Before {
+    drew: bool,
+    /// The model it had there in the last frame with motion, if it moved.
+    model: Option<Mat4>,
 }
 
 /// Where a new node sits and how it draws: its local transform, visibility,
@@ -54,6 +65,7 @@ struct NodePlacement {
     shadow_casting: ShadowCasting,
     /// The entity the node was published for (`source_entity`).
     entity: Option<u64>,
+    in_place_of: Option<InPlaceOf>,
 }
 
 /// An op the backend skipped, with the reason. Rendering continues without it.
@@ -147,6 +159,7 @@ impl Renderer {
             self.tables.parts.remove(part);
         }
         self.rebuild_users(&gone.released);
+        self.carry_in_place(&gone.in_place);
         // What a waiting material waits on may stop being prepared in the
         // call: defined at once in place of a deferred one, or released.
         self.define_ready_materials();
@@ -343,16 +356,10 @@ impl Renderer {
                         layer: instance.layer,
                         shadow_casting: instance.shadow_casting,
                         entity: instance.metadata.source_entity,
+                        in_place_of: instance.in_place_of,
                     },
                     NodeKind::VoxelVolume(instance.volume.clone()),
                 );
-                if let Some(split) = &instance.split_from {
-                    self.temporal.carry_split(
-                        &self.node_parts(split.node),
-                        &self.node_parts(*handle),
-                        split.offset,
-                    );
-                }
             }
             RenderDiff::Environment(change) => self.change_environment(change, resources)?,
             RenderDiff::SetOverlaySet { name, set } => self.overlays.set(name, set),
@@ -379,6 +386,7 @@ impl Renderer {
                         layer: node.layer,
                         shadow_casting: node.shadow_casting,
                         entity: node.metadata.source_entity,
+                        in_place_of: node.in_place_of,
                     },
                     kind,
                 );
@@ -398,6 +406,7 @@ impl Renderer {
                         layer: instance.layer,
                         shadow_casting: instance.shadow_casting,
                         entity: instance.metadata.source_entity,
+                        in_place_of: None,
                     },
                     NodeKind::StaticMesh {
                         asset: instance.asset.clone(),
@@ -427,6 +436,7 @@ impl Renderer {
                         layer: RenderLayer::Scene,
                         shadow_casting: patch.shadow_casting,
                         entity: None,
+                        in_place_of: None,
                     },
                     NodeKind::Scatter(Box::new(patch.clone())),
                 );
@@ -451,6 +461,7 @@ impl Renderer {
                         layer: instance.layer,
                         shadow_casting: instance.shadow_casting,
                         entity: instance.metadata.source_entity,
+                        in_place_of: None,
                     },
                     NodeKind::AnimatedMesh(Box::new(instance.clone())),
                 );
@@ -489,6 +500,7 @@ impl Renderer {
                         shadow_casting: // Sprites cast by their own shadow policy.
                     ShadowCasting::Cast,
                         entity: sprite.metadata.source_entity,
+                        in_place_of: None,
                     },
                     NodeKind::Sprite(Box::new(row)),
                 )
@@ -526,6 +538,7 @@ impl Renderer {
                         layer: sprite.layer,
                         shadow_casting: ShadowCasting::Cast,
                         entity: sprite.metadata.source_entity,
+                        in_place_of: None,
                     },
                     NodeKind::Sprite(Box::new(row)),
                 )
@@ -554,6 +567,7 @@ impl Renderer {
                         layer: rig.layer,
                         shadow_casting: ShadowCasting::Cast,
                         entity: rig.metadata.source_entity,
+                        in_place_of: None,
                     },
                     NodeKind::PartsRig(Box::new(crate::parts_rigs::PartsRigRow {
                         descriptor: rig.clone(),
@@ -576,6 +590,7 @@ impl Renderer {
                         layer: RenderLayer::Scene,
                         shadow_casting: ShadowCasting::Cast,
                         entity: None,
+                        in_place_of: None,
                     },
                     NodeKind::Light(light.clone()),
                 );
@@ -889,6 +904,7 @@ impl Renderer {
             layer,
             shadow_casting,
             entity,
+            in_place_of,
         } = placement;
         if self.tables.nodes.contains_key(&handle) {
             self.destroy_node(handle, gone);
@@ -930,7 +946,10 @@ impl Renderer {
         // keeps that node's parts while its own wait, as one whose material
         // changed in place does (`rebuild_parts`).
         let mut drawn = entity.and_then(|entity| gone.drawn.get_mut(&entity));
-        let succeeds_drawn = drawn.is_some();
+        let before = in_place_of.map(|of| self.before(of, &gone.in_place));
+        gone.in_place.extend(before.map(|before| (handle, before)));
+        let before = before.or_else(|| gone.in_place.get(&parent?).copied());
+        let succeeds_drawn = drawn.is_some() || before.is_some_and(|before| before.drew);
         let parts = (drawn.as_mut())
             .filter(|_| matches!(kind, NodeKind::StaticMesh { .. }))
             .map(|parts| std::mem::take(*parts))
@@ -960,6 +979,53 @@ impl Renderer {
         );
         self.tables.dirty_nodes.insert(handle);
         self.rebuild_parts(handle);
+    }
+
+    /// What the last frame drew where a node made `in_place_of` it is; `made`
+    /// are those this frame has so made already.
+    fn before(&self, in_place_of: InPlaceOf, made: &HashMap<RenderHandle, Before>) -> Before {
+        let InPlaceOf::Node { node, offset } = in_place_of else {
+            return Before {
+                drew: true,
+                model: None,
+            };
+        };
+        let before = made.get(&node).copied().unwrap_or_else(|| {
+            // A group's children draw for it, where it stands.
+            let children = (self.tables.nodes.get(&node).into_iter())
+                .flat_map(|node| &node.children)
+                .flat_map(|child| self.node_parts(*child));
+            let part = self.node_parts(node).into_iter().chain(children).next();
+            Before {
+                drew: part.is_some(),
+                model: part.and_then(|part| self.temporal.last_drawn(part)),
+            }
+        });
+        let model = before.model;
+        Before {
+            model: model.map(|model| model * Mat4::from_translation(offset.into())),
+            ..before
+        }
+    }
+
+    /// What was made in place of something that moved, moved with it until
+    /// now.
+    fn carry_in_place(&mut self, made: &HashMap<RenderHandle, Before>) {
+        for (&handle, before) in made {
+            let (Some(model), Some(node)) = (before.model, self.tables.nodes.get(&handle)) else {
+                continue;
+            };
+            for &part in &node.parts {
+                self.temporal.carry_model(part, model);
+            }
+            for child in &node.children {
+                if let Some(child) = self.tables.nodes.get(child) {
+                    for &part in &child.parts {
+                        self.temporal.carry_model(part, model * child.local);
+                    }
+                }
+            }
+        }
     }
 
     /// Destroy a node and its whole subtree, as `PresentationWorld` does.

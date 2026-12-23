@@ -259,7 +259,7 @@ impl Shown {
         let mut projector = VoxelVolumeProjector::new("body");
         let id = bodies.insert(body);
         let shown = bodies.get(id).expect("inserted");
-        harness.apply(projector.show(id, shown, VoxelBodyLook::default(), None));
+        harness.apply(projector.show(id, shown, VoxelBodyLook::default(), None, None));
         Self {
             harness,
             bodies,
@@ -420,7 +420,7 @@ fn a_map_looks_as_it_does_on_a_mesh_whatever_else_volumes_are_made_of() {
         });
     let id = shown.bodies.insert(large);
     let large = shown.bodies.get(id).expect("inserted");
-    let ops = (shown.projector).show(id, large, VoxelBodyLook::default(), None);
+    let ops = (shown.projector).show(id, large, VoxelBodyLook::default(), None, None);
     shown.harness.apply(ops);
     for (index, (view, alone)) in views.iter().zip(&alone).enumerate() {
         let (_, beside) = shown.harness.render(view);
@@ -470,7 +470,7 @@ fn volumes_through_one_another_draw_what_their_cube_meshes_do() {
     for body in bodies {
         let id = held.insert(body);
         let shown = held.get(id).expect("inserted");
-        volumes.apply(projector.show(id, shown, VoxelBodyLook::default(), None));
+        volumes.apply(projector.show(id, shown, VoxelBodyLook::default(), None, None));
     }
     for (index, view) in views().iter().enumerate() {
         let (_, mesh) = meshes.render(view);
@@ -857,7 +857,7 @@ fn a_volume_gives_the_reference_the_surface_it_draws() {
     );
     stage(&mut harness);
     let shown = bodies.get(id).expect("inserted");
-    harness.apply(projector.show(id, shown, VoxelBodyLook::default(), None));
+    harness.apply(projector.show(id, shown, VoxelBodyLook::default(), None, None));
     for view in [camera([1.2, 1.6, 4.6], 10.0, -14.0), views().remove(2)] {
         let light = harness.world_light(&view);
         let Some(reference) = harness.rows_reference(&view) else {

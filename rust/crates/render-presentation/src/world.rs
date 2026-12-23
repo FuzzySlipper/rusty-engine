@@ -194,6 +194,7 @@ fn group_node(node: &PresentationNode) -> PresentationNode {
                 layer: $layer,
                 metadata: $value.metadata.clone(),
                 shadow_casting: Default::default(),
+                in_place_of: None,
             }
         };
     }
@@ -976,7 +977,15 @@ impl PresentationWorld {
                 handle,
                 parent,
                 node,
-            } => self.insert(*handle, *parent, NodeKind::Primitive(node.clone()))?,
+            } => {
+                // What it takes the place of matters to the frame it first
+                // draws in, not to who joins later.
+                let node = RenderNode {
+                    in_place_of: None,
+                    ..node.clone()
+                };
+                self.insert(*handle, *parent, NodeKind::Primitive(node))?
+            }
             RenderDiff::CreateStaticMeshInstance {
                 handle,
                 parent,
@@ -1012,10 +1021,9 @@ impl PresentationWorld {
                 parent,
                 instance,
             } => {
-                // Where it broke off matters to the frame it first draws in,
-                // not to who joins later.
+                // As a primitive's.
                 let instance = VoxelVolumeInstanceDescriptor {
-                    split_from: None,
+                    in_place_of: None,
                     ..instance.clone()
                 };
                 self.insert(*handle, *parent, NodeKind::VoxelVolume(instance))?
@@ -1425,7 +1433,7 @@ mod tests {
                     layer: RenderLayer::Scene,
                     shadow_casting: ShadowCasting::Cast,
                     metadata: RenderMetadata::default(),
-                    split_from: Some(VolumeSplit {
+                    in_place_of: Some(InPlaceOf::Node {
                         node: RenderHandle::new(1),
                         offset: [0.0; 3],
                     }),
@@ -1480,7 +1488,7 @@ mod tests {
         assert_eq!(late.snapshot().frame, world.snapshot().frame);
         assert!(world.snapshot().frame.ops.iter().any(|op| matches!(
             op,
-            RenderDiff::CreateVoxelVolumeInstance { instance, .. } if instance.split_from.is_none()
+            RenderDiff::CreateVoxelVolumeInstance { instance, .. } if instance.in_place_of.is_none()
         )));
         // A node goes with its parent; its volume when it is released.
         world

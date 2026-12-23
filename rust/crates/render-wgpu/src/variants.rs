@@ -1319,6 +1319,102 @@ mod tests {
         assert_eq!(again.instances, 2 * one);
     }
 
+    /// A piece that broke off a drawn body, and a body taken out of a scene,
+    /// were on the screen in the frame before: whichever way they draw now,
+    /// they do not wait for a variant not made yet, as another new body does.
+    #[test]
+    fn a_voxel_body_in_place_of_what_drew_stays_in_the_picture() {
+        use core_space::ChunkDims;
+        use core_voxel::VoxelValue;
+        use engine_spatial::{SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyId};
+        use render_model::InPlaceOf;
+        use render_projection::{VoxelBodyLook, VoxelBodyMeshes, VoxelVolumeProjector};
+
+        const SLOT: u16 = 1;
+        struct Bodies {
+            all: VoxelBodies,
+            volumes: VoxelVolumeProjector,
+            meshes: VoxelBodyMeshes,
+        }
+        impl Bodies {
+            /// A new body of 8 cells a side, drawn as a volume or as a mesh.
+            fn show(
+                &mut self,
+                meshes: bool,
+                in_place_of: Option<InPlaceOf>,
+            ) -> (VoxelBodyId, Vec<RenderDiff>) {
+                let look = VoxelBodyLook {
+                    materials: [(SLOT, "material".to_owned())].into(),
+                    corner_occlusion: 1.0,
+                    ..VoxelBodyLook::default()
+                };
+                let dims = ChunkDims::cubic(8).unwrap();
+                let body = VoxelBody::new(dims, 0.1, &[VoxelValue::solid_raw(SLOT); 512]);
+                let id = self.all.insert(body.unwrap());
+                let body = self.all.get(id).unwrap();
+                if !meshes {
+                    let ops = self.volumes.show(id, body, look, None, in_place_of);
+                    return (id, ops);
+                }
+                let mut ops = self.meshes.show(id, body, look, None, in_place_of);
+                ops.extend(self.meshes.draw(&self.all, |_| None).unwrap().0);
+                (id, ops)
+            }
+        }
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        for pieces_as_meshes in [true, false] {
+            for from_a_scene in [true, false] {
+                let case = format!("meshes: {pieces_as_meshes}, from a scene: {from_a_scene}");
+                let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+                renderer.name_world_targets();
+                let apply = |renderer: &mut Renderer, ops| {
+                    let frame = RenderFrameDiff { ops };
+                    assert!(renderer.apply(&frame, &NoResources).is_empty(), "{case}");
+                };
+                let mut bodies = Bodies {
+                    all: VoxelBodies::default(),
+                    volumes: VoxelVolumeProjector::new("test"),
+                    meshes: VoxelBodyMeshes::new(16, SurfaceMeshOptions::default()),
+                };
+                let opaque = render_model::MaterialAlphaModeDescriptor::Opaque;
+                let mut ops = vec![RenderDiff::DefineMaterial {
+                    material: material(opaque),
+                }];
+                let (parent, shown) = bodies.show(!pieces_as_meshes, None);
+                ops.extend(shown);
+                apply(&mut renderer, ops);
+                assert!(renderer.settle_prepared().is_empty());
+                let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+                let one = renderer.render_offscreen(&camera(), &target).instances;
+                assert!(one > 0, "{case}");
+
+                let node = (bodies.volumes.handle(parent)).or(bodies.meshes.handle(parent));
+                let of = match from_a_scene {
+                    true => InPlaceOf::Scene,
+                    false => InPlaceOf::Node {
+                        node: node.unwrap(),
+                        offset: [0.0; 3],
+                    },
+                };
+                // Another new body has its variant made by the workers, and the
+                // piece does not wait for them.
+                let (_, other) = bodies.show(pieces_as_meshes, None);
+                apply(&mut renderer, other);
+                assert!(renderer.preparation_readout().pending > 0, "{case}");
+                let waiting = renderer.render_offscreen(&camera(), &target);
+                assert_eq!(waiting.instances, one, "{case}");
+                let (_, piece) = bodies.show(pieces_as_meshes, Some(of));
+                apply(&mut renderer, piece);
+                let broken = renderer.render_offscreen(&camera(), &target);
+                assert!(broken.instances >= 2 * one, "{case}");
+                assert_eq!(broken.pipelines_created, 0, "{case}");
+                assert!(renderer.settle_prepared().is_empty());
+                let all = renderer.render_offscreen(&camera(), &target);
+                assert_eq!(all.instances, 3 * one, "{case}");
+            }
+        }
+    }
+
     /// Only a part that may cast has a caster pipeline made for it: one in
     /// the viewmodel, or on a node that casts no shadow, gets the pipelines
     /// it draws with and no caster, whether casters are made with the

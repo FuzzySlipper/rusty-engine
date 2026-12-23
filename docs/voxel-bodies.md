@@ -160,10 +160,13 @@ The presentation holds its materials while it lives, and a change to one shows o
 every body. A slot without a material draws in the fallback colour and is warned
 about once.
 
-The first body a way of drawing shows waits for its shaders, some 75 ms, and is
-not on the screen until then. When that body is a piece breaking off, it is seen
-to vanish and come back. Until the Engine sees to it (#12231), show a body of one
-cell in each presentation while the level loads, with `Visible` false.
+Create the presentations while the level loads. Each has the shaders of its
+materials made as it is created, which takes some 75 ms on other threads, and is
+part of what `Graphics.ReadResourcePreparation` counts. A new body shown before
+they are ready is not on the screen until they are. One that takes the place of
+something on the screen is never missing: a piece that breaks off, a section taken
+out of a scene, a body whose presentation changes. If its shaders are not ready,
+that frame waits for them.
 
 `Drawing` is how the bodies are drawn, and `UpdatePresentation` changes it on a
 running game. Both ways show the same cells with the same materials, cast and

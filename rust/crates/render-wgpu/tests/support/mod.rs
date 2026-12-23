@@ -1211,7 +1211,7 @@ pub fn volume_instance(
     handle: u64,
     volume: &str,
     at: [f32; 3],
-    split_from: Option<VolumeSplit>,
+    in_place_of: Option<InPlaceOf>,
 ) -> RenderDiff {
     RenderDiff::CreateVoxelVolumeInstance {
         handle: RenderHandle::new(handle),
@@ -1223,7 +1223,7 @@ pub fn volume_instance(
             layer: RenderLayer::Scene,
             shadow_casting: ShadowCasting::Cast,
             metadata: RenderMetadata::default(),
-            split_from,
+            in_place_of,
         },
     }
 }

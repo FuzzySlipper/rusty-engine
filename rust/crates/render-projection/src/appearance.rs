@@ -529,6 +529,7 @@ pub(crate) fn create_node(
                 layer: node.layer,
                 shadow_casting: node.shadow_casting,
                 metadata,
+                in_place_of: None,
             },
         },
         Appearance::StaticMesh {

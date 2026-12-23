@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{packed, RenderHandle, RenderLayer, RenderMetadata, ShadowCasting, Transform};
+use crate::{packed, InPlaceOf, RenderLayer, RenderMetadata, ShadowCasting, Transform};
 
 /// Cells along the edge of a tile, the block a renderer stores a volume in.
 pub const VOLUME_TILE_CELLS: u32 = 16;
@@ -326,19 +326,9 @@ pub struct VoxelVolumeInstanceDescriptor {
     #[serde(default, skip_serializing_if = "ShadowCasting::is_cast")]
     pub shadow_casting: ShadowCasting,
     pub metadata: RenderMetadata,
-    /// The node this piece broke off, for the frame it first draws in: it
-    /// moved with that node until now, and is not something that appeared.
+    /// What it takes the place of, such as the node a piece broke off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub split_from: Option<VolumeSplit>,
-}
-
-/// Where a piece was in the volume it broke off.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct VolumeSplit {
-    pub node: RenderHandle,
-    /// The piece's cell `[0, 0, 0]` in that node's space.
-    pub offset: [f32; 3],
+    pub in_place_of: Option<InPlaceOf>,
 }
 
 #[cfg(test)]

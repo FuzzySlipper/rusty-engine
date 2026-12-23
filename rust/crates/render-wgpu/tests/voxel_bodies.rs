@@ -40,7 +40,7 @@ impl Slab {
         };
         let mut meshes = VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default());
         Self {
-            ops: meshes.show(id, bodies.get(id).unwrap(), look, None),
+            ops: meshes.show(id, bodies.get(id).unwrap(), look, None, None),
             bodies,
             id,
             meshes,

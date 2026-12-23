@@ -5,10 +5,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use core_space::{ChunkDims, Direction6, LocalVoxelCoord, LocalVoxelRegion, WorldPos};
 use core_voxel::VoxelValue;
-use engine_spatial::{VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, VoxelBodyPose};
+use engine_spatial::{
+    VoxelBodies, VoxelBody, VoxelBodyChild, VoxelBodyEdit, VoxelBodyId, VoxelBodyPose,
+};
 use render_model::{
-    RenderDiff, RenderHandle, Transform, VolumeBox, VolumeCells, VolumeEdit, VolumePaletteEntry,
-    VolumePatch, VolumeSplit, VoxelVolume, VoxelVolumeInstanceDescriptor, VOLUME_TILE_CELLS,
+    InPlaceOf, RenderDiff, RenderHandle, Transform, VolumeBox, VolumeCells, VolumeEdit,
+    VolumePaletteEntry, VolumePatch, VoxelVolume, VoxelVolumeInstanceDescriptor, VOLUME_TILE_CELLS,
 };
 use svc_mesh::state_direction;
 
@@ -125,16 +127,18 @@ impl VoxelVolumeProjector {
         self.registry.handle_of(&id)
     }
 
-    /// Show `body` under `parent`, as it now is.
+    /// Show `body` under `parent`, as it now is; `in_place_of` what the last
+    /// frame drew of it, if it drew it otherwise.
     pub fn show(
         &mut self,
         id: VoxelBodyId,
         body: &VoxelBody,
         look: VoxelBodyLook,
         parent: Option<RenderHandle>,
+        in_place_of: Option<InPlaceOf>,
     ) -> Vec<RenderDiff> {
         let mut ops = self.release(id);
-        self.create(id, body, look, parent, None, &mut ops);
+        self.create(id, body, look, parent, in_place_of, &mut ops);
         ops
     }
 
@@ -144,7 +148,7 @@ impl VoxelVolumeProjector {
         body: &VoxelBody,
         look: VoxelBodyLook,
         parent: Option<RenderHandle>,
-        split_from: Option<VolumeSplit>,
+        in_place_of: Option<InPlaceOf>,
         ops: &mut Vec<RenderDiff>,
     ) {
         let mut looks = Looks::default();
@@ -172,7 +176,7 @@ impl VoxelVolumeProjector {
                 layer: look.layer,
                 shadow_casting: look.shadow_casting,
                 metadata: look.metadata.clone(),
-                split_from,
+                in_place_of,
             },
         });
         self.drawn.insert(
@@ -220,13 +224,8 @@ impl VoxelVolumeProjector {
             let (Some(body), Some(node)) = (bodies.get(child.id), node) else {
                 continue;
             };
-            let cell_size = body.cell_size();
-            let offset = child
-                .offset
-                .to_array()
-                .map(|cells| (f64::from(cells) * cell_size) as f32);
-            let split = VolumeSplit { node, offset };
-            self.create(child.id, body, look.clone(), parent, Some(split), &mut ops);
+            let of = Some(broke_off(node, child, body));
+            self.create(child.id, body, look.clone(), parent, of, &mut ops);
             if !visible {
                 ops.extend(self.set_visible(child.id, false));
             }
@@ -296,6 +295,19 @@ fn volume_box(region: LocalVoxelRegion) -> VolumeBox {
     }
 }
 
+/// Where a piece was in the body it broke off, which draws at `node`.
+pub(crate) fn broke_off(
+    node: RenderHandle,
+    child: &VoxelBodyChild,
+    piece: &VoxelBody,
+) -> InPlaceOf {
+    let metres = |cells| (f64::from(cells) * piece.cell_size()) as f32;
+    InPlaceOf::Node {
+        node,
+        offset: child.offset.to_array().map(metres),
+    }
+}
+
 pub(crate) fn transform(pose: VoxelBodyPose, origin: WorldPos) -> Transform {
     let from = pose.translation - origin;
     Transform {
@@ -347,7 +359,7 @@ mod tests {
     fn a_turned_cell_draws_the_face_its_mesh_would() {
         let mut projector = VoxelVolumeProjector::new("body");
         projector.set_origin(WorldPos::new(1000.0, 0.0, 0.0));
-        let ops = projector.show(VoxelBodyId(1), &beam(), look(), None);
+        let ops = projector.show(VoxelBodyId(1), &beam(), look(), None, None);
         let [RenderDiff::DefineVoxelVolume { volume }, RenderDiff::CreateVoxelVolumeInstance { instance, .. }] =
             &ops[..]
         else {
@@ -374,7 +386,7 @@ mod tests {
         let mut bodies = VoxelBodies::default();
         let id = bodies.insert(beam());
         let mut projector = VoxelVolumeProjector::new("body");
-        let mut ops = projector.show(id, bodies.get(id).unwrap(), look(), None);
+        let mut ops = projector.show(id, bodies.get(id).unwrap(), look(), None, None);
         let node = projector.handle(id).unwrap();
         let mut volumes = BTreeMap::new();
         let mut follow = |ops: &[RenderDiff]| {
@@ -417,11 +429,11 @@ mod tests {
             assert!(patch.region.min.iter().all(|at| at % 4 == 0));
         }
         let split = ops.iter().find_map(|op| match op {
-            RenderDiff::CreateVoxelVolumeInstance { instance, .. } => instance.split_from,
+            RenderDiff::CreateVoxelVolumeInstance { instance, .. } => instance.in_place_of,
             _ => None,
         });
         let offset = [1.25, 0.0, 0.0];
-        assert_eq!(split, Some(VolumeSplit { node, offset }));
+        assert_eq!(split, Some(InPlaceOf::Node { node, offset }));
         // What the scene holds is each body, cell for cell.
         let volumes = follow(&ops);
         for (id, body) in bodies.iter() {

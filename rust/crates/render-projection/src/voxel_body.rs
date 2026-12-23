@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use core_space::Direction6;
+use core_space::{ChunkDims, Direction6};
+use core_voxel::{VoxelState, VoxelValue};
+use engine_spatial::VoxelBody;
 use render_model::{RenderLayer, RenderMetadata, ShadowCasting};
 
 /// What a body's cells are drawn with. The pieces that come off a body are
@@ -41,10 +43,42 @@ impl VoxelBodyLook {
             .or_else(|| self.materials.get(&slot))
             .map(String::as_str)
     }
+
+    /// A body that shows every material of the look, each cell apart from the
+    /// others: kept in the scene out of sight, it has the shaders made that
+    /// bodies shown this way draw with, before the first of them is seen.
+    /// `None` for a look without materials.
+    pub fn swatch(&self) -> Option<VoxelBody> {
+        let slots = self.materials.keys().map(|&slot| (slot, 0));
+        let faces = self.face_materials.keys();
+        let shown: BTreeSet<_> = slots
+            .chain(faces.map(|&(slot, variant, _)| (slot, variant)))
+            .collect();
+        let count = shown.len() as u32;
+        let across = |cells: u32| (2 * cells).saturating_sub(1);
+        let dims = ChunkDims::new(
+            across(count.min(SWATCH_ROW)),
+            1,
+            across(count.div_ceil(SWATCH_ROW)),
+        )?;
+        let mut values = vec![VoxelValue::EMPTY; dims.volume() as usize];
+        for (index, (slot, variant)) in (0..).zip(shown) {
+            let (x, z) = (2 * (index % SWATCH_ROW), 2 * (index / SWATCH_ROW));
+            let state = VoxelState::from_raw(variant << 2).unwrap_or_default();
+            values[(x + z * dims.x()) as usize] = VoxelValue::solid_raw(slot).with_state(state);
+        }
+        VoxelBody::new(dims, 1.0, &values).ok()
+    }
 }
+
+/// The cells in a row of a look's swatch: as many as a body drawn as one mesh
+/// has room for.
+const SWATCH_ROW: u32 = 16;
 
 #[cfg(test)]
 mod tests {
+    use core_space::LocalVoxelCoord;
+
     use super::*;
 
     #[test]
@@ -63,5 +97,29 @@ mod tests {
         assert_eq!(top(turned(2)), Some("rings"));
         assert_eq!(look.material(7, turned(3), Direction6::NegY), Some("wood"));
         assert_eq!(look.material(8, 0, Direction6::PosY), None);
+    }
+
+    #[test]
+    fn a_swatch_shows_each_material_of_a_look() {
+        let look = VoxelBodyLook {
+            materials: (0..40).map(|slot| (slot, format!("{slot}"))).collect(),
+            face_materials: BTreeMap::from([((7, 3, Direction6::PosY), "burnt rings".into())]),
+            ..VoxelBodyLook::default()
+        };
+        let swatch = look.swatch().unwrap();
+        let shown: BTreeSet<_> = (swatch.solid().iter())
+            .map(|cell| {
+                for step in [[1, 0, 0], [0, 0, 1]] {
+                    let [x, y, z] = std::array::from_fn(|axis| cell.to_array()[axis] + step[axis]);
+                    assert!(swatch.value(LocalVoxelCoord::new(x, y, z)).is_empty());
+                }
+                let value = swatch.value(cell);
+                let slot = value.material().unwrap().raw();
+                look.material(slot, value.state().raw(), Direction6::PosY)
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(shown.len(), 41);
+        assert!(VoxelBodyLook::default().swatch().is_none());
     }
 }

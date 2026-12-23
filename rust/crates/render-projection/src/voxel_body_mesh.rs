@@ -12,18 +12,21 @@ use std::sync::Arc;
 use core_space::{LocalVoxelCoord, LocalVoxelRegion, WorldPos};
 use engine_spatial::{VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, VoxelBodyPose};
 use render_model::{
-    Geometry, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
-    MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
-    MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, MeshTextureSpace, RenderDiff,
-    RenderHandle, RenderMaterialDescriptor, RenderNode, StaticMeshAsset,
-    StaticMeshInstanceDescriptor, Transform,
+    Geometry, InPlaceOf, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName,
+    MeshBoundsDescriptor, MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor,
+    MeshIndexWidth, MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance,
+    MeshTextureSpace, RenderDiff, RenderHandle, RenderMaterialDescriptor, RenderNode,
+    StaticMeshAsset, StaticMeshInstanceDescriptor, Transform,
 };
 use svc_mesh::{
     mesh_cube_region, MeshError, MeshGroup, MeshPayload, SurfaceMeshOptions, CUBE_REGION_MAX_EDGE,
 };
 
 use crate::voxel::{draw_groups, placed_tile_coordinates, TiledGroup};
-use crate::{voxel_volume::transform, RenderHandleNamespace, StableHandleRegistry, VoxelBodyLook};
+use crate::{
+    voxel_volume::{broke_off, transform},
+    RenderHandleNamespace, StableHandleRegistry, VoxelBodyLook,
+};
 
 /// The mesh every block is an instance of, for its materials by catalog id: an
 /// empty one, so a block draws nothing until its own mesh replaces it.
@@ -194,13 +197,15 @@ impl VoxelBodyMeshes {
         self.bodies.get(&id).map_or(0, |drawn| drawn.regions.len())
     }
 
-    /// Show `body` under `parent`. The next [`Self::draw`] gives it its meshes.
+    /// Show `body` under `parent`; `in_place_of` what the last frame drew of
+    /// it, if it drew it otherwise. The next [`Self::draw`] gives it its meshes.
     pub fn show(
         &mut self,
         id: VoxelBodyId,
         body: &VoxelBody,
         look: VoxelBodyLook,
         parent: Option<RenderHandle>,
+        in_place_of: Option<InPlaceOf>,
     ) -> Vec<RenderDiff> {
         let mut operations = self.release(id);
         let known = self.looks.iter().find(|(bound, _)| bound.look == look);
@@ -209,7 +214,7 @@ impl VoxelBodyMeshes {
             self.looks.push((bound.clone(), Periods::new()));
             bound
         });
-        operations.push(self.create(id, body, bound, parent, true));
+        operations.push(self.create(id, body, bound, parent, true, in_place_of));
         operations
     }
 
@@ -220,6 +225,7 @@ impl VoxelBodyMeshes {
         bound: Arc<BoundLook>,
         parent: Option<RenderHandle>,
         visible: bool,
+        in_place_of: Option<InPlaceOf>,
     ) -> RenderDiff {
         let root = self.registry.allocate(BodyMeshKey::Root(id));
         let look = &bound.look;
@@ -234,6 +240,7 @@ impl VoxelBodyMeshes {
                 layer: look.layer,
                 shadow_casting: look.shadow_casting,
                 metadata: look.metadata.clone(),
+                in_place_of,
             },
         };
         self.changed.insert(id);
@@ -273,12 +280,15 @@ impl VoxelBodyMeshes {
         }
         self.changed.insert(edit.body);
         let (look, parent, visible) = (drawn.look.clone(), drawn.parent, drawn.visible);
+        let node = drawn.root;
         let mut operations = Vec::new();
         for child in &edit.children {
             if let Some(body) = bodies.get(child.id) {
-                operations.push(self.create(child.id, body, look.clone(), parent, visible));
+                let of = Some(broke_off(node, child, body));
+                operations.push(self.create(child.id, body, look.clone(), parent, visible, of));
             }
         }
+        // After its pieces, which are placed by where it was.
         if bodies.get(edit.body).is_none() {
             operations.extend(self.release(edit.body));
         }

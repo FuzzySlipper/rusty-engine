@@ -58,10 +58,39 @@ impl Game {
         (result, (early, late.collect()))
     }
 
-    /// The volumes the renderer has, as someone who joined now would get them.
+    /// The scene the renderer has, as someone who joined now would get it,
+    /// without the swatch of each presentation.
+    fn scene(&self) -> Vec<RenderDiff> {
+        let mut ops = self.services.presentation_world().snapshot().frame.ops;
+        let swatches = ops.iter().filter_map(|op| {
+            let (handle, metadata, volume) = match op {
+                RenderDiff::Create { handle, node, .. } => (handle, &node.metadata, None),
+                RenderDiff::CreateStaticMeshInstance {
+                    handle, instance, ..
+                } => (handle, &instance.metadata, None),
+                RenderDiff::CreateVoxelVolumeInstance {
+                    handle, instance, ..
+                } => (handle, &instance.metadata, Some(instance.volume.clone())),
+                _ => return None,
+            };
+            let swatch = metadata.label.as_deref() == Some(SWATCH_LABEL);
+            swatch.then_some((*handle, volume))
+        });
+        let (nodes, volumes): (Vec<_>, Vec<_>) = swatches.unzip();
+        ops.retain(|op| match op {
+            RenderDiff::DefineVoxelVolume { volume } => !volumes.contains(&Some(volume.id.clone())),
+            RenderDiff::Create { handle, .. }
+            | RenderDiff::CreateStaticMeshInstance { handle, .. }
+            | RenderDiff::CreateVoxelVolumeInstance { handle, .. }
+            | RenderDiff::ReplaceMeshPayload { handle, .. } => !nodes.contains(handle),
+            _ => true,
+        });
+        ops
+    }
+
+    /// The volumes the renderer has.
     fn volumes(&self) -> Vec<VoxelVolume> {
-        let snapshot = self.services.presentation_world().snapshot();
-        let ops = snapshot.frame.ops.into_iter();
+        let ops = self.scene().into_iter();
         ops.filter_map(|op| match op {
             RenderDiff::DefineVoxelVolume { volume } => Some(volume),
             _ => None,
@@ -71,9 +100,8 @@ impl Game {
 
     /// The meshes the renderer has of voxel bodies.
     fn meshes(&self) -> usize {
-        let snapshot = self.services.presentation_world().snapshot();
-        let ops = snapshot.frame.ops.iter();
-        ops.filter(|op| matches!(op, RenderDiff::CreateStaticMeshInstance { .. }))
+        (self.scene().iter())
+            .filter(|op| matches!(op, RenderDiff::CreateStaticMeshInstance { .. }))
             .count()
     }
 
@@ -297,7 +325,8 @@ fn a_shown_body_follows_every_edit_and_move_of_a_call_and_its_pieces_with_it() {
         game.show(presentation, body.value, true);
         (body, presentation)
     });
-    assert_eq!(first.len(), 2, "a volume and its node: {first:?}");
+    // A volume and its node, and those of the presentation's swatch, hidden.
+    assert_eq!(first.len(), 2 + 3, "{first:?}");
     assert_eq!(game.volumes().iter().map(solid).sum::<usize>(), 48);
 
     // Two cuts and a move between them, in one call.
@@ -356,7 +385,7 @@ fn a_presentation_takes_its_drawing_away_ahead_of_its_materials() {
         game.dispose_presentation(presentation);
         game.drop_material(material);
     });
-    assert_eq!(early.len(), 2, "{early:?}");
+    assert_eq!(early.len(), 2 + 2, "the swatch's too: {early:?}");
     assert!(late.is_empty(), "{late:?}");
     assert!(game.volumes().is_empty());
 
@@ -447,7 +476,7 @@ fn a_presentation_changes_how_it_draws_on_a_running_game() {
         game.update(presentation, material, NativeVoxelBodyDrawing::Meshes);
         pieces
     });
-    assert_eq!(early.len(), 2, "{early:?}");
+    assert_eq!(early.len(), 2 + 2, "the swatch's too: {early:?}");
     assert_eq!((game.volumes().len(), game.meshes()), (0, 2));
 
     // Two cuts of one block, meshed once, and a piece for each.
@@ -573,9 +602,8 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
     };
     // How high the scene's meshes reach, and how many cells volumes draw.
     let on_screen = |game: &Game| {
-        let snapshot = game.services.presentation_world().snapshot();
-        let ops = snapshot.frame.ops.iter();
-        let height = ops.filter_map(|op| match op {
+        let scene = game.scene();
+        let height = scene.iter().filter_map(|op| match op {
             RenderDiff::ReplaceMeshPayload { payload, .. } => Some(payload.bounds.max[1]),
             _ => None,
         });
@@ -584,7 +612,7 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
     };
     assert_eq!(on_screen(&game), (TOP as f32, 0));
 
-    let (body, _) = game.call(|game| {
+    let (body, (_, late)) = game.call(|game| {
         let post = NativeVoxelBodySceneRegion {
             min: NativeVoxelAddress { x: 1, y: 1, z: 1 },
             max: NativeVoxelAddress { x: 2, y: TOP, z: 2 },
@@ -610,6 +638,12 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
         refresh(game);
         receipt.body
     });
+    // The scene drew it until now, so it is not to wait for its shaders.
+    let in_place = late.iter().find_map(|op| match op {
+        RenderDiff::CreateVoxelVolumeInstance { instance, .. } => instance.in_place_of,
+        _ => None,
+    });
+    assert_eq!(in_place, Some(InPlaceOf::Scene));
     assert_eq!(on_screen(&game), (1.0, 3));
 
     game.call(|game| {
@@ -630,4 +664,102 @@ fn a_piece_of_a_scene_is_drawn_once_wherever_it_is() {
         refresh(game);
     });
     assert_eq!(on_screen(&game), (TOP as f32, 0));
+}
+
+/// The shaders a presentation's bodies draw with are asked for as it is made,
+/// by a body nobody sees and the product hears nothing of.
+#[test]
+fn a_presentation_has_its_shaders_made_before_it_shows_a_body() {
+    let mut game = Game::new();
+    for drawing in [
+        NativeVoxelBodyDrawing::Volume,
+        NativeVoxelBodyDrawing::Meshes,
+    ] {
+        let batch = |game: &Game| {
+            // SAFETY: the table's context is the bridge the service set keeps.
+            let appearance =
+                unsafe { &*game.api.graphics.context.cast::<RuntimeAppearanceBridge>() };
+            appearance.resource_preparation().last_batch
+        };
+        let before = batch(&game);
+        let (presentation, (_, late)) = game.call(|game| {
+            let material = game.material();
+            let presentation = game.presentation(material);
+            game.update_shaded(presentation, material, drawing, 0.5);
+            assert_eq!(game.shown(presentation), 0);
+            presentation
+        });
+        assert_eq!(batch(&game), before + 1);
+        let drawn = |op: &RenderDiff| match op {
+            RenderDiff::DefineVoxelVolume { volume } => volume.corner_occlusion == 0.5,
+            RenderDiff::ReplaceMeshPayload { payload, .. } => payload.vertex_occlusion,
+            _ => false,
+        };
+        assert_eq!(late.iter().filter(|op| drawn(op)).count(), 1, "{late:?}");
+        let hidden = |op: &RenderDiff| {
+            matches!(
+                op,
+                RenderDiff::Update {
+                    visible: Some(false),
+                    ..
+                }
+            )
+        };
+        assert!(late.iter().any(hidden), "{late:?}");
+        assert_eq!((game.volumes().len(), game.meshes()), (0, 0));
+
+        game.call(|game| game.dispose_presentation(presentation));
+        let left = game.services.presentation_world().snapshot().frame.ops;
+        let nodes = left
+            .iter()
+            .filter(|op| matches!(op, RenderDiff::Create { .. }));
+        assert_eq!(nodes.count(), 0);
+    }
+}
+
+/// A body whose presentation changes how it draws, or that moves to another
+/// one, was on the screen until then: it does not wait for its shaders.
+#[test]
+fn a_body_drawn_anew_is_drawn_in_place_of_what_it_was() {
+    let mut game = Game::new();
+    let ((body, material, presentation), (_, late)) = game.call(|game| {
+        let (body, material) = (game.beam(), game.material());
+        let presentation = game.presentation(material);
+        game.show(presentation, body.value, true);
+        (body, material, presentation)
+    });
+    let in_place = |ops: &[RenderDiff]| -> Vec<_> {
+        ops.iter()
+            .filter_map(|op| match op {
+                RenderDiff::Create { node, .. } => node.in_place_of,
+                RenderDiff::CreateVoxelVolumeInstance { instance, .. } => instance.in_place_of,
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(in_place(&late), [], "a new body");
+    let (_, (_, late)) =
+        game.call(|game| game.update(presentation, material, NativeVoxelBodyDrawing::Meshes));
+    assert_eq!(in_place(&late), [InPlaceOf::Scene]);
+    let (other, (_, late)) = game.call(|game| {
+        let other = game.presentation(material);
+        game.show(other, body.value, true);
+        other
+    });
+    assert_eq!(in_place(&late), [InPlaceOf::Scene]);
+    let (_, (_, late)) = game.call(|game| game.cut(body.value, 0.0, 4..5));
+    let [InPlaceOf::Node { offset, .. }] = in_place(&late)[..] else {
+        panic!("{late:?}")
+    };
+    assert_eq!(offset, [0.0; 3], "the beam kept its longer end");
+
+    game.call(|game| game.show(other, body.value, false));
+    let (_, (_, late)) =
+        game.call(|game| game.update(other, material, NativeVoxelBodyDrawing::Meshes));
+    let shown: Vec<_> = in_place(&late);
+    assert_eq!(
+        shown,
+        [InPlaceOf::Scene],
+        "the piece, and not the hidden beam"
+    );
 }

@@ -862,8 +862,9 @@ pub(crate) struct NodeRow {
     /// overlay items name.
     pub entity: Option<u64>,
     /// Made by the frame that destroyed a node drawing for the same
-    /// entity: it stands in for that node, and waits for the standard
-    /// shader no more than one that draws does (`rebuild_parts`).
+    /// entity, or in place of what drew (`InPlaceOf`): it stands in for
+    /// that, and waits for the standard shader no more than one that draws
+    /// does (`rebuild_parts`).
     pub succeeds_drawn: bool,
     pub kind: NodeKind,
     pub parts: Vec<PartId>,

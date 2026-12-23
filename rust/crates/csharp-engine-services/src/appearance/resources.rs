@@ -161,7 +161,7 @@ impl RuntimeAppearanceBridge {
         });
     }
 
-    pub(super) fn resource_preparation(
+    pub(crate) fn resource_preparation(
         &self,
     ) -> csharp_engine_abi::NativeResourcePreparationReadout {
         let last_batch = self.preparation_batch();

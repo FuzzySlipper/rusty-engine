@@ -63,7 +63,7 @@ fn fresh(stage: &Stage) -> Vec<Block> {
             .collect();
         let dims = ChunkDims::new(x, y, z).unwrap();
         let id = bodies.insert(VoxelBody::new(dims, VOXEL_SIZE, &values).unwrap());
-        meshes.show(id, bodies.get(id).unwrap(), all_materials(), None);
+        meshes.show(id, bodies.get(id).unwrap(), all_materials(), None, None);
     }
     blocks(&meshes.draw(&bodies, |_| None).unwrap().0)
 }
@@ -205,7 +205,7 @@ impl Game {
     }
 
     fn drawn_blocks(&self) -> Vec<Block> {
-        blocks(&self.services.presentation_world().snapshot().frame.ops)
+        blocks(&self.scene())
     }
 }
 

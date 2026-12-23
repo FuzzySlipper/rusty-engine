@@ -876,7 +876,7 @@ fn a_piece_moves_from_where_it_was_part_of_its_body() {
             PIECE,
             "volume/top",
             [-0.4 - 0.05, 0.0, -4.0],
-            Some(VolumeSplit {
+            Some(InPlaceOf::Node {
                 node: RenderHandle::new(BODY),
                 offset: [0.0, 1.0, 0.0],
             }),
@@ -893,4 +893,77 @@ fn a_piece_moves_from_where_it_was_part_of_its_body() {
         "the body",
     );
     assert_close(motion(&cut, top.0, top.1), pixels(-0.05), 0.15, "the piece");
+}
+
+/// A body drawn with meshes hangs them from a group at its pose. What takes its
+/// place, or a piece's, moves on from where the meshes were.
+#[test]
+fn what_takes_the_place_of_a_groups_children_moves_from_where_they_were() {
+    const CHILD: u64 = PIECE + 1;
+    let group = |handle, x: f32, in_place_of| RenderDiff::Create {
+        handle: RenderHandle::new(handle),
+        parent: None,
+        node: RenderNode {
+            transform: support::transform([x, 0.0, -4.0], 0.0, [1.0; 3]),
+            in_place_of,
+            ..RenderNode::new(Geometry::Group)
+        },
+    };
+    let post = |handle, group| {
+        support::instance(
+            handle,
+            Some(group),
+            "mesh/post",
+            support::transform([0.0; 3], 0.0, [1.0; 3]),
+        )
+    };
+    let place = |handle, x: f32| place(handle, [x, 0.0, -4.0]);
+    for to_volume in [true, false] {
+        let mut harness = harness();
+        let mut ops = support::coloured_mesh(
+            "post",
+            support::box_mesh([-0.5, -1.0, 0.0], [0.5, 1.0, 0.25], |_| 0),
+            [1.0; 4],
+        );
+        ops.extend([group(BODY, 0.0, None), post(CHILD, BODY)]);
+        harness.apply(ops);
+        draw(&mut harness, &eye(0.0));
+        harness.apply(vec![place(BODY, 0.1)]);
+        draw(&mut harness, &eye(0.0));
+
+        // The same post, drawn another way from here on, as it moves on.
+        let of = Some(InPlaceOf::Node {
+            node: RenderHandle::new(BODY),
+            offset: [-0.5, -1.0, 0.0],
+        });
+        let mut ops = if to_volume {
+            const DIMS: [u32; 3] = [EDGE, EDGE * 2, 2];
+            vec![
+                volume("volume/post", DIMS, |_| true),
+                volume_instance(PIECE, "volume/post", [0.2 - 0.5, -1.0, -4.0], of),
+            ]
+        } else {
+            let of = of.map(|_| InPlaceOf::Node {
+                node: RenderHandle::new(BODY),
+                offset: [0.0; 3],
+            });
+            vec![group(PIECE, 0.2, of), post(CHILD + 1, PIECE)]
+        };
+        ops.push(RenderDiff::Destroy {
+            handle: RenderHandle::new(BODY),
+        });
+        harness.apply(ops);
+        let drawn = draw(&mut harness, &eye(0.0)).1;
+        let pixels = [0.1 * FOCAL_PIXELS / 3.75, 0.0];
+        assert_close(
+            motion(&drawn, CENTRE.0, CENTRE.1),
+            pixels,
+            0.15,
+            if to_volume {
+                "to a volume"
+            } else {
+                "to a mesh"
+            },
+        );
+    }
 }

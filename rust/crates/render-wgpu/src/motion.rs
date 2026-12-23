@@ -676,15 +676,17 @@ impl Temporal {
         }
     }
 
-    /// The part `to` broke off the part `from`, in whose space it starts at
-    /// `offset`: it was last drawn there, as part of it.
-    pub fn carry_split(&mut self, from: &[PartId], to: &[PartId], offset: [f32; 3]) {
-        let (Some(previous), &[from], &[to]) = (&mut self.previous, from, to) else {
-            return;
-        };
-        if let Some(drawn) = previous.last_drawn(from) {
-            let model = Mat4::from_cols_array(&drawn) * Mat4::from_translation(offset.into());
-            previous.carried.insert(to, model.to_cols_array());
+    /// The model `part` was drawn with in the last frame with motion.
+    pub fn last_drawn(&self, part: PartId) -> Option<Mat4> {
+        let previous = self.previous.as_ref()?;
+        Some(Mat4::from_cols_array(&previous.last_drawn(part)?))
+    }
+
+    /// `part` takes the place of one drawn with `model` in the last frame with
+    /// motion (`carry`).
+    pub fn carry_model(&mut self, part: PartId, model: Mat4) {
+        if let Some(previous) = &mut self.previous {
+            previous.carried.insert(part, model.to_cols_array());
         }
     }
 

@@ -158,7 +158,7 @@ impl Drawing {
             retained: Retained::default(),
         };
         for (id, body) in bodies.iter() {
-            let shown = drawing.meshes.show(id, body, look(), None);
+            let shown = drawing.meshes.show(id, body, look(), None, None);
             drawing.retained.apply(shown);
         }
         drawing.draw(bodies, materials);
@@ -396,7 +396,7 @@ fn the_corners_are_as_dark_as_the_look_says() {
             corner_occlusion,
             ..look()
         };
-        meshes.show(id, bodies.get(id).unwrap(), look, None);
+        meshes.show(id, bodies.get(id).unwrap(), look, None, None);
         let (operations, _) = meshes.draw(&bodies, |_| None).unwrap();
         let payload = operations.iter().find_map(|operation| match operation {
             RenderDiff::ReplaceMeshPayload { payload, .. } => Some(payload),
@@ -426,7 +426,7 @@ fn a_see_through_cell_does_not_hide_the_face_behind_it() {
             see_through,
             ..look()
         };
-        meshes.show(id, bodies.get(id).unwrap(), look, None);
+        meshes.show(id, bodies.get(id).unwrap(), look, None, None);
         meshes.draw(&bodies, |_| None).unwrap().1.triangles
     };
     // One more face, the first cell's; none between the two of glass.
@@ -454,7 +454,7 @@ fn a_face_draws_with_its_own_material() {
     let id = bodies.insert(body);
     let mut meshes = VoxelBodyMeshes::new(EDGE, SurfaceMeshOptions::default());
     let mut draw = |look: VoxelBodyLook| {
-        let mut operations = meshes.show(id, bodies.get(id).unwrap(), look, None);
+        let mut operations = meshes.show(id, bodies.get(id).unwrap(), look, None, None);
         let (drawn, readout) = meshes.draw(&bodies, |id| materials.get(id)).unwrap();
         operations.extend(drawn);
         (operations, readout)

@@ -95,10 +95,10 @@ impl RuntimeVoxelBodiesBridge {
         let scene = spatial.apply_scene_edits(request.session, &cleared)?;
         let body = body.with_support(support).with_protected(protected);
         let state = native_state(body.state());
+        let id = self.bodies.insert(body);
+        self.presentations.detached(id);
         Ok(NativeVoxelBodyDetachReceipt {
-            body: NativeVoxelBodyReference {
-                value: self.bodies.insert(body).0,
-            },
+            body: NativeVoxelBodyReference { value: id.0 },
             state,
             reconstructed_count,
             scene,

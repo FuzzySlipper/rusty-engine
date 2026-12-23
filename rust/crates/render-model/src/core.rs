@@ -1523,6 +1523,27 @@ pub struct RenderNode {
     #[serde(default, skip_serializing_if = "ShadowCasting::is_cast")]
     pub shadow_casting: ShadowCasting,
     pub metadata: RenderMetadata,
+    /// What the node, or a group's children made in the same frame, take the
+    /// place of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_place_of: Option<InPlaceOf>,
+}
+
+/// What a new node takes the place of on the screen, for the frame it first
+/// draws in. It is no new object: while that drew, the node does not wait for
+/// its shaders, as what waits is left out of the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum InPlaceOf {
+    /// Something that stood still where the node now is, such as the voxels of
+    /// a scene.
+    Scene,
+    /// The part of `node` that starts at `offset` in its space: it moved with
+    /// that node until now.
+    Node {
+        node: RenderHandle,
+        offset: [f32; 3],
+    },
 }
 
 impl RenderNode {
@@ -1535,6 +1556,7 @@ impl RenderNode {
             layer: RenderLayer::Scene,
             shadow_casting: ShadowCasting::Cast,
             metadata: RenderMetadata::default(),
+            in_place_of: None,
         }
     }
 }

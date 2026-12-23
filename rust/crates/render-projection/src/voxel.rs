@@ -952,6 +952,7 @@ fn root_node(instance: &VoxelProjectionInstance<'_>, layer: RenderLayer) -> Rend
             ],
             label: Some(instance.instance_id.clone()),
         },
+        in_place_of: None,
     }
 }
 
@@ -978,6 +979,7 @@ fn chunk_node(instance_id: &str, chunk: &VoxelMeshChunk) -> RenderNode {
                 chunk.chunk[0], chunk.chunk[1], chunk.chunk[2]
             )),
         },
+        in_place_of: None,
     }
 }
 

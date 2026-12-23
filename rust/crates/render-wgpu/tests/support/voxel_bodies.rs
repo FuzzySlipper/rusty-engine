@@ -182,7 +182,7 @@ impl BodyDrawing for ChunkMeshes {
 
 /// The Engine's two ways of drawing a voxel body, through the projectors the
 /// voxel body service drives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Projection {
     Volume,
     Meshes,
@@ -234,17 +234,33 @@ impl Projected {
             ops: Vec::new(),
             materials: materials.collect(),
         };
-        if pieces != whole {
-            // Out of sight, as a product has at load: the first piece drawn
-            // its own way would wait for the pipelines (#12231).
-            let (id, _) = palette().next().expect("a material");
-            let below = Pose::at([0.0, -40.0, 0.0]);
-            drawn.show(u32::MAX, &Grid::filled([1; 3], id), &below, pieces);
+        // As a presentation has them (`VoxelBodyLook::swatch`).
+        let ways = BTreeSet::from([whole, pieces]);
+        for way in ways {
+            let swatch = drawn.look.swatch().expect("a palette has materials");
+            let id = drawn.bodies.insert(swatch);
+            let swatch = drawn.bodies.get(id).expect("the body just made");
+            let look = drawn.look.clone();
+            drawn.ops.extend(match way {
+                Projection::Volume => drawn.volumes.show(id, swatch, look, None, None),
+                Projection::Meshes => drawn.meshes.show(id, swatch, look, None, None),
+            });
+            drawn.ops.extend(match way {
+                Projection::Volume => drawn.volumes.set_visible(id, false),
+                Projection::Meshes => drawn.meshes.set_visible(id, false),
+            });
         }
         drawn
     }
 
-    fn show(&mut self, body: u32, grid: &Grid, pose: &Pose, drawn: Projection) {
+    fn show(
+        &mut self,
+        body: u32,
+        grid: &Grid,
+        pose: &Pose,
+        drawn: Projection,
+        in_place_of: Option<InPlaceOf>,
+    ) {
         let [x, y, z] = grid.dims;
         let dims = ChunkDims::new(x, y, z).expect("a body has cells");
         let values: Vec<_> = grid
@@ -261,30 +277,30 @@ impl Projected {
         let made = self.bodies.get(id).expect("the body just made");
         let look = self.look.clone();
         self.ops.extend(match drawn {
-            Projection::Volume => self.volumes.show(id, made, look, None),
-            Projection::Meshes => self.meshes.show(id, made, look, None),
+            Projection::Volume => self.volumes.show(id, made, look, None, in_place_of),
+            Projection::Meshes => self.meshes.show(id, made, look, None, in_place_of),
         });
     }
 }
 
 impl BodyDrawing for Projected {
     fn create(&mut self, body: u32, grid: &Grid, pose: &Pose) {
-        self.show(body, grid, pose, self.whole);
+        self.show(body, grid, pose, self.whole, None);
     }
 
     fn split(&mut self, body: u32, grid: &Grid, pose: &Pose, parent: u32, offset: [u32; 3]) {
-        self.show(body, grid, pose, self.pieces);
         // A replay records the piece beside its parent's edit, not in it, so
-        // what the projector says of a piece in an edit is said here.
-        let (parent, _) = self.ids[&parent];
-        if let (Some(node), Some(RenderDiff::CreateVoxelVolumeInstance { instance, .. })) =
-            (self.volumes.handle(parent), self.ops.last_mut())
-        {
-            instance.split_from = Some(VolumeSplit {
-                node,
-                offset: offset.map(|cells| cells as f32 * VOXEL_SIZE as f32),
-            });
-        }
+        // what a projector says of a piece in an edit is said here.
+        let (parent, way) = self.ids[&parent];
+        let node = match way {
+            Projection::Volume => self.volumes.handle(parent),
+            Projection::Meshes => self.meshes.handle(parent),
+        };
+        let of = node.map(|node| InPlaceOf::Node {
+            node,
+            offset: offset.map(|cells| cells as f32 * VOXEL_SIZE as f32),
+        });
+        self.show(body, grid, pose, self.pieces, of);
     }
 
     fn edit(&mut self, body: u32, edit: &Edit, grid: &Grid) {
