@@ -1,13 +1,15 @@
 use std::collections::BTreeSet;
 
-use core_space::{ChunkCoord, ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec};
+use core_space::{
+    ChunkCoord, ChunkDims, Direction6, GridId, LocalVoxelCoord, LocalVoxelRegion, VoxelGridSpec,
+};
 use core_voxel::{VoxelMaterialId, VoxelState, VoxelValue};
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
 use crate::{
-    mesh_chunk_in_world_with_options, mesh_greedy_chunk_by_cell, MeshPayload, Neighbourhood,
-    SurfaceMeshOptions,
+    mesh_chunk_in_world_with_options, mesh_cube_region, mesh_greedy_chunk_by_cell, MeshPayload,
+    Neighbourhood, SurfaceMeshOptions,
 };
 
 const WATER: u16 = 7;
@@ -208,4 +210,179 @@ fn noise_matches() {
 fn a_chunk_wider_than_a_word_still_meshes() {
     let world = world([64, 4, 4], |_| solid(1, 0));
     matches_reference("wide", &world);
+}
+
+/// A body's grid with cells and holes of every kind in it.
+fn body_cells() -> VoxelChunk {
+    let dims = ChunkDims::new(40, 21, 33).unwrap();
+    let mut cells = VoxelChunk::new(GridId::new(0), dims);
+    for z in 0..33 {
+        for y in 0..21 {
+            for x in 0..40 {
+                let kind = noise([x, y, z].map(|at| i64::from(at / 3)), 5) % 9;
+                let value = match kind {
+                    0..=2 => VoxelValue::EMPTY,
+                    3 => solid(GLASS, 0),
+                    kind => solid(1 + (kind % 2) as u16, (kind % 4) as u16),
+                };
+                cells.set(LocalVoxelCoord::new(x, y, z), value).unwrap();
+            }
+        }
+    }
+    cells
+}
+
+/// A unit face: its cell, slot, state and authored direction, the way it
+/// faces, and its corners' light.
+type UnitFace = ([i64; 3], u16, u16, Option<Direction6>, [i64; 3], [u32; 4]);
+
+/// The unit faces a payload's quads cover.
+fn unit_faces(mesh: &MeshPayload, cell_size: f64) -> BTreeSet<UnitFace> {
+    let mut faces = BTreeSet::new();
+    for group in &mesh.groups {
+        for quad in (group.start..group.start + group.count).step_by(6) {
+            let base = mesh.indices[quad as usize] as usize / 4 * 4;
+            let normal: [i64; 3] = std::array::from_fn(|axis| mesh.normals[base * 3 + axis] as i64);
+            let corners: [[i64; 3]; 4] = std::array::from_fn(|corner| {
+                std::array::from_fn(|axis| {
+                    let at = f64::from(mesh.positions[(base + corner) * 3 + axis]);
+                    (at / cell_size).round() as i64
+                })
+            });
+            let light = std::array::from_fn(|corner| {
+                mesh.occlusion
+                    .get(base + corner)
+                    .map_or(0, |light| light.to_bits())
+            });
+            let low: [i64; 3] =
+                std::array::from_fn(|axis| corners.iter().map(|at| at[axis]).min().unwrap());
+            let high: [i64; 3] = std::array::from_fn(|axis| {
+                let high = corners.iter().map(|at| at[axis]).max().unwrap();
+                high.max(low[axis] + 1)
+            });
+            for z in low[2]..high[2] {
+                for y in low[1]..high[1] {
+                    for x in low[0]..high[0] {
+                        // The cell behind the face.
+                        let cell = std::array::from_fn(|axis| {
+                            [x, y, z][axis] - i64::from(normal[axis] > 0)
+                        });
+                        let slot = group.material_slot;
+                        let face = (cell, slot, group.state, group.direction, normal, light);
+                        assert!(faces.insert(face), "{face:?} is drawn twice");
+                    }
+                }
+            }
+        }
+    }
+    faces
+}
+
+fn body_options(vertex_occlusion: f32) -> SurfaceMeshOptions {
+    SurfaceMeshOptions {
+        vertex_occlusion,
+        non_occluding: BTreeSet::from([GLASS]),
+        ..SurfaceMeshOptions::default()
+    }
+}
+
+/// A body drawn in regions shows the faces, shades and materials the scene
+/// showed for the same cells, whatever the regions' size.
+#[test]
+fn a_body_in_regions_shows_the_faces_of_the_same_scene_chunk() {
+    const CELL: f64 = 0.125;
+    let cells = body_cells();
+    let dims = cells.dims();
+    let mut world = VoxelWorld::new(VoxelGridSpec::new(GridId::new(0), CELL, dims).unwrap());
+    world.insert(ChunkCoord::ORIGIN, cells.clone());
+    for vertex_occlusion in [0.0, 0.42] {
+        let options = body_options(vertex_occlusion);
+        let scene = mesh_chunk_in_world_with_options(&world, ChunkCoord::ORIGIN, &options)
+            .unwrap()
+            .unwrap();
+        let expected = unit_faces(&scene, CELL);
+        assert_eq!(expected.len(), scene.stats.source_faces as usize);
+        for tile in [8, 16, 32, 62] {
+            let mut drawn = BTreeSet::new();
+            let [width, height, depth] = dims.to_array();
+            for z in (0..depth).step_by(tile) {
+                for y in (0..height).step_by(tile) {
+                    for x in (0..width).step_by(tile) {
+                        let tile = tile as u32;
+                        let region = LocalVoxelRegion::new(
+                            LocalVoxelCoord::new(x, y, z),
+                            LocalVoxelCoord::new(
+                                (x + tile).min(width),
+                                (y + tile).min(height),
+                                (z + tile).min(depth),
+                            ),
+                        );
+                        let mesh = mesh_cube_region(&cells, region, CELL, &options).unwrap();
+                        for face in mesh.iter().flat_map(|mesh| unit_faces(mesh, CELL)) {
+                            assert!(drawn.insert(face), "{face:?} is in two regions");
+                        }
+                    }
+                }
+            }
+            assert!(
+                drawn == expected,
+                "regions of {tile}, occlusion {vertex_occlusion}"
+            );
+        }
+    }
+}
+
+/// Every face of a body splits between its brighter opposing corners, in all
+/// six directions, and keeps facing outwards.
+#[test]
+fn a_body_splits_its_faces_along_the_brighter_diagonal() {
+    let cells = body_cells();
+    let [width, height, depth] = cells.dims().to_array();
+    let whole = LocalVoxelRegion::new(
+        LocalVoxelCoord::new(0, 0, 0),
+        LocalVoxelCoord::new(width, height, depth),
+    );
+    let mesh = mesh_cube_region(&cells, whole, 0.125, &body_options(0.42))
+        .unwrap()
+        .unwrap();
+    let point = |vertex: u32| -> [f32; 3] {
+        std::array::from_fn(|axis| mesh.positions[vertex as usize * 3 + axis])
+    };
+    let mut turned = BTreeSet::new();
+    for quad in mesh.indices.as_chunks::<6>().0 {
+        let base = quad.iter().min().unwrap();
+        let (shared, apart): (Vec<u32>, Vec<u32>) = (0..4)
+            .map(|corner| base + corner)
+            .partition(|corner| quad.iter().filter(|index| *index == corner).count() == 2);
+        let light = |corners: &[u32]| -> f32 {
+            corners
+                .iter()
+                .map(|corner| mesh.occlusion[*corner as usize])
+                .sum()
+        };
+        assert!(light(&shared) > light(&apart) - 1.0e-5, "{quad:?}");
+        let normal: [f32; 3] = std::array::from_fn(|axis| mesh.normals[*base as usize * 3 + axis]);
+        if shared[0] != *base {
+            turned.insert(normal.map(|value| value as i32));
+        }
+        for triangle in quad.as_chunks::<3>().0 {
+            let [a, b, c] = [point(triangle[0]), point(triangle[1]), point(triangle[2])];
+            let (u, v): ([f32; 3], [f32; 3]) = (
+                std::array::from_fn(|axis| b[axis] - a[axis]),
+                std::array::from_fn(|axis| c[axis] - a[axis]),
+            );
+            let facing = (0..3)
+                .map(|axis| {
+                    let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
+                    normal[axis] * (u[next] * v[last] - u[last] * v[next])
+                })
+                .sum::<f32>();
+            assert!(facing > 0.0, "{quad:?} faces inwards");
+        }
+    }
+    assert_eq!(
+        turned.len(),
+        6,
+        "each direction has quads split the other way"
+    );
 }

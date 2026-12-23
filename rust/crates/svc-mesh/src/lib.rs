@@ -13,7 +13,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use core_space::{ChunkCoord, Direction6, LocalVoxelCoord, VoxelCoord, VoxelGridSpec};
+use core_space::{
+    ChunkCoord, Direction6, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, VoxelGridSpec,
+};
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 use texture_mapping::project_voxel_surface_tile_point;
@@ -1337,8 +1339,79 @@ fn mesh_greedy_chunk(
         faces.source_faces,
         faces.faces_culled,
         SurfaceMeshLimits::default(),
-        occlusion,
+        occlusion.map(CornerShade::of_scene),
     )
+}
+
+/// The longest edge of a region [`mesh_cube_region`] meshes.
+pub const CUBE_REGION_MAX_EDGE: u32 = binary::MAX_EDGE as u32;
+
+/// Mesh the cells of one region of a dense grid of cubes with nothing beyond
+/// it, such as a voxel body: its visible faces, merged where slot, state,
+/// direction and all four corner shades agree. `None` when it shows no face.
+///
+/// Positions are from the grid's own origin, and tile coordinates and
+/// triangle owners in its cells, so the regions of a grid share one root and
+/// their textures run on across them. A region reads one cell around itself
+/// (`VoxelBodyEdit::tiles_reading` with a reach of 1 lists those a change
+/// touches). A face's two triangles meet along its brighter diagonal, so a
+/// shaded corner looks the same in every direction and orientation.
+///
+/// `options` gives the corner shade's strength, the see-through slots and the
+/// limits. An edge above [`CUBE_REGION_MAX_EDGE`] is refused.
+pub fn mesh_cube_region(
+    cells: &VoxelChunk,
+    region: LocalVoxelRegion,
+    cell_size: f64,
+    options: &SurfaceMeshOptions,
+) -> Result<Option<MeshPayload>, MeshError> {
+    let (low, size) = (region.min.to_array(), region.size());
+    if size.contains(&0) {
+        return Ok(None);
+    }
+    if size.iter().any(|edge| *edge > CUBE_REGION_MAX_EDGE) {
+        return Err(MeshError::CoordinateRangeTooLarge);
+    }
+    let dims = cells.dims().to_array();
+    // The region with its halo, inside the grid, and where a cell of it is
+    // in the padded box.
+    let first = low.map(|edge| edge.saturating_sub(1));
+    let end: [u32; 3] = std::array::from_fn(|axis| (low[axis] + size[axis] + 1).min(dims[axis]));
+    let padded = |axis: usize, at: u32| (at + 1 - low[axis]) as usize;
+    let shaded = options.vertex_occlusion > 0.0;
+    let mut faces = binary::with_boards(size.map(|edge| edge as usize), |boards| {
+        for z in first[2]..end[2] {
+            for y in first[1]..end[1] {
+                boards.put_row(
+                    [padded(0, first[0]), padded(1, y), padded(2, z)],
+                    &cells.row(y, z)[first[0] as usize..end[0] as usize],
+                    &options.non_occluding,
+                );
+            }
+        }
+        boards.faces(shaded)
+    });
+    if faces.quads.is_empty() {
+        return Ok(None);
+    }
+    for quad in &mut faces.quads {
+        for (at, low) in quad.coordinate.iter_mut().zip(low) {
+            *at += i64::from(low);
+        }
+    }
+    emit_quads(
+        &faces.quads,
+        cell_size,
+        [0; 3],
+        faces.source_faces,
+        faces.faces_culled,
+        options.limits,
+        shaded.then_some(CornerShade {
+            strength: options.vertex_occlusion,
+            brighter_diagonal: true,
+        }),
+    )
+    .map(Some)
 }
 
 /// [`mesh_greedy_chunk`] cell by cell, for a chunk of any size.
@@ -1692,7 +1765,7 @@ fn mesh_core(
         source_faces,
         faces_culled,
         SurfaceMeshLimits::default(),
-        occlusion.map(occlusion::OcclusionField::strength),
+        occlusion.map(|field| CornerShade::of_scene(field.strength())),
     )
 }
 
@@ -1717,9 +1790,42 @@ fn state_tile_point(dir: Direction6, mut point: [i64; 3], state: u16) -> [f32; 2
     project_voxel_surface_tile_point(state_direction(dir, state), point, [0; 3])
 }
 
+/// How a quad's corner levels are drawn.
+#[derive(Clone, Copy)]
+struct CornerShade {
+    /// How strongly a level darkens its corner.
+    strength: f32,
+    /// Split a quad between its brighter pair of opposing corners, and not
+    /// always between its first and third. When the pairs are equal the shade
+    /// is flat across the quad and either split draws the same.
+    brighter_diagonal: bool,
+}
+
+impl CornerShade {
+    /// A scene's cubes, which keep one diagonal.
+    fn of_scene(strength: f32) -> Self {
+        Self {
+            strength,
+            brighter_diagonal: false,
+        }
+    }
+
+    /// The corners of a quad's two triangles, wound as the quad is.
+    fn triangles(self, levels: [u8; 4]) -> [u32; 6] {
+        if self.brighter_diagonal && levels[1] + levels[3] > levels[0] + levels[2] {
+            [0, 1, 3, 1, 2, 3]
+        } else {
+            QUAD_TRIANGLES
+        }
+    }
+}
+
+/// The two triangles of a quad whose shade does not choose.
+const QUAD_TRIANGLES: [u32; 6] = [0, 1, 2, 0, 2, 3];
+
 /// The payload of `quads`, which are in chunk cells and ordered by slot,
 /// state and direction: positions and tile coordinates from the chunk's own
-/// `origin` voxel, and with `occlusion` its strength over their corner levels.
+/// `origin` voxel, and with `shade` the light at their corners.
 fn emit_quads(
     quads: &[Quad],
     cell_size: f64,
@@ -1727,7 +1833,7 @@ fn emit_quads(
     source_faces: u32,
     faces_culled: u32,
     limits: SurfaceMeshLimits,
-    occlusion: Option<f32>,
+    shade: Option<CornerShade>,
 ) -> Result<MeshPayload, MeshError> {
     let vertex_count = quads.len() as u64 * 4;
     if vertex_count > u64::from(limits.max_vertices) {
@@ -1757,18 +1863,15 @@ fn emit_quads(
     let mut positions: Vec<f32> = Vec::with_capacity(quads.len() * 12);
     let mut normals: Vec<f32> = Vec::with_capacity(quads.len() * 12);
     let mut tile_coordinates: Vec<f32> = Vec::with_capacity(quads.len() * 8);
-    let mut occlusions: Vec<f32> = Vec::with_capacity(if occlusion.is_some() {
-        quads.len() * 4
-    } else {
-        0
-    });
+    let mut occlusions: Vec<f32> =
+        Vec::with_capacity(if shade.is_some() { quads.len() * 4 } else { 0 });
     let mut indices: Vec<u32> = Vec::with_capacity(quads.len() * 6);
     let mut triangle_owners: Vec<[i64; 3]> = Vec::with_capacity(quads.len() * 2);
     let mut groups: Vec<MeshGroup> = Vec::new();
     let mut bmin = [f32::INFINITY; 3];
     let mut bmax = [f32::NEG_INFINITY; 3];
-    let corner_light =
-        [0, 1, 2, 3].map(|level| occlusion::cube_occlusion(occlusion.unwrap_or(0.0), level));
+    let corner_light = [0, 1, 2, 3]
+        .map(|level| occlusion::cube_occlusion(shade.map_or(0.0, |s| s.strength), level));
 
     let mut cur_group: Option<(u16, u16, Direction6)> = None;
     let mut group_start: u32 = 0;
@@ -1793,7 +1896,7 @@ fn emit_quads(
         let normal = quad.dir.normal();
         let [nx, ny, nz] = [normal.x as f32, normal.y as f32, normal.z as f32];
         for (corner, point) in quad_corners(*quad).into_iter().enumerate() {
-            if occlusion.is_some() {
+            if shade.is_some() {
                 occlusions.push(corner_light[usize::from(quad.occlusion[corner])]);
             }
             let p = point.map(|value| (value as f64 * cell_size) as f32);
@@ -1805,8 +1908,8 @@ fn emit_quads(
             normals.extend_from_slice(&[nx, ny, nz]);
             tile_coordinates.extend_from_slice(&state_tile_point(quad.dir, point, quad.state));
         }
-        // Two CCW triangles of the quad: (0,1,2) (0,2,3).
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        let triangles = shade.map_or(QUAD_TRIANGLES, |shade| shade.triangles(quad.occlusion));
+        indices.extend_from_slice(&triangles.map(|corner| base + corner));
         let owner = std::array::from_fn(|axis| quad.coordinate[axis].saturating_add(origin[axis]));
         triangle_owners.extend_from_slice(&[owner, owner]);
     }
