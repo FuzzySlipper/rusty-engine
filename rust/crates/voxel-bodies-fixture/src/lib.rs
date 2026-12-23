@@ -10,9 +10,22 @@
 //! compares its own with, not an implementation to call.
 
 pub mod controls;
+pub mod corridor;
 mod grid;
+pub mod material;
+pub mod paint;
+mod pose;
+pub mod replay;
+mod rng;
+pub mod shots;
+pub mod smooth;
+pub mod staging;
+pub mod stress;
 
+pub use controls::Impulse;
 pub use grid::{CellBox, Grid, Piece, Sphere};
+pub use pose::Pose;
+pub use rng::Rng;
 
 /// Metres along one cell's edge.
 pub const VOXEL_SIZE: f64 = 0.125;

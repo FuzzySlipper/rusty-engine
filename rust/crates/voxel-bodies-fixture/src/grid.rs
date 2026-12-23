@@ -1,8 +1,38 @@
-/// A dense grid of material bytes, X-fastest, zero for air.
-#[derive(Clone, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+/// A dense grid of material bytes, X-fastest, zero for air. Written as runs of
+/// `[material, count]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "Runs", from = "Runs")]
 pub struct Grid {
     pub dims: [u32; 3],
     pub cells: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Runs {
+    dims: [u32; 3],
+    runs: Vec<(u8, u32)>,
+}
+
+impl From<Grid> for Runs {
+    fn from(grid: Grid) -> Self {
+        let runs = grid.cells.chunk_by(|a, b| a == b);
+        Self {
+            dims: grid.dims,
+            runs: runs.map(|run| (run[0], run.len() as u32)).collect(),
+        }
+    }
+}
+
+impl From<Runs> for Grid {
+    fn from(Runs { dims, runs }: Runs) -> Self {
+        let run = |(material, count)| std::iter::repeat_n(material, count as usize);
+        Self {
+            dims,
+            cells: runs.into_iter().flat_map(run).collect(),
+        }
+    }
 }
 
 /// Cells from `min` up to, not including, `max`.
@@ -42,6 +72,15 @@ impl CellBox {
 impl Sphere {
     pub const fn new(centre: [f64; 3], radius: f64) -> Self {
         Self { centre, radius }
+    }
+
+    /// The cells of a grid of `dims` it may hold.
+    pub fn reach(&self, dims: [u32; 3]) -> CellBox {
+        let edge = |axis: usize, at: f64| at.clamp(0.0, f64::from(dims[axis])) as u32;
+        CellBox {
+            min: std::array::from_fn(|axis| edge(axis, (self.centre[axis] - self.radius).floor())),
+            max: std::array::from_fn(|axis| edge(axis, (self.centre[axis] + self.radius).ceil())),
+        }
     }
 
     pub fn contains(&self, cell: [u32; 3]) -> bool {
