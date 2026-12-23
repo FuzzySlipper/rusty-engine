@@ -132,8 +132,10 @@ the way, compare `Distance` with a `Spatial.CastRay` along the same line.
 `ContinuousCollision`, on in the short constructor, keeps a piece that is thrown
 fast from passing through a thin wall, and one that falls a few metres from ending
 inside the piece it lands on. A slow piece pays nothing for it. Many small pieces
-thrown apart at once do: 400 of 4 by 4 by 4 cells at 15 m/s take about 1.3 times
-as long in the first tick and 2.7 times in the second.
+thrown apart at once do: 400 of 4 by 4 by 4 cells at 15 m/s take about 1.4 times
+as long in the first tick and 2.6 times in the second. Sent every way, into each
+other, they take 9 times as long in the first, close to a second; turn it off
+for such debris, or give it fewer pieces.
 
 Disposing the `DynamicsBody` takes the body out of the world and leaves it where
 it last stood; destroying the world does so to every body in it. Disposing the
