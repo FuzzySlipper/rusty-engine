@@ -18,7 +18,7 @@ render-video.workspace = true
 # The sea's definition, which gameplay evaluates too.
 svc-ocean.workspace = true
 # Only this crate may depend on wgpu (scripts/dependency_boundary_check.py).
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "gles", "wgsl", "naga-ir"] }
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"] }
 # The standard shader family, composed into the modules pipelines take.
 render-shaders.workspace = true
 # Heightfield tiles: their triangles, their morph and a ray against them, as

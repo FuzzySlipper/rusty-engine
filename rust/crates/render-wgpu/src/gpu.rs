@@ -331,7 +331,7 @@ impl Gpu {
     }
 
     /// A device `make` makes from the backends it is given: the ones
-    /// `WGPU_BACKEND` names, else every one built. On Windows each backend
+    /// `WGPU_BACKEND` names, else every one built but OpenGL. On Windows each backend
     /// is tried alone: Vulkan on a GPU first, then DX12 on a GPU, then a
     /// software adapter (Vulkan's, then WARP). Vulkan makes no device where
     /// it has no driver or adapter, or one the window refuses. A device not
@@ -339,7 +339,11 @@ impl Gpu {
     fn in_backend_order<T>(
         mut make: impl FnMut(wgpu::Backends) -> Result<(Self, T), GpuError>,
     ) -> Result<(Self, T), GpuError> {
-        let backends = wgpu::InstanceDescriptor::new_without_display_handle_from_env().backends;
+        // Not OpenGL, which `welding` builds in: the world's shaders do not
+        // compile for it, and its adapter would come before a software
+        // Vulkan one.
+        let backends = wgpu::InstanceDescriptor::new_without_display_handle_from_env().backends
+            - wgpu::Backends::GL;
         #[cfg(windows)]
         if backends.contains(wgpu::Backends::VULKAN | wgpu::Backends::DX12) {
             let vulkan = match make(wgpu::Backends::VULKAN) {
