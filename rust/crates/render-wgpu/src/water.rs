@@ -41,7 +41,8 @@ pub(crate) const REFLECT_SAMPLED_TEXTURES: u32 = crate::decals::WORLD_SAMPLED_TE
 /// and its inland waters.
 const COPIES: usize = 3;
 
-/// A view's first, second or third copy, timed: their sum is the pass's.
+/// A view's first, second or third copy, timed: their sum in a frame is the
+/// pass's.
 struct CopyTimer {
     timer: PassTimer,
     /// Whether it last took the colour too: its cost changes with that.
@@ -70,6 +71,9 @@ pub(crate) struct WaterScene {
     timers: Vec<CopyTimer>,
     /// The copies this view took.
     taken: usize,
+    /// Whether this view's copies are timed: every timer's last frame came
+    /// back, so a frame has the time of all or none.
+    timing: bool,
 }
 
 struct Copy {
@@ -122,6 +126,7 @@ impl WaterScene {
                 })
                 .collect(),
             taken: 0,
+            timing: false,
         }
     }
 
@@ -237,12 +242,17 @@ impl WaterScene {
                         store: wgpu::StoreOp::Store,
                     },
                 });
-        let mut timer = self.timers.get_mut(self.taken);
-        self.taken += 1;
-        if let Some(copy) = timer.as_mut().filter(|copy| copy.colored != colored) {
-            copy.timer.restart();
-            copy.colored = colored;
+        if self.taken == 0 {
+            self.timing = self.timers.iter().all(|copy| copy.timer.armed());
         }
+        if (self.timers.get(self.taken)).is_some_and(|copy| copy.colored != colored) {
+            for copy in &mut self.timers {
+                copy.timer.restart();
+            }
+            self.timers[self.taken].colored = colored;
+        }
+        let timer = self.timers.get_mut(self.taken).filter(|_| self.timing);
+        self.taken += 1;
         let timed = timer.as_ref().and_then(|copy| copy.timer.render_writes());
         let is_timed = timed.is_some();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -367,15 +377,11 @@ impl WaterScene {
 
     /// The view's copies together.
     pub fn timing(&self) -> GpuPassTiming {
-        self.timers
-            .iter()
-            .map(|copy| copy.timer.readout())
-            .reduce(|sum, copy| GpuPassTiming {
-                timed_frames: sum.timed_frames.max(copy.timed_frames),
-                median_gpu_ms: sum.median_gpu_ms + copy.median_gpu_ms,
-                ..sum
-            })
-            .unwrap_or_else(|| crate::timing::untimed(PASS))
+        let mut copies = self.timers.iter().map(|copy| &copy.timer);
+        match copies.next() {
+            Some(first) => first.readout_with(copies),
+            None => crate::timing::untimed(PASS),
+        }
     }
 
     fn make_bind_group(

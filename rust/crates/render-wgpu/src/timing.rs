@@ -18,7 +18,7 @@
 //! while a span is open reports that span's pass as the one it runs inside
 //! (`within`), so the order the renderer encodes is the nesting it reports.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::gpu::FrameClock;
 use crate::readback::CounterReadback;
@@ -129,7 +129,7 @@ impl PassTimer {
     }
 
     /// Whether this frame's pass is timed: no earlier readback is mapping.
-    fn armed(&self) -> bool {
+    pub fn armed(&self) -> bool {
         !self.readback.in_flight()
     }
 
@@ -219,17 +219,27 @@ impl PassTimer {
     }
 
     pub fn readout(&self) -> GpuPassTiming {
+        self.readout_with(std::iter::empty())
+    }
+
+    /// The readout of a pass that runs up to several times a frame, this
+    /// timer on its first: the median of each frame's sum. `others` are timed
+    /// in frames this one is ([`Self::armed`] together).
+    pub fn readout_with<'a>(&'a self, others: impl Iterator<Item = &'a Self>) -> GpuPassTiming {
         // Frames before the window's first are forgotten.
         let first = self
             .frames
             .newest_returned()
             .saturating_sub(WINDOW as u64 - 1);
-        let mut values: Vec<f64> = self
-            .recent
-            .iter()
+        let mut frames = BTreeMap::<u64, f64>::new();
+        for (frame, ms) in std::iter::once(self)
+            .chain(others)
+            .flat_map(|timer| &timer.recent)
             .filter(|(frame, _)| *frame >= first)
-            .map(|(_, ms)| *ms)
-            .collect();
+        {
+            *frames.entry(*frame).or_default() += ms;
+        }
+        let mut values: Vec<f64> = frames.into_values().collect();
         values.sort_by(f64::total_cmp);
         GpuPassTiming {
             pass: self.pass,
@@ -303,6 +313,30 @@ mod tests {
         read_back(&mut late);
         assert_eq!(late.readout().timed_frames, 1);
         assert_eq!(early.readout().timed_frames, 0);
+    }
+}
+
+#[cfg(test)]
+mod sums {
+    use super::PassTimer;
+
+    /// A pass that ran twice in a few of the frames counts its second run in
+    /// those alone.
+    #[test]
+    fn runs_of_one_pass_are_summed_by_frame() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let gpu = gpu.for_renderer();
+        let (Some(mut first), Some(mut second)) =
+            (PassTimer::new(&gpu, "copy"), PassTimer::new(&gpu, "copy"))
+        else {
+            return;
+        };
+        first.recent = (0..120).map(|frame| (frame, 0.25)).collect();
+        for (runs, median) in [(10, 0.25), (100, 0.75)] {
+            second.recent = (0..runs).map(|frame| (frame, 0.5)).collect();
+            let sum = first.readout_with([&second].into_iter());
+            assert_eq!((sum.timed_frames, sum.median_gpu_ms), (120, median));
+        }
     }
 }
 
