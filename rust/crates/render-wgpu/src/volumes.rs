@@ -537,7 +537,7 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 pub(crate) fn store_entries(
     first: u32,
     visibility: wgpu::ShaderStages,
-) -> [wgpu::BindGroupLayoutEntry; 10] {
+) -> [wgpu::BindGroupLayoutEntry; 8] {
     let texture = |sample_type, view_dimension| wgpu::BindingType::Texture {
         sample_type,
         view_dimension,
@@ -548,7 +548,6 @@ pub(crate) fn store_entries(
         wgpu::TextureSampleType::Float { filterable: true },
         wgpu::TextureViewDimension::D2Array,
     );
-    let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
     let mut binding = first;
     [
         texture(uint, wgpu::TextureViewDimension::D2),
@@ -558,9 +557,7 @@ pub(crate) fn store_entries(
         color,
         color,
         color,
-        sampler,
-        sampler,
-        sampler,
+        wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
     ]
     .map(|ty| {
         binding += 1;
@@ -1033,16 +1030,11 @@ impl Volumes {
     /// The store as a group binds it, from binding `first` on
     /// ([`store_entries`]), until [`Self::bound`] counts another.
     pub fn bindings(&self, first: u32) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
-        let samplers = [
-            &self.materials.smooth,
-            &self.materials.repeating,
-            &self.materials.nearest,
-        ];
         self.views
             .iter()
             .chain(self.materials.views())
             .map(wgpu::BindingResource::TextureView)
-            .chain(samplers.map(wgpu::BindingResource::Sampler))
+            .chain([wgpu::BindingResource::Sampler(&self.materials.sampler)])
             .zip(first..)
             .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
     }

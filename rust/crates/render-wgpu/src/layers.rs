@@ -62,6 +62,14 @@ pub(crate) fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
     })
 }
 
+/// Where a texture is in an array, in the texels of its first level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub slice: u32,
+    pub corner: (u32, u32),
+    pub size: (u32, u32),
+}
+
 /// One layer to draw into a slice: its texture and normal map.
 pub(crate) struct LayerSource<'a> {
     pub texture: &'a GpuTexture,
@@ -221,7 +229,8 @@ impl LayerBuilder {
         sources: impl ExactSizeIterator<Item = Option<&'a GpuTexture>>,
     ) -> Option<wgpu::TextureView> {
         let slices = sources.len() as u32;
-        let texture = self.slices(gpu, label, images, size, slices)?;
+        let levels = size.0.max(size.1).ilog2() + 1;
+        let texture = self.slices(gpu, label, images, size, slices, levels)?;
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
@@ -240,8 +249,8 @@ impl LayerBuilder {
         Some(array_view(&texture))
     }
 
-    /// An array of `slices` slices at `size` with every mip level, for
-    /// [`Self::fill_slice`]; none where the device has no room for it.
+    /// An array of `slices` slices at `size` with `levels` mip levels, for
+    /// [`Self::copy_into`]; none where the device has no room for it.
     pub fn slices(
         &self,
         gpu: &crate::Gpu,
@@ -249,6 +258,7 @@ impl LayerBuilder {
         images: Images,
         (width, height): (u32, u32),
         slices: u32,
+        levels: u32,
     ) -> Option<wgpu::Texture> {
         crate::gpu::allocating(&gpu.device, || {
             gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -258,7 +268,7 @@ impl LayerBuilder {
                     height,
                     depth_or_array_layers: slices,
                 },
-                mip_level_count: width.max(height).ilog2() + 1,
+                mip_level_count: levels,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: match images {
@@ -273,32 +283,40 @@ impl LayerBuilder {
         .ok()
     }
 
-    /// Draw `source` over a slice, square texels kept square, and make its
-    /// smaller levels.
-    pub fn fill_slice(
+    /// Copy `source` to its `place` in an array, each level the array has of
+    /// it as the texture has it.
+    pub fn copy_into(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         images: Images,
-        texture: &wgpu::Texture,
-        slice: u32,
+        array: &wgpu::Texture,
+        place: Place,
         source: &GpuTexture,
     ) {
-        let sampler = if source.nearest {
-            &source.sampler
-        } else if source.repeat {
-            &self.repeat
-        } else {
-            &self.clamp
+        let levels = match &source.mipped {
+            Some(_) => source.texture.mip_level_count().min(place.levels()),
+            None => 1,
         };
-        self.fill(
-            device,
-            encoder,
-            images,
-            texture,
-            slice,
-            Some((source, sampler)),
-        );
+        for level in 0..levels {
+            let from = match level {
+                0 => source.view.clone(),
+                _ => source.texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("render-wgpu layer arrays"),
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                }),
+            };
+            self.draw(
+                device,
+                encoder,
+                images,
+                &slice_level(array, place.slice, level),
+                Some((from, &self.clamp)),
+                Some((place, level)),
+            );
+        }
     }
 
     /// Draw `source` through its sampler over a slice (flat without one),
@@ -312,39 +330,31 @@ impl LayerBuilder {
         slice: u32,
         source: Option<(&GpuTexture, &wgpu::Sampler)>,
     ) {
-        let pipeline = match images {
-            Images::Color => &self.albedo,
-            Images::Data => &self.normal,
-        };
-        let level = |level: u32| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("render-wgpu layer arrays"),
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                base_mip_level: level,
-                mip_level_count: Some(1),
-                base_array_layer: slice,
-                array_layer_count: Some(1),
-                ..Default::default()
-            })
-        };
+        let level = |level: u32| slice_level(texture, slice, level);
         let source = source.map(|(source, sampler)| (source.view.clone(), sampler));
-        self.draw(device, encoder, pipeline, &level(0), source);
+        self.draw(device, encoder, images, &level(0), source, None);
         for down in 1..texture.mip_level_count() {
             let above = (level(down - 1), &self.clamp);
-            self.draw(device, encoder, pipeline, &level(down), Some(above));
+            self.draw(device, encoder, images, &level(down), Some(above), None);
         }
     }
 
-    /// Fill `target` from `source` through its sampler, or with the flat
-    /// normal without one.
+    /// Fill `target`, or what a place takes up of a level and leave the rest,
+    /// from `source` through its sampler, or with the flat normal without
+    /// one.
     fn draw(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::RenderPipeline,
+        images: Images,
         target: &wgpu::TextureView,
         source: Option<(wgpu::TextureView, &wgpu::Sampler)>,
+        within: Option<(Place, u32)>,
     ) {
+        let pipeline = match images {
+            Images::Color => &self.albedo,
+            Images::Data => &self.normal,
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("render-wgpu layer arrays"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -352,7 +362,10 @@ impl LayerBuilder {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(FLAT_NORMAL),
+                    load: match within {
+                        Some(_) => wgpu::LoadOp::Load,
+                        None => wgpu::LoadOp::Clear(FLAT_NORMAL),
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -380,8 +393,27 @@ impl LayerBuilder {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
+        if let Some((place, level)) = within {
+            let [x, y, width, height] =
+                [place.corner.0, place.corner.1, place.size.0, place.size.1]
+                    .map(|length| (length >> level) as f32);
+            pass.set_viewport(x, y, width, height, 0.0, 1.0);
+        }
         pass.draw(0..3, 0..1);
     }
+}
+
+/// Level `level` of slice `slice`, to draw into or sample.
+fn slice_level(texture: &wgpu::Texture, slice: u32, level: u32) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("render-wgpu layer arrays"),
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        base_mip_level: level,
+        mip_level_count: Some(1),
+        base_array_layer: slice,
+        array_layer_count: Some(1),
+        ..Default::default()
+    })
 }
 
 /// A one-texel, one-slice array of `pixel`.

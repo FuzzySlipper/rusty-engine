@@ -454,7 +454,7 @@ pub(crate) fn request(adapter: &wgpu::Adapter, descriptor: &mut wgpu::DeviceDesc
         granted.max_binding_array_elements_per_shader_stage;
     // The traced shadows bind a fifth group, of six more storage buffers,
     // the mask's texture, the terrain pages', and the voxel volumes' seven and
-    // three samplers (`ray_shadows.rs`); global illumination's passes four more
+    // a sampler (`ray_shadows.rs`); global illumination's passes four more
     // buffers and textures (`ray_gi.rs`).
     let limits = &mut descriptor.required_limits;
     limits.max_bind_groups = limits.max_bind_groups.max(5).min(granted.max_bind_groups);
@@ -465,7 +465,7 @@ pub(crate) fn request(adapter: &wgpu::Adapter, descriptor: &mut wgpu::DeviceDesc
         + 13)
         .min(granted.max_sampled_textures_per_shader_stage);
     limits.max_samplers_per_shader_stage =
-        (limits.max_samplers_per_shader_stage + 3).min(granted.max_samplers_per_shader_stage);
+        (limits.max_samplers_per_shader_stage + 1).min(granted.max_samplers_per_shader_stage);
     // The paths write eight targets' worth of light and guides.
     limits.max_storage_textures_per_shader_stage = limits
         .max_storage_textures_per_shader_stage

@@ -1,6 +1,6 @@
 //! What voxel volumes' cells are made of (`rusty::volume_material`): a run of
-//! rows a material, and the materials' maps as slices of four arrays, so one
-//! draw's cells may be of any of them.
+//! rows a material, and the materials' maps in four arrays, so one draw's
+//! cells may be of any of them.
 //!
 //! A material is here while a volume names it, at a place that does not
 //! change. It is read as any part would draw it, but for what a cell has not
@@ -8,20 +8,23 @@
 //! product shader or its terrain layers. A material that is not defined draws
 //! in its fallback hue, as a mesh's slot does.
 //!
-//! The arrays are as large as their largest map, a smaller one drawn up to
-//! that size, and have a few slices to spare: a material an edit brings in
-//! draws its maps into those.
+//! Each map has a rectangle of an array's slice of its own size, with the
+//! levels a surface reads, and is read inside it as its own texture is by a
+//! mesh: what else the volumes are made of does not change how it looks. An
+//! array's slices are as large as its largest map and smaller ones share them;
+//! one a map no longer fits is made anew.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::apply::{instance_colors, slot_color, MaterialParams};
-use crate::layers::{array_view, Images, LayerArrays, LayerBuilder};
+use crate::layers::{array_view, Images, LayerArrays, LayerBuilder, Place};
 use crate::tables::{GpuTexture, Tables};
 use crate::volumes::{Row, Rows, NO_SLOT};
 use crate::Gpu;
 
 /// `rusty::volume_material` `MATERIAL_ROWS`.
-const MATERIAL_ROWS: u32 = 6;
+const MATERIAL_ROWS: u32 = 7;
 const MATERIAL_UNLIT: u32 = 1;
 const MATERIAL_KEEPS_DRY: u32 = 2;
 const MATERIAL_ORM: u32 = 4;
@@ -29,8 +32,11 @@ const MATERIAL_MAP_BITS: u32 = 8;
 const MAP_REPEATS: u32 = 1;
 const MAP_NEAREST: u32 = 2;
 const MAP_ONE_LEVEL: u32 = 4;
-/// Slices an array is made in steps of, so one more map seldom makes it anew.
-const SLICE_STEP: u32 = 4;
+/// Texels the corners of maps are multiples of.
+const CORNER_STEP: u32 = 16;
+/// The bits of a map's slice, and of its corner's x in steps.
+const SLICE_BITS: u32 = 12;
+const CORNER_BITS: u32 = 10;
 
 /// The base, normal, occlusion (with roughness and metalness, or without) and
 /// emission maps, in `VolumeMaterial.maps`' order.
@@ -49,10 +55,15 @@ struct Named {
 struct MapArray {
     texture: Option<wgpu::Texture>,
     view: wgpu::TextureView,
-    size: (u32, u32),
-    /// The map each slice holds, and the texture it was drawn from: one
-    /// defined again has another.
-    slices: Vec<Option<(String, wgpu::Texture)>>,
+    held: Vec<Held>,
+}
+
+/// A map in its array, and the texture it was drawn from: one defined again
+/// has another.
+struct Held {
+    id: String,
+    source: wgpu::Texture,
+    place: Place,
 }
 
 pub(crate) struct VolumeMaterials {
@@ -64,25 +75,11 @@ pub(crate) struct VolumeMaterials {
     /// Something in them is not in the rows yet.
     changed: bool,
     maps: [MapArray; 4],
-    pub smooth: wgpu::Sampler,
-    pub repeating: wgpu::Sampler,
-    pub nearest: wgpu::Sampler,
+    pub sampler: wgpu::Sampler,
 }
 
 impl VolumeMaterials {
     pub fn new(gpu: &Gpu, defaults: &LayerArrays) -> Self {
-        let sampler = |address, magnified| {
-            gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("render-wgpu volume maps"),
-                address_mode_u: address,
-                address_mode_v: address,
-                mag_filter: magnified,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                ..Default::default()
-            })
-        };
-        let (clamp, repeat) = (wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat);
         Self {
             places: HashMap::new(),
             named: Vec::new(),
@@ -95,12 +92,14 @@ impl VolumeMaterials {
                     Images::Color => defaults.albedo.clone(),
                     Images::Data => defaults.normal.clone(),
                 },
-                size: (0, 0),
-                slices: Vec::new(),
+                held: Vec::new(),
             }),
-            smooth: sampler(clamp, wgpu::FilterMode::Linear),
-            repeating: sampler(repeat, wgpu::FilterMode::Linear),
-            nearest: sampler(clamp, wgpu::FilterMode::Nearest),
+            sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("render-wgpu volume maps"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
         }
     }
 
@@ -189,12 +188,13 @@ impl VolumeMaterials {
             .collect();
         let mut anew = false;
         for (map, (maps, images)) in self.maps.iter_mut().zip(MAPS).enumerate() {
-            let wanted: BTreeSet<&str> = looks
+            let wanted: BTreeMap<&str, &GpuTexture> = looks
                 .iter()
                 .flatten()
                 .filter_map(|look| look.maps[map].as_deref())
+                .filter_map(|id| Some((id, tables.textures.get(id)?)))
                 .collect();
-            anew |= maps.hold(gpu, builder, images, &wanted, &tables.textures);
+            anew |= maps.hold(gpu, builder, images, &wanted);
         }
         let count = self.named.len() as u32;
         if self.rows.is_none_or(|(_, room)| room < count) {
@@ -224,86 +224,180 @@ impl VolumeMaterials {
 }
 
 impl MapArray {
-    /// Hold each of the `wanted` textures in a slice. Whether the array was
-    /// made anew.
+    /// Hold each of the `wanted` maps. Whether the array was made anew.
     fn hold(
         &mut self,
         gpu: &Gpu,
         builder: &LayerBuilder,
         images: Images,
-        wanted: &BTreeSet<&str>,
-        textures: &HashMap<String, GpuTexture>,
+        wanted: &BTreeMap<&str, &GpuTexture>,
     ) -> bool {
-        for slice in &mut self.slices {
-            if slice
-                .as_ref()
-                .is_some_and(|(id, _)| !wanted.contains(id.as_str()))
-            {
-                *slice = None;
-            }
-        }
-        let most = gpu.device.limits().max_texture_array_layers as usize;
-        let wanted: Vec<(&str, &GpuTexture)> = wanted
-            .iter()
-            .filter_map(|&id| Some((id, textures.get(id)?)))
-            .take(most)
-            .collect();
-        let size = wanted.iter().fold((1, 1), |(width, height), (_, texture)| {
-            (width.max(texture.size.0), height.max(texture.size.1))
+        self.held.retain(|held| {
+            (wanted.get(held.id.as_str())).is_some_and(|source| source.texture == held.source)
         });
-        let anew = wanted.len() > self.slices.len()
-            || (!wanted.is_empty() && (size.0 > self.size.0 || size.1 > self.size.1));
-        if anew {
-            let slices = (wanted.len() as u32)
-                .next_multiple_of(SLICE_STEP)
-                .min(most as u32);
-            let Some(texture) =
-                builder.slices(gpu, "render-wgpu volume maps", images, size, slices)
-            else {
+        let mut missing: Vec<(&str, &GpuTexture)> = wanted
+            .iter()
+            .filter(|(id, _)| self.place(id).is_none())
+            .map(|(id, source)| (*id, *source))
+            .collect();
+        if missing.is_empty() {
+            return false;
+        }
+        largest_first(&mut missing);
+        let kept = self.held.len();
+        let fits = self.texture.as_ref().is_some_and(|texture| {
+            let within = (texture.width(), texture.height());
+            let slices = texture.depth_or_array_layers();
+            missing.iter().all(|(id, source)| {
+                let place = room(&self.held, source.size, within, slices);
+                place.is_some_and(|place| {
+                    if place.levels() > texture.mip_level_count() {
+                        return false;
+                    }
+                    self.held.push(Held::new(id, source, place));
+                    true
+                })
+            })
+        });
+        if !fits {
+            self.held.truncate(kept);
+            let mut all: Vec<_> = wanted.iter().map(|(id, source)| (*id, *source)).collect();
+            largest_first(&mut all);
+            let limits = gpu.device.limits();
+            let (held, extent, slices) = packed(&all, limits.max_texture_array_layers);
+            let levels = held.iter().map(|held| held.place.levels()).max();
+            let texture = builder.slices(
+                gpu,
+                "render-wgpu volume maps",
+                images,
+                extent,
+                slices,
+                levels.unwrap_or(1),
+            );
+            let Some(texture) = texture else {
                 // The materials draw without the maps that are not held.
                 return false;
             };
             self.view = array_view(&texture);
             self.texture = Some(texture);
-            self.size = size;
-            self.slices = vec![None; slices as usize];
+            self.held = held;
         }
         let Some(array) = &self.texture else {
             return false;
         };
-        let mut encoder = None;
-        for (id, source) in wanted {
-            let held = (self.slices.iter())
-                .position(|slice| slice.as_ref().is_some_and(|(held, _)| held == id));
-            if let Some(at) = held {
-                if (self.slices[at].as_ref()).is_some_and(|(_, drawn)| *drawn == source.texture) {
-                    continue;
-                }
-            }
-            let Some(at) = held.or_else(|| self.slices.iter().position(Option::is_none)) else {
-                continue;
-            };
-            let encoder = encoder.get_or_insert_with(|| {
-                gpu.device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("render-wgpu volume maps"),
-                    })
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("render-wgpu volume maps"),
             });
-            builder.fill_slice(&gpu.device, encoder, images, array, at as u32, source);
-            self.slices[at] = Some((id.to_owned(), source.texture.clone()));
+        for held in &self.held[if fits { kept } else { 0 }..] {
+            let source = wanted[held.id.as_str()];
+            builder.copy_into(&gpu.device, &mut encoder, images, array, held.place, source);
         }
-        if let Some(encoder) = encoder {
-            gpu.queue.submit([encoder.finish()]);
-        }
-        anew
+        gpu.queue.submit([encoder.finish()]);
+        !fits
     }
 
-    fn slice(&self, id: &str) -> Option<u32> {
-        self.slices
-            .iter()
-            .position(|slice| slice.as_ref().is_some_and(|(held, _)| held == id))
-            .map(|at| at as u32)
+    fn place(&self, id: &str) -> Option<Place> {
+        let held = self.held.iter().find(|held| held.id == id)?;
+        Some(held.place)
     }
+}
+
+impl Held {
+    fn new(id: &str, source: &GpuTexture, place: Place) -> Self {
+        Self {
+            id: id.to_owned(),
+            source: source.texture.clone(),
+            place,
+        }
+    }
+}
+
+impl Place {
+    /// How many levels a surface reads of a map here: down to four texels
+    /// (`rusty::surface::voxel_lod`), blended with the next.
+    pub(crate) fn levels(&self) -> u32 {
+        let least = self.size.0.min(self.size.1);
+        least.next_power_of_two().ilog2().saturating_sub(2) + 1
+    }
+
+    /// As `rusty::volume_material` `held_map` reads it.
+    fn words(&self) -> [u32; 2] {
+        let corner = (self.corner.0 / CORNER_STEP) | (self.corner.1 / CORNER_STEP) << CORNER_BITS;
+        [
+            self.slice | corner << SLICE_BITS,
+            self.size.0 | self.size.1 << 16,
+        ]
+    }
+}
+
+/// So that small maps fill what large ones leave.
+fn largest_first(maps: &mut [(&str, &GpuTexture)]) {
+    maps.sort_by_key(|(_, source)| Reverse(u64::from(source.size.0) * u64::from(source.size.1)));
+}
+
+/// Places for `maps` in an array of as few slices as they go into, `most` at
+/// the most, with the slices' extent and how many there are.
+fn packed(maps: &[(&str, &GpuTexture)], most: u32) -> (Vec<Held>, (u32, u32), u32) {
+    let within = maps.iter().fold((1, 1), |(width, height), (_, source)| {
+        let (wide, high) = source.size;
+        (
+            width.max(wide.next_power_of_two()),
+            height.max(high.next_power_of_two()),
+        )
+    });
+    let (mut held, mut extent, mut slices) = (Vec::new(), (1, 1), 1);
+    for (id, source) in maps {
+        let place = room(&held, source.size, within, slices).or_else(|| {
+            let slice = slices;
+            slices = (slices + 1).min(most);
+            (slice < most).then_some(Place {
+                slice,
+                corner: (0, 0),
+                size: source.size,
+            })
+        });
+        let Some(place) = place else { continue };
+        extent.0 = extent.0.max(place.corner.0 + place.size.0);
+        extent.1 = extent.1.max(place.corner.1 + place.size.1);
+        held.push(Held::new(id, source, place));
+    }
+    (held, extent, slices)
+}
+
+/// Where a map of `size` goes beside the `held` ones: at a multiple of the
+/// power of two it fits, so each level it is read at starts on a texel too.
+fn room(held: &[Held], size: (u32, u32), within: (u32, u32), slices: u32) -> Option<Place> {
+    let step = |length: u32| length.next_power_of_two().max(CORNER_STEP);
+    let (across, down) = (step(size.0), step(size.1));
+    for slice in 0..slices {
+        let mut y = 0;
+        while y + size.1 <= within.1 {
+            let mut x = 0;
+            while x + size.0 <= within.0 {
+                let in_the_way = held.iter().map(|held| held.place).find(|other| {
+                    other.slice == slice
+                        && x < other.corner.0 + other.size.0
+                        && other.corner.0 < x + size.0
+                        && y < other.corner.1 + other.size.1
+                        && other.corner.1 < y + size.1
+                });
+                match in_the_way {
+                    Some(other) => x = (other.corner.0 + other.size.0).next_multiple_of(across),
+                    None => {
+                        return Some(Place {
+                            slice,
+                            corner: (x, y),
+                            size,
+                        })
+                    }
+                }
+            }
+            y += down;
+        }
+    }
+    None
 }
 
 /// A material as its rows say it.
@@ -395,14 +489,14 @@ impl Look {
         arrays: &[MapArray; 4],
         textures: &HashMap<String, GpuTexture>,
     ) -> [Row; MATERIAL_ROWS as usize] {
-        let mut slices = [NO_SLOT; 4];
+        let (mut places, mut sizes) = ([NO_SLOT; 4], [0; 4]);
         let mut flags = self.flags;
         for (map, texture) in self.maps.iter().enumerate() {
             let Some(id) = texture else { continue };
-            let (Some(slice), Some(texture)) = (arrays[map].slice(id), textures.get(id)) else {
+            let (Some(place), Some(texture)) = (arrays[map].place(id), textures.get(id)) else {
                 continue;
             };
-            slices[map] = slice;
+            [places[map], sizes[map]] = place.words();
             let mut bits = 0;
             for (on, bit) in [
                 (texture.repeat, MAP_REPEATS),
@@ -426,7 +520,8 @@ impl Look {
             ],
             self.tile.map(f32::to_bits),
             self.rect.map(f32::to_bits),
-            slices,
+            places,
+            sizes,
         ]
     }
 }

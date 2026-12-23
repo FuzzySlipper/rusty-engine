@@ -1,35 +1,30 @@
 #define_import_path rusty::volume_material
 
 // What a voxel volume's cells are made of: its materials' rows, and their
-// maps as slices of arrays all volumes share (render-wgpu
-// `volume_materials.rs`), so volumes of any materials draw together.
+// maps in arrays all volumes share (render-wgpu `volume_materials.rs`), so
+// volumes of any materials draw together.
 
 #import rusty::types::Surface
 #import rusty::surface::{voxel_uv, mapped_normal}
 #import rusty::volume::{volume_row, VolumeGrid, VolumeHit, NO_SLOT}
 
-// The samplers magnify smoothly, clamped to the edge or repeating, or to
-// square texels. The groups are `rusty::volume`'s.
+// The groups are `rusty::volume`'s.
 #ifdef RAY_TRACE
 @group(4) @binding(14) var volume_base: texture_2d_array<f32>;
 @group(4) @binding(15) var volume_normals: texture_2d_array<f32>;
 @group(4) @binding(16) var volume_orm: texture_2d_array<f32>;
 @group(4) @binding(17) var volume_emission: texture_2d_array<f32>;
-@group(4) @binding(18) var volume_smooth: sampler;
-@group(4) @binding(19) var volume_repeating: sampler;
-@group(4) @binding(20) var volume_nearest: sampler;
+@group(4) @binding(18) var volume_linear: sampler;
 #else
 @group(1) @binding(3) var volume_base: texture_2d_array<f32>;
 @group(1) @binding(4) var volume_normals: texture_2d_array<f32>;
 @group(1) @binding(5) var volume_orm: texture_2d_array<f32>;
 @group(1) @binding(6) var volume_emission: texture_2d_array<f32>;
-@group(1) @binding(7) var volume_smooth: sampler;
-@group(1) @binding(8) var volume_repeating: sampler;
-@group(1) @binding(9) var volume_nearest: sampler;
+@group(1) @binding(7) var volume_linear: sampler;
 #endif
 
 // Rows of `volume_rows` a material takes (`VolumeMaterial`).
-const MATERIAL_ROWS: u32 = 6u;
+const MATERIAL_ROWS: u32 = 7u;
 
 const MATERIAL_UNLIT: u32 = 1u;
 const MATERIAL_KEEPS_DRY: u32 = 2u;
@@ -53,9 +48,10 @@ struct VolumeMaterial {
     // As `MaterialUniform.tile` and `sample_rect`.
     tile: vec4<f32>,
     rect: vec4<f32>,
-    // The slices of its base, normal, occlusion and emission maps, NO_SLOT
-    // for one it has not.
+    // Where its base, normal, occlusion and emission maps are, NO_SLOT for
+    // one it has not, and their sizes (`held_map`).
     maps: vec4<u32>,
+    sizes: vec4<u32>,
 };
 
 fn volume_material(index: u32) -> VolumeMaterial {
@@ -74,6 +70,7 @@ fn volume_material(index: u32) -> VolumeMaterial {
         bitcast<vec4<f32>>(volume_row(row + 3u)),
         bitcast<vec4<f32>>(volume_row(row + 4u)),
         volume_row(row + 5u),
+        volume_row(row + 6u),
     );
 }
 
@@ -126,12 +123,59 @@ struct MapPlace {
     dy: vec2<f32>,
 };
 
+// A map in its array: its slice, and its corner and size there in texels.
+struct HeldMap {
+    slice: u32,
+    corner: vec2<u32>,
+    size: vec2<u32>,
+    repeats: bool,
+};
+
+fn held_map(material: VolumeMaterial, map: u32, bits: u32) -> HeldMap {
+    let place = material.maps[map];
+    let size = material.sizes[map];
+    return HeldMap(
+        place & 0xfffu,
+        vec2<u32>((place >> 12u) & 0x3ffu, place >> 22u) * 16u,
+        vec2<u32>(size & 0xffffu, size >> 16u),
+        (bits & MAP_REPEATS) != 0u,
+    );
+}
+
+// One level of a map at `at` in it, as a sampler of the map's own texture
+// reads it: past the middle of its last texel lies that texel, or the first
+// where the map repeats. `whole` reads the one texel `at` is in.
+fn map_level(images: texture_2d_array<f32>, map: HeldMap, at: vec2<f32>, level: u32, whole: bool) -> vec3<f32> {
+    let size = vec2<f32>(max(map.size >> vec2<u32>(level), vec2<u32>(1u)));
+    let corner = vec2<f32>(map.corner >> vec2<u32>(level));
+    let across = 1.0 / vec2<f32>(textureDimensions(images, level));
+    let last = size - 0.5;
+    var texel = at * size;
+    if whole {
+        texel = floor(texel) + 0.5;
+    }
+    let near = clamp(texel, vec2<f32>(0.5), last);
+    let color = textureSampleLevel(images, volume_linear, (corner + near) * across, map.slice, f32(level)).rgb;
+    let past = max(max(0.5 - texel, texel - last), vec2<f32>(0.0));
+    if !map.repeats || all(past <= vec2<f32>(0.0)) {
+        return color;
+    }
+    let far = select(vec2<f32>(0.5), last, texel < vec2<f32>(0.5));
+    let beside = textureSampleLevel(images, volume_linear, (corner + vec2<f32>(far.x, near.y)) * across,
+        map.slice, f32(level)).rgb;
+    let below = textureSampleLevel(images, volume_linear, (corner + vec2<f32>(near.x, far.y)) * across,
+        map.slice, f32(level)).rgb;
+    let opposite = textureSampleLevel(images, volume_linear, (corner + far) * across,
+        map.slice, f32(level)).rgb;
+    return mix(mix(color, beside, past.x), mix(below, opposite, past.x), past.y);
+}
+
 // Map `map` (0 to 3, `VolumeMaterial.maps`) of `material`, at the mip level
 // `rusty::surface::voxel_lod` picks a mesh.
 fn read_map(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, place: MapPlace) -> vec3<f32> {
     let bits = material.flags >> (MATERIAL_MAP_BITS + map * 3u);
-    let slice = material.maps[map];
-    let texels = (material.rect.zw - material.rect.xy) * vec2<f32>(textureDimensions(images, 0));
+    let held = held_map(material, map, bits);
+    let texels = (material.rect.zw - material.rect.xy) * vec2<f32>(held.size);
     let dx = place.dx * texels;
     let dy = place.dy * texels;
     var level = 0.0;
@@ -139,13 +183,13 @@ fn read_map(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, p
         level = clamp(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12)), 0.0,
             max(log2(min(texels.x, texels.y)) - 2.0, 0.0));
     }
-    if (bits & MAP_NEAREST) != 0u {
-        return textureSampleLevel(images, volume_nearest, place.at, slice, level).rgb;
+    let magnified = level <= 0.0;
+    let color = map_level(images, held, place.at, u32(level), magnified && (bits & MAP_NEAREST) != 0u);
+    let between = fract(level);
+    if between <= 0.0 {
+        return color;
     }
-    if (bits & MAP_REPEATS) != 0u {
-        return textureSampleLevel(images, volume_repeating, place.at, slice, level).rgb;
-    }
-    return textureSampleLevel(images, volume_smooth, place.at, slice, level).rgb;
+    return mix(color, map_level(images, held, place.at, u32(level) + 1u, false), between);
 }
 
 struct VolumeSurface {

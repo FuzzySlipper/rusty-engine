@@ -218,7 +218,14 @@ fn transform_of(pose: VoxelBodyPose) -> Transform {
 
 /// `body` drawn from each camera as cube meshes.
 fn drawn_as_cubes(body: &VoxelBody, cameras: &[RendererCompositionCamera]) -> Vec<Vec<u8>> {
-    let mut harness = staged(false);
+    cubes_on(staged(false), body, cameras)
+}
+
+fn cubes_on(
+    mut harness: Harness,
+    body: &VoxelBody,
+    cameras: &[RendererCompositionCamera],
+) -> Vec<Vec<u8>> {
     let scene = cubes(body);
     let mut projector = VoxelRenderProjector::default();
     let instances = [VoxelProjectionInstance {
@@ -318,6 +325,110 @@ fn a_volume_draws_what_its_cube_mesh_does() {
         keep(&format!("cubes-{index}"), mesh);
         let differing = differing_fraction(mesh, &volume);
         assert!(differing < EDGES, "view {index} differs in {differing}");
+    }
+}
+
+/// Materials whose maps are of sizes that go into no power of two together,
+/// each sampled another way.
+fn mapped(harness: &mut Harness) {
+    let maps = [
+        (MARKED, [48, 80], TextureFilter::Linear, TextureWrap::Repeat),
+        (
+            PLAIN,
+            [32, 32],
+            TextureFilter::NearestMipmapped,
+            TextureWrap::Clamp,
+        ),
+        (
+            GLOWING,
+            [100, 24],
+            TextureFilter::Linear,
+            TextureWrap::Clamp,
+        ),
+        (LARGE, [220, 130], TextureFilter::Linear, TextureWrap::Clamp),
+    ];
+    for (slot, [width, height], filter, wrap) in maps {
+        let speckled: Vec<u8> = (0..width * height)
+            .flat_map(|texel| {
+                let (x, y) = (texel % width / 3, texel / width / 3);
+                let shade = |by: u32| ((x * 71 + y * 151 + by) * 97 % 13 * 19) as u8;
+                [shade(0), shade(5), shade(9), 255]
+            })
+            .collect();
+        let texture = harness.resources.filtered_texture(
+            &format!("texture/speckled-{slot}"),
+            [width, height],
+            &speckled,
+            filter,
+            wrap,
+        );
+        let mut speckles = material(
+            &format!("voxel-material/{slot}"),
+            [1.0; 4],
+            Some(texture.id.as_str()),
+        );
+        speckles.voxel_surface = Some(VoxelSurfaceDescriptor {
+            schema_version: 1,
+            filter,
+            wrap,
+            alpha_mode: VoxelSurfaceAlphaModeDescriptor::Opaque,
+            mapping: VoxelSurfaceMappingDescriptor::Repeat {
+                texture: texture.id.clone(),
+                texture_version: texture.version,
+                texture_identity: texture.identity.clone().expect("admitted"),
+                tile_scale_cells: [3.0, 5.0],
+                tile_origin_cells: [0.0, 1.0],
+            },
+        });
+        harness.apply(vec![
+            RenderDiff::DefineTexture { texture },
+            RenderDiff::DefineMaterial { material: speckles },
+        ]);
+    }
+}
+
+/// A material with a larger map than the others of [`mapped`].
+const LARGE: u16 = 4;
+
+#[test]
+fn a_map_looks_as_it_does_on_a_mesh_whatever_else_volumes_are_made_of() {
+    let body = corridor().body().with_pose(tilted());
+    let views = views();
+    let stage = || {
+        let mut harness = staged(false);
+        mapped(&mut harness);
+        harness
+    };
+    let meshes = cubes_on(stage(), &body, &views);
+    let mut shown = Shown::on(stage(), body);
+    let mut alone = Vec::new();
+    for (index, (view, mesh)) in views.iter().zip(&meshes).enumerate() {
+        let (_, volume) = shown.harness.render(view);
+        keep(&format!("mapped-volume-{index}"), &volume);
+        keep(&format!("mapped-cubes-{index}"), mesh);
+        let differing = differing_fraction(mesh, &volume);
+        println!("{index}: {differing}");
+        assert!(differing < EDGES, "view {index} differs in {differing}");
+        alone.push(volume);
+    }
+    // One of a larger map, out of every view.
+    let large = Cells::new([4, 4, 4], |_| Some((LARGE, 0)))
+        .body()
+        .with_pose(VoxelBodyPose {
+            translation: WorldPos::new(0.0, -90.0, 0.0),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        });
+    let id = shown.bodies.insert(large);
+    let large = shown.bodies.get(id).expect("inserted");
+    let ops = (shown.projector).show(id, large, VoxelBodyLook::default(), None);
+    shown.harness.apply(ops);
+    for (index, (view, alone)) in views.iter().zip(&alone).enumerate() {
+        let (_, beside) = shown.harness.render(view);
+        let apart = (alone.iter().zip(&beside))
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        println!("{index}: {apart:?}");
+        assert!(apart <= Some(1), "view {index} is {apart:?} apart");
     }
 }
 
