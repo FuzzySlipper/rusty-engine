@@ -27,6 +27,9 @@ impl Shaders {
         entry: Entry,
         features: Features,
     ) -> Result<wgpu::ShaderModule, String> {
+        let early = features.contains(Features::VOLUME)
+            && (device.features()).contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST);
+        let features = features.with(Features::EARLY_DEPTH, early);
         let module = self.0.compose(entry, features)?;
         let label = format!("render-wgpu {entry:?}");
         #[cfg(feature = "webgpu")]

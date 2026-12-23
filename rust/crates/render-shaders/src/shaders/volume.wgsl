@@ -61,6 +61,9 @@ fn volume_row(index: u32) -> vec4<u32> {
 // crosses a face of it.
 const NEVER: f32 = 1e30;
 
+// More than a hit's depth is out by.
+const DEPTH_HAIR: f32 = 1e-6;
+
 // The axis of a hit on the solid cell the ray started inside.
 const NO_AXIS: u32 = 3u;
 
@@ -113,20 +116,30 @@ struct VolumeCorner {
 // Each ray must raise one fragment. Where the whole box is in front of the
 // near plane its faces toward the eye do; where the plane cuts it, or the eye
 // is inside, those faces are cut away and the faces turned from the eye do.
-// The other faces draw nothing. All of them draw at the near plane's depth,
-// so neither plane clips the box: the hit's depth decides what is seen.
+// The other faces draw nothing. All of them draw at one depth, a hair nearer
+// than the box's nearest corner, or the near plane's where that cuts it: so
+// neither plane clips the box, and no fragment writes a depth nearer than it
+// was drawn at. That promise (EARLY_DEPTH) lets the GPU drop a fragment
+// behind what is drawn already before it walks.
 fn volume_corner(grid: VolumeGrid, corner: vec3<f32>, normal: vec3<f32>, to_clip: mat4x4<f32>) -> VolumeCorner {
     let low = vec3<f32>(grid.low);
     let high = vec3<f32>(grid.high);
     var out: VolumeCorner;
     out.point = select(low, high, corner > vec3<f32>(0.0));
     out.eye = projection_eye(to_clip);
-    let depth = transpose(to_clip)[2];
-    let nearest = dot(depth, vec4<f32>((low + high) * 0.5, 1.0)) - dot(abs(depth.xyz), (high - low) * 0.5);
+    let rows = transpose(to_clip);
+    let middle = vec4<f32>((low + high) * 0.5, 1.0);
+    let half = (high - low) * 0.5;
+    let nearest = dot(rows[2], middle) - dot(abs(rows[2].xyz), half);
     let toward_eye = dot(normal, out.eye.xyz - out.eye.w * out.point) > 0.0;
     if toward_eye == (nearest > 0.0) {
         let clip = to_clip * vec4<f32>(out.point, 1.0);
-        out.clip = vec4<f32>(clip.xy, 0.0, clip.w);
+        var depth = 0.0;
+        if nearest > 0.0 {
+            // The nearest corner has the least of both.
+            depth = max(nearest / (dot(rows[3], middle) - dot(abs(rows[3].xyz), half)) - DEPTH_HAIR, 0.0);
+        }
+        out.clip = vec4<f32>(clip.xy, depth * clip.w, clip.w);
     } else {
         out.clip = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     }

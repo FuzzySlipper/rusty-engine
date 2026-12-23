@@ -66,6 +66,9 @@ fn met(in: VsOut, sees_out: bool) -> Met {
 // pipeline (render-wgpu `CASTER_SLOPE_BIAS`) sets a mesh, which a written
 // depth does not get.
 @fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(greater_equal)
+#endif
 fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
     let met = met(in, false);
     if !met.found {
@@ -76,6 +79,9 @@ fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
 
 // Into a depth pre-pass: the depth the world pass writes.
 @fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(greater_equal)
+#endif
 fn fs_depth(in: VsOut) -> @builtin(frag_depth) f32 {
     let met = met(in, true);
     if !met.found {

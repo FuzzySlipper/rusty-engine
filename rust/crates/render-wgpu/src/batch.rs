@@ -6,7 +6,9 @@
 //! key, interned in `Parts`) draw together; colour, tint and emission are per
 //! row, so instance parameters do not split a batch. Opaque batches group by
 //! their material's features first, so parts sharing a pipeline draw
-//! together. Blended parts stay one draw each, back to front.
+//! together. Blended parts stay one draw each, back to front. Voxel volumes
+//! share one batch, nearest first: a fragment behind one drawn already is
+//! dropped before it walks its volume (`rusty::volume` `volume_corner`).
 //!
 //! A moved part only rewrites its own row. The instance runs change when the
 //! drawn set does (a part is created, destroyed, shown, hidden or culled),
@@ -113,6 +115,13 @@ impl Frustum {
         &self.0
     }
 
+    /// How far past the near plane the box begins, in the planes' own units.
+    fn depth(&self, bounds: &Aabb) -> f32 {
+        let normal = self.0[4].truncate();
+        let nearest = Vec3::select(normal.cmpge(Vec3::ZERO), bounds.min, bounds.max);
+        normal.dot(nearest) + self.0[4].w
+    }
+
     /// Whether any part of the box may be inside (conservative).
     pub fn intersects(&self, bounds: &Aabb) -> bool {
         if bounds.is_empty() {
@@ -128,9 +137,9 @@ impl Frustum {
 
 /// The parts a view pass sees: shown, in its view layer (`ViewLayer::of`),
 /// inside the frustum.
-/// Opaque parts are grouped by pass, features, material and batch key;
-/// blended parts are sorted back to front from `eye`. Instance ids are
-/// offset by `base`.
+/// Opaque parts are grouped by pass, features, material and batch key, voxel
+/// volumes nearest first within theirs; blended parts are sorted back to
+/// front from `eye`. Instance ids are offset by `base`.
 pub(crate) fn view_list(
     parts: &Parts,
     layer: ViewLayer,
@@ -148,14 +157,18 @@ pub(crate) fn view_list(
             continue;
         }
         let pass = Pass::of(state.class, state.mirrored);
+        let bounds = parts.cull_bounds(id as PartId);
         let (features, order) = if pass.blends() {
             // Farthest first: larger distances sort earlier.
-            let bounds = parts.cull_bounds(id as PartId);
             let center = (bounds.min + bounds.max) * 0.5;
             (
                 Features::default(),
                 farthest_first(center.distance_squared(eye)),
             )
+        } else if state.class.features.contains(Features::VOLUME) {
+            let nearest = eye.clamp(bounds.min, bounds.max);
+            let order = nearest_first(nearest.distance_squared(eye), VOLUME_ORDER_BITS);
+            (state.class.features, order)
         } else {
             (state.class.features, by_material(state))
         };
@@ -178,6 +191,17 @@ fn by_material(state: &PartState) -> u64 {
 /// Blended order: larger squared distances sort earlier.
 fn farthest_first(distance_squared: f32) -> u64 {
     u64::from(u32::MAX - distance_squared.to_bits())
+}
+
+/// The bits a view leaves off the squared distances it orders volumes by:
+/// steps of an eighth of the distance or less, so a moving camera seldom
+/// changes the list.
+const VOLUME_ORDER_BITS: u32 = 21;
+
+/// Voxel volumes' order, which all share one material and batch key: smaller
+/// distances sort earlier, less their last `bits` bits.
+fn nearest_first(distance: f32, bits: u32) -> u64 {
+    u64::from(distance.max(0.0).to_bits() >> bits)
 }
 
 /// The opaque parts a view layer may draw, grouped as `view_list` groups
@@ -339,7 +363,8 @@ pub(crate) fn caster_list(
     let mut entries: Vec<Entry> = Vec::new();
     for &id in candidates {
         let state = &parts.state[id as usize];
-        if !frustum.intersects(parts.cull_bounds(id)) {
+        let bounds = parts.cull_bounds(id);
+        if !frustum.intersects(bounds) {
             continue;
         }
         let opaque = PartClass {
@@ -347,13 +372,13 @@ pub(crate) fn caster_list(
             ..state.class
         };
         let pass = Pass::of(opaque, state.mirrored);
-        entries.push((
-            pass,
-            state.class.features.caster(),
-            by_material(state),
-            id,
-            pass,
-        ));
+        let features = state.class.features.caster();
+        let order = if features.contains(Features::VOLUME) {
+            nearest_first(frustum.depth(bounds), 0)
+        } else {
+            by_material(state)
+        };
+        entries.push((pass, features, order, id, pass));
     }
     group(parts, entries, base)
 }

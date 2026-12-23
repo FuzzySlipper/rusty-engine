@@ -452,10 +452,12 @@ impl Gpu {
             // Adapter-specific format features let the primary destination
             // multisample at every count the adapter supports (2 is not
             // guaranteed by WebGPU); without them `samples_supported` keeps
-            // to the guaranteed counts.
+            // to the guaranteed counts. An early depth test spares a voxel
+            // volume's hidden fragments their walk (`volumes.rs`).
             required_features: adapter.features()
                 & (wgpu::Features::TIMESTAMP_QUERY
                     | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                    | wgpu::Features::SHADER_EARLY_DEPTH_TEST
                     | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
             required_limits: limits(&adapter.limits(), caps),
             ..Default::default()

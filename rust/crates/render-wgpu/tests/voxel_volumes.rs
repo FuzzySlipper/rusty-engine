@@ -321,6 +321,59 @@ fn a_volume_draws_what_its_cube_mesh_does() {
     }
 }
 
+/// Several bodies through and behind one another, some with the camera in
+/// their boxes: a volume behind what is drawn already is dropped before it
+/// walks, and nothing else is.
+#[test]
+fn volumes_through_one_another_draw_what_their_cube_meshes_do() {
+    let bodies: Vec<VoxelBody> = [
+        ([-1.1, -0.9, -1.3], 12.5f64),
+        ([-0.4, -0.8, -3.6], -30.0),
+        ([-1.6, -1.2, 0.2], 75.0),
+        ([0.9, -0.6, -2.4], 160.0),
+    ]
+    .into_iter()
+    .map(|([x, y, z], half_turn)| {
+        let (sin, cos) = half_turn.to_radians().sin_cos();
+        corridor().body().with_pose(VoxelBodyPose {
+            translation: WorldPos::new(x, y, z),
+            rotation: [0.6 * sin, 0.8 * sin, 0.0, cos],
+        })
+    })
+    .collect();
+    let mut volumes = staged(false);
+    let mut meshes = staged(false);
+    let scenes: Vec<_> = bodies.iter().map(cubes).collect();
+    let instances: Vec<_> = (bodies.iter().zip(&scenes).enumerate())
+        .map(|(index, (body, scene))| VoxelProjectionInstance {
+            instance_id: format!("body-{index}"),
+            asset_id: format!("body-{index}"),
+            transform: transform_of(body.pose()),
+            scene,
+        })
+        .collect();
+    let projected = VoxelRenderProjector::default().project(&instances, &BTreeMap::new());
+    meshes.apply(projected.frame.ops);
+    let mut held = VoxelBodies::default();
+    let mut projector = VoxelVolumeProjector::new("body");
+    for body in bodies {
+        let id = held.insert(body);
+        let shown = held.get(id).expect("inserted");
+        volumes.apply(projector.show(id, shown, VoxelBodyLook::default(), None));
+    }
+    for (index, view) in views().iter().enumerate() {
+        let (_, mesh) = meshes.render(view);
+        let (_, volume) = volumes.render(view);
+        keep(&format!("through-{index}"), &volume);
+        keep(&format!("through-cubes-{index}"), &mesh);
+        let differing = differing_fraction(&mesh, &volume);
+        assert!(
+            differing < 2.0 * EDGES,
+            "view {index} differs in {differing}"
+        );
+    }
+}
+
 /// Two holes in the corridor and a band of its floor painted, its box the same
 /// after as before.
 fn carve(shown: &mut Shown) {
