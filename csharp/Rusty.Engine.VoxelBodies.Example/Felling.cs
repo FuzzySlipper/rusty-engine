@@ -196,9 +196,10 @@ internal static class Felling
         Check.That(shot.After.SolidCount < shot.Before.SolidCount && shot.Pieces.Length == 0, "a bite out of it");
         dynamics.Step(new(world, StepSeconds, 60, default));
 
-        ulong left = bodies.Read(boulder).State.SolidCount;
+        VoxelBodyReadout left = bodies.Read(boulder);
         VoxelBodySettleResult back = bodies.Settle(new(boulder, rock, DropBlocked: true));
-        Check.That(back.Settled && (ulong)(back.Placed.Length + back.Blocked.Length) == left, "it is rock again");
+        Check.That(back.Settled && back.Placed.Length + back.Blocked.Length > 0.9 * left.State.SolidCount, "it is rock again");
+        Check.That(Vector3.Distance(back.Transform.Translation, left.Transform.Translation) < 0.1f * Voxel, "where it lay");
         VoxelDensitySample sample = engine.Voxel.ReadDensities(new(rock, back.Placed.Span[0].Address, 1, 1, 1)).Span[0];
         Check.That(sample.Density < 0 && sample.Density != -0.5f, "with a surface between its voxels");
     }

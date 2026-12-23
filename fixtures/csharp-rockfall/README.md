@@ -18,8 +18,10 @@ rusty demo rockfall
 | H | the show: two blasts and a slab, cracked as they fall, then settled |
 | R | put the cliff back |
 
-Which voxels make a boulder is the product's (`Rockfall.Boulders`): it hands the
-Engine an address list for each. A cliff voxel is 0.2 m, weathered rock outside and
+Which voxels come loose, and where they break apart, is the product's. A blast hands
+the Engine one address list, and cuts what comes off along three sets of planes
+(`Rockfall.Joints`) in one edit. That leaves the cliff to be meshed once, however many
+boulders fly. A cliff voxel is 0.2 m, weathered rock outside and
 fresh rock within, both layers of one material that the boulders share.
 
 Live-debug commands: `rockfall.play`, `rockfall.reset`, `rockfall.settle`,

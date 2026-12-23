@@ -52,9 +52,9 @@ internal static class Cliff
     {
         float lean = 1.9f * Smooth((at.Y - 2.5f) / 5) - 0.9f * Smooth((at.Y - 10) / 3);
         float buttress = 1.5f * MathF.Sin(at.X * 0.42f + 0.8f) * Smooth(at.Y / 6) + 0.8f * MathF.Sin(at.X * 0.95f + at.Y * 0.3f);
-        float ledge = 0.35f * MathF.Tanh(4 * MathF.Sin(at.Y * 1.7f + 1.2f * Noise(at * 0.35f)));
+        float ledge = 0.35f * MathF.Tanh(2.5f * MathF.Sin(at.Y * 1.7f + 1.2f * Noise(at * 0.35f)));
         Vector3 beds = at * new Vector3(0.5f, 1.3f, 0.5f);
-        float rough = 1.5f * (Noise(beds) - 0.5f) + 0.6f * (Noise(beds * 2.3f + new Vector3(9)) - 0.5f);
+        float rough = 1.5f * (Noise(beds) - 0.5f) + 0.45f * (Noise(beds * 2.1f + new Vector3(9)) - 0.5f);
         float face = 0.8f * (at.Z - lean - buttress - ledge) - rough;
         float top = 0.9f * (at.Y - Top - 1.2f * MathF.Sin(at.X * 0.3f)) - rough;
         float ground = 0.95f * (at.Y - 0.5f * Noise(at * 0.25f) - 0.7f * MathF.Exp(-MathF.Max(at.Z, 0) * 0.6f));

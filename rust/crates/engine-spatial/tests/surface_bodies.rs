@@ -279,11 +279,11 @@ fn a_settled_piece_is_drawn_as_it_was_turned_to_the_grid_and_grown_on_to_the_sce
         .filter(|triangle| !places.has(middle(triangle)));
     assert!(off.count() < before.len() / 10);
 
-    // On its side in open air, a little askew: the same surface, turned.
+    // On its side in open air, all but on the grid: the same surface, turned.
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let askew = VoxelBodyPose {
-        translation: core_space::WorldPos::new(3.24, 3.27, 4.4),
-        rotation: [half * 0.998, 0.03, 0.04, half * 1.0],
+        translation: core_space::WorldPos::new(3.205, 3.297, 4.4),
+        rotation: [half, 0.0, 0.0, half],
     };
     let (mut scene, body) = broken(7.0);
     let body = body.with_pose(askew);
@@ -304,4 +304,58 @@ fn a_settled_piece_is_drawn_as_it_was_turned_to_the_grid_and_grown_on_to_the_sce
     let corners = Places::new(after.iter().flatten().copied());
     let missing = drawn.flatten().filter(|at| !corners.has(*at)).count();
     assert_eq!(missing, 0);
+
+    // At a slant it stays as it lies, but for what is smaller than a voxel.
+    let slanting = VoxelBodyPose {
+        translation: core_space::WorldPos::new(3.2, 3.4, 4.4),
+        rotation: [0.3, 0.2, -0.4, (1.0_f64 - 0.29).sqrt()],
+    };
+    let (mut scene, body) = broken(7.0);
+    let body = body.with_pose(slanting);
+    let rock = Places::new(scene_triangles(&scene).iter().map(middle));
+    let settling = scene.settle_voxel_body(&body);
+    assert_eq!(settling.pose, slanting);
+    let (now, was) = (settling.free.len() as f64, f64::from(body.solid().count()));
+    assert!((now / was - 1.0).abs() < 0.07, "{now} voxels of {was}");
+    for settled in &settling.free {
+        let cell = slanting.to_world(body.cell_center(settled.cell));
+        let voxel = settled.address.map(|at| (at as f64 + 0.5) * VOXEL);
+        let away = std::iter::zip([cell.x, cell.y, cell.z], voxel).map(|(a, b)| (a - b).powi(2));
+        assert!(away.sum::<f64>().sqrt() < 0.9 * VOXEL);
+    }
+    VoxelDensityEditService::apply(&mut scene, &[settling.surface.unwrap()]).unwrap();
+    let after = scene_triangles(&scene);
+    assert_closed(&after, "the rock and the slanting piece");
+    let piece: Vec<_> = after
+        .iter()
+        .filter(|triangle| !rock.has(middle(triangle)))
+        .collect();
+    let drawn = triangles(&body_mesh(&body), [0.0; 3]);
+    let off: Vec<f64> = (drawn.iter().flatten())
+        .map(|at| {
+            let at = slanting.to_world(*at);
+            let far = |corner: &[f64; 3]| {
+                let away = std::iter::zip([at.x, at.y, at.z], corner).map(|(a, b)| (a - b).powi(2));
+                away.sum::<f64>().sqrt()
+            };
+            piece
+                .iter()
+                .flat_map(|triangle| triangle.iter())
+                .map(far)
+                .fold(f64::MAX, f64::min)
+        })
+        .collect();
+    let off = off.into_iter().fold(0.0, f64::max);
+    assert!(off < VOXEL, "{off} m from a corner");
+    let volume = |triangles: &[[[f64; 3]; 3]]| {
+        let six = |[a, b, c]: &[[f64; 3]; 3]| {
+            a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+        };
+        triangles.iter().map(six).sum::<f64>()
+    };
+    let piece: Vec<_> = piece.into_iter().copied().collect();
+    let kept = volume(&piece) / volume(&drawn);
+    assert!((0.93..1.0).contains(&kept), "{kept} of its volume");
 }

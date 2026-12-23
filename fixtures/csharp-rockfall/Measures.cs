@@ -21,10 +21,10 @@ internal sealed class Measure(string name)
 /// <summary>What the rockfall costs the game's own thread.</summary>
 internal sealed class Measures
 {
-    public Measure Blasts { get; } = new("blast, with the cliff's new surface");
-    public Measure Detaches { get; } = new("detach of one boulder");
+    public Measure Blasts { get; } = new("blast, all of it");
+    public Measure Detaches { get; } = new("detach, with the cliff's new surface");
     public Measure Binds { get; } = new("its shape in the world");
-    public Measure Cracks { get; } = new("crack");
+    public Measure Cracks { get; } = new("cut into pieces, with their shapes");
     public Measure Solver { get; } = new("solver step");
     public Measure Drawing { get; } = new("drawing work of an update");
 

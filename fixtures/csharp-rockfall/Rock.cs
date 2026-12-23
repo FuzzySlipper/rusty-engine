@@ -8,7 +8,7 @@ internal enum Stone : uint { Weathered = 1, Fresh = 2, Turf = 3 }
 /// <summary>One material that blends the three where they meet, for the cliff and for what falls off it.</summary>
 internal sealed class Rock : IDisposable
 {
-    public const float CreaseDegrees = 42, Roughness = 0.12f, Occlusion = 0.8f;
+    public const float CreaseDegrees = 38, Occlusion = 0.8f;
     private const uint Version = 1, TextureSize = 512, BlendCells = 1;
     private const float Gloss = 0.92f, Triplanar = 6, Contrast = 3;
     // In the order of the layers: how many metres each texture covers, and the file's identity as generate-textures.py prints it.
@@ -16,7 +16,7 @@ internal sealed class Rock : IDisposable
     [
         (Stone.Weathered, "weathered", 5, "40bf9c1bd2fc7767caf9a9b45aa1377d00ad444ce2e25fe0d5ba58b534e30ed6"),
         (Stone.Fresh, "fresh", 3, "a3cbc7c9db2f870a077dd1d6bedbd771548c94bb53fc5212fc4b01a2a5e00557"),
-        (Stone.Turf, "turf", 3, "320c8b625bb1945c3cce58b2b288afec688109e98bed426890b57c1b8584f5a2"),
+        (Stone.Turf, "turf", 7, "f02b97af57ae2255609b33af12eceb138d2288f0249e6e184cd7c01c4c17ae20"),
     ];
 
     private readonly AuthoredCatalog catalog;
@@ -37,7 +37,7 @@ internal sealed class Rock : IDisposable
 
     public static void Configure(IEngineContext engine, SpatialSession session)
     {
-        SurfaceCharacter character = new(VertexPlacement.Sharp, CreaseDegrees, Roughness);
+        SurfaceCharacter character = new(VertexPlacement.Smooth, CreaseDegrees, 0);
         engine.Voxel.ConfigureMaterialSurfaces(new(session, VoxelSurfaceMode.DualContouring,
             Layers.Select(layer => new VoxelMaterialSurface((uint)layer.Stone, VoxelSurfaceMode.DualContouring, character)).ToArray()));
         engine.Voxel.ConfigureTerrainLayers(new(session, Layers.Select(layer => (uint)layer.Stone).ToArray(), BlendCells));

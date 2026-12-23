@@ -137,9 +137,11 @@ pub struct NativeVoxelBodyDetachReceipt {
 /// the nearest place by the middle of its cells. The scene's voxels are of the
 /// size of the body's cells.
 ///
-/// A body with a reconstructed surface brings it along, turned with it, and it
-/// grows together with the scene's where the two meet. The cells of any other
-/// go in as `Voxel.ApplyEdits` would set them.
+/// A body with a reconstructed surface brings it along, and it grows together
+/// with the scene's where the two meet. It is not turned: the scene's voxels
+/// take its surface as it lies, but for detail smaller than a voxel. Only one
+/// that also has cells drawn as cubes is turned like a body of cubes, whose
+/// cells go in as `Voxel.ApplyEdits` would set them.
 ///
 /// A voxel that is in the scene already stays: the cell in its way is reported.
 /// With one or more such, nothing settles, unless `drop_blocked` has the others
@@ -166,8 +168,9 @@ pub struct NativeVoxelBodySceneCell {
 /// voxel lies on its side, so the cells of one that fell over keep theirs, and
 /// a material with a top of its own shows it upwards again.
 ///
-/// Every cell of the body is in `placed` or in `blocked`. Borrowed until the
-/// next VoxelBodies call.
+/// Every cell of the body is in `placed` or in `blocked`. For one that settled
+/// as it lies these are the voxels it fills there, about as many, each with the
+/// cell nearest to it. Borrowed until the next VoxelBodies call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelBodySettleResult {
@@ -180,7 +183,7 @@ pub struct NativeVoxelBodySettleResult {
     /// False when it stays a body, because of `blocked` or because it is gone
     /// already.
     pub settled: bool,
-    /// The body's transform on the grid.
+    /// The body's transform on the grid, or where it lies if it was not turned.
     pub transform: NativeTransform,
     pub scene: NativeVoxelEditReceipt,
 }

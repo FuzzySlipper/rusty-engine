@@ -30,7 +30,8 @@ pub struct SettledCell {
 /// Where a body's solid cells go when it settles into a scene.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoxelBodySettling {
-    /// The body's pose moved onto the grid.
+    /// The body's pose moved onto the grid, or as it is where its surface was
+    /// taken as it lies.
     pub pose: VoxelBodyPose,
     /// The cells whose place is empty.
     pub free: Vec<SettledCell>,
@@ -41,6 +42,10 @@ pub struct VoxelBodySettling {
     /// body that has none, whose cells are set as they are.
     pub surface: Option<VoxelDensityEdit>,
 }
+
+/// How far from its place on the grid a body with a surface may lie, in voxels,
+/// and still settle as its own cells.
+const FITS_GRID: f64 = 0.1;
 
 /// The 24 ways a cube fits a grid, as unit quaternions, each with its quarter
 /// turns about +Y when it leaves +Y up.
@@ -69,6 +74,13 @@ fn grid_rotations() -> impl Iterator<Item = ([f64; 4], Option<u16>)> {
             )
         })
     })
+}
+
+/// The corners of a region, in cells.
+fn corners(region: LocalVoxelRegion) -> impl Iterator<Item = [f64; 3]> {
+    let ends = [region.min.to_array(), region.max.to_array()];
+    (0..8_usize)
+        .map(move |corner| std::array::from_fn(|axis| f64::from(ends[corner >> axis & 1][axis])))
 }
 
 /// A voxel and the 26 that share a corner with it.
@@ -125,9 +137,11 @@ impl VoxelCollisionScene {
     ///
     /// A body that stands upright takes its quarter turns along into its cells'
     /// states. A cell state cannot say that a voxel lies on its side, so the
-    /// cells of one that fell keep the state they had. A surface goes along
-    /// whichever way it turns: it is the one the body had, as far from where
-    /// it lay as the turn and the move to the grid take it.
+    /// cells of one that fell keep the state they had.
+    ///
+    /// A body that is all reconstructed surface stays where it lies instead:
+    /// unless it fits the grid as it is, the scene's voxels take its surface
+    /// there, and each names the cell of the body it is most of.
     pub fn settle_voxel_body(&self, body: &VoxelBody) -> VoxelBodySettling {
         let grid = self.voxel_world.grid();
         let pose = body.pose();
@@ -170,6 +184,22 @@ impl VoxelCollisionScene {
             blocked: Vec::new(),
             surface: None,
         };
+        let smooth = |cell| {
+            let slot = body.value(cell).material();
+            slot.is_some_and(|slot| !self.draws_cubes(slot.raw()))
+        };
+        let moved = |local: [f64; 3]| {
+            let away = settling.pose.to_world(local) - pose.to_world(local);
+            (away.x * away.x + away.y * away.y + away.z * away.z).sqrt() / grid.voxel_size()
+        };
+        if let Some(region) = body.occupied().filter(|_| body.has_surface()) {
+            let off = corners(region)
+                .map(|corner| moved(corner.map(|at| at * body.cell_size())))
+                .fold(0.0, f64::max);
+            if off > FITS_GRID && body.solid().iter().all(smooth) {
+                return self.settle_as_it_lies(body, region);
+            }
+        }
         let address = |cell: LocalVoxelCoord| -> [i64; 3] {
             let at = cell.to_array().map(i64::from);
             std::array::from_fn(|to| {
@@ -199,13 +229,91 @@ impl VoxelCollisionScene {
                 value,
             });
         }
-        let smooth = |cell| {
-            let slot = body.value(cell).material();
-            slot.is_some_and(|slot| !self.draws_cubes(slot.raw()))
-        };
         if body.has_surface() && body.solid().iter().any(smooth) {
             let axes = axes.map(|axis| axis.map(|part| part as f32));
             settling.surface = Some(self.settled_surface(body, &settling.free, address, axes));
+        }
+        settling
+    }
+
+    /// The settling of a body whose surface is read where the scene's voxels
+    /// are: between the middles of its cells the density runs evenly from one
+    /// to the next.
+    fn settle_as_it_lies(&self, body: &VoxelBody, solid: LocalVoxelRegion) -> VoxelBodySettling {
+        let grid = self.voxel_world.grid();
+        let (pose, size) = (body.pose(), body.cell_size());
+        let (mut low, mut high) = ([i64::MAX; 3], [i64::MIN; 3]);
+        for corner in corners(solid) {
+            let at = grid.world_to_voxel(pose.to_world(corner.map(|at| at * size)));
+            for (axis, at) in at.to_array().into_iter().enumerate() {
+                low[axis] = low[axis].min(at - 1);
+                high[axis] = high[axis].max(at + 2);
+            }
+        }
+        let [x, y, z] = std::array::from_fn(|axis| (high[axis] - low[axis]) as u32);
+        let dims = ChunkDims::new(x, y, z).expect("the size of a body");
+        let min = VoxelCoord::new(low[0], low[1], low[2]);
+        // Where a voxel's middle is among those of the body's cells.
+        let place = |[x, y, z]: [i64; 3]| {
+            let middle = grid.voxel_center_world(VoxelCoord::new(x, y, z));
+            pose.to_local(middle).map(|at| at / size - 0.5)
+        };
+        let first = place(low);
+        let steps: [[f64; 3]; 3] = std::array::from_fn(|axis| {
+            let mut next = low;
+            next[axis] += 1;
+            let next = place(next);
+            std::array::from_fn(|along| next[along] - first[along])
+        });
+        let last = body.dims().to_array().map(|size| i64::from(size) - 1);
+        let read = |at: [i64; 3]| {
+            let [x, y, z] = std::array::from_fn(|axis| at[axis].clamp(0, last[axis]) as u32);
+            let cell = LocalVoxelCoord::new(x, y, z);
+            let density = body.cells().density(cell).expect("a cell of the body");
+            (cell, density)
+        };
+        let count = dims.volume() as usize;
+        let (mut values, mut densities) = (Vec::with_capacity(count), Vec::with_capacity(count));
+        let mut cells = Vec::with_capacity(count);
+        for index in 0..count {
+            let index = index as u32;
+            let [i, j, k] = [index % x, index / x % y, index / (x * y)].map(f64::from);
+            let at: [f64; 3] = std::array::from_fn(|along| {
+                first[along] + i * steps[0][along] + j * steps[1][along] + k * steps[2][along]
+            });
+            let from = at.map(f64::floor);
+            let (mut density, mut most) = (0.0, (0.0, LocalVoxelCoord::new(0, 0, 0)));
+            for corner in 0..8 {
+                let up = [corner & 1, corner >> 1 & 1, corner >> 2];
+                let share: f64 = (0..3)
+                    .map(|axis| match (up[axis], at[axis] - from[axis]) {
+                        (0, past) => 1.0 - past,
+                        (_, past) => past,
+                    })
+                    .product();
+                let (cell, own) = read(std::array::from_fn(|axis| from[axis] as i64 + up[axis]));
+                density += share * f64::from(own);
+                if share > most.0 && body.solid().contains(cell) {
+                    most = (share, cell);
+                }
+            }
+            let inside = density < 0.0;
+            cells.push(most.1);
+            densities.push(density as f32);
+            values.push(match inside {
+                true => body.value(most.1),
+                false => VoxelValue::EMPTY,
+            });
+        }
+        let lies = VoxelBody::new(dims, grid.voxel_size(), &values)
+            .and_then(|body| body.with_surface(&densities, []))
+            .expect("a value and a density for every cell")
+            .with_pose(VoxelBodyPose::at(grid.voxel_min_world(min)));
+        let mut settling = self.settle_voxel_body(&lies);
+        settling.pose = pose;
+        for settled in settling.free.iter_mut().chain(&mut settling.blocked) {
+            let at = settled.cell;
+            settled.cell = cells[(at.x + x * (at.y + y * at.z)) as usize];
         }
         settling
     }

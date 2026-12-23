@@ -17,19 +17,19 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private static readonly Vector3 Above = new(0.55f, 0.68f, 0.9f), Below = new(0.36f, 0.33f, 0.27f);
     private static readonly Dictionary<string, (Vector3 Eye, Vector3 Target)> Views = new()
     {
-        ["wide"] = (new(9, 5.5f, 15.5f), new(0, 4.4f, 1)),
-        ["foot"] = (new(-7, 1.9f, 10), new(0.5f, 2.6f, 2.5f)),
+        ["wide"] = (new(10, 6, 18), new(1.5f, 4.8f, 1)),
+        ["foot"] = (new(9.5f, 2.6f, 14), new(1, 1.6f, 5)),
         ["hole"] = (new(1.5f, 6.5f, 9), new(-3, 5.5f, 1)),
     };
 
     /// <summary>What happens in the show, by the second it happens at.</summary>
     private static readonly (double At, Func<Rockfall, string> Do)[] Show =
     [
-        (1.0, fall => fall.Blast(new(-3.4f, 5.6f, 2.6f), 1.9f, BoulderSize)),
+        (1.0, fall => fall.Blast(new(6.8f, 4.4f, 1.5f), 2.3f, BoulderSize)),
         (4.0, fall => fall.Slab(new(3.2f, 8.2f, 2.6f), new(2.1f, 2.4f, 1.5f))),
         (6.6, fall => fall.CrackLargest()),
         (7.4, fall => fall.CrackLargest()),
-        (9.0, fall => fall.Blast(new(0.2f, 9.6f, 2.4f), 2.1f, BoulderSize)),
+        (9.0, fall => fall.Blast(new(-0.6f, 8.6f, 2.2f), 2.3f, BoulderSize)),
         (12.0, fall => fall.CrackLargest()),
         (17.0, fall => fall.Settle()),
     ];

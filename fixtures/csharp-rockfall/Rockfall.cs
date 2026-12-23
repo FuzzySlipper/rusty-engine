@@ -50,23 +50,27 @@ internal sealed class Rockfall : IDisposable
     /// <summary>Follows the drawing work of the last update.</summary>
     public void Follow() => Measures.Drawing.Add(engine.VoxelBodies.ReadPresentation(look).ProjectionMicroseconds / 1000);
 
-    /// <summary>Breaks the rock within <paramref name="radius"/> of a point into boulders some <paramref name="size"/> metres large, and throws them out.</summary>
+    /// <summary>
+    /// Breaks the rock within <paramref name="radius"/> of a point into boulders some <paramref name="size"/>
+    /// metres large, and throws them out. It leaves the cliff in one piece, so the cliff is remeshed once.
+    /// </summary>
     public string Blast(Vector3 at, float radius, float size)
     {
-        List<VoxelAddress>[] boulders = Boulders(at, radius, size);
+        VoxelAddress[] loose = [.. Solid(at - new Vector3(radius), at + new Vector3(radius))
+            .Where(voxel => Vector3.Distance(voxel.Place, at) < radius * (0.8f + 0.4f * Cliff.Noise(voxel.Place * 0.9f)))
+            .Select(voxel => voxel.Address)];
         long started = Stopwatch.GetTimestamp();
-        List<VoxelBodyReference> taken = [];
-        foreach (List<VoxelAddress> boulder in boulders)
-            if (Take(boulder.ToArray()) is { } body) taken.Add(body);
+        if (Take(loose) is not { } lump) return "no rock there";
         Changed();
-        foreach (VoxelBodyReference body in taken)
+        VoxelBodyReference[] boulders = Split(lump, Joints(at, radius, size)).ToArray();
+        foreach (VoxelBodyReference body in boulders)
         {
-            Vector3 middle = Middle(body), away = Vector3.Normalize(middle - at + new Vector3(0, 0.3f, 0.9f) * radius);
+            Vector3 middle = Middle(body), away = Vector3.Normalize(middle - at + new Vector3(0, 0.3f, 1.2f) * radius);
             Push(body, middle + 0.3f * size * Vector3.UnitY, away * BlastPush * (0.7f + 0.6f * Cliff.Random(middle * 10)));
         }
         double took = Since(started);
         Measures.Blasts.Add(took);
-        return FormattableString.Invariant($"{taken.Count} boulders of {boulders.Sum(boulder => boulder.Count)} voxels in {took:0.0} ms");
+        return FormattableString.Invariant($"{loose.Length} voxels in {boulders.Length} boulders in {took:0.0} ms");
     }
 
     /// <summary>Takes the rock of a slanting slab out in one piece and lets it go.</summary>
@@ -106,24 +110,17 @@ internal sealed class Rockfall : IDisposable
     {
         Quaternion turn = Quaternion.CreateFromYawPitchRoll(
             MathF.Atan2(forward.X, forward.Z), 0.5f * Cliff.Random(at * 31) - 0.25f, 1.2f * Cliff.Random(at * 17) - 0.6f);
+        ulong before = engine.VoxelBodies.Read(body).State.SolidCount;
         long started = Stopwatch.GetTimestamp();
-        VoxelBodyEditResult cut = engine.VoxelBodies.Edit(new VoxelBodyEditRequest(body, new[]
-        {
-            VoxelBodyBrush.Box(at, new(CrackWidth, 40, 40), turn),
-            VoxelBodyBrush.Sphere(at, BiteRadius),
-        }) with { RubbleBelow = DustBelow });
-        VoxelBodyPiece[] loose = cut.Pieces.ToArray();
-        foreach (VoxelBodyPiece piece in loose) Hold(piece.Body, engine.VoxelBodies.TakeDynamicsBody(piece.Body));
+        VoxelBodyReference[] parts = Split(body, [VoxelBodyBrush.Box(at, new(CrackWidth, 40, 40), turn), VoxelBodyBrush.Sphere(at, BiteRadius)]).ToArray();
         double took = Since(started);
-        Measures.Cracks.Add(took);
-        Forget();
         Vector3 side = Vector3.Transform(Vector3.UnitX, turn);
-        foreach (VoxelBodyReference part in loose.Select(piece => piece.Body).Append(body).Where(part => pieces.ContainsKey(part.Value)))
+        foreach (VoxelBodyReference part in parts)
         {
             Vector3 middle = Middle(part);
             Push(part, middle, (Vector3.Dot(middle - at, side) > 0 ? side : -side) * ShotPush + forward);
         }
-        return FormattableString.Invariant($"{cut.Before.SolidCount} voxels in {loose.Length + 1} parts in {took:0.0} ms");
+        return FormattableString.Invariant($"{before} voxels in {parts.Length} parts in {took:0.0} ms");
     }
 
     /// <summary>Cracks the largest boulder through its middle.</summary>
@@ -171,33 +168,38 @@ internal sealed class Rockfall : IDisposable
 
     private static double Since(long started) => Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
-    /// <summary>The rock round a point, each voxel with the seed it is nearest to: seeds are one to a cube of the boulders' size, moved about in it.</summary>
-    private List<VoxelAddress>[] Boulders(Vector3 at, float radius, float size)
+    /// <summary>What the rock breaks along: three sets of planes some way apart, none quite square to another.</summary>
+    private static VoxelBodyBrush[] Joints(Vector3 at, float radius, float size)
     {
-        Dictionary<Vector3, List<VoxelAddress>> boulders = [];
-        foreach ((VoxelAddress address, Vector3 place) in Solid(at - new Vector3(radius), at + new Vector3(radius)))
+        List<VoxelBodyBrush> planes = [];
+        foreach (Vector3 axis in new[] { Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ })
+        for (float along = -radius; along <= radius; along += size)
         {
-            if (Vector3.Distance(place, at) > radius * (0.8f + 0.4f * Cliff.Noise(place * 0.9f))) continue;
-            Vector3 cell = new(MathF.Floor(place.X / size), MathF.Floor(place.Y / size), MathF.Floor(place.Z / size)), nearest = default;
-            float least = float.MaxValue;
-            for (int near = 0; near < 27; near++)
-            {
-                Vector3 seed = cell + new Vector3(near % 3 - 1, near / 3 % 3 - 1, near / 9 - 1);
-                Vector3 inside = new(Cliff.Random(seed), Cliff.Random(seed + new Vector3(101)), Cliff.Random(seed + new Vector3(211)));
-                float away = Vector3.DistanceSquared(place / size, seed + inside);
-                if (away < least) (least, nearest) = (away, seed);
-            }
-            if (!boulders.TryGetValue(nearest, out List<VoxelAddress>? voxels)) boulders[nearest] = voxels = [];
-            voxels.Add(address);
+            Vector3 seed = at * 10 + axis * (along * 10 + 100);
+            Vector3 lean = new(Cliff.Random(seed) - 0.5f, Cliff.Random(seed + Vector3.UnitX) - 0.5f, Cliff.Random(seed + Vector3.UnitY) - 0.5f);
+            Quaternion turn = Quaternion.CreateFromYawPitchRoll(lean.X, lean.Y, lean.Z);
+            planes.Add(VoxelBodyBrush.Box(at + axis * along, Vector3.One * 40 + axis * (CrackWidth - 40), turn));
         }
-        return [.. boulders.Values.Where(voxels => voxels.Count >= DustBelow)];
+        return [.. planes];
     }
 
-    private List<(VoxelAddress, Vector3)> Solid(Vector3 low, Vector3 high)
+    /// <summary>Cuts a boulder and says what is left of it: itself, unless nothing is, and the pieces.</summary>
+    private IEnumerable<VoxelBodyReference> Split(VoxelBodyReference body, VoxelBodyBrush[] cuts)
+    {
+        long started = Stopwatch.GetTimestamp();
+        VoxelBodyEditResult cut = engine.VoxelBodies.Edit(new VoxelBodyEditRequest(body, cuts) with { RubbleBelow = DustBelow });
+        VoxelBodyPiece[] loose = cut.Pieces.ToArray();
+        foreach (VoxelBodyPiece piece in loose) Hold(piece.Body, engine.VoxelBodies.TakeDynamicsBody(piece.Body));
+        Measures.Cracks.Add(Since(started));
+        Forget();
+        return loose.Select(piece => piece.Body).Append(body).Where(part => pieces.ContainsKey(part.Value));
+    }
+
+    private List<(VoxelAddress Address, Vector3 Place)> Solid(Vector3 low, Vector3 high)
     {
         VoxelAddress min = Address(low);
         (uint x, uint y, uint z) = Span(high - low);
-        List<(VoxelAddress, Vector3)> solid = [];
+        List<(VoxelAddress Address, Vector3 Place)> solid = [];
         ReadOnlySpan<VoxelDensitySample> samples = engine.Voxel.ReadDensities(new(session, min, x, y, z)).Span;
         for (int index = 0; index < samples.Length; index++)
         {

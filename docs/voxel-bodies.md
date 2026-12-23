@@ -362,8 +362,8 @@ only to collide with, puts the mesh where `Read` says the body is. In a world wh
 origin moves, `Dynamics.RebaseWorldOrigin` takes the body along like any other, and
 its voxels go in and out by the same addresses.
 
-`Settle` puts the cells into the scene as voxels and ends the body. The body is
-turned to the nearest of the 24 ways its cells fit the grid, and moved to the
+`Settle` puts the cells into the scene as voxels and ends the body. A body
+of cubes is turned to the nearest of the 24 ways its cells fit the grid, and moved to the
 nearest place by the middle of its cells, half a voxel along each axis at most.
 A log that came to rest at a slant is laid straight. `Placed` lists every voxel
 it wrote, for a product that saves its own edits. **A voxel already in the scene
@@ -409,11 +409,12 @@ the break comes out.
   without a gap, and a dent smaller than a block does not catch on anything. Its
   mass is that of its cells. `CastRay` meets the drawn surface itself and names
   the cell under it.
-- **Back into the scene.** `Settle` brings the surface along, turned with the body,
-  and where it meets the scene's the two become one. A piece put back where it was
-  heals the break. One that lies at a slant is turned to the nearest way it fits
-  the grid like any body, up to 45° and more where it leans two ways at once, so
-  settle those out of sight or leave them bodies.
+- **Back into the scene.** `Settle` leaves the piece as it lies: the scene's voxels
+  take its surface there, and where it meets the scene's the two become one. A piece
+  put back where it was heals the break. At a slant, detail smaller than a voxel is
+  lost, and a thin edge draws back by up to one. `Placed` lists the voxels it fills
+  now, about as many as it had cells. Only a piece that also has cells drawn as cubes
+  is turned to the grid.
 - **What it costs** beyond a body of cubes is its meshes. The time goes by the area
   of its surface: see the [fixture](../fixtures/csharp-rockfall/README.md).
 
