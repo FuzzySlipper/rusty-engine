@@ -7,7 +7,8 @@
 //! volume. So a piece breaks off as a volume, whatever its parent is, and is
 //! given meshes once it has rested, if it is near enough to gain by them. They
 //! are made out of sight, a block at a time, and take the volume's place in the
-//! frame that has the last of them. A body that moves again goes back.
+//! frame that has the last of them. A body that moves again goes back; one that
+//! is only woken where it lies, by a shot at the floor say, does not.
 //!
 //! Only the drawing changes: the body, its pose and its physics are not touched.
 
@@ -45,9 +46,13 @@ pub enum VoxelBodyDrawing {
 /// that will knock it again.
 const RESTED_CALLS: u32 = 30;
 
-/// How many calls in a row a body moves before its meshes go. A nudge is over
-/// sooner.
+/// How many calls in a row a body is awake before its meshes go. A nudge is
+/// over sooner.
 const MOVED_CALLS: u32 = 8;
+
+/// How far it has moved by then from where it lay, in cells. The solver stirs
+/// what it wakes by thousandths of that.
+const MOVED_CELLS: f64 = 0.01;
 
 /// What a resting body gains by meshes, in microseconds of an RTX 3080 at
 /// 1080p, for each time over it would fill the view from top to bottom: the
@@ -114,6 +119,8 @@ struct Shown {
     /// Whether it rested at that call, and for how many before it.
     rests: bool,
     calls: u32,
+    /// Where it last rested, or was first shown.
+    lay: VoxelBodyPose,
     /// Its support holds it where it is.
     stands: bool,
     /// Only meshes show it as it is.
@@ -143,11 +150,22 @@ impl Shown {
             && (body.solid().iter()).any(|cell| has(slot(body.value(cell))));
     }
 
+    /// Whether any of its cells has left where it lay.
+    fn left(&self, body: &VoxelBody) -> bool {
+        let (was, now) = (self.lay, body.pose());
+        let apart = now.to_world(self.middle) - was.to_world(self.middle);
+        let turned: f64 = (was.rotation.iter().zip(now.rotation))
+            .map(|(was, now)| (now - was).powi(2))
+            .sum();
+        // Two unit quaternions are half as far apart as the angle between them.
+        let moved = apart.length() + 2.0 * turned.sqrt() * self.radius;
+        moved > MOVED_CELLS * body.cell_size()
+    }
+
     /// How much of the view's height it fills, or 1 without a view.
     fn fills(&self, pose: VoxelBodyPose, eye: Option<VoxelBodyEye>) -> f64 {
         eye.map_or(1.0, |eye| {
-            let apart = pose.to_world(self.middle) - eye.position;
-            let far = (apart.x.powi(2) + apart.y.powi(2) + apart.z.powi(2)).sqrt();
+            let far = (pose.to_world(self.middle) - eye.position).length();
             (self.radius / (eye.half_height * far.max(self.radius))).min(1.0)
         })
     }
@@ -269,6 +287,7 @@ impl VoxelBodyDrawings {
             placed: false,
             rests: false,
             calls: 0,
+            lay: body.pose(),
             stands: false,
             beyond_volumes: false,
             middle: [0.0; 3],
@@ -445,15 +464,22 @@ impl VoxelBodyDrawings {
             shown.rests = rests;
             shown.waits = false;
             let only_meshes = shown.beyond_volumes || !self.draws_volumes;
-            if shown.building && !(rests || only_meshes) {
+            let Some(body) = bodies.get(id) else {
+                continue;
+            };
+            if rests {
+                shown.lay = body.pose();
+            }
+            let stays = only_meshes || rests || !shown.left(body);
+            if shown.building && !stays {
                 shown.building = false;
                 ops.extend(self.meshes.release(id));
             }
-            let Some(body) = bodies.get(id).filter(|_| shown.visible) else {
+            if !shown.visible {
                 continue;
-            };
+            }
             let gain = if shown.meshed {
-                if only_meshes || rests || shown.calls < MOVED_CALLS {
+                if stays || shown.calls < MOVED_CALLS {
                     continue;
                 }
                 MOVING_MESH * self.meshes.mesh_count(id) as f64

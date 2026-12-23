@@ -354,9 +354,11 @@ fn a_body_that_rests_near_is_given_meshes_and_one_far_away_is_not() {
     assert!(scene.meshed(near));
     let node = scene.drawings.handle(near).unwrap();
     scene.awake.insert(near);
-    let swap = (0..LONG)
-        .map(|_| scene.settle())
-        .find(|ops| !ops.is_empty());
+    let swap = (1..LONG).find_map(|call| {
+        let slid = 0.01 * f64::from(call);
+        scene.place(near, VoxelBodyPose::at(WorldPos::new(slid, 0.0, -4.0)));
+        Some(scene.settle()).filter(|ops| !ops.is_empty())
+    });
     let replaced = swap.unwrap().into_iter().find_map(|op| match op {
         RenderDiff::CreateVoxelVolumeInstance { instance, .. } => instance.in_place_of,
         _ => None,
@@ -365,6 +367,32 @@ fn a_body_that_rests_near_is_given_meshes_and_one_far_away_is_not() {
     assert_eq!(replaced, Some(InPlaceOf::Node { node, offset }));
     assert!(!scene.meshed(near));
     assert_eq!(scene.retained.picture(), scene.afresh());
+}
+
+/// A shot at the floor wakes all that lies on it.
+#[test]
+fn a_body_that_is_woken_where_it_lies_keeps_its_meshes() {
+    let mut scene = Scene::new();
+    let [still, slides, turns] =
+        [3.0, 4.0, 5.0].map(|away| scene.show(pillar([8, 8, 8], away, false)));
+    scene.settle_for(LONG);
+    assert!([still, slides, turns].iter().all(|id| scene.meshed(*id)));
+    scene.awake.extend([still, slides, turns]);
+    for call in 1..=LONG {
+        // As far to and fro as a solver leaves a body that lies on another.
+        let jitter = 0.000_02 * f64::from(call % 2);
+        scene.place(still, VoxelBodyPose::at(WorldPos::new(jitter, 0.0, -3.0)));
+        let slid = 0.000_1 * f64::from(call);
+        scene.place(slides, VoxelBodyPose::at(WorldPos::new(slid, 0.0, -4.0)));
+        let (sin, cos) = (0.000_2 * f64::from(call)).sin_cos();
+        let mut turned = VoxelBodyPose::at(WorldPos::new(0.0, 0.0, -5.0));
+        turned.rotation = [0.0, sin, 0.0, cos];
+        scene.place(turns, turned);
+        scene.settle();
+        assert!(scene.meshed(still));
+        assert_eq!(scene.retained.picture(), scene.afresh());
+    }
+    assert!(!scene.meshed(slides) && !scene.meshed(turns));
 }
 
 #[test]

@@ -94,6 +94,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("bodies.reset", Description = "Puts the hall back as it was and the walker at its entrance.")]
     public string Reset()
     {
+        guns.Reset();
+        chips.Reset();
         walker.Dispose();
         corridor.Dispose();
         (corridor, walker) = Build();

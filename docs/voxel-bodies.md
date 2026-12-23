@@ -226,8 +226,9 @@ The product shows a structure once and the Engine does the rest:
   nothing moves it. The wait is half a second or so, and then the bodies with the
   most to gain go first: those that cover the most of the primary view. A small or
   distant piece stays a volume, which is cheaper there.
-- **One that is hit, or goes on moving, is a volume again** in that frame. A nudge
-  that is over within a few updates changes nothing.
+- **One that is hit is a volume again** in that frame, and one that moves on from
+  where it lay is within a few. A nudge changes nothing, and neither does a shot at
+  the floor or a wall, which wakes all that rests on it.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
   cell of `SeeThroughSlots`, or of a material that is more than an opaque surface
   (blended, water, foliage, a product shader, terrain layers, triplanar or

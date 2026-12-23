@@ -19,6 +19,9 @@ internal sealed class Chips(IEngineContext engine, SceneFile scene, SceneLook lo
         entry => entry.Slot, entry => new Color(entry.Chip[0] * Lit, entry.Chip[1] * Lit, entry.Chip[2] * Lit, 1));
     private ulong seed;
 
+    /// <summary>Throws from the start again, so the same shots after a reset throw the same chips.</summary>
+    public void Reset() => seed = 0;
+
     /// <summary>Splinters of what was shot away, and of each fragment too small to be a body.</summary>
     public void Scatter(VoxelBodyEditResult result)
     {

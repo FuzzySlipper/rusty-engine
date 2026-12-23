@@ -22,6 +22,9 @@ internal sealed class Guns(SceneFile scene)
 
     public bool Ready(uint step) => step >= readyAt;
 
+    /// <summary>Scatters from the start again, so the same shots after a reset land in the same places.</summary>
+    public void Reset() => drawn = 0;
+
     public Round[] Fire(uint step, Vector3 eye, LookReceipt aim)
     {
         readyAt = step + RoundEvery;
