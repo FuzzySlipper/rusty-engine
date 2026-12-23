@@ -24,14 +24,12 @@ use voxel_bodies_fixture::{
     paint::{sky, PATTERNS},
     replay::{Event, Stage},
     shots::Edit,
-    staging::{Camera, Light, LightKind, Part, BLOOM, EXPOSURE, PROPS},
+    staging::{Camera, Light, LightKind, Part, BLOOM, CORNER_OCCLUSION, EXPOSURE, PROPS},
     Grid, Pose, VOXEL_SIZE,
 };
 
 use super::support::{box_mesh, coloured_mesh, instance, plain_payload, Harness, Resources};
 
-/// How strongly cube corners darken, for every method.
-pub const CORNER_OCCLUSION: f32 = 0.6;
 /// Handles of the scene's own nodes, below every namespace a projector
 /// allocates in (`StableHandleRegistry`).
 const FIRST_LIGHT: u64 = 1;
@@ -219,7 +217,7 @@ impl Projected {
             }
             _ => None,
         });
-        Self {
+        let mut drawn = Self {
             whole,
             pieces,
             bodies: VoxelBodies::default(),
@@ -235,7 +233,15 @@ impl Projected {
             },
             ops: Vec::new(),
             materials: materials.collect(),
+        };
+        if pieces != whole {
+            // Out of sight, as a product has at load: the first piece drawn
+            // its own way would wait for the pipelines (#12231).
+            let (id, _) = palette().next().expect("a material");
+            let below = Pose::at([0.0, -40.0, 0.0]);
+            drawn.show(u32::MAX, &Grid::filled([1; 3], id), &below, pieces);
         }
+        drawn
     }
 
     fn show(&mut self, body: u32, grid: &Grid, pose: &Pose, drawn: Projection) {

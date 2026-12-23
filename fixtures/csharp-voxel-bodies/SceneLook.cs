@@ -46,7 +46,7 @@ internal sealed class SceneLook : IDisposable
         foreach (VoxelBodyDrawing drawing in Enum.GetValues<VoxelBodyDrawing>())
         {
             VoxelBodyPresentation presentation = presentations[drawing] = Keep(engine.VoxelBodies.CreatePresentation(
-                new VoxelBodyPresentationCreateRequest(bindings) with { Drawing = drawing }));
+                new VoxelBodyPresentationCreateRequest(bindings) with { Drawing = drawing, CornerOcclusion = scene.CornerOcclusion }));
             // Never seen: it has the drawing's shaders made now, so the first piece drawn this way
             // does not miss its first frames.
             VoxelBody first = Keep(engine.VoxelBodies.Create(new VoxelBodyCreateRequest(

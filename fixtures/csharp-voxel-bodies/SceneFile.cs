@@ -17,6 +17,7 @@ internal sealed record SceneFile(
     float Scorch,
     float BlastPower,
     float Exposure,
+    float CornerOcclusion,
     float[] Bloom,
     MaterialFile[] Materials,
     BodyFile[] Bodies,

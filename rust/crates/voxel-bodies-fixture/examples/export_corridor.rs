@@ -16,8 +16,8 @@ use voxel_bodies_fixture::{
     replay::RUBBLE,
     shots::{hero, Cue, BLAST_POWER, HERO_TICKS, SCORCH},
     staging::{
-        drone_pose, panel_pose, walk, Camera, LightKind, BLOOM, CAMERAS, CRATE, DRONE, EXPOSURE,
-        LIGHTS, PANEL_SECONDS, WALK_SECONDS,
+        drone_pose, panel_pose, walk, Camera, LightKind, BLOOM, CAMERAS, CORNER_OCCLUSION, CRATE,
+        DRONE, EXPOSURE, LIGHTS, PANEL_SECONDS, WALK_SECONDS,
     },
     CellBox, Pose, STEPS_PER_SECOND, VOXEL_SIZE,
 };
@@ -266,6 +266,7 @@ fn main() {
         "scorch": SCORCH * VOXEL_SIZE,
         "blastPower": BLAST_POWER,
         "exposure": EXPOSURE,
+        "cornerOcclusion": CORNER_OCCLUSION,
         "bloom": BLOOM,
         "materials": materials(),
         "bodies": bodies,

@@ -115,6 +115,8 @@ pub const LIGHTS: [Light; 8] = [
 
 /// Exposure under the ACES filmic operator.
 pub const EXPOSURE: f32 = 1.0;
+/// How strongly the corners between cells darken, however they are drawn.
+pub const CORNER_OCCLUSION: f32 = 0.6;
 /// Bloom: the threshold and the intensity.
 pub const BLOOM: [f32; 2] = [1.6, 0.22];
 
