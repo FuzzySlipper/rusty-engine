@@ -1,0 +1,781 @@
+//! Voxel bodies in the solver: the campaign's pillar and door shot apart and
+//! left to fall, and the edits, motion and queries around them.
+
+use core_space::{ChunkCoord, ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec, WorldPos};
+use core_voxel::VoxelValue;
+use svc_collision::{
+    CollisionProjection, DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsJoint,
+    DynamicsJointFrame, DynamicsJointLimit, DynamicsRayFilter, DynamicsShape, DynamicsSolver,
+    DynamicsTether, DynamicsTetherEndpoint, DynamicsVoxelBodyInput, DynamicsWaterPlane,
+    DynamicsWind,
+};
+use svc_spatial::VoxelWorld;
+use svc_volume::{
+    VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, VoxelBodyPlan, VoxelBodyPose, VoxelChunk,
+};
+use voxel_bodies_fixture::controls::{StructuralControl, CONTROL_TICKS, DOOR, PILLAR};
+use voxel_bodies_fixture::VOXEL_SIZE;
+
+const TICK: f64 = 1.0 / 60.0;
+const GRAVITY: [f64; 3] = [0.0, -9.81, 0.0];
+const STONE: VoxelValue = VoxelValue::solid_raw(1);
+const BODY: DynamicsBodyId = DynamicsBodyId(1);
+const PIECE: DynamicsBodyId = DynamicsBodyId(2);
+const OTHER: DynamicsBodyId = DynamicsBodyId(3);
+
+fn l(x: u32, y: u32, z: u32) -> LocalVoxelCoord {
+    LocalVoxelCoord::new(x, y, z)
+}
+
+/// A solid block of the campaign's voxels at `pose`.
+fn block(dims: [u32; 3], pose: VoxelBodyPose) -> VoxelBody {
+    let [x, y, z] = dims;
+    let values = vec![STONE; (x * y * z) as usize];
+    VoxelBody::new(ChunkDims::new(x, y, z).unwrap(), VOXEL_SIZE, &values)
+        .unwrap()
+        .with_pose(pose)
+}
+
+fn at(x: f64, y: f64, z: f64) -> VoxelBodyPose {
+    VoxelBodyPose::at(WorldPos::new(x, y, z))
+}
+
+fn control(control: &StructuralControl, pose: VoxelBodyPose) -> VoxelBody {
+    let body = block(control.dims, pose);
+    let anchors: Vec<_> = body
+        .solid()
+        .iter()
+        .filter(|cell| control.is_anchor(cell.to_array()))
+        .collect();
+    body.with_support(anchors)
+}
+
+/// One body and its pieces, as the service that edits them holds them.
+struct Edited {
+    bodies: VoxelBodies,
+    id: VoxelBodyId,
+}
+
+impl Edited {
+    fn insert(solver: &mut DynamicsSolver, input: DynamicsVoxelBodyInput, body: VoxelBody) -> Self {
+        assert_eq!(solver.insert_voxel_body(input, &body), Ok(None));
+        let mut bodies = VoxelBodies::default();
+        let id = bodies.insert(body);
+        Self { bodies, id }
+    }
+
+    fn body(&self) -> &VoxelBody {
+        self.bodies.get(self.id).unwrap()
+    }
+
+    /// Destroy the cells `remove` names and let the pieces beside the first
+    /// come loose as `PIECE`, `OTHER` and so on.
+    fn cut(
+        &mut self,
+        solver: &mut DynamicsSolver,
+        remove: impl Fn([u32; 3]) -> bool,
+    ) -> VoxelBodyEdit {
+        let body = self.body();
+        let (destroyed, left): (Vec<_>, Vec<_>) = body
+            .solid()
+            .iter()
+            .partition(|cell| remove(cell.to_array()));
+        let mut pieces = pieces(left);
+        // What holds on keeps the identity, or else the largest.
+        let keeps = pieces
+            .iter()
+            .enumerate()
+            .max_by_key(|(index, piece)| {
+                let held = piece.iter().any(|cell| body.support().contains(*cell));
+                (held, piece.len(), usize::MAX - index)
+            })
+            .map(|(index, _)| index);
+        if let Some(keeps) = keeps {
+            pieces.remove(keeps);
+        }
+        let plan = VoxelBodyPlan {
+            destroyed,
+            children: pieces,
+            ..Default::default()
+        };
+        let body = self.bodies.get_mut(self.id).unwrap();
+        body.set_pose(solver.voxel_body_pose(BODY).unwrap());
+        let edit = self.bodies.commit(self.id, &plan).unwrap();
+        let children: Vec<_> = (0..edit.children.len() as u64)
+            .map(|child| DynamicsBodyId(PIECE.0 + child))
+            .collect();
+        solver.edit_voxel_body(BODY, &edit, &children).unwrap();
+        edit
+    }
+}
+
+/// The six-connected pieces of `cells`, in the order of their first cells.
+fn pieces(mut cells: Vec<LocalVoxelCoord>) -> Vec<Vec<LocalVoxelCoord>> {
+    let mut pieces = Vec::new();
+    while !cells.is_empty() {
+        let mut piece = vec![cells.remove(0)];
+        let mut next = 0;
+        while next < piece.len() {
+            let from = piece[next].to_array();
+            next += 1;
+            cells.retain(|cell| {
+                let apart: u32 = cell
+                    .to_array()
+                    .iter()
+                    .zip(from)
+                    .map(|(a, b)| a.abs_diff(b))
+                    .sum();
+                if apart == 1 {
+                    piece.push(*cell);
+                }
+                apart != 1
+            });
+        }
+        pieces.push(piece);
+    }
+    pieces
+}
+
+/// A floor of ordinary scene voxels with its top at y = 0.
+fn floor() -> CollisionProjection {
+    let dims = ChunkDims::cubic(16).unwrap();
+    let mut world = VoxelWorld::new(VoxelGridSpec::new(GridId::new(0), 1.0, dims).unwrap());
+    let mut chunk = VoxelChunk::new(GridId::new(0), dims);
+    for z in 0..16 {
+        for x in 0..16 {
+            chunk.set(l(x, 15, z), STONE).unwrap();
+        }
+    }
+    for z in -1..1 {
+        for x in -1..1 {
+            world.insert(ChunkCoord::new(x, -1, z), chunk.clone());
+        }
+    }
+    CollisionProjection::build(&world)
+}
+
+fn world() -> DynamicsSolver {
+    let mut solver = DynamicsSolver::new(GRAVITY);
+    solver.bind_environment(&floor());
+    solver
+}
+
+fn solid_body(id: DynamicsBodyId, shape: DynamicsShape, at: [f64; 3]) -> DynamicsBodyInput {
+    DynamicsBodyInput {
+        id,
+        translation: at,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        shape,
+        mass: 50.0,
+        mass_properties: None,
+        linear_velocity: [0.0; 3],
+        angular_velocity: [0.0; 3],
+        locked_translation_axes: [false; 3],
+        locked_rotation_axes: [false; 3],
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+        gravity_scale: 1.0,
+        friction: 0.5,
+        restitution: 0.0,
+        collision_groups: u32::MAX,
+        collision_mask: u32::MAX,
+        enabled: true,
+        sleeping: false,
+        continuous_collision: false,
+        sleep: Default::default(),
+    }
+}
+
+fn step(solver: &mut DynamicsSolver, ticks: u32) {
+    for _ in 0..ticks {
+        solver.step(TICK, 1, &[]).unwrap();
+    }
+}
+
+fn contact(solver: &DynamicsSolver, first: DynamicsBodyId, second: Option<DynamicsBodyId>) -> bool {
+    solver
+        .contacts()
+        .iter()
+        .any(|contact| contact.first == first && contact.second == second)
+}
+
+/// The mass, centre and inertia about it of a body's cells, in its frame,
+/// summed one cell at a time.
+fn weigh(body: &VoxelBody, density: f64) -> (f64, [f64; 3], [[f64; 3]; 3]) {
+    let edge = body.cell_size();
+    let cell = density * edge.powi(3);
+    let count = f64::from(body.solid().count());
+    let mut centre = [0.0; 3];
+    for at in body.solid().iter() {
+        for (centre, at) in centre.iter_mut().zip(body.cell_center(at)) {
+            *centre += at / count;
+        }
+    }
+    let mut inertia = [[0.0; 3]; 3];
+    for at in body.solid().iter() {
+        let at = body.cell_center(at);
+        let r: [f64; 3] = std::array::from_fn(|axis| at[axis] - centre[axis]);
+        let squared: f64 = r.iter().map(|r| r * r).sum();
+        for (row, line) in inertia.iter_mut().enumerate() {
+            for (column, entry) in line.iter_mut().enumerate() {
+                *entry -= cell * r[row] * r[column];
+                if row == column {
+                    *entry += cell * (squared + edge * edge / 6.0);
+                }
+            }
+        }
+    }
+    (cell * count, centre, inertia)
+}
+
+fn close(a: [f64; 3], b: [f64; 3], within: f64) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < within)
+}
+
+fn world_of(body: &VoxelBody, local: [f64; 3]) -> [f64; 3] {
+    let at = body.pose().to_world(local);
+    [at.x, at.y, at.z]
+}
+
+#[test]
+fn a_severed_pillar_top_falls_on_a_box_and_everything_comes_to_rest() {
+    let run = || {
+        let mut solver = world();
+        let input = DynamicsVoxelBodyInput::new(BODY, PILLAR.density);
+        let body = control(&PILLAR, at(0.0, 0.0, 0.0));
+        let mut pillar = Edited::insert(&mut solver, input, body);
+        let box_at = [2.2, 0.25, 0.6];
+        let shape = DynamicsShape::Cuboid {
+            half_extents: [0.25; 3],
+        };
+        solver
+            .insert_body(solid_body(OTHER, shape, box_at))
+            .unwrap();
+        step(&mut solver, 60);
+        assert_eq!(
+            solver.body(BODY).unwrap().translation,
+            [0.0; 3],
+            "held by its foot"
+        );
+        assert!(solver.body(OTHER).unwrap().sleeping);
+
+        let edit = pillar.cut(&mut solver, |cell| PILLAR.removes(cell));
+        assert_eq!((edit.children.len(), edit.freed()), (1, false));
+        solver
+            .apply_impulse_at_point(
+                PIECE,
+                PILLAR.impulse.point.map(|at| at * VOXEL_SIZE),
+                PILLAR.impulse.newton_seconds,
+            )
+            .unwrap();
+        // 720 cells of 0.125 m at 1000 kg/m3.
+        let mass = 720.0 * VOXEL_SIZE.powi(3) * PILLAR.density;
+        let pushed = solver.body(PIECE).unwrap();
+        let speed = PILLAR.impulse.newton_seconds[0] / mass;
+        assert!((pushed.linear_velocity[0] - speed).abs() < 1e-9);
+        assert!(pushed.angular_velocity[2] < -0.1, "hit above its middle");
+
+        let (mut hit_stump, mut hit_box) = (false, false);
+        for _ in 0..CONTROL_TICKS {
+            step(&mut solver, 1);
+            hit_stump |= contact(&solver, BODY, Some(PIECE));
+            hit_box |= contact(&solver, PIECE, Some(OTHER)) || contact(&solver, OTHER, Some(PIECE));
+        }
+        assert!(hit_stump && hit_box);
+        assert!(contact(&solver, PIECE, None), "on the floor");
+        let recorded = solver.body(PIECE).unwrap();
+        step(&mut solver, 120);
+        let (piece, knocked) = (solver.body(PIECE).unwrap(), solver.body(OTHER).unwrap());
+        assert!(piece.sleeping && knocked.sleeping);
+        assert!(knocked.translation[0] > box_at[0] + 0.2, "{knocked:?}");
+        assert_eq!(solver.body(BODY).unwrap().translation, [0.0; 3]);
+        // No cell of it is in the floor.
+        let body = pillar.bodies.get_mut(edit.children[0].id).unwrap();
+        body.set_pose(solver.voxel_body_pose(PIECE).unwrap());
+        for cell in body.solid().iter() {
+            assert!(world_of(body, body.cell_center(cell))[1] > 0.4 * VOXEL_SIZE);
+        }
+        (recorded, piece, knocked)
+    };
+    assert_eq!(run(), run(), "the same run twice");
+}
+
+/// A ball shot at the middle of the door.
+fn shoot(solver: &mut DynamicsSolver) -> [f64; 3] {
+    let ball = DynamicsShape::Sphere { radius: 0.2 };
+    solver
+        .insert_body(DynamicsBodyInput {
+            mass: 1.0,
+            gravity_scale: 0.0,
+            linear_velocity: [0.0, 0.0, -40.0],
+            continuous_collision: true,
+            ..solid_body(OTHER, ball, [1.0, 1.25, 2.0])
+        })
+        .unwrap();
+    step(solver, 6);
+    let at = solver.body(OTHER).unwrap().translation;
+    solver.remove_body(OTHER);
+    at
+}
+
+#[test]
+fn a_door_stops_a_shot_until_it_has_a_hole_then_comes_off_its_hinges_and_lies_down() {
+    let mut solver = world();
+    let input = DynamicsVoxelBodyInput::new(BODY, DOOR.density);
+    let mut door = Edited::insert(&mut solver, input, control(&DOOR, at(0.0, 0.0, 0.0)));
+    assert!(shoot(&mut solver)[2] > 0.375, "stopped by the door");
+
+    // The hole first, with the hinges left on.
+    let edit = door.cut(&mut solver, |cell| DOOR.cut.contains(cell));
+    assert!(!edit.freed() && edit.children.is_empty());
+    let through = shoot(&mut solver);
+    assert!((through[2] - (2.0 - 40.0 * 6.0 * TICK)).abs() < 1e-6);
+    assert!(close(through, [1.0, 1.25, through[2]], 1e-6), "untouched");
+    assert_eq!(solver.body(BODY).unwrap().translation, [0.0; 3]);
+
+    // Then the hinges: the same body falls.
+    let edit = door.cut(&mut solver, |cell| DOOR.is_anchor(cell));
+    assert!(edit.freed() && edit.children.is_empty());
+    assert_eq!(edit.after.unwrap().solid_count, 632);
+    solver
+        .apply_impulse_at_point(
+            BODY,
+            DOOR.impulse.point.map(|at| at * VOXEL_SIZE),
+            DOOR.impulse.newton_seconds,
+        )
+        .unwrap();
+    step(&mut solver, CONTROL_TICKS);
+    let down = solver.body(BODY).unwrap();
+    assert!(down.sleeping && contact(&solver, BODY, None));
+    // Flat: its thin axis points up.
+    let body = door.bodies.get_mut(door.id).unwrap();
+    body.set_pose(solver.voxel_body_pose(BODY).unwrap());
+    let (back, front) = (world_of(body, [0.0; 3]), world_of(body, [0.0, 0.0, 0.375]));
+    assert!(((front[1] - back[1]).abs() - 0.375).abs() < 0.01);
+}
+
+/// Cut a spinning, drifting body off its centre: both pieces have the mass,
+/// centre and inertia of their own cells, and every point of them the
+/// velocity it had.
+#[test]
+fn an_off_centre_cut_leaves_each_piece_the_motion_its_matter_had() {
+    let mut solver = DynamicsSolver::new([0.0; 3]);
+    let (half, density) = (std::f64::consts::FRAC_1_SQRT_2, 640.0);
+    let start = VoxelBodyPose {
+        translation: WorldPos::new(3.0, -2.0, 7.0),
+        rotation: [0.6 * half, 0.0, 0.8 * half, half],
+    };
+    let input = DynamicsVoxelBodyInput {
+        linear_velocity: [1.0, -2.0, 0.5],
+        angular_velocity: [0.7, 1.9, -1.1],
+        ..DynamicsVoxelBodyInput::new(BODY, density)
+    };
+    let mut bar = Edited::insert(&mut solver, input, block([20, 6, 4], start));
+    step(&mut solver, 15);
+
+    let before = solver.body(BODY).unwrap();
+    let old = solver.observe_anchor(BODY, [0.0; 3]).unwrap();
+    let velocity = |point: [f64; 3]| -> [f64; 3] {
+        let r: [f64; 3] = std::array::from_fn(|axis| point[axis] - old.center_of_mass[axis]);
+        let [x, y, z] = before.angular_velocity;
+        let turn = [
+            y * r[2] - z * r[1],
+            z * r[0] - x * r[2],
+            x * r[1] - y * r[0],
+        ];
+        std::array::from_fn(|axis| before.linear_velocity[axis] + turn[axis])
+    };
+    // Through at x = 13, and a bite out of one corner of the longer part.
+    let edit = bar.cut(&mut solver, |[x, y, z]| {
+        x == 13 || (x < 5 && y > 2 && z < 2)
+    });
+    assert_eq!(edit.children.len(), 1);
+
+    let masses = [(BODY, bar.id), (PIECE, edit.children[0].id)].map(|(id, voxels)| {
+        let body = bar.bodies.get(voxels).unwrap();
+        let (mass, centre, inertia) = weigh(body, density);
+        let now = solver.body(id).unwrap();
+        let pose = body.pose().translation;
+        assert!(close(now.translation, [pose.x, pose.y, pose.z], 1e-12));
+        assert!(close(now.angular_velocity, before.angular_velocity, 1e-12));
+        for corner in [[0.0; 3], [1.0, 0.7, 0.2]] {
+            let seen = solver.observe_anchor(id, corner).unwrap();
+            assert!(close(seen.center_of_mass, world_of(body, centre), 1e-9));
+            assert!(close(seen.point_velocity, velocity(seen.point), 1e-9));
+        }
+        // A push on the centre moves it by its mass; a twist turns it by its
+        // inertia, taken from the cells and turned into the world.
+        let mut probe = DynamicsAction::impulse(id, [mass, 0.0, 0.0]);
+        let spin = [0.03, -0.05, 0.02];
+        let turned = |local| {
+            let (to, from) = (body.pose().to_world(local), body.pose().translation);
+            [to.x - from.x, to.y - from.y, to.z - from.z]
+        };
+        let axes = [
+            turned([1.0, 0.0, 0.0]),
+            turned([0.0, 1.0, 0.0]),
+            turned([0.0, 0.0, 1.0]),
+        ];
+        let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let local = axes.map(|axis| dot(axis, spin));
+        let torque = inertia.map(|row| dot(row, local));
+        probe.torque_impulse =
+            std::array::from_fn(|axis| (0..3).map(|i| axes[i][axis] * torque[i]).sum());
+        (probe, now, spin)
+    });
+    for (probe, now, spin) in masses {
+        // Read the kick off a step so short that nothing else changes.
+        solver.step(1e-9, 1, &[probe]).unwrap();
+        let after = solver.body(probe.body).unwrap();
+        let [x, y, z] = now.linear_velocity;
+        assert!(close(after.linear_velocity, [x + 1.0, y, z], 1e-6));
+        let expected = std::array::from_fn(|axis| now.angular_velocity[axis] + spin[axis]);
+        assert!(close(after.angular_velocity, expected, 1e-6), "{after:?}");
+    }
+}
+
+#[test]
+fn a_sleeper_falls_when_the_cells_under_it_go() {
+    let mut solver = DynamicsSolver::new(GRAVITY);
+    let shelf = block([16, 2, 16], at(0.0, 0.0, 0.0)).with_support([l(0, 0, 0)]);
+    let input = DynamicsVoxelBodyInput::new(BODY, 1000.0);
+    let mut shelf = Edited::insert(&mut solver, input, shelf);
+    let cube = DynamicsShape::Cuboid {
+        half_extents: [0.2; 3],
+    };
+    let stack = [OTHER, DynamicsBodyId(4)];
+    for (level, id) in stack.into_iter().enumerate() {
+        let y = 0.25 + 0.2 + 0.4 * level as f64;
+        solver
+            .insert_body(solid_body(id, cube, [1.2, y, 1.2]))
+            .unwrap();
+    }
+    step(&mut solver, 120);
+    assert!(stack.iter().all(|&id| solver.body(id).unwrap().sleeping));
+
+    // Paint wakes nothing.
+    let plan = VoxelBodyPlan {
+        repainted: vec![(l(9, 1, 9), VoxelValue::solid_raw(2))],
+        ..Default::default()
+    };
+    let paint = shelf.bodies.commit(shelf.id, &plan).unwrap();
+    assert_eq!(solver.edit_voxel_body(BODY, &paint, &[]), Ok(Vec::new()));
+    step(&mut solver, 1);
+    assert!(stack.iter().all(|&id| solver.body(id).unwrap().sleeping));
+
+    let edit = shelf.cut(&mut solver, |[x, _, z]| {
+        (5..15).contains(&x) && (5..15).contains(&z)
+    });
+    assert!(edit.children.is_empty() && !edit.freed());
+    step(&mut solver, 60);
+    for id in stack {
+        let fallen = solver.body(id).unwrap();
+        assert!(
+            !fallen.sleeping && fallen.translation[1] < -2.0,
+            "{fallen:?}"
+        );
+    }
+}
+
+#[test]
+fn a_piece_rests_on_another_voxel_body_and_wakes_when_it_is_shot() {
+    let mut solver = world();
+    let table = block([24, 4, 24], at(0.0, 0.0, 0.0)).with_support([l(0, 0, 0)]);
+    let mut table = Edited::insert(
+        &mut solver,
+        DynamicsVoxelBodyInput::new(BODY, 1000.0),
+        table,
+    );
+    // Turned about every axis, so it lands on a corner and rolls flat.
+    let falling = block(
+        [6, 9, 5],
+        VoxelBodyPose {
+            translation: WorldPos::new(1.5, 1.5, 1.5),
+            rotation: [0.5, 0.1, 0.5, 0.7],
+        },
+    );
+    solver
+        .insert_voxel_body(DynamicsVoxelBodyInput::new(PIECE, 1000.0), &falling)
+        .unwrap();
+    step(&mut solver, 300);
+    let rest = solver.body(PIECE).unwrap();
+    assert!(rest.sleeping && contact(&solver, BODY, Some(PIECE)));
+    let lowest = |solver: &DynamicsSolver| {
+        let pose = solver.voxel_body_pose(PIECE).unwrap();
+        falling
+            .solid()
+            .iter()
+            .map(|cell| pose.to_world(falling.cell_center(cell)).y)
+            .fold(f64::MAX, f64::min)
+    };
+    let edge = 0.5 * VOXEL_SIZE;
+    assert!((lowest(&solver) - (0.5 + edge)).abs() < 0.01, "flat on top");
+
+    table.cut(&mut solver, |[x, _, z]| x > 0 || z > 0);
+    step(&mut solver, 240);
+    assert!((lowest(&solver) - edge).abs() < 0.01, "flat on the floor");
+}
+
+#[test]
+fn joints_and_ropes_hold_on_to_a_body_through_its_edits() {
+    let mut solver = DynamicsSolver::new(GRAVITY);
+    let beam = block([16, 2, 2], at(0.0, 0.0, 0.0)).with_support([l(0, 0, 0)]);
+    let mut beam = Edited::insert(&mut solver, DynamicsVoxelBodyInput::new(BODY, 1000.0), beam);
+    let ball = DynamicsShape::Sphere { radius: 0.1 };
+    let hung = DynamicsBodyId(4);
+    solver
+        .insert_body(solid_body(OTHER, ball, [0.5, -0.5, 0.125]))
+        .unwrap();
+    solver
+        .insert_body(solid_body(hung, ball, [0.25, -1.0, 0.125]))
+        .unwrap();
+    let frame = |anchor| DynamicsJointFrame {
+        anchor,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    };
+    solver
+        .set_joint(DynamicsJoint {
+            id: 7,
+            first: BODY,
+            second: OTHER,
+            first_frame: frame([0.5, -0.1, 0.125]),
+            second_frame: frame([0.0, 0.4, 0.0]),
+            limit: DynamicsJointLimit::Cone {
+                swing: 0.5,
+                twist_min: -0.5,
+                twist_max: 0.5,
+            },
+            damping: 0.0,
+            contacts_enabled: false,
+        })
+        .unwrap();
+    solver
+        .set_tether(DynamicsTether {
+            id: 9,
+            first: DynamicsTetherEndpoint::Body {
+                body: BODY,
+                local_anchor: [0.25, 0.0, 0.125],
+            },
+            second: DynamicsTetherEndpoint::Body {
+                body: hung,
+                local_anchor: [0.0; 3],
+            },
+            maximum_length: 1.0,
+            target_length: 1.0,
+            reel_speed: 0.0,
+            contacts_enabled: true,
+        })
+        .unwrap();
+    step(&mut solver, 30);
+    beam.cut(&mut solver, |[x, _, _]| x == 8);
+    step(&mut solver, 60);
+    let held = solver.body(OTHER).unwrap().translation;
+    assert!((held[1] + 0.5).abs() < 0.02, "{held:?}");
+    assert!((solver.body(hung).unwrap().translation[1] + 1.0).abs() < 0.02);
+    assert!(solver.body(PIECE).unwrap().translation[1] < -4.0);
+
+    // Freed, it falls with both of them on it.
+    beam.cut(&mut solver, |cell| cell == [0, 0, 0]);
+    step(&mut solver, 30);
+    let (fallen, held) = (
+        solver.body(BODY).unwrap().translation[1],
+        solver.body(OTHER).unwrap().translation[1],
+    );
+    assert!(fallen < -0.5 && held < -1.0, "{fallen} {held}");
+    assert_eq!((solver.joint_count(), solver.tether_count()), (1, 1));
+
+    // With its last cell gone it is gone, and what hung from it is loose.
+    let last = beam.bodies.get(beam.id).unwrap().solid().iter().collect();
+    let plan = VoxelBodyPlan {
+        destroyed: last,
+        ..Default::default()
+    };
+    let edit = beam.bodies.commit(beam.id, &plan).unwrap();
+    assert_eq!(solver.edit_voxel_body(BODY, &edit, &[]), Ok(vec![9]));
+    assert!(solver.body(BODY).is_none() && !solver.is_voxel_body(BODY));
+    assert_eq!((solver.joint_count(), solver.tether_count()), (0, 0));
+    step(&mut solver, 1);
+}
+
+#[test]
+fn a_ray_meets_the_cells_a_moved_and_edited_body_has_now() {
+    let mut solver = DynamicsSolver::new([0.0; 3]);
+    let input = DynamicsVoxelBodyInput {
+        collision_groups: 0b10,
+        ..DynamicsVoxelBodyInput::new(BODY, 1000.0)
+    };
+    let mut wall = Edited::insert(&mut solver, input, block([8, 8, 2], at(0.0, 0.0, 0.0)));
+    let behind = DynamicsShape::Sphere { radius: 0.5 };
+    solver
+        .insert_body(solid_body(OTHER, behind, [0.5, 0.5, -3.0]))
+        .unwrap();
+    // Straight at the middle of cell (3, 4, 1).
+    let from = [0.4375, 0.5625, 5.0];
+    let every = DynamicsRayFilter::default();
+    let cast = |solver: &DynamicsSolver, from, direction, filter| {
+        solver.cast_ray(from, direction, 100.0, filter)
+    };
+    let hit = cast(&solver, from, [0.0, 0.0, -2.0], every).unwrap();
+    assert_eq!((hit.body, hit.voxel.unwrap().cell), (BODY, l(3, 4, 1)));
+    assert!((hit.distance - 4.75).abs() < 1e-9);
+    assert_eq!(hit.normal, [0.0, 0.0, 1.0]);
+    let others = DynamicsRayFilter {
+        collision_mask: !0b10,
+        ..every
+    };
+    let past = DynamicsRayFilter {
+        ignore: Some(BODY),
+        ..every
+    };
+    for filter in [others, past] {
+        let hit = cast(&solver, from, [0.0, 0.0, -1.0], filter);
+        assert_eq!(hit.map(|hit| (hit.body, hit.voxel)), Some((OTHER, None)));
+    }
+
+    // Through the front cell, without a step, and then the one behind it.
+    for (cell, next) in [(l(3, 4, 1), (BODY, 4.875)), (l(3, 4, 0), (OTHER, 7.5))] {
+        wall.cut(&mut solver, |at| at == cell.to_array());
+        let hit = cast(&solver, from, [0.0, 0.0, -1.0], every).unwrap();
+        assert_eq!(hit.body, next.0);
+        assert!((hit.distance - next.1).abs() < 0.02, "{hit:?}");
+    }
+
+    // Turned a quarter about Y and moved, again without a step.
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    solver
+        .set_body_motion(
+            BODY,
+            [10.0, 0.0, 0.0],
+            [0.0, half, 0.0, half],
+            [0.0; 3],
+            [0.0; 3],
+            false,
+        )
+        .unwrap();
+    // The wall's +Z faces +X now, and its +X faces -Z.
+    let hit = cast(&solver, [20.0, 0.5625, -0.3125], [-1.0, 0.0, 0.0], every).unwrap();
+    let voxel = hit.voxel.unwrap();
+    assert_eq!((hit.body, voxel.cell), (BODY, l(2, 4, 1)));
+    assert!(close(voxel.local_point, [0.3125, 0.5625, 0.25], 1e-9));
+    assert!(close(hit.normal, [1.0, 0.0, 0.0], 1e-9));
+    assert_eq!(cast(&solver, from, [0.0; 3], every), None);
+}
+
+/// A body that is moved kinematically while it still has support is fixed
+/// again when it is let go, and one that lost it falls.
+#[test]
+fn a_released_body_is_fixed_while_it_has_support() {
+    let mut solver = DynamicsSolver::new(GRAVITY);
+    let lift = block([8, 2, 8], at(0.0, 0.0, 0.0)).with_support([l(0, 0, 0)]);
+    let mut lift = Edited::insert(&mut solver, DynamicsVoxelBodyInput::new(BODY, 1000.0), lift);
+    let up = |y| Some(([0.0, y, 0.0], [0.0, 0.0, 0.0, 1.0]));
+    solver.set_body_kinematic(BODY, up(0.05)).unwrap();
+    step(&mut solver, 1);
+    // A piece shot off it moves on at its speed.
+    lift.cut(&mut solver, |[x, _, _]| x == 5);
+    let piece = solver.body(PIECE).unwrap();
+    assert!(close(piece.linear_velocity, [0.0, 0.05 / TICK, 0.0], 1e-9));
+    solver.set_body_kinematic(BODY, None).unwrap();
+    step(&mut solver, 30);
+    assert_eq!(solver.body(BODY).unwrap().translation, [0.0, 0.05, 0.0]);
+
+    solver.set_body_kinematic(BODY, up(0.05)).unwrap();
+    lift.cut(&mut solver, |cell| cell == [0, 0, 0]);
+    step(&mut solver, 30);
+    assert_eq!(solver.body(BODY).unwrap().translation, [0.0, 0.05, 0.0]);
+    solver.set_body_kinematic(BODY, None).unwrap();
+    step(&mut solver, 30);
+    assert!(solver.body(BODY).unwrap().translation[1] < -1.0);
+}
+
+#[test]
+fn new_properties_leave_the_shape_and_its_ropes_alone() {
+    let mut solver = DynamicsSolver::new(GRAVITY);
+    let input = DynamicsVoxelBodyInput::new(BODY, 1000.0);
+    solver
+        .insert_voxel_body(input, &block([4, 4, 4], at(0.0, 0.0, 0.0)))
+        .unwrap();
+    let changed = DynamicsVoxelBodyInput {
+        density: -5.0,
+        gravity_scale: 0.0,
+        linear_velocity: [1.0, 1.0, 0.0],
+        locked_translation_axes: [false, true, false],
+        ..input
+    };
+    assert_eq!(
+        solver.set_voxel_body_properties(changed),
+        Ok(Some("body")),
+        "a negative density counts as none, and is said"
+    );
+    let changed = DynamicsVoxelBodyInput {
+        density: 500.0,
+        ..changed
+    };
+    assert_eq!(solver.set_voxel_body_properties(changed), Ok(None));
+    step(&mut solver, 60);
+    let moved = solver.body(BODY).unwrap();
+    assert!(close(moved.translation, [1.0, 0.0, 0.0], 1e-9), "{moved:?}");
+    let light = solver.observe_anchor(BODY, [0.25; 3]).unwrap();
+    assert!((light.response[0][0] - 1.0 / (500.0 * 0.125)).abs() < 1e-12);
+    // A body without a cell has no shape to stand on.
+    let empty = VoxelBody::new(
+        ChunkDims::cubic(1).unwrap(),
+        VOXEL_SIZE,
+        &[VoxelValue::EMPTY],
+    );
+    assert!(solver
+        .insert_voxel_body(DynamicsVoxelBodyInput::new(OTHER, 1.0), &empty.unwrap())
+        .is_err());
+}
+
+/// Half as dense as water, a slab floats half under; with cells shot out of
+/// it, the wind has less to push on and the water less to hold.
+#[test]
+fn water_and_wind_take_the_cells_that_are_left() {
+    let mut solver = DynamicsSolver::new(GRAVITY);
+    let input = DynamicsVoxelBodyInput::new(BODY, 500.0);
+    let mut raft = Edited::insert(&mut solver, input, block([16, 4, 16], at(0.0, -0.2, 0.0)));
+    let water = DynamicsWaterPlane {
+        min: [-50.0; 2],
+        max: [50.0; 2],
+        surface: 0.0,
+        current: [0.0; 2],
+        density: 1000.0,
+        linear_drag: 2.0,
+        angular_drag: 2.0,
+    };
+    solver.set_water(vec![water], [BODY]).unwrap();
+    step(&mut solver, 600);
+    let level = |solver: &DynamicsSolver| solver.body(BODY).unwrap().translation[1];
+    assert!((level(&solver) + 0.25).abs() < 0.01, "{}", level(&solver));
+    raft.cut(&mut solver, |[x, _, z]| {
+        (4..12).contains(&x) && (4..12).contains(&z)
+    });
+    step(&mut solver, 600);
+    let readout = solver.water_readout(BODY).unwrap();
+    assert!((level(&solver) + 0.25).abs() < 0.01);
+    assert!((readout.submerged_fraction - 0.5).abs() < 0.02);
+    let weight = 768.0 * VOXEL_SIZE.powi(3) * 500.0 * 9.81;
+    assert!((readout.buoyancy[1] / weight - 1.0).abs() < 0.02);
+
+    let push = |cut: bool| {
+        let mut solver = DynamicsSolver::new([0.0; 3]);
+        let sheet = block([8, 8, 1], at(0.0, 0.0, 0.0));
+        let mut sheet = Edited::insert(&mut solver, input, sheet);
+        if cut {
+            sheet.cut(&mut solver, |[x, y, _]| {
+                (2..6).contains(&x) && (2..6).contains(&y)
+            });
+        }
+        let wind = DynamicsWind {
+            wind: [0.0, 0.0, 10.0],
+            drag: 0.6,
+        };
+        solver.set_body_wind(BODY, Some(wind)).unwrap();
+        step(&mut solver, 1);
+        let mass = f64::from(sheet.body().solid().count()) * VOXEL_SIZE.powi(3) * 500.0;
+        solver.body(BODY).unwrap().linear_velocity[2] * mass / TICK
+    };
+    assert!((push(false) - 60.0).abs() < 0.5, "a square metre of it");
+    assert!((push(true) - 45.0).abs() < 0.5, "a quarter less");
+}

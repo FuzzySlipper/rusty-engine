@@ -16,3 +16,6 @@ svc-spatial = { path = "../svc-spatial" }
 # one exact minor release instead of retaining two shape stacks.
 parry3d-f64 = { version = "0.31", features = ["enhanced-determinism"] }
 rapier3d-f64 = { version = "0.36", default-features = false, features = ["dim3", "f64", "std", "enhanced-determinism", "fem"] }
+
+[dev-dependencies]
+voxel-bodies-fixture.workspace = true

@@ -11510,6 +11510,7 @@ dependencies = [
  "rapier3d-f64",
  "svc-spatial",
  "svc-volume",
+ "voxel-bodies-fixture",
 ]
 
 [[package]]

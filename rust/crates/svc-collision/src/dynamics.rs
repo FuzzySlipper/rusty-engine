@@ -16,6 +16,7 @@ use crate::tether::{
     DynamicsRopeSolverConfig, DynamicsTether, DynamicsTetherError, DynamicsTetherReadout,
     SolverTether,
 };
+use crate::voxel_body::SolverVoxelBody;
 use crate::water::{shape_volume, submerged, DynamicsWaterPlane, DynamicsWaterReadout};
 use crate::wind::{DynamicsWind, Face};
 use crate::CollisionProjection;
@@ -220,7 +221,7 @@ pub struct DynamicsAnchorObservation {
 /// rolled back.
 pub struct DynamicsSolver {
     pub(crate) world: PhysicsWorld,
-    bodies: BTreeMap<DynamicsBodyId, RigidBodyHandle>,
+    pub(crate) bodies: BTreeMap<DynamicsBodyId, RigidBodyHandle>,
     /// Static colliders keyed by the address of their shared shape, so a
     /// rebind replaces only the chunks and mesh instances that changed.
     environment: BTreeMap<usize, (SharedShape, ColliderHandle)>,
@@ -229,8 +230,10 @@ pub struct DynamicsSolver {
     rope_solver: DynamicsRopeSolverConfig,
     contacts: Vec<DynamicsContact>,
     tether_readouts: Vec<DynamicsTetherReadout>,
-    /// Every body's shape, for the water to measure.
+    /// Every body's shape, for the water to measure. A voxel body is in
+    /// `voxels` instead.
     shapes: BTreeMap<DynamicsBodyId, DynamicsShape>,
+    pub(crate) voxels: BTreeMap<DynamicsBodyId, SolverVoxelBody>,
     water: Vec<DynamicsWaterPlane>,
     /// The bodies the water acts on.
     floating: BTreeMap<DynamicsBodyId, Floating>,
@@ -258,6 +261,7 @@ impl DynamicsSolver {
             contacts: Vec::new(),
             tether_readouts: Vec::new(),
             shapes: BTreeMap::new(),
+            voxels: BTreeMap::new(),
             water: Vec::new(),
             floating: BTreeMap::new(),
             blown: BTreeMap::new(),
@@ -350,8 +354,9 @@ impl DynamicsSolver {
         mut body: DynamicsBodyInput,
     ) -> Result<DynamicsPerceived, DynamicsError> {
         let perceived = admit_body(&mut body)?;
-        let (builder, collider) = body_builders(&body);
-        let (handle, _) = self.world.insert(builder, collider);
+        let (handle, _) = self
+            .world
+            .insert(rigid_builder(&body), shape_builder(&body));
         apply_sleep(&mut self.world.bodies[handle], body.sleep);
         self.bodies.insert(body.id, handle);
         self.shapes.insert(body.id, body.shape);
@@ -367,6 +372,7 @@ impl DynamicsSolver {
         self.joints.retain(|_, joint| !joint.attaches(id));
         self.detach_soft_bodies_from(body);
         self.shapes.remove(&id);
+        self.voxels.remove(&id);
         self.floating.remove(&id);
         self.blown.remove(&id);
         self.kinematic_targets.remove(&id);
@@ -384,7 +390,8 @@ impl DynamicsSolver {
         attached
     }
 
-    /// Replace a body's shape, mass and material in place. Attached ropes
+    /// Replace a body's shape, mass and material in place; a voxel body
+    /// becomes an ordinary one. Attached ropes
     /// stay attached; `body.translation` and `body.rotation` become its pose.
     /// A kinematic body stays kinematic, with any placement it was given.
     pub fn replace_body(
@@ -395,7 +402,7 @@ impl DynamicsSolver {
             return Err(DynamicsError::UnknownBody { body: body.id });
         };
         let perceived = admit_body(&mut body)?;
-        let body_type = self.world.bodies[previous].body_type();
+        let kinematic = self.world.bodies[previous].is_kinematic();
         let attached = self
             .tethers_attached_to(body.id)
             .into_iter()
@@ -409,12 +416,14 @@ impl DynamicsSolver {
             .collect::<Vec<_>>();
         let soft_attachments = self.detach_soft_bodies_from(previous);
         self.world.remove_body(previous);
-        let (builder, collider) = body_builders(&body);
-        let (handle, _) = self.world.insert(builder, collider);
+        let (handle, _) = self
+            .world
+            .insert(rigid_builder(&body), shape_builder(&body));
         apply_sleep(&mut self.world.bodies[handle], body.sleep);
-        if body_type != RigidBodyType::Dynamic {
-            self.world.bodies[handle].set_body_type(body_type, true);
+        if kinematic {
+            self.world.bodies[handle].set_body_type(RigidBodyType::KinematicPositionBased, true);
         }
+        self.voxels.remove(&body.id);
         self.bodies.insert(body.id, handle);
         self.reattach_soft_bodies(body.id, soft_attachments);
         self.shapes.insert(body.id, body.shape);
@@ -666,7 +675,8 @@ impl DynamicsSolver {
     /// Move a body kinematically to `placement` over the next step, at an
     /// even pace through all of its substeps, or make it simulated again with
     /// `None`, keeping the velocity it moved with. A kinematic body given no
-    /// placement for a step stays where it is.
+    /// placement for a step stays where it is. A voxel body with support left
+    /// is fixed again when it is released.
     pub fn set_body_kinematic(
         &mut self,
         id: DynamicsBodyId,
@@ -688,9 +698,11 @@ impl DynamicsSolver {
                 );
             }
             None => {
-                if body.body_type() != RigidBodyType::Dynamic {
-                    body.set_body_type(RigidBodyType::Dynamic, true);
-                }
+                let released = match self.voxels.get(&id) {
+                    Some(voxels) => voxels.body_type(),
+                    None => RigidBodyType::Dynamic,
+                };
+                body.set_body_type(released, true);
                 self.kinematic_targets.remove(&id);
             }
         }
@@ -834,15 +846,20 @@ impl DynamicsSolver {
     /// body's centre, from the air's speed past it.
     fn apply_wind(&mut self, dt: f64) {
         for (id, wind) in &self.blown {
-            let (Some(&handle), Some(&shape)) = (self.bodies.get(id), self.shapes.get(id)) else {
+            let Some(&handle) = self.bodies.get(id) else {
                 continue;
+            };
+            let face = match (self.shapes.get(id), self.voxels.get_mut(id)) {
+                (Some(&shape), _) => Face::of(shape),
+                (None, Some(voxels)) => voxels.face(&self.world, handle),
+                (None, None) => continue,
             };
             let body = &mut self.world.bodies[handle];
             if !body.is_dynamic() || !body.is_enabled() {
                 continue;
             }
             let air = vector(wind.wind) - body.linvel();
-            let force = Face::of(shape).force(*body.rotation(), air, wind.drag);
+            let force = face.force(*body.rotation(), air, wind.drag);
             if force != Vector::ZERO {
                 body.apply_impulse(force * dt, true);
             }
@@ -867,27 +884,43 @@ impl DynamicsSolver {
         };
         for ((id, floating), sum) in self.floating.iter_mut().zip(sums.iter_mut()) {
             let last = &mut floating.readout;
-            let (Some(&handle), Some(&shape)) = (self.bodies.get(id), self.shapes.get(id)) else {
+            let Some(&handle) = self.bodies.get(id) else {
                 continue;
             };
-            let body = &mut self.world.bodies[handle];
+            let shape = self.shapes.get(id);
+            let body = &self.world.bodies[handle];
             if !body.is_enabled() {
                 continue;
             }
-            let centre = body.translation();
+            // A voxel body's own origin is a corner of its grid.
+            let centre = match shape {
+                Some(_) => body.translation(),
+                None => body.center_of_mass(),
+            };
             let local = floating.local.as_ref();
             let Some(plane) = local.or_else(|| self.water.iter().find(|plane| plane.holds(centre)))
             else {
                 last.submerged_fraction = 0.0;
                 continue;
             };
-            let part = submerged(shape, centre, *body.rotation(), plane.surface);
-            let fraction = (part.volume / shape_volume(shape)).min(1.0);
+            let (part, volume) = match (shape, self.voxels.get(id)) {
+                (Some(&shape), _) => (
+                    submerged(shape, centre, *body.rotation(), plane.surface),
+                    shape_volume(shape),
+                ),
+                (None, Some(voxels)) => (
+                    voxels.submerged(&self.world, handle, plane.surface),
+                    voxels.volume(),
+                ),
+                (None, None) => continue,
+            };
+            let fraction = (part.volume / volume).min(1.0);
             last.submerged_fraction = fraction;
             if fraction <= 0.0 {
                 continue;
             }
             let buoyancy = up * (plane.density * weight * part.volume);
+            let body = &mut self.world.bodies[handle];
             let com = body.center_of_mass();
             body.apply_impulse_at_point(buoyancy * dt, part.centroid, true);
             let current = Vector::new(plane.current[0], 0.0, plane.current[1]);
@@ -1162,7 +1195,7 @@ impl DynamicsSolver {
 /// A default body is left untouched. Rapier lets a body sleep once its
 /// farthest point moves slower than twice its threshold, so the threshold is
 /// half the speed.
-fn apply_sleep(body: &mut RigidBody, sleep: DynamicsSleep) {
+pub(crate) fn apply_sleep(body: &mut RigidBody, sleep: DynamicsSleep) {
     if sleep.linear_speed > 0.0 {
         body.activation_mut().normalized_linear_threshold = sleep.linear_speed / 2.0;
     }
@@ -1171,8 +1204,9 @@ fn apply_sleep(body: &mut RigidBody, sleep: DynamicsSleep) {
     }
 }
 
-fn body_builders(body: &DynamicsBodyInput) -> (RigidBodyBuilder, ColliderBuilder) {
-    let builder = RigidBodyBuilder::dynamic()
+/// The rigid body `body` asks for, without its shape or mass.
+pub(crate) fn rigid_builder(body: &DynamicsBodyInput) -> RigidBodyBuilder {
+    RigidBodyBuilder::dynamic()
         .translation(vector(body.translation))
         .rotation(vector3(body.rotation))
         // A locked axis cannot carry initial velocity.
@@ -1200,7 +1234,11 @@ fn body_builders(body: &DynamicsBodyInput) -> (RigidBodyBuilder, ColliderBuilder
         .ccd_enabled(body.continuous_collision)
         .sleeping(body.sleeping)
         .enabled(body.enabled)
-        .user_data(u128::from(body.id.0) + 1);
+        .user_data(body_data(body.id))
+}
+
+/// Its shape, carrying its whole mass.
+fn shape_builder(body: &DynamicsBodyInput) -> ColliderBuilder {
     let collider = ColliderBuilder::new(shared_shape(body.shape));
     let collider = if let Some(properties) = body.mass_properties {
         collider.mass_properties(MassProperties::with_principal_inertia_frame(
@@ -1211,16 +1249,33 @@ fn body_builders(body: &DynamicsBodyInput) -> (RigidBodyBuilder, ColliderBuilder
         ))
     } else {
         collider.mass(body.mass)
-    }
-    .friction(body.friction)
-    .restitution(body.restitution)
-    .collision_groups(InteractionGroups::new(
-        Group::from_bits_retain(body.collision_groups),
-        Group::from_bits_retain(body.collision_mask),
+    };
+    contact_material(collider, body)
+}
+
+/// What `body` says of its contacts, given to its collider.
+pub(crate) fn contact_material(
+    collider: ColliderBuilder,
+    body: &DynamicsBodyInput,
+) -> ColliderBuilder {
+    collider
+        .friction(body.friction)
+        .restitution(body.restitution)
+        .collision_groups(collision_groups(body.collision_groups, body.collision_mask))
+        .user_data(body_data(body.id))
+}
+
+pub(crate) fn collision_groups(groups: u32, mask: u32) -> InteractionGroups {
+    InteractionGroups::new(
+        Group::from_bits_retain(groups),
+        Group::from_bits_retain(mask),
         InteractionTestMode::And,
-    ))
-    .user_data(u128::from(body.id.0) + 1);
-    (builder, collider)
+    )
+}
+
+/// The user data a body and its collider carry; `dynamic_id` reads it.
+fn body_data(id: DynamicsBodyId) -> u128 {
+    u128::from(id.0) + 1
 }
 
 /// Admits a trusted body. It refuses only what would put a NaN or infinity
@@ -1233,7 +1288,7 @@ fn body_builders(body: &DynamicsBodyInput) -> (RigidBodyBuilder, ColliderBuilder
 /// friction or restitution) as zero, a negative shape size as its magnitude
 /// (a zero size is a point or segment Rapier holds), and a principal inertia
 /// frame normalized.
-fn admit_body(body: &mut DynamicsBodyInput) -> Result<DynamicsPerceived, DynamicsError> {
+pub(crate) fn admit_body(body: &mut DynamicsBodyInput) -> Result<DynamicsPerceived, DynamicsError> {
     let refused = DynamicsError::InvalidBody { body: body.id };
     let finite = body
         .translation
@@ -1351,7 +1406,7 @@ fn resisted_spin(spin: Vector, normal: Vector, loss: f64, locked: [bool; 3]) -> 
     mask_locked_axes(slowed.to_array(), locked)
 }
 
-fn mask_locked_axes(value: [f64; 3], locked_axes: [bool; 3]) -> Vector {
+pub(crate) fn mask_locked_axes(value: [f64; 3], locked_axes: [bool; 3]) -> Vector {
     Vector::new(
         if locked_axes[0] { 0.0 } else { value[0] },
         if locked_axes[1] { 0.0 } else { value[1] },
@@ -1388,7 +1443,7 @@ fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|axis| a[axis] + b[axis])
 }
 
-fn vector(value: [f64; 3]) -> Vector {
+pub(crate) fn vector(value: [f64; 3]) -> Vector {
     Vector::new(value[0], value[1], value[2])
 }
 
@@ -1397,7 +1452,7 @@ fn vector3(value: [f64; 4]) -> Vector {
     rotation.to_scaled_axis()
 }
 
-fn rotation(value: [f64; 4]) -> Rotation {
+pub(crate) fn rotation(value: [f64; 4]) -> Rotation {
     Rotation::from_xyzw(value[0], value[1], value[2], value[3])
 }
 

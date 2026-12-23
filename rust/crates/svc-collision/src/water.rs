@@ -100,7 +100,7 @@ pub struct Submerged {
 }
 
 impl Submerged {
-    const NONE: Self = Self {
+    pub(crate) const NONE: Self = Self {
         volume: 0.0,
         centroid: Vector::ZERO,
     };

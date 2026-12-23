@@ -44,6 +44,7 @@ mod soft_body;
 mod soft_body_skin;
 mod static_mesh;
 mod tether;
+mod voxel_body;
 mod water;
 mod wind;
 
@@ -54,6 +55,7 @@ pub use inspection::{
     CollisionBox, CollisionParts, CollisionTriangle, InspectedCollider, InspectedColliderSource,
     CUBOID_LINES, TRIANGLE_LINES,
 };
+pub use voxel_body::{DynamicsRayFilter, DynamicsRayHit, DynamicsVoxelBodyInput, DynamicsVoxelHit};
 pub use water::{shape_volume, submerged, DynamicsWaterPlane, DynamicsWaterReadout, Submerged};
 pub use wind::DynamicsWind;
 

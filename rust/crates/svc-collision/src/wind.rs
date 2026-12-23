@@ -1,7 +1,8 @@
 //! Air moving past a body pushes it: the same quadratic drag soft-body
 //! surfaces feel, on the face a body's shape shows the wind. A thin box is a
 //! plate (a cape bone, a sail, a leaf) pushed along its thinnest axis; a
-//! capsule is a cylinder pushed across its axis; a ball by the whole flow.
+//! capsule is a cylinder pushed across its axis; a ball by the whole flow; a
+//! voxel body by what gets past the holes seen along each of its axes.
 
 use rapier3d_f64::prelude::Vector;
 
@@ -39,6 +40,9 @@ pub(crate) enum Face {
     Cylinder { axis: Vector, area: f64 },
     /// Pushed along the flow.
     Ball { area: f64 },
+    /// Pushed along each of its own axes by the flow through the area it
+    /// shows along that axis.
+    Block { areas: [f64; 3] },
 }
 
 impl Face {
@@ -89,6 +93,10 @@ impl Face {
                 across * (drag * area * across.length())
             }
             Face::Ball { area } => air * (drag * area * air.length()),
+            Face::Block { areas } => {
+                let through = rotation.inverse() * air;
+                rotation * (through * through.abs() * Vector::from_array(areas) * drag)
+            }
         }
     }
 }
