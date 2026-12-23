@@ -8,7 +8,7 @@ use rapier3d_f64::prelude::{
     RigidBodyBuilder, RigidBodyHandle, RigidBodyType, Rotation, SharedShape, Vector,
 };
 
-use crate::hull::{against, CellWater, DynamicsHull, SolverHull, WaterLoad};
+use crate::hull::{against, DynamicsHull, SolverHull, WaterLoad};
 use crate::joint::{DynamicsJoint, DynamicsJointError, DynamicsJointMotor, SolverJoint};
 use crate::soft_body::{
     soft_id, DynamicsSoftBodyError, DynamicsSoftBodyId, DynamicsSoftBodySettings, SolverSoftBody,
@@ -21,7 +21,7 @@ use crate::tether::{
 use crate::voxel_body::SolverVoxelBody;
 use crate::water::{
     shape_volume, submerged, submerged_under, DynamicsFluid, DynamicsWaterPlane,
-    DynamicsWaterReadout, DynamicsWave, DynamicsWaves, Submerged, WaterSurface,
+    DynamicsWaterReadout, DynamicsWave, DynamicsWaves, LocalWater, Submerged, WaterSurface,
 };
 use crate::wind::{DynamicsWind, Face};
 use crate::{ChunkCollider, CollisionProjection};
@@ -941,14 +941,16 @@ impl DynamicsSolver {
         self.floating.get(&id).map(|floating| floating.readout)
     }
 
-    /// One substep of water on every floating body: buoyancy at the submerged
-    /// centroid, drag toward the current. In flat water they are impulses. On
+    /// One substep of water on every floating body, `since` seconds into its
+    /// step: buoyancy at the submerged centroid, drag toward the current. What
+    /// a body floats in is settled as the step begins. In flat water they are impulses. On
     /// a hull or in moving water they are forces for this substep, left in
     /// `forces` to take back after it. Adds to `sums`, one entry per floating
     /// body in order.
     fn apply_water(
         &mut self,
         dt: f64,
+        since: f64,
         waves: Option<&dyn DynamicsWaves>,
         sums: &mut [DynamicsWaterReadout],
         forces: &mut Vec<(RigidBodyHandle, Vector, Vector)>,
@@ -983,53 +985,62 @@ impl DynamicsSolver {
             };
             let ahead = self.ahead.min(self.moving.len());
             let moving = |index: usize| Water::Moving(index, self.moving[index]);
-            let cells = hull.as_ref().and_then(|_| stands(0..ahead));
-            let water = cells
-                .map(moving)
-                .or_else(|| floating.local.map(Water::Flat))
-                .or_else(|| {
-                    let plane = self.water.iter().find(|plane| plane.holds(centre));
-                    plane.copied().map(Water::Flat)
-                })
-                .or_else(|| stands(ahead..self.moving.len()).map(moving));
-            let Some(water) = water else {
+            if since == 0.0 {
+                let cells = hull.as_ref().and_then(|_| stands(0..ahead));
+                floating.water = cells
+                    .map(moving)
+                    .or_else(|| floating.local.map(Water::Flat))
+                    .or_else(|| {
+                        let plane = self.water.iter().find(|plane| plane.holds(centre));
+                        plane.copied().map(Water::Flat)
+                    })
+                    .or_else(|| stands(ahead..self.moving.len()).map(moving));
+            }
+            let Some(water) = floating.water else {
                 last.submerged_fraction = 0.0;
                 continue;
             };
             let load = match (hull, water) {
                 (Some(hull), Water::Flat(plane)) => {
-                    let surface = WaterSurface::level(plane.surface);
-                    let velocity = Vector::new(plane.current[0], 0.0, plane.current[1]);
-                    hull.float(body, gravity, plane.density, dt, |_, _, _| {
-                        Some(CellWater { surface, velocity })
+                    let level = LocalWater {
+                        surface: WaterSurface::level(plane.surface),
+                        speed: 0.0,
+                        velocity: Vector::new(plane.current[0], 0.0, plane.current[1]),
+                    };
+                    hull.float(body, gravity, plane.density, dt, since, |_, _, _| {
+                        Some(level)
                     })
                 }
                 (Some(hull), Water::Moving(index, fluid)) => {
                     let Some(waves) = waves else { continue };
-                    hull.float(body, gravity, fluid.density, dt, |place, span, rest| {
-                        let wave = waves.water(index, place.to_array(), span, rest)?;
-                        let normal = vector(wave.normal);
-                        let over = Vector::new(place.x, wave.surface, place.z);
-                        Some(CellWater {
-                            surface: WaterSurface {
-                                normal,
-                                offset: normal.dot(over),
-                            },
-                            velocity: vector(wave.velocity),
-                        })
-                    })
+                    hull.float(
+                        body,
+                        gravity,
+                        fluid.density,
+                        dt,
+                        since,
+                        |place, span, rest| {
+                            let wave = waves.water(index, place.to_array(), span, rest)?;
+                            Some(LocalWater::of(&wave, place))
+                        },
+                    )
                 }
                 (None, Water::Moving(index, fluid)) => {
                     let Some(waves) = waves else { continue };
-                    let bounds = self.world.colliders[body.colliders()[0]].compute_aabb();
-                    let reach = bounds.half_extents();
-                    let found = footing(centre, [reach.x, reach.z], |place, span, corner| {
-                        waves.water(index, place, span, &mut floating.rests[corner])
-                    });
-                    let Some((surface, velocity)) = found else {
+                    if since == 0.0 {
+                        let bounds = self.world.colliders[body.colliders()[0]].compute_aabb();
+                        let reach = bounds.half_extents();
+                        let rests = &mut floating.rests;
+                        floating.over =
+                            footing(centre, [reach.x, reach.z], |place, span, corner| {
+                                waves.water(index, place, span, &mut rests[corner])
+                            });
+                    }
+                    let Some(over) = floating.over else {
                         last.submerged_fraction = 0.0;
                         continue;
                     };
+                    let surface = over.after(since);
                     let (part, volume) = match (shape, self.voxels.get_mut(id)) {
                         (Some(&shape), _) => (
                             submerged_under(shape, centre, *body.rotation(), &surface),
@@ -1045,7 +1056,7 @@ impl DynamicsSolver {
                         body,
                         gravity,
                         (part, volume),
-                        (surface, velocity),
+                        (surface, over.velocity),
                         fluid,
                         dt,
                     )
@@ -1203,10 +1214,12 @@ impl DynamicsSolver {
                 tether.reel(&mut self.world, dt);
             }
             if !self.floating.is_empty() {
-                if let Some(waves) = &mut waves {
+                // The step this substep is of, and how far into it.
+                let since = (substep % subdivisions) as f64 * dt;
+                if let Some(waves) = waves.as_mut().filter(|_| since == 0.0) {
                     waves.advance(substep as f64 * dt);
                 }
-                self.apply_water(dt, waves.as_deref(), &mut water, &mut wet);
+                self.apply_water(dt, since, waves.as_deref(), &mut water, &mut wet);
             }
             if !self.blown.is_empty() {
                 self.apply_wind(dt);
@@ -1622,10 +1635,14 @@ struct Floating {
     local: Option<DynamicsWaterPlane>,
     /// Where the moving water at its footing was last found at rest.
     rests: [Option<[f64; 2]>; 4],
+    /// What it floats in through this step, and the moving water at its
+    /// footing as the step began.
+    water: Option<Water>,
+    over: Option<LocalWater>,
 }
 
 /// The water a body is in.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Water {
     Flat(DynamicsWaterPlane),
     /// Moving water, by its index.
@@ -1670,14 +1687,14 @@ fn afloat(
 }
 
 /// The plane of moving water under a small body at `centre` that reaches
-/// `reach` along x and z, and the water's velocity there: the best fit to the
+/// `reach` along x and z, and how the water there moves: the best fit to the
 /// water at the four Gauss points of the rectangle it covers. At a shore,
 /// where some of them are dry, the water that is there, level.
 fn footing(
     centre: Vector,
     reach: [f64; 2],
     mut water: impl FnMut([f64; 3], f64, usize) -> Option<DynamicsWave>,
-) -> Option<(WaterSurface, Vector)> {
+) -> Option<LocalWater> {
     let across = reach.map(|reach| reach / 3.0_f64.sqrt());
     let span = 2.0 * reach[0].min(reach[1]);
     let side = |corner: usize, bit: usize| if corner & bit == 0 { -1.0 } else { 1.0 };
@@ -1697,6 +1714,7 @@ fn footing(
         waves.iter().flatten().map(value).sum::<f64>() / found as f64
     };
     let height = mean(&|wave| wave.surface);
+    let speed = mean(&|wave| wave.surface_speed);
     let velocity = std::array::from_fn(|axis| mean(&|wave| wave.velocity[axis]));
     let slope = |bit: usize, across: f64| {
         if found < 4 || across <= 0.0 {
@@ -1712,7 +1730,11 @@ fn footing(
     };
     let slope = [slope(1, across[0]), slope(2, across[1])];
     let point = Vector::new(centre.x, height, centre.z);
-    Some((WaterSurface::sloping(point, slope), vector(velocity)))
+    Some(LocalWater {
+        surface: WaterSurface::sloping(point, slope),
+        speed,
+        velocity: vector(velocity),
+    })
 }
 
 fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

@@ -183,7 +183,10 @@ river current on a tether.
 
 ### On waves
 
-An ocean's waves move under a body at every solver substep. The water a small
+An ocean's waves move under a body at every solver substep. A step reads them
+as it begins, and through its substeps the surface it found moves on at its own
+speed: tethers and limited joints, which take four substeps, do not read the sea
+four times. The water a small
 body floats in is a plane fitted to the waves over its footprint, which leaves
 out waves shorter than the body. The water pushes square to that plane, as its
 pressure does under a wave, and upward with the weight of the water displaced.
@@ -202,8 +205,7 @@ product's updates.
 
 A ship is not its collision box. `Dynamics.SetHull(body, cells, drag)` floats a
 body by a hull instead: boxes in the body's own space that together fill the
-space water stays out of. Each takes the water over its own centre at every
-substep, so a ship pitches over a swell shorter than itself and bridges a chop.
+space water stays out of. Each takes the water over its own centre, so a ship pitches over a swell shorter than itself and bridges a chop.
 
 ```csharp
 HullForm form = new(Center: default, HalfExtents: new(4, 2.2f, 15), Bow: 0.1f, Stern: 0.75f, Floor: 0.6f);

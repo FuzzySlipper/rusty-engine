@@ -18,12 +18,22 @@ use crate::{
 /// How far, in metres, the water found may lie from the place asked for.
 pub const TOLERANCE: f64 = 5.0e-4;
 
+/// How far off it may lie for something that floats, as a share of its span,
+/// and at most. The surface there is read off the plane that touches the water
+/// found: over so short a way they part by a millimetre or two.
+const NEAR_SPAN: f64 = 0.05;
+const NEAR: f64 = 0.1;
+
 /// Newton steps a sample may take.
 const STEPS: usize = 8;
 
 /// The least the surface may appear squeezed along a direction while looking
 /// for a place: folded water would send the steps the wrong way.
 const LEAST_STRETCH: f64 = 0.25;
+
+/// The upright share of the normal under which a surface's plane is no guide to
+/// the height beside it.
+const STEEP: f64 = 0.5;
 
 /// Wavenumber in the middle of what a band carries, for how its motion fades
 /// with depth.
@@ -56,6 +66,8 @@ pub struct Sample {
     /// The water's velocity: at the point asked for when it is under the
     /// surface, else at the surface.
     pub velocity: [f64; 3],
+    /// How fast the surface moves along its normal there.
+    pub surface_speed: f64,
     /// The sea's water over the bed; the open sea's depth plus the wave where
     /// no bed is mapped. At or below 0 the place is dry, or another water's.
     pub depth: f64,
@@ -192,32 +204,29 @@ impl Moment {
 
     /// The motion of the water that rests at `q`, from every band.
     pub fn motion(&self, q: [f64; 2]) -> Motion {
-        self.motion_of(BANDS, q, 0.0)
+        self.motion_of(BANDS, q).0
     }
 
-    /// The motion from the `bands` longest bands, its velocity as it is
-    /// `under` metres below the surface.
-    fn motion_of(&self, bands: usize, q: [f64; 2], under: f64) -> Motion {
+    /// The motion from the `bands` longest bands, and what each adds to its
+    /// velocity.
+    fn motion_of(&self, bands: usize, q: [f64; 2]) -> (Motion, [[f64; 3]; BANDS]) {
         let (_, left) = self.calm(q);
         let mut sum = Motion::default();
+        let mut velocities = [[0.0; 3]; BANDS];
         for (band, left) in left.into_iter().enumerate().take(bands) {
             if left <= 0.0 {
                 continue;
             }
-            let mut motion = self.band(band, q);
-            if under > 0.0 {
-                let fade = (-middle(band) * under).exp();
-                motion.velocity = motion.velocity.map(|v| v * fade);
-            }
+            let motion = self.band(band, q);
+            velocities[band] = motion.velocity.map(|v| v * left);
             sum.add(&motion, left);
         }
-        sum
+        (sum, velocities)
     }
 
-    /// How many bands matter to something that spans `span` metres. It evens
-    /// out waves shorter than twice its span, so a band with no longer ones is
-    /// left out.
-    pub fn bands_for(span: f64) -> usize {
+    /// How many bands matter to something that spans `span` metres: a band with
+    /// no waves longer than twice that is left out.
+    fn bands_for(span: f64) -> usize {
         (1..BANDS)
             .find(|&band| PATCH[band] / 4.5 <= 2.0 * span)
             .unwrap_or(BANDS)
@@ -225,45 +234,71 @@ impl Moment {
 
     /// The water at the world place `[x, y, z]`, measured from the anchor.
     pub fn sample(&self, point: [f64; 3]) -> Sample {
-        self.sample_near(point, [point[0], point[2]], BANDS)
+        self.sample_near(point, [point[0], point[2]], 0.0)
     }
 
-    /// [`Moment::sample`] from the `bands` longest bands, starting to look at
-    /// the resting coordinate `start`.
-    pub fn sample_near(&self, point: [f64; 3], start: [f64; 2], bands: usize) -> Sample {
+    /// [`Moment::sample`] as something that spans `span` metres feels it,
+    /// starting to look at the resting coordinate `start`. It evens out waves
+    /// shorter than twice its span, and a small part of its span off the place
+    /// is near enough. A span of 0 takes every wave.
+    pub fn sample_near(&self, point: [f64; 3], start: [f64; 2], span: f64) -> Sample {
+        let bands = Self::bands_for(span);
+        let near = (NEAR_SPAN * span).clamp(TOLERANCE, NEAR);
         let place = [point[0], point[2]];
         let mut rest = start;
-        let mut best = (f64::INFINITY, rest, Motion::default());
+        let mut best = (f64::INFINITY, rest, Motion::default(), [[0.0; 3]; BANDS]);
         for _ in 0..STEPS {
-            let motion = self.motion_of(bands, rest, 0.0);
+            let (motion, velocities) = self.motion_of(bands, rest);
             let off = [
                 rest[0] + motion.displacement[0] - place[0],
                 rest[1] + motion.displacement[2] - place[1],
             ];
             let residual = off[0].hypot(off[1]);
             if residual < best.0 {
-                best = (residual, rest, motion);
+                best = (residual, rest, motion, velocities);
             }
-            if residual <= TOLERANCE {
+            if residual <= near {
                 break;
             }
             let step = unstretch(motion.squeeze, off);
             rest = [rest[0] - step[0], rest[1] - step[1]];
         }
-        let (residual, rest, mut motion) = best;
-        let surface = self.level + motion.displacement[1];
-        let under = surface - point[1];
-        if under > 0.0 {
-            motion.velocity = self.motion_of(bands, rest, under).velocity;
+        let (residual, mut rest, motion, velocities) = best;
+        let normal = motion.normal();
+        let mut surface = self.level + motion.displacement[1];
+        if residual > TOLERANCE && residual <= near {
+            let off = [
+                rest[0] + motion.displacement[0] - place[0],
+                rest[1] + motion.displacement[2] - place[1],
+            ];
+            surface += (normal[0] * off[0] + normal[2] * off[1]) / normal[1].max(STEEP);
+            let step = unstretch(motion.squeeze, off);
+            rest = [rest[0] - step[0], rest[1] - step[1]];
         }
+        let surface_speed = (0..3).map(|i| normal[i] * motion.velocity[i]).sum();
+        let under = surface - point[1];
+        let velocity = if under > 0.0 {
+            // Each band's motion fades with depth at its own rate.
+            let mut faded = [0.0; 3];
+            for (band, velocity) in velocities.iter().enumerate().take(bands) {
+                let fade = (-middle(band) * under).exp();
+                for (sum, v) in faded.iter_mut().zip(velocity) {
+                    *sum += v * fade;
+                }
+            }
+            faded
+        } else {
+            motion.velocity
+        };
         let shore = self.coast.as_ref().and_then(|coast| coast.at(place));
         let share = shore
             .as_ref()
             .map_or(1.0, |shore| 1.0 + (shore.share - 1.0) * shore.mapped);
         Sample {
             surface,
-            normal: motion.normal(),
-            velocity: motion.velocity,
+            normal,
+            velocity,
+            surface_speed,
             depth: match &shore {
                 Some(shore) if shore.mapped >= 1.0 && share <= 0.0 => 0.0,
                 // Past the map's margin the bed is the open sea's.
@@ -324,7 +359,7 @@ impl Moment {
             } else {
                 [point[0], point[2]]
             };
-            let sample = self.sample_near(point, start, BANDS);
+            let sample = self.sample_near(point, start, 0.0);
             rest = Some(sample.rest);
             (point[1] - sample.surface, sample)
         };

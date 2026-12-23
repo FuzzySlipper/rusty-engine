@@ -1,11 +1,15 @@
 //! Hulls made of displacement cells (#12190): a barge against the textbook's
 //! hydrostatics, in still water and in waves.
 
-use std::f64::consts::{FRAC_1_SQRT_2, TAU};
+use std::{
+    cell::Cell,
+    f64::consts::{FRAC_1_SQRT_2, TAU},
+};
+
 use svc_collision::{
     DynamicsBodyId, DynamicsBodyInput, DynamicsBodyOutput, DynamicsFluid, DynamicsHull,
     DynamicsHullCell, DynamicsHullDrag, DynamicsMassProperties, DynamicsShape, DynamicsSolver,
-    DynamicsWaterPlane, DynamicsWave, DynamicsWaves,
+    DynamicsTether, DynamicsTetherEndpoint, DynamicsWaterPlane, DynamicsWave, DynamicsWaves,
 };
 
 const GRAVITY: f64 = 9.81;
@@ -260,6 +264,7 @@ struct Swell {
     length: f64,
     began: f64,
     seconds: f64,
+    asked: Cell<usize>,
 }
 
 impl Swell {
@@ -269,6 +274,7 @@ impl Swell {
             length,
             began: 0.0,
             seconds: 0.0,
+            asked: Cell::new(0),
         }
     }
 
@@ -297,6 +303,7 @@ impl DynamicsWaves for Swell {
         _span: f64,
         _rest: &mut Option<[f64; 2]>,
     ) -> Option<DynamicsWave> {
+        self.asked.set(self.asked.get() + 1);
         let time = self.began + self.seconds;
         let phase = self.number() * z - self.frequency() * time;
         let (amplitude, surface) = (self.height / 2.0, self.surface(z, time));
@@ -308,6 +315,8 @@ impl DynamicsWaves for Swell {
             surface,
             normal: [0.0, 1.0 / length, -slope / length],
             velocity: [0.0, speed * phase.sin(), speed * phase.cos()],
+            surface_speed: amplitude * self.frequency() * (phase.sin() - slope * phase.cos())
+                / length,
         })
     }
 }
@@ -359,9 +368,6 @@ fn a_long_swell_carries_the_barge_and_a_short_chop_passes_under_it() {
     assert!(heave < 0.05 && pitch < 0.01, "{heave} {pitch}");
 }
 
-/// Upside down the barge displaces what it did, and stays that way: a box is
-/// as steady on its deck. Its low cargo is now high, so from on its side it
-/// comes to rest upright instead.
 /// A swell much slower than its roll takes a ship with it: the push of the
 /// water on a wave's face is square to that face, so a ship leans as far as
 /// the wave does, stiff or tender.
@@ -399,6 +405,65 @@ fn a_beam_swell_leans_a_tender_ship_no_further_than_a_stiff_one() {
     }
 }
 
+/// A tether anywhere has the world step in four substeps. The sea is read once
+/// a step then, and its waves move on between: the barge rides as it does
+/// where the sea is read afresh each time. (Over minutes a swell as long as the
+/// barge carries it off by how the solver steps, whichever way it is read.)
+#[test]
+fn the_substeps_of_a_step_share_one_reading_of_the_sea() {
+    const SUBSTEPS: u32 = 4;
+    let counts = [2, 1, 12];
+    let barge = || Barge::new(cut(counts), [0.0, -0.5, 0.0], [0.0, 0.5, 0.0]).at_sea();
+    let (mut afresh, mut carried) = (barge(), barge());
+    let ball = DynamicsBodyInput {
+        id: DynamicsBodyId(2),
+        translation: [500.0, 50.0, 0.0],
+        ..plain()
+    };
+    carried.solver.insert_body(ball).unwrap();
+    let rope = DynamicsTether {
+        id: 1,
+        first: DynamicsTetherEndpoint::Fixed([500.0, 60.0, 0.0]),
+        second: DynamicsTetherEndpoint::Body {
+            body: DynamicsBodyId(2),
+            local_anchor: [0.0; 3],
+        },
+        maximum_length: 12.0,
+        target_length: 12.0,
+        reel_speed: 0.0,
+        contacts_enabled: false,
+    };
+    carried.solver.set_tether(rope).unwrap();
+    // Steep, and as long as the barge.
+    let (mut fine, mut coarse) = (Swell::new(2.0, 40.0), Swell::new(2.0, 40.0));
+    let (mut apart, mut turned) = (0.0_f64, 0.0_f64);
+    while coarse.began < 10.0 {
+        for _ in 0..SUBSTEPS {
+            let dt = STEP / f64::from(SUBSTEPS);
+            afresh.solver.step_on(dt, 1, &[], Some(&mut fine)).unwrap();
+            fine.began += dt;
+        }
+        coarse.asked.set(0);
+        let receipt = carried.solver.step_on(STEP, 1, &[], Some(&mut coarse));
+        assert_eq!(receipt.unwrap().rope_substeps, SUBSTEPS as usize);
+        coarse.began += STEP;
+        // Each cell, and what the barge as a whole stands in.
+        assert_eq!(coarse.asked.get(), counts.iter().product::<usize>() + 1);
+        let (a, b) = (afresh.body(), carried.body());
+        for axis in 0..3 {
+            apart = apart.max((a.translation[axis] - b.translation[axis]).abs());
+        }
+        for part in 0..4 {
+            turned = turned.max(2.0 * (a.rotation[part] - b.rotation[part]).abs());
+        }
+    }
+    println!("within {apart:.5} m and {turned:.6} rad of a sea read every substep");
+    assert!(apart < 0.04 && turned < 0.001, "{apart} m, {turned} rad");
+}
+
+/// Upside down the barge displaces what it did, and stays that way: a box is
+/// as steady on its deck. Its low cargo is now high, so from on its side it
+/// comes to rest upright instead.
 #[test]
 fn an_inverted_hull_floats_and_one_on_its_side_comes_back_to_its_keel() {
     let (over, side) = (std::f64::consts::PI, 1.45);

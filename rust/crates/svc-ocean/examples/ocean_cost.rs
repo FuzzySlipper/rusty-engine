@@ -3,9 +3,7 @@
 
 use std::{hint::black_box, sync::Arc, time::Instant};
 
-use svc_ocean::{
-    reference, surface::first_keyframe, waves::Workspace, Moment, SeaState, SeaWaves, BANDS,
-};
+use svc_ocean::{reference, surface::first_keyframe, waves::Workspace, Moment, SeaState, SeaWaves};
 
 fn timed(name: &str, times: u32, mut run: impl FnMut()) {
     let mut all: Vec<f64> = (0..times)
@@ -45,17 +43,20 @@ fn main() {
             black_box(moment.sample([(i * 77.7) % 2000.0, 0.0, (i * 191.3) % 2000.0]));
         }
     });
-    for bands in 2..=BANDS {
-        timed(
-            &format!("1000 samples over a deck, {bands} bands"),
-            200,
-            || {
-                for i in 0..1000 {
-                    let point = [f64::from(i % 40) * 0.75, 0.0, f64::from(i / 40) * 0.4];
-                    black_box(moment.sample_near(point, [point[0], point[2]], bands));
-                }
-            },
-        );
+    // As a hull's cells ask: from where each found its water a step ago.
+    let deck: Vec<[f64; 3]> = (0..1000)
+        .map(|i| [f64::from(i % 40) * 0.75, 0.0, f64::from(i / 40) * 0.4])
+        .collect();
+    let before = deck
+        .iter()
+        .map(|&[x, y, z]| moment.sample([x + 0.05, y, z + 0.05]));
+    let rests: Vec<_> = before.map(|sample| sample.rest).collect();
+    for span in [0.5, 1.0, 2.0] {
+        timed(&format!("1000 cells {span} m across"), 200, || {
+            for (&point, &rest) in deck.iter().zip(&rests) {
+                black_box(moment.sample_near(point, rest, span));
+            }
+        });
     }
     timed("100 rays, 500 m", 100, || {
         for i in 0..100 {

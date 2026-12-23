@@ -249,6 +249,29 @@ impl Voyage {
         })
     }
 
+    /// Moors the vessel to a point over it by a slack line. With a tether in it
+    /// the world steps in substeps.
+    fn moor(&mut self) {
+        let request = NativeDynamicsFixedTetherRequest {
+            world: self.world,
+            body: self.fleet[0],
+            local_anchor: NativeVec3::default(),
+            world_anchor: vec3(40.0, 50.0, 0.0),
+            config: NativeDynamicsTetherConfig {
+                id: 1,
+                maximum_length: 500.0,
+                target_length: 500.0,
+                reel_speed: 0.0,
+                contacts_enabled: false,
+            },
+        };
+        let status = self.call(0, |api| unsafe {
+            let dynamics = &api.dynamics;
+            (dynamics.set_fixed_tether)(dynamics.context, request, std::ptr::null_mut())
+        });
+        assert_eq!(status, ABI_OK);
+    }
+
     /// Moves the scene's origin to a cell, the vessel's world with it.
     fn move_origin(&mut self, cell: [i64; 3]) {
         let (world, session) = (self.world, self.session);
@@ -576,7 +599,15 @@ fn measure_fleets_on_the_sea() {
         linear_drag: 0.0,
         angular_drag: 0.0,
     };
-    for (vessels, along) in [(0, 8), (1, 8), (1, 32), (4, 32), (16, 32)] {
+    for (vessels, along, moored) in [
+        (0, 8, false),
+        (1, 8, false),
+        (1, 32, false),
+        (4, 32, false),
+        (16, 32, false),
+        (1, 32, true),
+        (16, 32, true),
+    ] {
         for (water, planes) in [("level water", &[lock][..]), ("the sea", &[])] {
             let mut voyage = Voyage::new();
             voyage.fleet.clear();
@@ -584,6 +615,9 @@ fn measure_fleets_on_the_sea() {
                 voyage.launch(40.0 * (index + 1) as f32, &cells(along));
             }
             voyage.set_water(planes);
+            if moored {
+                voyage.moor();
+            }
             // At a product's own pace, so the ocean's worker has the time it
             // has there.
             let begun = std::time::Instant::now();
@@ -601,8 +635,9 @@ fn measure_fleets_on_the_sea() {
             times.sort_by(f64::total_cmp);
             let sea = voyage.sea.read();
             println!(
-                "{vessels} vessels of {} cells on {water}: update {:.1} us median, {:.1} p99; keyframe {} us, {} waited of {}, {:.1} MB",
+                "{vessels} vessels of {} cells{} on {water}: update {:.1} us median, {:.1} p99; keyframe {} us, {} waited of {}, {:.1} MB",
                 2 * along,
+                if moored { ", one moored," } else { "" },
                 times[times.len() / 2],
                 times[times.len() * 99 / 100],
                 sea.keyframe_microseconds,

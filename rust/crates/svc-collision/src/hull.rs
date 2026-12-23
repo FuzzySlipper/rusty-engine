@@ -6,8 +6,8 @@
 //! over: an open hold counts as hull. What the body weighs, what it collides
 //! with and what is dry inside it are said elsewhere.
 //!
-//! Every solver substep each cell takes the water over its own centre, as a
-//! plane. The part of the box under that plane pushes at its centroid along the
+//! As a step begins each cell takes the water over its own centre, as a plane
+//! that moves on through the step's substeps. Every substep, the part of the box under that plane pushes at its centroid along the
 //! plane's normal, and upward with the weight of the water it displaces. A
 //! hull in still water therefore displaces exactly what its cells hold however
 //! finely it is cut, and one on a wave is pushed as the water there is.
@@ -25,7 +25,7 @@ use rapier3d_f64::prelude::{RigidBody, Rotation, Vector};
 
 use crate::{
     dynamics::{rotation, vector},
-    water::{submerged_under, WaterSurface},
+    water::{submerged_under, LocalWater},
     DynamicsShape,
 };
 
@@ -96,13 +96,6 @@ pub(crate) struct WaterLoad {
     pub(crate) torque: Vector,
 }
 
-/// The water over one cell.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct CellWater {
-    pub(crate) surface: WaterSurface,
-    pub(crate) velocity: Vector,
-}
-
 struct Cell {
     center: Vector,
     rotation: Rotation,
@@ -114,6 +107,8 @@ struct Cell {
     span: f64,
     /// Where the water over it was last found at rest.
     rest: Option<[f64; 2]>,
+    /// The water over it as the step began.
+    over: Option<LocalWater>,
 }
 
 pub(crate) struct SolverHull {
@@ -148,6 +143,7 @@ impl SolverHull {
                     spread,
                     span: 2.0 * half.into_iter().fold(f64::INFINITY, f64::min),
                     rest: None,
+                    over: None,
                 }
             })
             .collect();
@@ -167,16 +163,18 @@ impl SolverHull {
         self.cells.len()
     }
 
-    /// One substep of water on the hull's body. `water` answers for a cell's
-    /// centre in the world, the span waves must exceed to matter to it, and
-    /// where its water was last found.
+    /// One substep of water on the hull's body, `since` seconds into its step.
+    /// As a step begins `water` answers for a cell's centre in the world, the
+    /// span waves must exceed to matter to it, and where its water was last
+    /// found.
     pub(crate) fn float(
         &mut self,
         body: &RigidBody,
         gravity: Vector,
         density: f64,
         dt: f64,
-        mut water: impl FnMut(Vector, f64, &mut Option<[f64; 2]>) -> Option<CellWater>,
+        since: f64,
+        mut water: impl FnMut(Vector, f64, &mut Option<[f64; 2]>) -> Option<LocalWater>,
     ) -> WaterLoad {
         let pose = *body.position();
         let com = body.center_of_mass();
@@ -187,22 +185,26 @@ impl SolverHull {
         let (mut under, mut buoyancy, mut moment) = (0.0, Vector::ZERO, Vector::ZERO);
         for cell in &mut self.cells {
             let center = pose.transform_point(cell.center);
-            let Some(over) = water(center, cell.span, &mut cell.rest) else {
+            if since == 0.0 {
+                cell.over = water(center, cell.span, &mut cell.rest);
+            }
+            let Some(over) = cell.over else {
                 continue;
             };
+            let surface = over.after(since);
             let part = submerged_under(
                 DynamicsShape::Cuboid {
                     half_extents: cell.half,
                 },
                 center,
                 pose.rotation * cell.rotation,
-                &over.surface,
+                &surface,
             );
             if part.volume <= 0.0 {
                 continue;
             }
             under += part.volume;
-            let push = over.surface.lift(gravity) * (density * part.volume);
+            let push = surface.lift(gravity) * (density * part.volume);
             buoyancy += push;
             let arm = part.centroid - com;
             moment += arm.cross(push);
@@ -212,7 +214,7 @@ impl SolverHull {
             let displaced = density * part.volume;
             let spread = under_spread(
                 &cell.spread,
-                (into * over.surface.normal).to_array(),
+                (into * surface.normal).to_array(),
                 part.volume / cell.volume,
             );
             for (axis, past) in past.into_iter().enumerate() {

@@ -113,6 +113,42 @@ fn a_sample_is_the_water_over_the_place_asked_for() {
     assert!(folded < 40 && worst < 0.2);
 }
 
+/// A hull's cell starts from the water it found a step ago, centimetres off,
+/// and takes the surface beside it. That is the surface over the cell to a few
+/// millimetres, and it does not stray from step to step.
+#[test]
+fn what_floats_reads_the_surface_beside_the_water_it_last_found() {
+    const SPAN: f64 = 2.0;
+    const STEP: f64 = 1.0 / 60.0;
+    let waves = SeaWaves::new(&SeaState::new(SHARED_SEA, reference::shared_conditions()));
+    let mut rests: Vec<Option<[f64; 2]>> = vec![None; 400];
+    let (mut square, mut worst, mut leans, mut count) = (0.0f64, 0.0f64, 0.0f64, 0.0);
+    for step in 0..60 {
+        let t = 40.0 + f64::from(step) * STEP;
+        let moment = moment(&waves, None, t);
+        for (i, rest) in rests.iter_mut().enumerate() {
+            // Under way at 8 m/s.
+            let place = [(i % 20) as f64 * 11.3, 0.0, (i / 20) as f64 * 9.7 + 8.0 * t];
+            let start = rest.unwrap_or([place[0], place[2]]);
+            let near = moment.sample_near(place, start, SPAN);
+            *rest = Some(near.rest);
+            let exact = moment.sample(place);
+            if exact.residual > TOLERANCE {
+                continue;
+            }
+            let apart = (near.surface - exact.surface).abs();
+            square += apart * apart;
+            worst = worst.max(apart);
+            let lean = (0..3).map(|i| (near.normal[i] - exact.normal[i]).powi(2));
+            leans += lean.sum::<f64>();
+            count += 1.0;
+        }
+    }
+    let (rms, lean) = ((square / count).sqrt(), (leans / count).sqrt());
+    println!("a floating cell's surface: rms {rms:.5} m, most {worst:.5} m, normal {lean:.4} rms");
+    assert!(rms < 0.003 && worst < 0.03 && lean < 0.03);
+}
+
 #[test]
 fn deep_water_moves_less_than_the_surface() {
     let waves = SeaWaves::new(&SeaState::new(SHARED_SEA, reference::shared_conditions()));

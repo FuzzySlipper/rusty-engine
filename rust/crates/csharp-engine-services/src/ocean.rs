@@ -560,14 +560,13 @@ impl OceanMoment {
     ) -> Option<DynamicsWave> {
         let point: [f64; 3] = std::array::from_fn(|axis| place[axis] - self.placement[axis]);
         let start = rest.unwrap_or([point[0], point[2]]);
-        let sample = self
-            .moment
-            .sample_near(point, start, Moment::bands_for(span));
+        let sample = self.moment.sample_near(point, start, span);
         *rest = Some(sample.rest);
         (sample.depth > 0.0).then_some(DynamicsWave {
             surface: sample.surface + self.placement[1],
             normal: sample.normal,
             velocity: sample.velocity,
+            surface_speed: sample.surface_speed,
         })
     }
 

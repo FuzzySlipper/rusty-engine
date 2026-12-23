@@ -1,6 +1,5 @@
 //! What a Dynamics world's bodies float in: the product's planes, water
-//! fields sampled as a step begins, oceans asked at every solver substep, and
-//! the hulls bodies float by.
+//! fields and oceans asked as each step begins, and the hulls bodies float by.
 
 use engine_spatial::{
     DynamicsFluid, DynamicsHull, DynamicsHullCell, DynamicsHullDrag, DynamicsWave, DynamicsWaves,
@@ -49,7 +48,7 @@ impl WaterClock {
 }
 
 /// The moving water of one step: water fields for the hulls over them, held
-/// as they were when it began, then oceans at the substep's own time.
+/// as they were when it began, then oceans at each step's own time.
 pub(super) struct StepWaves {
     fields: Vec<u64>,
     oceans: Vec<u64>,
@@ -91,6 +90,7 @@ impl DynamicsWaves for StepWaves {
                 0.0,
                 f64::from(sample.velocity_z),
             ],
+            surface_speed: 0.0,
         })
     }
 }

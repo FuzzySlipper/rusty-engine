@@ -145,12 +145,46 @@ pub struct DynamicsWave {
     pub normal: [f64; 3],
     /// The water's velocity at the place, or at the surface over it.
     pub velocity: [f64; 3],
+    /// How fast the surface moves along its normal there.
+    pub surface_speed: f64,
 }
 
-/// The solver's view of water that moves while it steps. It asks at each
-/// substep, at every place something floats.
+/// The water at one place as a step begins: a plane, and how both go on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LocalWater {
+    pub(crate) surface: WaterSurface,
+    /// How fast the plane moves along its normal.
+    pub(crate) speed: f64,
+    pub(crate) velocity: Vector,
+}
+
+impl LocalWater {
+    pub(crate) fn of(wave: &DynamicsWave, place: Vector) -> Self {
+        let normal = Vector::from(wave.normal);
+        Self {
+            surface: WaterSurface {
+                normal,
+                offset: normal.dot(Vector::new(place.x, wave.surface, place.z)),
+            },
+            speed: wave.surface_speed,
+            velocity: Vector::from(wave.velocity),
+        }
+    }
+
+    /// The plane `seconds` later. A step is short beside any wave, so its
+    /// substeps read the water once and carry it on.
+    pub(crate) fn after(&self, seconds: f64) -> WaterSurface {
+        WaterSurface {
+            offset: self.surface.offset + self.speed * seconds,
+            ..self.surface
+        }
+    }
+}
+
+/// The solver's view of water that moves while it steps. It asks as each step
+/// begins, at every place something floats.
 pub trait DynamicsWaves {
-    /// The solver is now `seconds` into the step it was called for.
+    /// The solver is now `seconds` into the steps it was called for.
     fn advance(&mut self, seconds: f64);
 
     /// The water of the world's moving water `index` over `place`, or `None`
