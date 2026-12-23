@@ -284,8 +284,52 @@ fn far_ground_does_not_shade_itself() {
     }
 }
 
+/// Ground cut out by its tint's alpha and by its material's texture, over a
+/// floor that shows what comes through.
+fn cut(harness: &mut Harness) -> Terrain {
+    let texture = harness.resources.texture(
+        "texture/lattice",
+        8,
+        8,
+        &checker(8, [255; 4], [255, 255, 255, 60]),
+        TextureWrap::Repeat,
+    );
+    let cut = |id, texture| RenderDiff::DefineMaterial {
+        material: RenderMaterialDescriptor {
+            alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
+            double_sided: true,
+            ..material(id, [0.8, 0.8, 0.8, 1.0], texture)
+        },
+    };
+    harness.apply(vec![
+        RenderDiff::DefineTexture { texture },
+        cut("material/lattice", Some("texture/lattice")),
+        cut("material/torn", None),
+        static_mesh("mesh/under", floor(80.0), "material/ground"),
+        instance(
+            500,
+            None,
+            "mesh/under",
+            transform([0.0, -7.0, 0.0], 0.0, [1.0; 3]),
+        ),
+    ]);
+    // One tile fills the view: rays meet no skirts, which the triangles have
+    // below their tiles' edges, in the way of light that comes through.
+    let terrain = Terrain::rings(rough, 128, &[(0.5, 32.0)]).placed([-32.0, 0.0, -48.0]);
+    terrain.painted(
+        Paint {
+            tint: |x, z| {
+                let alpha = 0.5 + 0.5 * (x * 1.3).sin() * (z * 1.1).cos();
+                [1.0, 1.0, 1.0, if x < 32.0 { alpha as f32 } else { 1.0 }]
+            },
+            material: |x, _| u32::from(x < 32.0),
+        },
+        &["material/lattice", "material/torn"],
+    )
+}
+
 /// Traced shadows, occlusion and light over pages, as over the triangles
-/// they were expanded to before.
+/// they are expanded to: whole ground with holes, and ground with cut-outs.
 #[test]
 fn a_page_lights_a_scene_as_its_triangles_do() {
     let (_turn, gpu) = ray_gpu();
@@ -310,6 +354,8 @@ fn a_page_lights_a_scene_as_its_triangles_do() {
             "occlusion",
             RendererSettingsDescriptor {
                 ambient_occlusion: AmbientOcclusionMode::RayTraced,
+                // As far as the hills are apart.
+                ambient_occlusion_radius: 6.0,
                 ..still
             },
             2,
@@ -326,32 +372,60 @@ fn a_page_lights_a_scene_as_its_triangles_do() {
             1.5,
         ),
     ] {
-        let pictures = [false, true].map(|triangles| {
-            let mut harness = harness(gpu.clone(), settings);
-            harness.renderer.set_ray_terrain_triangles(triangles);
-            // One ring, whose ground never morphs: the triangles are the
-            // tiles' unmorphed ones.
-            let terrain = Terrain::rings(holed, 8, &[(0.5, 32.0)]);
-            harness.apply(painted(terrain).settle([0.0, 0.0]));
-            let camera = camera([0.0, 7.0, 13.0], 0.0, -28.0);
-            build(&mut harness, &camera);
-            for _ in 0..frames {
-                harness.render(&camera);
-            }
-            let picture = harness.render(&camera).1;
-            let readout = harness.renderer.gpu_readout();
-            assert_eq!(readout.terrain_pages.expanded > 0, triangles, "{name}");
-            keep(
-                &format!(
-                    "ray-{name}-{}",
-                    if triangles { "triangles" } else { "pages" }
-                ),
-                &picture,
+        for ground in ["holed", "cut"] {
+            let name = format!("{ground}-{name}");
+            let draw = |settings, triangles| {
+                let mut harness = harness(gpu.clone(), settings);
+                harness.renderer.set_ray_gi_without_denoiser(true);
+                harness.renderer.set_ray_terrain_triangles(triangles);
+                harness.apply(vec![RenderDiff::CreateLight {
+                    handle: RenderHandle::new(501),
+                    parent: None,
+                    light: LightDescriptor::Ambient {
+                        color: [1.0; 3],
+                        intensity: 0.6,
+                        enabled: true,
+                        shadow_intent: LightShadowIntent::Disabled,
+                        shadow: Default::default(),
+                        range: None,
+                    },
+                }]);
+                // One ring, whose ground never morphs: the triangles are the
+                // tiles' unmorphed ones.
+                let mut terrain = match ground {
+                    "cut" => cut(&mut harness),
+                    _ => painted(Terrain::rings(holed, 8, &[(0.5, 32.0)])),
+                };
+                harness.apply(terrain.settle([0.0, 0.0]));
+                let camera = camera([0.0, 7.0, 13.0], 0.0, -28.0);
+                build(&mut harness, &camera);
+                for _ in 0..frames {
+                    harness.render(&camera);
+                }
+                let picture = harness.render(&camera).1;
+                let readout = harness.renderer.gpu_readout();
+                assert_eq!(readout.terrain_pages.expanded > 0, triangles, "{name}");
+                keep(
+                    &format!(
+                        "ray-{name}-{}",
+                        if triangles { "triangles" } else { "pages" }
+                    ),
+                    &picture,
+                );
+                picture
+            };
+            let [pages, expanded] = [false, true].map(|triangles| draw(settings, triangles));
+            let without = RendererSettingsDescriptor {
+                antialiasing: settings.antialiasing,
+                ..still
+            };
+            let apart = mean_byte_difference(&pages, &expanded);
+            let brought = mean_byte_difference(&pages, &draw(without, false));
+            eprintln!("{name}: {apart:.3} apart, {brought:.3} from the picture without rays");
+            assert!(
+                brought > 0.1 && apart < limit && apart < brought * 0.5,
+                "{name}: {apart} apart, where the rays change {brought}"
             );
-            picture
-        });
-        let mean = mean_byte_difference(&pictures[0], &pictures[1]);
-        eprintln!("{name}: mean {mean:.3}");
-        assert!(mean < limit, "{name}: {mean}");
+        }
     }
 }

@@ -107,6 +107,63 @@ fn a_focus_crossing_a_ring_boundary_changes_the_picture_no_more_than_an_ordinary
     );
 }
 
+/// Ground that morphs under a lamp as the focus walks casts from where it is
+/// drawn, and a lamp over ground that stands still keeps its shadow map.
+#[test]
+fn a_lamps_shadows_follow_the_ground_as_it_morphs() {
+    let look = camera([12.0, 14.0, 9.0], 0.0, -58.0);
+    // The last picture of a walk to each of `steps` with a lamp at `x`, and
+    // the shadow maps drawn after the first two frames.
+    let walk = |x: f32, range: f32, steps: &[f64]| {
+        let mut harness = Harness::new(RendererOptions {
+            default_world_lights: false,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
+            ..RendererOptions::default()
+        });
+        harness.apply(vec![
+            RenderDiff::DefineMaterial {
+                material: material("material/ground", [0.8, 0.8, 0.8, 1.0], None),
+            },
+            RenderDiff::CreateLight {
+                handle: RenderHandle::new(900),
+                parent: None,
+                light: LightDescriptor::Point {
+                    color: [1.0; 3],
+                    intensity: 60.0,
+                    enabled: true,
+                    position: [x, 1.8, 0.0],
+                    range: Some(range),
+                    decay: 2.0,
+                    shadow_intent: LightShadowIntent::Requested,
+                    shadow: Default::default(),
+                },
+            },
+        ]);
+        let mut terrain = Terrain::new(ground);
+        let mut frames = Vec::new();
+        for step in steps {
+            harness.apply(terrain.settle([*step, 0.0]));
+            frames.push(harness.render(&look));
+        }
+        let drawn: u32 = (frames.iter().skip(2))
+            .map(|(stats, _)| stats.shadow_layers)
+            .sum();
+        (frames.pop().expect("a step").1, drawn)
+    };
+    let steps: Vec<f64> = (0..=15).map(|step| f64::from(step) * 0.5).collect();
+    let (walked, drawn) = walk(12.0, 14.0, &steps);
+    let (fresh, _) = walk(12.0, 14.0, &[7.5]);
+    keep("lamp-walked", &walked);
+    keep("lamp-fresh", &fresh);
+    let apart = mean_byte_difference(&walked, &fresh);
+    assert!(drawn > 0 && apart < 0.02, "{apart}");
+    assert_eq!(walk(4.0, 3.0, &steps[..8]).1, 0, "the ground stood still");
+    assert_eq!(walk(12.0, 14.0, &[7.5; 4]).1, 0, "nothing moved");
+}
+
 const SIX: [[u8; 4]; 6] = [
     [220, 40, 40, 255],
     [40, 220, 40, 255],

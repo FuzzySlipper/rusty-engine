@@ -708,6 +708,7 @@ impl Renderer {
         let moved = std::mem::take(&mut self.tables.parts.moved);
         let created = std::mem::take(&mut self.tables.parts.created);
         let morphed = std::mem::take(&mut self.tables.parts.morphed);
+        let resurfaced = std::mem::take(&mut self.tables.parts.resurfaced);
         self.temporal.note_parts(&moved, &created);
         self.temporal.note_parts(&morphed, &[]);
         let runs_changed = std::mem::take(&mut self.tables.scatter_runs_changed);
@@ -790,6 +791,7 @@ impl Renderer {
         if regrouped || caster_moved || layers_changed {
             self.cull_casters(&moved, false);
         }
+        self.shadows.recast(&resurfaced);
         self.tables.parts.reshaped.clear();
         self.prepare_ray_scene(regrouped || runs_changed || shown_moved);
         uploaded

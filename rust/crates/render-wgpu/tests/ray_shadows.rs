@@ -204,12 +204,54 @@ fn rays_trace_the_suns_shadows_through_masked_texels_in_place_of_its_cascades() 
         (0.3..0.7).contains(&((half - none) as f32 / cast)),
         "a half-clear card casts {half} of {card_traced}, {none} without it"
     );
+    a_swaying_card_casts_whole(&gpu, card_traced);
     masks_sample_as_their_materials_do(&gpu, none);
     blended_parts_trace_their_own_shadow(&gpu);
     a_view_of_part_of_its_target_finds_its_surfaces(&gpu);
     a_sunlit_floor_is_lit_to_the_pictures_edges(&gpu);
     a_temporal_stage_gathers_a_penumbra(&gpu);
     refused_without_ray_queries();
+}
+
+/// A swaying card's vertex alpha is how far it flutters, not its coverage: a
+/// card whose alpha is 0 casts whole, as the picture draws it.
+fn a_swaying_card_casts_whole(gpu: &Gpu, whole: usize) {
+    let mut harness = Harness::on(gpu.clone(), options(true));
+    scene(&mut harness, None);
+    let mut card = box_mesh([-0.02, 0.2, -0.6], [0.02, 1.4, 0.6], |_| 0);
+    let vertices = card.layout.vertex_count as usize;
+    let MeshPayloadSource::Inline { colors, .. } = &mut card.source else {
+        unreachable!()
+    };
+    *colors = Some([1.0, 1.0, 1.0, 0.0].repeat(vertices).into());
+    card.layout.attributes.push(MeshAttribute {
+        name: MeshAttributeName::Color,
+        components: 4,
+        kind: MeshAttributeKind::F32,
+    });
+    harness.apply(vec![
+        RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
+                double_sided: true,
+                wind: Some(MaterialWindDescriptor {
+                    bend: 0.0,
+                    flutter: 0.1,
+                }),
+                ..material("material/blade", [0.9, 0.9, 0.9, 1.0], None)
+            },
+        },
+        static_mesh("mesh/blade", card, "material/blade"),
+        instance(
+            CARD,
+            None,
+            "mesh/blade",
+            transform([1.5, 0.0, -6.0], 0.0, [1.0; 3]),
+        ),
+    ]);
+    frame(&mut harness);
+    let cast = shadowed(&frame(&mut harness))[1];
+    assert!(cast.abs_diff(whole) < 20, "{cast} of {whole}");
 }
 
 /// The right half's shadow pixels with a card of `material` in the scene.

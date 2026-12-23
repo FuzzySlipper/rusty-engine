@@ -50,10 +50,10 @@ A blended material's parts cast no shadow (a lake does not shadow its bed,
 glass throws no block of dark) unless the material sets
 `TranslucentShadow`, when they cast as opaque parts do. A layer re-renders
 only when its view changes (the light moves, turns or changes range; a
-cascade when the camera moves) or a part in it is added, removed, moved or
-posed. A lamp that flickers by changing colour or intensity
-re-renders nothing, and a moving object re-renders only the layers that see
-it.
+cascade when the camera moves), a part in it is added, removed, moved or
+posed, or heightfield ground in it morphs as the focus nears. A lamp that
+flickers by changing colour or intensity re-renders nothing, and a moving
+object re-renders only the layers that see it.
 
 ### Quality and budget
 
@@ -451,8 +451,9 @@ and `covered` mark the pixels whose own surface the ray scene lacks or hides:
   metalness and emission for a material, no normal maps (a voxel volume keeps
   all its maps), layers, decals or weather; a product's shader by its material
   alone.
-- Met as it stands before its morph: heightfield ground with a cut-out, nearing
-  a coarser ring. Where it is drawn lower, its own unmorphed ground shades it.
+- Met as it stands before its morph: heightfield ground drawn as triangles
+  (`--heightfield-triangles`), nearing a coarser ring. Where it is drawn lower,
+  its own unmorphed ground shades it.
 - One surface where the world pass has many: a distant plant's card is lit at
   the mean of the normals it stands for, without their spread.
 - The reference blocks every light by the geometry, whether or not the light

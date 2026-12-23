@@ -214,22 +214,16 @@ fn terrain_block_hit(part: u32, block: u32, origin: vec3<f32>, direction: vec3<f
     return -1.0;
 }
 
-// The surface of a part's page at a hit, in the part's own space.
-struct TerrainPoint {
-    // Smooth, and its triangle's.
-    normal: vec3<f32>,
-    geometric: vec3<f32>,
-    // Its linear tint.
-    color: vec3<f32>,
-    // Its place in the heightfield, as a tile's uvs name it past their
-    // origin.
-    uv: vec2<f32>,
-    // The width of its cells.
-    width: f32,
+// Where in `block` of its page a hit at `local` lies: its cell, how much of
+// each of the cell's corners its triangle has there, and the triangle's plane
+// (`cell_plane`).
+struct TerrainPlace {
+    cell: vec2<u32>,
+    weights: vec4<f32>,
+    plane: vec3<f32>,
 };
 
-fn terrain_point(part: u32, block: u32, local: vec3<f32>) -> TerrainPoint {
-    let page = ray_page(part);
+fn terrain_place(page: RayPage, block: u32, local: vec3<f32>) -> TerrainPlace {
     let blocks = (page.cells + TERRAIN_BLOCK - 1u) / TERRAIN_BLOCK;
     let low = vec2<u32>(block % blocks, block / blocks) * TERRAIN_BLOCK;
     let high = min(low + TERRAIN_BLOCK, vec2<u32>(page.cells));
@@ -240,8 +234,6 @@ fn terrain_point(part: u32, block: u32, local: vec3<f32>) -> TerrainPoint {
     // On the diagonal, the one that is the part's.
     let side = cell_side(corners, at);
     let second = side > 0.0 && (side > 1e-3 || cell_owned(page, vec2<u32>(cell), true));
-    let plane = cell_plane(corners, second);
-    // Each corner's weight in the triangle.
     var weights: vec4<f32>;
     if cell_falls(corners) {
         weights = select(
@@ -256,24 +248,60 @@ fn terrain_point(part: u32, block: u32, local: vec3<f32>) -> TerrainPoint {
             second,
         );
     }
+    return TerrainPlace(vec2<u32>(cell), weights, cell_plane(corners, second));
+}
+
+// A page's place in the heightfield, as a tile's uvs name it.
+fn terrain_uv(part: u32, local: vec3<f32>) -> vec2<f32> {
+    return local.xz + vec2<f32>(ray_rows[part].normal_x.w, ray_rows[part].normal_z.w);
+}
+
+// The tint's alpha at a hit.
+fn terrain_alpha(part: u32, block: u32, local: vec3<f32>) -> f32 {
+    let page = ray_page(part);
+    if !page.detailed {
+        return 1.0;
+    }
+    let place = terrain_place(page, block, local);
+    var alpha = 0.0;
+    for (var corner = 0u; corner < 4u; corner++) {
+        let texel = page_place(page, place.cell + vec2<u32>(corner & 1u, corner >> 1u));
+        alpha += place.weights[corner] * unpack_tint(page_texel(texel + 1u).xy).a;
+    }
+    return alpha;
+}
+
+// The surface of a part's page at a hit, in the part's own space.
+struct TerrainPoint {
+    // Smooth, and its triangle's.
+    normal: vec3<f32>,
+    geometric: vec3<f32>,
+    // Its linear tint.
+    color: vec3<f32>,
+    // The width of its cells.
+    width: f32,
+};
+
+fn terrain_point(part: u32, block: u32, local: vec3<f32>) -> TerrainPoint {
+    let page = ray_page(part);
+    let place = terrain_place(page, block, local);
     var normal = vec3<f32>(0.0);
     var color = vec3<f32>(0.0);
     for (var corner = 0u; corner < 4u; corner++) {
-        if weights[corner] <= 0.0 {
+        let weight = place.weights[corner];
+        if weight <= 0.0 {
             continue;
         }
-        let vertex = vec2<u32>(cell) + vec2<u32>(corner & 1u, corner >> 1u);
+        let vertex = place.cell + vec2<u32>(corner & 1u, corner >> 1u);
         let texel = page_place(page, vertex);
         let surface = page_texel(texel);
-        normal += weights[corner]
-            * normalize(mix(unpack_upward(surface.z), unpack_upward(surface.w), page_share(page, vertex)));
-        color += weights[corner] * select(vec3<f32>(1.0), unpack_tint(page_texel(texel + 1u).xy).rgb, page.detailed);
+        normal += weight * normalize(mix(unpack_upward(surface.z), unpack_upward(surface.w), page_share(page, vertex)));
+        color += weight * select(vec3<f32>(1.0), unpack_tint(page_texel(texel + 1u).xy).rgb, page.detailed);
     }
     return TerrainPoint(
         normalize(normal),
-        normalize(vec3<f32>(-plane.y, page.width, -plane.z)),
+        normalize(vec3<f32>(-place.plane.y, page.width, -place.plane.z)),
         color,
-        local.xz,
         page.width,
     );
 }

@@ -20,7 +20,7 @@ enable wgpu_binding_array;
 
 #import rusty::surface::voxel_uv
 #ifdef RAY_TRACE
-#import rusty::terrain_ray::terrain_block_hit
+#import rusty::terrain_ray::{terrain_alpha, terrain_block_hit, terrain_uv}
 #import rusty::volume::{volume_grid, volume_trace, VolumeHit}
 #endif
 
@@ -32,8 +32,9 @@ struct RayPart {
     // first vertex in `ray_vertices`; z: its base texture's slot
     // (`NO_TEXTURE`: none); w: `PART_MASKED` when its material is masked,
     // and `PART_VOXEL` when a voxel surface, which tiles by `tile` and
-    // `sample_rect`, and `PART_PAGE` when a heightfield tile's page, which
-    // has no place in the pools.
+    // `sample_rect`, `PART_PAGE` when a heightfield tile's page, which has
+    // no place in the pools, and `PART_WHOLE` when its vertices' alpha is not
+    // coverage.
     slots: vec4<u32>,
     // The base uv transform's rows (`rusty::surface::transform_uv`), then
     // the alpha cutoff (u.w) and the part's colour alpha (v.w), which
@@ -90,6 +91,7 @@ const NO_TEXTURE: u32 = 0xffffffffu;
 const PART_MASKED: u32 = 1u;
 const PART_VOXEL: u32 = 2u;
 const PART_PAGE: u32 = 4u;
+const PART_WHOLE: u32 = 8u;
 // The table offset a voxel volume's instance carries, which nothing else
 // does (`ray_scene::VOLUME_OFFSET`): its box is a volume's, not a page's.
 const RAY_VOLUME: u32 = 1u;
@@ -126,25 +128,48 @@ fn ray_hit_opaque(candidate: RayIntersection) -> bool {
         uv += weights[corner] * vec2<f32>(ray_vertices[at + UV_FLOAT], ray_vertices[at + UV_FLOAT + 1u]);
         alpha += weights[corner] * ray_vertices[at + ALPHA_FLOAT];
     }
-    alpha *= part.uv_v.w;
-    if part.slots.z != NO_TEXTURE {
-        let at = ray_voxel_uv(part, uv);
-        alpha *= textureSampleLevel(ray_textures[part.slots.z], ray_samplers[part.slots.z], at, 0.0).a;
-    }
-    return alpha >= part.uv_u.w;
+    return ray_covered(part, uv, alpha);
 }
 
+// Whether a masked part covers its base texture's `uv`, where its vertices'
+// alpha is `alpha`.
+fn ray_covered(part: RayPart, uv: vec2<f32>, alpha: f32) -> bool {
+    var coverage = part.uv_v.w * select(alpha, 1.0, (part.slots.w & PART_WHOLE) != 0u);
+    if part.slots.z != NO_TEXTURE {
+        let at = ray_voxel_uv(part, uv);
+        coverage *= textureSampleLevel(ray_textures[part.slots.z], ray_samplers[part.slots.z], at, 0.0).a;
+    }
+    return coverage >= part.uv_u.w;
+}
+
+// The most cut-outs of one block of a page a ray passes: it crosses at most
+// eight of its cells, each of two triangles.
+const PAGE_CUTS: u32 = 16u;
+
 // How far along the ray a candidate box's piece of a heightfield page is met,
-// within `far`; negative for not at all.
+// within `far`; negative for not at all. A cut-out lets the ray on to the
+// block's next triangle.
 fn ray_page_hit(candidate: RayIntersection, origin: vec3<f32>, direction: vec3<f32>, far: f32) -> f32 {
-    return terrain_block_hit(
-        candidate.instance_custom_data,
-        candidate.primitive_index,
-        candidate.world_to_object * vec4<f32>(origin, 1.0),
-        candidate.world_to_object * vec4<f32>(direction, 0.0),
-        0.0,
-        far,
-    );
+    let id = candidate.instance_custom_data;
+    let block = candidate.primitive_index;
+    let start = candidate.world_to_object * vec4<f32>(origin, 1.0);
+    let along = candidate.world_to_object * vec4<f32>(direction, 0.0);
+    let masked = (ray_parts[id].slots.w & PART_MASKED) != 0u;
+    var near = 0.0;
+    for (var passed = 0u; passed < PAGE_CUTS; passed++) {
+        let time = terrain_block_hit(id, block, start, along, near, far);
+        if time < 0.0 || !masked {
+            return time;
+        }
+        let local = start + along * time;
+        let uv = terrain_uv(id, local);
+        let alpha = terrain_alpha(id, block, local);
+        if ray_covered(ray_parts[id], uv, alpha) {
+            return time;
+        }
+        near = time * 1.000001 + 1e-6;
+    }
+    return -1.0;
 }
 
 // The first solid cell a ray from `origin` along `direction` meets in the

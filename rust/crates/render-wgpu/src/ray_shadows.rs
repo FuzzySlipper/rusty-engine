@@ -43,6 +43,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use crate::ray_gi::{EmissivePart, Lamp};
+use crate::shaders::Features;
 use crate::tables::{
     CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Surface, VolumeSurface,
 };
@@ -65,10 +66,11 @@ const BLUE_NOISE: &[u8; 8192] = include_bytes!("blue_noise.bin");
 const PART_BYTES: u64 = (PART_WORDS * 4) as u64;
 /// A part's texture slot when it has none (`ray.wgsl` `NO_TEXTURE`).
 const NO_TEXTURE: u32 = u32::MAX;
-/// `RayPart.slots.w` (`ray.wgsl` `PART_MASKED`, `PART_VOXEL`).
+/// `RayPart.slots.w` (`ray.wgsl`).
 const PART_MASKED: u32 = 1;
 const PART_VOXEL: u32 = 2;
 const PART_PAGE: u32 = 4;
+const PART_WHOLE: u32 = 8;
 /// The ray's start off the surface along its normal at the camera, and how
 /// much it grows a metre away, metres: past self-intersection with the
 /// surface's own triangles at the depths the world pass draws.
@@ -728,12 +730,17 @@ impl Renderer {
             !parts.state[entry.part as usize]
                 .class
                 .features
-                .contains(crate::shaders::Features::MASK)
+                .contains(Features::MASK)
         });
         for (entry, first_index, first_vertex) in placed {
             let Some(Some(part)) = parts.meta.get(entry.part as usize) else {
                 continue;
             };
+            // As the raster passes read it: the wind's flutter, or occlusion.
+            let features = parts.state[entry.part as usize].class.features;
+            let alpha_is_no_coverage = [Features::WIND, Features::VERTEX_OCCLUSION]
+                .iter()
+                .any(|feature| features.contains(*feature));
             let at = entry.part as usize * crate::tables::PART_ROW_FLOATS;
             let colour = &parts.gpu[at + 28..at + 32];
             let emission = &parts.gpu[at + 32..at + 35];
@@ -785,7 +792,8 @@ impl Renderer {
                                 )
                             });
                     let kind = u32::from(params.alpha_cutoff.is_some()) * PART_MASKED
-                        + u32::from(params.voxel_surface.is_some()) * PART_VOXEL;
+                        + u32::from(params.voxel_surface.is_some()) * PART_VOXEL
+                        + u32::from(alpha_is_no_coverage) * PART_WHOLE;
                     let mut row_words = [0u32; PART_WORDS];
                     row_words[..4].copy_from_slice(&[first_index, first_vertex, slot, kind]);
                     row_words[4..8].copy_from_slice(&[
@@ -1060,11 +1068,7 @@ impl Renderer {
             let module = self
                 .layouts
                 .shaders
-                .module(
-                    device,
-                    crate::shaders::Entry::RayMask,
-                    crate::shaders::Features::RAY_TRACE,
-                )
+                .module(device, crate::shaders::Entry::RayMask, Features::RAY_TRACE)
                 .expect("the ray mask composes");
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("render-wgpu ray occlusion"),
@@ -1220,11 +1224,7 @@ impl Renderer {
             let module = self
                 .layouts
                 .shaders
-                .module(
-                    device,
-                    crate::shaders::Entry::RayMask,
-                    crate::shaders::Features::RAY_TRACE,
-                )
+                .module(device, crate::shaders::Entry::RayMask, Features::RAY_TRACE)
                 .expect("the ray mask composes");
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("render-wgpu ray mask"),

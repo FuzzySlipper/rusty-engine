@@ -154,17 +154,22 @@ and `SampleMilliseconds` report its work.
   (`terrain_derive.wgsl`); every tile of a size draws one shared grid of
   indices, whose vertices read the page (`rusty::terrain`), and so does each
   pass: world, depth, casters, motion and water. The Engine makes no
-  triangles of a tile on the CPU, but for a baked probe volume, which makes
-  them from the page when it first asks. `rusty-scene-render --heightfield-triangles` draws a
-  [scene snapshot](presentation-capture.md#scene-snapshots) that way throughout, to compare the two
-  on one adapter.
+  triangles of a tile on the CPU, but for a baked probe volume: the bake's
+  worker makes them from the page the first time (10 to 14 ms for the 500,000
+  of a whole field, on 32 threads). `rusty-scene-render
+  --heightfield-triangles` draws a
+  [scene snapshot](presentation-capture.md#scene-snapshots) from triangles
+  throughout, to compare the two on one adapter.
 - **Rays.** Ray-traced shadows, occlusion and global illumination meet the
   ground in the pages too (`rusty::terrain_ray`), where it draws, morph
-  included. The [ray scene](lighting.md#ray-traced-sun-shadows) holds a tile
-  as boxes, one for each block of its cells, and a ray that reaches a box
-  walks the block's triangles in its shader. Boxes take a thirty-fifth of the
-  triangles' memory and nothing expands them on the CPU, but they cost more to
-  trace, as GPUs meet triangles in hardware. 783 tiles at 1920×1080:
+  and a masked material's cut-outs included. Glowing ground gives its light
+  through the bounced rays that hit it alone, as it isn't sampled as a light:
+  a small bright patch is noisy. The
+  [ray scene](lighting.md#ray-traced-sun-shadows) holds a tile as boxes, one
+  for each block of its cells, and a ray that reaches a box walks the block's
+  triangles in its shader. Boxes take a thirty-fifth of the triangles' memory
+  and nothing expands them on the CPU, but they cost more to trace, as GPUs
+  meet triangles in hardware. 783 tiles at 1920×1080:
 
   | | Radeon 8060S, boxes / triangles | RTX 3080, boxes / triangles |
   | --- | --- | --- |
@@ -173,17 +178,16 @@ and `SampleMilliseconds` report its work.
   | Traced occlusion | 0.35 / 0.32 ms | 0.2 / 0.1 ms |
   | Global illumination's paths | 6.2 / 5.5 ms | not timed |
 
-  A tile whose material is masked, or casts through a product's own
-  stage, is expanded to triangles for rays, on workers and without its morph;
-  `rusty-scene-render --ray-terrain-triangles` has them all so, to compare.
+  `rusty-scene-render --ray-terrain-triangles` has rays meet the triangles
+  instead, without their morph, to compare.
 - **What draws.** A ring draws the tiles of its region; a coarser tile keeps
   drawing until every finer tile within it has a page, then gives way to them
-  all at once where they [would show](#rings), and a finer tile draws only where every coarser tile above it
-  has given way. So the ground has no holes while a ring loads (after a
-  teleport the coarsest ring covers everything first) and nothing overlaps,
-  whatever order tiles land in. Tiles are
-  kept a region tile beyond the region, so a focus wavering on a boundary
-  samples nothing twice; beyond that they are let go.
+  all at once where they [would show](#rings), and a finer tile draws only
+  where every coarser tile above it has given way. So the ground has no holes
+  while a ring loads (after a teleport the coarsest ring covers everything
+  first) and nothing overlaps, whatever order tiles land in. Tiles are kept a
+  region tile beyond the region, so a focus wavering on a boundary samples
+  nothing twice; beyond that they are let go.
 - **Textures.** A tile's uvs are the heightfield's own x and z, which a voxel
   surface material reads as tile coordinates (`TileScale` cells a repeat),
   and triplanar materials project the heightfield's own positions: textures

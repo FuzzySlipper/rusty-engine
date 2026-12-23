@@ -7,7 +7,7 @@
 // world pass draws, a heightfield tile's page or a voxel volume's cell.
 
 #import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, NO_TEXTURE, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
-#import rusty::terrain_ray::{ray_rows, terrain_point}
+#import rusty::terrain_ray::{terrain_point, terrain_uv}
 #import rusty::volume::{volume_grid, NO_AXIS}
 #import rusty::volume_material::volume_surface
 
@@ -48,7 +48,8 @@ fn pooled_vec3(vertex: u32, float: u32) -> vec3<f32> {
 fn resolve_page_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
     let part = ray_parts[hit.part];
     let position = origin + direction * hit.t;
-    let point = terrain_point(hit.part, hit.primitive, hit.world_to_object * vec4<f32>(position, 1.0));
+    let local = hit.world_to_object * vec4<f32>(position, 1.0);
+    let point = terrain_point(hit.part, hit.primitive, local);
     let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
     var geometric = normalize(point.geometric * from_world);
     geometric = select(geometric, -geometric, dot(geometric, direction) > 0.0);
@@ -56,11 +57,8 @@ fn resolve_page_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Sur
     normal = select(normal, -normal, dot(normal, direction) > 0.0);
     var base = part.surface.rgb * point.color;
     if part.slots.z != NO_TEXTURE {
-        let row = ray_rows[hit.part];
-        let uv = point.uv + vec2<f32>(row.normal_x.w, row.normal_z.w);
-        base *= textureSampleLevel(
-            ray_textures[part.slots.z], ray_samplers[part.slots.z], ray_voxel_uv(part, uv), 0.0,
-        ).rgb;
+        let at = ray_voxel_uv(part, terrain_uv(hit.part, local));
+        base *= textureSampleLevel(ray_textures[part.slots.z], ray_samplers[part.slots.z], at, 0.0).rgb;
     }
     let roughness = part.surface.w;
     return SurfaceHit(
@@ -69,7 +67,7 @@ fn resolve_page_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Sur
         geometric,
         part.emission.rgb,
         HitMaterial(base, part.emission.w, roughness, roughness * roughness),
-        false,
+        (part.slots.w & PART_MASKED) != 0u,
         0.5 * point.width * point.width,
         0.0,
     );

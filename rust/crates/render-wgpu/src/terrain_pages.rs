@@ -10,9 +10,9 @@
 //! A page is written once: a tile sampled again is another page, and its
 //! texels are free when nothing draws the one before.
 //!
-//! What reads triangles (a masked tile's rays, the indirect light's bake, a wireframe, a
-//! ghost plate) has the tile expanded on the CPU when it first asks
-//! (`TerrainPage::triangles`, `CpuGeometry::page`). So does the whole tile
+//! What reads triangles (the indirect light's bake, a wireframe, a ghost
+//! plate) has the tile expanded on the CPU when it first asks
+//! (`TerrainPage::triangles`, `CpuGeometry::page`). So is the whole tile
 //! where no page can hold it: a device without the kernel, a texture as
 //! large as the device takes, or `RendererOptions::heightfield_triangles`.
 
@@ -103,7 +103,6 @@ pub(crate) struct TerrainPage {
     asset: Arc<StaticMeshAsset>,
     free: Arc<Mutex<Ranges>>,
     triangles: OnceLock<Option<Arc<GpuMesh>>>,
-    asked: std::sync::atomic::AtomicBool,
     expanded: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -136,17 +135,6 @@ impl TerrainPage {
                     .map(Arc::new)
             })
             .as_ref()
-    }
-
-    /// Whether `triangles` answers at once.
-    pub fn is_expanded(&self) -> bool {
-        self.triangles.get().is_some()
-    }
-
-    /// Whether this is the first to ask for its triangles ahead of reading
-    /// them.
-    pub fn ask(&self) -> bool {
-        !self.asked.swap(true, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether it draws a tile's water, not its ground.
@@ -366,7 +354,6 @@ impl TerrainPages {
             asset: asset.clone(),
             free: self.free.clone(),
             triangles: OnceLock::new(),
-            asked: Default::default(),
             expanded: self.expanded.clone(),
         });
         self.pending.push(Arc::downgrade(&page));

@@ -6,6 +6,8 @@
 use crate::Gpu;
 
 /// Cells along a block's side (`rusty::terrain_ray::TERRAIN_BLOCK`).
+/// On a Radeon 8060S rays cost no less with 2, for four times the memory, and
+/// more with 8.
 const BLOCK: u32 = 4;
 const WORKGROUP: u32 = 8;
 /// A page's job, as far apart as a dynamic offset steps.

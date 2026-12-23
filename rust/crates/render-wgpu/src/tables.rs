@@ -1218,6 +1218,10 @@ pub(crate) struct Parts {
     /// Parts whose morph changed since the last frame: their vertices move
     /// though their model does not (`motion.rs`).
     pub morphed: HashSet<PartId>,
+    /// Those among them whose surface moved, so what it casts did: a tile
+    /// nearer or farther than its morph's range stands still as the focus
+    /// moves.
+    pub resurfaced: HashSet<PartId>,
     /// The parts drawn from heightfield pages, and a count of the writes to
     /// any: what is made of the shown ground follows it
     /// (`terrain_horizon.rs`).
@@ -1258,6 +1262,28 @@ pub(crate) struct Parts {
     pub selecting: bool,
     /// Debug-layer parts draw: inspection shows the Debug layer.
     debug_shown: bool,
+}
+
+/// The share of its morph all of a part in `bounds` has gone by its distance
+/// from the focus (`rusty::terrain::morph_share`): 0 or 1, or none where that
+/// differs from place to place.
+fn whole_morph([start, end, x, z]: [f32; 4], bounds: &Aabb) -> Option<f32> {
+    if end <= 0.0 {
+        return Some(0.0);
+    }
+    let reach = |least: f32, most: f32, focus: f32| {
+        let [a, b] = [least - focus, focus - most];
+        (a.max(b).max(0.0), a.abs().max(b.abs()))
+    };
+    let (near_x, far_x) = reach(bounds.min.x, bounds.max.x, x);
+    let (near_z, far_z) = reach(bounds.min.z, bounds.max.z, z);
+    if far_x.max(far_z) <= start {
+        Some(0.0)
+    } else if near_x.max(near_z) >= end {
+        Some(1.0)
+    } else {
+        None
+    }
 }
 
 impl Parts {
@@ -1471,10 +1497,16 @@ impl Parts {
     /// its place moved) and mark it for upload.
     pub fn set_morph(&mut self, id: PartId, fade: [f32; 4], instance: [f32; 4]) {
         let row = &mut self.rows[id as usize];
-        if (row.fade, row.instance) == (fade, instance) {
+        let before = (row.fade, row.instance);
+        if before == (fade, instance) {
             return;
         }
         (row.fade, row.instance) = (fade, instance);
+        let bounds = &self.state[id as usize].local_bounds;
+        let share = whole_morph(fade, bounds);
+        if before.1 != instance || share.is_none() || share != whole_morph(before.0, bounds) {
+            self.resurfaced.insert(id);
+        }
         let start = id as usize * PART_ROW_FLOATS + 36;
         self.gpu[start..start + 4].copy_from_slice(&fade);
         self.gpu[start + 4..start + 8].copy_from_slice(&instance);

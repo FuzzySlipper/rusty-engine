@@ -18,10 +18,9 @@
 //!   holds a box for each block of 4×4 cells, from the least to the greatest
 //!   height its vertices morph through, which a compute pass reads from the
 //!   page (`terrain_boxes.wgsl`), and a ray that reaches a box meets the
-//!   block's triangles in its shader, morph included (`rusty::terrain_ray`).
-//!   A tile whose material masks or casts through a product stage, or all of
-//!   them under [`Renderer::set_ray_terrain_triangles`], are expanded to
-//!   triangles by a worker instead.
+//!   block's triangles in its shader, morph and cut-outs included
+//!   (`rusty::terrain_ray`). Under [`Renderer::set_ray_terrain_triangles`]
+//!   they are expanded to triangles instead.
 //! - **Voxel volumes** (`volumes.rs`) have no triangles: each is an
 //!   instance of one BLAS they all share, a box, stretched over its solid
 //!   cells. A ray that comes to the box walks the cells (`rusty::ray`), so
@@ -717,8 +716,6 @@ pub(crate) struct RayScene {
     /// Heightfield pages are expanded to triangles, not met as boxes.
     terrain_triangles: bool,
     boxes: Option<crate::terrain_boxes::BoxKernel>,
-    /// Heightfield pages to have expanded to triangles, for their BLAS.
-    unexpanded: Vec<Arc<crate::terrain_pages::TerrainPage>>,
     /// Since which walk each range waiting for a build has waited.
     waiting_since: HashMap<BlasKey, u64>,
     walks: u64,
@@ -790,7 +787,6 @@ impl RayScene {
             waiting: 0,
             terrain_triangles: false,
             boxes: None,
-            unexpanded: Vec::new(),
             waiting_since: HashMap::new(),
             walks: 0,
             blas_builds: 0,
@@ -1034,12 +1030,6 @@ impl Renderer {
             .retain(|(done, _)| !done.load(Ordering::Acquire));
         scene.built_this_frame = false;
         scene.stale |= changed;
-        for page in scene.unexpanded.drain(..) {
-            let gpu = self.gpu.clone();
-            self.preparation.aside(move || {
-                page.triangles(&gpu);
-            });
-        }
         if scene.boxes.is_none() && !self.tables.parts.terrain.is_empty() {
             let module = self
                 .layouts
@@ -1083,8 +1073,6 @@ impl Renderer {
         let mut used = HashSet::new();
         // Ranges needing a build, with their triangles and since when.
         let mut wanted: Vec<(Build<'a>, u64, u64)> = Vec::new();
-        // Pages' parts whose triangles are still to come.
-        let (mut unexpanded, mut unbuilt) = (0, Vec::new());
         scene.walks += 1;
         let walk = scene.walks;
         for (id, part) in parts.meta.iter().enumerate() {
@@ -1145,30 +1133,13 @@ impl Renderer {
                 continue;
             }
             let key = blas_key(part, state);
-            // A heightfield page is met as boxes, or as triangles once a
-            // worker has expanded it.
-            let boxes = mesh.terrain.is_some() && key.opaque && !scene.terrain_triangles;
-            let page = mesh
-                .terrain
-                .as_ref()
-                .filter(|page| !boxes && !page.is_expanded());
-            if let Some(page) = page {
-                unexpanded += 1;
-                if page.ask() {
-                    scene.unexpanded.push(page.clone());
-                }
-            }
+            let boxes = mesh.terrain.is_some() && !scene.terrain_triangles;
             let current = scene.blases.get(&key).is_some_and(|entry| {
                 ptr_eq(&entry.source, &mesh.cpu)
                     && entry.revision == mesh.revision
                     && entry.boxes == boxes
             });
-            if page.is_some() {
-                // What its tile had before stands in for it (`take_over`).
-                if used.insert(key.clone()) {
-                    unbuilt.push(key.clone());
-                }
-            } else if !current && used.insert(key.clone()) {
+            if !current && used.insert(key.clone()) {
                 let triangles = u64::from(part.index_count / 3);
                 let cost = if boxes { BOXES_COST } else { triangles };
                 wanted.push(((key.clone(), mesh, boxes), cost, walk));
@@ -1188,7 +1159,7 @@ impl Renderer {
                     index_count: 0,
                     page: true,
                 });
-            } else if page.is_none() && pooled {
+            } else if pooled {
                 if let Some(triangles) = mesh.as_triangles(&self.gpu) {
                     let (first_index, index_count) = mesh.triangle_range(part, triangles);
                     masked.push(crate::ray_shadows::Masked {
@@ -1211,7 +1182,7 @@ impl Renderer {
                 bend: self.wind_bend(&part.material, state.class.features),
             });
         }
-        unbuilt.extend(wanted.iter().map(|((key, ..), ..)| key.clone()));
+        let unbuilt: Vec<BlasKey> = wanted.iter().map(|((key, ..), ..)| key.clone()).collect();
         take_over(scene, &used, &unbuilt);
         for ((key, ..), _, since) in &mut wanted {
             *since = *scene.waiting_since.entry(key.clone()).or_insert(walk);
@@ -1237,7 +1208,7 @@ impl Renderer {
         for (key, ..) in &builds {
             scene.waiting_since.remove(key);
         }
-        scene.waiting = wanted.len() as u32 + unexpanded;
+        scene.waiting = wanted.len() as u32;
         scene.instances = instances;
         scene.masked = masked;
         scene.volumes = volumes;

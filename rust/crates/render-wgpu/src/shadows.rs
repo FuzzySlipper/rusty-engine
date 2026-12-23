@@ -991,6 +991,20 @@ impl ShadowMaps {
         (replaced, changed)
     }
 
+    /// The layers `parts` cast into draw them again: their surfaces moved
+    /// within their bounds, so no list differs.
+    pub fn recast(&mut self, parts: &HashSet<crate::tables::PartId>) {
+        if parts.is_empty() {
+            return;
+        }
+        for layer in &mut self.layers {
+            let holds = |list: &DrawList| list.ids.iter().any(|id| parts.contains(id));
+            let cast = holds(&layer.casters);
+            layer.casters_revision += u64::from(cast);
+            layer.stale |= cast || holds(&layer.dynamic);
+        }
+    }
+
     /// Write one layer's view after a cascade fit.
     pub fn write_view(&self, queue: &wgpu::Queue, layer: usize) {
         queue.write_buffer(

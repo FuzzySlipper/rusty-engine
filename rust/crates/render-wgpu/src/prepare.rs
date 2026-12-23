@@ -207,27 +207,6 @@ impl Preparation {
         }
     }
 
-    /// Run `work` on a worker. It leaves what it makes where who asked for it
-    /// looks: nothing here waits for it or takes it in.
-    pub(crate) fn aside(&mut self, work: impl FnOnce() + Send + 'static) {
-        let job = Job {
-            id: String::new(),
-            generation: 0,
-            work: Box::new(move || {
-                work();
-                Err(String::new())
-            }),
-        };
-        match self.workers() {
-            Some(workers) => {
-                if let Err(mpsc::SendError(job)) = workers.jobs.send(job) {
-                    run(job, &self.finished_sender);
-                }
-            }
-            None => run(job, &self.finished_sender),
-        }
-    }
-
     /// Prepare `definition`, finished when `later` resolves: a variant's
     /// pipelines, which a browser compiles off its queue
     /// (`VariantWork::make_later`). No call can wait for that, so one that
