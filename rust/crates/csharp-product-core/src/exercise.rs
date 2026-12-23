@@ -722,7 +722,8 @@ pub(crate) fn complete_voxel_baseline(
             })?;
         let observed: std::collections::BTreeSet<_> = operations
             .iter()
-            .filter_map(|operation| operation.get("op").and_then(serde_json::Value::as_str))
+            .filter_map(|operation| operation.as_object()?.keys().next())
+            .map(String::as_str)
             .collect();
         let missing: Vec<_> = REQUIRED
             .iter()

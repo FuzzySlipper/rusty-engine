@@ -1541,11 +1541,14 @@ impl RenderNode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
-    tag = "op",
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+// Written as `{"update": {..}}`, with no serde `tag`: serde reads what a
+// tagged enum holds through a buffer, and a browser's renderer decodes every
+// op of every call.
+//
 // A retained op is as large as a material definition; the ops are applied
 // and retained, not kept in bulk, so the size is not worth an indirection.
 #[allow(clippy::large_enum_variant)]
@@ -1744,9 +1747,6 @@ pub enum RenderDiff {
     },
     /// Changes what the scene is drawn under: its sky, weather, light and
     /// finish.
-    // Tagged like every other op, with its own change under `change`: one
-    // `#[serde(untagged)]` variant makes serde buffer and copy every op of
-    // the enum before decoding it.
     Environment(crate::EnvironmentOp),
 }
 

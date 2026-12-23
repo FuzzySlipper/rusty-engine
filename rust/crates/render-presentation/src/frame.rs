@@ -20,7 +20,11 @@ impl PresentationOpMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "domain", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+// Written as `{"audio": {..}}`, with no serde `tag`: a ghost plate's op holds
+// a captured scene, and what a tagged enum holds is read through a buffer, so
+// a tag here would compile a second reader of every `RenderDiff` into the
+// browser's modules.
 pub enum PresentationOp {
     Audio {
         meta: PresentationOpMeta,

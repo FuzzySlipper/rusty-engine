@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use render_model::{RenderHandle, Transform};
+use render_model::{RenderDiff, RenderFrameDiff, RenderHandle, Transform};
 use render_presentation::*;
 
 fn descriptor(source: u64) -> GhostPlateDescriptor {
@@ -210,5 +210,39 @@ fn canonical_capture_survives_source_changes_and_explicit_recapture_replaces_it(
         .unwrap();
     assert!(
         matches!(&recapture.ops[0], PresentationOp::GhostPlate { op: GhostPlateProjectionOp::Recapture { captured_scene: Some(next), .. }, .. } if next != &capture)
+    );
+}
+
+/// A ghost plate's op is written under its names down to the scene it
+/// captured, so nothing reads that scene through a buffer.
+#[test]
+fn a_captured_scene_is_written_under_the_names_of_its_ops() {
+    let op = PresentationOp::GhostPlate {
+        meta: PresentationOpMeta::new(4),
+        op: GhostPlateProjectionOp::Recapture {
+            handle: GhostPlateHandle::new(3),
+            capture: None,
+            captured_scene: Some(std::sync::Arc::new(RenderFrameDiff::from_ops(vec![
+                RenderDiff::Destroy {
+                    handle: RenderHandle::new(7),
+                },
+            ]))),
+        },
+    };
+    let written = serde_json::to_value(&op).unwrap();
+    assert_eq!(
+        written,
+        serde_json::json!({ "ghostPlate": {
+            "meta": { "sequence": 4 },
+            "op": { "recapture": {
+                "handle": 3,
+                "capture": null,
+                "capturedScene": { "ops": [{ "destroy": { "handle": 7 } }] },
+            } },
+        } })
+    );
+    assert_eq!(
+        serde_json::from_value::<PresentationOp>(written).unwrap(),
+        op
     );
 }

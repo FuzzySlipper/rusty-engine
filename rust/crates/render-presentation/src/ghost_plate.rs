@@ -130,11 +130,11 @@ pub struct GhostPlatePatch {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
-    tag = "op",
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+// No serde `tag`, for the captured scene it holds: see `PresentationOp`.
 pub enum GhostPlateProjectionOp {
     Create {
         handle: GhostPlateHandle,

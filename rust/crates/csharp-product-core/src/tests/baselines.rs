@@ -108,7 +108,7 @@ fn fresh_graphics_and_voxel_baseline_uses_committed_world_without_product_callba
             .as_array()
             .unwrap()
             .iter()
-            .any(|op| op["node"]["metadata"]["sourceEntity"] == 42),
+            .any(|op| op["create"]["node"]["metadata"]["sourceEntity"] == 42),
         "ordinary graphics joins voxel baseline"
     );
 
@@ -161,7 +161,7 @@ fn fresh_graphics_and_voxel_baseline_uses_committed_world_without_product_callba
         .as_array()
         .unwrap()
         .iter()
-        .any(|op| op["op"] == "replaceMeshPayload"));
+        .any(|op| op["replaceMeshPayload"].is_object()));
     let (_, latest) = runtime.connect().unwrap().into_parts();
     assert_ne!(complete_voxel_baseline(&latest).unwrap(), baseline);
     assert_eq!(
@@ -249,7 +249,7 @@ fn lifecycle_baseline_reconstructs_effects_without_replaying_their_delta_revisio
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|op| op["op"]["control"]["muted"] == true)
+                .any(|op| op["audio"]["op"]["control"]["muted"] == true)
     }));
     assert!(encoded.iter().any(|output| output["kind"] == "frame"));
     assert_eq!(runtime.services.presentation_world_revision(), 1);

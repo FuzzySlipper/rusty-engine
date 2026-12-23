@@ -411,7 +411,7 @@ fn exception_after_a_voxel_edit_publishes_the_edit_and_a_fresh_baseline() {
         output["kind"] == "frame"
             && output["frame"]["ops"]
                 .as_array()
-                .is_some_and(|ops| ops.iter().any(|operation| operation["op"] == "destroy"))
+                .is_some_and(|ops| ops.iter().any(|operation| operation["destroy"].is_object()))
     }));
     assert!(encoded
         .iter()
