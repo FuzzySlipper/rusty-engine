@@ -40,6 +40,9 @@ struct Drawn {
     revision: u64,
     pose: VoxelBodyPose,
     visible: bool,
+    /// How much of its palette was looked at for a slot without a material. A
+    /// palette only grows.
+    checked: usize,
 }
 
 pub(super) struct Presentations {
@@ -205,8 +208,12 @@ impl Presentations {
             late.extend(volumes.edit(&edit, bodies));
             for child in &edit.children {
                 if let Some(body) = bodies.get(child.id) {
-                    let pose = body.pose();
-                    self.drawn.insert(child.id, Drawn { pose, ..parent });
+                    let child_drawn = Drawn {
+                        pose: body.pose(),
+                        checked: 0,
+                        ..parent
+                    };
+                    self.drawn.insert(child.id, child_drawn);
                 }
             }
             if bodies.get(edit.body).is_none() {
@@ -236,6 +243,7 @@ impl Presentations {
                     revision: presentation.revision,
                     pose: body.pose(),
                     visible: true,
+                    checked: 0,
                 }
             });
             if drawn.pose != body.pose() {
@@ -246,7 +254,8 @@ impl Presentations {
                 drawn.visible = wanted.visible;
                 late.extend(volumes.set_visible(id, wanted.visible));
             }
-            for value in body.palette().values() {
+            let palette = body.palette().values();
+            for value in &palette[drawn.checked..] {
                 let Some(slot) = value.material().map(VoxelMaterialId::raw) else {
                     continue;
                 };
@@ -265,6 +274,7 @@ impl Presentations {
                     );
                 }
             }
+            drawn.checked = palette.len();
         }
         if !late.is_empty() {
             self.frames.push(RenderFrameDiff::from_ops(late));
