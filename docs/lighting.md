@@ -446,8 +446,8 @@ and `covered` mark the pixels whose own surface the ray scene lacks or hides:
   metalness and emission for a material, no normal maps (a voxel volume keeps
   all its maps), layers, decals or weather; a product's shader by its material
   alone.
-- Met as it stands before its morph: heightfield ground nearing a coarser ring.
-  Where it is drawn lower, its own unmorphed ground shades it.
+- Met as it stands before its morph: heightfield ground with a cut-out, nearing
+  a coarser ring. Where it is drawn lower, its own unmorphed ground shades it.
 - One surface where the world pass has many: a distant plant's card is lit at
   the mean of the normals it stands for, without their spread.
 - The reference blocks every light by the geometry, whether or not the light

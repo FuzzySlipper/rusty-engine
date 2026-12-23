@@ -1140,9 +1140,8 @@ fn ground_drawn_from_its_page_takes_light_as_the_world_pass_lights_it() {
     let gentle = |x: f64, z: f64| (0.3 * (x * 0.5).sin() * (z * 0.4).cos()) as f32;
     let ground = terrain::Terrain::new(gentle).settle([16.0, 0.0]);
     harness.apply(ground);
-    // Within the fine ring's unmorphed reach: rays meet ground as it stands
-    // before its morph.
-    let view = camera([16.0, 5.0, 2.0], 0.0, -70.0);
+    // Near ground, and out to where it morphs toward a coarser ring.
+    let view = camera([16.0, 5.0, 2.0], 0.0, -30.0);
     let light = harness.world_light(&view);
     assert!(harness.renderer.gpu_readout().terrain_pages.pages > 0);
     let reference = harness.rows_reference(&view).expect("the device has rays");

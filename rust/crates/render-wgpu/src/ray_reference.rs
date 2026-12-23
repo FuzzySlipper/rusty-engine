@@ -224,8 +224,9 @@ pub struct ReferenceGaps {
     /// World parts whose normal, roughness, occlusion or emission maps,
     /// layers or triplanar colour a path sees at the first surface only.
     pub mapped_parts: u32,
-    /// Heightfield tiles that morph toward a coarser ring, which rays meet as
-    /// they stand before it: ground drawn lower is covered by its own.
+    /// Heightfield tiles with a cut-out that morph toward a coarser ring:
+    /// rays meet their triangles as they stand before it, not their pages, so
+    /// ground drawn lower is covered by its own.
     pub morphing_parts: u32,
     /// World parts a product's shader shades, which a path meets later by
     /// the material alone.
@@ -1139,7 +1140,8 @@ impl Renderer {
                         gaps.parts_casting_nothing += 1;
                     }
                     gaps.mapped_parts += u32::from(maps.iter().any(|map| features.contains(*map)));
-                    gaps.morphing_parts += u32::from(features.contains(Features::MORPH));
+                    gaps.morphing_parts +=
+                        u32::from(features.contains(Features::MORPH) && features.caster_fragment());
                     gaps.product_shaded_parts += u32::from(features.product() != 0);
                     gaps.leaf_parts += u32::from(features.contains(Features::FOLIAGE));
                     gaps.card_parts += u32::from(features.contains(Features::IMPOSTOR));
