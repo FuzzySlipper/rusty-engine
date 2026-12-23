@@ -281,7 +281,7 @@ impl Boards {
         let mut visible = 0;
         // Growth along `v` stops here.
         open[self.size[v_axis] + 1] = 0;
-        for row in 1..=self.size[v_axis] {
+        for (row, open) in (1..=self.size[v_axis]).zip(&mut open[1..]) {
             let step = row * to_row;
             let mut faces = occluding[own + step];
             if self.any_see_through {
@@ -291,7 +291,7 @@ impl Boards {
                 faces &= !self.same_slot(axis, own + step, across + step, beside);
             }
             faces &= !occluding[across + step] & within;
-            open[row] = faces;
+            *open = faces;
             visible += faces.count_ones();
         }
         visible
