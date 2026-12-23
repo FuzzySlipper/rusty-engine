@@ -547,25 +547,37 @@
           "settle": 2,
           "cues": [
             {
-              "at": 4,
+              "at": 3,
               "say": [
                 "folk.leave"
               ]
             },
             {
-              "at": 5,
+              "at": 3.5,
               "say": [
                 "folk.enter"
               ]
             },
             {
-              "at": 8,
+              "at": 6,
               "say": [
                 "folk.leave"
               ]
             },
             {
+              "at": 6.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
               "at": 9,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 9.5,
               "say": [
                 "folk.enter"
               ]
@@ -577,19 +589,139 @@
               ]
             },
             {
-              "at": 13,
+              "at": 12.5,
               "say": [
                 "folk.enter"
               ]
             },
             {
-              "at": 16,
+              "at": 15,
               "say": [
                 "folk.leave"
               ]
             },
             {
-              "at": 17,
+              "at": 15.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 18,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 18.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 21,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 21.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 24,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 24.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 27,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 27.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 30,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 30.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 33,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 33.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 36,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 36.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 39,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 39.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 42,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 42.5,
+              "say": [
+                "folk.enter"
+              ]
+            },
+            {
+              "at": 45,
+              "say": [
+                "folk.leave"
+              ]
+            },
+            {
+              "at": 45.5,
               "say": [
                 "folk.enter"
               ]
@@ -597,12 +729,68 @@
           ],
           "moments": [
             {
-              "name": "first",
-              "at": 4
+              "name": "visit-1",
+              "at": 3
             },
             {
-              "name": "fifth",
-              "at": 20
+              "name": "visit-2",
+              "at": 6
+            },
+            {
+              "name": "visit-3",
+              "at": 9
+            },
+            {
+              "name": "visit-4",
+              "at": 12
+            },
+            {
+              "name": "visit-5",
+              "at": 15
+            },
+            {
+              "name": "visit-6",
+              "at": 18
+            },
+            {
+              "name": "visit-7",
+              "at": 21
+            },
+            {
+              "name": "visit-8",
+              "at": 24
+            },
+            {
+              "name": "visit-9",
+              "at": 27
+            },
+            {
+              "name": "visit-10",
+              "at": 30
+            },
+            {
+              "name": "visit-11",
+              "at": 33
+            },
+            {
+              "name": "visit-12",
+              "at": 36
+            },
+            {
+              "name": "visit-13",
+              "at": 39
+            },
+            {
+              "name": "visit-14",
+              "at": 42
+            },
+            {
+              "name": "visit-15",
+              "at": 45
+            },
+            {
+              "name": "visit-16",
+              "at": 48
             }
           ]
         }

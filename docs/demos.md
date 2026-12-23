@@ -68,6 +68,10 @@ for every moment:
   one run had is not it. `report.json` says how far into the play it was.
 - **GPU**: the renderer's pass medians. Every pass is in `report.json`, and one
   that got slower is named at the top.
+- **Memory** and **card memory**: what the program holds at the moment, on Linux,
+  the card's where its driver tells (AMD and Intel). Nothing judges them. A leak
+  shows as growth that does not end, as over the visits of `townsfolk/trips`;
+  one reading alone can be far off.
 
 Wall times need a machine with nothing else on it. GPU times need the graphics
 card alone, and at least two repeats. The pictures hold on a busy machine, but

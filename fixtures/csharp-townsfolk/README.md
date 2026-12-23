@@ -34,8 +34,11 @@ What costs what:
   `townsfolk/six` on a pair older than that.
 - **Coming and going** (`Crowd.Follow`). Only people within 120 m exist, so a
   walk makes and drops their instances.
-- **Leaving and entering** lets everything go and opens it again. The process's
-  memory should stop growing after a few visits.
+- **Leaving and entering** lets everything go and opens it again. The play
+  `townsfolk/trips` does it for sixteen visits, and its
+  [report](../../docs/demos.md#comparing-two-engine-versions) gives the memory
+  held at each. It grows over the first ten or so and should then stay: a town
+  that kept its houses held 1.3 GiB more of the card by the last.
 
 Live-debug commands:
 

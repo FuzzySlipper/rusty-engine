@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::{
     capture::{dotnet_root, hold_time, stage, wait_for_origin, Pair, STOP_TIMEOUT},
     lane::{
-        judge, median, pass_medians, review_prompt, unix_seconds, Judged, LaneSettings,
+        judge, median, pass_medians, review_prompt, unix_seconds, Judged, LaneSettings, Memory,
         RenderReadout, RenderRun, RunReport, SceneResult, TimingDelta, Verdict,
     },
     Image,
@@ -350,6 +350,20 @@ fn compare_play(
                     .map(|run| run.moments[index].bakes)
                     .collect::<Vec<_>>()
             });
+            result.memory = Some([0, 1].map(|which| {
+                let held = |of: fn(&Memory) -> Option<u64>| {
+                    let mut each = played[which]
+                        .iter()
+                        .map(|run| of(&run.moments[index].memory))
+                        .collect::<Option<Vec<_>>>()?;
+                    each.sort_unstable();
+                    each.get(each.len() / 2).copied()
+                };
+                Memory {
+                    process_mib: held(|memory| memory.process_mib),
+                    card_mib: held(|memory| memory.card_mib),
+                }
+            }));
             if let Some(more) = more_bakes(&bakes) {
                 result.reasons.push(more);
                 if result.verdict == Verdict::Pass {
@@ -382,6 +396,7 @@ struct At {
     /// Bakes of the indirect light volume since the moment before: they run
     /// on workers, so no pass or frame shows them.
     bakes: u64,
+    memory: Memory,
     image: PathBuf,
 }
 
@@ -689,6 +704,7 @@ fn play_once(
             bakes: bakes - std::mem::replace(&mut baked, bakes),
             gpu_ms: outer_total(&renderer["gpu"], &passes),
             passes,
+            memory: memory_of(host.child.id()),
             image: path,
         });
         readout = Some(readout_of(renderer));
@@ -697,6 +713,55 @@ fn play_once(
         readout: readout.ok_or("the play names no moment")?,
         moments,
     })
+}
+
+/// What a program and those it started hold: resident memory and, where the
+/// driver tells, graphics memory. Read from `/proc`, so on Linux only.
+fn memory_of(program: u32) -> Memory {
+    let number = |text: &str, key: &str| -> Option<u64> {
+        let line = text.lines().find_map(|line| line.strip_prefix(key))?;
+        line.split_whitespace().next()?.parse().ok()
+    };
+    let (mut process, mut clients) = (None, BTreeMap::new());
+    let mut programs = vec![program];
+    while let Some(id) = programs.pop() {
+        let root = PathBuf::from(format!("/proc/{id}"));
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
+        // Any of its threads may have started another.
+        for thread in fs::read_dir(root.join("task"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let started = read(thread.path().join("children"));
+            programs.extend(
+                started
+                    .split_whitespace()
+                    .filter_map(|id| id.parse::<u32>().ok()),
+            );
+        }
+        if let Some(kib) = number(&read(root.join("status")), "VmRSS:") {
+            process = Some(process.unwrap_or(0) + kib);
+        }
+        // Several descriptors can be one client of the driver.
+        for open in fs::read_dir(root.join("fdinfo"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let text = read(open.path());
+            if let (Some(client), Some(kib)) = (
+                number(&text, "drm-client-id:"),
+                number(&text, "drm-total-vram:"),
+            ) {
+                clients.insert(client, kib);
+            }
+        }
+    }
+    Memory {
+        process_mib: process.map(|kib| kib / 1024),
+        card_mib: (!clients.is_empty()).then(|| clients.values().sum::<u64>() / 1024),
+    }
 }
 
 /// The passes that run inside no other, summed: the frame's GPU time once.
@@ -781,8 +846,8 @@ pub fn markdown(report: &RunReport) -> String {
         ));
     }
     text.push_str(
-        "\n## Every moment\n\nMilliseconds, baseline → candidate. Frame and update are wall time over the host's socket, medians since the moment before; GPU is its passes' medians together, over the last 120 frames.\n\n\
-         | Moment | Changed | Frame | Slowest frame | Update | Slowest update | GPU |\n| --- | --- | --- | --- | --- | --- | --- |\n",
+        "\n## Every moment\n\nMilliseconds, baseline → candidate. Frame and update are wall time over the host's socket, medians since the moment before; GPU is its passes' medians together, over the last 120 frames. Memory is what the program holds at the moment and card memory its part of the graphics card's, in MiB; nothing judges them.\n\n\
+         | Moment | Changed | Frame | Slowest frame | Update | Slowest update | GPU | Memory | Card memory |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
     );
     for scene in &report.scenes {
         let delta = |delta: Option<&TimingDelta>| {
@@ -790,9 +855,19 @@ pub fn markdown(report: &RunReport) -> String {
                 format!("{:.2} → {:.2}", delta.baseline_ms, delta.candidate_ms)
             })
         };
+        let held = |of: fn(&Memory) -> Option<u64>| {
+            let both = scene
+                .memory
+                .as_ref()
+                .map(|sides| [0, 1].map(|side| of(&sides[side])));
+            match both {
+                Some([Some(baseline), Some(candidate)]) => format!("{baseline} → {candidate}"),
+                _ => "-".to_owned(),
+            }
+        };
         let timing = |name: &str| delta(scene.timings.iter().find(|delta| delta.name == name));
         text.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             scene.name,
             scene.image.map_or("-".to_owned(), |diff| format!(
                 "{:.3}%",
@@ -803,6 +878,8 @@ pub fn markdown(report: &RunReport) -> String {
             timing(UPDATE),
             timing(SLOWEST_UPDATE),
             timing(GPU),
+            held(|memory| memory.process_mib),
+            held(|memory| memory.card_mib),
         ));
     }
     text
@@ -854,6 +931,7 @@ mod tests {
                 passes: BTreeMap::new(),
                 gpu_ms: 0.0,
                 bakes: 0,
+                memory: Memory::default(),
                 image: PathBuf::new(),
             }],
         }

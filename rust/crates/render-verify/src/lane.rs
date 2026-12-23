@@ -362,6 +362,14 @@ impl Verdict {
     }
 }
 
+/// Mebibytes a program holds, where the system tells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Memory {
+    pub process_mib: Option<u64>,
+    pub card_mib: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneResult {
@@ -387,6 +395,9 @@ pub struct SceneResult {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub timings: Vec<TimingDelta>,
     pub passes: Vec<TimingDelta>,
+    /// What the baseline's and the candidate's programs held, for a demo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<[Memory; 2]>,
     pub baseline_image: String,
     pub candidate_image: String,
     pub diff_image: String,
@@ -592,6 +603,7 @@ pub(crate) fn judge(
         frame: None,
         timings: Vec::new(),
         passes: Vec::new(),
+        memory: None,
         baseline_image: path_text(&baseline_image),
         candidate_image: path_text(&candidate_image),
         diff_image: path_text(&diff_image),
