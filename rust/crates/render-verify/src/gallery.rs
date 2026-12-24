@@ -754,6 +754,7 @@ mod tests {
                     | "ambientOcclusionRadius"
                     | "splatCardLevelBias"
                     | "voxelVolumes"
+                    | "garmentSolving"
             )));
     }
 }

@@ -689,6 +689,19 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
             gaze,
         });
     let mut warnings = character.warnings;
+    for wanted in &order.recipe.solved_slots {
+        let held = character.garments.rigid.iter().any(|garment| {
+            garment.held.is_some()
+                && [&garment.slot, &garment.garment, &garment.id]
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(wanted))
+        });
+        if !held {
+            warnings.push(format!(
+                "solved slot `{wanted}`: the body has no soft-capable garment there, and nothing is solved"
+            ));
+        }
+    }
     for wanted in &order.recipe.soft_slots {
         let names = |slot: &str, garment: &str, id: &str| {
             [slot, garment, id]
@@ -1695,11 +1708,24 @@ impl RuntimeAppearanceBridge {
                 "character soft slots",
             )?
         };
-        // The body's soft slots are its recipe's: they are part of what it
-        // is built from, and of its key.
-        for slot in soft_slots.split(',').map(str::trim) {
-            if !slot.is_empty() && !recipe.soft_slots.iter().any(|kept| kept == slot) {
-                recipe.soft_slots.push(slot.to_owned());
+        // SAFETY: as above.
+        let solved_slots = unsafe {
+            borrowed_utf8(
+                request.solved_slots.bytes,
+                request.solved_slots.len,
+                "character solved slots",
+            )?
+        };
+        // The body's slots are its recipe's: they are part of what it is
+        // built from, and of its key.
+        for (asked, slots) in [
+            (soft_slots, &mut recipe.soft_slots),
+            (solved_slots, &mut recipe.solved_slots),
+        ] {
+            for slot in asked.split(',').map(str::trim) {
+                if !slot.is_empty() && !slots.iter().any(|kept| kept == slot) {
+                    slots.push(slot.to_owned());
+                }
             }
         }
         let lod = match request.lod {
@@ -2639,6 +2665,7 @@ pub(super) mod tests {
             nearest: false,
             deferred: false,
             soft_slots: utf8(""),
+            solved_slots: utf8(""),
         }
     }
 
@@ -4193,6 +4220,33 @@ pub(super) mod tests {
         bridge.destroy_appearance(shown).unwrap();
         bridge.settle_call();
         assert_eq!(overrides(&bridge.call), turned);
+    }
+
+    #[test]
+    fn a_solved_slot_keeps_its_garment_in_the_body_marked_for_the_renderer() {
+        let mut bridge = bridge("");
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        let mut cloaked = CharacterRecipe::from_bytes(&recipe(&mut bridge, bundle)).unwrap();
+        cloaked
+            .garment_textures
+            .insert("cloak".to_owned(), "synth-cloak".to_owned());
+        let cloaked = serde_json::to_vec(&cloaked).unwrap();
+        let slots = |slots: &'static str| NativeCharacterBodyRequest {
+            solved_slots: utf8(slots),
+            ..body(bundle, &cloaked, pack)
+        };
+        let plain = bridge.create_character_body(slots("")).unwrap();
+        let solved = bridge.create_character_body(slots("cloak")).unwrap();
+        assert_ne!(solved.mesh, plain.mesh, "they are part of the body's key");
+        assert_eq!(solved.soft_garments, 0);
+        let bodies = &bridge.characters.bundles[&bundle.value].bodies;
+        let warnings: Vec<usize> = bodies.iter().map(|(_, body)| body.warnings.len()).collect();
+        assert_eq!(warnings[0], warnings[1]);
+        // Trousers the character does not wear.
+        bridge.create_character_body(slots("trousers")).unwrap();
+        let bodies = &bridge.characters.bundles[&bundle.value].bodies;
+        assert!(bodies.back().unwrap().1.warnings[0].contains("solved slot `trousers`"));
     }
 
     #[test]

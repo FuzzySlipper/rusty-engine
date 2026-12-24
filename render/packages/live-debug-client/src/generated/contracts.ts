@@ -123,6 +123,20 @@ export type ProductHostErrorBody = { code: string, diagnostic: string, };
 export type ProductHostErrorResponse = { accepted: false, error: ProductHostErrorBody, };
 
 /**
+ * A character's garments that can be solved as cloth (`GarmentSolving`).
+ */
+export type ProductHostGarmentStatistics = { 
+/**
+ * The character's node.
+ */
+character: number, garments: number, 
+/**
+ * `solved`, or why they follow the skeleton: `off` (the setting, or
+ * `settings.refused` says why), `preparing`, `anotherNearer` or `far`.
+ */
+drawn: string, };
+
+/**
  * The GPU visibility of the last view pass.
  */
 export type ProductHostGpuCullingStatistics = { 
@@ -208,7 +222,12 @@ snow?: ProductHostSnowStatistics,
 /**
  * The sea drawn; none without one.
  */
-ocean: ProductHostOceanStatistics | null, decals: ProductHostDecalStatistics, partsRigGrid: ProductHostPartsRigGridStatistics, upscale: ProductHostUpscaleStatistics, };
+ocean: ProductHostOceanStatistics | null, 
+/**
+ * The characters with garments marked to be solved as cloth
+ * (`CharacterBodyRequest.SolvedSlots`).
+ */
+garments: Array<ProductHostGarmentStatistics>, decals: ProductHostDecalStatistics, partsRigGrid: ProductHostPartsRigGridStatistics, upscale: ProductHostUpscaleStatistics, };
 
 /**
  * The cards vegetation levels draw: how many meshes are baked (a mesh with

@@ -246,10 +246,18 @@ bundle's texture for it. The material is the caller's to dispose; the
 texture is the bundle's, held by the body and by each such material and
 retired with the bundle once they are gone.
 
+**Solved garments.** `SolvedSlots` lists slots the same way, and leaves the
+garment in the body: where the player or the product has turned
+[garment solving](garments.md) on, the renderer moves it as cloth on the
+nearest character, and elsewhere it follows the skeleton as it would without.
+There is nothing to step, attach or dispose. The body states how far each
+vertex is held and which of its triangles are outermost, so its mesh is a
+little larger. A slot is soft or solved, not both.
+
 **Ownership.** `Mesh` is the caller's, released as any render resource.
 `RecipeKey` is equal for bodies built from equal recipes. A bundle keeps
 the last 16 bodies it built, by what they are built from (recipe, `Lod`,
-the clip pack's rest, `SkinTextureSize`, `Nearest` and `SoftSlots`):
+the clip pack's rest, `SkinTextureSize`, `Nearest`, `SoftSlots` and `SolvedSlots`):
 creating one of them again, such as a respawn or a level of detail swapped back, takes the
 kept body instead of building it, even after its mesh was released. Bodies
 built alike from one open bundle share one resource identity derived

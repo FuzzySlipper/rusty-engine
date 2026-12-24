@@ -67,6 +67,7 @@ pub fn native_settings_readout(
         }
         Some(SettingRefusal::NoRayQueries) => NativeRendererSettingRefusal::NoRayQueries,
         Some(SettingRefusal::NeedsDlss) => NativeRendererSettingRefusal::NeedsDlss,
+        Some(SettingRefusal::NoHalfFloats) => NativeRendererSettingRefusal::NoHalfFloats,
     };
     let mut effective = readout.effective;
     let vsync_refusal = if display == Display::Stream && readout.requested.vsync {
@@ -97,6 +98,7 @@ pub fn native_settings_readout(
         ray_traced_reflections_refusal: refusal(readout.ray_traced_reflections),
         voxel_volumes_refusal: refusal(readout.voxel_volumes),
         voxel_volume_shaders_refusal: refusal(readout.voxel_volume_shaders),
+        garment_solving_refusal: refusal(readout.garment_solving),
     }
 }
 
@@ -269,6 +271,7 @@ fn device_refusal(readout: &RendererSettingsReadout, id: &str) -> Option<Setting
         "rayTracedDirectLight" => readout.ray_traced_direct_light,
         "rayTracedReflections" => readout.ray_traced_reflections,
         "voxelVolumes" => readout.voxel_volumes,
+        "garmentSolving" => readout.garment_solving,
         _ => None,
     }
 }
@@ -294,6 +297,9 @@ fn refusal_words(refused: SettingRefusal) -> &'static str {
         SettingRefusal::InitializationFailed => "It failed to start on this graphics device.",
         SettingRefusal::NoRayQueries => "This graphics device cannot trace rays.",
         SettingRefusal::NeedsDlss => "It needs DLSS antialiasing.",
+        SettingRefusal::NoHalfFloats => {
+            "This graphics device has no 16-bit floating-point shaders."
+        }
     }
 }
 
@@ -511,6 +517,7 @@ mod tests {
             ray_traced_direct_light: None,
             ray_traced_reflections: None,
             global_illumination: None,
+            garment_solving: None,
             anisotropic_filtering: None,
             voxel_volumes: None,
             voxel_volume_shaders: None,
@@ -594,6 +601,7 @@ mod tests {
                 ray_traced_direct_light: None,
                 ray_traced_reflections: None,
                 global_illumination: None,
+                garment_solving: None,
                 anisotropic_filtering: None,
                 voxel_volumes: None,
                 voxel_volume_shaders: None,
@@ -668,6 +676,7 @@ mod tests {
             ray_traced_direct_light: Some(SettingRefusal::NoRayQueries),
             ray_traced_reflections: Some(SettingRefusal::NoRayQueries),
             global_illumination: Some(SettingRefusal::NoRayQueries),
+            garment_solving: None,
             anisotropic_filtering: None,
             voxel_volumes: None,
             voxel_volume_shaders: None,

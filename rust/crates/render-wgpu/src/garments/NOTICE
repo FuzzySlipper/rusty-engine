@@ -1,0 +1,12 @@
+nedo.fp16.nedw holds the pretrained weights of the Neural Deformable Optimizer
+(NeDO), and garments.wgsl and network.rs evaluate its network and energies.
+
+Neural Deformable Optimizer (NeDO)
+Authors: Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen
+Source: https://github.com/zhojyu/nedo, commit 7fdfb8c074c44d8257089f992e37cb431ed58933
+Checkpoint: checkpoints/2026-12-08.pt
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+The weights were converted to 16-bit floats by nedo-web-sim
+(https://github.com/scottstts/NeDO-Web-Sim), licensed under the Apache License,
+Version 2.0. The kernels were written for Rusty Engine.

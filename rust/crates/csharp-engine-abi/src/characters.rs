@@ -148,6 +148,12 @@ pub struct NativeCharacterBodyRequest {
     /// garment into the body. A listed slot whose garment is not
     /// soft-capable stays baked, with a warning.
     pub soft_slots: NativeUtf8Slice,
+    /// Garment slots, separated by commas (such as `skirt,cloak`), whose
+    /// soft-capable garment stays in the body and may be moved as cloth by
+    /// the renderer where its garment solving is on
+    /// (`RendererSettings`): one character's at a time, the one nearest the
+    /// camera. Elsewhere it follows the skeleton as it would without.
+    pub solved_slots: NativeUtf8Slice,
 }
 
 /// A created body.

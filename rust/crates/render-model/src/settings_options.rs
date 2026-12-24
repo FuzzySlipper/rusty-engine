@@ -75,7 +75,8 @@ pub struct RendererSettingOption {
 /// What the feature gallery tries for an option.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GalleryExperiment {
-    /// Not a feature to try: display pacing, or a tuning value.
+    /// Not a feature to try: display pacing, a tuning value, or motion no
+    /// still shows.
     None,
     Try {
         /// Each value to show, in the text form `--choose ID=VALUE` takes,
@@ -271,6 +272,9 @@ const SCREEN_REFLECTIONS_COST: &str = "At 1920×1080 with 4× multisampling on a
 /// Measured at 1920×1080 on rippled and flat glossy sheets under a near
 /// lamp (#11360).
 const SPECULAR_ANTIALIASING_COST: &str = "At 1920×1080 with 4× multisampling on an RX 9070 XT (measured beside another game's GPU load), a rippled glossy sheet filling half the view adds about 0.01 ms to the world pass (0.300 to 0.311 ms). Nothing with it off.";
+
+/// Measured on the garment fixture (`fixtures/csharp-garments`).
+const GARMENT_SOLVING_COST: &str = "5.1 ms on a Radeon 8060S for a skirt of 2,300 points and a cloak of 1,600, whatever the resolution. Nothing where no character near you has clothes made for it.";
 
 pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
     RendererSettingOption {
@@ -532,6 +536,16 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
+        id: "garmentSolving",
+        label: "Cloth simulation",
+        group: "Quality",
+        description: "Skirts, robes and cloaks of the character nearest you swing, drape and rest on the body, where the game has clothes made for it. Otherwise they follow the skeleton.",
+        kind: RendererSettingKind::Toggle,
+        restart: false,
+        cost: GARMENT_SOLVING_COST,
+        gallery: GalleryExperiment::None,
+    },
+    RendererSettingOption {
         id: "clusteredLighting",
         label: "Clustered lighting",
         group: "Advanced",
@@ -762,6 +776,7 @@ impl RendererSettingsOverrides {
                 VolumetricFogQuality::Low => ScreenReflectionsQuality::Low,
                 VolumetricFogQuality::High => ScreenReflectionsQuality::High,
             }),
+            garment_solving: Some(id == "ultra"),
             ..Self::default()
         })
     }

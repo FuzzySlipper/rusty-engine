@@ -45,6 +45,7 @@ mod effects;
 mod finish;
 mod fog_regions;
 mod frame;
+mod garments;
 mod ghost;
 mod glb;
 mod gpu;
@@ -188,6 +189,7 @@ pub struct ScatterUploadReadout {
     pub row_bytes: u64,
 }
 pub use fog_regions::{FogField, FogFieldRegion};
+pub use garments::{GarmentReadout, GarmentsDrawn};
 pub use ghost::GhostPlateReadout;
 pub use gpu::{AdapterSummary, ComputeLimits, Gpu, GpuError};
 pub use inspection::InspectionView;
@@ -294,6 +296,9 @@ pub struct GpuReadout {
     /// The sea drawn, and what it keeps on the GPU (`ocean.rs`); none
     /// without one.
     pub ocean: Option<ocean::OceanReadout>,
+    /// The characters with garments to solve, and what is drawn of them
+    /// (`garments.rs`).
+    pub garments: Vec<GarmentReadout>,
     /// The snow lying on the scene's surfaces (`lighting.wgsl` `snowed`).
     pub snow: Option<render_model::SnowDescriptor>,
     /// The projected decals (`decals.rs`).
@@ -539,6 +544,8 @@ pub struct Renderer {
     skinned_settling: Vec<render_model::RenderHandle>,
     /// Skinned meshes posed on the GPU (`skin.rs`).
     skinning: skin::Skinning,
+    /// Garments solved as cloth (`garments.rs`).
+    garments: garments::Garments,
     /// Static mesh instances whose replaced payload holds the shape the
     /// last frame with motion drew, and the motion frame each new shape was
     /// written for (`apply.rs` `deformed_history`).
@@ -986,6 +993,7 @@ impl Renderer {
             animation_generations: HashMap::new(),
             skinned_settling: Vec::new(),
             skinning,
+            garments: garments::Garments::default(),
             deformed_settling: HashMap::new(),
             ghosts: HashMap::new(),
             ghost_pipelines: ghost::GhostPipelines::new(device, ghost_shader),
@@ -1598,6 +1606,11 @@ impl Renderer {
             .inspect(|_| {
                 effective.global_illumination = render_model::GlobalIllumination::Off;
             });
+        let garment_solving = requested
+            .garment_solving
+            .then(|| self.garment_refusal())
+            .flatten()
+            .inspect(|_| effective.garment_solving = false);
         RendererSettingsReadout {
             // Options waiting for their pipelines are asked for; those
             // drawing are in effect (`realize_options`).
@@ -1620,6 +1633,7 @@ impl Renderer {
             ray_traced_direct_light,
             ray_traced_reflections,
             global_illumination,
+            garment_solving,
             anisotropic_filtering: self
                 .gpu
                 .is_software()
@@ -1734,6 +1748,7 @@ impl Renderer {
                     self.splats.timing(),
                     self.splats.occlusion_timing(),
                     self.skinning.timing(),
+                    self.garment_timing(),
                     self.impostors.timing(),
                     self.terrain_pages.timing(),
                     self.terrain_horizon.timing(),
@@ -1783,6 +1798,7 @@ impl Renderer {
                 }),
                 None => self.ocean.as_ref().and_then(ocean::Ocean::readout),
             },
+            garments: self.garment_readout(),
             snow: self.tables.environment.snow,
             decals: self.decals.readout(),
             parts_rig_grid: self.effects.grid_readout(),

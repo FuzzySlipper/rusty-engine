@@ -186,6 +186,9 @@ pub struct ProductHostGpuStatistics {
     pub snow: Option<ProductHostSnowStatistics>,
     /// The sea drawn; none without one.
     pub ocean: Option<ProductHostOceanStatistics>,
+    /// The characters with garments marked to be solved as cloth
+    /// (`CharacterBodyRequest.SolvedSlots`).
+    pub garments: Vec<ProductHostGarmentStatistics>,
     pub decals: ProductHostDecalStatistics,
     pub parts_rig_grid: ProductHostPartsRigGridStatistics,
     pub upscale: ProductHostUpscaleStatistics,
@@ -275,6 +278,19 @@ pub struct ProductHostWetnessStatistics {
     pub puddles: f32,
     /// How far the puddles are frozen, 0 (water) to 1 (ice).
     pub frozen: f32,
+}
+
+/// A character's garments that can be solved as cloth (`GarmentSolving`).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostGarmentStatistics {
+    /// The character's node.
+    #[ts(type = "number")]
+    pub character: u64,
+    pub garments: usize,
+    /// `solved`, or why they follow the skeleton: `off` (the setting, or
+    /// `settings.refused` says why), `preparing`, `anotherNearer` or `far`.
+    pub drawn: String,
 }
 
 /// The sea as the last frame drew it (`Ocean.Show`).

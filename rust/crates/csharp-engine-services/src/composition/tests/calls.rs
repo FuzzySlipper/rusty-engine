@@ -564,6 +564,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
         ray_traced_direct_light: true,
         ray_traced_reflections: true,
         voxel_volumes: false,
+        garment_solving: true,
     };
     services.begin_call(binding());
     let api = services.api();
@@ -600,6 +601,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
                 specular_antialiasing: false,
                 splat_card_level_bias: -1.25,
                 voxel_volumes: false,
+                garment_solving: true,
             },
         });
     assert_eq!(call.take_output().frames[0].ops, vec![selected.clone()]);
@@ -633,6 +635,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
         ray_traced_reflections_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
         voxel_volumes_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
         voxel_volume_shaders_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
+        garment_solving_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
     };
     readout.effective.ambient_occlusion = NativeAmbientOcclusionMode::ScreenSpace;
     services.ingest_renderer_settings(readout);

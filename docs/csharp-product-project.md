@@ -1448,6 +1448,15 @@ glossy highlights on ripples, beads and curves stop popping between pixels
 ([glossy highlights](materials-and-shaders.md#glossy-highlights-specular-antialiasing)).
 `disabled` shades every surface with its roughness as given.
 
+### Garment solving
+
+`RustyEngineProductGarmentSolving` (default `disabled`) moves the skirt, robe
+or cloak of the character nearest the camera as cloth, where the character
+[has garments made for it](garments.md). A player can choose it in the video
+options as "Cloth simulation". A device without 16-bit floats in shaders and a
+software adapter draw them on their pose and say so in the `RendererSettings`
+readout.
+
 ### Splat card level bias
 
 `RustyEngineProductSplatCardLevelBias` (default `-0.5`)

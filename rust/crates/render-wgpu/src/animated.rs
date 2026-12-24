@@ -56,7 +56,7 @@ pub enum AnimationFact {
 
 /// One admitted animated-mesh asset.
 pub(crate) struct AnimatedAssetRow {
-    model: std::sync::Arc<GlbModel>,
+    pub(crate) model: std::sync::Arc<GlbModel>,
     /// Each node at rest, in the instance's space: what an instance without
     /// a fitting evaluated pose draws.
     rest: Vec<Mat4>,
@@ -84,7 +84,7 @@ pub(crate) struct AnimatedAssetRow {
 
 pub(crate) struct AnimatedInstance {
     /// The asset's slot in `animated_assets` (its `names` id).
-    slot: u32,
+    pub(crate) slot: u32,
     object_id: Option<u64>,
     generation: u64,
     pub(crate) inspection: AnimatedMeshInspection,
@@ -123,6 +123,23 @@ pub(crate) struct AnimatedInstance {
     /// Why the last of them was refused, until the operation that made the
     /// instance reports it.
     refusal: Option<String>,
+}
+
+impl AnimatedInstance {
+    /// Skin it again before the next frame, though its pose stands.
+    pub(crate) fn mark_pose_pending(&mut self) {
+        self.pose_pending = true;
+    }
+
+    /// Whether a piece of it is severed.
+    pub(crate) fn cut(&self) -> bool {
+        self.split.is_some()
+    }
+
+    /// A skinned primitive as it is drawn, by (node, primitive).
+    pub(crate) fn skinned_mesh(&self, key: (u32, u32)) -> Option<&GpuMesh> {
+        self.skinned.get(&key)
+    }
 }
 
 /// Whether `now` poses every vertex about where `before` does, for the
@@ -1062,6 +1079,7 @@ impl Renderer {
     /// drawn, and write its parts; a hidden one waits until it is shown.
     /// Runs after transforms propagate.
     pub(crate) fn realize_poses(&mut self) {
+        self.ready_garments();
         let pending: Vec<RenderHandle> = self
             .tables
             .animated
@@ -1075,10 +1093,25 @@ impl Renderer {
                     .is_none_or(|node| node.world_visible)
             })
             .collect();
+        // Skinned again, its garments' vertices are the pose's until solved.
+        let worn = (self.garment_wearer()).is_some_and(|wearer| pending.contains(&wearer));
         for handle in pending {
             self.realize_pose(handle);
         }
         self.skinning.flush(&self.gpu);
+        if worn {
+            self.solve_garments();
+        }
+    }
+
+    /// The model an animated instance draws.
+    pub(crate) fn animated_model(
+        &self,
+        character: RenderHandle,
+    ) -> Option<std::sync::Arc<GlbModel>> {
+        let instance = self.tables.animated.get(&character)?;
+        let asset = self.tables.animated_assets.get(instance.slot)?;
+        Some(asset.model.clone())
     }
 
     /// Make every animated instance's skinned meshes again: the options
@@ -1266,6 +1299,8 @@ impl Renderer {
             .iter()
             .filter(|weight| weight.is_finite())
             .fold(0.0f32, |reach, weight| reach.max(weight.abs()));
+        // What its loose cloth may reach past its pose.
+        let loose = self.garment_reach(handle);
         let mut updates = Vec::new();
         for &node_index in &asset.model.order {
             let node = &asset.model.nodes[node_index];
@@ -1315,6 +1350,10 @@ impl Renderer {
                         if copies.iter().any(|(_, copy_cut)| *copy_cut == cut) {
                             bounds = bounds.union(&source.bounds(piece, morph_reach));
                         }
+                    }
+                    if primitive.held.is_some() {
+                        bounds.min -= loose;
+                        bounds.max += loose;
                     }
                     updates.push((
                         key,
@@ -2771,6 +2810,8 @@ impl SkinnedPose {
             core: None,
             base: false,
             morphs: None,
+            held: None,
+            outside: None,
         };
         Self {
             model: std::sync::Arc::new(GlbModel {
@@ -2784,6 +2825,7 @@ impl SkinnedPose {
                 textures: Vec::new(),
                 morph_targets: Vec::new(),
                 cut_parents: Vec::new(),
+                garments: false,
             }),
             primitive: (0, 0),
             palette: vec![joint],

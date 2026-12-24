@@ -105,6 +105,8 @@ The root [README](../README.md) is the repository landing page and
 - [Limited joints and ragdolls](ragdolls.md): hinges and cones between
   Dynamics bodies, animated characters that fall as ragdolls, and simulated
   bones (a cape, a tail) hanging from bones that follow the pose.
+- [Solved garments](garments.md): a near character's skirt or cloak moved as
+  cloth by the renderer.
 - [Soft bodies](soft-bodies.md): cloth and elastic volumes in a Dynamics
   world, pinned, driven, attached to bodies or bones, blown by wind and drawn
   by the Engine.

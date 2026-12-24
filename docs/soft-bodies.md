@@ -21,6 +21,9 @@ engine.Dynamics.Step(new(world, dt, 1, ReadOnlyMemory<DynamicsAction>.Empty));
 DynamicsSoftBodyReadout now = engine.Dynamics.ReadSoftBody(flag);
 ```
 
+For a character's skirt or cloak that only has to look right, the renderer can
+move it by itself: [solved garments](garments.md).
+
 `fixtures/csharp-soft-bodies` flies that flag against a held ball, squashes
 a jelly under a dropped ball or a press, and makes a blob jump.
 

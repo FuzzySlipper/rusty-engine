@@ -83,6 +83,7 @@ impl RuntimeRendererSettingsBridge {
                 ray_traced_reflections_refusal: NativeRendererSettingRefusal::None,
                 voxel_volumes_refusal: NativeRendererSettingRefusal::None,
                 voxel_volume_shaders_refusal: NativeRendererSettingRefusal::None,
+                garment_solving_refusal: NativeRendererSettingRefusal::None,
             },
             catalogue: DescribedCatalogue::default(),
             warnings: Default::default(),
@@ -118,6 +119,7 @@ impl RuntimeRendererSettingsBridge {
             "rayTracedDirectLight" => readout.ray_traced_direct_light_refusal,
             "rayTracedReflections" => readout.ray_traced_reflections_refusal,
             "voxelVolumes" => readout.voxel_volumes_refusal,
+            "garmentSolving" => readout.garment_solving_refusal,
             _ => NativeRendererSettingRefusal::None,
         };
         // The value texts first, then rows pointing into them: the strings'
@@ -302,6 +304,7 @@ pub fn renderer_settings_descriptor(
         ray_traced_direct_light: request.ray_traced_direct_light,
         ray_traced_reflections: request.ray_traced_reflections,
         voxel_volumes: request.voxel_volumes,
+        garment_solving: request.garment_solving,
     }
 }
 
@@ -365,6 +368,7 @@ pub fn renderer_settings_request(
         ray_traced_direct_light: settings.ray_traced_direct_light,
         ray_traced_reflections: settings.ray_traced_reflections,
         voxel_volumes: settings.voxel_volumes,
+        garment_solving: settings.garment_solving,
     }
 }
 

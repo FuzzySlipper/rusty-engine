@@ -436,8 +436,8 @@ browser downloaded). The release runs where no `rusty`,
     the host links and the native libraries they build in;
   - the .NET runtime's `LICENSE.txt` and `ThirdPartyNotices.txt` (MIT) in
     `dotnet/`;
-  - the rest of the pack's licences (`dejavu-sans/`, with DLSS
-    `nvidia-dlss/`).
+  - the rest of the pack's licences (`dejavu-sans/`, `nedo/` for
+    [garment solving](garments.md)'s network, with DLSS `nvidia-dlss/`).
 
 Installers, updaters and code signing are chosen when a product asks for one.
 

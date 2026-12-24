@@ -737,6 +737,8 @@ mod tests {
             core: None,
             base: false,
             morphs: None,
+            held: None,
+            outside: None,
         };
         for _ in 0..count {
             primitive

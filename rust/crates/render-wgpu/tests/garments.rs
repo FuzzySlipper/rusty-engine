@@ -1,0 +1,407 @@
+//! Garments solved as cloth (`garments.rs`): a skirt over a hip and legs,
+//! its waist held. What it does is read off pictures, the skirt red.
+
+mod support;
+
+use render_model::*;
+use render_wgpu::{GarmentsDrawn, RendererOptions};
+use serde_json::json;
+use support::*;
+
+const AROUND: usize = 20;
+const DOWN: usize = 10;
+const STEP: f64 = 1.0 / 60.0;
+
+/// A character of one joint: a pillar of 24 cm to stand in for hips and
+/// legs, all of it outermost, and a skirt around it from 1 m down to 0.4,
+/// whose first two rows of vertices are held.
+fn skirted() -> Vec<u8> {
+    let ring = |radius: f32, y: f32, around: usize| {
+        (0..around).map(move |at| {
+            let turn = at as f32 / around as f32 * std::f32::consts::TAU;
+            (
+                [radius * turn.sin(), y, radius * turn.cos()],
+                [turn.sin(), 0.0, turn.cos()],
+            )
+        })
+    };
+    let tube = |rows: usize, shape: &dyn Fn(f32) -> (f32, f32)| {
+        let vertices: Vec<([f32; 3], [f32; 3])> = (0..rows)
+            .flat_map(|row| {
+                let (radius, y) = shape(row as f32 / (rows - 1) as f32);
+                ring(radius, y, AROUND)
+            })
+            .collect();
+        let at = |row: usize, column: usize| (row * AROUND + column % AROUND) as u32;
+        let indices: Vec<u32> = (0..rows - 1)
+            .flat_map(|row| (0..AROUND).map(move |column| (row, column)))
+            .flat_map(|(row, column)| {
+                let [a, b] = [at(row, column), at(row, column + 1)];
+                let [c, d] = [at(row + 1, column), at(row + 1, column + 1)];
+                [a, c, b, b, c, d]
+            })
+            .collect();
+        (vertices, indices)
+    };
+    let pillar = tube(8, &|down| (0.12, 1.1 - 1.1 * down));
+    let skirt = tube(DOWN, &|down| (0.13 + 0.09 * down, 1.0 - 0.6 * down));
+    let held: Vec<f32> = (0..DOWN * AROUND)
+        .map(|vertex| if vertex < 2 * AROUND { 1.0 } else { 0.0 })
+        .collect();
+
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut add =
+        |bytes: Vec<u8>, component: u32, count: usize, kind: &str, more: serde_json::Value| {
+            views.push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len()}));
+            bin.extend(bytes);
+            bin.resize(bin.len().next_multiple_of(4), 0);
+            let mut accessor = json!({"bufferView": views.len() - 1, "componentType": component,
+            "count": count, "type": kind});
+            accessor
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().cloned().unwrap_or_default());
+            accessors.push(accessor);
+            accessors.len() - 1
+        };
+    let mut primitives = Vec::new();
+    for ((vertices, indices), held, material) in [(pillar, None, 0), (skirt, Some(held), 1)] {
+        let count = vertices.len();
+        let positions: Vec<f32> = vertices
+            .iter()
+            .flat_map(|(position, _)| *position)
+            .collect();
+        let normals: Vec<f32> = vertices.iter().flat_map(|(_, normal)| *normal).collect();
+        let mut attributes = json!({
+            "POSITION": add(floats(&positions), 5126, count, "VEC3",
+                json!({"min": [-0.5, 0.0, -0.5], "max": [0.5, 1.1, 0.5]})),
+            "NORMAL": add(floats(&normals), 5126, count, "VEC3", json!({})),
+            "JOINTS_0": add(vec![0; count * 4], 5121, count, "VEC4", json!({})),
+            "WEIGHTS_0": add(floats(&[1.0, 0.0, 0.0, 0.0].repeat(count)), 5126, count, "VEC4", json!({})),
+        });
+        let extra = match &held {
+            Some(held) => ("_HELD", floats(held)),
+            None => ("_OUTSIDE", floats(&vec![1.0; count])),
+        };
+        attributes[extra.0] = add(extra.1, 5126, count, "SCALAR", json!({})).into();
+        let index = indices
+            .iter()
+            .flat_map(|index| index.to_le_bytes())
+            .collect();
+        let index = add(index, 5125, indices.len(), "SCALAR", json!({}));
+        primitives.push(json!({"attributes": attributes, "indices": index, "material": material}));
+    }
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let inverse = add(floats(&identity), 5126, 1, "MAT4", json!({}));
+    let time = add(
+        floats(&[0.0, 1.0]),
+        5126,
+        2,
+        "SCALAR",
+        json!({"min": [0.0], "max": [1.0]}),
+    );
+    let still = add(
+        floats(&[0.0, 0.0, 0.0, 1.0].repeat(2)),
+        5126,
+        2,
+        "VEC4",
+        json!({}),
+    );
+    let document = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [{"mesh": 0, "skin": 0}, {"name": "root"}],
+        "skins": [{"joints": [1], "inverseBindMatrices": inverse}],
+        "animations": [{
+            "name": "rest",
+            "samplers": [{"input": time, "output": still}],
+            "channels": [{"sampler": 0, "target": {"node": 1, "path": "rotation"}}],
+        }],
+        "materials": [
+            {"pbrMetallicRoughness": {"baseColorFactor": [0.05, 0.05, 1.0, 1.0]}},
+            {"pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.05, 0.05, 1.0]}, "doubleSided": true},
+        ],
+        "meshes": [{"primitives": primitives}],
+        "accessors": accessors,
+        "bufferViews": views,
+        "buffers": [{"byteLength": bin.len()}],
+    });
+    let mut json = serde_json::to_vec(&document).unwrap();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut glb = Vec::new();
+    for word in [0x4654_6c67_u32, 2, (28 + json.len() + bin.len()) as u32] {
+        glb.extend_from_slice(&word.to_le_bytes());
+    }
+    glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend(json);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend(bin);
+    glb
+}
+
+/// The skirted character `1`, shown from the front.
+struct Scene {
+    harness: Harness,
+    asset: AnimatedMeshAsset,
+    time: f64,
+}
+
+impl Scene {
+    /// None on an adapter without 16-bit floats.
+    fn new(on: bool) -> Option<Self> {
+        let mut harness = Harness::new(RendererOptions {
+            default_world_lights: true,
+            settings: RendererSettingsDescriptor {
+                garment_solving: on,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
+            ..RendererOptions::default()
+        });
+        harness.renderer.solve_garments_in_software();
+        if harness
+            .renderer
+            .settings_readout()
+            .garment_solving
+            .is_some()
+        {
+            eprintln!(
+                "skipped: {:?}",
+                harness.renderer.settings_readout().garment_solving
+            );
+            return None;
+        }
+        let bytes = skirted();
+        let asset = open_glb(&bytes);
+        let hash = asset.identity.clone().expect("identity");
+        harness.resources.insert(
+            &format!(
+                "animated-mesh-resource/{}",
+                hash.trim_start_matches("sha256:")
+            ),
+            bytes,
+        );
+        harness.apply(vec![
+            RenderDiff::DefineAnimatedMesh {
+                asset: asset.clone(),
+            },
+            animated(1, None, &asset, at(0.0)),
+        ]);
+        harness.play(1, sample("rest", 0.0));
+        harness.renderer.wait_for_garments();
+        Some(Self {
+            harness,
+            asset,
+            time: 1.0,
+        })
+    }
+
+    fn place(&mut self, x: f32) {
+        self.harness.apply(vec![RenderDiff::Update {
+            handle: RenderHandle::new(1),
+            transform: Some(at(x)),
+            material: None,
+            visible: None,
+            metadata: None,
+        }]);
+    }
+
+    /// A frame `STEP` later, seen from in front of `x`.
+    fn frame(&mut self, x: f32) -> Vec<u8> {
+        self.time += STEP;
+        self.again(x)
+    }
+
+    fn again(&mut self, x: f32) -> Vec<u8> {
+        self.harness.renderer.set_presentation_time(self.time);
+        self.harness
+            .render(&camera([f64::from(x), 0.7, 1.6], 0.0, 0.0))
+            .1
+    }
+
+    /// Walks to `to` in `frames`, then answers the last picture.
+    fn walk(&mut self, from: f32, to: f32, frames: u32) -> Vec<u8> {
+        let mut picture = Vec::new();
+        for frame in 1..=frames {
+            let x = from + (to - from) * frame as f32 / frames as f32;
+            self.place(x);
+            picture = self.frame(x);
+        }
+        picture
+    }
+}
+
+fn at(x: f32) -> Transform {
+    transform([x, 0.0, 0.0], 0.0, [1.0; 3])
+}
+
+/// The least and most column of the skirt in the row `y` of the picture.
+fn skirt(rgba: &[u8], y: u32) -> Option<(u32, u32)> {
+    let red: Vec<u32> = (0..WIDTH)
+        .filter(|&x| {
+            let [r, _, b, _] = pixel(rgba, WIDTH, x, y);
+            r > 60 && r > b.saturating_mul(2)
+        })
+        .collect();
+    Some((*red.first()?, *red.last()?))
+}
+
+/// The lowest row the skirt is in.
+fn hem(rgba: &[u8]) -> u32 {
+    (0..HEIGHT)
+        .rev()
+        .find(|&y| skirt(rgba, y).is_some())
+        .expect("a skirt")
+}
+
+/// How far the middle of the skirt near its hem is from the picture's, to
+/// the right.
+fn swing(rgba: &[u8]) -> f32 {
+    let (least, most) = skirt(rgba, hem(rgba) - 6).unwrap();
+    (least + most) as f32 / 2.0 - (WIDTH - 1) as f32 / 2.0
+}
+
+#[test]
+fn a_skirt_trails_a_walk_and_swings_on_past_its_stop() {
+    let Some(mut scene) = Scene::new(true) else {
+        return;
+    };
+    let hanging = scene.walk(0.0, 0.0, 30);
+    assert!(swing(&hanging).abs() < 2.5, "it hangs: {}", swing(&hanging));
+    let mut trails = 0.0f32;
+    let mut walking = Vec::new();
+    for frame in 0..40 {
+        let x = frame as f32 / 40.0;
+        walking = scene.walk(x, x + 1.0 / 40.0, 1);
+        trails = trails.min(swing(&walking));
+    }
+    assert!(trails < -3.0, "it trails: {trails}");
+    let most = (0..40)
+        .map(|_| swing(&scene.frame(1.0)))
+        .fold(f32::MIN, f32::max);
+    assert!(most > 1.0, "it swings past: {most}");
+    let settled = scene.walk(1.0, 1.0, 90);
+    assert!(
+        swing(&settled).abs() < 2.5,
+        "it hangs again: {}",
+        swing(&settled)
+    );
+    let mut skinned = Scene::new(false).unwrap();
+    let skinned = skinned.walk(0.0, 1.0, 40);
+    assert!(
+        swing(&skinned).abs() < 1.0,
+        "the skinned one follows: {}",
+        swing(&skinned)
+    );
+    // Its waist is where the pose has it.
+    let waist = (0..HEIGHT).find(|&y| skirt(&skinned, y).is_some()).unwrap() + 1;
+    assert_eq!(skirt(&walking, waist), skirt(&skinned, waist));
+}
+
+#[test]
+fn cloth_taken_up_in_a_run_goes_as_fast_as_its_character() {
+    let Some(mut scene) = Scene::new(true) else {
+        return;
+    };
+    // From the first frame it is solved.
+    let left = (0..6)
+        .map(|frame| swing(&scene.walk(frame as f32 / 20.0, (frame + 1) as f32 / 20.0, 1)))
+        .fold(0.0f32, f32::min);
+    assert!(left > -4.0, "it is left behind: {left}");
+}
+
+#[test]
+fn a_frame_without_a_new_time_draws_the_cloth_where_it_was() {
+    let Some(mut scene) = Scene::new(true) else {
+        return;
+    };
+    let walking = scene.walk(0.0, 1.0, 40);
+    // Skinned again without a step of time, as a second view or a capture
+    // beside a paused game has it.
+    scene.harness.play(1, sample("rest", 0.5));
+    assert_eq!(differing_pixels(&walking, &scene.again(1.0)), 0);
+}
+
+#[test]
+fn cloth_goes_along_when_its_character_is_placed_elsewhere() {
+    let Some(mut scene) = Scene::new(true) else {
+        return;
+    };
+    scene.walk(0.0, 0.0, 30);
+    let before = scene.frame(0.0);
+    scene.place(40.0);
+    let after = scene.frame(40.0);
+    assert!((swing(&before) - swing(&after)).abs() < 1.0);
+    assert!(hem(&before).abs_diff(hem(&after)) <= 1);
+}
+
+#[test]
+fn the_nearest_characters_garments_are_solved_and_the_rest_follow_the_pose() {
+    let Some(mut scene) = Scene::new(true) else {
+        return;
+    };
+    let view = |x: f64| composition_of(camera([x, 0.7, 1.6], 0.0, 0.0));
+    let drawn = |scene: &Scene| -> Vec<(u64, GarmentsDrawn)> {
+        let readout = scene.harness.renderer.garment_readout();
+        readout
+            .iter()
+            .map(|one| (one.character.raw(), one.drawn))
+            .collect()
+    };
+    let asset = scene.asset.clone();
+    scene.harness.apply(vec![
+        animated(2, None, &asset, at(5.0)),
+        animated(3, None, &asset, at(40.0)),
+    ]);
+    let from = |scene: &mut Scene, x: f64| {
+        scene.time += STEP;
+        scene
+            .harness
+            .renderer
+            .set_view_composition(&view(x), scene.time);
+        scene.harness.composition(scene.time);
+        scene.harness.renderer.wait_for_garments();
+        scene.harness.composition(scene.time);
+        drawn(scene)
+    };
+    use GarmentsDrawn::{AnotherNearer, Far, Solved};
+    assert_eq!(
+        from(&mut scene, 0.0),
+        [(1, Solved), (2, AnotherNearer), (3, Far)]
+    );
+    // Nearly as near is not enough to take it over.
+    assert_eq!(
+        from(&mut scene, 2.6),
+        [(1, Solved), (2, AnotherNearer), (3, Far)]
+    );
+    assert_eq!(
+        from(&mut scene, 4.5),
+        [(1, AnotherNearer), (2, Solved), (3, Far)]
+    );
+}
+
+#[test]
+fn a_software_adapter_draws_garments_as_posed_and_says_so() {
+    let harness = Harness::new(RendererOptions {
+        settings: RendererSettingsDescriptor {
+            garment_solving: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        ..RendererOptions::default()
+    });
+    let readout = harness.renderer.settings_readout();
+    if harness.gpu.is_software() {
+        assert_eq!(
+            readout.garment_solving,
+            Some(SettingRefusal::SoftwareAdapter)
+        );
+    }
+    assert_eq!(
+        readout.effective.garment_solving,
+        readout.garment_solving.is_none()
+    );
+}

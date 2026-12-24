@@ -40,6 +40,11 @@ pub struct GlbPrimitive {
     pub base: bool,
     /// Its morph targets' position deltas, when it has any.
     pub morphs: Option<GlbMorphs>,
+    /// `_HELD`: a garment, and how far each vertex is held to the pose, 1
+    /// held and 0 loose (`garments.rs`).
+    pub held: Option<Vec<f32>>,
+    /// `_OUTSIDE`: 1 at the vertices garments may rest on.
+    pub outside: Option<Vec<f32>>,
 }
 
 /// A primitive's morph targets as the vertices they move: each vertex's
@@ -275,6 +280,8 @@ pub struct GlbModel {
     /// The morph targets an instance's weights name, in weight order
     /// (`animation_pose::morph_targets`).
     pub morph_targets: Vec<String>,
+    /// Whether any primitive is a garment (`GlbPrimitive::held`).
+    pub garments: bool,
     /// The nodes whose parent link closed a cycle and was cut as the
     /// document decoded (`animation_pose::decode_nodes`), to report.
     pub cut_parents: Vec<usize>,
@@ -434,6 +441,8 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
                     extras.get("splatBaseMesh").and_then(|base| base.as_bool()) == Some(true)
                 }),
                 morphs: decode_morphs(&reader, targets, positions_len),
+                held: vertex_values(&primitive, data, "HELD", positions_len),
+                outside: vertex_values(&primitive, data, "OUTSIDE", positions_len),
             });
         }
         meshes.push(primitives);
@@ -597,6 +606,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         }
     }
 
+    let garments = (meshes.iter().flatten()).any(|primitive| primitive.held.is_some());
     Ok(GlbModel {
         nodes,
         order,
@@ -608,6 +618,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         textures,
         morph_targets,
         cut_parents,
+        garments,
     })
 }
 
@@ -939,6 +950,18 @@ where
     Some(GlbMorphs { starts, deltas })
 }
 
+/// A float a vertex of the application-specific attribute `_{name}`.
+fn vertex_values<'a, 's>(
+    primitive: &gltf::Primitive<'a>,
+    data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+    name: &str,
+    vertices: usize,
+) -> Option<Vec<f32>> {
+    let accessor = primitive.get(&gltf::Semantic::Extras(name.to_owned()))?;
+    let values: Vec<f32> = gltf::accessor::Iter::<f32>::new(accessor, data)?.collect();
+    (values.len() == vertices).then_some(values)
+}
+
 /// A primitive's `extras`, read as glTF reads its JSON.
 fn extras(primitive: &gltf::Primitive<'_>) -> Option<gltf::json::Value> {
     gltf::json::deserialize::from_str(primitive.extras().as_ref()?.get()).ok()
@@ -1263,6 +1286,8 @@ mod tests {
             core: None,
             base: false,
             morphs: None,
+            held: None,
+            outside: None,
         };
         for tangent in generated_tangents(&quad([0.0, 1.0, 1.0, 0.0]), 0).unwrap() {
             assert!(

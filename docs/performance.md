@@ -166,6 +166,9 @@ for, and the pages turned into triangles for rays and baked probes.
 [long shadows](heightfield-terrain.md#long-shadows): the maps and how far they
 reach, the tiles in them, how far the resident ground stretches, and the maps
 drawn since the renderer was made.
+`gpu.garments` lists the characters shown with [garments](garments.md) made to
+be solved, how many each wears, and whether they are solved or why they follow
+the pose. The solving is `garments` in `gpu.passes`.
 `gpu.voxelVolumes` is the store of the [voxel bodies](voxel-bodies.md#on-the-screen)
 drawn as volumes: the volumes, the places in use (one for each 16-cell tile
 with a solid cell) of those there are, and the bytes of the cells, the rows and

@@ -358,6 +358,11 @@ fi
 # `ray_gi.wgsl`).
 install -D -m 644 rust/crates/render-shaders/third-party/bevy/LICENSE-MIT "$STAGE/share/third-party/bevy/LICENSE-MIT"
 
+# render-wgpu embeds NeDO's weights and evaluates its network (`garments/`).
+for notice in LICENSE NOTICE; do
+  install -D -m 644 "rust/crates/render-wgpu/src/garments/$notice" "$STAGE/share/third-party/nedo/$notice"
+done
+
 if [[ -n $DLSS_SDK_DIR ]]; then
   # NGX loads DLSS from the host's own directory. Its licence asks for the
   # SDK's licence and the notices of the programming guide's section 9.5.

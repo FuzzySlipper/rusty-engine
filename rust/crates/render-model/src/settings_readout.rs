@@ -36,6 +36,8 @@ pub enum SettingRefusal {
     /// The feature draws only in `Antialiasing::Dlss` frames: their Ray
     /// Reconstruction denoises it.
     NeedsDlss,
+    /// The adapter has no 16-bit floats in shaders.
+    NoHalfFloats,
 }
 
 /// Why the renderer cannot read its own GPU state back when asked.
@@ -75,6 +77,7 @@ pub struct RendererSettingsReadout {
     pub ray_traced_direct_light: Option<SettingRefusal>,
     pub ray_traced_reflections: Option<SettingRefusal>,
     pub global_illumination: Option<SettingRefusal>,
+    pub garment_solving: Option<SettingRefusal>,
     /// Anisotropic filtering of mipmapped material textures, which no
     /// setting asks for: a software adapter samples them trilinear
     /// (`SoftwareAdapter`).

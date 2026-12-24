@@ -334,6 +334,7 @@ fn create_bodies_sync(
             nearest: false,
             deferred: false,
             soft_slots: utf8(""),
+            solved_slots: utf8(""),
         };
         let mut out = empty_body();
         let mut err = empty_err();
@@ -371,6 +372,7 @@ fn measure_deferred(
             nearest: false,
             deferred: true,
             soft_slots: utf8(""),
+            solved_slots: utf8(""),
         };
         let mut out = empty_body();
         let mut err = empty_err();

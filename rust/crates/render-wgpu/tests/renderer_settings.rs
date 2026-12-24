@@ -38,6 +38,7 @@ fn settings() -> RendererSettingsDescriptor {
         specular_antialiasing: false,
         splat_card_level_bias: -1.0,
         voxel_volumes: true,
+        garment_solving: false,
     }
 }
 

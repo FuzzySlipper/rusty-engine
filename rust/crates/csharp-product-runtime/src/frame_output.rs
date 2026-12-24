@@ -40,18 +40,18 @@ use product_host::ProductHostFrameStream;
 use product_host_contracts::{
     ProductHostAmbientOcclusionPath, ProductHostAmbientOcclusionStatistics,
     ProductHostComputeLimits, ProductHostDecalStatistics, ProductHostDistanceFieldStatistics,
-    ProductHostDrawingMode, ProductHostDrawnFrame, ProductHostGpuCullingStatistics,
-    ProductHostGpuPass, ProductHostGpuStatistics, ProductHostImpostorStatistics,
-    ProductHostIndirectLightStatistics, ProductHostLightClusterStatistics,
-    ProductHostOcclusionStatistics, ProductHostOceanStatistics, ProductHostPartsRigGridStatistics,
-    ProductHostPresentedFrame, ProductHostRendererInspection, ProductHostRendererSettings,
-    ProductHostRendererStatistics, ProductHostScatterSelectionStatistics,
-    ProductHostScatterStatistics, ProductHostShadowMapCopies, ProductHostShadowReader,
-    ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
-    ProductHostStreamStatistics, ProductHostTerrainPageStatistics,
-    ProductHostTerrainShadowStatistics, ProductHostTimedStep, ProductHostUiRepaints,
-    ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics, ProductHostWetnessStatistics,
-    ProductHostWindowMedians, ProductHostWindowStatistics,
+    ProductHostDrawingMode, ProductHostDrawnFrame, ProductHostGarmentStatistics,
+    ProductHostGpuCullingStatistics, ProductHostGpuPass, ProductHostGpuStatistics,
+    ProductHostImpostorStatistics, ProductHostIndirectLightStatistics,
+    ProductHostLightClusterStatistics, ProductHostOcclusionStatistics, ProductHostOceanStatistics,
+    ProductHostPartsRigGridStatistics, ProductHostPresentedFrame, ProductHostRendererInspection,
+    ProductHostRendererSettings, ProductHostRendererStatistics,
+    ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
+    ProductHostShadowMapCopies, ProductHostShadowReader, ProductHostShadowStatistics,
+    ProductHostSnowStatistics, ProductHostStreamMedians, ProductHostStreamStatistics,
+    ProductHostTerrainPageStatistics, ProductHostTerrainShadowStatistics, ProductHostTimedStep,
+    ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics,
+    ProductHostWetnessStatistics, ProductHostWindowMedians, ProductHostWindowStatistics,
 };
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewTarget};
 use render_stream::{DrawnFrame, FrameStreamer, StreamStats};
@@ -915,6 +915,7 @@ fn settings_statistics(
         }
         SettingRefusal::NoRayQueries => "the adapter has no ray queries",
         SettingRefusal::NeedsDlss => "it draws only under DLSS antialiasing",
+        SettingRefusal::NoHalfFloats => "the adapter has no 16-bit floats in shaders",
     };
     let mut effective = readout.effective;
     let mut refused = std::collections::BTreeMap::new();
@@ -931,6 +932,7 @@ fn settings_statistics(
         ("rayTracedShadows", readout.ray_traced_shadows),
         ("rayTracedDirectLight", readout.ray_traced_direct_light),
         ("rayTracedReflections", readout.ray_traced_reflections),
+        ("garmentSolving", readout.garment_solving),
         ("globalIllumination", readout.global_illumination),
         ("anisotropicFiltering", readout.anisotropic_filtering),
         ("voxelVolumes", readout.voxel_volumes),
@@ -1166,6 +1168,13 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             foam_steps: ocean.foam_steps,
             bytes: ocean.bytes,
         }),
+        garments: (readout.garments.iter())
+            .map(|one| ProductHostGarmentStatistics {
+                character: one.character.raw(),
+                garments: one.garments,
+                drawn: one.drawn.as_str().to_owned(),
+            })
+            .collect(),
         snow: readout.snow.map(|snow| ProductHostSnowStatistics {
             amount: snow.amount,
             color: snow.color,

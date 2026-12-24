@@ -65,6 +65,8 @@ than 17 sampled textures per shader stage, and one no setting asks for,
 `voxelVolumeShaders`, on fewer than 22: a voxel body shown as a volume has
 the standard shading where its material has
 [a product's shader](voxel-bodies.md#cells-with-a-products-shader)),
+`NoHalfFloats` ([garment solving](garments.md) on a device without 16-bit
+floats in shaders; a browser's renderer has not got it, `NotBuilt`),
 `NoRayQueries` (a ray-traced setting on a device made without ray
 queries, or not on Vulkan), `NeedsDlss` (global illumination without `Dlss`
 antialiasing), and for DLSS `NotBuilt`, `UnsupportedAdapter` and
@@ -298,6 +300,7 @@ clamped to their ranges.
 | `shadowBudget` | Quality | `4`, `8`, `16`, `32`, `none` |
 | `splatCardLevelBias` | Quality | −2 to 1 in steps of 0.25 |
 | `voxelVolumes` | Quality | on or off |
+| `garmentSolving` | Quality | on or off |
 | `ambientOcclusion` | Lighting | `disabled`, `screenSpace`, `distanceField` |
 | `ambientOcclusionStrength` | Lighting | 0 to 2 |
 | `ambientOcclusionRadius` | Lighting | 0.25 to 2 m |
@@ -311,7 +314,7 @@ clamped to their ranges.
 
 The presets Low, Medium, High and Ultra set render scale, antialiasing,
 shadows, their budget, the occlusion mode, volumetric fog, clouds and
-screen reflections (off, off, low, high), and voxel volumes (off in Low), over
+screen reflections (off, off, low, high), voxel volumes (off in Low) and cloth simulation (on in Ultra alone), over
 the player's other choices. A setting the device refuses is shown with the reason, from the
 same refusals the readout carries, and a refused toggle is disabled. A
 ray-traced choice (`rayTracedShadows`, `rayTracedDirectLight`,

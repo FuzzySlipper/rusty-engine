@@ -389,6 +389,7 @@
       <_RustyEngineRendererSetting Include="globalIllumination" Value="$(RustyEngineProductGlobalIllumination)" />
       <_RustyEngineRendererSetting Include="specularAntialiasing" Value="$(RustyEngineProductSpecularAntialiasing)" />
       <_RustyEngineRendererSetting Include="splatCardLevelBias" Value="$(RustyEngineProductSplatCardLevelBias)" />
+      <_RustyEngineRendererSetting Include="garmentSolving" Value="$(RustyEngineProductGarmentSolving)" />
       <_RustyEngineRendererSetting Remove="@(_RustyEngineRendererSetting)" Condition="'%(_RustyEngineRendererSetting.Value)' == ''" />
     </ItemGroup>
     <PropertyGroup>

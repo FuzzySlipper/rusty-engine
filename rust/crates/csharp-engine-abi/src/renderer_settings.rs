@@ -181,6 +181,10 @@ pub struct NativeRendererSettingsRequest {
     /// third of the cost or less on a slow GPU. On by default; the player's
     /// Low preset turns it off.
     pub voxel_volumes: bool,
+    /// The loose vertices of one near character's garments (a GLB's `_HELD`
+    /// primitives, `CharacterBodyRequest.SolvedSlots`) move as cloth, on a
+    /// GPU with 16-bit floats in shaders. The rest follow the skeleton.
+    pub garment_solving: bool,
 }
 
 /// Why the device draws a setting differently from the request.
@@ -210,6 +214,8 @@ pub enum NativeRendererSettingRefusal {
     NoRayQueries = 12,
     /// The feature draws only under DLSS antialiasing (global illumination).
     NeedsDlss = 13,
+    /// The adapter has no 16-bit floats in shaders.
+    NoHalfFloats = 14,
 }
 
 /// What the renderer draws with: the product's last request (the manifest's
@@ -243,6 +249,7 @@ pub struct NativeRendererSettingsReadout {
     /// need. Bodies drawn `VoxelBodyDrawing::Automatic` are meshes there where
     /// a cell has one; one drawn `Volume` has the standard shading.
     pub voxel_volume_shaders_refusal: NativeRendererSettingRefusal,
+    pub garment_solving_refusal: NativeRendererSettingRefusal,
 }
 
 /// How a renderer setting is chosen.

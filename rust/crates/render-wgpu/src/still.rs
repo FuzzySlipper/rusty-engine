@@ -52,6 +52,7 @@ impl Renderer {
             || (self.horizon_followed && self.terrain_horizon.unfinished())
             || self.squares_wait == Some(true)
             || self.shadows.layers.iter().any(|layer| layer.awaits_rest())
+            || self.garments.moving()
             || tracing;
         if building {
             // One more shows what the last share finished.

@@ -166,6 +166,11 @@ renderer_settings! {
     /// footprint a minified splat card reads its atlas: −2 to 1. 0 is the
     /// smoothest and shimmers least; −0.5 keeps a far figure's eyes and ink.
     splat_card_level_bias: f32 = -0.5,
+    /// The loose vertices of one near character's garments (a GLB's `_HELD`
+    /// primitives, a character body's solved slots) move as cloth on the
+    /// GPU. The rest, and every garment on a device without 16-bit floats in
+    /// shaders, follow the skeleton.
+    garment_solving: bool = false,
 }
 
 impl RendererSettingsDescriptor {

@@ -7442,7 +7442,7 @@ dependencies = [
 [[package]]
 name = "parahuman-core"
 version = "0.1.0"
-source = "git+https://github.com/FuzzySlipper/rusty-parahuman?rev=42bbf5565d1a5f880ce33f431e7a6611e8da217e#42bbf5565d1a5f880ce33f431e7a6611e8da217e"
+source = "git+https://github.com/FuzzySlipper/rusty-parahuman?rev=652cf19a801c4995e0a2ae4bfc95db1345a23465#652cf19a801c4995e0a2ae4bfc95db1345a23465"
 dependencies = [
  "flate2",
  "png",
