@@ -56,7 +56,7 @@ public static class FireMatters
     /// <summary>Spilt oil, a cover: fire runs along it.</summary>
     public static FireMatter Oil(uint slot) => new()
     {
-        MaterialSlot = slot, Ignites = 180, Skin = 1_000, Sheds = 10, Power = 900_000, Seconds = 40, Grows = 1,
+        MaterialSlot = slot, Ignites = 180, Skin = 200, Sheds = 10, Power = 900_000, Seconds = 40, Grows = 1,
         Sustains = 3, Creeps = 0.1f, Smoke = 20,
     };
 }

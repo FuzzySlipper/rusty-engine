@@ -47,7 +47,7 @@ fn timber() -> Matter {
 fn oil() -> Matter {
     Matter {
         ignites: 180.0,
-        skin: 1_000.0,
+        skin: 200.0,
         sheds: 10.0,
         power: 900_000.0,
         seconds: 40.0,

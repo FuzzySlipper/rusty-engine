@@ -48,11 +48,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         FpsInputFrame frame = input.Consume(update.Input, (float)update.Facts.HostElapsedSeconds);
         aim = input.IntegrateLook(aim, frame).After;
         PhysicalInputState keys = input.Physical;
+        // A tap that came and went between two updates counts too.
+        bool Down(KeyboardControl key) => keys.Held(key) || keys.Pressed(key);
         // The torch is lit while the button is down, on whatever is ahead.
         if (keys.Held(PointerButton.Primary) && play.Aim(eye, Forward) is { } point) engine.Fire.SetTorch(play.Fire, Hand, point, TorchWatts);
         else if (keys.Released(PointerButton.Primary)) engine.Fire.RemoveTorch(play.Fire, Hand);
-        if (keys.Held(KeyboardControl.KeyG) && play.Aim(eye, Forward) is { } wet) play.Splash(wet);
-        if (keys.Held(KeyboardControl.KeyO) && play.Aim(eye, Forward) is { } oil) play.Pour(oil);
+        if (Down(KeyboardControl.KeyG) && play.Aim(eye, Forward) is { } wet) play.Splash(wet);
+        if (Down(KeyboardControl.KeyO) && play.Aim(eye, Forward) is { } oil) play.Pour(oil);
         if (keys.Pressed(KeyboardControl.KeyH)) Show(playing);
         if (keys.Pressed(KeyboardControl.KeyF)) Reset(playing == "house" ? "field" : "house");
         if (keys.Pressed(KeyboardControl.KeyR)) Reset(playing);
