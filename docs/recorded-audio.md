@@ -152,6 +152,8 @@ then acts on every `World3d` and `EntityAttached` source whose descriptor's
 `Acoustics` is `World`, the default. `Dry` plays a source as before. A product
 that moves the player into another session (a dungeon) names that one;
 `ClearAcousticSpace`, or that session's disposal, plays everything dry again.
+While a space is named such a sound starts 5 ms late, so that a wall muffles it
+from its first moment.
 
 A sound reaches the listener the louder of two ways:
 

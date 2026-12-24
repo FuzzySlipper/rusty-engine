@@ -75,6 +75,11 @@ const ACOUSTIC_TWEEN: Tween = Tween {
     duration: std::time::Duration::from_millis(100),
     easing: Easing::Linear,
 };
+/// How long a sound in an acoustic space waits before it starts, until what the
+/// walls do to it stands. That is set just after the sound is made, and moves
+/// in over kira's first block of 128 frames, which would be the loudest of a
+/// shot.
+const BEFORE_ACOUSTICS: std::time::Duration = std::time::Duration::from_millis(5);
 /// A low-pass filter at or above this cutoff leaves the sound as it is.
 const OPEN_CUTOFF_HZ: f32 = 20_000.0;
 /// How quickly a space's reverb loses its high frequencies.
@@ -1511,6 +1516,15 @@ impl<B: Backend> AudioRealizer<B> {
         } else {
             None
         };
+        let awaits_acoustics = self.space.is_some()
+            && spatial
+                .as_ref()
+                .is_some_and(|placed| placed.filter.is_some() && !placed.evaluated);
+        let start = if awaits_acoustics {
+            StartTime::Delayed(BEFORE_ACOUSTICS)
+        } else {
+            StartTime::Immediate
+        };
         let volume = amplitude_to_decibels(descriptor.volume);
         let pitch = f64::from(descriptor.pitch);
         let rate = PlaybackRate(pitch * self.clock_rate(descriptor.bus));
@@ -1521,6 +1535,7 @@ impl<B: Backend> AudioRealizer<B> {
                 let duration = data.duration().as_secs_f64();
                 let data = data.with_settings(
                     StaticSoundSettings::new()
+                        .start_time(start)
                         .start_position(cursor)
                         .loop_region(region)
                         .volume(volume)
@@ -1539,6 +1554,7 @@ impl<B: Backend> AudioRealizer<B> {
                     .map_err(|error| decode_failed(&error))?
                     .with_settings(
                         StreamingSoundSettings::new()
+                            .start_time(start)
                             .start_position(cursor)
                             .loop_region(region)
                             .volume(volume)

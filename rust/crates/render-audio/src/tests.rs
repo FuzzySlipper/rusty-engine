@@ -1531,3 +1531,64 @@ fn a_blow_behind_a_wall_is_muffled() {
     }));
     assert!(walled < 0.5 * open, "{walled} beside {open}");
 }
+
+/// A tenth of a second at one level, 16-bit mono WAV: loud from its first
+/// frame, as a shot is.
+fn hard_start() -> Arc<[u8]> {
+    let frames = SAMPLE_RATE / 10;
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + 2 * frames).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16_u32.to_le_bytes());
+    bytes.extend([1_u16, 1].map(u16::to_le_bytes).concat());
+    bytes.extend(
+        [SAMPLE_RATE, 2 * SAMPLE_RATE]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    bytes.extend([2_u16, 16].map(u16::to_le_bytes).concat());
+    bytes.extend(b"data");
+    bytes.extend((2 * frames).to_le_bytes());
+    bytes.extend(16_000_i16.to_le_bytes().repeat(frames as usize));
+    bytes.into()
+}
+
+/// The walls a sound starts behind are there from its first frame (#12444).
+#[test]
+fn a_shot_behind_a_wall_is_muffled_from_its_start() {
+    let peak = |acoustics: VoiceAcoustics| {
+        let mut realizer =
+            AudioRealizer::<OfflineBackend>::with_backend_settings(OfflineBackendSettings {
+                sample_rate: SAMPLE_RATE,
+            })
+            .expect("offline backend opens");
+        realizer.set_space_reverb(Some(SpaceReverb {
+            send: 0.0,
+            feedback: 0.0,
+        }));
+        let shot = AudioEmitter::World3d {
+            position: [0.0, 0.0, -3.0],
+        };
+        realizer.apply(
+            &[emit(1, 7, spatial("sha256:wav", shot, false))],
+            &|_: &str| Some(hard_start()),
+            &NoEntityPositions,
+        );
+        let key = AcousticKey::OneShot(AudioSignalHandle::new(7));
+        realizer.set_acoustics(key, Some(acoustics), &NoEntityPositions);
+        let heard = realizer.backend_mut().render(SAMPLE_RATE as usize / 5);
+        heard.iter().fold(0.0_f32, |peak, at| peak.max(at.abs()))
+    };
+    let open = VoiceAcoustics {
+        transmission: 1.0,
+        low_pass_hz: None,
+        heard_at: None,
+    };
+    let walled = VoiceAcoustics {
+        transmission: 0.1,
+        low_pass_hz: Some(600.0),
+        heard_at: None,
+    };
+    let (open, walled) = (peak(open), peak(walled));
+    assert!(open > 0.1 && walled < 0.12 * open, "{walled} beside {open}");
+}
