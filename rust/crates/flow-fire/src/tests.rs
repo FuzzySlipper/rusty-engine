@@ -804,3 +804,26 @@ fn a_body_that_nothing_happens_to_costs_nothing() {
     }
     assert!(world.fire.rests() && world.fire.known() == 0);
 }
+
+#[test]
+fn a_burning_cell_closed_in_on_every_side_goes_out() {
+    let closed = std::cell::Cell::new(false);
+    let mut world = World::new(1.0, 7, |cell: Cell| match cell {
+        [4, 4, 4] => GRASS,
+        [_, ..4, _] => STONE,
+        [3..=5, 4..=5, 3..=5] if closed.get() => STONE,
+        _ => 0,
+    });
+    world.light(&[[4, 5, 4]], 400_000.0, 8.0);
+    assert!(world.fire.burning([4, 4, 4]));
+    closed.set(true);
+    let mut ground = Ground::air();
+    for index in 0..CELLS {
+        ground.kinds[index] = (world.ground)(cell_of([0, 0, 0], index));
+    }
+    world.fire.ground([0, 0, 0], ground);
+    world.run(1.0);
+    assert!(!world.fire.burning([4, 4, 4]));
+    assert_eq!(world.count(What::Out), 1);
+    assert_eq!(world.fire.kind([4, 4, 4]), Some([GRASS, 0]));
+}

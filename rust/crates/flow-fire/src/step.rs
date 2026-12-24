@@ -504,10 +504,16 @@ impl Fire {
                 .map(|face| (face, self.chunks.beside(spot, face)))
                 .filter(|(_, to)| to.is_none_or(|to| !self.solid(to)))
                 .collect();
+            // What came to stand on every side of it chokes it.
+            if faces.is_empty() {
+                self.chunks.get_mut(spot.slot).hot().fire[index] = 0.0;
+                self.happens(cell, What::Out, self.chunks.get(spot.slot).kinds[index]);
+                continue;
+            }
             // It burns by its top, or on the sides that flames are at: a wall
             // on the side of the fire, until it is through.
             let mut ways = [0.0; FACES];
-            if faces.first().is_some_and(|(face, _)| *face != UP) {
+            if faces[0].0 != UP {
                 for (face, to) in &faces {
                     let hot = to.and_then(|to| {
                         let hot = self.chunks.get(to.slot).hot.as_ref()?;
@@ -518,11 +524,11 @@ impl Fire {
                 faces.sort_by(|a, b| ways[b.0].total_cmp(&ways[a.0]));
             }
             let all: f32 = ways.iter().sum();
-            let by = faces.first().map(|(face, _)| air(beside(cell, *face)));
-            let fresh = by.map_or(0.0, |air| air.fresh);
+            let over = beside(cell, faces[0].0);
+            let around = air(over);
             let hot = self.chunks.get_mut(spot.slot).hot();
             let fire = &mut hot.fire[index];
-            let to = fresh.clamp(0.0, 1.0);
+            let to = around.fresh.clamp(0.0, 1.0);
             let takes = if to < *fire {
                 matter.grows.min(CHOKES)
             } else {
@@ -537,7 +543,6 @@ impl Fire {
             }
             let joules = matter.power * area * fire * SECONDS;
             self.account.released += f64::from(joules);
-            let over = beside(cell, faces[0].0);
             let grams = joules * matter.smoke;
             self.account.smoke += f64::from(grams);
             self.given.airs.push((over, [0.0, grams, joules]));
@@ -561,8 +566,7 @@ impl Fire {
                 }
             }
             self.shine(cell, &faces, joules * SHINES, rays);
-            let wind = by.map_or([0.0; 3], |air| air.wind);
-            self.creep(spot, matter.creeps * SECONDS / self.edge, wind);
+            self.creep(spot, matter.creeps * SECONDS / self.edge, around.wind);
             self.use_up(spot, matter, fire * SECONDS / matter.seconds);
         }
     }
