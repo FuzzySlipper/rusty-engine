@@ -43,7 +43,8 @@ impl Particles {
     fn living(&mut self, gpu: &Gpu) -> Vec<Living> {
         self.flush(gpu);
         let listed: Vec<(u32, u32)> = self.listed().collect();
-        let words = self.card.as_ref().expect("simulated").read_pool(gpu);
+        let card = self.card.as_ref().expect("simulated");
+        let words = card.read_pool(gpu).expect("read back");
         let float = |word: u32| f32::from_bits(word);
         let vector = |at: &[u32]| Vec3::new(float(at[0]), float(at[1]), float(at[2]));
         (listed.iter())
@@ -482,4 +483,58 @@ fn a_hundred_thousand_live_together() {
         Err(ParticleIssue::Full(100_000 - 65_536))
     );
     assert_eq!(few.alive(), 65_536);
+}
+
+/// A renderer built afresh and given another's living particles goes on as
+/// the other does: a stream, a burst, and what an update left with an older
+/// description, but nothing of an emitter it has not.
+#[test]
+fn carried_particles_go_on_as_they_would_have() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut stream = burst(0);
+    stream.rate_per_second = 90.0;
+    stream.max_particles = 1000;
+    let mut old = simulated(&gpu);
+    create(&mut old, 3, stream.clone(), None).unwrap();
+    create(&mut old, 4, stream.clone(), None).unwrap();
+    emit(&mut old, burst(48)).unwrap();
+    old.advance(0.35, NO_ENTITIES);
+    let update = |particles: &mut Particles| {
+        let patch = ParticleEmitterPatch {
+            acceleration: Some([1.0, 0.0, 0.0]),
+            ..Default::default()
+        };
+        let handle = ParticleEmitterHandle::new(3);
+        let op = ParticleProjectionOp::Update { handle, patch };
+        particles.apply(&op, None, NO_ENTITIES).unwrap();
+    };
+    update(&mut old);
+    old.advance(0.35, NO_ENTITIES);
+    let read = old.read(&gpu);
+    let mut living: LivingParticles =
+        serde_json::from_str(&serde_json::to_string(&read).unwrap()).unwrap();
+    living.particles = read.particles.clone();
+    assert_eq!(living, read);
+
+    let mut new = simulated(&gpu);
+    create(&mut new, 3, stream, None).unwrap();
+    update(&mut new);
+    new.adopt(living, &mut |_| None);
+    destroy(&mut old, 4).unwrap();
+    for seconds in [0.0, 0.4, 0.8, 0.8] {
+        old.advance(seconds, NO_ENTITIES);
+        new.advance(seconds, NO_ENTITIES);
+        assert_eq!(new.alive(), old.alive());
+        let (new, old) = (new.living(&gpu), old.living(&gpu));
+        assert_eq!(new.len(), old.len());
+        assert!(!new.is_empty());
+        let by_seed = |mut living: Vec<Living>| {
+            living.sort_by_key(|of| (of.lifetime.to_bits(), of.age.to_bits()));
+            living
+        };
+        for (new, old) in by_seed(new).iter().zip(&by_seed(old)) {
+            assert!((new.position - old.position).length() < 1e-4);
+            assert!((new.age - old.age).abs() < 1e-4);
+        }
+    }
 }

@@ -201,6 +201,7 @@ pub use overlays::{
     OverlaySetReadout, OverlayShown, PLAYER_VIEW,
 };
 pub use particles::EntityPositions;
+pub use particles::LivingParticles;
 pub use probes::{bake_indirect_light_in, BakeWorker, Baker, IndirectLightReadout};
 pub use render_model::{ReadbackRefusal, RendererSettingsReadout, SettingRefusal};
 pub use resources::{decode_png_rgba, encode_png, NoResources, ResourceSource, SharedBytes};
@@ -1878,6 +1879,15 @@ impl Renderer {
     /// laid out.
     pub fn seed_fog_field(&mut self, field: FogField) {
         self.volumetric_fog.seed_field(field);
+    }
+
+    /// The living particles, waiting for the GPU: what a renderer built
+    /// afresh from the same scene is given
+    /// ([`Self::adopt_living_particles`]) so it shows the same bursts and
+    /// smoke. Empty without any, and on a device that refuses the readback
+    /// (`RendererSettingsReadout::fog_field_readback`).
+    pub fn read_living_particles(&mut self) -> LivingParticles {
+        self.particles.read(&self.gpu)
     }
 
     /// Request the indirect light volume, move the one there is, or with

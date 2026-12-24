@@ -326,6 +326,7 @@ impl SceneDriver {
                 // The fog regions' cells are the renderer's, not the
                 // scene's: the new renderer starts from the old one's.
                 let fog_field = scene.renderer.read_fog_field();
+                let particles = scene.renderer.read_living_particles();
                 // A picture with something in it stays whole: the new
                 // renderer's parts would wait for the workers to make their
                 // pipelines, and its deferred resources, so they are
@@ -359,6 +360,7 @@ impl SceneDriver {
                 }
                 let entities = &|entity| baseline.entities.get(&entity).copied();
                 scene.apply(&baseline.changes, resources.as_ref(), entities, state, now);
+                (scene.renderer).adopt_living_particles(particles, resources.as_ref());
                 if drew {
                     let issues = scene.renderer.settle_prepared();
                     scene.record_issues(issues);
@@ -817,9 +819,6 @@ impl SceneDriver {
         self.beside().readings.preparation
     }
 
-    /// Waits for every deferred texture and mesh being prepared and takes
-    /// them in, so the scene shows everything committed: what a snapshot
-    /// does before it is written. Every reading shows them from then on.
     /// The fog regions' cells as the renderer evolved them, for a snapshot
     /// to carry ([`Renderer::read_fog_field`]).
     pub fn fog_field(&self) -> crate::FogField {
@@ -832,6 +831,25 @@ impl SceneDriver {
         self.scene().renderer.seed_fog_field(field);
     }
 
+    /// The living particles, for a snapshot to carry
+    /// ([`Renderer::read_living_particles`]).
+    pub fn living_particles(&self) -> crate::LivingParticles {
+        self.scene().renderer.read_living_particles()
+    }
+
+    /// Gives the renderer the particles a snapshot carried
+    /// ([`Renderer::adopt_living_particles`]).
+    pub fn adopt_living_particles(
+        &self,
+        living: crate::LivingParticles,
+        resources: &dyn ResourceSource,
+    ) {
+        (self.scene().renderer).adopt_living_particles(living, resources);
+    }
+
+    /// Waits for every deferred texture and mesh being prepared and takes
+    /// them in, so the scene shows everything committed: what a snapshot
+    /// does before it is written. Every reading shows them from then on.
     pub fn settle_prepared(&self) {
         self.scene().take_in(Renderer::settle_prepared);
     }

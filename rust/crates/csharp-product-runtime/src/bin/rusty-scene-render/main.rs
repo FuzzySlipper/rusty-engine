@@ -528,6 +528,7 @@ fn run() -> Result<(), String> {
     driver.rebaseline(snapshot.scene.clone(), SharedSnapshot(snapshot.clone()));
     // The fog regions start from the cells the live renderer had evolved.
     driver.seed_fog_field(snapshot.fog_field()?);
+    driver.adopt_living_particles(snapshot.living_particles()?, &*snapshot);
     // A snapshot's deferred textures and meshes were drawn when it was
     // written: the frames wait for them.
     driver.settle_prepared();

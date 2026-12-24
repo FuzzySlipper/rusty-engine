@@ -13,7 +13,7 @@ use crate::splats::{DIGITS, SORT_SHARED_BYTES, TILE};
 use crate::timing::PassTimer;
 
 /// Bytes of `Particle`, `Step` and `List` in `particles.wgsl`.
-const PARTICLE_BYTES: u64 = 80;
+pub(super) const PARTICLE_BYTES: u64 = 80;
 const STEP_BYTES: u64 = 32;
 const LIST_BYTES: u64 = 64 + 5 * 16;
 /// Bytes of one row drawn, and of one bucket's draw.
@@ -233,9 +233,12 @@ impl Card {
         })
     }
 
-    /// The pool's words as the card holds them now, waiting for them.
-    #[cfg(test)]
-    pub fn read_pool(&self, gpu: &Gpu) -> Vec<u32> {
+    /// The pool's words as the card holds them now, waiting for them; none
+    /// on a device that refuses reading back.
+    pub fn read_pool(&self, gpu: &Gpu) -> Option<Vec<u32>> {
+        if gpu.readback_refusal().is_some() {
+            return None;
+        }
         let device = &gpu.device;
         let copy = buffer(
             device,
@@ -247,9 +250,11 @@ impl Card {
         encoder.copy_buffer_to_buffer(&self.pool, 0, &copy, 0, copy.size());
         gpu.queue.submit([encoder.finish()]);
         copy.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        assert!(gpu.wait());
-        let view = copy.slice(..).get_mapped_range().expect("mapped");
-        bytemuck::pod_collect_to_vec(&view)
+        if !gpu.wait() {
+            return None;
+        }
+        let view = copy.slice(..).get_mapped_range().ok()?;
+        Some(bytemuck::pod_collect_to_vec(&view))
     }
 
     /// The rows and the draws of a view's list, or of its submerged layer's.
@@ -366,7 +371,14 @@ impl Particles {
             }
         }
         if pool {
-            encoder.copy_buffer_to_buffer(&old_pool, 0, &card.pool, 0, old_pool.size());
+            // Before what is written to the new one below.
+            let mut copy = device.create_command_encoder(&Default::default());
+            copy.copy_buffer_to_buffer(&old_pool, 0, &card.pool, 0, old_pool.size());
+            gpu.queue.submit([copy.finish()]);
+        }
+        for (block, words) in self.adopted.drain(..) {
+            let at = u64::from(block * BLOCK) * PARTICLE_BYTES;
+            (gpu.queue).write_buffer(&card.pool, at, bytemuck::cast_slice(&words));
         }
         let unsent = if rows {
             Some(0..vectors.len() as u32)
@@ -420,7 +432,7 @@ impl Particles {
                 timer.resolve(&mut encoder);
             }
         }
-        if pool || !steps.is_empty() {
+        if !steps.is_empty() {
             gpu.queue.submit([encoder.finish()]);
             if let Some(timer) = &mut card.step_timer {
                 timer.submitted();

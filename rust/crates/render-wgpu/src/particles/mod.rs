@@ -31,6 +31,7 @@
 //! ownership ends with the last user and nothing is swept per frame.
 
 mod card;
+mod carry;
 mod ranges;
 mod rows;
 
@@ -42,6 +43,7 @@ use glam::Vec3;
 use render_presentation::{ParticleAnchor, ParticleEmitterDescriptor, ParticleProjectionOp};
 
 pub(crate) use card::{Bucket, Card, ListView, DRAW_BYTES, ROW_BYTES};
+pub use carry::LivingParticles;
 use ranges::Ranges;
 use rows::{longest, same_row, Place, Rows};
 
@@ -221,6 +223,9 @@ pub(crate) struct Particles {
     steps: Vec<Step>,
     /// What the queued steps are told by (`particles.wgsl` `tables`).
     words: Vec<u32>,
+    /// Another renderer's particles to put into the pool: the block they
+    /// start at, and their words.
+    adopted: Vec<(u32, Vec<u32>)>,
     /// A frame drew the particles where they are, or a step has moved them
     /// from there.
     frame_drew: bool,

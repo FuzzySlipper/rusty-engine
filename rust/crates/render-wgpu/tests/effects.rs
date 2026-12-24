@@ -18,7 +18,10 @@ use render_presentation::{
     ParticleSizeMode, ParticleSpriteRef, ParticleVisual, PresentationFrameDiff, PresentationOp,
     PresentationOpMeta,
 };
-use render_wgpu::{OffscreenTarget, RendererOptions, TargetStatus};
+use render_wgpu::{
+    NoResources, OffscreenTarget, RendererOptions, SceneCall, SceneChange, SceneDriver, SceneState,
+    TargetStatus,
+};
 use support::*;
 
 /// A harness with no light of its own.
@@ -892,6 +895,55 @@ fn near_particles_cover_far_ones_whichever_came_first() {
         harness.renderer.advance_effects(20.0, NO_ENTITIES);
         assert_eq!(harness.renderer.particle_counts().0, 0);
     }
+}
+
+/// A burst is no part of the scene a rebaseline hands over: the new renderer
+/// has the old one's, where they were.
+#[test]
+fn a_rebaseline_keeps_the_living_particles() {
+    let gpu = gpu();
+    let driver = SceneDriver::new(gpu.clone(), RendererOptions::default());
+    let call = |ops: Vec<ParticleProjectionOp>, step: u32| SceneCall {
+        changes: vec![
+            SceneChange::Presentation(particle_frame(ops)),
+            SceneChange::ViewComposition(composition_of(camera([0.0, 1.0, 2.0], 0.0, 0.0))),
+        ],
+        entities: Default::default(),
+        state: SceneState {
+            elapsed_seconds: f64::from(step) / 10.0,
+            world_revision: step.into(),
+            step: step.into(),
+            held: false,
+            lead: None,
+            preparation_batch: 0,
+        },
+    };
+    let target = OffscreenTarget::new(&gpu, WIDTH, HEIGHT, 1);
+    let picture = |step: u32| {
+        driver.draw(|renderer, _| {
+            renderer.render_view_composition(&target, f64::from(step) / 10.0);
+        });
+        target.read_rgba(&gpu)
+    };
+    let mut descriptor = emitter(ParticleVisual::Cube, [0.0, 0.0, -3.0], 40, 7);
+    descriptor.rate_per_second = 20.0;
+    let burst = ParticleProjectionOp::Emit {
+        signal_id: "impact".to_owned(),
+        descriptor: descriptor.clone(),
+    };
+    descriptor.burst_count = 0;
+    let stream = ParticleProjectionOp::Create {
+        handle: ParticleEmitterHandle::new(4),
+        descriptor,
+    };
+    driver.apply(call(vec![], 0), NoResources);
+    let empty = picture(0);
+    driver.apply(call(vec![burst, stream.clone()], 0), NoResources);
+    driver.apply(call(vec![], 5), NoResources);
+    let before = picture(5);
+    assert_ne!(before, empty);
+    driver.rebaseline(call(vec![stream], 5), NoResources);
+    assert!(picture(5) == before, "the new renderer draws the same");
 }
 
 /// An additive billboard adds its colour to the lit wall behind it, where an

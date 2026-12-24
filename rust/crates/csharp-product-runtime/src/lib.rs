@@ -782,14 +782,18 @@ fn write_scene_snapshot(
     let resources = services
         .renderer_resources()
         .map(|resource| (resource.resource(), resource.bytes()));
-    // The fog regions' cells are the live renderer's realization, not
-    // the committed scene's: the snapshot carries them as they are.
-    let fog_field = outputs
+    // The fog regions' cells and the living particles are the live
+    // renderer's realization, not the committed scene's: the snapshot
+    // carries them as they are.
+    let evolved = outputs
         .frame_output
         .as_ref()
-        .map(|frames| frames.driver().fog_field())
+        .map(|frames| scene_snapshot::Evolved {
+            fog_field: frames.driver().fog_field(),
+            particles: frames.driver().living_particles(),
+        })
         .unwrap_or_default();
-    scene_snapshot::write_scene_snapshot(Path::new(path), &metadata, scene, resources, &fog_field)
+    scene_snapshot::write_scene_snapshot(Path::new(path), &metadata, scene, resources, &evolved)
 }
 
 /// Snapshots the view into `<directory>/scene.rscene` and starts

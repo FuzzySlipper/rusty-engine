@@ -6,8 +6,10 @@
 //! file is a Product container (`product_container`): `scene.json` names where
 //! it came from, `call.json` is the call, and each resource is
 //! `resources/<identity>`. The fog regions' cells, as the live renderer
-//! evolved them, are `fog-field.bin` (`render_wgpu::FogField`), so the
-//! snapshot draws the same wakes. Inline mesh streams are moved into packed
+//! evolved them, are `fog-field.bin` (`render_wgpu::FogField`), and its living
+//! particles `particles.json` and `particles.bin`
+//! (`render_wgpu::LivingParticles`), so the snapshot draws the same wakes and
+//! the same smoke. Inline mesh streams are moved into packed
 //! binary mesh resources on the way (`pack_mesh_resources`), so geometry is
 //! binary and the descriptors are ones the renderer already accepts.
 //! `rusty-scene-render` draws a snapshot on a fresh renderer.
@@ -31,6 +33,8 @@ const METADATA: &str = "scene.json";
 const CALL: &str = "call.json";
 const RESOURCES: &str = "resources";
 const FOG_FIELD: &str = "fog-field.bin";
+const PARTICLES: &str = "particles.json";
+const PARTICLE_WORDS: &str = "particles.bin";
 
 /// What a write produced, as the debug command answers it.
 #[derive(Debug, Clone, Serialize)]
@@ -47,14 +51,22 @@ pub struct SceneSnapshotReport {
     pub write_ms: f64,
 }
 
+/// What the live renderer has made of the scene that the scene does not say:
+/// a renderer drawing the snapshot goes on from it.
+#[derive(Default)]
+pub struct Evolved {
+    pub fog_field: render_wgpu::FogField,
+    pub particles: render_wgpu::LivingParticles,
+}
+
 /// Writes the committed world `scene`, `resources` (identity, bytes) and the
-/// fog regions' cells `fog_field` to `path`, replacing any file there.
+/// renderer's own `evolved` state to `path`, replacing any file there.
 pub fn write_scene_snapshot<'a>(
     path: &Path,
     metadata: &SceneSnapshotMetadata,
     mut scene: SceneCall,
     resources: impl IntoIterator<Item = (&'a str, &'a [u8])>,
-    fog_field: &render_wgpu::FogField,
+    evolved: &Evolved,
 ) -> Result<SceneSnapshotReport, String> {
     let started = Instant::now();
     // A snapshot is written settled and still: nothing it holds is pending,
@@ -83,13 +95,30 @@ pub fn write_scene_snapshot<'a>(
             body: Body::Bytes(&call_json),
         },
     ];
-    let fog_field = (!fog_field.is_empty()).then(|| fog_field.to_bytes());
+    let fog_field = (!evolved.fog_field.is_empty()).then(|| evolved.fog_field.to_bytes());
     if let Some(bytes) = &fog_field {
         entries.push(NewEntry {
             path: FOG_FIELD.to_owned(),
             bundle: None,
             body: Body::Bytes(bytes),
         });
+    }
+    let particles = &evolved.particles;
+    let particles_json = serde_json::to_vec(particles).map_err(|error| error.to_string())?;
+    let particle_bytes: Vec<u8> = (particles.particles.iter())
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    if !particles.is_empty() {
+        for (path, body) in [
+            (PARTICLES, &particles_json),
+            (PARTICLE_WORDS, &particle_bytes),
+        ] {
+            entries.push(NewEntry {
+                path: path.to_owned(),
+                bundle: None,
+                body: Body::Bytes(body),
+            });
+        }
     }
     let mut all: BTreeMap<&str, &[u8]> = resources.into_iter().collect();
     all.extend(
@@ -198,6 +227,23 @@ impl SceneSnapshot {
                 .ok_or_else(|| format!("{FOG_FIELD}: not a whole fog field")),
             Err(_) => Ok(render_wgpu::FogField::default()),
         }
+    }
+
+    /// The particles living in the live renderer, to give the renderer
+    /// drawing the snapshot; none in a snapshot without.
+    pub fn living_particles(&self) -> Result<render_wgpu::LivingParticles, String> {
+        let (Ok(json), Ok(words)) = (
+            self.container.get(PARTICLES),
+            self.container.get(PARTICLE_WORDS),
+        ) else {
+            return Ok(render_wgpu::LivingParticles::default());
+        };
+        let mut living: render_wgpu::LivingParticles =
+            serde_json::from_slice(&json).map_err(|error| format!("{PARTICLES}: {error}"))?;
+        living.particles = (words.as_chunks::<4>().0.iter())
+            .map(|word| u32::from_le_bytes(*word))
+            .collect();
+        Ok(living)
     }
 
     pub fn resource_count(&self) -> usize {
@@ -356,7 +402,10 @@ mod tests {
             &metadata,
             scene_of(vec![SceneChange::Frame(frame)]),
             [("texture-resource/abc", b"png".as_slice())],
-            &field,
+            &Evolved {
+                fog_field: field.clone(),
+                particles: Default::default(),
+            },
         )
         .unwrap();
         assert_eq!((report.resources, report.packed_meshes), (2, 1));

@@ -361,6 +361,12 @@ adapter holds 65,536 at most. `gpu.passes` times the simulation as
 `particle-steps`, and what a view culls, sorts and lays out as
 `particle-lists`.
 
+Living particles are the renderer's, not part of the committed scene, and
+cross with it as the [fog regions' cells](weather.md) do:
+`engine.renderer.snapshot` writes them (`particles.json`, `particles.bin`) for
+`rusty-scene-render` to go on from, and a renderer that replaces another
+starts with the old one's.
+
 A retained emitter (`CreateEmitter`, `UpdateEmitter`) spawns `RatePerSecond`
 particles each second; a negative rate spawns nothing and warns. Rate 0
 pauses

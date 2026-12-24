@@ -8677,6 +8677,7 @@ dependencies = [
  "render-shaders",
  "render-video",
  "rustls",
+ "serde",
  "serde_json",
  "servo",
  "surfman",

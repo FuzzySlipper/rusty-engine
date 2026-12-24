@@ -2598,6 +2598,26 @@ impl Renderer {
         Ok(())
     }
 
+    /// Takes on the particles another renderer had living, their emitters
+    /// going on where they had got to: those of a retained emitter this
+    /// scene has, and every burst's. Their sprites come from `resources`;
+    /// particles whose sprite is no longer there are left out.
+    pub fn adopt_living_particles(
+        &mut self,
+        living: crate::LivingParticles,
+        resources: &dyn ResourceSource,
+    ) {
+        if living.is_empty() || self.ready_particles().is_err() {
+            return;
+        }
+        let mut particles = std::mem::take(&mut self.particles);
+        particles.adopt(living, &mut |sprite| {
+            self.particle_texture(sprite, resources).ok()
+        });
+        self.particles = particles;
+        self.drop_released_particle_textures();
+    }
+
     /// Living particles, as the processor knows them (`particles`), and
     /// retained emitters, for diagnostics and tests.
     pub fn particle_counts(&self) -> (usize, usize) {
