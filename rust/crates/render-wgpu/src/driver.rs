@@ -1023,6 +1023,7 @@ impl Scene {
         self.renderer.set_preparation_batch(state.preparation_batch);
         let late = self.renderer.take_late_issues();
         self.record_issues(late);
+        self.renderer.expect_particle_shifts(changes);
         let mut applied = false;
         for change in changes {
             let issues = match change {

@@ -244,6 +244,9 @@ pub(crate) struct Particles {
     /// and since the last frame's shadow maps were drawn.
     shifted: Vec3,
     pub unseen_shift: Vec3,
+    /// How far the call being applied still moves the origin, by each of its
+    /// shifts in turn: an entity's position is the one after them all.
+    pub coming_shifts: VecDeque<Vec3>,
     /// Whether they moved between the last two frames drawn.
     pub moved: bool,
     /// Emitters and descriptions holding each texture slot.
@@ -577,7 +580,10 @@ impl Particles {
         if count == 0 || !descriptor.visible {
             return Ok(());
         }
-        let at = anchor(descriptor, entities)?;
+        let mut at = anchor(descriptor, entities)?;
+        if descriptor.anchor.entity().is_some() {
+            at -= self.coming_shifts.iter().sum::<Vec3>();
+        }
         self.spawn(
             key,
             count,
@@ -769,6 +775,7 @@ impl Particles {
     pub fn shift(&mut self, gpu: &crate::Gpu, offset: Vec3) {
         // What waits happens where things stood.
         self.flush(gpu);
+        self.coming_shifts.pop_front();
         for emitter in self.emitters.values_mut() {
             if let Some(at) = &mut emitter.trail {
                 *at += offset;

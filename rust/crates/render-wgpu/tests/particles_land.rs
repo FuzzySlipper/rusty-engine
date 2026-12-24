@@ -9,10 +9,12 @@ use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
 use render_presentation::{
     ParticleAnchor, ParticleCollisionDescriptor, ParticleCollisionLimitBehavior, ParticleColorKey,
-    ParticleEmitterDescriptor, ParticleMotion, ParticleProjectionOp, ParticleScalarKey,
+    ParticleEmitterDescriptor, ParticleEmitterHandle, ParticleMotion, ParticleProjectionOp, ParticleScalarKey,
     ParticleVisual, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
 };
-use render_wgpu::{OffscreenTarget, RendererOptions};
+use render_wgpu::{
+    NoResources, OffscreenTarget, RendererOptions, SceneCall, SceneChange, SceneDriver, SceneState,
+};
 use support::*;
 use svc_ocean::{Sea, SeaConditions, SeaState};
 
@@ -54,10 +56,10 @@ fn dropped(harness: &mut Harness, at: [f32; 3]) -> Vec<[f32; 3]> {
     later(harness, 0.0, 1.5)
 }
 
-/// A hundred let go over `at`, that the air holds back by `drag`.
-fn let_go(harness: &mut Harness, at: [f32; 3], drag: f32) {
-    let descriptor = ParticleEmitterDescriptor {
-        anchor: ParticleAnchor::World { position: at },
+/// A hundred leaves, that the air holds back by `drag`.
+fn leaves(anchor: ParticleAnchor, drag: f32) -> ParticleEmitterDescriptor {
+    ParticleEmitterDescriptor {
+        anchor,
         visual: ParticleVisual::Cube,
         size_mode: Default::default(),
         blend: Default::default(),
@@ -97,15 +99,27 @@ fn let_go(harness: &mut Harness, at: [f32; 3], drag: f32) {
             ..Default::default()
         },
         backdrop: false,
-    };
+    }
+}
+
+fn emit(descriptor: ParticleEmitterDescriptor) -> ParticleProjectionOp {
+    ParticleProjectionOp::Emit {
+        signal_id: "leaves".to_owned(),
+        descriptor,
+    }
+}
+
+fn presentation(ops: Vec<ParticleProjectionOp>) -> PresentationFrameDiff {
+    let meta = PresentationOpMeta::new(0);
+    let ops = ops.into_iter();
+    PresentationFrameDiff::from_ops(ops.map(|op| PresentationOp::Particle { meta, op }).collect())
+}
+
+/// A hundred let go over `at`, that the air holds back by `drag`.
+fn let_go(harness: &mut Harness, at: [f32; 3], drag: f32) {
     harness.render(&eye());
-    let frame = PresentationFrameDiff::from_ops(vec![PresentationOp::Particle {
-        meta: PresentationOpMeta::new(0),
-        op: ParticleProjectionOp::Emit {
-            signal_id: "leaves".to_owned(),
-            descriptor,
-        },
-    }]);
+    let anchor = ParticleAnchor::World { position: at };
+    let frame = presentation(vec![emit(leaves(anchor, drag))]);
     let issues = (harness.renderer).apply_presentation(&frame, &harness.resources, NO_ENTITIES);
     assert!(issues.is_empty(), "{issues:?}");
 }
@@ -275,10 +289,7 @@ fn a_moved_origin_takes_the_living_along() {
                 stand(2, [0.0, 0.5, -6.0], [2.0, 1.0, 2.0]),
             ]);
             camera = named_camera("eye", moved([0.0, 1.6, 0.0]).map(f64::from), 0.0, -10.0);
-            let shift = PresentationFrameDiff::from_ops(vec![PresentationOp::Particle {
-                meta: PresentationOpMeta::new(0),
-                op: ParticleProjectionOp::Shift { offset },
-            }]);
+            let shift = presentation(vec![ParticleProjectionOp::Shift { offset }]);
             (harness.renderer).apply_presentation(&shift, &harness.resources, NO_ENTITIES);
         }
         let (_, picture) = harness.render(&camera);
@@ -305,5 +316,73 @@ fn a_moved_origin_takes_the_living_along() {
         assert!(differ < 20, "{differ} bytes differ");
         lie_at(&stood.3, 0.0);
         lie_at(&moves.3, offset[1]);
+    }
+}
+
+/// What one call emits at an entity is where the entity is after it, whether
+/// the call moved the world's origin before that, after it, or twice; what it
+/// emits at a place in the world before the move goes along.
+#[test]
+fn a_burst_at_an_entity_is_moved_once_by_the_call_that_moves_the_origin() {
+    let shift = |by| ParticleProjectionOp::Shift {
+        offset: [by, 0.0, 0.0],
+    };
+    let at_entity = || ParticleAnchor::EntityAttached {
+        entity: 5,
+        offset: [0.0; 3],
+    };
+    let at_world = || ParticleAnchor::World {
+        position: [10.0, 0.0, 0.0],
+    };
+    let created = || ParticleProjectionOp::Create {
+        handle: ParticleEmitterHandle::new(1),
+        descriptor: leaves(at_entity(), 0.0),
+    };
+    let burst = |anchor| emit(leaves(anchor, 0.0));
+    let calls = [
+        vec![burst(at_entity()), burst(at_world()), shift(64.0)],
+        vec![created(), burst(at_world()), shift(64.0)],
+        vec![burst(at_world()), shift(64.0), burst(at_entity())],
+        vec![
+            burst(at_world()),
+            shift(40.0),
+            burst(at_entity()),
+            shift(24.0),
+        ],
+    ];
+    for ops in calls {
+        for apart in [false, true] {
+            let changes = if apart {
+                ops.iter().map(|op| vec![op.clone()]).collect()
+            } else {
+                vec![ops.clone()]
+            };
+            let driver = SceneDriver::new(gpu(), RendererOptions::default());
+            driver.apply(
+                SceneCall {
+                    changes: (changes.into_iter())
+                        .map(|ops| SceneChange::Presentation(presentation(ops)))
+                        .collect(),
+                    entities: [(5, [74.0, 0.0, 0.0])].into(),
+                    state: SceneState {
+                        elapsed_seconds: 1.0 / 60.0,
+                        world_revision: 1,
+                        step: 1,
+                        held: false,
+                        lead: None,
+                        preparation_batch: 0,
+                    },
+                },
+                NoResources,
+            );
+            let living = driver.living_particles();
+            let along = (living.particles.as_chunks::<20>().0.iter())
+                .map(|words| f32::from_bits(words[0]))
+                .collect::<Vec<_>>();
+            assert_eq!(along.len(), 200);
+            // They are born up to 0.4 to either side.
+            let off = along.iter().filter(|x| (**x - 74.0).abs() > 0.45).count();
+            assert_eq!(off, 0, "apart: {apart}, {ops:?}: {along:?}");
+        }
     }
 }

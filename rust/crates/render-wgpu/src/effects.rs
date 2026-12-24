@@ -38,7 +38,7 @@ use render_model::{
 };
 use render_presentation::{
     ParticleBlendMode, ParticleEmitterDescriptor, ParticleVisual, PresentationFrameDiff,
-    PresentationOp,
+    PresentationOp, SceneChange,
 };
 
 use crate::camera::CameraMatrices;
@@ -2428,6 +2428,25 @@ pub(crate) fn upright_facing(toward: Vec3, authored: Vec3, keep: f32) -> Vec3 {
 }
 
 impl Renderer {
+    /// The changes of one call are to be applied next, with the entity
+    /// positions it ended at: what it emits at an entity before it moves the
+    /// world's origin is to be where the entity is after.
+    pub(crate) fn expect_particle_shifts(&mut self, changes: &[SceneChange]) {
+        let ops = changes.iter().flat_map(|change| match change {
+            SceneChange::Presentation(frame) => frame.ops.as_slice(),
+            _ => &[],
+        });
+        self.particles.coming_shifts = ops
+            .filter_map(|op| match op {
+                PresentationOp::Particle {
+                    op: render_presentation::ParticleProjectionOp::Shift { offset },
+                    ..
+                } => Some(Vec3::from(*offset)),
+                _ => None,
+            })
+            .collect();
+    }
+
     /// Apply the renderer ops of one presentation delta: particles, ghost
     /// plates, animation controllers and video. `entities` resolves entity-attached
     /// anchors (the runtime passes `PresentationWorld::entity_world_position`).
