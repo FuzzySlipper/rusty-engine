@@ -12,14 +12,17 @@
 #import rusty::types::{PI, Light, REACTIVE_WATER, REACTIVE_JITTERED}
 #import rusty::submerged::{submerged_depth, submerged_undimmed}
 #import rusty::view::{frame, lights, clusters, sky_specular, sky_sampler}
-#import rusty::lighting::{add_light, add_ranged_light, fragment_cluster, scene_along, sky_irradiance_along, CLUSTER_STRIDE}
+#import rusty::lighting::{add_light, add_ranged_light, fragment_cluster, sky_irradiance_along, CLUSTER_STRIDE}
 #import rusty::depth::{DEPTH_LAST, depth_behind, depth_empty}
-#import rusty::scene_reflection::{viewport_of, target_pixel, scene_point, point_at, scene_depth, scene_color, scene_sampler}
+#import rusty::scene_reflection::{scene_reflection_of, viewport_of, target_pixel, scene_point, point_at, scene_depth, scene_color, scene_sampler}
 #ifdef MOTION
 #import rusty::motion::{previous_pixel_from, reactive_motion_output}
 #endif
 #ifdef RAY_SHADOWS
 #import rusty::ray::ray_pixel
+#endif
+#ifdef RAY_REFLECTION
+#import rusty::ray::{mirrored_words, Mirrored}
 #endif
 #import rusty::ocean::{
     OCEAN_BANDS,
@@ -237,6 +240,17 @@ struct SurfaceColor {
     @location(3) specular_albedo: vec4<f32>,
     @location(4) normal_roughness: vec4<f32>,
 #endif
+    // What it mirrors that the view does not show, for the pass after this
+    // one to send a ray for (`ocean_mirror.wgsl`).
+#ifdef RAY_REFLECTION
+#ifdef GUIDES
+    @location(5) mirrored: vec4<u32>,
+#else ifdef MOTION
+    @location(2) mirrored: vec4<u32>,
+#else
+    @location(1) mirrored: vec4<u32>,
+#endif
+#endif
 };
 
 @fragment
@@ -332,10 +346,18 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     let mirror = fresnel(seen_facing);
     let lit = sea_lights(world, normal, view, reflected, roughness);
     var sky = sea_sky(reflected, roughness, lit);
-    if roughness < 0.55 {
-        let met = scene_along(world, normal, normalize(vec3<f32>(reflected.x, max(reflected.y, 0.01), reflected.z)),
-            viewport, in.clip.xy);
-        sky = mix(sky, met.rgb, met.a * (1.0 - smoothstep(0.3, 0.55, roughness)));
+    let clear = 1.0 - smoothstep(0.3, 0.55, roughness);
+    let toward = normalize(vec3<f32>(reflected.x, max(reflected.y, 0.01), reflected.z));
+#ifdef RAY_REFLECTION
+    let instead = sky;
+#endif
+    var unseen = clear;
+    if clear > 0.0 && frame.water.y > 0.0 {
+        let met = scene_reflection_of(world, toward, viewport, in.clip.xy);
+        if met.a > 0.0 {
+            sky = mix(sky, met.rgb, met.a * clear);
+            unseen *= 1.0 - met.a;
+        }
     }
 
     // What lies behind, seen along the ray the surface bends.
@@ -421,9 +443,13 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     let film = smoothstep(0.0, 0.06, min(below, path));
     var color = mix(water, sky, mirror) + lit.specular;
     color = mix(color, foam_light, foam);
-    color = mix(behind, color, max(film, foam * 0.8 * step(0.0005, below)));
+    let covers = max(film, foam * 0.8 * step(0.0005, below));
+    color = mix(behind, color, covers);
 
     var out: SurfaceColor;
+#ifdef RAY_REFLECTION
+    out.mirrored = mirrored_words(Mirrored(toward, unseen * mirror * (1.0 - foam) * covers, instead));
+#endif
     out.color = vec4<f32>(color, 1.0);
 #ifdef MOTION
     // The waves move as they say; what shows through and reflects does not,

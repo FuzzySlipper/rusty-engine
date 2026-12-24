@@ -303,8 +303,14 @@ the screen. What a pixel reflects comes from the first of these that has it:
   a ray's agree on a surface's colour, not on its highlights.
 - **What it costs:** a ray for each pixel that reflects something the view
   does not show, up to five shadow rays where it hits, and a look at every
-  light row there. There are no passes or targets of its own: `gpu.passes` has it in
-  `world`. Where nothing reflects it costs only the ray scene, and with the
+  light row there. For water, glass and glossy materials `gpu.passes` has it in
+  `world`. The sea sends its rays after it is drawn, in `ocean-mirror`: its
+  waves hide one another and its far triangles are slivers, so its surface
+  shades each pixel several times over, and a ray costs more than the rest of
+  that. This way every second pixel sends one, also under multisampling, and
+  the others take what the pixels beside them met, most from the one that
+  mirrors the most nearly the same way. It holds 8 bytes a sample and 4 a pixel
+  for that. Where nothing reflects, rays cost only the ray scene, and with the
   setting off nothing at all.
 
 The rays meet the same scene as the sun's, and it is refused as they are.

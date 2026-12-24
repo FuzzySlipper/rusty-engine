@@ -9,6 +9,7 @@ mod support;
 use render_model::*;
 use render_wgpu::{Gpu, OffscreenTarget, ReferencePart, RendererOptions, SettingRefusal};
 use support::*;
+use svc_ocean::{Sea, SeaConditions, SeaState};
 
 const SURFACE: u64 = 1;
 const TOWER: u64 = 2;
@@ -26,12 +27,16 @@ enum Surface {
 }
 
 fn harness(gpu: &Gpu, settings: RendererSettingsDescriptor) -> Harness {
+    sampled(gpu, settings, Antialiasing::Off)
+}
+
+fn sampled(gpu: &Gpu, settings: RendererSettingsDescriptor, antialiasing: Antialiasing) -> Harness {
     let mut harness = Harness::on(
         gpu.clone(),
         RendererOptions {
             default_world_lights: false,
             settings: RendererSettingsDescriptor {
-                antialiasing: Antialiasing::Off,
+                antialiasing,
                 specular_antialiasing: false,
                 ..settings
             },
@@ -175,6 +180,15 @@ fn rays_reflect_what_the_view_does_not_show() {
             );
         }
     }
+    for antialiasing in [Antialiasing::Off, Antialiasing::Msaa4] {
+        the_sea_keeps_a_tower_that_leaves_the_frame(
+            &gpu,
+            RendererSettingsDescriptor {
+                antialiasing,
+                ..traced
+            },
+        );
+    }
     a_part_that_fades_takes_its_reflection_with_it(&gpu, traced);
     a_mirror_shows_what_is_lit_as_it_is_lit(&gpu, traced);
 }
@@ -231,6 +245,49 @@ fn a_tower_stays_when_it_leaves_the_frame(
     // The light goes out, in the frame or not.
     on.apply(vec![glow([0.0; 3])]);
     let dark = at(&on.world_light(&eye(VIEWS[1])), AHEAD, VIEWS[1]);
+    assert!(dark[0] < 0.01 * gone[0], "{case}: out, {dark:?}");
+}
+
+/// The sea sends its rays in a pass after its surface (`ocean_mirror.wgsl`),
+/// which knows a pixel by what the surface left there.
+fn the_sea_keeps_a_tower_that_leaves_the_frame(gpu: &Gpu, settings: RendererSettingsDescriptor) {
+    const PITCH: f64 = -50.0;
+    const AHEAD: f64 = 2.0;
+    let mut on = sampled(gpu, settings, settings.antialiasing);
+    let mut ops = tower_over(Surface::Water);
+    // The sea lies where the sheet was.
+    ops.retain(|op| !matches!(op, RenderDiff::CreateStaticMeshInstance { handle, .. } if handle.raw() == SURFACE));
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetOcean {
+        ocean: Some(OceanDescriptor {
+            sea: SeaState::new(
+                Sea {
+                    seed: 11,
+                    depth: 200.0,
+                },
+                SeaConditions::default(),
+            ),
+            coming: Vec::new(),
+            epoch: 0.0,
+            anchor: [0.0; 3],
+            look: OceanLook {
+                foam: 0.0,
+                ..OceanLook::default()
+            },
+        }),
+    }));
+    on.apply(ops);
+    on.render(&eye(PITCH));
+    let gone = at(&on.world_light(&eye(PITCH)), AHEAD, PITCH);
+    // Schlick, at the angle it is seen from.
+    let facing = (1.0 / (1.0 + AHEAD * AHEAD).sqrt()) as f32;
+    let share = 0.02 + 0.98 * (1.0 - facing).powi(5);
+    let case = format!("{:?}: {gone:?}", settings.antialiasing);
+    println!("the sea, {case}");
+    for (seen, glow) in gone.into_iter().zip(GLOW) {
+        assert!((seen / (glow * share) - 1.0).abs() < 0.1, "{case}");
+    }
+    on.apply(vec![glow([0.0; 3])]);
+    let dark = at(&on.world_light(&eye(PITCH)), AHEAD, PITCH);
     assert!(dark[0] < 0.01 * gone[0], "{case}: out, {dark:?}");
 }
 

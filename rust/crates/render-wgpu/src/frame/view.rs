@@ -2756,13 +2756,18 @@ impl Renderer {
             &ocean.scene_layout,
             ocean.submerged.views(plan.submerged.is_some()),
         );
-        let mut pass = later_pass(
+        let mut mirror = (ocean.mirror).take_if(|_| plan.hdr_format.ray_reflections);
+        let mirrored = mirror
+            .as_mut()
+            .map(|mirror| mirror.target(&self.gpu, plan.target_size(), view.target.samples));
+        let mut pass = later_pass_beside(
             encoder,
             "render-wgpu ocean surface",
             view,
             plan,
             hdr,
             Some(view.target.depth),
+            mirrored,
             ocean.surface_writes(),
         );
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
@@ -2773,6 +2778,15 @@ impl Renderer {
         ocean.draw_surface(&mut pass, plan.hdr_format);
         drop(pass);
         ocean.resolve_surface(encoder);
+        if let Some((mirror, rays)) = mirror.as_mut().zip(plan.rays.group.as_ref()) {
+            let color = kept_color(&hdr.color, hdr.resolve.as_ref());
+            mirror.encode(encoder, rays, color, view.viewport, |pass| {
+                self.bind_scene_depth(pass, view)
+            });
+        }
+        if let (Some(ocean), Some(mirror)) = (&mut self.ocean, mirror) {
+            ocean.mirror = Some(mirror);
+        }
     }
 
     /// The water between the eye and what it sees, where the eye may be in
@@ -3173,19 +3187,55 @@ fn later_pass<'e>(
     depth: Option<&wgpu::TextureView>,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
+    later_pass_beside(
+        encoder,
+        label,
+        view,
+        plan,
+        hdr,
+        depth,
+        None,
+        timestamp_writes,
+    )
+}
+
+/// The same, with a target of the pass's own, cleared, after the view's.
+#[allow(clippy::too_many_arguments)]
+fn later_pass_beside<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    view: &ViewPass<'_>,
+    plan: &ViewPlan<'_>,
+    hdr: &HdrViews,
+    depth: Option<&wgpu::TextureView>,
+    beside: Option<&wgpu::TextureView>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
     let motion = view.motion.as_ref();
     let [diffuse, specular, normal] =
         motion.map_or([None, None, None], |motion| motion.guide_attachments(false));
-    let attachments = [
+    let mut attachments = vec![
         Some(kept_color(&hdr.color, hdr.resolve.as_ref())),
         motion.map(crate::motion::MotionPass::kept),
         diffuse,
         specular,
         normal,
     ];
+    attachments.truncate(plan.attached);
+    attachments.extend(beside.map(|view| {
+        Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })
+    }));
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
-        color_attachments: &attachments[..plan.attached],
+        color_attachments: &attachments,
         depth_stencil_attachment: depth.map(|depth| depth_attachment(depth, wgpu::LoadOp::Load)),
         timestamp_writes,
         occlusion_query_set: None,

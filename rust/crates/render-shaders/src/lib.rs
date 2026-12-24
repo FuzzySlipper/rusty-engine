@@ -1033,6 +1033,9 @@ pub enum Entry {
     OceanRays,
     /// The sea's surface over the opaque scene (render-wgpu `ocean.rs`).
     OceanSurface,
+    /// What the sea mirrors that the view does not show (render-wgpu
+    /// `ocean/mirror.rs`).
+    OceanMirror,
     /// The water between the eye and what it sees (render-wgpu `ocean.rs`).
     OceanUnder,
     /// Foam's lace, a texture made once (render-wgpu `ocean.rs`).
@@ -1189,6 +1192,10 @@ impl Entry {
             Self::OceanSurface => (
                 "shaders/ocean_surface.wgsl",
                 include_str!("shaders/ocean_surface.wgsl"),
+            ),
+            Self::OceanMirror => (
+                "shaders/ocean_mirror.wgsl",
+                include_str!("shaders/ocean_mirror.wgsl"),
             ),
             Self::OceanUnder => (
                 "shaders/ocean_under.wgsl",
@@ -2040,10 +2047,13 @@ mod tests {
             Features::WATER | Features::MOTION,
             Features::WATER | Features::MOTION | Features::GUIDES,
             Features::WATER | Features::MOTION | Features::RAY_SHADOWS | Features::RAY_TRACE,
+            Features::WATER | Features::RAY_REFLECTION,
             Features::WATER | Features::MOTION | Features::RAY_REFLECTION,
+            Features::WATER | Features::MOTION | Features::GUIDES | Features::RAY_REFLECTION,
         ] {
             compose_case(&mut shaders, Entry::OceanSurface, features);
         }
+        compose_case(&mut shaders, Entry::OceanMirror, Features::RAY_REFLECTION);
         assert_eq!(Features::MOTION.caster(), Features::default());
         assert!(Features::WATER.occurs() && Features::default().occurs());
         assert!(!(Features::WATER | Features::MASK).occurs());

@@ -652,19 +652,22 @@ fn direct_normal(words: vec4<u32>) -> vec3<f32> {
 // A light and the way toward it, 16 bits an axis, and the colour, 9 bits a
 // channel under one exponent. No light is all zero.
 fn glow_words(toward: vec3<f32>, light: vec3<f32>) -> vec2<u32> {
+    let color = light_word(light);
+    return select(vec2<u32>(pack2x16snorm(folded_direction(toward)), color), vec2<u32>(0u), color == 0u);
+}
+
+// A colour, 9 bits a channel under one exponent; 0 where there is no light.
+fn light_word(light: vec3<f32>) -> u32 {
     let bright = min(max(light.r, max(light.g, light.b)), 65408.0);
     if !(bright > 6e-8) {
-        return vec2<u32>(0u);
+        return 0u;
     }
     // The least power of two past the brightest channel, off by one where it
     // rounds up to it.
     var power = clamp(i32(floor(log2(bright))) + 1, -15, 16);
     power += i32(round(ldexp(bright, 9 - power)) >= 512.0);
     let parts = vec3<u32>(clamp(round(ldexp(light, vec3<i32>(9 - power))), vec3<f32>(0.0), vec3<f32>(511.0)));
-    return vec2<u32>(
-        pack2x16snorm(folded_direction(toward)),
-        parts.r | (parts.g << 9u) | (parts.b << 18u) | (u32(power + 15) << 27u),
-    );
+    return parts.r | (parts.g << 9u) | (parts.b << 18u) | (u32(power + 15) << 27u);
 }
 
 fn glow_toward(word: u32) -> vec3<f32> {
@@ -674,6 +677,31 @@ fn glow_toward(word: u32) -> vec3<f32> {
 fn glow_light(word: u32) -> vec3<f32> {
     let parts = vec3<f32>(vec3<u32>(word, word >> 9u, word >> 18u) & vec3<u32>(511u));
     return ldexp(parts, vec3<i32>(i32(word >> 27u) - 24));
+}
+
+// What a pixel of the sea mirrors that a ray is still to look for
+// (`ocean_mirror.wgsl`), in four halves of a word: the way it mirrors, 12 bits
+// an axis, how much of the pixel's colour that is, 8 bits of its root, and
+// the light it was given instead.
+struct Mirrored {
+    toward: vec3<f32>,
+    share: f32,
+    instead: vec3<f32>,
+};
+
+fn mirrored_words(mirrored: Mirrored) -> vec4<u32> {
+    let share = u32(round(sqrt(clamp(mirrored.share, 0.0, 1.0)) * 255.0));
+    let way = vec2<u32>(round(folded_direction(mirrored.toward) * 2047.0 + 2047.0));
+    let first = way.x | (way.y << 12u) | (share << 24u);
+    let light = light_word(mirrored.instead);
+    return vec4<u32>(first & 0xffffu, first >> 16u, light & 0xffffu, light >> 16u);
+}
+
+fn mirrored_of(words: vec4<u32>) -> Mirrored {
+    let first = words.x | (words.y << 16u);
+    let way = vec2<f32>(vec2<u32>(first, first >> 12u) & vec2<u32>(0xfffu));
+    let root = f32(first >> 24u) / 255.0;
+    return Mirrored(unfolded_direction((way - 2047.0) / 2047.0), root * root, glow_light(words.z | (words.w << 16u)));
 }
 
 #ifdef RAY_DIRECT

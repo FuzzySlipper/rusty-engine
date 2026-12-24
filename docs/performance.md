@@ -132,8 +132,8 @@ compute limits are beside the passes. The passes are:
   `ray-mask` ([sun shadows](lighting.md#ray-traced-sun-shadows)) or
   `ray-direct` ([direct light](lighting.md#ray-traced-direct-light)), and
   `ray-particles`, the sun's shadow on lit particles;
-- a shown sea's `ocean-waves`, `ocean-rays`, `ocean-submerged`, `ocean-surface` and
-  `ocean-under` ([oceans](ocean.md#what-drawing-costs));
+- a shown sea's `ocean-waves`, `ocean-rays`, `ocean-submerged`, `ocean-surface`,
+  `ocean-mirror` and `ocean-under` ([oceans](ocean.md#what-drawing-costs));
 - the volumetric clouds' maps, light and shade, which no view owns
   (`cloudscape`), and what a view sees of clouds and rain before its world
   (`clouds-before`) ([volumetric clouds](skies.md#volumetric-clouds));

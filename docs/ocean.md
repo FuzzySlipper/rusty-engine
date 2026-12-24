@@ -229,8 +229,10 @@ do not show through it.
 
 `gpu.passes` times `ocean-waves` (the wave maps, once a frame however many views
 there are), `ocean-surface`, `ocean-submerged` while something blended may lie
-in the water, `ocean-under` while the camera is in or near the water, and
-`ocean-rays` while traced reflections or global illumination draw.
+in the water, `ocean-under` while the camera is in or near the water,
+`ocean-rays` while traced reflections or global illumination draw, and
+`ocean-mirror`, the sea's own [traced reflections](lighting.md#ray-traced-reflections),
+while those do.
 `ocean-submerged` draws those things a second time, so it costs what they cost,
 and holds 13 bytes a pixel once there is something to draw. `ocean-under` works
 out the shafts of sunlight at half the view's size each way, and holds 4 bytes a

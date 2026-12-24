@@ -27,11 +27,13 @@ use crate::target::{ColorTarget, DEPTH_FORMAT};
 use crate::timing::{GpuPassTiming, PassTimer};
 
 mod grid;
+pub(crate) mod mirror;
 pub(crate) mod rays;
 mod shafts;
 mod submerged;
 pub(crate) mod waves;
 
+use mirror::Mirror;
 use rays::{Closeness, Rays, SeaMap, Told};
 use shafts::Shafts;
 pub(crate) use submerged::{Submerged, SURFACE_FORMAT};
@@ -135,6 +137,8 @@ pub(crate) struct Ocean {
     pub scene_layout: wgpu::BindGroupLayout,
     pub submerged: Submerged,
     shafts: Shafts,
+    /// What it mirrors by rays, on a device that traces them.
+    pub mirror: Option<Mirror>,
     /// The surface's pipeline layout, and the one with traced shadows.
     surface_layouts: [Option<wgpu::PipelineLayout>; 2],
     /// The under pass's, by single-sample or multisampled depth.
@@ -270,6 +274,7 @@ impl Ocean {
             Features::default(),
         ));
         let shafts = Shafts::new(gpu, &under_shader, &[Some(&layouts.frame), Some(&layout)]);
+        let mirror = Mirror::new(gpu, layouts, depth_layouts);
         let buffer = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -306,6 +311,7 @@ impl Ocean {
             scene_layout,
             submerged,
             shafts,
+            mirror,
             surface_layouts,
             under_layouts,
             under_shader,
@@ -359,6 +365,9 @@ impl Ocean {
             timer.collect(gpu);
         }
         self.submerged.collect(gpu);
+        if let Some(mirror) = &mut self.mirror {
+            mirror.collect(gpu);
+        }
         if let Some(rays) = &mut self.rays {
             rays.collect(gpu);
         }
@@ -759,6 +768,9 @@ impl Ocean {
 
     /// Compile what a view drawing into `target` needs, before its passes.
     pub fn prepare_target(&mut self, gpu: &Gpu, shaders: &mut Shaders, target: ColorTarget) {
+        if let Some(mirror) = self.mirror.as_mut().filter(|_| target.ray_reflections) {
+            mirror.prepare(gpu, target.samples);
+        }
         if self.surface_pipelines.iter().any(|(key, _)| *key == target) {
             return;
         }
@@ -782,6 +794,13 @@ impl Ocean {
             blend,
             write_mask: wgpu::ColorWrites::ALL,
         };
+        let mut targets = guided(
+            target.targets(color(None), MotionWrite::Cover),
+            target.guides,
+        );
+        if target.ray_reflections {
+            targets.push(Some(mirror::FORMAT.into()));
+        }
         let pipeline = gpu
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -810,10 +829,7 @@ impl Ocean {
                     module: shader,
                     entry_point: Some("fs_ocean"),
                     compilation_options: Default::default(),
-                    targets: &guided(
-                        target.targets(color(None), MotionWrite::Cover),
-                        target.guides,
-                    ),
+                    targets: &targets,
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -977,6 +993,9 @@ impl Ocean {
     pub fn submitted(&mut self) {
         self.waves.submitted();
         self.submerged.submitted();
+        if let Some(mirror) = &mut self.mirror {
+            mirror.submitted();
+        }
         if let Some(rays) = &mut self.rays {
             rays.submitted();
         }
@@ -991,7 +1010,7 @@ impl Ocean {
         }
     }
 
-    pub fn timings(&self) -> [GpuPassTiming; 5] {
+    pub fn timings(&self) -> [GpuPassTiming; 6] {
         let timing = |timer: &Option<PassTimer>, pass| {
             timer
                 .as_ref()
@@ -1004,6 +1023,8 @@ impl Ocean {
                 .as_ref()
                 .map_or_else(|| crate::timing::untimed(rays::PASS), Rays::timing),
             timing(&self.surface_timer, SURFACE),
+            (self.mirror.as_ref())
+                .map_or_else(|| crate::timing::untimed(mirror::PASS), Mirror::timing),
             timing(&self.under_timer, UNDER),
         ]
     }
