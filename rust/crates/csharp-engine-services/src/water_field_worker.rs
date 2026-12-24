@@ -20,7 +20,11 @@ use std::{
 use render_projection::{water_surface_mesh, WaterSurfaceCells, WaterSurfaceMesh};
 use svc_water::{Boundary, Side, WaterGrid};
 
-use super::{refused, Policy};
+use super::{
+    refused,
+    shore::{self, Shore},
+    Policy,
+};
 use crate::admitted_work::{self, Absorb, TIME_EPSILON};
 use crate::CsharpEngineServicesError;
 
@@ -45,9 +49,9 @@ pub(super) struct Snapshot {
     pub(super) velocity: Vec<[f32; 2]>,
     pub(super) volume: f64,
     pub(super) totals: Totals,
-    /// What cells have yet to take or give of what was poured, m³, and how
+    /// What shores have yet to take or give of what was poured, m³, and how
     /// many pours that counts.
-    pub(super) owed: BTreeMap<usize, f64>,
+    pub(super) owed: BTreeMap<Shore, f64>,
     pub(super) pours: u64,
     pub(super) wet_cells: u32,
     /// Admitted seconds the worker dropped past its wall-time budget.
@@ -67,8 +71,8 @@ pub(super) struct Changes {
     pub(super) sources: Option<Vec<f32>>,
     pub(super) boundaries: BTreeMap<(usize, usize), Boundary>,
     pub(super) bed: BTreeMap<usize, f32>,
-    /// Water put into cells at once, or taken out, m³.
-    pub(super) poured: BTreeMap<usize, f64>,
+    /// Water put into shores at once, or taken out, m³.
+    pub(super) poured: BTreeMap<Shore, f64>,
     /// How many pours the bridge has made, with the last of these.
     pub(super) pours: u64,
     pub(super) incarnation: Option<u64>,
@@ -87,8 +91,8 @@ impl Absorb for Changes {
         }
         self.boundaries.extend(later.boundaries);
         self.bed.extend(later.bed);
-        for (cell, volume) in later.poured {
-            *self.poured.entry(cell).or_default() += volume;
+        for (shore, volume) in later.poured {
+            *self.poured.entry(shore).or_default() += volume;
         }
         self.pours = self.pours.max(later.pours);
         self.incarnation = later.incarnation.or(self.incarnation);
@@ -143,9 +147,9 @@ pub(super) struct WorkerField {
     load: f64,
     dropped: f64,
     totals: Totals,
-    /// What of the water poured into a cell it has yet to take, m³: depths
-    /// are f32, so it never takes quite all, and a dry one gives none back.
-    owed: BTreeMap<usize, f64>,
+    /// What of the water poured into a shore it has yet to take, m³, or to
+    /// give when below 0.
+    owed: BTreeMap<Shore, f64>,
     pours: u64,
     sequence: u64,
     drawn_depth: Option<f32>,
@@ -181,8 +185,8 @@ impl WorkerField {
             self.grid.edit_bed(changes.bed);
             self.bed = self.grid.bed().into();
         }
-        for (cell, volume) in changes.poured {
-            *self.owed.entry(cell).or_default() += volume;
+        for (shore, volume) in changes.poured {
+            *self.owed.entry(shore).or_default() += volume;
         }
         self.pours = self.pours.max(changes.pours);
         self.settle_owed();
@@ -198,18 +202,12 @@ impl WorkerField {
         }
     }
 
-    /// Gives cells the water they are owed, and takes back what they owe as
-    /// far as they have it.
+    /// Gives shores the water they are owed, and takes back what they owe.
     fn settle_owed(&mut self) {
-        let area = f64::from(self.grid.cell_size()).powi(2);
-        for (&cell, owed) in &mut self.owed {
-            let depth = &mut self.grid.depth_mut()[cell];
-            let before = f64::from(*depth);
-            *depth = ((before + *owed / area) as f32).max(0.0);
-            let took = (f64::from(*depth) - before) * area;
-            *owed -= took;
-            self.totals.inflow += took.max(0.0);
-            self.totals.outflow += (-took).max(0.0);
+        for (&shore, owed) in &mut self.owed {
+            let gained = shore::settle(&mut self.grid, shore, owed);
+            self.totals.inflow += gained.max(0.0);
+            self.totals.outflow += (-gained).max(0.0);
         }
     }
 

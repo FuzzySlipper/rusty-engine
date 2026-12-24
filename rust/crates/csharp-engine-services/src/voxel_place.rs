@@ -174,6 +174,8 @@ pub(crate) struct RuntimeVoxelPlaceBridge {
     borrowed: BorrowedResult,
     /// Fog regions in the picture whose places went or are hidden.
     gone: Vec<u32>,
+    /// What water fields are owed by places that went in this call.
+    owing: Vec<water_calls::Owing>,
     /// The drawn surfaces of the places' water, and the call's work on them:
     /// removals of what was made before the call go ahead of its Graphics
     /// work (`early`), the rest after.
@@ -195,6 +197,7 @@ impl RuntimeVoxelPlaceBridge {
             admitted: 0.0,
             borrowed: BorrowedResult::default(),
             gone: Vec::new(),
+            owing: Vec::new(),
             projector: WaterSurfaceProjector::of_places(),
             frames: Vec::new(),
             early: Vec::new(),
@@ -319,6 +322,9 @@ impl RuntimeVoxelPlaceBridge {
         oceans: &RuntimeOceanBridge,
     ) {
         let seconds = std::mem::take(&mut self.admitted);
+        for owing in self.owing.drain(..) {
+            owing.pay(fields);
+        }
         if self.places.is_empty() {
             return;
         }
@@ -438,8 +444,13 @@ impl RuntimeVoxelPlaceBridge {
         if let Some(place) = self.places.remove(&handle.value) {
             self.gone
                 .extend(place.shown.and_then(|shown| shown.taken()));
-            if let Some(look) = place.water.and_then(|water| water.look) {
-                self.stop_drawing_water(handle.value, look)?;
+            if let Some(mut water) = place.water {
+                let look = water.look.take();
+                self.owing
+                    .extend(water.close(place.latest.water.as_deref()));
+                if let Some(look) = look {
+                    self.stop_drawing_water(handle.value, look)?;
+                }
             }
         }
         if let Some(worker) = &self.worker {

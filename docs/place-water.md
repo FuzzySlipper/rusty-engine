@@ -48,8 +48,10 @@ counted. `SetOutsides` names what stands past the openings in a box instead:
   stands higher. What the one gives the other gets, to rounding;
 - an **ocean**, whose waves come in.
 
-One outside has one level, so give a long shore several boxes. A field that has
-run dry there gives nothing.
+One outside has one level, so give a long shore several boxes. A field's is
+where its water in the box would come to stand, so a bank above it may lie in
+the box too. A field that has run dry there gives nothing. What crosses is the
+field's a call later, also when the outside or the place has gone by then.
 
 A point inside a place has the place's water and no other: a dry cellar below
 the sea's level is dry to swimmers and to what floats, though the ocean or a
@@ -71,7 +73,8 @@ it is what was given less the rest, to rounding.
 `Save` gives the water of every cell and `Restore` puts it into a place of the
 same box and cells. `Save` first waits for the worker to do what it was given,
 so nothing poured a moment ago is missing. What was flowing starts again from
-rest.
+rest. To unload a place beside a field, destroy it in the call that saves it:
+the field then has just what was not saved.
 
 ## Floating and swimming
 

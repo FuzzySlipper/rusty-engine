@@ -88,7 +88,7 @@ pub(crate) struct NodeState {
     /// The mean speed of what flowed in, along each axis.
     pub(crate) through: [f32; 3],
     /// Water taken and given this step, m³.
-    out: f32,
+    pub(crate) out: f32,
     into: f32,
     /// The share of what would flow in that it lets in.
     takes: f32,
@@ -98,6 +98,8 @@ pub(crate) struct NodeState {
     pub(crate) awake: bool,
     /// Kept at its head whatever flows through it: past the place's edge.
     pub(crate) held: bool,
+    /// The share of what is asked of it in a step that it has not, if held.
+    pub(crate) short: f32,
 }
 
 impl NodeState {
@@ -106,6 +108,7 @@ impl NodeState {
     pub(crate) fn hold(&mut self, head: f32, gives: bool) {
         self.head = head;
         self.level = if gives { head } else { f32::NEG_INFINITY };
+        self.short = 0.0;
     }
 
     /// Whether it is held and has nothing to give.
@@ -132,7 +135,7 @@ pub struct Water {
     pub(crate) awake_nodes: Vec<NodeId>,
     pub(crate) springs: BTreeMap<u64, Spring>,
     pub(crate) outsides: BTreeMap<u64, Outside>,
-    /// What each outside of the product's ever took in, m³.
+    /// What ever went out on each account of an outside, m³.
     pub(crate) crossed: BTreeMap<u64, f64>,
     /// The nodes past the edge, and whose outside each is.
     pub(crate) past: BTreeMap<NodeId, Option<u64>>,
@@ -449,6 +452,7 @@ impl Water {
             state.flow = flow;
             self.nodes[from as usize].out += flow.abs() * dt;
         }
+        self.share_pools();
         for &id in &self.awake_links {
             let link = self.space.link(id);
             let state = &mut self.links[id as usize];
@@ -458,7 +462,9 @@ impl Water {
             let back = usize::from(state.flow < 0.0);
             let (from, to) = (link.nodes[back] as usize, link.nodes[1 - back] as usize);
             let giver = &self.nodes[from];
-            if !giver.held && f64::from(giver.out) > giver.volume {
+            if giver.held {
+                state.flow *= 1.0 - giver.short;
+            } else if f64::from(giver.out) > giver.volume {
                 state.flow *= (giver.volume / f64::from(giver.out)) as f32;
             }
             let moved = state.flow.abs() * dt;
@@ -505,8 +511,9 @@ impl Water {
                     continue;
                 }
                 self.account.left += moved;
-                if let Some(Some(outside)) = self.past.get(&node) {
-                    *self.crossed.entry(*outside).or_default() += moved;
+                let outside = self.past.get(&node).copied().flatten();
+                if let Some(outside) = outside.and_then(|id| self.outsides.get(&id)) {
+                    *self.crossed.entry(outside.account).or_default() += moved;
                 }
             }
         }

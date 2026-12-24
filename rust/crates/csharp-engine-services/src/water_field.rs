@@ -88,8 +88,11 @@ impl Policy {
     }
 }
 
+#[path = "water_field_shore.rs"]
+mod shore;
 #[path = "water_field_worker.rs"]
 mod worker;
+pub(crate) use shore::Shore;
 use worker::{FieldShared, Snapshot, Totals, Worker};
 
 /// How a presented field is drawn.
@@ -256,10 +259,10 @@ impl Field {
     }
 }
 
-/// A field's water in a box, as other water meets it.
+/// A field's water at a shore, as other water meets it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FieldWater {
-    /// The mean height it stands at, and that of its bed.
+    /// The height it stands at, and the mean one of the ground under it.
     pub(crate) level: f64,
     pub(crate) bed: f64,
     /// m².
@@ -424,11 +427,9 @@ impl RuntimeWaterFieldBridge {
     }
 
     /// A live field's cells with their middles in a box of the scene (x and
-    /// z), or the one the middle of the box is in.
-    fn cells_in(&self, field: u64, min: [f64; 2], max: [f64; 2]) -> Vec<usize> {
-        let Some(field) = self.fields.get(&field) else {
-            return Vec::new();
-        };
+    /// z), or the one the middle of the box is in; none outside it.
+    pub(crate) fn shore(&self, field: u64, min: [f64; 2], max: [f64; 2]) -> Option<Shore> {
+        let field = self.fields.get(&field)?;
         let [x, _, z] = field.placement(&self.spatial);
         let size = f64::from(field.cell_size);
         let along = |axis: usize, corner: f64, cells: usize| {
@@ -436,58 +437,50 @@ impl RuntimeWaterFieldBridge {
             let first = (at(min[axis]) - 0.5).ceil().max(0.0) as usize;
             let past = ((at(max[axis]) - 0.5).floor() + 1.0).clamp(0.0, cells as f64) as usize;
             if first < past {
-                return first..past;
+                return Some([first, past]);
             }
             let middle = at(0.5 * (min[axis] + max[axis])).floor();
-            if (0.0..cells as f64).contains(&middle) {
-                middle as usize..middle as usize + 1
-            } else {
-                0..0
-            }
+            let inside = (0.0..cells as f64).contains(&middle);
+            inside.then_some([middle as usize, middle as usize + 1])
         };
-        let columns = along(0, x, field.width);
-        along(1, z, field.length)
-            .flat_map(|z| columns.clone().map(move |x| (x, z)))
-            .map(|(x, z)| z * field.width + x)
-            .collect()
+        let ([x, past_x], [z, past_z]) = (along(0, x, field.width)?, along(1, z, field.length)?);
+        Some(Shore {
+            first: [x, z],
+            past: [past_x, past_z],
+        })
     }
 
-    /// The water of a live field in a box of the scene; `None` outside it.
-    pub(crate) fn stands_in(&self, field: u64, min: [f64; 2], max: [f64; 2]) -> Option<FieldWater> {
-        let cells = self.cells_in(field, min, max);
+    /// The water of a live field at a shore of it.
+    pub(crate) fn stands_at(&self, field: u64, shore: Shore) -> Option<FieldWater> {
         let field = self.fields.get(&field)?;
         let latest = &field.latest;
-        let mean = |of: &dyn Fn(usize) -> f64| {
-            cells.iter().map(|&cell| of(cell)).sum::<f64>() / cells.len() as f64
-        };
+        let cells = shore.cells(field.width);
         let size = f64::from(field.cell_size).powi(2);
-        let bed = field.placement(&self.spatial)[1] + mean(&|cell| latest.bed[cell].into());
-        let owed = |cell| latest.owed.get(&cell).copied().unwrap_or(0.0);
-        let depth = mean(&|cell| f64::from(latest.depth[cell]) + owed(cell) / size);
-        (!cells.is_empty()).then(|| FieldWater {
-            level: bed + depth,
-            bed,
-            area: size * cells.len() as f64,
+        let owed = latest.owed.get(&shore).copied().unwrap_or(0.0);
+        let depths = cells.clone().map(|cell| f64::from(latest.depth[cell]));
+        let depth = (depths.sum::<f64>() + owed / size).max(0.0);
+        let stand = shore::stand(cells.map(|cell| latest.bed[cell].into()), depth);
+        let ground = field.placement(&self.spatial)[1];
+        Some(FieldWater {
+            level: ground + stand.level,
+            bed: ground + stand.bed,
+            area: size * stand.cells as f64,
             pours: latest.pours,
         })
     }
 
-    /// Water that runs into a live field in a box of the scene, or out of it,
-    /// m³, in effect from the next time the field is given. Says which of the
-    /// field's pours it is.
-    pub(crate) fn pour(&mut self, field: u64, min: [f64; 2], max: [f64; 2], volume: f64) -> u64 {
-        let cells = self.cells_in(field, min, max);
+    /// Water that runs into a live field at a shore, or out of it, m³, in
+    /// effect from the next time the field is given. Says which of the field's
+    /// pours it is.
+    pub(crate) fn pour(&mut self, field: u64, shore: Shore, volume: f64) -> u64 {
         let Some(field) = self.fields.get_mut(&field) else {
             return 0;
         };
         field.pours += 1;
         let pours = field.pours;
-        let share = volume / cells.len() as f64;
         let mut pending = field.shared.pending.lock().expect("water field pending");
         pending.change(|changes| {
-            for cell in cells {
-                *changes.poured.entry(cell).or_default() += share;
-            }
+            *changes.poured.entry(shore).or_default() += volume;
             changes.pours = pours;
         });
         pours

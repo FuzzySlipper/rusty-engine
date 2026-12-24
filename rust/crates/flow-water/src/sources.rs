@@ -50,6 +50,8 @@ pub struct Outside {
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub level: f64,
+    /// Which of [`Water::crossed`] counts what runs out to it and comes in.
+    pub account: u64,
     /// None for water that nothing raises or lowers, as a sea.
     pub pool: Option<Pool>,
 }
@@ -259,18 +261,19 @@ impl Water {
         }
     }
 
-    /// What has ever gone out to each outside, m³, less what came in from it.
+    /// What has ever gone out on each outside's account, m³, less what came
+    /// in.
     pub fn crossed(&self) -> &BTreeMap<u64, f64> {
         &self.crossed
     }
 
     /// The height an outside presses at now, and whether it has any water to
     /// give.
-    fn stands(&self, id: u64, outside: &Outside) -> (f32, bool) {
+    fn stands(&self, outside: &Outside) -> (f32, bool) {
         let Some(pool) = outside.pool else {
             return (outside.level as f32, true);
         };
-        let crossed = self.crossed.get(&id).copied().unwrap_or(0.0);
+        let crossed = self.crossed.get(&outside.account).copied().unwrap_or(0.0);
         let level = (outside.level + (crossed - pool.had) / pool.area) as f32;
         (level.max(pool.bed), level > pool.bed + FILM)
     }
@@ -282,11 +285,32 @@ impl Water {
         }
         let stands: BTreeMap<u64, (f32, bool)> = (self.outsides.iter())
             .filter(|(_, outside)| outside.pool.is_some())
-            .map(|(id, outside)| (*id, self.stands(*id, outside)))
+            .map(|(id, outside)| (*id, self.stands(outside)))
             .collect();
         for (node, whose) in &self.past {
             if let Some((head, gives)) = whose.and_then(|id| stands.get(&id)) {
                 self.nodes[*node as usize].hold(*head, *gives);
+            }
+        }
+    }
+
+    /// Lets the pools past the edge give no more in a step than they have.
+    pub(crate) fn share_pools(&mut self) {
+        for (id, outside) in &self.outsides {
+            let Some(pool) = outside.pool else { continue };
+            let nodes = (self.past.iter())
+                .filter(|(node, whose)| **whose == Some(*id) && self.nodes[**node as usize].awake)
+                .map(|(node, _)| *node as usize);
+            let asked: f64 = (nodes.clone())
+                .map(|node| f64::from(self.nodes[node].out))
+                .sum();
+            let crossed = self.crossed.get(&outside.account).copied().unwrap_or(0.0);
+            let has = (outside.level - f64::from(pool.bed)) * pool.area + crossed - pool.had;
+            if asked > has.max(0.0) {
+                let short = (1.0 - has.max(0.0) / asked) as f32;
+                for node in nodes.collect::<Vec<_>>() {
+                    self.nodes[node].short = short;
+                }
             }
         }
     }
@@ -304,7 +328,7 @@ impl Water {
             (0..3).all(|k| (outside.min[k] - slack..=outside.max[k] + slack).contains(&middle[k]))
         });
         let dry = self.space.node(id).floor - 1.0;
-        let (head, gives) = whose.map_or((dry, true), |(id, outside)| self.stands(*id, outside));
+        let (head, gives) = whose.map_or((dry, true), |(_, outside)| self.stands(outside));
         let whose = whose.map(|(id, _)| *id);
         let state = &mut self.nodes[id as usize];
         let (changed, was) = (!state.held || state.head != head, state.head);

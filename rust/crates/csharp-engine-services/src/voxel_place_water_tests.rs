@@ -59,10 +59,7 @@ impl House {
     fn run_calls(&mut self, calls: u32, steps: u32) -> NativePlaceWaterReadout {
         self.read();
         for _ in 0..calls {
-            self.step += u64::from(steps);
-            let facts = crate::ocean::tests::update(self.step, steps);
-            self.services.begin_update_call(binding(), facts);
-            self.finish();
+            self.admit(steps);
             let mut waited = 0;
             while self.water().pending_seconds > 0.0 || self.read().pending {
                 assert!(waited < PATIENCE, "the water never ran");
@@ -230,13 +227,10 @@ fn a_flooded_room_shot_open_levels_out_with_the_next_and_comes_back_saved() {
     }
 }
 
-/// A field past the edge comes in through a hole in the wall, and what the
-/// place has the field has not. Then a drain takes both down.
-#[test]
-fn a_field_past_the_edge_floods_the_house_and_loses_what_it_gives() {
-    const DEEP: f32 = 1.0;
+/// A house by the water: a hole in the wall of its second room, and past it
+/// ground up to the place's edge, walled in on both sides.
+fn house_on_the_shore() -> House {
     let mut house = House::new();
-    // Ground outside the house up to the edge, walled in on both sides.
     let mut ground: Vec<_> = (-10..10).map(|z| address(12, 0, z)).collect();
     ground.extend((-10..10).map(|z| address(13, 0, z)));
     for x in 12..14 {
@@ -249,19 +243,15 @@ fn a_field_past_the_edge_floods_the_house_and_loses_what_it_gives() {
         house.edit(api, &ground, STONE);
         house.edit(api, &hole, 0);
     });
-    let mut field = NativeWaterFieldHandle::default();
-    let read = |house: &mut House, field| {
-        house.call(|_, api| {
-            let mut readout = NativeWaterFieldReadout::default();
-            let water = &api.water_field;
-            let error = std::ptr::null_mut();
-            let status = unsafe { (water.read)(water.context, field, &mut readout, error) };
-            assert_eq!(status, ABI_OK);
-            readout
-        })
-    };
-    house.call(|house, api| {
-        let (bed, depth) = ([FLOOR; 20], [DEEP; 20]);
+    house
+}
+
+impl House {
+    /// A field at the place's edge, 5 m out and 4 along it, whose rows along
+    /// the edge have these heights and depths.
+    fn field(&mut self, bed: [f32; 5], depth: [f32; 5]) -> NativeWaterFieldHandle {
+        let rows = |of: [f32; 5]| [of; 4].concat();
+        let (bed, depth) = (rows(bed), rows(depth));
         let request = NativeWaterFieldCreateRequest {
             width: 5,
             length: 4,
@@ -275,41 +265,115 @@ fn a_field_past_the_edge_floods_the_house_and_loses_what_it_gives() {
             origin: at(3.5, 0.0, -2.0),
             policy: NativeWaterFieldPolicy::default(),
         };
-        let (water, place) = (&api.water_field, &api.place_water);
-        let error = std::ptr::null_mut();
-        let (removed, removed_len) = none();
-        assert_eq!(
-            unsafe { (water.create)(water.context, &request, &mut field, error) },
-            ABI_OK
-        );
-        let request = NativePlaceWaterOutsidesRequest {
-            place: house.place,
-            outsides: &NativePlaceWaterOutside {
-                id: 7,
-                center: at(3.5, 1.0, 0.0),
-                half_extents: at(0.6, 2.0, 2.2),
-                field: NativeOptionalWaterField { field },
-                ..NativePlaceWaterOutside::default()
-            },
-            outsides_len: 1,
-            removed,
-            removed_len,
-        };
-        assert_eq!(
-            unsafe { (place.set_outsides)(place.context, &request, error) },
-            ABI_OK
-        );
-    });
+        self.call(|_, api| {
+            let water = &api.water_field;
+            let (mut field, error) = (NativeWaterFieldHandle::default(), std::ptr::null_mut());
+            let status = unsafe { (water.create)(water.context, &request, &mut field, error) };
+            assert_eq!(status, ABI_OK);
+            field
+        })
+    }
+
+    /// Joins the place to a field up to so far out of its edge, by an outside
+    /// of one id, or parts it from any.
+    fn join(&mut self, field: Option<(NativeWaterFieldHandle, f32)>) {
+        const ID: u64 = 7;
+        /// Just within the edge: beside the house the place is open below.
+        const NEAR: f32 = 3.3;
+        let outside = field.map(|(field, out)| NativePlaceWaterOutside {
+            id: ID,
+            center: at((NEAR + 3.5 + out) / 2.0, 1.0, 0.0),
+            half_extents: at((3.5 + out - NEAR) / 2.0, 2.0, 2.2),
+            field: NativeOptionalWaterField { field },
+            ..NativePlaceWaterOutside::default()
+        });
+        self.wet(|water, place| {
+            let request = NativePlaceWaterOutsidesRequest {
+                place,
+                outsides: outside.as_slice().as_ptr(),
+                outsides_len: outside.as_slice().len(),
+                removed: &ID,
+                removed_len: usize::from(outside.is_none()),
+            };
+            unsafe { (water.set_outsides)(water.context, &request, std::ptr::null_mut()) }
+        });
+    }
+
+    /// A field once it has done all it was given.
+    fn beyond(&mut self, field: NativeWaterFieldHandle) -> NativeWaterFieldReadout {
+        loop {
+            let readout = self.call(|_, api| {
+                let mut readout = NativeWaterFieldReadout::default();
+                let water = &api.water_field;
+                let error = std::ptr::null_mut();
+                let status = unsafe { (water.read)(water.context, field, &mut readout, error) };
+                assert_eq!(status, ABI_OK);
+                readout
+            });
+            if readout.pending_seconds < 1.0e-6 {
+                return readout;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Runs five steps more, saves the place's water and unloads the place in
+    /// one call, and gives what was saved, m³, once the fields have run on.
+    /// What crossed in those steps is not the field's yet: the worker tells of
+    /// it just before that call, or `within` it.
+    fn unload(&mut self, within: bool) -> f64 {
+        const RUN: Duration = Duration::from_millis(40);
+        self.admit(5);
+        if !within {
+            std::thread::sleep(RUN);
+        }
+        let saved = self.call(|house, api| {
+            if within {
+                std::thread::sleep(RUN);
+            }
+            let (water, places) = (&api.place_water, &api.voxel_place);
+            let mut result = NativePlaceWaterSavedResult {
+                saved: std::ptr::null(),
+                saved_len: 0,
+            };
+            let error = std::ptr::null_mut();
+            let status = unsafe { (water.save)(water.context, house.place, &mut result, error) };
+            assert_eq!(status, ABI_OK);
+            let saved = unsafe { std::slice::from_raw_parts(result.saved, result.saved_len) };
+            let saved = saved.iter().map(|saved| saved.volume).sum();
+            let status = unsafe { (places.destroy)(places.context, house.place, error) };
+            assert_eq!(status, ABI_OK);
+            saved
+        });
+        self.admit(1);
+        saved
+    }
+
+    /// Admits steps and does not wait for the workers.
+    fn admit(&mut self, steps: u32) {
+        self.step += u64::from(steps);
+        let facts = crate::ocean::tests::update(self.step, steps);
+        self.services.begin_update_call(binding(), facts);
+        self.finish();
+    }
+}
+
+/// A field past the edge comes in through a hole in the wall, and what the
+/// place has the field has not. Then a drain takes both down.
+#[test]
+fn a_field_past_the_edge_floods_the_house_and_loses_what_it_gives() {
+    const DEEP: f32 = 1.0;
+    let mut house = house_on_the_shore();
+    let field = house.field([FLOOR; 5], [DEEP; 5]);
+    house.join(Some((field, 0.6)));
     let all = f64::from(DEEP) * 20.0;
     // Each side has the other's water some steps late, and yet they settle.
     let mut water = house.run_calls(1, 5);
     for _ in 0..480 {
         water = house.run_calls(1, 5);
-        while read(&mut house, field).pending_seconds > 1.0e-6 {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        house.beyond(field);
     }
-    let beyond = read(&mut house, field);
+    let beyond = house.beyond(field);
     // What crossed last is on its way for a call.
     assert!(
         (beyond.volume + water.volume - all).abs() < 0.05,
@@ -320,6 +384,73 @@ fn a_field_past_the_edge_floods_the_house_and_loses_what_it_gives() {
     let level = f64::from(FLOOR) + beyond.volume / 20.0;
     assert!(close(room.surface, level as f32, 0.04), "{room:?} {level}");
     assert!(room.volume > 3.0);
+}
+
+/// How near the sum of a place's water and its fields' is to what there was:
+/// their depths are f32.
+const EXACT: f64 = 1.0e-4;
+
+/// Half of what the outside covers is a bank that stands clear of the water.
+#[test]
+fn a_bank_beside_the_water_gives_none_and_does_not_raise_it() {
+    const BANK: f32 = 3.0;
+    let mut house = house_on_the_shore();
+    let field = house.field([FLOOR, BANK, BANK, BANK, BANK], [1.5, 0.0, 0.0, 0.0, 0.0]);
+    house.join(Some((field, 1.6)));
+    for _ in 0..240 {
+        house.run_calls(1, 5);
+        house.beyond(field);
+    }
+    let level = f64::from(FLOOR) + house.beyond(field).volume / 4.0;
+    let [_, room] = house.rooms();
+    assert!(close(room.surface, level as f32, 0.04), "{room:?} {level}");
+    assert!(room.volume > 2.0, "{room:?}");
+    let saved = house.unload(false);
+    let beyond = house.beyond(field);
+    let sum = saved + beyond.volume;
+    assert!((sum - 6.0).abs() < EXACT, "{sum} {saved} {beyond:?}");
+    assert_eq!(beyond.wet_cells, 4);
+}
+
+#[test]
+fn a_place_that_unloads_as_it_floods_leaves_the_field_what_it_did_not_save() {
+    for (calls, within) in [(1, false), (1, true), (4, false), (4, true), (12, true)] {
+        let mut house = house_on_the_shore();
+        let field = house.field([FLOOR; 5], [1.0; 5]);
+        house.join(Some((field, 0.6)));
+        for _ in 0..calls {
+            house.run_calls(1, 5);
+        }
+        let saved = house.unload(within);
+        let sum = saved + house.beyond(field).volume;
+        assert!(saved > 0.0 && (sum - 20.0).abs() < EXACT, "{sum} {saved}");
+    }
+}
+
+/// One field's place is taken by another's while the worker runs, and then by
+/// none.
+#[test]
+fn an_outside_that_changes_hands_pays_each_field_its_own() {
+    let mut house = house_on_the_shore();
+    let fields = [1.0, 1.4].map(|depth| house.field([FLOOR; 5], [depth; 5]));
+    for field in fields {
+        house.join(Some((field, 0.6)));
+        for _ in 0..4 {
+            house.run_calls(1, 5);
+        }
+        house.admit(5);
+    }
+    house.join(None);
+    while house.read().pending {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let kept = house.water().volume;
+    // The fields take what came to them last as they run on.
+    house.admit(1);
+    let [first, second] = fields.map(|field| house.beyond(field).volume);
+    assert!(first < 19.9 && second < 27.9, "{first} {second}");
+    let sum = kept + first + second;
+    assert!((sum - 48.0).abs() < EXACT, "{sum} {kept} {first} {second}");
 }
 
 fn material(api: &NativeEngineApi) -> NativeMaterialHandle {

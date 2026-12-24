@@ -197,6 +197,7 @@ fn a_sea_past_the_edge_comes_in_to_its_own_height_and_goes_out_again() {
         min: [3.0, 0.0, 0.0],
         max: [3.0, 2.0, 2.0],
         level,
+        account: 7,
         pool: None,
     };
     run.water.set_outside(7, Some(sea(1.2)));
@@ -210,6 +211,37 @@ fn a_sea_past_the_edge_comes_in_to_its_own_height_and_goes_out_again() {
     run.advance(160.0);
     assert!(run.water.volume() < 0.05 * came, "{}", run.water.volume());
     assert!(run.balance().abs() < 1.0e-6);
+}
+
+#[test]
+fn a_puddle_past_the_edge_gives_what_it_has_and_no_more() {
+    let scene = rock(
+        [24, 16, 16],
+        &[([1, 1, 1], [24, 16, 15])],
+        CellBox::new([0; 3], [0; 3]),
+    );
+    let mut run = Run::new(&scene);
+    // A quarter of a cubic metre behind an opening of 1.75 m by 1.9 m.
+    let (bed, area, has) = (0.5, 0.25, 0.25);
+    let pool = flow_water::Pool {
+        bed,
+        area,
+        had: 0.0,
+    };
+    let puddle = flow_water::Outside {
+        min: [3.0, 0.0, 0.0],
+        max: [3.0, 2.0, 2.0],
+        level: f64::from(bed) + has / area,
+        account: 3,
+        pool: Some(pool),
+    };
+    run.water.set_outside(7, Some(puddle));
+    for tick in 1..=600 {
+        run.advance(f64::from(tick) / 60.0);
+        let came = -run.water.crossed()[&3];
+        assert!(came < has + 1.0e-6, "{came} at tick {tick}");
+    }
+    assert!(run.water.volume() > 0.9 * has, "{}", run.water.volume());
 }
 
 #[test]

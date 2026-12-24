@@ -19,13 +19,16 @@ use super::{
     metres, refused,
     smoke::voxels,
     space::Area,
-    water::{Put, WaterChanges},
+    water::{Put, WaterChanges, WaterSnapshot},
     worker::Snapshot,
     Place, RuntimeVoxelPlaceBridge,
 };
 use crate::{
-    composition::borrowed_slice, ocean::RuntimeOceanBridge, operation_diagnostics::serve,
-    water_field::RuntimeWaterFieldBridge, CsharpEngineServicesError,
+    composition::borrowed_slice,
+    ocean::RuntimeOceanBridge,
+    operation_diagnostics::serve,
+    water_field::{RuntimeWaterFieldBridge, Shore},
+    CsharpEngineServicesError,
 };
 
 /// How far what stands past the edge rises or falls before the worker is told,
@@ -39,6 +42,11 @@ const SAVE_WAIT: Duration = Duration::from_secs(10);
 pub(super) struct Kept {
     /// Outsides whose water is a field's or an ocean's.
     meets: BTreeMap<u64, Meets>,
+    /// Those with a field that were taken away, each until the worker has the
+    /// change of that number: water crosses there until then.
+    parted: Vec<(u64, Meets)>,
+    /// The accounts of outsides opened so far.
+    accounts: u64,
     pub(super) look: Option<Look>,
 }
 
@@ -49,6 +57,10 @@ struct Meets {
     half: [f64; 3],
     field: u64,
     ocean: u64,
+    /// The field's own, so that none pays for another; 0 for an ocean.
+    account: u64,
+    /// The cells of the field it last met.
+    shore: Option<Shore>,
     /// What was last handed to the worker.
     told: Option<Outside>,
     /// What of the water that crossed was poured into the field, m³.
@@ -89,21 +101,24 @@ impl Place {
         oceans: &RuntimeOceanBridge,
     ) {
         let Some(kept) = &mut self.water else { return };
+        let water = self.latest.water.as_deref();
+        for owing in (kept.parted.iter_mut()).filter_map(|(_, was)| was.owing(water)) {
+            owing.pay(fields);
+        }
+        (kept.parted).retain(|(last, _)| *last > self.latest.revision);
         let mut changed = BTreeMap::new();
         for (id, meets) in &mut kept.meets {
             let centre = [0, 1, 2].map(|axis| corner[axis] + meets.centre[axis]);
             let [min, max] =
                 [-1.0, 1.0].map(|way| [0, 2].map(|axis| centre[axis] + way * meets.half[axis]));
             let stands = if meets.field != 0 {
-                let crossed = self.latest.water.as_ref();
-                let crossed = crossed.and_then(|water| water.crossed.get(id).copied());
-                let owed = crossed.map_or(0.0, |crossed| crossed - meets.passed);
-                if owed != 0.0 {
-                    meets.passed += owed;
-                    let pour = fields.pour(meets.field, min, max, owed);
-                    meets.sent.push_back((pour, meets.passed));
+                let shore = fields.shore(meets.field, min, max);
+                meets.shore = shore.or(meets.shore);
+                if let Some(owing) = meets.owing(water) {
+                    meets.sent.push_back((owing.pay(fields), meets.passed));
                 }
-                fields.stands_in(meets.field, min, max).map(|water| {
+                let stands = shore.and_then(|shore| fields.stands_at(meets.field, shore));
+                stands.map(|water| {
                     while let Some((_, had)) = meets.sent.pop_front_if(|sent| sent.0 <= water.pours)
                     {
                         meets.had = had;
@@ -169,19 +184,57 @@ impl Place {
     }
 }
 
+/// What crossed to a field that it has not been given, m³; below 0 for what
+/// came from it.
+pub(super) struct Owing {
+    field: u64,
+    shore: Shore,
+    volume: f64,
+}
+
+impl Owing {
+    /// Says which of the field's pours it is.
+    pub(super) fn pay(self, fields: &mut RuntimeWaterFieldBridge) -> u64 {
+        fields.pour(self.field, self.shore, self.volume)
+    }
+}
+
+impl Kept {
+    /// What its fields are owed as the place goes.
+    pub(super) fn close(self, water: Option<&WaterSnapshot>) -> Vec<Owing> {
+        let parted = self.parted.into_iter().map(|(_, was)| was);
+        let meets = self.meets.into_values().chain(parted);
+        meets.filter_map(|mut meets| meets.owing(water)).collect()
+    }
+}
+
 impl Meets {
-    /// Nothing yet, after so much had crossed there.
-    fn new(passed: f64) -> Self {
+    /// Nothing yet, on an account of its own.
+    fn new(account: u64) -> Self {
         Self {
             centre: [0.0; 3],
             half: [0.0; 3],
             field: 0,
             ocean: 0,
+            account,
+            shore: None,
             told: None,
-            passed,
+            passed: 0.0,
             sent: VecDeque::new(),
-            had: passed,
+            had: 0.0,
         }
+    }
+
+    /// Takes what crossed since the last time as passed on.
+    fn owing(&mut self, water: Option<&WaterSnapshot>) -> Option<Owing> {
+        let shore = self.shore.filter(|_| self.field != 0)?;
+        let crossed = water?.crossed.get(&self.account).copied()?;
+        let volume = crossed - std::mem::replace(&mut self.passed, crossed);
+        (volume != 0.0).then_some(Owing {
+            field: self.field,
+            shore,
+            volume,
+        })
     }
 
     fn outside(&self, level: f64, pool: Option<Pool>) -> Outside {
@@ -191,6 +244,7 @@ impl Meets {
             min: corner(-1.0),
             max: corner(1.0),
             level,
+            account: self.account,
             pool,
         }
     }
@@ -382,12 +436,9 @@ impl RuntimeVoxelPlaceBridge {
             unsafe { borrowed_slice(request.outsides, request.outsides_len, "water outsides")? };
         let removed =
             unsafe { borrowed_slice(request.removed, request.removed_len, "removed outsides")? };
-        let crossed = self.place(request.place)?.latest.water.clone();
+        // The change this makes, with which the worker is done with the old.
+        let last = self.place(request.place)?.revision + 1;
         self.water(request.place, |_, corner, kept, changes| {
-            for id in removed {
-                kept.meets.remove(id);
-                changes.outsides.insert(*id, None);
-            }
             for outside in outsides {
                 finite(
                     "outside",
@@ -396,12 +447,23 @@ impl RuntimeVoxelPlaceBridge {
                     outside.half_extents,
                     outside.level,
                 )?;
+            }
+            for id in removed {
+                let was = kept.meets.remove(id);
+                kept.parted.extend(was.map(|was| (last, was)));
+                changes.outsides.insert(*id, None);
+            }
+            for outside in outsides {
                 let centre = metres(outside.center);
                 let field = outside.field.field.value;
-                let was = kept.meets.remove(&outside.id);
-                let was = was.filter(|was| was.field == field);
-                let passed = || crossed.as_ref()?.crossed.get(&outside.id).copied();
-                let was = was.unwrap_or_else(|| Meets::new(passed().unwrap_or(0.0)));
+                let was = match kept.meets.remove(&outside.id) {
+                    Some(was) if was.field == field => was,
+                    was => {
+                        kept.parted.extend(was.map(|was| (last, was)));
+                        kept.accounts += u64::from(field != 0);
+                        Meets::new(if field != 0 { kept.accounts } else { 0 })
+                    }
+                };
                 let meets = Meets {
                     centre: [0, 1, 2].map(|axis| centre[axis] - corner[axis]),
                     half: metres(outside.half_extents),
@@ -601,7 +663,7 @@ impl RuntimeVoxelPlaceBridge {
     ) -> Result<NativePlaceWaterSavedResult, CsharpEngineServicesError> {
         self.place(handle)?;
         self.hand_over_voxels(handle.value, &self.still());
-        let place = self.place(handle)?;
+        let place = self.places.get_mut(&handle.value).expect("found above");
         let mut saved = Vec::new();
         if place.water.is_some() {
             // What was poured in by this call is only the worker's to count.
@@ -619,6 +681,9 @@ impl RuntimeVoxelPlaceBridge {
                     "the voxel place's worker did not finish its changes",
                 ));
             }
+            // The place is as it was saved from here on, and what crossed by
+            // then is what its fields are owed, should it go now.
+            place.latest = latest.clone();
             if let (Some(pockets), Some(water)) = (&latest.pockets, &latest.water) {
                 saved.extend((water.readings.save(pockets).iter()).map(|saved| {
                     let Saved {

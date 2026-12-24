@@ -165,6 +165,7 @@ impl Run {
                 min: [width, 0.0, z as f32],
                 max: [width, height, z as f32 + 0.999],
                 level: beyond.field.surface(cell).into(),
+                account: z as u64,
                 pool: Some(Pool {
                     bed: beyond.field.bed()[cell],
                     area: f64::from(beyond.field.cell_size().powi(2)),
