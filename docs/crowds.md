@@ -140,18 +140,17 @@ It spreads over up to four workers from 150 walkers on, and an update waits only
 what isn't done by then.
 
 The demo's market as a whole at 1920x1080 on that machine's Radeon 8060S, in
-milliseconds a frame. The step runs beside the update; the update is mostly the
-product giving each figure its place and its clip:
+milliseconds a frame (the step is the mean of 60). The step runs beside the update:
 
 | Walkers | step, on workers | update | GPU, all of it | of it skinning | shadows |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 200 | 0.5 | 2.7 | 1.8 | 0.4 | 0.6 |
-| 400 | 1.1 | 4.3 | 2.8 | 0.7 | 1.1 |
-| 800 | 1.7 | 6.8 | 4.7 | 1.2 | 2.1 |
-| 1,600 | 3.3 | 13 | 8.5 | 2.0 | 4.4 |
+| 200 | 0.6 | 2.8 | 1.5 | 0.3 | 0.5 |
+| 400 | 1.0 | 4.4 | 2.5 | 0.5 | 1.1 |
+| 800 | 1.5 | 7.4 | 4.3 | 1.0 | 2.1 |
+| 1,600 | 2.4 | 14 | 7.9 | 1.7 | 4.1 |
 
 The figures are the limit there, not the walking: undrawn, the same 1,600 take an
-update of 4 ms.
+update of 3 ms, and the demo's own part of the 14 ms is 1.4.
 
 In a window of 2560x1369 on an RTX 3080 with a Ryzen 7 3700X, without waiting for the
 screen, the market keeps 60 frames a second with 1,200 walkers. The update comes from
