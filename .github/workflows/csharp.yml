@@ -15,11 +15,19 @@ on:
       - 'rust/crates/csharp-product-core/**'
       - 'rust/crates/csharp-product-runtime/**'
       - 'rust/crates/render-audio/**'
+      - 'rust/crates/render-export/**'
+      - 'rust/crates/animation-pose/**'
+      - 'rust/crates/product-container/**'
+      - 'rust/crates/svc-heightfield/**'
+      - 'rust/crates/svc-pathfinding/**'
+      - 'rust/crates/svc-rng/**'
+      - 'rust/crates/svc-spatial/**'
       - '.config/dotnet-tools.json'
       - 'scripts/generate-csharp-native-bindings.sh'
       - 'scripts/test-csharp-binding-generator-results-fixture.sh'
       - 'scripts/verify-csharp*.sh'
       - 'scripts/pack-csharp-sdk.sh'
+      - 'scripts/test-csharp-consumer.sh'
       - 'scripts/test-csharp-sdk-package.sh'
       - 'scripts/fixtures/**'
       - '.github/workflows/csharp.yml'
@@ -36,11 +44,19 @@ on:
       - 'rust/crates/csharp-product-core/**'
       - 'rust/crates/csharp-product-runtime/**'
       - 'rust/crates/render-audio/**'
+      - 'rust/crates/render-export/**'
+      - 'rust/crates/animation-pose/**'
+      - 'rust/crates/product-container/**'
+      - 'rust/crates/svc-heightfield/**'
+      - 'rust/crates/svc-pathfinding/**'
+      - 'rust/crates/svc-rng/**'
+      - 'rust/crates/svc-spatial/**'
       - '.config/dotnet-tools.json'
       - 'scripts/generate-csharp-native-bindings.sh'
       - 'scripts/test-csharp-binding-generator-results-fixture.sh'
       - 'scripts/verify-csharp*.sh'
       - 'scripts/pack-csharp-sdk.sh'
+      - 'scripts/test-csharp-consumer.sh'
       - 'scripts/test-csharp-sdk-package.sh'
       - 'scripts/fixtures/**'
       - '.github/workflows/csharp.yml'
@@ -101,7 +117,7 @@ jobs:
       - name: Install C# verification dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes clang libclang-dev jq unzip ripgrep libasound2-dev
+          sudo apt-get install --yes clang libclang-dev jq unzip ripgrep libasound2-dev mesa-vulkan-drivers libvulkan1
 
       - name: Verify packaged C# SDK and CoreCLR lifecycle
         run: ./scripts/verify-csharp.sh

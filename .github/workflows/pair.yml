@@ -28,6 +28,7 @@ on:
       - 'scripts/build-runtime-pack.sh'
       - 'scripts/generate-csharp-native-bindings.sh'
       - 'scripts/*-csharp-release-pair.sh'
+      - 'scripts/test-csharp-consumer.sh'
       - 'scripts/build-csharp-release-info.sh'
       - 'scripts/build-desktop-runtime-pack-archive.sh'
       - 'scripts/build-web-pack-archive.sh'

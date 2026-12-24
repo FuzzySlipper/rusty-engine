@@ -54,7 +54,9 @@ updates without source edits.
 
 C# fixture compilation is distinct from execution: the package smoke runs
 its selected service checks, including copied Perception and WaterField results,
-and the release-pair exercise verifies the shipped archive. The managed
+then the release pair's consumer (`scripts/test-csharp-consumer.sh`) on this
+checkout's debug build. The release-pair exercise runs that consumer on the
+shipped archive, and checks what only the archive has. The managed
 examples (`csharp/*.Example`) build once in Release and execute with
 `--no-build`. Some use fake services and test managed behavior alone; those
 that import `csharp/EngineTestHost.props` run the Engine's own services in
@@ -77,11 +79,7 @@ only for a change to what nothing else proves:
   `src/web/`, and `desktop.rs` in csharp-product-runtime;
 - the `web/` workspace, or code compiled only for the browser;
 - code compiled only on Windows;
-- CEF, Servo or DLSS, their versions included;
-- `EngineTestHostChecks`, `SpatialResidencyChecks`, `CharacterMeshChecks`,
-  `RenderOutputChecks`, `PlaytestDebugChecks`, `JsonPersistenceChecks` or
-  `ToolHostRandomChecks` in `scripts/fixtures/`, which only the pair's consumer
-  runs, or code whose only C# test is in one of them.
+- CEF, Servo or DLSS, their versions included.
 
 Every other change reaches `pair` on `main` after its own checks. When `pair`
 fails there, whoever broke it fixes it forward.

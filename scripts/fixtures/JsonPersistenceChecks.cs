@@ -49,7 +49,7 @@ internal static class JsonPersistenceChecks
             }
             catch (JsonException) { }
         }
-        // test-csharp-release-pair.sh seeds these files; each refusal leaves them unchanged.
+        // test-csharp-consumer.sh seeds these files; each refusal leaves them unchanged.
         using var refusals = new ProductStateStore<SavedJourney>(engine.Persistence, "storage-refusals", codec);
         ExpectRefusal(() => refusals.Load("retired"), PersistenceStorageFailure.MalformedContainer);
         ExpectRefusal(() => refusals.Save("retired", expected), PersistenceStorageFailure.MalformedContainer);

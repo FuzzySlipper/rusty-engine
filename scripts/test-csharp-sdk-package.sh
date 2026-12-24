@@ -725,6 +725,17 @@ fi
 # The SDK's interop warning baseline stays in its own generated source. It must
 # not become a package-wide NoWarn that hides an ordinary product warning.
 if [[ "$coreclr_smoke" == true ]]; then
+    # The release pair's consumer, on this checkout's debug build laid out as a
+    # pair. No browser opens the host, so its shell is a stub.
+    cargo build --manifest-path "$repo_root/Cargo.toml" --locked -p csharp-engine-test-host
+    built="${CARGO_TARGET_DIR:-$repo_root/target}/debug"
+    pair="$work_dir/pair"
+    mkdir -p "$pair/runtime-pack/share" "$work_dir/pair-consumer"
+    install -D -t "$pair/runtime-pack/bin" "$built/rusty-product-host" "$built/rusty"
+    install -D -t "$pair/runtime-pack/lib" "$built/librusty_engine_test_host.so"
+    cp -a "$host_bundle_dir" "$pair/runtime-pack/share/browser"
+    ln -s "$feed_dir" "$pair/sdk-feed"
+    "$repo_root/scripts/test-csharp-consumer.sh" "$work_dir/pair-consumer" "$pair" "$package_version"
     echo "csharp SDK CoreCLR package smoke passed"
     exit 0
 fi
