@@ -105,12 +105,13 @@ internal sealed class Journey(Product trip)
         Vector2 clear = Off(Ship.Aboard(new(CoasterLook.Beam / 2 + DiveClear, 0, 5)));
         foreach (string leg in Until(() => Eyes.WalkTo(clear, 1, -0.45f), 9, raft, () => Look(Land.Point(clear, 2), 1.1f))) yield return leg;
         foreach (string leg in For(5, raft, () => { Look(Ship.Aboard(new(0, 0.3f, 1)), 1.6f); Eyes.Go(default, -0.15f, false); })) yield return leg;
-        foreach (string leg in Until(() => Eyes.TakeHold(trip.Raft.Sides), 60, raft, () =>
+        foreach (string leg in Until(() => Eyes.Grounded && Eyes.On(trip.Raft.Body), 60, raft, () =>
         {
-            Eyes.WalkTo(Off(trip.Raft.Pose.Translation), 1, 0.5f, 0);
-            Look(trip.Raft.At(new(0, 0.5f, 0)), 1.2f);
+            bool climbs = Eyes.Climbs || Eyes.Moves == CharacterMovementMode.Swimming && Eyes.TakeHold(trip.Raft.Sides);
+            if (climbs) Eyes.Go(default, 1, false);
+            else Eyes.WalkTo(Off(trip.Raft.Pose.Translation), 1, 0.5f, 0);
+            Look(trip.Raft.At(climbs ? new(0, 0.4f, 0.4f) : new(0, 0.5f, 0)), climbs ? 0.8f : 1.2f);
         })) yield return leg;
-        foreach (string leg in Until(() => !Eyes.Climbs, 10, raft, () => { Eyes.Go(default, 1, false); Look(trip.Raft.At(new(0, 0.4f, 0.4f)), 0.8f); })) yield return leg;
         // From side to side, and it leans after them.
         foreach (float side in (float[])[0.45f, -0.45f, 0.45f, 0])
             foreach (string leg in For(3, raft, () =>

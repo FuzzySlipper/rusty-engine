@@ -18,7 +18,9 @@ internal sealed class Watcher
     private const float WalkSpeed = 3.1f, SwimSpeed = 2.3f, SwimAcceleration = 7, WaterDrag = 1.8f, WaterBuoyancy = 1.06f, WadeDepth = 1.15f, SwimDepth = 0.85f;
     /// <summary>Who swims this near the surface comes up to it by themself, and keeps their eyes so high over it.</summary>
     private const float Surfaced = 2.5f, EyesOver = 0.14f, Bobs = 3;
-    private const float ClimbSpeed = 0.9f, Reach = 0.9f;
+    private const float ClimbSpeed = 0.9f;
+    /// <summary>They take hold of a ladder this near, and keep it a little further off: a raft's leans and bobs under their hands.</summary>
+    private const float Reach = 0.9f, Holds = 1.2f;
     /// <summary>Within these many metres of a place they slow down for it.</summary>
     private const float SlowsWithin = 0.4f;
     private const float EyeBelowCrown = 0.14f, EyeEase = 0.22f, LookSeconds = 0.55f, LookMost = 1.5f;
@@ -174,7 +176,7 @@ internal sealed class Watcher
             rise = rise == 0 && sunk < Surfaced ? up : MathF.Min(rise, up);
         }
         CharacterMovementRequest movement = ladder is { } on
-            ? CharacterMovementRequest.Climb(Middle(on, stretch), Middle(on, stretch + 1), rise, ClimbSpeed, Reach, on.Body)
+            ? CharacterMovementRequest.Climb(Middle(on, stretch), Middle(on, stretch + 1), rise, ClimbSpeed, Holds, on.Body)
             : swims ? water.Swimming(body, rise, SwimSpeed, SwimAcceleration, WaterDrag, 1, WaterBuoyancy) : default;
         CharacterControllerCommand command = new(movement, new(0, way.Length()), MathF.PI - MathF.Atan2(way.X, way.Y), jump, false, false,
             swims ? water.Velocity : default, Vector3.Zero, seconds, ++sequence);
