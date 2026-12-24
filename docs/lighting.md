@@ -416,8 +416,10 @@ draws exactly as before.
   parts, then bakes up to 32,768 probes together, and eight bricks upload at a time
   while the old probes keep drawing. A mesh's tree stays as long as a part draws the
   mesh, so what moves, or a volume that does, costs its bricks and no tree but
-  a pose's. A voxel body shown as a volume needs no tree: rays walk its cells,
-  and an edit of it brings the worker the 16-cell tiles it touched and rebakes
+  a pose's. Cubes need no tree: of a mesh of cube faces, such as a chunk, rays
+  walk the cells, whose faces are a few bits each, all of the chunk's
+  materials at once. Nor does a voxel body shown as a volume: rays walk its
+  cells, and an edit of it brings the worker the 16-cell tiles it touched and rebakes
   the bricks around those it changed. In a browser the skinned meshes are posed on the thread that draws
   and that worker is [a module of its own](../web/README.md#the-renderer-module),
   on one core. A retained change rebakes only what it reaches: a part's move,
@@ -458,7 +460,9 @@ draws exactly as before.
   bakes once it has been still for that long, or every two seconds, and a new
   volume once the scene is still, so a world built over many frames bakes
   once. The box's bricks and what just changed go first, then new
-  ones, the nearest first, then those far off that the sun or sky, or
+  ones, the nearest first (`boxUnlit` counts the box's that have had no light
+  yet: at 0 the first light is there, while a wood or a town around may go on
+  for a while), then those far off that the sun or sky, or
   something that keeps moving, changed. After a batch of new ones beyond the
   box the worker rests as long as it took, after one of the last four times as
   long, so a town that comes into reach fills in over some seconds. Moving the request's centre
@@ -466,14 +470,15 @@ draws exactly as before.
   their light. `engine.renderer` reports
   `gpu.indirectLight`: probes, probes filled from neighbours, triangles of the
   meshes it traced, bricks, those sheltered places keep, the most there can be
-  and those refused, bricks pending, the last look for sheltered places in
+  and those refused, bricks pending, those of the box without light yet, the last look for sheltered places in
   milliseconds, the last brick's and the slowest brick's, the last bake's
   milliseconds and brick count, the bakes so far, the last frame's upload
   bytes, and the volume's bytes on the GPU and beside it. A
   brick's bake grows with its probes (halving the spacing gives a brick eight
   times the probes), its rays' bounces and, more slowly, what its rays pass,
   and a brick's probes bake in parallel. The first bake of a whole volume
-  costs its bricks together plus the trees of the world's meshes. Starting a
+  costs its bricks together, next to which the trees of the world's meshes are
+  little. Starting a
   bake while the sky's light is on reads its irradiance back from the device
   (144 bytes, a short wait on the render thread). When the sky changes just as
   a bake starts, that bake still sees the last sky, and the volume bakes again

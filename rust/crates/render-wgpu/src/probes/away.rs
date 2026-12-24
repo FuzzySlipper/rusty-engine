@@ -17,15 +17,18 @@ use std::time::Duration;
 
 use glam::{IVec2, IVec3, Mat4, Vec3};
 use render_model::{VolumeBox, VolumeTile};
+use svc_cube_faces::{CubeShape, PackedFace};
 
 use crate::tables::{CellLook, Look};
 use crate::Instant;
 
 use super::bake::{ms, Block, Field, Lattice, Report, Settled};
 use super::cells::{Cells, Head};
-use super::trace::{MeshTree, MeshTrees, Placed, Scene, Sky, Solid};
+use super::trace::{Mesh, MeshTrees, Placed, Scene, Sky, Solid};
 use super::volume::Work;
-use super::{Answer, Batch, BatchEnd, BrickResult, Form, MeshRange, MeshSource, Run, Source};
+use super::{
+    gathered, Answer, Batch, BatchEnd, BrickResult, Form, MeshRange, MeshSource, Run, Source,
+};
 
 /// How long a frame hands a batch's meshes over for; the next frame goes on.
 const HAND_OVER: Duration = Duration::from_millis(2);
@@ -50,6 +53,7 @@ pub fn bake_indirect_light_in(start: fn() -> Box<dyn BakeWorker>) {
 const MESH: u32 = 0;
 const BATCH: u32 = 1;
 const TILES: u32 = 2;
+const CUBES: u32 = 3;
 /// Tiles a message of a volume's carries, of 8 KiB each.
 const TILES_TOGETHER: usize = 32;
 // What an answer from it starts with.
@@ -159,11 +163,11 @@ impl Away {
             words.number(*number);
             words.head(&Head::of(volume));
         }
-        let count = batch.sources.iter().flatten().count();
-        words.0.push(count as u32);
-        for source in batch.sources.iter().flatten() {
+        let sources = gathered(&batch.sources);
+        words.0.push(sources.len() as u32);
+        for source in &sources {
             match &source.form {
-                Form::Mesh(mesh, look) => {
+                Form::Mesh(mesh, looks) => {
                     let name = *self.names.entry(mesh.range()).or_insert_with_key(|range| {
                         had.remove(range).unwrap_or_else(|| {
                             self.next = self.next.wrapping_add(1);
@@ -173,16 +177,12 @@ impl Away {
                     });
                     words.flags(&[false]);
                     words.0.push(name);
-                    words.look(look);
+                    words.looks(looks);
                 }
                 Form::Volume(number, looks) => {
                     words.flags(&[true]);
                     words.number(*number);
-                    words.0.push(looks.len() as u32);
-                    for cell in &**looks {
-                        words.look(&cell.look);
-                        words.flags(&[cell.blended, cell.masked, cell.two_sided]);
-                    }
+                    words.looks(looks);
                 }
             }
             words.placed(&source.placed);
@@ -200,10 +200,11 @@ impl Away {
             }
             match self.meshes.pop_front() {
                 Some((name, mesh)) => {
+                    if let Some((shape, runs)) = mesh.cubes() {
+                        self.worker.send(&Words::cubes(name, &shape, &runs).0);
+                        continue;
+                    }
                     let mut words = Words(vec![MESH, name]);
-                    words
-                        .0
-                        .reserve(mesh.cpu.range(mesh.first, mesh.count).len() * 3);
                     for corners in mesh.corners() {
                         words.floats(bytemuck::cast_slice(&corners));
                     }
@@ -295,7 +296,24 @@ impl Baker {
             MESH => {
                 let name = read.u32();
                 let corners: Vec<[Vec3; 3]> = read.values(read.0.len() / 9);
-                self.trees.insert(name, MeshTree::over(corners.into_iter()));
+                self.trees.insert(name, Mesh::over(corners.into_iter()));
+                return;
+            }
+            CUBES => {
+                let name = read.u32();
+                let shape = CubeShape {
+                    base: [(); 3].map(|()| read.u32() as i32),
+                    cell_size: f64::from_bits(read.number()),
+                    corner_light: None,
+                    brighter_diagonal: false,
+                };
+                let runs: Vec<_> = (0..read.u32())
+                    .map(|_| {
+                        let faces = read.u32() as usize;
+                        read.words(faces * 2).as_chunks::<2>().0
+                    })
+                    .collect();
+                self.trees.insert(name, Mesh::cubes(shape, &runs));
                 return;
             }
             TILES => {
@@ -363,7 +381,7 @@ impl Baker {
         self.scene = Some(Scene::new(parts.into_iter().filter_map(
             |(told, placed)| {
                 let solid = match told {
-                    Told::Mesh(name, look) => Solid::Mesh(self.trees.get(&name)?, look),
+                    Told::Mesh(name, looks) => self.trees.get(&name)?.solid(&looks),
                     Told::Volume(number, looks) => {
                         Solid::Cells(self.volumes.get(&number)?.clone(), looks)
                     }
@@ -411,7 +429,7 @@ impl Baker {
 /// What a batch says a part is: a mesh by its name, or a volume by its
 /// number.
 enum Told {
-    Mesh(u32, Look),
+    Mesh(u32, Arc<[CellLook]>),
     Volume(u64, Arc<[CellLook]>),
 }
 
@@ -506,6 +524,27 @@ impl Words {
             self.u32s(&bytemuck::cast::<[u16; 6], [u32; 3]>(*faces));
         }
         self.u32s(&head.kinds);
+    }
+
+    fn looks(&mut self, looks: &[CellLook]) {
+        self.0.push(looks.len() as u32);
+        for cell in looks {
+            self.look(&cell.look);
+            self.flags(&[cell.blended, cell.masked, cell.two_sided]);
+        }
+    }
+
+    /// The message that carries a mesh of cubes: the faces of its runs.
+    fn cubes(name: u32, shape: &CubeShape, runs: &[&[PackedFace]]) -> Self {
+        let mut words = Self(vec![CUBES, name]);
+        words.i32s(&shape.base);
+        words.number(shape.cell_size.to_bits());
+        words.0.push(runs.len() as u32);
+        for run in runs {
+            words.0.push(run.len() as u32);
+            words.u32s(run.as_flattened());
+        }
+        words
     }
 
     fn look(&mut self, look: &Look) {
@@ -658,13 +697,16 @@ impl<'a> Read<'a> {
         }
     }
 
+    fn looks(&mut self) -> Arc<[CellLook]> {
+        (0..self.u32()).map(|_| self.cell_look()).collect()
+    }
+
     /// A part: what it is and where.
     fn part(&mut self) -> (Told, Placed) {
         let told = if self.flag() {
-            let number = self.number();
-            Told::Volume(number, (0..self.u32()).map(|_| self.cell_look()).collect())
+            Told::Volume(self.number(), self.looks())
         } else {
-            Told::Mesh(self.u32(), self.look())
+            Told::Mesh(self.u32(), self.looks())
         };
         let model = [(); 16].map(|()| self.f32());
         let placed = Placed {
@@ -677,12 +719,15 @@ impl<'a> Read<'a> {
 
 #[cfg(test)]
 mod tests {
+    use core_space::Direction6;
     use render_model::{
-        IndirectAmbient, IndirectLightDescriptor, VolumeCells, VolumeEdit, VolumePaletteEntry,
-        VolumePatch, VoxelVolume,
+        CubeFacesPayload, IndirectAmbient, IndirectLightDescriptor, VolumeCells, VolumeEdit,
+        VolumePaletteEntry, VolumePatch, VoxelVolume,
     };
 
     use std::sync::Mutex;
+
+    use svc_cube_faces::CubeFace;
 
     use super::super::bake::cells;
     use super::super::volume::Volume;
@@ -694,16 +739,22 @@ mod tests {
 
     /// A room with a floor and a lit corner, sampled by a volume of several
     /// bricks, and a wall beyond them.
+    fn look(albedo: Vec3, emission: Vec3) -> CellLook {
+        CellLook {
+            look: Look { albedo, emission },
+            ..CellLook::default()
+        }
+    }
+
     fn room() -> Batch {
         let quad = |corners: [Vec3; 4], albedo: Vec3, emission: Vec3| Source {
             form: Form::Mesh(
                 MeshSource {
                     cpu: Arc::new(CpuGeometry::new(corners.to_vec(), vec![0, 1, 2, 0, 2, 3])),
                     pose: None,
-                    first: 0,
-                    count: 6,
+                    runs: vec![(0, 6)],
                 },
-                Look { albedo, emission },
+                Arc::new([look(albedo, emission)]),
             ),
             placed: Placed {
                 model: Mat4::IDENTITY,
@@ -887,7 +938,10 @@ mod tests {
             run_batch(batch, &solids, &mut |_| true);
             let trees = &solids.lock().expect("solids").trees;
             assert_eq!(trees.len(), 3);
-            trees.get(&range).expect("the wall's")
+            match trees.get(&range) {
+                Some(Mesh::Tree(tree)) => tree,
+                _ => panic!("the wall has a tree"),
+            }
         };
         let first = tree_after(batch.clone());
         let relit = Batch {
@@ -922,7 +976,7 @@ mod tests {
     impl BakeWorker for Seen {
         fn send(&mut self, message: &[u32]) {
             let mut told = self.0.lock().expect("told");
-            told.meshes += usize::from(message[0] == MESH);
+            told.meshes += usize::from(matches!(message[0], MESH | CUBES));
             told.tiles += if message[0] == TILES { message[3] } else { 0 };
             told.baker.tell(message);
         }
@@ -961,6 +1015,60 @@ mod tests {
             // Each starts from no light, not from what the one before left.
             assert_eq!(away(&mut renderer, anew(batch, volume)), baked);
             assert_eq!(worker.counts(), (3, 3));
+        }
+    }
+
+    /// A post of cubes of two materials, a part each, one of which glows: the
+    /// worker gets its faces as they are, and it is one mesh there and here.
+    #[test]
+    fn a_worker_bakes_the_cubes_the_threads_do_and_gets_their_faces_once() {
+        let mut batch = room();
+        let alone = on_threads(batch.clone());
+        let faces: Vec<_> = (0..12_u8)
+            .flat_map(|y| {
+                Direction6::ALL.map(|direction| CubeFace {
+                    cell: [4, y, 4],
+                    sides: [1, 1],
+                    direction,
+                    turns: 0,
+                    levels: [3; 4],
+                })
+            })
+            .map(CubeFace::pack)
+            .collect();
+        let cpu = Arc::new(CpuGeometry::Cubes(CubeFacesPayload {
+            faces: faces.into(),
+            shape: CubeShape {
+                base: [0; 3],
+                cell_size: 0.25,
+                corner_light: None,
+                brighter_diagonal: false,
+            },
+            runs: Vec::new(),
+        }));
+        let half = 6 * 6 * 6;
+        for (first, emission) in [(half, Vec3::X * 9.0), (0, Vec3::ZERO)] {
+            let mesh = MeshSource {
+                cpu: cpu.clone(),
+                pose: None,
+                runs: vec![(first, half)],
+            };
+            Arc::make_mut(&mut batch.sources).push(Some(Source {
+                form: Form::Mesh(mesh, Arc::new([look(Vec3::splat(0.5), emission)])),
+                placed: Placed {
+                    model: Mat4::IDENTITY,
+                    two_sided: false,
+                },
+            }));
+        }
+        assert_eq!(gathered(&batch.sources).len(), 4);
+        let here = on_threads(batch.clone());
+        assert_ne!(here.1, alone.1);
+        let worker = Seen::default();
+        let mut renderer = Away::with(Box::new(worker.clone()));
+        for volume in 2..4 {
+            assert_eq!(away(&mut renderer, anew(&batch, volume)), here);
+            assert_eq!(worker.counts(), (4, 4));
         }
     }
 

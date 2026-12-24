@@ -21,9 +21,9 @@
 //! rays mostly hit back faces sits inside geometry and is filled from its
 //! neighbours, so the shader's trilinear sample never reads a dark hole.
 //!
-//! Rays walk a tree over each mesh's triangles, kept as long as a part draws
-//! the mesh, or a voxel volume's cells (`cells.rs`), of which an edit replaces
-//! the tiles it touched, under a tree over the parts that each batch of a
+//! Rays walk a tree over each mesh's triangles, or the cells of a mesh of cubes
+//! (`cubes.rs`), kept as long as a part draws the mesh, or a voxel volume's
+//! cells (`cells.rs`), of which an edit replaces the tiles it touched, under a tree over the parts that each batch of a
 //! changed scene makes (`trace.rs`): a part that moves and a volume that does
 //! rebuild neither. A change re-traces the probes of the bricks it can reach
 //! (its own and one around, or a light's range). Those baked
@@ -41,6 +41,7 @@
 mod away;
 mod bake;
 mod cells;
+mod cubes;
 mod pool;
 mod survey;
 pub(crate) mod thumb;
@@ -60,10 +61,11 @@ use crate::Instant;
 
 use glam::{IVec2, IVec3, Vec3};
 use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle, VoxelVolume};
+use svc_cube_faces::{CubeShape, PackedFace};
 
 use crate::animated::SkinnedPose;
 use crate::sky_light::SkySource;
-use crate::tables::{CellLook, CpuGeometry, Look, PartId, Reading, Shape, STILL};
+use crate::tables::{CellLook, Corners, CpuGeometry, PartId, Reading, Shape, STILL};
 use crate::{Gpu, Renderer};
 use away::Away;
 pub use away::{bake_indirect_light_in, BakeWorker, Baker};
@@ -71,7 +73,7 @@ use bake::{bake_bricks, ms, Field, Lattice, Light, Settled};
 use cells::Cells;
 use pool::Pool;
 pub(crate) use thumb::{emission_mean, material_mean, MaterialMean, Thumb};
-use trace::{MeshTree, MeshTrees, Placed, Scene, Sky, Solid};
+use trace::{Mesh, MeshTrees, Placed, Scene, Sky, Solid};
 use volume::{Volume, Work, CAPACITY, WINDOW};
 
 /// Rays per probe: L1 is low-frequency, so few are enough.
@@ -171,6 +173,8 @@ pub struct IndirectLightReadout {
     pub bricks_refused: u32,
     /// Bricks dirty or baking.
     pub bricks_pending: u32,
+    /// Bricks of the box that have had no light yet.
+    pub box_unlit: u32,
     /// Wall milliseconds of the last look for sheltered places.
     pub survey_ms: f64,
     /// The last brick's bake wall milliseconds.
@@ -304,7 +308,7 @@ impl Schedule {
     }
 }
 
-/// A mesh's range of triangles, by the geometry itself: a mesh defined again
+/// A mesh's ranges of triangles, by the geometry itself: a mesh defined again
 /// is another, and a geometry's place in memory is not taken while this
 /// names it.
 #[derive(Clone)]
@@ -312,14 +316,13 @@ struct MeshRange {
     geometry: Weak<CpuGeometry>,
     /// The pose it is drawn in, as a mesh of its own.
     pose: Option<Weak<SkinnedPose>>,
-    first: u32,
-    count: u32,
+    runs: Vec<IndexRun>,
 }
 
 impl MeshRange {
-    fn id(&self) -> (*const CpuGeometry, Option<*const SkinnedPose>, u32, u32) {
+    fn id(&self) -> (*const CpuGeometry, Option<*const SkinnedPose>, &[IndexRun]) {
         let pose = self.pose.as_ref().map(Weak::as_ptr);
-        (self.geometry.as_ptr(), pose, self.first, self.count)
+        (self.geometry.as_ptr(), pose, &self.runs)
     }
 }
 
@@ -351,7 +354,8 @@ pub(crate) struct Source {
 
 #[derive(Clone)]
 enum Form {
-    Mesh(MeshSource, Look),
+    /// A mesh, and the look of each of its runs.
+    Mesh(MeshSource, Arc<[CellLook]>),
     /// The volume of a number (`Batch::volumes`), and its materials' looks.
     Volume(u64, Arc<[CellLook]>),
 }
@@ -361,10 +365,13 @@ struct MeshSource {
     cpu: Arc<CpuGeometry>,
     /// What a skinned mesh's positions come from in place of its own.
     pose: Option<Arc<SkinnedPose>>,
-    /// `CpuGeometry::range`'s.
-    first: u32,
-    count: u32,
+    /// Its triangles: one run, or of a mesh of cubes one of each of its parts
+    /// in a place, in the order of the mesh ([`gathered`]).
+    runs: Vec<IndexRun>,
 }
+
+/// `CpuGeometry::range`'s first and count.
+type IndexRun = (u32, u32);
 
 impl Source {
     fn mesh(&self) -> Option<&MeshSource> {
@@ -387,20 +394,46 @@ impl MeshSource {
         MeshRange {
             geometry: Arc::downgrade(&self.cpu),
             pose: self.pose.as_ref().map(Arc::downgrade),
-            first: self.first,
-            count: self.count,
+            runs: self.runs.clone(),
+        }
+    }
+
+    /// The runs' faces, if it is a mesh of cubes.
+    fn cubes(&self) -> Option<(CubeShape, Vec<&[PackedFace]>)> {
+        let mut shared = None;
+        let faces = (self.runs.iter())
+            .map(|run| match (&self.pose, self.run(*run)) {
+                (None, Corners::Cubes(mesh)) => {
+                    shared = Some(mesh.shape);
+                    Some(mesh.faces)
+                }
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        Some((shared?, faces))
+    }
+
+    fn run(&self, (first, count): IndexRun) -> Corners<'_> {
+        self.cpu.corners(self.cpu.range(first, count))
+    }
+
+    /// It as rays meet it.
+    fn read(&self) -> Option<Mesh> {
+        match self.cubes() {
+            Some((shape, runs)) => Mesh::cubes(shape, &runs),
+            None => Mesh::over(self.corners()),
         }
     }
 
     /// Its triangles' corners, in its mesh's space.
     fn corners(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
-        let range = self.cpu.range(self.first, self.count);
+        let (first, count) = self.runs[0];
         let (posed, own) = match &self.pose {
             Some(pose) => {
-                let indices = self.cpu.indices()[range].to_vec();
+                let indices = self.cpu.indices()[self.cpu.range(first, count)].to_vec();
                 (Some((pose.positions(), indices)), None)
             }
-            None => (None, Some(self.cpu.corners(range))),
+            None => (None, Some(self.run((first, count)))),
         };
         let posed = posed.into_iter().flat_map(|(positions, indices)| {
             let triangles = indices.as_chunks::<3>().0.iter();
@@ -409,6 +442,43 @@ impl MeshSource {
         });
         posed.chain(own.into_iter().flat_map(|corners| corners.iter()))
     }
+}
+
+/// The parts there are, those that draw one mesh of cubes in one place as one:
+/// a chunk has a part for each of its materials, and a ray goes through it
+/// once.
+fn gathered(sources: &[Option<Source>]) -> Vec<Source> {
+    let mut parts: Vec<Source> = Vec::new();
+    let mut cubes: HashMap<_, Vec<(IndexRun, CellLook)>> = HashMap::new();
+    for source in sources.iter().flatten() {
+        match &source.form {
+            Form::Mesh(mesh, looks) if mesh.cubes().is_some() => {
+                let model = source.placed.model.to_cols_array().map(f32::to_bits);
+                let drawn = cubes
+                    .entry((Arc::as_ptr(&mesh.cpu), model))
+                    .or_insert_with(|| {
+                        parts.push(source.clone());
+                        Vec::new()
+                    });
+                drawn.push((mesh.runs[0], looks[0]));
+            }
+            _ => parts.push(source.clone()),
+        }
+    }
+    for part in &mut parts {
+        let Form::Mesh(mesh, looks) = &mut part.form else {
+            continue;
+        };
+        let model = part.placed.model.to_cols_array().map(f32::to_bits);
+        if let Some(mut drawn) = cubes.remove(&(Arc::as_ptr(&mesh.cpu), model)) {
+            drawn.sort_by_key(|(run, _)| *run);
+            (mesh.runs, *looks) = (
+                drawn.iter().map(|(run, _)| *run).collect(),
+                drawn.iter().map(|(_, look)| *look).collect(),
+            );
+        }
+    }
+    parts
 }
 
 /// Everything a batch of bricks needs, collected on the render thread.
@@ -570,10 +640,11 @@ impl Solids {
         }
         // It holds the cells, which the volumes' edits write.
         self.scene = None;
-        let sources = || sources.iter().flatten();
-        let missing = (self.trees).keep(sources().filter_map(Source::mesh), MeshSource::range);
-        (self.trees).build(missing, |mesh| MeshTree::over(mesh.corners()));
-        let drawn: HashSet<u64> = sources().filter_map(Source::volume).collect();
+        let sources = gathered(sources);
+        let meshes = sources.iter().filter_map(Source::mesh);
+        let missing = (self.trees).keep(meshes, MeshSource::range);
+        (self.trees).build(missing, MeshSource::read);
+        let drawn: HashSet<u64> = sources.iter().filter_map(Source::volume).collect();
         self.volumes.retain(|number, _| drawn.contains(number));
         for (number, volume) in volumes {
             if drawn.contains(&number) {
@@ -581,9 +652,9 @@ impl Solids {
                 Arc::make_mut(cells).follow(&volume);
             }
         }
-        let scene = Scene::new(sources().filter_map(|source| {
+        let scene = Scene::new(sources.iter().filter_map(|source| {
             let solid = match &source.form {
-                Form::Mesh(mesh, look) => Solid::Mesh(self.trees.get(&mesh.range())?, *look),
+                Form::Mesh(mesh, looks) => self.trees.get(&mesh.range())?.solid(looks),
                 Form::Volume(number, looks) => {
                     Solid::Cells(self.volumes.get(number)?.clone(), looks.clone())
                 }
@@ -698,6 +769,7 @@ impl ProbeVolume {
             bricks_most: CAPACITY as u32,
             bricks_refused: volume.refused,
             bricks_pending: volume.pending_bricks(),
+            box_unlit: volume.box_unlit(),
             bytes: self.pool.bytes(),
             walls: !self.compact,
             ..self.readout
@@ -1330,10 +1402,14 @@ impl Renderer {
                     // One skinned on the CPU has new geometry in every pose.
                     cpu: (self.part_mesh(part)).map_or(geometry, |mesh| mesh.cpu.clone()),
                     pose: self.skinned_pose(&part.mesh).map(Arc::new),
-                    first,
-                    count,
+                    runs: vec![(first, count)],
                 };
-                Form::Mesh(mesh, look)
+                let look = CellLook {
+                    look,
+                    two_sided: read.two_sided,
+                    ..CellLook::default()
+                };
+                Form::Mesh(mesh, Arc::new([look]))
             }
             Shape::Volume(volume) => Form::Volume(volume.number, volume.looks),
         };

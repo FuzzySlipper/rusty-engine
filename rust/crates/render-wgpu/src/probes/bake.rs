@@ -127,11 +127,19 @@ pub(super) struct Field {
     beside: HashSet<IVec3>,
 }
 
-/// What a bake finds at a place.
-enum Found {
-    Light(Sh),
-    /// Deep in geometry.
-    Nothing,
+impl Brick {
+    /// A probe's light; none deep in geometry.
+    fn light(&self, index: usize) -> Option<Sh> {
+        (self.ring[index] != UNFILLED).then(|| self.sh[index])
+    }
+}
+
+/// Where a bounce finds the light in a brick.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    /// Among those of its batch, by its number there.
+    Here(usize),
+    Held(&'a Brick),
     /// The place is sheltered and its brick has not been baked.
     Unbaked,
     /// No probes, and the sky over it.
@@ -161,22 +169,18 @@ impl Field {
         self.beside.retain(|brick| all.contains(brick));
     }
 
-    fn found(&self, place: IVec3) -> Found {
+    /// The light of the probe at a place, if there is any.
+    fn light(&self, place: IVec3) -> Option<Sh> {
         let (brick, index) = within(place);
-        match self.bricks.get(&brick) {
-            Some(held) if held.ring[index] == UNFILLED => Found::Nothing,
-            Some(held) => Found::Light(held.sh[index]),
-            None if self.sheltered.contains(&brick) => Found::Unbaked,
-            None => Found::Open,
-        }
+        self.bricks.get(&brick)?.light(index)
     }
 
-    /// Whether the probe at a place is inside geometry, and its reach.
-    fn walled(&self, place: IVec3) -> (bool, [u8; 3]) {
-        let (brick, index) = within(place);
-        (self.bricks.get(&brick)).map_or((false, [CLEAR; 3]), |held| {
-            (held.ring[index] != 0, held.reach[index])
-        })
+    fn source(&self, brick: IVec3) -> Source<'_> {
+        match self.bricks.get(&brick) {
+            Some(held) => Source::Held(held),
+            None if self.sheltered.contains(&brick) => Source::Unbaked,
+            None => Source::Open,
+        }
     }
 
     fn ring(&self, place: IVec3) -> Option<u8> {
@@ -658,8 +662,20 @@ pub(super) fn bake_bricks(
                     .map(|(_, bit)| 1 << bit)
                     .sum();
             }
-            let last = pass + 1 == bounces.max(1);
+            let settled = pass + 1 == bounces.max(1);
             let unlit = &mut probe.unlit;
+            // Most corners of a cell are in one brick, whose place in the
+            // tables is looked up once.
+            let mut last = None;
+            let mut source = |brick: IVec3| match last {
+                Some((at, source)) if at == brick => source,
+                _ => {
+                    let source = (here.get(&brick))
+                        .map_or_else(|| field.source(brick), |at| Source::Here(*at));
+                    last = Some((brick, source));
+                    source
+                }
+            };
             let radiance = records.iter().map(|record| match record.kind {
                 RayKind::Miss => record.fixed,
                 RayKind::Back => Vec3::ZERO,
@@ -668,25 +684,29 @@ pub(super) fn bake_bricks(
                     let mut missed = false;
                     let lookup = |place: IVec3| {
                         let (brick, index) = within(place);
-                        if let Some(at) = here.get(&brick) {
-                            return previous[at * PROBES + index];
-                        }
-                        let (inside, reach) = field.walled(place);
-                        let sh = match field.found(place) {
-                            Found::Light(sh) => Some(sh),
-                            Found::Nothing => None,
-                            Found::Unbaked => {
-                                missed = true;
-                                None
-                            }
-                            Found::Open => Some(open),
+                        let outside = |sh| Corner {
+                            sh,
+                            inside: false,
+                            reach: [CLEAR; 3],
                         };
-                        Corner { sh, inside, reach }
+                        match source(brick) {
+                            Source::Here(at) => previous[at * PROBES + index],
+                            Source::Held(held) => Corner {
+                                sh: held.light(index),
+                                inside: held.ring[index] != 0,
+                                reach: held.reach[index],
+                            },
+                            Source::Unbaked => {
+                                missed = true;
+                                outside(None)
+                            }
+                            Source::Open => outside(Some(open)),
+                        }
                     };
                     let irradiance =
                         irradiance_with(lattice, record.position, record.normal, lookup)
                             .unwrap_or(Vec3::ZERO);
-                    *unlit += u32::from(missed && last);
+                    *unlit += u32::from(missed && settled);
                     record.fixed + record.reflectance * irradiance
                 }
             });
@@ -773,7 +793,7 @@ fn fill(field: &mut Field, places: impl Iterator<Item = IVec3>) {
                     if ways & (1 << bit) == 0 || field.ring(at).is_none_or(|held| held >= ring) {
                         continue;
                     }
-                    if let Found::Light(sh) = field.found(at) {
+                    if let Some(sh) = field.light(at) {
                         for (sum, c) in sum.iter_mut().zip(sh) {
                             *sum += c;
                         }
@@ -904,10 +924,9 @@ pub(super) mod tests {
     }
 
     fn light(field: &Field, place: [i32; 3]) -> Sh {
-        match field.found(IVec3::from_array(place)) {
-            Found::Light(sh) => sh,
-            _ => panic!("no light at {place:?}"),
-        }
+        field
+            .light(IVec3::from_array(place))
+            .unwrap_or_else(|| panic!("no light at {place:?}"))
     }
 
     fn even(level: f32) -> Sh {

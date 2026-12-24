@@ -387,6 +387,8 @@ pub struct ProductHostIndirectLightStatistics {
     pub bricks_refused: u32,
     /// Bricks dirty or baking.
     pub bricks_pending: u32,
+    /// Bricks of the requested box that have had no light yet.
+    pub box_unlit: u32,
     /// Wall milliseconds of the last look for sheltered places.
     pub survey_ms: f64,
     /// The last brick's bake wall milliseconds.

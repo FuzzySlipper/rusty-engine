@@ -378,6 +378,13 @@ impl Volume {
             .count() as u32
     }
 
+    /// Bricks of the box that have had no light yet.
+    pub fn box_unlit(&self) -> u32 {
+        (self.bricks.values())
+            .filter(|kept| kept.boxed && !kept.baked)
+            .count() as u32
+    }
+
     /// The next batch's work; `None` without any.
     pub fn take_work(&mut self) -> Option<Work> {
         let middle = self.window + WINDOW / 2;
@@ -391,11 +398,11 @@ impl Volume {
         // once each column has been looked at.
         let unknown = survey.iter().any(|at| !self.columns.contains_key(at));
         let mut due: Vec<_> = (self.bricks.iter())
-            .filter_map(|(brick, kept)| Some((kept.due?, *brick)))
-            .filter(|((turn, _), _)| *turn == Turn::Now || !unknown)
-            .map(|((turn, release), brick)| {
+            .filter_map(|(brick, kept)| Some((kept.due?, !kept.boxed, *brick)))
+            .filter(|((turn, _), ..)| *turn == Turn::Now || !unknown)
+            .map(|((turn, release), outside, brick)| {
                 let far = (brick - middle).length_squared();
-                (turn, release, far, brick.to_array())
+                (turn, release, outside, far, brick.to_array())
             })
             .collect();
         due.sort_unstable();
@@ -670,6 +677,27 @@ pub(super) mod tests {
         assert_eq!(volume.refused, 64 * 64 + 16 - CAPACITY as u32);
         assert!(volume.is_shown(IVec3::new(1, -1, 1)) && volume.is_shown(IVec3::new(10, 0, 10)));
         assert!(volume.brick(IVec3::new(30, 0, 30)).is_none());
+    }
+
+    /// A new volume in a wood: the box has its light before the shelter all
+    /// around it, however near.
+    #[test]
+    fn a_new_boxs_bricks_bake_before_the_shelter_around_it() {
+        let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [60.0, 4.0, 8.0]));
+        while let Some(work) = volume.take_work() {
+            let found = (work.survey.iter()).map(|at| (*at, vec![at.extend(1).xzy()]));
+            volume.surveyed(found.collect());
+            if work.bake.is_empty() {
+                continue;
+            }
+            assert!(work.rest == 0.0 && work.bake.len() == BAKED_TOGETHER);
+            for brick in &work.bake {
+                volume.arrived(*brick, &Report::default());
+            }
+            break;
+        }
+        assert_eq!((volume.box_unlit(), volume.pending_bricks()), (0, 1984));
+        assert!(!volume.busy() && volume.waiting());
     }
 
     #[test]

@@ -757,6 +757,10 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         bricksPending: number;
         /**
+         * Bricks of the requested box that have had no light yet.
+         */
+        boxUnlit: number;
+        /**
          * Wall milliseconds of the last look for sheltered places.
          */
         surveyMs: number;

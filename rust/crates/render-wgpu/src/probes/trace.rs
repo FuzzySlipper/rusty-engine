@@ -1,7 +1,7 @@
 //! Ray tracing for the probe bake: a tree over each mesh's triangles in the
-//! mesh's own space, kept while a part draws the mesh, a voxel volume's cells
-//! (`cells.rs`), and a tree over the parts of a batch; the sky a missed ray
-//! sees; and the direct light a hit receives through shadow rays.
+//! mesh's own space, kept while a part draws the mesh, the cells of a mesh of
+//! cubes (`cubes.rs`) and of a voxel volume (`cells.rs`), and a tree over the
+//! parts of a batch; the sky a missed ray sees; and the direct light a hit receives through shadow rays.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -9,10 +9,12 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
 
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec3, Vec3A};
+use svc_cube_faces::{CubeShape, PackedFace};
 
 use super::bake::parallel;
-use super::cells::{Cells, Met};
+use super::cells::{self, Cells};
+use super::cubes::{self, Cubes};
 use super::{LEAF, LIGHT_ROW, SURFACE_OFFSET};
 use crate::tables::{CellLook, Look};
 
@@ -191,13 +193,14 @@ fn walk(
 ) {
     // Along an axis the ray does not move on, a box's faces are far away on
     // either side of it, or it runs in one.
-    let inverse = (direction.abs().max(Vec3::splat(1e-20)))
+    let (origin, direction) = (Vec3A::from(origin), Vec3A::from(direction));
+    let inverse = (direction.abs().max(Vec3A::splat(1e-20)))
         .copysign(direction)
         .recip();
     let enter = |node: u32, nearest: f32| {
         let node = &nodes[node as usize];
-        let a = (node.min - origin) * inverse;
-        let b = (node.max - origin) * inverse;
+        let a = (Vec3A::from(node.min) - origin) * inverse;
+        let b = (Vec3A::from(node.max) - origin) * inverse;
         let near = a.min(b).max_element().max(0.0);
         let far = a.max(b).min_element().min(nearest);
         (near <= far).then_some(near)
@@ -217,16 +220,20 @@ fn walk(
             }
             continue;
         }
-        let mut children = [start, start + 1].map(|node| (node, enter(node, *nearest)));
         // The nearer child comes off the stack first.
-        if matches!((children[0].1, children[1].1), (Some(a), Some(b)) if a <= b) {
-            children.swap(0, 1);
-        }
-        for (node, entered) in children {
+        let (left, right) = (enter(start, *nearest), enter(start + 1, *nearest));
+        let mut push = |node, entered: Option<f32>| {
             if let Some(entered) = entered {
                 stack[depth] = (node, entered);
                 depth += 1;
             }
+        };
+        if matches!((left, right), (Some(left), Some(right)) if left <= right) {
+            push(start + 1, right);
+            push(start, left);
+        } else {
+            push(start, left);
+            push(start + 1, right);
         }
     }
 }
@@ -293,9 +300,36 @@ fn intersect([a, e1, e2]: &Corners, origin: Vec3, direction: Vec3) -> Option<f32
     (distance > NEAREST).then_some(distance)
 }
 
-/// The trees of the meshes the last batch read, by what names a mesh's range
-/// of triangles. One no part draws any more goes with the next batch.
-pub(super) struct MeshTrees<K>(HashMap<K, Option<Arc<MeshTree>>>);
+/// A mesh as rays meet it.
+#[derive(Clone)]
+pub(super) enum Mesh {
+    Tree(Arc<MeshTree>),
+    Cubes(Arc<Cubes>),
+}
+
+impl Mesh {
+    /// `None` without a triangle that has an area.
+    pub fn over(triangles: impl Iterator<Item = [Vec3; 3]>) -> Option<Self> {
+        MeshTree::over(triangles).map(|tree| Self::Tree(Arc::new(tree)))
+    }
+
+    /// `None` without a face.
+    pub fn cubes(shape: CubeShape, runs: &[&[PackedFace]]) -> Option<Self> {
+        Cubes::of(shape, runs).map(|cubes| Self::Cubes(Arc::new(cubes)))
+    }
+
+    /// What a part of it is, given the look of each of its runs.
+    pub fn solid(self, looks: &Arc<[CellLook]>) -> Solid {
+        match self {
+            Self::Tree(tree) => Solid::Mesh(tree, looks[0].look),
+            Self::Cubes(cubes) => Solid::Cubes(cubes, looks.clone()),
+        }
+    }
+}
+
+/// The meshes the last batch read, by what names a mesh's ranges of
+/// triangles. One no part draws any more goes with the next batch.
+pub(super) struct MeshTrees<K>(HashMap<K, Option<Mesh>>);
 
 impl<K> Default for MeshTrees<K> {
     fn default() -> Self {
@@ -324,27 +358,27 @@ impl<K: Clone + Eq + Hash + Send> MeshTrees<K> {
         missing.into_iter().collect()
     }
 
-    pub fn insert(&mut self, key: K, tree: Option<MeshTree>) {
-        self.0.insert(key, tree.map(Arc::new));
+    pub fn insert(&mut self, key: K, mesh: Option<Mesh>) {
+        self.0.insert(key, mesh);
     }
 
     /// Build what is `missing` on the bake's threads.
     pub fn build<P: Sync>(
         &mut self,
         missing: Vec<(K, &P)>,
-        tree: impl Fn(&P) -> Option<MeshTree> + Sync,
+        read: impl Fn(&P) -> Option<Mesh> + Sync,
     ) {
         let mut built: Vec<_> = missing
             .into_iter()
             .map(|(key, part)| (key, part, None))
             .collect();
-        parallel(&mut built, |(_, part, built)| *built = tree(part));
-        for (key, _, tree) in built {
-            self.insert(key, tree);
+        parallel(&mut built, |(_, part, built)| *built = read(part));
+        for (key, _, mesh) in built {
+            self.insert(key, mesh);
         }
     }
 
-    pub fn get(&self, key: &K) -> Option<Arc<MeshTree>> {
+    pub fn get(&self, key: &K) -> Option<Mesh> {
         self.0.get(key)?.clone()
     }
 
@@ -359,6 +393,8 @@ impl<K: Clone + Eq + Hash + Send> MeshTrees<K> {
 pub(super) enum Solid {
     /// Triangles of one look.
     Mesh(Arc<MeshTree>, Look),
+    /// A mesh of cubes' faces, and the look of each of its runs.
+    Cubes(Arc<Cubes>, Arc<[CellLook]>),
     /// A voxel volume's cells, and the look of each of its materials.
     Cells(Arc<Cells>, Arc<[CellLook]>),
 }
@@ -367,6 +403,7 @@ pub(super) enum Solid {
 #[derive(Clone, Copy)]
 pub(super) struct Placed {
     pub model: Mat4,
+    /// Of a mesh of one look.
     pub two_sided: bool,
 }
 
@@ -383,7 +420,8 @@ struct Part {
 /// What of a part a ray met.
 enum Side<'a> {
     Triangle(&'a Corners, Look),
-    Cell(Met, CellLook),
+    Face(cubes::Met, CellLook),
+    Cell(cells::Met, CellLook),
 }
 
 impl Part {
@@ -393,7 +431,8 @@ impl Part {
         let mut solid = solid;
         if !inverse.is_finite() {
             // A part scaled flat has no way back into its own space: a mesh's
-            // triangles are placed instead. A volume draws nothing then.
+            // triangles are placed instead. Cubes and volumes are not scaled
+            // flat.
             let Solid::Mesh(tree, look) = solid else {
                 return None;
             };
@@ -403,6 +442,7 @@ impl Part {
         }
         let local = match &solid {
             Solid::Mesh(tree, _) => (tree.nodes[0].min, tree.nodes[0].max),
+            Solid::Cubes(cubes, _) => cubes.bounds(),
             Solid::Cells(cells, _) => cells.bounds()?,
         };
         Some(Self {
@@ -438,7 +478,7 @@ impl Part {
             };
             let looks: Vec<f32> = match &part.solid {
                 Solid::Mesh(_, look) => light(look).collect(),
-                Solid::Cells(_, looks) => (looks.iter())
+                Solid::Cubes(_, looks) | Solid::Cells(_, looks) => (looks.iter())
                     .flat_map(|cell| {
                         let shows = [cell.blended, cell.two_sided];
                         light(&cell.look).chain(shows.map(|on| f32::from(u8::from(on))))
@@ -457,14 +497,20 @@ impl Part {
                 let (own, others) = (&own.triangles, &others.triangles);
                 (own.len().cmp(&others.len())).then_with(|| by_value(numbers(own), numbers(others)))
             }
+            (Solid::Cubes(own, _), Solid::Cubes(others, _)) => {
+                if Arc::ptr_eq(own, others) {
+                    return Ordering::Equal;
+                }
+                own.cmp(others)
+            }
             (Solid::Cells(own, _), Solid::Cells(others, _)) => {
                 if Arc::ptr_eq(own, others) {
                     return Ordering::Equal;
                 }
                 own.cmp(others)
             }
-            (Solid::Mesh(..), Solid::Cells(..)) => Ordering::Less,
-            (Solid::Cells(..), Solid::Mesh(..)) => Ordering::Greater,
+            (Solid::Mesh(..), _) | (Solid::Cubes(..), Solid::Cells(..)) => Ordering::Less,
+            (_, Solid::Mesh(..)) | (Solid::Cells(..), Solid::Cubes(..)) => Ordering::Greater,
         })
     }
 
@@ -500,6 +546,12 @@ impl Part {
                 });
                 best.map(|triangle| Side::Triangle(triangle, *look))
             }
+            Solid::Cubes(cubes, looks) => {
+                let met = cubes.trace(origin, direction, *nearest)?;
+                *nearest = met.distance;
+                let look = looks[cubes.run(&met)];
+                Some(Side::Face(met, look))
+            }
             Solid::Cells(cells, looks) => {
                 let met = cells.trace(origin, direction, *nearest, looks)?;
                 *nearest = met.distance;
@@ -507,6 +559,11 @@ impl Part {
                 Some(Side::Cell(met, look))
             }
         }
+    }
+
+    /// A direction out of it, in the world.
+    fn outward(&self, normal: Vec3) -> Vec3 {
+        Mat3::from_mat4(self.inverse).transpose() * normal
     }
 
     /// Its hit where a ray met `side` of it at `distance`.
@@ -519,10 +576,8 @@ impl Part {
                 let normal = if self.mirrored { -normal } else { normal };
                 (normal, look, self.placed.two_sided)
             }
-            Side::Cell(met, look) => {
-                let out = Mat3::from_mat4(self.inverse).transpose() * met.normal();
-                (out, &look.look, look.two_sided)
-            }
+            Side::Face(met, look) => (self.outward(met.normal()), &look.look, look.two_sided),
+            Side::Cell(met, look) => (self.outward(met.normal()), &look.look, look.two_sided),
         };
         Hit {
             distance,
@@ -585,6 +640,7 @@ impl Scene {
         (self.parts.iter())
             .map(|part| match &part.solid {
                 Solid::Mesh(tree, _) => tree.triangles.len(),
+                Solid::Cubes(cubes, _) => cubes.faces() * 2,
                 Solid::Cells(..) => 0,
             })
             .sum()
@@ -952,13 +1008,17 @@ mod tests {
         let build = |parts: &[u32], trees: &mut MeshTrees<u32>| {
             let missing = trees.keep(parts.iter(), |mesh| *mesh);
             let built = missing.len();
-            trees.build(missing, |_| MeshTree::over(shape().into_iter()));
+            trees.build(missing, |_| Mesh::over(shape().into_iter()));
             (built, trees.len())
         };
         assert_eq!(build(&[1, 2, 2, 1], &mut trees), (2, 2));
-        let first = trees.get(&2).expect("built");
+        let tree = |mesh: Option<Mesh>| match mesh {
+            Some(Mesh::Tree(tree)) => tree,
+            _ => panic!("a tree"),
+        };
+        let first = tree(trees.get(&2));
         assert_eq!(build(&[2, 3], &mut trees), (1, 2));
-        assert!(Arc::ptr_eq(&first, &trees.get(&2).expect("kept")));
+        assert!(Arc::ptr_eq(&first, &tree(trees.get(&2))));
         assert!(trees.get(&1).is_none());
     }
 }

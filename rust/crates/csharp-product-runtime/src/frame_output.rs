@@ -1086,6 +1086,7 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             bricks_most: readout.indirect_light.bricks_most,
             bricks_refused: readout.indirect_light.bricks_refused,
             bricks_pending: readout.indirect_light.bricks_pending,
+            box_unlit: readout.indirect_light.box_unlit,
             survey_ms: readout.indirect_light.survey_ms,
             brick_ms: readout.indirect_light.brick_ms,
             brick_ms_max: readout.indirect_light.brick_ms_max,
