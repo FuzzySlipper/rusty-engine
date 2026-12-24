@@ -336,10 +336,13 @@ impl Transport {
                 }
             }
         }
-        // A pocket just opened holds no air yet.
-        work.diagonal
-            .iter_mut()
-            .for_each(|held| *held = held.max(1e-12));
+        // The pressures are found only so well, and a small pocket may give
+        // more air than there is: what it holds is then spread over all that
+        // leaves, for no more to go than it has. One just opened holds none
+        // yet.
+        for (held, air) in work.diagonal.iter_mut().zip(&self.air) {
+            *held = (*held - air.min(0.0)).max(1e-12);
+        }
         work.level.clear();
         work.level.extend(
             (self.smoke.iter().zip(&self.heat).zip(&self.burnt))

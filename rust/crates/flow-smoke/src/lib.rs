@@ -23,6 +23,8 @@ mod drawn;
 mod network;
 mod readings;
 mod sources;
+#[cfg(test)]
+mod tests;
 mod transport;
 mod wind;
 
