@@ -186,7 +186,7 @@ impl Renderer {
                         changed |= layer.list_changes(parts, volumes, ids, changes, rest);
                     }
                 }
-                changed |= layer.rebase(parts, base);
+                changed |= layer.rebase(base);
                 base += layer.instances();
             }
         }
@@ -210,12 +210,12 @@ impl Renderer {
 impl ShadowLayer {
     /// Its lists start at `base` in the instance buffer from now on. Returns
     /// whether that moved them.
-    fn rebase(&mut self, parts: &Parts, base: u32) -> bool {
+    fn rebase(&mut self, base: u32) -> bool {
         if self.casters_base == base {
             return false;
         }
         for casters in [&mut self.casters, &mut self.dynamic] {
-            casters.rebase(parts, self.casters_base, base);
+            casters.rebase(self.casters_base, base);
         }
         self.casters_base = base;
         true

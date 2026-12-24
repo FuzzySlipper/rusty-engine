@@ -110,7 +110,9 @@ impl DrawList {
 
 impl DrawList {
     /// This list of casters without the parts `gone`, and with those of
-    /// `come` inside `frustum` in their places (`Casters::edited`).
+    /// `come` inside `frustum` in their places (`Casters::edited`). It asks
+    /// the parts beside those alone, and copies whole what lies between: with
+    /// a mesh a part, a look at each that stays takes longer than all else.
     fn edited(
         &self,
         parts: &Parts,
@@ -122,40 +124,106 @@ impl DrawList {
     ) -> Self {
         let mut come = caster_entries(parts, come, frustum, near);
         come.sort_unstable();
-        let mut grouped = Grouped::new(parts, base, self.ids.len() + come.len());
-        let mut come = come.into_iter().peekable();
-        let mut runs = self.runs.iter().peekable();
-        let (mut listed, mut stay) = (0, Vec::new());
+        let before = |id: PartId, entry: &Entry| caster_entry(parts, id, frustum, near) < *entry;
+        let runs = self.run_batches();
+        let mut come = (come.into_iter())
+            .map(|entry| (self.place(&runs, gone, |id| before(id, &entry)), entry))
+            .peekable();
+        let room = self.batches.len() + 2 * come.len();
+        let mut edited = Grouped::new(parts, base, self.ids.len() + come.len(), room);
+        // Up to where it is copied, and the batch looked at.
+        let (mut copied, mut at) = (Place::default(), Place::default());
         for batch in &self.batches {
-            // Not by the part's state: it may be another part's now.
-            let run = runs.next_if_eq(&&batch.part).is_some();
-            let ids = if run {
-                std::slice::from_ref(&batch.part)
-            } else {
-                let ids = &self.ids[listed..][..batch.instances as usize];
-                listed += ids.len();
-                ids
-            };
-            stay.clear();
-            stay.extend(ids.iter().copied().filter(|&id| !gone.contains(&id)));
-            let Some(&last) = stay.last() else { continue };
-            let last = caster_entry(parts, last, frustum, near);
-            if !run && come.peek().is_none_or(|next| *next > last) {
-                grouped.extend(&stay, batch.pass);
-                continue;
-            }
-            for &id in &stay {
-                let here = caster_entry(parts, id, frustum, near);
-                while let Some((_, _, _, id, pass)) = come.next_if(|next| *next < here) {
-                    grouped.push(id, pass);
+            let (ids, next) = self.batch_at(at);
+            let grows = come.peek().is_some_and(|((to, _), _)| *to == at.batch);
+            if grows || ids.iter().any(|id| gone.contains(id)) {
+                edited.copy(self, copied, at);
+                for (index, &id) in ids.iter().enumerate() {
+                    while let Some((_, new)) = come.next_if(|(to, _)| *to == (at.batch, index)) {
+                        edited.push(new.3, new.4);
+                    }
+                    if !gone.contains(&id) {
+                        edited.push(id, batch.pass);
+                    }
                 }
-                grouped.push(id, batch.pass);
+                copied = next;
             }
+            at = next;
         }
-        for (_, _, _, id, pass) in come {
-            grouped.push(id, pass);
+        edited.copy(self, copied, at);
+        for (_, (_, _, _, id, pass)) in come {
+            edited.push(id, pass);
         }
-        grouped.list
+        edited.list
+    }
+
+    /// The parts of the batch at `at`, a scatter run's one, and the place
+    /// after it. It asks no part, which may be another by now.
+    fn batch_at(&self, at: Place) -> (&[PartId], Place) {
+        let batch = &self.batches[at.batch];
+        let next = Place {
+            batch: at.batch + 1,
+            ..at
+        };
+        if self.runs.get(at.run) == Some(&batch.part) {
+            let run = at.run + 1;
+            return (std::slice::from_ref(&batch.part), Place { run, ..next });
+        }
+        let id = at.id + batch.instances as usize;
+        (&self.ids[at.id..id], Place { id, ..next })
+    }
+
+    /// Which of its batches are scatter runs.
+    fn run_batches(&self) -> Vec<usize> {
+        let mut batches = self.batches.iter().enumerate();
+        (self.runs.iter())
+            .filter_map(|run| batches.find(|(_, batch)| batch.part == *run))
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    /// Where its ids start in the instance buffer.
+    fn start(&self, runs: &[usize]) -> u32 {
+        let listed = (runs.iter().enumerate()).take_while(|(at, run)| at == *run);
+        (self.batches.get(listed.count())).map_or(0, |batch| batch.first_instance)
+    }
+
+    /// Where a caster comes among those that stay, by which of them come
+    /// `before` it: ahead of which batch, or within which, ahead of which of
+    /// its parts. What is `gone` tells nothing: its state may be another
+    /// part's now.
+    fn place(
+        &self,
+        runs: &[usize],
+        gone: &PartSet,
+        before: impl Fn(PartId) -> bool,
+    ) -> (usize, usize) {
+        let stays = |ids: &[PartId]| ids.iter().position(|id| !gone.contains(id));
+        let start = self.start(runs);
+        let ids = |at: usize| {
+            let batch = &self.batches[at];
+            if runs.binary_search(&at).is_ok() {
+                return std::slice::from_ref(&batch.part);
+            }
+            let first = (batch.first_instance - start) as usize;
+            &self.ids[first..][..batch.instances as usize]
+        };
+        let next = first_past(self.batches.len(), |batch| {
+            let ids = ids(batch);
+            stays(ids).map(|first| before(ids[first]))
+        });
+        // It may belong within the last that begins before it.
+        let last = (0..next).rev().find(|&batch| stays(ids(batch)).is_some());
+        let Some(last) = last else { return (next, 0) };
+        let ids = ids(last);
+        let within = first_past(ids.len(), |at| {
+            (!gone.contains(&ids[at])).then(|| before(ids[at]))
+        });
+        if within == ids.len() {
+            (next, 0)
+        } else {
+            (last, within)
+        }
     }
 
     /// The batches of those of its parts and scatter runs that are inside
@@ -706,11 +774,15 @@ impl Casters {
     }
 
     /// Their ids start `to` in the instance buffer, no longer `from`.
-    pub fn rebase(&mut self, parts: &Parts, from: u32, to: u32) {
-        let batches = self.own.batches.iter_mut().chain(&mut self.near.batches);
-        // A run's instances are its copies' rows.
-        for batch in batches.filter(|batch| parts.state[batch.part as usize].copies.is_none()) {
-            batch.first_instance = batch.first_instance - from + to;
+    pub fn rebase(&mut self, from: u32, to: u32) {
+        for list in [&mut self.own, &mut self.near] {
+            let mut runs = list.runs.iter().peekable();
+            for batch in &mut list.batches {
+                // A run's instances are its copies' rows.
+                if runs.next_if_eq(&&batch.part).is_none() {
+                    batch.first_instance = batch.first_instance - from + to;
+                }
+            }
         }
     }
 
@@ -744,7 +816,7 @@ pub(crate) fn casts_near(features: Features) -> bool {
 /// Batch sorted entries into instance runs.
 fn group(parts: &Parts, mut entries: Vec<Entry>, base: u32) -> DrawList {
     entries.sort_unstable();
-    let mut grouped = Grouped::new(parts, base, entries.len());
+    let mut grouped = Grouped::new(parts, base, entries.len(), 0);
     for (_, _, _, id, pass) in entries {
         grouped.push(id, pass);
     }
@@ -757,13 +829,15 @@ struct Grouped<'a> {
     parts: &'a Parts,
     base: u32,
     list: DrawList,
-    previous: Option<(Pass, u32)>,
+    /// A part of the last batch, which the next may be of too.
+    previous: Option<(Pass, PartId)>,
 }
 
 impl<'a> Grouped<'a> {
-    fn new(parts: &'a Parts, base: u32, room: usize) -> Self {
+    fn new(parts: &'a Parts, base: u32, ids: usize, batches: usize) -> Self {
         let list = DrawList {
-            ids: Vec::with_capacity(room),
+            ids: Vec::with_capacity(ids),
+            batches: Vec::with_capacity(batches),
             ..DrawList::default()
         };
         Self {
@@ -782,36 +856,101 @@ impl<'a> Grouped<'a> {
         if copies.count == 0 {
             return;
         }
-        self.list.runs.push(id);
-        self.list.batches.push(Batch {
+        self.run(Batch {
             pass,
             part: id,
             first_instance: copies.first / crate::scatter::WHOLE_ROWS,
             instances: copies.count / crate::scatter::WHOLE_ROWS,
         });
+    }
+
+    fn run(&mut self, batch: Batch) {
+        self.list.runs.push(batch.part);
+        self.list.batches.push(batch);
         // The next part starts a batch of its own.
         self.previous = None;
     }
 
     /// Parts of one batch key, none a scatter run, and one alone if blended.
     fn extend(&mut self, ids: &[PartId], pass: Pass) {
-        let Some(&part) = ids.first() else { return };
-        let key = self.parts.state[part as usize].key;
-        let instances = ids.len() as u32;
+        let (Some(&part), Some(&last)) = (ids.first(), ids.last()) else {
+            return;
+        };
+        let key = |part: PartId| self.parts.state[part as usize].key;
+        let joins = !pass.blends()
+            && (self.previous).is_some_and(|(of, before)| of == pass && key(before) == key(part));
         match self.list.batches.last_mut() {
-            Some(batch) if !pass.blends() && self.previous == Some((pass, key)) => {
-                batch.instances += instances;
-            }
+            Some(batch) if joins => batch.instances += ids.len() as u32,
             _ => self.list.batches.push(Batch {
                 pass,
                 part,
                 first_instance: self.base + self.list.ids.len() as u32,
-                instances,
+                instances: ids.len() as u32,
             }),
         }
-        self.previous = Some((pass, key));
+        self.previous = Some((pass, last));
         self.list.ids.extend_from_slice(ids);
     }
+
+    /// The batches of `list`, of the same parts, from one place to another.
+    fn copy(&mut self, list: &DrawList, from: Place, to: Place) {
+        if from.batch == to.batch {
+            return;
+        }
+        // The first may join what comes before it here. The others follow one
+        // that they followed there.
+        let first = list.batches[from.batch];
+        let (ids, from) = match list.batch_at(from) {
+            (_, next) if next.run > from.run => {
+                self.run(first);
+                (&[][..], next)
+            }
+            batch => batch,
+        };
+        self.extend(ids, first.pass);
+        let batches = &list.batches[from.batch..to.batch];
+        let Some(last) = batches.last() else { return };
+        let runs = &list.runs[from.run..to.run];
+        let (copied, start) = (self.list.batches.len(), self.list.ids.len());
+        self.list.batches.extend_from_slice(batches);
+        self.list.ids.extend_from_slice(&list.ids[from.id..to.id]);
+        self.list.runs.extend_from_slice(runs);
+        let mut runs = runs.iter().peekable();
+        let mut first_instance = self.base + start as u32;
+        for batch in &mut self.list.batches[copied..] {
+            // A run's instances are its copies' rows.
+            if runs.next_if_eq(&&batch.part).is_none() {
+                batch.first_instance = first_instance;
+                first_instance += batch.instances;
+            }
+        }
+        let run = self.list.runs.last() == Some(&last.part);
+        self.previous = (self.list.ids.last())
+            .filter(|_| !run)
+            .map(|id| (last.pass, *id));
+    }
+}
+
+/// A place in a draw list: before which batch, id and scatter run.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    batch: usize,
+    id: usize,
+    run: usize,
+}
+
+/// The first of `count` places that is not `before` another thing, where all
+/// that are come first. A place may not tell (`None`).
+fn first_past(count: usize, before: impl Fn(usize) -> Option<bool>) -> usize {
+    let (mut first, mut end) = (0, count);
+    while first < end {
+        let middle = first + (end - first) / 2;
+        match (middle..end).find_map(|at| before(at).map(|before| (at, before))) {
+            Some((at, true)) => first = at + 1,
+            _ => end = middle,
+        }
+    }
+    first
 }
 
 #[cfg(test)]
@@ -838,6 +977,178 @@ mod tests {
         // A box straddling the near plane and the left edge is kept.
         assert!(frustum.intersects(&aabb([-50.0, -1.0, -3.0], [-1.0, 1.0, 1.0])));
         assert!(!frustum.intersects(&Aabb::EMPTY));
+    }
+
+    /// A caster of batch key `key`, at `at`. What the order goes by follows
+    /// from the key, less its bits past the 24th.
+    fn caster(key: u32, at: Vec3) -> PartState {
+        let kind = key & 0xff_ffff;
+        let copies = (kind % 11 == 5).then_some(crate::scatter::CopyRange {
+            first: kind * crate::scatter::WHOLE_ROWS,
+            count: kind % 3 * crate::scatter::WHOLE_ROWS,
+            refused: 0,
+        });
+        let features = match kind % 7 {
+            _ if copies.is_some() => Features::SCATTER,
+            1 => Features::VOLUME,
+            2 => Features::IMPOSTOR,
+            _ => Features::default(),
+        };
+        let bounds = Aabb {
+            min: at - 0.5,
+            max: at + 0.5,
+        };
+        PartState {
+            class: PartClass {
+                blend: false,
+                double_sided: kind % 4 == 3,
+                lines: false,
+                shadow: true,
+                features,
+            },
+            key,
+            material: kind % 5,
+            place: None,
+            local_bounds: bounds,
+            world_bounds: bounds,
+            listed_bounds: bounds,
+            displacement: 0.0,
+            mirrored: kind % 9 == 8,
+            local: None,
+            shown: true,
+            layer: RenderLayer::Scene,
+            casts_shadows: true,
+            copies,
+            carried: false,
+            scatter_level: None,
+            cut: false,
+        }
+    }
+
+    /// Whole numbers below what is asked, the same every time.
+    fn numbers() -> impl FnMut(u32) -> u32 {
+        let mut state = 7u32;
+        move |below| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % below
+        }
+    }
+
+    /// A sun's view of what stands within `reach` of the middle.
+    fn sun(reach: f32) -> Frustum {
+        let view = look_to_mat4(Vec3::Y * 50.0, Vec3::new(0.3, -1.0, 0.2), Vec3::Z);
+        let projection = depth::orthographic(reach, reach, 0.0, 200.0);
+        Frustum::new(&(projection * view))
+    }
+
+    #[test]
+    fn an_edited_caster_list_is_the_one_made_anew() {
+        let mut below = numbers();
+        // As many meshes as parts, and a few that many parts share; some keys
+        // differ in the bits the order leaves out alone.
+        for (kinds, sides) in [(400, 1), (12, 1), (12, 3)] {
+            let mut made = || {
+                let kind = below(kinds) | below(sides) << 24;
+                let mut along = || below(120) as f32 - 60.0;
+                caster(kind, Vec3::new(along(), 0.0, along()))
+            };
+            let mut parts = Parts::default();
+            parts.state = (0..400).map(|_| made()).collect();
+            let frustum = sun(45.0);
+            let list = |parts: &Parts, near, base| {
+                let all = caster_candidates(parts, RenderLayer::Scene);
+                caster_list(parts, &all, &frustum, near, base)
+            };
+            for near in [false, true] {
+                let mut before = list(&parts, near, 0);
+                assert!(before.batches.len() > 10 && !before.runs.is_empty());
+                for step in 0..200u32 {
+                    // Those that go leave their id to another, or to none.
+                    let changed: Vec<PartId> = (0..step % 23 * (step % 7))
+                        .map(|at| (step * 31 + at * at * 7 + at) % 400)
+                        .collect();
+                    for &id in &changed {
+                        parts.state[id as usize] = made();
+                        parts.state[id as usize].shown = (id + step) % 3 > 0;
+                    }
+                    let come: Vec<PartId> = (0..400)
+                        .filter(|id| changed.contains(id))
+                        .filter(|&id| casts(&parts, id, RenderLayer::Scene))
+                        .collect();
+                    let gone = changed.iter().copied().collect();
+                    // It is listed from elsewhere in the buffer too.
+                    let base = step;
+                    let edited = before.edited(&parts, &gone, &come, &frustum, near, base);
+                    assert_eq!(edited, list(&parts, near, base), "step {step}");
+                    before = edited;
+                }
+            }
+        }
+    }
+
+    /// What a hundred casters that change cost the lists of a sun's four
+    /// cascades, among many of a mesh each.
+    #[test]
+    #[ignore = "a timing bench: run explicitly with --release"]
+    fn what_a_few_changed_casters_cost() {
+        const CHANGED: usize = 100;
+        const AMONG: u32 = 8;
+        let mut below = numbers();
+        for count in [2_000, 6_000, 20_000] {
+            let mut parts = Parts::default();
+            // One material, no order of place or mesh among the ids.
+            let mut made = |key: u32| PartState {
+                class: caster(0, Vec3::ZERO).class,
+                material: 0,
+                copies: None,
+                mirrored: false,
+                ..caster(
+                    key,
+                    Vec3::new(below(200) as f32 - 100.0, 0.0, below(200) as f32 - 100.0),
+                )
+            };
+            // They lie among eight times as many parts that cast nothing here,
+            // as a wood's do that is drawn from another level of detail.
+            parts.state = (0..count * AMONG)
+                .map(|id| PartState {
+                    shown: id % AMONG == 0,
+                    ..made(id * 7919 % (count * AMONG))
+                })
+                .collect();
+            let views = [30.0, 60.0, 100.0, 160.0].map(|reach| CasterViews {
+                own: sun(reach),
+                near: None,
+            });
+            let all = caster_candidates(&parts, RenderLayer::Scene);
+            let mut layers: Vec<Casters> = (views.iter())
+                .map(|view| {
+                    let own = caster_list(&parts, &all, &view.own, false, 0);
+                    Casters::of(own, DrawList::default())
+                })
+                .collect();
+            let mut times = Vec::new();
+            // The rest of a frame, which leaves none of this in the cache.
+            let mut elsewhere = vec![0u8; 128 << 20];
+            for step in 0..60 {
+                (elsewhere.iter_mut().step_by(64)).for_each(|byte| *byte = byte.wrapping_add(1));
+                let changed: Vec<PartId> = (0..CHANGED)
+                    .map(|at| ((step * 131 + at * 59) % count as usize) as PartId * AMONG)
+                    .collect();
+                let started = crate::Instant::now();
+                for (layer, view) in layers.iter_mut().zip(&views) {
+                    let edited = layer.edited(&parts, &changed, &changed, view, 0);
+                    assert!(edited == *layer);
+                    *layer = edited;
+                }
+                times.push(started.elapsed());
+            }
+            times.sort_unstable();
+            println!(
+                "{count} casters, {CHANGED} changed: {:.3} ms in the middle, {:.3} at most",
+                times[times.len() / 2].as_secs_f64() * 1e3,
+                times[times.len() - 1].as_secs_f64() * 1e3
+            );
+        }
     }
 
     /// With GPU culling a view's volumes draw nearest first from wherever it
