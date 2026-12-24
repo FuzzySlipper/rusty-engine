@@ -12,9 +12,9 @@ use crate::geometry::{
 use crate::math::{Real, Vector};
 use parry::partitioning::{Bvh, BvhLeafUpdateStatus};
 
-/// A collider's rank among those pairs are made of, the same whatever else came and went: by its
-/// body and its place among that body's colliders, or without a body by where it is. Its slot
-/// only tells apart what is in one place.
+/// A collider's rank among those pairs are made of, the same whatever else came and went: first
+/// those without a body, by where they are, then each body's, by their place in it. Its slot only
+/// tells apart what is in one place.
 type PairRank = ([u32; 2], [i64; 3], u32);
 
 fn pair_rank(
@@ -28,7 +28,7 @@ fn pair_rank(
     if let Some(body) = parent.and_then(|parent| bodies.get(parent.handle)) {
         let place = body.colliders().iter().position(|part| *part == handle);
         let body = parent.map_or(0, |parent| parent.handle.into_raw_parts().0);
-        return ([body, place.unwrap_or(0) as u32], [0; 3], slot);
+        return ([body + 1, place.unwrap_or(0) as u32], [0; 3], slot);
     }
     let corner = tree
         .leaf_node(slot)
@@ -38,7 +38,7 @@ fn pair_rank(
         let bits = (at as f64).to_bits() as i64;
         bits ^ ((bits >> 63) as u64 >> 1) as i64
     });
-    ([u32::MAX; 2], ordered, slot)
+    ([0; 2], ordered, slot)
 }
 
 impl BroadPhaseBvh {

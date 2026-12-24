@@ -12,6 +12,12 @@ internal static class Saving
     private const uint Chunk = 32;
     private const float Weight = 2000;
     private const float StepSeconds = 1f / 60;
+    /// <summary>
+    /// How fast the boulder is pushed, in metres a second. So it lands the same way if its state differs in
+    /// the last digit, as a loaded one's does. Pushed much slower, or a little faster, it strikes the rock on
+    /// an edge, and that digit decides which way it goes.
+    /// </summary>
+    private const float Throw = 1.76f;
     private static readonly VoxelBodySceneRegion Head = new(new(-8, 8, -8), new(8, 24, 8));
 
     /// <summary>What the product keeps of a body: all that is needed to make it again.</summary>
@@ -79,7 +85,7 @@ internal static class Saving
         using DynamicsWorld world = World(engine, rock);
         DynamicsBody falling = bodies.Bind(new(boulder, world, Weight));
         float mass = Weight * bodies.Read(boulder).State.SolidCount * Voxel * Voxel * Voxel;
-        dynamics.ApplyPointImpulse(new(falling, new Vector3(0, 4, 0), new Vector3(2 * mass, 0, 0)));
+        dynamics.ApplyPointImpulse(new(falling, new Vector3(0, 4, 0), new Vector3(Throw * mass, 0, 0)));
         dynamics.Step(new(world, StepSeconds, 45, default));
         SavedBody saved = SavedBody.Of(bodies, boulder);
         DynamicsReadout moving = dynamics.Read(new(falling));

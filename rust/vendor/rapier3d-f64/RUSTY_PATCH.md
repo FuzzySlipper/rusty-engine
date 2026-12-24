@@ -45,9 +45,9 @@ later all of them. Rapier added pairs in the order it walks its tree of boxes.
 The tree's shape, and the slots handed out to later bodies, depend on what else
 came and went: ground 600 m away that a worker finished a few steps sooner. So
 one trip went differently each time. Pairs are now added, turned and ended in
-the order of `pair_rank`: a collider's body and its place in that body, or where
-it is if it has no body (`a_pile_goes_the_same_way_whenever_far_ground_comes` in
-`svc-collision`).
+the order of `pair_rank`: what has no body first, by where it is, then each
+body's colliders by their place in it
+(`a_pile_goes_the_same_way_whenever_far_ground_comes` in `svc-collision`).
 
 ## When the copy goes
 
