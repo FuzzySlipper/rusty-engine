@@ -217,8 +217,8 @@ that sees one face is lit once, and one on an edge follows a ray for each sample
 The edges of the holes in a grate are smoothed too, which a mesh's are not, and
 the line where two volumes stand on or cut into each other. Where a volume and a
 mesh do, that line stays stepped: a volume has one depth in a pixel. At 1920×1080
-on a Radeon 8060S, 4× MSAA adds 1.1 ms to the 2.2 ms the fixture's corridor takes,
-and 0.4 ms to the 1.1 ms of its meshes; the temporal modes smooth both for the same.
+on a Radeon 8060S, 4× MSAA adds 1.4 ms to the 1.8 ms the fixture's corridor takes,
+and 0.4 ms to the 1.0 ms of its meshes; the temporal modes smooth both for 0.6 ms.
 
 `SeeThroughSlots` names the materials that do not hide the cell behind them, such
 as glass or a grate: those a scene has from `Voxel.ConfigureMaterialOcclusion`.
@@ -261,9 +261,9 @@ alike. Where they differ, the volume is the more exact:
 A blended cell casts no shadow unless its material has `TranslucentShadow`.
 
 Windows cost a volume more than walls: each pixel of glass is one more lit surface.
-In the fixture's corridor at 1920×1080 on an RX 9070 XT, the world pass takes 1.0 ms
-as volumes, and 2.3 ms with panes along both walls and grates in the ceiling. Meshes
-take 0.6 ms for the same windows. A pane that covers little of the view adds little.
+In the fixture's corridor at 1920×1080 on a Radeon 8060S, panes along both walls and
+grates in the ceiling add 1.6 ms to the 1.8 ms its volumes take, and 0.2 ms to the
+1.0 ms of its meshes. A pane that covers little of the view adds little.
 
 ### Leaves and laid maps
 
@@ -281,8 +281,7 @@ other polished cells see past it, and a volume keeps only the first cell in a pi
 so they see the sky there.
 
 At 1920×1080 on a Radeon 8060S, polishing the floor of the fixture's corridor adds
-0.8 ms to the 1.9 ms its volumes take, most of it to find each pixel's cell once for
-both passes. A volume with nothing polished pays nothing.
+0.2 ms to the 1.8 ms its volumes take. A volume with nothing polished pays nothing.
 
 ### Cells with a product's shader
 
@@ -299,13 +298,11 @@ meshes. `Volume` draws the cell all the same, with the material's own mask, no
 displacement, and the standard shading where the shader discards.
 
 Each such material is a draw of its own over the volume's box. The fixture's corridor
-draws in 2.2 ms as volumes and in 1.2 ms as meshes, at 1920×1080 on a Radeon 8060S. As
-volumes it takes 0.6 ms more with its floor shaded, nearly all of it to find each
-pixel's cell once for all such draws; 0.9 ms more with its floor, wall panels and
-concrete shaded; and 2.4 ms more with all of its 21 materials. As meshes it stays under
-1.5 ms whichever are. A body
-covered in many shaded materials that stands still is one for meshes, which is what
-`Automatic` makes it.
+draws in 1.8 ms as volumes and in 1.0 ms as meshes, at 1920×1080 on a Radeon 8060S. As
+volumes it takes 0.2 ms more with its floor shaded, 0.3 ms more with its floor, wall
+panels and concrete shaded, and 1.8 ms more with all of its 21 materials. As meshes it
+stays under 1.4 ms whichever are. A body covered in many shaded materials that stands
+still is one for meshes, which is what `Automatic` makes it.
 
 A device that binds fewer than 22 sampled textures per shader stage says
 `TooFewTextureBindings` for `voxelVolumeShaders` in its
