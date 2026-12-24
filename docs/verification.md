@@ -13,7 +13,7 @@ reviews wait for, `verify-rust`, passes only when all four did.
 
 | Lane | Default evidence |
 | --- | --- |
-| Rust | Formatting, standalone and Cargo dependency boundary checks, workspace tests (including native desktop input/parser tests), Clippy with warnings as errors |
+| Rust | Formatting, an up-to-date `web/Cargo.lock`, standalone and Cargo dependency boundary checks, workspace tests (including native desktop input/parser tests), Clippy with warnings as errors |
 | Shaders | Exhaustive WGSL composition on shader, dependency, profile or compiler-configuration changes, with weekly rolling-stable and manual runs |
 | C# | Binding generation, a disposable packaged SDK consumer exercised through the Rust CoreCLR host, fixture compilation, and every managed example program's assertions |
 | Browser | Browser shell and live-debug bundle build, closed-bundle check, compiled unit tests, performance result tooling tests |

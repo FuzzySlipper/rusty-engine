@@ -23,6 +23,11 @@ trap 'rm -rf "$METADATA_DIR"' EXIT
 METADATA_PATH="$METADATA_DIR/cargo-metadata.json"
 
 cargo fmt --all --check
+# web/ has a lockfile of its own, which a crate added here changes too.
+cargo update --workspace --locked --manifest-path web/Cargo.toml || {
+    echo "web/Cargo.lock is out of date: cargo update --workspace --manifest-path web/Cargo.toml" >&2
+    exit 1
+}
 # The dependency checker and architecture tests share this resolved graph.
 cargo metadata --format-version 1 --locked --all-features > "$METADATA_PATH"
 ./scripts/audit-standalone.sh
