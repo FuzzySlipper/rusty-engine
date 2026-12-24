@@ -45,6 +45,9 @@ pub struct NativeImpactMaterial {
     /// How much louder what is computed for its size is: its notes, its body
     /// and its weight (0: 1).
     pub computed: f32,
+    /// How hollow what is made of it is: 0 a solid block, 1 a drum, an empty
+    /// crate or a bottle.
+    pub hollow: f32,
     /// Whether only the hits the product gives it are in it, and none of the
     /// Engine's.
     pub own_hits_only: bool,

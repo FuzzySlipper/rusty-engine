@@ -11,7 +11,7 @@ engine.Impacts.SetSounds(new ImpactSoundsRequest(
     new ImpactMaterial[] { new(Oak, ImpactSound.Wood), new ImpactMaterial(Iron, ImpactSound.Metal) with { Pitch = .8f } },
     new ImpactVoxel[] { new(PlankSlot, Oak), new(PlateSlot, Iron) }));
 engine.Impacts.Listen(world, environment: Oak);
-engine.Impacts.SetBody(barrel, Oak);
+engine.Impacts.SetBody(chest, Oak);
 ```
 
 ## What sounds as what
@@ -30,6 +30,12 @@ is as made:
 | `Volume` | louder |
 | `Recorded` | rougher, with louder recorded hits |
 | `Computed` | clearer and heavier, with louder computed notes and body |
+| `Hollow` | boom: 0 is a solid block, 1 a drum, an empty crate or a bottle |
+
+A thing's weight does not say that it is hollow, for a body's shape is often larger
+than the thing. So a barrel is a material of its own beside the oak it is made of,
+`new ImpactMaterial(Barrel, ImpactSound.Wood) with { Hollow = 1 }`, given to it with
+`SetBody`. Its boom is as low as recorded drums, crates and bottles of its size are.
 
 Size needs no setting: a small thing sounds higher than a large one, by the volume of
 its shape or its cells. `SetSounds` can be called while things sound, and remakes only
@@ -101,8 +107,6 @@ all CC0, with where each is from and how to cut and add one.
 
 - The sounds are for things that fall and break, not for an instrument
   or a door's own creak.
-- Something hollow sounds as something solid of its material and size: a drum and an
-  iron block of the same size differ only by what the product sets.
 - Soft bodies, ropes and ragdoll bones are heard only as the bodies the solver has for
   them.
 - Each material's sounds are made once, on a thread of their own, some tens of

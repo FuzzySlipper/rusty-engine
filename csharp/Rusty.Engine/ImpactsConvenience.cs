@@ -7,10 +7,10 @@ public readonly partial record struct ImpactMaterial
 {
     /// <summary>
     /// A material that sounds as <paramref name="Sound"/> does. <c>with</c> makes it higher or lower, longer or
-    /// duller; what is not set is as the sound has it.
+    /// duller, or hollow; what is not set is as the sound has it.
     /// </summary>
     public ImpactMaterial(uint Id, ImpactSound Sound)
-        : this(Id, Sound, 0, 0, 0, 0, 0, 0, false, 0)
+        : this(Id, Sound, 0, 0, 0, 0, 0, 0, 0, false, 0)
     {
     }
 }

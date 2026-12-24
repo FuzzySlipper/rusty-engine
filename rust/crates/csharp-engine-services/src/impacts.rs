@@ -508,6 +508,7 @@ fn sound(material: &NativeImpactMaterial) -> ImpactMaterial {
     sound.hardness *= scale(material.brightness);
     sound.recorded = scale(material.recorded);
     sound.computed *= scale(material.computed);
+    sound.hollow = material.hollow.clamp(0.0, 1.0);
     if material.own_hits_only {
         sound.recordings = Recordings::Own;
     }

@@ -26,6 +26,22 @@ const SLIDE_GRAINS: usize = 2600;
 /// The recorded hit's level over its first 50 ms, and the computed body's.
 const RECORDED_LEVEL: f32 = 0.315;
 const BODY_LEVEL: f32 = 0.45;
+/// The lowest note of a hollow thing one metre across, in hertz, by recorded
+/// drums, crates and bottles: the air in it and the walls round it together.
+const AIR_PITCH: f32 = 90.0;
+const AIR_NOTES: usize = 6;
+/// How loud the air is beside the body, and how long it rings beside the body's
+/// lowest band.
+const AIR_LEVEL: f32 = 0.9;
+const AIR_RING: f32 = 1.1;
+/// What is left where a thing is all hollow: of its notes' pitch and ring, of
+/// its body's pitch and of a blow's brightness.
+const HOLLOW_PITCH: f32 = 0.5;
+const HOLLOW_RING: f32 = 0.5;
+const HOLLOW_BODY: f32 = 0.6;
+const HOLLOW_BRIGHTNESS: f32 = 0.65;
+/// How much louder a shell is than a block.
+const HOLLOW_VOLUME: f32 = 1.4;
 const LOWEST_BAND: f32 = 60.0;
 const HIGHEST_BAND: f32 = 16_000.0;
 /// Things quieter than this are over.
@@ -208,12 +224,30 @@ fn notes(material: &ImpactMaterial, size: f32, chance: &mut Chance) -> Vec<Mode>
         .collect()
 }
 
+/// The boom of the air in a hollow thing.
+fn air(material: &ImpactMaterial, size: f32, chance: &mut Chance) -> Vec<Mode> {
+    let mut hertz = AIR_PITCH / size * chance.between(0.9, 1.12);
+    let ring = AIR_RING * material.decay[0] * (size / 0.5).clamp(0.2, 2.0).powf(0.3);
+    (0..AIR_NOTES)
+        .map(|at| {
+            let mode = Mode {
+                hertz,
+                ring: ring / (1.0 + 0.35 * at as f32),
+                level: chance.between(0.5, 1.0) / (1.0 + at as f32),
+            };
+            hertz *= chance.between(1.25, 1.6);
+            mode
+        })
+        .collect()
+}
+
 /// The dull rest of a hit: many short modes shaped like the measured ones,
 /// moved up for a small thing and down for a large one.
 fn body(material: &ImpactMaterial, size: f32, chance: &mut Chance) -> Vec<Mode> {
     debug_assert_eq!(material.curve.len(), CURVE_BANDS);
     debug_assert_eq!(material.decay.len(), DECAY_BANDS);
-    let shift = (MEASURED_SIZE / size).powf(0.6).clamp(0.45, 2.6);
+    let lower = 1.0 + material.hollow * (HOLLOW_BODY - 1.0);
+    let shift = (lower * (MEASURED_SIZE / size).powf(0.6)).clamp(0.45, 2.6);
     (0..BODY_MODES)
         .map(|at| {
             let part = at as f32 / (BODY_MODES - 1) as f32;
@@ -250,12 +284,25 @@ fn struck(modes: &mut Vec<Mode>, cutoff: f32, level: f32) {
 /// first moments, and what is computed its pitch, its ring and its weight.
 fn hit(material: &ImpactMaterial, own: &[Arc<OwnHit>], size: f32, seed: usize) -> Vec<f32> {
     let mut chance = Chance::new((seed as u64).wrapping_mul(104_729).wrapping_add(7));
+    let hollow = material.hollow;
+    let by = |to: f32| 1.0 + hollow * (to - 1.0);
+    let material = &ImpactMaterial {
+        pitch: material.pitch * by(HOLLOW_PITCH),
+        ring_seconds: material.ring_seconds * by(HOLLOW_RING),
+        hardness: material.hardness * by(HOLLOW_BRIGHTNESS),
+        ..*material
+    };
     let cutoff = material.hardness * MADE_FOR.powf(0.45) * (size / 0.1).powf(-0.35);
     let mut modes = notes(material, size, &mut chance);
     struck(&mut modes, cutoff, material.tone);
     let mut rest = body(material, size, &mut chance);
     struck(&mut rest, cutoff * 2.2, BODY_LEVEL);
     modes.append(&mut rest);
+    if hollow > 0.0 {
+        let mut air = air(material, size, &mut chance);
+        struck(&mut air, cutoff, AIR_LEVEL * hollow);
+        modes.append(&mut air);
+    }
 
     let longest = modes.iter().map(|mode| mode.ring).fold(0.06, f32::max);
     let mut sound = vec![0.0f32; (longest.min(3.0) * BANK_RATE) as usize];
@@ -267,6 +314,8 @@ fn hit(material: &ImpactMaterial, own: &[Arc<OwnHit>], size: f32, seed: usize) -
         .iter_mut()
         .for_each(|value| *value *= material.computed);
     recorded(&mut sound, material, own, size, cutoff, seed, &mut chance);
+    let louder = by(HOLLOW_VOLUME);
+    sound.iter_mut().for_each(|value| *value *= louder);
     let rise = (0.0005 * BANK_RATE) as usize;
     let fall = sound.len().min((0.01 * BANK_RATE) as usize);
     for (at, value) in sound.iter_mut().enumerate().take(rise) {
@@ -401,6 +450,34 @@ mod tests {
             metal > 3.0 * median(&ImpactMaterial::BRICK, 0.3, long),
             "{metal}"
         );
+    }
+
+    #[test]
+    fn a_hollow_thing_booms_where_a_solid_one_does_not() {
+        // The part of a hit's power below 350 Hz, by four one-pole filters.
+        let low = |sound: &[f32]| {
+            let (follow, mut held, mut sum) = (one_pole(350.0, 1.0 / BANK_RATE), [0.0f32; 4], 0.0);
+            for value in sound {
+                let mut passed = *value;
+                for held in &mut held {
+                    *held += follow * (passed - *held);
+                    passed = *held;
+                }
+                sum += passed * passed;
+            }
+            sum / sound.iter().map(|value| value * value).sum::<f32>()
+        };
+        for (material, size) in [(ImpactMaterial::WOOD, 0.3), (ImpactMaterial::METAL, 0.6)] {
+            let part = |hollow| {
+                let material = ImpactMaterial { hollow, ..material };
+                (0..TAKES)
+                    .map(|take| low(&hit(&material, &[], size, take)))
+                    .sum::<f32>()
+            };
+            let (solid, half, all) = (part(0.0), part(0.5), part(1.0));
+            assert!(half > 1.3 * solid, "{solid} {half} {all}");
+            assert!(all > 1.3 * solid, "{solid} {half} {all}");
+        }
     }
 
     #[test]
