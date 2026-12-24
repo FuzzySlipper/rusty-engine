@@ -37,8 +37,8 @@ use arguments::{
     StatusOptions, UpdateOptions,
 };
 use host::{
-    product_stopped, CrashBudget, CrashBudgetDecision, SupervisedHost, HOST_BIND_FAILURE_EXIT_CODE,
-    MAX_UNEXPECTED_EXITS_PER_ARTIFACT,
+    load_failure, product_stopped, CrashBudget, CrashBudgetDecision, SupervisedHost,
+    HOST_BIND_FAILURE_EXIT_CODE, HOST_NEEDS, MAX_UNEXPECTED_EXITS_PER_ARTIFACT,
 };
 use pair::{InstalledPair, Pin};
 use session::{Registration, Session};
@@ -279,6 +279,16 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
                         "runtimeInstanceId": exited_child.runtime_instance_id,
                     }),
                 );
+                if let Some(reason) = load_failure(&runtime.host) {
+                    // No restart or source edit changes what is installed here.
+                    diagnostic(
+                        "stopped",
+                        serde_json::json!({ "reason": "host-cannot-load" }),
+                    );
+                    return Err(format!(
+                        "RUSTY_DEV_HOST_LOAD: this machine cannot load the product host:\n{reason}\n{HOST_NEEDS}"
+                    ));
+                }
                 match crash_budget.record_unexpected_exit() {
                     CrashBudgetDecision::Restart { backoff } => {
                         diagnostic(
@@ -1330,6 +1340,11 @@ fn status(options: &StatusOptions) -> Result<ExitCode, String> {
                     println!("installed      yes");
                     hint_newer_pair_cli(&pair);
                     println!("runtime pack   {}", pair.runtime_pack().display());
+                    if let Some(reason) = load_failure(&RuntimePack::at(pair.runtime_pack()).host) {
+                        problems.push(format!(
+                            "this machine cannot load the pair's product host: {reason}\n    {HOST_NEEDS}"
+                        ));
+                    }
                     let desktop = pair.desktop_pack();
                     if desktop.join("runtime-manifest.json").is_file() {
                         println!("desktop pack   {}", desktop.display());

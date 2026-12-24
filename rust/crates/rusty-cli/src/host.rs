@@ -27,6 +27,9 @@ pub const HOST_BIND_FAILURE_EXIT_CODE: i32 = 78;
 /// csharp-product-runtime): a stop, not a crash to restart.
 const HOST_PRODUCT_STOPPED_EXIT_CODE: i32 = 79;
 
+/// Where a person finds what the host needs of a machine.
+pub const HOST_NEEDS: &str = "What a pair needs is under \"What a machine needs\" in https://github.com/FuzzySlipper/rusty-engine/blob/main/docs/csharp-distribution.md";
+
 pub const MAX_UNEXPECTED_EXITS_PER_ARTIFACT: u8 = 2;
 static NEXT_SUPERVISED_RUNTIME_INSTANCE_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -298,6 +301,32 @@ pub fn product_stopped(status: ExitStatus) -> bool {
         );
     }
     stopped
+}
+
+/// Why this machine cannot load `host`, in the system loader's own words, or
+/// `None` when it can. A missing library or a glibc older than the pair's
+/// build machine stops every start before `main`, so `--version`, which only
+/// prints, fails the same way.
+pub fn load_failure(host: &Path) -> Option<String> {
+    let output = match Command::new(host)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(output) if output.status.success() => return None,
+        Ok(output) => output,
+        Err(error) => return Some(error.to_string()),
+    };
+    let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    Some(if said.is_empty() {
+        format!(
+            "`{} --version` ended with {}",
+            host.display(),
+            output.status
+        )
+    } else {
+        said
+    })
 }
 
 /// SIGTERM, then SIGKILL after `grace`; reaps `child` either way.

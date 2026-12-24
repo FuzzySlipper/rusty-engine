@@ -125,6 +125,18 @@ generation, copied host/browser files, nor a source-development override.
 Engine contributors select a runtime explicitly with `rusty dev --runtime
 <runtime-pack>` or `--engine-source <checkout>`.
 
+### What a machine needs
+
+On Linux a pair needs glibc 2.43 or later (Ubuntu 26.04) and the ALSA library
+(`libasound.so.2`, Ubuntu's `libasound2t64`), also for a silent game. A
+product that opens a window needs `libudev.so.1`, `libfontconfig.so.1`,
+`libstdc++.so.6` and `libz.so.1` too. The same holds for a player's machine,
+since a [release](desktop-shell.md#shipping-a-product) carries the pair's
+host. The glibc comes from the image `pair.yml` builds on. `rusty` itself
+starts from glibc 2.39 (Ubuntu 24.04), so it can say what is missing:
+`rusty status` lists it, and `rusty dev` ends with `RUSTY_DEV_HOST_LOAD` and
+the system loader's message.
+
 ## Verify a pair by hand
 
 The CI consumer check exercises every published archive before publication,
