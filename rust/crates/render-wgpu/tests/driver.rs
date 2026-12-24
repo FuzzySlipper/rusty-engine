@@ -184,9 +184,9 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
 
     // A running world's frames draw on past its committed time between
     // calls, so what moves with presentation time moves every frame: from
-    // what admission already owed, never behind the frame before, never a
-    // step or more ahead. A held world draws its committed time exactly
-    // (#9912).
+    // what admission already owed, never behind the frame before, and no
+    // more than two steps ahead. A held world draws its committed time
+    // exactly (#9912, #12329).
     let running = SceneDriver::new(gpu.clone(), RendererOptions::default());
     const STEP: f64 = 1.0 / 60.0;
     let lead = PresentationLead {
@@ -222,15 +222,15 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
     );
     std::thread::sleep(Duration::from_millis(4));
     let later = drawn(&running);
+    let furthest = committed + 2.0 * STEP;
     assert!(
-        later > first && later <= next,
+        later > first && later <= furthest,
         "{later} moves on from {first}"
     );
-    std::thread::sleep(Duration::from_millis(30));
-    assert_eq!(
-        drawn(&running),
-        next,
-        "never a step past the committed time"
+    std::thread::sleep(Duration::from_millis(40));
+    assert!(
+        (drawn(&running) - furthest).abs() < 1e-9,
+        "no more than two steps ahead"
     );
     // The next step's call owes nothing yet: frames go on from where they
     // drew.

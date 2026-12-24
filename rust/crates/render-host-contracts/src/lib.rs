@@ -16,9 +16,9 @@ const MAX_RENDERER_TARGET_PIXELS: u64 = 8_388_608;
 
 /// How a running world's presentation time moves between committed calls:
 /// frames draw at the committed time plus what host time has owed the world
-/// since, never a step or more past it, so what moves with presentation time
+/// since, up to two steps past it, so what moves with presentation time
 /// (clouds, wind sway, product shaders' `frame.time`) moves every frame
-/// rather than once per step.
+/// rather than once per step, and by as much as the time between the frames.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PresentationLead {
@@ -34,6 +34,23 @@ pub struct PresentationLead {
     /// command between observations, leaves the frames' clock running from
     /// where that observation's call anchored it.
     pub observed_ns: u64,
+}
+
+impl PresentationLead {
+    /// World seconds past the committed time a frame shows, `since` host
+    /// seconds after the call.
+    pub fn ahead(&self, since: f64) -> f64 {
+        (self.owed_seconds + since.max(0.0) * self.rate).min(self.furthest())
+    }
+
+    /// The furthest a frame runs past the committed time: two steps. A call
+    /// can already owe almost one, and the next comes a step after it. At a
+    /// limit of one step in all the frames' time stands still for as long as
+    /// was owed, at every call, and frames shown evenly move unevenly
+    /// (#12329).
+    pub fn furthest(&self) -> f64 {
+        2.0 * self.step_seconds
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -418,3 +435,33 @@ impl RendererHostContractError {
 
 mod render_output;
 pub use render_output::*;
+
+#[cfg(test)]
+mod tests {
+    use super::PresentationLead;
+
+    /// Frames 23.7 ms apart over 60 Hz calls show times 23.7 ms apart,
+    /// however much of a step the calls find owed.
+    #[test]
+    fn evenly_spaced_frames_show_evenly_spaced_times() {
+        const STEP: f64 = 1.0 / 60.0;
+        const FRAME: f64 = 0.0237;
+        for owed_steps in [0.0, 0.5, 0.95] {
+            let lead = PresentationLead {
+                owed_seconds: owed_steps * STEP,
+                rate: 1.0,
+                step_seconds: STEP,
+                observed_ns: 0,
+            };
+            let shown = |frame: u32| {
+                let at = f64::from(frame) * FRAME;
+                let call = (at / STEP).floor();
+                call * STEP + lead.ahead(at - call * STEP)
+            };
+            for frame in 1..200 {
+                let step = shown(frame) - shown(frame - 1);
+                assert!((step - FRAME).abs() < 1e-9, "{owed_steps} owed: {step}");
+            }
+        }
+    }
+}

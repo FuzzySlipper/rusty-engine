@@ -991,13 +991,9 @@ impl Scene {
     /// committed time, plus the running world's lead since the last call.
     fn present_at(&mut self, now: f64) {
         let time = match self.lead {
-            Some((lead, applied_at)) => {
-                let owed = lead.owed_seconds + (now - applied_at).max(0.0) * lead.rate;
-                let ahead = owed.clamp(0.0, lead.step_seconds);
-                (self.elapsed_seconds + ahead)
-                    .max(self.drawn_seconds)
-                    .min(self.elapsed_seconds + lead.step_seconds)
-            }
+            Some((lead, applied_at)) => (self.elapsed_seconds + lead.ahead(now - applied_at))
+                .max(self.drawn_seconds)
+                .min(self.elapsed_seconds + lead.furthest()),
             None => self.elapsed_seconds,
         };
         self.drawn_seconds = time;

@@ -250,11 +250,12 @@ they report follow it exactly.
 
 A running world's frames draw a little past it: the committed time, plus the
 host time realtime admission has owed the world since the last update, at the
-gameplay rate, never a whole step ahead. So what the renderer moves by time
-moves every presented frame, on a display faster than the step rate too:
-clouds, wind sway, precipitation, volumetric fog and a product shader's
-`frame.time`. Paused, held or inspected, frames draw the committed time
-exactly, and a held frame draws the same every time. Rules never read it.
+gameplay rate, up to two steps ahead. So what the renderer moves by time moves
+every presented frame, by the time between the frames, whatever the display's
+or the frames' rate: clouds, wind sway, precipitation, volumetric fog and a
+product shader's `frame.time`. Paused, held or inspected, frames draw the
+committed time exactly, and a held frame draws the same every time. Rules
+never read it.
 
 Material values, such as `MaterialShader` parameters and `UpdateMaterial`,
 change only when an update sets them. Motion a product integrates on its own

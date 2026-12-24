@@ -389,7 +389,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
 
     /// How presentation time runs on past the committed world until the
     /// next call: from the world time admission owed at the latest
-    /// observation, at the gameplay rate, within one step.
+    /// observation, at the gameplay rate.
     fn presentation_lead(&self) -> Option<PresentationLead> {
         let observed_ns = self.presented_observation_ns?;
         let observed = HostMonotonicTime::from_nanoseconds(observed_ns);
