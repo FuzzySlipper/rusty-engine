@@ -11,7 +11,7 @@ use render_model::{
     RendererSettingsDescriptor,
 };
 use render_wgpu::{OffscreenTarget, RendererOptions};
-use support::{box_mesh, coloured_mesh, differing_pixels, instance, transform, Harness};
+use support::{box_mesh, coloured_mesh, instance, transform, Harness};
 
 const SIZE: (u32, u32) = (1920, 1080);
 const SUN: u64 = 90;
@@ -130,8 +130,8 @@ fn scene(x: f32) -> Vec<RenderDiff> {
 }
 
 /// Apply each step's changes and draw it from where the camera then is. What
-/// it shows is what a new renderer shows, and it draws the lamp's layers only
-/// where the step `reaches` them.
+/// it shows is what a new renderer shows, to the last bit, and it draws the
+/// lamp's layers only where the step `reaches` them.
 fn follow(harness: &mut Harness, steps: Vec<(Vec<RenderDiff>, bool)>, eye: impl Fn(usize) -> f64) {
     let last = steps.len();
     for (step, (ops, reaches)) in steps.into_iter().enumerate() {
@@ -140,7 +140,7 @@ fn follow(harness: &mut Harness, steps: Vec<(Vec<RenderDiff>, bool)>, eye: impl 
         let (drawn, picture) = harness.render(&view);
         let (fresh, _) = harness.fresh(&view);
         let anew = harness.target.read_rgba(&harness.gpu);
-        assert_eq!(differing_pixels(&picture, &anew), 0, "step {step}");
+        assert!(picture == anew, "step {step}: another picture");
         harness.assert_shadow_maps(&fresh, &format!("step {step}"));
         let most = SUN_LAYERS + if reaches { LAMP_LAYERS } else { 0 };
         assert!(drawn.shadow_layers <= most, "step {step}: {drawn:?}");
@@ -213,7 +213,7 @@ fn a_small_shadow_holds_what_stands_still() {
         let (_, picture) = harness.render(&view);
         let (fresh, _) = harness.fresh(&view);
         let anew = harness.target.read_rgba(&harness.gpu);
-        assert_eq!(differing_pixels(&picture, &anew), 0, "{when}");
+        assert!(picture == anew, "another picture: {when}");
         harness.assert_shadow_maps(&fresh, when);
     };
     harness.apply(scene(-6.0));
