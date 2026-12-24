@@ -5,7 +5,7 @@
 // arithmetic is `svc_heightfield`'s.
 
 #import rusty::terrain::{
-    pack_tint, pack_upward, TERRAIN_ACROSS, TERRAIN_DATA, TERRAIN_DETAIL, TERRAIN_DRAWN, TERRAIN_FALLING, TERRAIN_HOLE,
+    pack_tint, pack_upward, TERRAIN_ACROSS, TERRAIN_DATA, TERRAIN_DETAIL, TERRAIN_DOWN, TERRAIN_DRAWN, TERRAIN_FALLING, TERRAIN_HOLE,
     TERRAIN_WEIGHTS,
 }
 
@@ -39,10 +39,18 @@ struct Job {
 };
 
 @group(0) @binding(0) var<storage, read> job: Job;
+// The texture its page starts in, and the next.
 @group(0) @binding(1) var pages: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(2) var pages_after: texture_storage_2d<rgba32uint, write>;
 
 fn write_texel(at: u32, texel: vec4<u32>) {
-    textureStore(pages, vec2<u32>(at % TERRAIN_ACROSS, at / TERRAIN_ACROSS), texel);
+    let line = at / TERRAIN_ACROSS;
+    let place = vec2<u32>(at % TERRAIN_ACROSS, line % TERRAIN_DOWN);
+    if line / TERRAIN_DOWN == job.base / TERRAIN_ACROSS / TERRAIN_DOWN {
+        textureStore(pages, place, texel);
+    } else {
+        textureStore(pages_after, place, texel);
+    }
 }
 
 // A square of heights with one more sample on every side.

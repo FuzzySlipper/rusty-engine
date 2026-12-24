@@ -21,7 +21,7 @@ use super::{halvings, marked_within, tile_box, Texels, Tiles, Writes};
 use super::{MOST_PATCHES, PATCH_GRIDS, PATCH_WIDTH};
 use crate::shaders::Features;
 use crate::tables::{Aabb, GpuMesh};
-use crate::terrain_pages::TerrainPages;
+use crate::texel_runs::TexelRuns;
 use crate::Gpu;
 
 /// The texels of a corner, `rusty::ground_patch` `CORNER_TEXELS`, and of a
@@ -408,7 +408,7 @@ impl MeshGround {
     }
 
     /// Write the corners of the patches that are new.
-    pub(super) fn write(&mut self, gpu: &Gpu, pages: &mut TerrainPages, writes: &mut Writes) {
+    pub(super) fn write(&mut self, gpu: &Gpu, runs: &mut TexelRuns, writes: &mut Writes) {
         if !std::mem::take(&mut self.changed) {
             return;
         }
@@ -417,7 +417,7 @@ impl MeshGround {
             // More of them than a view draws are no use.
             if self.pieces.len() <= MOST_PATCHES {
                 let room = (self.pieces.len() as u32).next_power_of_two().max(16);
-                self.corners = pages.texels(gpu, room * PIECE_TEXELS);
+                self.corners = runs.take(gpu, room * PIECE_TEXELS);
             }
         }
         for piece in std::mem::take(&mut self.rewritten) {

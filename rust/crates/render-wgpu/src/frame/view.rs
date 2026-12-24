@@ -1388,7 +1388,6 @@ impl Renderer {
         // without them.
         self.ground_marks.list(
             &self.gpu,
-            &self.terrain_pages,
             &self.tables.parts,
             &view.camera.view_proj,
             view.camera.eye,

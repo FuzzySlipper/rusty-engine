@@ -3,6 +3,8 @@
 //! from the page (`terrain_boxes.wgsl`). A ray meets a block's triangles in
 //! its shader (`rusty::terrain_ray`), so no mesh of them is made.
 
+use crate::terrain_pages::BINDINGS;
+use crate::texel_runs::{group_entries, layout_entries};
 use crate::Gpu;
 
 /// Cells along a block's side (`rusty::terrain_ray::TERRAIN_BLOCK`).
@@ -78,26 +80,18 @@ impl BoxKernel {
             },
             count: None,
         };
+        let mut entries = vec![
+            buffer(0, wgpu::BufferBindingType::Uniform, true),
+            buffer(
+                1,
+                wgpu::BufferBindingType::Storage { read_only: false },
+                false,
+            ),
+        ];
+        entries.extend(layout_entries(&BINDINGS, wgpu::ShaderStages::COMPUTE));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu terrain boxes"),
-            entries: &[
-                buffer(0, wgpu::BufferBindingType::Uniform, true),
-                buffer(
-                    1,
-                    wgpu::BufferBindingType::Storage { read_only: false },
-                    false,
-                ),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 17,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Uint,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &entries,
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("render-wgpu terrain boxes"),
@@ -116,13 +110,13 @@ impl BoxKernel {
         Self { pipeline, layout }
     }
 
-    /// Read the boxes of `pages` from the pages' texture `view`, for the
+    /// Read the boxes of `pages` from the pages' textures `views`, for the
     /// BLAS the caller builds from them in the same `encoder`.
     pub fn boxes(
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        views: &[wgpu::TextureView],
         pages: &[Page],
     ) -> Boxes {
         let device = &gpu.device;
@@ -169,27 +163,25 @@ impl BoxKernel {
                 usage: wgpu::BufferUsages::UNIFORM,
             },
         );
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &jobs,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(32),
+                }),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: buffer.as_entire_binding(),
+            },
+        ];
+        entries.extend(group_entries(&BINDINGS, views));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu terrain boxes"),
             layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &jobs,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(32),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 17,
-                    resource: wgpu::BindingResource::TextureView(view),
-                },
-            ],
+            entries: &entries,
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("render-wgpu terrain boxes"),

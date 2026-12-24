@@ -20,10 +20,9 @@
 
 #import rusty::view::{frame, parts, fade_toward_origin}
 #import rusty::types::Part
-#import rusty::terrain::terrain_texel
-#import rusty::ground_marks::{Soft, soft_layers, soft_whole, soft_snow, soft_facing, ground_at, ground_smooth, ground_held}
+#import rusty::ground_marks::{ground_texel, Soft, soft_layers, soft_whole, soft_snow, soft_facing, ground_at, ground_smooth, ground_held}
 #ifdef TERRAIN_PAGE
-#import rusty::terrain::{terrain_color, terrain_weights, row_word, unpack_upward, morph_share, TerrainVertex, TERRAIN_FALLING, TERRAIN_WEIGHTS}
+#import rusty::terrain::{terrain_texel, terrain_color, terrain_weights, row_word, unpack_upward, morph_share, TerrainVertex, TERRAIN_FALLING, TERRAIN_WEIGHTS}
 #import rusty::ground_marks::ground_lift
 #endif
 
@@ -118,7 +117,7 @@ fn ground_patched(row: Part, index: u32) -> bool {
     if bits == 0u {
         return false;
     }
-    let word = terrain_texel(bits + (quad >> 7u))[(quad >> 5u) & 3u];
+    let word = ground_texel(bits + (quad >> 7u))[(quad >> 5u) & 3u];
     return ((word >> (quad & 31u)) & 1u) != 0u
         && cell_distance(row, base, header, vec2<u32>(quad % cells, quad / cells)) < frame.ground_level.y;
 }
@@ -176,12 +175,12 @@ fn corner_shares(falls: bool, at: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(0.0, 1.0 - at.y, 1.0 - at.x, at.x + at.y - 1.0);
 }
 
-// Vertex `index` of the patch that entry `instance` of the terrain pages is,
+// Vertex `index` of the patch that entry `instance` of the marks' texels is,
 // two to a texel: its part (20 bits), its level (3), and as powers of two the
 // cell's splits (3) and how much narrower than a metre it is (3); then the
 // cell in its tile and the patch in its cell, x and z, a byte each.
 fn patch_vertex(instance: u32, index: u32) -> PatchVertex {
-    let pair = terrain_texel(instance >> 1u);
+    let pair = ground_texel(instance >> 1u);
     let entry = select(pair.xy, pair.zw, (instance & 1u) != 0u);
     let part = entry.x & 0xfffffu;
     let level = (entry.x >> 20u) & 7u;
@@ -251,8 +250,8 @@ struct MeshCorner {
 };
 
 fn mesh_corner(row: Part, at: u32, layered: bool) -> MeshCorner {
-    let place = terrain_texel(at);
-    let look = terrain_texel(at + 1u);
+    let place = ground_texel(at);
+    let look = ground_texel(at + 1u);
     var out: MeshCorner;
     out.position = bitcast<vec3<f32>>(place.xyz);
     // An octahedron's face, unfolded.
@@ -264,7 +263,7 @@ fn mesh_corner(row: Part, at: u32, layered: bool) -> MeshCorner {
     out.color = vec4<f32>(unpack2x16unorm(look.z), unpack2x16unorm(look.w)) * CORNER_BRIGHTEST;
     out.world = fade_toward_origin(row, (row.model * vec4<f32>(out.position, 1.0)).xyz);
     if layered {
-        out.weights = terrain_texel(at + 2u);
+        out.weights = ground_texel(at + 2u);
         out.soft = soft_layers(out.weights, row.palette);
     } else {
         out.soft = soft_whole();
@@ -280,7 +279,7 @@ fn mesh_corner(row: Part, at: u32, layered: bool) -> MeshCorner {
 // are. The last three are the plain triangle under the deepest a mark goes:
 // what a crack a rounding wide between two patches shows.
 fn patch_vertex(instance: u32, index: u32) -> PatchVertex {
-    let pair = terrain_texel(instance >> 1u);
+    let pair = ground_texel(instance >> 1u);
     let entry = select(pair.xy, pair.zw, (instance & 1u) != 0u);
     let part = entry.x & 0xfffffu;
     let row = parts[part];

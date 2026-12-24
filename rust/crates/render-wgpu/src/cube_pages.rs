@@ -18,7 +18,8 @@ use render_model::{CubeFaceRun, CubeFacesPayload};
 use svc_cube_faces::FACE_INDICES;
 
 use crate::arena::{BufferRange, Place, Streams};
-use crate::terrain_pages::{TerrainPages, Texels, TEXEL_BYTES};
+use crate::terrain_pages::TerrainPages;
+use crate::texel_runs::{Texels, TEXEL_BYTES};
 use crate::Gpu;
 
 /// `rusty::cubes`: the texels before the faces, and a part's flags.
@@ -122,8 +123,8 @@ impl CubePages {
         let (pairs, last) = cubes.faces.as_chunks::<2>();
         texels.extend_from_slice(bytemuck::cast_slice(pairs));
         texels.extend(last.iter().map(|[low, high]| [*low, *high, 0, 0]));
-        let held = pages.texels(gpu, count as u32)?;
-        pages.write(gpu, held.first(), &texels);
+        let held = pages.runs.take(gpu, count as u32)?;
+        pages.runs.write(gpu, held.first(), &texels);
         let flag = |has: bool, flag: u32| if has { flag } else { 0 };
         Some(CubeRanges {
             vertices: pages.no_vertices(),

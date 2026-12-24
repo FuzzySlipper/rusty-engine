@@ -32,7 +32,8 @@ use crate::shadow_area::Stale;
 use crate::shadows::{LayerSource, ShadowMaps, Tile};
 use crate::tables::{PartId, PartRow};
 use crate::target::DEPTH_FORMAT;
-use crate::terrain_pages::TerrainPage;
+use crate::terrain_pages::{TerrainPage, BINDINGS};
+use crate::texel_runs::{group_entries, layout_entries};
 use crate::timing::PassTimer;
 use crate::Gpu;
 
@@ -348,7 +349,7 @@ impl TerrainHorizon {
         &mut self,
         gpu: &Gpu,
         module: impl FnOnce() -> wgpu::ShaderModule,
-        pages: &wgpu::TextureView,
+        pages: &[wgpu::TextureView],
         shadows: &mut ShadowMaps,
         first: usize,
         ground: Arc<Ground>,
@@ -431,7 +432,7 @@ impl TerrainHorizon {
     fn advance(
         &mut self,
         gpu: &Gpu,
-        pages: &wgpu::TextureView,
+        pages: &[wgpu::TextureView],
         shadows: &mut ShadowMaps,
         first: usize,
         all: bool,
@@ -610,7 +611,7 @@ impl Groups {
         device: &wgpu::Device,
         pipelines: &Pipelines,
         tiles: &wgpu::Buffer,
-        pages: &wgpu::TextureView,
+        pages: &[wgpu::TextureView],
     ) -> Self {
         let params = wgpu::BindGroupEntry {
             binding: 0,
@@ -641,18 +642,19 @@ impl Groups {
                 ],
             })
         };
+        let mut heights = vec![
+            params.clone(),
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: tiles.as_entire_binding(),
+            },
+        ];
+        heights.extend(group_entries(&BINDINGS, pages));
         Self {
             height: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("render-wgpu terrain shadow heights"),
                 layout: &pipelines.height_layout,
-                entries: &[
-                    params.clone(),
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: tiles.as_entire_binding(),
-                    },
-                    texture(17, pages),
-                ],
+                entries: &heights,
             }),
             marches: [march(0, 1), march(1, 2), march(2, 1)],
             shadow: device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -783,32 +785,21 @@ impl Pipelines {
                 entries,
             })
         };
-        let height_layout = layout(
-            "render-wgpu terrain shadow heights",
-            &[
-                params(Stages::VERTEX_FRAGMENT),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: Stages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
+        let mut heights = vec![
+            params(Stages::VERTEX_FRAGMENT),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: Stages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 17,
-                    visibility: Stages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Uint,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        );
+                count: None,
+            },
+        ];
+        heights.extend(layout_entries(&BINDINGS, Stages::VERTEX_FRAGMENT));
+        let height_layout = layout("render-wgpu terrain shadow heights", &heights);
         let march_layout = layout(
             "render-wgpu terrain shadow march",
             &[

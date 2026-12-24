@@ -108,6 +108,7 @@ mod target;
 mod terrain_boxes;
 mod terrain_horizon;
 mod terrain_pages;
+mod texel_runs;
 mod texture_period;
 mod timing;
 mod upscale;
@@ -854,6 +855,7 @@ impl Renderer {
             ),
         );
         let temporal = motion::Temporal::new(gpu);
+        let ground_marks = ground_marks::GroundMarks::new(gpu);
         let terrain_pages = terrain_pages::TerrainPages::new(gpu, || {
             pipelines::standard(layouts.shaders.module(
                 device,
@@ -883,7 +885,7 @@ impl Renderer {
                 cloud_regions: &cloud_regions_buffer,
                 copies: scatter_copies.buffer(),
                 temporal: &temporal,
-                terrain: terrain_pages.view(),
+                texels: [&terrain_pages.runs, &ground_marks.runs],
                 fog: volumetric_fog.frame_view(),
             },
         );
@@ -897,7 +899,7 @@ impl Renderer {
                     instances,
                     &shadows,
                     scatter_copies.buffer(),
-                    terrain_pages.view(),
+                    [&terrain_pages.runs, &ground_marks.runs],
                 )
             });
         let white = white_texture(gpu);
@@ -1104,7 +1106,7 @@ impl Renderer {
             volumes,
             terrain_pages,
             cube_pages: Default::default(),
-            ground_marks: Default::default(),
+            ground_marks,
             terrain_horizon: Default::default(),
             volume_faces,
             volume_edges,
@@ -1545,6 +1547,14 @@ impl Renderer {
         self.ray_pool_page = bytes;
     }
 
+    /// Keep `texels` of those that heightfield pages and faces of cubes are
+    /// in, so that what comes next lies past them: for tests of more than one
+    /// texture of them.
+    #[doc(hidden)]
+    pub fn hold_page_texels(&mut self, texels: u32) {
+        std::mem::forget(self.terrain_pages.runs.take(&self.gpu, texels));
+    }
+
     /// What the frames drawn since the last call could not do.
     pub fn take_late_issues(&mut self) -> Vec<ApplyIssue> {
         std::mem::take(&mut self.late_issues)
@@ -1914,7 +1924,7 @@ impl Renderer {
             ambient_occlusion: self.ambient_occlusion.readout(),
             distance_fields: self.distance_fields.readout(),
             volumes: self.volumes.readout(),
-            terrain_pages: self.terrain_pages.readout(),
+            terrain_pages: self.terrain_pages.readout(&self.ground_marks.runs),
             ground_marks: self.ground_marks.readout(),
             terrain_shadows: self.terrain_horizon.readout(),
             light_clusters: self.light_clusters.readout(),

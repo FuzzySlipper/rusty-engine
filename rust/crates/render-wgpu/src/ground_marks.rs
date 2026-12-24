@@ -1,10 +1,10 @@
 //! Soft ground and the marks pressed into it (#12376), as the standard
 //! shader draws them (`rusty::ground_marks`, `rusty::ground_patch`). The
 //! scene has the grounds and the tiles of marks (`SetGroundMarks`,
-//! `SetMarkTile`); here they are runs of texels in the heightfield pages'
-//! texture (`terrain_pages.rs`), which every surface shader can read
-//! already: what each ground looks like, a table of the tiles, and each tile
-//! with its means.
+//! `SetMarkTile`); here they are runs of texels (`texel_runs.rs`): what each
+//! ground looks like, a table of the tiles, and each tile with its means. A
+//! fragment stage has room for one more texture, so theirs is one, and not
+//! those of the heightfield pages.
 //!
 //! A heightfield's own quads are far too wide to hold a footprint, so the
 //! cells that are marked, near the eye, draw as patches of finer squares
@@ -29,12 +29,17 @@ use crate::batch::{self, Frustum};
 use crate::frame::ViewLayer;
 use crate::shaders::Features;
 use crate::tables::{Aabb, GpuMesh, PartId, Parts};
-use crate::terrain_pages::{TerrainPage, TerrainPages, Texels};
+use crate::terrain_pages::{TerrainPage, TerrainPages};
+use crate::texel_runs::{TexelRuns, Texels, TEXEL_BYTES};
 use crate::Gpu;
 
 pub(crate) use meshes::MeshCorners;
 use meshes::MeshGround;
 
+/// `rusty::ground_marks` `ground_texels`.
+pub(crate) const BINDINGS: [u32; 1] = [26];
+/// The lines of its texture at most, 512 MiB.
+const TEXTURE_LINES: u32 = 8192;
 /// `rusty::ground_marks`: the means of a tile, after its cells.
 const MEANS: usize = 6;
 const PROBES: u32 = 8;
@@ -129,8 +134,8 @@ type Tiles = BTreeMap<TileKey, Tile>;
 /// pipelines.
 type Alike = ((u32, usize), Features, batch::Pass);
 
-#[derive(Default)]
 pub(crate) struct GroundMarks {
+    pub runs: TexelRuns,
     tiles: Tiles,
     /// Tiles the scene changed since the last frame.
     dirty: BTreeSet<TileKey>,
@@ -285,6 +290,32 @@ fn edge_differs(
 }
 
 impl GroundMarks {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self {
+            runs: TexelRuns::new(
+                gpu,
+                "render-wgpu ground marks",
+                BINDINGS.len(),
+                TEXTURE_LINES,
+            ),
+            tiles: Default::default(),
+            dirty: Default::default(),
+            head: None,
+            table: Vec::new(),
+            descriptor: None,
+            grounds: Default::default(),
+            released: Vec::new(),
+            revision: None,
+            meshes: Default::default(),
+            meshes_revision: None,
+            entries: None,
+            draws: Vec::new(),
+            reach: 0.0,
+            grids: None,
+            readout: Default::default(),
+        }
+    }
+
     /// A tile of the scene's marks changed.
     pub fn changed(&mut self, key: TileKey) {
         self.dirty.insert(key);
@@ -305,7 +336,7 @@ impl GroundMarks {
     }
 
     /// Some runs moved: maybe the bits that a page names.
-    pub fn follow_pages(&mut self) {
+    fn follow_runs(&mut self) {
         for ground in self.grounds.values_mut() {
             let bits = ground.bits.as_ref().map(Texels::first);
             ground.changed |= bits.is_some_and(|bits| bits != ground.told);
@@ -317,10 +348,14 @@ impl GroundMarks {
     pub fn prepare(
         &mut self,
         gpu: &Gpu,
-        pages: &mut TerrainPages,
+        pages: &TerrainPages,
         environment: &SceneEnvironment,
         parts: &mut Parts,
     ) {
+        self.runs.prepare(gpu);
+        if !self.runs.moved().is_empty() {
+            self.follow_runs();
+        }
         let Some(descriptor) = &environment.ground_marks else {
             if self.descriptor.take().is_some() {
                 self.forget(gpu, pages, parts);
@@ -336,10 +371,9 @@ impl GroundMarks {
         }
         let grid = |of: &GroundMarksDescriptor| (of.origin, of.cell_size, of.level_height);
         let placed = last.as_ref().map(grid) == Some(grid(descriptor));
-        let marked = self.take_tiles(gpu, pages, environment, &mut writes);
+        let marked = self.take_tiles(gpu, environment, &mut writes);
         self.write_head(
             gpu,
-            pages,
             descriptor,
             last.as_ref() != Some(descriptor),
             &mut writes,
@@ -368,11 +402,11 @@ impl GroundMarks {
             }
         }
         for (id, ground) in &mut self.meshes {
-            ground.write(gpu, pages, &mut writes);
+            ground.write(gpu, &mut self.runs, &mut writes);
             parts.set_cut(*id, ground.is_cut());
         }
-        self.write_bits(gpu, pages, &mut writes);
-        self.readout.written_bytes += writes.flush(gpu, pages);
+        self.write_bits(gpu, &mut writes);
+        self.readout.written_bytes += writes.flush(gpu, &self.runs, pages);
         if self.grids.is_none() && self.entries.is_some() {
             self.grids = Some(grids(gpu));
         }
@@ -383,7 +417,6 @@ impl GroundMarks {
     fn take_tiles(
         &mut self,
         gpu: &Gpu,
-        pages: &mut TerrainPages,
         environment: &SceneEnvironment,
         writes: &mut Writes,
     ) -> Vec<TileKey> {
@@ -396,7 +429,7 @@ impl GroundMarks {
                 None => (None, None),
             };
             let after = environment.mark_tiles.get(&key).and_then(|marks| {
-                let run = held.or_else(|| pages.texels(gpu, MEAN_STARTS[MEANS + 1]));
+                let run = held.or_else(|| self.runs.take(gpu, MEAN_STARTS[MEANS + 1]));
                 let Some(run) = run else {
                     self.readout.overflowed += 1;
                     return None;
@@ -443,7 +476,6 @@ impl GroundMarks {
     fn write_head(
         &mut self,
         gpu: &Gpu,
-        pages: &mut TerrainPages,
         descriptor: &GroundMarksDescriptor,
         mut looks: bool,
         writes: &mut Writes,
@@ -462,7 +494,7 @@ impl GroundMarks {
         let needed = LOOKS + places;
         if self.head.as_ref().is_none_or(|head| head.count != needed) {
             self.head = None;
-            self.head = pages.texels(gpu, needed);
+            self.head = self.runs.take(gpu, needed);
             self.table.clear();
             looks = true;
         }
@@ -593,9 +625,9 @@ impl GroundMarks {
         }
     }
 
-    fn write_bits(&mut self, gpu: &Gpu, pages: &mut TerrainPages, writes: &mut Writes) {
+    fn write_bits(&mut self, gpu: &Gpu, writes: &mut Writes) {
         for ground in self.released.drain(..) {
-            writes.push(ground.page.end(), vec![[0; 4]]);
+            writes.pages.push((ground.page.end(), [0; 4]));
         }
         for ground in self.grounds.values_mut() {
             if !std::mem::take(&mut ground.changed) {
@@ -606,14 +638,14 @@ impl GroundMarks {
                 if ground.marked.is_empty() {
                     continue;
                 }
-                ground.bits = pages.texels(gpu, texels);
+                ground.bits = self.runs.take(gpu, texels);
             }
             let Some(bits) = ground.bits.as_ref().map(Texels::first) else {
                 ground.marked.clear();
                 continue;
             };
             ground.told = bits;
-            writes.push(ground.page.end(), vec![[bits, 0, 0, 0]]);
+            writes.pages.push((ground.page.end(), [bits, 0, 0, 0]));
             let mut words = vec![[0u32; 4]; texels as usize];
             for cell in &ground.marked {
                 words[*cell as usize / 128][*cell as usize / 32 % 4] |= 1 << (cell % 32);
@@ -623,11 +655,11 @@ impl GroundMarks {
         let marked = (self.grounds.values()).any(|ground| !ground.marked.is_empty())
             || self.meshes.values().any(MeshGround::is_cut);
         if marked && self.entries.is_none() {
-            self.entries = pages.texels(gpu, MOST_PATCHES as u32 / 2);
+            self.entries = self.runs.take(gpu, MOST_PATCHES as u32 / 2);
         }
     }
 
-    fn forget(&mut self, gpu: &Gpu, pages: &mut TerrainPages, parts: &mut Parts) {
+    fn forget(&mut self, gpu: &Gpu, pages: &TerrainPages, parts: &mut Parts) {
         let mut writes = Writes::default();
         for ground in std::mem::take(&mut self.grounds).into_values() {
             self.released.push(ground);
@@ -636,8 +668,8 @@ impl GroundMarks {
             ground.release();
             parts.set_cut(id, false);
         }
-        self.write_bits(gpu, pages, &mut writes);
-        self.readout.written_bytes += writes.flush(gpu, pages);
+        self.write_bits(gpu, &mut writes);
+        self.readout.written_bytes += writes.flush(gpu, &self.runs, pages);
         self.tiles.clear();
         (self.head, self.entries) = (None, None);
         self.table.clear();
@@ -649,15 +681,7 @@ impl GroundMarks {
 
     /// List the patches a view from `eye` sees, for `uniform` and the draws
     /// that follow; none of another layer's.
-    pub fn list(
-        &mut self,
-        gpu: &Gpu,
-        pages: &TerrainPages,
-        parts: &Parts,
-        view_proj: &Mat4,
-        eye: Vec3,
-        draws: bool,
-    ) {
+    pub fn list(&mut self, gpu: &Gpu, parts: &Parts, view_proj: &Mat4, eye: Vec3, draws: bool) {
         self.draws.clear();
         self.reach = 0.0;
         self.readout.patches = 0;
@@ -808,7 +832,7 @@ impl GroundMarks {
             words.push([0; 2]);
         }
         let texels: &[[u32; 4]] = bytemuck::cast_slice(&words);
-        pages.write(gpu, entries, texels);
+        self.runs.write(gpu, entries, texels);
         self.readout.written_bytes += texels.len() as u64 * 16;
     }
 
@@ -999,23 +1023,30 @@ fn about_place(at: usize, side: usize) -> (usize, usize) {
     }
 }
 
-/// Texels to write: put off until the runs are all taken, which may move
-/// them to a larger texture.
+/// Texels to write: put off until the runs are all taken, which may have them
+/// in a larger texture.
 #[derive(Default)]
-struct Writes(Vec<(u32, Vec<[u32; 4]>)>);
+struct Writes {
+    marks: Vec<(u32, Vec<[u32; 4]>)>,
+    /// The last texels of heightfield pages.
+    pages: Vec<(u32, [u32; 4])>,
+}
 
 impl Writes {
     fn push(&mut self, first: u32, texels: Vec<[u32; 4]>) {
-        self.0.push((first, texels));
+        self.marks.push((first, texels));
     }
 
-    fn flush(self, gpu: &Gpu, pages: &TerrainPages) -> u64 {
-        let mut bytes = 0;
-        for (first, texels) in self.0 {
-            pages.write(gpu, first, &texels);
-            bytes += texels.len() as u64 * 16;
+    fn flush(self, gpu: &Gpu, runs: &TexelRuns, pages: &TerrainPages) -> u64 {
+        let mut texels = self.pages.len();
+        for (first, words) in self.marks {
+            runs.write(gpu, first, &words);
+            texels += words.len();
         }
-        bytes
+        for (first, word) in self.pages {
+            pages.runs.write(gpu, first, &[word]);
+        }
+        texels as u64 * TEXEL_BYTES
     }
 }
 

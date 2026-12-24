@@ -17,6 +17,7 @@ use crate::ids::IdMap;
 use crate::motion::MotionWrite;
 use crate::shaders::{Entry, Features, Shaders};
 use crate::target::{ColorTarget, DEPTH_FORMAT};
+use crate::texel_runs::layout_entries;
 use crate::volume_edges::{EdgesLayouts, EdgesPipelines};
 use crate::volume_faces::{FacesLayouts, KeepingLayouts};
 
@@ -571,17 +572,12 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn terrain_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::VERTEX,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Uint,
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    }
+/// The heightfield tiles' pages and the faces of cubes (`terrain_pages.rs`),
+/// and the marks in the ground (`ground_marks.rs`).
+fn texel_runs() -> impl Iterator<Item = wgpu::BindGroupLayoutEntry> {
+    let pages = crate::terrain_pages::BINDINGS.as_slice();
+    let vertex = wgpu::ShaderStages::VERTEX;
+    layout_entries(pages, vertex).chain(layout_entries(&crate::ground_marks::BINDINGS, vertex))
 }
 
 fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -732,9 +728,6 @@ impl Layouts {
             // (`sky.wgsl` `fs_sky_motion`), which reads the uniform.
             uniform_entry(15),
             storage_entry(16),
-            // The heightfield pages (`terrain_pages.rs`), which only vertex
-            // stages read, but for the marks in them (`frame_marks`).
-            terrain_entry(17),
             // The view's volumetric fog (`volumetric_fog.rs`), which what
             // blends over the world reads.
             probe_texture_entry(FOG_GRID_BINDING),
@@ -765,6 +758,8 @@ impl Layouts {
             }
             entry
         });
+        // Which only vertex stages read, but for the marks (`frame_marks`).
+        let frame_entries: Vec<_> = frame_entries.into_iter().chain(texel_runs()).collect();
         let frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu frame"),
             entries: &frame_entries,
@@ -772,7 +767,7 @@ impl Layouts {
         let marks_entries: Vec<_> = (frame_entries.into_iter())
             .filter(|entry| entry.binding != FOG_GRID_BINDING)
             .map(|mut entry| {
-                if entry.binding == 17 {
+                if crate::ground_marks::BINDINGS.contains(&entry.binding) {
                     entry.visibility |= wgpu::ShaderStages::FRAGMENT;
                 }
                 entry
@@ -786,18 +781,19 @@ impl Layouts {
             label: Some("render-wgpu blended ground's fog"),
             entries: &[probe_texture_entry(FOG_GRID_BINDING)],
         });
+        // The frame (a product caster's time), parts, instances, shadow views,
+        // scatter copies and runs of texels at their `rusty::view` numbers.
+        let mut caster_entries = vec![
+            uniform_entry(0),
+            storage_entry(1),
+            storage_entry(3),
+            storage_entry(6),
+            storage_entry(14),
+        ];
+        caster_entries.extend(texel_runs());
         let casters = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu casters"),
-            // The frame (a product caster's time), parts, instances, shadow
-            // views and scatter copies at their `rusty::view` numbers.
-            entries: &[
-                uniform_entry(0),
-                storage_entry(1),
-                storage_entry(3),
-                storage_entry(6),
-                storage_entry(14),
-                terrain_entry(17),
-            ],
+            entries: &caster_entries,
         });
         let shadow_layer = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu shadow layer"),

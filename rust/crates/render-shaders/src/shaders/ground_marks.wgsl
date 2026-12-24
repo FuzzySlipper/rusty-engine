@@ -7,7 +7,7 @@
 // layer weight is summed in the vertex stage (`Soft`), so a fragment reads
 // one interpolated ground however many of its layers are soft.
 //
-// The marks are runs of texels in the terrain pages (`frame.ground_marks`):
+// The marks are runs of texels (`frame.ground_marks`):
 // - the soft grounds, two texels each by id (`soft_add`), 0 the one that the
 //   weather's snow is (`soft_snow`);
 // - a table of the tiles, open addressing by `ground_hash`: a tile's place
@@ -17,11 +17,14 @@
 //   then the same of its means over 2, 4 and on to 64 cells a side.
 
 #import rusty::view::{frame, view_back}
-#import rusty::terrain::terrain_texel
 #import rusty::types::{Part, Surface}
 #import rusty::material::material
 #import rusty::snow::{snow_depth, snow_texel}
 
+@group(0) @binding(26) var ground_texels: texture_2d<u32>;
+
+// render-wgpu `texel_runs::TEXELS_ACROSS`.
+const GROUND_ACROSS: u32 = 4096u;
 // `svc_ground_marks::TILE_CELLS`, as a shift, and the means of it kept.
 const GROUND_TILE_BITS: u32 = 6u;
 const GROUND_MEANS: u32 = 6u;
@@ -40,11 +43,15 @@ struct Soft {
     depth: vec4<f32>,
 };
 
+fn ground_texel(at: u32) -> vec4<u32> {
+    return textureLoad(ground_texels, vec2<u32>(at % GROUND_ACROSS, at / GROUND_ACROSS), 0);
+}
+
 fn soft_add(sum: Soft, ground: u32, share: f32) -> Soft {
     let at = frame.ground_marks.x + ground * 2u;
     return Soft(
-        sum.look + bitcast<vec4<f32>>(terrain_texel(at)) * share,
-        sum.depth + bitcast<vec4<f32>>(terrain_texel(at + 1u)) * share,
+        sum.look + bitcast<vec4<f32>>(ground_texel(at)) * share,
+        sum.depth + bitcast<vec4<f32>>(ground_texel(at + 1u)) * share,
     );
 }
 
@@ -144,7 +151,7 @@ fn ground_at(world: vec3<f32>) -> GroundAt {
     let table = grid.x + GROUND_LOOKS;
     var place = ground_hash(tile, level) & (grid.y - 1u);
     for (var probe = 0u; probe < GROUND_PROBES; probe++) {
-        let entry = terrain_texel(table + place);
+        let entry = ground_texel(table + place);
         if entry.w == 0u {
             break;
         }
@@ -185,18 +192,18 @@ fn ground_mean(at: GroundAt, mean: u32) -> vec3<f32> {
     let last = (cell + vec2<u32>(2u)) >> vec2<u32>(2u, 1u);
     let near = first + texel.y * across;
     let far = first + last.y * across;
-    let a = terrain_texel(near + texel.x);
+    let a = ground_texel(near + texel.x);
     var b = a;
     if last.x != texel.x {
-        b = terrain_texel(near + last.x);
+        b = ground_texel(near + last.x);
     }
     var c = a;
     var d = b;
     if last.y != texel.y {
-        c = terrain_texel(far + texel.x);
+        c = ground_texel(far + texel.x);
         d = c;
         if last.x != texel.x {
-            d = terrain_texel(far + last.x);
+            d = ground_texel(far + last.x);
         }
     }
     let column = cell.x & 3u;

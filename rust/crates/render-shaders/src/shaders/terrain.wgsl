@@ -22,10 +22,20 @@
 
 #import rusty::types::Part
 
-@group(0) @binding(17) var terrain_pages: texture_2d<u32>;
+// The pages' lines, TERRAIN_DOWN in each: a texture of them all would hold up
+// a frame whenever it grew.
+@group(0) @binding(17) var terrain_pages_0: texture_2d<u32>;
+@group(0) @binding(19) var terrain_pages_1: texture_2d<u32>;
+@group(0) @binding(20) var terrain_pages_2: texture_2d<u32>;
+@group(0) @binding(21) var terrain_pages_3: texture_2d<u32>;
+@group(0) @binding(22) var terrain_pages_4: texture_2d<u32>;
+@group(0) @binding(23) var terrain_pages_5: texture_2d<u32>;
+@group(0) @binding(24) var terrain_pages_6: texture_2d<u32>;
+@group(0) @binding(25) var terrain_pages_7: texture_2d<u32>;
 
-// render-wgpu `terrain_pages::TEXELS_ACROSS`.
+// render-wgpu `terrain_pages::TEXELS_ACROSS` and `TEXTURE_LINES`.
 const TERRAIN_ACROSS: u32 = 4096u;
+const TERRAIN_DOWN: u32 = 1024u;
 const TERRAIN_DETAIL: u32 = 0x10000u;
 const TERRAIN_WEIGHTS: u32 = 0x20000u;
 const TERRAIN_DATA: u32 = 0x40000u;
@@ -35,7 +45,17 @@ const TERRAIN_DRAWN: u32 = 0x80000000u;
 const TERRAIN_HOLE: f32 = -3.4e38;
 
 fn terrain_texel(at: u32) -> vec4<u32> {
-    return textureLoad(terrain_pages, vec2<u32>(at % TERRAIN_ACROSS, at / TERRAIN_ACROSS), 0);
+    let place = vec2<u32>(at % TERRAIN_ACROSS, at / TERRAIN_ACROSS % TERRAIN_DOWN);
+    switch at / (TERRAIN_ACROSS * TERRAIN_DOWN) {
+        case 1u: { return textureLoad(terrain_pages_1, place, 0); }
+        case 2u: { return textureLoad(terrain_pages_2, place, 0); }
+        case 3u: { return textureLoad(terrain_pages_3, place, 0); }
+        case 4u: { return textureLoad(terrain_pages_4, place, 0); }
+        case 5u: { return textureLoad(terrain_pages_5, place, 0); }
+        case 6u: { return textureLoad(terrain_pages_6, place, 0); }
+        case 7u: { return textureLoad(terrain_pages_7, place, 0); }
+        default: { return textureLoad(terrain_pages_0, place, 0); }
+    }
 }
 
 // A word a part's row carries as a float (render-wgpu `tables::row_word`):

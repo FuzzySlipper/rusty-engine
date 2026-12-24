@@ -77,9 +77,10 @@ use std::sync::{Arc, Weak};
 use svc_cube_faces::{FACE_INDICES, FACE_VERTICES};
 
 use crate::cube_corners::{CornerKernel, Faces, CORNER_BYTES};
-use crate::ray_shadows::{Masked, Pooled};
+use crate::ray_shadows::{Masked, Pooled, PAGES_BINDINGS};
 use crate::readback::CounterReadback;
 use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
+use crate::texel_runs::group_entries;
 use crate::{Gpu, Renderer, SettingRefusal};
 
 /// The builds and sizes wgpu-hal answers, on Vulkan. A build for the browser
@@ -469,7 +470,7 @@ pub(crate) fn request(adapter: &wgpu::Adapter, descriptor: &mut wgpu::DeviceDesc
         .max_binding_array_elements_per_shader_stage =
         granted.max_binding_array_elements_per_shader_stage;
     // The traced shadows bind a fifth group, of ten more storage buffers,
-    // the mask's texture, the terrain pages', the voxel volumes' seven and a
+    // the mask's texture, the terrain pages' eight, the voxel volumes' seven and a
     // sampler, the direct light's two and the sea's two (`ray_shadows.rs`); global
     // illumination's passes five more buffers and four textures (`ray_gi.rs`).
     let limits = &mut descriptor.required_limits;
@@ -478,7 +479,7 @@ pub(crate) fn request(adapter: &wgpu::Adapter, descriptor: &mut wgpu::DeviceDesc
         + 15)
         .min(granted.max_storage_buffers_per_shader_stage);
     limits.max_sampled_textures_per_shader_stage = (limits.max_sampled_textures_per_shader_stage
-        + 17)
+        + 24)
         .min(granted.max_sampled_textures_per_shader_stage);
     limits.max_samplers_per_shader_stage =
         (limits.max_samplers_per_shader_stage + 1).min(granted.max_samplers_per_shader_stage);
@@ -1560,7 +1561,7 @@ impl Renderer {
             .as_ref()
             .filter(|_| !faces.is_empty())
             .and_then(|kernel| {
-                kernel.corners(gpu, &mut encoder, self.terrain_pages.view(), &faces)
+                kernel.corners(gpu, &mut encoder, self.terrain_pages.runs.views(), &faces)
             });
         if corners.is_none() {
             made.retain(|(_, _, (_, from), ..)| matches!(from, Triangles::Streams(_)));
@@ -1692,7 +1693,7 @@ impl Renderer {
                     })
             })
             .collect();
-        Some(kernel.boxes(&self.gpu, encoder, self.terrain_pages.view(), &pages))
+        Some(kernel.boxes(&self.gpu, encoder, self.terrain_pages.runs.views(), &pages))
     }
 
     /// Build the TLAS from `eye` once a frame, at its first world view: the
@@ -2130,16 +2131,15 @@ impl Renderer {
                 entry(2, &output),
             ],
         });
+        let mut pages = vec![entry(9, &self.parts_buffer)];
+        pages.extend(group_entries(
+            &PAGES_BINDINGS,
+            self.terrain_pages.runs.views(),
+        ));
         let pages = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu ray probe pages"),
             layout: &pipeline.get_bind_group_layout(4),
-            entries: &[
-                entry(9, &self.parts_buffer),
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::TextureView(self.terrain_pages.view()),
-                },
-            ],
+            entries: &pages,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         {

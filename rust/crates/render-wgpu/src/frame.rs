@@ -44,6 +44,7 @@ use crate::tables::{
     Builtin, GpuMesh, MaterialRef, MeshRef, NodeKind, Part, PartId, Parts, PART_ROW_FLOATS,
 };
 use crate::target::{ColorTarget, TargetView};
+use crate::texel_runs::{group_entries, TexelRuns};
 use crate::water;
 use crate::{
     srgb_to_linear, AmbientOcclusionPath, OffscreenTarget, PresentSkip, Renderer, WindowSurface,
@@ -859,21 +860,22 @@ impl Renderer {
         self.volumes
             .prepare(&self.gpu, &self.layer_builder, &self.tables);
         self.terrain_pages.prepare(&self.gpu);
-        let left = self.terrain_pages.moved();
+        let left = self.terrain_pages.runs.moved();
         if !left.is_empty() {
             self.follow_pages(&left);
         }
         self.ground_marks.prepare(
             &self.gpu,
-            &mut self.terrain_pages,
+            &self.terrain_pages,
             &self.tables.environment,
             &mut self.tables.parts,
         );
-        if self.terrain_pages.renewed() {
+        let runs = [&mut self.terrain_pages.runs, &mut self.ground_marks.runs];
+        if runs.map(TexelRuns::renewed).contains(&true) {
             self.rebind_frame();
         }
-        // After the pages, since a row says where its page is: something else
-        // may be written already where it was.
+        // After the pages, since a row says where its page is: marks are told
+        // to it where it is now.
         let uploaded = self.upload_parts();
         let regrouped = std::mem::take(&mut self.tables.parts.regrouped);
         let relisted = std::mem::take(&mut self.tables.parts.relisted);
@@ -1048,7 +1050,7 @@ impl Renderer {
                     crate::shaders::Features::default(),
                 ))
             },
-            self.terrain_pages.view(),
+            self.terrain_pages.runs.views(),
             &mut self.shadows,
             first,
             ground,
@@ -1086,7 +1088,7 @@ impl Renderer {
     }
 
     /// Say again where the pages are that parts draw from, of which some moved
-    /// from the places in `left` (`terrain_pages.rs`).
+    /// from the places in `left` (`texel_runs.rs`).
     fn follow_pages(&mut self, left: &IdSet<u32>) {
         let parts = &self.tables.parts;
         let mut cubes = Vec::new();
@@ -1120,7 +1122,6 @@ impl Renderer {
         for (id, instance) in tiles {
             parts.set_instance(id, instance);
         }
-        self.ground_marks.follow_pages();
     }
 
     /// The heightfield tiles the world shows that cast, by their pages. A
@@ -2022,7 +2023,7 @@ impl Renderer {
                 cloud_regions: &self.cloud_regions_buffer,
                 copies: self.scatter_copies.buffer(),
                 temporal: &self.temporal,
-                terrain: self.terrain_pages.view(),
+                texels: [&self.terrain_pages.runs, &self.ground_marks.runs],
                 fog: self.volumetric_fog.frame_view(),
             },
         );
@@ -2034,7 +2035,7 @@ impl Renderer {
             &self.instances_buffer,
             &self.shadows,
             self.scatter_copies.buffer(),
-            self.terrain_pages.view(),
+            [&self.terrain_pages.runs, &self.ground_marks.runs],
         );
         self.bind_cast_copies();
     }
@@ -2050,7 +2051,7 @@ impl Renderer {
             &self.scatter_select.cast_entries,
             &self.shadows,
             self.scatter_copies.buffer(),
-            self.terrain_pages.view(),
+            [&self.terrain_pages.runs, &self.ground_marks.runs],
         );
     }
 
@@ -4366,8 +4367,9 @@ pub(crate) struct FrameBindings<'a> {
     pub cloud_regions: &'a wgpu::Buffer,
     pub copies: &'a wgpu::Buffer,
     pub temporal: &'a crate::motion::Temporal,
-    /// The heightfield pages (`terrain_pages.rs`).
-    pub terrain: &'a wgpu::TextureView,
+    /// The heightfield pages (`terrain_pages.rs`), and the marks in the
+    /// ground (`ground_marks.rs`).
+    pub texels: [&'a TexelRuns; 2],
     /// The volumetric fog's integrated grid (`volumetric_fog.rs`).
     pub fog: &'a wgpu::TextureView,
 }
@@ -4449,15 +4451,14 @@ pub(crate) fn frame_bind_groups(
             binding: 16,
             resource: bindings.temporal.previous_models().as_entire_binding(),
         },
-        wgpu::BindGroupEntry {
-            binding: 17,
-            resource: wgpu::BindingResource::TextureView(bindings.terrain),
-        },
-        wgpu::BindGroupEntry {
-            binding: crate::pipelines::FOG_GRID_BINDING,
-            resource: wgpu::BindingResource::TextureView(bindings.fog),
-        },
     ];
+    let mut entries: Vec<_> = (entries.into_iter())
+        .chain(texel_runs(bindings.texels))
+        .collect();
+    entries.push(wgpu::BindGroupEntry {
+        binding: crate::pipelines::FOG_GRID_BINDING,
+        resource: wgpu::BindingResource::TextureView(bindings.fog),
+    });
     let group = |layout, entries| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu frame"),
@@ -4472,6 +4473,12 @@ pub(crate) fn frame_bind_groups(
     ]
 }
 
+/// The bindings of `pipelines::texel_runs`.
+fn texel_runs([pages, marks]: [&TexelRuns; 2]) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
+    group_entries(&crate::terrain_pages::BINDINGS, pages.views())
+        .chain(group_entries(&crate::ground_marks::BINDINGS, marks.views()))
+}
+
 #[allow(clippy::too_many_arguments, reason = "one bind group's resources")]
 pub(crate) fn caster_bind_group(
     device: &wgpu::Device,
@@ -4481,37 +4488,26 @@ pub(crate) fn caster_bind_group(
     instances: &wgpu::Buffer,
     shadows: &ShadowMaps,
     copies: &wgpu::Buffer,
-    terrain: &wgpu::TextureView,
+    texels: [&TexelRuns; 2],
 ) -> wgpu::BindGroup {
+    let entries = [
+        (0, frame),
+        (1, parts),
+        (3, instances),
+        (6, &shadows.views_buffer),
+        (14, copies),
+    ];
+    let entries: Vec<_> = (entries.into_iter())
+        .map(|(binding, buffer)| wgpu::BindGroupEntry {
+            binding,
+            resource: buffer.as_entire_binding(),
+        })
+        .chain(texel_runs(texels))
+        .collect();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("render-wgpu casters"),
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: parts.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: instances.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: shadows.views_buffer.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 14,
-                resource: copies.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 17,
-                resource: wgpu::BindingResource::TextureView(terrain),
-            },
-        ],
+        entries: &entries,
     })
 }
 

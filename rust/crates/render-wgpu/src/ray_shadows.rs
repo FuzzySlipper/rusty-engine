@@ -54,11 +54,15 @@ use crate::shaders::Features;
 use crate::tables::{
     CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Surface, VolumeSurface,
 };
+use crate::texel_runs::{group_entries, layout_entries};
 use crate::Renderer;
 
 /// Where group 4 binds the voxel volumes' store (`volume.wgsl`,
 /// `volume_material.wgsl`).
 const VOLUMES_BINDING: u32 = 11;
+/// The heightfield tiles' pages (`rusty::terrain_ray`), as `terrain_pages.rs`
+/// binds them for the frame.
+pub(crate) const PAGES_BINDINGS: [u32; 8] = [10, 27, 28, 29, 30, 31, 32, 33];
 /// Where it binds the traced direct light, after the store's eight
 /// (`ray_direct.rs`, `ray.wgsl` `ray_direct`).
 const DIRECT_BINDING: u32 = VOLUMES_BINDING + 8;
@@ -853,18 +857,9 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             },
             storage(8),
             storage(9),
-            wgpu::BindGroupLayoutEntry {
-                binding: 10,
-                visibility: fragment,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Uint,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
         ]
         .into_iter()
+        .chain(layout_entries(&PAGES_BINDINGS, fragment))
         // The voxel volumes' store, which a ray walks where it meets one.
         .chain(crate::volumes::store_entries(VOLUMES_BINDING, fragment))
         .chain([0, 1].map(|at| wgpu::BindGroupLayoutEntry {
@@ -1600,12 +1595,12 @@ impl Renderer {
                         },
                         entry(8, &shadows.blue_noise),
                         entry(9, &self.parts_buffer),
-                        wgpu::BindGroupEntry {
-                            binding: 10,
-                            resource: wgpu::BindingResource::TextureView(self.terrain_pages.view()),
-                        },
                     ]
                     .into_iter()
+                    .chain(group_entries(
+                        &PAGES_BINDINGS,
+                        self.terrain_pages.runs.views(),
+                    ))
                     .chain(self.volumes.bindings(VOLUMES_BINDING))
                     .chain((DIRECT_BINDING..).zip(direct).map(|(binding, store)| {
                         wgpu::BindGroupEntry {
