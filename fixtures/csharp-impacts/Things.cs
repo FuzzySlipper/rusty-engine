@@ -101,7 +101,7 @@ internal sealed class Things : IDisposable
     public int Count => bodies.Count;
     public IReadOnlyList<AppearanceFact> Facts => facts;
 
-    /// <summary>The wall whole again, a row of everything on the strip it is made of, and nothing else.</summary>
+    /// <summary>The wall whole again, a row of everything on the strip it is made of, and nothing else; asleep until something touches it.</summary>
     public void Reset()
     {
         Clear();
@@ -110,7 +110,7 @@ internal sealed class Things : IDisposable
         for (int at = 0; at < WallLength; at++)
         {
             float x = (at - WallLength / 2f + (course % 2) * CourseShift) * 2 * (brick.Half.X + WallGap / 2);
-            Add(brick, new(x, brick.Half.Y + course * 2 * brick.Half.Y, WallZ), Quaternion.Identity, Vector3.Zero, Vector3.Zero);
+            Add(brick, new(x, brick.Half.Y + course * 2 * brick.Half.Y, WallZ), Quaternion.Identity, Vector3.Zero, Vector3.Zero, sleeping: true);
         }
         for (int index = 0; index < Thing.All.Length; index++)
         {
@@ -118,7 +118,7 @@ internal sealed class Things : IDisposable
             bool first = index == 0 || Thing.All[index - 1].Stuff != thing.Stuff;
             float height = thing.Shape == DynamicsPartShape.Sphere ? thing.Half.X : thing.Half.Y;
             Vector3 at = new(Yard.Middle(thing.Stuff) + (first ? -0.7f : 0.7f), height, 1);
-            Add(thing, at, Quaternion.Identity, Vector3.Zero, Vector3.Zero);
+            Add(thing, at, Quaternion.Identity, Vector3.Zero, Vector3.Zero, sleeping: true);
         }
         standing = bodies.Count;
         Follow(index => engine.Dynamics.Read(new(bodies[index].Body)).Transform);
@@ -205,10 +205,10 @@ internal sealed class Things : IDisposable
         bodies.RemoveAt(standing);
     }
 
-    private void Add(Thing thing, Vector3 at, Quaternion turned, Vector3 velocity, Vector3 spin)
+    private void Add(Thing thing, Vector3 at, Quaternion turned, Vector3 velocity, Vector3 spin, bool sleeping = false)
     {
         DynamicsBodyProperties properties = new(thing.Mass, default, velocity, spin, default, 0, 0.1f, 1, Friction, thing.Bounce,
-            uint.MaxValue, uint.MaxValue, true, false, thing.Half.Y < 0.1f);
+            uint.MaxValue, uint.MaxValue, true, sleeping, thing.Half.Y < 0.1f);
         DynamicsPart part = new(thing.Shape, Vector3.Zero, Quaternion.Identity, thing.Half, thing.Half.Y, thing.Half.X, 0, 0);
         DynamicsBody body = engine.Dynamics.CreateCompoundBody(new(world, new(at, turned, Vector3.One), new[] { part }, default, properties));
         engine.Impacts.SetBody(body, thing.Sound);
