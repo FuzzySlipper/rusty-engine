@@ -895,10 +895,10 @@ impl Visit {
     }
 }
 
-/// A multiply-and-rotate hash for port keys, which are small integers a
-/// search hashes many times; nothing outside the Engine chooses them.
+/// A multiply-and-rotate hash for port and chunk keys, which are small
+/// integers a search hashes many times; nothing outside the Engine chooses them.
 #[derive(Default)]
-struct NodeHasher(u64);
+pub(crate) struct NodeHasher(u64);
 
 impl std::hash::Hasher for NodeHasher {
     fn finish(&self) -> u64 {

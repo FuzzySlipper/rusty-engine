@@ -34,7 +34,7 @@ pub(crate) struct Names {
 
 /// How many bits a name has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Width {
+pub(crate) struct Width {
     /// Their number as a power of two.
     power: u8,
     /// The bits themselves.
@@ -79,6 +79,48 @@ impl Width {
     fn name(self, words: &[u64], cell: usize) -> usize {
         let (word, bit) = self.place(cell);
         usize::from((words[word] >> bit) as u8 & self.mask)
+    }
+}
+
+/// After each step in which the lowest bits of a word's names are brought
+/// together, two groups of them into one at a time: the bits that hold them.
+const GATHERED: [[u64; 6]; 4] = {
+    let mut all = [[0; 6]; 4];
+    let mut power = 0;
+    while power < 4 {
+        let mut step = 0;
+        while step + power < 6 {
+            let (held, apart) = (2_u32 << step, 2_u32 << (step + power));
+            let group = if held < 64 { (1 << held) - 1 } else { u64::MAX };
+            let mut at = 0;
+            while at < 64 {
+                all[power][step] |= group << at;
+                at += apart;
+            }
+            step += 1;
+        }
+        power += 1;
+    }
+    all
+};
+
+impl Width {
+    /// The cells of a word whose names have any bit in `names`, a bit each.
+    #[inline]
+    fn gathered(self, mut names: u64) -> u64 {
+        if self.power == 0 {
+            return names;
+        }
+        for half in (0..self.power).rev() {
+            names |= names >> (1 << half);
+        }
+        names &= self.lowest;
+        let apart = (1 << self.power) - 1;
+        let power = usize::from(self.power);
+        for (step, held) in GATHERED[power][..6 - power].iter().enumerate() {
+            names = (names | names >> (apart << step)) & held;
+        }
+        names
     }
 }
 
@@ -210,6 +252,24 @@ impl Cells {
         })
     }
 
+    /// Which cells are solid, to be read by the row.
+    pub fn solid(&self) -> SolidCells<'_> {
+        match self {
+            Self::One(value) => SolidCells::All(value.is_solid()),
+            Self::Named { values, names } => {
+                match values.iter().position(|value| value.is_empty()) {
+                    Some(empty) => SolidCells::Named {
+                        words: &names.words,
+                        width: names.width,
+                        empty: names.width.lowest * empty as u64,
+                    },
+                    None => SolidCells::All(true),
+                }
+            }
+            Self::Whole(cells) => SolidCells::Whole(cells),
+        }
+    }
+
     /// Whether all of its `count` cells are empty.
     pub fn all_empty(&self, count: usize) -> bool {
         self.row(0, count).runs().all(|(value, _)| value.is_empty())
@@ -228,6 +288,47 @@ impl Cells {
                 },
             ) if values == other_values && names.width == other_names.width => names == other_names,
             _ => (0..count).all(|index| self.at(index) == other.at(index)),
+        }
+    }
+}
+
+/// Which of a chunk's cells are solid.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SolidCells<'a> {
+    All(bool),
+    Named {
+        words: &'a [u64],
+        width: Width,
+        /// The name of the empty value in every place of a word.
+        empty: u64,
+    },
+    Whole(&'a [VoxelValue]),
+}
+
+impl SolidCells<'_> {
+    /// The `count` cells from `first`, of which there are 1 to 64, a bit each.
+    #[inline]
+    pub fn row(&self, first: usize, count: usize) -> u64 {
+        let all = u64::MAX >> (64 - count);
+        match self {
+            Self::All(solid) => all * u64::from(*solid),
+            Self::Named {
+                words,
+                width,
+                empty,
+            } => {
+                let (mut bits, mut read) = (0, 0);
+                while read < count {
+                    let (word, bit) = width.place(first + read);
+                    bits |= width.gathered((words[word] ^ empty) >> bit) << read;
+                    read += (64 - bit) >> width.power;
+                }
+                bits & all
+            }
+            Self::Whole(cells) => (cells[first..first + count].iter().enumerate())
+                .fold(0, |bits, (x, value)| {
+                    bits | u64::from(value.is_solid()) << x
+                }),
         }
     }
 }
@@ -550,6 +651,28 @@ mod tests {
                         .eq(values[first..][count / 3..count].iter().copied()));
                     let length: usize = within.runs().map(|(_, length)| length).sum();
                     assert_eq!(length, within.len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rows_solid_cells_are_those_that_are_not_empty() {
+        for kinds in [1, 2, 3, 4, 5, 16, 17, 200, 300] {
+            for empty in [0, kinds / 2, kinds] {
+                let value = |cell: usize| match cell * cell % 89 * 7 % kinds {
+                    kind if kind == empty => VoxelValue::EMPTY,
+                    kind => solid(kind),
+                };
+                let values: Vec<_> = (0..1280).map(value).collect();
+                let cells = Cells::from_values(&values);
+                for count in [1, 5, 16, 31, 32, 48, 64] {
+                    for first in (0..values.len() - count).step_by(count) {
+                        let wanted = (0..count)
+                            .filter(|x| values[first + x].is_solid())
+                            .fold(0, |bits, x| bits | 1 << x);
+                        assert_eq!(cells.solid().row(first, count), wanted, "{kinds} {count}");
+                    }
                 }
             }
         }

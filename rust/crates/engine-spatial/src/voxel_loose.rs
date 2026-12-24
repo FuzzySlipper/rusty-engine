@@ -5,12 +5,14 @@
 //! a row of a chunk at a time, and reads only the rows it comes to.
 
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 
 use core_space::{ChunkCoord, VoxelCoord, VoxelRegion};
 use core_voxel::VoxelValue;
 use svc_spatial::VoxelWorld;
-use svc_volume::{spread, VoxelChunk};
+use svc_volume::{spread, SolidRows, VoxelChunk};
 
+use crate::air_graph::NodeHasher;
 use crate::VoxelCollisionScene;
 
 /// Where to look for loose pieces, and what holds.
@@ -104,10 +106,7 @@ struct Row {
 /// A chunk the search came to.
 struct Visited<'a> {
     at: ChunkCoord,
-    chunk: Option<&'a VoxelChunk>,
-    /// Where each of its rows is among the search's, zero for one that it did
-    /// not come to: it comes to few of a chunk's.
-    rows: Vec<u32>,
+    chunk: Option<(&'a VoxelChunk, SolidRows<'a>)>,
     /// The chunks on its six sides, once they are asked for.
     beside: [Option<usize>; 6],
     ground: Vec<LocalBox>,
@@ -150,6 +149,24 @@ impl LocalBox {
     }
 }
 
+/// A row's place: its chunk, and where it is in it along y and z.
+#[derive(Clone, Copy)]
+struct Place {
+    chunk: usize,
+    y: usize,
+    z: usize,
+}
+
+/// Voxels of a row to go on from.
+#[derive(Clone, Copy)]
+struct Ahead {
+    place: Place,
+    bits: u64,
+    /// Whether they are known to belong to the part, and all that is left is
+    /// to look at their sides but for the one below.
+    aside: bool,
+}
+
 const DOWN: usize = 0;
 const UP: usize = 1;
 const EAST: usize = 2;
@@ -170,15 +187,20 @@ struct Search<'a> {
     ask: &'a LooseSearch<'a>,
     ground: Slots,
     ignored: Slots,
+    /// Whether a voxel's material says anything.
+    sorts: bool,
     dims: [usize; 3],
     chunks: Vec<Visited<'a>>,
+    /// Where each row of each chunk is among `rows`, zero for one that the
+    /// search did not come to: it comes to few of a chunk's.
+    table: Vec<u32>,
     /// The rows it came to, after one that is none of them.
     rows: Vec<Row>,
-    known: HashMap<ChunkCoord, usize>,
-    /// Voxels to go on from: a chunk, a row of it and bits of that.
-    ahead: Vec<(usize, usize, u64)>,
-    /// The voxels of the part that is being followed.
-    part: Vec<(usize, usize, u64)>,
+    known: HashMap<ChunkCoord, usize, BuildHasherDefault<NodeHasher>>,
+    ahead: Vec<Ahead>,
+    /// The voxels of the part that is being followed: their row's place, where
+    /// that is among `rows`, and bits of it.
+    part: Vec<(Place, usize, u64)>,
     found: LooseVoxels,
 }
 
@@ -189,14 +211,16 @@ impl<'a> Search<'a> {
             ask,
             ground: Slots::new(ask.ground_slots),
             ignored: Slots::new(ask.ignored_slots),
+            sorts: !(ask.ground_slots.is_empty() && ask.ignored_slots.is_empty()),
             dims: world
                 .grid()
                 .chunk_dims()
                 .to_array()
                 .map(|size| size as usize),
             chunks: Vec::new(),
+            table: Vec::new(),
             rows: vec![Row::default()],
-            known: HashMap::new(),
+            known: HashMap::default(),
             ahead: Vec::new(),
             part: Vec::new(),
             found: LooseVoxels::default(),
@@ -205,28 +229,38 @@ impl<'a> Search<'a> {
 
     fn run(mut self) -> LooseVoxels {
         let grid = self.world.grid();
-        let mut cut: Vec<(usize, usize)> = Vec::new();
-        let mut last: Option<(ChunkCoord, usize)> = None;
-        for &[x, y, z] in self.ask.cut {
-            let (at, local) = grid.voxel_to_chunk_local(VoxelCoord::new(x, y, z));
-            let chunk = match last {
-                Some((known, chunk)) if known == at => chunk,
-                _ => self.visit(at),
-            };
-            last = Some((at, chunk));
-            let row = local.y as usize + self.dims[1] * local.z as usize;
-            let cells = &mut self.entry(chunk, row).cut;
+        let mut cut: Vec<(Place, usize)> = Vec::new();
+        // The chunk of the last one, and its first voxel.
+        let mut last: Option<(usize, [i64; 3])> = None;
+        let dims = self.dims;
+        let local = |voxel: [i64; 3], origin: [i64; 3]| {
+            let local: [usize; 3] =
+                std::array::from_fn(|axis| voxel[axis].wrapping_sub(origin[axis]) as usize);
+            (0..3).all(|axis| local[axis] < dims[axis]).then_some(local)
+        };
+        for &voxel in self.ask.cut {
+            let known = last.and_then(|(chunk, origin)| Some((chunk, local(voxel, origin)?)));
+            let (chunk, [x, y, z]) = known.unwrap_or_else(|| {
+                let [x, y, z] = voxel;
+                let (at, local) = grid.voxel_to_chunk_local(VoxelCoord::new(x, y, z));
+                let chunk = self.visit(at);
+                last = Some((chunk, grid.chunk_origin_voxel(at).to_array()));
+                (chunk, local.to_array().map(|at| at as usize))
+            });
+            let place = Place { chunk, y, z };
+            let row = self.entry(place);
+            let cells = &mut self.rows[row].cut;
             if *cells == 0 {
-                cut.push((chunk, row));
+                cut.push((place, row));
             }
-            *cells |= 1 << local.x;
+            *cells |= 1 << x;
         }
-        for (chunk, row) in cut {
-            let bits = self.entry(chunk, row).cut;
-            self.follow_all(chunk, row, bits << 1 | bits >> 1);
+        for (place, row) in cut {
+            let bits = self.rows[row].cut;
+            self.follow_all(place, bits << 1 | bits >> 1);
             for side in 0..6 {
-                if let Some((chunk, row, bits)) = self.beside(chunk, row, bits, side) {
-                    self.follow_all(chunk, row, bits);
+                if let Some((place, bits)) = self.beside(place, bits, side) {
+                    self.follow_all(place, bits);
                 }
             }
         }
@@ -240,7 +274,7 @@ impl<'a> Search<'a> {
                     let chunk = self.visit(at);
                     for z in part.min[2]..part.max[2] {
                         for y in part.min[1]..part.max[1] {
-                            self.follow_all(chunk, y + self.dims[1] * z, part.bits());
+                            self.follow_all(Place { chunk, y, z }, part.bits());
                         }
                     }
                 }
@@ -254,7 +288,7 @@ impl<'a> Search<'a> {
         if let Some(&chunk) = self.known.get(&at) {
             return chunk;
         }
-        let chunk = self.world.get(at);
+        let chunk = (self.world.get(at)).map(|chunk| (chunk, chunk.solid_rows()));
         let origin = self.world.grid().chunk_origin_voxel(at).to_array();
         let within = |regions: &[VoxelRegion]| {
             let parts = regions.iter();
@@ -265,91 +299,95 @@ impl<'a> Search<'a> {
         self.chunks.push(Visited {
             at,
             chunk,
-            rows: vec![0; self.dims[1] * self.dims[2]],
             beside: [None; 6],
             ground: within(self.ask.ground_regions),
             ignored: within(self.ask.ignored_regions),
         });
+        let rows = self.dims[1] * self.dims[2];
+        self.table.resize(self.table.len() + rows, 0);
         self.known.insert(at, self.chunks.len() - 1);
         self.chunks.len() - 1
     }
 
-    /// A row, read or not.
-    fn entry(&mut self, chunk: usize, row: usize) -> &mut Row {
-        let entry = &mut self.chunks[chunk].rows[row];
+    /// Where a row is among the search's, read or not.
+    #[inline]
+    fn entry(&mut self, place: Place) -> usize {
+        let [_, height, depth] = self.dims;
+        let entry = &mut self.table[place.y + height * (place.z + depth * place.chunk)];
         if *entry == 0 {
             *entry = self.rows.len() as u32;
             self.rows.push(Row::default());
         }
-        &mut self.rows[*entry as usize]
+        *entry as usize
     }
 
-    /// A row that is read.
-    fn row(&mut self, chunk: usize, row: usize) -> &mut Row {
-        if !self.entry(chunk, row).read {
-            let visited = &self.chunks[chunk];
-            let (y, z) = (row % self.dims[1], row / self.dims[1]);
-            let (mut solid, mut ground, mut ignored) = (0, 0, 0);
-            if let Some(chunk) = visited.chunk {
+    /// Where a row is that is read.
+    #[inline]
+    fn row(&mut self, place: Place) -> usize {
+        let row = self.entry(place);
+        if !self.rows[row].read {
+            self.read(place, row);
+        }
+        row
+    }
+
+    fn read(&mut self, Place { chunk, y, z }: Place, row: usize) {
+        let visited = &self.chunks[chunk];
+        let (mut solid, mut ground, mut ignored) = (0, 0, 0);
+        if let Some((chunk, rows)) = visited.chunk {
+            solid = rows.row(y, z);
+            // What the voxels are is asked only where that matters.
+            if solid != 0 && self.sorts {
                 let mut x = 0;
                 for (value, length) in chunk.row(y as u32, z as u32).runs() {
-                    if value.is_solid() {
-                        let bits = u64::MAX >> (64 - length) << x;
-                        solid |= bits;
-                        if self.ground.holds(value) {
-                            ground |= bits;
-                        }
-                        if self.ignored.holds(value) {
-                            ignored |= bits;
-                        }
+                    let bits = u64::MAX >> (64 - length) << x;
+                    if self.ground.holds(value) {
+                        ground |= bits;
+                    }
+                    if self.ignored.holds(value) {
+                        ignored |= bits;
                     }
                     x += length;
                 }
             }
-            if solid != 0 {
-                for part in &visited.ground {
-                    ground |= part.row(y, z);
-                }
-                for part in &visited.ignored {
-                    ignored |= part.row(y, z);
-                }
-            }
-            let row = self.entry(chunk, row);
-            row.solid = solid & (ground | !ignored) & !row.cut;
-            row.ground = ground & row.solid;
-            row.read = true;
         }
-        self.entry(chunk, row)
+        if solid != 0 {
+            for part in &visited.ground {
+                ground |= part.row(y, z);
+            }
+            for part in &visited.ignored {
+                ignored |= part.row(y, z);
+            }
+        }
+        let row = &mut self.rows[row];
+        row.solid = solid & (ground | !ignored) & !row.cut;
+        row.ground = ground & row.solid;
+        row.read = true;
     }
 
     /// The places on one side of `bits` of a row; for east and west those of
     /// the next chunk alone, as the row's own are found along it.
-    fn beside(
-        &mut self,
-        chunk: usize,
-        row: usize,
-        bits: u64,
-        side: usize,
-    ) -> Option<(usize, usize, u64)> {
+    #[inline]
+    fn beside(&mut self, place: Place, bits: u64, side: usize) -> Option<(Place, u64)> {
         let [width, height, depth] = self.dims;
-        let (y, z) = (row % height, row / height);
-        let (within, row, bits) = match side {
-            DOWN if y > 0 => (true, row - 1, bits),
-            DOWN => (false, row + height - 1, bits),
-            UP if y + 1 < height => (true, row + 1, bits),
-            UP => (false, row + 1 - height, bits),
-            EAST => (false, row, bits >> (width - 1) & 1),
-            WEST => (false, row, (bits & 1) << (width - 1)),
-            SOUTH if z + 1 < depth => (true, row + height, bits),
-            SOUTH => (false, row - z * height, bits),
-            NORTH if z > 0 => (true, row - height, bits),
-            _ => (false, row + (depth - 1) * height, bits),
+        let Place { chunk, y, z } = place;
+        let (within, y, z, bits) = match side {
+            DOWN if y > 0 => (true, y - 1, z, bits),
+            DOWN => (false, height - 1, z, bits),
+            UP if y + 1 < height => (true, y + 1, z, bits),
+            UP => (false, 0, z, bits),
+            EAST => (false, y, z, bits >> (width - 1) & 1),
+            WEST => (false, y, z, (bits & 1) << (width - 1)),
+            SOUTH if z + 1 < depth => (true, y, z + 1, bits),
+            SOUTH => (false, y, 0, bits),
+            NORTH if z > 0 => (true, y, z - 1, bits),
+            _ => (false, y, depth - 1, bits),
         };
         if bits == 0 {
             return None;
         }
         if within {
-            return Some((chunk, row, bits));
+            return Some((Place { chunk, y, z }, bits));
         }
         let next = match self.chunks[chunk].beside[side] {
             Some(next) => next,
@@ -364,68 +402,103 @@ impl<'a> Search<'a> {
         self.chunks[next]
             .chunk
             .is_some()
-            .then_some((next, row, bits))
+            .then_some((Place { chunk: next, y, z }, bits))
     }
 
     /// Follow every part with a voxel at `bits` that is not known yet.
-    fn follow_all(&mut self, chunk: usize, row: usize, bits: u64) {
+    fn follow_all(&mut self, place: Place, bits: u64) {
+        let row = self.row(place);
         loop {
-            let cells = *self.row(chunk, row);
+            let cells = &self.rows[row];
             let left = cells.solid & !cells.seen & bits;
             if left == 0 {
                 return;
             }
-            self.follow(chunk, row, left.isolate_lowest_one());
+            self.follow(place, left.isolate_lowest_one());
         }
+    }
+
+    /// What is on one side of `bits` of a row: whether it is known to stand,
+    /// and if not, what of it is not known yet.
+    #[inline]
+    fn look(&mut self, place: Place, bits: u64, side: usize) -> (bool, Option<Ahead>) {
+        let Some((place, bits)) = self.beside(place, bits, side) else {
+            return (false, None);
+        };
+        let row = self.row(place);
+        let cells = &self.rows[row];
+        let left = cells.solid & !cells.seen & bits;
+        let ahead = Ahead {
+            place,
+            bits: left,
+            aside: false,
+        };
+        (cells.stands & bits != 0, (left != 0).then_some(ahead))
     }
 
     /// Follow what holds together with `bits` until it is known to stand, or
     /// to its end.
-    fn follow(&mut self, chunk: usize, row: usize, bits: u64) {
+    fn follow(&mut self, place: Place, bits: u64) {
         self.ahead.clear();
         self.part.clear();
-        self.ahead.push((chunk, row, bits));
+        self.ahead.push(Ahead {
+            place,
+            bits,
+            aside: false,
+        });
         let mut count = 0;
         let mut stands = false;
-        'part: while let Some((chunk, row, bits)) = self.ahead.pop() {
-            let cells = self.row(chunk, row);
-            let reached = spread(cells.solid & !cells.seen, bits & !cells.seen);
-            if reached == 0 {
-                continue;
-            }
-            cells.seen |= reached;
-            stands = cells.ground & reached != 0;
-            count += u64::from(reached.count_ones());
-            self.part.push((chunk, row, reached));
-            if stands {
-                break;
-            }
-            if self.ask.most_voxels.is_some_and(|most| count > most) {
-                self.found.too_large += 1;
-                stands = true;
-                break;
-            }
-            // Down is looked at first: what stands is found to stand soon.
-            for side in [UP, NORTH, SOUTH, WEST, EAST, DOWN] {
-                let Some((chunk, row, bits)) = self.beside(chunk, row, reached, side) else {
+        'part: while let Some(Ahead { place, bits, aside }) = self.ahead.pop() {
+            let mut reached = bits;
+            if !aside {
+                let row = self.row(place);
+                let cells = &mut self.rows[row];
+                reached = spread(cells.solid & !cells.seen, bits & !cells.seen);
+                if reached == 0 {
                     continue;
-                };
-                let cells = *self.row(chunk, row);
-                if cells.stands & bits != 0 {
+                }
+                cells.seen |= reached;
+                stands = cells.ground & reached != 0;
+                count += u64::from(reached.count_ones());
+                self.part.push((place, row, reached));
+                if stands {
+                    break;
+                }
+                if self.ask.most_voxels.is_some_and(|most| count > most) {
+                    self.found.too_large += 1;
+                    stands = true;
+                    break;
+                }
+                // Down first, and the sides only if that leads nowhere: what
+                // stands is found to stand soon.
+                let (known, below) = self.look(place, reached, DOWN);
+                if known {
+                    stands = true;
+                    break;
+                }
+                if let Some(below) = below {
+                    self.ahead.push(Ahead {
+                        place,
+                        bits: reached,
+                        aside: true,
+                    });
+                    self.ahead.push(below);
+                    continue;
+                }
+            }
+            for side in [UP, NORTH, SOUTH, WEST, EAST] {
+                let (known, next) = self.look(place, reached, side);
+                if known {
                     stands = true;
                     break 'part;
                 }
-                let bits = cells.solid & !cells.seen & bits;
-                if bits != 0 {
-                    self.ahead.push((chunk, row, bits));
-                }
+                self.ahead.extend(next);
             }
         }
         self.found.visited += count;
         if stands {
-            for at in 0..self.part.len() {
-                let (chunk, row, bits) = self.part[at];
-                self.entry(chunk, row).stands |= bits;
+            for &(_, row, bits) in &self.part {
+                self.rows[row].stands |= bits;
             }
         } else {
             self.keep(count as usize);
@@ -439,10 +512,11 @@ impl<'a> Search<'a> {
         let first = voxels.len();
         voxels.reserve(count);
         let (mut min, mut max) = ([i64::MAX; 3], [i64::MIN; 3]);
-        for &(chunk, row, bits) in &self.part {
-            let [x, y, z] = grid.chunk_origin_voxel(self.chunks[chunk].at).to_array();
-            let y = y + (row % self.dims[1]) as i64;
-            let z = z + (row / self.dims[1]) as i64;
+        for &(place, _, bits) in &self.part {
+            let [x, y, z] = grid
+                .chunk_origin_voxel(self.chunks[place.chunk].at)
+                .to_array();
+            let (y, z) = (y + place.y as i64, z + place.z as i64);
             let ends = [
                 [x + i64::from(bits.trailing_zeros()), y, z],
                 [x + 64 - i64::from(bits.leading_zeros()), y + 1, z + 1],

@@ -108,6 +108,23 @@ pub struct VoxelChunk {
     normals: Option<BTreeMap<u32, [i16; 4]>>,
 }
 
+/// The solid voxels of a chunk ([`VoxelChunk::solid_rows`]).
+#[derive(Debug, Clone, Copy)]
+pub struct SolidRows<'a> {
+    cells: cells::SolidCells<'a>,
+    width: usize,
+    height: usize,
+}
+
+impl SolidRows<'_> {
+    /// The row along x at `y`, `z`, which are within the chunk, a bit each.
+    #[inline]
+    pub fn row(&self, y: usize, z: usize) -> u64 {
+        let first = self.width * (y + self.height * z);
+        self.cells.row(first, self.width)
+    }
+}
+
 /// Where a surface crosses a voxel edge, as Hermite data for the mesher
 /// (#9504).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -263,6 +280,16 @@ impl VoxelChunk {
         let (dx, dy) = (self.dims.x() as usize, self.dims.y() as usize);
         let start = dx * (y as usize + dy * z as usize);
         self.cells.row(start, dx)
+    }
+
+    /// Which of its voxels are solid, to be read by the row. A row is no
+    /// longer than 64 voxels.
+    pub fn solid_rows(&self) -> SolidRows<'_> {
+        SolidRows {
+            cells: self.cells.solid(),
+            width: self.dims.x() as usize,
+            height: self.dims.y() as usize,
+        }
     }
 
     /// Set the voxel at `local`. Returns whether the value changed.
