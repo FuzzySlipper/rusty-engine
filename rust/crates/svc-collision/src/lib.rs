@@ -921,10 +921,7 @@ impl CollisionProjection {
             .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
             keep_nearest_character_hit(&mut best, source, placed(hit, &obstacle_pose));
         }
-        for (instance, asset, shape, bounds) in self.static_meshes.character_shapes() {
-            if !character_query_may_intersect(query_bounds, bounds) {
-                continue;
-            }
+        for (instance, asset, shape) in self.static_meshes.near(query_bounds) {
             stats.static_mesh_candidates = stats.static_mesh_candidates.saturating_add(1);
             stats.static_mesh_narrow_phase_queries =
                 stats.static_mesh_narrow_phase_queries.saturating_add(1);
@@ -986,10 +983,8 @@ impl CollisionProjection {
                 }
             }
         }
-        for (_, _, shape, bounds) in self.static_meshes.character_shapes() {
-            if character_query_may_intersect(query_bounds, bounds)
-                && intersects(&static_pose, shape.as_ref())?
-            {
+        for (_, _, shape) in self.static_meshes.near(query_bounds) {
+            if intersects(&static_pose, shape.as_ref())? {
                 return Ok(true);
             }
         }
@@ -1054,10 +1049,7 @@ impl CollisionProjection {
                 }
             }
         }
-        for (instance, asset, shape, bounds) in self.static_meshes.character_shapes() {
-            if !character_query_may_intersect(query_bounds, bounds) {
-                continue;
-            }
+        for (instance, asset, shape) in self.static_meshes.near(query_bounds) {
             stats.static_mesh_candidates = stats.static_mesh_candidates.saturating_add(1);
             stats.static_mesh_narrow_phase_queries =
                 stats.static_mesh_narrow_phase_queries.saturating_add(1);
@@ -1144,14 +1136,12 @@ impl CollisionProjection {
                 )?;
             }
         }
-        for (instance, asset, shape, bounds) in self.static_meshes.character_shapes() {
-            if character_query_may_intersect(query_bounds, bounds) {
-                keep(
-                    CharacterCollisionSource::StaticMesh { instance, asset },
-                    &static_pose,
-                    shape.as_ref(),
-                )?;
-            }
+        for (instance, asset, shape) in self.static_meshes.near(query_bounds) {
+            keep(
+                CharacterCollisionSource::StaticMesh { instance, asset },
+                &static_pose,
+                shape.as_ref(),
+            )?;
         }
         Ok(best)
     }

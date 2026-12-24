@@ -267,14 +267,12 @@ fn world_shapes(
         }
     }
     let placed = projection.static_meshes.shape_pose();
-    for (instance, asset, shape, shape_bounds) in projection.static_meshes.character_shapes() {
-        if character_query_may_intersect(bounds, shape_bounds) {
-            shapes.push((
-                ContactSource::StaticMesh { instance, asset },
-                placed,
-                shape.as_ref(),
-            ));
-        }
+    for (instance, asset, shape) in projection.static_meshes.near(bounds) {
+        shapes.push((
+            ContactSource::StaticMesh { instance, asset },
+            placed,
+            shape.as_ref(),
+        ));
     }
     shapes
 }

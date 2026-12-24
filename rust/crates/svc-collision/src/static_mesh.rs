@@ -7,7 +7,9 @@ use std::{
 };
 
 use core_space::{WorldPos, WorldVec};
-use parry3d_f64::math::{Pose, Vector};
+use parry3d_f64::bounding_volume::Aabb;
+use parry3d_f64::math::{Pose, Real, Vector};
+use parry3d_f64::partitioning::{Bvh, BvhNode};
 use parry3d_f64::query::{cast_shapes, intersection_test, Ray as ParryRay, ShapeCastOptions};
 use parry3d_f64::shape::{Cuboid, Shape, SharedShape};
 
@@ -119,6 +121,8 @@ struct PreparedInstance {
     /// Cached at admission so character queries never rebuild geometry
     /// bounds. `None` is an intentional fail-open sentinel.
     bounds: Option<WorldAabb>,
+    /// Its leaf in [`Places`], once it is installed.
+    leaf: u32,
     /// Topology contributions computed once at admission: with and without
     /// the translation/rotation that an admitted moving instance may change.
     posed_topology: u64,
@@ -152,6 +156,7 @@ impl PreparedInstance {
             transform,
             shape,
             bounds,
+            leaf: 0,
             posed_topology: instance_topology(id, asset.id, *geometry, transform, true),
             moving_topology: instance_topology(id, asset.id, *geometry, transform, false),
         })
@@ -253,6 +258,42 @@ struct ResidentAsset {
     users: BTreeSet<StaticMeshInstanceId>,
 }
 
+/// Where the instances are, so that a query visits those near it and not every
+/// one of a wide scene.
+#[derive(Clone, Default)]
+struct Places {
+    /// Over the instances' bounds as baked, each widened by [`BOUNDS_SLACK`];
+    /// one of unknown bounds is everywhere.
+    tree: Bvh,
+    /// The instance of each leaf.
+    leaves: Vec<StaticMeshInstanceId>,
+    /// The leaves whose instance is gone, for the next ones.
+    free: Vec<u32>,
+}
+
+impl Places {
+    fn insert(&mut self, id: StaticMeshInstanceId, bounds: Option<WorldAabb>) -> u32 {
+        let around = match bounds.map(WorldAabb::corners) {
+            Some((min, max)) => Aabb::new(world_to_point(min), world_to_point(max)),
+            None => Aabb::new(Vector::splat(-Real::MAX), Vector::splat(Real::MAX)),
+        };
+        let leaf = self.free.pop().unwrap_or(self.leaves.len() as u32);
+        match self.leaves.get_mut(leaf as usize) {
+            Some(place) => *place = id,
+            None => self.leaves.push(id),
+        }
+        let slack = Vector::splat(BOUNDS_SLACK);
+        let around = Aabb::new(around.mins - slack, around.maxs + slack);
+        self.tree.insert(around, leaf);
+        leaf
+    }
+
+    fn remove(&mut self, leaf: u32) {
+        self.tree.remove(leaf);
+        self.free.push(leaf);
+    }
+}
+
 /// Query-optimized projection of immutable static-mesh assets and caller-owned
 /// instances, changed by id; callers retain authored identity, transforms,
 /// persistence, and mutation policy.
@@ -260,6 +301,7 @@ struct ResidentAsset {
 pub struct StaticMeshCollisionProjection {
     assets: BTreeMap<StaticMeshAssetId, ResidentAsset>,
     instances: BTreeMap<StaticMeshInstanceId, PreparedInstance>,
+    places: Places,
     revision: u64,
     /// The geometries admitted so far; the last one's revision.
     geometries: u64,
@@ -291,6 +333,36 @@ impl StaticMeshCollisionProjection {
                 self.frame_bounds(instance),
             )
         })
+    }
+
+    /// The instances whose bounds meet `query`, by id; unknown bounds on either
+    /// side meet everything.
+    pub(crate) fn near(
+        &self,
+        query: Option<WorldAabb>,
+    ) -> impl Iterator<Item = (StaticMeshInstanceId, StaticMeshAssetId, &SharedShape)> {
+        let built = query.map(|query| {
+            let (min, max) = query.corners();
+            let [min, max] = [min, max].map(|corner| world_to_point(corner) - self.shift);
+            BvhNode::leaf(Aabb::new(min, max), 0)
+        });
+        self.leaves(move |node| built.is_none_or(|query| node.intersects(&query)))
+            .filter(move |(_, instance)| may_meet(query, self.frame_bounds(instance)))
+            .map(|(id, instance)| (id, instance.asset, &instance.shape))
+    }
+
+    /// The instances of the leaves that `meets` leads to in the tree over the
+    /// bounds as baked, by id.
+    fn leaves(
+        &self,
+        meets: impl Fn(&BvhNode) -> bool,
+    ) -> impl Iterator<Item = (StaticMeshInstanceId, &PreparedInstance)> {
+        let leaves = self.places.tree.leaves(meets);
+        let mut found: Vec<_> = leaves
+            .map(|leaf| self.places.leaves[leaf as usize])
+            .collect();
+        found.sort_unstable();
+        found.into_iter().map(|id| (id, &self.instances[&id]))
     }
 
     /// Where the baked shapes sit in the frame of the instances' transforms.
@@ -601,7 +673,8 @@ impl StaticMeshCollisionProjection {
             };
             self.assets.insert(id, ResidentAsset { asset, users });
         }
-        for (id, instance) in baked.0 {
+        for (id, mut instance) in baked.0 {
+            instance.leaf = self.places.insert(id, instance.bounds);
             self.topology = self.topology.wrapping_add(instance.posed_topology);
             self.assets
                 .get_mut(&instance.asset)
@@ -625,6 +698,7 @@ impl StaticMeshCollisionProjection {
         let Some(instance) = self.instances.remove(&id) else {
             return;
         };
+        self.places.remove(instance.leaf);
         self.topology = self.topology.wrapping_sub(instance.posed_topology);
         if let Some(asset) = self.assets.get_mut(&instance.asset) {
             asset.users.remove(&id);
@@ -643,8 +717,11 @@ impl StaticMeshCollisionProjection {
             Vector::new(direction.x, direction.y, direction.z),
         );
         let pose = self.shape_pose();
+        let built = ParryRay::new(parry_ray.origin - self.shift, parry_ray.dir);
         let mut best = None;
-        for (instance_id, instance) in &self.instances {
+        for (instance_id, instance) in
+            self.leaves(|node| node.cast_ray(&built, max_distance) <= max_distance)
+        {
             // An instance whose bounds the segment misses has no triangle it
             // meets, so its mesh is not descended.
             if self
@@ -663,7 +740,7 @@ impl StaticMeshCollisionProjection {
                     .is_none_or(|current: &StaticMeshHit| hit.time_of_impact < current.distance)
                 {
                     best = Some(StaticMeshHit {
-                        instance: *instance_id,
+                        instance: instance_id,
                         asset: instance.asset,
                         point: WorldPos::new(
                             ray.origin.x + direction.x * hit.time_of_impact,
@@ -726,7 +803,8 @@ impl StaticMeshCollisionProjection {
             let offset = point - origin;
             [offset.dot(across), offset.dot(up)]
         };
-        for instance in self.instances.values() {
+        let along = |node: &BvhNode| node.cast_ray(&parry_ray, max_distance) <= max_distance;
+        for (_, instance) in self.leaves(along) {
             if self
                 .frame_bounds(instance)
                 .is_some_and(|bounds| !segment_meets(bounds, ray.origin, direction, max_distance))
@@ -737,10 +815,7 @@ impl StaticMeshCollisionProjection {
                 continue;
             };
             let mirrored = instance.transform.scale.iter().product::<f64>() < 0.0;
-            for leaf in mesh
-                .bvh()
-                .leaves(|node| node.cast_ray(&parry_ray, max_distance) <= max_distance)
-            {
+            for leaf in mesh.bvh().leaves(along) {
                 let triangle = mesh.triangle(leaf);
                 let corners = [flat(triangle.a), flat(triangle.b), flat(triangle.c)];
                 if !covers_ray(corners) {
@@ -785,10 +860,9 @@ impl StaticMeshCollisionProjection {
         let (pose, cuboid) = query_cuboid(min, max);
         let collider_pose = self.shape_pose();
         let query = span(min, max, WorldVec::new(0.0, 0.0, 0.0));
-        self.instances.values().any(|instance| {
-            may_meet(query, self.frame_bounds(instance))
-                && intersection_test(&pose, &cuboid, &collider_pose, instance.shape.as_ref())
-                    .is_ok_and(|hit| hit.intersecting)
+        self.near(query).any(|(_, _, shape)| {
+            intersection_test(&pose, &cuboid, &collider_pose, shape.as_ref())
+                .is_ok_and(|hit| hit.intersecting)
         })
     }
 
@@ -803,18 +877,17 @@ impl StaticMeshCollisionProjection {
         let velocity = Vector::new(translation.x, translation.y, translation.z);
         let collider_pose = self.shape_pose();
         let query = span(min, max, translation);
-        self.instances.values().any(|instance| {
-            may_meet(query, self.frame_bounds(instance))
-                && cast_shapes(
-                    &pose,
-                    velocity,
-                    &cuboid,
-                    &collider_pose,
-                    Vector::ZERO,
-                    instance.shape.as_ref(),
-                    ShapeCastOptions::with_max_time_of_impact(1.0),
-                )
-                .map_or(true, |hit| hit.is_some())
+        self.near(query).any(|(_, _, shape)| {
+            cast_shapes(
+                &pose,
+                velocity,
+                &cuboid,
+                &collider_pose,
+                Vector::ZERO,
+                shape.as_ref(),
+                ShapeCastOptions::with_max_time_of_impact(1.0),
+            )
+            .map_or(true, |hit| hit.is_some())
         })
     }
 }
@@ -1407,7 +1480,7 @@ mod tests {
             .filter_map(|(id, instance)| {
                 instance
                     .shape
-                    .cast_ray_and_get_normal(&identity(), &ray, max_distance, false)
+                    .cast_ray_and_get_normal(&projection.shape_pose(), &ray, max_distance, false)
                     .map(|hit| (*id, hit.time_of_impact))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -1506,6 +1579,68 @@ mod tests {
             }
         }
         assert!(met > 20, "the boxes met something often: {met}");
+    }
+
+    #[test]
+    fn queries_meet_whom_a_walk_over_every_instance_meets_as_they_come_go_and_shift() {
+        let mut projection = StaticMeshCollisionProjection::default();
+        projection.apply_residency([ramp()], [], [], []).unwrap();
+        // The same numbers every run, from 0 up to `most`.
+        let mut state = 1_u64;
+        let mut any = |most: f64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005) + 1;
+            (state >> 40) as f64 / (1_u64 << 24) as f64 * most
+        };
+        let mut met = [0; 2];
+        for round in 0..200 {
+            let placed: Vec<_> = (0..12)
+                .map(|_| StaticMeshColliderInstance {
+                    id: StaticMeshInstanceId(any(300.0) as u64),
+                    asset: StaticMeshAssetId(7),
+                    transform: StaticMeshTransform {
+                        translation: [any(60.0), any(6.0), any(60.0)],
+                        ..StaticMeshTransform::IDENTITY
+                    },
+                })
+                .collect();
+            let gone: Vec<_> = (0..12)
+                .map(|_| StaticMeshInstanceId(any(300.0) as u64))
+                .collect();
+            projection.apply_residency([], placed, [], gone).unwrap();
+            if round % 50 == 49 {
+                projection
+                    .rebase(WorldVec::new(any(9.0), -any(9.0), any(9.0)))
+                    .unwrap();
+            }
+            let from = WorldPos::new(any(60.0), any(6.0), any(60.0));
+            let to = from + WorldVec::new(any(9.0), any(3.0), any(9.0));
+            let query = Some(WorldAabb { min: from, max: to });
+            let near: Vec<_> = projection.near(query).map(|(id, _, _)| id).collect();
+            let walked: Vec<_> = projection
+                .instances
+                .iter()
+                .filter(|(_, instance)| may_meet(query, projection.frame_bounds(instance)))
+                .map(|(id, _)| *id)
+                .collect();
+            assert_eq!(near, walked, "round {round}");
+            let turn = any(std::f64::consts::TAU);
+            let along = WorldVec::new(turn.cos(), 0.0, turn.sin());
+            let hit = projection.raycast(Ray::new(from, along), 40.0);
+            let walked = unpruned_raycast(&projection, from, along, 40.0);
+            assert_eq!(
+                hit.map(|hit| hit.instance),
+                walked.map(|(id, _)| id),
+                "round {round}"
+            );
+            if let (Some(hit), Some((_, distance))) = (hit, walked) {
+                assert!((hit.distance - distance).abs() < 1.0e-9, "round {round}");
+            }
+            met[0] += near.len();
+            met[1] += usize::from(hit.is_some());
+        }
+        assert!(projection.instance_count() > 100);
+        assert!(met.iter().all(|&met| met > 50), "{met:?}");
+        assert_eq!(projection.near(None).count(), projection.instance_count());
     }
 
     #[test]
