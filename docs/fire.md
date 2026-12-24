@@ -164,7 +164,9 @@ its slot does. The [demo](demos.md) `fire`
 Only chunks of 16 by 16 by 16 cells where something happens are stepped, ten times
 a simulated second. A fire at rest (`AtRest`) takes no time. `Read` gives the
 worker's time for a step and its load, seconds of work per simulated second. A
-worker that cannot keep up drops time and counts it.
+worker that cannot keep up drops time and counts it. The fire then burns more
+slowly, but still step by step: with 16,000 cells on fire, an i7-7700HQ gives
+something new every 0.15 to 0.2 seconds.
 
 The demo at 1920 by 1080. The steps are a Ryzen AI Max+ 395's:
 

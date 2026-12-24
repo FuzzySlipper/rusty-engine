@@ -134,7 +134,9 @@ Water at rest (`AtRest`) takes no time at all, and only the bodies of air whose
 water moves are stepped. Two rooms joined by a hole come to rest some two
 minutes after their levels meet. `Read` gives how many those are, the worker's time for
 a step and for a surface, and its load, seconds of work per simulated second. A
-worker more than a second behind drops time and counts it.
+worker more than a second behind drops time and counts it, and gives what it has
+after about every tenth of a second of work, so the water moves slowly then and not
+in jumps.
 
 As a scale: a cistern of 17 by 11 by 4 m emptying through four floors, in cells
 of a metre, took 5 ms of a worker for a simulated second and half a

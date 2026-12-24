@@ -104,6 +104,8 @@ what a simulated second last cost, in worker seconds (1 by default).
   `CoalescedChanges`. Pending memory stays bounded even before the first
   advance has measured a cost.
 - A cheap field fast-forwarded far ahead of the wall clock drops nothing.
+- What waits is run in batches of about a tenth of a second of work, with a snapshot
+  after each, so a field that is behind moves slowly and not in jumps.
 
 When a field reports a load above 1, drops time or coalesces changes, give it
 fewer cells or a larger cell size.

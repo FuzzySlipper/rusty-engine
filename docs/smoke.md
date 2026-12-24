@@ -140,7 +140,8 @@ Only cells where something happens are stepped, ten times a simulated second,
 and those beside them. A place at rest (`AtRest`) takes no time at all. `Read`
 gives the cells stepped, the worker's time for a step and for a picture, and
 its load, seconds of work per simulated second. A worker more than a second
-behind drops time and counts it.
+behind drops time and counts it, and gives what it has after about every tenth of
+a second of work, so the smoke moves slowly then and not in jumps.
 
 The [smoke house](../fixtures/csharp-smoke-house/README.md), 12 by 4 by 7 m on
 336 cells of a metre, with all its rooms full of smoke, takes 0.3 ms of the
