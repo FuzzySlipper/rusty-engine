@@ -8,10 +8,13 @@ mod support;
 use render_host_contracts::RendererCompositionCamera;
 use render_model::{
     LightDescriptor, LightShadowIntent, LightShadowSettings, RenderDiff, RenderHandle,
-    RendererSettingsDescriptor,
+    RendererSettingsDescriptor, VolumeBox, VolumeEdit, VolumePatch,
 };
 use render_wgpu::{OffscreenTarget, RendererOptions};
-use support::{box_mesh, coloured_mesh, instance, transform, Harness};
+use support::{
+    box_mesh, coloured_mesh, instance, material, transform, volume, volume_instance, Harness,
+    VOLUME_MATERIAL,
+};
 
 const SIZE: (u32, u32) = (1920, 1080);
 const SUN: u64 = 90;
@@ -229,4 +232,64 @@ fn a_small_shadow_holds_what_stands_still() {
         harness.render(&view);
     }
     as_anew(&mut harness, "at rest");
+}
+
+/// A mesh made anew where another stood is no caster that moves, though it
+/// may take the other's place among the parts: nothing is kept apart for it.
+#[test]
+fn a_mesh_edited_over_and_over_has_no_static_casters_kept() {
+    let mut harness = harness(false, None);
+    let mut ops = scene(-6.0);
+    let cut = box_mesh([-0.4, -0.4, -0.4], [0.4, 0.1, 0.4], |_| 0);
+    ops.extend(coloured_mesh("cut", cut, [0.5, 0.5, 0.5, 1.0]));
+    let mut steps = vec![(ops, true)];
+    for mesh in ["mesh/cut", "mesh/crate", "mesh/cut"] {
+        let anew = transform([-6.0, 0.4, -12.0], 0.0, [1.0; 3]);
+        steps.push((vec![gone(CRATE), instance(CRATE, None, mesh, anew)], true));
+    }
+    follow(&mut harness, steps, |_| -4.0);
+    assert_eq!(harness.renderer.shadow_report().static_cache_bytes, 0);
+}
+
+/// Holes shot at once into two walls of a room redraw the lamp's faces toward
+/// those walls, not the ones between.
+#[test]
+fn hits_on_two_walls_redraw_only_the_faces_toward_them() {
+    const DIMS: [u32; 3] = [48, 32, 48];
+    let mut harness = harness(false, None);
+    let mut ops = scene(-30.0);
+    ops.push(RenderDiff::DefineMaterial {
+        material: material(VOLUME_MATERIAL, [0.5, 0.5, 0.5, 1.0], None),
+    });
+    // Open toward the camera, the lamp in its middle.
+    let room = |[x, y, z]: [u32; 3]| x < 2 || x >= DIMS[0] - 2 || y < 2 || z < 2;
+    ops.push(volume("room", DIMS, room));
+    ops.push(volume_instance(60, "room", [-7.0, 1.0, -15.0], None));
+    follow(&mut harness, vec![(ops, true)], |_| -4.0);
+
+    let hole = |x: u32| VolumePatch {
+        region: VolumeBox {
+            min: [x, 8, 16],
+            max: [x + 8, 16, 24],
+        },
+        cells: vec![0; 8 * 8 * 8],
+    };
+    harness.apply(vec![RenderDiff::UpdateVoxelVolume {
+        volume: "room".to_owned(),
+        edit: VolumeEdit {
+            occupied: Some(VolumeBox {
+                min: [0; 3],
+                max: DIMS,
+            }),
+            patches: vec![hole(0), hole(DIMS[0] - 8)],
+            palette: Vec::new(),
+            materials: Vec::new(),
+        },
+    }]);
+    let view = view(-4.0);
+    let (drawn, picture) = harness.render(&view);
+    let (fresh, _) = harness.fresh(&view);
+    assert!(picture == harness.target.read_rgba(&harness.gpu));
+    harness.assert_shadow_maps(&fresh, "two holes");
+    assert!(drawn.shadow_layers <= SUN_LAYERS + 2, "{drawn:?}");
 }

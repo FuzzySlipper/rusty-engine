@@ -38,23 +38,30 @@ impl Rest {
 /// The parts whose casting may have changed since the layers were listed.
 #[derive(Default)]
 pub(crate) struct Changes {
-    /// The casters that stand elsewhere (`Parts::moved`).
+    /// The casters that stand elsewhere (`Parts::moved`), but for those just
+    /// made: one often has the id of what it replaces, as an edited mesh does.
     pub moved: HashSet<PartId>,
     /// Those that came, went or are listed otherwise (`Parts::relisted`).
     pub relisted: HashSet<PartId>,
 }
 
 impl Changes {
-    pub fn new(parts: &Parts, moved: HashSet<PartId>, relisted: HashSet<PartId>) -> Self {
+    pub fn new(
+        parts: &Parts,
+        mut moved: HashSet<PartId>,
+        created: &[PartId],
+        relisted: HashSet<PartId>,
+    ) -> Self {
         let casts = |id: &PartId| {
             [RenderLayer::Scene, RenderLayer::Backdrop]
                 .into_iter()
                 .any(|layer| batch::casts(parts, *id, layer))
         };
-        Self {
-            moved: moved.into_iter().filter(casts).collect(),
-            relisted,
+        moved.retain(casts);
+        for id in created {
+            moved.remove(id);
         }
+        Self { moved, relisted }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -360,7 +367,7 @@ impl ShadowLayer {
             if sways {
                 under = Stale::Whole;
             } else if let Some(cut) = parts.cut(id).filter(|_| still && inside) {
-                under.add(self.under(&cut));
+                cut.for_each(|at| under.add(self.under(&at)));
             } else {
                 if held {
                     under.add(self.under(&parts.state[id as usize].listed_bounds));

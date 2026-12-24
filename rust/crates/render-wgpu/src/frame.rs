@@ -828,7 +828,7 @@ impl Renderer {
             Some(_) => moved.union(&relisted).copied().collect(),
             None => Vec::new(),
         };
-        let changes = Changes::new(&self.tables.parts, moved, relisted);
+        let changes = Changes::new(&self.tables.parts, moved, &created, relisted);
         let rest = self.rest();
         let rested = |layer: &shadows::ShadowLayer| layer.has_rested(rest);
         if layers_changed || !changes.is_empty() || self.shadows.layers.iter().any(rested) {

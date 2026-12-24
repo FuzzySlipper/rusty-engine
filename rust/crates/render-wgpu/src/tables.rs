@@ -1324,9 +1324,9 @@ pub(crate) struct Parts {
     pub moved: HashSet<PartId>,
     /// The parts among them given another shape in place (`reshape`): they
     /// are written, but need not have moved.
-    /// Each with the box in its own space that holds all that changed, if
-    /// that is known.
-    pub reshaped: HashMap<PartId, Option<Aabb>>,
+    /// Each with the boxes in its own space that hold all that changed, if
+    /// they are known.
+    pub reshaped: HashMap<PartId, Option<Vec<Aabb>>>,
     /// Parts whose morph changed since the last frame: their vertices move
     /// though their model does not (`motion.rs`).
     pub morphed: HashSet<PartId>,
@@ -1663,15 +1663,14 @@ impl Parts {
         bounds: Aabb,
         carved: &[(Aabb, f32)],
     ) {
-        let all = (carved.iter().map(|(at, _)| *at)).reduce(|all, at| all.union(&at));
-        let cut = match self.reshaped.get(&id) {
-            Some(before) => before.zip(all).map(|(before, all)| before.union(&all)),
-            None => all,
-        };
+        let cut = (self.reshaped.entry(id)).or_insert_with(|| Some(Vec::new()));
+        match cut {
+            Some(boxes) if !carved.is_empty() => boxes.extend(carved.iter().map(|(at, _)| *at)),
+            _ => *cut = None,
+        }
         let row = &mut self.rows[id as usize];
         (row.palette, row.texture_space) = (palette, texture_space);
         self.state[id as usize].local_bounds = bounds;
-        self.reshaped.insert(id, cut);
     }
 
     /// Give a part the next shape of the deformed mesh it draws, in place: it
@@ -1809,12 +1808,12 @@ impl Parts {
         }
     }
 
-    /// What of the world a part given another shape in place changed in.
-    pub fn cut(&self, id: PartId) -> Option<Aabb> {
+    /// Where in the world a part given another shape in place changed.
+    pub fn cut(&self, id: PartId) -> Option<impl Iterator<Item = Aabb> + '_> {
         let cut = self.reshaped.get(&id)?.as_ref()?;
         let start = id as usize * PART_ROW_FLOATS;
         let model = Mat4::from_cols_slice(&self.gpu[start..start + 16]);
-        Some(cut.transformed(&model))
+        Some(cut.iter().map(move |at| at.transformed(&model)))
     }
 
     /// The bounds the CPU lists cull a part by.
