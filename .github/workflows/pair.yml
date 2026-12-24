@@ -46,7 +46,8 @@ on:
       - '!**/*.md'
   workflow_dispatch:
 
-# Publications run one at a time and are never cancelled midway.
+# Publications run one at a time and are never cancelled midway, so each job has
+# a time limit: one that hangs would hold every later release.
 concurrency:
   group: csharp-pair-publish
   cancel-in-progress: false
@@ -59,6 +60,7 @@ jobs:
   # The SDK package, which the Linux and Windows pairs both carry.
   sdk-feed:
     runs-on: ${{ fromJSON(vars.LINUX_PAIR_RUNNER || '"ubuntu-26.04"') }}
+    timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
     outputs:
@@ -176,6 +178,7 @@ jobs:
     # ("What a machine needs" in docs/csharp-distribution.md): `ubuntu-latest`
     # moves when GitHub does.
     runs-on: ${{ fromJSON(vars.LINUX_PAIR_RUNNER || '"ubuntu-26.04"') }}
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -319,6 +322,7 @@ jobs:
     needs: sdk-feed
     if: needs.sdk-feed.outputs.skip != 'true'
     runs-on: ${{ fromJSON(vars.LINUX_PAIR_RUNNER || '"ubuntu-26.04"') }}
+    timeout-minutes: 60
     steps:
       - name: Check out Rusty Engine
         uses: actions/checkout@v4
@@ -389,6 +393,7 @@ jobs:
   # The web workspace's lockfile, lints and tests (scripts/verify-web.sh).
   verify-web:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check out Rusty Engine
         uses: actions/checkout@v4
@@ -428,6 +433,7 @@ jobs:
     needs: sdk-feed
     if: needs.sdk-feed.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -499,6 +505,7 @@ jobs:
   web-page:
     needs: [pair-linux, pair-web]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check out Rusty Engine
         uses: actions/checkout@v4
@@ -551,6 +558,7 @@ jobs:
     needs: sdk-feed
     if: needs.sdk-feed.outputs.skip != 'true'
     runs-on: [self-hosted, windows, den-win11]
+    timeout-minutes: 90
     env:
       CARGO_TARGET_DIR: C:/ci/target
       CEF_PATH: C:/ci/cef
@@ -614,6 +622,7 @@ jobs:
     needs: [sdk-feed, pair-linux, pair-windows, pair-web, web-page, verify-web, verify-desktop]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       # Dispatches main's pair when this revision can no longer be published.
@@ -644,8 +653,20 @@ jobs:
         if: steps.builds.outputs.publish == 'true'
         uses: actions/checkout@v4
 
+      # Seconds, normally, but a download can stall for good.
       - name: Fetch both targets
+        id: fetch
         if: steps.builds.outputs.publish == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pair-*
+          path: ${{ runner.temp }}/targets
+
+      - name: Fetch them again after a stall
+        if: steps.fetch.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/download-artifact@v4
         with:
           pattern: pair-*
