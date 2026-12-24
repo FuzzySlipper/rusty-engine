@@ -191,7 +191,7 @@ impl SolverHull {
             };
             let surface = over.after(substep.since);
             let part = submerged_under(
-                DynamicsShape::Cuboid {
+                &DynamicsShape::Cuboid {
                     half_extents: cell.half,
                 },
                 center,

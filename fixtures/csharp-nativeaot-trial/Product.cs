@@ -1136,7 +1136,8 @@ public sealed class Product : IEngineProduct
                 0.75f,
                 0.25f,
                 configured)));
-        Require(!_engine.Dynamics.Read(new DynamicsReadRequest(capsule)).MassProperties.Available, "capsule incorrectly claimed the 7219 inertia readout");
+        Vector3 capsuleInertia = _engine.Dynamics.Read(new DynamicsReadRequest(capsule)).MassProperties.PrincipalInertia;
+        Require(capsuleInertia.Y > 0 && capsuleInertia.Y < capsuleInertia.X, "a capsule did not turn more easily about its length");
         DynamicsBody sphereReplacement = _engine.Dynamics.ReplaceSphereBody(new DynamicsReplaceSphereBodyRequest(
             configuredBody,
             new DynamicsSphereBodyPropertiesConfig(

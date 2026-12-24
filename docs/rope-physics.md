@@ -12,9 +12,9 @@ environment, a maximum-distance `RopeJoint` per tether and the
 [limited joints](ragdolls.md) between bodies. These persist between
 steps, so contacts, sleeping and solver warm starts carry over. Changes apply
 directly to that world. Rapier has no rolling resistance, so after each
-substep the solver slows the rolling spin of a sphere or capsule touching
-anything: its surface speed loses 0.02 × gravity each second (a solid ball
-rolling at 2 m/s stops after about 30 m), and a capsule lying on its side
+substep the solver slows the rolling spin of a sphere, capsule or cylinder
+touching anything: its surface speed loses 0.02 × gravity each second (a solid
+ball rolling at 2 m/s stops after about 30 m), and a capsule lying on its side
 comes to rest and sleeps.
 The Dynamics bridge in `csharp-engine-services` maps generated handles onto
 solver bodies, owns chains, and binds the Spatial collision scene.
@@ -23,6 +23,42 @@ The pinned dependency's `dynamics/joint/rope_joint.rs` implements a coupled
 linear limit on a generic joint, with no locked axes. Spherical joints lock
 translation and give no slack, so they are rods rather than tethers. Impulse
 joints are used; the product never sees a generic joint graph.
+
+## Bodies made of several shapes
+
+A box, a ball or a capsule has a call of its own. Anything else is a
+`BodyShape`: boxes, spheres, capsules, flat-ended cylinders and convex hulls,
+each placed in the body's space.
+
+```csharp
+BodyShape table = new BodyShape()
+    .Box(new(0, 0.72f, 0), new(0.6f, 0.02f, 0.4f))
+    .Cylinder(new(0.5f, 0, 0.3f), new(0.5f, 0.7f, 0.3f), 0.03f)
+    .Convex(corners);                                      // any points: their hull
+DynamicsBody body = engine.Dynamics.CreateBody(world, at, table, properties);
+```
+
+- **It collides as its parts.** Each meets voxels, meshes and other bodies as
+  it would alone, so the body may be hollow. Parts never meet each other. What
+  the body touches is one contact, whose impulse is the sum of its parts'.
+- **A curve takes several.** A part has no dents: a bowl, a ship's side or a bent
+  trunk is cut into convex pieces.
+- **Its weight is spread evenly through the parts** when its mass policy
+  derives it, and it balances about their common centre, wherever the body's
+  origin is. Parts that overlap count twice there and in the water. An explicit
+  mass policy says both by itself.
+- **Water** lifts each part by what of it is under. **Wind** pushes at the
+  body's outline along each of its axes, so what stands behind something else
+  is not pushed again.
+- Only parts with something near them cost anything beyond a place in the broad
+  phase.
+
+A body keeps its shape until it is destroyed: make another to change it.
+
+A ship is a `BodyShape` too: `Planks(form, planking)` adds a
+[hull form's](#hulls) floor, sides and ends, open at the top, and `Deck` a deck
+between them, with a hatch or without. What is loose in the hold rolls about in
+it, and what drifts against the side meets the side.
 
 ## Tethers and chains
 
@@ -169,10 +205,10 @@ fraction. A light body on a stiff waterline bobs quickly; its drag settles it
 few seconds). It comes to rest at the draft its mass, its shape and the
 density give, whatever the drag, and with no drag it bobs on as it began.
 
-- Submerged volumes and centres of buoyancy are exact for spheres and boxes,
-  and for capsules upright or lying down; a tilted capsule's cylinder and
-  ends are integrated in slices cut exactly by the surface, within 1e-6 of the
-  submerged volume, from the first centimetre of immersion.
+- Submerged volumes and centres of buoyancy are exact for spheres, boxes and
+  convex hulls, and for capsules and cylinders upright or lying down; a tilted
+  one's cylinder and ends are integrated in slices cut exactly by the surface,
+  within 1e-6 of the submerged volume, from the first centimetre of immersion.
 - `DynamicsReadout.Water` reports, for the body's latest step, whether it
   floats, its submerged fraction at the last substep, and the buoyancy, drag
   and water torque (the buoyant moment and the angular drag) averaged over the
@@ -206,13 +242,16 @@ product's updates.
 
 ### Hulls
 
-A ship is not its collision box. `Dynamics.SetHull(body, cells, drag)` floats a
-body by a hull instead: boxes in the body's own space that together fill the
-space water stays out of. Each takes the water over its own centre, so a ship pitches over a swell shorter than itself and bridges a chop.
+A ship floats by the space inside it, not by its planks.
+`Dynamics.SetHull(body, cells, drag)` floats a body by a hull instead of by its
+collision shape: boxes in the body's own space that together fill the space
+water stays out of. Each takes the water over its own centre, so a ship pitches
+over a swell shorter than itself and bridges a chop.
 
 ```csharp
 HullForm form = new(Center: default, HalfExtents: new(4, 2.2f, 15), Bow: 0.1f, Stern: 0.75f, Floor: 0.6f);
 HullDisplacement laden = form.At(draft: 1.8f);           // its weight in water, and where to centre it
+DynamicsBody ship = engine.Dynamics.CreateBody(world, at, new BodyShape().Planks(form, planking: 0.2f), properties);
 engine.Dynamics.SetHull(ship, form.Cells(along: 12, up: 2, across: 3), DynamicsHullDrag.Ship);
 engine.Dynamics.SetWater(new DynamicsWaterRequest(world, ocean, new[] { ship }));
 engine.Ocean.SetDryVolumes(shipObjectId, form.Inside(planking: 0.2f));
@@ -253,6 +292,9 @@ hull set again. Flooding, bending and wakes are not simulated.
   - reach refusal;
   - locked axes;
   - a settling stack;
+  - bodies of several shapes: weight, draft and outline as the whole they make
+    up, a ball lying in a tray as one contact, a gate to pass through, rays, and
+    a barrel that rolls and one that stands;
   - static-scene rebinding;
   - rope survival across body replacement;
   - translation;

@@ -206,6 +206,12 @@ pub type NativeCreateDynamicsCapsuleBody = unsafe extern "C" fn(
     *mut NativeDynamicsBodyHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeCreateDynamicsCompoundBody = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeDynamicsCreateCompoundBodyRequest,
+    *mut NativeDynamicsBodyHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeBindDynamicsWorldCollision = unsafe extern "C" fn(
     *mut c_void,
     NativeDynamicsWorldCollisionBindingRequest,
@@ -1754,6 +1760,7 @@ pub struct NativeDynamicsApi {
     pub create_cuboid_body: NativeCreateDynamicsCuboidBody,
     pub create_sphere_body_with_properties: NativeCreateDynamicsSphereBodyWithProperties,
     pub create_capsule_body: NativeCreateDynamicsCapsuleBody,
+    pub create_compound_body: NativeCreateDynamicsCompoundBody,
     pub bind_world_collision: NativeBindDynamicsWorldCollision,
     pub rebase_world_origin: NativeRebaseDynamicsWorldOrigin,
     pub destroy_body: NativeDestroyDynamicsBody,

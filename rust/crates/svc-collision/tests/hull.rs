@@ -643,8 +643,8 @@ fn a_buoy_and_a_raft_ride_every_crest_at_their_own_draft() {
             0.7,
         ),
     ];
-    for (index, (shape, sunk)) in bodies.into_iter().enumerate() {
-        let volume = svc_collision::shape_volume(shape);
+    for (index, (shape, sunk)) in bodies.clone().into_iter().enumerate() {
+        let volume = svc_collision::shape_volume(&shape);
         solver
             .insert_body(DynamicsBodyInput {
                 id: DynamicsBodyId(index as u64),

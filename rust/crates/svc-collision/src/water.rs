@@ -265,7 +265,7 @@ impl Submerged {
 }
 
 /// A shape's whole volume.
-pub fn shape_volume(shape: DynamicsShape) -> f64 {
+pub fn shape_volume(shape: &DynamicsShape) -> f64 {
     use std::f64::consts::PI;
     match shape {
         DynamicsShape::Sphere { radius } => 4.0 / 3.0 * PI * radius.powi(3),
@@ -276,18 +276,30 @@ pub fn shape_volume(shape: DynamicsShape) -> f64 {
             half_height,
             radius,
         } => PI * radius * radius * (2.0 * half_height + 4.0 / 3.0 * radius),
+        DynamicsShape::CylinderY {
+            half_height,
+            radius,
+        } => PI * radius * radius * 2.0 * half_height,
+        DynamicsShape::Convex(convex) => (convex.tetrahedra.iter())
+            .map(|&[a, b, c, d]| tetrahedron(a, b, c, d).0)
+            .sum(),
+        DynamicsShape::Compound(compound) => compound
+            .parts()
+            .iter()
+            .map(|part| shape_volume(&part.shape))
+            .sum(),
     }
 }
 
 /// The part of `shape`, posed at `translation` and `rotation`, below the
 /// horizontal plane `y = surface`.
 pub fn submerged(
-    shape: DynamicsShape,
+    shape: &DynamicsShape,
     translation: Vector,
     rotation: Rotation,
     surface: f64,
 ) -> Submerged {
-    match shape {
+    match *shape {
         DynamicsShape::Sphere { radius } => sphere(translation, radius, surface),
         DynamicsShape::Cuboid { half_extents } => {
             cuboid(translation, rotation, half_extents, surface)
@@ -296,18 +308,47 @@ pub fn submerged(
             half_height,
             radius,
         } => capsule(translation, rotation, half_height, radius, surface),
+        DynamicsShape::CylinderY {
+            half_height,
+            radius,
+        } => {
+            let axis = rotation * Vector::Y;
+            let (volume, moment) = cylinder(translation, axis, half_height, radius, surface);
+            finish(volume, moment)
+        }
+        DynamicsShape::Convex(ref convex) => {
+            let place = |point| rotation * point + translation;
+            all((convex.tetrahedra.iter())
+                .map(|corners| clip_tetrahedron(corners.map(place), surface)))
+        }
+        DynamicsShape::Compound(ref compound) => {
+            let at = Pose::from_parts(translation, rotation);
+            all(compound.parts().iter().map(|part| {
+                let at = at * part.pose();
+                let part = submerged(&part.shape, at.translation, at.rotation, surface);
+                (part.volume, part.centroid * part.volume)
+            }))
+        }
     }
+}
+
+/// Volumes and their first moments, together.
+fn all(parts: impl Iterator<Item = (f64, Vector)>) -> Submerged {
+    let (volume, moment) = parts.fold((0.0, Vector::ZERO), |(volume, moment), (v, m)| {
+        (volume + v, moment + m)
+    });
+    finish(volume, moment)
 }
 
 /// [`submerged`] under a surface that may lean.
 pub fn submerged_under(
-    shape: DynamicsShape,
+    shape: &DynamicsShape,
     translation: Vector,
     rotation: Rotation,
     surface: &WaterSurface,
 ) -> Submerged {
     let WaterSurface { normal, offset } = *surface;
-    if let DynamicsShape::Cuboid { half_extents } = shape {
+    if let DynamicsShape::Cuboid { half_extents } = *shape {
         // Most of a hull is wholly under or over the water.
         let reach: f64 = [Vector::X, Vector::Y, Vector::Z]
             .into_iter()
@@ -535,7 +576,7 @@ fn capsule(
     }
     if centre.y + extent <= surface {
         return Submerged {
-            volume: shape_volume(DynamicsShape::CapsuleY {
+            volume: shape_volume(&DynamicsShape::CapsuleY {
                 half_height,
                 radius,
             }),
@@ -652,7 +693,12 @@ mod tests {
     fn a_level_box_submerges_by_its_draft() {
         let half = [1.0, 0.5, 2.0];
         let shape = DynamicsShape::Cuboid { half_extents: half };
-        let part = submerged(shape, Vector::new(3.0, 0.0, -1.0), Rotation::IDENTITY, 0.25);
+        let part = submerged(
+            &shape,
+            Vector::new(3.0, 0.0, -1.0),
+            Rotation::IDENTITY,
+            0.25,
+        );
         // 0.75 of 1.0 height under water.
         assert!(close(part.volume, 2.0 * 4.0 * 0.75, 1.0e-12), "{part:?}");
         assert!(close(part.centroid.y, 0.25 - 0.375, 1.0e-12));
@@ -665,13 +711,13 @@ mod tests {
             half_extents: [1.0, 0.3, 0.7],
         };
         let rotation = Rotation::from_axis_angle(Vector::new(1.0, 2.0, 0.5).normalize(), 0.9);
-        let part = submerged(shape, Vector::new(0.0, 2.0, 0.0), rotation, 2.0);
-        assert!(close(part.volume, shape_volume(shape) / 2.0, 1.0e-12));
+        let part = submerged(&shape, Vector::new(0.0, 2.0, 0.0), rotation, 2.0);
+        assert!(close(part.volume, shape_volume(&shape) / 2.0, 1.0e-12));
         assert!(part.centroid.y < 2.0);
         // Rolled 45 degrees about z, the lower half's centroid shifts toward the low side.
         let rolled = Rotation::from_rotation_z(FRAC_PI_4);
-        let part = submerged(shape, Vector::ZERO, rolled, 0.0);
-        assert!(close(part.volume, shape_volume(shape) / 2.0, 1.0e-12));
+        let part = submerged(&shape, Vector::ZERO, rolled, 0.0);
+        assert!(close(part.volume, shape_volume(&shape) / 2.0, 1.0e-12));
     }
 
     #[test]
@@ -679,7 +725,7 @@ mod tests {
         let r = 0.8;
         let shape = DynamicsShape::Sphere { radius: r };
         for depth in [-0.8, -0.3, 0.0, 0.5, 0.8] {
-            let part = submerged(shape, Vector::ZERO, Rotation::IDENTITY, depth);
+            let part = submerged(&shape, Vector::ZERO, Rotation::IDENTITY, depth);
             let h = r + depth;
             assert!(close(
                 part.volume,
@@ -687,7 +733,7 @@ mod tests {
                 1.0e-12
             ));
         }
-        let half = submerged(shape, Vector::ZERO, Rotation::IDENTITY, 0.0);
+        let half = submerged(&shape, Vector::ZERO, Rotation::IDENTITY, 0.0);
         assert!(close(half.centroid.y, -3.0 * r / 8.0, 1.0e-12));
     }
 
@@ -707,7 +753,7 @@ mod tests {
         ] {
             let h = 0.01;
             let surface = bottom.y - r + h;
-            let part = submerged(shape, Vector::ZERO, rotation, surface);
+            let part = submerged(&shape, Vector::ZERO, rotation, surface);
             let exact = PI * h * h * (3.0 * r - h) / 3.0;
             assert!(
                 close(part.volume, exact, 1.0e-9),
@@ -720,7 +766,7 @@ mod tests {
         }
         let lying = Rotation::from_rotation_z(FRAC_PI_2);
         for d in [0.01, 0.2, 0.5, 0.79] {
-            let part = submerged(shape, Vector::ZERO, lying, d - r);
+            let part = submerged(&shape, Vector::ZERO, lying, d - r);
             let t = d - r;
             let segment = r * r * (PI - (t / r).acos()) + t * (r * r - t * t).sqrt();
             let exact = 2.0 * hh * segment + PI * d * d * (3.0 * r - d) / 3.0;
@@ -746,7 +792,7 @@ mod tests {
         let lowest = -(hh * 0.5f64.cos() + r);
         for dip in [0.02, 0.1] {
             let surface = lowest + dip;
-            let part = submerged(shape, Vector::ZERO, rotation, surface);
+            let part = submerged(&shape, Vector::ZERO, rotation, surface);
             let (volume, centroid) = sampled_region(hh, r, rotation, surface, lowest);
             assert!(
                 close(part.volume, volume, 0.01),
@@ -769,11 +815,11 @@ mod tests {
             half_height,
             radius,
         };
-        let whole = shape_volume(shape);
+        let whole = shape_volume(&shape);
         for angle in [0.0, 0.2, FRAC_PI_4, 1.3, FRAC_PI_2] {
             let rotation = Rotation::from_rotation_z(angle);
             for depth in [-0.7, -0.35, 0.0, 0.2, 0.55] {
-                let part = submerged(shape, Vector::ZERO, rotation, depth);
+                let part = submerged(&shape, Vector::ZERO, rotation, depth);
                 let reference = sampled(half_height, radius, rotation, depth);
                 assert!(
                     (part.volume - reference).abs() < 0.003 * whole,

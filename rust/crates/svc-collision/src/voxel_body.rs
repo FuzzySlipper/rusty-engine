@@ -729,56 +729,60 @@ impl DynamicsSolver {
             if !body.is_enabled() || filter.ignore == Some(id) {
                 continue;
             }
-            let collider = &self.world.colliders[body.colliders()[0]];
-            let groups: InteractionGroups = collider.collision_groups();
-            let reach = nearest.map_or(distance, |hit| hit.distance);
             let pose = body.position();
-            if groups.memberships.bits() & filter.collision_mask == 0
-                || !collider
-                    .shape()
-                    .compute_bounding_sphere(pose)
-                    .intersects_local_ray(&ray, reach)
-            {
-                continue;
-            }
             let surface = self.voxels.get(&id).and_then(|body| body.surface.as_ref());
-            if let Some(surface) = surface {
-                let local = ray.inverse_transform_by(pose);
-                if let Some(hit) = surface.cast_ray(&local, reach) {
-                    nearest = Some(DynamicsRayHit {
-                        body: id,
-                        distance: hit.distance,
-                        point: ray.point_at(hit.distance).to_array(),
-                        normal: pose.transform_vector(hit.normal).to_array(),
-                        voxel: Some(DynamicsVoxelHit {
-                            cell: hit.cell,
-                            local_point: local.point_at(hit.distance).to_array(),
-                        }),
-                    });
+            for &collider in body.colliders() {
+                let collider = &self.world.colliders[collider];
+                let groups: InteractionGroups = collider.collision_groups();
+                let reach = nearest.map_or(distance, |hit| hit.distance);
+                // A collider follows a moved body only in the next step.
+                let place = &(pose * collider.position_wrt_parent().unwrap_or(&Pose::IDENTITY));
+                if groups.memberships.bits() & filter.collision_mask == 0
+                    || !collider
+                        .shape()
+                        .compute_bounding_sphere(place)
+                        .intersects_local_ray(&ray, reach)
+                {
+                    continue;
                 }
-                continue;
+                if let Some(surface) = surface {
+                    let local = ray.inverse_transform_by(pose);
+                    if let Some(hit) = surface.cast_ray(&local, reach) {
+                        nearest = Some(DynamicsRayHit {
+                            body: id,
+                            distance: hit.distance,
+                            point: ray.point_at(hit.distance).to_array(),
+                            normal: pose.transform_vector(hit.normal).to_array(),
+                            voxel: Some(DynamicsVoxelHit {
+                                cell: hit.cell,
+                                local_point: local.point_at(hit.distance).to_array(),
+                            }),
+                        });
+                    }
+                    continue;
+                }
+                let Some(hit) = collider
+                    .shape()
+                    .cast_ray_and_get_normal(place, &ray, reach, true)
+                else {
+                    continue;
+                };
+                let point = ray.point_at(hit.time_of_impact);
+                let voxel = collider.shape().as_voxels().and_then(|voxels| {
+                    let cell = voxels.voxel_at_flat_id(hit.subshape)?;
+                    Some(DynamicsVoxelHit {
+                        cell: LocalVoxelCoord::new(cell.x as u32, cell.y as u32, cell.z as u32),
+                        local_point: pose.inverse_transform_point(point).to_array(),
+                    })
+                });
+                nearest = Some(DynamicsRayHit {
+                    body: id,
+                    distance: hit.time_of_impact,
+                    point: point.to_array(),
+                    normal: hit.normal.to_array(),
+                    voxel,
+                });
             }
-            let Some(hit) = collider
-                .shape()
-                .cast_ray_and_get_normal(pose, &ray, reach, true)
-            else {
-                continue;
-            };
-            let point = ray.point_at(hit.time_of_impact);
-            let voxel = collider.shape().as_voxels().and_then(|voxels| {
-                let cell = voxels.voxel_at_flat_id(hit.subshape)?;
-                Some(DynamicsVoxelHit {
-                    cell: LocalVoxelCoord::new(cell.x as u32, cell.y as u32, cell.z as u32),
-                    local_point: pose.inverse_transform_point(point).to_array(),
-                })
-            });
-            nearest = Some(DynamicsRayHit {
-                body: id,
-                distance: hit.time_of_impact,
-                point: point.to_array(),
-                normal: hit.normal.to_array(),
-                voxel,
-            });
         }
         nearest
     }

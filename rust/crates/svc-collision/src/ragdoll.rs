@@ -13,8 +13,9 @@
 
 use rapier3d_f64::prelude::{GenericJoint, Pose, Rotation, Vector};
 
-use crate::dynamics::{DynamicsBodyId, DynamicsBodyInput, DynamicsShape, DynamicsSolver};
+use crate::dynamics::{DynamicsBodyId, DynamicsBodyInput, DynamicsSolver};
 use crate::joint::{DynamicsJoint, DynamicsJointFrame, DynamicsJointLimit, DynamicsJointMotor};
+use crate::shape::DynamicsShape;
 use crate::DynamicsError;
 
 /// The shortest capsule core, so a bone shorter than its diameter still has

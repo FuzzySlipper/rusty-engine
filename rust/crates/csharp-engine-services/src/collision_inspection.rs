@@ -7,6 +7,8 @@
 //! first, then every live dynamics body, then voxel chunks and static
 //! meshes nearest the point first, until the lines run out.
 
+use engine_spatial::DynamicsShape;
+
 /// The most wire lines one inspection draws.
 pub const COLLISION_INSPECTION_LINES: usize = 65_536;
 /// How far a wire stands off the face or box it outlines, so the drawn
@@ -293,6 +295,52 @@ impl Pen {
         }
     }
 
+    /// A body's shape, or each it is made of.
+    pub(crate) fn shape(&mut self, shape: &DynamicsShape, at: [f64; 3], rotation: [f64; 4]) {
+        shape.placed(at, rotation, |shape, at, rotation| match shape {
+            DynamicsShape::Sphere { radius } => self.capsule(0.0, *radius, rotation, at),
+            DynamicsShape::Cuboid { half_extents } => {
+                self.oriented_box([0.0; 3], rotation, *half_extents, at);
+            }
+            DynamicsShape::CapsuleY {
+                half_height,
+                radius,
+            } => self.capsule(*half_height, *radius, rotation, at),
+            DynamicsShape::CylinderY {
+                half_height,
+                radius,
+            } => self.cylinder(*half_height, *radius, rotation, at),
+            DynamicsShape::Convex(convex) => {
+                for edge in convex.edges() {
+                    let [from, to] = edge.map(|end| add(rotate(rotation, end), at));
+                    self.line(from, to, false);
+                }
+            }
+            DynamicsShape::Compound(_) => {}
+        });
+    }
+
+    /// A Y-axis cylinder: its two ends, and four lines between them.
+    fn cylinder(&mut self, half_height: f64, radius: f64, rotation: [f64; 4], at: [f64; 3]) {
+        let point = |segment: usize, up: f64| {
+            let (sin, cos) =
+                (segment as f64 * std::f64::consts::TAU / CIRCLE_SEGMENTS as f64).sin_cos();
+            add(rotate(rotation, [radius * cos, up, radius * sin]), at)
+        };
+        for segment in 0..CIRCLE_SEGMENTS {
+            for up in [-half_height, half_height] {
+                self.line(point(segment, up), point(segment + 1, up), false);
+            }
+            if segment % (CIRCLE_SEGMENTS / 4) == 0 {
+                self.line(
+                    point(segment, -half_height),
+                    point(segment, half_height),
+                    false,
+                );
+            }
+        }
+    }
+
     /// A triangle's edges, stood off along its face normal; `steep` when
     /// the normal is steeper than `slope_cos`.
     fn triangle(&mut self, [a, b, c]: [[f64; 3]; 3], slope_cos: f64) {
@@ -310,6 +358,44 @@ impl Pen {
         self.line(b, c, steep);
         self.line(c, a, steep);
     }
+}
+
+/// The box about a body's shape where it is.
+pub(crate) fn shape_bounds(
+    shape: &DynamicsShape,
+    at: [f64; 3],
+    rotation: [f64; 4],
+) -> ([f64; 3], [f64; 3]) {
+    let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut take = |low: [f64; 3], high: [f64; 3]| {
+        min = std::array::from_fn(|axis| min[axis].min(low[axis]));
+        max = std::array::from_fn(|axis| max[axis].max(high[axis]));
+    };
+    shape.placed(at, rotation, |shape, at, rotation| {
+        let half = match *shape {
+            DynamicsShape::Sphere { radius } => [radius; 3],
+            DynamicsShape::Cuboid { half_extents } => half_extents,
+            DynamicsShape::CapsuleY {
+                half_height,
+                radius,
+            } => [radius, half_height + radius, radius],
+            DynamicsShape::CylinderY {
+                half_height,
+                radius,
+            } => [radius, half_height, radius],
+            DynamicsShape::Convex(ref convex) => {
+                for end in convex.edges().iter().flatten() {
+                    let end = add(rotate(rotation, *end), at);
+                    take(end, end);
+                }
+                return;
+            }
+            DynamicsShape::Compound(_) => return,
+        };
+        let (low, high) = turned_bounds(rotation, half, at);
+        take(low, high);
+    });
+    (min, max)
 }
 
 fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

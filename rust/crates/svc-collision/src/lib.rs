@@ -43,6 +43,7 @@ mod model_surface;
 mod nested;
 mod ragdoll;
 mod seams;
+mod shape;
 mod soft_body;
 mod soft_body_skin;
 mod static_mesh;
@@ -79,8 +80,7 @@ pub use tether::{
 pub use dynamics::{
     DynamicsAction, DynamicsAnchorObservation, DynamicsBodyId, DynamicsBodyInput,
     DynamicsBodyOutput, DynamicsContact, DynamicsEnvironmentReceipt, DynamicsError,
-    DynamicsMassProperties, DynamicsPerceived, DynamicsShape, DynamicsSleep, DynamicsSolver,
-    DynamicsStepReceipt,
+    DynamicsMassProperties, DynamicsPerceived, DynamicsSleep, DynamicsSolver, DynamicsStepReceipt,
 };
 pub use joint::{
     DynamicsJoint, DynamicsJointError, DynamicsJointFrame, DynamicsJointLimit, DynamicsJointMotor,
@@ -91,6 +91,7 @@ pub use ragdoll::{
     RagdollSpawn,
 };
 
+pub use shape::{DynamicsCompound, DynamicsConvex, DynamicsPart, DynamicsShape};
 pub use soft_body::{
     DynamicsSoftBodyBodyAttachment, DynamicsSoftBodyCellModel, DynamicsSoftBodyError,
     DynamicsSoftBodyForces, DynamicsSoftBodyId, DynamicsSoftBodyInput, DynamicsSoftBodyMaterial,

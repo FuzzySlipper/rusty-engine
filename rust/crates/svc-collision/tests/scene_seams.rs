@@ -115,7 +115,9 @@ fn bodies_slide_level_over_the_seams_of_the_scene() {
                         let mut solver = DynamicsSolver::new([0.0, -9.81, 0.0]);
                         solver.bind_environment(&projection);
                         let at = [start + moved, up, z];
-                        solver.insert_body(sliding(shape, at, speed)).unwrap();
+                        solver
+                            .insert_body(sliding(shape.clone(), at, speed))
+                            .unwrap();
                         let mut highest = 0.0_f64;
                         for _ in 0..150 {
                             solver.step(TICK, 1, &[]).unwrap();
@@ -148,7 +150,7 @@ fn a_side_that_is_dug_free_stops_what_comes_to_it() {
     projection.reconcile(&world, &[gone]);
     solver.bind_environment(&projection);
     for (shape, _) in SHAPES {
-        let mut body = sliding(shape, [-5.0, -4.0, 5.0], 8.0);
+        let mut body = sliding(shape.clone(), [-5.0, -4.0, 5.0], 8.0);
         body.friction = 0.5;
         solver.insert_body(body).unwrap();
         let mut furthest = f64::MIN;
@@ -183,10 +185,10 @@ fn bodies_thrown_at_rough_ground_stay_out_of_it() {
     };
     let shapes = SHAPES.map(|(shape, _)| shape);
     for throw in 0..200 {
-        let shape = [shapes[0], shapes[1], shapes[2], shapes[3], flat][throw % 5];
+        let shape = shapes.iter().chain([&flat]).nth(throw % 5).unwrap().clone();
         let speed = [2.0, 10.0, 30.0][throw % 3];
         let at = [random(-8.0, 8.0), 1.5, random(-8.0, 8.0)];
-        let mut body = sliding(shape, at, 0.0);
+        let mut body = sliding(shape.clone(), at, 0.0);
         body.friction = 0.5;
         body.locked_rotation_axes = [false; 3];
         body.angular_velocity = [random(0.0, 6.0); 3];

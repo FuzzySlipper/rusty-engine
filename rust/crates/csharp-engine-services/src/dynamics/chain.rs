@@ -177,8 +177,8 @@ impl RuntimeDynamicsBridge {
                     rotation: Quat::IDENTITY,
                     scale: Vec3::ONE,
                 },
-                RigidBodyShape::Sphere {
-                    radius: config.radius,
+                DynamicsShape::Sphere {
+                    radius: f64::from(config.radius),
                 },
                 config.properties,
             )?;

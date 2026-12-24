@@ -1,5 +1,6 @@
 mod anchor;
 mod chain;
+mod compound;
 mod ragdoll;
 mod severed;
 mod soft_body;
@@ -18,7 +19,7 @@ use engine_spatial::{
     DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsBodyOutput, DynamicsError,
     DynamicsMassProperties, DynamicsShape, DynamicsSleep, DynamicsSolver, DynamicsTether,
     DynamicsTetherEndpoint, DynamicsWaterPlane, DynamicsWaves, EntityTransform, Quat, RigidBody,
-    RigidBodyInertiaPolicy, RigidBodyShape, VoxelBodyId, VoxelBodyPose, VoxelCollisionScene,
+    RigidBodyInertiaPolicy, VoxelBodyId, VoxelBodyPose, VoxelCollisionScene,
 };
 
 use crate::composition::{
@@ -164,7 +165,7 @@ impl RuntimeDynamicsBridge {
         region: crate::collision_inspection::Region,
         wires: &mut crate::collision_inspection::Wires,
     ) {
-        use crate::collision_inspection::{turned_bounds, CollisionLineKind, CollisionSource};
+        use crate::collision_inspection::{shape_bounds, CollisionLineKind, CollisionSource};
         for (&world_id, world) in &self.worlds.live {
             world.inspect_voxel_bodies(world_id, region, wires);
             for (&body, component) in &world.bodies {
@@ -174,21 +175,7 @@ impl RuntimeDynamicsBridge {
                 if !component.enabled {
                     continue;
                 }
-                let (rotation, at) = (pose.rotation, pose.translation);
-                let half = match component.shape {
-                    RigidBodyShape::Sphere { radius } => [f64::from(radius); 3],
-                    RigidBodyShape::Cuboid { half_extents } => {
-                        [half_extents.x, half_extents.y, half_extents.z].map(f64::from)
-                    }
-                    RigidBodyShape::CapsuleY {
-                        half_height,
-                        radius,
-                    } => {
-                        let radius = f64::from(radius);
-                        [radius, f64::from(half_height) + radius, radius]
-                    }
-                };
-                let bounds = turned_bounds(rotation, half, at);
+                let bounds = shape_bounds(&component.shape, pose.translation, pose.rotation);
                 if !region.meets(bounds.0, bounds.1) {
                     continue;
                 }
@@ -200,18 +187,7 @@ impl RuntimeDynamicsBridge {
                     },
                     bounds,
                     CollisionLineKind::Body,
-                    |pen| match component.shape {
-                        RigidBodyShape::Sphere { radius } => {
-                            pen.capsule(0.0, f64::from(radius), rotation, at)
-                        }
-                        RigidBodyShape::Cuboid { .. } => {
-                            pen.oriented_box([0.0; 3], rotation, half, at)
-                        }
-                        RigidBodyShape::CapsuleY {
-                            half_height,
-                            radius,
-                        } => pen.capsule(f64::from(half_height), f64::from(radius), rotation, at),
-                    },
+                    |pen| pen.shape(&component.shape, pose.translation, pose.rotation),
                 );
             }
         }
@@ -821,7 +797,7 @@ impl RuntimeDynamicsBridge {
         let world = self.active_body(request.body.value)?;
         let world = self.active_world_mut(world)?;
         let handle = request.body.value;
-        let Some(shape) = world.bodies.get(&handle).map(|body| body.shape) else {
+        let Some(shape) = world.bodies.get(&handle).map(|body| body.shape.clone()) else {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_DYNAMICS_UPDATE",
                 "a voxel body's mass is that of its cells; VoxelBodies.SetProperties changes how it behaves",
@@ -945,7 +921,11 @@ impl DynamicsWorld {
         let Some(body) = self.bodies.get(&handle) else {
             return self.voxel_body_mass(handle);
         };
-        let properties = body.mass_properties();
+        let (_, properties) = (self.solver.body_mass(DynamicsBodyId(handle)))
+            .expect("a live body handle has a solver body");
+        let [x, y, z, w] = properties
+            .principal_inertia_local_frame
+            .map(|part| part as f32);
         let policy = match body.inertia {
             RigidBodyInertiaPolicy::DeriveFromShapeAndMass => {
                 NativeDynamicsMassPolicyKind::DeriveFromShapeAndMass
@@ -953,18 +933,12 @@ impl DynamicsWorld {
             RigidBodyInertiaPolicy::Explicit { .. } => NativeDynamicsMassPolicyKind::Explicit,
         };
         NativeMassProperties {
-            available: properties.is_some(),
+            available: true,
             mass: body.mass,
-            principal_inertia: properties.map_or(NativeVec3::default(), |value| {
-                native_vec3(value.principal_inertia)
-            }),
+            principal_inertia: native_vec3(vec3_f32(properties.principal_inertia)),
             policy,
-            center_of_mass: properties.map_or(NativeVec3::default(), |value| {
-                native_vec3(value.center_of_mass)
-            }),
-            principal_inertia_local_frame: properties.map_or(NativeQuat::default(), |value| {
-                native_quat(value.principal_inertia_local_frame)
-            }),
+            center_of_mass: native_vec3(vec3_f32(properties.center_of_mass)),
+            principal_inertia_local_frame: NativeQuat { x, y, z, w },
         }
     }
 
@@ -1018,21 +992,7 @@ fn body_input(
         id: DynamicsBodyId(id),
         translation: vec3_f64(transform.translation),
         rotation: quat_f64(transform.rotation),
-        shape: match body.shape {
-            RigidBodyShape::Sphere { radius } => DynamicsShape::Sphere {
-                radius: f64::from(radius),
-            },
-            RigidBodyShape::Cuboid { half_extents } => DynamicsShape::Cuboid {
-                half_extents: vec3_f64(half_extents),
-            },
-            RigidBodyShape::CapsuleY {
-                half_height,
-                radius,
-            } => DynamicsShape::CapsuleY {
-                half_height: f64::from(half_height),
-                radius: f64::from(radius),
-            },
-        },
+        shape: body.shape.clone(),
         mass: f64::from(body.mass),
         mass_properties: match body.inertia {
             RigidBodyInertiaPolicy::DeriveFromShapeAndMass => None,
@@ -1109,8 +1069,8 @@ fn cuboid_body_config(
     value: NativeDynamicsBodyConfig,
 ) -> Result<BodyConfig, CsharpEngineServicesError> {
     let transform = checked_transform(value.transform);
-    let shape = RigidBodyShape::Cuboid {
-        half_extents: native_vec3_value(value.half_extents),
+    let shape = DynamicsShape::Cuboid {
+        half_extents: vec3_f64(native_vec3_value(value.half_extents)),
     };
     body_config_with_properties(transform, shape, value.properties)
 }
@@ -1121,8 +1081,8 @@ fn cuboid_body_properties_config(
     let transform = checked_transform(value.transform);
     body_config_with_properties(
         transform,
-        RigidBodyShape::Cuboid {
-            half_extents: native_vec3_value(value.half_extents),
+        DynamicsShape::Cuboid {
+            half_extents: vec3_f64(native_vec3_value(value.half_extents)),
         },
         value.properties,
     )
@@ -1134,8 +1094,8 @@ fn sphere_body_properties_config(
     let transform = checked_transform(value.transform);
     body_config_with_properties(
         transform,
-        RigidBodyShape::Sphere {
-            radius: value.radius,
+        DynamicsShape::Sphere {
+            radius: f64::from(value.radius),
         },
         value.properties,
     )
@@ -1147,9 +1107,9 @@ fn capsule_body_config(
     let transform = checked_transform(value.transform);
     body_config_with_properties(
         transform,
-        RigidBodyShape::CapsuleY {
-            half_height: value.half_height,
-            radius: value.radius,
+        DynamicsShape::CapsuleY {
+            half_height: f64::from(value.half_height),
+            radius: f64::from(value.radius),
         },
         value.properties,
     )
@@ -1174,7 +1134,7 @@ fn rigid_body_inertia_policy(
 
 fn body_config_with_properties(
     transform: EntityTransform,
-    shape: RigidBodyShape,
+    shape: DynamicsShape,
     properties: NativeDynamicsBodyProperties,
 ) -> Result<BodyConfig, CsharpEngineServicesError> {
     Ok(BodyConfig {
@@ -1192,7 +1152,7 @@ fn sleep(value: NativeDynamicsSleepThresholds) -> DynamicsSleep {
 }
 
 fn body_with_properties(
-    shape: RigidBodyShape,
+    shape: DynamicsShape,
     properties: NativeDynamicsBodyProperties,
 ) -> Result<RigidBody, CsharpEngineServicesError> {
     let mut body = RigidBody::dynamic(shape, properties.mass);
@@ -1624,6 +1584,7 @@ pub(crate) fn api(bridge: &mut RuntimeDynamicsBridge) -> NativeDynamicsApi {
         create_cuboid_body,
         create_sphere_body_with_properties,
         create_capsule_body,
+        create_compound_body: compound::create_compound_body,
         bind_world_collision,
         rebase_world_origin,
         destroy_body,
@@ -1763,7 +1724,7 @@ mod tests {
         }
     }
 
-    fn body_config(translation: NativeVec3) -> NativeDynamicsBodyConfig {
+    pub(super) fn body_config(translation: NativeVec3) -> NativeDynamicsBodyConfig {
         NativeDynamicsBodyConfig {
             transform: transform(translation),
             half_extents: NativeVec3 {
@@ -3708,13 +3669,13 @@ mod tests {
                 },
             })
             .unwrap();
-        assert!(
-            !bridge
-                .read(NativeDynamicsReadRequest { body: capsule })
-                .unwrap()
-                .mass_properties
-                .available
-        );
+        let standing = bridge
+            .read(NativeDynamicsReadRequest { body: capsule })
+            .unwrap()
+            .mass_properties;
+        assert!(standing.available);
+        // It turns about its length more easily than end over end.
+        assert!(standing.principal_inertia.y < 0.2 * standing.principal_inertia.x);
         let sphere = bridge
             .replace_sphere_body(NativeDynamicsReplaceSphereBodyRequest {
                 body: cuboid,

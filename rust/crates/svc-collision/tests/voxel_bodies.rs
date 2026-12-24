@@ -462,7 +462,7 @@ fn a_sleeper_falls_when_the_cells_under_it_go() {
     for (level, id) in stack.into_iter().enumerate() {
         let y = 0.25 + 0.2 + 0.4 * level as f64;
         solver
-            .insert_body(solid_body(id, cube, [1.2, y, 1.2]))
+            .insert_body(solid_body(id, cube.clone(), [1.2, y, 1.2]))
             .unwrap();
     }
     step(&mut solver, 120);
@@ -539,7 +539,7 @@ fn joints_and_ropes_hold_on_to_a_body_through_its_edits() {
     let ball = DynamicsShape::Sphere { radius: 0.1 };
     let hung = DynamicsBodyId(4);
     solver
-        .insert_body(solid_body(OTHER, ball, [0.5, -0.5, 0.125]))
+        .insert_body(solid_body(OTHER, ball.clone(), [0.5, -0.5, 0.125]))
         .unwrap();
     solver
         .insert_body(solid_body(hung, ball, [0.25, -1.0, 0.125]))
@@ -1169,7 +1169,7 @@ fn ordinary_bodies_thrown_at_voxels_stop_at_them() {
                     let thrown = DynamicsBodyInput {
                         linear_velocity: [sideways, 0.0, -speed],
                         continuous_collision: true,
-                        ..solid_body(BODY, shape, [0.013, 0.021, gap + reach])
+                        ..solid_body(BODY, shape.clone(), [0.013, 0.021, gap + reach])
                     };
                     solver.insert_body(thrown).unwrap();
                     step(&mut solver, 6);
@@ -1204,7 +1204,7 @@ fn a_turned_wall_of_voxels_stops_what_is_thrown_at_it() {
             ..at(x, y, z)
         };
         let wall = block([32, 32, 1], pose).with_support([l(0, 0, 0)]);
-        for shape in shapes {
+        for shape in shapes.clone() {
             for speed in [20.0, 60.0, 150.0] {
                 for part in 0..10 {
                     let mut solver = DynamicsSolver::new([0.0; 3]);
@@ -1215,7 +1215,7 @@ fn a_turned_wall_of_voxels_stops_what_is_thrown_at_it() {
                         rotation: turn.to_array(),
                         linear_velocity: place(0.1 * speed, 0.0, -speed),
                         continuous_collision: true,
-                        ..solid_body(BODY, shape, place(-0.5, 0.02, from))
+                        ..solid_body(BODY, shape.clone(), place(-0.5, 0.02, from))
                     };
                     solver.insert_body(thrown).unwrap();
                     step(&mut solver, 4);

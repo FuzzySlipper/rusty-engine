@@ -57,7 +57,7 @@ fn lake(current: [f64; 2]) -> DynamicsWaterPlane {
 fn world(bodies: &[DynamicsBodyInput], current: [f64; 2]) -> DynamicsSolver {
     let mut solver = DynamicsSolver::new([0.0, -GRAVITY, 0.0]);
     for body in bodies {
-        solver.insert_body(*body).unwrap();
+        solver.insert_body(body.clone()).unwrap();
     }
     solver
         .set_water(vec![lake(current)], bodies.iter().map(|body| body.id))
@@ -279,10 +279,10 @@ fn bodies_out_of_the_water_or_not_named_fall() {
     let sphere = DynamicsShape::Sphere { radius: 0.3 };
     let mut solver = DynamicsSolver::new([0.0, -GRAVITY, 0.0]);
     solver
-        .insert_body(body(1, sphere, 10.0, [0.0, SURFACE, 0.0]))
+        .insert_body(body(1, sphere.clone(), 10.0, [0.0, SURFACE, 0.0]))
         .unwrap();
     solver
-        .insert_body(body(2, sphere, 10.0, [5000.0, SURFACE, 0.0]))
+        .insert_body(body(2, sphere.clone(), 10.0, [5000.0, SURFACE, 0.0]))
         .unwrap();
     solver
         .insert_body(body(3, sphere, 10.0, [3.0, SURFACE, 0.0]))

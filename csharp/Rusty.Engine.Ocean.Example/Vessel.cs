@@ -28,6 +28,7 @@ internal static class Vessel
 
     private const ulong Drawn = 1;
     private static readonly HullForm Hull = new(Vector3.Zero, new(Beam / 2, Depth / 2, Length / 2), Bow: 0.1f, Stern: 0.75f, Floor: 0.6f);
+    private const float BarrelRadius = 0.36f, BarrelLength = 1, BarrelMass = 90;
     /// <summary>A place low in the hold, and one as low outside the hull.</summary>
     private static readonly Vector3 Hold = new(0, -1.6f, -2);
     private static readonly Vector3 Overboard = new(Beam, -1.6f, -2);
@@ -43,9 +44,10 @@ internal static class Vessel
 
         using Ocean ocean = engine.Ocean.Create(new OceanCreateRequest(Seed, SeaDepth, engine.Ocean.PresetConditions(OceanPreset.RoughSea)));
         using DynamicsWorld world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -Gravity, 0)));
-        using DynamicsBody vessel = engine.Dynamics.CreateBody(new DynamicsCreateBodyRequest(world, new DynamicsBodyConfig(
+        // She is hollow: what is loose in her hold rolls about in it.
+        using DynamicsBody vessel = engine.Dynamics.CreateBody(world,
             new Transform(new Vector3(0, Depth / 2 - Draft, 0), Quaternion.Identity, Vector3.One),
-            Hull.HalfExtents, mass, Laden(mass, laden.Center), default, GravityScale: 1)));
+            new BodyShape().Planks(Hull, Planking), Properties(mass, Laden(mass, laden.Center)));
         DynamicsHullReceipt hull = engine.Dynamics.SetHull(vessel, cells, DynamicsHullDrag.Ship);
         Check.Near(hull.Volume, Hull.Volume, 1e-3f * Hull.Volume, "the Engine floats the same hull");
         engine.Dynamics.SetWater(new DynamicsWaterRequest(world, ocean, new[] { vessel }));
@@ -70,7 +72,33 @@ internal static class Vessel
         Check.That(list < 0.7f && heave > 1, "it rides the gale upright");
 
         Run(engine, step, vessel);
+        Carry(engine, step, vessel);
         KeepDry(engine, ocean, world, vessel);
+    }
+
+    /// <summary>A barrel laid in the hold rolls from side to side with her, and stays in.</summary>
+    private static void Carry(IEngineContext engine, DynamicsStepRequest step, DynamicsBody vessel)
+    {
+        Transform at = engine.Dynamics.Read(new DynamicsReadRequest(vessel)).Transform;
+        Vector3 along = Vector3.UnitZ * (BarrelLength / 2);
+        using DynamicsBody barrel = engine.Dynamics.CreateBody(step.World, at with { Translation = Place(at, new(0, BarrelRadius - Depth / 2 + Planking, 0)) },
+            new BodyShape().Cylinder(-along, along, BarrelRadius), Properties(BarrelMass, default));
+        Vector3 inside = default;
+        float port = 0, starboard = 0, rolled = 0;
+        for (int now = 0; now < 60 * Second; now++)
+        {
+            engine.Dynamics.Step(step);
+            at = engine.Dynamics.Read(new DynamicsReadRequest(vessel)).Transform;
+            Vector3 place = Vector3.Transform(engine.Dynamics.Read(new DynamicsReadRequest(barrel)).Transform.Translation - at.Translation,
+                Quaternion.Conjugate(at.Rotation));
+            if (now > 0) rolled += MathF.Abs(place.X - inside.X);
+            inside = place;
+            (port, starboard) = (MathF.Max(port, inside.X), MathF.Min(starboard, inside.X));
+            Check.That(MathF.Abs(inside.X) < Beam / 2 - Planking && MathF.Abs(inside.Z) < Length / 2 - Planking
+                && inside.Y > Planking - Depth / 2 && inside.Y < Depth / 2, $"the barrel is in the hold after {now} steps, at {inside}");
+        }
+        Console.WriteLine($"The barrel in its hold rolled {rolled:F0} m in a minute, from {starboard:F1} m to {port:F1} m across it.");
+        Check.That(rolled > 5 && port - starboard > 1, "the barrel rolls about");
     }
 
     /// <summary>The engine drives it along its keel, not across it.</summary>
@@ -118,6 +146,9 @@ internal static class Vessel
     }
 
     private static Vector3 Place(Transform at, Vector3 local) => at.Translation + Vector3.Transform(local, at.Rotation);
+
+    private static DynamicsBodyProperties Properties(float mass, DynamicsMassPolicy policy) => new(mass, policy, default, default, default,
+        0, 0, 1, 0.5f, 0, uint.MaxValue, uint.MaxValue, true, false, false);
 
     private static DynamicsMassPolicy Laden(float mass, Vector3 buoyancy)
     {

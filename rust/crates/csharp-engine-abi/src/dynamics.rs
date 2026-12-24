@@ -286,6 +286,58 @@ pub struct NativeDynamicsCapsuleBodyConfig {
     pub properties: NativeDynamicsBodyProperties,
 }
 
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeDynamicsPartShape {
+    /// Of `half_extents`.
+    Box = 0,
+    /// Of `radius`.
+    Sphere = 1,
+    /// Along the part's Y: `half_height` from its centre to the centre of
+    /// each round end, of `radius`.
+    Capsule = 2,
+    /// Along the part's Y, `half_height` from its centre to each flat end.
+    Cylinder = 3,
+    /// The convex hull of `point_count` of the request's points, from
+    /// `first_point` on.
+    Convex = 4,
+}
+
+/// One of the shapes a body is made of, at `position` in the body's space and
+/// turned by `rotation`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeDynamicsPart {
+    pub shape: NativeDynamicsPartShape,
+    pub position: NativeVec3,
+    pub rotation: NativeQuat,
+    pub half_extents: NativeVec3,
+    pub half_height: f32,
+    pub radius: f32,
+    pub first_point: u32,
+    pub point_count: u32,
+}
+
+/// Creates one body made of `parts`, which never move against each other or
+/// collide with each other. Everything else meets each of them as it would
+/// alone, so a body may be hollow: a hold, a gateway, a table. A mass that is
+/// derived is spread evenly through the parts, and the body turns about its
+/// centre, wherever that is in the body's space. Water and wind act on the
+/// parts together too. Where two overlap both count, for the mass and for the
+/// water. A convex part whose points lie on one line is left out with a
+/// warning. What the body touches is one contact, however many parts do.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeDynamicsCreateCompoundBodyRequest {
+    pub world: NativeDynamicsWorldHandle,
+    pub transform: NativeTransform,
+    pub parts: *const NativeDynamicsPart,
+    pub parts_len: usize,
+    pub points: *const NativeVec3,
+    pub points_len: usize,
+    pub properties: NativeDynamicsBodyProperties,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeDynamicsCreateCuboidBodyRequest {
@@ -437,8 +489,7 @@ pub struct NativeDynamicsReadRequest {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeMassProperties {
-    /// Whether the current Engine shape policy has a derived principal-inertia
-    /// readout. Custom inertia belongs to the separately tracked 7219 owner.
+    /// True for every live body, whatever its shape.
     pub available: bool,
     pub mass: f32,
     pub principal_inertia: NativeVec3,

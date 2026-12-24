@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use core_space::ChunkCoord;
+use parry3d_f64::bounding_volume::BoundingVolume;
 use rapier3d_f64::prelude::{
     ActiveHooks, ColliderBuilder, ColliderHandle, Group, IntegrationParameters, InteractionGroups,
     InteractionTestMode, LockedAxes, MassProperties, PhysicsWorld, Pose, RigidBody,
@@ -13,6 +14,7 @@ use crate::hull::{DynamicsHull, SolverHull, WaterLoad};
 use crate::joint::{DynamicsJoint, DynamicsJointError, DynamicsJointMotor, SolverJoint};
 use crate::nested::NestedBodies;
 use crate::seams::{SceneBoxes, SceneContacts, VoxelMotions};
+use crate::shape::{rolling_radius, DynamicsShape};
 use crate::soft_body::{
     soft_id, DynamicsSoftBodyError, DynamicsSoftBodyId, DynamicsSoftBodySettings, SolverSoftBody,
     TearEvents,
@@ -39,13 +41,6 @@ const ROLLING_RESISTANCE: f64 = 0.02;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DynamicsBodyId(pub u64);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum DynamicsShape {
-    Sphere { radius: f64 },
-    Cuboid { half_extents: [f64; 3] },
-    CapsuleY { half_height: f64, radius: f64 },
-}
-
 /// Authored mass properties for one dynamics body.
 ///
 /// The body's `mass` remains the sole authoritative total mass. This tuple
@@ -58,7 +53,7 @@ pub struct DynamicsMassProperties {
     pub principal_inertia_local_frame: [f64; 4],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DynamicsBodyInput {
     pub id: DynamicsBodyId,
     pub translation: [f64; 3],
@@ -139,6 +134,8 @@ pub struct DynamicsBodyOutput {
     pub sleeping: bool,
 }
 
+/// A body touching another, or one thing of the environment, over the latest
+/// step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DynamicsContact {
     pub first: DynamicsBodyId,
@@ -411,13 +408,55 @@ impl DynamicsSolver {
         mut body: DynamicsBodyInput,
     ) -> Result<DynamicsPerceived, DynamicsError> {
         let perceived = admit_body(&mut body)?;
-        let (handle, _) = self
-            .world
-            .insert(rigid_builder(&body), shape_builder(&body));
-        apply_sleep(&mut self.world.bodies[handle], body.sleep);
+        let handle = self.insert(&body);
         self.bodies.insert(body.id, handle);
         self.shapes.insert(body.id, body.shape);
         Ok(perceived)
+    }
+
+    /// Put a body in the world with a collider for each shape it is made of.
+    fn insert(&mut self, body: &DynamicsBodyInput) -> RigidBodyHandle {
+        let mut rigid = rigid_builder(body);
+        if let Some(properties) = body.mass_properties {
+            rigid = rigid.additional_mass_properties(MassProperties::with_principal_inertia_frame(
+                vector(properties.center_of_mass),
+                body.mass,
+                vector(properties.principal_inertia),
+                rotation(properties.principal_inertia_local_frame),
+            ));
+        }
+        let handle = self.world.insert_body(rigid);
+        let volume = shape_volume(&body.shape);
+        body.shape.each(Pose::IDENTITY, &mut |at, shape| {
+            // Each has its part of a mass that is spread over them. Shapes
+            // without a volume are points and segments, all alike.
+            let mass = match body.mass_properties {
+                Some(_) => 0.0,
+                None if volume > 0.0 => body.mass * (shape_volume(shape) / volume),
+                None => body.mass / body.shape.count() as f64,
+            };
+            let collider = ColliderBuilder::new(shape.shared()).position(at).mass(mass);
+            self.world
+                .insert_collider(contact_material(collider, body), Some(handle));
+        });
+        let inserted = &mut self.world.bodies[handle];
+        // An explicit mass counts from the first step on otherwise.
+        inserted.recompute_mass_properties_from_colliders(&self.world.colliders);
+        apply_sleep(inserted, body.sleep);
+        handle
+    }
+
+    /// A body's mass, its centre and its inertia, in the body's space. A voxel
+    /// body's are [`Self::voxel_body_mass`].
+    pub fn body_mass(&self, id: DynamicsBodyId) -> Option<(f64, DynamicsMassProperties)> {
+        let body = &self.world.bodies[*self.bodies.get(&id)?];
+        let local = &body.mass_properties().local_mprops;
+        let properties = DynamicsMassProperties {
+            center_of_mass: local.local_com.to_array(),
+            principal_inertia: local.principal_inertia().to_array(),
+            principal_inertia_local_frame: local.principal_inertia_local_frame.to_array(),
+        };
+        Some((local.mass(), properties))
     }
 
     /// Remove a body and every rope and joint attached to it. Returns the
@@ -474,10 +513,7 @@ impl DynamicsSolver {
             .collect::<Vec<_>>();
         let soft_attachments = self.detach_soft_bodies_from(previous);
         self.world.remove_body(previous);
-        let (handle, _) = self
-            .world
-            .insert(rigid_builder(&body), shape_builder(&body));
-        apply_sleep(&mut self.world.bodies[handle], body.sleep);
+        let handle = self.insert(&body);
         if kinematic {
             self.world.bodies[handle].set_body_type(RigidBodyType::KinematicPositionBased, true);
         }
@@ -948,7 +984,7 @@ impl DynamicsSolver {
                 continue;
             };
             let face = match (self.shapes.get(id), self.voxels.get_mut(id)) {
-                (Some(&shape), _) => Face::of(shape),
+                (Some(shape), _) => Face::of(shape),
                 (None, Some(voxels)) => voxels.face(&self.world, handle),
                 (None, None) => continue,
             };
@@ -994,11 +1030,12 @@ impl DynamicsSolver {
             if !body.is_enabled() {
                 continue;
             }
-            // A voxel body's own origin is a corner of its grid.
+            // A voxel body's own origin is a corner of its grid, and that of
+            // a body made of several shapes is anywhere.
             let (pose, com) = substep.place(body);
             let centre = match shape {
+                None | Some(DynamicsShape::Compound(_)) => com,
                 Some(_) => pose.translation,
-                None => com,
             };
             let hull = self.hulls.get_mut(id);
             // Moving water a body stands in, by its index: any at its centre.
@@ -1053,8 +1090,10 @@ impl DynamicsSolver {
                 (None, Water::Moving(index, fluid)) => {
                     let Some(waves) = waves else { continue };
                     if since == 0.0 {
-                        let bounds = self.world.colliders[body.colliders()[0]].compute_aabb();
-                        let reach = bounds.half_extents();
+                        let bounds = (body.colliders().iter())
+                            .map(|&part| self.world.colliders[part].compute_aabb())
+                            .reduce(|all, part| BoundingVolume::merged(&all, &part));
+                        let reach = bounds.map_or(Vector::ZERO, |all| all.half_extents());
                         let rests = &mut floating.rests;
                         floating.over =
                             footing(centre, [reach.x, reach.z], |place, span, corner| {
@@ -1067,8 +1106,8 @@ impl DynamicsSolver {
                     };
                     let surface = over.after(since);
                     let (part, volume) = match (shape, self.voxels.get_mut(id)) {
-                        (Some(&shape), _) => (
-                            submerged_under(shape, centre, pose.rotation, &surface),
+                        (Some(shape), _) => (
+                            submerged_under(shape, pose.translation, pose.rotation, &surface),
                             shape_volume(shape),
                         ),
                         (None, Some(voxels)) => (
@@ -1090,8 +1129,8 @@ impl DynamicsSolver {
                 (None, Water::Flat(plane)) => {
                     let surface = WaterSurface::level(plane.surface);
                     let (part, volume) = match (shape, self.voxels.get_mut(id)) {
-                        (Some(&shape), _) => (
-                            submerged_under(shape, centre, pose.rotation, &surface),
+                        (Some(shape), _) => (
+                            submerged_under(shape, pose.translation, pose.rotation, &surface),
                             shape_volume(shape),
                         ),
                         (None, Some(voxels)) => (
@@ -1291,6 +1330,9 @@ impl DynamicsSolver {
             self.end_soft_step();
         }
         self.contacts.clear();
+        // Where a body made of several shapes has its contact with another
+        // body, or with one thing of the environment.
+        let mut found = BTreeMap::new();
         for pair in self
             .world
             .contact_pairs()
@@ -1306,17 +1348,37 @@ impl DynamicsSolver {
             }
             let first = dynamic_id(first);
             let second = dynamic_id(second);
-            let (first, second) = match (first, second) {
-                (Some(first), second) => (first, second),
-                (None, Some(second)) => (second, None),
+            let (first, second, other) = match (first, second) {
+                (Some(first), second) => (first, second, pair.collider2),
+                (None, Some(second)) => (second, None, pair.collider1),
                 (None, None) => continue,
             };
-            self.contacts.push(DynamicsContact {
+            // An impulse is from the first collider to the second.
+            let turned = other == pair.collider1;
+            let contact = DynamicsContact {
                 first,
                 second,
                 impulse: pair.total_impulse().to_array(),
                 impulse_magnitude: pair.total_impulse_magnitude(),
-            });
+            };
+            let several = |id| matches!(self.shapes.get(&id), Some(DynamicsShape::Compound(_)));
+            if several(first) || second.is_some_and(several) {
+                let with = match second {
+                    Some(second) => (first.min(second), Some(first.max(second)), None),
+                    None => (first, None, Some(other.into_raw_parts())),
+                };
+                let (at, way) = *found.entry(with).or_insert((self.contacts.len(), turned));
+                if let Some(known) = self.contacts.get_mut(at) {
+                    let along = (known.first == first) == (way == turned);
+                    let sign = if along { 1.0 } else { -1.0 };
+                    for (sum, part) in known.impulse.iter_mut().zip(contact.impulse) {
+                        *sum += sign * part;
+                    }
+                    known.impulse_magnitude += contact.impulse_magnitude;
+                    continue;
+                }
+            }
+            self.contacts.push(contact);
         }
         self.contacts
             .sort_by_key(|contact| (contact.first, contact.second));
@@ -1405,8 +1467,8 @@ impl DynamicsSolver {
         }
     }
 
-    /// Rolling resistance, which Rapier has none of: a sphere or capsule
-    /// touching anything loses rolling speed (its spin about axes along the
+    /// Rolling resistance, which Rapier has none of: a sphere, capsule or
+    /// cylinder touching anything loses rolling speed (its spin about axes along the
     /// contact) at `ROLLING_RESISTANCE` times gravity, as on hard ground.
     /// Without it a capsule lying on its side keeps rolling on the solver's
     /// contact corrections and never sleeps (#10203).
@@ -1415,7 +1477,7 @@ impl DynamicsSolver {
         if deceleration <= 0.0 {
             return;
         }
-        let mut touching: BTreeMap<DynamicsBodyId, Vector> = BTreeMap::new();
+        let mut touching: BTreeMap<DynamicsBodyId, (Vector, f64)> = BTreeMap::new();
         for pair in self
             .world
             .contact_pairs()
@@ -1429,17 +1491,19 @@ impl DynamicsSolver {
                 continue;
             };
             for collider in [pair.collider1, pair.collider2] {
-                if let Some(id) = dynamic_id(self.world.colliders[collider].user_data) {
-                    touching.entry(id).or_insert(manifold.data.normal);
+                let collider = &self.world.colliders[collider];
+                let round = rolling_radius(collider.shape());
+                if let (Some(id), Some(radius)) = (dynamic_id(collider.user_data), round) {
+                    // Of several shapes of one body it rolls on the widest.
+                    let found = (manifold.data.normal, radius);
+                    let rolls_on = touching.entry(id).or_insert(found);
+                    if radius > rolls_on.1 {
+                        *rolls_on = found;
+                    }
                 }
             }
         }
-        for (id, normal) in touching {
-            let radius = match self.shapes.get(&id) {
-                Some(DynamicsShape::Sphere { radius }) => *radius,
-                Some(DynamicsShape::CapsuleY { radius, .. }) => *radius,
-                _ => continue,
-            };
+        for (id, (normal, radius)) in touching {
             let Some(&handle) = self.bodies.get(&id) else {
                 continue;
             };
@@ -1534,23 +1598,7 @@ pub(crate) fn rigid_builder(body: &DynamicsBodyInput) -> RigidBodyBuilder {
         .user_data(body_data(body.id))
 }
 
-/// Its shape, carrying its whole mass.
-fn shape_builder(body: &DynamicsBodyInput) -> ColliderBuilder {
-    let collider = ColliderBuilder::new(shared_shape(body.shape));
-    let collider = if let Some(properties) = body.mass_properties {
-        collider.mass_properties(MassProperties::with_principal_inertia_frame(
-            vector(properties.center_of_mass),
-            body.mass,
-            vector(properties.principal_inertia),
-            rotation(properties.principal_inertia_local_frame),
-        ))
-    } else {
-        collider.mass(body.mass)
-    };
-    contact_material(collider, body)
-}
-
-/// What `body` says of its contacts, given to its collider.
+/// What `body` says of its contacts, given to a collider of it.
 pub(crate) fn contact_material(
     collider: ColliderBuilder,
     body: &DynamicsBodyInput,
@@ -1598,7 +1646,6 @@ pub(crate) fn admit_body(body: &mut DynamicsBodyInput) -> Result<DynamicsPerceiv
             body.angular_damping,
             body.gravity_scale,
         ])
-        .chain(shape_sizes(body.shape))
         .all(f64::is_finite);
     let rotation = unit_rotation(body.rotation).ok_or(refused.clone())?;
     if !finite {
@@ -1614,12 +1661,13 @@ pub(crate) fn admit_body(body: &mut DynamicsBodyInput) -> Result<DynamicsPerceiv
                         .chain(properties.principal_inertia)
                         .all(f64::is_finite)
                 })
-                .ok_or(refused)?,
+                .ok_or(refused.clone())?,
         ),
         None => None,
     };
+    let shape = body.shape.admit().map_err(|()| refused)?;
     body.rotation = rotation;
-    let perceived = !shape_sizes(body.shape).into_iter().all(|size| size > 0.0)
+    let perceived = shape
         || body.mass <= 0.0
         || body.linear_damping < 0.0
         || body.angular_damping < 0.0
@@ -1633,21 +1681,6 @@ pub(crate) fn admit_body(body: &mut DynamicsBodyInput) -> Result<DynamicsPerceiv
                 || (norm_squared(properties.principal_inertia_local_frame) - 1.0).abs()
                     > MASS_PROPERTIES_FRAME_NORMALIZATION_TOLERANCE
         });
-    body.shape = match body.shape {
-        DynamicsShape::Sphere { radius } => DynamicsShape::Sphere {
-            radius: radius.abs(),
-        },
-        DynamicsShape::Cuboid { half_extents } => DynamicsShape::Cuboid {
-            half_extents: half_extents.map(f64::abs),
-        },
-        DynamicsShape::CapsuleY {
-            half_height,
-            radius,
-        } => DynamicsShape::CapsuleY {
-            half_height: half_height.abs(),
-            radius: radius.abs(),
-        },
-    };
     body.mass = body.mass.max(0.0);
     // Rapier damps by `v / (1 + dt * damping)`: a negative damping can
     // divide by zero.
@@ -1660,17 +1693,6 @@ pub(crate) fn admit_body(body: &mut DynamicsBodyInput) -> Result<DynamicsPerceiv
         properties.principal_inertia_local_frame = frame;
     }
     Ok(perceived.then_some("body"))
-}
-
-fn shape_sizes(shape: DynamicsShape) -> [f64; 3] {
-    match shape {
-        DynamicsShape::Sphere { radius } => [radius; 3],
-        DynamicsShape::Cuboid { half_extents } => half_extents,
-        DynamicsShape::CapsuleY {
-            half_height,
-            radius,
-        } => [half_height, radius, radius],
-    }
 }
 
 /// The documented rule a trusted request broke and went on past, named for
@@ -1713,19 +1735,6 @@ pub(crate) fn mask_locked_axes(value: [f64; 3], locked_axes: [bool; 3]) -> Vecto
 
 fn shape_key(shape: &SharedShape) -> usize {
     Arc::as_ptr(&shape.0).cast::<()>() as usize
-}
-
-fn shared_shape(shape: DynamicsShape) -> SharedShape {
-    match shape {
-        DynamicsShape::Sphere { radius } => SharedShape::ball(radius),
-        DynamicsShape::Cuboid { half_extents } => {
-            SharedShape::cuboid(half_extents[0], half_extents[1], half_extents[2])
-        }
-        DynamicsShape::CapsuleY {
-            half_height,
-            radius,
-        } => SharedShape::capsule_y(half_height, radius),
-    }
 }
 
 /// A body the water acts on.
@@ -2091,7 +2100,7 @@ mod tests {
         };
         solver
             .insert_body(DynamicsBodyInput {
-                shape: plate,
+                shape: plate.clone(),
                 ..body()
             })
             .unwrap();
@@ -2315,7 +2324,7 @@ mod tests {
     fn solver(gravity: [f64; 3], bodies: &[DynamicsBodyInput]) -> DynamicsSolver {
         let mut solver = DynamicsSolver::new(gravity);
         for body in bodies {
-            solver.insert_body(*body).unwrap();
+            solver.insert_body(body.clone()).unwrap();
         }
         solver
     }
@@ -2358,7 +2367,7 @@ mod tests {
             body.rotation = [0.0, 0.0, (0.3_f64).sin(), (0.3_f64).cos()];
             body.locked_translation_axes = [locked, false, false];
             body.locked_rotation_axes = [false, locked, false];
-            let mut solver = solver([0.0; 3], &[body]);
+            let mut solver = solver([0.0; 3], &[body.clone()]);
             let anchor = solver.observe_anchor(body.id, [0.7, 0.4, -0.3]).unwrap();
             let lever = vector(anchor.point) - vector(anchor.center_of_mass);
             let impulse = Vector::new(0.2, -0.1, 0.3);
@@ -2400,7 +2409,7 @@ mod tests {
         let mut first = body();
         first.translation = [-1.5, 0.0, 0.0];
         first.linear_velocity = [-3.0, 0.0, 0.0];
-        let mut second = first;
+        let mut second = first.clone();
         second.id = DynamicsBodyId(2);
         second.translation = [1.5, 0.0, 0.0];
         second.linear_velocity = [3.0, 0.0, 0.0];
@@ -2416,7 +2425,7 @@ mod tests {
         rope.maximum_length = 2.0;
         rope.target_length = 2.0;
         let run = || {
-            let mut solver = solver([0.0; 3], &[first, second]);
+            let mut solver = solver([0.0; 3], &[first.clone(), second.clone()]);
             solver.set_tether(rope).unwrap();
             solver.step(TICK, 1, &[]).unwrap();
             (
@@ -2473,7 +2482,7 @@ mod tests {
         let mut first = body();
         first.translation = [-1.0, 0.0, 0.0];
         first.linear_velocity = [-2.0, 0.0, 0.0];
-        let mut second = first;
+        let mut second = first.clone();
         second.id = DynamicsBodyId(2);
         second.mass = 4.0;
         second.translation = [1.0, 0.0, 0.0];
@@ -2704,7 +2713,7 @@ mod tests {
         body.locked_rotation_axes = [true; 3];
         body.linear_velocity = [1.0, 2.0, 3.0];
         body.angular_velocity = [1.0, 0.0, 0.0];
-        let mut solver = solver(GRAVITY, &[body]);
+        let mut solver = solver(GRAVITY, &[body.clone()]);
         let mut action = DynamicsAction::impulse(body.id, [5.0; 3]);
         action.force = [5.0; 3];
         action.torque_impulse = [5.0; 3];
@@ -2867,7 +2876,7 @@ mod tests {
         let mut ball = body();
         ball.translation = [12.0 + delta[0], 1.5, 4.0 + delta[2]];
         ball.gravity_scale = 1.0;
-        solver.insert_body(ball).unwrap();
+        solver.insert_body(ball.clone()).unwrap();
         settle(&mut solver, 180);
         let rest = output(&solver, ball.id.0).translation;
         assert!(output(&solver, ball.id.0).sleeping);
@@ -2892,7 +2901,7 @@ mod tests {
             for speed in [10.0, 40.0] {
                 for half_millimetres in 0..60 {
                     let mut solver = DynamicsSolver::new([0.0; 3]);
-                    solver.insert_body(thin).unwrap();
+                    solver.insert_body(thin.clone()).unwrap();
                     if held {
                         let place = Some((thin.translation, thin.rotation));
                         solver.set_body_kinematic(thin.id, place).unwrap();
@@ -2907,7 +2916,7 @@ mod tests {
                         continuous_collision: true,
                         ..body()
                     };
-                    solver.insert_body(thrown).unwrap();
+                    solver.insert_body(thrown.clone()).unwrap();
                     solver.step(TICK, 6, &[]).unwrap();
                     let at = output(&solver, thrown.id.0).translation[2];
                     assert!(at > 0.0, "held {held}, {speed} m/s from {gap}: {at}");
@@ -2974,10 +2983,10 @@ mod tests {
     fn removing_a_body_drops_its_ropes_and_replacing_one_keeps_them() {
         let mut first = body();
         first.translation = [0.0, -2.0, 0.0];
-        let mut second = first;
+        let mut second = first.clone();
         second.id = DynamicsBodyId(2);
         second.translation = [0.0, -4.0, 0.0];
-        let mut solver = solver([0.0; 3], &[first, second]);
+        let mut solver = solver([0.0; 3], &[first.clone(), second.clone()]);
         solver.set_tether(tether()).unwrap();
         let mut link = tether();
         link.id = 8;
@@ -2991,7 +3000,7 @@ mod tests {
         };
         solver.set_tether(link).unwrap();
 
-        let mut heavier = first;
+        let mut heavier = first.clone();
         heavier.mass = 5.0;
         heavier.shape = DynamicsShape::Cuboid {
             half_extents: [0.3; 3],
@@ -3038,7 +3047,7 @@ mod tests {
         let mut sleeper = body();
         sleeper.sleeping = true;
         sleeper.gravity_scale = 1.0;
-        let mut solver = solver(GRAVITY, &[sleeper]);
+        let mut solver = solver(GRAVITY, &[sleeper.clone()]);
         settle(&mut solver, 5);
         assert!(output(&solver, 1).sleeping);
         assert_eq!(output(&solver, 1).translation, [0.0; 3]);

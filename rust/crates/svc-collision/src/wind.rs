@@ -2,11 +2,12 @@
 //! surfaces feel, on the face a body's shape shows the wind. A thin box is a
 //! plate (a cape bone, a sail, a leaf) pushed along its thinnest axis; a
 //! capsule is a cylinder pushed across its axis; a ball by the whole flow; a
-//! voxel body by what gets past the holes seen along each of its axes.
+//! voxel body by what gets past the holes seen along each of its axes; a convex
+//! hull and a body made of several shapes by their outline along each of theirs.
 
-use rapier3d_f64::prelude::Vector;
+use rapier3d_f64::prelude::{Rotation, Vector};
 
-use crate::dynamics::DynamicsShape;
+use crate::shape::DynamicsShape;
 
 /// Air moving at `wind` (m/s) past a body, pushing it by
 /// `drag × area × v|v|`, `v` the air's speed through its face. `drag` is half
@@ -46,8 +47,8 @@ pub(crate) enum Face {
 }
 
 impl Face {
-    pub(crate) fn of(shape: DynamicsShape) -> Self {
-        match shape {
+    pub(crate) fn of(shape: &DynamicsShape) -> Self {
+        match *shape {
             DynamicsShape::Cuboid { half_extents } => {
                 let thinnest = (0..3)
                     .min_by(|a, b| half_extents[*a].total_cmp(&half_extents[*b]))
@@ -67,6 +68,19 @@ impl Face {
                 axis: Vector::Y,
                 area: 2.0 * radius * 2.0 * (half_height + radius),
             },
+            DynamicsShape::CylinderY {
+                half_height,
+                radius,
+            } => Face::Cylinder {
+                axis: Vector::Y,
+                area: 2.0 * radius * 2.0 * half_height,
+            },
+            DynamicsShape::Convex(ref convex) => Face::Block {
+                areas: convex.shown,
+            },
+            DynamicsShape::Compound(ref compound) => Face::Block {
+                areas: compound.shown(),
+            },
             DynamicsShape::Sphere { radius } => Face::Ball {
                 area: std::f64::consts::PI * radius * radius,
             },
@@ -75,12 +89,7 @@ impl Face {
 
     /// The force of air moving at `air` relative to the body, turned by
     /// `rotation` into the world.
-    pub(crate) fn force(
-        self,
-        rotation: rapier3d_f64::prelude::Rotation,
-        air: Vector,
-        drag: f64,
-    ) -> Vector {
+    pub(crate) fn force(self, rotation: Rotation, air: Vector, drag: f64) -> Vector {
         match self {
             Face::Plate { normal, area } => {
                 let normal = rotation * normal;
@@ -103,13 +112,11 @@ impl Face {
 
 #[cfg(test)]
 mod tests {
-    use rapier3d_f64::prelude::Rotation;
-
     use super::*;
 
     #[test]
     fn a_plate_feels_only_the_air_through_it() {
-        let plate = Face::of(DynamicsShape::Cuboid {
+        let plate = Face::of(&DynamicsShape::Cuboid {
             half_extents: [0.5, 0.5, 0.01],
         });
         // Face-on: 0.6 × 1 m² × 10² along its normal.
@@ -135,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_capsule_feels_the_air_across_it() {
-        let capsule = Face::of(DynamicsShape::CapsuleY {
+        let capsule = Face::of(&DynamicsShape::CapsuleY {
             half_height: 0.4,
             radius: 0.1,
         });
