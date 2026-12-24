@@ -132,10 +132,10 @@ On Linux a pair needs glibc 2.43 or later (Ubuntu 26.04) and the ALSA library
 product that opens a window needs `libudev.so.1`, `libfontconfig.so.1`,
 `libstdc++.so.6` and `libz.so.1` too. The same holds for a player's machine,
 since a [release](desktop-shell.md#shipping-a-product) carries the pair's
-host. The glibc comes from the image `pair.yml` builds on. `rusty` itself
-starts from glibc 2.39 (Ubuntu 24.04), so it can say what is missing:
-`rusty status` lists it, and `rusty dev` ends with `RUSTY_DEV_HOST_LOAD` and
-the system loader's message.
+host. Ubuntu 26.04 is the oldest supported for now, and `pair.yml` names it as
+the image it builds on. `rusty` itself starts from glibc 2.39 (Ubuntu 24.04),
+so it can say what is missing: `rusty status` lists it, and `rusty dev` ends
+with `RUSTY_DEV_HOST_LOAD` and the system loader's message.
 
 ## Verify a pair by hand
 

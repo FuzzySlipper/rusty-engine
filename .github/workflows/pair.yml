@@ -124,7 +124,10 @@ jobs:
   pair-linux:
     needs: sdk-feed
     if: needs.sdk-feed.outputs.skip != 'true'
-    runs-on: ubuntu-latest
+    # Named, because its glibc is the oldest a pair and a released game run on
+    # ("What a machine needs" in docs/csharp-distribution.md): `ubuntu-latest`
+    # moves when GitHub does.
+    runs-on: ubuntu-26.04
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
