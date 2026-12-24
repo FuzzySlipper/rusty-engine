@@ -100,7 +100,7 @@ The [smoke house](../fixtures/csharp-smoke-house/README.md), 12 by 4 by 7 m on
 worker for a step and 1 to 1.4 ms for a picture on a Ryzen AI Max+ 395, a
 hundredth of its time. Its smoke adds 0.2 to 0.35 ms to a frame at 1920 by 1080
 on that machine's Radeon 8060S, nearly all of it in the volumetric fog at `high`,
-and 0.2 ms on an RTX 3080.
+and 0.2 ms on an RTX 3080, which so light a scene leaves below its full clock.
 
 ## How near it is
 
