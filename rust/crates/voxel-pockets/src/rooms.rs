@@ -34,6 +34,10 @@ type Ring = Vec<(usize, u64)>;
 pub(crate) fn rooms(whole: Open) -> Vec<Option<u16>> {
     let side = whole.wide / 3;
     let none = Open::none(whole.wide);
+    let mut own = none.clone();
+    for row in own.middle() {
+        own.rows[row] = whole.rows[row] & own.middle_bits();
+    }
     let mut widths = vec![whole];
     for _ in 0..WIDEST.min(side) {
         widths.push(widths.last().expect("one").shrunk());
@@ -41,7 +45,8 @@ pub(crate) fn rooms(whole: Open) -> Vec<Option<u16>> {
     let mut rooms: Vec<Open> = Vec::new();
     let mut taken = none.clone();
     let (mut ring, mut new) = (Ring::new(), Ring::new());
-    while let Some(within) = widths.pop() {
+    // What is not in the cell matters only as long as it can still grow into it.
+    while let Some(within) = widths.pop().filter(|_| own.first(&taken).is_some()) {
         // Those that are there grow through what is a step narrower, all at
         // one pace, and what none of them reaches is a room of that width.
         taken.beside(&within, 0..within.rows.len(), &mut ring);
@@ -49,11 +54,17 @@ pub(crate) fn rooms(whole: Open) -> Vec<Option<u16>> {
             for room in &mut rooms {
                 room.grow(&ring, &mut new, &mut taken);
             }
+            if own.first(&taken).is_none() {
+                break;
+            }
             // What is beside those before it was taken or is shut.
             let rows = taken.rows_about(&ring);
             taken.beside(&within, rows, &mut ring);
         }
-        while let Some(at) = within.first(&taken) {
+        // Nothing grows any more after the last width, so what none has reached
+        // by then matters in the cell alone.
+        let left = if widths.is_empty() { &own } else { &within };
+        while let Some(at) = left.first(&taken) {
             let mut room = none.clone();
             room.fill(at, &within, &taken);
             for (taken, own) in taken.rows.iter_mut().zip(&room.rows) {
@@ -115,6 +126,20 @@ impl Open {
 
     fn row(&self, y: usize, z: usize) -> usize {
         z + 1 + (self.wide + 2) * (y + 1)
+    }
+
+    /// The rows of the cell in the middle, and the bits of its voxels in them.
+    fn middle(&self) -> impl Iterator<Item = usize> + use<> {
+        let (side, first, down) = (
+            self.wide / 3,
+            self.row(self.wide / 3, self.wide / 3),
+            self.wide + 2,
+        );
+        (0..side).flat_map(move |y| (0..side).map(move |z| first + z + down * y))
+    }
+
+    fn middle_bits(&self) -> u64 {
+        ((1 << (self.wide / 3)) - 1) << (self.wide / 3)
     }
 
     fn has(&mut self, row: usize) {

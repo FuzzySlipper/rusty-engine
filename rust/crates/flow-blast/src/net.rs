@@ -196,9 +196,16 @@ impl Net {
         if let Some(slot) = self.slot(node) {
             return slot;
         }
+        let side = pockets.side();
+        let corner = pockets.cell_place(node.cell).map(|along| along * side);
+        let voxels = pockets.pockets(node.cell)[usize::from(node.index)].voxels;
+        if voxels as usize == side.pow(3) {
+            let slot = self.put(Some(node), f64::from(voxels) * self.edge.powi(3));
+            self.airs[slot as usize].first = corner;
+            return slot;
+        }
         // How wide it is along each axis, in voxels: a whole cell is as wide as
         // this for each of its voxels.
-        let side = pockets.side();
         let own: Vec<bool> = (pockets.labels(node.cell))
             .map(|label| label == Label::Pocket(node.index))
             .collect();
@@ -211,11 +218,9 @@ impl Net {
                     .count()
             })
             .sum();
-        let voxels = f64::from(pockets.pockets(node.cell)[usize::from(node.index)].voxels);
         let least = (widths * side) as f64 / 3.0 / QUICK;
-        let slot = self.put(Some(node), voxels.max(least) * self.edge.powi(3));
+        let slot = self.put(Some(node), f64::from(voxels).max(least) * self.edge.powi(3));
         let first = own.iter().position(|own| *own).expect("a voxel of air");
-        let corner = pockets.cell_place(node.cell).map(|along| along * side);
         let past = [first % side, first / side % side, first / (side * side)];
         self.airs[slot as usize].first = [0, 1, 2].map(|k| corner[k] + past[k]);
         slot
@@ -350,18 +355,24 @@ impl Net {
         let mut wall = [0.0; 6];
         let mut walls: Vec<Wall> = Vec::new();
         let mut leans: Vec<Leans> = Vec::new();
+        let own = &pockets.pockets(node.cell)[usize::from(node.index)];
+        let whole = own.voxels as usize == cells.pow(3);
         for (index, label) in pockets.labels(node.cell).enumerate() {
             if label != Label::Pocket(node.index) {
                 continue;
             }
-            let at = [
+            let past = [
                 index % cells,
                 index / cells % cells,
                 index / (cells * cells),
             ];
-            let at = [0, 1, 2].map(|k| corner[k] + at[k]);
+            let at = [0, 1, 2].map(|k| corner[k] + past[k]);
             for (which, wall) in wall.iter_mut().enumerate() {
                 let (axis, high) = (which / 2, which % 2 == 1);
+                // In a cell of nothing but air only its sides can be at a wall.
+                if whole && past[axis] != if high { cells - 1 } else { 0 } {
+                    continue;
+                }
                 if at[axis] == if high { size[axis] - 1 } else { 0 } {
                     continue;
                 }
@@ -438,8 +449,9 @@ impl Net {
         self.free.push(slot);
         let air = &mut self.airs[slot as usize];
         air.node = None;
+        let was = air.clone();
         air.awake = false;
-        Some((air.clone(), self.felt[slot as usize]))
+        Some((was, self.felt[slot as usize]))
     }
 
     /// Finds the links and walls of a cell of air again.

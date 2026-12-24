@@ -431,3 +431,48 @@ fn calm_air_rests_while_the_rest_stirs() {
     let again = blast.at(outside).unwrap();
     assert!(again.felt.gust > 2.0 * calm.felt.gust, "{calm:?} {again:?}");
 }
+
+/// What a fire goes on taking from a house keeps no blast up that is over: calm
+/// air is not woken by it, and all is forgotten as soon as without.
+#[test]
+fn a_blast_that_is_over_rests_whatever_else_is_edited() {
+    let mut blast = Blast::new(house(), SIDE, EDGE);
+    house_holds(&mut blast);
+    assert!(blast.charge([32.0, 12.0, 17.0], 0.1 * TNT));
+    let mut rests = |edits: bool| {
+        let mut late = 0;
+        while !blast.rests() {
+            late += 1;
+            assert!(late < 200, "{:?}", blast.cells());
+            if edits {
+                let at = [59, 8 + late % 16, 10 + late / 16];
+                blast.change([(at, if late % 2 == 0 { AIR } else { STONE })]);
+            }
+            blast.run(0.1);
+        }
+        assert!(blast.charge([32.0, 12.0, 17.0], 0.1 * TNT));
+        late
+    };
+    let (without, with) = (rests(false), rests(true));
+    assert!(with <= without + 5, "{with} {without}");
+}
+
+/// Air that has come to rest in a shut room under pressure runs out through a
+/// hole that is made later, through walls of more than a cell.
+#[test]
+fn a_hole_made_later_lets_the_pressure_out() {
+    let mut blast = Blast::new(shut([40, 24, 40]), SIDE, EDGE);
+    assert!(blast.charge([20.0, 14.0, 22.0], 0.5 * TNT));
+    while blast.cells()[0] > 0 {
+        blast.run(0.05);
+    }
+    let pressure = |blast: &Blast| blast.at([46, 9, 9]).unwrap().pressure;
+    let shut_in = pressure(&blast);
+    assert!(shut_in > 1_000.0, "{shut_in}");
+    let hole = (0..8)
+        .flat_map(|x| (16..24).flat_map(move |y| (24..32).map(move |z| [x, y, z])))
+        .map(|at| (at, AIR));
+    blast.change(hole);
+    blast.run(0.3);
+    assert!(pressure(&blast) < 0.1 * shut_in, "{}", pressure(&blast));
+}

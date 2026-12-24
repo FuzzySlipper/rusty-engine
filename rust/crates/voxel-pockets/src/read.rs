@@ -59,8 +59,28 @@ impl Pockets {
     /// apart with the cells about their own, so those are read again too; most
     /// of them are what they were, and are none of the change.
     pub fn edit(&mut self, voxels: &Voxels, touched: impl IntoIterator<Item = u32>) -> Change {
+        self.edit_with(voxels, touched, true)
+    }
+
+    /// The same for the touched cells alone, which costs a tenth and leaves the
+    /// rooms of those about them as they were. For whoever edits many times in a
+    /// row and calls [`Self::edit`] with all of them in the end.
+    pub fn edit_alone(
+        &mut self,
+        voxels: &Voxels,
+        touched: impl IntoIterator<Item = u32>,
+    ) -> Change {
+        self.edit_with(voxels, touched, false)
+    }
+
+    fn edit_with(
+        &mut self,
+        voxels: &Voxels,
+        touched: impl IntoIterator<Item = u32>,
+        about: bool,
+    ) -> Change {
         let mut cells: Vec<u32> = touched.into_iter().collect();
-        if self.parting == Parting::Rooms {
+        if about && self.parting == Parting::Rooms {
             let own = cells.clone();
             for cell in own {
                 let place = self.cell_place(cell);

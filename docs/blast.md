@@ -25,10 +25,10 @@ blasts.Break(done.Broken.Span);                          // a BlastPresentation:
 ```
 
 Make it as the place is made: it reads the place then, and a charge need not
-wait. Until there is a charge, and once all has come to rest, it takes no time.
-It runs on a worker of its own in the simulation's admitted time, so it stops and
-slows with the game, and a call reads what the worker last finished. The solver is
-`rust/crates/flow-blast`.
+wait. Until there is a charge, and once all has come to rest, it takes no time,
+whatever else changes in the place. It runs on a worker of its own in the
+simulation's admitted time, so it stops and slows with the game, and a call reads
+what the worker last finished. The solver is `rust/crates/flow-blast`.
 
 ## What goes off
 
@@ -187,7 +187,8 @@ The worker's time on a Ryzen AI Max+ 395, in voxels of 12.5 cm:
 | 1 kg there, with eight metres of ground about the house | 0.5 m | 6,600 | 0.6 s | 62 ms |
 | 6 kg there, which breaks 10,700 voxels | 0.5 m | 13,800 | 1.9 s | 304 ms |
 | 1 kg in a house of 12 rooms | 0.5 m | 3,100 | 1.0 s | 30 ms |
-| 10 kg there, which breaks 11,200 voxels | 1 m | 1,500 | 0.3 s | 148 ms |
+| 10 kg there, which breaks 11,200 voxels | 1 m | 1,500 | 0.2 s | 50 ms |
+| 24 kg in a cellar of a quarter of 48 by 40 m, which breaks 26,000 | 1 m | 11,300 | 1.3 s | 0.8 s in the first 0.1 s |
 | 1 kg on open ground | 0.5 m | 13,600 | 0.5 s | 99 ms |
 | 0.2 kg on open ground | 0.25 m | 27,200 | 1.5 s | 369 ms |
 

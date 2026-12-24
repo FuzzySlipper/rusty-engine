@@ -88,8 +88,11 @@ const REMEMBERS: f64 = 3.0;
 const FIERCEST: f64 = 2.0e7;
 /// Bytes of a cell that is kept, with its links.
 const NEARLY: usize = 600;
-/// Seconds between two times that walls are taken out.
-const OPENS: f64 = 0.001;
+/// Seconds between two times that walls are taken out, by the metre that a cell
+/// is wide, and at least; and how many times as long until the rooms of the
+/// cells about them are found again.
+const OPENS: [f64; 2] = [0.002, 0.001];
+const WHOLE: f64 = 10.0;
 
 /// What a material stands, for a wall of it one voxel thick. Twice as thick
 /// stands four times as much.
@@ -262,6 +265,8 @@ pub struct Blast {
     gave: Vec<([usize; 3], usize, usize, f64)>,
     /// Pieces that did, and how fast they go.
     goes: Vec<(u8, [f32; 3])>,
+    /// Cells that were read again without those about them.
+    alone: Vec<u32>,
     broken: Vec<Broken>,
     burst: Vec<Burst>,
     account: Account,
@@ -272,6 +277,7 @@ pub struct Blast {
     looked: f64,
     glowed: f64,
     opened: f64,
+    whole: f64,
     rested: f64,
     /// The seconds in which pressure that is shut in goes down to a third.
     cools: f64,
@@ -291,6 +297,7 @@ impl Blast {
             roused: Vec::new(),
             gave: Vec::new(),
             goes: Vec::new(),
+            alone: Vec::new(),
             broken: Vec::new(),
             burst: Vec::new(),
             account: Account::default(),
@@ -300,6 +307,7 @@ impl Blast {
             looked: 0.0,
             glowed: 0.0,
             opened: 0.0,
+            whole: 0.0,
             rested: 0.0,
             cools: 2.0,
         }
@@ -467,11 +475,12 @@ impl Blast {
             self.step(left / steps);
         }
         self.now = until;
+        if self.awake.is_empty() && !self.alone.is_empty() {
+            self.read(Vec::new(), true);
+        }
         if self.net.airs.len() > 1 && self.awake.is_empty() {
             self.cool();
-            let pressed =
-                (self.net.slots()).any(|slot| self.net.gas[slot as usize].over().abs() > LEFT);
-            if pressed {
+            if self.net.slots().any(|slot| self.presses(slot)) {
                 self.rested = self.now;
             } else if self.now - self.rested > REMEMBERS {
                 self.net = Net::new(self.net.edge);
@@ -487,9 +496,13 @@ impl Blast {
             self.rouse(slot);
         }
         self.gain(dt);
-        if !(self.gave.is_empty() && self.goes.is_empty()) && self.now - self.opened >= OPENS {
+        let opens = (OPENS[0] * self.cell()).max(OPENS[1]);
+        if !(self.gave.is_empty() && self.goes.is_empty()) && self.now - self.opened >= opens {
             self.opened = self.now;
             self.give_way();
+        }
+        if !self.alone.is_empty() && self.now - self.whole >= WHOLE * opens {
+            self.read(Vec::new(), true);
         }
         if self.steps.is_multiple_of(LOOKS) {
             self.look();
@@ -708,7 +721,7 @@ impl Blast {
                 touched.push(self.pockets.cell_at(cell));
             }
         }
-        self.read(touched);
+        self.read(touched, false);
     }
 
     /// Changes voxels of the place while a blast may be running through it.
@@ -720,19 +733,31 @@ impl Blast {
                 touched.push(self.pockets.cell_at(cell));
             }
         }
-        self.read(touched);
+        self.read(touched, true);
     }
 
     /// Reads cells again whose voxels changed, and gives the air that was in
-    /// them to their new pockets.
-    fn read(&mut self, mut touched: Vec<u32>) {
+    /// them to their new pockets. The rooms of those about them can wait until
+    /// they are read with all that changes by then.
+    fn read(&mut self, mut touched: Vec<u32>, about: bool) {
+        if about {
+            self.whole = self.now;
+            touched.append(&mut self.alone);
+        } else {
+            self.alone.extend(&touched);
+        }
         touched.sort_unstable();
         touched.dedup();
         if touched.is_empty() {
             return;
         }
         // Copies the list of cells if a reader still has the last one.
-        let change = Arc::make_mut(&mut self.pockets).edit(&self.voxels, touched);
+        let pockets = Arc::make_mut(&mut self.pockets);
+        let change = if about {
+            pockets.edit(&self.voxels, touched)
+        } else {
+            pockets.edit_alone(&self.voxels, touched)
+        };
         if self.net.airs.len() == 1 {
             return;
         }
@@ -772,25 +797,39 @@ impl Blast {
             self.net.airs[slot as usize].amounts = amounts;
             self.net.gas[slot as usize] = Gas::of(&amounts);
             self.net.felt[slot as usize] = felt;
-            wakes.push(slot);
+            // Calm air stays at rest whatever becomes of its walls.
+            let stirred = |from: &Option<Node>| known(from).is_some_and(|(air, _)| air.awake);
+            if self.presses(slot) || shares.iter().any(|(from, _)| stirred(from)) {
+                wakes.push(slot);
+            }
         }
         for slot in wakes {
             self.rouse(slot);
         }
-        // What is beside them has other walls and openings now.
+        // What is beside them has other walls and openings now: a way out, it may
+        // be, for air that was shut in.
         let read: std::collections::HashSet<u32> = change.cells.iter().copied().collect();
-        let mut beside: Vec<u32> = (self.awake.iter().copied())
+        let beside: Vec<u32> = (self.net.slots())
+            .filter(|slot| self.net.airs[*slot as usize].awake || self.presses(*slot))
             .filter(|slot| {
-                let cell = self.net.airs[*slot as usize].node.expect("awake").cell;
+                let cell = self.net.airs[*slot as usize].node.expect("in use").cell;
                 !read.contains(&cell) && self.about(cell).any(|next| read.contains(&next))
             })
             .collect();
-        beside.sort_unstable();
         for slot in beside {
-            self.net
-                .rewire(&self.pockets, &self.voxels, &self.ways, slot);
+            if self.net.airs[slot as usize].awake {
+                self.net
+                    .rewire(&self.pockets, &self.voxels, &self.ways, slot);
+            } else {
+                self.rouse(slot);
+            }
         }
         self.pace();
+    }
+
+    /// Whether a cell's air is under a pressure that is worth keeping.
+    fn presses(&self, slot: u32) -> bool {
+        self.net.gas[slot as usize].over().abs() > LEFT
     }
 
     /// The cells on the sides of one that its walls reach into.
@@ -828,7 +867,9 @@ impl Blast {
                 (air.stirred, stirs) = (now, true);
             }
         }
-        self.rested = now;
+        if stirs {
+            self.rested = now;
+        }
         let Self {
             net,
             awake,
