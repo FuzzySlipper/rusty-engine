@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::{index, key, Cell, GroundMarks, Mark, Tile, CELLS, MOST_GROUNDS, STEP, TILE_CELLS};
+use crate::{parts, settled, Cell, GroundMarks, Mark, Tile, CELLS, MOST_GROUNDS, STEP};
 
 /// A turn: a unit quaternion x, y, z, w.
 pub type Turn = [f32; 4];
@@ -77,6 +77,8 @@ pub(crate) struct Scratch {
     out: Vec<f32>,
     spread: Vec<f32>,
     line: Vec<f32>,
+    /// The cells of a tile that it changes.
+    laid: Vec<(usize, Cell)>,
 }
 
 /// The cells a press works on.
@@ -138,10 +140,11 @@ fn quadric(a: f32, b: f32, c: f32) -> (f32, f32) {
 }
 
 /// The height, over its middle, of the lowest part of `shape` above a place
-/// `offset` from it over the ground; infinite beside it.
-fn underside(shape: &Shape, turn: Turn, half: [f32; 3], offset: [f32; 2]) -> f32 {
-    let from = turned_back(turn, [offset[0], 0.0, offset[1]]);
-    let up = turned_back(turn, [0.0, 1.0, 0.0]);
+/// `offset` from it over the ground, turned by the [`rows`] `turn`; infinite
+/// beside it.
+fn underside(shape: &Shape, turn: [[f32; 3]; 3], half: [f32; 3], offset: [f32; 2]) -> f32 {
+    let from = std::array::from_fn(|i| turn[0][i] * offset[0] + turn[2][i] * offset[1]);
+    let up = turn[1];
     let meet = |spans: &[(f32, f32)]| {
         let into = spans.iter().fold(f32::NEG_INFINITY, |t, s| t.max(s.0));
         let out = spans.iter().fold(f32::INFINITY, |t, s| t.min(s.1));
@@ -302,23 +305,18 @@ impl GroundMarks {
         let Rect { across, down, .. } = rect;
         let area = self.grid.cell_size * self.grid.cell_size;
         let mut pressed = Pressed::default();
-        scratch.before.clear();
+        self.area(level, rect.first, across, down, &mut scratch.before);
         scratch.out.clear();
-        for z in 0..down as i64 {
-            for x in 0..across as i64 {
-                let mark = self.cell(level, [rect.first[0] + x, rect.first[1] + z]);
-                let goes = scratch.sink[scratch.before.len()];
-                // A mark is kept in steps: standing in one presses nothing.
-                let mut out = goes - mark.pressed;
-                if out < STEP || out.is_nan() {
-                    out = 0.0;
-                } else {
-                    pressed.volume += f64::from(out) * area;
-                    pressed.cells += 1;
-                }
-                scratch.before.push(mark);
-                scratch.out.push(out);
+        for (goes, mark) in scratch.sink.iter().zip(&scratch.before) {
+            // A mark is kept in steps: standing in one presses nothing.
+            let mut out = goes - mark.pressed;
+            if out < STEP || out.is_nan() {
+                out = 0.0;
+            } else {
+                pressed.volume += f64::from(out) * area;
+                pressed.cells += 1;
             }
+            scratch.out.push(out);
         }
         if pressed.cells == 0 {
             return pressed;
@@ -351,73 +349,75 @@ impl GroundMarks {
         } else {
             0.0
         };
+        let mut laid = std::mem::take(&mut scratch.laid);
         let most = sink * 0.6;
-        let mut at = 0;
-        for z in 0..down as i64 {
-            for x in 0..across as i64 {
-                let before = scratch.before[at];
-                let goes = scratch.sink[at];
-                let after = if goes > 0.0 {
-                    // What had heaped up there is trodden in with it.
-                    let kept = if goes >= before.pressed {
-                        0.0
-                    } else {
-                        before.rim
-                    };
-                    (before.pressed.max(goes), kept)
-                } else if heap > 0.0 && before.pressed == 0.0 {
-                    let added = scratch.spread[at] * heap;
-                    let rim = if added > 0.0 {
-                        (before.rim + added).min(most.max(before.rim))
-                    } else {
-                        before.rim
-                    };
-                    (0.0, rim)
+        let after = |at: usize| {
+            let before = scratch.before[at];
+            let goes = scratch.sink[at];
+            if goes > 0.0 {
+                // What had heaped up there is trodden in with it.
+                let kept = if goes >= before.pressed {
+                    0.0
                 } else {
-                    (before.pressed, before.rim)
+                    before.rim
                 };
-                at += 1;
-                if after == (before.pressed, before.rim) {
-                    continue;
-                }
-                let here = [rect.first[0] + x, rect.first[1] + z];
-                self.put(level, here, Cell::new(after.0, after.1, id));
+                (before.pressed.max(goes), kept)
+            } else if heap > 0.0 && before.pressed == 0.0 {
+                let added = scratch.spread[at] * heap;
+                let rim = if added > 0.0 {
+                    (before.rim + added).min(most.max(before.rim))
+                } else {
+                    before.rim
+                };
+                (0.0, rim)
+            } else {
+                (before.pressed, before.rim)
             }
+        };
+        for (key, part) in parts(level, rect.first, across, down) {
+            for (place, at) in part.cells(rect.first, across) {
+                let before = scratch.before[at];
+                let after = after(at);
+                if after != (before.pressed, before.rim) {
+                    laid.push((place, Cell::new(after.0, after.1, id)));
+                }
+            }
+            self.put(key, &laid);
+            laid.clear();
         }
+        scratch.laid = laid;
         pressed
     }
 
-    fn put(&mut self, level: i32, at: [i64; 2], cell: Cell) {
-        let [tx, tz] = at.map(|v| v.div_euclid(TILE_CELLS));
-        let Some(key) = key(level, tx, tz) else {
+    /// Cells of a tile, by their places in it.
+    fn put(&mut self, key: crate::TileKey, cells: &[(usize, Cell)]) {
+        let filled = self.tiles.get(&key).map(|tile| tile.filled);
+        let plain = || cells.iter().all(|(_, cell)| *cell == Cell::default());
+        if cells.is_empty() || filled.is_none() && plain() {
             return;
-        };
-        let place = index(at[0].rem_euclid(TILE_CELLS), at[1].rem_euclid(TILE_CELLS));
-        if !self.tiles.contains_key(&key) {
-            if cell == Cell::default() {
-                return;
-            }
-            self.tiles.insert(
-                key,
-                Tile {
-                    cells: vec![Cell::default(); CELLS],
-                    pressed_at: 0,
-                    filled: self.filled,
-                    grounds: 0,
-                },
-            );
         }
-        let tile = &self.tiles[&key];
-        // The other cells have to have had what was laid into them, or this
-        // one would have it twice over.
-        if tile.filled != self.filled && tile.pressed_at != self.presses {
+        // The other cells have to have had what was laid into them, or these
+        // would have it twice over.
+        if filled.is_some_and(|filled| filled != self.filled) {
             self.settle_now(key);
         }
-        let tile = self.tiles.get_mut(&key).expect("the tile is here");
+        let filled = self.filled;
+        let tile = self.tiles.entry(key).or_insert_with(|| Tile {
+            cells: vec![Cell::default(); CELLS],
+            pressed_at: 0,
+            filled,
+            grounds: 0,
+        });
         tile.pressed_at = self.presses;
-        if tile.cells[place] != cell {
-            tile.cells[place] = cell;
-            tile.grounds |= 1 << cell.ground();
+        let mut changed = false;
+        for (place, cell) in cells {
+            if tile.cells[*place] != *cell {
+                tile.cells[*place] = *cell;
+                tile.grounds |= 1 << cell.ground();
+                changed = true;
+            }
+        }
+        if changed {
             self.changed.insert(key);
         }
     }
@@ -425,11 +425,12 @@ impl GroundMarks {
     /// Take what is still to come out of a tile's cells, plainly.
     fn settle_now(&mut self, key: crate::TileKey) {
         let tile = &self.tiles[&key];
+        let laid = self.laid(tile);
         let cells = tile
             .cells
             .iter()
             .map(|cell| {
-                let mark = self.settled(tile, *cell);
+                let mark = settled(*cell, &laid);
                 Cell::new(mark.pressed, mark.rim, mark.ground)
             })
             .collect();
@@ -476,7 +477,7 @@ fn sink_in(press: &Press, sink: f32, way: &[[f64; 2]], cell: f64, rect: Rect, in
                 z / (2.0 * press.half[2]) + 0.5,
             ]);
         }
-        underside(&press.shape, press.turn, press.half, offset)
+        underside(&press.shape, rows, press.half, offset)
             - rise[0] * offset[0]
             - rise[1] * offset[1]
     };
@@ -486,7 +487,7 @@ fn sink_in(press: &Press, sink: f32, way: &[[f64; 2]], cell: f64, rect: Rect, in
         0.0
     } else {
         let step = (cell as f32 * 0.5).min(reach[0].min(reach[1]).max(1e-3) * 0.5);
-        let counts = reach.map(|reach| ((reach / step).ceil() as i32).min(64));
+        let counts = reach.map(|reach| ((reach / step).ceil() as i32).min(16));
         let mut lowest = f32::INFINITY;
         for z in -counts[1]..=counts[1] {
             for x in -counts[0]..=counts[0] {

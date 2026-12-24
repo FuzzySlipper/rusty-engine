@@ -1,6 +1,6 @@
 //! The marks as bytes, for a product's save.
 
-use crate::{Cell, Grid, GroundMarks, Tile, TileKey, CELLS, MOST_GROUNDS};
+use crate::{settled, Cell, Grid, GroundMarks, Tile, TileKey, CELLS, MOST_GROUNDS};
 
 /// What the bytes begin with; another layout takes another number.
 const LAYOUT: u32 = 1;
@@ -23,6 +23,7 @@ impl GroundMarks {
         for (key, tile) in &self.tiles {
             words.extend([key.level as u32, key.z as u32, key.x as u32]);
             // Runs: untouched cells, then marked ones and those themselves.
+            let laid = self.laid(tile);
             let mut at = 0;
             while at < CELLS {
                 let clear = tile.cells[at..]
@@ -35,7 +36,7 @@ impl GroundMarks {
                     .count();
                 words.push(clear as u32 | (marked as u32) << 16);
                 words.extend(tile.cells[at + clear..][..marked].iter().map(|cell| {
-                    let mark = self.settled(tile, *cell);
+                    let mark = settled(*cell, &laid);
                     let cell = Cell::new(mark.pressed, mark.rim, mark.ground);
                     u32::from(cell.pressed) | u32::from(cell.beside) << 16
                 }));

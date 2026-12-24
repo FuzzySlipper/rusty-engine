@@ -248,26 +248,24 @@ impl GroundMarks {
     /// The grid's cells from `first` on, `across` by `down` of them, x
     /// fastest: how high each stands over the soft layer's surface, metres.
     pub fn read_area(&self, y: f64, first: [i64; 2], across: usize, down: usize) -> Vec<f32> {
-        let level = self.grid.level(y);
-        let mut heights = vec![0.0; across * down];
-        let last = [first[0] + across as i64, first[1] + down as i64];
-        for tz in first[1].div_euclid(TILE_CELLS)..=(last[1] - 1).div_euclid(TILE_CELLS) {
-            for tx in first[0].div_euclid(TILE_CELLS)..=(last[0] - 1).div_euclid(TILE_CELLS) {
-                let Some(tile) = key(level, tx, tz).and_then(|key| self.tiles.get(&key)) else {
-                    continue;
-                };
-                let start = [tx * TILE_CELLS, tz * TILE_CELLS];
-                for z in start[1].max(first[1])..(start[1] + TILE_CELLS).min(last[1]) {
-                    for x in start[0].max(first[0])..(start[0] + TILE_CELLS).min(last[0]) {
-                        let cell = tile.cells[index(x - start[0], z - start[1])];
-                        let mark = self.settled(tile, cell);
-                        heights[(z - first[1]) as usize * across + (x - first[0]) as usize] =
-                            mark.rim - mark.pressed;
-                    }
-                }
+        let mut marks = Vec::new();
+        self.area(self.grid.level(y), first, across, down, &mut marks);
+        marks.iter().map(|mark| mark.rim - mark.pressed).collect()
+    }
+
+    /// Those cells' marks, looking each tile up once.
+    fn area(&self, level: i32, first: [i64; 2], across: usize, down: usize, into: &mut Vec<Mark>) {
+        into.clear();
+        into.resize(across * down, Mark::default());
+        for (key, part) in parts(level, first, across, down) {
+            let Some(tile) = self.tiles.get(&key) else {
+                continue;
+            };
+            let laid = self.laid(tile);
+            for (place, at) in part.cells(first, across) {
+                into[at] = settled(tile.cells[place], &laid);
             }
         }
-        heights
     }
 
     fn cell(&self, level: i32, at: [i64; 2]) -> Mark {
@@ -276,24 +274,13 @@ impl GroundMarks {
             .and_then(|key| self.tiles.get(&key))
             .map_or(Mark::default(), |tile| {
                 let [x, z] = at.map(|v| v.rem_euclid(TILE_CELLS));
-                self.settled(tile, tile.cells[index(x, z)])
+                settled(tile.cells[index(x, z)], &self.laid(tile))
             })
     }
 
-    /// A cell with what has been laid into it since its tile was worked out.
-    fn settled(&self, tile: &Tile, cell: Cell) -> Mark {
-        let ground = cell.ground();
-        let laid = self.pending(tile, ground) as f32;
-        let pressed = (cell.pressed() - laid).max(0.0);
-        let rim = (cell.rim() - laid).max(0.0);
-        if pressed == 0.0 && rim == 0.0 {
-            return Mark::default();
-        }
-        Mark {
-            pressed,
-            rim,
-            ground,
-        }
+    /// What has been laid into each ground since a tile was worked out.
+    fn laid(&self, tile: &Tile) -> [f32; MOST_GROUNDS + 1] {
+        std::array::from_fn(|id| self.pending(tile, id as u8) as f32)
     }
 
     fn pending(&self, tile: &Tile, ground: u8) -> f64 {
@@ -347,12 +334,8 @@ impl GroundMarks {
             i64::from(key.z) * TILE_CELLS - 1,
         ];
         let side = TILE_CELLS as usize + 2;
-        let mut about = Vec::with_capacity(side * side);
-        for z in 0..side as i64 {
-            for x in 0..side as i64 {
-                about.push(self.cell(key.level, [start[0] + x, start[1] + z]));
-            }
-        }
+        let mut about = Vec::new();
+        self.area(key.level, start, side, side, &mut about);
         let mut cells = Vec::with_capacity(CELLS);
         let mut grounds = 0;
         for z in 0..TILE_CELLS as usize {
@@ -429,6 +412,69 @@ impl GroundMarks {
             self.changed.insert(oldest);
         }
     }
+}
+
+/// A cell with what has been laid into it, by ground.
+fn settled(cell: Cell, laid: &[f32; MOST_GROUNDS + 1]) -> Mark {
+    if cell == Cell::default() {
+        return Mark::default();
+    }
+    let ground = cell.ground();
+    let laid = laid[usize::from(ground)];
+    let pressed = (cell.pressed() - laid).max(0.0);
+    let rim = (cell.rim() - laid).max(0.0);
+    if pressed == 0.0 && rim == 0.0 {
+        return Mark::default();
+    }
+    Mark {
+        pressed,
+        rim,
+        ground,
+    }
+}
+
+/// The part of a tile that a rectangle of cells has, from `low` to before
+/// `high`, x and z, in the grid's cells.
+#[derive(Clone, Copy)]
+struct Part {
+    low: [i64; 2],
+    high: [i64; 2],
+}
+
+impl Part {
+    /// Each cell's place in the tile, and in the rectangle that starts at
+    /// `first` and is `across` wide.
+    fn cells(self, first: [i64; 2], across: usize) -> impl Iterator<Item = (usize, usize)> {
+        let Self { low, high } = self;
+        (low[1]..high[1]).flat_map(move |z| {
+            let place = index(low[0].rem_euclid(TILE_CELLS), z.rem_euclid(TILE_CELLS));
+            let at = (z - first[1]) as usize * across + (low[0] - first[0]) as usize;
+            (0..(high[0] - low[0]) as usize).map(move |x| (place + x, at + x))
+        })
+    }
+}
+
+/// The tiles a rectangle of cells is on, each with what it has of it.
+fn parts(
+    level: i32,
+    first: [i64; 2],
+    across: usize,
+    down: usize,
+) -> impl Iterator<Item = (TileKey, Part)> {
+    let last = [first[0] + across as i64, first[1] + down as i64];
+    let tiles = [0, 1].map(|axis| {
+        first[axis].div_euclid(TILE_CELLS)..(last[axis] + TILE_CELLS - 1).div_euclid(TILE_CELLS)
+    });
+    let [wide, deep] = tiles;
+    deep.flat_map(move |z| wide.clone().map(move |x| [x, z]))
+        .filter_map(move |tile| {
+            let start = tile.map(|v| v * TILE_CELLS);
+            let part = Part {
+                low: [0, 1].map(|axis| start[axis].max(first[axis])),
+                high: [0, 1].map(|axis| (start[axis] + TILE_CELLS).min(last[axis])),
+            };
+            key(level, tile[0], tile[1]).map(|key| (key, part))
+        })
 }
 
 /// The tile at (x, z), in tiles, where the grid reaches that far.
