@@ -9,8 +9,8 @@ use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
 use render_presentation::{
     ParticleAnchor, ParticleCollisionDescriptor, ParticleCollisionLimitBehavior, ParticleColorKey,
-    ParticleEmitterDescriptor, ParticleEmitterHandle, ParticleMotion, ParticleProjectionOp, ParticleScalarKey,
-    ParticleVisual, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
+    ParticleEmitterDescriptor, ParticleEmitterHandle, ParticleMotion, ParticleProjectionOp,
+    ParticleScalarKey, ParticleVisual, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
 };
 use render_wgpu::{
     NoResources, OffscreenTarget, RendererOptions, SceneCall, SceneChange, SceneDriver, SceneState,
@@ -112,7 +112,10 @@ fn emit(descriptor: ParticleEmitterDescriptor) -> ParticleProjectionOp {
 fn presentation(ops: Vec<ParticleProjectionOp>) -> PresentationFrameDiff {
     let meta = PresentationOpMeta::new(0);
     let ops = ops.into_iter();
-    PresentationFrameDiff::from_ops(ops.map(|op| PresentationOp::Particle { meta, op }).collect())
+    PresentationFrameDiff::from_ops(
+        ops.map(|op| PresentationOp::Particle { meta, op })
+            .collect(),
+    )
 }
 
 /// A hundred let go over `at`, that the air holds back by `drag`.
