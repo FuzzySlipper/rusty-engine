@@ -69,6 +69,32 @@ fn navigation_step_request(
     }
 }
 
+/// The waypoint call answers as the step does, but for the path itself.
+pub(super) fn assert_waypoint_matches_step(
+    bridge: &mut RuntimeSpatialBridge,
+    request: NativeNavigationStepRequest,
+) -> NativeNavigationWaypointReadout {
+    let step = bridge.evaluate_navigation(request).unwrap();
+    let waypoint = bridge.evaluate_navigation_waypoint(request).unwrap();
+    let expected = NativeNavigationWaypointReadout {
+        outcome: step.outcome,
+        next_waypoint: step.next_waypoint,
+        next_path_cell: step.next_path_cell,
+        next_edge_kind: step.next_edge_kind,
+        next_jump_departure: step.next_jump_departure,
+        path_cells: step.path_len as u32,
+        reached: step.reached,
+        visited: step.visited,
+        navigation_revision: step.navigation_revision,
+        projection_hash: step.projection_hash,
+        nearest_present: step.nearest_present,
+        nearest_cell: step.nearest_cell,
+        nearest: step.nearest,
+    };
+    assert_eq!(format!("{waypoint:?}"), format!("{expected:?}"));
+    waypoint
+}
+
 fn collision_navigation_request(
     session: NativeSpatialSessionHandle,
 ) -> NativeCollisionNavigationReplaceRequest {

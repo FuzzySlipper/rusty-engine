@@ -3050,25 +3050,25 @@ mod tests {
         // 24 m/s² falls back to the floor snap's 0.25 m in (8.5 + √60.25) / 24
         // s, and gaining 70 m/s each second up to 7 m/s it covers 4 m in
         // (4 / 7 + 0.05) s.
-        let step = bridge
-            .evaluate_navigation(NativeNavigationStepRequest {
-                session,
-                from: NativeVec3 {
-                    x: 2.5,
-                    y: 1.0,
-                    z: 2.5,
-                },
-                target: NativeVec3 {
-                    x: 9.5,
-                    y: 1.0,
-                    z: 2.5,
-                },
-                max_step_units: 1.0,
-                max_visited: 256,
-                grid_id: 0,
-            })
-            .unwrap();
+        let request = NativeNavigationStepRequest {
+            session,
+            from: NativeVec3 {
+                x: 2.5,
+                y: 1.0,
+                z: 2.5,
+            },
+            target: NativeVec3 {
+                x: 9.5,
+                y: 1.0,
+                z: 2.5,
+            },
+            max_step_units: 1.0,
+            max_visited: 256,
+            grid_id: 0,
+        };
+        let step = bridge.evaluate_navigation(request).unwrap();
         assert_eq!(step.next_edge_kind, NativeNavigationEdgeKind::Jump);
+        super::super::tests::assert_waypoint_matches_step(&mut bridge, request);
         let departure = (8.5 + 60.25f64.sqrt()) / 24.0 - (4.0 / 7.0 + 0.05);
         assert!(
             (f64::from(step.next_jump_departure) - departure).abs() < 1e-4,

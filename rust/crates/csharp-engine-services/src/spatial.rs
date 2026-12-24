@@ -101,8 +101,9 @@ use navigation_grids::{
 #[cfg(test)]
 use navigation_paths::evaluate_navigation_step_facts;
 use navigation_paths::{
-    evaluate_navigation_step, request_navigation_path, request_volumetric_navigation_path,
-    request_weighted_navigation_path, request_weighted_volumetric_navigation_path,
+    evaluate_navigation_step, evaluate_navigation_waypoint, request_navigation_path,
+    request_volumetric_navigation_path, request_weighted_navigation_path,
+    request_weighted_volumetric_navigation_path,
 };
 use queries::{
     aabb_overlaps, cast_capsule, cast_ray, cast_segment, collider_bounds, contains_point,
@@ -624,6 +625,7 @@ pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeSpatialApi {
         explain_surface_navigation_cell: surface_navigation::explain_cell,
         explain_surface_navigation_edge: surface_navigation::explain_edge,
         evaluate_navigation_step,
+        evaluate_navigation_waypoint,
         read_projection,
         contains_point,
         cast_ray,

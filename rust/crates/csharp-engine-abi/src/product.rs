@@ -551,6 +551,12 @@ pub type NativeEvaluateNavigationStep = unsafe extern "C" fn(
     *mut NativeNavigationStepResult,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeEvaluateNavigationWaypoint = unsafe extern "C" fn(
+    *mut c_void,
+    NativeNavigationStepRequest,
+    *mut NativeNavigationWaypointReadout,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadSpatialProjection = unsafe extern "C" fn(
     *mut c_void,
     NativeSpatialProjectionReadRequest,
@@ -1868,6 +1874,7 @@ pub struct NativeSpatialApi {
     pub explain_surface_navigation_cell: NativeExplainSurfaceNavigationCell,
     pub explain_surface_navigation_edge: NativeExplainSurfaceNavigationEdge,
     pub evaluate_navigation_step: NativeEvaluateNavigationStep,
+    pub evaluate_navigation_waypoint: NativeEvaluateNavigationWaypoint,
     pub read_projection: NativeReadSpatialProjection,
     pub contains_point: NativeSpatialContainsPoint,
     pub cast_ray: NativeSpatialRaycast,

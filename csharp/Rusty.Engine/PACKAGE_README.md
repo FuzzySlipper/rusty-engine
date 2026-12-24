@@ -77,7 +77,8 @@ For live foot positions, `Spatial.EvaluateNavigationStep` resolves the nearest
 retained support within the configuration's snap distances (by default 0.101
 units up or down, in the endpoint's own X/Z cell) and returns a world-space
 `NextWaypoint`. This avoids guessing
-levels or scanning cells. A reported walkable count includes every retained
+levels or scanning cells. `Spatial.EvaluateNavigationWaypoint` answers the same
+request without the route, and allocates nothing. A reported walkable count includes every retained
 support level; it does not imply that every point inside the publication box
 is walkable. See `docs/csharp-lifecycle.md#collision-navigation-coordinates` and the
 packaged `fixtures/csharp-navigation-mapping` example in the Engine repository.

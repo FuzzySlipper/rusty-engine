@@ -1174,6 +1174,10 @@ change revisions, projections or other session state. The path requests
 (`RequestNavigationPath`, `RequestWeightedNavigationPath` and their volumetric
 forms) also return their cells in `Path`; the session keeps no path of its own,
 so a product that needs a path later keeps the one it was given.
+`Spatial.EvaluateNavigationWaypoint` takes the same request and answers the same
+step without `Path` and `Edges`, only how many cells the path has (`PathCells`).
+It allocates nothing whatever the route's length, so prefer it for movers that
+ask every step and only follow `NextWaypoint`.
 
 `Spatial.ReplaceCollisionNavigation` derives and retains a planar projection
 from the session's current Engine collision scene. The request supplies a
@@ -1448,6 +1452,9 @@ The defaults (0.101 m, and the containing cell only) handle the controller's
 small standing clearance. A position with no support within the snap returns
 `StartNotWalkable` or `GoalNotWalkable`. Supply both endpoints in the session's
 current local frame.
+
+A mover that needs only the next waypoint asks `Spatial.EvaluateNavigationWaypoint`
+with the same request, which copies no route.
 
 The result's `NextPathCell` is a grid identity; `NextWaypoint` is a
 world-space movement proposal bounded by `maximumStepDistance`. Use that

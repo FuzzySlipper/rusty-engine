@@ -252,6 +252,23 @@ fn collision_navigation_connects_an_offset_quarter_meter_step_with_character_edg
     step.target.y = 0.27;
     let evaluated = bridge.evaluate_navigation(step).unwrap();
     assert_eq!(evaluated.outcome, NativeNavigationPathOutcome::Reached);
+    let waypoint = assert_waypoint_matches_step(&mut bridge, step);
+    assert_eq!(waypoint.path_cells as usize, path.path_len);
+    let off_the_grid = assert_waypoint_matches_step(
+        &mut bridge,
+        NativeNavigationStepRequest {
+            target: NativeVec3 {
+                x: 900.0,
+                ..step.target
+            },
+            ..step
+        },
+    );
+    assert_eq!(
+        off_the_grid.outcome,
+        NativeNavigationPathOutcome::GoalNotWalkable
+    );
+    assert_eq!(off_the_grid.path_cells, 0);
 
     let reverse = bridge
         .request_navigation_path(NativeNavigationPathRequest {

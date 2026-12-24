@@ -284,14 +284,70 @@ impl RuntimeSpatialBridge {
         result.path_len = path.len();
         result.edges = edge_kinds.as_ptr();
         result.edges_len = edge_kinds.len();
-        result.next_edge_kind = edge_kinds.get(1).map(|edge| edge.kind).unwrap_or_default();
-        if result.next_edge_kind == NativeNavigationEdgeKind::Jump {
-            result.next_jump_departure =
-                next_jump_departure(session, request.grid_id, navigation, &path_cells)?;
-        }
+        (result.next_edge_kind, result.next_jump_departure) = next_edge(
+            session,
+            request.grid_id,
+            navigation,
+            &path_cells,
+            &edge_kinds,
+        )?;
         self.borrowed.hold((path, edge_kinds));
         Ok(result)
     }
+
+    /// The step [`Self::evaluate_navigation`] takes, without its path.
+    pub(super) fn evaluate_navigation_waypoint(
+        &mut self,
+        request: NativeNavigationStepRequest,
+    ) -> Result<NativeNavigationWaypointReadout, CsharpEngineServicesError> {
+        let session = self.planar_session(request.session, request.grid_id)?;
+        let Some(navigation) = session.grid(request.grid_id) else {
+            return Ok(NativeNavigationWaypointReadout {
+                outcome: NativeNavigationPathOutcome::ProjectionUnavailable,
+                ..Default::default()
+            });
+        };
+        let (step, path) = evaluate_navigation_step_facts(navigation, request);
+        let next = &path[..path.len().min(2)];
+        let (next_edge_kind, next_jump_departure) = next_edge(
+            session,
+            request.grid_id,
+            navigation,
+            next,
+            &navigation.path_edge_kinds(next),
+        )?;
+        Ok(NativeNavigationWaypointReadout {
+            outcome: step.outcome,
+            next_waypoint: step.next_waypoint,
+            next_path_cell: step.next_path_cell,
+            next_edge_kind,
+            next_jump_departure,
+            path_cells: u32::try_from(path.len()).unwrap_or(u32::MAX),
+            reached: step.reached,
+            visited: step.visited,
+            navigation_revision: step.navigation_revision,
+            projection_hash: step.projection_hash,
+            nearest_present: step.nearest_present,
+            nearest_cell: step.nearest_cell,
+            nearest: step.nearest,
+        })
+    }
+}
+
+/// How the second path cell is reached and, for a jump, when to hold toward it.
+fn next_edge(
+    session: &SpatialSession,
+    grid_id: u64,
+    navigation: &NavigationState,
+    path: &[VoxelCoord],
+    kinds: &[NativeNavigationPathEdge],
+) -> Result<(NativeNavigationEdgeKind, f32), CsharpEngineServicesError> {
+    let kind = kinds.get(1).map(|edge| edge.kind).unwrap_or_default();
+    let departure = match kind {
+        NativeNavigationEdgeKind::Jump => next_jump_departure(session, grid_id, navigation, path)?,
+        _ => 0.0,
+    };
+    Ok((kind, departure))
 }
 
 /// When the mover, standing on the first path cell's support, holds toward
@@ -495,6 +551,20 @@ pub(super) unsafe extern "C" fn evaluate_navigation_step(
         receipt,
         error,
         |bridge: &mut RuntimeSpatialBridge| bridge.evaluate_navigation(request),
+    )
+}
+
+pub(super) unsafe extern "C" fn evaluate_navigation_waypoint(
+    context: *mut c_void,
+    request: NativeNavigationStepRequest,
+    readout: *mut NativeNavigationWaypointReadout,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.evaluate_navigation_waypoint(request),
     )
 }
 

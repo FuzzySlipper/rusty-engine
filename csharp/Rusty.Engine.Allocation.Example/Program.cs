@@ -7,5 +7,6 @@ using EngineTestHost host = EngineTestHost.Create();
 host.Call(UiAllocations.Measure);
 host.Call(CallAllocations.PublishChanges);
 host.Call(CallAllocations.CastRay);
+host.Call(CallAllocations.EvaluateNavigationWaypoint);
 host.Call(CallAllocations.StepAndRead);
 host.Call(CallAllocations.PublishOverlaySet);

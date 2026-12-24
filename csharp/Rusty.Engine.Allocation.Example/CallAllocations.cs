@@ -6,6 +6,7 @@ namespace Rusty.Engine.Allocation.Example;
 internal static class CallAllocations
 {
     private const int RowCount = 32;
+    private const int RouteCells = 31;
     private const float StepSeconds = 1.0f / 60.0f;
 
     internal static void PublishChanges(IEngineContext engine)
@@ -33,6 +34,24 @@ internal static class CallAllocations
         if (!hit.Present || hit.Entity != 3) throw new InvalidOperationException($"The ray past two ignored boxes met {hit}.");
         Allocation.Require("CastRay, no entities", () => engine.Spatial.CastRay(world));
         Allocation.Require($"CastRay, {RowCount} entities", () => engine.Spatial.CastRay(among));
+    }
+
+    /// <summary>A step's waypoint costs nothing however long its route; <c>EvaluateNavigationStep</c> returns the route.</summary>
+    internal static void EvaluateNavigationWaypoint(IEngineContext engine)
+    {
+        using SpatialSession session = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
+        PlanarNavCell[] row = [.. Enumerable.Range(0, RouteCells).Select(x => new PlanarNavCell(x, 0, 0))];
+        engine.Spatial.ReplaceNavigation(new(session, new PlanarNavConfig(1, 1, 16, 0), row));
+        foreach (int cells in new[] { 2, RouteCells })
+        {
+            NavigationStepRequest request = new(session, new(0.5f), new(cells - 0.5f, 0.5f, 0.5f), 0.5f, RouteCells * 2);
+            NavigationStepResult step = engine.Spatial.EvaluateNavigationStep(request);
+            NavigationWaypointReadout waypoint = engine.Spatial.EvaluateNavigationWaypoint(request);
+            if (waypoint.Outcome != NavigationPathOutcome.Reached || waypoint.PathCells != cells || step.Path.Length != cells
+                || waypoint.NextWaypoint != step.NextWaypoint || waypoint.NextPathCell != step.NextPathCell)
+                throw new InvalidOperationException($"The step to {cells} cells away answered {step}, and its waypoint {waypoint}.");
+            Allocation.Require($"EvaluateNavigationWaypoint, {cells} cells", () => engine.Spatial.EvaluateNavigationWaypoint(request));
+        }
     }
 
     internal static void StepAndRead(IEngineContext engine)

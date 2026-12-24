@@ -2603,6 +2603,28 @@ impl Default for NativeNavigationStepResult {
     }
 }
 
+/// One navigation step without the path it follows: the fields of
+/// [`NativeNavigationStepResult`] by value, for a caller that only moves, so
+/// nothing is copied for a long route.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeNavigationWaypointReadout {
+    pub outcome: NativeNavigationPathOutcome,
+    pub next_waypoint: NativeVec3,
+    pub next_path_cell: NativePlanarNavCell,
+    pub next_edge_kind: NativeNavigationEdgeKind,
+    pub next_jump_departure: f32,
+    /// How many cells the path has, the start and goal included.
+    pub path_cells: u32,
+    pub reached: u32,
+    pub visited: u32,
+    pub navigation_revision: u64,
+    pub projection_hash: u64,
+    pub nearest_present: bool,
+    pub nearest_cell: NativePlanarNavCell,
+    pub nearest: NativeVec3,
+}
+
 /// Bounded world-aligned X/Z observation. Collision is sampled over each cell's
 /// full footprint and the explicit Y interval; navigation samples cell centers.
 /// Caller-owned colliders are borrowed for this observation only.
