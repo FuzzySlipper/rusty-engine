@@ -61,6 +61,27 @@ that import `csharp/EngineTestHost.props` run the Engine's own services in
 process, with the test host library the script builds. Neither replaces a
 visible product exercise. NativeAOT remains opt-in.
 
+### Which checks a review names
+
+A submission names the checks that cover its change: `verify-rust`,
+`verify-csharp`, `verify-browser-shell`, `shader-matrix` and
+`verify-docs-and-routing`, each only when its workflow runs for the changed
+files (its `paths`).
+
+`pair` takes the longest and builds one commit at a time, so a review names it
+only for a change to what nothing else proves:
+
+- the scripts that pack, check or publish the pair and its desktop, web and
+  symbols archives, and `.github/workflows/pair.yml`;
+- the desktop window's code: `rust/crates/desktop-shell`, render-wgpu's
+  `src/web/`, and `desktop.rs` in csharp-product-runtime;
+- the `web/` workspace, or code compiled only for the browser;
+- code compiled only on Windows;
+- CEF, Servo or DLSS, their versions included.
+
+Every other change reaches `pair` on `main` after its own checks. When `pair`
+fails there, whoever broke it fixes it forward.
+
 ### Routing lanes off den-agents
 
 The headless lanes can run on a den build worker at a commit instead of on
