@@ -2,7 +2,7 @@
 # Check the Rust workspace: usage: scripts/verify.sh [lint | tests SHARE/SHARES]
 #
 # Without a part, everything. CI runs the parts on separate machines: `lint` is
-# all but the tests, and `tests 1/3` the first of three shares of them.
+# all but the tests, and `tests 1/5` the first of five shares of them.
 set -euo pipefail
 
 part=${1:-all}

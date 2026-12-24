@@ -26,7 +26,7 @@ import tempfile
 import time
 
 THREADS = 4
-# A program that hangs is stopped after this many seconds: the longest take six minutes.
+# A program that hangs is stopped after this many seconds: the longest take twenty minutes.
 LIMIT = 1800
 # The library and binary tests of every crate stay together, with the
 # documentation tests and the examples' build: Cargo selects those by kind.
@@ -34,45 +34,43 @@ UNITS = "--lib --bins"
 DEFAULT_SECONDS = 4
 # What the longest take on a GitHub runner, two at once.
 SECONDS = {
-    UNITS: 850,  # with what only they compile
-    "voxel_volumes": 353,
-    "ocean": 285,
-    "indirect_light": 206,
-    "scatter": 185,
-    "sun_squares": 164,
+    UNITS: 740,  # with what only they compile
+    "particles_land": 700,
+    "voxel_volumes": 314,
+    "ocean": 283,
+    "indirect_light": 240,
+    "garments": 213,
+    "scatter": 178,
+    "sun_squares": 128,
+    "ocean_submerged": 123,
     "shadow_casters": 107,
-    "heightfield_shadows": 105,
-    "ocean_submerged": 103,
-    "effects": 95,
-    "scene": 80,
-    "product_shaders": 70,
-    "stills": 67,
-    "motion": 54,
-    "voxel_pictures": 52,
-    "splats": 50,
+    "scene": 101,
+    "heightfield_shadows": 83,
+    "stills": 77,
+    "effects": 73,
+    "motion": 66,
+    "product_shaders": 59,
+    "splats": 54,
     "gpu_skinning": 45,
-    "parts_rigs": 44,
-    "scenes": 43,
-    "scatter_limit": 40,
-    "displaced_topology_repro": 37,
+    "heightfield_pages": 39,
+    "scatter_limit": 39,
+    "voxel_pictures": 39,
+    "scenes": 38,
     "decals": 37,
-    "backdrop": 36,
-    "scene_changes": 32,
-    "water": 32,
-    "heightfield_pages": 30,
-    "shared_meshes": 23,
-    "voxel_bodies": 23,
-    "far_texture_space": 23,
-    "animated": 23,
-    "heightfield": 22,
-    "ray_reference": 21,
-    "labels": 20,
-    "snow": 20,
+    "water": 33,
+    "parts_rigs": 32,
+    "animated": 29,
+    "scene_changes": 29,
+    "backdrop": 27,
+    "snow": 26,
+    "glb_materials": 23,
+    "carved_volume": 20,
+    "far_texture_space": 20,
     # Among the units, so these only start early.
-    "render_wgpu": 207,
-    "csharp_product_core": 143,
-    "csharp_engine_services": 67,
-    "svc_collision": 43,
+    "render_wgpu": 182,
+    "csharp_product_core": 92,
+    "csharp_engine_services": 51,
+    "svc_collision": 28,
 }
 CARGO_TEST = ["cargo", "test", "--workspace", "--locked"]
 

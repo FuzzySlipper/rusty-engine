@@ -74,6 +74,10 @@ concurrency:
 permissions:
   contents: read
 
+# As verify.yml sets it, whose cache this job reads.
+env:
+  CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: line-tables-only
+
 jobs:
   verify-csharp:
     runs-on: ubuntu-latest

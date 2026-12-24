@@ -7,9 +7,9 @@ Changes route to their owning lanes. A pull request's newer check run cancels
 its older one; every commit pushed to `main` keeps its own runs, so each can
 gate a review. Pair publications run one at a time.
 
-The Rust lane runs as four jobs at once: `lint` (everything but the tests) and
-three shares of the tests, `scripts/verify.sh tests 1/3` and so on. The check
-reviews wait for, `verify-rust`, passes only when all four did.
+The Rust lane runs as six jobs at once: `lint` (everything but the tests) and
+five shares of the tests, `scripts/verify.sh tests 1/5` and so on. The check
+reviews wait for, `verify-rust`, passes only when all six did.
 
 | Lane | Default evidence |
 | --- | --- |
