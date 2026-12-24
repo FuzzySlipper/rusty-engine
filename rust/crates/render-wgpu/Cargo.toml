@@ -124,9 +124,6 @@ voxel-bodies-fixture.workspace = true
 voxel-smoke-fixture.workspace = true
 voxel-pockets.workspace = true
 svc-volume.workspace = true
-# Water through its rooms (`examples/cistern_water.rs`).
-flow-water.workspace = true
-svc-water.workspace = true
 # Window for the surface presentation example only; the desktop shell owns
 # the real window.
 winit = "0.30"

@@ -1,74 +1,85 @@
 use std::collections::BTreeMap;
 
-use crate::space::{Mask, Node, NodeId, Space, CELL_VOXELS, VOXEL_METRES};
+use voxel_pockets::{Change, Pockets, MAX_SIDE};
 
-use super::{Basin, LinkState, NodeState, Water};
+use crate::{
+    space::{Node, NodeId},
+    water::{LinkState, NodeState},
+    Water,
+};
 
 /// What an edit did to the water.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Edited {
-    pub cells: usize,
+pub struct Displaced {
     /// Water that stood where a voxel now is and was pushed aside, m³.
-    pub displaced: f64,
-    /// Water with nowhere left to go, which is no longer in the space, m³.
+    pub aside: f64,
+    /// Water with nowhere left to go, which is no longer in the place, m³.
     pub lost: f64,
 }
 
+/// A node that went, and the water that was in it.
+struct Old {
+    node: Node,
+    state: NodeState,
+    /// What it opened to, by the size of the opening.
+    beyond: Vec<(NodeId, f32)>,
+}
+
 impl Water {
-    /// Gives cells other open voxels, in the space and in its water. What
-    /// stands in voxels that stay open stays there, and what stood in ones
-    /// that closed goes into the same node's others, or into what the node
-    /// opened to when none are left.
-    pub fn edit(
-        &mut self,
-        space: &mut Space,
-        cells: impl IntoIterator<Item = (usize, Mask)>,
-    ) -> Edited {
-        let change = space.edit(cells);
-        let mut edited = Edited::default();
-        if change.links_removed.is_empty() && change.removed.is_empty() && change.added.is_empty() {
-            return edited;
-        }
+    /// Takes the water over to a reading of the changed voxels. What stands in
+    /// voxels that stay open stays there, and what stood in ones that closed
+    /// goes into the same node's others, or into what the node opened to when
+    /// none are left.
+    pub fn edit(&mut self, was: &Pockets, is: &Pockets, change: &Change) -> Displaced {
+        let edited = self.space.edit(is, change);
+        let mut displaced = Displaced::default();
         // The speeds through each cell's openings go on through the new ones.
-        type Faces = BTreeMap<(u32, u32, u8), (f32, f32)>;
-        let mut speeds = Faces::new();
-        let cell_of = |id: NodeId| {
-            let gone = change.removed.iter().find(|(old, _)| *old == id);
-            gone.map_or_else(|| space.node(id).cell, |(_, node)| node.cell)
-        };
-        for (id, link) in &change.links_removed {
+        // Cells past the edge are all one here.
+        let mut speeds: BTreeMap<(u32, u32, u8), (f32, f32)> = BTreeMap::new();
+        let gone: BTreeMap<NodeId, &Node> = edited
+            .removed
+            .iter()
+            .map(|(id, node)| (*id, node))
+            .collect();
+        let cell = |node: &Node| node.pocket.map_or(u32::MAX, |pocket| pocket.cell);
+        let mut beyond: BTreeMap<NodeId, Vec<(NodeId, f32)>> = BTreeMap::new();
+        for (id, link) in &edited.links_removed {
             let state = std::mem::take(&mut self.links[*id as usize]);
-            let [low, high] = link.nodes.map(cell_of);
+            let [low, high] = link.nodes.map(|node| match gone.get(&node) {
+                Some(node) => cell(node),
+                None => cell(self.space.node(node)),
+            });
             let entry = speeds.entry((low, high, link.axis)).or_default();
             entry.0 += state.speed * link.area;
             entry.1 += link.area;
-            for node in link.nodes {
-                self.joins[node as usize].retain(|join| join != id);
+            for (node, other) in [(0, 1), (1, 0)].map(|(a, b)| (link.nodes[a], link.nodes[b])) {
+                beyond.entry(node).or_default().push((other, link.area));
             }
         }
         self.awake_links
-            .retain(|&link| self.links[link as usize].awake);
-        let mut old: Vec<(&Node, NodeId, NodeState, Basin)> = Vec::new();
-        for (id, node) in &change.removed {
+            .retain(|link| self.links[*link as usize].awake);
+        // By their cells: what the old nodes there held.
+        let mut old: BTreeMap<u32, Vec<Old>> = BTreeMap::new();
+        for (id, node) in &edited.removed {
             let state = std::mem::take(&mut self.nodes[*id as usize]);
-            debug_assert!(!state.held, "a held node's cell was edited");
-            old.push((node, *id, state, self.basins[*id as usize]));
-            self.joins[*id as usize].clear();
+            self.past.remove(id);
+            if let (Some(pocket), true) = (node.pocket, state.volume > 0.0) {
+                old.entry(pocket.cell).or_default().push(Old {
+                    node: node.clone(),
+                    state,
+                    beyond: beyond.remove(id).unwrap_or_default(),
+                });
+            }
         }
         self.awake_nodes
-            .retain(|&node| self.nodes[node as usize].awake);
-        self.make_room(space);
-        let mut beds = Vec::new();
-        for &id in &change.added {
-            self.read_node(space, id);
+            .retain(|node| self.nodes[*node as usize].awake);
+        self.make_room();
+        for &id in &edited.added {
+            self.read_node(id);
         }
-        for &id in &change.links_added {
-            let link = space.link(id);
-            for node in link.nodes {
-                self.joins[node as usize].push(id);
-            }
-            beds.push(link.nodes[1]);
-            let [low, high] = link.nodes.map(|node| space.node(node).cell);
+        for &id in &edited.links_added {
+            let link = self.space.link(id);
+            let [low, high] = link.nodes.map(|node| cell(self.space.node(node)));
             if let Some((sum, area)) = speeds.get(&(low, high, link.axis)) {
                 self.links[id as usize] = LinkState {
                     speed: sum / area,
@@ -76,115 +87,133 @@ impl Water {
                 };
             }
         }
-        beds.extend(change.links_removed.iter().map(|(_, link)| link.nodes[1]));
-        beds.sort_unstable();
-        beds.dedup();
-        for id in beds {
-            if space.nodes()[id as usize].is_some() {
-                self.read_bed(space, id);
+        let gone_cells: BTreeMap<NodeId, u32> =
+            gone.iter().map(|(id, node)| (*id, cell(node))).collect();
+        for (cell, old) in &old {
+            for old in old {
+                self.hand_over(was, is, *cell, old, &gone_cells, &mut displaced);
             }
         }
+        for id in edited.added {
+            if self.space.node(id).pocket.is_some() {
+                self.look(id);
+                if self.nodes[id as usize].volume > 0.0 {
+                    self.wake(id);
+                }
+            }
+        }
+        // A hole opened beside standing water, or a wall gone from it.
+        for id in edited.links_added {
+            for node in self.space.link(id).nodes {
+                let state = &self.nodes[node as usize];
+                if state.volume > 0.0 && !state.held {
+                    self.look(node);
+                    self.wake(node);
+                }
+            }
+        }
+        self.read_springs(is);
+        self.account.lost += displaced.lost;
+        displaced
+    }
 
-        let mut cells: Vec<u32> = change.added.iter().map(|&id| space.node(id).cell).collect();
-        cells.extend(change.removed.iter().map(|(_, node)| node.cell));
-        cells.sort_unstable();
-        cells.dedup();
-        edited.cells = cells.len();
-        for (node, id, state, basin) in &old {
-            if state.volume <= 0.0 {
-                continue;
+    /// Gives an old node's water to those of its cell that have its voxels.
+    fn hand_over(
+        &mut self,
+        was: &Pockets,
+        is: &Pockets,
+        cell: u32,
+        old: &Old,
+        gone: &BTreeMap<NodeId, u32>,
+        displaced: &mut Displaced,
+    ) {
+        let Old {
+            node,
+            state,
+            beyond,
+        } = old;
+        let side = self.space.side();
+        let place = self.space.cell_place(cell);
+        let corner = place.map(|along| along * side);
+        let base = place[1] as f32 * self.space.cell();
+        // How much of each layer the water took up.
+        let filled: [f32; MAX_SIDE] = std::array::from_fn(|layer| {
+            if state.volume as f32 >= node.volume {
+                return 1.0;
             }
-            // How much of each layer the water took up.
-            let full = state.volume as f32 >= basin.volume;
-            let filled: [f32; CELL_VOXELS] = std::array::from_fn(|layer| {
-                let foot = basin.base + layer as f32 * VOXEL_METRES;
-                if full {
-                    1.0
-                } else {
-                    ((state.level - foot) / VOXEL_METRES).clamp(0.0, 1.0)
-                }
-            });
-            let share = |other: &Mask, weight: &dyn Fn(usize) -> f32| -> f64 {
-                (0..CELL_VOXELS)
-                    .map(|layer| {
-                        let both = (node.voxels[layer] & other[layer]).count_ones();
-                        f64::from(both as f32 * weight(layer))
-                    })
-                    .sum()
-            };
-            let stood = share(&node.voxels, &|layer| filled[layer]);
-            let heirs = space.cell_nodes(node.cell as usize);
-            let mut left = state.volume;
-            let mut room = Vec::new();
-            for &heir in heirs {
-                let voxels = &space.node(heir).voxels;
-                let kept = share(voxels, &|layer| filled[layer]) / stood.max(f64::MIN_POSITIVE);
-                let kept = (state.volume * kept).min(left);
-                self.nodes[heir as usize].volume += kept;
-                left -= kept;
-                let open = share(voxels, &|_| 1.0);
-                if open > 0.0 {
-                    room.push((heir, open));
-                }
-            }
-            if left <= state.volume * 1.0e-9 {
-                if let Some(&(heir, _)) = room.first() {
-                    self.nodes[heir as usize].volume += left;
-                }
-                continue;
-            }
-            edited.displaced += left;
-            if room.is_empty() {
-                // The nodes it opened to, or whatever their cells now hold.
-                for (_, link) in &change.links_removed {
-                    let Some(end) = link.nodes.iter().position(|end| end == id) else {
+            let foot = base + layer as f32 * self.space.edge();
+            ((state.level - foot) / self.space.edge()).clamp(0.0, 1.0)
+        });
+        // The water that each heir has the voxels of, and all their voxels.
+        let mut heirs: BTreeMap<NodeId, (f64, f64)> = BTreeMap::new();
+        let mut stood = 0.0;
+        for z in 0..side {
+            for (y, share) in filled[..side].iter().enumerate() {
+                for x in 0..side {
+                    let at = [corner[0] + x, corner[1] + y, corner[2] + z];
+                    if was.pocket_at(at) != node.pocket {
                         continue;
-                    };
-                    let beyond = link.nodes[1 - end];
-                    let gone = change.removed.iter().find(|(old, _)| *old == beyond);
-                    match gone {
-                        None => room.push((beyond, f64::from(link.area))),
-                        // Not what is across a wall in the same cell.
-                        Some((_, node)) => room.extend(
-                            (space.cell_nodes(node.cell as usize).iter())
-                                .filter(|&&heir| {
-                                    let now = &space.node(heir).voxels;
-                                    node.voxels.iter().zip(now).any(|(old, now)| old & now != 0)
-                                })
-                                .map(|&heir| (heir, f64::from(link.area))),
-                        ),
+                    }
+                    let share = f64::from(*share);
+                    stood += share;
+                    if let Some(pocket) = is.pocket_at(at) {
+                        let heir = heirs.entry(self.space.id(pocket)).or_default();
+                        heir.0 += share;
+                        heir.1 += 1.0;
                     }
                 }
             }
-            let total: f64 = room.iter().map(|(_, open)| open).sum();
-            if total <= 0.0 {
-                edited.lost += left;
-                continue;
+        }
+        let mut left = state.volume;
+        for (&heir, &(share, _)) in &heirs {
+            let kept = (state.volume * share / stood.max(f64::MIN_POSITIVE)).min(left);
+            let heir = &mut self.nodes[heir as usize];
+            if kept > 0.0 {
+                let before = heir.volume as f32;
+                let all = before + kept as f32;
+                heir.through = std::array::from_fn(|axis| {
+                    (heir.through[axis] * before + state.through[axis] * kept as f32) / all
+                });
             }
-            for (heir, open) in room {
-                let state = &mut self.nodes[heir as usize];
-                if state.held {
-                    *self.held.get_mut(&heir).expect("held") += left * open / total;
-                } else {
-                    state.volume += left * open / total;
+            heir.volume += kept;
+            left -= kept;
+        }
+        if left <= state.volume * 1.0e-9 {
+            if let Some((&heir, _)) = heirs.iter().next() {
+                self.nodes[heir as usize].volume += left;
+            }
+            return;
+        }
+        displaced.aside += left;
+        let mut room: Vec<(NodeId, f64)> = (heirs.iter())
+            .map(|(&heir, &(_, voxels))| (heir, voxels))
+            .collect();
+        if room.is_empty() {
+            // The nodes it opened to, or whatever their cells now hold.
+            for &(beyond, area) in beyond {
+                match gone.get(&beyond) {
+                    None => room.push((beyond, f64::from(area))),
+                    Some(&u32::MAX) => {}
+                    Some(&cell) => room.extend(
+                        (self.space.cell_nodes(cell).iter()).map(|&heir| (heir, f64::from(area))),
+                    ),
                 }
             }
         }
-        for id in change.added {
-            self.look(id);
-            self.wake(id);
+        let total: f64 = room.iter().map(|(_, open)| open).sum();
+        if total <= 0.0 {
+            displaced.lost += left;
+            return;
         }
-        let mut beside: Vec<NodeId> = (change.links_added.iter())
-            .flat_map(|&id| space.link(id).nodes)
-            .chain((change.links_removed.iter()).flat_map(|(_, link)| link.nodes))
-            .filter(|&id| space.nodes()[id as usize].is_some())
-            .collect();
-        beside.sort_unstable();
-        beside.dedup();
-        for id in beside {
-            self.look(id);
-            self.wake(id);
+        for (heir, open) in room {
+            let share = left * open / total;
+            if self.nodes[heir as usize].held {
+                self.account.left += share;
+            } else {
+                self.nodes[heir as usize].volume += share;
+                self.look(heir);
+                self.wake(heir);
+            }
         }
-        edited
     }
 }

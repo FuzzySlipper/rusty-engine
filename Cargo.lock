@@ -3318,8 +3318,6 @@ dependencies = [
 name = "flow-water"
 version = "0.1.0"
 dependencies = [
- "svc-water",
- "voxel-bodies-fixture",
  "voxel-pockets",
 ]
 
@@ -8655,7 +8653,6 @@ dependencies = [
  "dpi",
  "engine-spatial",
  "euclid",
- "flow-water",
  "fontdue",
  "glam 0.33.12",
  "gleam",
@@ -8681,7 +8678,6 @@ dependencies = [
  "svc-mesh",
  "svc-ocean",
  "svc-volume",
- "svc-water",
  "url",
  "uuid 1.28.0",
  "voxel-bodies-fixture",
@@ -12934,6 +12930,16 @@ name = "voxel-smoke-fixture"
 version = "0.1.0"
 dependencies = [
  "flow-smoke",
+ "voxel-pockets",
+]
+
+[[package]]
+name = "voxel-water-fixture"
+version = "0.1.0"
+dependencies = [
+ "flow-water",
+ "svc-water",
+ "voxel-bodies-fixture",
  "voxel-pockets",
 ]
 

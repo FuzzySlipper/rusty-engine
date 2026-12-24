@@ -2,25 +2,25 @@
 
 use std::collections::HashMap;
 
-use flow_water::{run::Run, scenes::cistern, sheet::Sheet, skin::Mesh, space::Split, Params};
+use flow_water::{Mesh, Readings};
+use voxel_water_fixture::{scenes::cistern, Run};
 
-fn at(seconds: f64) -> (Run, Sheet, Mesh) {
-    let mut run = Run::new(&cistern(), Split::Rooms, Params::default());
+fn at(seconds: f64) -> (Run, Readings, Mesh) {
+    let mut run = Run::new(&cistern());
     run.advance(seconds);
-    let mut sheet = Sheet::new(&run.space, &run.grid);
-    let mesh = sheet.of(&run.space, &run.water);
-    (run, sheet, mesh)
+    let (mesh, readings) = run.read();
+    (run, readings, mesh)
 }
 
 /// The level surface's triangles.
 fn triangles(mesh: &Mesh) -> impl Iterator<Item = [[f32; 3]; 3]> + '_ {
-    let point = |i: u32| std::array::from_fn(|k| mesh.positions[i as usize * 3 + k]);
+    let point = |i: u32| mesh.positions[i as usize];
     (mesh.indices[..mesh.surface].as_chunks::<3>().0.iter()).map(move |t| t.map(point))
 }
 
 #[test]
 fn still_water_is_one_plane_as_wide_as_the_reservoir() {
-    let (run, sheet, mesh) = at(0.5);
+    let (run, readings, mesh) = at(0.5);
     let mut area = 0.0;
     let mut heights = (f32::MAX, f32::MIN);
     for [a, b, c] in triangles(&mesh) {
@@ -36,9 +36,10 @@ fn still_water_is_one_plane_as_wide_as_the_reservoir() {
         (heights.0 - 7.75 - under).abs() < 0.01,
         "{heights:?} over {under}"
     );
-    // Nothing pours and the glass shows one side of it.
-    assert!(sheet.splashes.is_empty());
-    assert!(mesh.indices.len() > mesh.surface);
+    // Nothing streams and the glass shows one side of it.
+    assert!(readings.streams.is_empty());
+    assert!(mesh.sides > mesh.surface);
+    assert_eq!(mesh.indices.len(), mesh.sides);
 }
 
 #[test]
@@ -71,19 +72,37 @@ fn moving_water_has_no_crack_between_two_cells() {
 }
 
 #[test]
-fn a_point_is_under_the_drawn_water_where_the_water_says_so() {
-    let (run, sheet, _) = at(18.0);
+fn a_point_is_under_water_where_the_nodes_say_so() {
+    let (run, readings, _) = at(18.0);
+    let space = run.water.space();
     let (mut asked, mut agreed) = (0, 0);
     for x in 0..150 {
         for y in 0..100 {
             let point = [0.05 + x as f32 * 0.1, 0.05 + y as f32 * 0.1, 1.7];
-            let Some(sample) = run.water.sample(&run.space, point) else {
+            let Some(sample) = readings.sample(&run.pockets, point) else {
                 continue;
             };
+            let voxel = space.voxel_at(point).expect("in the place");
+            let node = space.id(run.pockets.pocket_at(voxel).expect("open"));
+            let wet = run.water.falling(node) <= 0.5 && point[1] < run.water.level(node);
             asked += 1;
-            agreed += usize::from(sample.wet == sheet.wets(&run.space, point));
+            agreed += usize::from(sample.wet == wet);
         }
     }
     // They differ within the slope that a patch gives a level.
     assert!(agreed * 100 > asked * 98, "{agreed} of {asked}");
+}
+
+#[test]
+fn what_pours_is_told_with_where_it_strikes() {
+    let (_, readings, mesh) = at(3.0);
+    assert!(mesh.indices.len() > mesh.sides);
+    // Through the reservoir's floor, down to the passage's.
+    let most = (readings.streams.iter()).max_by(|a, b| a.flow.total_cmp(&b.flow));
+    let most = most.expect("a breach");
+    println!("{:?}", readings.streams);
+    assert!(most.strikes && most.flow > 1.0, "{most:?}");
+    assert!((7.4..7.8).contains(&most.from[1]), "{most:?}");
+    assert!((4.8..5.6).contains(&most.to[1]), "{most:?}");
+    assert!((4.0..9.0).contains(&most.speed), "{most:?}");
 }

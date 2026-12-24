@@ -3,12 +3,10 @@ name = "flow-water"
 version.workspace = true
 edition.workspace = true
 
+# Water through the pockets of a voxel place. The Engine's voxel places run it
+# on their worker; it knows nothing of either.
+[dependencies]
+voxel-pockets.workspace = true
+
 [lints]
 workspace = true
-
-# An experiment: nothing the Engine ships depends on it, so its scenes may take
-# the voxel bodies' palette and grid.
-[dependencies]
-svc-water.workspace = true
-voxel-bodies-fixture.workspace = true
-voxel-pockets.workspace = true

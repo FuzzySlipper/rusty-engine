@@ -22,12 +22,11 @@ channel, dams it, and lets a swimmer swim in the flood.
 
 ## What the water is
 
-A field is a grid of square cells with one bed height and one water depth
-each: column water, one surface over any point. It covers rivers, lakes,
-floods, currents and drains. It does not model stacked water (a river over a
-cave), pouring, spray or splashing. The experiment in `rust/crates/flow-water`
-does the first two inside voxel buildings and caves and hands water to and from
-a field; products cannot use it yet.
+A field is a grid of square cells with one bed height and one water depth each:
+column water, one surface over any point. It covers rivers, lakes, floods,
+currents and drains. It does not model stacked water (a river over a cave),
+pouring, spray or splashing. `rust/crates/flow-water` does the first two inside
+voxel buildings and caves; products cannot use it yet.
 
 Water moves between neighbouring cells by the difference in their surfaces,
 slowed by bed roughness (Manning's `n`, `WaterFieldPolicy.Roughness`, 0.03 by

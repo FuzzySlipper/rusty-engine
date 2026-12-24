@@ -1,0 +1,15 @@
+[package]
+name = "voxel-water-fixture"
+version.workspace = true
+edition.workspace = true
+
+# What `flow-water` is held against: scenes, a runner, and a particle solver
+# that plays them on the voxels themselves. Take it as a dev-dependency.
+[dependencies]
+flow-water.workspace = true
+svc-water.workspace = true
+voxel-bodies-fixture.workspace = true
+voxel-pockets.workspace = true
+
+[lints]
+workspace = true

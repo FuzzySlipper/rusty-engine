@@ -3,11 +3,10 @@
 //! slab lies in its cells.
 //!
 //! ```text
-//! cargo run --release -p flow-water --example orifice
+//! cargo run --release -p voxel-water-fixture --example orifice
 //! ```
-use flow_water::space::Split;
-use flow_water::{run::Run, scenes::Scene, Params};
 use voxel_bodies_fixture::{CellBox, Grid};
+use voxel_water_fixture::{scenes::Scene, Run, VOXEL};
 
 /// A slab across a tank four metres wide, `thick` voxels from the voxel `at`
 /// along the axis, with a hole from `corner` in the other two.
@@ -23,7 +22,10 @@ struct Slab {
 /// Voxels of water over a floor, and over the foot of a hole in a wall.
 const DEEP: u32 = 16;
 
-fn coefficient(slab: &Slab, split: Split) -> f64 {
+/// Voxels of rock about the tank.
+const ROCK: u32 = 8;
+
+fn coefficient(slab: &Slab) -> f64 {
     let dims = [40, 40, 32];
     let across = [[1, 2], [0, 2], [0, 1]][slab.axis];
     let end = slab.at + slab.thick;
@@ -59,24 +61,26 @@ fn coefficient(slab: &Slab, split: Split) -> f64 {
     } else {
         CellBox::new([0, 0, 0], [slab.at, foot + DEEP, dims[2]])
     };
+    // In rock, for past the edge the water would be gone.
+    let mut rock = Grid::filled(dims.map(|along| along + 2 * ROCK), 1);
+    for (index, &material) in grid.cells.iter().enumerate() {
+        rock.set(grid.cell(index).map(|along| along + ROCK), material);
+    }
+    let [min, max] = [water.min, water.max].map(|at| at.map(|along| along + ROCK));
     let scene = Scene {
         name: "tank",
-        grid,
-        water: vec![water],
+        grid: rock,
+        water: vec![CellBox::new(min, max)],
         acts: vec![],
         rooms: vec![],
         seconds: 2.0,
     };
-    let mut params = Params::default();
-    if split == Split::Blocks(1) {
-        params.give = 0.012;
-    }
-    let mut run = Run::new(&scene, split, params);
-    let edge = if floor { end } else { slab.at } as f32 * 0.125;
+    let mut run = Run::new(&scene);
+    let edge = (ROCK + if floor { end } else { slab.at }) as f32 * VOXEL;
     // By what the nodes hold: a full one under a head holds a little more
     // than its voxels show.
     let tank = |run: &Run| -> f64 {
-        let nodes = run.space.nodes().iter().enumerate();
+        let nodes = run.water.space().nodes().iter().enumerate();
         nodes
             .filter_map(|(id, node)| {
                 let centre = node.as_ref()?.centre[slab.axis];
@@ -86,9 +90,9 @@ fn coefficient(slab: &Slab, split: Split) -> f64 {
             .sum()
     };
     run.advance(1.0);
-    let (before, start) = (tank(&run), run.water.time());
+    let (before, start) = (tank(&run), run.time());
     run.advance(2.0);
-    let (after, stop) = (tank(&run), run.water.time());
+    let (after, stop) = (tank(&run), run.time());
     let surface = f64::from(if floor { dims[0] } else { slab.at } * dims[2]) / 64.0;
     let mut head = (before + after) * 0.5 / surface;
     if floor {
@@ -102,10 +106,10 @@ fn coefficient(slab: &Slab, split: Split) -> f64 {
 }
 
 fn main() {
-    let line = |slabs: Vec<Slab>, split: Split| -> String {
+    let line = |slabs: Vec<Slab>| -> String {
         std::thread::scope(|scope| {
             let runs: Vec<_> = (slabs.iter())
-                .map(|slab| scope.spawn(move || coefficient(slab, split)))
+                .map(|slab| scope.spawn(move || coefficient(slab)))
                 .collect();
             let found = runs.into_iter().map(|run| run.join().expect("a run"));
             found.map(|found| format!("{found:6.2}")).collect()
@@ -127,7 +131,7 @@ fn main() {
                     round: true,
                     side: 6,
                 });
-                let row = line(slabs.collect(), Split::Rooms);
+                let row = line(slabs.collect());
                 println!("{name:5} {thick} thick, corner {corner:2?} {row}");
             }
         }

@@ -1,23 +1,24 @@
-//! A surface to draw over water, made from what the water knows: how high
+//! A surface to draw over the water, made from what the water knows: how high
 //! each node stands and what pours through its openings.
 //!
 //! A node's surface is one smooth patch. Its corners stand at the mean of the
 //! nodes that meet there and lean the way those do, so patches side by side
 //! join without a crease. What pours is a sheet or a rope swept along the arc
-//! it falls in, and where water stands behind glass its side is shown.
-//! Nothing here goes voxel by voxel through the water, so the cost follows the
-//! nodes that have a surface.
+//! it falls in, and where water stands behind voxels that can be seen through
+//! its side is shown. Nothing here goes voxel by voxel through the water, so
+//! the cost follows the nodes that have a surface. The queries read the same
+//! patches: a point is under water where it is drawn so.
 
-use voxel_bodies_fixture::Grid;
+use std::collections::BTreeMap;
+
+use voxel_pockets::{Change, Pockets, MAX_SIDE};
 
 use crate::{
-    scenes::GLASS,
-    skin::{Mesh, Splash},
-    space::{Link, NodeId, Space, CELL_METRES, CELL_VOXELS, VOXEL_METRES},
+    readings::{Readings, Wet},
+    space::{Link, LinkId, NodeId, Space},
     Water, GRAVITY,
 };
 
-const N: usize = CELL_VOXELS;
 /// Water shallower than this is not drawn, m.
 const FILM: f32 = 0.004;
 /// A stream's flow under which none is drawn, m³/s.
@@ -32,9 +33,33 @@ const FINE: usize = 4;
 const ROUND: usize = 10;
 const RING_SECONDS: f32 = 0.045;
 const MOST_RINGS: usize = 60;
-
 /// Sides of a cell: low x, high x, low z, high z.
 const SIDES: usize = 4;
+
+/// Triangles in the place's metres: the level water's, then the sides of what
+/// stands behind voxels that can be seen through, then the streams'.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Mesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub indices: Vec<u32>,
+    /// Where the level water's indices end, and where the sides' do.
+    pub surface: usize,
+    pub sides: usize,
+}
+
+/// A stream through the air, from the opening it leaves to what it strikes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stream {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    /// m³/s.
+    pub flow: f32,
+    /// How fast it goes at its end, m/s.
+    pub speed: f32,
+    /// Whether it ends on water or solid in the place, not at its edge.
+    pub strikes: bool,
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Side {
@@ -42,8 +67,9 @@ struct Side {
     node: NodeId,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Patch {
+/// A node's surface over the whole of its cell.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Patch {
     /// By corner, `x + 2 * z`: the height, and how it leans along x and z
     /// over a cell's width.
     height: [f32; 4],
@@ -52,7 +78,7 @@ struct Patch {
 
 impl Patch {
     /// The height and its slope at a place in the cell, 0 to 1.
-    fn at(&self, x: f32, z: f32) -> (f32, [f32; 2]) {
+    pub fn at(&self, x: f32, z: f32) -> (f32, [f32; 2]) {
         let ([x0, x1, x2, x3], [dx0, dx1, dx2, dx3]) = hermite(x);
         let ([z0, z1, z2, z3], [dz0, dz1, dz2, dz3]) = hermite(z);
         let (mut height, mut slope) = (0.0, [0.0; 2]);
@@ -66,17 +92,14 @@ impl Patch {
             slope[0] += h * dfx * fz + lx * dgx * fz + lz * dfx * gz;
             slope[1] += h * fx * dfz + lx * gx * dfz + lz * fx * dgz;
         }
-        (height, slope.map(|slope| slope / CELL_METRES))
+        (height, slope)
     }
 
     fn flat(&self) -> bool {
         let first = self.height[0];
+        let leans = self.lean.iter().flatten();
         self.height.iter().all(|h| (h - first).abs() < FLAT)
-            && self
-                .lean
-                .iter()
-                .flatten()
-                .all(|lean| lean.abs() < 2.0 * FLAT)
+            && leans.into_iter().all(|lean| lean.abs() < 2.0 * FLAT)
     }
 }
 
@@ -103,152 +126,262 @@ fn hermite(t: f32) -> ([f32; 4], [f32; 4]) {
 #[derive(Debug, Clone, Copy)]
 struct Pane {
     node: NodeId,
-    /// 0 or 2, and whether the glass is on the high side.
+    /// 0 or 2, and whether what is seen through is on the high side.
     axis: u8,
     high: bool,
-    /// The voxel of the cell at its foot, and how many it is high.
-    voxel: [u8; 3],
-    tall: u8,
+    /// The lowest voxel of water beside it, and how many it is high.
+    voxel: [u16; 3],
+    tall: u16,
 }
 
-#[derive(Debug, Clone, Default)]
+/// What is drawn of one place's water.
+#[derive(Debug, Clone)]
 pub struct Sheet {
+    /// The material slots that can be seen through.
+    clear: [bool; 256],
+    /// The nodes from the lowest cells up, again after an edit.
+    order: Vec<NodeId>,
+    /// Those with water in them, and the ones right above.
+    wet: Vec<NodeId>,
     /// By node: how high the water stands over or in it, NaN for none.
     stands: Vec<f32>,
     sides: Vec<[Option<Side>; SIDES]>,
     patches: Vec<Patch>,
-    panes: Vec<Pane>,
-    pub splashes: Vec<Splash>,
+    /// By the cell of what is seen through.
+    panes: BTreeMap<u32, Vec<Pane>>,
 }
 
 impl Sheet {
-    pub fn new(space: &Space, grid: &Grid) -> Self {
-        let mut sheet = Self::default();
-        sheet.read(space, grid);
+    pub fn new(pockets: &Pockets, water: &Water, clear: [bool; 256]) -> Self {
+        let mut sheet = Self {
+            clear,
+            order: Vec::new(),
+            wet: Vec::new(),
+            stands: Vec::new(),
+            sides: Vec::new(),
+            patches: Vec::new(),
+            panes: BTreeMap::new(),
+        };
+        sheet.arrange(water.space());
+        sheet.set_clear(pockets, water, clear);
         sheet
     }
 
-    /// Finds the glass again, after an edit.
-    pub fn read(&mut self, space: &Space, grid: &Grid) {
+    /// Says anew which materials can be seen through.
+    pub fn set_clear(&mut self, pockets: &Pockets, water: &Water, clear: [bool; 256]) {
+        self.clear = clear;
         self.panes.clear();
-        let dims = grid.dims.map(|edge| edge as usize);
-        for (id, node) in space.nodes().iter().enumerate() {
-            let Some(node) = node else { continue };
-            let corner = space.cell_place(node.cell as usize).map(|at| at * N);
-            let holds = |[x, y, z]: [usize; 3]| node.voxels[y] >> (x + N * z) & 1 == 1;
+        for cell in 0..pockets.cell_count() as u32 {
+            self.read_panes(pockets, water.space(), cell);
+        }
+    }
+
+    /// Reads what an edit changed, once the water has been taken over it.
+    pub fn edit(&mut self, pockets: &Pockets, water: &Water, change: &Change) {
+        let space = water.space();
+        self.arrange(space);
+        let mut cells = change.cells.clone();
+        for &cell in &change.cells {
+            let place = pockets.cell_place(cell);
             for axis in [0, 2] {
-                for high in [false, true] {
-                    let glass = |at: [usize; 3]| {
-                        let mut to: [usize; 3] = std::array::from_fn(|k| corner[k] + at[k]);
-                        if high {
-                            to[axis] += 1;
-                        } else {
-                            to[axis] = to[axis].wrapping_sub(1);
-                        }
-                        to[axis] < dims[axis] && grid.get(to.map(|at| at as u32)) == GLASS
-                    };
-                    for column in 0..N * N {
-                        let (x, z) = (column % N, column / N);
-                        let mut y = 0;
-                        while y < N {
-                            let from = y;
-                            while y < N && holds([x, y, z]) && glass([x, y, z]) {
-                                y += 1;
-                            }
-                            if y > from {
-                                self.panes.push(Pane {
-                                    node: id as u32,
-                                    axis: axis as u8,
-                                    high,
-                                    voxel: [x as u8, from as u8, z as u8],
-                                    tall: (y - from) as u8,
-                                });
-                            }
-                            y += 1;
-                        }
+                for along in [place[axis].wrapping_sub(1), place[axis] + 1] {
+                    if along < pockets.dims()[axis] {
+                        let mut beside = place;
+                        beside[axis] = along;
+                        cells.push(pockets.cell_at(beside));
                     }
                 }
             }
         }
+        cells.sort_unstable();
+        cells.dedup();
+        for cell in cells {
+            self.panes.remove(&cell);
+            self.read_panes(pockets, space, cell);
+        }
     }
 
-    /// The height of the drawn surface over a point in a node, where it has
-    /// water.
-    pub fn height(&self, space: &Space, point: [f32; 3]) -> Option<f32> {
-        let node = space.node_at(space.voxel_at(point)?)? as usize;
-        let [x, z] = [point[0], point[2]].map(|at| (at / CELL_METRES).fract());
-        (!self.stands.get(node)?.is_nan()).then(|| self.patches[node].at(x, z).0)
+    fn arrange(&mut self, space: &Space) {
+        let nodes = space.nodes();
+        self.order.clear();
+        self.order.extend(
+            (0..nodes.len() as u32)
+                .filter(|&id| matches!(&nodes[id as usize], Some(node) if node.pocket.is_some())),
+        );
+        self.order.sort_by(|&a, &b| {
+            let floor = |id| space.node(id).floor;
+            floor(a).total_cmp(&floor(b))
+        });
+        self.stands.clear();
+        self.stands.resize(nodes.len(), f32::NAN);
+        self.sides.clear();
+        self.sides.resize(nodes.len(), [None; SIDES]);
+        self.patches.resize(nodes.len(), Patch::default());
+        self.wet.clear();
     }
 
-    /// Whether a point is under the drawn surface.
-    pub fn wets(&self, space: &Space, point: [f32; 3]) -> bool {
-        self.height(space, point)
-            .is_some_and(|height| point[1] < height)
+    /// Finds the faces of one cell's see-through voxels with air beside them.
+    fn read_panes(&mut self, pockets: &Pockets, space: &Space, cell: u32) {
+        let parts = pockets.parts(cell);
+        if !parts
+            .iter()
+            .any(|part| self.clear[usize::from(part.material)])
+        {
+            return;
+        }
+        let side = pockets.side();
+        let last = pockets.dims().map(|cells| cells * side);
+        let corner = pockets.cell_place(cell).map(|along| along * side);
+        let is_clear = |at: [usize; 3]| {
+            (pockets.part_at(at)).is_some_and(|part| {
+                self.clear[usize::from(parts[usize::from(part.index)].material)]
+            })
+        };
+        let mut panes = Vec::new();
+        for axis in [0, 2] {
+            // Water on the low side of the voxel has it on its high side.
+            for high in [true, false] {
+                for column in 0..side * side {
+                    let mut open: Option<Pane> = None;
+                    for y in 0..side {
+                        let at = [
+                            corner[0] + column % side,
+                            corner[1] + y,
+                            corner[2] + column / side,
+                        ];
+                        let mut beside = at;
+                        beside[axis] = if high {
+                            at[axis].wrapping_sub(1)
+                        } else {
+                            at[axis] + 1
+                        };
+                        let node = (beside[axis] < last[axis] && is_clear(at))
+                            .then(|| pockets.pocket_at(beside))
+                            .flatten()
+                            .map(|pocket| space.id(pocket));
+                        match (&mut open, node) {
+                            (Some(pane), Some(node)) if pane.node == node => pane.tall += 1,
+                            _ => {
+                                panes.extend(open.take());
+                                open = node.map(|node| Pane {
+                                    node,
+                                    axis: axis as u8,
+                                    high,
+                                    voxel: beside.map(|along| along as u16),
+                                    tall: 1,
+                                });
+                            }
+                        }
+                    }
+                    panes.extend(open);
+                }
+            }
+        }
+        if !panes.is_empty() {
+            self.panes.insert(cell, panes);
+        }
     }
 
-    /// The water as it is now.
-    pub fn of(&mut self, space: &Space, water: &Water) -> Mesh {
-        self.stand(space, water);
-        self.meet(space, water);
+    /// The surfaces and the streams of the water as it is now, and what the
+    /// calls read of it.
+    pub fn read(&mut self, pockets: &Pockets, water: &Water) -> (Mesh, Readings) {
+        let space = water.space();
+        self.stand(water);
+        self.meet(water);
         self.bend();
         let mut mesh = Mesh::default();
-        self.surfaces(space, water, &mut mesh);
+        self.surfaces(pockets, water, &mut mesh);
         mesh.surface = mesh.indices.len();
         self.behind_glass(space, &mut mesh);
-        self.streams(space, water, &mut mesh);
-        mesh
+        mesh.sides = mesh.indices.len();
+        let mut streams = Vec::new();
+        for mouth in mouths(water) {
+            streams.push(self.stream(pockets, water, &mouth, &mut mesh));
+        }
+        let mut wet: Vec<Wet> = (self.wet.iter())
+            .filter_map(|&id| self.reading(water, id))
+            .collect();
+        wet.sort_unstable_by_key(|wet| wet.node);
+        let readings = Readings {
+            edge: space.edge(),
+            cell: space.cell(),
+            wet,
+            streams,
+        };
+        (mesh, readings)
+    }
+
+    fn reading(&self, water: &Water, id: NodeId) -> Option<Wet> {
+        let state = &water.nodes[id as usize];
+        let node = water.space().node(id);
+        let height = self.stands[id as usize];
+        (state.volume > 0.0 || !height.is_nan()).then(|| Wet {
+            node: node.pocket.expect("in the place"),
+            volume: state.volume,
+            share: (state.volume as f32 / node.volume).min(1.0),
+            head: state.head,
+            falling: state.falling.min(1.0),
+            velocity: state.through,
+            surface: (!height.is_nan()).then_some(self.patches[id as usize]),
+        })
     }
 
     /// How high the water stands over each node: in a full one as high as in
     /// what is above it, and in the air over a full one as high as below.
-    fn stand(&mut self, space: &Space, water: &Water) {
-        let nodes = space.nodes();
-        self.stands.clear();
-        self.stands
-            .extend(nodes.iter().enumerate().map(|(id, node)| {
-                let Some(node) = node else { return f32::NAN };
-                let level = water.level(id as u32);
-                if water.falling(id as u32) > 0.5 || level - node.floor < FILM {
-                    return f32::NAN;
-                }
-                level
-            }));
-        // Cells are in order of their height within a column, so one sweep up
-        // and one down carry a surface through a stack of full nodes.
-        let own = self.stands.clone();
-        let mut order: Vec<NodeId> = (0..nodes.len() as u32)
-            .filter(|&id| nodes[id as usize].is_some())
-            .collect();
-        order.sort_unstable_by_key(|&id| space.cell_place(space.node(id).cell as usize)[1]);
-        let up = |stands: &mut [f32], id: NodeId| {
-            let (node, id) = (space.node(id), id as usize);
-            if own[id].is_nan() || own[id] < node.top - FILM {
-                return;
+    fn stand(&mut self, water: &Water) {
+        let space = water.space();
+        for &id in &self.wet {
+            self.stands[id as usize] = f32::NAN;
+            self.sides[id as usize] = [None; SIDES];
+        }
+        self.wet.clear();
+        // From the lowest up, so a surface goes up through a stack of nodes
+        // in one sweep, and back down it in another.
+        for &id in &self.order {
+            let state = &water.nodes[id as usize];
+            if state.volume <= 0.0 {
+                continue;
             }
-            for &link in water.links_of(id as u32) {
-                let link = space.link(link);
-                if link.axis == 1 && link.nodes[0] as usize == id {
-                    let above = stands[link.nodes[1] as usize];
-                    if above > stands[id] {
-                        stands[id] = above;
+            self.wet.push(id);
+            let node = space.node(id);
+            if state.falling <= 0.5 && state.level - node.floor >= FILM {
+                self.stands[id as usize] = state.level;
+            }
+        }
+        for at in (0..self.wet.len()).rev() {
+            let id = self.wet[at];
+            let node = space.node(id);
+            let own = self.stands[id as usize];
+            if own.is_nan() || own < node.top - FILM {
+                continue;
+            }
+            for link in space.links_of(id).iter().map(|&link| space.link(link)) {
+                if link.axis == 1 && link.nodes[0] == id {
+                    let above = self.stands[link.nodes[1] as usize];
+                    if above > self.stands[id as usize] {
+                        self.stands[id as usize] = above;
                     }
                 }
             }
-        };
-        for &id in order.iter().rev() {
-            up(&mut self.stands, id);
         }
-        for &id in &order {
-            let node = space.node(id);
-            if !self.stands[id as usize].is_nan() || water.falling(id) > 0.5 {
+        let quarter = 0.25 * space.cell();
+        for at in 0..self.wet.len() {
+            let id = self.wet[at];
+            let below = self.stands[id as usize];
+            if below.is_nan() {
                 continue;
             }
-            for &link in water.links_of(id) {
-                let link = space.link(link);
-                if link.axis == 1 && link.nodes[1] == id {
-                    let below = self.stands[link.nodes[0] as usize];
-                    if below > node.floor - 0.25 * CELL_METRES {
-                        self.stands[id as usize] = below;
+            for link in space.links_of(id).iter().map(|&link| space.link(link)) {
+                if link.axis != 1 || link.nodes[0] != id {
+                    continue;
+                }
+                let above = link.nodes[1];
+                let (node, state) = (space.node(above), &water.nodes[above as usize]);
+                let dry = self.stands[above as usize].is_nan() && state.falling <= 0.5;
+                if dry && below > node.floor - quarter && !state.held {
+                    self.stands[above as usize] = below;
+                    if state.volume <= 0.0 {
+                        self.wet.push(above);
                     }
                 }
             }
@@ -256,23 +389,21 @@ impl Sheet {
     }
 
     /// What each node's water meets beside it.
-    fn meet(&mut self, space: &Space, water: &Water) {
-        self.sides.clear();
-        self.sides.resize(space.nodes().len(), [None; SIDES]);
-        for id in 0..self.stands.len() {
-            let here = self.stands[id];
+    fn meet(&mut self, water: &Water) {
+        let space = water.space();
+        for &id in &self.wet {
+            let here = self.stands[id as usize];
             if here.is_nan() {
                 continue;
             }
             let mut sums = [(0.0, 0.0, 0.0_f32, NodeId::MAX); SIDES];
-            for &link in water.links_of(id as u32) {
-                let link = space.link(link);
+            for link in space.links_of(id).iter().map(|&link| space.link(link)) {
                 if link.axis == 1 {
                     continue;
                 }
-                let first = link.nodes[0] as usize == id;
+                let first = link.nodes[0] == id;
                 let there = link.nodes[usize::from(first)];
-                let Some(height) = self.beside(space, link, here, there) else {
+                let Some(height) = self.beside(water, link, here, there) else {
                     continue;
                 };
                 let sum = &mut sums[usize::from(link.axis) + usize::from(first)];
@@ -282,7 +413,7 @@ impl Sheet {
                     (sum.2, sum.3) = (link.area, there);
                 }
             }
-            self.sides[id] = sums.map(|(sum, area, _, node)| {
+            self.sides[id as usize] = sums.map(|(sum, area, _, node)| {
                 (area > 0.0).then(|| Side {
                     height: sum / area,
                     node,
@@ -293,14 +424,20 @@ impl Sheet {
 
     /// How high the water stands beyond an opening, as the surface sees it
     /// that stands at `here`: none where the surface does not go through.
-    fn beside(&self, space: &Space, link: &Link, here: f32, there: NodeId) -> Option<f32> {
+    fn beside(&self, water: &Water, link: &Link, here: f32, there: NodeId) -> Option<f32> {
         if here <= link.sill {
             return None;
         }
+        let space = water.space();
         let brink = link.sill + BRINK * (here - link.sill);
-        let height = self.stands[there as usize];
+        let state = &water.nodes[there as usize];
+        let height = match state.held {
+            true if state.head > link.sill => state.head,
+            true => return Some(brink),
+            false => self.stands[there as usize],
+        };
         if height.is_nan() {
-            let drops = space.node(there).floor < link.sill - 0.5 * VOXEL_METRES;
+            let drops = space.node(there).floor < link.sill - 0.5 * space.edge();
             return Some(if drops { brink } else { link.sill });
         }
         if link.lintel < here.min(height) - FILM {
@@ -311,21 +448,19 @@ impl Sheet {
 
     /// Bends each node's patch between its neighbours.
     fn bend(&mut self) {
-        self.patches.clear();
-        self.patches.resize(self.stands.len(), Patch::default());
-        for id in 0..self.stands.len() {
-            let here = self.stands[id];
+        for &id in &self.wet {
+            let here = self.stands[id as usize];
             if here.is_nan() {
                 continue;
             }
-            let sides = self.sides[id];
+            let sides = self.sides[id as usize];
             let mut patch = Patch::default();
             for corner in 0..4 {
                 let (high_x, high_z) = (corner % 2, corner / 2);
                 let (x, z) = (sides[high_x], sides[2 + high_z]);
                 let past = |side: Option<Side>, turn: usize| {
                     let side = side?;
-                    self.sides.get(side.node as usize)?[turn].map(|side| side.height)
+                    self.sides[side.node as usize][turn].map(|side| side.height)
                 };
                 let far = match (past(x, 2 + high_z), past(z, high_x)) {
                     (Some(a), Some(b)) => Some(0.5 * (a + b)),
@@ -357,103 +492,96 @@ impl Sheet {
                     lean([Some(here), x], [z, far], high_z),
                 ];
             }
-            self.patches[id] = patch;
+            self.patches[id as usize] = patch;
         }
     }
 
-    fn surfaces(&self, space: &Space, water: &Water, mesh: &mut Mesh) {
-        for (id, node) in space.nodes().iter().enumerate() {
-            let Some(node) = node else { continue };
+    fn surfaces(&self, pockets: &Pockets, water: &Water, mesh: &mut Mesh) {
+        let space = water.space();
+        let (side, edge, cell) = (space.side(), space.edge(), space.cell());
+        let height = pockets.dims()[1] * side;
+        for &id in &self.wet {
             // Its own surface, not one it only knows of from above or below.
-            let level = water.level(id as u32);
-            if self.stands[id].is_nan() || self.stands[id] != level {
+            let level = water.nodes[id as usize].level;
+            if self.stands[id as usize] != level {
                 continue;
             }
-            let base = space
-                .cell_place(node.cell as usize)
-                .map(|at| at as f32 * CELL_METRES);
-            let layer = (((level - base[1]) / VOXEL_METRES) as usize).min(N - 1);
-            let mut mask = node.voxels[layer];
-            if level >= node.top - FILM {
-                // It has a surface where there is air above, not a ceiling.
-                let mut over = 0;
-                for &link in water.links_of(id as u32) {
-                    let link = space.link(link);
-                    if link.axis == 1 && link.nodes[0] as usize == id {
-                        over |= space.node(link.nodes[1]).voxels[0];
-                    }
-                }
-                mask &= over;
-            }
-            if mask == 0 {
+            let node = space.node(id);
+            let pocket = node.pocket.expect("in the place");
+            let place = space.cell_place(pocket.cell);
+            let corner = place.map(|along| along * side);
+            let base = [place[0] as f32 * cell, place[2] as f32 * cell];
+            let full = level >= node.top - FILM;
+            let whole = node.is_straight()
+                && node.foot > (cell * cell) * 0.999
+                && (!full
+                    || (space.links_of(id).iter().map(|&link| space.link(link))).any(|link| {
+                        link.axis == 1 && link.nodes[0] == id && link.area > node.foot * 0.999
+                    }));
+            let patch = &self.patches[id as usize];
+            if whole {
+                let quads = if patch.flat() { 1 } else { FINE };
+                grid_of(mesh, patch, base, cell, quads, |_, _| true);
                 continue;
             }
-            let patch = &self.patches[id];
-            let quads = match (mask == u64::MAX, patch.flat()) {
-                (true, true) => 1,
-                (true, false) => FINE,
-                (false, _) => N,
-            };
-            grid_of(mesh, patch, base, quads, |x, z| {
-                quads != N || mask >> (x + N * z) & 1 == 1
+            // It has a surface where there is air above, not a ceiling.
+            let from = ((node.floor / edge).round() as usize).max(corner[1]);
+            let to = (node.top / edge).round() as usize - 1;
+            let layer = ((level / edge) as usize).clamp(from, to);
+            grid_of(mesh, patch, base, cell, side, |x, z| {
+                let at = [corner[0] + x, layer, corner[2] + z];
+                pockets.pocket_at(at) == Some(pocket)
+                    && (!full
+                        || layer + 1 == height
+                        || pockets.pocket_at([at[0], layer + 1, at[2]]).is_some())
             });
         }
     }
 
     fn behind_glass(&self, space: &Space, mesh: &mut Mesh) {
-        for pane in &self.panes {
-            let node = pane.node as usize;
-            if self.stands[node].is_nan() {
+        let (edge, cell) = (space.edge(), space.cell());
+        for pane in self.panes.values().flatten() {
+            if self.stands[pane.node as usize].is_nan() {
                 continue;
             }
-            let base = space
-                .cell_place(space.node(pane.node).cell as usize)
-                .map(|at| at as f32 * CELL_METRES);
-            let voxel = pane.voxel.map(|at| f32::from(at) * VOXEL_METRES);
-            let foot = base[1] + voxel[1];
-            let top = foot + f32::from(pane.tall) * VOXEL_METRES;
+            let corner = pane.voxel.map(|along| f32::from(along) * edge);
+            let foot = corner[1];
+            let top = foot + f32::from(pane.tall) * edge;
             let axis = usize::from(pane.axis);
-            let ends = [0.0, VOXEL_METRES].map(|along| {
-                let mut at = [voxel[0], 0.0, voxel[2]];
-                at[axis] += if pane.high { VOXEL_METRES } else { 0.0 };
+            let base = [corner[0], corner[2]].map(|along| (along / cell + 1.0e-3).floor() * cell);
+            let ends = [0.0, edge].map(|along| {
+                let mut at = corner;
+                at[axis] += if pane.high { edge } else { 0.0 };
                 at[2 - axis] += along;
-                let place = [at[0] / CELL_METRES, at[2] / CELL_METRES];
-                let height = self.patches[node].at(place[0], place[1]).0;
-                ([base[0] + at[0], base[2] + at[2]], height.min(top))
+                let place = [(at[0] - base[0]) / cell, (at[2] - base[1]) / cell];
+                let height = self.patches[pane.node as usize].at(place[0], place[1]).0;
+                ([at[0], at[2]], height.min(top))
             });
             if ends.iter().all(|&(_, height)| height <= foot) {
                 continue;
             }
-            let first = (mesh.positions.len() / 3) as u32;
+            let first = mesh.positions.len() as u32;
             let mut normal = [0.0; 3];
             normal[axis] = if pane.high { 1.0 } else { -1.0 };
             for ([x, z], height) in ends {
-                mesh.positions.extend([x, foot, z, x, height.max(foot), z]);
-                mesh.normals.extend(normal);
-                mesh.normals.extend(normal);
+                mesh.positions
+                    .extend([[x, foot, z], [x, height.max(foot), z]]);
+                mesh.normals.extend([normal; 2]);
             }
             let turned = pane.high == (axis == 2);
-            mesh.indices.extend(
-                if turned {
-                    [0, 2, 3, 0, 3, 1]
-                } else {
-                    [0, 3, 2, 0, 1, 3]
-                }
-                .map(|i| first + i),
-            );
+            let quad = if turned {
+                [0, 2, 3, 0, 3, 1]
+            } else {
+                [0, 3, 2, 0, 1, 3]
+            };
+            mesh.indices.extend(quad.map(|i| first + i));
         }
     }
 
     /// Water that has left one body and not yet reached the next.
-    fn streams(&mut self, space: &Space, water: &Water, mesh: &mut Mesh) {
-        self.splashes.clear();
-        for mouth in mouths(space, water) {
-            self.stream(space, water, &mouth, mesh);
-        }
-    }
-
-    fn stream(&mut self, space: &Space, water: &Water, mouth: &Mouth, mesh: &mut Mesh) {
+    fn stream(&self, pockets: &Pockets, water: &Water, mouth: &Mouth, mesh: &mut Mesh) -> Stream {
         let Mouth { axis, min, max, .. } = *mouth;
+        let space = water.space();
         let half = |k: usize| (max[k] - min[k]) * 0.5;
         let mut at: [f32; 3] = std::array::from_fn(|k| (min[k] + max[k]) * 0.5);
         let area = mouth.flow.abs() / mouth.speed;
@@ -470,6 +598,7 @@ impl Sheet {
             at[1] = min[1] + thick;
             (across, half(across), thick)
         };
+        let from = at;
         let mut side = [0.0; 3];
         side[across] = 1.0;
         let length = |v: [f32; 3]| v.iter().map(|v| v * v).sum::<f32>().sqrt();
@@ -486,30 +615,31 @@ impl Sheet {
                 along[2] * side[0] - along[0] * side[2],
                 along[0] * side[1] - along[1] * side[0],
             ];
-            let first = (mesh.positions.len() / 3) as u32;
+            let first = mesh.positions.len();
             // What wobbles goes down with the water.
-            let left = water.time() as f32 - ring as f32 * RING_SECONDS;
+            let left = water.time() - f64::from(ring as f32 * RING_SECONDS);
+            let [fast, faster] =
+                [23.0, 37.0].map(|rate| (left * rate).rem_euclid(std::f64::consts::TAU) as f32);
             let loose = (ring as f32 / 6.0).min(1.0);
             for point in 0..ROUND {
                 let angle = point as f32 * std::f32::consts::TAU / ROUND as f32;
                 let (sin, cos) = angle.sin_cos();
-                let sway = (left * 23.0 + angle * 2.0).sin() + (left * 37.0 - angle * 3.0).sin();
+                let sway = (fast + angle * 2.0).sin() + (faster - angle * 3.0).sin();
                 let size = 1.0 + 0.09 * sway * loose;
                 // A rounded box: wide sheets keep their edges.
                 let round = |v: f32| v.signum() * v.abs().sqrt();
                 let (u, v) = (round(cos) * wide * size, round(sin) * thick * size);
-                let out: [f32; 3] = std::array::from_fn(|k| side[k] * u + other[k] * v);
                 let normal: [f32; 3] =
                     std::array::from_fn(|k| side[k] * cos * thick + other[k] * sin * wide);
                 let size = length(normal).max(1.0e-6);
-                mesh.positions.extend((0..3).map(|k| at[k] + out[k]));
-                mesh.normals.extend(normal.map(|v| v / size));
+                (mesh.positions).push(std::array::from_fn(|k| at[k] + side[k] * u + other[k] * v));
+                mesh.normals.push(normal.map(|v| v / size));
             }
             if let Some(before) = before {
-                for point in 0..ROUND as u32 {
-                    let next = (point + 1) % ROUND as u32;
+                for point in 0..ROUND {
+                    let next = (point + 1) % ROUND;
                     let quad = [before + point, before + next, first + next, first + point];
-                    let [a, b, c, d] = quad;
+                    let [a, b, c, d] = quad.map(|at| at as u32);
                     mesh.indices.extend([a, b, c, a, c, d]);
                 }
             }
@@ -519,36 +649,42 @@ impl Sheet {
             let time = RING_SECONDS / parts as f32;
             for part in 0..parts {
                 let next: [f32; 3] = std::array::from_fn(|k| at[k] + way[k] * time);
-                let struck = match space.voxel_at(next) {
+                let struck = match space.voxel_at(next).map(|voxel| pockets.pocket_at(voxel)) {
                     None => Some(false),
-                    Some(voxel) => match space.node_at(voxel) {
-                        None => Some(true),
-                        Some(node) => (water.falling(node) <= 0.5
+                    Some(None) => Some(true),
+                    Some(Some(pocket)) => {
+                        let node = space.id(pocket);
+                        (water.falling(node) <= 0.5
                             && next[1] < self.stands[node as usize]
                             && ring + part > 1)
-                            .then_some(true),
-                    },
-                };
-                if let Some(splashes) = struck {
-                    if splashes {
-                        self.splashes.push(Splash {
-                            at,
-                            flow: mouth.flow.abs(),
-                            speed: now,
-                        });
+                            .then_some(true)
                     }
-                    // A last ring goes a little into what it strikes.
-                    let rings = (mesh.positions.len() / 3 - ROUND)..mesh.positions.len() / 3;
-                    for point in rings {
-                        for k in 0..3 {
-                            mesh.positions[point * 3 + k] += along[k] * VOXEL_METRES * 0.5;
+                };
+                if let Some(strikes) = struck {
+                    // The last ring goes a little into what it strikes.
+                    for point in &mut mesh.positions[first..] {
+                        for (at, along) in point.iter_mut().zip(along) {
+                            *at += along * space.edge() * 0.5;
                         }
                     }
-                    return;
+                    return Stream {
+                        from,
+                        to: at,
+                        flow: mouth.flow.abs(),
+                        speed: now,
+                        strikes,
+                    };
                 }
                 at = next;
                 way[1] -= GRAVITY * time;
             }
+        }
+        Stream {
+            from,
+            to: at,
+            flow: mouth.flow.abs(),
+            speed,
+            strikes: false,
         }
     }
 }
@@ -565,21 +701,22 @@ struct Mouth {
 
 /// Every opening that pours into the air; one hole over several cells pours
 /// as one.
-fn mouths(space: &Space, water: &Water) -> Vec<Mouth> {
+fn mouths(water: &Water) -> Vec<Mouth> {
     const GAP: f32 = 0.01;
+    let space = water.space();
     let mut mouths: Vec<Mouth> = Vec::new();
-    for (id, link) in space.links().iter().enumerate() {
-        let Some(link) = link else { continue };
-        let (speed, flow) = water.flow(id as u32);
+    let mut flowing = water.awake_links.clone();
+    flowing.sort_unstable();
+    for id in flowing {
+        let link = space.link(id);
+        let (speed, flow) = water.flow(id);
         if flow.abs() < TRICKLE || (link.axis == 1 && flow > 0.0) {
             continue;
         }
         let from = link.nodes[usize::from(flow < 0.0)];
-        let to = link.nodes[usize::from(flow > 0.0)];
         let stands = water.level(from) - space.node(from).floor.max(link.sill);
-        let below = water.level(to).max(space.node(to).floor);
         // Out of a body of water and into the air.
-        if stands < 0.25 * VOXEL_METRES || below > link.sill - 0.5 * VOXEL_METRES {
+        if stands < 0.25 * space.edge() || !ends_in_air(water, id) || is_stream(water, from) {
             continue;
         }
         let mut mouth = Mouth {
@@ -613,15 +750,46 @@ fn mouths(space: &Space, water: &Water) -> Vec<Mouth> {
     mouths
 }
 
+/// Whether what flows through a link has air to fall through behind it.
+fn ends_in_air(water: &Water, id: LinkId) -> bool {
+    let space = water.space();
+    let link = space.link(id);
+    let to = link.nodes[usize::from(water.flow(id).1 > 0.0)];
+    let below = water.level(to).max(space.node(to).floor);
+    below <= link.sill - 0.5 * space.edge()
+}
+
+/// Whether what falls through a node came into it as a stream, which goes on
+/// from where it began.
+fn is_stream(water: &Water, node: NodeId) -> bool {
+    if water.falling(node) <= 0.5 {
+        return false;
+    }
+    let (mut fell, mut ran) = (0.0, 0.0);
+    for &id in water.space().links_of(node) {
+        let flow = water.flow(id).1;
+        if flow == 0.0 || water.space().link(id).nodes[usize::from(flow > 0.0)] != node {
+            continue;
+        }
+        *(if ends_in_air(water, id) {
+            &mut fell
+        } else {
+            &mut ran
+        }) += flow.abs();
+    }
+    fell > ran
+}
+
 /// A patch as quads, those that are `shown`.
 fn grid_of(
     mesh: &mut Mesh,
     patch: &Patch,
-    base: [f32; 3],
+    base: [f32; 2],
+    cell: f32,
     quads: usize,
     shown: impl Fn(usize, usize) -> bool,
 ) {
-    let mut ids = [[u32::MAX; N + 1]; N + 1];
+    let mut ids = [[u32::MAX; MAX_SIDE + 1]; MAX_SIDE + 1];
     let edge = 1.0 / quads as f32;
     for z in 0..quads {
         for x in 0..quads {
@@ -630,16 +798,13 @@ fn grid_of(
             }
             let [a, b, c, d] = [(x, z), (x, z + 1), (x + 1, z + 1), (x + 1, z)].map(|(x, z)| {
                 if ids[z][x] == u32::MAX {
-                    ids[z][x] = (mesh.positions.len() / 3) as u32;
+                    ids[z][x] = mesh.positions.len() as u32;
                     let (u, v) = (x as f32 * edge, z as f32 * edge);
-                    let (height, [along, across]) = patch.at(u, v);
+                    let (height, slope) = patch.at(u, v);
+                    let [along, across] = slope.map(|slope| slope / cell);
                     let size = (along * along + across * across + 1.0).sqrt().recip();
-                    mesh.positions.extend([
-                        base[0] + u * CELL_METRES,
-                        height,
-                        base[2] + v * CELL_METRES,
-                    ]);
-                    mesh.normals.extend([-along * size, size, -across * size]);
+                    (mesh.positions).push([base[0] + u * cell, height, base[1] + v * cell]);
+                    (mesh.normals).push([-along * size, size, -across * size]);
                 }
                 ids[z][x]
             });

@@ -43,6 +43,7 @@ members = [
     "rust/crates/flow-smoke",
     "rust/crates/flow-water",
     "rust/crates/voxel-smoke-fixture",
+    "rust/crates/voxel-water-fixture",
     "rust/crates/core-assets",
     "rust/crates/core-ids",
     "rust/crates/core-math",
@@ -181,7 +182,7 @@ opt-level = 3
 [profile.dev.package.svc-heightfield]
 opt-level = 3
 
-# Their tests step minutes of smoke and heat through a small building.
+# Their tests step minutes of smoke, heat and water through small buildings.
 [profile.dev.package.voxel-pockets]
 opt-level = 3
 
@@ -189,6 +190,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.voxel-smoke-fixture]
+opt-level = 3
+
+[profile.dev.package.flow-water]
+opt-level = 3
+
+[profile.dev.package.voxel-water-fixture]
 opt-level = 3
 
 [patch.crates-io]

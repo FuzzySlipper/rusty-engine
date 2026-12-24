@@ -1,37 +1,30 @@
-//! What gets past a wall, by how its cells are read: a tank behind a wall in
-//! the middle of a cell, for walls that seal and walls with an opening. The
-//! openings are the same for every column; what differs is what the cells
-//! know of them.
+//! What gets past a wall by the nodes and by particles: a tank behind a wall
+//! in the middle of a cell, for walls that seal, walls with an opening and
+//! rubble; and a tunnel, held against the book. The particles cannot pass a
+//! gap of one voxel as fast as water does.
 //!
 //! ```text
-//! cargo run --release -p flow-water --example walls -- [Rooms particles ...]
+//! cargo run --release -p voxel-water-fixture --example walls
 //! ```
-use std::collections::BTreeMap;
-
-use flow_water::{
-    flip,
-    run::Run,
-    scenes::{Act, Scene},
-    space::Split,
-    Params,
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
 };
+
 use voxel_bodies_fixture::{CellBox, Grid};
+use voxel_water_fixture::{
+    flip,
+    scenes::{Act, Scene},
+    Run,
+};
 
 const SIZE: [u32; 3] = [72, 24, 24];
 /// Where the wall stands: the fifth voxel of a cell.
 const WALL: u32 = 28;
 const FULL: u32 = 17;
-
-const SPLITS: [Split; 8] = [
-    Split::Fraction,
-    Split::Blocks(8),
-    Split::Pockets,
-    Split::Parted,
-    Split::Rooms,
-    Split::Blocks(4),
-    Split::Blocks(2),
-    Split::Blocks(1),
-];
 
 type Solid = Box<dyn Fn(u32, u32, u32) -> bool + Send + Sync>;
 
@@ -131,85 +124,110 @@ fn scene(name: &'static str, solid: &Solid) -> Scene {
 }
 
 /// What gets past between 0.3 and 1 s, m³/s.
-fn past(scene: &Scene, split: Option<Split>) -> f64 {
+fn past(scene: &Scene, particles: bool) -> f64 {
     let behind = |[x, _, z]: [usize; 3]| {
         let end = (scene.water.iter()).find(|body| body.min[2] as usize == z);
         x >= end.map_or(0, |body| body.max[0] as usize)
     };
-    let (from, to) = (0.3, 1.0);
-    let mut seen = Vec::new();
-    match split {
-        Some(split) => {
-            let params = if split == Split::Blocks(1) {
-                Params {
-                    give: 0.012,
-                    ..Params::default()
-                }
-            } else {
-                Params::default()
-            };
-            let mut run = Run::new(scene, split, params);
-            for time in [from, to] {
-                run.advance(time);
-                let mut sum = 0.0;
-                run.each_filled(|at, share| {
-                    if behind(at) {
-                        sum += f64::from(share);
-                    }
-                });
-                seen.push((run.water.time(), sum / 512.0));
-            }
-        }
-        None => flip::play(scene, 0.1, |flip, _| {
-            let volume = flip.volume(|at| behind(at.map(|at| at as usize)));
-            seen.push((flip.time, volume));
-        }),
-    }
-    let at = |time: f64| {
-        let near = |&(seen, _): &(f64, f64)| ((seen - time).abs() * 1e6) as u64;
-        *seen.iter().min_by_key(|seen| near(seen)).expect("seen")
-    };
-    let ((start, before), (stop, after)) = (at(from), at(to));
+    let seen = watch(scene, particles, &[0.3, 1.0], behind);
+    let [(start, before), (stop, after)] = [seen[0], seen[1]];
     (after - before) / (stop - start)
+}
+
+/// The water in some of the voxels at each time, m³.
+fn watch(
+    scene: &Scene,
+    particles: bool,
+    times: &[f64],
+    inside: impl Fn([usize; 3]) -> bool,
+) -> Vec<(f64, f64)> {
+    if !particles {
+        let mut run = Run::new(scene);
+        return (times.iter())
+            .map(|&time| {
+                run.advance(time);
+                (run.time(), run.volume(&inside))
+            })
+            .collect();
+    }
+    let mut seen = Vec::new();
+    flip::play(scene, 0.1, |flip, _| {
+        let volume = flip.volume(|at| inside(at.map(|at| at as usize)));
+        seen.push((flip.time, volume));
+    });
+    let near = |time: f64| {
+        let far = |&(seen, _): &(f64, f64)| ((seen - time).abs() * 1e6) as u64;
+        *seen.iter().min_by_key(|seen| far(seen)).expect("seen")
+    };
+    times.iter().map(|&time| near(time)).collect()
+}
+
+/// A way of `SIDE` by `SIDE` voxels through 2 m of rock: what flows, and the
+/// share that is of a pipe's by the book.
+fn tunnel(deep: u32, foot: u32, particles: bool) -> (f64, f64) {
+    const SIDE: u32 = 5;
+    const LONG: u32 = 16;
+    let mut grid = Grid::filled([72, 32, 32], 1);
+    let end = 32 + LONG;
+    grid.fill(CellBox::new([1, foot, 1], [32, 31, 31]), 0);
+    let way = CellBox::new([32, foot, 14], [end, foot + SIDE, 14 + SIDE]);
+    grid.fill(way, 0);
+    grid.fill(CellBox::new([end, 1, 1], [71, 31, 31]), 0);
+    let scene = Scene {
+        name: "tunnel",
+        grid,
+        water: vec![CellBox::new([1, foot, 1], [32, foot + deep, 31])],
+        acts: vec![],
+        rooms: vec![],
+        seconds: 2.0,
+    };
+    let seen = watch(&scene, particles, &[1.0, 2.0], |[x, _, _]| x < 32);
+    let flow = seen[0].1 - seen[1].1;
+    let held = (seen[0].1 + seen[1].1) * 0.5;
+    let side = f64::from(SIDE) * 0.125;
+    // Entry, exit and Manning's friction along it.
+    let rough = 8.0 * 9.81 * 0.02_f64.powi(2) / (side / 4.0).cbrt();
+    let lost = 1.5 + rough * f64::from(LONG) * 0.125 / side;
+    let depth = held / (31.0 * 30.0 * 0.125 * 0.125);
+    let head = (depth - side * 0.5).max(0.0);
+    (
+        flow,
+        flow / (side * side * (2.0 * 9.81 * head / lost).sqrt()),
+    )
 }
 
 fn main() {
     let walls = walls();
-    let name =
-        |split: Option<Split>| split.map_or("particles".into(), |split| format!("{split:?}"));
-    let asked: Vec<String> = std::env::args().skip(1).collect();
-    let columns: Vec<Option<Split>> = (SPLITS.into_iter().map(Some).chain([None]))
-        .filter(|&split| asked.is_empty() || asked.contains(&name(split)))
-        .collect();
-    let jobs: Vec<_> = (0..walls.len())
-        .flat_map(|wall| columns.iter().map(move |&split| (wall, split)))
-        .collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let found = std::sync::Mutex::new(BTreeMap::new());
+    let next = AtomicUsize::new(0);
+    let found = Mutex::new(BTreeMap::new());
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| loop {
-                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(&(wall, split)) = jobs.get(at) else {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some((name, solid)) = walls.get(at / 2) else {
                     return;
                 };
-                let flow = past(&scene(walls[wall].0, &walls[wall].1), split);
+                let flow = past(&scene(name, solid), at % 2 == 1);
                 found.lock().unwrap().insert(at, flow);
             });
         }
     });
     let found = found.into_inner().unwrap();
-    let names = columns.iter().map(|&split| name(split));
-    println!(
-        "{:16}{}",
-        "m3/s",
-        names.map(|name| format!("{name:>10}")).collect::<String>()
-    );
+    println!("{:16}{:>10}{:>10}", "m3/s", "nodes", "particles");
     for (wall, (name, _)) in walls.iter().enumerate() {
-        let row = (0..columns.len()).map(|at| found[&(wall * columns.len() + at)]);
+        let [nodes, particles] = [0, 1].map(|at| found[&(wall * 2 + at)]);
+        println!("{name:16}{nodes:10.3}{particles:10.3}");
+    }
+    println!("\nthrough a tunnel, m3/s and the share of the book's");
+    for (deep, foot) in [(8, 4), (8, 6), (16, 4), (16, 6)] {
+        let [nodes, particles] = [false, true].map(|particles| tunnel(deep, foot, particles));
         println!(
-            "{name:16}{}",
-            row.map(|flow| format!("{flow:10.3}")).collect::<String>()
+            "{:.0} m deep, foot at {foot}: nodes {:.3} {:.2}, particles {:.3} {:.2}",
+            f64::from(deep) * 0.125,
+            nodes.0,
+            nodes.1,
+            particles.0,
+            particles.1
         );
     }
 }

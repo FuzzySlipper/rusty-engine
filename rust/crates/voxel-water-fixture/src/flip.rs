@@ -1,12 +1,14 @@
 //! A finer simulation to judge the others by: incompressible water carried by
 //! particles over a grid of one cell a voxel (FLIP; Zhu and Bridson 2005),
 //! eight particles to a full voxel. It shares no flow rule with
-//! [`crate::Water`], only the voxels.
+//! [`flow_water::Water`], only the voxels.
 
-use crate::space::VOXEL_METRES;
 use voxel_bodies_fixture::Grid;
 
-use crate::scenes::{Act, Scene};
+use crate::{
+    scenes::{Act, Scene},
+    VOXEL as VOXEL_METRES,
+};
 
 const PER_VOXEL: f64 = 8.0;
 const GRAVITY: f32 = 9.81;
