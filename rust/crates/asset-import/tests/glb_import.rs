@@ -1083,6 +1083,34 @@ fn a_skinned_animated_glb_gives_its_bind_pose_triangles() {
         .all(|index| (*index as usize) < model.positions.len()));
 }
 
+/// A vertex's weights sum to 1 over both its sets (#12382).
+#[test]
+fn a_second_set_of_influences_deforms_with_the_first() {
+    let one = glb_model_triangles(ANIMATED_GLB).unwrap();
+    let mut skinned = 0;
+    let doubled = rewrite_glb_json(ANIMATED_GLB, |json| {
+        for mesh in json["meshes"].as_array_mut().unwrap() {
+            for primitive in mesh["primitives"].as_array_mut().unwrap() {
+                let attributes = primitive["attributes"].as_object_mut().unwrap();
+                for name in ["JOINTS", "WEIGHTS"] {
+                    if let Some(first) = attributes.get(&format!("{name}_0")).cloned() {
+                        attributes.insert(format!("{name}_1"), first);
+                        skinned += 1;
+                    }
+                }
+            }
+        }
+    });
+    assert!(skinned > 0);
+    let two = glb_model_triangles(&doubled).unwrap();
+    assert_eq!(one.positions.len(), two.positions.len());
+    for (one, two) in one.positions.iter().zip(&two.positions) {
+        for axis in 0..3 {
+            assert!((one[axis] - two[axis]).abs() < 1.0e-5, "{one:?} {two:?}");
+        }
+    }
+}
+
 fn import_rewritten(source: &[u8], mutate: impl FnOnce(&mut serde_json::Value)) -> GlbImport {
     import(&rewrite_glb_json(source, mutate))
 }

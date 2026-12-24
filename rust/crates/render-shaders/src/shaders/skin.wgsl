@@ -1,11 +1,10 @@
 // Skinning (`render-wgpu/src/skin.rs`): one thread per output vertex of an
-// animated instance's skinned primitive blends its vertex's four joints'
-// palette matrices, as the CPU does (`animated.rs`), and writes the posed
-// vertex in place, into the instance's range of an arena buffer that the
-// draws read, from its rest data's ranges of other arena buffers. One
+// animated instance's skinned primitive blends its vertex's four or eight
+// joints' palette matrices, as the CPU does (`animated.rs`), and writes the
+// posed vertex in place, into the instance's range of an arena buffer that
+// the draws read, from its rest data's ranges of other arena buffers. One
 // dispatch poses every queued primitive whose ranges lie in the same arena
-// buffers, each a job of whole workgroups. A cut's
-// piece draws copies of its triangles' vertices after the primitive's own,
+// buffers, each a job of whole workgroups. A cut's piece draws copies of its triangles' vertices after the primitive's own,
 // each skinned by the piece's palette set. A primitive with morph targets
 // moves each vertex by its targets' weighted deltas first.
 
@@ -23,10 +22,10 @@ struct SkinParams {
 // row in `palettes`; joints per palette set; its first vertex in `output`;
 // its first in `output_extra` (when it writes the extra stream); its first
 // copy in `table`; flags (1: write the extra stream, 2: skin its tangents,
-// 4: move by morph targets); its first workgroup in the frame; where its
-// vertices' morph ranges start in `skin`; its first weight row in
-// `palettes`; its first rest vertex in `source`; its first word in `skin`;
-// its first rest vertex in `source_extra`.
+// 4: move by morph targets, 8: eight influences a vertex); its first
+// workgroup in the frame; where its vertices' morph ranges start in `skin`;
+// its first weight row in `palettes`; its first rest vertex in `source`; its
+// first word in `skin`; its first rest vertex in `source_extra`.
 const JOB_WORDS: u32 = 14u;
 
 // Each joint's matrix, rows 0 to 2 (the fourth is 0, 0, 0, 1); a job's
@@ -40,10 +39,10 @@ const JOB_WORDS: u32 = 14u;
 // The arena buffers the jobs' rest data are ranges of. At rest in the
 // renderer's vertex layout (12 floats: position, normal, uv, colour).
 @group(1) @binding(0) var<storage, read> source: array<f32>;
-// Per vertex: joints 0 and 1, 2 and 3 (16 bits each), then four weights.
-// With morph targets, after them: per vertex and one more, where its
-// deltas start in `skin`, each delta four words (its target, then x, y and
-// z).
+// Per vertex: joints 0 and 1, 2 and 3 (16 bits each), then four weights; the
+// same again where a job has eight influences. With morph targets, after
+// them: per vertex and one more, where its deltas start in `skin`, each delta
+// four words (its target, then x, y and z).
 @group(1) @binding(1) var<storage, read> skin: array<u32>;
 // The extra stream at rest (6 floats: tangent xyz and handedness, uv1).
 @group(1) @binding(2) var<storage, read> source_extra: array<f32>;
@@ -75,6 +74,22 @@ fn rotate(rows: array<vec4<f32>, 3>, v: vec3<f32>) -> vec3<f32> {
     );
 }
 
+// Add the four influences at `at` in `skin` to a vertex's matrix, from the
+// palette set at `first`, of `joints` joints.
+fn blend(rows: ptr<function, array<vec4<f32>, 3>>, at: u32, first: u32, joints: u32) {
+    for (var influence = 0u; influence < 4u; influence += 1u) {
+        let weight = bitcast<f32>(skin[at + 2u + influence]);
+        let packed = skin[at + influence / 2u];
+        let joint = (packed >> (16u * (influence % 2u))) & 0xffffu;
+        if weight > 0.0 && joint < joints {
+            let row = first + joint * 3u;
+            (*rows)[0] += palettes[row] * weight;
+            (*rows)[1] += palettes[row + 1u] * weight;
+            (*rows)[2] += palettes[row + 2u] * weight;
+        }
+    }
+}
+
 @compute @workgroup_size(64)
 fn cs_skin(
     @builtin(workgroup_id) group: vec3<u32>,
@@ -103,17 +118,11 @@ fn cs_skin(
     }
     let first = table[job + 2u] + palette_set * joints * 3u;
     var rows = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
-    let skin_at = table[job + 12u] + vertex * SKIN_WORDS;
-    for (var influence = 0u; influence < 4u; influence += 1u) {
-        let weight = bitcast<f32>(skin[skin_at + 2u + influence]);
-        let packed = skin[skin_at + influence / 2u];
-        let joint = (packed >> (16u * (influence % 2u))) & 0xffffu;
-        if weight > 0.0 && joint < joints {
-            let at = first + joint * 3u;
-            rows[0] += palettes[at] * weight;
-            rows[1] += palettes[at + 1u] * weight;
-            rows[2] += palettes[at + 2u] * weight;
-        }
+    let sets = 1u + ((flags >> 3u) & 1u);
+    let skin_at = table[job + 12u] + vertex * SKIN_WORDS * sets;
+    blend(&rows, skin_at, first, joints);
+    if sets == 2u {
+        blend(&rows, skin_at + SKIN_WORDS, first, joints);
     }
     let read_at = (table[job + 11u] + vertex) * VERTEX_FLOATS;
     let write_at = (table[job + 4u] + index) * VERTEX_FLOATS;

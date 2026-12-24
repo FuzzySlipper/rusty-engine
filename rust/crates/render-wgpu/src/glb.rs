@@ -28,8 +28,11 @@ pub struct GlbPrimitive {
     pub tangents: Option<Vec<[f32; 4]>>,
     pub colors: Option<Vec<[f32; 4]>>,
     pub joints: Option<Vec<[u16; 4]>>,
-    /// Normalized to sum 1 (a zero sum becomes `(1, 0, 0, 0)`).
+    /// Normalized to sum 1 (a zero sum becomes `(1, 0, 0, 0)`), with the
+    /// second set's.
     pub weights: Option<Vec<[f32; 4]>>,
+    /// `JOINTS_1` and `WEIGHTS_1`, where some vertex has a weight there.
+    pub second: Option<SecondInfluences>,
     pub indices: Vec<u32>,
     pub material: Option<usize>,
     /// For a splat figure's matte inset core (`extras.splatCore`), drawn
@@ -45,6 +48,25 @@ pub struct GlbPrimitive {
     pub held: Option<Vec<f32>>,
     /// `_OUTSIDE`: 1 at the vertices garments may rest on.
     pub outside: Option<Vec<f32>>,
+}
+
+/// Four more joints a vertex, by skin joint, and their weights.
+pub struct SecondInfluences {
+    pub joints: Vec<[u16; 4]>,
+    pub weights: Vec<[f32; 4]>,
+}
+
+impl GlbPrimitive {
+    /// The skin joints that move vertex `vertex` and their weights, four or
+    /// eight; none without a skin.
+    pub fn influences(&self, vertex: usize) -> impl Iterator<Item = (u16, f32)> + '_ {
+        let first = (self.joints.as_ref().zip(self.weights.as_ref()))
+            .map(|(joints, weights)| (joints[vertex], weights[vertex]));
+        let second =
+            (self.second.as_ref()).map(|second| (second.joints[vertex], second.weights[vertex]));
+        (first.into_iter().chain(second))
+            .flat_map(|(joints, weights)| joints.into_iter().zip(weights))
+    }
 }
 
 /// A primitive's morph targets as the vertices they move: each vertex's
@@ -391,12 +413,30 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
             // triangle is ignored here, as the import ignores it, so every
             // consumer (draw, ray-query BLAS, CPU readers) sees whole ones.
             indices.truncate(indices.len() - indices.len() % 3);
+            let mut second = (reader.read_joints(1))
+                .zip(reader.read_weights(1))
+                .map(|(joints, weights)| SecondInfluences {
+                    joints: joints.into_u16().collect(),
+                    weights: weights.into_f32().collect(),
+                })
+                .filter(|second| {
+                    per_vertex(second.joints.len())
+                        && per_vertex(second.weights.len())
+                        && second.weights.iter().flatten().any(|weight| *weight > 0.0)
+                });
             let weights = reader.read_weights(0).map(|weights| {
                 weights
                     .into_f32()
-                    .map(|w| {
-                        let sum: f32 = w.iter().sum();
+                    .enumerate()
+                    .map(|(vertex, w)| {
+                        let more = second
+                            .as_mut()
+                            .and_then(|second| second.weights.get_mut(vertex));
+                        let sum: f32 = w.iter().chain(more.as_deref().into_iter().flatten()).sum();
                         if sum > 0.0 {
+                            if let Some(more) = more {
+                                *more = more.map(|value| value / sum);
+                            }
                             w.map(|value| value / sum)
                         } else {
                             [1.0, 0.0, 0.0, 0.0]
@@ -416,6 +456,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
             } else {
                 (None, None)
             };
+            let second = second.filter(|_| joints.is_some() && weights.is_some());
             primitives.push(GlbPrimitive {
                 uvs: reader
                     .read_tex_coords(0)
@@ -432,6 +473,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
                     .map(|colors| colors.into_rgba_f32().collect()),
                 joints,
                 weights,
+                second,
                 positions,
                 normals,
                 indices,
@@ -1281,6 +1323,7 @@ mod tests {
             colors: None,
             joints: None,
             weights: None,
+            second: None,
             indices: vec![0, 1, 2, 0, 2, 3],
             material: None,
             core: None,

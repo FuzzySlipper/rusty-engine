@@ -493,7 +493,11 @@ pub fn decoded(resources: &Resources, asset: &AnimatedMeshAsset) -> Option<Arc<P
 
 /// Admit a fixture GLB as the runtime does and hold its resource.
 pub fn admit(harness: &mut Harness, path: &str) -> AnimatedMeshAsset {
-    let bytes = fixture(path);
+    admit_bytes(harness, fixture(path))
+}
+
+/// The GLB `bytes`, imported and served.
+pub fn admit_bytes(harness: &mut Harness, bytes: Vec<u8>) -> AnimatedMeshAsset {
     let imported = open_glb(&bytes);
     // The runtime serves the admitted bytes under their content identity.
     let hash = imported.identity.clone().expect("identity");

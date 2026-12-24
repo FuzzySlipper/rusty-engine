@@ -215,6 +215,104 @@ fn a_character_skinned_on_the_gpu_draws_as_one_skinned_on_the_cpu() {
     skinned_on_the_gpu(&harnesses);
 }
 
+/// `glb` with each vertex's largest weight and one more in `JOINTS_1` and
+/// `WEIGHTS_1`, and the rest in the first set.
+fn in_two_sets(glb: &[u8]) -> Vec<u8> {
+    let read = gltf::Gltf::from_slice(glb).expect("a GLB");
+    let mut blob = read.blob.clone().expect("a binary chunk");
+    let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let mut json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_length]).unwrap();
+    let mut moved = 0;
+    for mesh in read.meshes() {
+        for primitive in mesh.primitives() {
+            let reader = primitive.reader(|_| Some(&blob));
+            let Some((joints, weights)) = reader.read_joints(0).zip(reader.read_weights(0)) else {
+                continue;
+            };
+            let mut sets = [const { (Vec::new(), Vec::new()) }; 2];
+            for (joints, weights) in joints.into_u16().zip(weights.into_f32()) {
+                let mut order = [0, 1, 2, 3];
+                order.sort_by(|a: &usize, b| weights[*b].total_cmp(&weights[*a]));
+                let [largest, second, third, last] = order;
+                moved += usize::from(weights[second] > 0.0);
+                for (set, [a, b]) in sets.iter_mut().zip([[second, last], [largest, third]]) {
+                    set.0.push([joints[a], joints[b], 0, 0]);
+                    set.1.push([weights[a], weights[b], 0.0, 0.0]);
+                }
+            }
+            for (set, (joints, weights)) in sets.iter().enumerate() {
+                for (name, component, bytes) in [
+                    ("JOINTS", 5123, bytemuck::cast_slice::<_, u8>(joints)),
+                    ("WEIGHTS", 5126, bytemuck::cast_slice(weights)),
+                ] {
+                    let views = json["bufferViews"].as_array_mut().unwrap();
+                    views.push(serde_json::json!({
+                        "buffer": 0, "byteOffset": blob.len(), "byteLength": bytes.len()
+                    }));
+                    let view = views.len() - 1;
+                    blob.extend(bytes);
+                    let accessors = json["accessors"].as_array_mut().unwrap();
+                    accessors.push(serde_json::json!({
+                        "bufferView": view, "componentType": component,
+                        "count": joints.len(), "type": "VEC4"
+                    }));
+                    let accessor = accessors.len() - 1;
+                    json["meshes"][mesh.index()]["primitives"][primitive.index()]["attributes"]
+                        [format!("{name}_{set}")] = accessor.into();
+                }
+            }
+        }
+    }
+    assert!(moved > 100, "{moved} vertices are moved by two joints");
+    json["buffers"][0]["byteLength"] = blob.len().into();
+    let mut json = json.to_string().into_bytes();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut out = b"glTF\x02\0\0\0".to_vec();
+    out.extend(((28 + json.len() + blob.len()) as u32).to_le_bytes());
+    for (kind, chunk) in [(b"JSON", json), (b"BIN\0", blob)] {
+        out.extend((chunk.len() as u32).to_le_bytes());
+        out.extend(kind);
+        out.extend(chunk);
+    }
+    out
+}
+
+/// A vertex may be moved by eight joints (#12382): a character whose
+/// weights are spread over two sets, the largest in the second, draws as it
+/// does with one, on the GPU and on the CPU.
+#[test]
+fn a_character_with_its_weights_in_two_sets_draws_as_with_one() {
+    let (_turn, gpu) = device();
+    let one = fixture("csharp-joint-attachments/content/body.glb");
+    let two = in_two_sets(&one);
+    let drawn = |glb: &[u8], cpu_skinning| {
+        let options = RendererOptions {
+            cpu_skinning,
+            ..RendererOptions::default()
+        };
+        let mut harness = Harness::on(gpu.clone(), options);
+        let body = admit_bytes(&mut harness, glb.to_vec());
+        harness.apply(vec![
+            RenderDiff::DefineAnimatedMesh {
+                asset: body.clone(),
+            },
+            animated(BODY, None, &body, Transform::IDENTITY),
+        ]);
+        harness.play(BODY, sample(0.35));
+        views().map(|view| harness.render(&view).1)
+    };
+    let expected = drawn(&one, false);
+    for cpu_skinning in [false, true] {
+        for (view, (one, two)) in expected.iter().zip(drawn(&two, cpu_skinning)).enumerate() {
+            same(
+                &format!("two sets, cpu {cpu_skinning}, view {view}"),
+                &two,
+                one,
+            );
+        }
+    }
+}
+
 #[test]
 fn shadows_cast_by_a_character_skinned_on_the_gpu_fall_as_the_cpus_do() {
     let (_turn, gpu) = device();

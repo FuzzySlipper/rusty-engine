@@ -46,7 +46,8 @@ use crate::Gpu;
 const WORKGROUP: u32 = 64;
 /// Workgroups per row of a dispatch; a larger primitive takes more rows.
 const ROW_GROUPS: u32 = 65_535;
-/// Words per vertex in the skin stream: two of packed joints, four weights.
+/// Words per vertex in the skin stream for each set of four influences: two of
+/// packed joints, four weights.
 const SKIN_WORDS: usize = 6;
 /// Words per job in the frame's table (`skin.wgsl` `JOB_WORDS`).
 const JOB_WORDS: usize = 14;
@@ -62,7 +63,7 @@ pub(crate) struct SkinSource {
     pub vertices: BufferRange,
     /// The same with a splat core's lit colours (`GlbCore::albedo`).
     pub lit: Option<BufferRange>,
-    /// Joints and weights (`SKIN_WORDS` per vertex), then its morph ranges
+    /// Joints and weights (`SKIN_WORDS` per vertex and set), then its morph ranges
     /// and deltas.
     pub skin: BufferRange,
     /// The extra stream at rest (tangent, uv1), when the primitive draws one.
@@ -70,6 +71,8 @@ pub(crate) struct SkinSource {
     /// Whether the extra stream's tangents are skinned (the primitive has
     /// tangents) rather than the constant +X.
     pub tangents: bool,
+    /// It has two sets of influences a vertex.
+    pub eight: bool,
     /// Each skin joint's box over the vertices it weights at rest, and the
     /// largest summed morph delta of those vertices on each axis. A morphed
     /// vertex moves at most that reach times the largest weight, so it lies
@@ -144,6 +147,8 @@ struct Job {
     joints: u32,
     copies: Option<Arc<[u32]>>,
     tangents: bool,
+    /// It has two sets of influences a vertex.
+    eight: bool,
     output: BufferRange,
     output_extra: Option<BufferRange>,
     /// Where its morph ranges start in `skin`, and its first weight row in
@@ -333,11 +338,16 @@ impl Skinning {
     ) -> Option<SkinSource> {
         self.kernel.as_ref()?;
         let (joints, weights) = (primitive.joints.as_ref()?, primitive.weights.as_ref()?);
-        let mut skin = Vec::with_capacity(joints.len() * SKIN_WORDS);
-        for (joints, weights) in joints.iter().zip(weights) {
-            skin.push(u32::from(joints[0]) | u32::from(joints[1]) << 16);
-            skin.push(u32::from(joints[2]) | u32::from(joints[3]) << 16);
-            skin.extend(weights.map(f32::to_bits));
+        let second = primitive.second.as_ref();
+        let sets = 1 + usize::from(second.is_some());
+        let mut skin = Vec::with_capacity(joints.len() * sets * SKIN_WORDS);
+        for (vertex, first) in joints.iter().zip(weights).enumerate() {
+            let second = second.map(|second| (&second.joints[vertex], &second.weights[vertex]));
+            for (joints, weights) in std::iter::once(first).chain(second) {
+                skin.push(u32::from(joints[0]) | u32::from(joints[1]) << 16);
+                skin.push(u32::from(joints[2]) | u32::from(joints[3]) << 16);
+                skin.extend(weights.map(f32::to_bits));
+            }
         }
         let morphs = primitive.morphs.as_ref().map(|morphs| {
             let ranges = skin.len();
@@ -385,6 +395,7 @@ impl Skinning {
                 None => None,
             },
             tangents: primitive.tangents.is_some(),
+            eight: second.is_some(),
             joints: joint_boxes(primitive),
             morphs,
         })
@@ -446,6 +457,7 @@ impl Skinning {
             joints: pose.joints as u32,
             copies: copies.cloned(),
             tangents: source.tangents,
+            eight: source.eight,
             output: vertices.clone(),
             output_extra: output_extra.cloned(),
             morphs,
@@ -491,7 +503,8 @@ impl Skinning {
             }
             let flags = u32::from(job.output_extra.is_some())
                 | u32::from(job.tangents) << 1
-                | u32::from(job.morphs.is_some()) << 2;
+                | u32::from(job.morphs.is_some()) << 2
+                | u32::from(job.eight) << 3;
             let (ranges, weights) = job.morphs.unwrap_or_default();
             records.extend([
                 job.outputs(),
@@ -644,22 +657,17 @@ impl Skinning {
 /// and their largest morph reach, by skin joint index
 /// (`SkinSource::joints`).
 fn joint_boxes(primitive: &GlbPrimitive) -> Vec<(Aabb, Vec3)> {
-    let (Some(joints), Some(weights)) = (&primitive.joints, &primitive.weights) else {
+    let (Some(joints), Some(_)) = (&primitive.joints, &primitive.weights) else {
         return Vec::new();
     };
-    let count = joints
-        .iter()
+    let second = primitive.second.iter().flat_map(|second| &second.joints);
+    let count = (joints.iter().chain(second))
         .flatten()
         .map(|joint| usize::from(*joint) + 1)
         .max()
         .unwrap_or(0);
     let mut boxes = vec![(Aabb::EMPTY, Vec3::ZERO); count];
-    for (vertex, ((joints, weights), position)) in joints
-        .iter()
-        .zip(weights)
-        .zip(&primitive.positions)
-        .enumerate()
-    {
+    for (vertex, position) in primitive.positions.iter().enumerate() {
         let position = crate::convert::vec3(*position);
         let reach = primitive
             .morphs
@@ -667,9 +675,9 @@ fn joint_boxes(primitive: &GlbPrimitive) -> Vec<(Aabb, Vec3)> {
             .map_or(glam::Vec3::ZERO, |morphs| {
                 glam::Vec3::from(morphs.reach(vertex))
             });
-        for (joint, weight) in joints.iter().zip(weights) {
-            if *weight > 0.0 {
-                let (joint, joint_reach) = &mut boxes[usize::from(*joint)];
+        for (joint, weight) in primitive.influences(vertex) {
+            if weight > 0.0 {
+                let (joint, joint_reach) = &mut boxes[usize::from(joint)];
                 joint.include(position);
                 *joint_reach = joint_reach.max(reach);
             }
@@ -732,6 +740,10 @@ mod tests {
             colors: None,
             joints: Some(Vec::new()),
             weights: Some(Vec::new()),
+            second: Some(crate::glb::SecondInfluences {
+                joints: Vec::new(),
+                weights: Vec::new(),
+            }),
             indices: Vec::new(),
             material: None,
             core: None,
@@ -747,7 +759,13 @@ mod tests {
             primitive.normals.push([0.0, 1.0, 0.0]);
             let picked = [0, 1, 2, 3].map(|_| (next() * f32::from(joints)) as u16 % joints);
             let raw = [next(), next(), next() * 0.2, 0.0];
-            let sum: f32 = raw.iter().sum();
+            let more = [next() * 0.4, 0.0, next() * 0.1, 0.0];
+            let sum: f32 = raw.iter().chain(&more).sum();
+            let second = primitive.second.as_mut().unwrap();
+            second
+                .joints
+                .push([0, 1, 2, 3].map(|_| (next() * f32::from(joints)) as u16 % joints));
+            second.weights.push(more.map(|weight| weight / sum));
             primitive.joints.as_mut().unwrap().push(picked);
             primitive
                 .weights
@@ -777,12 +795,10 @@ mod tests {
             }
             let slack = Vec3::splat(1e-4);
             for vertex in 0..count {
-                let joints = primitive.joints.as_ref().unwrap()[vertex];
-                let weights = primitive.weights.as_ref().unwrap()[vertex];
                 let mut matrix = Mat4::ZERO;
-                for influence in 0..4 {
-                    if weights[influence] > 0.0 {
-                        matrix += palette[usize::from(joints[influence])] * weights[influence];
+                for (joint, weight) in primitive.influences(vertex) {
+                    if weight > 0.0 {
+                        matrix += palette[usize::from(joint)] * weight;
                     }
                 }
                 let placed = matrix.transform_point3(Vec3::from(primitive.positions[vertex]));

@@ -93,13 +93,16 @@ pub(crate) struct Scene<'a> {
     skins: BTreeMap<usize, Skin>,
 }
 
+/// Up to four joints a vertex, by skin joint, and their weights.
+type InfluenceSet = Vec<([u16; 4], [f64; 4])>;
+
 struct Primitive {
     /// `None` draws the renderer's default material.
     material: Option<usize>,
     positions: Vec<[f64; 3]>,
     indices: Vec<u32>,
-    joints: Option<Vec<[u16; 4]>>,
-    weights: Vec<[f64; 4]>,
+    /// What skins it (`read_influences`): empty for a mesh without a skin.
+    influences: Vec<InfluenceSet>,
     morph_deltas: Vec<Vec<[f64; 3]>>,
 }
 
@@ -465,10 +468,10 @@ fn read_primitive(
             mode,
         )?;
     }
-    let (joints, weights, deltas) = if animated {
-        let (joints, weights) = read_influences(primitive, path, blob, vertices, mode)?;
+    let (influences, deltas) = if animated {
+        let influences = read_influences(primitive, path, blob, vertices, mode)?;
         let deltas = read_morph_deltas(primitive, path, blob, vertices, morph_deltas, mode)?;
-        (joints, weights, deltas)
+        (influences, deltas)
     } else {
         Default::default()
     };
@@ -476,91 +479,90 @@ fn read_primitive(
         material: material.index(),
         positions,
         indices,
-        joints,
-        weights,
+        influences,
         morph_deltas: deltas,
     }))
 }
 
-/// Each vertex's joints and normalized weights, or neither.
-#[allow(clippy::type_complexity)]
+/// Each vertex's joints and weights, a set of four at a time: none without
+/// `JOINTS_0` and `WEIGHTS_0`, two with `JOINTS_1` and `WEIGHTS_1`. A vertex's
+/// weights sum to 1 over its sets.
 fn read_influences(
     primitive: &gltf::Primitive<'_>,
     path: &str,
     blob: &[u8],
     vertices: usize,
     mode: &mut ImportMode,
-) -> Result<(Option<Vec<[u16; 4]>>, Vec<[f64; 4]>), ImportDiagnostic> {
-    // A trusted import deforms by `JOINTS_0` and `WEIGHTS_0` alone.
+) -> Result<Vec<InfluenceSet>, ImportDiagnostic> {
+    // A trusted import deforms by the first two sets alone.
     if primitive.attributes().any(|(semantic, _)| {
-        matches!(semantic, Semantic::Joints(set) | Semantic::Weights(set) if set > 0)
+        matches!(semantic, Semantic::Joints(set) | Semantic::Weights(set) if set > 1)
     }) {
         mode.perceived(fault(
             ImportCode::UnsupportedFeature,
             format!("{path}.attributes"),
-            "only JOINTS_0 and WEIGHTS_0 deform a vertex",
+            "only the first two sets of JOINTS and WEIGHTS deform a vertex",
         ))?;
     }
-    // Both are read by vertex index.
-    for (semantic, name) in [
-        (Semantic::Joints(0), "JOINTS_0"),
-        (Semantic::Weights(0), "WEIGHTS_0"),
-    ] {
-        if let Some(accessor) = primitive.get(&semantic) {
-            check_count(accessor.count(), vertices, || {
-                format!("{path}.attributes.{name}")
-            })?;
+    let reader = primitive.reader(|_| Some(blob));
+    let mut sets = Vec::new();
+    for set in 0..2 {
+        // Both are read by vertex index.
+        for (semantic, name) in [
+            (Semantic::Joints(set), "JOINTS"),
+            (Semantic::Weights(set), "WEIGHTS"),
+        ] {
+            if let Some(accessor) = primitive.get(&semantic) {
+                check_count(accessor.count(), vertices, || {
+                    format!("{path}.attributes.{name}_{set}")
+                })?;
+            }
+        }
+        match (reader.read_joints(set), reader.read_weights(set)) {
+            (Some(joints), Some(weights)) => sets.push(
+                (joints.into_u16())
+                    .zip(weights.into_f32().map(|weights| weights.map(f64::from)))
+                    .collect::<InfluenceSet>(),
+            ),
+            (None, None) => break,
+            _ => {
+                // A trusted import leaves the primitive unskinned, or with
+                // its first set; a skin on the node of one without any is
+                // then refused, as it must be.
+                mode.perceived(fault(
+                    ImportCode::InvalidAnimation,
+                    format!("{path}.attributes"),
+                    format!("JOINTS_{set} and WEIGHTS_{set} must either both be present or both be absent"),
+                ))?;
+                break;
+            }
         }
     }
-    let reader = primitive.reader(|_| Some(blob));
-    let joints = reader
-        .read_joints(0)
-        .map(|joints| joints.into_u16().collect::<Vec<_>>());
-    let weights = reader
-        .read_weights(0)
-        .map(|weights| weights.into_f32().collect::<Vec<_>>());
-    let (joints, weights) = match (joints, weights) {
-        (Some(joints), Some(weights)) => (joints, weights),
-        (None, None) => return Ok((None, Vec::new())),
-        _ => {
-            // A trusted import leaves the primitive unskinned; a skin on its
-            // node is then refused, as it must be.
-            mode.perceived(fault(
+    if sets.is_empty() {
+        return Ok(sets);
+    }
+    for vertex in 0..vertices {
+        let weights = || sets.iter().flat_map(|set| set[vertex].1);
+        let sum = weights().sum::<f64>();
+        if mode.checks_each_value()
+            && (weights().any(|weight| !weight.is_finite() || weight < 0.0)
+                || !sum.is_finite()
+                || sum <= f64::EPSILON)
+        {
+            return Err(fault(
                 ImportCode::InvalidAnimation,
-                format!("{path}.attributes"),
-                "JOINTS_0 and WEIGHTS_0 must either both be present or both be absent",
-            ))?;
-            return Ok((None, Vec::new()));
+                format!("{path}.attributes.WEIGHTS_0[{vertex}]"),
+                "a skinned vertex needs finite, non-negative weights with a positive sum",
+            ));
         }
-    };
-    let weights = weights
-        .into_iter()
-        .enumerate()
-        .map(|(vertex, weights)| {
-            let weights = weights.map(f64::from);
-            let sum = weights.iter().sum::<f64>();
-            if mode.checks_each_value()
-                && (weights
-                    .iter()
-                    .any(|weight| !weight.is_finite() || *weight < 0.0)
-                    || !sum.is_finite()
-                    || sum <= f64::EPSILON)
-            {
-                return Err(fault(
-                    ImportCode::InvalidAnimation,
-                    format!("{path}.attributes.WEIGHTS_0[{vertex}]"),
-                    "a skinned vertex needs finite, non-negative weights with a positive sum",
-                ));
+        // A trusted import never divides by a sum that is not positive.
+        if sum > f64::EPSILON {
+            for set in &mut sets {
+                set[vertex].1 = set[vertex].1.map(|weight| weight / sum);
             }
-            // A trusted import never divides by a sum that is not positive.
-            Ok(if sum > f64::EPSILON {
-                weights.map(|weight| weight / sum)
-            } else {
-                weights
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    Ok((Some(joints), weights))
+        }
+    }
+    Ok(sets)
 }
 
 fn read_morph_deltas(
@@ -686,16 +688,15 @@ fn read_skins(
         let joint_count = skins[&index].joints.len();
         for primitive in &primitives[&mesh.index()] {
             let locus = || format!("source.meshes[{}].attributes.JOINTS_0", mesh.index());
-            let joints = primitive.joints.as_ref().ok_or_else(|| {
-                fault(
+            if primitive.influences.is_empty() {
+                return Err(fault(
                     ImportCode::InvalidAnimation,
                     locus(),
                     "a skinned mesh primitive must define JOINTS_0 and WEIGHTS_0",
-                )
-            })?;
-            if let Some(joint) = joints
-                .iter()
-                .flatten()
+                ));
+            }
+            if let Some(joint) = (primitive.influences.iter().flatten())
+                .flat_map(|(joints, _)| joints)
                 .find(|joint| usize::from(**joint) >= joint_count)
             {
                 return Err(fault(
@@ -883,15 +884,19 @@ fn place_vertex(
             position[axis] += weight * deltas[vertex][axis];
         }
     }
-    let (Some(skin), Some(joints)) = (skin, &primitive.joints) else {
+    let Some(skin) = skin.filter(|_| !primitive.influences.is_empty()) else {
         return transform_point(node.model_transform, position);
     };
     let mut skinned = [0.0; 3];
-    for (joint, weight) in joints[vertex].iter().zip(primitive.weights[vertex]) {
+    let influences = (primitive.influences.iter()).flat_map(|set| {
+        let (joints, weights) = set[vertex];
+        joints.into_iter().zip(weights)
+    });
+    for (joint, weight) in influences {
         if weight == 0.0 {
             continue;
         }
-        let moved = transform_point(skin[usize::from(*joint)], position);
+        let moved = transform_point(skin[usize::from(joint)], position);
         for axis in 0..3 {
             skinned[axis] += weight * moved[axis];
         }

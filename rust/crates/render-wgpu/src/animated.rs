@@ -226,22 +226,19 @@ impl CutSplit {
             };
             let skin = &model.skins[skin];
             for (primitive_index, primitive) in model.meshes[mesh].iter().enumerate() {
-                let (Some(influences), Some(weights)) = (&primitive.joints, &primitive.weights)
-                else {
+                if primitive.joints.is_none() || primitive.weights.is_none() {
                     continue;
-                };
+                }
                 // Each vertex goes where the larger part of its weight is;
                 // a tie stays with the instance.
-                let vertex_cuts: Vec<Option<usize>> = influences
-                    .iter()
-                    .zip(weights)
-                    .map(|(joints, weights)| {
-                        let mut shares: [(Option<usize>, f32); 4] = [(None, 0.0); 4];
+                let vertex_cuts: Vec<Option<usize>> = (0..primitive.positions.len())
+                    .map(|vertex| {
+                        let mut shares: [(Option<usize>, f32); 8] = [(None, 0.0); 8];
                         let mut kept = 0.0;
-                        for (joint, weight) in joints.iter().zip(weights) {
+                        for (joint, weight) in primitive.influences(vertex) {
                             let owner = skin
                                 .joints
-                                .get(usize::from(*joint))
+                                .get(usize::from(joint))
                                 .and_then(|node| owners[*node]);
                             match owner {
                                 None => kept += weight,
@@ -253,7 +250,7 @@ impl CutSplit {
                                     } else if let Some(share) =
                                         shares.iter_mut().find(|(owner, _)| owner.is_none())
                                     {
-                                        *share = (Some(cut), *weight);
+                                        *share = (Some(cut), weight);
                                     }
                                 }
                             }
@@ -2805,6 +2802,7 @@ impl SkinnedPose {
             colors: None,
             joints: Some(vec![[0; 4]; 4]),
             weights: Some(vec![[1.0, 0.0, 0.0, 0.0]; 4]),
+            second: None,
             indices: vec![0, 1, 2, 0, 2, 3],
             material: None,
             core: None,
@@ -2838,17 +2836,19 @@ impl SkinnedPose {
     /// The primitive's own vertices, then the copies.
     pub fn positions(&self) -> Vec<Vec3> {
         let primitive = &self.model.meshes[self.primitive.0][self.primitive.1];
-        let (Some(joints), Some(weights)) = (&primitive.joints, &primitive.weights) else {
+        if primitive.joints.is_none() || primitive.weights.is_none() {
             return Vec::new();
-        };
+        }
         let own = (0..primitive.positions.len()).map(|vertex| (vertex, &self.palette));
         let copies =
             (self.copies.iter()).map(|(vertex, piece)| (*vertex as usize, &self.pieces[*piece]));
         own.chain(copies)
             .map(|(vertex, palette)| {
-                blended(palette, &joints[vertex], &weights[vertex]).transform_point3(
-                    crate::convert::vec3(morphed(primitive, vertex, &self.morph_weights)),
-                )
+                blended(palette, primitive, vertex).transform_point3(crate::convert::vec3(morphed(
+                    primitive,
+                    vertex,
+                    &self.morph_weights,
+                )))
             })
             .collect()
     }
@@ -2891,12 +2891,11 @@ fn skin_palettes(
 }
 
 /// A vertex's blend of its joints' palette matrices.
-fn blended(palette: &[Mat4], joints: &[u16; 4], weights: &[f32; 4]) -> Mat4 {
+fn blended(palette: &[Mat4], primitive: &glb::GlbPrimitive, vertex: usize) -> Mat4 {
     let mut matrix = Mat4::ZERO;
-    for influence in 0..4 {
-        let weight = weights[influence];
+    for (joint, weight) in primitive.influences(vertex) {
         if weight > 0.0 {
-            if let Some(joint_matrix) = palette.get(usize::from(joints[influence])) {
+            if let Some(joint_matrix) = palette.get(usize::from(joint)) {
                 matrix += *joint_matrix * weight;
             }
         }
@@ -2917,9 +2916,9 @@ fn skin_on_cpu(
     copies: &[(u32, usize)],
     morph_weights: &[f32],
 ) -> (Vec<f32>, Option<Vec<f32>>) {
-    let (Some(joints), Some(weights)) = (&primitive.joints, &primitive.weights) else {
+    if primitive.joints.is_none() || primitive.weights.is_none() {
         return (Vec::new(), None);
-    };
+    }
     let own = primitive.positions.len();
     let count = own + copies.len();
     let mut positions = Vec::with_capacity(count);
@@ -2933,7 +2932,7 @@ fn skin_on_cpu(
                 (vertex as usize, pieces[cut].as_slice())
             }
         };
-        let matrix = blended(palette, &joints[vertex], &weights[vertex]);
+        let matrix = blended(palette, primitive, vertex);
         positions.push(
             matrix
                 .transform_point3(crate::convert::vec3(morphed(
