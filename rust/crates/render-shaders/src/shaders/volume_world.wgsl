@@ -32,7 +32,7 @@
 #import rusty::volume_view::{VolumeFragment, volume_vertex, depth_of, previous_of, cells_origin, follow_ray, first_face}
 #ifdef VOLUME_FACES
 #import rusty::volume::{box_across, rays_across, sample_place, kept_face, kept_hit, is_one_surface}
-#import rusty::volume_view::{hit_drawer, seen_faces, sample_face, samples_seeing, seen_place, blended_rays, blended_place, DRAWER_OWN, DRAWER_REFLECTS}
+#import rusty::volume_view::{hit_drawer, seen_faces, sample_face, samples_seeing, seen_place, pixel_samples, blended_rays, blended_place, DRAWER_OWN, DRAWER_REFLECTS}
 #endif
 #import rusty::volume_material::volume_surface
 #ifdef SCREEN_REFLECTION
@@ -318,8 +318,8 @@ fn fs_world_opaque(in: VolumeFragment) -> VolumeOut {
         let first = countTrailingZeros(remain);
         let face = sample_face(seen, first);
         let these = samples_seeing(seen, face, remain);
-        remain &= ~these;
-        let at = select(sample_place(first, frame.counts.z), vec2<f32>(0.0), seen.is_own && is_one_surface(face, seen.own));
+        remain = select(remain & ~these, 0u, pixel_samples() == 1u);
+        let at = select(sample_place(first, pixel_samples()), vec2<f32>(0.0), seen.is_own && is_one_surface(face, seen.own));
         let rays = rays_across(box, at, in.eye);
         let hit = kept_hit(grid, face, rays.point, volume_direction(rays.point, rays.eye));
         let shown = shown_surface(in, grid, hit, rays.right, rays.below);

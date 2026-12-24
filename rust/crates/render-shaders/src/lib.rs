@@ -254,14 +254,17 @@ impl Features {
     /// unsure (`rusty::lighting::scene_along`): a target's feature, as
     /// RAY_SHADOWS, on the pipelines of those.
     pub const RAY_REFLECTION: Self = Self::bit(1 << 44);
+    /// A pixel of the view has one sample, whose face it kept: nothing that
+    /// several need is in the shader. Only with VOLUME_FACES.
+    pub const ONE_SAMPLE: Self = Self::bit(1 << 45);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
-    /// EARLY_DEPTH, SUBMERGED, VOLUME_FACES, REFLECTS_APART and
-    /// PRODUCT_CELLS.
+    /// EARLY_DEPTH, SUBMERGED, VOLUME_FACES, REFLECTS_APART, PRODUCT_CELLS and
+    /// ONE_SAMPLE.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 45] = [
+    const DEFS: [(Self, &'static str); 46] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -307,6 +310,7 @@ impl Features {
         (Self::RAY_DIRECT, "RAY_DIRECT"),
         (Self::PRODUCT_CELLS, "PRODUCT_CELLS"),
         (Self::RAY_REFLECTION, "RAY_REFLECTION"),
+        (Self::ONE_SAMPLE, "ONE_SAMPLE"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -1438,9 +1442,11 @@ mod tests {
                     Features::SCREEN_REFLECTION,
                     Features::REFLECTS_APART,
                 ] {
-                    let features = features | Features::VOLUME_FACES | reflecting;
-                    cases.push(FeatureCase::Material(features));
-                    cases.push(FeatureCase::Material(features | Features::PRODUCT_CELLS));
+                    for samples in [Features::default(), Features::ONE_SAMPLE] {
+                        let features = features | Features::VOLUME_FACES | reflecting | samples;
+                        cases.push(FeatureCase::Material(features));
+                        cases.push(FeatureCase::Material(features | Features::PRODUCT_CELLS));
+                    }
                 }
                 if include_casters {
                     cases.push(FeatureCase::Caster(features));
@@ -1452,6 +1458,7 @@ mod tests {
             for apart in [Features::default(), Features::PRODUCT_CELLS] {
                 let features = features | Features::VOLUME_FACES | apart;
                 cases.push(FeatureCase::Material(features));
+                cases.push(FeatureCase::Material(features | Features::ONE_SAMPLE));
             }
         }
         // Reflecting materials past the bits above: opaque and masked
@@ -1601,10 +1608,16 @@ mod tests {
             Features::VOLUME | Features::MASK,
             Features::VOLUME | Features::VOLUME_FACES,
             Features::VOLUME | Features::MASK | Features::VOLUME_FACES,
+            Features::VOLUME | Features::VOLUME_FACES | Features::ONE_SAMPLE,
             Features::VOLUME | Features::VOLUME_FACES | Features::REFLECTS_APART,
             Features::VOLUME | Features::VOLUME_FACES | Features::PRODUCT_CELLS,
             Features::VOLUME | Features::VOLUME_FACES | Features::SCREEN_REFLECTION,
             Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | Features::VOLUME_FACES,
+            Features::VOLUME
+                | Features::MASK
+                | Features::BLENDED_CELLS
+                | Features::VOLUME_FACES
+                | Features::ONE_SAMPLE,
             Features::VOLUME
                 | Features::MASK
                 | Features::STOCHASTIC_TILING
@@ -2008,8 +2021,12 @@ fn shade(surface: Surface) -> vec4<f32> {
                 if draw == Features::SCREEN_REFLECTION && material.contains(Features::UNLIT) {
                     continue;
                 }
-                let mut targets =
-                    vec![Features::default(), Features::MOTION, Features::RAY_SHADOWS];
+                let mut targets = vec![
+                    Features::default(),
+                    Features::MOTION,
+                    Features::MOTION | Features::ONE_SAMPLE,
+                    Features::RAY_SHADOWS,
+                ];
                 if draw == blended {
                     targets.push(Features::RAY_SHADOWS | Features::RAY_TRACE);
                     targets.push(Features::MOTION | Features::RAY_SHADOWS | Features::RAY_TRACE);

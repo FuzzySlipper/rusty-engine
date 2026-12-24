@@ -1665,6 +1665,7 @@ pub(crate) fn compiled(
     .with(Features::REFERENCE, target.reference)
     .with(Features::SUBMERGED, target.submerged)
     .with(Features::VOLUME_FACES, reads_faces)
+    .with(Features::ONE_SAMPLE, reads_faces && target.samples == 1)
     .with(Features::REFLECTS_APART, apart)
 }
 

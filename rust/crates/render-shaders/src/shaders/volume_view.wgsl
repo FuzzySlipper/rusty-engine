@@ -173,6 +173,17 @@ fn drawer_of(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>) -> u32 {
     return DRAWER_OWN;
 }
 
+// How many samples a pixel of the view has. Where a pipeline is made for one
+// (ONE_SAMPLE), what several need is left out of it: with it the shader holds
+// twice the registers, and half as many of its fragments run at a time.
+fn pixel_samples() -> u32 {
+#ifdef ONE_SAMPLE
+    return 1u;
+#else
+    return frame.counts.z;
+#endif
+}
+
 #ifndef BLENDED_CELLS
 // The faces a pixel's samples see of one draw's.
 struct SeenFaces {
@@ -245,7 +256,7 @@ fn seen_faces(in: VolumeFragment, grid: VolumeGrid, box: Across, drawer: u32) ->
     out.cells = vec4<u32>(out.own.y);
     let own = drawer_of(in, grid, out.own);
     out.is_own = own == drawer;
-    let samples = frame.counts.z;
+    let samples = pixel_samples();
     if samples == 1u {
         // What a pixel of one sample sees is known.
         out.covers = u32(out.is_own);
@@ -342,7 +353,7 @@ fn seen_place(in: VolumeFragment, grid: VolumeGrid, box: Across, seen: SeenFaces
     }
     var nearest = vec4<f32>(0.0);
     var depth = DEPTH_FAR;
-    let samples = frame.counts.z;
+    let samples = pixel_samples();
     var remain = seen.covers;
     loop {
         if remain == 0u {
@@ -384,7 +395,7 @@ fn blended_rays(in: VolumeFragment, grid: VolumeGrid, scene: f32) -> BlendedRays
     let kept_by = keeper(in.part);
     // The edge of what is blended: every sample has a ray.
     var samples = 1u;
-    if frame.counts.z > 1u {
+    if pixel_samples() > 1u {
         let right = kept_at(pixel + vec2<i32>(1, 0));
         let left = kept_at(pixel - vec2<i32>(1, 0));
         let below = kept_at(pixel + vec2<i32>(0, 1));
@@ -394,7 +405,7 @@ fn blended_rays(in: VolumeFragment, grid: VolumeGrid, scene: f32) -> BlendedRays
         let ends = kept_clear(right, kept_by) || kept_clear(left, kept_by)
             || kept_clear(below, kept_by) || kept_clear(above, kept_by);
         if (starts && kept_clear(own, kept_by)) || (ends && kept_through(own, kept_by)) {
-            samples = frame.counts.z;
+            samples = pixel_samples();
         }
     }
     if samples == 1u && kept_clear(own, kept_by) {
