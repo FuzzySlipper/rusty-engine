@@ -8,6 +8,14 @@ use crate::model::{
 /// Realtime debt is kept in `nanoseconds * hertz * rate ppm`, so one whole
 /// step is this many units and a rate change keeps the fraction exactly.
 const SCALED_STEP: u128 = SCALED_NANOSECONDS_PER_SECOND * GAMEPLAY_RATE_REALTIME_PPM as u128;
+/// How little a second step may be due and still stay owed
+/// ([`RuntimeLifecycle::advance_realtime`]): more than an observation comes
+/// early or late, which on a busy Windows desktop is a tenth of a step.
+const JUST_DUE: u128 = SCALED_STEP / 4;
+/// The most [`RuntimeLifecycle::owed_steps_at`] answers. An observation leaves
+/// up to one and a quarter steps owed, and the next comes a step after it, or
+/// a little later.
+const FURTHEST_OWED_STEPS: f64 = 2.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RealtimeState {
@@ -190,6 +198,11 @@ impl RuntimeLifecycle {
     /// It uses the exact scaled accumulator `delta_ns * hertz`, admits no more
     /// than the configured catch-up cap, drops excess *whole* steps, and keeps
     /// the fractional remainder. It never admits presentation work.
+    ///
+    /// A second step that only the remainder made due, and only just, stays
+    /// owed. A host observes about once a step and never exactly, so without
+    /// this a remainder near a whole step gives no step at one observation and
+    /// two at the next, for as long as it stays near (#12415).
     pub fn advance_realtime(
         &mut self,
         observed_time: HostMonotonicTime,
@@ -227,13 +240,25 @@ impl RuntimeLifecycle {
             * u128::from(config.fixed_step_hz())
             * u128::from(self.gameplay.rate.parts_per_million());
         // Below 2^128: the product of a u64, a u32 and a u32 leaves more than
-        // 2^96 of headroom for a remainder below one step.
+        // 2^96 of headroom for a remainder below two steps.
         let scaled_total = realtime.scaled_remainder + elapsed_scaled;
-        let due_steps = scaled_total / SCALED_STEP;
-        let mut scaled_remainder = scaled_total % SCALED_STEP;
+        let whole_steps = scaled_total / SCALED_STEP;
+        let advancing = self.gameplay.advance_remaining_steps;
+        let stays_owed = if self.gameplay.rate == GameplayRate::HOLD {
+            // What was owed when the world was held waits for its release.
+            whole_steps
+        } else {
+            u128::from(
+                advancing == 0
+                    && whole_steps >= 2
+                    && whole_steps > elapsed_scaled / SCALED_STEP
+                    && scaled_total % SCALED_STEP < JUST_DUE,
+            )
+        };
+        let due_steps = whole_steps - stays_owed;
+        let mut scaled_remainder = scaled_total - due_steps * SCALED_STEP;
         let mut admitted_count = due_steps.min(u128::from(config.max_catch_up_steps())) as u32;
         let mut dropped_steps = due_steps - u128::from(admitted_count);
-        let advancing = self.gameplay.advance_remaining_steps;
         if advancing > 0 && admitted_count >= advancing {
             // The advance ends on its last step and the world holds. Time
             // past it belongs to the hold, so nothing more is owed.
@@ -267,8 +292,8 @@ impl RuntimeLifecycle {
 
     /// The step debt realtime admission would owe at `observed_time`, in
     /// steps, without observing: where presentation between observations
-    /// stands. It stays below one step, since a due step is the next
-    /// observation's to admit; `None` while not running or before a first
+    /// stands. It goes no further than [`FURTHEST_OWED_STEPS`], or the end of a
+    /// bounded advance; `None` while not running or before a first
     /// observation.
     pub fn owed_steps_at(&self, observed_time: HostMonotonicTime) -> Option<f64> {
         if self.state != RuntimeState::Running {
@@ -282,7 +307,11 @@ impl RuntimeLifecycle {
             + u128::from(elapsed)
                 * u128::from(self.config.fixed_step_hz())
                 * u128::from(self.gameplay.rate.parts_per_million());
-        Some(owed.min(SCALED_STEP - 1) as f64 / SCALED_STEP as f64)
+        let furthest = match self.gameplay.advance_remaining_steps {
+            0 => FURTHEST_OWED_STEPS,
+            steps => FURTHEST_OWED_STEPS.min(f64::from(steps)),
+        };
+        Some((owed as f64 / SCALED_STEP as f64).min(furthest))
     }
 
     /// Admits one explicit forward step using the configured cadence. The host
@@ -511,9 +540,9 @@ impl RuntimeLifecycle {
     }
 }
 
-/// The fraction of a step owed, in the readout's `nanoseconds * hertz` units.
+/// What is owed, in the readout's `nanoseconds * hertz` units.
 fn scaled_remainder_u32(value: u128) -> u32 {
-    debug_assert!(value < SCALED_STEP);
+    debug_assert!(value < 2 * SCALED_STEP);
     (value / u128::from(GAMEPLAY_RATE_REALTIME_PPM)) as u32
 }
 
@@ -535,8 +564,9 @@ mod tests {
         lifecycle.advance_realtime(at(0)).unwrap();
         let owed = |lifecycle: &RuntimeLifecycle, ms| lifecycle.owed_steps_at(at(ms)).unwrap();
         assert!((owed(&lifecycle, 25) - 0.25).abs() < 1e-9);
-        // Asking admits nothing: the step stays the next observation's.
-        assert!(owed(&lifecycle, 150) < 1.0);
+        // Asking admits nothing, and time that is not observed stops.
+        assert!((owed(&lifecycle, 150) - 1.5).abs() < 1e-9);
+        assert!((owed(&lifecycle, 900) - 2.5).abs() < 1e-9);
         let advance = lifecycle.advance_realtime(at(130)).unwrap();
         assert_eq!(advance.simulation().map(|s| s.step_count()), Some(1));
         assert!((owed(&lifecycle, 130) - 0.3).abs() < 1e-9);
@@ -547,5 +577,78 @@ mod tests {
         assert!((owed(&lifecycle, 150) - 0.4).abs() < 1e-9);
         lifecycle.select_gameplay_rate(GameplayRate::HOLD).unwrap();
         assert!((owed(&lifecycle, 190) - 0.3).abs() < 1e-9);
+    }
+
+    const STEP_NS: u64 = 10_000_000;
+
+    /// A running world of 10 ms steps that has observed time zero.
+    fn running() -> RuntimeLifecycle {
+        let mut lifecycle = RuntimeLifecycle::new(
+            RuntimeInstanceId::new(7),
+            RuntimeLifecycleConfig::new(100, 4).unwrap(),
+        );
+        lifecycle.start().unwrap();
+        observe(&mut lifecycle, 0);
+        lifecycle
+    }
+
+    /// The steps an observation at `ns` admits.
+    fn observe(lifecycle: &mut RuntimeLifecycle, ns: u64) -> u32 {
+        let advance = lifecycle
+            .advance_realtime(HostMonotonicTime::from_nanoseconds(ns))
+            .unwrap();
+        advance.simulation().map_or(0, |s| s.step_count())
+    }
+
+    /// A host that wakes once a step, up to a tenth of one early or late,
+    /// gets one step a wake wherever in a step its wakes fall. At most once
+    /// does a wake find none due, and what waits is owed, not lost.
+    #[test]
+    fn uneven_wakes_admit_one_step_each_from_any_phase() {
+        const LATE: [u64; 8] = [10, 0, 14, 3, 20, 7, 17, 1];
+        for phase in 0..20 {
+            let mut lifecycle = running();
+            let mut admitted = Vec::new();
+            for wake in 1..=400 {
+                let at = wake * STEP_NS + phase * STEP_NS / 20;
+                let late = LATE[wake as usize % LATE.len()] * STEP_NS / 100;
+                admitted.push(observe(&mut lifecycle, at + late - STEP_NS / 10));
+            }
+            let none = admitted.iter().filter(|&&steps| steps == 0).count();
+            let several = admitted[1..].iter().filter(|&&steps| steps > 1).count();
+            assert!(none <= 1 && several == 0, "phase {phase}: {admitted:?}");
+            let steps = u64::from(admitted.iter().sum::<u32>());
+            assert!((399..=401).contains(&steps), "phase {phase}: {steps}");
+        }
+    }
+
+    /// Only what the remainder made due waits. A wake that comes late admits
+    /// the steps of its own time, and a second step that is well due comes.
+    #[test]
+    fn late_wakes_still_admit_what_is_due() {
+        let mut lifecycle = running();
+        assert_eq!(observe(&mut lifecycle, 2 * STEP_NS), 2);
+        assert_eq!(observe(&mut lifecycle, 29 * STEP_NS / 10), 0);
+        assert_eq!(observe(&mut lifecycle, 41 * STEP_NS / 10), 1);
+        assert_eq!(lifecycle.readout().scaled_remainder(), 1_100_000_000);
+        assert_eq!(observe(&mut lifecycle, 54 * STEP_NS / 10), 2);
+        assert_eq!(lifecycle.readout().scaled_remainder(), 400_000_000);
+    }
+
+    /// A step that waits when the world is held is no step of the hold's.
+    #[test]
+    fn a_held_world_keeps_a_waiting_step_owed() {
+        let mut lifecycle = running();
+        observe(&mut lifecycle, 9 * STEP_NS / 10);
+        assert_eq!(observe(&mut lifecycle, 21 * STEP_NS / 10), 1);
+        lifecycle.select_gameplay_rate(GameplayRate::HOLD).unwrap();
+        for step in 3..10 {
+            assert_eq!(observe(&mut lifecycle, step * STEP_NS), 0);
+        }
+        lifecycle
+            .select_gameplay_rate(GameplayRate::REALTIME)
+            .unwrap();
+        assert_eq!(observe(&mut lifecycle, 95 * STEP_NS / 10), 1);
+        assert_eq!(lifecycle.readout().scaled_remainder(), 600_000_000);
     }
 }

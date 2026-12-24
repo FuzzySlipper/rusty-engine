@@ -538,7 +538,8 @@ impl RealtimeAdvance {
         self.dropped_steps
     }
 
-    /// Fractional `(nanoseconds * hertz)` debt below one second.
+    /// The `nanoseconds * hertz` still owed: 1e9 is a step. It can hold a
+    /// whole step, one that was only just due.
     pub const fn scaled_remainder(self) -> u32 {
         self.scaled_remainder
     }

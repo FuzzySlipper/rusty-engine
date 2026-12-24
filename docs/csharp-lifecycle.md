@@ -250,7 +250,7 @@ they report follow it exactly.
 
 A running world's frames draw a little past it: the committed time, plus the
 host time realtime admission has owed the world since the last update, at the
-gameplay rate, up to two steps ahead. So what the renderer moves by time moves
+gameplay rate, up to two and a half steps ahead. So what the renderer moves by time moves
 every presented frame, by the time between the frames, whatever the display's
 or the frames' rate: clouds, wind sway, precipitation, volumetric fog and a
 product shader's `frame.time`. Paused, held or inspected, frames draw the

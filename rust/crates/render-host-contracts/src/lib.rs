@@ -16,14 +16,14 @@ const MAX_RENDERER_TARGET_PIXELS: u64 = 8_388_608;
 
 /// How a running world's presentation time moves between committed calls:
 /// frames draw at the committed time plus what host time has owed the world
-/// since, up to two steps past it, so what moves with presentation time
+/// since, up to two and a half steps past it, so what moves with presentation time
 /// (clouds, wind sway, product shaders' `frame.time`) moves every frame
 /// rather than once per step, and by as much as the time between the frames.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PresentationLead {
     /// World seconds realtime admission already owed when the call observed
-    /// host time: below one step.
+    /// host time: up to a step and a quarter.
     pub owed_seconds: f64,
     /// World seconds per host second (the gameplay rate).
     pub rate: f64,
@@ -43,13 +43,13 @@ impl PresentationLead {
         (self.owed_seconds + since.max(0.0) * self.rate).min(self.furthest())
     }
 
-    /// The furthest a frame runs past the committed time: two steps. A call
-    /// can already owe almost one, and the next comes a step after it. At a
-    /// limit of one step in all the frames' time stands still for as long as
-    /// was owed, at every call, and frames shown evenly move unevenly
-    /// (#12329).
+    /// The furthest a frame runs past the committed time: two and a half
+    /// steps. A call can leave a step and a quarter owed, and the next comes a
+    /// step after it, or a little later. At a limit of one step in all the
+    /// frames' time stands still for as long as was owed, at every call, and
+    /// frames shown evenly move unevenly (#12329).
     pub fn furthest(&self) -> f64 {
-        2.0 * self.step_seconds
+        2.5 * self.step_seconds
     }
 }
 
@@ -446,7 +446,7 @@ mod tests {
     fn evenly_spaced_frames_show_evenly_spaced_times() {
         const STEP: f64 = 1.0 / 60.0;
         const FRAME: f64 = 0.0237;
-        for owed_steps in [0.0, 0.5, 0.95] {
+        for owed_steps in [0.0, 0.5, 0.95, 1.25] {
             let lead = PresentationLead {
                 owed_seconds: owed_steps * STEP,
                 rate: 1.0,
