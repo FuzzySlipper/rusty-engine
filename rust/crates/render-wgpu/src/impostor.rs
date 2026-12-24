@@ -42,11 +42,16 @@ const BUDGET_MS: f64 = 1.0;
 /// would keep them so for long.
 const BUDGET_SHARE: f64 = 0.1;
 const LONGEST_FRAME_MS: f64 = 250.0;
-/// Views a frame bakes for each [`BUDGET_MS`] before one has been timed, or
-/// where none can be.
+/// What a view's pixels and passes cost, in triangles. A view's work is this
+/// and its mesh's triangles, so what a light mesh's views took says what a
+/// heavy one's will.
+const VIEW_WORK: f64 = 100_000.0;
+/// Views of a light mesh a frame bakes for each [`BUDGET_MS`] before one has
+/// been timed, or where none can be.
 const UNTIMED_VIEWS: u32 = 2;
-/// The most views a frame bakes for each [`BUDGET_MS`]: their passes are
-/// recorded on the CPU.
+/// The most views of a light mesh a frame bakes for each [`BUDGET_MS`], and so
+/// the most work whatever was timed: their passes are recorded on the CPU, and
+/// a frame of a heavy mesh's could outlast the driver's patience.
 const MOST_VIEWS: u32 = 32;
 /// Samples a texel side a view is drawn at, each of [`SAMPLES`].
 const SUPERSAMPLED: u32 = 4;
@@ -278,6 +283,28 @@ struct Bake {
     frames: u32,
 }
 
+impl Bake {
+    fn left(&self) -> u32 {
+        self.grid.views * self.grid.views - self.done
+    }
+
+    /// What one of its views costs, in views of a light mesh.
+    fn work(&self) -> f64 {
+        let indices: u32 = self.groups.iter().map(|group| group.count).sum();
+        1.0 + f64::from(indices / 3) / VIEW_WORK
+    }
+}
+
+/// The work `budget` milliseconds of a frame hold, in views of a light mesh of
+/// which one takes `view_ms`.
+fn share_of(budget: f64, view_ms: Option<f64>) -> f64 {
+    let most = budget / BUDGET_MS * f64::from(MOST_VIEWS);
+    let views = view_ms.map_or(budget / BUDGET_MS * f64::from(UNTIMED_VIEWS), |ms| {
+        budget / ms.max(1e-3)
+    });
+    views.min(most)
+}
+
 struct Pipelines {
     bake: wgpu::RenderPipeline,
     reduce: wgpu::RenderPipeline,
@@ -295,9 +322,9 @@ pub(crate) struct Impostors {
     advanced: Option<Instant>,
     baking: Option<Bake>,
     timer: Option<PassTimer>,
-    /// The views the frame being timed baked.
-    timed: Option<u32>,
-    /// A view's measured GPU milliseconds.
+    /// The work the frame being timed baked ([`Bake::work`]).
+    timed: Option<f64>,
+    /// The measured GPU milliseconds of a light mesh's view, [`VIEW_WORK`].
     view_ms: Option<f64>,
     readout: ImpostorReadout,
 }
@@ -404,17 +431,12 @@ impl Impostors {
             .collect()
     }
 
-    /// How many views this frame bakes.
-    fn share(&mut self) -> u32 {
+    /// How much work this frame bakes, in views of a light mesh.
+    fn share(&mut self) -> f64 {
         let frame = (self.advanced.replace(Instant::now()))
             .map_or(0.0, |before| before.elapsed().as_secs_f64() * 1e3);
         let budget = (frame.min(LONGEST_FRAME_MS) * BUDGET_SHARE).max(BUDGET_MS);
-        let most = budget / BUDGET_MS * f64::from(MOST_VIEWS);
-        let views = self.view_ms.map_or_else(
-            || budget / BUDGET_MS * f64::from(UNTIMED_VIEWS),
-            |ms| budget / ms.max(1e-3),
-        );
-        views.clamp(1.0, most) as u32
+        share_of(budget, self.view_ms)
     }
 
     /// The smallest card waiting: it is the soonest done, and the farther
@@ -429,8 +451,8 @@ impl Impostors {
         let Some(timer) = &mut self.timer else {
             return;
         };
-        if let (Some(ms), Some(views)) = (timer.collect_newest(gpu), self.timed) {
-            let ms = ms / f64::from(views);
+        if let (Some(ms), Some(work)) = (timer.collect_newest(gpu), self.timed) {
+            let ms = ms / work;
             // Smoothed: a view's cost varies with the mesh's side and what
             // else the GPU does.
             self.view_ms = Some(self.view_ms.map_or(ms, |before| before * 0.7 + ms * 0.3));
@@ -665,25 +687,29 @@ impl Renderer {
         self.retire_impostors();
         self.impostors.collect(&self.gpu);
         let mut share = if all {
-            u32::MAX
+            f64::INFINITY
         } else {
             self.impostors.share()
         };
         let mut timed = !all;
-        while share > 0 {
+        while share > 0.0 {
             if self.impostors.baking.is_none() && !self.start_bake() {
                 return;
             }
-            let left = (self.impostors.baking.as_ref())
-                .map_or(0, |bake| bake.grid.views * bake.grid.views - bake.done);
-            let views = left.min(share).min(if all { MOST_VIEWS } else { u32::MAX });
+            let (left, work) = (self.impostors.baking.as_ref())
+                .map_or((0, 1.0), |bake| (bake.left(), bake.work()));
+            // A frame bakes one view at least, and starts none it has no room for.
+            let most = if all { f64::from(MOST_VIEWS) } else { share };
+            let room = (most / work) as u32;
+            if room == 0 && !timed && !all {
+                return;
+            }
+            let views = left.min(room.max(1));
             if self.bake_views(views, timed) {
                 self.finish_bake();
             }
             timed = false;
-            if !all {
-                share -= views;
-            }
+            share -= f64::from(views) * work;
         }
     }
 
@@ -1030,12 +1056,12 @@ impl Renderer {
                 above = into;
             }
         }
-        let count = last - bake.done;
+        let work = f64::from(last - bake.done) * bake.work();
         bake.done = last;
         bake.frames += 1;
         if let Some(timer) = impostors.timer.as_mut().filter(|_| timed) {
             if timer.resolve(&mut encoder) {
-                impostors.timed = Some(count);
+                impostors.timed = Some(work);
             }
         }
         self.gpu.queue.submit([encoder.finish()]);
@@ -1150,4 +1176,20 @@ fn reduce_pass<'a>(
         occlusion_query_set: None,
         multiview_mask: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{share_of, BUDGET_SHARE, LONGEST_FRAME_MS, MOST_VIEWS, VIEW_WORK};
+
+    #[test]
+    fn a_frame_of_a_heavy_mesh_is_bounded_whatever_light_ones_took() {
+        let budget = LONGEST_FRAME_MS * BUDGET_SHARE;
+        let light = share_of(budget, Some(0.001));
+        assert_eq!(light, budget * f64::from(MOST_VIEWS));
+        // Four million triangles a view: under a hundred million a frame.
+        assert!(light * VIEW_WORK < 1e8);
+        // A slow GPU's own timing asks for less.
+        assert!(share_of(budget, Some(1.0)) < light);
+    }
 }

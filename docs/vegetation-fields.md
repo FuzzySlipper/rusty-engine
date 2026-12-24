@@ -321,9 +321,10 @@ thinning; setting the layer again keeps them.
     atlases are derived from the mesh and its materials alone and are not
     saved.
   - *Time.* A bake is spread over frames, a millisecond of GPU time each or a
-    tenth of the frame before where that is more, the smallest cards first.
+    tenth of the frame before where that is more, the smallest cards first
+    and one view a frame at least: a view costs what its mesh's triangles do.
     Until it is done, copies at the level draw the mesh level before
-    it; after a mesh or material is defined anew, the cards baked before go
+    it, so a wood of heavy trees needs a light one there; after a mesh or material is defined anew, the cards baked before go
     on drawing until the new ones are ready, and a change during a bake
     starts it again. A capture or a snapshot's render waits for them.
     Releasing the mesh or a material releases them, and so does changing
