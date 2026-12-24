@@ -320,11 +320,7 @@ thinning; setting the layer again keeps them.
     is behind the leaves does not tint a tree with distance. Close up a
     leaf's edge still blends with it: run the leaves' colour on past their
     edges, as `fixtures/csharp-forest/convert-trees.py` (`bled`) does.
-    Needles modelled one by one and thinner than a pixel take the colour of
-    whatever lies beside them in the map, so a conifer drawn small as its own
-    mesh turns browner and thinner if that is its bark: give needles a map of
-    their own, or leave a wide green border around them. Its cards keep the
-    needles' colour either way.
+    Needles modelled one by one need [a wide border](#lighter-meshes).
   - *What is baked.* Colour and coverage, normals (normal maps included),
     how much light its leaves let through, roughness, occlusion and depth, so
     a card is lit as its mesh is, from behind too, and leans or bows in the
@@ -398,26 +394,23 @@ dropped around them, so a sparse crown keeps its outline. That is enough for
 a shadow; as a level of detail a thinned crown changes shape where it takes
 over, more than cards of the whole tree do. A plant of a hundred thousand
 small leaves or more is the exception: its own mesh is finer than the pixels,
-and in a 1080-line view a quarter of its leaves draw as true a picture from
-about 900 pixels high down, a twelfth from about 500. Branches keep their
-courses: joints and sides go first, never below three sides, then the
-smallest twigs, and no surface strays more than about a five-hundredth of the
-plant's height, so a trunk keeps its girth and more triangles than asked may
-stay. `Leaves`, `Branches` and `Cover` can be set apart from these.
+and in a 1080-line view a quarter of its leaves will do from about 900 pixels
+high down, a twelfth from about 500. Branches keep their courses: joints and
+sides go first, never below three sides, then the smallest twigs, and no
+surface strays more than about a five-hundredth of the plant's height, so a
+trunk keeps its girth and more triangles than asked may stay. `Leaves`, `Branches` and `Cover` can be set apart from these.
 
-A conifer whose needles are modelled one by one changes hue a little where its
-cards take over from a lighter mesh, and the card is the one that is right.
-Needles thinner than a pixel take some of the colour beside them in the
-leaves' texture, in a lighter mesh as in the plant's own; a card is baked from
-many samples a texel and does not. The forest demo's fir, 200 pixels high in
-sun and sky, is 0.3 bluer than the tree as its lighter mesh (OKLab b, times
-100) and within 0.1 as its card, a step of 0.23. A card made to match the mesh
-would be that far from the tree at every distance past the switch. The step
-shrinks with fewer needles, which grow wider to cover for the rest: a twelfth
-of them are 0.3 off, a quarter 0.6 and all of them 1.0. A map of the needles'
-own, or a wide green border around them, takes away its cause. The Engine
-could read the map finer than the pixels, which mends the hue, but a moving
-mesh then shimmers.
+Leaves thinner than a pixel, like needles modelled one by one, take the
+colour and the alpha of what lies around them in the leaves' texture, in the
+plant's own mesh most and in a lighter one less, whose needles are wider. The
+cards do not, so where the texture has bark or nothing beside the needles, the
+plant changes hue where its cards take over. Give such needles a wide border
+of their own colour, solid, as `fixtures/csharp-forest/convert-trees.py`
+(`NEEDLES`) does. The forest demo's fir, 200 pixels high, so loses 7 % of its
+cover as its own mesh where it lost 29 %, and its three meshes and its card lie
+within 0.12 of the tree in hue (OKLab a and b, times 100) where they lay up to
+1.0 off.
+
 Making one takes 0.1 to 0.5 ms for each thousand of the plant's triangles, most
 where the branches have many: up to two seconds for a film tree of four
 million. Making a lighter one still from the lighter mesh is several times as

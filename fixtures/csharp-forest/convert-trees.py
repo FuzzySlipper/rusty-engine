@@ -36,8 +36,8 @@ TREES = {
 # How much of its leaf card a tree's leaves cover, where a caster has no texture to cut them out by.
 COVERS = {"fir-tall": 0.9, "fir": 0.9, "jacaranda": 0.4, "sapling": 0.8}
 # The lighter meshes: each one's shares of the leaves and of the branches' triangles, and what it is made of, which
-# is quicker from a lighter one. The tree's own mesh aliases: a twelfth of the leaves is as close to the truth from
-# 480 pixels high down, a quarter nearly so from 900.
+# is quicker from a lighter one. In a view of 1080 lines a quarter of the leaves will do from 900 pixels high down, a
+# twelfth from 480.
 LIGHTER = {"close": (0.25, 0.2, ""), "middle": (0.32, 0.25, "-close"), "shadow": (0.08, 0.1, "-close")}
 # A texture: its asset, its colour and normal map's name there, and the map that cuts it out.
 TEXTURES = {
@@ -52,6 +52,9 @@ TEXTURES = {
     "sapling-bark": ("tree_small_02", "branch", None),
     "sapling-leaves": ("tree_small_02", "leaves", "leaves_alpha"),
 }
+# A map whose needles are modelled one by one: how much of its width, from the left, is the twigs' bark, and where the
+# needles lie (left, top, right, bottom). The tree uses nothing else of it.
+NEEDLES = {"fir-leaves": (0.125, (0.16, 0.815, 0.26, 0.97))}
 
 
 def once(points, triangles):
@@ -174,7 +177,17 @@ def texture(sources, name, texels):
         mask = mask if mask.ndim == 2 else mask[..., 0]
         mask = (mask >> 8 if mask.dtype == np.uint16 else mask).astype(np.uint8)
         mask = Image.fromarray(mask).resize(size, Image.BOX)
-        colour = bled(colour, np.asarray(mask))
+        if name in NEEDLES:
+            # Drawn thinner than a pixel, a needle takes the colour and the alpha of all that lies around it.
+            bark, needles = NEEDLES[name]
+            strip = colour.crop((0, 0, round(bark * texels), texels))
+            box = [round(edge * texels) for edge in needles]
+            alone = Image.new("L", size)
+            alone.paste(mask.crop(box), box[:2])
+            colour, mask = bled(colour, np.asarray(alone)), 255
+            colour.paste(strip)
+        else:
+            colour = bled(colour, np.asarray(mask))
         colour.putalpha(mask)
     colour.save(OUT / f"{name}.png", compress_level=1)
     Image.open(f"{stem}_nor_gl_4k.jpg").convert("RGB").resize(size, Image.LANCZOS).save(OUT / f"{name}-normal.png", compress_level=1)
