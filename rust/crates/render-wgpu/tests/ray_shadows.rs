@@ -781,3 +781,184 @@ fn shade(surface: Surface) -> vec4<f32> {
         );
     }
 }
+
+/// A frame lists again only what was written, added or removed: a part that
+/// moves and a mesh replaced in every frame leave the other parts and the
+/// scattered copies' tables alone, and rays and masks follow both. What has
+/// come, gone, moved and changed its look by then casts as it does when all
+/// of it is listed anew.
+#[test]
+fn only_what_changes_is_listed_again() {
+    const GROVE: u64 = 9;
+    const PATCH: u64 = 10;
+    const FLAG: u64 = 20;
+    const GUEST: u64 = 21;
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return;
+    }
+    let mut harness = Harness::on(gpu.clone(), options(true));
+    scene(&mut harness, Some([0, 255]));
+    let masked = |id: &str, cutoff: f32, texture: &str| RenderMaterialDescriptor {
+        alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff },
+        double_sided: true,
+        ..material(id, [0.9, 0.9, 0.9, 1.0], Some(texture))
+    };
+    let texture = harness.resources.texture(
+        "texture/stripes",
+        2,
+        2,
+        &[[255; 4], [255, 255, 255, 100]].concat().repeat(2),
+        TextureWrap::Clamp,
+    );
+    let copies = (0..40).map(|at| ScatterInstance {
+        translation: [(at % 10) as f32 - 5.0, 0.0, -8.0 - (at / 10) as f32],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: 0.5,
+        tint: [1.0; 3],
+        rank: 0.5,
+    });
+    harness.apply(vec![
+        RenderDiff::DefineTexture { texture },
+        RenderDiff::DefineMaterial {
+            material: masked("material/stripes", 0.5, "texture/stripes"),
+        },
+        static_mesh("mesh/leaves", leaves(4, 1.0, false), "material/stripes"),
+        RenderDiff::Create {
+            handle: RenderHandle::new(GROVE),
+            parent: None,
+            node: RenderNode::new(Geometry::Group),
+        },
+        RenderDiff::CreateScatterPatch {
+            handle: RenderHandle::new(PATCH),
+            parent: Some(RenderHandle::new(GROVE)),
+            patch: ScatterPatchDescriptor {
+                asset: "mesh/leaves".to_owned(),
+                material_overrides: Vec::new(),
+                instances: copies.collect(),
+                fade: ScatterFade::default(),
+                shadow_casting: ShadowCasting::Cast,
+                lods: Vec::new(),
+                lod_band: 0.0,
+                lod_size_band: 0.0,
+                casters: Vec::new(),
+                thinning: Default::default(),
+            },
+        },
+        RenderDiff::Create {
+            handle: RenderHandle::new(FLAG),
+            parent: None,
+            node: RenderNode::new(Geometry::Cube),
+        },
+    ]);
+    let update = |node: u64, at: Option<[f32; 3]>, visible: Option<bool>| RenderDiff::Update {
+        handle: RenderHandle::new(node),
+        transform: at.map(|at| transform(at, 0.0, [1.0; 3])),
+        material: None,
+        visible,
+        metadata: None,
+    };
+    let flag = |step: usize| {
+        let lift = step as f32 * 0.02;
+        RenderDiff::ReplaceMeshPayload {
+            handle: RenderHandle::new(FLAG),
+            payload: box_mesh([-3.0, 0.5 + lift, -5.0], [-2.9, 1.5 + lift, -4.0], |_| 0),
+        }
+    };
+    let card = |step: usize| update(CARD, Some([1.5, 0.0, -6.0 + step as f32 * 0.05]), None);
+    // The builds and compactions change the tables until they are done.
+    for step in 0..6 {
+        harness.apply(vec![flag(step), card(step)]);
+        frame(&mut harness);
+    }
+    let settled = ray_scene_readout(&harness.renderer);
+    assert_eq!(settled.copies_in_reach, 40, "{settled:?}");
+    for step in 6..16 {
+        harness.apply(vec![flag(step), card(step)]);
+        frame(&mut harness);
+        let readout = ray_scene_readout(&harness.renderer);
+        assert!((1..=4).contains(&readout.parts_listed), "{readout:?}");
+        assert_eq!(readout.run_tables, settled.run_tables, "{readout:?}");
+        let hits =
+            harness
+                .renderer
+                .trace_rays(
+                    &[[1.5, -6.0 + step as f32 * 0.05], [-2.95, -4.5]].map(|[x, z]| ProbeRay {
+                        origin: [x, 5.0, z],
+                        direction: [0.0, -1.0, 0.0],
+                        reach: 10.0,
+                        mask: 0xff,
+                    }),
+                );
+        let tops: Vec<_> = (hits.iter())
+            .map(|hit| hit.map(|hit| 5.0 - hit.distance))
+            .collect();
+        let wanted = [1.4, 1.5 + step as f32 * 0.02];
+        for (top, wanted) in tops.iter().zip(wanted) {
+            let top = top.expect("met");
+            assert!(
+                (top - wanted).abs() < 1e-3,
+                "step {step}: {top} for {wanted}"
+            );
+        }
+    }
+    let still = {
+        frame(&mut harness);
+        ray_scene_readout(&harness.renderer)
+    };
+    assert_eq!(still.parts_listed, 0, "{still:?}");
+
+    // As it is, and with every part listed anew.
+    let compared = |harness: &mut Harness, what: &str| {
+        for _ in 0..3 {
+            frame(harness);
+        }
+        let as_changed = frame(harness);
+        for triangles in [true, false] {
+            harness.renderer.set_ray_terrain_triangles(triangles);
+            frame(harness);
+        }
+        let readout = ray_scene_readout(&harness.renderer);
+        assert!(readout.parts_listed > 4, "{readout:?}");
+        assert_eq!(differing_pixels(&as_changed, &frame(harness)), 0, "{what}");
+        as_changed
+    };
+    let mut looks = vec![compared(&mut harness, "after the moves")];
+    let mut change = |what: &str, ops: Vec<RenderDiff>| {
+        harness.apply(ops);
+        looks.push(compared(&mut harness, what));
+    };
+    change(
+        "another cutoff lets no sun through",
+        vec![RenderDiff::DefineMaterial {
+            material: masked("material/stripes", 0.2, "texture/stripes"),
+        }],
+    );
+    change("the copies hidden", vec![update(GROVE, None, Some(false))]);
+    change(
+        "a guest where the card was",
+        vec![
+            RenderDiff::Destroy {
+                handle: RenderHandle::new(CARD),
+            },
+            instance(
+                GUEST,
+                None,
+                "mesh/leaves",
+                transform([1.5, 0.0, -5.0], 0.0, [1.0; 3]),
+            ),
+            update(GROVE, None, Some(true)),
+        ],
+    );
+    change(
+        "the copies' mesh another",
+        vec![static_mesh(
+            "mesh/leaves",
+            leaves(8, 1.4, false),
+            "material/card",
+        )],
+    );
+    for (at, pair) in looks.windows(2).enumerate() {
+        assert_ne!(differing_pixels(&pair[0], &pair[1]), 0, "change {at} shows");
+    }
+}

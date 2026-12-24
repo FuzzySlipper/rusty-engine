@@ -87,7 +87,8 @@ const POOL_VERTICES: u64 = 1 << 14;
 const POOL_INDICES: u64 = 1 << 16;
 const VERTEX_BYTES: u64 = (crate::pipelines::VERTEX_FLOATS * 4) as u64;
 
-/// A shown part whose material is masked, as the ray scene's walk found it.
+/// A shown part whose geometry and row rays read, as the ray scene lists it:
+/// a masked one, or one its `Pools` ask for.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Masked {
     pub part: PartId,
@@ -107,6 +108,8 @@ struct Pool {
     /// Vertices and indices placed, live or stale.
     vertex_end: u64,
     index_end: u64,
+    /// The live vertices when all was last laid out.
+    live: u64,
     /// Each mesh's geometry it holds: its source, first vertex and count.
     meshes: HashMap<DrawnMesh, (Weak<CpuGeometry>, u32, u64)>,
     /// Each masked range's first index, by mesh, first index and count.
@@ -128,27 +131,38 @@ impl Pool {
             indices: buffer("render-wgpu ray indices", indices * 4),
             vertex_end: 0,
             index_end: 0,
+            live: 0,
             meshes: HashMap::new(),
             ranges: HashMap::new(),
         }
     }
 
-    /// Where `masked`'s indices and its mesh's vertices are, copying what is
-    /// not held yet; none when the pool has no room.
+    /// The first vertex of `masked`'s mesh, if its geometry is held.
+    fn vertices(&self, masked: &Masked, mesh: &GpuMesh) -> Option<u32> {
+        // A skinned mesh keeps the pose it was placed in: a hit reads its uvs
+        // and colours, which every pose shares.
+        let skinned = matches!(masked.mesh.0, MeshRef::AnimatedSkinned(..));
+        self.meshes
+            .get(&masked.mesh)
+            .filter(|(source, ..)| skinned || std::ptr::eq(source.as_ptr(), Arc::as_ptr(&mesh.cpu)))
+            .map(|(_, first, _)| *first)
+    }
+
+    /// Where `masked`'s indices and its mesh's vertices are, if both are held.
+    fn held(&self, masked: &Masked, mesh: &GpuMesh) -> Option<(u32, u32)> {
+        let first_vertex = self.vertices(masked, mesh)?;
+        let range = (masked.mesh.clone(), masked.first_index, masked.index_count);
+        Some((*self.ranges.get(&range)?, first_vertex))
+    }
+
+    /// `held`, copying what is not held yet; none when the pool has no room.
     fn place(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         masked: &Masked,
         mesh: &GpuMesh,
     ) -> Option<(u32, u32)> {
-        // A skinned mesh keeps the pose it was placed in: a hit reads its uvs
-        // and colours, which every pose shares.
-        let skinned = matches!(masked.mesh.0, MeshRef::AnimatedSkinned(..));
-        let held = self
-            .meshes
-            .get(&masked.mesh)
-            .filter(|(source, ..)| skinned || std::ptr::eq(source.as_ptr(), Arc::as_ptr(&mesh.cpu)))
-            .map(|(_, first, _)| *first);
+        let held = self.vertices(masked, mesh);
         let first_vertex = match held {
             Some(first) => first,
             None => {
@@ -165,12 +179,14 @@ impl Pool {
                 );
                 let first = self.vertex_end as u32;
                 self.vertex_end += count;
-                self.meshes.insert(
+                let former = self.meshes.insert(
                     masked.mesh.clone(),
                     (Arc::downgrade(&mesh.cpu), first, count),
                 );
                 // The mesh's ranges index its former geometry.
-                self.ranges.retain(|(held, ..), _| *held != masked.mesh);
+                if former.is_some() {
+                    self.ranges.retain(|(held, ..), _| *held != masked.mesh);
+                }
                 first
             }
         };
@@ -225,8 +241,10 @@ pub(crate) struct RayShadows {
     textures: Vec<String>,
     params: wgpu::Buffer,
     blue_noise: wgpu::Buffer,
-    /// The scene generation and ray scene walk the rows were laid out for.
-    prepared: Option<(u64, u64)>,
+    /// The scene generation the rows are of; none before they are laid out.
+    prepared: Option<u64>,
+    /// A texture found no slot when all was last laid out.
+    short_of_slots: bool,
     /// Counts the changes to what the groups bind but the TLAS.
     changes: u64,
     /// What the groups bind now; none before a TLAS is built.
@@ -298,6 +316,7 @@ impl RayShadows {
                 },
             ),
             prepared: None,
+            short_of_slots: false,
             changes: 0,
             bound: None,
             trace_group: None,
@@ -633,26 +652,152 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+/// What rays read of a pooled part.
+struct PooledRow {
+    words: [u32; PART_WORDS],
+    /// Its texture, if it has one, has a slot.
+    slotted: bool,
+    emissive: Option<EmissivePart>,
+}
+
+fn pool_encoder(gpu: &crate::Gpu) -> wgpu::CommandEncoder {
+    let label = Some("render-wgpu ray shadows pool");
+    let descriptor = wgpu::CommandEncoderDescriptor { label };
+    gpu.device.create_command_encoder(&descriptor)
+}
+
 impl Renderer {
-    /// Lay the masked parts' geometry, rows and textures out for the rays,
-    /// after `prepare_ray_scene`, when the scene changed.
+    /// Bring the pooled parts' geometry, rows and textures up to date with
+    /// the parts the ray scene listed again, after `prepare_ray_scene`.
     pub(crate) fn prepare_ray_shadows(&mut self) {
         let Some(mut shadows) = self.ray_shadows.take() else {
             return;
         };
-        let Some(scene) = &self.ray_scene else {
-            self.ray_shadows = Some(shadows);
-            return;
-        };
-        let state = (self.scene_generation, scene.walks());
-        if shadows.prepared == Some(state) {
-            self.ray_shadows = Some(shadows);
-            return;
+        if let Some(scene) = &self.ray_scene {
+            let mut encoder = None;
+            // A texture may have gone with the scene's last change.
+            let textures = &self.tables.textures;
+            let current = match shadows.prepared {
+                None => false,
+                Some(at) if at == self.scene_generation => true,
+                Some(_) => (shadows.textures.iter()).all(|held| textures.contains_key(held)),
+            };
+            let slots = shadows.textures.len();
+            let laid_out = current
+                && scene.listed().is_some_and(|parts| {
+                    self.lay_out_parts(&mut shadows, scene, parts, &mut encoder)
+                });
+            shadows.changes += u64::from(shadows.textures.len() != slots);
+            if let Some(encoder) = encoder {
+                self.gpu.queue.submit([encoder.finish()]);
+            }
+            if !laid_out {
+                self.lay_out_all(&mut shadows, scene);
+            }
+            shadows.prepared = Some(self.scene_generation);
         }
-        shadows.prepared = Some(state);
-        let masked = scene.masked();
+        self.ray_shadows = Some(shadows);
+    }
+
+    /// Lay out what `parts` have now, in the pool, the rows and the slots as
+    /// they are. Whether there was room: without, all is laid out again.
+    fn lay_out_parts(
+        &self,
+        shadows: &mut RayShadows,
+        scene: &crate::ray_scene::RayScene,
+        parts: &[PartId],
+        encoder: &mut Option<wgpu::CommandEncoder>,
+    ) -> bool {
+        let queue = &self.gpu.queue;
+        let mut glowing = false;
+        for &part in parts {
+            let Some((row, emissive)) = self.lay_out_part(shadows, scene, part, encoder) else {
+                return false;
+            };
+            let at = u64::from(part) * PART_BYTES;
+            if row.is_some() && at + PART_BYTES > shadows.parts.size() {
+                return false;
+            }
+            let was = match row {
+                Some(row) => shadows.rows.insert(part, row),
+                None => shadows.rows.remove(&part),
+            };
+            if was != row {
+                let words = row.unwrap_or([0; PART_WORDS]);
+                queue.write_buffer(&shadows.parts, at, bytemuck::cast_slice(&words));
+            }
+            // An emissive part's row counts its triangles.
+            if emissive.is_some() || was.is_some_and(|was| was[28] != 0) {
+                shadows.emissive.retain(|held| held.part != part);
+                shadows.emissive.extend(emissive);
+                glowing = true;
+            }
+            // The slot it gave up may be another's.
+            if shadows.short_of_slots && was.is_some() && row.is_none() {
+                return false;
+            }
+        }
+        if glowing {
+            // As `lay_out_all` orders them.
+            shadows.emissive.sort_unstable_by_key(|emissive| {
+                let volume = matches!(emissive.lamp, Lamp::Faces(_));
+                (volume, !self.masks(emissive.part), emissive.part)
+            });
+        }
+        shadows.pool.vertex_end <= POOL_VERTICES.max(2 * shadows.pool.live)
+    }
+
+    /// A part's row, if rays read one of it, its geometry placed and its
+    /// texture in a slot, and what it gives of light; none without room.
+    #[allow(clippy::type_complexity)]
+    fn lay_out_part(
+        &self,
+        shadows: &mut RayShadows,
+        scene: &crate::ray_scene::RayScene,
+        part: PartId,
+        encoder: &mut Option<wgpu::CommandEncoder>,
+    ) -> Option<(Option<[u32; PART_WORDS]>, Option<EmissivePart>)> {
+        if scene.is_volume(part) {
+            let (row, emissive) = self.volume_row(part);
+            return Some((Some(row), emissive));
+        }
+        let Some(masked) = scene.pooled(part) else {
+            return Some((None, None));
+        };
+        let place = if masked.page {
+            (0, 0)
+        } else {
+            let Some(mesh) = self.masked_mesh(masked) else {
+                return Some((None, None));
+            };
+            match shadows.pool.held(masked, mesh) {
+                Some(place) => place,
+                None => {
+                    let encoder = encoder.get_or_insert_with(|| pool_encoder(&self.gpu));
+                    shadows.pool.place(encoder, masked, mesh)?
+                }
+            }
+        };
+        match self.pooled_row(&mut shadows.textures, masked, place) {
+            Some(row) => row.slotted.then_some((Some(row.words), row.emissive)),
+            None => Some((None, None)),
+        }
+    }
+
+    /// Whether a part's material is masked.
+    fn masks(&self, part: PartId) -> bool {
+        let class = &self.tables.parts.state[part as usize].class;
+        class.features.contains(Features::MASK)
+    }
+
+    /// Lay every pooled part out, without what no part has any more.
+    fn lay_out_all(&self, shadows: &mut RayShadows, scene: &crate::ray_scene::RayScene) {
+        let mut masked: Vec<&Masked> = scene.all_pooled().collect();
+        // Masked parts take their texture slots first: without one they lose
+        // their cut-out, and the others a colour they keep as a mean.
+        masked.sort_by_key(|masked| !self.masks(masked.part));
         let device = &self.gpu.device;
-        // Meshes and ranges no masked part draws any more are stale; lay
+        // Meshes and ranges no pooled part draws any more are stale; lay
         // the pool out again once they outnumber the live.
         let drawn: HashSet<(DrawnMesh, u32, u32)> = masked
             .iter()
@@ -662,7 +807,7 @@ impl Renderer {
         let meshes: HashMap<&DrawnMesh, &Masked> = masked
             .iter()
             .filter(|masked| !masked.page)
-            .map(|masked| (&masked.mesh, masked))
+            .map(|masked| (&masked.mesh, *masked))
             .collect();
         let pool = &mut shadows.pool;
         pool.ranges.retain(|range, _| drawn.contains(range));
@@ -673,10 +818,8 @@ impl Renderer {
             *pool = Pool::new(device, sizes.0, sizes.1);
             shadows.changes += 1;
         }
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("render-wgpu ray shadows pool"),
-        });
-        let mut placed = self.place_masked(&mut shadows.pool, &mut encoder, masked);
+        let mut encoder = pool_encoder(&self.gpu);
+        let mut placed = self.place_masked(&mut shadows.pool, &mut encoder, &masked);
         if placed.is_none() {
             // Out of room: lay it all out again in twice what it needs.
             let vertices: u64 = meshes
@@ -691,18 +834,36 @@ impl Renderer {
                 (indices * 2).max(POOL_INDICES),
             );
             shadows.changes += 1;
-            encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("render-wgpu ray shadows pool"),
-            });
-            placed = self.place_masked(&mut shadows.pool, &mut encoder, masked);
+            encoder = pool_encoder(&self.gpu);
+            placed = self.place_masked(&mut shadows.pool, &mut encoder, &masked);
         }
-        let mut rows = self.pooled_rows(&mut shadows, placed.unwrap_or_default());
-        for &part in scene.volumes() {
-            rows.insert(part, self.volume_row(part, &mut shadows.emissive));
+        shadows.pool.live = (shadows.pool.meshes.values())
+            .map(|(.., count)| count)
+            .sum();
+        let placed = placed.unwrap_or_default();
+        let mut rows = HashMap::with_capacity(placed.len());
+        let mut textures = Vec::new();
+        shadows.short_of_slots = false;
+        shadows.emissive.clear();
+        for (masked, place) in placed {
+            let Some(row) = self.pooled_row(&mut textures, masked, place) else {
+                continue;
+            };
+            shadows.short_of_slots |= !row.slotted;
+            shadows.emissive.extend(row.emissive);
+            rows.insert(masked.part, row.words);
         }
-        self.write_ray_rows(&mut shadows, rows);
+        if textures != shadows.textures {
+            shadows.textures = textures;
+            shadows.changes += 1;
+        }
+        for part in (0..self.tables.parts.meta.len() as PartId).filter(|&id| scene.is_volume(id)) {
+            let (row, emissive) = self.volume_row(part);
+            shadows.emissive.extend(emissive);
+            rows.insert(part, row);
+        }
+        self.write_ray_rows(shadows, rows);
         self.gpu.queue.submit([encoder.finish()]);
-        self.ray_shadows = Some(shadows);
     }
 
     /// The mesh a masked part draws.
@@ -717,173 +878,161 @@ impl Renderer {
         &self,
         pool: &mut Pool,
         encoder: &mut wgpu::CommandEncoder,
-        masked: &'a [Masked],
-    ) -> Option<Vec<(&'a Masked, u32, u32)>> {
+        masked: &[&'a Masked],
+    ) -> Option<Vec<(&'a Masked, (u32, u32))>> {
         let mut placed = Vec::with_capacity(masked.len());
-        for entry in masked {
+        for &entry in masked {
             if entry.page {
-                placed.push((entry, 0, 0));
+                placed.push((entry, (0, 0)));
                 continue;
             }
             let Some(mesh) = self.masked_mesh(entry) else {
                 continue;
             };
-            let (first_index, first_vertex) = pool.place(encoder, entry, mesh)?;
-            placed.push((entry, first_index, first_vertex));
+            placed.push((entry, pool.place(encoder, entry, mesh)?));
         }
         Some(placed)
     }
 
-    /// The pooled parts' rows, and the texture slots they take (the group
-    /// is made again when those change). Masked parts take theirs first:
-    /// without one they lose their cut-out, and the others a colour they
-    /// keep as a mean.
-    fn pooled_rows(
+    /// A pooled part's row, its geometry placed at a first index and vertex.
+    /// Its texture takes a slot of `textures`, if it has none there yet.
+    fn pooled_row(
         &self,
-        shadows: &mut RayShadows,
-        mut placed: Vec<(&Masked, u32, u32)>,
-    ) -> HashMap<PartId, [u32; PART_WORDS]> {
+        textures: &mut Vec<String>,
+        entry: &Masked,
+        (first_index, first_vertex): (u32, u32),
+    ) -> Option<PooledRow> {
         let parts = &self.tables.parts;
-        let mut rows = HashMap::with_capacity(placed.len());
-        let mut textures: Vec<String> = Vec::new();
-        let mut emissive = Vec::new();
-        placed.sort_by_key(|(entry, ..)| {
-            !parts.state[entry.part as usize]
-                .class
-                .features
-                .contains(Features::MASK)
-        });
-        for (entry, first_index, first_vertex) in placed {
-            let Some(Some(part)) = parts.meta.get(entry.part as usize) else {
-                continue;
-            };
-            // As the raster passes read it: the wind's flutter, or occlusion.
-            let features = parts.state[entry.part as usize].class.features;
-            let alpha_is_no_coverage = [Features::WIND, Features::VERTEX_OCCLUSION]
-                .iter()
-                .any(|feature| features.contains(*feature));
-            let at = entry.part as usize * crate::tables::PART_ROW_FLOATS;
-            let colour = &parts.gpu[at + 28..at + 32];
-            let emission = &parts.gpu[at + 32..at + 35];
-            let (mut row, mean) = match &part.material {
-                MaterialRef::Retained(_, row) => {
-                    let size = row
-                        .descriptor
-                        .texture
-                        .as_ref()
-                        .and_then(|texture| self.tables.textures.get(texture))
-                        .map(|texture| texture.size);
-                    let params = crate::apply::MaterialParams::of(&row.descriptor, size);
-                    let slot = match &row.descriptor.texture {
-                        Some(texture) if self.tables.textures.contains_key(texture) => {
-                            match textures.iter().position(|held| held == texture) {
-                                Some(slot) => slot as u32,
-                                None if textures.len() < RAY_TEXTURES as usize => {
-                                    textures.push(texture.clone());
-                                    textures.len() as u32 - 1
-                                }
-                                None => NO_TEXTURE,
+        let part = parts.meta[entry.part as usize].as_ref()?;
+        let mut slotted = true;
+        let mut emissive = None;
+        // As the raster passes read it: the wind's flutter, or occlusion.
+        let features = parts.state[entry.part as usize].class.features;
+        let alpha_is_no_coverage = [Features::WIND, Features::VERTEX_OCCLUSION]
+            .iter()
+            .any(|feature| features.contains(*feature));
+        let at = entry.part as usize * crate::tables::PART_ROW_FLOATS;
+        let colour = &parts.gpu[at + 28..at + 32];
+        let emission = &parts.gpu[at + 32..at + 35];
+        let (mut row, mean) = match &part.material {
+            MaterialRef::Retained(_, row) => {
+                let size = row
+                    .descriptor
+                    .texture
+                    .as_ref()
+                    .and_then(|texture| self.tables.textures.get(texture))
+                    .map(|texture| texture.size);
+                let params = crate::apply::MaterialParams::of(&row.descriptor, size);
+                let slot = match &row.descriptor.texture {
+                    Some(texture) if self.tables.textures.contains_key(texture) => {
+                        match textures.iter().position(|held| held == texture) {
+                            Some(slot) => slot as u32,
+                            None if textures.len() < RAY_TEXTURES as usize => {
+                                textures.push(texture.clone());
+                                textures.len() as u32 - 1
+                            }
+                            None => {
+                                slotted = false;
+                                NO_TEXTURE
                             }
                         }
-                        _ => NO_TEXTURE,
-                    };
-                    let [a, b, c, d, e, f] = row
-                        .maps
-                        .base
-                        .unwrap_or(crate::glb::UvTransform::IDENTITY)
-                        .0
-                        .map(f32::to_bits);
-                    let (tile, rect) =
-                        params
-                            .voxel_surface
-                            .map_or(([0.0; 4], [0.0; 4]), |surface| {
-                                (
-                                    [
-                                        surface.tile_scale[0],
-                                        surface.tile_scale[1],
-                                        surface.tile_origin[0],
-                                        surface.tile_origin[1],
-                                    ],
-                                    [
-                                        surface.uv_min[0],
-                                        surface.uv_min[1],
-                                        surface.uv_max[0],
-                                        surface.uv_max[1],
-                                    ],
-                                )
-                            });
-                    let kind = u32::from(params.alpha_cutoff.is_some()) * PART_MASKED
-                        + u32::from(params.voxel_surface.is_some()) * PART_VOXEL
-                        + u32::from(alpha_is_no_coverage) * PART_WHOLE;
-                    let mut row_words = [0u32; PART_WORDS];
-                    row_words[..4].copy_from_slice(&[first_index, first_vertex, slot, kind]);
-                    row_words[4..8].copy_from_slice(&[
-                        a,
-                        b,
-                        c,
-                        params.alpha_cutoff.unwrap_or(0.0).to_bits(),
-                    ]);
-                    row_words[8..11].copy_from_slice(&[d, e, f]);
-                    row_words[12..16].copy_from_slice(&tile.map(f32::to_bits));
-                    row_words[16..20].copy_from_slice(&rect.map(f32::to_bits));
-                    row_words[23] = params.roughness.to_bits();
-                    row_words[27] = params.metalness.to_bits();
-                    let mean = (slot == NO_TEXTURE)
-                        .then_some(row.mean)
-                        .flatten()
-                        .map(|mean| mean.albedo)
-                        .unwrap_or([1.0; 3]);
-                    (row_words, mean)
-                }
-                // Lit but untextured, or flat: no texture, full roughness. A
-                // volume has no geometry to pool (`volume_row`).
-                MaterialRef::LitFallback
-                | MaterialRef::Unlit
-                | MaterialRef::Volume(_)
-                | MaterialRef::Cells(..) => {
-                    let mut row_words = [0u32; PART_WORDS];
-                    row_words[..4].copy_from_slice(&[first_index, first_vertex, NO_TEXTURE, 0]);
-                    row_words[23] = 1.0f32.to_bits();
-                    (row_words, [1.0; 3])
-                }
-            };
-            row[3] |= u32::from(entry.page) * PART_PAGE;
-            row[11] = colour[3].to_bits();
-            for channel in 0..3 {
-                row[20 + channel] = (colour[channel] * mean[channel]).to_bits();
-                row[24 + channel] = emission[channel].to_bits();
+                    }
+                    _ => NO_TEXTURE,
+                };
+                let [a, b, c, d, e, f] = row
+                    .maps
+                    .base
+                    .unwrap_or(crate::glb::UvTransform::IDENTITY)
+                    .0
+                    .map(f32::to_bits);
+                let (tile, rect) = params
+                    .voxel_surface
+                    .map_or(([0.0; 4], [0.0; 4]), |surface| {
+                        (
+                            [
+                                surface.tile_scale[0],
+                                surface.tile_scale[1],
+                                surface.tile_origin[0],
+                                surface.tile_origin[1],
+                            ],
+                            [
+                                surface.uv_min[0],
+                                surface.uv_min[1],
+                                surface.uv_max[0],
+                                surface.uv_max[1],
+                            ],
+                        )
+                    });
+                let kind = u32::from(params.alpha_cutoff.is_some()) * PART_MASKED
+                    + u32::from(params.voxel_surface.is_some()) * PART_VOXEL
+                    + u32::from(alpha_is_no_coverage) * PART_WHOLE;
+                let mut row_words = [0u32; PART_WORDS];
+                row_words[..4].copy_from_slice(&[first_index, first_vertex, slot, kind]);
+                row_words[4..8].copy_from_slice(&[
+                    a,
+                    b,
+                    c,
+                    params.alpha_cutoff.unwrap_or(0.0).to_bits(),
+                ]);
+                row_words[8..11].copy_from_slice(&[d, e, f]);
+                row_words[12..16].copy_from_slice(&tile.map(f32::to_bits));
+                row_words[16..20].copy_from_slice(&rect.map(f32::to_bits));
+                row_words[23] = params.roughness.to_bits();
+                row_words[27] = params.metalness.to_bits();
+                let mean = (slot == NO_TEXTURE)
+                    .then_some(row.mean)
+                    .flatten()
+                    .map(|mean| mean.albedo)
+                    .unwrap_or([1.0; 3]);
+                (row_words, mean)
             }
-            // A part scattered in copies is found by rays alone: its row has
-            // no one transform to sample a light from. A page is too: it has
-            // no pooled triangles.
-            if emission.iter().any(|channel| *channel > 0.0)
-                && !entry.page
-                && parts.state[entry.part as usize].scatter_level.is_none()
-            {
-                let triangles = entry.index_count / 3;
-                row[28] = triangles;
-                let model = &parts.gpu[at..at + 16];
-                emissive.push(EmissivePart {
-                    part: entry.part,
-                    rows: by_rows(model, 1.0),
-                    lamp: Lamp::Triangles(triangles),
-                });
+            // Lit but untextured, or flat: no texture, full roughness. A
+            // volume has no geometry to pool (`volume_row`).
+            MaterialRef::LitFallback
+            | MaterialRef::Unlit
+            | MaterialRef::Volume(_)
+            | MaterialRef::Cells(..) => {
+                let mut row_words = [0u32; PART_WORDS];
+                row_words[..4].copy_from_slice(&[first_index, first_vertex, NO_TEXTURE, 0]);
+                row_words[23] = 1.0f32.to_bits();
+                (row_words, [1.0; 3])
             }
-            row[29] = u32::from(parts.state[entry.part as usize].scatter_level.is_some());
-            rows.insert(entry.part, row);
+        };
+        row[3] |= u32::from(entry.page) * PART_PAGE;
+        row[11] = colour[3].to_bits();
+        for channel in 0..3 {
+            row[20 + channel] = (colour[channel] * mean[channel]).to_bits();
+            row[24 + channel] = emission[channel].to_bits();
         }
-        shadows.emissive = emissive;
-        if textures != shadows.textures {
-            shadows.textures = textures;
-            shadows.changes += 1;
+        // A part scattered in copies is found by rays alone: its row has
+        // no one transform to sample a light from. A page is too: it has
+        // no pooled triangles.
+        if emission.iter().any(|channel| *channel > 0.0)
+            && !entry.page
+            && parts.state[entry.part as usize].scatter_level.is_none()
+        {
+            let triangles = entry.index_count / 3;
+            row[28] = triangles;
+            let model = &parts.gpu[at..at + 16];
+            emissive = Some(EmissivePart {
+                part: entry.part,
+                rows: by_rows(model, 1.0),
+                lamp: Lamp::Triangles(triangles),
+            });
         }
-        rows
+        row[29] = u32::from(parts.state[entry.part as usize].scatter_level.is_some());
+        Some(PooledRow {
+            words: row,
+            slotted,
+            emissive,
+        })
     }
 
     /// A voxel volume's row: where its cells are in the store, and what a
-    /// path reads of its materials' places. One with glowing cells joins
-    /// `emissive`.
-    fn volume_row(&self, part: PartId, emissive: &mut Vec<EmissivePart>) -> [u32; PART_WORDS] {
+    /// path reads of its materials' places. One with glowing cells is an
+    /// emissive part.
+    fn volume_row(&self, part: PartId) -> ([u32; PART_WORDS], Option<EmissivePart>) {
+        let mut emissive = None;
         let drawn = &self.tables.parts.rows[part as usize];
         let [x, y, z, across] = drawn.texture_space;
         let mut row = [0u32; PART_WORDS];
@@ -895,14 +1044,14 @@ impl Renderer {
                 // Two triangles a face, as a hit counts them.
                 row[28] = faces.len() as u32 * 2;
                 let at = part as usize * crate::tables::PART_ROW_FLOATS;
-                emissive.push(EmissivePart {
+                emissive = Some(EmissivePart {
                     part,
                     rows: by_rows(&self.tables.parts.gpu[at..at + 16], 1.0 / across),
                     lamp: Lamp::Faces(faces.clone()),
                 });
             }
         }
-        row
+        (row, emissive)
     }
 
     /// Write the rows that changed, and clear those of parts no longer

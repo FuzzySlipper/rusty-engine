@@ -848,6 +848,8 @@ fn run() -> Result<(), String> {
             "builtRows": ray_scene.built_rows,
             "blasBuilds": ray_scene.blas_builds,
             "tlasBuilds": ray_scene.tlas_builds,
+            "partsListed": ray_scene.parts_listed,
+            "runTables": ray_scene.run_tables,
             "blasCpuMs": ray_scene.blas_cpu_ms,
             "tlasCpuMs": ray_scene.tlas_cpu_ms,
             "buildCpuMsTotal": ray_scene.build_cpu_ms_total,

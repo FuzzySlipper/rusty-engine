@@ -37,6 +37,11 @@
 //!   The 24-bit custom data is the part id;
 //!   the mask says what the instance is to a ray ([`MASK_SHADOW`],
 //!   [`MASK_GI`]). Rows past the last written are zero: inactive.
+//! - **What is listed again:** a frame lists only the parts that were
+//!   written, added or removed since the last (`Parts::moved`,
+//!   `Parts::relisted`), here and in the rows and geometry rays read
+//!   (`ray_shadows.rs`). The scatter runs' tables are made again when a run,
+//!   what they hold of a level part, or a BLAS they name changes.
 //! - **Wind:** a part or copy whose material sways leans as the vertex
 //!   stage leans it, as a shear of its instance by height above its
 //!   origin. The per-vertex flutter, morph targets and product `displace`
@@ -60,10 +65,11 @@
 #![allow(unsafe_code)]
 
 use crate::Instant;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
+use crate::ray_shadows::Masked;
 use crate::readback::CounterReadback;
 use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
 use crate::{Gpu, Renderer, SettingRefusal};
@@ -582,6 +588,10 @@ pub struct RaySceneReadout {
     /// BLAS built and TLAS builds since the ray scene was made.
     pub blas_builds: u64,
     pub tlas_builds: u64,
+    /// The parts the last frame listed again, and how often the scatter
+    /// runs' tables were made since the ray scene was.
+    pub parts_listed: u32,
+    pub run_tables: u64,
     /// CPU milliseconds the last BLAS builds and the last TLAS build took
     /// to encode and submit, and all builds together since it was made.
     pub blas_cpu_ms: f64,
@@ -634,6 +644,27 @@ enum Shape {
     Volume,
 }
 
+/// A part as the last listing found it.
+struct Listed {
+    /// Its BLAS; none for a voxel volume, in the box all volumes share.
+    key: Option<BlasKey>,
+    /// What the tables of the scatter run it is a level part of hold of it
+    /// besides its BLAS: its mask and its wind bend. None for a part with
+    /// an instance of its own.
+    level: Option<(u8, f32)>,
+    /// How rays read its geometry and row, where they do.
+    pooled: Option<Masked>,
+}
+
+/// The parts that take a BLAS.
+struct Users {
+    parts: u32,
+    /// Those of them that are a scatter run's level parts.
+    levels: u32,
+    /// One of them, unless it has gone or takes another since.
+    part: PartId,
+}
+
 /// A shown part's instance: its BLAS, transform (3×4, row-major), mask and
 /// its material's wind bend (0: no wind).
 struct Instance {
@@ -673,23 +704,22 @@ pub(crate) struct RayScene {
     device: wgpu::Device,
     blases: HashMap<BlasKey, BlasEntry>,
     built: Option<Built>,
-    /// The parts' instances from the last walk of the parts.
+    /// The parts rays meet, by id, and where in `instances` each is.
+    parts: Vec<Option<(Listed, Option<u32>)>>,
     instances: Vec<Instance>,
-    /// The shown masked parts rays meet, from the last walk
-    /// (`ray_shadows.rs`).
-    masked: Vec<crate::ray_shadows::Masked>,
-    /// The shown voxel volumes' parts, from the last walk.
-    volumes: Vec<PartId>,
+    users: HashMap<BlasKey, Users>,
+    /// The parts this frame listed again; none when it listed all of them.
+    listed: Option<Vec<PartId>>,
     /// The unit box their instances stretch, once one is shown.
     volume_box: Option<wgpu::Blas>,
     /// Counts the TLAS made, so what binds it knows when it is another.
     generation: u64,
     /// The TLAS has been built, so a ray may trace it.
     traceable: bool,
-    /// The scatter runs' tables, made again when the parts or the BLAS
-    /// change.
+    /// The scatter runs' tables, and whether something they hold changed.
     runs: Option<Runs>,
     runs_stale: bool,
+    run_tables: u64,
     pipeline: Option<wgpu::ComputePipeline>,
     params: wgpu::Buffer,
     counters: wgpu::Buffer,
@@ -698,7 +728,7 @@ pub(crate) struct RayScene {
     /// build waits for its own.
     counted: [u32; COUNTERS],
     counted_once: bool,
-    /// The parts changed since the last walk (or ranges still wait).
+    /// Every part is to be listed again.
     stale: bool,
     /// The TLAS was built this frame.
     built_this_frame: bool,
@@ -712,19 +742,15 @@ pub(crate) struct RayScene {
     timer: Option<crate::timing::PassTimer>,
     blas_timer: Option<crate::timing::PassTimer>,
     probe: Option<wgpu::ComputePipeline>,
-    waiting: u32,
     /// Heightfield pages are expanded to triangles, not met as boxes.
     terrain_triangles: bool,
     boxes: Option<crate::terrain_boxes::BoxKernel>,
-    /// Since which walk each range waiting for a build has waited.
+    /// Since which frame each range waiting for a build has waited.
     waiting_since: HashMap<BlasKey, u64>,
-    walks: u64,
+    frames: u64,
     /// Every shown part's geometry and row is for rays to read, not only
     /// the masked ones' (`ray_gi.rs`).
     pools: Pools,
-    /// With `Pools::Glowing`, the shown parts that glow, as last looked at
-    /// for this scene generation.
-    glowing: Option<(u64, Vec<PartId>)>,
     blas_builds: u64,
     tlas_builds: u64,
     blas_cpu_ms: f64,
@@ -748,14 +774,16 @@ impl RayScene {
             device: device.clone(),
             blases: HashMap::new(),
             built: None,
+            parts: Vec::new(),
             instances: Vec::new(),
-            masked: Vec::new(),
-            volumes: Vec::new(),
+            users: HashMap::new(),
+            listed: None,
             volume_box: None,
             generation: 0,
             traceable: false,
             runs: None,
             runs_stale: true,
+            run_tables: 0,
             pipeline: None,
             params: buffer(
                 "render-wgpu ray instances params",
@@ -778,7 +806,6 @@ impl RayScene {
             counted_once: false,
             stale: true,
             pools: Pools::Masked,
-            glowing: None,
             built_this_frame: false,
             reach_override: None,
             reach: DEFAULT_REACH,
@@ -788,11 +815,10 @@ impl RayScene {
             timer: crate::timing::PassTimer::new(gpu, "ray-scene"),
             blas_timer: crate::timing::PassTimer::new(gpu, "ray-blas"),
             probe: None,
-            waiting: 0,
             terrain_triangles: false,
             boxes: None,
             waiting_since: HashMap::new(),
-            walks: 0,
+            frames: 0,
             blas_builds: 0,
             tlas_builds: 0,
             blas_cpu_ms: 0.0,
@@ -801,19 +827,109 @@ impl RayScene {
         }
     }
 
-    /// The shown masked parts rays meet, from the last walk.
-    pub fn masked(&self) -> &[crate::ray_shadows::Masked] {
-        &self.masked
+    /// The parts this frame listed again; none when it listed all of them.
+    pub fn listed(&self) -> Option<&[PartId]> {
+        self.listed.as_deref()
     }
 
-    /// The shown voxel volumes' parts, as the last walk found them.
-    pub fn volumes(&self) -> &[PartId] {
-        &self.volumes
+    /// How rays read a part's geometry and row, where they do.
+    pub fn pooled(&self, part: PartId) -> Option<&Masked> {
+        self.parts.get(part as usize)?.as_ref()?.0.pooled.as_ref()
     }
 
-    /// Counts the walks of the parts.
-    pub fn walks(&self) -> u64 {
-        self.walks
+    /// Every such part.
+    pub fn all_pooled(&self) -> impl Iterator<Item = &Masked> {
+        (self.parts.iter().flatten()).filter_map(|(listed, _)| listed.pooled.as_ref())
+    }
+
+    /// Whether a part is a voxel volume rays meet.
+    pub fn is_volume(&self, part: PartId) -> bool {
+        let listed = self.parts.get(part as usize).and_then(Option::as_ref);
+        listed.is_some_and(|(listed, _)| listed.key.is_none())
+    }
+
+    /// Take in how a part is listed now, and its instance if it has one of
+    /// its own. A BLAS it leaves with no other part to take it joins `left`.
+    fn list(
+        &mut self,
+        id: PartId,
+        now: Option<(Listed, Option<Instance>)>,
+        left: &mut Vec<BlasKey>,
+    ) {
+        if self.parts.len() <= id as usize {
+            self.parts.resize_with(id as usize + 1, || None);
+        }
+        let was = self.parts[id as usize].take();
+        let (now, instance) = now.unzip();
+        let level = |listed: &Listed| Some((listed.level?, listed.key.clone()));
+        self.runs_stale |=
+            was.as_ref().and_then(|(was, _)| level(was)) != now.as_ref().and_then(level);
+        if let Some((key, level)) = now
+            .as_ref()
+            .and_then(|now| Some((now.key.as_ref()?, now.level)))
+        {
+            let users = self.users.entry(key.clone()).or_insert(Users {
+                parts: 0,
+                levels: 0,
+                part: id,
+            });
+            users.parts += 1;
+            users.levels += u32::from(level.is_some());
+        }
+        let mut at = None;
+        if let Some((was, instance)) = was {
+            at = instance;
+            if let Some((key, users)) = was
+                .key
+                .and_then(|key| self.users.get_mut(&key).map(|users| (key, users)))
+            {
+                users.parts -= 1;
+                users.levels -= u32::from(was.level.is_some());
+                if users.parts == 0 {
+                    left.push(key);
+                }
+            }
+        }
+        let at = match (at, instance.flatten()) {
+            (Some(at), Some(instance)) => {
+                self.instances[at as usize] = instance;
+                Some(at)
+            }
+            (None, Some(instance)) => {
+                self.instances.push(instance);
+                Some(self.instances.len() as u32 - 1)
+            }
+            (Some(at), None) => {
+                self.instances.swap_remove(at as usize);
+                // The last one is in its place now.
+                if let Some(moved) = self.instances.get(at as usize) {
+                    if let Some((_, place)) = &mut self.parts[moved.part as usize] {
+                        *place = Some(at);
+                    }
+                }
+                None
+            }
+            (None, None) => None,
+        };
+        self.parts[id as usize] = now.map(|now| (now, at));
+    }
+
+    /// A part that takes the BLAS of `key`.
+    fn user(&mut self, key: &BlasKey) -> Option<PartId> {
+        let takes = |listed: &Option<(Listed, Option<u32>)>| {
+            (listed.as_ref()).is_some_and(|(listed, _)| listed.key.as_ref() == Some(key))
+        };
+        let users = self.users.get_mut(key)?;
+        if !self.parts.get(users.part as usize).is_some_and(takes) {
+            users.part = self.parts.iter().position(takes)? as PartId;
+        }
+        Some(users.part)
+    }
+
+    /// The BLAS of `key` is another: the runs' tables that name it are out of
+    /// date.
+    fn replaced(&mut self, key: &BlasKey) {
+        self.runs_stale |= self.users.get(key).is_some_and(|users| users.levels > 0);
     }
 
     /// The TLAS to trace and its generation, once one has been built.
@@ -845,7 +961,7 @@ impl RayScene {
                 .values()
                 .filter(|entry| entry.compaction == Compaction::Compacted)
                 .count() as u32,
-            waiting: self.waiting,
+            waiting: self.waiting_since.len() as u32,
             reach: self.reach,
             part_instances: self.part_rows,
             copies_in_reach: self.counted[1],
@@ -855,6 +971,11 @@ impl RayScene {
             built_rows: self.built_rows,
             blas_builds: self.blas_builds,
             tlas_builds: self.tlas_builds,
+            parts_listed: self
+                .listed
+                .as_ref()
+                .map_or(self.parts.len(), |listed| listed.len()) as u32,
+            run_tables: self.run_tables,
             blas_cpu_ms: self.blas_cpu_ms,
             tlas_cpu_ms: self.tlas_cpu_ms,
             build_cpu_ms_total: self.build_cpu_ms_total,
@@ -1022,6 +1143,8 @@ impl Renderer {
                 built_rows: 0,
                 blas_builds: 0,
                 tlas_builds: 0,
+                parts_listed: 0,
+                run_tables: 0,
                 blas_cpu_ms: 0.0,
                 tlas_cpu_ms: 0.0,
                 build_cpu_ms_total: 0.0,
@@ -1029,11 +1152,11 @@ impl Renderer {
         })
     }
 
-    /// Bring the ray scene's BLAS up to date with the parts, after
-    /// `prepare` has uploaded them: `changed` when parts were added,
-    /// removed or moved, or scatter runs changed. The TLAS is built at the
-    /// frame's first world view, from its eye.
-    pub(crate) fn prepare_ray_scene(&mut self, changed: bool) {
+    /// Bring the ray scene up to date with the parts, after `prepare` has
+    /// uploaded them: `changed` names the parts written, added or removed
+    /// since the last frame, and `runs_changed` says scatter runs were. The
+    /// TLAS is built at the frame's first world view, from its eye.
+    pub(crate) fn prepare_ray_scene(&mut self, changed: Vec<PartId>, runs_changed: bool) {
         self.keep_ray_scene();
         let Some(mut scene) = self.ray_scene.take() else {
             return;
@@ -1049,24 +1172,7 @@ impl Renderer {
             .retired
             .retain(|(done, _)| !done.load(Ordering::Acquire));
         scene.built_this_frame = false;
-        scene.stale |= changed;
-        // A material that starts or stops glowing moves no part.
-        if scene.pools == Pools::Glowing
-            && scene
-                .glowing
-                .as_ref()
-                .is_none_or(|(at, _)| *at != self.scene_generation)
-        {
-            let parts = &self.tables.parts;
-            let glowing: Vec<PartId> = (0..parts.meta.len() as PartId)
-                .filter(|&id| parts.state[id as usize].shown && glows(parts, id))
-                .collect();
-            scene.stale |= scene
-                .glowing
-                .as_ref()
-                .is_none_or(|(_, were)| *were != glowing);
-            scene.glowing = Some((self.scene_generation, glowing));
-        }
+        scene.runs_stale |= runs_changed;
         if scene.boxes.is_none() && !self.tables.parts.terrain.is_empty() {
             let module = self
                 .layouts
@@ -1079,187 +1185,186 @@ impl Renderer {
                 .expect("the terrain boxes compose");
             scene.boxes = Some(crate::terrain_boxes::BoxKernel::new(&self.gpu, &module));
         }
-        let mut builds = Vec::new();
-        if std::mem::take(&mut scene.stale) {
-            builds = self.walk_parts(&mut scene);
-            scene.runs_stale = true;
-        }
-        if compact(&self.gpu, &mut scene) > 0 {
-            scene.runs_stale = true;
-        }
+        scene.listed = (!std::mem::take(&mut scene.stale)).then_some(changed);
+        let builds = self.list_parts(&mut scene);
+        compact(&self.gpu, &mut scene);
         if !builds.is_empty() {
             self.build_blases(&mut scene, &builds);
-            scene.runs_stale = true;
-        }
-        if scene.volume_box.is_none() && !scene.volumes.is_empty() {
-            scene.volume_box = volume_box(&self.gpu);
         }
         self.ray_scene = Some(scene);
         self.prepare_ray_shadows();
     }
 
-    /// Gather the shown parts' instances, and the BLAS to build this frame
-    /// within the budget: new ranges, and ranges whose geometry changed. A
-    /// scatter run's level parts need their BLAS, but their instances are
-    /// the copies'.
-    fn walk_parts<'a>(&'a self, scene: &mut RayScene) -> Vec<Build<'a>> {
-        let parts = &self.tables.parts;
-        let mut instances = Vec::new();
-        let mut masked = Vec::new();
-        let mut volumes = Vec::new();
-        let mut used = HashSet::new();
-        // Ranges needing a build, with their triangles and since when.
-        let mut wanted: Vec<(Build<'a>, u64, u64)> = Vec::new();
-        scene.walks += 1;
-        let walk = scene.walks;
-        for (id, part) in parts.meta.iter().enumerate() {
-            let Some(part) = part else { continue };
-            let state = &parts.state[id];
-            let scattered = state.scatter_level.is_some();
-            if !state.shown
-                || state.layer != render_model::RenderLayer::Scene
-                || state.class.lines
-                || state
-                    .class
-                    .features
-                    .contains(crate::shaders::Features::IMPOSTOR)
-                || state
-                    .class
-                    .features
-                    .contains(crate::shaders::Features::BILLBOARD)
-                || (scattered && state.class.blend)
-                // A volume is one instance, by the part that draws the rest.
-                || (state.class.features).contains(crate::shaders::Features::BLENDED_CELLS)
-                || state.class.features.is_material_cells()
-                // Rays meet the level a copy draws at.
-                || state.scatter_level.is_some_and(|level| level >= crate::tables::CASTER_LEVELS)
-                || part.wireframe
-                || id >= 1 << 24
-            {
-                continue;
-            }
-            let mask = part_mask(state);
-            if mask == 0 {
-                continue;
-            }
-            let row = id * crate::tables::PART_ROW_FLOATS;
-            let model = &parts.gpu[row..row + 16];
-            if state
-                .class
-                .features
-                .contains(crate::shaders::Features::VOLUME)
-            {
-                let solid = &state.local_bounds;
-                let stretched = glam::Mat4::from_cols_slice(model)
-                    * glam::Mat4::from_translation(solid.min)
-                    * glam::Mat4::from_scale(solid.max - solid.min);
-                volumes.push(id as PartId);
-                instances.push(Instance {
-                    shape: Shape::Volume,
-                    part: id as PartId,
-                    transform: rows_of(&stretched.to_cols_array()),
-                    mask,
-                    bend: 0.0,
-                });
-                continue;
-            }
-            if part.index_count < 3 {
-                continue;
-            }
-            let Some(mesh) = self.part_mesh(part) else {
-                continue;
-            };
-            if mesh.topology != Topology::Triangles {
-                continue;
-            }
-            let key = blas_key(part, state);
-            let boxes = mesh.terrain.is_some() && !scene.terrain_triangles;
-            let current = scene.blases.get(&key).is_some_and(|entry| {
-                ptr_eq(&entry.source, &mesh.cpu)
-                    && entry.revision == mesh.revision
-                    && entry.boxes == boxes
-            });
-            if !current && used.insert(key.clone()) {
-                let triangles = u64::from(part.index_count / 3);
-                let cost = if boxes { BOXES_COST } else { triangles };
-                wanted.push(((key.clone(), mesh, boxes), cost, walk));
-            } else {
-                used.insert(key.clone());
-            }
-            let masks = state
-                .class
-                .features
-                .contains(crate::shaders::Features::MASK);
-            let pooled = masks
-                || mask & MASK_PATH != 0
-                    && match scene.pools {
-                        Pools::Masked => false,
-                        Pools::Glowing => glows(parts, id as PartId),
-                        Pools::All => true,
-                    };
-            if boxes && pooled {
-                masked.push(crate::ray_shadows::Masked {
-                    part: id as PartId,
-                    mesh: part.drawn_mesh(),
-                    first_index: 0,
-                    index_count: 0,
-                    page: true,
-                });
-            } else if pooled {
-                if let Some(triangles) = mesh.as_triangles(&self.gpu) {
-                    let (first_index, index_count) = mesh.triangle_range(part, triangles);
-                    masked.push(crate::ray_shadows::Masked {
-                        part: id as PartId,
-                        mesh: part.drawn_mesh(),
-                        first_index,
-                        index_count,
-                        page: false,
-                    });
-                }
-            }
-            if scattered {
-                continue;
-            }
-            instances.push(Instance {
-                shape: Shape::Range(key),
-                part: id as PartId,
-                transform: rows_of(model),
-                mask,
-                bend: self.wind_bend(&part.material, state),
-            });
+    /// List the frame's parts, and return the BLAS to build this frame
+    /// within the budget: new ranges, and ranges whose geometry changed.
+    fn list_parts<'a>(&'a self, scene: &mut RayScene) -> Vec<Build<'a>> {
+        scene.frames += 1;
+        let mut left = Vec::new();
+        let listed = scene.listed.take();
+        let mut list = |id| {
+            let now = self.ray_part(scene, id);
+            scene.list(id, now, &mut left);
+        };
+        match &listed {
+            Some(ids) => ids.iter().copied().for_each(&mut list),
+            None => (0..self.tables.parts.meta.len() as PartId).for_each(&mut list),
         }
-        let unbuilt: Vec<BlasKey> = wanted.iter().map(|((key, ..), ..)| key.clone()).collect();
-        take_over(scene, &used, &unbuilt);
-        for ((key, ..), _, since) in &mut wanted {
-            *since = *scene.waiting_since.entry(key.clone()).or_insert(walk);
-        }
+        scene.listed = listed;
         // Ranges no shown part draws any more: their BLAS go once the GPU is
         // done with the builds that used them.
-        let gone: Vec<BlasKey> = scene
-            .blases
-            .keys()
-            .filter(|key| !used.contains(*key))
-            .cloned()
-            .collect();
-        for key in gone {
+        left.retain(|key| {
+            let gone = scene.users.get(key).is_some_and(|users| users.parts == 0);
+            if gone {
+                scene.users.remove(key);
+            }
+            gone
+        });
+        take_over(scene, &left);
+        for key in left {
+            scene.waiting_since.remove(&key);
             if let Some(entry) = scene.blases.remove(&key) {
                 scene.retire(&self.gpu.queue, Retired::Blas(entry.blas));
             }
         }
-        scene.waiting_since.retain(|key, _| used.contains(key));
+        if scene.waiting_since.is_empty() {
+            return Vec::new();
+        }
+        // The waiting ranges, with their triangles and since when.
+        let waiting: Vec<(BlasKey, u64)> = (scene.waiting_since.iter())
+            .map(|(key, since)| (key.clone(), *since))
+            .collect();
+        let mut wanted: Vec<(PartId, (Build<'a>, u64, u64))> = waiting
+            .into_iter()
+            .filter_map(|(key, since)| {
+                let id = scene.user(&key)?;
+                let mesh = self.part_mesh(self.tables.parts.meta[id as usize].as_ref()?)?;
+                let boxes = mesh.terrain.is_some() && !scene.terrain_triangles;
+                let triangles = u64::from(key.index_count / 3);
+                let cost = if boxes { BOXES_COST } else { triangles };
+                Some((id, ((key, mesh, boxes), cost, since)))
+            })
+            .collect();
+        wanted.sort_unstable_by_key(|(id, _)| *id);
+        let mut wanted = wanted.into_iter().map(|(_, wanted)| wanted).collect();
         let builds: Vec<Build<'a>> = scheduled(&mut wanted, BUILD_TRIANGLES_PER_FRAME)
             .into_iter()
             .map(|(build, ..)| build)
             .collect();
+        // One the device has no room for waits anew.
         for (key, ..) in &builds {
-            scene.waiting_since.remove(key);
+            scene.waiting_since.insert(key.clone(), scene.frames);
         }
-        scene.waiting = wanted.len() as u32;
-        scene.instances = instances;
-        scene.masked = masked;
-        scene.volumes = volumes;
-        scene.stale = scene.waiting > 0;
         builds
+    }
+
+    /// How rays meet a part, if they do, and its instance; a scatter run's
+    /// level part needs its BLAS, but its instances are the copies'. Its
+    /// range waits for a build unless its BLAS holds its geometry.
+    fn ray_part(&self, scene: &mut RayScene, id: PartId) -> Option<(Listed, Option<Instance>)> {
+        let parts = &self.tables.parts;
+        let part = parts.meta[id as usize].as_ref()?;
+        let state = &parts.state[id as usize];
+        let scattered = state.scatter_level.is_some();
+        let features = state.class.features;
+        if !state.shown
+            || state.layer != render_model::RenderLayer::Scene
+            || state.class.lines
+            || features.contains(crate::shaders::Features::IMPOSTOR)
+            || features.contains(crate::shaders::Features::BILLBOARD)
+            || (scattered && state.class.blend)
+            // A volume is one instance, by the part that draws the rest.
+            || features.contains(crate::shaders::Features::BLENDED_CELLS)
+            || features.is_material_cells()
+            // Rays meet the level a copy draws at.
+            || state.scatter_level.is_some_and(|level| level >= crate::tables::CASTER_LEVELS)
+            || part.wireframe
+            || id >= 1 << 24
+        {
+            return None;
+        }
+        let mask = part_mask(state);
+        if mask == 0 {
+            return None;
+        }
+        let row = id as usize * crate::tables::PART_ROW_FLOATS;
+        let model = &parts.gpu[row..row + 16];
+        if features.contains(crate::shaders::Features::VOLUME) {
+            if scene.volume_box.is_none() {
+                scene.volume_box = volume_box(&self.gpu);
+            }
+            let solid = &state.local_bounds;
+            let stretched = glam::Mat4::from_cols_slice(model)
+                * glam::Mat4::from_translation(solid.min)
+                * glam::Mat4::from_scale(solid.max - solid.min);
+            let listed = Listed {
+                key: None,
+                level: None,
+                pooled: None,
+            };
+            let instance = Instance {
+                shape: Shape::Volume,
+                part: id,
+                transform: rows_of(&stretched.to_cols_array()),
+                mask,
+                bend: 0.0,
+            };
+            return Some((listed, Some(instance)));
+        }
+        if part.index_count < 3 {
+            return None;
+        }
+        let mesh = self.part_mesh(part)?;
+        if mesh.topology != Topology::Triangles {
+            return None;
+        }
+        let key = blas_key(part, state);
+        let boxes = mesh.terrain.is_some() && !scene.terrain_triangles;
+        let current = scene.blases.get(&key).is_some_and(|entry| {
+            ptr_eq(&entry.source, &mesh.cpu)
+                && entry.revision == mesh.revision
+                && entry.boxes == boxes
+        });
+        if current {
+            scene.waiting_since.remove(&key);
+        } else {
+            let frame = scene.frames;
+            scene.waiting_since.entry(key.clone()).or_insert(frame);
+        }
+        let pooled = features.contains(crate::shaders::Features::MASK)
+            || mask & MASK_PATH != 0
+                && match scene.pools {
+                    Pools::Masked => false,
+                    Pools::Glowing => glows(parts, id),
+                    Pools::All => true,
+                };
+        let range = match pooled {
+            false => None,
+            true if boxes => Some((0, 0)),
+            true => {
+                (mesh.as_triangles(&self.gpu)).map(|triangles| mesh.triangle_range(part, triangles))
+            }
+        };
+        let pooled = range.map(|(first_index, index_count)| Masked {
+            part: id,
+            mesh: part.drawn_mesh(),
+            first_index,
+            index_count,
+            page: boxes,
+        });
+        let bend = self.wind_bend(&part.material, state);
+        let instance = (!scattered).then(|| Instance {
+            shape: Shape::Range(key.clone()),
+            part: id,
+            transform: rows_of(model),
+            mask,
+            bend,
+        });
+        let listed = Listed {
+            key: Some(key),
+            level: scattered.then_some((mask, bend)),
+            pooled,
+        };
+        Some((listed, instance))
     }
 
     /// A part's material's wind bend, when it sways (`rusty::wind`): an
@@ -1420,6 +1525,8 @@ impl Renderer {
             if compactable {
                 blas.prepare_compaction_async(|_| {});
             }
+            scene.waiting_since.remove(key);
+            scene.replaced(key);
             let replaced = scene.blases.insert(
                 key.clone(),
                 BlasEntry {
@@ -1506,6 +1613,7 @@ impl Renderer {
             .unwrap_or_else(|| self.sun_shadow_reach());
         if scene.runs_stale {
             scene.runs = self.scatter_tables(scene);
+            scene.run_tables += 1;
             scene.runs_stale = false;
         }
         // The parts' rows, leaning in the wind where they sway.
@@ -2133,67 +2241,59 @@ fn made_for(gpu: &Gpu, capacity: u32) -> Option<Built> {
     })
 }
 
-/// Compact the BLAS whose builds have completed, within the budget, and
-/// return how many were: the TLAS must take them in place of the originals.
-fn compact(gpu: &Gpu, scene: &mut RayScene) -> usize {
+/// Compact the BLAS whose builds have completed, within the budget.
+fn compact(gpu: &Gpu, scene: &mut RayScene) {
     let mut swapped = Vec::new();
-    for entry in scene.blases.values_mut() {
+    for (key, entry) in &mut scene.blases {
         if swapped.len() == COMPACTIONS_PER_FRAME {
             break;
         }
         if entry.compaction == Compaction::Preparing && entry.blas.ready_for_compaction() {
             let compacted = gpu.queue.compact_blas(&entry.blas);
-            swapped.push(std::mem::replace(&mut entry.blas, compacted));
+            swapped.push((key.clone(), std::mem::replace(&mut entry.blas, compacted)));
             entry.compaction = Compaction::Compacted;
         }
     }
-    let count = swapped.len();
-    for old in swapped {
+    for (key, old) in swapped {
+        scene.replaced(&key);
         scene.retire(&gpu.queue, Retired::Blas(old));
     }
-    count
 }
 
-/// A wanted range of a mesh defined again or a payload replaced takes over
-/// the BLAS and the wait of the definition before it, once no part draws
-/// that one: over the budget, a mesh deformed every frame is still met by
-/// rays and still gets its turn.
-fn take_over(scene: &mut RayScene, used: &HashSet<BlasKey>, wanted: &[BlasKey]) {
+/// A waiting range of a mesh defined again or a payload replaced takes over
+/// the BLAS and the wait of the definition before it, when no part draws that
+/// one any more (`gone`): over the budget, a mesh deformed every frame is
+/// still met by rays and still gets its turn.
+fn take_over(scene: &mut RayScene, gone: &[BlasKey]) {
     let named = |key: &BlasKey| BlasKey {
         mesh: (key.mesh.0.clone(), 0),
         ..key.clone()
     };
-    let next: HashMap<BlasKey, &BlasKey> = wanted
-        .iter()
-        .filter(|key| !scene.blases.contains_key(key))
-        .map(|key| (named(key), key))
-        .collect();
-    if next.is_empty() {
+    if gone.is_empty() || scene.waiting_since.is_empty() {
         return;
     }
-    let gone: HashSet<BlasKey> = scene
-        .blases
-        .keys()
-        .chain(scene.waiting_since.keys())
-        .filter(|key| !used.contains(*key) && next.contains_key(&named(key)))
-        .cloned()
+    let next: HashMap<BlasKey, BlasKey> = (scene.waiting_since.keys())
+        .filter(|key| scene.users.contains_key(key) && !scene.blases.contains_key(key))
+        .map(|key| (named(key), key.clone()))
         .collect();
     for key in gone {
-        let next = next[&named(&key)];
-        // One BLAS stands in; the walk retires what stays under `key`.
+        let Some(next) = next.get(&named(key)) else {
+            continue;
+        };
+        // One BLAS stands in; what stays under `key` is retired.
         if !scene.blases.contains_key(next) {
-            if let Some(entry) = scene.blases.remove(&key) {
+            if let Some(entry) = scene.blases.remove(key) {
                 scene.blases.insert(next.clone(), entry);
             }
         }
-        if let Some(since) = scene.waiting_since.remove(&key) {
+        if let Some(since) = scene.waiting_since.remove(key) {
             let wait = scene.waiting_since.entry(next.clone()).or_insert(since);
             *wait = since.min(*wait);
         }
     }
 }
 
-/// The ranges from `wanted` (each with its triangles and the walk it has
+/// The ranges from `wanted` (each with its triangles and the frame it has
 /// waited since) to build this frame: the longest waiting first, while they
 /// fit `budget`, and the first whatever its size, so a range larger than the
 /// budget builds alone and one rebuilt every frame (a posing character)
@@ -2233,8 +2333,8 @@ mod tests {
     #[test]
     fn a_range_rebuilt_every_frame_does_not_hold_back_one_waiting_longer() {
         // A 600k-triangle skinned range, first in part order, has a new pose
-        // every walk; a 500k range waits from the first walk. Together they
-        // pass the budget, so one builds a walk.
+        // every frame; a 500k range waits from the first frame. Together they
+        // pass the budget, so one builds a frame.
         let budget = 1_048_576;
         let mut waiting = vec![("pose", 600_000, 1), ("chunk", 500_000, 1)];
         let first: Vec<_> = scheduled(&mut waiting, budget)
@@ -2242,8 +2342,8 @@ mod tests {
             .map(|(key, ..)| key)
             .collect();
         assert_eq!(first, ["pose"]);
-        // Built, the pose changes again and waits from walk 2; the chunk,
-        // waiting since walk 1, builds first.
+        // Built, the pose changes again and waits from frame 2; the chunk,
+        // waiting since frame 1, builds first.
         waiting.insert(0, ("pose", 600_000, 2));
         let second: Vec<_> = scheduled(&mut waiting, budget)
             .into_iter()

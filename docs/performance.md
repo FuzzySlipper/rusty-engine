@@ -221,7 +221,9 @@ and what read the layers (`readers`, `unreadLayers`).
 `--ray-scene` draws on a device with ray queries and builds the scene's
 acceleration structures, as the ray-traced settings do; `gpu.rayScene`
 reports their BLAS, triangles and built bytes, the parts' instances, the
-scatter copies within the reach and their instances, and the builds' CPU
+scatter copies within the reach and their instances, the parts the last frame
+listed again (`partsListed`: only those that changed) and how often the
+scatter runs' tables were made (`runTables`), and the builds' CPU
 time, and the `ray-blas` and `ray-scene` passes the GPU time of the BLAS
 builds (the first frame's) and of each frame's TLAS build. `--ray-reach M`
 takes scatter copies within M metres of the camera into the TLAS instead

@@ -811,7 +811,6 @@ impl Renderer {
                 moved_layers[ViewLayer::of(state.layer) as usize] = true;
             }
         }
-        let shown_moved = moved_layers.contains(&true);
         // Each layer a part moved in re-culls on its next pass and uploads
         // only a different list.
         for (view, moved) in self.views.iter_mut().zip(moved_layers) {
@@ -825,6 +824,10 @@ impl Renderer {
         // casts no shadow) culls nothing. A part that stops casting is
         // relisted.
         self.shadow_frame += 1;
+        let written: Vec<PartId> = match self.ray_scene {
+            Some(_) => moved.union(&relisted).copied().collect(),
+            None => Vec::new(),
+        };
         let changes = Changes::new(&self.tables.parts, moved, relisted);
         let rest = self.rest();
         let rested = |layer: &shadows::ShadowLayer| layer.has_rested(rest);
@@ -834,7 +837,7 @@ impl Renderer {
         self.tables.parts.note_listed(changes.iter());
         self.shadows.recast(&self.tables.parts, &resurfaced);
         self.tables.parts.reshaped.clear();
-        self.prepare_ray_scene(regrouped || runs_changed || shown_moved);
+        self.prepare_ray_scene(written, runs_changed);
         uploaded
     }
 
