@@ -5,7 +5,8 @@
 //! cargo run --release -p render-wgpu --example cistern_water -- --out FILE.mp4|DIR
 //!     [--split Rooms|Parted|Pockets|Fraction|Blocks(4)|particles]
 //!     [--camera front|passage|cave] [--from S] [--to S] [--fps N]
-//!     [--size 1920x1080] [--smooth PASSES] [--time FRAMES]
+//!     [--size 1920x1080] [--surface skin|sheet] [--smooth PASSES]
+//!     [--time FRAMES]
 //! ```
 //!
 //! An `--out` that ends in `.mp4` is written by `ffmpeg`; any other is a
@@ -29,7 +30,8 @@ use flow_water::{
     flip,
     run::Run,
     scenes::{cistern, Act, Scene, GLASS, GULLY_BED},
-    skin::{Mesh, Skin},
+    sheet::Sheet,
+    skin::{Mesh, Skin, Splash},
     space::Split,
     Params,
 };
@@ -128,6 +130,7 @@ struct Arguments {
     fps: u32,
     size: (u32, u32),
     smooth: usize,
+    surface: String,
     time: Option<u32>,
 }
 
@@ -141,6 +144,7 @@ fn arguments() -> Arguments {
         fps: 30,
         size: (1920, 1080),
         smooth: 14,
+        surface: "sheet".into(),
         time: None,
     };
     let mut args = std::env::args().skip(1);
@@ -158,6 +162,7 @@ fn arguments() -> Arguments {
             "--to" => parsed.to = number(&value),
             "--fps" => parsed.fps = number(&value) as u32,
             "--smooth" => parsed.smooth = number(&value) as usize,
+            "--surface" => parsed.surface = value,
             "--time" => parsed.time = Some(number(&value) as u32),
             "--size" => {
                 let (width, height) = value.split_once('x').expect("--size is WxH");
@@ -213,7 +218,13 @@ impl Drops {
         (self.seed >> 8) as f32 / (1_u32 << 24) as f32
     }
 
-    fn advance(&mut self, skin: &Skin, grid: &Grid, dt: f32) {
+    fn advance(
+        &mut self,
+        splashes: &[Splash],
+        wets: impl Fn([f32; 3]) -> bool,
+        grid: &Grid,
+        dt: f32,
+    ) {
         for (at, way, size) in &mut self.drops {
             for k in 0..3 {
                 at[k] += way[k] * dt;
@@ -224,9 +235,9 @@ impl Drops {
         self.drops.retain(|(at, way, size)| {
             let voxel = at.map(|at| (at / VOXEL).max(0.0) as u32);
             let inside = (0..3).all(|k| voxel[k] < grid.dims[k]);
-            *size > 0.012 && inside && grid.get(voxel) == 0 && !(way[1] < 0.0 && skin.wets(*at))
+            *size > 0.012 && inside && grid.get(voxel) == 0 && !(way[1] < 0.0 && wets(*at))
         });
-        for splash in &skin.splashes {
+        for splash in splashes {
             self.owed += splash.flow * DROPS_PER_CUBIC_METRE * dt;
             let strength = (splash.speed * 0.32).min(2.4);
             while self.owed >= 1.0 && self.drops.len() < MOST_DROPS {
@@ -245,7 +256,7 @@ impl Drops {
                     splash.at[2] + turn.sin() * wide,
                 ];
                 let size = 0.02 + 0.03 * self.roll();
-                if !skin.wets([at[0], at[1] + 0.25, at[2]]) {
+                if !wets([at[0], at[1] + 0.25, at[2]]) {
                     self.drops.push((at, way, size));
                 }
             }
@@ -335,6 +346,8 @@ struct Film {
     harness: Harness,
     drawing: ChunkMeshes,
     skin: Skin,
+    /// Made with the first water it is to show.
+    sheet: Option<Sheet>,
     drops: Drops,
     smooth: usize,
     front: u8,
@@ -437,6 +450,7 @@ impl Film {
             harness,
             drawing,
             skin: Skin::new(grid),
+            sheet: None,
             drops: Drops::default(),
             smooth: a.smooth,
             front,
@@ -463,6 +477,7 @@ impl Film {
             let ops = self.drawing.publish();
             self.harness.apply(ops);
             self.skin.read(after);
+            self.sheet = None;
         }
     }
 
@@ -470,7 +485,38 @@ impl Film {
         let start = Instant::now();
         let water = skin(&mut self.skin, self.smooth);
         self.skinned = start.elapsed().as_secs_f64() * 1e3;
-        self.drops.advance(&self.skin, grid, dt);
+        let skin = &self.skin;
+        (self.drops).advance(&skin.splashes, |at| skin.wets(at), grid, dt);
+        self.show(water);
+    }
+
+    /// Draws the water of a run, with the surface that was asked for.
+    fn of_run(&mut self, run: &Run, dt: f32, surface: &str, field: bool) {
+        let beyond = run.beyond.as_ref().filter(|_| field);
+        let outside = |mesh: &mut Mesh| {
+            if let Some(beyond) = beyond {
+                field_mesh(mesh, &beyond.field, 17.0);
+            }
+        };
+        if surface == "skin" {
+            self.water(&run.grid, dt, |skin, smooth| {
+                let mut mesh = skin.of_run(run, smooth);
+                outside(&mut mesh);
+                mesh
+            });
+            return;
+        }
+        let sheet = (self.sheet).get_or_insert_with(|| Sheet::new(&run.space, &run.grid));
+        let start = Instant::now();
+        let mut water = sheet.of(&run.space, &run.water);
+        self.skinned = start.elapsed().as_secs_f64() * 1e3;
+        let wets = |at| sheet.wets(&run.space, at);
+        self.drops.advance(&sheet.splashes, wets, &run.grid, dt);
+        outside(&mut water);
+        self.show(water);
+    }
+
+    fn show(&mut self, water: Mesh) {
         self.bytes = 4 * (water.positions.len() + water.normals.len() + water.indices.len());
         let drops = self.drops.mesh();
         let ops = [(WATER, water), (DROPS, drops)].map(|(handle, mesh)| {
@@ -599,13 +645,7 @@ fn main() {
             run.advance(time);
             film.edit(&before, &run.grid);
             before.clone_from(&run.grid);
-            film.water(&run.grid, dt as f32, |skin, smooth| {
-                let mut mesh = skin.of_run(&run, smooth);
-                if let Some(beyond) = &run.beyond {
-                    field_mesh(&mut mesh, &beyond.field, 17.0);
-                }
-                mesh
-            });
+            film.of_run(&run, dt as f32, &a.surface, true);
             if time >= a.from {
                 draw(&mut film, time);
             }
@@ -644,7 +684,7 @@ fn time(
     film.edit(&scene.grid, &grid);
     for phase in ["dry", "still", "moving"] {
         if phase == "still" {
-            film.water(&grid, 0.0, |skin, smooth| skin.of_run(&run, smooth));
+            film.of_run(&run, 0.0, &a.surface, false);
         }
         let (mut cpu, mut skinned, mut whole) = (Vec::new(), Vec::new(), Vec::new());
         // The first third warms the GPU's clocks and is not counted.
@@ -653,7 +693,7 @@ fn time(
             if phase == "moving" {
                 run.advance(a.from + f64::from(frame + 1) / 60.0);
                 let moved = Instant::now();
-                film.water(&grid, 0.0, |skin, smooth| skin.of_run(&run, smooth));
+                film.of_run(&run, 0.0, &a.surface, false);
                 skinned.push(moved.elapsed().as_secs_f64() * 1e3);
             }
             let drawn = Instant::now();

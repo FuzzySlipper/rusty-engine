@@ -31,6 +31,7 @@ mod edit;
 pub mod flip;
 pub mod run;
 pub mod scenes;
+pub mod sheet;
 pub mod skin;
 pub mod space;
 
@@ -264,6 +265,11 @@ impl Water {
     pub fn flow(&self, link: LinkId) -> (f32, f32) {
         let link = &self.links[link as usize];
         (link.speed, link.flow)
+    }
+
+    /// The links a node has.
+    pub fn links_of(&self, node: NodeId) -> &[LinkId] {
+        &self.joins[node as usize]
     }
 
     /// Nodes and links the next step works on.
