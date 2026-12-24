@@ -337,9 +337,15 @@ fn partials(directory: &Path) -> usize {
         .count()
 }
 
+/// Waits until the worker has let go of its partial file: it deletes the file
+/// first and then takes it off the list.
 fn until_no_partials(directory: &Path) -> bool {
+    let listed = || {
+        let live = live_partials().lock().unwrap();
+        live.iter().any(|path| path.starts_with(directory))
+    };
     let deadline = Instant::now() + Duration::from_secs(5);
-    while partials(directory) != 0 {
+    while partials(directory) != 0 || listed() {
         if Instant::now() > deadline {
             return false;
         }
@@ -382,11 +388,6 @@ fn a_cancel_frees_a_read_blocked_on_a_silent_server() {
         "the worker left its partial file"
     );
     assert_eq!(transfer.snapshot().state, TransferState::Cancelled);
-    assert!(live_partials()
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|path| !path.starts_with(library.path())));
 }
 
 #[test]
