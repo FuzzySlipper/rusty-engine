@@ -491,8 +491,10 @@ fn a_pixel_that_is_not_finite_does_not_spread_through_bloom() {
         intensity: 1.0,
     }));
     let changed = plain
-        .chunks_exact(4)
-        .zip(bloomed.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bloomed.as_chunks::<4>().0)
         .filter(|(plain, bloomed)| plain != bloomed)
         .count();
     assert!(changed <= 16, "bloom changed {changed} pixels");
