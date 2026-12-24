@@ -11,6 +11,7 @@ mod demo;
 mod files;
 mod handover;
 mod host;
+mod lighten;
 mod pair;
 mod release;
 mod session;
@@ -108,6 +109,10 @@ fn run() -> Result<ExitCode, String> {
         CommandName::InspectContent(path) => inspect_content(&path),
         CommandName::UnpackContent { container, output } => unpack_content(&container, &output),
         CommandName::AssetCheck(path) => asset_check(&path),
+        CommandName::AssetLighten(options) => {
+            println!("{}", lighten::lighten(&options)?);
+            Ok(ExitCode::SUCCESS)
+        }
         CommandName::CheckProduct(path) => check_product(&path),
     }
 }

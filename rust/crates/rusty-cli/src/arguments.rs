@@ -45,6 +45,7 @@ pub enum CommandName {
         output: PathBuf,
     },
     AssetCheck(PathBuf),
+    AssetLighten(LightenOptions),
     CheckProduct(PathBuf),
 }
 
@@ -57,6 +58,17 @@ pub struct DemoOptions {
     pub here: bool,
     /// Passed on to the pair's `rusty dev`.
     pub dev: Vec<String>,
+}
+
+/// `rusty asset lighten`: what `FoliageMeshRequest` asks, of a file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LightenOptions {
+    pub mesh: PathBuf,
+    pub output: PathBuf,
+    pub leaf_slots: Vec<u16>,
+    pub leaves: f32,
+    pub branches: f32,
+    pub cover: f32,
 }
 
 #[derive(Debug)]
@@ -263,9 +275,12 @@ impl Arguments {
                     [check, path] if check == "check" => {
                         CommandName::AssetCheck(PathBuf::from(path))
                     }
+                    [lighten, rest @ ..] if lighten == "lighten" => {
+                        CommandName::AssetLighten(parse_lighten(rest.to_vec())?)
+                    }
                     _ => {
                         return Err(format!(
-                            "RUSTY_ARGUMENT: rusty asset needs `check <file.glb>`\n\n{}",
+                            "RUSTY_ARGUMENT: rusty asset needs `check <file.glb>` or `lighten <mesh>`\n\n{}",
                             asset_usage()
                         ))
                     }
@@ -663,6 +678,45 @@ fn parse_build(values: Vec<String>) -> Result<BuildOptions, String> {
     })
 }
 
+fn parse_lighten(values: Vec<String>) -> Result<LightenOptions, String> {
+    let mut values = values.into_iter();
+    let (mut mesh, mut output, mut leaf_slots) = (None, None, Vec::new());
+    // As `FoliageMeshRequest.Middle`.
+    let (mut leaves, mut branches, mut cover) = (1.0, 0.2, 0.0);
+    while let Some(value) = values.next() {
+        let share = |values: &mut std::vec::IntoIter<String>| {
+            let text = required_value(values, &value)?;
+            (text.parse().ok())
+                .filter(|share| (0.0..=1.0).contains(share))
+                .ok_or_else(|| {
+                    format!("RUSTY_ARGUMENT: {value} is a share from 0 to 1, not `{text}`")
+                })
+        };
+        match value.as_str() {
+            "--output" => output = Some(PathBuf::from(required_value(&mut values, "--output")?)),
+            "--leaf-slot" => {
+                let text = required_value(&mut values, "--leaf-slot")?;
+                leaf_slots.push(text.parse().map_err(|_| {
+                    format!("RUSTY_ARGUMENT: --leaf-slot is a material slot's number, not `{text}`")
+                })?);
+            }
+            "--leaves" => leaves = share(&mut values)?,
+            "--branches" => branches = share(&mut values)?,
+            "--cover" => cover = share(&mut values)?,
+            _ if !value.starts_with('-') && mesh.is_none() => mesh = Some(PathBuf::from(value)),
+            _ => return Err(unknown_argument("asset lighten", &value, asset_usage)),
+        }
+    }
+    Ok(LightenOptions {
+        mesh: mesh.ok_or("RUSTY_ARGUMENT: rusty asset lighten needs a mesh file")?,
+        output: output.ok_or("RUSTY_ARGUMENT: rusty asset lighten needs --output <file>")?,
+        leaf_slots,
+        leaves,
+        branches,
+        cover,
+    })
+}
+
 fn parse_pack_content(values: Vec<String>) -> Result<PackContentOptions, String> {
     let mut values = values.into_iter();
     let mut directory = None;
@@ -825,6 +879,7 @@ commands:
   unpack-content
                 write a container's files, uncompressed, into a new directory
   asset check   check a GLB before a product ships it, as JSON, without changing it
+  asset lighten write a lighter mesh of a tree, for farther off or for its shadow
                 (exit 0 admitted, 1 refused, 2 unreadable)
   check-product check the renderer settings in a staged product.json, as staging does
 
@@ -1125,8 +1180,10 @@ Example:
 
 fn asset_usage() -> String {
     "usage: rusty asset check <file.glb>
+       rusty asset lighten <mesh> --output <file.rstatmsh> [--leaf-slot <number>]...
+                           [--leaves <share>] [--branches <share>] [--cover <share>]
 
-Checks a standalone GLB: it decodes and measures it as Animation.OpenAnimatedMeshFromContent does,
+`check` checks a standalone GLB: it decodes and measures it as Animation.OpenAnimatedMeshFromContent does,
 and adds the checks a running product, which trusts its content, does not make (supported
 extensions, embedded-only resources, image types, topology and finite values). It prints one JSON
 object:
@@ -1140,8 +1197,18 @@ when refused, and 2 when the file cannot be read. The rules are those of the `ru
 run the pinned pair's `runtime-pack/bin/rusty` (under the cache `rusty status` shows) to check
 against the pair a product pins.
 
-Example:
-  rusty asset check exports/knight.glb"
+`lighten` writes the mesh Graphics.CreateFoliageMesh would make, so that a game loads it and never
+makes it. The mesh is a static mesh: a binary one (.rstatmsh) or its JSON form. Its groups on each
+--leaf-slot keep the share --leaves of their cards (1), the others about --branches of their
+triangles (0.2). With --cover above 0 the cards shrink to that share and all of it is one opaque
+group, to cast the plant's shadow. A lighter mesh is made several times as fast from a lighter one
+than from the plant. It prints the triangles it read and wrote as one JSON object. Load the file with
+Graphics.CreateStaticMeshFromContentReference.
+
+Examples:
+  rusty asset check exports/knight.glb
+  rusty asset lighten trees/oak.rstatmsh --leaf-slot 1 --output content/oak-middle.rstatmsh
+  rusty asset lighten trees/oak.rstatmsh --leaf-slot 1 --leaves 0.25 --cover 0.4 --output content/oak-shadow.rstatmsh"
         .to_owned()
 }
 

@@ -267,3 +267,59 @@ fn a_crown_of_tiny_leaves_thins_to_its_share_and_covers_as_much() {
     assert!(kept < whole / 25, "{kept} of {whole} triangles");
     assert!((still / covered - 1.0).abs() < 0.1, "{still} of {covered}");
 }
+
+#[test]
+fn pieces_of_wood_share_what_goes_cheapest_first() {
+    // A straight trunk, whose joints go without a trace, beside twelve bent
+    // twigs, which lose their shape with their first one.
+    let mut mesh = plant(8, 40, &[[2.0, 2.0, 0.0]]);
+    let MeshPayloadSource::Inline {
+        positions,
+        normals,
+        uvs,
+        indices,
+        ..
+    } = &mut mesh.source
+    else {
+        unreachable!()
+    };
+    let (trunk, wood) = (positions.len() / 3 - 4, mesh.groups[0].count as usize);
+    let (mut points, mut turned) = (positions.to_vec(), normals.to_vec());
+    let (mut tiles, whole) = (uvs.as_ref().unwrap().to_vec(), indices.to_vec());
+    let mut corners = whole[..wood].to_vec();
+    for twig in 1..=12 {
+        let first = points.len() as u32 / 3;
+        for vertex in 0..trunk {
+            let [x, y, z] = std::array::from_fn(|axis| points[vertex * 3 + axis]);
+            let bend = (y * 2.0).sin();
+            points.extend([x + 3.0 * twig as f32 + bend, y, z]);
+            turned.extend_from_within(vertex * 3..vertex * 3 + 3);
+            tiles.extend_from_within(vertex * 2..vertex * 2 + 2);
+        }
+        corners.extend(whole[..wood].iter().map(|vertex| first + vertex));
+    }
+    let count = corners.len() as u32;
+    corners.extend(&whole[wood..]);
+    (mesh.groups[0].count, mesh.groups[1].start) = (count, count);
+    mesh.layout.vertex_count = points.len() as u32 / 3;
+    mesh.layout.index_count = corners.len() as u32;
+    (*positions, *normals) = (points.into(), turned.into());
+    (*uvs, *indices) = (Some(tiles.into()), corners.into());
+    // No more than the trunk alone can spare.
+    let light = LighterFoliage {
+        leaves: 1.0,
+        branches: 1.0 - 0.8 / 13.0,
+        cover: 0.0,
+    };
+    let lighter = lighter_foliage(&mesh, &[LEAVES], light).unwrap();
+    let left = triangles(&lighter, BARK);
+    let trunk = (left.iter().flatten()).filter(|at| at[0] < 1.0).count() / 3;
+    assert!(trunk <= wood / 3 / 5, "{trunk} of the trunk's {}", wood / 3);
+    assert_eq!(left.len() - trunk, wood / 3 * 12, "the twigs are whole");
+    let half = LighterFoliage {
+        branches: 0.3,
+        ..light
+    };
+    let alone = lighter_foliage(&mesh, &[LEAVES], half).unwrap();
+    assert!(triangles(&alone, BARK).len() < left.len());
+}

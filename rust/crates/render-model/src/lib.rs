@@ -29,6 +29,7 @@ mod settings_readout;
 mod smoke;
 mod sprite_batch;
 mod stars;
+mod static_mesh_file;
 mod texture_period;
 mod voxel_volume;
 
@@ -54,6 +55,7 @@ pub use settings_readout::*;
 pub use smoke::*;
 pub use sprite_batch::*;
 pub use stars::*;
+pub use static_mesh_file::*;
 pub use texture_period::*;
 pub use voxel_volume::*;
 
