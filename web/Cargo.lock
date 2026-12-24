@@ -842,6 +842,7 @@ dependencies = [
  "crc32fast",
  "csharp-engine-abi",
  "engine-spatial",
+ "flow-fire",
  "flow-smoke",
  "flow-water",
  "parahuman-core",
@@ -1446,6 +1447,10 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "zlib-rs",
 ]
+
+[[package]]
+name = "flow-fire"
+version = "0.1.0"
 
 [[package]]
 name = "flow-smoke"
@@ -4085,6 +4090,7 @@ dependencies = [
  "render-presentation",
  "render-shaders",
  "render-video",
+ "serde",
  "svc-heightfield",
  "svc-ocean",
  "wasm-bindgen-futures",
