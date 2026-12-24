@@ -460,10 +460,12 @@ fn a_place_that_unloads_as_it_floods_leaves_the_field_what_it_did_not_save() {
 }
 
 /// The opening's lower half and its upper one, each an outside of its own over
-/// the same cells of a field that stands above both, and is nearly empty.
+/// the same cells of a field that stands above the opening, and is nearly
+/// empty.
 #[test]
 fn openings_over_the_same_water_share_it() {
-    const HIGH: f32 = 2.0;
+    /// Its fullest stays well under the walls beside the opening, 2 m high.
+    const HIGH: f32 = 1.25;
     for (depth, rate) in [(0.01, 0.0), (0.05, 0.0), (0.4, 0.0), (0.01, 0.1)] {
         let mut house = house_on_the_shore();
         let field = house.field([HIGH; 5], [depth, 0.0, 0.0, 0.0, 0.0]);
