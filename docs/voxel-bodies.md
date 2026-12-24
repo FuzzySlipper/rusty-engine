@@ -227,9 +227,24 @@ has holes needs its slot there, or the cells behind it are missing where it is
 looked through. [Windows and grates](#windows-and-grates) says how each drawing
 shows them.
 
-A software adapter draws a volume correctly but slowly, and says so by refusing
-`voxelVolumes` in its [settings readout](renderer-settings.md#renderer-settings).
-`Meshes` costs less than half as much there, and `Automatic` draws nothing else.
+### Without volumes
+
+An older GPU walks rays slowly. The fixture's corridor at 1920×1080, in milliseconds
+a frame intact, in a firefight and in sustained fire:
+
+| GPU | Volumes | Meshes |
+| --- | --- | --- |
+| GeForce GTX 1050 | 38 / 49 / 49 | 13 / 15 / 12 |
+| Intel HD 630 | 113 / 181 / 176 | 56 / 67 / 60 |
+
+So the `voxelVolumes` [renderer setting](renderer-settings.md#video-options) turns
+volumes off, and the player's Low preset does: every body is then meshes, whatever
+`Drawing` its presentation has. A product looks for no GPU itself. One that wants to
+start that way sets `RustyEngineProductVoxelVolumes` to `disabled`. A change on a
+running game reaches each body as there is time for it, in the frame that has all of
+its meshes. A software adapter refuses the setting and draws meshes: they cost it less
+than half as much. `RendererSettings.Read().Effective.VoxelVolumes` says which it is,
+and `ReadPresentation` counts the bodies that are meshes.
 
 ### Windows and grates
 

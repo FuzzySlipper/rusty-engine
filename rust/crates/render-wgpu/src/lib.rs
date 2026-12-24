@@ -1569,6 +1569,10 @@ impl Renderer {
             .inspect(|_| {
                 effective.screen_reflections = render_model::ScreenReflectionsQuality::Off;
             });
+        let voxel_volumes = (requested.voxel_volumes && self.gpu.is_software()).then(|| {
+            effective.voxel_volumes = false;
+            SettingRefusal::SoftwareAdapter
+        });
         let ray_traced_shadows = requested
             .ray_traced_shadows
             .then(|| ray_scene::refusal(&self.gpu))
@@ -1623,10 +1627,7 @@ impl Renderer {
                 .gpu
                 .is_software()
                 .then_some(SettingRefusal::SoftwareAdapter),
-            voxel_volumes: self
-                .gpu
-                .is_software()
-                .then_some(SettingRefusal::SoftwareAdapter),
+            voxel_volumes,
             voxel_volume_shaders: (self.gpu.material_cells_refusal())
                 .map(|_| SettingRefusal::TooFewTextureBindings),
             ocean: ocean::Ocean::refusal(&self.gpu).map(|_| SettingRefusal::NoComputeShaders),

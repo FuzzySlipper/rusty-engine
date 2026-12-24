@@ -56,11 +56,10 @@ drawn),
 window mode are moot) and
 `VsyncOnly` (the window's display has no immediate or mailbox present mode,
 so frames wait for its refresh with vsync off), `SoftwareAdapter` (a
-GPU-only feature on a software adapter, the temporal stage among them,
-and two no setting asks for: `anisotropicFiltering`, where material textures
-sample trilinear, and `voxelVolumes`, where a voxel body shown as a
-[volume](voxel-bodies.md#on-the-screen) still draws but costs the processor
-more than twice its meshes),
+GPU-only feature on a software adapter, the temporal stage among them;
+`voxelVolumes`, whose [voxel bodies](voxel-bodies.md#without-volumes) are meshes
+there; and one no setting asks for: `anisotropicFiltering`, where material
+textures sample trilinear),
 `TooFewTextureBindings` (screen reflections on a device that binds fewer
 than 17 sampled textures per shader stage, and one no setting asks for,
 `voxelVolumeShaders`, on fewer than 22: a voxel body shown as a volume has
@@ -296,6 +295,7 @@ clamped to their ranges.
 | `steadySunShadows` | Quality | on or off |
 | `shadowBudget` | Quality | `4`, `8`, `16`, `32`, `none` |
 | `splatCardLevelBias` | Quality | −2 to 1 in steps of 0.25 |
+| `voxelVolumes` | Quality | on or off |
 | `ambientOcclusion` | Lighting | `disabled`, `screenSpace`, `distanceField` |
 | `ambientOcclusionStrength` | Lighting | 0 to 2 |
 | `ambientOcclusionRadius` | Lighting | 0.25 to 2 m |
@@ -308,8 +308,9 @@ clamped to their ranges.
 | `occlusionCulling` | Advanced | on or off |
 
 The presets Low, Medium, High and Ultra set render scale, antialiasing,
-shadows, their budget, the occlusion mode, and volumetric fog, clouds and
-screen reflections (off, off, low, high), over the player's other choices. A setting the device refuses is shown with the reason, from the
+shadows, their budget, the occlusion mode, volumetric fog, clouds and
+screen reflections (off, off, low, high), and voxel volumes (off in Low), over
+the player's other choices. A setting the device refuses is shown with the reason, from the
 same refusals the readout carries, and a refused toggle is disabled. A
 ray-traced choice (`rayTracedShadows`, `rayTracedDirectLight`,
 `rayTracedReflections`, `globalIllumination`, `rayTraced` occlusion) refused `NoRayQueries` on a GPU that traces rays on Vulkan,

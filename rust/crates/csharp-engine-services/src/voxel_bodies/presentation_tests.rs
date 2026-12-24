@@ -109,6 +109,18 @@ impl Game {
             .count()
     }
 
+    /// The renderer's settings, as a product reads them.
+    fn settings(&self) -> NativeRendererSettingsReadout {
+        let settings = &self.api.renderer_settings;
+        let mut readout = std::mem::MaybeUninit::uninit();
+        // SAFETY: a readout is plain values, which the call writes.
+        unsafe {
+            let code = (settings.read)(settings.context, readout.as_mut_ptr(), null_mut());
+            assert_eq!(code, ABI_OK);
+            readout.assume_init()
+        }
+    }
+
     fn bodies(&self) -> &NativeVoxelBodiesApi {
         &self.api.voxel_bodies
     }
@@ -564,6 +576,33 @@ fn an_automatic_presentation_draws_each_body_as_what_it_does_makes_cheaper() {
     assert_eq!((game.volumes().len(), game.meshes()), (0, 0));
 }
 
+/// The player's Low preset draws every body as meshes, one the product wants as
+/// a volume too.
+#[test]
+fn without_volumes_in_effect_a_volume_presentation_draws_meshes() {
+    let mut game = Game::new();
+    let settings = game.settings();
+    let mut without = settings;
+    without.effective.voxel_volumes = false;
+    game.services.ingest_renderer_settings(without);
+    let (body, _) = game.call(|game| {
+        let (body, material) = (game.beam(), game.material());
+        let presentation = game.presentation(material);
+        game.update(presentation, material, NativeVoxelBodyDrawing::Volume);
+        game.show(presentation, body.value, true);
+        body
+    });
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 1));
+    game.call(|game| game.cut(body.value, 0.0, 4..5));
+    assert_eq!((game.volumes().len(), game.meshes()), (0, 2));
+
+    game.services.ingest_renderer_settings(settings);
+    while game.meshes() > 0 {
+        game.call(|_| ());
+    }
+    assert_eq!(game.volumes().len(), 2);
+}
+
 /// A loose body with a product's shader on it is a volume like any other, but
 /// for a shader that does more than light what a volume shows, and for a
 /// renderer that cannot bind what the cells need.
@@ -618,14 +657,7 @@ fn displace(vertex: Vertex) -> vec3<f32> {{ return vertex.world_position; }}
         game.call(|game| game.dispose_presentation(presentation));
     }
 
-    // SAFETY: a readout is plain values, which the call writes.
-    let mut readout = std::mem::MaybeUninit::uninit();
-    let readout = unsafe {
-        let settings = &game.api.renderer_settings;
-        let code = (settings.read)(settings.context, readout.as_mut_ptr(), null_mut());
-        assert_eq!(code, ABI_OK);
-        readout.assume_init()
-    };
+    let readout = game.settings();
     game.services
         .ingest_renderer_settings(NativeRendererSettingsReadout {
             voxel_volume_shaders_refusal: NativeRendererSettingRefusal::TooFewTextureBindings,

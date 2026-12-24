@@ -227,6 +227,7 @@ impl Scene {
         let id = self.bodies.insert(body);
         let (body, choice) = (self.bodies.get(id).unwrap(), self.choice);
         let materials = &self.materials;
+        self.drawings.draw_volumes(self.volumes);
         let ops = (self.drawings).show(id, body, look, choice, None, |id| {
             is_by_volumes(materials.get(id))
         });
@@ -251,10 +252,10 @@ impl Scene {
     fn settle(&mut self) -> Vec<RenderDiff> {
         let (awake, materials) = (&self.awake, &self.materials);
         let (mut left, mut most) = (self.time, Duration::ZERO);
+        self.drawings.draw_volumes(self.volumes);
         let conditions = VoxelBodyConditions {
             scene: self.eye,
             backdrop: None,
-            volumes: self.volumes,
             by_volumes: &|id| is_by_volumes(materials.get(id)),
             asleep: &|id| !awake.contains(&id),
             more: &mut |beyond| {
@@ -707,16 +708,45 @@ fn a_body_longer_than_a_volume_is_meshes() {
     }
 }
 
+/// A setting takes volumes away and gives them back: from bodies left to it,
+/// and from those the product wants as volumes.
 #[test]
-fn an_adapter_that_does_not_draw_volumes_is_given_meshes() {
-    let mut scene = Scene::new();
-    let before = scene.show(pillar([8, 8, 8], 5.0, false));
-    scene.volumes = false;
-    scene.settle();
-    let after = scene.show(pillar([8, 8, 8], 90.0, false));
-    scene.awake.extend([before, after]);
-    scene.settle_for(LONG);
-    assert!(scene.meshed(before) && scene.meshed(after));
+fn without_volumes_every_body_is_meshes_and_with_them_again_as_it_was() {
+    for choice in [VoxelBodyDrawing::Automatic, VoxelBodyDrawing::Volume] {
+        let mut scene = Scene::new();
+        scene.choice = choice;
+        let body = scene.show(pillar([8, 16, 8], 5.0, false));
+        scene.awake.insert(body);
+        scene.settle();
+        assert!(!scene.meshed(body), "{choice:?}");
+
+        scene.volumes = false;
+        scene.settle();
+        assert!(scene.meshed(body), "{choice:?}");
+        let plan = VoxelBodyPlan {
+            destroyed: rows(&scene, body, 8..9),
+            children: vec![rows(&scene, body, 9..16)],
+            ..VoxelBodyPlan::default()
+        };
+        let piece = scene.commit(body, plan)[0];
+        let new = scene.show(pillar([8, 8, 8], 90.0, false));
+        let all = [body, piece, new];
+        scene.awake.extend(all);
+        assert!(all.iter().all(|&id| scene.meshed(id)), "{choice:?}");
+        scene.settle_for(LONG);
+        assert!(all.iter().all(|&id| scene.meshed(id)), "{choice:?}");
+        assert_eq!(scene.retained.picture(), scene.afresh());
+
+        scene.volumes = true;
+        for id in all {
+            let to = WorldPos::new(1.0, 0.0, -3.0);
+            scene.place(id, VoxelBodyPose::at(to));
+        }
+        scene.settle();
+        assert!(!all.iter().any(|&id| scene.meshed(id)), "{choice:?}");
+        assert_eq!(scene.retained.picture(), scene.afresh());
+        assert!(!scene.drawings.waits(body));
+    }
 }
 
 /// Whatever happens in whatever order, each visible body is on the screen
@@ -733,7 +763,8 @@ fn every_body_is_on_the_screen_once_through_every_change() {
     let mut scene = Scene::new();
     // A hit may scorch what is left to this.
     scene.materials.insert("glass".to_owned(), shaded("glass"));
-    let mut hidden = BTreeSet::new();
+    // Those that are volumes whatever they look like, and those nobody sees.
+    let (mut volumes, mut hidden) = (BTreeSet::new(), BTreeSet::new());
     // To volumes, to meshes.
     let (mut changes, mut hit_waiting, mut scorched) = ([0, 0], 0, 0);
     let ways = |scene: &Scene| -> BTreeMap<_, _> {
@@ -749,8 +780,13 @@ fn every_body_is_on_the_screen_once_through_every_change() {
         let before = ways(&scene);
         if ids.len() < 6 {
             let size = [8 + below(12) as u32, 8 + below(12) as u32, 8];
+            scene.choice = match below(4) {
+                0 => VoxelBodyDrawing::Volume,
+                _ => VoxelBodyDrawing::Automatic,
+            };
             let id = scene.show(pillar(size, 2.0 + below(8) as f64, below(2) == 0));
             scene.awake.insert(id);
+            volumes.extend((scene.choice == VoxelBodyDrawing::Volume).then_some(id));
         }
         // Long quiet between bursts, so bodies come to rest, and a little more
         // as they are being given their meshes.
@@ -798,6 +834,9 @@ fn every_body_is_on_the_screen_once_through_every_change() {
                     }
                     hit_waiting += u32::from(scene.drawings.waits(id));
                     let pieces = scene.commit(id, plan);
+                    if volumes.contains(&id) {
+                        volumes.extend(pieces.iter().copied());
+                    }
                     if hidden.contains(&id) {
                         hidden.extend(pieces.iter().copied());
                     }
@@ -816,7 +855,7 @@ fn every_body_is_on_the_screen_once_through_every_change() {
             changes[usize::from(meshed)] += u32::from(changed);
             let solid = scene.bodies.get(id).unwrap();
             let glass = VoxelValue::solid_raw(GLASS);
-            if solid.cells().iter().any(|(_, value)| value == glass) {
+            if !volumes.contains(&id) && solid.cells().iter().any(|(_, value)| value == glass) {
                 assert!(meshed || hidden.contains(&id), "step {step}");
                 scorched += u32::from(changed);
             }
@@ -830,8 +869,8 @@ fn every_body_is_on_the_screen_once_through_every_change() {
         if hidden.is_empty() {
             assert!(scene.retained.picture() == scene.afresh(), "step {step}");
         }
-        let volumes = scene.bodies.iter().filter(|(id, _)| !scene.meshed(*id));
-        assert_eq!(scene.retained.volumes.len(), volumes.count(), "step {step}");
+        let drawn = scene.bodies.iter().filter(|(id, _)| !scene.meshed(*id));
+        assert_eq!(scene.retained.volumes.len(), drawn.count(), "step {step}");
     }
     let covered = changes.iter().all(|&changes| changes > 20) && hit_waiting > 0 && scorched > 0;
     assert!(

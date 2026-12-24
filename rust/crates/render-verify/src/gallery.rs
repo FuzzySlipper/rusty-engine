@@ -753,6 +753,7 @@ mod tests {
                     | "ambientOcclusionStrength"
                     | "ambientOcclusionRadius"
                     | "splatCardLevelBias"
+                    | "voxelVolumes"
             )));
     }
 }

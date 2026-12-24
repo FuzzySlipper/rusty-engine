@@ -12,6 +12,9 @@
 //! back; one that is only woken where it lies, by a shot at the floor say, does
 //! not.
 //!
+//! While volumes are off ([`VoxelBodyDrawings::draw_volumes`]) every body is
+//! meshes, whatever was chosen for it.
+//!
 //! Only the drawing changes: the body, its pose and its physics are not touched.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,9 +93,6 @@ pub struct VoxelBodyConditions<'a> {
     /// to be near a missing one.
     pub scene: Option<VoxelBodyEye>,
     pub backdrop: Option<VoxelBodyEye>,
-    /// Whether the adapter draws volumes at a sensible cost
-    /// (`RendererSettingsReadout::voxel_volumes`).
-    pub volumes: bool,
     /// Whether volumes show the catalog material of an id as meshes do, as in
     /// [`VoxelBodyDrawings::show`].
     pub by_volumes: &'a dyn Fn(&str) -> bool,
@@ -217,7 +217,7 @@ pub struct VoxelBodyDrawings {
     meshes: Meshes,
     shown: BTreeMap<VoxelBodyId, Shown>,
     looks: Vec<SharedLook>,
-    /// As `VoxelBodyConditions::volumes` last said.
+    /// Whether a body may be a volume.
     draws_volumes: bool,
     /// For how many calls some body has been ready.
     ready_calls: u32,
@@ -239,6 +239,13 @@ impl VoxelBodyDrawings {
             draws_volumes: true,
             ready_calls: 0,
         }
+    }
+
+    /// Whether a body may be a volume from here on: `voxel_volumes` of the
+    /// renderer's settings in effect. Those that are the other way are changed
+    /// over by [`Self::choose`].
+    pub fn draw_volumes(&mut self, may: bool) {
+        self.draws_volumes = may;
     }
 
     /// The node a shown body draws at.
@@ -324,7 +331,10 @@ impl VoxelBodyDrawings {
             radius: 0.0,
         };
         shown.meshed = match choice {
-            VoxelBodyDrawing::Volume => !fits_a_volume(body),
+            VoxelBodyDrawing::Volume => {
+                shown.beyond_volumes = !fits_a_volume(body);
+                shown.beyond_volumes || !self.draws_volumes
+            }
             VoxelBodyDrawing::Meshes => true,
             VoxelBodyDrawing::Automatic => {
                 shown.measure(body, self.beyond_volumes(&shown.look));
@@ -468,7 +478,8 @@ impl VoxelBodyDrawings {
         ops
     }
 
-    /// Change how the bodies left to it are drawn, as far as there is time: once
+    /// Change how the bodies left to it are drawn, and a [`VoxelBodyDrawing::Volume`]
+    /// as volumes go off or on, as far as there is time: once
     /// a frame, after the frame's edits and moves. Those that gain most come
     /// first, a body half done before them. A volume that no longer shows its
     /// body as it is gives way in this call, time or not.
@@ -480,13 +491,13 @@ impl VoxelBodyDrawings {
         ops: &mut Vec<RenderDiff>,
         meshed: &mut VoxelBodyMeshReadout,
     ) -> Result<VoxelBodyChoiceReadout, MeshError> {
-        self.draws_volumes = conditions.volumes;
         self.read_materials(bodies, conditions.by_volumes);
         let (mut moving, mut resting) = (Vec::new(), Vec::new());
         for (&id, shown) in &mut self.shown {
-            if shown.choice != VoxelBodyDrawing::Automatic {
+            if shown.choice == VoxelBodyDrawing::Meshes {
                 continue;
             }
+            let automatic = shown.choice == VoxelBodyDrawing::Automatic;
             let placed = std::mem::take(&mut shown.placed);
             let rests = !placed && (shown.stands || (conditions.asleep)(id));
             shown.rested = match rests {
@@ -501,7 +512,7 @@ impl VoxelBodyDrawings {
             if rests {
                 shown.lay = body.pose();
             }
-            let stays = only_meshes || rests || !shown.left(body);
+            let stays = only_meshes || (automatic && (rests || !shown.left(body)));
             if shown.building && !stays {
                 (shown.building, shown.ready) = (false, false);
                 ops.extend(self.meshes.release(id));
@@ -520,7 +531,7 @@ impl VoxelBodyDrawings {
                 f64::INFINITY
             } else if only_meshes || shown.building {
                 f64::MAX
-            } else if shown.rested >= RESTED_CALLS {
+            } else if automatic && shown.rested >= RESTED_CALLS {
                 let eye = match shown.look.layer {
                     RenderLayer::Backdrop => conditions.backdrop,
                     _ => conditions.scene,

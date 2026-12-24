@@ -1383,6 +1383,10 @@ cascades. `RustyEngineProductSteadySunShadows`, `disabled` (the default) or
 `enabled`, holds the suns' shadow maps to the world while the camera moves
 ([steady sun shadows](lighting.md#steady-sun-shadows)).
 
+`RustyEngineProductVoxelVolumes`, `enabled` (the default) or `disabled`, lets
+[voxel bodies](voxel-bodies.md#without-volumes) be drawn as volumes; without it
+every one is meshes.
+
 `RustyEngineProductRayTracedShadows`, `disabled` (the default) or `enabled`,
 traces the brightest casting sun's
 shadows as rays in place of its cascades, on a Vulkan GPU with ray queries

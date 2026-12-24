@@ -393,7 +393,6 @@ impl BodyDrawing for Projected {
         let conditions = VoxelBodyConditions {
             scene: self.eye,
             backdrop: None,
-            volumes: true,
             by_volumes: &|id| is_by_volumes(material(id)),
             // A body at rest has no more moves in a replay.
             asleep: &|_| true,

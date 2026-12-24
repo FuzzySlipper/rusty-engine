@@ -563,6 +563,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
         splat_card_level_bias: -1.25,
         ray_traced_direct_light: true,
         ray_traced_reflections: true,
+        voxel_volumes: false,
     };
     services.begin_call(binding());
     let api = services.api();
@@ -598,6 +599,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
                 global_illumination: render_model::GlobalIllumination::Off,
                 specular_antialiasing: false,
                 splat_card_level_bias: -1.25,
+                voxel_volumes: false,
             },
         });
     assert_eq!(call.take_output().frames[0].ops, vec![selected.clone()]);

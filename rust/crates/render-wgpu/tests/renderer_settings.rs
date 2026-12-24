@@ -37,6 +37,7 @@ fn settings() -> RendererSettingsDescriptor {
         global_illumination: GlobalIllumination::Off,
         specular_antialiasing: false,
         splat_card_level_bias: -1.0,
+        voxel_volumes: true,
     }
 }
 
@@ -66,11 +67,12 @@ fn settings_change_the_options_the_renderer_draws_with() {
 
     let readout = harness.renderer.settings_readout();
     assert_eq!(readout.requested, settings());
-    assert_eq!(
-        readout.effective,
-        settings(),
-        "nothing asked for was refused"
-    );
+    // Voxel bodies are meshes on a software adapter.
+    let drawn = RendererSettingsDescriptor {
+        voxel_volumes: !harness.gpu.is_software(),
+        ..settings()
+    };
+    assert_eq!(readout.effective, drawn, "nothing else was refused");
     assert_eq!(readout.antialiasing, None);
     assert_eq!(readout.ambient_occlusion, None);
     // Material textures filter anisotropically on a GPU and trilinear on a
@@ -82,7 +84,6 @@ fn settings_change_the_options_the_renderer_draws_with() {
             .is_software()
             .then_some(SettingRefusal::SoftwareAdapter)
     );
-    // A voxel body is better a mesh on a software adapter.
     assert_eq!(readout.voxel_volumes, readout.anisotropic_filtering);
     // A desktop device waits for a readback's bytes.
     assert_eq!(readout.fog_field_readback, None);

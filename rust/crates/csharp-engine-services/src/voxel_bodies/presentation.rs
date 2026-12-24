@@ -63,7 +63,7 @@ struct Drawn {
 }
 
 /// What the drawings left to the Engine depend on beside the bodies: where the
-/// primary view stands, and whether the adapter draws volumes, and their cells
+/// primary view stands, and whether the renderer draws volumes, and their cells
 /// with product shaders.
 pub(crate) struct Surroundings {
     pub scene: Option<VoxelBodyEye>,
@@ -285,6 +285,7 @@ impl Presentations {
         // What a presentation drew goes with it, or with the look it had.
         let (looks, early) = (&self.presentations, &mut self.early);
         let drawings = &mut self.drawings;
+        drawings.draw_volumes(surroundings.volumes);
         // The bodies on the screen in the last frame that are drawn anew.
         let mut on_screen = std::mem::take(&mut self.detached);
         self.drawn.retain(|&id, drawn| {
@@ -396,7 +397,6 @@ impl Presentations {
         let conditions = VoxelBodyConditions {
             scene: surroundings.scene,
             backdrop: surroundings.backdrop,
-            volumes: surroundings.volumes,
             by_volumes: &by_volumes,
             asleep,
             more: &mut |beyond| choosing.elapsed() < CHOICE_TIME + beyond,

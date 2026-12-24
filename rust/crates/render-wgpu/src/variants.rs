@@ -1505,7 +1505,6 @@ mod tests {
             let conditions = VoxelBodyConditions {
                 scene: None,
                 backdrop: None,
-                volumes: true,
                 by_volumes: &|_| true,
                 asleep: &|_| true,
                 more: &mut |_| false,
@@ -1637,7 +1636,6 @@ fn shade(surface: Surface) -> vec4<f32> {
                 let conditions = VoxelBodyConditions {
                     scene: None,
                     backdrop: None,
-                    volumes: true,
                     by_volumes: &|id| shown(materials, id),
                     asleep: &|_| false,
                     more: &mut |_| false,

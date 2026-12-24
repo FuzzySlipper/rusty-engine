@@ -474,7 +474,9 @@ pub struct NativeVoxelBodyPresentationHandle {
 }
 
 /// How the bodies of a presentation are drawn. Every way shows the same cells
-/// with the same materials; they differ in what an edit and a frame cost.
+/// with the same materials; they differ in what an edit and a frame cost. Where
+/// the renderer's `voxel_volumes` setting is not in effect every body is
+/// `Meshes`: the player's Low preset, or a software adapter.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeVoxelBodyDrawing {

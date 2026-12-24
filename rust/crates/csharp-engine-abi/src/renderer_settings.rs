@@ -176,6 +176,11 @@ pub struct NativeRendererSettingsRequest {
     /// `screen_reflection`) sends a ray where the view does not show what it
     /// mirrors, on a device made while it is on (a GPU with ray queries).
     pub ray_traced_reflections: bool,
+    /// Voxel bodies may be drawn as volumes. Off, every one is drawn as
+    /// `VoxelBodyDrawing::Meshes`, whatever its presentation asks for: a
+    /// third of the cost or less on a slow GPU. On by default; the player's
+    /// Low preset turns it off.
+    pub voxel_volumes: bool,
 }
 
 /// Why the device draws a setting differently from the request.
@@ -230,10 +235,8 @@ pub struct NativeRendererSettingsReadout {
     pub global_illumination_refusal: NativeRendererSettingRefusal,
     pub ray_traced_direct_light_refusal: NativeRendererSettingRefusal,
     pub ray_traced_reflections_refusal: NativeRendererSettingRefusal,
-    /// Voxel volumes, which no setting asks for: `SoftwareAdapter` where walking
-    /// their cells costs several times what a mesh does. Bodies drawn
-    /// `VoxelBodyDrawing::Automatic` are all meshes there; one drawn `Volume`
-    /// still draws.
+    /// `SoftwareAdapter` where walking a volume's cells costs several times
+    /// what a mesh does: voxel bodies are all meshes there.
     pub voxel_volumes_refusal: NativeRendererSettingRefusal,
     /// Product shaders on the cells of a voxel volume, which no setting asks
     /// for: `TooFewTextureBindings` on a device that cannot bind what they

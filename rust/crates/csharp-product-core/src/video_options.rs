@@ -268,6 +268,7 @@ fn device_refusal(readout: &RendererSettingsReadout, id: &str) -> Option<Setting
         "globalIllumination" => readout.global_illumination,
         "rayTracedDirectLight" => readout.ray_traced_direct_light,
         "rayTracedReflections" => readout.ray_traced_reflections,
+        "voxelVolumes" => readout.voxel_volumes,
         _ => None,
     }
 }

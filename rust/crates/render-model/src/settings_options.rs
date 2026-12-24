@@ -522,6 +522,16 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         gallery: GalleryExperiment::Try { values: &["rayTraced"], alternatives: false, everything: None, requires: None, setup: None },
     },
     RendererSettingOption {
+        id: "voxelVolumes",
+        label: "Voxel debris as volumes",
+        group: "Quality",
+        description: "Draws broken walls and flying debris straight from their voxels. Off, they are drawn as meshes and look the same: much faster on an older graphics card, with a little more work for the processor in a firefight.",
+        kind: RendererSettingKind::Toggle,
+        restart: false,
+        cost: "The voxel corridor in sustained fire at 1920×1080: 49 ms a frame on and 12 ms off on a GTX 1050, 176 and 60 ms on an Intel HD 630.",
+        gallery: GalleryExperiment::None,
+    },
+    RendererSettingOption {
         id: "clusteredLighting",
         label: "Clustered lighting",
         group: "Advanced",
@@ -741,6 +751,7 @@ impl RendererSettingsOverrides {
             shadow_budget: Some(budget),
             ambient_occlusion: Some(occlusion),
             volumetric_fog: Some(fog),
+            voxel_volumes: Some(id != "low"),
             volumetric_clouds: Some(match fog {
                 VolumetricFogQuality::Off => VolumetricCloudsQuality::Off,
                 VolumetricFogQuality::Low => VolumetricCloudsQuality::Low,
@@ -1028,6 +1039,7 @@ mod tests {
         let chosen = overrides.with(&low);
         assert_eq!(chosen.vsync, Some(false));
         assert_eq!(chosen.antialiasing, Some(Antialiasing::Off));
+        assert_eq!(chosen.voxel_volumes, Some(false));
         for preset in RENDERER_SETTING_PRESETS {
             let applied = RendererSettingsOverrides::preset(preset.id)
                 .unwrap()

@@ -79,10 +79,9 @@ pub struct RendererSettingsReadout {
     /// setting asks for: a software adapter samples them trilinear
     /// (`SoftwareAdapter`).
     pub anisotropic_filtering: Option<SettingRefusal>,
-    /// Voxel volumes ([`crate::VoxelVolume`]), which no setting asks for: a
-    /// software adapter walks their cells at several times a mesh's cost
-    /// (`SoftwareAdapter`), so what chooses how a voxel body draws gives it
-    /// a mesh there. A volume it is given still draws.
+    /// A software adapter walks a volume's cells at several times a mesh's
+    /// cost (`SoftwareAdapter`), so voxel bodies are meshes there. A
+    /// [`crate::VoxelVolume`] it is given still draws.
     pub voxel_volumes: Option<SettingRefusal>,
     /// Product shaders on a volume's cells, which no setting asks for: a
     /// device that binds too few textures for them draws those cells with the

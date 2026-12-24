@@ -117,6 +117,7 @@ impl RuntimeRendererSettingsBridge {
             "globalIllumination" => readout.global_illumination_refusal,
             "rayTracedDirectLight" => readout.ray_traced_direct_light_refusal,
             "rayTracedReflections" => readout.ray_traced_reflections_refusal,
+            "voxelVolumes" => readout.voxel_volumes_refusal,
             _ => NativeRendererSettingRefusal::None,
         };
         // The value texts first, then rows pointing into them: the strings'
@@ -191,9 +192,9 @@ impl RuntimeRendererSettingsBridge {
         self.selected = None;
     }
 
-    /// Whether the adapter draws voxel volumes at a sensible cost.
+    /// Whether voxel bodies may be volumes.
     pub(crate) fn draws_volumes(&self) -> bool {
-        self.readout.voxel_volumes_refusal == NativeRendererSettingRefusal::None
+        self.readout.effective.voxel_volumes
     }
 
     /// Whether it draws their cells with product shaders.
@@ -300,6 +301,7 @@ pub fn renderer_settings_descriptor(
         splat_card_level_bias: request.splat_card_level_bias,
         ray_traced_direct_light: request.ray_traced_direct_light,
         ray_traced_reflections: request.ray_traced_reflections,
+        voxel_volumes: request.voxel_volumes,
     }
 }
 
@@ -362,6 +364,7 @@ pub fn renderer_settings_request(
         splat_card_level_bias: settings.splat_card_level_bias,
         ray_traced_direct_light: settings.ray_traced_direct_light,
         ray_traced_reflections: settings.ray_traced_reflections,
+        voxel_volumes: settings.voxel_volumes,
     }
 }
 
