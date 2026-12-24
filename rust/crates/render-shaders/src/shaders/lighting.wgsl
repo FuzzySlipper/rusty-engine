@@ -1044,12 +1044,14 @@ fn standard_radiance(
     var sky_open = 1.0;
     let reflected = reflect(-view, normal);
     // The place, normal and reflection by which the probes and the sky's light
-    // are read, which stand in the world.
+    // are read, which stand in the world. All that is held takes the light of
+    // the camera's own place, from which `probe_grid` is measured: a weapon
+    // that reaches into a wall is not lit from inside it.
     var place = world_position;
     var facing = normal;
     var along = reflected;
     if is_held() {
-        place = seen_in_world(place);
+        place = vec3<f32>(0.0);
         facing = seen_in_world(facing);
         along = seen_in_world(along);
     }
@@ -1251,11 +1253,12 @@ fn sky_reaching(probe: ProbeLight) -> vec3<f32> {
 // The light on what has no side to face it with, a particle at `position`:
 // the mean over every way a surface there may face of what the pass's lights
 // and the indirect light volume give it, the ambient and sky light in the
-// volume's place where it does not reach.
+// volume's place where it does not reach. What is held takes that of the
+// camera's place, as in `standard_radiance`.
 fn irradiance_round(position: vec3<f32>) -> vec3<f32> {
     var place = position;
     if is_held() {
-        place = seen_in_world(position);
+        place = vec3<f32>(0.0);
     }
     let probe = probe_light(place, vec3<f32>(0.0), vec3<f32>(0.0), false);
     var irradiance = probe.diffuse * probe.coverage + sky_reaching(probe);

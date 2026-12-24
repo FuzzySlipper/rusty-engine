@@ -447,6 +447,9 @@ draws exactly as before.
   centimetre (or a hundredth of a turn) from where its bricks last saw it,
   or its mean colour, emission or mesh changes: a texture stepping through a
   flipbook, a body at rest and the viewmodel rebake nothing.
+- The viewmodel takes the light of the place where its camera stands, all of it:
+  a weapon that reaches into a wall is lit as the hand is, and each side by what
+  it faces in the world.
 - A day that passes rebakes as it adds up. The sun, the sky and an ambient or
   hemisphere light rebake every brick once their light on a surface may differ
   by more than 5 % from what the volume was baked from: the sun after it has

@@ -2250,13 +2250,14 @@ fn glowing_cells_that_go_rebake_as_far_as_they_lit() {
 
 /// What the player holds takes the light of the place where the camera stands,
 /// turned as the camera is: a crate in the hands has the colours it has
-/// standing there in the world.
+/// standing there in the world. All of it takes the camera's own place: what
+/// reaches into a wall is not lit from inside the wall.
 #[test]
 fn what_the_player_holds_is_lit_as_the_place_where_the_camera_stands() {
     const PLACE: glam::Vec3 = glam::Vec3::new(60.0, 0.0, -44.0);
     const EYE: glam::Vec3 = glam::Vec3::new(60.0, 1.6, -44.0);
-    const YAW: f32 = 130.0;
-    const PITCH: f32 = -25.0;
+    // As near the red wall as a body gets.
+    const AT_WALL: glam::Vec3 = glam::Vec3::new(61.66, 1.6, -44.0);
     // A sky blue above and grey below, over a floor with a glowing red wall
     // along one side.
     let scene = |harness: &mut Harness| {
@@ -2316,17 +2317,19 @@ fn what_the_player_holds_is_lit_as_the_place_where_the_camera_stands() {
         harness.apply(ops);
     };
     // The crate, seen by a corner: the left face, the right one and the top.
-    let lit = |volume: bool, layer: RenderLayer| {
+    // Brought nearer and made smaller by `scale`, it covers the same pixels.
+    let lit = |volume: bool, layer: RenderLayer, eye: glam::Vec3, yaw: f32, scale: f32| {
+        const PITCH: f32 = -25.0;
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
             default_viewmodel_lights: false,
             ..RendererOptions::default()
         });
         scene(&mut harness);
-        let eye = camera(EYE.as_dvec3().to_array(), f64::from(YAW), f64::from(PITCH));
+        let view = camera(eye.as_dvec3().to_array(), f64::from(yaw), f64::from(PITCH));
         // The sky's light is built over some frames.
         for _ in 0..10 {
-            harness.render(&eye);
+            harness.render(&view);
         }
         if volume {
             harness.apply(vec![RenderDiff::Environment(
@@ -2343,13 +2346,13 @@ fn what_the_player_holds_is_lit_as_the_place_where_the_camera_stands() {
             )]);
             bake(&mut harness);
         }
-        let mut at = glam::Vec3::new(0.0, 0.0, -1.2);
+        let mut at = glam::Vec3::new(0.0, 0.0, -1.2 * scale);
         let mut turn = glam::Quat::from_rotation_x(0.4) * glam::Quat::from_rotation_y(0.8);
         if layer == RenderLayer::Scene {
             // An Engine yaw turns the other way about Y.
-            let camera = glam::Quat::from_rotation_y(-YAW.to_radians())
+            let camera = glam::Quat::from_rotation_y(-yaw.to_radians())
                 * glam::Quat::from_rotation_x(PITCH.to_radians());
-            at = EYE + camera * at;
+            at = eye + camera * at;
             turn = camera * turn;
         }
         let mut held = instance(
@@ -2359,14 +2362,14 @@ fn what_the_player_holds_is_lit_as_the_place_where_the_camera_stands() {
             Transform {
                 translation: at.to_array(),
                 rotation: turn.to_array(),
-                scale: [1.0; 3],
+                scale: [scale; 3],
             },
         );
         if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut held {
             instance.layer = layer;
         }
         harness.apply(vec![held]);
-        let (_, frame) = harness.render(&eye);
+        let (_, frame) = harness.render(&view);
         let (x, y, aside) = (WIDTH / 2, HEIGHT / 2, HEIGHT / 12);
         [
             (x - aside, y + aside / 2),
@@ -2376,15 +2379,21 @@ fn what_the_player_holds_is_lit_as_the_place_where_the_camera_stands() {
         .map(|at| rgb(&frame, at))
     };
     for volume in [false, true] {
-        let standing = lit(volume, RenderLayer::Scene);
-        let held = lit(volume, RenderLayer::Viewmodel);
+        let standing = lit(volume, RenderLayer::Scene, EYE, 130.0, 0.25);
+        let held = lit(volume, RenderLayer::Viewmodel, EYE, 130.0, 0.25);
         println!("volume {volume}: standing {standing:?}, held {held:?}");
         for (standing, held) in standing.as_flattened().iter().zip(held.as_flattened()) {
-            assert!((standing - held).abs() <= 3, "{standing} beside {held}");
+            // The crate stands 30 cm before the camera, whose light it has
+            // when it is held.
+            assert!((standing - held).abs() <= 6, "{standing} beside {held}");
         }
         // Its faces differ, so that the turn is seen.
         let red = standing.map(|face| face[0] - face[2]);
         let spread = red.iter().max().unwrap() - red.iter().min().unwrap();
-        assert!(spread > 20, "{standing:?}");
+        assert!(spread > 8, "{standing:?}");
     }
+    let near = lit(true, RenderLayer::Viewmodel, AT_WALL, 90.0, 0.25);
+    let in_wall = lit(true, RenderLayer::Viewmodel, AT_WALL, 90.0, 0.5);
+    println!("before the wall {near:?}, in it {in_wall:?}");
+    assert_eq!(near, in_wall);
 }
