@@ -169,23 +169,12 @@ impl Field {
         self.beside.retain(|brick| all.contains(brick));
     }
 
-    /// The light of the probe at a place, if there is any.
-    fn light(&self, place: IVec3) -> Option<Sh> {
-        let (brick, index) = within(place);
-        self.bricks.get(&brick)?.light(index)
-    }
-
     fn source(&self, brick: IVec3) -> Source<'_> {
         match self.bricks.get(&brick) {
             Some(held) => Source::Held(held),
             None if self.sheltered.contains(&brick) => Source::Unbaked,
             None => Source::Open,
         }
-    }
-
-    fn ring(&self, place: IVec3) -> Option<u8> {
-        let (brick, index) = within(place);
-        Some(self.bricks.get(&brick)?.ring[index])
     }
 
     /// Take `baked` bricks and fill what lies inside geometry in and around
@@ -251,74 +240,109 @@ impl Field {
         (self.bricks.len() * size_of::<Brick>()) as u64
     }
 
-    /// The probe that `brick` shows at `local`, 0 to [`SIDE`] along each
-    /// axis: a neighbour's past its own, or its own nearest where there is
-    /// none.
-    fn shown(&self, brick: IVec3, local: IVec3) -> (&Brick, usize) {
-        let own = brick * SIDE;
-        let (at, index) = within(own + local);
-        if let Some(held) = self.bricks.get(&at) {
-            return (held, index);
+    fn set(&mut self, brick: IVec3, local: IVec3, sh: Sh, ring: u8) {
+        if let Some(held) = self.bricks.get_mut(&brick) {
+            let (_, index) = within(local);
+            (held.sh[index], held.ring[index]) = (sh, ring);
         }
-        let (_, index) = within(own + local.min(IVec3::splat(SIDE - 1)));
-        (&self.bricks[&brick], index)
     }
 
-    /// How much of the light is the probes' at `local` of `brick`: none where
-    /// a brick that shows the place too is missing, so that the light fades
-    /// over the cell before it.
-    fn weight(&self, brick: IVec3, local: IVec3) -> f32 {
-        let side = IVec3::from_array(local.to_array().map(|at| match at {
-            0 => -1,
-            SIDE => 1,
-            _ => 0,
-        }));
-        let [low, high] = [side.min(IVec3::ZERO), side.max(IVec3::ZERO)];
-        let all = cells([low, high]).all(|side| self.bricks.contains_key(&(brick + side)));
-        f32::from(u8::from(all))
+    /// A brick there is, and those around it.
+    fn around(&self, brick: IVec3) -> Around<'_> {
+        let steps = cells([IVec3::NEG_ONE, IVec3::ONE]);
+        let mut all = [None; 27];
+        for (held, step) in all.iter_mut().zip(steps) {
+            *held = self.bricks.get(&(brick + step)).map(|held| &**held);
+        }
+        Around {
+            own: &self.bricks[&brick],
+            all,
+        }
     }
 
     /// The texels of `range` of a brick's places as half floats, rows along
     /// x: red's block of probes, then green's, then blue's, each probe its
     /// four coefficients, and a last block of each probe's cell walls
-    /// ([`Self::walls`]) and weight; or `compact`, two blocks: the ambient
+    /// ([`Around::walls`]) and weight; or `compact`, two blocks: the ambient
     /// coefficient's colour with the vertical coefficient's luminance
     /// (`lighting.wgsl` gives it the ambient's hue; the horizontal
     /// coefficients are dropped), and the weight.
     fn pack(&self, brick: IVec3, range: [IVec3; 2], compact: bool) -> Vec<u16> {
+        let around = self.around(brick);
         let places = || cells(range);
         let mut texels = Vec::new();
         if compact {
             for local in places() {
-                let (held, index) = self.shown(brick, local);
+                let (held, index) = around.shown(local);
                 let sh = held.sh[index];
                 for value in [sh[0].x, sh[0].y, sh[0].z, luminance_of(sh[1])] {
                     texels.push(half_bits(value));
                 }
             }
             for local in places() {
-                texels.extend([0, 0, 0, half_bits(self.weight(brick, local))]);
+                texels.extend([0, 0, 0, half_bits(around.weight(local))]);
             }
             return texels;
         }
         for channel in 0..3 {
             for local in places() {
-                let (held, index) = self.shown(brick, local);
+                let (held, index) = around.shown(local);
                 for coefficient in held.sh[index] {
                     texels.push(half_bits(coefficient[channel]));
                 }
             }
         }
         for local in places() {
-            let walls = self.walls(brick, local);
-            for value in [walls[0], walls[1], walls[2], self.weight(brick, local)] {
+            let walls = around.walls(local);
+            for value in [walls[0], walls[1], walls[2], around.weight(local)] {
                 texels.push(half_bits(value));
             }
         }
         texels
     }
+}
 
-    /// Where walls cross the cell whose lowest probe is at `low` of `brick`,
+/// A brick and those around it, to pack it by.
+struct Around<'a> {
+    own: &'a Brick,
+    /// Those from one before it to one after it along each axis, x fastest.
+    all: [Option<&'a Brick>; 27],
+}
+
+impl<'a> Around<'a> {
+    /// One of them by its steps from the brick.
+    fn beside(&self, step: IVec3) -> Option<&'a Brick> {
+        let at = step + 1;
+        self.all[((at.z * 3 + at.y) * 3 + at.x) as usize]
+    }
+
+    /// The probe that the brick shows at `local`, 0 to [`SIDE`] along each
+    /// axis: a neighbour's past its own, or its own nearest where there is
+    /// none.
+    fn shown(&self, local: IVec3) -> (&'a Brick, usize) {
+        let (step, index) = within(local);
+        if let Some(held) = self.beside(step) {
+            return (held, index);
+        }
+        let (_, index) = within(local.min(IVec3::splat(SIDE - 1)));
+        (self.own, index)
+    }
+
+    /// How much of the light is the probes' at `local`: none where a brick
+    /// that shows the place too is missing, so that the light fades over the
+    /// cell before it.
+    fn weight(&self, local: IVec3) -> f32 {
+        let side = IVec3::from_array(local.to_array().map(|at| match at {
+            0 => -1,
+            SIDE => 1,
+            _ => 0,
+        }));
+        let [low, high] = [side.min(IVec3::ZERO), side.max(IVec3::ZERO)];
+        let all = cells([low, high]).all(|side| self.beside(side).is_some());
+        f32::from(u8::from(all))
+    }
+
+    /// Where walls cross the cell whose lowest probe is at `low` of the brick,
     /// along each axis: which of the four probes of the cell's low face meet
     /// a surface along the axis within the cell (bits 1, 2, 4 and 8 for the
     /// face's corners, the next axis then the one after it varying; a probe
@@ -331,13 +355,13 @@ impl Field {
     /// keeps its light through the opening; a face's probes are shared with
     /// the neighbouring cell, so the sample stays continuous between cells. A
     /// cell with every probe inside geometry has no walls.
-    fn walls(&self, brick: IVec3, low: IVec3) -> [f32; 3] {
+    fn walls(&self, low: IVec3) -> [f32; 3] {
         if low.max_element() == SIDE {
             // The next brick's cell.
             return [NO_WALL; 3];
         }
         cell_walls(&std::array::from_fn(|corner| {
-            let (held, index) = self.shown(brick, low + corner_of(corner));
+            let (held, index) = self.shown(low + corner_of(corner));
             (held.ring[index] != 0, held.reach[index])
         }))
     }
@@ -349,7 +373,7 @@ fn corner_of(number: usize) -> IVec3 {
     IVec3::new(bit(0), bit(1), bit(2))
 }
 
-/// [`Field::walls`] from whether each of the cell's corners ([`corner_of`])
+/// [`Around::walls`] from whether each of the cell's corners ([`corner_of`])
 /// is inside geometry, and its reach.
 fn cell_walls(corners: &[(bool, [u8; 3]); 8]) -> [f32; 3] {
     if corners.iter().all(|(inside, _)| *inside) {
@@ -765,56 +789,60 @@ const PENDING: u8 = 253;
 /// changed, the places take in the `RINGS` around them, the farthest they
 /// reach.
 fn fill(field: &mut Field, places: impl Iterator<Item = IVec3>) {
-    let mut pending = Vec::new();
+    // By brick, whose neighbours are looked up once for each ring.
+    let mut pending: HashMap<IVec3, Vec<(IVec3, u8)>> = HashMap::new();
     for place in places {
         let (brick, index) = within(place);
         if let Some(held) = field.bricks.get_mut(&brick) {
             if !matches!(held.ring[index], 0 | PENDING) {
                 held.ring[index] = PENDING;
-                pending.push((place, held.ways[index]));
+                let local = place & (SIDE - 1);
+                (pending.entry(brick).or_default()).push((local, held.ways[index]));
             }
         }
     }
-    let set = |field: &mut Field, place: IVec3, sh: Sh, ring: u8| {
-        let (brick, index) = within(place);
-        if let Some(held) = field.bricks.get_mut(&brick) {
-            held.sh[index] = sh;
-            held.ring[index] = ring;
-        }
-    };
     for ring in 1..=RINGS {
-        pending.retain(|&(place, ways)| {
-            // Of those with a value before this ring.
-            let mean = |ways: u8| {
-                let mut sum = [Vec3::ZERO; 4];
-                let mut count = 0.0;
-                for (bit, beside) in BESIDE.iter().enumerate() {
-                    let at = place + *beside;
-                    if ways & (1 << bit) == 0 || field.ring(at).is_none_or(|held| held >= ring) {
-                        continue;
-                    }
-                    if let Some(sh) = field.light(at) {
-                        for (sum, c) in sum.iter_mut().zip(sh) {
+        let mut filled = Vec::new();
+        for (brick, places) in &mut pending {
+            let around = field.around(*brick);
+            places.retain(|&(local, ways)| {
+                // Of those with a value before this ring.
+                let mean = |ways: u8| {
+                    let mut sum = [Vec3::ZERO; 4];
+                    let mut count = 0.0;
+                    for (bit, beside) in BESIDE.iter().enumerate() {
+                        if ways & (1 << bit) == 0 {
+                            continue;
+                        }
+                        let (step, index) = within(local + *beside);
+                        let Some(held) = around.beside(step).filter(|held| held.ring[index] < ring)
+                        else {
+                            continue;
+                        };
+                        for (sum, c) in sum.iter_mut().zip(held.sh[index]) {
                             *sum += c;
                         }
                         count += 1.0;
                     }
-                }
-                (count > 0.0).then(|| sum.map(|c| c / count))
-            };
-            let Some(sh) = mean(ways).or_else(|| mean(u8::MAX)) else {
-                return true;
-            };
-            set(field, place, sh, ring);
-            false
-        });
+                    (count > 0.0).then(|| sum.map(|c| c / count))
+                };
+                let found = mean(ways).or_else(|| mean(u8::MAX));
+                filled.extend(found.map(|sh| (*brick, local, sh)));
+                found.is_none()
+            });
+        }
+        for (brick, local, sh) in filled {
+            field.set(brick, local, sh, ring);
+        }
     }
-    for (place, _) in pending {
-        set(field, place, [Vec3::ZERO; 4], UNFILLED);
+    for (brick, places) in pending {
+        for (local, _) in places {
+            field.set(brick, local, [Vec3::ZERO; 4], UNFILLED);
+        }
     }
 }
 
-/// No wall across a cell's axis ([`Field::walls`]).
+/// No wall across a cell's axis ([`Around::walls`]).
 pub(super) const NO_WALL: f32 = 0.0;
 
 /// Rec. 709 luminance.
@@ -924,9 +952,13 @@ pub(super) mod tests {
     }
 
     fn light(field: &Field, place: [i32; 3]) -> Sh {
-        field
-            .light(IVec3::from_array(place))
-            .unwrap_or_else(|| panic!("no light at {place:?}"))
+        let (brick, index) = within(IVec3::from_array(place));
+        (field.bricks[&brick].light(index)).unwrap_or_else(|| panic!("no light at {place:?}"))
+    }
+
+    fn ring(field: &Field, place: IVec3) -> Option<u8> {
+        let (brick, index) = within(place);
+        Some(field.bricks.get(&brick)?.ring[index])
     }
 
     fn even(level: f32) -> Sh {
@@ -1003,7 +1035,7 @@ pub(super) mod tests {
         }
         fill(&mut walled, all());
         for (y, z) in [(0, 0), (3, 7), (7, 0)] {
-            assert_eq!(walled.ring(IVec3::new(7, y, z)), Some(1));
+            assert_eq!(ring(&walled, IVec3::new(7, y, z)), Some(1));
             assert_eq!(light(&walled, [7, y, z]), dark, "from the room's side");
         }
         // One with neither side averages its neighbours, and a later fill of
@@ -1026,13 +1058,13 @@ pub(super) mod tests {
         }
         fill(&mut rock, all());
         let rings = [0, 1, 2, 3, UNFILLED, UNFILLED].map(Some);
-        for (x, ring) in (0..).zip(rings) {
-            assert_eq!(rock.ring(IVec3::new(x, 4, 4)), ring);
+        for (x, expected) in (0..).zip(rings) {
+            assert_eq!(ring(&rock, IVec3::new(x, 4, 4)), expected);
         }
         // Its light gone, so is what was filled from it.
         at(&mut rock, [0; 3]).0.ring = [UNFILLED; PROBES];
         fill(&mut rock, all());
-        assert_eq!(rock.ring(IVec3::new(1, 4, 4)), Some(UNFILLED));
+        assert_eq!(ring(&rock, IVec3::new(1, 4, 4)), Some(UNFILLED));
     }
 
     #[test]
@@ -1049,20 +1081,20 @@ pub(super) mod tests {
             let (brick, index) = at(&mut room, [0, y, z]);
             brick.reach[index] = [102, CLEAR, CLEAR];
         }
-        near(room.walls(ORIGIN, ORIGIN), [15.4, 0.0, 0.0]);
+        near(room.around(ORIGIN).walls(IVec3::ZERO), [15.4, 0.0, 0.0]);
         // A door: the probes at y = 1 see through it; one hit farther.
         for (place, reach) in [([0, 1, 0], CLEAR), ([0, 1, 1], CLEAR), ([0, 0, 1], 153)] {
             let (brick, index) = at(&mut room, place);
             brick.reach[index][0] = reach;
         }
         // Bits: (y, z) = (0, 0) is 1 and (0, 1) is 4 (y is the next axis).
-        near(room.walls(ORIGIN, ORIGIN), [5.6, 0.0, 0.0]);
+        near(room.around(ORIGIN).walls(IVec3::ZERO), [5.6, 0.0, 0.0]);
         // A probe inside geometry is a wall at the face on every axis. It is
         // not on the low face across y; across z it is the face's (x, y) =
         // (0, 1) corner.
         let (brick, index) = at(&mut room, [0, 1, 0]);
         brick.ring[index] = 1;
-        near(room.walls(ORIGIN, ORIGIN), [7.6, 0.0, 4.0]);
+        near(room.around(ORIGIN).walls(IVec3::ZERO), [7.6, 0.0, 4.0]);
     }
 
     /// A passage between the probes: a surface in it reads all eight, not the
@@ -1071,11 +1103,11 @@ pub(super) mod tests {
     fn a_cell_with_every_probe_in_geometry_has_no_walls() {
         let mut rock = field([(ORIGIN, even(1.0))]);
         at(&mut rock, [0; 3]).0.ring = [UNFILLED; PROBES];
-        assert_eq!(rock.walls(ORIGIN, ORIGIN), [NO_WALL; 3]);
+        assert_eq!(rock.around(ORIGIN).walls(IVec3::ZERO), [NO_WALL; 3]);
         // One open probe, and the cell is read from its side.
         let (brick, index) = at(&mut rock, [1, 1, 1]);
         brick.ring[index] = 0;
-        assert_eq!(rock.walls(ORIGIN, ORIGIN), [15.0; 3]);
+        assert_eq!(rock.around(ORIGIN).walls(IVec3::ZERO), [15.0; 3]);
     }
 
     #[test]
@@ -1093,12 +1125,12 @@ pub(super) mod tests {
         // It counts whole up to the neighbour there is, and not at the sides
         // where there is none.
         for ([x, y, z], weight) in [([7, 4, 4], 1.0), ([8, 4, 4], 1.0), ([0, 4, 4], 0.0)] {
-            assert_eq!(pair.weight(ORIGIN, IVec3::new(x, y, z)), weight);
+            assert_eq!(pair.around(ORIGIN).weight(IVec3::new(x, y, z)), weight);
             let last = &texels[729 * 12..];
             let at = ((z * 9 + y) * 9 + x) as usize * 4 + 3;
             assert_eq!(last[at], half_bits(weight));
         }
-        assert_eq!(pair.weight(ORIGIN, IVec3::new(8, 0, 4)), 0.0);
+        assert_eq!(pair.around(ORIGIN).weight(IVec3::new(8, 0, 4)), 0.0);
         // The neighbour goes: what showed it is to pack again.
         pair.keep(&[(ORIGIN, false)]);
         assert!(pair.frayed());
