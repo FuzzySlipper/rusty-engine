@@ -39,6 +39,7 @@ pub use body_edit::{
     RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBodyChild, VoxelBodyEdit,
     VoxelBodyPlan, VoxelBodyRubble,
 };
+pub use body_pieces::spread;
 pub use cells::CellRow;
 pub use surface_break::{
     BreakSide, BrokenSurface, SurfaceBreak, SurfaceSample, BROKEN_SURFACE_REACH,

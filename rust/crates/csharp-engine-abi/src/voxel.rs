@@ -1,5 +1,5 @@
 use crate::{NativeImplicitFieldHandle, NativeImplicitNode, NativeLightDescriptor, NativeVec3};
-use crate::{NativeOperationErrorReceipt, NativeSpatialSessionHandle};
+use crate::{NativeOperationErrorReceipt, NativeSpatialSessionHandle, NativeVoxelBodySceneRegion};
 use std::ffi::c_void;
 
 /// One signed voxel address in the session's canonical world grid.
@@ -549,6 +549,75 @@ pub type NativeReadVoxelCrossings = unsafe extern "C" fn(
     *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+/// Which voxels beside a cut nothing holds any more. Solid voxels hold together
+/// by their faces, on a reconstructed surface too, and what reaches ground
+/// stands. The scene is only read; earlier deferred changes are in it first.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelLooseRequest {
+    pub session: NativeSpatialSessionHandle,
+    /// The voxels that are gone or about to go: empty to the search, whatever
+    /// the scene has there. It starts from those beside them.
+    pub cut: *const NativeVoxelAddress,
+    pub cut_len: usize,
+    /// Boxes something changed in, such as those of a density edit's receipt.
+    /// The search starts from every voxel in them and right beside them.
+    pub cut_regions: *const NativeVoxelBodySceneRegion,
+    pub cut_regions_len: usize,
+    /// The solid voxels of these boxes and materials are ground. A place
+    /// without a resident chunk is empty: a product that streams its scene
+    /// names the edge of what is resident here.
+    pub ground_regions: *const NativeVoxelBodySceneRegion,
+    pub ground_regions_len: usize,
+    pub ground_slots: *const u32,
+    pub ground_slots_len: usize,
+    /// The voxels of these boxes and materials neither hold nor come loose,
+    /// as water does not. What is ground as well stays ground.
+    pub ignored_regions: *const NativeVoxelBodySceneRegion,
+    pub ignored_regions_len: usize,
+    pub ignored_slots: *const u32,
+    pub ignored_slots_len: usize,
+    /// What has more voxels than this stands, which bounds the time a search
+    /// takes. Zero is no limit.
+    pub most_voxels: u32,
+}
+
+/// One piece that nothing holds: `count` of the result's voxels from `first`,
+/// and the box about them.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeVoxelLoosePiece {
+    pub first: u32,
+    pub count: u32,
+    pub region: NativeVoxelBodySceneRegion,
+}
+
+/// The pieces a cut left loose. They are in the scene still:
+/// `VoxelBodies.Detach` makes a body of one, `ApplyEdits` clears it.
+/// Borrowed until the next Voxel call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelLooseResult {
+    /// The voxels of all pieces, one piece after another.
+    pub voxels: *const NativeVoxelAddress,
+    pub voxels_len: usize,
+    pub pieces: *const NativeVoxelLoosePiece,
+    pub pieces_len: usize,
+    /// How many parts beside the cut were given up at `most_voxels` and count
+    /// as standing for that, whether or not they do.
+    pub too_large_count: u32,
+    /// How many voxels the search went over, and how long it took.
+    pub visited_count: u64,
+    pub microseconds: f32,
+}
+
+pub type NativeFindLooseVoxels = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeVoxelLooseRequest,
+    *mut NativeVoxelLooseResult,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadVoxelScene = unsafe extern "C" fn(
     *mut c_void,
     NativeVoxelSceneReadRequest,
@@ -599,6 +668,7 @@ pub struct NativeVoxelApi {
     pub configure_terrain_layers: NativeConfigureVoxelTerrainLayers,
     pub configure_vertex_occlusion: NativeConfigureVoxelVertexOcclusion,
     pub stamp_implicit: NativeStampVoxelImplicit,
+    pub find_loose: NativeFindLooseVoxels,
 }
 
 /// Samples direct incident light at address + offset (in voxel units). Descriptors

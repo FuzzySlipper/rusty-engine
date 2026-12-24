@@ -369,10 +369,44 @@ VoxelBodySettleResult back = engine.VoxelBodies.Settle(new(trunk, session));
 ```
 
 The product says which voxels: an address list, or regions with a list of
-materials. Finding what has lost its support is the product's, from `Voxel.Read`
-or `ReadChunk`. After either call the scene is one edit further, so what follows
+materials. What lost its support to a cut comes from
+[`Voxel.FindLoose`](#what-a-cut-leaves-loose). After either call the scene is one edit further, so what follows
 an edit follows here: `BindWorldCollision` before the world's next step, and
 `RefreshScene` for the scene's drawing.
+
+### What a cut leaves loose
+
+`Voxel.FindLoose` says which pieces beside a cut no longer reach the ground. Voxels
+hold together by their faces, as in a body's split. The product keeps no copy of the
+scene for it and says only what was cut and what holds:
+
+```csharp
+VoxelLooseResult loose = engine.Voxel.FindLoose(
+    new VoxelLooseRequest(session, shot, VoxelBodySceneRegion.Below(foundation)) with { MostVoxels = 300_000 });
+foreach (VoxelLoosePiece piece in loose.Pieces.Span)
+{
+    if (piece.Count < dustBelow) gone.AddRange(loose.VoxelsOf(piece).Span);
+    else falling.Add(loose.VoxelsOf(piece).ToArray());   // for Detach, once the edit is made
+}
+```
+
+- **The cut** is a list of addresses, which count as gone whether or not they are yet:
+  ask first, and what is too small to fall goes in the same `ApplyEdits`. After a
+  brush or a density edit it is the box that changed, `VoxelBodySceneRegion.Between`
+  of the receipt's corners.
+- **Ground** is whatever holds: regions, and materials with `GroundSlots`. In a
+  scene that streams, name the edge of what is resident too, as a chunk that is not
+  there is empty. Every chunk the search comes to looks at every region, so a map of
+  floor heights goes in as the rectangles of one height and not cell by cell.
+- **Left out** are `IgnoredRegions` and `IgnoredSlots`, such as water: they neither
+  hold nor fall. What is ground as well is ground.
+- **`MostVoxels`** ends the search of a piece that large. It counts as standing, and
+  `TooLargeCount` says that it happened. Without a limit an island as large as the
+  level is gone over whole.
+
+The search looks down first and stops where a side is known to stand, so its cost
+follows how far the ground is and not how large the scene is. It works in smooth
+scenes alike. The result is the caller's until its next `Voxel` call.
 
 A body need not be shown. A product whose tree is a mesh of its own, with voxels
 only to collide with, puts the mesh where `Read` says the body is. In a world whose

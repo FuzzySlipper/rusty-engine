@@ -167,7 +167,7 @@ impl PieceSearch {
 }
 
 /// The runs of `open` that hold a bit of `seed`, which is within it.
-fn spread(open: u64, seed: u64) -> u64 {
+pub fn spread(open: u64, seed: u64) -> u64 {
     let (mut up, mut open_up) = (seed, open);
     let (mut down, mut open_down) = (seed, open);
     for shift in [1, 2, 4, 8, 16, 32] {

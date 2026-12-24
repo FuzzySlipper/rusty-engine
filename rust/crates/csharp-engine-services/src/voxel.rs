@@ -8,9 +8,10 @@ use std::{ffi::c_void, sync::Arc, time::Instant};
 
 use crate::composition::borrowed_slice;
 use crate::operation_diagnostics::serve;
+use core_space::{VoxelCoord, VoxelRegion};
 use csharp_engine_abi::*;
 use engine_spatial::{
-    EdgeCrossing, MaterialSurface, StampCrossing, SurfaceCharacter, SurfaceMaterials,
+    EdgeCrossing, LooseSearch, MaterialSurface, StampCrossing, SurfaceCharacter, SurfaceMaterials,
     SurfaceMeshOptions, TerrainLayers, VertexPlacement, VoxelChunkIdentity, VoxelChunkPayload,
     VoxelChunkResidencyApplyError, VoxelChunkResidencyOperation, VoxelChunkResidencyRejection,
     VoxelChunkResidencyService, VoxelDensityApplyError, VoxelDensityEdit, VoxelDensityEditService,
@@ -456,6 +457,84 @@ impl RuntimeSpatialBridge {
             crossings_len: crossings.len(),
         };
         self.borrowed.hold(crossings);
+        Ok(result)
+    }
+
+    fn find_loose_voxels(
+        &mut self,
+        request: &NativeVoxelLooseRequest,
+    ) -> Result<NativeVoxelLooseResult, CsharpEngineServicesError> {
+        let started = Instant::now();
+        // SAFETY: the generated caller keeps the request's arrays for the call.
+        let rows = unsafe {
+            (
+                borrowed_slice(request.cut, request.cut_len, "cut voxels")?,
+                borrowed_slice(
+                    request.cut_regions,
+                    request.cut_regions_len,
+                    "cut voxel regions",
+                )?,
+                borrowed_slice(
+                    request.ground_regions,
+                    request.ground_regions_len,
+                    "ground voxel regions",
+                )?,
+                borrowed_slice(
+                    request.ground_slots,
+                    request.ground_slots_len,
+                    "ground material slots",
+                )?,
+                borrowed_slice(
+                    request.ignored_regions,
+                    request.ignored_regions_len,
+                    "ignored voxel regions",
+                )?,
+                borrowed_slice(
+                    request.ignored_slots,
+                    request.ignored_slots_len,
+                    "ignored material slots",
+                )?,
+            )
+        };
+        let (cut, cut_regions, ground_regions, ground_slots, ignored_regions, ignored_slots) = rows;
+        let regions = |rows: &[_]| rows.iter().map(scene_region).collect::<Vec<_>>();
+        let slots = |rows: &[u32]| -> Vec<u16> {
+            let slots = rows.iter();
+            slots.filter_map(|slot| (*slot).try_into().ok()).collect()
+        };
+        let cut: Vec<_> = cut.iter().copied().map(address).collect();
+        self.settle_deferred(request.session)?;
+        let scene = &self.session_mut(request.session)?.scene;
+        let found = scene.find_loose(&LooseSearch {
+            cut: &cut,
+            cut_regions: &regions(cut_regions),
+            ground_regions: &regions(ground_regions),
+            ground_slots: &slots(ground_slots),
+            ignored_regions: &regions(ignored_regions),
+            ignored_slots: &slots(ignored_slots),
+            most_voxels: Some(request.most_voxels.into()).filter(|most| *most != 0),
+        });
+        let voxels: Vec<_> = found.voxels.into_iter().map(native_address).collect();
+        let pieces: Vec<_> = (found.pieces.iter())
+            .map(|piece| NativeVoxelLoosePiece {
+                first: narrow(piece.first),
+                count: narrow(piece.count),
+                region: NativeVoxelBodySceneRegion {
+                    min: native_address(piece.region.min.to_array()),
+                    max: native_address(piece.region.max.to_array()),
+                },
+            })
+            .collect();
+        let result = NativeVoxelLooseResult {
+            voxels: voxels.as_ptr(),
+            voxels_len: voxels.len(),
+            pieces: pieces.as_ptr(),
+            pieces_len: pieces.len(),
+            too_large_count: found.too_large,
+            visited_count: found.visited,
+            microseconds: started.elapsed().as_secs_f32() * 1e6,
+        };
+        self.borrowed.hold((voxels, pieces));
         Ok(result)
     }
 
@@ -1047,6 +1126,11 @@ fn address(value: NativeVoxelAddress) -> [i64; 3] {
     [value.x, value.y, value.z]
 }
 
+fn scene_region(value: &NativeVoxelBodySceneRegion) -> VoxelRegion {
+    let corner = |[x, y, z]: [i64; 3]| VoxelCoord::new(x, y, z);
+    VoxelRegion::new(corner(address(value.min)), corner(address(value.max)))
+}
+
 fn chunk_identity(value: NativeVoxelChunkIdentity) -> VoxelChunkIdentity {
     VoxelChunkIdentity::new(value.x, value.y, value.z)
 }
@@ -1239,6 +1323,7 @@ pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeVoxelApi {
         configure_terrain_layers,
         configure_vertex_occlusion,
         stamp_implicit,
+        find_loose,
     }
 }
 
@@ -1337,6 +1422,20 @@ unsafe extern "C" fn read_crossings(
         output,
         error,
         |bridge: &mut RuntimeSpatialBridge| bridge.read_voxel_crossings(request),
+    )
+}
+
+unsafe extern "C" fn find_loose(
+    context: *mut c_void,
+    request: *const NativeVoxelLooseRequest,
+    output: *mut NativeVoxelLooseResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.find_loose_voxels(unsafe { &*request }),
     )
 }
 
@@ -2438,6 +2537,80 @@ mod tests {
             0
         );
         assert_ne!(error.diagnostics_len, 0);
+    }
+
+    #[test]
+    fn what_a_cut_leaves_loose_comes_back_piece_by_piece() {
+        let mut bridge = RuntimeSpatialBridge::new();
+        let session = create_session(&mut bridge);
+        let at = |x, y, z| NativeVoxelAddress { x, y, z };
+        // A post with an arm each way, and a lamp on one of them.
+        let post = (0..6).map(|y| at(0, y, 0));
+        let arms = (-3..4).filter(|x| *x != 0).map(|x| at(x, 4, 0));
+        let edits: Vec<_> = (post.chain(arms).map(|at| set(at, 1)))
+            .chain([set(at(3, 3, 0), 2)])
+            .collect();
+        let api = api(&mut bridge);
+        let mut edited = NativeVoxelEditReceipt::default();
+        let mut error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
+        let transaction = NativeVoxelEditTransaction {
+            session,
+            edits: edits.as_ptr(),
+            edits_len: edits.len(),
+        };
+        let status =
+            unsafe { (api.apply_edits)(api.context, &transaction, &mut edited, &mut error) };
+        assert_eq!(status, ABI_OK);
+
+        let cut = [at(1, 4, 0), at(-1, 4, 0)];
+        let ground = [NativeVoxelBodySceneRegion {
+            min: at(-100, -100, -100),
+            max: at(100, 1, 100),
+        }];
+        let lamp = [2];
+        let mut search = |most_voxels, ground_slots: &[u32], ignored_slots: &[u32]| {
+            let request = NativeVoxelLooseRequest {
+                session,
+                cut: cut.as_ptr(),
+                cut_len: cut.len(),
+                cut_regions: std::ptr::null(),
+                cut_regions_len: 0,
+                ground_regions: ground.as_ptr(),
+                ground_regions_len: 1,
+                ground_slots: ground_slots.as_ptr(),
+                ground_slots_len: ground_slots.len(),
+                ignored_regions: std::ptr::null(),
+                ignored_regions_len: 0,
+                ignored_slots: ignored_slots.as_ptr(),
+                ignored_slots_len: ignored_slots.len(),
+                most_voxels,
+            };
+            let mut found = std::mem::MaybeUninit::uninit();
+            let status =
+                unsafe { (api.find_loose)(api.context, &request, found.as_mut_ptr(), &mut error) };
+            assert_eq!(status, ABI_OK);
+            let found = unsafe { found.assume_init() };
+            let voxels = unsafe { std::slice::from_raw_parts(found.voxels, found.voxels_len) };
+            let pieces = unsafe { std::slice::from_raw_parts(found.pieces, found.pieces_len) };
+            let pieces: Vec<Vec<_>> = (pieces.iter())
+                .map(|piece| {
+                    let first = piece.first as usize;
+                    let of = &voxels[first..first + piece.count as usize];
+                    let mut of: Vec<_> = of.iter().map(|at| [at.x, at.y, at.z]).collect();
+                    of.sort_unstable();
+                    of
+                })
+                .collect();
+            (pieces, found.too_large_count)
+        };
+        let west = vec![[-3, 4, 0], [-2, 4, 0]];
+        let lit = vec![[2, 4, 0], [3, 3, 0], [3, 4, 0]];
+        assert_eq!(search(0, &[], &[]), (vec![lit, west.clone()], 0));
+        // The post is as much too large as the lit arm.
+        assert_eq!(search(2, &[], &[]), (vec![west.clone()], 2));
+        assert_eq!(search(0, &lamp, &[]), (vec![west.clone()], 0));
+        let dark = vec![[2, 4, 0], [3, 4, 0]];
+        assert_eq!(search(0, &[], &lamp), (vec![dark, west], 0));
     }
 
     #[test]

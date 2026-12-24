@@ -52,6 +52,7 @@ mod voxel_body;
 mod voxel_body_surface;
 mod voxel_density;
 mod voxel_edit;
+mod voxel_loose;
 mod voxel_picking;
 mod voxel_residency;
 mod world_origin;
@@ -156,6 +157,7 @@ pub use voxel_edit::{
     VoxelEditApplyError, VoxelEditFact, VoxelEditReceipt, VoxelEditRejection, VoxelEditService,
     VoxelProjectionRevisions, VoxelSourceRevision, MAX_VOXEL_COORDINATE_ABS,
 };
+pub use voxel_loose::{LoosePiece, LooseSearch, LooseVoxels};
 pub use voxel_picking::{VoxelPickError, VoxelPickRay, VoxelPickService};
 pub use voxel_residency::{
     DeferredChunkRebuild, ResidentVoxelChunk, VoxelChunkIdentity, VoxelChunkPayload,

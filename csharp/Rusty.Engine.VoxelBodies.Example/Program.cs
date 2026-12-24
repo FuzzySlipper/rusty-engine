@@ -13,6 +13,8 @@ host.Call(Felling.Run);
 host.Call(Felling.SettleOntoOthers);
 host.Call(Felling.BreakRock);
 host.Call(Felling.FellFarOut);
+host.Call(Loosening.Undermine);
+host.Call(Loosening.Carve);
 host.Call(Saving.Run);
 Showing showing = new();
 host.Call(showing.Build);
