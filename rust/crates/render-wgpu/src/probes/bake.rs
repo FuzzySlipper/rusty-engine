@@ -171,6 +171,14 @@ impl Field {
         }
     }
 
+    /// Whether the probe at a place is inside geometry, and its reach.
+    fn walled(&self, place: IVec3) -> (bool, [u8; 3]) {
+        let (brick, index) = within(place);
+        (self.bricks.get(&brick)).map_or((false, [CLEAR; 3]), |held| {
+            (held.ring[index] != 0, held.reach[index])
+        })
+    }
+
     fn ring(&self, place: IVec3) -> Option<u8> {
         let (brick, index) = within(place);
         Some(self.bricks.get(&brick)?.ring[index])
@@ -324,68 +332,110 @@ impl Field {
             // The next brick's cell.
             return [NO_WALL; 3];
         }
-        let rock = cells([low, low + 1]).all(|local| {
-            let (held, index) = self.shown(brick, local);
-            held.ring[index] != 0
-        });
-        if rock {
-            // Passages narrower than the spacing: no side of such a cell is
-            // the better one, and a corner of it may have no light.
-            return [NO_WALL; 3];
-        }
-        std::array::from_fn(|axis| {
-            let mut farthest = 0.0_f32;
-            let mut mask = 0;
-            for (bit, (du, dv)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                let mut local = low;
-                local[(axis + 1) % 3] += du;
-                local[(axis + 2) % 3] += dv;
-                let (held, index) = self.shown(brick, local);
-                let reach = held.reach[index][axis];
-                if held.ring[index] != 0 {
-                    // Inside geometry, its rays may cross no surface, and its
-                    // value is a fill: it counts as a wall at the face.
-                    mask |= 1 << bit;
-                } else if reach != CLEAR {
-                    mask |= 1 << bit;
-                    farthest = farthest.max(f32::from(reach) / 255.0);
-                }
-            }
-            if mask == 0 {
-                NO_WALL
-            } else {
-                // Half floats keep 1/128 between 8 and 16: under 2 cm at 2 m.
-                mask as f32 + farthest.min(0.99)
-            }
-        })
+        cell_walls(&std::array::from_fn(|corner| {
+            let (held, index) = self.shown(brick, low + corner_of(corner));
+            (held.ring[index] != 0, held.reach[index])
+        }))
     }
 }
 
-/// Trilinear irradiance at a surface from the probes with values around it,
-/// `lookup` giving a probe's coefficients (none for a probe without a value);
-/// `None` among valueless probes only.
+/// A cell's corner by its number, x fastest.
+fn corner_of(number: usize) -> IVec3 {
+    let bit = |bit: usize| (number >> bit & 1) as i32;
+    IVec3::new(bit(0), bit(1), bit(2))
+}
+
+/// [`Field::walls`] from whether each of the cell's corners ([`corner_of`])
+/// is inside geometry, and its reach.
+fn cell_walls(corners: &[(bool, [u8; 3]); 8]) -> [f32; 3] {
+    if corners.iter().all(|(inside, _)| *inside) {
+        // Passages narrower than the spacing: no side of such a cell is
+        // the better one, and a corner of it may have no light.
+        return [NO_WALL; 3];
+    }
+    std::array::from_fn(|axis| {
+        let mut farthest = 0.0_f32;
+        let mut mask = 0;
+        for bit in 0..4 {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let (inside, reach) = corners[(bit & 1) << u | (bit >> 1) << v];
+            if inside {
+                // Inside geometry, its rays may cross no surface, and its
+                // value is a fill: it counts as a wall at the face.
+                mask |= 1 << bit;
+            } else if reach[axis] != CLEAR {
+                mask |= 1 << bit;
+                farthest = farthest.max(f32::from(reach[axis]) / 255.0);
+            }
+        }
+        if mask == 0 {
+            NO_WALL
+        } else {
+            // Half floats keep 1/128 between 8 and 16: under 2 cm at 2 m.
+            mask as f32 + farthest.min(0.99)
+        }
+    })
+}
+
+/// Where in its cell a sample at `within` reads, kept on its side of the
+/// cell's walls: `probe_cell_side` in `lighting.wgsl`.
+fn beside_walls(within: Vec3, walls: [f32; 3]) -> Vec3 {
+    let kept = std::array::from_fn(|axis| {
+        let (u, v) = (within[(axis + 1) % 3], within[(axis + 2) % 3]);
+        let mask = walls[axis] as u32;
+        let side = f32::from(u8::from(within[axis] > walls[axis].fract()));
+        let share: f32 = (0..4)
+            .filter(|bit| mask & (1 << bit) != 0)
+            .map(|bit| {
+                let along = |high: bool, at: f32| if high { at } else { 1.0 - at };
+                along(bit & 1 != 0, u) * along(bit & 2 != 0, v)
+            })
+            .sum();
+        within[axis] + (side - within[axis]) * share
+    });
+    Vec3::from_array(kept)
+}
+
+/// What a surface reads at a corner of its cell.
+#[derive(Clone, Copy)]
+struct Corner {
+    /// None for a probe without light.
+    sh: Option<Sh>,
+    inside: bool,
+    reach: [u8; 3],
+}
+
+/// Trilinear irradiance at a surface from the probes with light around it, on
+/// its own side of the walls between them as a fragment's is; `None` among
+/// probes without light only.
 fn irradiance_with(
     lattice: Lattice,
     position: Vec3,
     normal: Vec3,
-    mut lookup: impl FnMut(IVec3) -> Option<Sh>,
+    mut lookup: impl FnMut(IVec3) -> Corner,
 ) -> Option<Vec3> {
     let sample = position + normal * (lattice.spacing * NORMAL_OFFSET);
     let (base, t) = lattice.place(sample);
-    let mut sum = [Vec3::ZERO; 4];
-    let mut total = 0.0;
-    for corner in cells([IVec3::ZERO, IVec3::ONE]) {
-        let Some(sh) = lookup(base + corner) else {
-            continue;
-        };
-        let at = corner.as_vec3();
-        let weight = (at * t + (1.0 - at) * (1.0 - t)).element_product();
-        for (sum, coefficient) in sum.iter_mut().zip(sh) {
-            *sum += coefficient * weight;
+    let corners: [Corner; 8] = std::array::from_fn(|corner| lookup(base + corner_of(corner)));
+    let walls = cell_walls(&corners.map(|corner| (corner.inside, corner.reach)));
+    let at = |t: Vec3| {
+        let mut sum = [Vec3::ZERO; 4];
+        let mut total = 0.0;
+        for (corner, number) in corners.iter().zip(0..) {
+            let Some(sh) = corner.sh else {
+                continue;
+            };
+            let at = corner_of(number).as_vec3();
+            let weight = (at * t + (1.0 - at) * (1.0 - t)).element_product();
+            for (sum, coefficient) in sum.iter_mut().zip(sh) {
+                *sum += coefficient * weight;
+            }
+            total += weight;
         }
-        total += weight;
-    }
-    (total > 1e-4).then(|| irradiance_along(&sum.map(|c| c / total), normal))
+        (total > 1e-4).then(|| irradiance_along(&sum.map(|c| c / total), normal))
+    };
+    // Only probes in geometry on its side: what there is, as they are filled.
+    at(beside_walls(t, walls)).or_else(|| at(t))
 }
 
 /// Irradiance along `normal` from a probe's coefficients.
@@ -532,8 +582,12 @@ pub(super) fn bake_bricks(
         .collect();
     let mut records = vec![miss; probes.len() * RAYS as usize];
     for pass in 0..bounces.max(1) {
-        let previous: Vec<Option<Sh>> = (probes.iter())
-            .map(|probe| probe.valid.then_some(probe.sh))
+        let previous: Vec<Corner> = (probes.iter())
+            .map(|probe| Corner {
+                sh: probe.valid.then_some(probe.sh),
+                inside: !probe.valid,
+                reach: probe.reach,
+            })
             .collect();
         let mut items: Vec<_> = (probes.iter_mut())
             .zip(records.chunks_mut(RAYS as usize))
@@ -617,7 +671,8 @@ pub(super) fn bake_bricks(
                         if let Some(at) = here.get(&brick) {
                             return previous[at * PROBES + index];
                         }
-                        match field.found(place) {
+                        let (inside, reach) = field.walled(place);
+                        let sh = match field.found(place) {
                             Found::Light(sh) => Some(sh),
                             Found::Nothing => None,
                             Found::Unbaked => {
@@ -625,7 +680,8 @@ pub(super) fn bake_bricks(
                                 None
                             }
                             Found::Open => Some(open),
-                        }
+                        };
+                        Corner { sh, inside, reach }
                     };
                     let irradiance =
                         irradiance_with(lattice, record.position, record.normal, lookup)

@@ -9,7 +9,8 @@
 //!     [--sun-range M] [--sun-texels N] [--sun-soft on] [--steady yes]
 //!     [--shadows raster|traced]
 //!     [--sky-range M] [--sky-texels N] [--probes EX,EY,EZ,SPACING[,BOUNCES]|off]
-//!     [--anchor X,Y,Z] [--budget LAYERS] [--lamp-texels N] [--fill LEVEL] [--trees N]
+//!     [--anchor X,Y,Z] [--origin X,Y,Z] [--budget LAYERS]
+//!     [--lamp-texels N] [--fill LEVEL] [--trees N]
 //!     [--occlusion off|screen|traced] [--antialiasing off|msaa|temporal]
 //!     [--stand M,M,...] [--seconds S] [--rate HZ] [--rounds N]
 //! ```
@@ -17,6 +18,9 @@
 //! Modes:
 //! - `stills`: a picture from each `--stand` distance along the way in, its
 //!   indirect light settled.
+//! - `reference`: what `stills` draws and measures, by the offline reference's
+//!   independent paths (a GPU with ray queries), and `reference.csv`. The fill
+//!   reaches only what leaves the scene there: compare with `--fill 0`.
 //! - `sweep`: the way in as a video whose every frame is settled, so what
 //!   changes is the distance's doing alone, and `sweep.csv`.
 //! - `fly`: the same way in, each frame drawn once, as a camera in flight
@@ -47,9 +51,11 @@ use render_host_contracts::{
     RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
 };
 use render_model::{AmbientOcclusionMode, Antialiasing, RendererSettingsDescriptor};
-use render_wgpu::{encode_png, Gpu, OffscreenTarget, RendererOptions};
+use render_wgpu::{
+    encode_png, Gpu, OffscreenTarget, ReferencePart, ReferenceRequest, RendererOptions,
+};
 use scene::{Hour, Lighting};
-use support::Harness;
+use support::{composition_of, Harness};
 use watch::{Eye, Solids, PATCHES};
 
 struct Arguments {
@@ -100,6 +106,7 @@ fn arguments() -> Arguments {
             probe_spacing: 2.0,
             probe_bounces: 2,
             probe_anchor: None,
+            probe_origin: [0; 3],
             fill: 0.02,
             lamp_texels: 512,
             trees: 420,
@@ -144,6 +151,12 @@ fn arguments() -> Arguments {
                     light.probe_spacing = parts[3];
                     light.probe_bounces = parts.get(4).map_or(2, |bounces| *bounces as u32);
                 }
+            }
+            "--origin" => {
+                let parts: Vec<i64> = (value.split(','))
+                    .map(|part| part.parse().expect("--origin is X,Y,Z"))
+                    .collect();
+                light.probe_origin = parts.try_into().expect("--origin is X,Y,Z");
             }
             "--anchor" => {
                 let parts: Vec<f32> = value
@@ -234,7 +247,8 @@ struct Stage {
 
 impl Stage {
     fn new(a: &Arguments) -> Self {
-        let rays = a.traced || a.occlusion == AmbientOcclusionMode::RayTraced;
+        let rays =
+            a.traced || a.mode == "reference" || a.occlusion == AmbientOcclusionMode::RayTraced;
         let gpu = if rays {
             Gpu::headless_with_ray_queries().expect("a device that traces rays")
         } else {
@@ -490,6 +504,48 @@ fn stills(a: &Arguments) {
         std::fs::write(a.out.join(format!("at-{z:.0}.png")), png).expect("write the frame");
     }
     std::fs::write(a.out.join("stills.csv"), recorder.finish()).expect("write the measurements");
+}
+
+fn reference(a: &Arguments) {
+    let mut stage = Stage::new(a);
+    let mut recorder = Recorder::new(a.size, None);
+    for &z in &a.stands {
+        let camera = camera(z);
+        stage.follow(&camera);
+        let renderer = &mut stage.harness.renderer;
+        renderer.set_view_composition(&composition_of(camera.clone()), 0.0);
+        let request = ReferenceRequest {
+            width: a.size[0],
+            height: a.size[1],
+            ..ReferenceRequest::default()
+        };
+        let light = renderer
+            .render_reference(request, 0.0, |_| {})
+            .expect("the reference renders");
+        println!(
+            "at {z} m: a pixel's error {:.4}",
+            light.progress.last().expect("batches").halves_rms
+        );
+        stage.rgba = (light.light(ReferencePart::Total).iter())
+            .flat_map(|[r, g, b]| [encoded(*r), encoded(*g), encoded(*b), u8::MAX])
+            .collect();
+        let frame = stage.frame(0.0, z, &camera);
+        recorder.take(&frame);
+        let png = encode_png(a.size[0], a.size[1], &frame.rgba).expect("encode the frame");
+        std::fs::write(a.out.join(format!("at-{z:.0}.png")), png).expect("write the frame");
+    }
+    std::fs::write(a.out.join("reference.csv"), recorder.finish()).expect("write the measurements");
+}
+
+/// Linear light as a frame of the renderer's holds it.
+fn encoded(linear: f32) -> u8 {
+    let linear = linear.clamp(0.0, 1.0);
+    let curved = if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (curved * 255.0).round() as u8
 }
 
 /// Where the sweep's camera is at `share` of the way in: its distance falls
@@ -758,6 +814,7 @@ fn main() {
     }
     match a.mode.as_str() {
         "stills" => stills(&a),
+        "reference" => reference(&a),
         "sweep" => sweep(&a, true),
         "fly" => sweep(&a, false),
         "walk" => walk(&a),

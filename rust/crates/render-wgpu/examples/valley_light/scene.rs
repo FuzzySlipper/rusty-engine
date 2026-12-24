@@ -442,6 +442,9 @@ pub struct Lighting {
     pub probe_bounces: u32,
     /// Where the probe volume stands, if it does not follow the camera.
     pub probe_anchor: Option<[f32; 3]>,
+    /// The world's origin the volume is told of: metres the probes stand
+    /// aside against the scene.
+    pub probe_origin: [i64; 3],
     /// The deliberate fill every surface takes, sheltered or not.
     pub fill: f32,
     pub lamp_texels: u32,
@@ -580,7 +583,7 @@ impl Lighting {
                 bounces: self.probe_bounces,
                 // The ambient light is the deliberate fill and stays.
                 ambient: IndirectAmbient::Floor,
-                origin: [0; 3],
+                origin: self.probe_origin,
             }),
         })
     }

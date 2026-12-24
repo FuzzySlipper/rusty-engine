@@ -358,7 +358,9 @@ mean, or its atlas region's) lit by the directional, point and spot lights that 
 rays; `bounces` passes (1 to 4) carry that light on, each pass one bounce
 further. A probe inside rock is filled from its neighbours: one on a wall's
 surface from the side its rays found open, one inside the wall from the side
-its nearest way out faces.
+its nearest way out faces. A surface that a ray meets reads the probes on its
+own side of a wall, as a drawn one does, so daylight does not come through a
+wall with the bounces.
 
 Where the volume covers a surface the standard shader samples it trilinearly
 (offset along the normal) in place of the ambient and hemisphere rows and
@@ -464,6 +466,14 @@ draws exactly as before.
   (144 bytes, a short wait on the render thread). When the sky changes just as
   a bake starts, that bake still sees the last sky, and the volume bakes again
   once the new one's light is built.
+- How true the light is, against the [reference](#a-reference-to-judge-by) in a
+  roofed hall of `valley_light` by day without its fill: at 2 m spacing two
+  bounces give 0.6 to 1.0 of the true light on walls and 0.8 to 1.3 on floors,
+  four about a quarter more on the walls. Where the lattice falls against the
+  walls is part of that: two like rooms can differ by 1.4 to 1.7 times on a
+  wall at 2 m, by 1.1 at 1 m. A room first baked from afar reads the ground
+  before its door as open to the sky until something there changes: up to 5 %
+  brighter than one baked from nearby.
 - The light inside geometry is filled from the probes outside within three
   steps, the same in whatever order the bricks bake. A passage narrower than
   the spacing may hold no probe: the volume then lights its first three
@@ -678,7 +688,8 @@ cases with known answers in `render-wgpu/tests/ray_reference.rs`.
 measures whether a place keeps its brightness as the camera comes to it from
 620 m off, and how soon it answers an edit: a valley under a ridge, a street
 with lamps and a hall with a hatch in its roof, with eleven patches of floor
-and wall read in linear light in every frame. `sweep` and `walk` film the way
+and wall read in linear light in every frame. `reference` measures the same patches
+in the [reference](#a-reference-to-judge-by)'s light. `sweep` and `walk` film the way
 in, `breach` opens and shuts the hatch, `cost` times seven phases, and its
 flags set the shadows', the sky's and the probes' reach (its header lists
 them).

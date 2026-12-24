@@ -750,37 +750,42 @@ fn a_hall_far_from_the_box_is_dark_and_brightens_when_its_roof_opens() {
 fn a_wall_thinner_than_the_spacing_keeps_the_sky_beyond_it_out_of_a_closed_room() {
     // 1 m walls under probes 2 m apart that reach past them: the probes
     // outside see the sky, and a trilinear sample at the walls' inner faces
-    // would read them across the wall.
+    // would read them across the wall, a fragment's as well as a bounce's.
     let mut harness = own_lights();
     room(&mut harness, true);
-    harness.apply(vec![
-        ambient(0.6),
-        RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
-            indirect_light: Some(IndirectLightDescriptor {
-                center: [0.0, 2.0, 0.0],
-                extent: [7.0, 4.0, 7.0],
-                spacing: 2.0,
-                bounces: 1,
-                ambient: IndirectAmbient::Sky,
-                origin: [0; 3],
+    harness.apply(vec![ambient(0.6)]);
+    // The probes at each metre against the walls.
+    for (place, bounces) in (0..8).flat_map(|place| [(place, 1), (place, 4)]) {
+        let origin = [place & 1, place >> 1 & 1, place >> 2];
+        harness.apply(vec![
+            NO_VOLUME,
+            RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
+                indirect_light: Some(IndirectLightDescriptor {
+                    center: [0.0, 2.0, 0.0],
+                    extent: [7.0, 4.0, 7.0],
+                    spacing: 2.0,
+                    bounces,
+                    ambient: IndirectAmbient::Sky,
+                    origin,
+                }),
             }),
-        }),
-    ]);
-    if !bake(&mut harness).walls {
-        // A software adapter's one-read encoding samples across walls.
-        return;
+        ]);
+        if !bake(&mut harness).walls {
+            // A software adapter's one-read encoding samples across walls.
+            return;
+        }
+        // Looking into a corner: two walls, the floor and the roof.
+        let (_, frame) = harness.render(&camera([2.5, 2.0, 2.5], 225.0, -10.0));
+        let mean = frame
+            .chunks(4)
+            .map(|texel| texel[..3].iter().map(|c| f64::from(*c)).sum::<f64>() / 3.0)
+            .sum::<f64>()
+            / f64::from(WIDTH * HEIGHT);
+        assert!(
+            mean < 3.0,
+            "the sky leaks through the walls: mean {mean:.2} after {bounces} bounces at {origin:?}"
+        );
     }
-    // Looking into a corner: two walls, the floor and the roof.
-    let (_, frame) = harness.render(&camera([2.5, 2.0, 2.5], 225.0, -10.0));
-    let mean = frame
-        .chunks(4)
-        .map(|texel| texel[..3].iter().map(|c| f64::from(*c)).sum::<f64>() / 3.0)
-        .sum::<f64>()
-        / f64::from(WIDTH * HEIGHT);
-    assert!(
-        mean < 3.0,
-        "the sky leaks through the walls: mean {mean:.2}"
-    );
 }
 
 #[test]
