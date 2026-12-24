@@ -813,7 +813,7 @@ fn at_places(count: u32, scaled: bool) -> ParticleEmitterDescriptor {
 
 #[test]
 fn births_follow_the_places_weights_and_the_living_stay_when_they_change() {
-    let gpu = Gpu::headless().expect("a headless adapter");
+    let (_turn, gpu) = crate::gpu::test_device::shared();
     let mut particles = simulated(&gpu);
     // None are born while there is no list.
     create(&mut particles, 1, at_places(50, false), None).unwrap();
@@ -877,8 +877,69 @@ fn births_follow_the_places_weights_and_the_living_stay_when_they_change() {
 }
 
 #[test]
+fn a_stream_over_places_is_born_there_after_a_shift_a_restore_and_a_new_anchor() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut particles = simulated(&gpu);
+    let one = |x| ParticlePlace {
+        half_width: 0.0,
+        ..place(x, 1.0)
+    };
+    // Two in each step.
+    let stream = || ParticleEmitterDescriptor {
+        rate_per_second: 120.0,
+        ..at_places(0, false)
+    };
+    let update = |particles: &mut Particles, anchor| {
+        let handle = ParticleEmitterHandle::new(1);
+        let patch = ParticleEmitterPatch {
+            anchor: Some(anchor),
+            ..Default::default()
+        };
+        let op = ParticleProjectionOp::Update { handle, patch };
+        particles.apply(&op, None, NO_ENTITIES).unwrap();
+    };
+    // Where along x each one lives, in order.
+    let along = |particles: &mut Particles| {
+        let mut along: Vec<f32> = (particles.living(&gpu).iter())
+            .map(|of| of.position.x)
+            .collect();
+        along.sort_by(f32::total_cmp);
+        along
+    };
+    set_places(&mut particles, &[one(100.0)]);
+    create(&mut particles, 1, stream(), None).unwrap();
+    particles.advance(1.0 / 60.0, NO_ENTITIES);
+    assert_eq!(along(&mut particles), [100.0; 2]);
+
+    // The world's origin moves, and the list is given anew: what lives is
+    // moved, and what is born is at the new place.
+    particles.shift(&gpu, Vec3::X * -100.0);
+    set_places(&mut particles, &[one(0.0)]);
+    particles.advance(1.0 / 60.0, NO_ENTITIES);
+    assert_eq!(along(&mut particles), [0.0; 4]);
+
+    // Another renderer goes on from there.
+    let read = particles.read(&gpu);
+    let mut restored = simulated(&gpu);
+    set_places(&mut restored, &[one(0.0)]);
+    create(&mut restored, 1, stream(), None).unwrap();
+    restored.adopt(read, &mut |_| None);
+    restored.advance(1.0 / 60.0, NO_ENTITIES);
+    assert_eq!(along(&mut restored), [0.0; 6]);
+
+    // To an anchor in the world and back leaves none on the way.
+    let far = [40.0, 0.0, 0.0];
+    update(&mut particles, ParticleAnchor::World { position: far });
+    particles.advance(1.0 / 60.0, NO_ENTITIES);
+    assert_eq!(along(&mut particles)[4..], [40.0; 2]);
+    update(&mut particles, stream().anchor);
+    particles.advance(1.0 / 60.0, NO_ENTITIES);
+    assert_eq!(along(&mut particles)[..6], [0.0; 6]);
+}
+
+#[test]
 fn a_list_replaced_while_steps_wait_gives_them_the_places_they_were_queued_with() {
-    let gpu = Gpu::headless().expect("a headless adapter");
+    let (_turn, gpu) = crate::gpu::test_device::shared();
     let mut particles = simulated(&gpu);
     set_places(&mut particles, &[place(0.0, 1.0)]);
     emit(&mut particles, at_places(30, false)).unwrap();
@@ -894,7 +955,7 @@ fn a_list_replaced_while_steps_wait_gives_them_the_places_they_were_queued_with(
 
 #[test]
 fn what_is_born_at_a_larger_place_is_the_same_thing_larger() {
-    let gpu = Gpu::headless().expect("a headless adapter");
+    let (_turn, gpu) = crate::gpu::test_device::shared();
     let mut particles = simulated(&gpu);
     let sized = |x, scale| ParticlePlace {
         half_width: 0.0,
@@ -948,7 +1009,7 @@ fn what_is_born_at_a_larger_place_is_the_same_thing_larger() {
 
 #[test]
 fn each_place_has_a_wind_of_its_own() {
-    let gpu = Gpu::headless().expect("a headless adapter");
+    let (_turn, gpu) = crate::gpu::test_device::shared();
     let mut particles = simulated(&gpu);
     let windy = |x, wind| ParticlePlace {
         wind,

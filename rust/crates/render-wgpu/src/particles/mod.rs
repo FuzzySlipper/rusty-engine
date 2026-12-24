@@ -85,7 +85,9 @@ struct Emitter {
     carry: f64,
     /// Particles born so far: the next one's number.
     born: u32,
-    /// Where it stood when it last spawned, while it spawns in every step.
+    /// Where it stood in the world when it last spawned, while it spawns in
+    /// every step; none for one over a list of places, which has no way of
+    /// its own.
     trail: Option<Vec3>,
     /// What the next step gives birth to.
     spawns: Vec<Spawn>,
@@ -508,7 +510,12 @@ impl Particles {
             }
             match anchor(descriptor, entities) {
                 Ok(to) => {
-                    let from = emitter.trail.replace(to).unwrap_or(to);
+                    let from = if matches!(descriptor.anchor, ParticleAnchor::Places { .. }) {
+                        emitter.trail = None;
+                        to
+                    } else {
+                        emitter.trail.replace(to).unwrap_or(to)
+                    };
                     spawning.push((*key, from, to, 0, 0));
                 }
                 Err(issue) => {
