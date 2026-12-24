@@ -473,6 +473,14 @@ adapter holds 65,536 at most. `gpu.passes` times the simulation as
 `particle-steps`, and what a view culls, sorts and lays out as
 `particle-lists`.
 
+The first time a game runs on a machine, its driver still has to compile what draws
+particles. The renderer has that done beside the game once the level's first frame is
+drawn, within 3 seconds on a Radeon 8060S and 5 on an RTX 3080. A burst after
+that is as quick as any later one; one before it can hold a frame, for over a second
+on the RTX 3080. So let a loading screen stand that long over the drawn level the
+first time, or let the first shots wait. Later starts find it all in the driver's
+cache.
+
 Living particles are the renderer's, not part of the committed scene, and
 cross with it as the [fog regions' cells](weather.md) do:
 `engine.renderer.snapshot` writes them (`particles.json`, `particles.bin`) for
