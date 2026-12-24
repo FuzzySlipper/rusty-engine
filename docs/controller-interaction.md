@@ -107,6 +107,21 @@ selected eligible target persists within release bounds even when another
 target becomes slightly closer. Explicit cycling chooses another eligible
 acquisition target. Selection does not perform an action.
 
+By default a guard of higher priority is selected over the chest beside it that
+the player looks straight at, and a selected target holds until it leaves the
+release bounds. Set the query's `AimMargin` to put aim first. The best score
+among the usable targets in the acquisition bounds then wins, and only targets
+within the margin of it compete: the selected one is kept, or else priority and
+then the score decide. The margin is in units of the score, which are radians
+with the default weights; 0.03 is about 1.7 degrees. Cycling goes round the
+targets within the margin. When none is usable, the selected target holds inside
+the release bounds as before.
+
+`Update` and `Preview` return a readout with a new list at each call. To pick
+every update without allocating, pass a `List<InteractionObservation>` that you
+keep: they write the same candidates over it and return the selected target and
+the reason as an `InteractionPick`.
+
 `Observe` returns candidates within release bounds; `Inspect` includes all
 supplied candidates for discovery. `Preview` reports what `Update` would select
 from the same facts, by the same acquisition, retention and ranking, without

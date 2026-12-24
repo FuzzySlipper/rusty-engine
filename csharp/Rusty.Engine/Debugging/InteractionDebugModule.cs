@@ -41,6 +41,7 @@ public sealed partial class InteractionDebugModule(WorldInteraction interaction,
             writer.WriteNumber("maximumDistance", readout.Scene.Query.MaximumDistance);
             writer.WriteNumber("releaseDistance", readout.Scene.Query.ReleaseDistance);
             if (readout.Scene.Query.DistanceOrigin is {} origin) Point(writer, "distanceOrigin", origin);
+            if (readout.Scene.Query.AimMargin is {} margin) writer.WriteNumber("aimMargin", margin);
             writer.WriteEndObject();
             writer.WriteNumber("totalCandidates", readout.Focus.Candidates.Count);
             writer.WriteBoolean("truncated", readout.Focus.Candidates.Count > _maximumCandidates);

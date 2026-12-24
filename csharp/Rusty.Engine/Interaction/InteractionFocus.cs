@@ -19,10 +19,15 @@ public readonly record struct InteractionCandidate(
 /// <summary>Reticle or free-cursor ray. Cone angles are radians and distances are world units.
 /// Release bounds must contain acquisition bounds. Higher priority wins, then weighted
 /// angular/distance score, then stable ID/revision. DistanceOrigin optionally separates
-/// player reach from an offset free-cursor ray origin. Weights are nonnegative.</summary>
+/// player reach from an offset free-cursor ray origin. Weights are nonnegative.
+/// AimMargin, in units of the score (radians with the weights left out), puts aim first: whatever
+/// is Ready and scores best in the acquisition bounds wins, and only among those within the margin
+/// of it do the selected target, then priority, then the score decide. Without it the selected
+/// target holds inside the release bounds and priority comes before aim.</summary>
 public readonly record struct InteractionQuery(
     Vector3 Origin, Vector3 Direction, float AcquireAngleRadians, float ReleaseAngleRadians,
-    float MaximumDistance, float ReleaseDistance, float AngularWeight = 1, float DistanceWeight = 0, Vector3? DistanceOrigin = null);
+    float MaximumDistance, float ReleaseDistance, float AngularWeight = 1, float DistanceWeight = 0, Vector3? DistanceOrigin = null,
+    float? AimMargin = null);
 
 public readonly record struct InteractionObservation(
     InteractionCandidate Candidate, float Distance, float AngleRadians, bool WithinAcquisition,
@@ -32,13 +37,24 @@ public readonly record struct InteractionObservation(
 public sealed record InteractionReadout(InteractionTarget? Selected, InteractionReason Reason,
     IReadOnlyList<InteractionObservation> Candidates);
 
+/// <summary>What Update or Preview selects and why, when the caller keeps the list of observations.</summary>
+public readonly record struct InteractionPick(InteractionTarget? Selected, InteractionReason Reason);
+
 /// <summary>Optional product-held sticky focus. No registry, spatial state, input loop or effects.</summary>
 public sealed class InteractionFocus
 {
+    private readonly Comparison<InteractionObservation> _rank;
+    // What _rank reads: the query in hand, and the score up to which its candidates count as equally aimed at.
+    private InteractionQuery _query;
+    private double _level;
+
+    public InteractionFocus() => _rank = Rank;
+
     public InteractionTarget? Selected { get; private set; }
     public void Clear() => Selected = null;
 
-    /// <summary>Updates ordinary human focus. Cycle direction is -1, 0 or +1; cycling is explicit.</summary>
+    /// <summary>Updates ordinary human focus. Cycle direction is -1, 0 or +1; cycling is explicit, and
+    /// with an AimMargin goes round the targets within it.</summary>
     public InteractionReadout Update(ReadOnlySpan<InteractionCandidate> candidates, InteractionQuery query, int cycleDirection = 0)
     {
         InteractionReadout readout = Preview(candidates, query, cycleDirection);
@@ -46,35 +62,68 @@ public sealed class InteractionFocus
         return readout;
     }
 
+    /// <summary>The same, writing the readout's candidates over a list the caller keeps: it allocates
+    /// only when the list has to grow.</summary>
+    public InteractionPick Update(ReadOnlySpan<InteractionCandidate> candidates, InteractionQuery query,
+        List<InteractionObservation> observations, int cycleDirection = 0)
+    {
+        InteractionPick pick = Preview(candidates, query, observations, cycleDirection);
+        Selected = pick.Selected;
+        return pick;
+    }
+
     /// <summary>What Update would select from these facts, by the same acquisition, retention and
     /// ranking; Selected does not change. Ordinary use still goes through Update and UseFocused.</summary>
     public InteractionReadout Preview(ReadOnlySpan<InteractionCandidate> candidates, InteractionQuery query, int cycleDirection = 0)
     {
+        List<InteractionObservation> rows = [];
+        InteractionPick pick = Preview(candidates, query, rows, cycleDirection);
+        return new(pick.Selected, pick.Reason, rows.AsReadOnly());
+    }
+
+    /// <summary>The same, writing the readout's candidates over a list the caller keeps: it allocates
+    /// only when the list has to grow.</summary>
+    public InteractionPick Preview(ReadOnlySpan<InteractionCandidate> candidates, InteractionQuery query,
+        List<InteractionObservation> observations, int cycleDirection = 0)
+    {
         if (cycleDirection is < -1 or > 1) throw new ArgumentOutOfRangeException(nameof(cycleDirection));
-        List<InteractionObservation> rows = Evaluate(candidates, query);
-        int retainedIndex = rows.FindIndex(x => x.Candidate.Target == Selected && x.WithinRelease && x.Reason == InteractionReason.Ready);
-        InteractionObservation? retained = retainedIndex >= 0 ? rows[retainedIndex] : null;
-        List<InteractionObservation> eligible = rows.FindAll(x => x.WithinAcquisition && x.Reason == InteractionReason.Ready);
-        InteractionTarget? next = retained?.Candidate.Target;
-        if (cycleDirection != 0 && eligible.Count > 0)
+        Evaluate(candidates, query, observations);
+        InteractionTarget? first = null, held = null;
+        int eligible = 0, current = -1;
+        bool heldLevel = false;
+        foreach (InteractionObservation row in observations)
         {
-            int current = eligible.FindIndex(x => x.Candidate.Target == Selected);
-            int chosen = current < 0 ? (cycleDirection > 0 ? 0 : eligible.Count - 1)
-                : (current + cycleDirection + eligible.Count) % eligible.Count;
-            next = eligible[chosen].Candidate.Target;
+            if (row.Reason != InteractionReason.Ready) continue;
+            bool level = IsLevel(Score(row)), isSelected = row.Candidate.Target == Selected;
+            if (isSelected && held is null) (held, heldLevel) = (Selected, level);
+            if (!row.WithinAcquisition || !level) continue;
+            if (isSelected && current < 0) current = eligible;
+            first ??= row.Candidate.Target;
+            eligible++;
         }
-        else if (next is null && eligible.Count > 0) next = eligible[0].Candidate.Target;
-        return Readout(rows, next);
+        InteractionTarget? next = held is not null && (heldLevel || eligible == 0) ? held : first;
+        if (cycleDirection != 0 && eligible > 0)
+        {
+            int chosen = current < 0 ? (cycleDirection > 0 ? 0 : eligible - 1)
+                : (current + cycleDirection + eligible) % eligible;
+            foreach (InteractionObservation row in observations)
+                if (row.Reason == InteractionReason.Ready && row.WithinAcquisition && IsLevel(Score(row)) && chosen-- == 0)
+                {
+                    next = row.Candidate.Target;
+                    break;
+                }
+        }
+        return Pick(observations, next);
     }
 
     /// <summary>Read-only agent or UI query; does not acquire, switch, aim or use a target.</summary>
     public InteractionReadout Observe(ReadOnlySpan<InteractionCandidate> candidates, InteractionQuery query)
-        => Readout(Evaluate(candidates, query), Selected);
+        => Readout(candidates, query, includeOutside: false);
 
     /// <summary>Lists all supplied candidates, including off-reticle/out-of-range rejection facts.
     /// Unlike Observe, this is for discovery; it does not change selection or broaden use eligibility.</summary>
     public InteractionReadout Inspect(ReadOnlySpan<InteractionCandidate> candidates, InteractionQuery query)
-        => Readout(Evaluate(candidates, query, includeOutside: true), Selected);
+        => Readout(candidates, query, includeOutside: true);
 
     /// <summary>Explicit target-ID assistance removes only the need to aim a ray at the object.
     /// Fresh identity, availability, visibility, reach and query range still apply. It does not turn the camera.</summary>
@@ -97,44 +146,66 @@ public sealed class InteractionFocus
         return identityPresent ? InteractionReason.StaleTarget : InteractionReason.InvalidTarget;
     }
 
-    private static InteractionReadout Readout(List<InteractionObservation> rows, InteractionTarget? selected)
+    private InteractionReadout Readout(ReadOnlySpan<InteractionCandidate> candidates, InteractionQuery query, bool includeOutside)
     {
-        InteractionTarget? live = null;
-        for (int i = 0; i < rows.Count; i++)
-        {
-            bool isSelected = rows[i].Candidate.Target == selected && rows[i].WithinRelease && rows[i].Reason == InteractionReason.Ready;
-            rows[i] = rows[i] with { Selected = isSelected };
-            if (isSelected) live = selected;
-        }
-        InteractionReason reason = InteractionReason.NoCandidate;
-        if (live.HasValue) reason = InteractionReason.Ready;
-        else if (rows.Count > 0)
-        {
-            int acquired = rows.FindIndex(x => x.WithinAcquisition);
-            reason = acquired >= 0 ? rows[acquired].Reason : InteractionReason.OutsideQuery;
-        }
-        return new(live, reason, rows.AsReadOnly());
+        List<InteractionObservation> rows = [];
+        Evaluate(candidates, query, rows, includeOutside);
+        InteractionPick pick = Pick(rows, Selected);
+        return new(pick.Selected, pick.Reason, rows.AsReadOnly());
     }
 
-    private static List<InteractionObservation> Evaluate(ReadOnlySpan<InteractionCandidate> candidates, InteractionQuery query, bool includeOutside = false)
+    /// <summary>Marks a target's rows as selected, if it can be, and says why nothing is otherwise.</summary>
+    private static InteractionPick Pick(List<InteractionObservation> rows, InteractionTarget? selected)
     {
-        List<InteractionObservation> rows = new();
+        InteractionTarget? live = null;
+        InteractionReason? acquired = null;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            InteractionObservation row = rows[i];
+            if (row.WithinAcquisition) acquired ??= row.Reason;
+            if (row.Candidate.Target != selected || !row.WithinRelease || row.Reason != InteractionReason.Ready) continue;
+            rows[i] = row with { Selected = true };
+            live = selected;
+        }
+        return new(live, live.HasValue ? InteractionReason.Ready
+            : rows.Count == 0 ? InteractionReason.NoCandidate
+            : acquired ?? InteractionReason.OutsideQuery);
+    }
+
+    /// <summary>Writes the candidates' observations over the rows, best first.</summary>
+    private void Evaluate(ReadOnlySpan<InteractionCandidate> candidates, InteractionQuery query, List<InteractionObservation> rows, bool includeOutside = false)
+    {
+        rows.Clear();
+        _query = query;
+        double best = double.PositiveInfinity;
         foreach (InteractionCandidate candidate in candidates)
         {
             InteractionObservation row = EvaluateOne(candidate, query);
             if (includeOutside || row.WithinRelease) rows.Add(row);
+            if (row.WithinAcquisition && row.Reason == InteractionReason.Ready) best = Math.Min(best, Score(row));
         }
-        rows.Sort((a, b) =>
-        {
-            int priority = b.Candidate.Priority.CompareTo(a.Candidate.Priority);
-            if (priority != 0) return priority;
-            double Score(InteractionObservation x) => query.AngularWeight * (double)x.AngleRadians + query.DistanceWeight * (double)x.Distance;
-            int score = Score(a).CompareTo(Score(b));
-            if (score != 0) return score;
-            int id = a.Candidate.Target.Id.CompareTo(b.Candidate.Target.Id);
-            return id != 0 ? id : a.Candidate.Target.Revision.CompareTo(b.Candidate.Target.Revision);
-        });
-        return rows;
+        // With a margin and nothing to select, the score alone ranks: the reason given is that of what is aimed at best.
+        _level = query.AimMargin is not { } margin ? double.PositiveInfinity
+            : double.IsPositiveInfinity(best) ? double.NegativeInfinity : best + margin;
+        rows.Sort(_rank);
+    }
+
+    private double Score(in InteractionObservation row) => _query.AngularWeight * (double)row.AngleRadians + _query.DistanceWeight * (double)row.Distance;
+
+    /// <summary>Whether a score counts as equally well aimed at as the best. Without a margin every score does.</summary>
+    private bool IsLevel(double score) => !(score > _level);
+
+    private int Rank(InteractionObservation a, InteractionObservation b)
+    {
+        double scoreA = Score(a), scoreB = Score(b);
+        bool level = IsLevel(scoreA);
+        if (level != IsLevel(scoreB)) return level ? -1 : 1;
+        int priority = level ? b.Candidate.Priority.CompareTo(a.Candidate.Priority) : 0;
+        if (priority != 0) return priority;
+        int score = scoreA.CompareTo(scoreB);
+        if (score != 0) return score;
+        int id = a.Candidate.Target.Id.CompareTo(b.Candidate.Target.Id);
+        return id != 0 ? id : a.Candidate.Target.Revision.CompareTo(b.Candidate.Target.Revision);
     }
 
     private static InteractionObservation EvaluateOne(InteractionCandidate candidate, InteractionQuery query)

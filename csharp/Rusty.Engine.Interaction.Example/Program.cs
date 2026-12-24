@@ -42,6 +42,47 @@ Check(new InteractionFocus().Update([A, older], query).Selected == older.Target
 Check(new InteractionFocus().Update([A with { ReachDistance = float.NaN }], query).Reason == InteractionReason.OutOfReach, "Non-finite reach is never within reach");
 Check(new InteractionFocus().Update([A with { Point = new(float.NaN, 0, 0) }], query).Selected is null, "Non-finite point is never selected");
 Check(new InteractionFocus().Update([A], query with { Direction = Vector3.Zero }).Selected is null, "Degenerate ray selects nothing");
+
+// An aim margin puts aim first: a chest on the line of view, and a guard of higher priority beside it.
+InteractionCandidate chest = A with { Target = new(10, 1), Label = "chest", Point = new(0, 0, -2) };
+InteractionCandidate guard = A with { Target = new(11, 1), Label = "guard", Point = new(.12f, 0, -2), Priority = 5 };
+InteractionQuery narrow = query with { AimMargin = .03f }, wide = query with { AimMargin = .07f };
+InteractionFocus Held(InteractionCandidate held) { InteractionFocus on = new(); on.Update([held], query); return on; }
+Check(new InteractionFocus().Update([guard, chest], query).Selected == guard.Target, "Without a margin priority comes before aim");
+Check(new InteractionFocus().Update([guard, chest], narrow).Selected == chest.Target, "Aim comes before priority outside the margin");
+Check(new InteractionFocus().Update([chest, guard], wide).Selected == guard.Target, "Priority decides within the margin");
+Check(Held(guard).Update([guard, chest], narrow).Selected == chest.Target, "Aim comes before the selected target outside the margin");
+Check(Held(chest).Update([guard, chest], wide).Selected == chest.Target, "The selected target holds within the margin, over a higher priority");
+Check(Held(guard).Update([guard with { Point = new(.3f, 0, -2) }, chest], narrow).Selected == chest.Target
+    && Held(guard).Update([guard with { Point = new(.3f, 0, -2) }], narrow).Selected == guard.Target, "With nothing else to select the selected target holds inside the release bounds");
+Check(Held(guard).Update([guard with { Point = new(.3f, 0, -2) }, chest with { Availability = InteractionAvailability.Locked }], narrow).Selected == guard.Target, "What cannot be used does not take the selection away either");
+Check(new InteractionFocus().Update([guard, chest with { Availability = InteractionAvailability.Locked }], narrow).Selected == guard.Target, "What cannot be used does not compete");
+Check(new InteractionFocus().Update([guard with { ReachDistance = 1 }, chest with { Availability = InteractionAvailability.Locked }], narrow).Reason == InteractionReason.Locked,
+    "With nothing to select the reason is that of what is aimed at best");
+InteractionCandidate second = chest with { Target = new(12, 1), Point = new(.02f, 0, -2) };
+InteractionFocus cycled = Held(chest);
+Check(cycled.Update([guard, chest, second], narrow, 1).Selected == second.Target && cycled.Update([guard, chest, second], narrow).Selected == second.Target
+    && cycled.Update([guard, chest, second], narrow, 1).Selected == chest.Target, "Cycling goes round what is within the margin and stays there");
+
+// The calls that fill a kept list say what the others do, and allocate nothing once it is large enough.
+InteractionCandidate[] many = [.. Enumerable.Range(0, 50).Select(i => A with { Target = new((ulong)(100 + i * 7 % 50), 1), Point = new((i * 13 % 50 - 25) * .012f, 0, -2), Priority = i % 3 })];
+List<InteractionObservation> kept = [];
+foreach (InteractionQuery asked in new[] { query, narrow, wide })
+    foreach (int cycle in new[] { 0, 1, -1 })
+    {
+        InteractionFocus whole = Held(many[20]), filling = Held(many[20]);
+        InteractionReadout said = whole.Preview(many, asked, cycle);
+        Check(filling.Preview(many, asked, kept, cycle) == new InteractionPick(said.Selected, said.Reason) && kept.SequenceEqual(said.Candidates) && filling.Selected == many[20].Target, "Preview fills a kept list with the same answer");
+        said = whole.Update(many, asked, cycle);
+        Check(filling.Update(many, asked, kept, cycle) == new InteractionPick(said.Selected, said.Reason) && kept.SequenceEqual(said.Candidates) && filling.Selected == whole.Selected, "Update fills a kept list with the same answer");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++)
+        {
+            filling.Preview(many, asked, kept, cycle);
+            filling.Update(many, asked, kept, cycle);
+        }
+        Check(GC.GetAllocatedBytesForCurrentThread() == before, "Filling a kept list allocates nothing");
+    }
 Console.WriteLine("Interaction selection, hysteresis, cycling, query and use-time invalidation checks passed.");
 
 focus.Clear();
