@@ -19,6 +19,14 @@ The four are now picked from all that touch before the step ends, the question
 Rapier asked of each of them right after. `a_fast_body_stops_at_the_surface_of_ground_one_voxel_deep`
 in `engine-spatial` fails without it.
 
+Of those, the ones that are to touch count for more than ones up to 2 mm away, and
+ones that held the body in the last step for half as much again, unless it slides
+(Engine #12306; `LEAST_WEIGHT` and `HELD`). A ragged piece lies on a dozen corners
+that are nearly level. Held by four that did not all touch, it sank on to others,
+was held by those, and went round for ever: 31 of 432 lumps on a floor were still
+awake after 5 s, and 5 are now. Those 5 go round in loops of a dozen steps
+(`ragged_lumps_on_a_floor_go_to_sleep`).
+
 ## Pairs shared out four at a time (Engine #12289)
 
 In `src/geometry/narrow_phase/contacts.rs`, threads take the pairs to find

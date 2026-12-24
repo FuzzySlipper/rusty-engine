@@ -12,6 +12,7 @@ use crate::dynamics::{
     CoefficientCombineRule, ImpulseJointSet, MultibodyJointSet, RigidBodyDominance, RigidBodySet,
     RigidBodyType,
 };
+use crate::geometry::manifold_reduction::ContactAfterStep;
 use crate::geometry::{
     BoundingVolume, ColliderChanges, ColliderSet, Contact, ContactData, ContactManifoldData,
     ContactPair, SolverContact, SolverFlags,
@@ -533,22 +534,26 @@ pub(super) fn process_pair(
                 dominance1.effective_group(&rb_type1) - dominance2.effective_group(&rb_type2);
             manifold.data.normal = world_pos1.rotation * manifold.local_n1;
 
-            // Whether a contact touches, or does before the step ends.
+            // Where a contact is when the step ends, if it touches by then.
             let normal = manifold.data.normal;
-            let counts_in_step = |contact: &Contact| {
+            let after_step = |contact: &Contact| {
                 let effective_contact_dist = contact.dist - co1.contact_skin() - co2.contact_skin();
-
-                effective_contact_dist < prediction_distance + soft_body_prediction || {
-                    let world_pt1 = world_pos1 * contact.local_p1;
-                    let world_pt2 = world_pos2 * contact.local_p2;
-                    let vel1 = rb1
-                        .map(|rb| rb.velocity_at_point(world_pt1))
-                        .unwrap_or_default();
-                    let vel2 = rb2
-                        .map(|rb| rb.velocity_at_point(world_pt2))
-                        .unwrap_or_default();
-                    effective_contact_dist + (vel2 - vel1).dot(normal) * dt < prediction_distance
-                }
+                let world_pt1 = world_pos1 * contact.local_p1;
+                let world_pt2 = world_pos2 * contact.local_p2;
+                let vel1 = rb1
+                    .map(|rb| rb.velocity_at_point(world_pt1))
+                    .unwrap_or_default();
+                let vel2 = rb2
+                    .map(|rb| rb.velocity_at_point(world_pt2))
+                    .unwrap_or_default();
+                let moved = (vel2 - vel1) * dt;
+                let gap = effective_contact_dist + moved.dot(normal);
+                let touches = effective_contact_dist < prediction_distance + soft_body_prediction
+                    || gap < prediction_distance;
+                touches.then(|| ContactAfterStep {
+                    gap: gap.min(effective_contact_dist),
+                    moved: moved.length(),
+                })
             };
 
             // Generate solver contacts.
@@ -562,7 +567,8 @@ pub(super) fn process_pair(
                 manifold,
                 &mut selected,
                 &mut num_selected,
-                counts_in_step,
+                prediction_distance,
+                after_step,
             );
 
             // Sort points lexicographically on the contact plane (in `local_n1`'s orthonormal-
@@ -599,7 +605,7 @@ pub(super) fn process_pair(
                 let contact = &manifold.points[*contact_id];
                 let effective_contact_dist = contact.dist - co1.contact_skin() - co2.contact_skin();
 
-                if counts_in_step(contact) {
+                if after_step(contact).is_some() {
                     // The anchors hold world-space points until the localization pass
                     // below, so the contact-modification hook sees fresh world data.
                     let world_pt1 = world_pos1 * contact.local_p1;

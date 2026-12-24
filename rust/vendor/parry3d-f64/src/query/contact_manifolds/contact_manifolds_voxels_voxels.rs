@@ -1,4 +1,4 @@
-use super::contact_manifolds_voxels_composite_shape::point_slack;
+use super::contact_manifolds_voxels_composite_shape::{meets_voxels, point_slack};
 use crate::bounding_volume::{Aabb, BoundingVolume};
 use crate::math::{IVector, Matrix, Pose, Real, Rotation, Vector};
 use crate::query::contact_manifolds::{CanonicalVoxelShape, VoxelsShapeContactManifoldsWorkspace};
@@ -313,13 +313,15 @@ struct Meeting {
 
 struct Point<ContactData> {
     contact: TrackedContact<ContactData>,
+    /// Neither one of these voxels' nor of any that share their boxes: some have claimed it, or it
+    /// is not a contact.
     claimed: bool,
 }
 
 const APART: u32 = u32::MAX;
 
 /// How alike two normals are that count as one, and how close two points.
-const SAME_NORMAL: Real = 1.0 - 1.0e-9;
+pub(super) const SAME_NORMAL: Real = 1.0 - 1.0e-9;
 const SAME_POINT: Real = 1.0e-3;
 
 /// Computes the contact manifolds between two sets of voxels, both represented as a `Shape` trait-object.
@@ -527,14 +529,30 @@ pub fn contact_manifolds_voxels_voxels<ManifoldData, ContactData>(
                 let (start, count) = *found.get_or_insert_with(|| {
                     let start = points.len();
                     clip(&axes, pos12, box1, box2, normal, &mut clipped);
+                    let count = clipped.points.len().max(1) as Real;
+                    let middle = |of: fn(&TrackedContact<ContactData>) -> Vector| {
+                        clipped.points.iter().map(of).sum::<Vector>() / count
+                    };
+                    let middle1 = middle(|point| point.local_p1) + box1.center;
+                    let middle2 = middle(|point| point.local_p2) + box2.center;
+                    let normal2 = axes.turn.transpose() * -normal;
                     points.extend(clipped.points.drain(..).map(|mut contact| {
                         contact.local_p1 += box1.center;
                         contact.local_p2 += box2.center;
+                        let TrackedContact {
+                            local_p1,
+                            local_p2,
+                            dist,
+                            ..
+                        } = contact;
+                        let meets = meets_voxels(voxels1, local_p1, middle1, normal, dist)
+                            && meets_voxels(voxels2, local_p2, middle2, normal2, dist);
                         Point {
-                            claimed: motion.is_some_and(|motion| {
-                                let closing = motion.at(contact.local_p1).dot(normal);
-                                contact.dist + closing > motion.near
-                            }),
+                            claimed: !meets
+                                || motion.is_some_and(|motion| {
+                                    let closing = motion.at(contact.local_p1).dot(normal);
+                                    contact.dist + closing > motion.near
+                                }),
                             contact,
                         }
                     }));
@@ -665,7 +683,7 @@ fn add<ManifoldData: Default, ContactData: Default + Copy>(
 }
 
 /// Keeps the closest of the points that count as one, in the place of the first.
-fn merge_same_points<ManifoldData, ContactData: Copy>(
+pub(super) fn merge_same_points<ManifoldData, ContactData: Copy>(
     manifold: &mut ContactManifold<ManifoldData, ContactData>,
     order: &mut Vec<usize>,
 ) {

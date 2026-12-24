@@ -1,16 +1,17 @@
+use super::contact_manifolds_voxels_voxels::{merge_same_points, SAME_NORMAL};
 use crate::bounding_volume::{Aabb, BoundingVolume};
 use crate::math::{IVector, IVectorExt, Pose, Real, Vector};
 use crate::query::details::{
-    CanonicalVoxelShape, VoxelsShapeContactManifoldsWorkspace, VoxelsShapeSubDetector,
+    CanonicalVoxelShape, NormalConstraints, VoxelsShapeContactManifoldsWorkspace,
 };
 use crate::query::{
-    ContactManifold, ContactManifoldsWorkspace, PersistentQueryDispatcher, TypedWorkspaceData,
-    WorkspaceData,
+    ContactManifold, ContactManifoldsWorkspace, PersistentQueryDispatcher, TrackedContact,
+    TypedWorkspaceData, WorkspaceData,
 };
 use crate::shape::{
-    AxisMask, CompositeShape, Cuboid, Shape, SupportMap, VoxelData, VoxelType, Voxels,
+    AxisMask, CompositeShape, Cuboid, Shape, SupportMap, Triangle, VoxelData, VoxelType, Voxels,
 };
-use crate::utils::hashmap::Entry;
+use crate::utils::hashset::HashSet;
 use crate::utils::PoseOpt;
 use alloc::{boxed::Box, vec::Vec};
 
@@ -70,14 +71,13 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
     ManifoldData: Default + Clone,
     ContactData: Default + Copy,
 {
+    // Not used, but it is how Rapier knows that the manifolds are made anew each time.
     VoxelsShapeContactManifoldsWorkspace::<3>::ensure_exists(workspace);
-    let workspace: &mut VoxelsShapeContactManifoldsWorkspace<3> =
-        workspace.as_mut().unwrap().0.downcast_mut().unwrap();
-    let new_timestamp = !workspace.timestamp;
-    workspace.timestamp = new_timestamp;
+    manifolds.clear();
 
-    // TODO: avoid reallocating the new `manifolds` vec at each step.
-    let mut old_manifolds = core::mem::take(manifolds);
+    // The canonical shapes and parts that have met: several voxels have the same shape.
+    let mut met: HashSet<[u32; 3]> = HashSet::default();
+    let mut found = ContactManifold::<ManifoldData, ContactData>::new();
     let bvh2 = shape2.bvh();
     let deformable = shape2.is_deformable();
 
@@ -122,182 +122,160 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
             let (canonical_center1, canonical_shape1) = canon1.cuboid(voxels1, &vox1, domain2_1);
             let canonical_pose12 = Pose::from_translation(-canonical_center1) * pos12;
 
-            let mut detect_hit = |leaf2: u32| {
-                let key = [canon1.workspace_key[0], canon1.workspace_key[1], leaf2];
-
-                // TODO: could we refactor the workspace system between Voxels, HeightField, and CompoundShape?
-                //       (and maybe TriMesh too but it's using a different approach).
-                let sub_detector = match workspace.sub_detectors.entry(key.into()) {
-                    Entry::Occupied(entry) => {
-                        let sub_detector = entry.into_mut();
-
-                        if sub_detector.timestamp == new_timestamp {
-                            // Another voxel of the same canonical shape has met this part.
-                            return;
-                        }
-                        let manifold = old_manifolds[sub_detector.manifold_id].take();
-                        *sub_detector = VoxelsShapeSubDetector {
-                            manifold_id: manifolds.len(),
-                            timestamp: new_timestamp,
-                            selected_contacts: 0,
-                        };
-
-                        manifolds.push(manifold);
-                        sub_detector
-                    }
-                    Entry::Vacant(entry) => {
-                        let sub_detector = VoxelsShapeSubDetector {
-                            manifold_id: manifolds.len(),
-                            selected_contacts: 0,
-                            timestamp: new_timestamp,
-                        };
-
-                        let vox_id = vox1.linear_id.flat_id() as u32;
-                        let (id1, id2) = if flipped {
-                            (leaf2, vox_id)
-                        } else {
-                            (vox_id, leaf2)
-                        };
-                        manifolds.push(ContactManifold::with_data(
-                            id1,
-                            id2,
-                            ManifoldData::default(),
-                        ));
-
-                        entry.insert(sub_detector)
-                    }
-                };
-
-                /*
-                 * Update the contact manifold.
-                 */
-                let manifold = &mut manifolds[sub_detector.manifold_id];
-
-                shape2.map_part_at(leaf2, &mut |part_pos2, part_shape2, normals2| {
-                    let relative_pos12 = part_pos2.prepend_to(&canonical_pose12);
-
-                    if deformable {
-                        manifold.mark_shapes_deformed();
-                    }
-
-                    // If we already computed contacts in the previous simulation step, their
-                    // local points are relative to the previously calculated canonical shape
-                    // which might not have the same local center as the one computed in this
-                    // step (because it’s based on the position of shape2 relative to voxels1).
-                    // So we need to adjust the local points to account for the position difference
-                    // and keep the point at the same "canonical-shape-space" location as in the previous frame.
-                    let prev_center = if flipped {
-                        manifold
-                            .subshape_pos2()
-                            .as_ref()
-                            .map(|p| p.translation)
-                            .unwrap_or_default()
-                    } else {
-                        manifold
-                            .subshape_pos1()
-                            .as_ref()
-                            .map(|p| p.translation)
-                            .unwrap_or_default()
-                    };
-                    let delta_center = canonical_center1 - prev_center;
-
-                    if flipped {
-                        for pt in &mut manifold.points {
-                            pt.local_p2 -= delta_center;
-                        }
-                    } else {
-                        for pt in &mut manifold.points {
-                            pt.local_p1 -= delta_center;
-                        }
-                    }
-
-                    // Update contacts.
-                    if flipped {
-                        manifold.set_subshape_pos1(part_pos2.copied());
-                        manifold.set_subshape_pos2(Some(Pose::from_translation(canonical_center1)));
-                        let _ = dispatcher.contact_manifold_convex_convex(
-                            &relative_pos12.inverse(),
-                            part_shape2,
-                            &canonical_shape1,
-                            normals2,
-                            None,
-                            prediction,
-                            manifold,
-                        );
-                    } else {
-                        manifold.set_subshape_pos1(Some(Pose::from_translation(canonical_center1)));
-                        manifold.set_subshape_pos2(part_pos2.copied());
-                        let _ = dispatcher.contact_manifold_convex_convex(
-                            &relative_pos12,
-                            &canonical_shape1,
-                            part_shape2,
-                            None,
-                            normals2,
-                            prediction,
-                            manifold,
-                        );
-                    }
-
-                    /*
-                     * Filter-out points that don’t belong to a voxel of this canonical shape.
-                     */
-                    let penetration_dir1 = if flipped {
-                        manifold.local_n2
-                    } else {
-                        manifold.local_n1
-                    };
-                    // How far a voxel is in the part along the opposite normal.
-                    let other_way = |center: Vector| {
-                        let sp1 = Cuboid::new(radius1).local_support_point(-penetration_dir1);
-                        let sp2 = part_shape2
-                            .as_support_map()
-                            .expect("Unsupported collision pair.")
-                            .support_point(&relative_pos12, penetration_dir1);
-                        (sp2 + canonical_center1 - sp1 - center).dot(-penetration_dir1)
-                    };
-                    // A surface has no thickness to tell which way is out, but its front does.
-                    let out_of_front = part_shape2.as_triangle().is_some_and(|triangle| {
-                        triangle.normal().is_some_and(|front| {
-                            let front1 = relative_pos12.rotation * front;
-                            front1.dot(penetration_dir1) < -FRONT
-                        })
-                    });
-                    let subshape1 = if flipped {
-                        manifold.subshape_pos2().copied()
-                    } else {
-                        manifold.subshape_pos1().copied()
-                    };
-
-                    manifold.points.retain(|pt| {
-                        let local = if flipped { pt.local_p2 } else { pt.local_p1 };
-                        voxels_at(voxels1, &vox1, subshape1.transform_point(local)).any(|center| {
-                            // If this is a penetration, double-check that we are not hitting the
-                            // interior of the infinitely expanded canonical shape by checking if
-                            // the opposite normal had led to a better vector.
-                            pt.dist >= 0.0 || out_of_front || other_way(center) < pt.dist
-                        })
-                    });
-                });
-            };
-
             // Only contact points in the voxel itself are kept, so only parts near it are looked at:
             // its canonical shape can be as long as all the voxels are, and reach every part there
             // is. A point is as far from its part as the gap or the overlap between them, so this
             // finds every gap within `prediction` and every overlap up to half a voxel. A deeper
             // one is found too unless its part is beside all the voxels the point can be in.
-            let around1 = Aabb::from_half_extents(vox1.center, radius1 + point_slack(radius1))
-                .loosened(prediction.max(radius1.min_element()));
+            let held1 = radius1 + point_slack(radius1);
+            let reach = prediction.max(radius1.min_element());
+            let around1 = Aabb::from_half_extents(vox1.center, held1).loosened(reach);
+            let voxel_2 = TurnedBox::new(&pos21, vox1.center, held1);
 
-            for leaf_id in bvh2.intersect_aabb(&around1.transform_by(&pos21)) {
-                detect_hit(leaf_id);
+            let mut meet = |leaf2: u32,
+                            part_pos2: Option<&Pose>,
+                            part_shape2: &dyn Shape,
+                            normals2: Option<&dyn NormalConstraints>| {
+                let triangle2 = part_shape2.as_triangle();
+                // The bounds of a long triangle that leans hold much that is nowhere near it.
+                if let (None, Some(triangle)) = (part_pos2, triangle2) {
+                    if !voxel_2.is_near(triangle, prediction, reach) {
+                        return;
+                    }
+                }
+                let [low, high] = canon1.workspace_key;
+                if !met.insert([low, high, leaf2]) {
+                    return;
+                }
+
+                let relative_pos12 = part_pos2.prepend_to(&canonical_pose12);
+                found.clear();
+                let _ = if flipped {
+                    dispatcher.contact_manifold_convex_convex(
+                        &relative_pos12.inverse(),
+                        part_shape2,
+                        &canonical_shape1,
+                        normals2,
+                        None,
+                        prediction,
+                        &mut found,
+                    )
+                } else {
+                    dispatcher.contact_manifold_convex_convex(
+                        &relative_pos12,
+                        &canonical_shape1,
+                        part_shape2,
+                        None,
+                        normals2,
+                        prediction,
+                        &mut found,
+                    )
+                };
+                if found.points.is_empty() {
+                    return;
+                }
+
+                /*
+                 * Filter-out points that don’t belong to a voxel of this canonical shape.
+                 */
+                let penetration_dir1 = if flipped {
+                    found.local_n2
+                } else {
+                    found.local_n1
+                };
+                // How far a voxel is in the part along the opposite normal.
+                let other_way = |center: Vector| {
+                    let sp1 = Cuboid::new(radius1).local_support_point(-penetration_dir1);
+                    let sp2 = part_shape2
+                        .as_support_map()
+                        .expect("Unsupported collision pair.")
+                        .support_point(&relative_pos12, penetration_dir1);
+                    (sp2 + canonical_center1 - sp1 - center).dot(-penetration_dir1)
+                };
+                // A surface has no thickness to tell which way is out, but its front does.
+                let out_of_front = triangle2.is_some_and(|triangle| {
+                    triangle.normal().is_some_and(|front| {
+                        let front1 = relative_pos12.rotation * front;
+                        front1.dot(penetration_dir1) < -FRONT
+                    })
+                });
+                // From here on the points of the voxels are in the frame of all of them.
+                for pt in &mut found.points {
+                    *(if flipped {
+                        &mut pt.local_p2
+                    } else {
+                        &mut pt.local_p1
+                    }) += canonical_center1;
+                }
+                let own = |pt: &TrackedContact<ContactData>| {
+                    if flipped {
+                        pt.local_p2
+                    } else {
+                        pt.local_p1
+                    }
+                };
+                let count = found.points.len() as Real;
+                let middle = found.points.iter().map(own).sum::<Vector>() / count;
+                found.points.retain(|pt| {
+                    let point = own(pt);
+                    voxels_at(voxels1, &vox1, point).any(|center| {
+                        // If this is a penetration, double-check that we are not hitting the
+                        // interior of the infinitely expanded canonical shape by checking if
+                        // the opposite normal had led to a better vector.
+                        pt.dist >= 0.0 || out_of_front || other_way(center) < pt.dist
+                    }) && meets_voxels(voxels1, point, middle, penetration_dir1, pt.dist)
+                });
+                if found.points.is_empty() {
+                    return;
+                }
+
+                // Triangles are small beside what they are parts of: those that face the same way
+                // share a manifold, which Rapier would merge them into. A soft surface is solved
+                // by its triangles, and of a box it matters which side is touched where.
+                let same = (triangle2.is_some() && part_pos2.is_none() && !deformable)
+                    .then(|| {
+                        manifolds.iter().position(|manifold| {
+                            manifold.local_n1.dot(found.local_n1) > SAME_NORMAL
+                        })
+                    })
+                    .flatten();
+                if let Some(same) = same {
+                    manifolds[same].points.append(&mut found.points);
+                    return;
+                }
+                let vox_id = vox1.linear_id.flat_id() as u32;
+                let (id1, id2) = if flipped {
+                    (leaf2, vox_id)
+                } else {
+                    (vox_id, leaf2)
+                };
+                let mut manifold = ContactManifold::with_data(id1, id2, ManifoldData::default());
+                manifold.local_n1 = found.local_n1;
+                manifold.local_n2 = found.local_n2;
+                manifold.points.append(&mut found.points);
+                if flipped {
+                    manifold.set_subshape_pos1(part_pos2.copied());
+                } else {
+                    manifold.set_subshape_pos2(part_pos2.copied());
+                }
+                manifolds.push(manifold);
+            };
+            for leaf2 in bvh2.intersect_aabb(&around1.transform_by(&pos21)) {
+                shape2.map_part_at(leaf2, &mut |part_pos2, part_shape2, normals2| {
+                    meet(leaf2, part_pos2, part_shape2, normals2);
+                });
             }
         }
     }
 
-    // Remove detectors which no longer index a valid manifold.
-    workspace
-        .sub_detectors
-        .retain(|_, detector| detector.timestamp == new_timestamp);
+    let mut order = Vec::new();
+    for manifold in manifolds.iter_mut() {
+        merge_same_points(manifold, &mut order);
+    }
+    // With one manifold, Rapier would not carry its impulses over by where they are.
+    if manifolds.len() == 1 {
+        manifolds.push(ContactManifold::new());
+    }
 }
 
 /// The centers of the voxels `point` is in, up to [`point_slack`], out of those with the canonical
@@ -335,6 +313,86 @@ fn voxels_at<'a>(
         })
         .map(|key| voxels.voxel_center(key))
         .filter(move |center| (point - *center).abs().cmple(held).all())
+}
+
+/// Whether two shapes that overlap by `-dist` at `point` do so where there are voxels.
+///
+/// The box a voxel is tested as reaches on past its neighbors, and so over what is empty beyond
+/// their corners. What sits in there touches the voxel along an edge at most, yet it is as deep in
+/// the box as it is long. The two faces meet around `middle`: going there from the point by as much
+/// as they overlap, there is a voxel under a contact, and none under such a corner.
+pub(super) fn meets_voxels(
+    voxels: &Voxels,
+    point: Vector,
+    middle: Vector,
+    normal: Vector,
+    dist: Real,
+) -> bool {
+    let step = (-dist).min(voxels.voxel_size().min_element() * 0.5);
+    if step < NO_OVERLAP {
+        return true;
+    }
+    let inside = Vector::splat(step);
+    let probe = point + (middle - point).clamp(-inside, inside) - normal * (step * 0.5);
+    let around = inside * 0.25;
+    let mins = voxels.voxel_at_point(probe - around);
+    let maxs = voxels.voxel_at_point(probe + around);
+    (mins.z..=maxs.z).any(|z| {
+        (mins.y..=maxs.y).any(|y| {
+            (mins.x..=maxs.x).any(|x| {
+                voxels
+                    .voxel_state(IVector::new(x, y, z))
+                    .is_some_and(|state| !state.is_empty())
+            })
+        })
+    })
+}
+
+/// An overlap this small is no overlap.
+const NO_OVERLAP: Real = 1.0e-6;
+
+/// A box in the frame of a shape it is turned to.
+struct TurnedBox {
+    center: Vector,
+    /// From the center to the middle of three of its sides.
+    sides: [Vector; 3],
+}
+
+impl TurnedBox {
+    fn new(pose: &Pose, center: Vector, half: Vector) -> Self {
+        Self {
+            center: pose * center,
+            sides: [
+                pose.rotation * Vector::new(half.x, 0.0, 0.0),
+                pose.rotation * Vector::new(0.0, half.y, 0.0),
+                pose.rotation * Vector::new(0.0, 0.0, half.z),
+            ],
+        }
+    }
+
+    /// Whether `triangle` may have a contact here. In front of it that takes a gap of `prediction`
+    /// at most; behind it the box may have sunk in, or got there in one step, by twice `reach`. A
+    /// contact goes from one to the other along the normal, or leans, and then ends beside the box
+    /// by half of `reach` at most.
+    fn is_near(&self, triangle: &Triangle, prediction: Real, reach: Real) -> bool {
+        let [a, b, c] = [triangle.a, triangle.b, triangle.c].map(|corner| corner - self.center);
+        // How far the box goes along a direction, as long as that is.
+        let along = |dir: Vector| {
+            let sides = self.sides.map(|side| side.dot(dir).abs());
+            sides[0] + sides[1] + sides[2]
+        };
+        let normal = (b - a).cross(c - a);
+        let (size, length) = (along(normal), normal.length());
+        let in_front = -a.dot(normal);
+        if in_front > size + prediction * length || in_front < -size - 2.0 * reach * length {
+            return false;
+        }
+        let beside = prediction.max(reach * 0.5);
+        [(a, b), (b, c), (c, a)].into_iter().all(|(from, to)| {
+            let inwards = normal.cross(to - from);
+            from.dot(inwards) <= along(inwards) + beside * inwards.length()
+        })
+    }
 }
 
 /// How many voxels away the other shape may be from a chunk that is looked at.

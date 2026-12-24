@@ -142,3 +142,91 @@ fn edge_normals_once_touched_are_those_made_at_once() {
         }
     }
 }
+
+/// A piece that lies on another that came to rest leaning. Products make those
+/// a mesh of merged boxes, whose long triangles have bounds as large as the
+/// piece, and every voxel was tested with nearly all of them: up to 21,000
+/// manifolds in each step (#12306).
+#[test]
+fn a_plate_on_a_leaning_mesh_of_boxes_touches_it_in_few_manifolds() {
+    const LONG: i64 = 32;
+    const DEPTH: f64 = 0.004;
+    let columns = || (0..LONG).flat_map(|x| (0..LONG).map(move |z| (x, z)));
+    let rough = |x: i64, z: i64| cut(x / 2, z / 2);
+    let cells: Vec<_> = columns()
+        .flat_map(|(x, z)| (rough(x, z)..RAGGED + 2).map(move |y| IVector::new(x, y, z)))
+        .collect();
+    let plate = Voxels::new(Vector::splat(CELL), &cells);
+
+    // What it broke off, as rows of boxes with every side of each, all leaning.
+    let lean = Pose::from_parts(
+        Vector::new(3.0, 1.0, -2.0),
+        parry3d_f64::math::Rotation::from_scaled_axis(Vector::new(0.4, 0.3, -0.5)),
+    );
+    let mut points = Vec::new();
+    let mut triangles = Vec::new();
+    for level in -4..RAGGED {
+        for z in (0..LONG).step_by(2) {
+            let solid = |x: i64| x < LONG && level < rough(x, z);
+            let mut x = 0;
+            while x < LONG {
+                let from = x;
+                while solid(x) {
+                    x += 2;
+                }
+                if x == from {
+                    x += 2;
+                    continue;
+                }
+                let first = points.len() as u32;
+                for corner in 0..8 {
+                    let at = [(from, x), (level, level + 1), (z, z + 2)];
+                    let [x, y, z] = std::array::from_fn(|k| match corner >> k & 1 {
+                        0 => at[k].0 as f64,
+                        _ => at[k].1 as f64,
+                    });
+                    points.push(lean * (Vector::new(x, y, z) * CELL));
+                }
+                for [a, b, c, d] in [
+                    [0, 4, 6, 2],
+                    [1, 3, 7, 5],
+                    [0, 1, 5, 4],
+                    [2, 6, 7, 3],
+                    [0, 2, 3, 1],
+                    [4, 5, 7, 6],
+                ] {
+                    triangles.push([first + a, first + b, first + c]);
+                    triangles.push([first + a, first + c, first + d]);
+                }
+            }
+        }
+    }
+    let mesh = TriMesh::new(points, triangles).expect("mesh");
+
+    let down = Pose::from_translation(Vector::new(0.0, -DEPTH, 0.0));
+    let mut manifolds: Vec<ContactManifold<(), ()>> = Vec::new();
+    DefaultQueryDispatcher
+        .contact_manifolds(
+            &(lean * down),
+            &mesh,
+            &plate,
+            2.0e-3,
+            &mut manifolds,
+            &mut None,
+        )
+        .expect("a mesh and voxels");
+
+    let up = lean.rotation * Vector::Y;
+    let held = |manifold: &&ContactManifold<(), ()>| manifold.local_n1.dot(up) > 0.999;
+    let levels: Vec<f64> = manifolds
+        .iter()
+        .filter(held)
+        .flat_map(|manifold| manifold.points.iter().map(|point| point.dist))
+        .collect();
+    let deep = levels.iter().filter(|dist| **dist < 0.0);
+    let holding = deep.filter(|dist| (*dist + DEPTH).abs() < 1.0e-9).count();
+    assert!(holding >= 100, "{holding} points hold the plate");
+    let deepest = levels.iter().copied().fold(0.0, f64::min);
+    assert!(deepest > -1.1 * DEPTH, "{deepest} is deeper than the plate");
+    assert!(manifolds.len() < 20, "{} manifolds", manifolds.len());
+}

@@ -95,6 +95,34 @@ they do on boxes. In 3D:
   of the difference after. They are the same normals
   (`edge_normals_once_touched_are_those_made_at_once` in `svc-collision`).
 
+## Voxels on a leaning mesh, and empty corners (Engine #12306)
+
+In `contact_manifolds_voxels_composite_shape.rs`, for voxels against a scene, a
+compound or a mesh, except deformable surfaces:
+
+- **Near a triangle, not near its bounds.** A long triangle that leans has bounds
+  as large as the whole mesh, so nearly every voxel was tested with nearly every
+  triangle: up to 21,000 manifolds for one ragged piece on another, and 8 to 11 ms a
+  step where it now takes 3 to 6
+  (`a_plate_on_a_leaning_mesh_of_boxes_touches_it_in_few_manifolds`). Behind a
+  triangle it looks a voxel deep: at half of one, fast cubes of two voxels without
+  look-ahead went through thin smooth ground more often than through cubes.
+- **Manifolds made anew each step,** each box of voxels tested with a part once,
+  and the triangles that face the same way sharing one. Rapier carries impulses
+  over by where they are. As between two `Voxels`, there are never fewer than two.
+
+There and in `contact_manifolds_voxels_voxels.rs`, `meets_voxels`:
+
+- **An overlap needs a voxel.** The box a voxel is tested as reaches on past its
+  covered sides, also where those neighbors end: into the empty corner of a step.
+  What stood in the corner was found deep inside. The pieces of a cracked column
+  pushed each other apart, some through the floor
+  (`a_cracked_column_nobody_pushes_stays_as_it_stands`, which also holds a body on
+  a box of its own size: that fell through). An overlap now counts only if the
+  way back out, up to half a voxel, has a voxel on it. Set against the old search
+  point by point, 1 in 700 overlaps with a box less than half a voxel deep is no
+  longer found and 1 in 3,800 with a triangle, nearly all of them at such corners.
+
 ## Casts at voxels (Engine #12187)
 
 `shape_cast_voxels_shape.rs` and `nonlinear_shape_cast_voxels_shape.rs` in
