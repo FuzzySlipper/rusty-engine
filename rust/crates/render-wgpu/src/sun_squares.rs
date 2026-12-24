@@ -6,11 +6,16 @@
 //! changes nothing. Receivers take the finest square that reaches them, by
 //! their distance from the camera.
 //!
-//! A square whose step has come, or whose sun has turned, waits its turn: one
-//! is drawn anew a frame, the one that waited longest. Until then its map
-//! still holds, where and as it was drawn, and reaches a little less far. Only
-//! a square that no longer reaches, or whose sun jumped, is drawn at once, and
+//! A square whose step has come, or whose sun has turned, waits its turn: the
+//! one that waited longest is drawn anew each frame. Until then its map still
+//! holds, where and as it was drawn, and reaches a little less far. A square
+//! that no longer reaches, or whose sun jumped, is drawn at once besides, and
 //! every one for a still (`still.rs`).
+//!
+//! They wait for the frame's first world view. Another view has only those
+//! drawn about itself that do not reach there, and the first takes them back
+//! in the next frame: if each view waited for its own places, squares they
+//! share would be drawn to and fro for ever.
 
 use glam::{Mat4, Vec2, Vec3};
 
@@ -106,6 +111,7 @@ impl Renderer {
     /// light rows how far each square reaches from it.
     pub(crate) fn fit_squares(&mut self, eye: Vec3) {
         let frame = self.shadow_frame;
+        let first = self.squares_wait.is_none();
         let mut suns: Vec<(u32, Vec<f32>)> = Vec::new();
         let mut at_once = Vec::new();
         let mut longest: Option<(u64, usize)> = None;
@@ -130,34 +136,38 @@ impl Renderer {
                 continue;
             };
             if layer.view_proj == wanted {
-                layer.waits_since = None;
+                if first {
+                    (layer.waits_since, layer.taken) = (None, false);
+                }
                 continue;
             }
-            let since = *layer.waits_since.get_or_insert(frame);
             let half = wanted.row(0).truncate().length().recip();
             let toward = |view: &Mat4| view.row(2).truncate().normalize_or_zero();
             if self.still
                 || !layer.has_view()
                 || reach(&layer.view_proj, eye, size) < LEAST_REACH * full_reach(half, size)
                 || toward(&layer.view_proj).dot(toward(&wanted)) < JUMP
+                || (first && layer.taken)
             {
                 at_once.push(index);
-            } else if longest.is_none_or(|(oldest, _)| since < oldest) {
-                longest = Some((since, index));
+            } else if first {
+                let since = *layer.waits_since.get_or_insert(frame);
+                if longest.is_none_or(|(oldest, _)| since < oldest) {
+                    longest = Some((since, index));
+                }
             }
         }
-        if at_once.is_empty() {
-            at_once.extend(longest.map(|(_, index)| index));
-        }
+        at_once.extend(longest.map(|(_, index)| index));
         for &index in &at_once {
             let layer = &mut self.shadows.layers[index];
             layer.view_proj = wanted(&layer.source, layer.tile.size).expect("a square");
-            layer.waits_since = None;
+            (layer.waits_since, layer.taken) = (None, !first);
             layer.stale = Stale::Whole;
             layer.refit = true;
             self.shadows.write_view(&self.gpu.queue, index);
         }
-        self.squares_wait = (self.shadows.layers.iter()).any(|layer| layer.waits_since.is_some());
+        let waits = (self.shadows.layers.iter()).any(|layer| layer.waits_since.is_some());
+        self.squares_wait = Some(waits);
         for layer in &mut self.shadows.layers {
             let LayerSource::Cascade {
                 distance,

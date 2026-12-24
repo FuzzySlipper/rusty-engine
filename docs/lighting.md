@@ -151,18 +151,19 @@ long range.
   when the camera is past the next line: every 2 m for the first, every 125 m
   for the widest of a kilometre. Turning the camera draws nothing. A still
   camera, or one that walks between lines, costs what moving casters do.
-- One square is drawn a frame, the one that waited longest; the others keep the
-  map they have, which is as right where it lies. So a sun that turns by small
+- The square that waited longest is drawn each frame; the others keep the map
+  they have, which is as right where it lies. So a sun that turns by small
   steps costs a frame no more than one square, and its shadows follow within
-  five frames. A sun set more than five degrees elsewhere, and a camera that
-  jumped, have every square at once, and so has a [capture](presentation-capture.md) of
-  held time.
+  five frames. A square the camera has outrun is drawn at once besides. A sun
+  set more than five degrees elsewhere, and a camera that jumped, have every
+  square at once, and so has a [capture](presentation-capture.md) of held time.
 - An edit, and a caster that comes or goes, shows in the next frame in every
   square it is in.
 - Scatter copies are kept in the squares too. As the wind moves them, only
   squares of 20 texels a metre and more redraw them each frame.
-- Several world views a frame draw the squares again for each, as they do
-  cascades. The backdrop keeps its own cascades.
+- Of several world views in a frame, the squares follow the first. Another has
+  those drawn again that do not reach about it, and the first takes them back
+  in the next frame. The backdrop keeps its own cascades.
 - On a Radeon 8060S at 1920×1080, in a valley of 12,000 trees with shadows to
   a kilometre, running takes 0.05 ms of GPU for the maps and 0.5 ms of CPU a
   frame (cascades: 0.76 and 2.2 ms), and a turning sun 0.29 and 1.0 ms (1.02

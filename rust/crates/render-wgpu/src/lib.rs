@@ -600,9 +600,9 @@ pub struct Renderer {
     terrain_horizon: terrain_horizon::TerrainHorizon,
     volume_faces: volume_faces::VolumeFaces,
     horizon_followed: bool,
-    /// The frame's world view left a sun's square to a later one
-    /// (`sun_squares.rs`).
-    squares_wait: bool,
+    /// Whether a sun's square waits for a later frame, once a world view of
+    /// this one has fitted them (`sun_squares.rs`).
+    squares_wait: Option<bool>,
     /// The world boxes of the resident distance fields, at the scene
     /// generation they were gathered at (`frame.rs` `gather_field_entries`).
     field_entries: Option<(u64, Vec<distance_fields::FieldEntry>)>,
@@ -1016,7 +1016,7 @@ impl Renderer {
             terrain_horizon: Default::default(),
             volume_faces,
             horizon_followed: false,
-            squares_wait: false,
+            squares_wait: None,
             field_entries: None,
             light_clusters,
             culling,

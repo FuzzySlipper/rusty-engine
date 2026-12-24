@@ -692,7 +692,7 @@ impl Renderer {
         self.report_pending_bounds();
         self.shadows_chosen = false;
         self.horizon_followed = false;
-        self.squares_wait = false;
+        self.squares_wait = None;
         self.sky_captured = false;
         self.shadows_rendered = (0, 0);
         for layer in &mut self.shadows.layers {

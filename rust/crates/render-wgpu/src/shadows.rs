@@ -657,8 +657,10 @@ pub(crate) struct ShadowLayer {
     /// the camera a square reaches.
     pub end: f32,
     /// The frame (`Renderer::shadow_frame`) since when a square's view is not
-    /// the one it wants.
+    /// the one the first world view of a frame wants.
     pub waits_since: Option<u64>,
+    /// Another world view had the square drawn about itself.
+    pub taken: bool,
     /// No tile yet (size 0) until `set_layers` places it.
     pub tile: Tile,
     /// Casters inside the view and reach, offset into the instance buffer:
@@ -773,6 +775,7 @@ impl ShadowLayer {
             },
             end: 0.0,
             waits_since: None,
+            taken: false,
             tile: Tile::default(),
             casters: Casters::default(),
             dynamic: Casters::default(),

@@ -50,7 +50,7 @@ impl Renderer {
             || self.impostors.readout().pending > 0
             // A frame without a world view draws none of these maps.
             || (self.horizon_followed && self.terrain_horizon.unfinished())
-            || self.squares_wait
+            || self.squares_wait == Some(true)
             || self.shadows.layers.iter().any(|layer| layer.awaits_rest())
             || tracing;
         if building {
