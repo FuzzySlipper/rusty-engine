@@ -27,16 +27,12 @@ enum Surface {
 }
 
 fn harness(gpu: &Gpu, settings: RendererSettingsDescriptor) -> Harness {
-    sampled(gpu, settings, Antialiasing::Off)
-}
-
-fn sampled(gpu: &Gpu, settings: RendererSettingsDescriptor, antialiasing: Antialiasing) -> Harness {
     let mut harness = Harness::on(
         gpu.clone(),
         RendererOptions {
             default_world_lights: false,
             settings: RendererSettingsDescriptor {
-                antialiasing,
+                antialiasing: Antialiasing::Off,
                 specular_antialiasing: false,
                 ..settings
             },
@@ -180,15 +176,7 @@ fn rays_reflect_what_the_view_does_not_show() {
             );
         }
     }
-    for antialiasing in [Antialiasing::Off, Antialiasing::Msaa4] {
-        the_sea_keeps_a_tower_that_leaves_the_frame(
-            &gpu,
-            RendererSettingsDescriptor {
-                antialiasing,
-                ..traced
-            },
-        );
-    }
+    the_sea_keeps_a_tower_that_leaves_the_frame(&gpu, traced);
     a_part_that_fades_takes_its_reflection_with_it(&gpu, traced);
     a_mirror_shows_what_is_lit_as_it_is_lit(&gpu, traced);
     for screen_reflections in [
@@ -272,11 +260,12 @@ fn a_tower_stays_when_it_leaves_the_frame(
 }
 
 /// The sea sends its rays in a pass after its surface (`ocean_mirror.wgsl`),
-/// which knows a pixel by what the surface left there.
+/// which knows a pixel by what the surface left there, with as many samples as
+/// a player picks while it runs.
 fn the_sea_keeps_a_tower_that_leaves_the_frame(gpu: &Gpu, settings: RendererSettingsDescriptor) {
     const PITCH: f64 = -50.0;
     const AHEAD: f64 = 2.0;
-    let mut on = sampled(gpu, settings, settings.antialiasing);
+    let mut on = harness(gpu, settings);
     let mut ops = tower_over(Surface::Water);
     // The sea lies where the sheet was.
     ops.retain(|op| !matches!(op, RenderDiff::CreateStaticMeshInstance { handle, .. } if handle.raw() == SURFACE));
@@ -299,19 +288,38 @@ fn the_sea_keeps_a_tower_that_leaves_the_frame(gpu: &Gpu, settings: RendererSett
         }),
     }));
     on.apply(ops);
-    on.render(&eye(PITCH));
-    let gone = at(&on.world_light(&eye(PITCH)), AHEAD, PITCH);
     // Schlick, at the angle it is seen from.
     let facing = (1.0 / (1.0 + AHEAD * AHEAD).sqrt()) as f32;
     let share = 0.02 + 0.98 * (1.0 - facing).powi(5);
-    let case = format!("{:?}: {gone:?}", settings.antialiasing);
-    println!("the sea, {case}");
-    for (seen, glow) in gone.into_iter().zip(GLOW) {
-        assert!((seen / (glow * share) - 1.0).abs() < 0.1, "{case}");
+    for antialiasing in [
+        Antialiasing::Off,
+        Antialiasing::Msaa4,
+        Antialiasing::Msaa2,
+        Antialiasing::Msaa4,
+    ] {
+        on.apply(vec![
+            RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    antialiasing,
+                    specular_antialiasing: false,
+                    ..settings
+                },
+            }),
+            glow(GLOW),
+        ]);
+        let samples = on.renderer.samples();
+        on.target = OffscreenTarget::new(gpu, WIDTH, HEIGHT, samples);
+        on.render(&eye(PITCH));
+        let gone = at(&on.world_light(&eye(PITCH)), AHEAD, PITCH);
+        let case = format!("{antialiasing:?}, {samples} samples: {gone:?}");
+        println!("the sea, {case}");
+        for (seen, glow) in gone.into_iter().zip(GLOW) {
+            assert!((seen / (glow * share) - 1.0).abs() < 0.1, "{case}");
+        }
+        on.apply(vec![glow([0.0; 3])]);
+        let dark = at(&on.world_light(&eye(PITCH)), AHEAD, PITCH);
+        assert!(dark[0] < 0.01 * gone[0], "{case}: out, {dark:?}");
     }
-    on.apply(vec![glow([0.0; 3])]);
-    let dark = at(&on.world_light(&eye(PITCH)), AHEAD, PITCH);
-    assert!(dark[0] < 0.01 * gone[0], "{case}: out, {dark:?}");
 }
 
 fn a_part_that_fades_takes_its_reflection_with_it(gpu: &Gpu, settings: RendererSettingsDescriptor) {

@@ -39,8 +39,6 @@ struct Stage {
     fill_layout: wgpu::BindGroupLayout,
     trace_pipeline_layout: wgpu::PipelineLayout,
     fill_pipeline_layout: wgpu::PipelineLayout,
-    /// The one that sends the rays, and the one that fills the view.
-    pipelines: Option<[wgpu::RenderPipeline; 2]>,
 }
 
 fn begin<'e>(
@@ -60,6 +58,9 @@ fn begin<'e>(
 
 pub(crate) struct Mirror {
     stages: [Stage; 2],
+    /// By the samples a pixel of the view has: the one that sends the rays, and
+    /// the one that fills the view.
+    pipelines: Vec<(u32, [wgpu::RenderPipeline; 2])>,
     shader: wgpu::ShaderModule,
     kept: Option<Kept>,
     timer: Option<PassTimer>,
@@ -123,7 +124,6 @@ impl Mirror {
                 ),
                 trace_layout,
                 fill_layout,
-                pipelines: None,
             }
         });
         let shader = standard(layouts.shaders.module(
@@ -133,6 +133,7 @@ impl Mirror {
         ));
         Some(Self {
             stages,
+            pipelines: Vec::new(),
             shader,
             kept: None,
             timer: PassTimer::new(gpu, PASS),
@@ -142,11 +143,11 @@ impl Mirror {
 
     /// Compile what a view of `samples` a pixel needs, before its passes.
     pub fn prepare(&mut self, gpu: &Gpu, samples: u32) {
-        let at = usize::from(samples > 1);
-        let stage = &mut self.stages[at];
-        if stage.pipelines.is_some() {
+        if self.pipelines.iter().any(|(kept, _)| *kept == samples) {
             return;
         }
+        let at = usize::from(samples > 1);
+        let stage = &self.stages[at];
         let pipeline = |layout, entry_point, count, target| {
             gpu.device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -179,7 +180,7 @@ impl Mirror {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
-        stage.pipelines = Some([
+        let pipelines = [
             pipeline(
                 &stage.trace_pipeline_layout,
                 ["fs_trace", "fs_trace_multisampled"][at],
@@ -199,7 +200,8 @@ impl Mirror {
                     write_mask: wgpu::ColorWrites::ALL,
                 },
             ),
-        ]);
+        ];
+        self.pipelines.push((samples, pipelines));
     }
 
     /// Where the surface of a view of `size` writes what waits for a ray.
@@ -264,7 +266,8 @@ impl Mirror {
         let Some(kept) = &self.kept else {
             return;
         };
-        let Some(pipelines) = &self.stages[usize::from(kept.samples > 1)].pipelines else {
+        let made = (self.pipelines.iter()).find(|(samples, _)| *samples == kept.samples);
+        let Some((_, pipelines)) = made else {
             return;
         };
         let stamps = |first: bool| {
