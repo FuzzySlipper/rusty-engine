@@ -30,9 +30,9 @@ Live debug commands:
   `cubes.view` with any other word lists the scene's views.
 - `cubes.place <x> <y> <z> <yaw> <pitch>`: put the walker's eye somewhere.
 - `cubes.hidden <true|false>`: draw what other cubes hide too, to see what leaving it out saves.
-- `cubes.planted <true|false>`: the cottage with its woods planted from 24 kinds of tree, or
-  with every tree made of the ground's cubes, as it opens.
-- `cubes.wind <bend> <flutter> <bow> <strength> <gust>`: plant the woods so that they sway.
+- `cubes.planted <true|false>`: the cottage with its woods planted from 24 kinds of tree, as
+  it opens, or with every tree made of the ground's cubes, to compare.
+- `cubes.wind <bend> <flutter> <bow> <strength> <gust>`: plant the woods anew so that they sway.
 - `cubes.report`: what building and loading the scene took, what the last hit did and cost,
   and where the walker's eye is.
 - `cubes.faces`: the open sides of cubes in each part of the scene.
@@ -46,13 +46,13 @@ Live debug commands:
   picture runs on over many cubes, and each cube keeps a tint of its own.
 - `CubeWorld.cs` shows a field as chunks, takes cubes away, and has the SDK's
   [`VoxelUpkeep`](../../docs/voxel-bodies.md#kept-up-with-fire-blasts-and-edits) let fall what hung on them.
-- What is far is made of larger cubes: the woods stand in four rings of 1/8, 1/4, 1/2 and
-  1 m, the valley in two. Only the middle can be shot at.
-- `Grove.cs` plants the woods instead, under `cubes.planted true`: 24 kinds of tree, each a
+- What is far is made of larger cubes: the woods' ground lies in four rings of 1/8, 1/4, 1/2
+  and 1 m, the valley in two.
+- `Grove.cs` plants the woods from 24 kinds of tree, each a
   [mesh of its cubes](../../docs/vegetation-fields.md#trees-of-cubes) that stands about a hundred
-  times. Those can be shot at beyond the middle too. One that is hit becomes a body of the same
-  cubes, and the ground under it, which is only drawn out there, gets a body nobody sees for
-  the tree to fall on.
+  times. One that is shot at becomes a body of the same cubes, and the ground under it, which is
+  only drawn out there, gets a body nobody sees for the tree to fall on. Of what lies beyond
+  the middle, only trees can be shot at.
 - `Round.cs` walks the legs each scene lists in `Stage.cs`.
 
 What it costs to draw stands in the [voxel budgets](../../docs/voxel-budgets.md#smaller-cells).

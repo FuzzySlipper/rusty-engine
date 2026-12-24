@@ -143,23 +143,22 @@ Bounced light is baked on workers and follows after 0.3 to 0.7 s, 2 to 4 s and 1
 The process holds 0.5 GB for the hall, about 2 GB for the cave and 2.7 GB for the
 cottage, and the graphics card 0.6, 1.5 and 3.2 GB.
 
-Every tree of the cottage's woods is cubes of its own there. `cubes.planted true` plants
-them instead, from [24 meshes of cubes](vegetation-fields.md#trees-of-cubes) that stand
-2,700 times. The two side by side, each drawn from its faces:
+Every tree of the cottage's woods is cubes of its own there, as `cubes.planted false`
+still has it. The demo plants them instead, from
+[24 meshes of cubes](vegetation-fields.md#trees-of-cubes) that stand 2,700 times. The
+two side by side, each drawn from its faces, on a Radeon 8060S at 1920×1080:
 
-| Woods | Meshes | RTX A4500: walking, all shadows drawn | Radeon 8060S: walking, all shadows drawn | Process, card | Light bake |
+| Woods | Meshes | Standing, walking | All shadows drawn again | Process, card | Light bake |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Every tree its own | 73 MB | 7.7 ms, 14.0 ms | 7.3 ms, 18.1 ms | 2.1 GB, 1.0 GB | 7 to 33 s |
-| 24 trees, planted | 42 MB | 8.3 ms, 14.3 ms | 7.8 ms, 17.8 ms | 1.6 GB, 0.9 GB | 1 to 4 s |
+| Every tree its own | 73 MB | 8.1 ms, 7.6 ms | 18.8 ms | 1.6 GB, 0.95 GB | 7 s |
+| 24 trees, planted | 42 MB | 7.7 ms, 7.5 ms | 17.2 ms | 1.5 GB, 1.0 GB | 9 s |
 
-More trees of the same kinds cost no more meshes. The scene opens in 2.0 s with every
-tree its own and in 1.6 s with planted ones. Workers make the 24 trees' meshes, four of
+More trees of the same kinds cost no more meshes. The scene opens in 1.9 s with every
+tree its own and in 1.5 s with planted ones. Workers make the 24 trees' meshes, four of
 each (`Deferred`), so they hold the update for 0.08 s; made in the call they held it for
-0.8 s. The trees show in the third frame either way.
-The planted trees' extra time while walking is nearly all in the pass that draws the scene.
-
-Planted woods are not the demo's default, because they look flatter: they don't yet take
-the sky's light from the ground and the trunks under them (#12434).
+0.8 s. Each worker has its own copy of the cells, so while the scene opens the process
+holds 2.2 GB for a moment, against 2.0 GB with every tree its own. The trees show in the
+third frame either way.
 
 ## Measuring
 

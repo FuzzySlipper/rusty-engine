@@ -5,9 +5,8 @@ using Rusty.Engine;
 namespace CsharpCubeLook;
 
 /// <summary>
-/// The trees round the clearing: a few kinds, each a mesh of its cubes, that stand many times. Those near the
-/// clearing stand one by one; the rest are planted. One that is shot at goes from there and stands on as a body
-/// of the same cubes.
+/// The trees round the clearing: a few kinds, each a mesh of its cubes, planted many times. One that is shot at
+/// goes from there and stands on as a body of the same cubes.
 /// </summary>
 internal sealed class Grove : IDisposable
 {
@@ -15,9 +14,6 @@ internal sealed class Grove : IDisposable
     public const float Cube = 1f / 8;
     private const int Kinds = 24, Buried = 6, HeldHigh = 4;
     private const float Tile = 64, Reach = 640, Band = 6;
-    /// <summary>How far round the clearing's middle, in metres along x and z, trees stand one by one.</summary>
-    private const float Middle = 24, Alone = 48;
-    private const ulong FirstTree = 1000;
     /// <summary>The ground a felled tree falls on: how wide a cube of it is, how many of them it is across and how many thick.</summary>
     private const float Clod = 1f / 4;
     private const int Floor = 112, Thick = 4;
@@ -27,7 +23,6 @@ internal sealed class Grove : IDisposable
     private readonly IEngineContext engine;
     private readonly List<IDisposable> owned = [];
     private readonly Kind[] kinds = new Kind[Kinds];
-    private readonly Appearance[] looks = new Appearance[Kinds];
     private readonly List<Tree> standing = [];
     private readonly VegetationField field;
     private readonly Dictionary<(long, long), List<VegetationRecord>> records = [];
@@ -53,15 +48,12 @@ internal sealed class Grove : IDisposable
             // On the cubes' own grid and in quarter turns, so that a tree's cubes line up with the ground's.
             Vector3 at = new(MathF.Floor(spot.X / Cube) * Cube, MathF.Floor(spot.Y / Cube) * Cube, MathF.Floor(spot.Z / Cube) * Cube);
             uint chance = Chance.Mix((int)(spot.X * 8), 0, (int)(spot.Z * 8), 401);
-            bool alone = MathF.Max(MathF.Abs(at.X - Middle), MathF.Abs(at.Z - Middle)) < Alone;
-            Tree tree = new(FirstTree + (ulong)standing.Count, (int)(chance % Kinds), at, (int)(chance >> 8) % 4, alone);
+            Tree tree = new((int)(chance % Kinds), at, (int)(chance >> 8) % 4);
             standing.Add(tree);
-            if (alone) continue;
             (long X, long Z) tile = ((long)MathF.Floor(at.X / Tile), (long)MathF.Floor(at.Z / Tile));
             if (!records.TryGetValue(tile, out List<VegetationRecord>? list)) records[tile] = list = [];
             list.Add(new((uint)tree.Kind, new(at.X - tile.X * Tile, at.Y, at.Z - tile.Z * Tile), tree.Turned, 1));
         }
-        Show();
     }
 
     /// <summary>Hands over the tiles the Engine asks for, which it does from the update after the field is made.</summary>
@@ -77,7 +69,7 @@ internal sealed class Grove : IDisposable
     public double MeshMilliseconds { get; }
 
     public string Describe() => FormattableString.Invariant(
-        $"{standing.Count} trees of {Kinds} kinds, {standing.Count(tree => tree.Alone)} by themselves, grown in {GrowMilliseconds:0} ms, made meshes in {MeshMilliseconds:0} ms; {engine.Vegetation.Read(field)}");
+        $"{standing.Count} trees of {Kinds} kinds, grown in {GrowMilliseconds:0} ms, made meshes in {MeshMilliseconds:0} ms; {engine.Vegetation.Read(field)}");
 
     /// <summary>The nearest tree a ray strikes, and how far off it does.</summary>
     public (int Tree, float Distance)? Struck(Vector3 from, Vector3 way, float reach)
@@ -97,8 +89,7 @@ internal sealed class Grove : IDisposable
         ground = GroundUnder(tree.At);
         Kind kind = kinds[tree.Kind];
         standing.RemoveAt(index);
-        if (tree.Alone) Show();
-        else engine.Vegetation.RemoveCopies(new(field, (uint)tree.Kind, tree.At.X, tree.At.Z, Cube));
+        engine.Vegetation.RemoveCopies(new(field, (uint)tree.Kind, tree.At.X, tree.At.Z, Cube));
         VoxelBodyRegion held = new(new(0, 0, 0), kind.Size with { Y = HeldHigh });
         return engine.VoxelBodies.Create(new VoxelBodyCreateRequest(kind.Size, Cube, default, kind.Slots, new[] { held }) with
         {
@@ -129,19 +120,15 @@ internal sealed class Grove : IDisposable
 
     public void Dispose()
     {
-        engine.Graphics.PublishSnapshot([]);
         for (int index = owned.Count - 1; index >= 0; index--) owned[index].Dispose();
     }
-
-    private void Show() => engine.Graphics.PublishSnapshot(standing.Where(tree => tree.Alone).Select(tree => new AppearanceFact(
-        tree.Id, false, 0, new(tree.At, tree.Turn, Vector3.One), looks[tree.Kind], true, RenderLayer.Scene)).ToArray());
 
     private void Offer(uint index, VoxelSceneMaterialBinding[] painted)
     {
         Kind kind = kinds[index];
         CubeMeshRequest near = new CubeMeshRequest(kind.Size, Cube, kind.Foot, kind.Slots, painted) with { CornerOcclusion = CubeWorld.CornerShade, Deferred = true };
         Appearance Look(uint step) => Keep(engine.Graphics.CreateMeshAppearance(Keep(engine.Graphics.CreateCubeMesh(near with { Step = step }))));
-        engine.Vegetation.SetLayer(new VegetationLayerRequest(field, index, looks[index] = Look(1), default(OptionalMaterial), 0, Reach) with { Fade = 1, CastsShadows = true });
+        engine.Vegetation.SetLayer(new VegetationLayerRequest(field, index, Look(1), default(OptionalMaterial), 0, Reach) with { Fade = 1, CastsShadows = true });
         engine.Vegetation.SetLayerDetail(new(field, index, Coarser.Select(level => VegetationLod.Mesh(Look(level.Step), level.From)).ToArray(), Band));
     }
 
@@ -151,8 +138,8 @@ internal sealed class Grove : IDisposable
         return resource;
     }
 
-    /// <summary>One tree: its kind, where its foot is, how many quarter turns it has made, and whether it stands by itself or is planted.</summary>
-    private readonly record struct Tree(ulong Id, int Kind, Vector3 At, int Quarters, bool Alone)
+    /// <summary>One tree: its kind, where its foot is and how many quarter turns it has made.</summary>
+    private readonly record struct Tree(int Kind, Vector3 At, int Quarters)
     {
         public float Turned => Quarters * MathF.PI / 2;
         public Quaternion Turn => Quaternion.CreateFromAxisAngle(Vector3.UnitY, Turned);

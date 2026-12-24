@@ -34,8 +34,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private Walker walker;
     private LookState aim;
     private Relief relief = Relief.Rich;
-    /// <summary>Off, because under planted trees the ground and the trunks get the whole sky's light.</summary>
-    private bool planted;
+    private bool planted = true;
     private Sway sway;
     private View? view;
     private Round? round;

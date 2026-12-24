@@ -269,7 +269,8 @@ internal sealed class CottageStage : Stage
         engine.CameraView.SetToneMapping(new(ToneMappingOperator.AcesFilmic, 1.1f));
         engine.CameraView.SetBloom(new(1.6f, 0.10f));
         engine.CameraView.SetFog(new(FogMode.ExponentialSquared, new(0.50f, 0.64f, 0.80f, 1), 0, 0, 0.0038f));
-        engine.CameraView.SetIndirectLight(new(new(24, 6, 24), new(25, 7, 25), 1, 3, IndirectAmbient.Floor, default));
+        // As far out as the first trees whose shade is seen from the clearing: beyond the box, ground under a crown is lit as open.
+        engine.CameraView.SetIndirectLight(new(new(24, 6, 24), new(41, 7, 41), 1, 3, IndirectAmbient.Floor, default));
         AtEnd(() => engine.CameraView.SetFog(new(FogMode.Off, default, 0, 0, 0)));
         AtEnd(() => engine.CameraView.SetIndirectLight(default));
         AtEnd(() => engine.CameraView.SetClouds(new(0, default, 700, 420, Vector3.One)));
