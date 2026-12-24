@@ -5,7 +5,8 @@
     "brightness": 1.0,
     "volume": 1.0,
     "recorded": 1.0,
-    "computed": 1.0
+    "computed": 1.0,
+    "hollow": 1.0
   },
   "stone": {
     "pitch": 1.0,
@@ -29,7 +30,8 @@
     "brightness": 1.0,
     "volume": 1.0,
     "recorded": 1.0,
-    "computed": 1.0
+    "computed": 1.0,
+    "hollow": 1.0
   },
   "glass": {
     "pitch": 1.0,
@@ -37,7 +39,8 @@
     "brightness": 1.0,
     "volume": 1.0,
     "recorded": 1.0,
-    "computed": 1.0
+    "computed": 1.0,
+    "hollow": 1.0
   },
   "bone": {
     "pitch": 1.0,

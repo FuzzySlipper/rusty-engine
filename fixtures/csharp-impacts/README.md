@@ -28,7 +28,8 @@ and Save writes `content/tuning/sounds.json`.
 
 `Sounds.cs` says what the materials sound like: seven are the Engine's, tuned by that
 file, and the crystal is four clips of the product's own (`content/crystal`, made for
-this fixture). `Product.cs` says that its world is heard and reads what touched for
+this fixture). Crates, barrels, drums and bottles are hollow, and what they break
+into is not. `Product.cs` says that its world is heard and reads what touched for
 what breaks. `Yard.cs` lays the ground, whose voxels say what they are, and `Things.cs`
 gives each body its material; a thing that breaks is a `Strike` and its pieces are
 bodies. The walker's capsule is silent; `Walker.Footfall` says when a boot

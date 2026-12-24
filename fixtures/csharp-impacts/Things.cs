@@ -8,8 +8,10 @@ namespace CsharpImpacts;
 /// <param name="Weight">Kilograms for a cubic metre of its outside: a crate is mostly air.</param>
 /// <param name="Bounce">How much of its speed it keeps when it strikes.</param>
 /// <param name="Breaks">How fast it meets something to break, in metres a second.</param>
+/// <param name="Hollow">Whether there is air in it. What it breaks into is solid.</param>
 internal sealed record Thing(
-    string Name, Stuff Stuff, DynamicsPartShape Shape, Vector3 Half, float Weight, float Bounce, float Breaks = float.PositiveInfinity)
+    string Name, Stuff Stuff, DynamicsPartShape Shape, Vector3 Half, float Weight, float Bounce, float Breaks = float.PositiveInfinity,
+    bool Hollow = false)
 {
     /// <summary>What is thinner than this stays whole.</summary>
     private const float ThinnestHalf = 0.03f;
@@ -19,18 +21,21 @@ internal sealed record Thing(
     /// <summary>What can be thrown, in the order of their keys.</summary>
     public static readonly Thing[] All =
     [
-        new("crate", Stuff.Wood, DynamicsPartShape.Box, new(0.3f), 180, 0.1f, 8),
-        new("barrel", Stuff.Wood, DynamicsPartShape.Cylinder, new(0.3f, 0.45f, 0.3f), 200, 0.1f, 8),
+        new("crate", Stuff.Wood, DynamicsPartShape.Box, new(0.3f), 180, 0.1f, 8, true),
+        new("barrel", Stuff.Wood, DynamicsPartShape.Cylinder, new(0.3f, 0.45f, 0.3f), 200, 0.1f, 8, true),
         new("pebble", Stuff.Stone, DynamicsPartShape.Sphere, new(0.02f), 2600, 0.3f),
         new("boulder", Stuff.Stone, DynamicsPartShape.Sphere, new(0.35f), 2600, 0.05f, 9),
         new("brick", Stuff.Brick, DynamicsPartShape.Box, new(0.11f, 0.033f, 0.053f), 1900, 0.1f, 7),
-        new("drum", Stuff.Metal, DynamicsPartShape.Cylinder, new(0.29f, 0.44f, 0.29f), 90, 0.2f),
+        new("drum", Stuff.Metal, DynamicsPartShape.Cylinder, new(0.29f, 0.44f, 0.29f), 90, 0.2f, Hollow: true),
         new("pipe", Stuff.Metal, DynamicsPartShape.Cylinder, new(0.025f, 0.6f, 0.025f), 3000, 0.35f),
-        new("bottle", Stuff.Glass, DynamicsPartShape.Cylinder, new(0.04f, 0.13f, 0.04f), 900, 0.25f, 3.5f),
+        new("bottle", Stuff.Glass, DynamicsPartShape.Cylinder, new(0.04f, 0.13f, 0.04f), 900, 0.25f, 3.5f, true),
         new("bone", Stuff.Bone, DynamicsPartShape.Cylinder, new(0.018f, 0.2f, 0.018f), 1500, 0.3f, 7),
         new("clod", Stuff.Earth, DynamicsPartShape.Sphere, new(0.12f), 1500, 0, 4),
         new("crystal", Stuff.Crystal, DynamicsPartShape.Box, new(0.06f, 0.18f, 0.06f), 2650, 0.2f, 5),
     ];
+
+    /// <summary>The product's number for how it sounds.</summary>
+    public uint Sound => Hollow ? Sounds.HollowOf(Stuff) : (uint)Stuff;
 
     public float Mass => Weight * Shape switch
     {
@@ -143,7 +148,7 @@ internal sealed class Things : IDisposable
         if (at < 0 || !float.IsFinite(bodies[at].Thing.Breaks)) return;
         (DynamicsBody body, Thing thing) = bodies[at];
         var was = engine.Dynamics.Read(new(body));
-        engine.Impacts.Strike(was.Transform.Translation, (uint)thing.Stuff, thing.Mass, speed);
+        engine.Impacts.Strike(was.Transform.Translation, thing.Sound, thing.Mass, speed);
         body.Dispose();
         bodies.RemoveAt(at);
         if (at < standing) standing--;
@@ -206,7 +211,7 @@ internal sealed class Things : IDisposable
             uint.MaxValue, uint.MaxValue, true, false, thing.Half.Y < 0.1f);
         DynamicsPart part = new(thing.Shape, Vector3.Zero, Quaternion.Identity, thing.Half, thing.Half.Y, thing.Half.X, 0, 0);
         DynamicsBody body = engine.Dynamics.CreateCompoundBody(new(world, new(at, turned, Vector3.One), new[] { part }, default, properties));
-        engine.Impacts.SetBody(body, (uint)thing.Stuff);
+        engine.Impacts.SetBody(body, thing.Sound);
         bodies.Add((body, thing));
     }
 

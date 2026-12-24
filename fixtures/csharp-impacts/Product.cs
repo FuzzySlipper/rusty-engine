@@ -46,7 +46,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private int chosen;
     private uint step, thrown;
     private uint sampleAt, walksUntil;
-    private Stuff sampled;
+    private uint sampled;
     private bool heard = true;
     private string last = "nothing yet";
     private uint contacts, mostContacts;
@@ -229,7 +229,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         if (sounds.Tuned is { } tuned) (sampled, sampleAt, sounds.Tuned) = (tuned, step + SampleAfterSteps, null);
         if (step == sampleAt)
-            engine.Impacts.Strike(walker.Eye + facing.Forward * SampleAhead, (uint)sampled, SampleMass, SampleSpeed);
+            engine.Impacts.Strike(walker.Eye + facing.Forward * SampleAhead, sampled, SampleMass, SampleSpeed);
     }
 
     private void Throw(Thing thing, LookReceipt facing, float speed) =>
@@ -244,7 +244,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (blows == 0) return;
         Impact loudest = impacts[0];
         last = FormattableString.Invariant(
-            $"{loudest.Kind} of {things.Name(loudest.First)} ({(Stuff)loudest.FirstMaterial}) and {things.Name(loudest.Second)} ({(Stuff)loudest.SecondMaterial}) at {loudest.Speed:F1} m/s, {loudest.Energy:F1} J");
+            $"{loudest.Kind} of {things.Name(loudest.First)} ({Sounds.Named(loudest.FirstMaterial)}) and {things.Name(loudest.Second)} ({Sounds.Named(loudest.SecondMaterial)}) at {loudest.Speed:F1} m/s, {loudest.Energy:F1} J");
         List<Impact>? broken = null;
         foreach (Impact impact in impacts)
             if (impact.Kind == ImpactKind.Blow && (impact.Speed >= Breaks(impact.First) || impact.Speed >= Breaks(impact.Second)))
