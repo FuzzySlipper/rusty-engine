@@ -1375,11 +1375,13 @@ To see why navigation hangs up, ask it:
   `RequestNavigationPath` and `RequestWeightedNavigationPath` answer `NoPath`
   without a search, `Visited` zero, with the start's component's cell nearest
   the goal. Where the component holds one-way edges, that cell can lie past a
-  drop the start cannot climb back up. A goal with the same label leaves the
-  search to decide: a one-way
-  drop joins the cells above and below, and traversal overlays take no part in
-  the labels, so a query that fails only because of a one-way edge or a
-  blocked cell still searches.
+  drop the start cannot climb back up. While traversal cells or an area close
+  any cell of the grid, `EvaluateNavigationStep` and
+  `EvaluateNavigationWaypoint` do search then, so the nearest cell is one the
+  start can walk to, on its own side of a shut door. A goal with the same label
+  leaves the search to decide: a one-way drop joins the cells above and below,
+  and closed cells take no part in the labels, so a query that fails only
+  because of a one-way edge or a closed cell still searches.
 
 Use the live foot position for `EvaluateNavigationStep` so it can reconcile to
 the nearest retained support (see below).

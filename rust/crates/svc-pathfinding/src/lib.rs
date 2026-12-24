@@ -513,7 +513,8 @@ fn remove_reach(reaches: &mut BTreeMap<FarReach, usize>, reach: FarReach) {
 /// above and below. So cells with different labels have no path between
 /// them either way, while cells with the same label leave the one-way case
 /// to the search. Traversal overlays are product facts applied at query
-/// time and take no part in the labels.
+/// time and take no part in the labels: while one closes cells, a query past
+/// it searches for the cell nearest its goal.
 ///
 /// The labels describe the projection and admission they were made from;
 /// the owner labels again when either changes.
@@ -602,16 +603,17 @@ impl NavComponents {
         self.len() == 0
     }
 
-    /// When no path from `start` to `goal` can exist, the cell of `start`'s
-    /// component nearest the goal, ranked as a search ranks the cells it
-    /// reached. Where the component holds one-way edges, the cell can be one
-    /// the start does not reach. Both cells are walkable.
+    /// When no path from the query's start to its goal can exist, the cell of
+    /// the start's component nearest the goal that `overlay` leaves open,
+    /// ranked as a search ranks the cells it reached. Past one-way edges or
+    /// closed cells, the cell can be one the start does not reach. Both cells
+    /// are walkable, and the start is open.
     fn separation(
         &self,
         projection: &NavProjection,
         edges: &NavEdgeAdmission,
-        start: VoxelCoord,
-        goal: VoxelCoord,
+        overlay: Option<&NavTraversalOverlay>,
+        NavPathQuery { start, goal, .. }: NavPathQuery,
     ) -> Option<VoxelCoord> {
         debug_assert_eq!(
             (self.projection_hash, self.admission_hash),
@@ -625,12 +627,16 @@ impl NavComponents {
         if label == self.labels[goal_position] as usize {
             return None;
         }
-        self.members[self.starts[label]..self.starts[label + 1]]
-            .iter()
-            .map(|&position| table.cell(position))
-            .map(|cell| (squared_distance(cell, goal), cell))
-            .min()
-            .map(|(_, cell)| cell)
+        let open = |cell| overlay.is_none_or(|overlay| overlay.is_allowed(cell));
+        let mut nearest = None;
+        for &position in &self.members[self.starts[label]..self.starts[label + 1]] {
+            let cell = table.cell(position);
+            let near = (squared_distance(cell, goal), cell);
+            if nearest.is_none_or(|nearest| near < nearest) && open(cell) {
+                nearest = Some(near);
+            }
+        }
+        nearest.map(|(_, cell)| cell)
     }
 }
 
@@ -674,6 +680,8 @@ pub struct NavTraversalOverlay {
     cells: BTreeMap<VoxelCoord, NavTraversalCell>,
     /// Whether any allowed cell costs more than one.
     costly: bool,
+    /// Whether any cell is not allowed.
+    closes: bool,
 }
 
 impl NavTraversalOverlay {
@@ -693,9 +701,11 @@ impl NavTraversalOverlay {
             canonical.insert(cell.coord, cell);
         }
         let costly = canonical.values().any(|cell| cell.allowed && cell.cost > 1);
+        let closes = canonical.values().any(|cell| !cell.allowed);
         Ok(Self {
             cells: canonical,
             costly,
+            closes,
         })
     }
 
@@ -1158,7 +1168,7 @@ fn find_path_with_optional_edge_admission(
     if !projection.is_walkable(query.goal) {
         return Err(NavError::GoalNotWalkable { goal: query.goal });
     }
-    if let Some(nearest) = separated(projection, edges, query) {
+    if let Some(nearest) = separated(projection, None, edges, query) {
         return Ok(nav_readout(PlanarSearch::Stopped {
             visited: 0,
             budget_spent: false,
@@ -1172,15 +1182,16 @@ fn find_path_with_optional_edge_admission(
     }
 }
 
-/// The nearest cell a labelled query cannot reach its goal from, if the
+/// The nearest open cell a labelled query cannot reach its goal from, if the
 /// labels say no path exists.
 fn separated(
     projection: &NavProjection,
+    overlay: Option<&NavTraversalOverlay>,
     edges: Option<(&NavEdgeAdmission, Option<&NavComponents>)>,
     query: NavPathQuery,
 ) -> Option<VoxelCoord> {
     let (edges, components) = edges?;
-    components?.separation(projection, edges, query.start, query.goal)
+    components?.separation(projection, edges, overlay, query)
 }
 
 /// Query a deterministic path while respecting a retained traversal overlay,
@@ -1198,8 +1209,12 @@ pub fn find_path_with_traversal_policy(
 }
 
 /// Query a path as [`find_path_with_traversal_policy`] does while respecting
-/// collision-derived directed edge admission too, with `components` as in [`find_path_with_edge_admission`]. A query that fails
-/// only because of the overlay still searches.
+/// collision-derived directed edge admission too, with `components` as in
+/// [`find_path_with_edge_admission`]. A query that fails only because of the
+/// overlay still searches. So does one for a goal in another component while
+/// the overlay closes cells, which can cut the start off from the nearest cell
+/// the labels give: it searches for a way there, and where there is none its
+/// nearest cell is the one it reached nearest the goal.
 pub fn find_path_with_traversal_and_edge_admission(
     projection: &NavProjection,
     overlay: &NavTraversalOverlay,
@@ -1225,14 +1240,29 @@ fn find_path_with_traversal_and_optional_edge_admission(
     edges: Option<(&NavEdgeAdmission, Option<&NavComponents>)>,
 ) -> Result<NavPathReadout, WeightedNavPathError> {
     check_traversal_query(projection, overlay, query)?;
-    if let Some(nearest) = separated(projection, edges, query) {
+    let separated = separated(projection, Some(overlay), edges, query);
+    let edges = edges.map(|(edges, _)| edges);
+    if let Some(nearest) = separated {
+        let mut stopped = (0, nearest);
+        if overlay.closes {
+            let there = NavPathQuery {
+                goal: nearest,
+                ..query
+            };
+            stopped = match search_planar(projection, Some(overlay), edges, there, policy, false)? {
+                PlanarSearch::Reached { visited, .. } => (visited, nearest),
+                PlanarSearch::Stopped { visited, .. } => {
+                    (visited, nearest_reached(projection, query.goal))
+                }
+            };
+        }
+        let (visited, nearest) = stopped;
         return Ok(nav_readout(PlanarSearch::Stopped {
-            visited: 0,
+            visited,
             budget_spent: false,
             nearest,
         }));
     }
-    let edges = edges.map(|(edges, _)| edges);
     let weighted = overlay.costly;
     search_planar(projection, Some(overlay), edges, query, policy, weighted).map(nav_readout)
 }
@@ -1281,7 +1311,7 @@ fn find_weighted_path_with_optional_edge_admission(
     edges: Option<(&NavEdgeAdmission, Option<&NavComponents>)>,
 ) -> Result<WeightedNavPathReadout, WeightedNavPathError> {
     check_traversal_query(projection, overlay, query)?;
-    if separated(projection, edges, query).is_some() {
+    if separated(projection, None, edges, query).is_some() {
         return Ok(weighted_nav_readout(
             WeightedNavPathOutcome::NoPath,
             0,
@@ -1453,6 +1483,18 @@ impl SearchScratch {
             self.parent.resize(positions, 0);
         }
     }
+}
+
+/// Of the cells this thread's last search reached, in `projection`, the one
+/// nearest `goal`.
+fn nearest_reached(projection: &NavProjection, goal: VoxelCoord) -> VoxelCoord {
+    SEARCH_SCRATCH.with_borrow(|scratch| {
+        let reached = scratch.touched.iter();
+        reached
+            .map(|&position| projection.walkable.cell(position))
+            .min_by_key(|&cell| (squared_distance(cell, goal), cell))
+            .expect("a search reaches its start")
+    })
 }
 
 /// A* from `query.start` to `query.goal`, both walkable and allowed. A step
@@ -2450,6 +2492,78 @@ mod tests {
             find_path_with_edge_admission(&projection, &edges, Some(&components), within, policy),
             find_path_with_edge_admission(&projection, &edges, None, within, policy)
         );
+    }
+
+    /// Closed cells take no part in the labels, so past them the nearest cell
+    /// is searched for: the labels' own if the start can get to it, else the
+    /// one it can get to nearest the goal, as a search without labels says.
+    #[test]
+    fn closed_cells_leave_the_nearest_cell_one_the_start_can_get_to() {
+        // A row with a way round from 3 to 6, and the goal beyond its end.
+        let row: Vec<_> = (0..8).map(|x| VoxelCoord::new(x, 0, 0)).collect();
+        let round: Vec<_> = [(3, 0), (3, 1), (4, 1), (5, 1), (6, 1), (6, 0)]
+            .map(|(x, z)| VoxelCoord::new(x, 0, z))
+            .to_vec();
+        let goal = VoxelCoord::new(20, 0, 0);
+        let projection = NavProjection::from_walkable_cells(
+            test_grid(),
+            row.iter().chain(&round).copied().chain([goal]),
+        );
+        let edges =
+            NavEdgeAdmission::from_allowed_edges(admitted_row(&row).chain(admitted_row(&round)));
+        let policy = PlanarNavNeighborPolicy {
+            max_step_cells: 1,
+            diagonal: false,
+        };
+        let components = NavComponents::label(&projection, &edges, policy);
+        let query = NavPathQuery {
+            start: row[0],
+            goal,
+            max_visited: 64,
+        };
+        let ask = |closed: &[(i64, i64)], labels, max_visited| {
+            let closed = closed.iter().map(|&(x, z)| NavTraversalCell {
+                coord: VoxelCoord::new(x, 0, z),
+                allowed: false,
+                cost: 1,
+            });
+            find_path_with_traversal_and_edge_admission(
+                &projection,
+                &NavTraversalOverlay::from_cells(closed).unwrap(),
+                &edges,
+                labels,
+                NavPathQuery {
+                    max_visited,
+                    ..query
+                },
+                policy,
+            )
+            .unwrap()
+        };
+        for (closed, end, searches) in [
+            (&[][..], (7, 0), false),
+            // The way round is open.
+            (&[(4, 0)], (7, 0), true),
+            // The row's end itself is closed.
+            (&[(7, 0)], (6, 0), true),
+            // Cut off, and no nearer than the far side of the start's part.
+            (&[(4, 0), (5, 1)], (4, 1), true),
+            (&[(2, 0)], (1, 0), true),
+            (&[(1, 0)], (0, 0), true),
+        ] {
+            let labelled = ask(closed, Some(&components), 64);
+            assert_eq!(labelled.outcome, NavPathOutcome::NoPath);
+            assert_eq!(
+                labelled.nearest,
+                Some(VoxelCoord::new(end.0, 0, end.1)),
+                "{closed:?}"
+            );
+            assert_eq!(labelled.visited > 0, searches, "{closed:?}");
+            assert_eq!(labelled.nearest, ask(closed, None, 64).nearest);
+        }
+        // Out of budget, it is still a cell the start gets to.
+        let short = ask(&[(4, 0)], Some(&components), 2);
+        assert_eq!((short.visited, short.nearest), (2, Some(row[2])));
     }
 
     /// Labels join the cells of a one-way edge, and take no account of a

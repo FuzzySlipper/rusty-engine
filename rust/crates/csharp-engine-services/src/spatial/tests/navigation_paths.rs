@@ -430,3 +430,120 @@ fn a_step_weighs_what_cells_cost() {
         assert_eq!(visited, route(1, false).3);
     }
 }
+
+/// A passage with a doorway to the ground outside, and a room at its end that
+/// nothing leads into. With the way to the room asked for, the nearest place
+/// is outside while the doorway is open; once its cells are closed, by
+/// themselves or by an area, it is one in the passage, on the walker's side of
+/// the door.
+#[test]
+fn the_nearest_place_is_on_the_walkers_side_of_closed_cells() {
+    const SIZE: [i64; 2] = [10, 12];
+    const DOORWAY: [[i64; 2]; 2] = [[3, 4], [3, 5]];
+    let wall = |[x, z]: [i64; 2]| {
+        let along = (x == 0 || x == 3) && !DOORWAY.contains(&[x, z]);
+        along || (x < 3 && (z == 3 || z == 11))
+    };
+    let mut voxels = Vec::new();
+    for x in 0..SIZE[0] {
+        for z in 0..SIZE[1] {
+            let height = if wall([x, z]) { 4 } else { 1 };
+            voxels.extend((0..height).map(|y| [x, y, z]));
+        }
+    }
+    let mut bridge = RuntimeSpatialBridge::new();
+    let api = api(&mut bridge);
+    let session = create_session(&api);
+    bridge.sessions.get_mut(&session.value).unwrap().scene =
+        Arc::new(VoxelCollisionScene::from_solid_voxels(1.0, 16, voxels).unwrap());
+    let mut request = collision_navigation_request(session);
+    (request.world_max.x, request.world_max.z) = (SIZE[0] as f32, SIZE[1] as f32);
+    request.config.maximum_cells = 1024;
+    bridge.replace_collision_navigation(&request).unwrap();
+    let door = NativeNavigationArea {
+        id: 1,
+        min: NativeVec3 {
+            x: 3.0,
+            y: 1.0,
+            z: 4.0,
+        },
+        max: NativeVec3 {
+            x: 4.0,
+            y: 2.0,
+            z: 6.0,
+        },
+        allowed: false,
+        traversal_cost: 1,
+    };
+    let close = |cells: &[[i64; 2]], areas: &[NativeNavigationArea]| {
+        let cells: Vec<_> = cells
+            .iter()
+            .map(|&[x, z]| NativeNavigationTraversalCell {
+                cell: NativePlanarNavCell { x, y: 1, z },
+                allowed: false,
+                traversal_cost: 1,
+            })
+            .collect();
+        let status = unsafe {
+            (api.replace_navigation_traversal)(
+                api.context,
+                &NativeNavigationTraversalReplaceRequest {
+                    session,
+                    cells: cells.as_ptr(),
+                    cells_len: cells.len(),
+                    grid_id: 0,
+                },
+                &mut NativeNavigationTraversalReplaceReceipt::default(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(status, ABI_OK);
+        let status = unsafe {
+            (api.set_navigation_areas)(
+                api.context,
+                &NativeNavigationAreasRequest {
+                    session,
+                    areas: areas.as_ptr(),
+                    areas_len: areas.len(),
+                    removed: [door.id].as_ptr(),
+                    removed_len: 1,
+                    grid_id: 0,
+                },
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(status, ABI_OK);
+    };
+    // Both calls, which `assert_waypoint_matches_step` holds to one answer.
+    let mut go = |target: NativeVec3| {
+        let at = |x: f32, z: f32| NativeVec3 { x, y: 1.02, z };
+        let request = NativeNavigationStepRequest {
+            from: at(1.5, 9.5),
+            target: at(target.x, target.z),
+            ..navigation_step_request(session, 4096)
+        };
+        assert_waypoint_matches_step(&mut bridge, request)
+    };
+    let room = NativeVec3 {
+        x: 2.5,
+        y: 1.0,
+        z: 1.5,
+    };
+    for (closed, areas, nearest, searches) in [
+        (&[][..], &[][..], [4, 1], false),
+        (&DOORWAY[..], &[], [2, 4], true),
+        (&[], &[door], [2, 4], true),
+        (&[], &[], [4, 1], false),
+    ] {
+        close(closed, areas);
+        let answer = go(room);
+        assert_eq!(answer.outcome, NativeNavigationPathOutcome::NoPath);
+        assert!(answer.nearest_present);
+        let cell = answer.nearest_cell;
+        assert_eq!([cell.x, cell.z], nearest, "{closed:?} {areas:?}");
+        assert_eq!(answer.visited > 0, searches, "{closed:?} {areas:?}");
+        // The walker can go there.
+        let there = go(answer.nearest);
+        assert_eq!(there.outcome, NativeNavigationPathOutcome::Reached);
+    }
+}
