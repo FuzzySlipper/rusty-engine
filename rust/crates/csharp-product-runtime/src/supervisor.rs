@@ -88,20 +88,21 @@ pub(crate) fn run(args: Arguments) -> Result<std::process::ExitCode, String> {
         &listener,
         &termination,
         &diagnostics,
-        args.supervised,
+        args.supervised.then(read_supervisor_commands),
         args.replay.is_some(),
         args.headless.then_some(args.chromium.as_deref()),
     )
 }
 
 /// Runs runtimes from `launch` on `listener` until the host stops.
+/// `commands` come from the one who supervises this host, if anyone does.
 /// `headless` holds the `--chromium` choice when a headless page is opened.
 fn supervise(
     mut launch: RuntimeLaunch,
     listener: &TcpListener,
     termination: &AtomicBool,
     diagnostics: &ProductHostLog,
-    supervised: bool,
+    commands: Option<mpsc::Receiver<Result<SupervisorCommand, String>>>,
     replay: bool,
     headless: Option<Option<&Path>>,
 ) -> Result<std::process::ExitCode, String> {
@@ -118,7 +119,6 @@ fn supervise(
     // Later ones, and any restaged Product, pause for a restage instead.
     let mut initial_start = true;
     let mut headless_browser = None;
-    let commands = supervised.then(read_supervisor_commands);
     // One automatic recovery attempt is intentionally small. A repeated
     // failure pauses until source restaging supplies a new product; no
     // request is replayed in either case. A recording that ran into its crash
@@ -173,7 +173,7 @@ fn supervise(
             }
             let detail = format!("runtime exited unexpectedly ({status})");
             publish_supervisor_diagnostic(diagnostics, "PRODUCT_HOST_RUNTIME_EXIT", &detail);
-            if !supervised {
+            if commands.is_none() {
                 unavailable.stop();
                 if let Some(browser) = headless_browser {
                     let _ = browser.shutdown();
@@ -226,7 +226,7 @@ fn supervise(
                     );
                     continue;
                 }
-                automatic_restart_used = false;
+                automatic_restart_used = replay;
                 initial_start = false;
                 if let Some(previous) = runtime.take() {
                     if let Err(error) = previous.stop() {
@@ -284,7 +284,7 @@ fn supervise(
     browser_shutdown?;
     runtime_shutdown?;
     // `rusty dev` reads the same code, so it stops rather than restarting.
-    Ok(if reason == "product-stopped" && supervised {
+    Ok(if reason == "product-stopped" && commands.is_some() {
         std::process::ExitCode::from(crate::PRODUCT_STOPPED_EXIT_CODE)
     } else {
         std::process::ExitCode::SUCCESS
@@ -865,7 +865,7 @@ mod tests {
                     &listener,
                     &termination,
                     &diagnostics,
-                    false,
+                    None,
                     false,
                     Some(Some(&chromium)),
                 ));
@@ -884,6 +884,72 @@ mod tests {
         assert!(runtime_stopped.exists(), "the runtime was not stopped");
         let profile = std::fs::read_to_string(&profile_record).unwrap();
         assert!(!Path::new(profile.trim_end()).exists(), "profile kept");
+    }
+
+    /// How often a runtime that serves and then crashes each time was started:
+    /// after the host's start, and after a restage. Waits for `expected`.
+    #[cfg(unix)]
+    fn starts_of_a_crashing_runtime(replay: bool, expected: [usize; 2]) -> [usize; 2] {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let runtime = folder.path().join("runtime");
+        let starts = folder.path().join("starts");
+        let body = format!(
+            "#!/bin/sh\necho start >>'{}'\necho '{RUNTIME_READY_LINE}'\nsleep 0.2\nexit 1\n",
+            starts.display()
+        );
+        std::fs::write(&runtime, body).unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = |expected: usize| {
+            let until = Instant::now() + Duration::from_secs(10);
+            let count = || std::fs::read_to_string(&starts).map_or(0, |text| text.lines().count());
+            while count() < expected && Instant::now() < until {
+                thread::sleep(Duration::from_millis(10));
+            }
+            // Time enough to crash and be started once too often.
+            thread::sleep(Duration::from_secs(1));
+            count()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let launch = RuntimeLaunch {
+            executable: runtime.clone(),
+            listener: platform::shared_listener(&listener).unwrap(),
+            product_directory: PathBuf::from("/tmp/product"),
+            loader: ProductLoader::CoreClr,
+            next_runtime_instance_id: 1,
+            persistence_root: None,
+            forwarded: Vec::new(),
+        };
+        let (commands, received) = mpsc::channel();
+        let supervisor = thread::spawn(move || {
+            let diagnostics =
+                ProductHostLog::new(product_host_contracts::ProductHostLogConfig::default())
+                    .unwrap();
+            let termination = AtomicBool::new(false);
+            supervise(
+                launch,
+                &listener,
+                &termination,
+                &diagnostics,
+                Some(received),
+                replay,
+                None,
+            )
+        });
+        let first = started(expected[0]);
+        let product_directory = PathBuf::from("/tmp/product");
+        let _ = commands.send(Ok(SupervisorCommand::ReplaceRuntime { product_directory }));
+        let restaged = started(expected[1]);
+        drop(commands);
+        let _ = supervisor.join().unwrap().unwrap();
+        [first, restaged]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crashed_game_starts_once_more_and_a_crashed_replay_only_when_restaged() {
+        assert_eq!(starts_of_a_crashing_runtime(false, [2, 4]), [2, 4]);
+        assert_eq!(starts_of_a_crashing_runtime(true, [1, 2]), [1, 2]);
     }
 
     #[test]
