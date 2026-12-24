@@ -187,6 +187,32 @@ fn shadow_filter(lookup: ShadowLookup, radius: i32, spacing: f32) -> f32 {
     return lit / (side * side);
 }
 
+// `shadow_filter(lookup, 1, 1.0)`. A texel or more inside the tile its nine
+// samples read four by four texels, which four gathers read for less: the
+// inner texels count whole, the outer ones by how far the samples reach them.
+fn shadow_filter_3(lookup: ShadowLookup) -> f32 {
+    let texel = 1.0 / SHADOW_PAGE_SIZE;
+    if any(lookup.uv - texel < lookup.low) || any(lookup.uv + texel > lookup.high) {
+        return shadow_filter(lookup, 1, 1.0);
+    }
+    let at = lookup.uv * SHADOW_PAGE_SIZE - 0.5;
+    let whole = floor(at);
+    let past = at - whole;
+    // The corners between the first and second texels, and the third and fourth.
+    let near = whole * texel;
+    let far = near + 2.0 * texel;
+    let a = textureGatherCompare(shadow_maps, shadow_sampler, near, lookup.page, lookup.depth);
+    let b = textureGatherCompare(shadow_maps, shadow_sampler, vec2<f32>(far.x, near.y), lookup.page, lookup.depth);
+    let c = textureGatherCompare(shadow_maps, shadow_sampler, vec2<f32>(near.x, far.y), lookup.page, lookup.depth);
+    let d = textureGatherCompare(shadow_maps, shadow_sampler, far, lookup.page, lookup.depth);
+    // A gather's texels are lower left, lower right, upper right, upper left.
+    let x = vec4<f32>(1.0 - past.x, 1.0, 1.0, past.x);
+    let y = vec4<f32>(1.0 - past.y, 1.0, 1.0, past.y);
+    let lit = dot(a, x.xyyx * y.yyxx) + dot(b, x.zwwz * y.yyxx)
+        + dot(c, x.xyyx * y.wwzz) + dot(d, x.zwwz * y.wwzz);
+    return lit / 9.0;
+}
+
 // Fraction of a light reaching `position` through shadow layer `layer`: a
 // 3×3 PCF, or 5×5 for a soft light. Outside the layer's view is lit.
 fn shadow_visibility(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -196,7 +222,10 @@ fn shadow_visibility(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 
         return 1.0;
     }
     lookup.depth = lookup.nearer;
-    return shadow_filter(lookup, select(1, 2, lookup.soft), 1.0);
+    if lookup.soft {
+        return shadow_filter(lookup, 2, 1.0);
+    }
+    return shadow_filter_3(lookup);
 }
 
 // Where `position` looks horizon map `layer` up: seen from above, lit where it
@@ -226,7 +255,7 @@ fn horizon_visibility(first: u32, count: u32, position: vec3<f32>) -> f32 {
     for (var index = 0u; index < count; index = index + 1u) {
         let lookup = horizon_lookup(first + index, position);
         if lookup.valid {
-            let lit = shadow_filter(lookup, 1, 1.0);
+            let lit = shadow_filter_3(lookup);
             if index + 1u < count {
                 return lit;
             }
@@ -282,7 +311,7 @@ fn cascade_visibility(
             if horizon.y > 0u && visibility > 0.0 {
                 let lookup = horizon_lookup(horizon.x + HORIZON_MAPS, position);
                 if lookup.valid {
-                    visibility = min(visibility, shadow_filter(lookup, 1, 1.0));
+                    visibility = min(visibility, shadow_filter_3(lookup));
                 }
             }
             return visibility;
