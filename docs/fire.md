@@ -22,8 +22,10 @@ engine.Voxel.ApplyEdits(new(session, edits.ToArray()));
 ```
 
 Time is the simulation's admitted time, run on a worker of the fire's own, so it
-stops with the game. A call reads what the worker last finished. The same seed,
-world and calls burn the same way.
+stops with the game. A call reads what the worker last finished. In the open, the
+same seed, world and calls burn the same way. In a voxel place they burn nearly so:
+the fire and the place's air run on two workers, and each reads what the other last
+finished.
 
 ## What burns
 
@@ -101,3 +103,26 @@ The Engine draws nothing of a fire by itself but the smoke in places. The
 house and a field, and shows one way to do the rest from `ReadBurning`: flames,
 embers and smoke in the open from [particles](csharp-lifecycle.md#particle-bursts),
 a light where most of the flames are, and charred looks for what is left.
+
+## What it costs
+
+Only chunks of 16 by 16 by 16 cells where something happens are stepped, ten times
+a simulated second. A fire at rest (`AtRest`) takes no time. `Read` gives the
+worker's time for a step and its load, seconds of work per simulated second. A
+worker that cannot keep up drops time and counts it.
+
+The demo on a Ryzen AI Max+ 395 and its Radeon 8060S, at 1920 by 1080:
+
+| | On fire | A step | Load | GPU, whole frame |
+| --- | --- | --- | --- | --- |
+| The house, 12.5 cm voxels, at rest | nothing | 0 | 0 | 1.3 ms |
+| a bookcase burns | 200 voxels | 1.8 ms | 2 % | 2.0 ms |
+| both floors burn | 2,000 voxels | 4.2 ms | 4 % | 1.9 ms |
+| the floor has come down | 1,200 voxels | 4.1 ms | 4 % | 2.4 ms |
+| The field, half-metre columns, at rest | nothing | 0 | 0 | 5.6 ms |
+| a patch | 140 columns | 2.4 ms | 2 % | 7.2 ms |
+| a wide front | 1,000 columns | 5.8 ms | 6 % | 8.4 ms |
+| a front all round and the trees | 10,100 cells | 26 ms | 26 % | 11.6 ms |
+
+The frame's part is the demo's own look: its particles, lamps and fog, and the
+ground that is drawn again where it burnt.
