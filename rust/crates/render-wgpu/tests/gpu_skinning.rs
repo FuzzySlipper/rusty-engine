@@ -216,8 +216,9 @@ fn a_character_skinned_on_the_gpu_draws_as_one_skinned_on_the_cpu() {
 }
 
 /// `glb` with each vertex's largest weight and one more in `JOINTS_1` and
-/// `WEIGHTS_1`, and the rest in the first set.
-fn in_two_sets(glb: &[u8]) -> Vec<u8> {
+/// `WEIGHTS_1`, and the rest in the first set; `shared` of its weight goes to
+/// two more joints there.
+fn in_two_sets(glb: &[u8], shared: f32) -> Vec<u8> {
     let read = gltf::Gltf::from_slice(glb).expect("a GLB");
     let mut blob = read.blob.clone().expect("a binary chunk");
     let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
@@ -230,14 +231,18 @@ fn in_two_sets(glb: &[u8]) -> Vec<u8> {
                 continue;
             };
             let mut sets = [const { (Vec::new(), Vec::new()) }; 2];
+            let more = [[0.0, 0.0], [shared * 0.75, shared * 0.25]];
             for (joints, weights) in joints.into_u16().zip(weights.into_f32()) {
                 let mut order = [0, 1, 2, 3];
                 order.sort_by(|a: &usize, b| weights[*b].total_cmp(&weights[*a]));
                 let [largest, second, third, last] = order;
                 moved += usize::from(weights[second] > 0.0);
-                for (set, [a, b]) in sets.iter_mut().zip([[second, last], [largest, third]]) {
-                    set.0.push([joints[a], joints[b], 0, 0]);
-                    set.1.push([weights[a], weights[b], 0.0, 0.0]);
+                for ((set, [a, b]), more) in
+                    (sets.iter_mut().zip([[second, last], [largest, third]])).zip(more)
+                {
+                    set.0.push([joints[a], joints[b], 1, 2]);
+                    let [a, b] = [a, b].map(|at| weights[at] * (1.0 - shared));
+                    set.1.push([a, b, more[0], more[1]]);
                 }
             }
             for (set, (joints, weights)) in sets.iter().enumerate() {
@@ -279,12 +284,13 @@ fn in_two_sets(glb: &[u8]) -> Vec<u8> {
 
 /// A vertex may be moved by eight joints (#12382): a character whose
 /// weights are spread over two sets, the largest in the second, draws as it
-/// does with one, on the GPU and on the CPU.
+/// does with one, on the GPU and on the CPU; and moved by up to six at once,
+/// it draws alike on both, and otherwise than before.
 #[test]
 fn a_character_with_its_weights_in_two_sets_draws_as_with_one() {
     let (_turn, gpu) = device();
     let one = fixture("csharp-joint-attachments/content/body.glb");
-    let two = in_two_sets(&one);
+    let two = in_two_sets(&one, 0.0);
     let drawn = |glb: &[u8], cpu_skinning| {
         let options = RendererOptions {
             cpu_skinning,
@@ -310,6 +316,13 @@ fn a_character_with_its_weights_in_two_sets_draws_as_with_one() {
                 one,
             );
         }
+    }
+    let six = in_two_sets(&one, 0.4);
+    let [gpu, cpu] = [false, true].map(|cpu_skinning| drawn(&six, cpu_skinning));
+    for (view, (gpu, cpu)) in gpu.iter().zip(&cpu).enumerate() {
+        same(&format!("six joints, view {view}"), gpu, cpu);
+        let moved = gpu.iter().zip(&expected[view]).filter(|(a, b)| a != b);
+        assert!(moved.count() > 1000, "the two more joints move it");
     }
 }
 
