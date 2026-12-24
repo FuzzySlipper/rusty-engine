@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, ffi::c_void};
+use std::{
+    collections::BTreeMap,
+    ffi::c_void,
+    hash::{BuildHasher, RandomState},
+};
 
 use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
@@ -59,7 +63,21 @@ pub(crate) fn api(bridge: &mut RuntimeRngBridge) -> NativeRngApi {
         next_u64: next_scoped_rng_u64,
         next_bounded_u32: next_scoped_rng_bounded,
         next_bool: next_scoped_rng_bool,
+        new_seed,
     }
+}
+
+unsafe extern "C" fn new_seed(
+    context: *mut c_void,
+    result: *mut NativeRngValue,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, result, error, |_: &mut RuntimeRngBridge| {
+        // A hasher's keys come from the operating system.
+        let live = RandomState::new().hash_one(0_u8);
+        let value = runtime_replay::value("seed", live);
+        Ok::<_, CsharpEngineServicesError>(NativeRngValue { value })
+    })
 }
 
 unsafe extern "C" fn draw_keyed_rng(

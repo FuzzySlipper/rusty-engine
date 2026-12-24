@@ -75,10 +75,12 @@ input and the times are still the recorded ones.
   makes of it may differ, and the replay says where it first does.
 - Pixels are not promised: the renderer draws at its own rate, and effects it
   keeps itself depend on the frames drawn.
-- A product keeps a replay exact by taking its randomness from the Engine's
-  random service, its time from update facts and its work off the update from
-  `Jobs`. `Guid.NewGuid`, `Random.Shared`, the wall clock and `Task.Run` are
-  not on the tape.
+- A product keeps a replay exact by taking a new game's seed from
+  `engine.Random.NewSeed()`, its time from update facts and its work off the
+  update from `Jobs`. What .NET rolls itself is not on the tape:
+  `RandomNumberGenerator`, `Random.Shared`, `Guid.NewGuid`, `HashCode` and
+  `string.GetHashCode` (each differs in every process), nor are the wall
+  clock and `Task.Run`.
 - Content edited after the recording is not on it either.
 
 A replay reaches nothing outside the game. It joins no

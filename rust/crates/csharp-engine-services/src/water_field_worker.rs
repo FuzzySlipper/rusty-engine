@@ -539,7 +539,7 @@ mod tests {
             let mut grid = WaterGrid::new(4, 1, 1.0, vec![0.0; 4]);
             grid.depth_mut().fill(depth);
             let had = grid.total_volume();
-            let mut field = WorkerField::new(Box::new(grid), policy());
+            let mut field = WorkerField::new(Box::new(grid), policy(), false);
             let mut pending = Pending::default();
             let east = Side::ALL
                 .iter()

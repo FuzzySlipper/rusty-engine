@@ -1654,6 +1654,11 @@ pub type NativeForkScopedRng = unsafe extern "C" fn(
 ) -> i32;
 pub type NativeDestroyScopedRng =
     unsafe extern "C" fn(*mut c_void, NativeRngHandle, *mut NativeOperationErrorReceipt) -> i32;
+pub type NativeNewRngSeed = unsafe extern "C" fn(
+    context: *mut c_void,
+    result: *mut NativeRngValue,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeNextScopedRng = unsafe extern "C" fn(
     *mut c_void,
     NativeRngHandle,
@@ -2219,6 +2224,9 @@ pub struct NativeRngApi {
     pub next_u64: NativeNextScopedRng,
     pub next_bounded_u32: NativeNextBoundedScopedRng,
     pub next_bool: NativeNextScopedRng,
+    /// A seed nobody can foretell, for a new game: the operating system's
+    /// randomness, or the recorded seed in a replayed session.
+    pub new_seed: NativeNewRngSeed,
 }
 
 #[repr(C)]

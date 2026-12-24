@@ -4917,12 +4917,14 @@ dependencies = [
  "ashpd",
  "pollster",
  "rfd",
+ "serde",
 ]
 
 [[package]]
 name = "svc-http"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "ureq",
 ]
 
@@ -4975,6 +4977,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "iroh",
+ "serde",
  "serde_json",
  "tokio",
 ]
