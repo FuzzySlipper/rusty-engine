@@ -57,8 +57,9 @@ pub(crate) struct Air {
     pub amounts: Amounts,
     /// Whether it is stepped; it then has all of its links and walls.
     pub awake: bool,
-    /// Its pressure when last looked at.
+    /// Its pressure when last looked at, and when it was last seen to stir.
     pub was: f32,
+    pub stirred: f64,
 }
 
 /// Where a cell of air touches a solid that is one piece.
@@ -166,6 +167,7 @@ impl Net {
             fastest: 0.0,
             amounts: OUTSIDE.amounts(),
             awake: false,
+            stirred: 0.0,
             was: OUTSIDE.pressure,
         };
         self.stale = true;
@@ -407,6 +409,18 @@ impl Net {
                 }
             }
         }
+    }
+
+    /// Lets a cell be still, whose walls stay as they are bent.
+    pub fn rest(&mut self, voxels: &Voxels, slot: u32) {
+        let air = &mut self.airs[slot as usize];
+        air.awake = false;
+        air.amounts[1..4].fill(0.0);
+        self.gas[slot as usize] = Gas::of(&air.amounts);
+        for wall in std::mem::take(&mut air.walls) {
+            self.strains.keep(voxels, wall);
+        }
+        self.stale = true;
     }
 
     /// Takes a cell of air out as its pocket is read again.

@@ -56,8 +56,26 @@ fn house(rooms: [usize; 3]) -> Voxels {
     voxels
 }
 
+/// A house of two rooms with eight metres of ground about it and six of air above.
+fn yard() -> Voxels {
+    let house = house([2, 1, 1]);
+    let size = house.size();
+    let wide = [size[0] + 128, size[1] + 48, size[2] + 128];
+    let mut voxels = Voxels::filled(wide, AIR);
+    voxels.fill([0; 3], [wide[0], 8, wide[2]], STONE);
+    for x in 0..size[0] {
+        for y in 8..size[1] {
+            for z in 0..size[2] {
+                voxels.set([x + 64, y, z + 64], house.get([x, y, z]));
+            }
+        }
+    }
+    voxels
+}
+
 fn main() {
     let two = [30.0, 14.0, 30.0];
+    let about = [94.0, 14.0, 94.0];
     for (name, voxels, at, kilos, side) in [
         (
             "two rooms, a grenade of 0.2 kg",
@@ -74,6 +92,8 @@ fn main() {
             1.0,
             2,
         ),
+        ("the two rooms in a yard, 1 kg", yard(), about, 1.0, 4),
+        ("the two rooms in a yard, 6 kg", yard(), about, 6.0, 4),
         (
             "12 rooms on two floors, 1 kg",
             house([3, 2, 2]),

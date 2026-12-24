@@ -405,3 +405,29 @@ fn a_front_is_followed_as_far_as_it_does_harm() {
     assert!(near.pressure.abs() < 300.0, "{near:?}");
     assert!(led.felt.peak > 1_000.0, "{led:?}");
 }
+
+/// Air that a front has gone through rests while the rooms are still under
+/// pressure, and stirs again as another comes.
+#[test]
+fn calm_air_rests_while_the_rest_stirs() {
+    let mut blast = Blast::new(house(), SIDE, EDGE);
+    house_holds(&mut blast);
+    assert!(blast.charge([32.0, 12.0, 17.0], TNT));
+    let (outside, inside) = ([10, 14, 58], [32, 14, 30]);
+    blast.run(0.05);
+    let all = blast.cells()[0];
+    assert!(blast.at(outside).unwrap().felt.gust > 1.0);
+    blast.run(0.15);
+    let some = blast.cells()[0];
+    assert!(some > 0 && some < all * 5 / 6, "{some} of {all}");
+    assert!(blast.at(inside).unwrap().pressure > 1_000.0);
+    let calm = blast.at(outside).unwrap();
+    assert!(
+        calm.pressure.abs() < 50.0 && calm.speed == [0.0; 3],
+        "{calm:?}"
+    );
+    assert!(blast.charge([10.0, 12.0, 40.0], 0.1 * TNT));
+    blast.run(0.02);
+    let again = blast.at(outside).unwrap();
+    assert!(again.felt.gust > 2.0 * calm.felt.gust, "{calm:?} {again:?}");
+}

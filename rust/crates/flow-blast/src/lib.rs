@@ -46,7 +46,7 @@ use lanes::LANES;
 use net::{side, Link, Net, BEYOND};
 pub use readings::{Crossed, Reading, Readings};
 use voxel_pockets::{Node, Pockets, Voxels, AIR};
-use walls::Stands;
+use walls::{Stands, Strains};
 
 /// Joules in a kilogram of TNT.
 pub const TNT: f64 = 4.2e6;
@@ -63,8 +63,10 @@ const WAKES: [f32; 2] = [200.0, 0.5];
 /// doubles what it takes. So a front is let go of on open ground where it is weak,
 /// and in a house or a tunnel it runs to the end.
 const MANY: (f64, f64) = (6_000.0, 0.5);
-/// What a cell may do between two looks and be at rest.
+/// What a cell may do between two looks and be calm, Pa and m/s, and the seconds
+/// that it is before it rests while others stir.
 const RESTS: [f32; 2] = [50.0, 1.0];
+const CALMS: f64 = 0.01;
 /// The part of a sound that a wall takes in as it throws it back.
 const TAKES: f32 = 0.1;
 /// The part of its speed that air loses in a second to eddies within a cell.
@@ -444,6 +446,7 @@ impl Blast {
         if std::mem::replace(&mut air.awake, true) {
             return;
         }
+        air.stirred = self.now;
         self.net.stale = true;
         self.awake.push(slot);
         self.net.wire(&self.pockets, &self.voxels, &self.ways, slot);
@@ -805,29 +808,40 @@ impl Blast {
         })
     }
 
-    /// Cools the air, and lets it rest once nothing in it stirs. All of it at a
-    /// time: a room whose air goes out by a window hardly moves itself.
+    /// Cools the air, and lets a cell rest once it has been calm for a while. One
+    /// under pressure rests only with all the others: a room whose air goes out
+    /// by a window hardly moves itself. So does one at a door: what is one piece
+    /// is pressed from both sides.
     fn look(&mut self) {
         self.cool();
         self.glow();
-        let mut stirs = false;
+        let (now, mut stirs) = (self.now, false);
         for &slot in &self.awake {
             let gas = &self.net.gas[slot as usize];
-            let was = std::mem::replace(&mut self.net.airs[slot as usize].was, gas.pressure);
-            stirs |= (gas.pressure - was).abs() > RESTS[0];
-            stirs |= gas.speed.iter().any(|along| along.abs() > RESTS[1]);
-        }
-        self.rested = self.now;
-        if stirs {
-            return;
-        }
-        for slot in std::mem::take(&mut self.awake) {
             let air = &mut self.net.airs[slot as usize];
-            air.awake = false;
-            air.amounts[1..4].fill(0.0);
-            self.net.gas[slot as usize] = Gas::of(&air.amounts);
+            let was = std::mem::replace(&mut air.was, gas.pressure);
+            if (gas.pressure - was).abs() > RESTS[0]
+                || gas.speed.iter().any(|along| along.abs() > RESTS[1])
+            {
+                (air.stirred, stirs) = (now, true);
+            }
         }
-        self.net.stale = true;
+        self.rested = now;
+        let Self {
+            net, awake, voxels, ..
+        } = self;
+        awake.retain(|&slot| {
+            let (air, gas) = (&net.airs[slot as usize], &net.gas[slot as usize]);
+            let calm = now - air.stirred > CALMS && gas.over().abs() < RESTS[0];
+            let rests = !stirs || calm && air.leans.is_empty();
+            if rests {
+                net.rest(voxels, slot);
+            }
+            !rests
+        });
+        if awake.is_empty() {
+            net.strains = Strains::default();
+        }
     }
 
     /// Takes the heat out that the pressure over the outside's stands for.
