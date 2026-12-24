@@ -782,7 +782,7 @@
     },
     {
       "name": "flood",
-      "shows": "water that stacks, falls and goes through holes: a tank shot open over halls, a gate, a flooded tunnel, crates afloat",
+      "shows": "water that stacks, falls and goes through holes: a tank shot open over halls, a gate, a flooded tunnel, crates afloat, and a live cable that reaches as far as water and iron do",
       "project": "fixtures/csharp-flood/CsharpFlood.csproj",
       "plays": [
         {
@@ -828,6 +828,40 @@
             {
               "name": "drained",
               "at": 80
+            }
+          ]
+        },
+        {
+          "name": "wire",
+          "setup": [
+            "flood.play-wire"
+          ],
+          "frameMs": 100,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "iron",
+              "at": 4
+            },
+            {
+              "name": "grate",
+              "at": 9
+            },
+            {
+              "name": "lifted",
+              "at": 13
+            },
+            {
+              "name": "wall",
+              "at": 18
+            },
+            {
+              "name": "wading",
+              "at": 26
+            },
+            {
+              "name": "hall",
+              "at": 36
             }
           ]
         }

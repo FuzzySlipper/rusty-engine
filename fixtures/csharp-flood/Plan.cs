@@ -21,12 +21,13 @@ internal readonly record struct Box(int X0, int Y0, int Z0, int X1, int Y1, int 
 }
 
 /// <summary>What the voxels are, by material slot.</summary>
-internal enum Stuff : uint { Concrete = 1, Rock, Hull, Tiles, Plaster, Hazard, Glass, Gate }
+internal enum Stuff : uint { Concrete = 1, Rock, Hull, Tiles, Plaster, Hazard, Glass, Gate, Iron, Grate }
 
 /// <summary>
 /// The waterworks, in voxels of an eighth of a metre: an open tank over a pump hall, a lower hall beside it behind a
 /// sluice gate, and a tunnel under the floor, always flooded, that comes up in a cave. The cave has an outlet, shut at
-/// first, to a lower yard. The front is cut open and glazed.
+/// first, to a lower yard. An iron rail in the lower hall's floor leads into the water of the pit, but for a grate that
+/// lifts out of it. The front is cut open and glazed.
 /// </summary>
 internal static class Plan
 {
@@ -52,6 +53,10 @@ internal static class Plan
     public static readonly Box Doorway = new(Wall, HighFloor, DoorFar, WallEnd, DoorTop, DoorNear);
     /// <summary>A hole in the cave's outer wall, above what the tunnel holds.</summary>
     public static readonly Box Outlet = new(End - 2, LowFloor + 2, 18, End, LowFloor + 8, 30);
+
+    /// <summary>The iron in the lower hall's floor, the grate in it, and what of it reaches under the pit's water.</summary>
+    public static readonly Box Rail = new(70, LowFloor - 1, 30, 84, LowFloor, 35), Grate = Rail with { X0 = 84, X1 = 88 };
+    private static readonly Box RailOn = Rail with { X0 = 88, X1 = 92 }, RailDown = Rail with { X0 = 90, X1 = 94, Y0 = LowFloor - 2, Y1 = LowFloor - 1 };
 
     /// <summary>All that lies under the lower hall's and the cave's floor: the tunnel, its pits and their steps.</summary>
     public static readonly Box Under = Tunnel with { X0 = Tunnel.X0 - StairDepth * PitSteps, X1 = Tunnel.X1 + StairDepth * PitSteps, Y1 = LowFloor };
@@ -91,6 +96,10 @@ internal static class Plan
         (PitUp, null),
         .. Steps.Select(step => (step, (Stuff?)null)),
         (Outlet, null),
+        (Rail, Stuff.Iron),
+        (Grate, null),
+        (RailOn, Stuff.Iron),
+        (RailDown, Stuff.Iron),
         // The tank.
         (new(2, Roof, 0, Wall, Rim, Front), Stuff.Hull),
         (Tank, null),

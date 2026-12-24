@@ -9,14 +9,14 @@ internal sealed class Works : IDisposable
     /// <summary>Cubic metres a second from the burst main.</summary>
     public const float MainRate = 0.6f;
 
-    private const ulong GateSolid = 1, ShutterSolid = 2, Main = 1;
-    private const float GateSeconds = 2.5f, HoleRadius = 0.27f, Reach = 60;
+    private const ulong GateSolid = 1, ShutterSolid = 2, GrateSolid = 3, Main = 1;
+    private const float GateSeconds = 2.5f, GrateSeconds = 0.6f, GrateSwing = 1.66f, HoleRadius = 0.27f, Reach = 60;
 
     private readonly IEngineContext engine;
     private readonly VoxelScenePresentation walls;
     private readonly Dictionary<VoxelAddress, Stuff> voxels = Plan.Build();
     private readonly HashSet<VoxelAddress> holes = [];
-    private float gateOpen, gateWanted;
+    private float gateOpen, gateWanted, grateUp = 1, grateWanted = 1;
 
     public Works(IEngineContext engine, Look look, Saved? saved = null)
     {
@@ -25,6 +25,7 @@ internal sealed class Works : IDisposable
         {
             holes = [.. saved.Holes];
             (gateOpen, gateWanted) = (saved.Gate, saved.Gate);
+            (grateUp, grateWanted) = (saved.Grate, saved.Grate);
         }
         Session = engine.Spatial.CreateSession(new(Plan.Voxel, Plan.ChunkSize, VoxelSurfaceMode.GreedyCubes));
         engine.Voxel.ApplyEdits(new(Session, voxels.Where(voxel => !holes.Contains(voxel.Key))
@@ -32,8 +33,10 @@ internal sealed class Works : IDisposable
         // What stands behind glass is drawn, as glass hides nothing.
         engine.Voxel.ConfigureMaterialOcclusion(new(Session, new VoxelMaterialOcclusion[] { new((uint)Stuff.Glass, false) }));
         walls = engine.VoxelScenePresentation.ProjectScene(new(Session, look.Walls));
-        Place = engine.VoxelPlace.Create(new VoxelPlaceCreateRequest(Session, default, Plan.Width, Plan.Height, Plan.Depth));
+        Place = engine.VoxelPlace.Create(new VoxelPlaceCreateRequest(Session, default, Plan.Width, Plan.Height, Plan.Depth)
+            with { OpenSlots = new[] { (uint)Stuff.Grate } });
         engine.VoxelPlace.SetSolid(Place, Gate);
+        engine.VoxelPlace.SetSolid(Place, Grate);
         OutletOpen = saved?.Outlet ?? false;
         if (saved is null)
             engine.PlaceWater.Fill(new(Place, Plan.Still.Select(box => new PlaceWaterBox(box.Middle, box.Half)).ToArray()));
@@ -63,6 +66,24 @@ internal sealed class Works : IDisposable
         set => gateWanted = value ? 1 : 0;
     }
 
+    /// <summary>The grate in the iron rail, which swings up on its far edge. Water goes through it.</summary>
+    public VoxelPlaceSolid Grate
+    {
+        get
+        {
+            Box laid = Plan.Grate;
+            Vector3 hinge = new(laid.High.X, laid.High.Y, laid.Middle.Z);
+            Quaternion turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -grateUp * GrateSwing);
+            return new(GrateSolid, hinge + Vector3.Transform(laid.Middle - hinge, turn), turn, laid.Half, (uint)Stuff.Grate);
+        }
+    }
+
+    public bool GrateLaid
+    {
+        get => grateWanted == 0;
+        set => grateWanted = value ? 0 : 1;
+    }
+
     public bool OutletOpen
     {
         get;
@@ -90,10 +111,15 @@ internal sealed class Works : IDisposable
 
     public void Step(float seconds)
     {
-        if (gateOpen == gateWanted) return;
-        float most = seconds / GateSeconds;
-        gateOpen += Math.Clamp(gateWanted - gateOpen, -most, most);
-        engine.VoxelPlace.SetSolid(Place, Gate);
+        if (Moves(ref gateOpen, gateWanted, seconds / GateSeconds)) engine.VoxelPlace.SetSolid(Place, Gate);
+        if (Moves(ref grateUp, grateWanted, seconds / GrateSeconds)) engine.VoxelPlace.SetSolid(Place, Grate);
+    }
+
+    private static bool Moves(ref float at, float wanted, float most)
+    {
+        if (at == wanted) return false;
+        at += Math.Clamp(wanted - at, -most, most);
+        return true;
     }
 
     /// <summary>What is shot at along a line, how far off, and whether it breaks.</summary>
@@ -125,7 +151,7 @@ internal sealed class Works : IDisposable
     }
 
     /// <summary>What it takes to build the works again as they are now.</summary>
-    public Saved Save() => new([.. holes], gateOpen, OutletOpen, MainOpen, engine.PlaceWater.Save(Place).ToArray());
+    public Saved Save() => new([.. holes], gateOpen, grateUp, OutletOpen, MainOpen, engine.PlaceWater.Save(Place).ToArray());
 
     public void Dispose()
     {
@@ -141,5 +167,5 @@ internal sealed class Works : IDisposable
         engine.VoxelScenePresentation.RefreshScene(walls);
     }
 
-    internal sealed record Saved(VoxelAddress[] Holes, float Gate, bool Outlet, bool Main, PlaceWaterSaved[] Water);
+    internal sealed record Saved(VoxelAddress[] Holes, float Gate, float Grate, bool Outlet, bool Main, PlaceWaterSaved[] Water);
 }

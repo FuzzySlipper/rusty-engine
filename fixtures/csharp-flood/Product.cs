@@ -22,9 +22,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         ["hall"] = (new(1.1f, 5.7f, 4.3f), new(6.4f, 5.2f, 1.2f)),
         ["low"] = (new(14.4f, 5.2f, 4.2f), new(8.6f, 4.2f, 1)),
         ["cave"] = (new(17, 4.9f, 4.4f), new(19.8f, 3.2f, 2.8f)),
+        ["wire"] = (new(12, 4.6f, 12.5f), new(12, 3.2f, 2.5f)),
     };
     private static readonly (KeyboardControl, string)[] ViewKeys =
-        [(KeyboardControl.Digit1, "wide"), (KeyboardControl.Digit2, "hall"), (KeyboardControl.Digit3, "low"), (KeyboardControl.Digit4, "cave")];
+        [(KeyboardControl.Digit1, "wide"), (KeyboardControl.Digit2, "hall"), (KeyboardControl.Digit3, "low"), (KeyboardControl.Digit4, "cave"), (KeyboardControl.Digit5, "wire")];
 
     /// <summary>What happens in the show, by the second it happens at.</summary>
     private static readonly (double At, Action<Product> Do)[] Show =
@@ -37,8 +38,20 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         (50, flood => flood.works.OutletOpen = true),
     ];
 
+    /// <summary>The other show: the wire over the iron, the grate laid into it and lifted, and then the hall floods.</summary>
+    private static readonly (double At, Action<Product> Do)[] WireShow =
+    [
+        (0.5, flood => flood.works.Break(new(3.1f, 7.25f, 2.6f))),
+        (1, flood => flood.works.Break(new(5.6f, 7.25f, 1.9f))),
+        (2, flood => flood.wire.Live = true),
+        (6, flood => flood.works.GrateLaid = true),
+        (11, flood => flood.works.GrateLaid = false),
+        (14, flood => flood.works.Break(new(8, 4.9f, 3))),
+        (40, flood => flood.wire.Live = false),
+    ];
+
     /// <summary>Where the person waits in the show, and how they then go: down the pit, through the tunnel, up into the cave.</summary>
-    private static readonly Vector3 Waits = new(12.4f, 2.8f, 1.6f);
+    private static readonly Vector3 Waits = new(12.4f, 2.8f, 1.6f), BesideTheIron = new(9.95f, 2.8f, 3.2f);
     private static readonly Vector3[] Way = [new(14.3f, 2.7f, 3.2f), new(14.4f, 0.35f, 3.6f), new(16.6f, 0.35f, 3.6f), new(16.8f, 1.5f, 3.6f), new(19.4f, 2.8f, 3.2f)];
 
     private readonly IEngineContext engine;
@@ -52,12 +65,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private Works works;
     private Crates crates;
     private Person person;
+    private Wire wire;
     private Works.Saved? saved;
     /// <summary>A fixed view to fly about from, or none while one looks from the person's eyes.</summary>
     private Vector3? outside;
     private LookState aim;
     /// <summary>Which way the person seen from outside faces.</summary>
     private float faces;
+    private (double At, Action<Product> Do)[] show = Show;
     private double showAt = -1;
     /// <summary>What part of their way the person goes in the show.</summary>
     private int goes = Way.Length;
@@ -66,12 +81,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         engine = context.Engine;
         look = new(engine);
-        (works, crates, person) = Build(null);
+        (works, crates, person, wire) = Build(null);
         camera = engine.CameraView.CreateCamera(Camera());
         engine.CameraView.SetActiveCamera(camera);
         hud = engine.Ui.OpenStream(new UiStreamRequest(Stream, Contract));
         hudPublisher = new(engine.Ui, hud);
-        look.Publish(works, crates, person);
+        look.Publish(works, crates, person, wire);
     }
 
     public ProductUpdateResult Update(ProductUpdate update)
@@ -86,11 +101,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             works.Step(seconds);
             crates.Step(works, seconds);
             Move(frame, step == 0, seconds);
+            wire.Step(works, person, seconds);
             look.Spray(works, seconds);
         }
         engine.CameraView.UpdateCamera(new(camera, Camera()));
         look.See(engine.PlaceWater.Sample(works.Place, Eye).Wet);
-        look.Publish(works, crates, outside is { } eye && Vector3.Distance(eye, person.Eye) > Close ? person : null);
+        look.Publish(works, crates, outside is { } eye && Vector3.Distance(eye, person.Eye) > Close ? person : null, wire);
         PublishHud();
         return ProductUpdateResult.None;
     }
@@ -113,13 +129,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar) => registrar.Register(this);
 
     [DebugCommand("flood.play", Description = "Starts over and plays the show from outside: the tank shot open, the wall, the gate, the tunnel, and the outlet.")]
-    public string Play()
-    {
-        Reset();
-        showAt = 0;
-        person.PutAt(Waits);
-        return View("wide");
-    }
+    public string Play() => Play(Show, Waits, "wide");
+
+    [DebugCommand("flood.play-wire", Description = "Starts over and plays the show of the live wire: iron, the grate laid and lifted, and the hall flooding about someone.")]
+    public string PlayWire() => Play(WireShow, BesideTheIron, "wire");
 
     [DebugCommand("flood.reset", Description = "Starts over: a whole tank, dry halls, everything shut, the person at the entrance.")]
     public string Reset()
@@ -130,7 +143,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return "reset";
     }
 
-    [DebugCommand("flood.view", Description = "Looks from a fixed place (wide, hall, low, cave) or from the person's eyes (person).")]
+    [DebugCommand("flood.view", Description = "Looks from a fixed place (wide, hall, low, cave, wire) or from the person's eyes (person).")]
     public string View(string name)
     {
         if (name == "person")
@@ -177,6 +190,20 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Inspect();
     }
 
+    [DebugCommand("flood.wire", Description = "Turns the torn cable in the lower hall on (true) or off (false).")]
+    public string Wired(bool live)
+    {
+        wire.Live = live;
+        return Inspect();
+    }
+
+    [DebugCommand("flood.grate", Description = "Lays the grate into the iron rail in the lower hall (true) or lifts it (false).")]
+    public string Grate(bool laid)
+    {
+        works.GrateLaid = laid;
+        return Inspect();
+    }
+
     [DebugCommand("flood.save", Description = "Keeps the works as they are: holes, gate, outlet, main and all their water.")]
     public string Save()
     {
@@ -211,26 +238,44 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             $"falls: {streams}",
             $"person: feet {person.Feet:F2}, {(person.Swims ? "swims" : "walks")}, eye {(here.Wet ? $"{here.Depth:F2} m under" : "in air")}",
             $"crates: {floats}",
+            Reaches(),
             $"water: {all.Volume:F3} m3 = {all.Given:F3} given - {all.Taken:F3} taken - {all.Left:F3} gone out - {all.Lost:F3} shut in",
             $"cost: {all.Moving} cells move, a step {all.StepMicroseconds} us, a surface of {all.Triangles} triangles {all.SurfaceMicroseconds} us, load {all.Load:P2}, at rest {all.AtRest}, behind {all.PendingSeconds:F2} s",
             $"place: {place.Reads} readings, the last {place.CellsRead} cells in {place.ReadMicroseconds} us");
     }
 
-    private (Works, Crates, Person) Build(Works.Saved? from)
+    private string Play((double At, Action<Product> Do)[] acts, Vector3 stands, string view)
+    {
+        Reset();
+        (show, showAt) = (acts, 0);
+        person.PutAt(stands);
+        return View(view);
+    }
+
+    private string Reaches()
+    {
+        if (!wire.Live) return "wire: off";
+        ReadOnlySpan<VoxelPlaceShocked> places = wire.Reached;
+        string to = places.Length > 0 ? $"{places.Length} places as far as {places[^1].Distance:F1} m off" : "nothing";
+        string who = wire.Person is { } far ? $"the person after {far:F1} m" : "not the person";
+        return $"wire: live, reaches {to}, {who}, found in {wire.Took.TotalMicroseconds:F0} us";
+    }
+
+    private (Works, Crates, Person, Wire) Build(Works.Saved? from)
     {
         Works built = new(engine, look, from);
         Person fresh = new(engine);
         fresh.PutAt(Entrance.Feet);
         outside = null;
         Face(Entrance.Target - fresh.Eye);
-        return (built, new(engine, built), fresh);
+        return (built, new(engine, built), fresh, new(engine));
     }
 
     private void Rebuild(Works.Saved? from)
     {
         crates.Dispose();
         works.Dispose();
-        (works, crates, person) = Build(from);
+        (works, crates, person, wire) = Build(from);
     }
 
     /// <summary>What a key press changes at once, whether or not the world steps.</summary>
@@ -241,10 +286,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (keys.Pressed(KeyboardControl.KeyE)) works.GateWanted = !works.GateWanted;
         if (keys.Pressed(KeyboardControl.KeyO)) works.OutletOpen = !works.OutletOpen;
         if (keys.Pressed(KeyboardControl.KeyF)) works.MainOpen = !works.MainOpen;
+        if (keys.Pressed(KeyboardControl.KeyT)) wire.Live = !wire.Live;
+        if (keys.Pressed(KeyboardControl.KeyG)) works.GrateLaid = !works.GrateLaid;
         if (keys.Pressed(KeyboardControl.KeyM)) works.Mend();
         if (keys.Pressed(KeyboardControl.KeyK)) Save();
         if (keys.Pressed(KeyboardControl.KeyL)) Load();
         if (keys.Pressed(KeyboardControl.KeyH)) Play();
+        if (keys.Pressed(KeyboardControl.KeyJ)) PlayWire();
         if (keys.Pressed(KeyboardControl.KeyR)) Reset();
         if (keys.Pressed(KeyboardControl.KeyQ)) View("person");
         foreach ((KeyboardControl key, string view) in ViewKeys)
@@ -288,7 +336,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         if (showAt < 0) return;
         double next = showAt + seconds;
-        foreach ((double at, Action<Product> act) in Show)
+        foreach ((double at, Action<Product> act) in show)
             if (at >= showAt && at < next) act(this);
         showAt = next;
     }
@@ -325,6 +373,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         hudValue.Clear();
         uint root = hudValue.Object(
             ("rooms", hudValue.Array(Room("tank", Plan.Tank), Room("pump hall", Plan.PumpHall), Room("lower hall", Plan.LowHall), Room("tunnel", Plan.Under), Room("cave", Plan.Cave))),
+            ("live", hudValue.Boolean(wire.Live)),
+            ("reaches", hudValue.Number(wire.Reached.Length > 0 ? wire.Reached[^1].Distance : 0)),
+            ("shock", hudValue.Number(wire.Person is { } far ? 1 - far / Wire.Reach : 0)),
             ("under", hudValue.Number(eye.Wet ? eye.Depth : 0)),
             ("current", hudValue.Number(eye.Wet ? eye.Velocity.Length() : 0)),
             ("volume", hudValue.Number(all.Volume)),

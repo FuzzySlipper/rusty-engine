@@ -14,7 +14,7 @@ internal sealed class Crates : IDisposable
     private static readonly (Vector3 At, float Half, float Turn)[] Stacked =
     [
         (new(3.2f, 4.7f, 1.6f), 0.4f, 0.2f), (new(4.2f, 4.65f, 2.6f), 0.35f, 0.7f), (new(3.3f, 5.5f, 1.65f), 0.3f, 0.5f), (new(6.3f, 4.6f, 3.4f), 0.3f, 1.1f),
-        (new(10.6f, 3.2f, 3.6f), 0.4f, 0.3f), (new(9.3f, 3.15f, 3.9f), 0.35f, 0.9f),
+        (new(10.7f, 3.2f, 2.9f), 0.4f, 0.3f), (new(9.2f, 3.15f, 2.9f), 0.35f, 0.9f),
     ];
 
     private readonly IEngineContext engine;

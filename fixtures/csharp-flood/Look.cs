@@ -6,12 +6,13 @@ namespace CsharpFlood;
 /// <summary>What the works look like: walls, water, crates, gate, lamps, and spray where water strikes.</summary>
 internal sealed class Look : IDisposable
 {
-    private const ulong GateId = 1, ShutterId = 2, PipeId = 3, BodyId = 4, HeadId = 5, FirstCrate = 10, FirstLamp = 40, FirstGround = 50, SunId = 60, SkyId = 61, FirstLight = 70;
+    private const ulong GateId = 1, ShutterId = 2, PipeId = 3, BodyId = 4, HeadId = 5, FirstCrate = 10, FirstLamp = 40, FirstGround = 50, SunId = 60, SkyId = 61, FirstLight = 70, WireLight = 80, CableId = 90, TipId = 91, FirstBar = 100, FirstArc = 200;
     private const int Lamps = 5;
     private const uint SunShadowResolution = 2048;
     private const float LampSize = 0.18f, LampRange = 9, Stands = 0.98f, SkyLight = 0.6f;
     private static readonly Color White = new(1, 1, 1, 1);
-    private static readonly Vector3 LampColour = new(1, 0.84f, 0.62f), CaveColour = new(0.55f, 0.85f, 1);
+    private static readonly Vector3 LampColour = new(1, 0.84f, 0.62f), CaveColour = new(0.55f, 0.85f, 1), ArcColour = new(0.45f, 0.7f, 1);
+    private const float ArcGlow = 14, WireLightRange = 5, WireLightMost = 5, BloomFrom = 1.2f, BloomStrength = 0.12f;
     /// <summary>Half of the way is gone after so many metres, red first.</summary>
     private const float ClearMetres = 2.2f, Bends = 0.35f, Ripples = 0.35f;
     private static readonly Color Through = new(0.32f, 0.66f, 0.68f, 1);
@@ -22,6 +23,7 @@ internal sealed class Look : IDisposable
     [
         (Stuff.Concrete, "concrete", 10, 24, 0.85f, 0), (Stuff.Rock, "aggregate", 8, 8, 0.9f, 0), (Stuff.Hull, "hull", 8, 8, 0.55f, 0.55f),
         (Stuff.Tiles, "bright", 8, 8, 0.42f, 0), (Stuff.Plaster, "ceiling", 8, 8, 0.85f, 0), (Stuff.Hazard, "hazard", 8, 8, 0.85f, 0),
+        (Stuff.Iron, "iron", 8, 8, 0.45f, 0.35f),
     ];
 
     /// <summary>Over the pump hall, the lower hall and the cave.</summary>
@@ -36,8 +38,10 @@ internal sealed class Look : IDisposable
 
     private readonly IEngineContext engine;
     private readonly List<IDisposable> owned = [];
-    private readonly Appearance gate, crate, box, pipe, lamp, earth, body, head;
+    private readonly Appearance gate, crate, box, pipe, lamp, earth, body, head, bar, cable, tip, arc;
+    private readonly Light[] wireLights;
     private readonly RenderResource mist;
+    private readonly Random flicker = new(1);
     private double sprayed;
     private ulong seed;
 
@@ -69,11 +73,18 @@ internal sealed class Look : IDisposable
         body = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Sphere, false, new Color(0.9f, 0.32f, 0.03f, 1))));
         head = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Sphere, false, new Color(0.75f, 0.5f, 0.36f, 1))));
         lamp = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, new Color(1, 0.93f, 0.8f, 1))));
+        bar = Block(Surface("iron", 0.45f, 0.35f, Vector2.One));
+        cable = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, new Color(0.02f, 0.02f, 0.02f, 1))));
+        tip = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, new Color(0.75f, 0.3f, 0.12f, 1))));
+        arc = Block(Keep(engine.Graphics.CreateMaterial(new MaterialRequest(new(0, 0, 0, 1), default(RenderResourceReference), 1, White, ArcColour, ArcGlow, false))));
         mist = Keep(engine.Graphics.OpenResource(new("dust.png", TextureFilter.Linear, TextureWrap.Clamp)).Handle);
 
         engine.CameraView.SetSkyBackground(Keep(engine.Graphics.OpenResource(new("noon.png", TextureFilter.Linear, TextureWrap.Repeat)).Handle));
         engine.CameraView.SetSkyLight(new(SkyLight));
         engine.CameraView.SetToneMapping(new(ToneMappingOperator.AcesFilmic, 1));
+        engine.CameraView.SetBloom(new(BloomFrom, BloomStrength));
+        // At the cable's end, and over some place it reaches.
+        wireLights = [.. Enumerable.Range(0, 2).Select(at => Keep(engine.Graphics.CreateLight(WireGlow(at, Wire.End, 0))))];
         Keep(engine.Graphics.CreateLight(new(SkyId, false, 0, LightDescriptor.Hemisphere(new(0.55f, 0.65f, 0.8f), new(0.3f, 0.29f, 0.27f), 0.35f))));
         Keep(engine.Graphics.CreateLight(new(SunId, false, 0, new LightDescriptor(LightKind.Directional, new(1, 0.95f, 0.85f), 2.6f, true, Vector3.Zero,
             Vector3.Normalize(new(-0.35f, -1, -0.55f)), true, 0, 2, 0, 0, LightShadowIntent.Requested) with { ShadowResolution = SunShadowResolution })));
@@ -94,7 +105,7 @@ internal sealed class Look : IDisposable
     public Material Falls { get; }
 
     /// <param name="person">Whoever is seen, not looked from.</param>
-    public void Publish(Works works, Crates crates, Person? person)
+    public void Publish(Works works, Crates crates, Person? person, Wire wire)
     {
         const float neck = 0.7f, crown = 0.27f;
         List<AppearanceFact> facts = [];
@@ -111,11 +122,42 @@ internal sealed class Look : IDisposable
             facts.Add(Fact(FirstLamp + (ulong)at, lamp, Lit[at].At, new(LampSize * 2, LampSize / 2, LampSize * 2)) with { ShadowCasting = ShadowCasting.None });
         for (int at = 0; at < Hill.Length; at++)
             facts.Add(Fact(FirstGround + (ulong)at, earth, Hill[at].At, Hill[at].Size) with { ShadowCasting = ShadowCasting.None });
+        Hang(works, wire, facts);
         ulong id = FirstCrate;
         foreach ((Transform at, _) in crates.Read())
             facts.Add(new(id, false, 0, at, id++ % 2 == 0 ? crate : box, true, RenderLayer.Scene));
         engine.Graphics.PublishSnapshot(facts.ToArray());
     }
+
+    /// <summary>The cable, the grate's bars, and the arcs.</summary>
+    private void Hang(Works works, Wire wire, List<AppearanceFact> facts)
+    {
+        const float thick = 0.05f, bare = 0.18f, bars = 7, barThick = 0.035f;
+        float top = Plan.LowHall.Y1 * Plan.Voxel;
+        facts.Add(Fact(CableId, cable, new(Wire.End.X, (top + Wire.End.Y + bare) / 2, Wire.End.Z), new(thick, top - Wire.End.Y - bare, thick)));
+        facts.Add(Fact(TipId, tip, Wire.End + new Vector3(0, bare / 2, 0), new(thick / 2, bare, thick / 2)));
+        VoxelPlaceSolid grate = works.Grate;
+        ulong id = FirstBar;
+        void Bar(Vector3 from, Vector3 size) => facts.Add(new(id++, false, 0,
+            new Transform(grate.Center + Vector3.Transform(from, grate.Rotation), grate.Rotation, size), bar, true, RenderLayer.Scene));
+        Vector3 half = grate.HalfExtents;
+        float up = half.Y - barThick / 2;
+        for (int at = 0; at < bars; at++)
+            Bar(new(0, up, (at / (bars - 1) * 2 - 1) * (half.Z - barThick)), new(half.X * 2, barThick, barThick));
+        foreach (float side in (float[])[-1, 1])
+            Bar(new(side * (half.X - barThick), up - barThick / 2, 0), new(barThick, barThick, half.Z * 2));
+        id = FirstArc;
+        foreach (Transform piece in wire.Arcs)
+            facts.Add(new(id++, false, 0, piece, arc, true, RenderLayer.Scene) { ShadowCasting = ShadowCasting.None });
+        bool shines = wire.Glows is not null;
+        engine.Graphics.UpdateLight(new(wireLights[0], WireGlow(0, Wire.End + new Vector3(0, 0.15f, 0), shines ? Flicker() : 0)));
+        engine.Graphics.UpdateLight(new(wireLights[1], WireGlow(1, wire.Glows ?? Wire.End, shines ? Flicker() : 0)));
+    }
+
+    private float Flicker() => WireLightMost * (0.3f + 0.7f * flicker.NextSingle());
+
+    private static LightRequest WireGlow(int at, Vector3 where, float intensity) => new(WireLight + (ulong)at, false, 0,
+        new(LightKind.Point, ArcColour, intensity, true, where, -Vector3.UnitY, true, WireLightRange, 2, 0, 0, LightShadowIntent.Disabled));
 
     /// <summary>What an eye sees through: air, or water.</summary>
     public void See(bool under) => engine.CameraView.SetFog(under ? Under : default);

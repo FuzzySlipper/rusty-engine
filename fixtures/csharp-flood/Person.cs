@@ -10,7 +10,7 @@ internal sealed class Person
     /// <summary>Deeper than this at the feet, one swims.</summary>
     private const float WadeDepth = 0.8f;
     private const float EyeBelowCrown = 0.14f, OverFloor = 0.05f;
-    private const ulong GateEntity = 1, FirstCrate = 10;
+    private const ulong GateEntity = 1, GrateEntity = 2, FirstCrate = 10;
 
     private readonly IEngineContext engine;
     private readonly CharacterControllerConfig config;
@@ -55,8 +55,9 @@ internal sealed class Person
         yaw = facing;
         Swims = water.Wet && water.Depth > WadeDepth;
         CharacterMovementRequest movement = Swims ? water.Swimming(Feet, rise, SwimSpeed, SwimAcceleration, WaterDrag, 1, Buoyancy) : default;
-        VoxelPlaceSolid gate = works.Gate;
-        List<CharacterObstacle> met = [new(GateEntity, new(gate.Center, gate.Rotation, Vector3.One), -gate.HalfExtents, gate.HalfExtents, true, default, default)];
+        static CharacterObstacle Met(ulong entity, VoxelPlaceSolid solid) =>
+            new(entity, new(solid.Center, solid.Rotation, Vector3.One), -solid.HalfExtents, solid.HalfExtents, true, default, default);
+        List<CharacterObstacle> met = [Met(GateEntity, works.Gate), Met(GrateEntity, works.Grate)];
         ulong entity = FirstCrate;
         foreach ((Transform at, DynamicsReadout moves) in crates.Read())
             met.Add(new(entity++, at with { Scale = Vector3.One }, at.Scale / -2, at.Scale / 2, true, moves.LinearVelocity, moves.AngularVelocity));
