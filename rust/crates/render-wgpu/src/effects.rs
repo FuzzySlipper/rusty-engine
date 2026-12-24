@@ -103,6 +103,19 @@ struct RigState {
     /// A viewport-placed rig's, drawn into its view's finished image after
     /// the finish, without depth (`EffectsPass::finished`).
     finished: bool,
+    /// A grid rig's, drawn into its scratch image (`effects/grid.rs`), whose
+    /// blocks take the volumetric fog.
+    scratch: bool,
+}
+
+/// Where a rig's pieces draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RigPlace {
+    World,
+    /// See [`RigState::scratch`].
+    Scratch,
+    /// See [`RigState::finished`].
+    Finished,
 }
 
 /// Colour, detail (normal or height), tint mask and emission map texture
@@ -1424,10 +1437,15 @@ impl Effects {
             &self.sprite_pipeline_layout,
             (
                 "vs_parts_rig",
-                if opaque {
-                    "fs_parts_rig_opaque"
-                } else {
-                    "fs_parts_rig"
+                match (opaque, state.scratch, state.blend) {
+                    (true, true, _) => "fs_parts_rig_scratch_opaque",
+                    (false, true, _) => "fs_parts_rig_scratch",
+                    (true, false, _) => "fs_parts_rig_opaque",
+                    (false, false, PartsRigBlend::Normal) => "fs_parts_rig",
+                    (false, false, PartsRigBlend::Multiply) => "fs_parts_rig_multiplied",
+                    (false, false, PartsRigBlend::Additive | PartsRigBlend::Screen) => {
+                        "fs_parts_rig_added"
+                    }
                 },
             ),
             &[
@@ -1590,7 +1608,7 @@ impl Effects {
             return;
         }
         if let Some(key) = sprite.rig {
-            self.draw_rig(pass, set, sprite, key, false);
+            self.draw_rig(pass, set, sprite, key, RigPlace::World);
             return;
         }
         let (Some(pipeline), Some(bind_group)) = (
@@ -1626,7 +1644,7 @@ impl Effects {
         set: &FormatPipelines,
         sprite: &SpriteInstance,
         key: RigKey,
-        finished: bool,
+        place: RigPlace,
     ) {
         let Some(rig) = self.rigs.get(&key) else {
             return;
@@ -1636,7 +1654,7 @@ impl Effects {
         pass.set_index_buffer(rig.indices.slice(..), wgpu::IndexFormat::Uint32);
         for run in &rig.runs {
             let (Some(pipeline), Some(bind_group)) = (
-                set.rigs.get(&rig_state(sprite.state, run.blend, finished)),
+                set.rigs.get(&rig_state(sprite.state, run.blend, place)),
                 self.sprite_bind_groups.get(&rig_textures(run, rig.detail)),
             ) else {
                 continue;
@@ -1649,7 +1667,8 @@ impl Effects {
                 sprite.instance..sprite.instance + 1,
             );
         }
-        let Some(depth) = rig_depth_state(sprite.state).and_then(|state| set.rigs.get(&state))
+        let Some(depth) =
+            rig_depth_state(sprite.state, place).and_then(|state| set.rigs.get(&state))
         else {
             return;
         };
@@ -1866,7 +1885,7 @@ impl Effects {
         };
         for sprite in &effects.finished {
             if let Some(key) = sprite.rig {
-                self.draw_rig(pass, set, sprite, key, true);
+                self.draw_rig(pass, set, sprite, key, RigPlace::Finished);
             }
         }
     }
@@ -2026,25 +2045,27 @@ fn rig_blend_state(blend: PartsRigBlend) -> wgpu::BlendState {
 }
 
 /// A run's colour pipeline state, from its rig's sprite state: solid when
-/// the rig is; `finished` for a rig placed in the viewport.
-fn rig_state(state: SpriteState, blend: PartsRigBlend, finished: bool) -> RigState {
+/// the rig is.
+fn rig_state(state: SpriteState, blend: PartsRigBlend, place: RigPlace) -> RigState {
     RigState {
         depth_test: state.depth_test,
         depth_write: false,
         solid: !state.blend,
         blend,
-        finished,
+        finished: place == RigPlace::Finished,
+        scratch: place == RigPlace::Scratch,
     }
 }
 
 /// The depth pass of a rig whose sprite state writes depth: a solid one.
-fn rig_depth_state(state: SpriteState) -> Option<RigState> {
+fn rig_depth_state(state: SpriteState, place: RigPlace) -> Option<RigState> {
     (state.depth_write && !state.blend).then_some(RigState {
         depth_test: state.depth_test,
         depth_write: true,
         solid: true,
         blend: PartsRigBlend::Normal,
         finished: false,
+        scratch: place == RigPlace::Scratch,
     })
 }
 
@@ -3493,15 +3514,15 @@ impl Renderer {
             match draw.rig.and_then(|key| self.effects.rigs.get(&key)) {
                 Some(rig) => {
                     let detail = rig.detail;
-                    let format = if draw.finished {
-                        finished
+                    let (format, place) = if draw.finished {
+                        (finished, RigPlace::Finished)
                     } else if admitted.is_some() {
-                        scratch
+                        (scratch, RigPlace::Scratch)
                     } else {
-                        format
+                        (format, RigPlace::World)
                     };
                     for run in rig.runs.clone() {
-                        let state = rig_state(draw.state, run.blend, draw.finished);
+                        let state = rig_state(draw.state, run.blend, place);
                         for format in std::iter::once(format).chain(submerged.map(|sea| sea.layer))
                         {
                             self.effects
@@ -3509,7 +3530,7 @@ impl Renderer {
                         }
                         self.ensure_sprite_bindings(rig_textures(&run, detail));
                     }
-                    if let Some(depth) = rig_depth_state(draw.state) {
+                    if let Some(depth) = rig_depth_state(draw.state, place) {
                         self.effects
                             .ensure_rig_pipeline(&self.gpu.device, format, depth);
                     }

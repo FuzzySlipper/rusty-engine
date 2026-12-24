@@ -12,6 +12,7 @@
 
 #import rusty::view::{frame, projected, world_fade}
 #import rusty::lighting::open_sky_filtered
+#import rusty::fog_reach::{fogged, fogged_added}
 #ifdef MOTION
 #import rusty::types::REACTIVE_DROP
 #import rusty::motion::{previous_pixel, previous_time, marked_motion_output, target_pixel_of}
@@ -272,6 +273,14 @@ fn drop_color(in: DropOut, fade: f32) -> vec4<f32> {
     return color;
 }
 
+// `color` behind the fog in front of the drop (`rusty::fog_reach`).
+fn fogged_drop(in: DropOut, color: vec4<f32>) -> vec4<f32> {
+    if precipitation.params.x > 0.5 {
+        return fogged_added(color, in.clip.xyz);
+    }
+    return fogged(color, in.clip.xyz);
+}
+
 // Under cover (an ambient light's sky layer closed overhead) no drop falls.
 fn sheltered(in: DropOut) -> bool {
     return open_sky_filtered(in.world_position, vec3<f32>(0.0, 1.0, 0.0), 0) < 0.5;
@@ -300,7 +309,7 @@ fn fs_drop(in: DropOut) -> DropColor {
         discard;
     }
     var out: DropColor;
-    out.color = color;
+    out.color = fogged_drop(in, color);
 #ifdef MOTION
     out.motion = marked_motion_output(in.clip, in.previous, color.a, REACTIVE_DROP);
 #endif
@@ -344,7 +353,7 @@ fn fs_drop_multisampled(in: DropOut) -> DropMultisampledOut {
         discard;
     }
     var out: DropMultisampledOut;
-    out.color = color;
+    out.color = fogged_drop(in, color);
 #ifdef MOTION
     out.motion = marked_motion_output(in.clip, in.previous, color.a, REACTIVE_DROP);
 #endif

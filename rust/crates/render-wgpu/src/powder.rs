@@ -18,7 +18,7 @@
 //! again in seconds and does not cross into a snapshot.
 //!
 //! It draws after the world's opaque and blended surfaces and water, and
-//! before soft particles, precipitation, the finish pass's fog and the
+//! before soft particles, precipitation, the finish pass's analytic fog and the
 //! temporal stage, to which it gives its motion and a part of the reactive
 //! mask. The soft particles behind some of it are dimmed by as much
 //! (`smoke_leaves` in `effects.wgsl`).
@@ -663,8 +663,8 @@ impl Powder {
     }
 
     /// The picture `encode` gathered, and how far off its smoke stands: for
-    /// the billboards that draw after it, and the finish pass, whose fog is by
-    /// distance.
+    /// the billboards that draw after it, and the finish pass, whose analytic
+    /// fog is by distance.
     pub fn seen(&self, view: usize) -> SeenSmoke {
         let state = &self.views[view];
         SeenSmoke {

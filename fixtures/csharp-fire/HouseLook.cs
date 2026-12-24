@@ -10,6 +10,7 @@ internal sealed class HouseLook : IDisposable
     /// <summary>Voxels to a texture's edge.</summary>
     private const float Tile = 16;
     private const float Far = 80;
+    private static readonly Color Night = new(0.0033f, 0.006f, 0.0144f, 1);
 
     private readonly IEngineContext engine;
     private readonly List<IDisposable> owned = [];
@@ -25,20 +26,16 @@ internal sealed class HouseLook : IDisposable
         Keep(engine.Graphics.CreateLight(new(Sky, false, 0, LightDescriptor.Hemisphere(new(0.42f, 0.5f, 0.68f), new(0.2f, 0.18f, 0.17f), 1.4f))));
         Keep(engine.Graphics.CreateLight(new(Lantern, false, 0, new(LightKind.Point, new(1, 0.86f, 0.66f), 6, true, new(5.6f, 2.1f, 6.4f), -Vector3.UnitY,
             true, 8, 2, 0, 0, LightShadowIntent.Requested))));
-        // Night is a thing that stands there: smoke hides flames as it hides what is behind them, and before nothing not at all.
-        Appearance earth = Shape(new(0.012f, 0.014f, 0.01f, 1)), night = Shape(new(0.012f, 0.018f, 0.032f, 1));
-        engine.Graphics.PublishSnapshot(
-        [
-            Thing(1, earth, new(0, -0.05f, 0), new(2 * Far, 0.1f, 2 * Far)), Thing(2, night, new(0, Far, 0), new(2 * Far, 1, 2 * Far)),
-            Thing(3, night, new(0, 0, -Far), new(2 * Far, 2 * Far, 1)), Thing(4, night, new(0, 0, Far), new(2 * Far, 2 * Far, 1)),
-            Thing(5, night, new(-Far, 0, 0), new(1, 2 * Far, 2 * Far)), Thing(6, night, new(Far, 0, 0), new(1, 2 * Far, 2 * Far)),
-        ]);
+        engine.CameraView.SetBackgroundColor(new(Night));
+        Appearance earth = Shape(new(0.012f, 0.014f, 0.01f, 1));
+        engine.Graphics.PublishSnapshot([Thing(1, earth, new(0, -0.05f, 0), new(2 * Far, 0.1f, 2 * Far))]);
     }
 
     public VoxelSceneMaterialBinding[] Materials { get; }
 
     public void Dispose()
     {
+        engine.CameraView.ClearSkyBackground(default);
         for (int at = owned.Count - 1; at >= 0; at--) owned[at].Dispose();
     }
 

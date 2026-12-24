@@ -556,7 +556,7 @@ impl Effects {
             for (sprite, [x, y, width, height]) in &effects.grid {
                 pass.set_scissor_rect(*x, *y, *width, *height);
                 if let Some(key) = sprite.rig {
-                    self.draw_rig(&mut pass, set, sprite, key, false);
+                    self.draw_rig(&mut pass, set, sprite, key, super::RigPlace::Scratch);
                 }
             }
         }

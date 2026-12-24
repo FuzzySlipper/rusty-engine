@@ -14,7 +14,7 @@ use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::target::depth_attachment;
 use crate::volume_faces::{FacesLayouts, Keeping};
 use crate::volumes::Volumes;
-use crate::volumetric_fog::{FogLookup, FogView};
+use crate::volumetric_fog::{FogView, LaidView, VolumetricFog};
 
 /// Water whose surface's box is no higher is flat, metres.
 const FLAT_WATER: f32 = 0.6;
@@ -88,6 +88,9 @@ struct ViewPlan<'a> {
     blended: BlendedOrder,
     splats_read: Vec<bool>,
 
+    /// Volumetric fog lies over the view's solid surfaces, and before what
+    /// blends over them.
+    fog: bool,
     /// Rain or snow draws over the world.
     precipitation: Option<PrecipitationDescriptor>,
     /// What reads the finished HDR colour, single-sample.
@@ -128,6 +131,7 @@ impl ViewPlan<'_> {
             || self.rays.gi
             || !self.blended.runs.is_empty()
             || self.reflecting.is_some()
+            || self.fog
     }
 
     /// A stage reads the camera's row of the shadow matrices: the depth-only
@@ -290,7 +294,6 @@ impl AddAssign for PartsDrawn {
 struct ViewEncoded {
     shadow_layers: u32,
     clustered: bool,
-    fog: bool,
     powder: bool,
     multi_draws: u32,
 }
@@ -319,6 +322,9 @@ impl Renderer {
         }
 
         self.encode_particle_lists(&mut encoder, &plan.effects, plan.world);
+        if plan.world && !plan.fog {
+            self.volumetric_fog.skipped();
+        }
         // What the view's pass reads: the visible parts and copies, the
         // shadows, the occlusion, the background and the light clusters.
         self.encode_culling(&mut encoder, view, &plan);
@@ -380,7 +386,6 @@ impl Renderer {
         self.encode_soft_effects(&mut encoder, view, &plan, hdr, powder);
         self.encode_precipitation(&mut encoder, view, &plan, hdr);
         self.encode_ocean_under(&mut encoder, view, &plan, hdr);
-        let fog = self.encode_volumetric_fog(&mut encoder, view, &plan);
         if let Some(gi) = self.ray_gi.as_ref().filter(|_| plan.rays.gi) {
             gi.resolve(&mut encoder);
         }
@@ -402,7 +407,7 @@ impl Renderer {
             }
         }
         self.encode_view_post(&mut encoder, view, &plan);
-        self.encode_finish(&mut encoder, view, &plan, fog, powder);
+        self.encode_finish(&mut encoder, view, &plan, powder);
         self.encode_clouds_before(&mut encoder, view, &plan);
         self.encode_finished_rigs(&mut encoder, &plan);
 
@@ -413,7 +418,6 @@ impl Renderer {
             ViewEncoded {
                 shadow_layers: shadows.layers,
                 clustered,
-                fog: fog.is_some(),
                 powder: powder.is_some(),
                 multi_draws: parts.multi_draws,
             },
@@ -571,6 +575,11 @@ impl Renderer {
     /// behind it.
     fn begin_world_view(&mut self, view: &ViewPass<'_>) -> bool {
         self.prepare_clouds(view.camera.eye);
+        if self.volumetric_fog_reach().is_some()
+            && (self.volumetric_fog).prepare(&self.gpu, self.options.settings.volumetric_fog)
+        {
+            self.rebind_frame();
+        }
         // A budget, or the device's atlas pages where they left a light out,
         // chooses casting lights near the first world view of each frame,
         // before its backdrop's shadows draw with them.
@@ -848,14 +857,16 @@ impl Renderer {
             .environment
             .precipitation
             .filter(|precipitation| precipitation.drops > 0 && world);
-        // A splat run's depth and motion are read by a draw blended after
-        // it, and once all are drawn by the finish's fog, a temporal stage or
+        // A splat run's depth and motion are read by its own composite under
+        // volumetric fog, by a draw blended after it, and once all are drawn
+        // by the finish's analytic fog, a temporal stage or
         // Ray Reconstruction (both draw motion), an image effect, or a draw
         // that tests against the depth.
+        let fog = world && !reference && !wet && self.volumetric_fog_reach().is_some();
         let read_after = view.motion.is_some()
             || view.reconstruct.is_some()
             || self.tables.environment.fog.is_some()
-            || (world && self.volumetric_fog_reach().is_some())
+            || fog
             || self.image_effect.active()
             || effects.particles()
             || overlay_lines > 0
@@ -903,6 +914,7 @@ impl Renderer {
             splats,
             blended,
             splats_read,
+            fog,
             precipitation,
             post: self.plan_post(view),
             instances_uploaded,
@@ -1234,6 +1246,14 @@ impl Renderer {
             let at = 4 * (frame_float::COUNTS + 3);
             bytes[at..at + 4].copy_from_slice(&word.to_ne_bytes());
         }
+        let area = view.viewport;
+        let mut rows = [0.0; 8];
+        if plan.fog {
+            rows[0] = self.tables.environment.volumetric_fog.distance;
+            rows[1] = VolumetricFog::slices(self.options.settings.volumetric_fog) as f32;
+        }
+        rows[4..].copy_from_slice(&[area.x, area.y, area.width, area.height].map(|v| v as f32));
+        bytes[4 * frame_float::VOLUMETRIC_FOG..][..32].copy_from_slice(bytemuck::cast_slice(&rows));
         // The cluster fields follow once the view's clusters are encoded.
         self.gpu.queue.write_buffer(&self.frame_buffer, 0, &bytes);
         // Marks lie in the world, and the reference's rays meet the ground
@@ -1698,6 +1718,7 @@ impl Renderer {
             if !plan.submerged.as_ref().is_some_and(|under| under.splats) {
                 self.encode_splat_runs(encoder, view, plan);
             }
+            self.encode_volumetric_fog(encoder, view, plan, hdr);
             let mut pass = later_pass(
                 encoder,
                 "render-wgpu world blended",
@@ -1921,7 +1942,7 @@ impl Renderer {
         if faces.volumes.is_some() {
             pass.set_bind_group(2, scene, &[]);
         }
-        drawn.encoded += self.draw_ground_patches(pass, |pass, features| {
+        drawn.encoded += self.draw_lit_patches(pass, |pass, features| {
             (!reflects(plan.hdr_format, features, pass)).then(|| pipeline(pass, features))
         });
         if plan.selected {
@@ -2030,7 +2051,7 @@ impl Renderer {
         if faces.volumes.is_some() {
             pass.set_bind_group(2, &scene, &[]);
         }
-        drawn.encoded += self.draw_ground_patches(&mut pass, |pass, features| {
+        drawn.encoded += self.draw_lit_patches(&mut pass, |pass, features| {
             reflects(plan.hdr_format, features, pass).then(|| pipeline(pass, features))
         });
         drawn
@@ -2639,21 +2660,21 @@ impl Renderer {
         pass.set_bind_group(2, &scene_depth, &[]);
     }
 
-    /// Volumetric fog: a world view's froxel grid lit through its shadows
-    /// and integrated, for the finish pass to read.
+    /// Volumetric fog: a world view's froxel grid lit through its shadows and
+    /// integrated, then laid over what the view drew so far, for the draws
+    /// that blend over that to read.
     fn encode_volumetric_fog(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
-    ) -> Option<FogLookup> {
-        if !plan.world || plan.wet {
-            return None;
+        hdr: &HdrViews,
+    ) {
+        if !plan.fog {
+            return;
         }
         let area = view.viewport;
-        let traced = self.ray_sun_toward.is_some()
-            && self.has_volumetric_fog()
-            && self.refresh_ray_trace_group();
+        let traced = self.ray_sun_toward.is_some() && self.refresh_ray_trace_group();
         let rays = (self.ray_shadows.as_ref())
             .filter(|_| traced)
             .and_then(crate::ray_shadows::RayShadows::trace_group);
@@ -2680,8 +2701,23 @@ impl Renderer {
             self.options.settings.volumetric_fog,
             crate::volumetric_fog::FogScene::of(&self.tables.environment),
             self.presentation_time,
-            true,
-        )
+        );
+        let samples = view.target.samples;
+        let depth =
+            (self.effects).scene_depth_bind_group(&self.gpu.device, samples, view.target.depth);
+        self.volumetric_fog.lay(
+            &self.gpu,
+            encoder,
+            LaidView {
+                color: &hdr.color,
+                samples,
+                area,
+                frame: &self.frame_bind_group,
+                frame_layout: &self.layouts.frame,
+                depth: &depth,
+                depth_layout: self.effects.scene_depth_layouts()[usize::from(samples > 1)],
+            },
+        );
     }
 
     /// The sun's glow, then the bloom, exposure and sun shafts read from the
@@ -2733,7 +2769,6 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
-        fog: Option<FogLookup>,
         powder: Option<usize>,
     ) {
         let (post, output) = (&plan.post, &plan.output);
@@ -2741,13 +2776,15 @@ impl Renderer {
             bloom: post.bloom.map_or(0.0, |bloom| bloom.intensity),
             shafts: post.shafts.map_or(0.0, |(_, _, strength)| strength),
             auto_exposure: self.tables.environment.auto_exposure.is_some(),
-            fog,
+            fog: plan.fog,
             // Volumetric fog replaces the analytic fog as far as it
             // reaches: a world view's own, and for the backdrop the
             // world's, which covers it there.
             analytic_start: match view.layer {
-                ViewLayer::World => fog.map_or(0.0, |fog| fog.distance),
-                ViewLayer::Backdrop => self.volumetric_fog_reach().unwrap_or(0.0),
+                ViewLayer::World if !plan.fog => 0.0,
+                ViewLayer::World | ViewLayer::Backdrop => {
+                    self.volumetric_fog_reach().unwrap_or(0.0)
+                }
                 ViewLayer::Viewmodel => 0.0,
             },
         };
@@ -2759,8 +2796,6 @@ impl Renderer {
             output.viewport(),
             &self.frame_buffer,
             finish,
-            self.volumetric_fog.lookup_view(fog.is_some()),
-            &self.volumetric_fog.sampler,
             smoke
                 .as_ref()
                 .map(|smoke| [&smoke.picture, &smoke.distances]),
@@ -2846,7 +2881,7 @@ impl Renderer {
         if let Some(card) = &mut self.particles.card {
             card.submitted();
         }
-        if encoded.fog {
+        if plan.fog {
             self.volumetric_fog.submitted();
         }
         if let Some(powder) = self.powder.as_mut().filter(|_| encoded.powder) {

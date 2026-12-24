@@ -28,7 +28,8 @@
 //! palette (kept by instance and set from the last frame that drew
 //! motion). Where the layer covers at least half a pixel, a second
 //! composite draw writes those into the view's depth and the motion target
-//! where there is one: the finish fogs a figure at its own distance, what
+//! where there is one: the analytic fog takes a figure at its own distance
+//! (the volumetric fog does in the composite, by the layer's depth), what
 //! draws after it meets it, and a temporal stage follows it. The colour
 //! composite marks the reactive mask under the rest of the layer. Writing
 //! the surface target costs about as much as the layer's colour, so a run
@@ -1837,7 +1838,7 @@ impl Splats {
                 colour_write,
             );
             // Where the layer covers at least half a pixel: its depth, for
-            // the finish's fog and what draws after, and its motion.
+            // the analytic fog and what draws after, and its motion.
             let surface = composite_pipeline(
                 device,
                 pipelines,

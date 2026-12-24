@@ -652,8 +652,10 @@ rusty-scene-render scenes/colour-room.rscene frame.png --frames 240 --variance-f
   --linear live.exr --compare-reference room.exr --region silver=250,840,340,240
 ```
 
-- **What is compared:** linear light before fog, bloom, exposure and tone
-  mapping, without the background. Under Ray Reconstruction the live side is
+- **What is compared:** linear light before the analytic fog, bloom, exposure
+  and tone mapping, without the background. The live side has the volumetric
+  fog in it and the reference has none: compare with
+  `--choose volumetricFog=off`. Under Ray Reconstruction the live side is
   its result; with `--gi-without-denoiser` it is the raw frames.
 - **How near it is:** the samples come in batches that share none, and their
   spread is each pixel's standard error (`error.*` in the file). The report's

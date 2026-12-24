@@ -122,6 +122,7 @@
 #import rusty::ray::ray_pixel
 #endif
 #import rusty::decals::decaled
+#import rusty::fog_reach::fogged
 #ifdef SUBMERGED
 #import rusty::submerged::{submerged_surface, submerged_light}
 #endif
@@ -1503,6 +1504,8 @@ fn fs_world(in: VsOut, @builtin(front_facing) front: bool) -> BlendedOut {
 #ifdef SUBMERGED
     out.color = vec4<f32>(out.color.rgb * submerged_light(in.world_position - frame.camera.xyz), out.color.a);
     out.surface = submerged_surface(in.clip.z, out.color.a);
+#else
+    out.color = fogged(out.color, in.clip.xyz);
 #endif
     return out;
 }

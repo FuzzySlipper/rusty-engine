@@ -13,6 +13,7 @@
 #import rusty::types::REACTIVE_OVERLAY
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #import rusty::submerged::{submerged_surface, submerged_light_at}
+#import rusty::fog_reach::fogged_premultiplied
 #import rusty::splat_layer::{layer, surface_layer, grid, normal_at, material_at, facing_normal, block_sums, snapped, layer_opacity, layer_ndc}
 
 struct CompositeVarying {
@@ -58,9 +59,15 @@ fn lit_composite(position: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(color * layered.a, layered.a) * layer_opacity();
 }
 
+// The same behind the volumetric fog in front of the figure.
+fn fogged_composite(position: vec4<f32>) -> vec4<f32> {
+    let color = lit_composite(position);
+    return fogged_premultiplied(color, vec3<f32>(position.xy, mean_depth(position)));
+}
+
 @fragment
 fn fs_composite_lit(in: CompositeVarying) -> @location(0) vec4<f32> {
-    return lit_composite(in.position);
+    return fogged_composite(in.position);
 }
 
 struct ReactiveComposite {
@@ -70,7 +77,7 @@ struct ReactiveComposite {
 
 @fragment
 fn fs_composite_lit_reactive(in: CompositeVarying) -> ReactiveComposite {
-    let color = lit_composite(in.position);
+    let color = fogged_composite(in.position);
     return ReactiveComposite(color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, color.a));
 }
 
@@ -97,13 +104,13 @@ fn fs_composite_lit_submerged(in: CompositeVarying) -> SubmergedComposite {
 // As `splats.wgsl` `fs_composite_tested`, lit.
 @fragment
 fn fs_composite_lit_tested(in: CompositeVarying) -> DepthComposite {
-    let color = lit_composite(in.position);
+    let color = fogged_composite(in.position);
     return DepthComposite(mean_depth(in.position), color);
 }
 
 @fragment
 fn fs_composite_lit_tested_reactive(in: CompositeVarying) -> MotionComposite {
-    let color = lit_composite(in.position);
+    let color = fogged_composite(in.position);
     return MotionComposite(mean_depth(in.position), color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, color.a));
 }
 
@@ -136,10 +143,15 @@ struct DepthComposite {
     @location(0) color: vec4<f32>,
 };
 
+// As `splats.wgsl` `shown_block`.
+fn shown_block(block: Block, position: vec4<f32>) -> vec4<f32> {
+    return fogged_premultiplied(vec4<f32>(block.color, 1.0) * layer_opacity(), vec3<f32>(position.xy, block.depth));
+}
+
 @fragment
 fn fs_composite_grid_lit(in: CompositeVarying) -> DepthComposite {
     let block = lit_block(in.position);
-    return DepthComposite(block.depth, vec4<f32>(block.color, 1.0) * layer_opacity());
+    return DepthComposite(block.depth, shown_block(block, in.position));
 }
 
 struct SubmergedBlock {
@@ -168,7 +180,7 @@ fn fs_composite_grid_lit_motion(in: CompositeVarying) -> MotionComposite {
     let block = lit_block(in.position);
     return MotionComposite(
         block.depth,
-        vec4<f32>(block.color, 1.0) * layer_opacity(),
+        shown_block(block, in.position),
         vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, 1.0),
     );
 }

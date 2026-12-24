@@ -43,6 +43,12 @@
 // shadow caster pass binds them at the same number.
 @group(0) @binding(14) var<storage, read> copies: array<vec4<u32>>;
 
+// The view's volumetric fog integrated front to back, once its solid surfaces
+// are drawn (`rusty::fog_reach`, sampled by `probes_sampler`): rgb the light
+// scattered toward the camera, a the transmittance, by cell column and
+// quadratic depth.
+@group(0) @binding(18) var fog_grid: texture_3d<f32>;
+
 // A SCATTER instance's copy: two rows, the copy's and its part's id.
 fn whole_copy(instance: u32) -> ScatterCopy {
     let part = copies[2u * instance + 1u].x;

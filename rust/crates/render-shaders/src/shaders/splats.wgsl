@@ -22,14 +22,16 @@
 // blended as the colour is: each Gaussian's depth and centre's motion
 // weighted by its share of the pixel. Where the layer covers at least half
 // a pixel the composite writes that depth and motion (divided by the
-// coverage) into the view's depth and motion, so the finish fogs a figure
-// at its own distance, later blended draws and soft particles meet it,
+// coverage) into the view's depth and motion, so the analytic fog
+// takes a figure at its own distance, as the composite's own volumetric fog
+// does by the layer's depth, later blended draws and soft particles meet it,
 // and a temporal stage follows it; elsewhere under the layer it marks the
 // reactive mask.
 
 #import rusty::depth::depth_at_share
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #import rusty::submerged::{submerged_surface, submerged_light_at}
+#import rusty::fog_reach::fogged_premultiplied
 #import rusty::splat_layer::{layer, surface_layer, grid, block_sums, snapped, layer_opacity, layer_ndc}
 #import rusty::splat_common::{project, project_keys, project_values, draw_args, palettes, skin_of, surface_of, CULLED, ALPHA_MIN, rotation_matrix, half_float, blended_rows, blended_turn, moved, cull, octahedral, group_tint, color_set, keep, hidden}
 
@@ -735,9 +737,15 @@ fn composited(position: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(srgb_to_linear(display) * layered.a, layered.a) * layer_opacity();
 }
 
+// The same behind the volumetric fog in front of the figure.
+fn fogged_composite(position: vec4<f32>) -> vec4<f32> {
+    let color = composited(position);
+    return fogged_premultiplied(color, vec3<f32>(position.xy, mean_depth(position)));
+}
+
 @fragment
 fn fs_composite(in: CompositeVarying) -> @location(0) vec4<f32> {
-    return composited(in.position);
+    return fogged_composite(in.position);
 }
 
 struct ReactiveComposite {
@@ -752,7 +760,7 @@ const REACTIVE_OVERLAY: f32 = 1.0;
 
 @fragment
 fn fs_composite_reactive(in: CompositeVarying) -> ReactiveComposite {
-    let color = composited(in.position);
+    let color = fogged_composite(in.position);
     return ReactiveComposite(color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, color.a));
 }
 
@@ -780,13 +788,13 @@ fn mean_depth(position: vec4<f32>) -> f32 {
 // may hide it now: at the layer's own depth, for the depth test.
 @fragment
 fn fs_composite_tested(in: CompositeVarying) -> DepthComposite {
-    let color = composited(in.position);
+    let color = fogged_composite(in.position);
     return DepthComposite(mean_depth(in.position), color);
 }
 
 @fragment
 fn fs_composite_tested_reactive(in: CompositeVarying) -> MotionComposite {
-    let color = composited(in.position);
+    let color = fogged_composite(in.position);
     return MotionComposite(mean_depth(in.position), color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, color.a));
 }
 
@@ -846,12 +854,16 @@ fn grid_block(position: vec4<f32>) -> Block {
     return Block(snapped(display, srgb_to_linear(display)), sums.depth / sums.color.a);
 }
 
-// A block's colour at the run's opacity, premultiplied: opaque but for a
-// see-through figure's, whose pipeline blends it.
+// A block's colour at the run's opacity, premultiplied, behind the fog in
+// front of it: opaque but for a see-through figure's, whose pipeline blends it.
+fn shown_block(block: Block, position: vec4<f32>) -> vec4<f32> {
+    return fogged_premultiplied(vec4<f32>(block.color, 1.0) * layer_opacity(), vec3<f32>(position.xy, block.depth));
+}
+
 @fragment
 fn fs_composite_grid(in: CompositeVarying) -> DepthComposite {
     let block = grid_block(in.position);
-    return DepthComposite(block.depth, vec4<f32>(block.color, 1.0) * layer_opacity());
+    return DepthComposite(block.depth, shown_block(block, in.position));
 }
 
 struct SubmergedBlock {
@@ -876,7 +888,7 @@ fn fs_composite_grid_motion(in: CompositeVarying) -> MotionComposite {
     let block = grid_block(in.position);
     return MotionComposite(
         block.depth,
-        vec4<f32>(block.color, 1.0) * layer_opacity(),
+        shown_block(block, in.position),
         vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, 1.0),
     );
 }

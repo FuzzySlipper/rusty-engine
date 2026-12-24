@@ -123,6 +123,11 @@ struct Frame {
     // rgb: what a metre of the sea the eye is in takes of the light
     // (`rusty::submerged`); 0 for an eye in the air.
     sea: vec4<f32>,
+    // The view's volumetric fog (`rusty::fog_reach`): x the grid's reach,
+    // metres (0: the pass draws none), y its depth in cells.
+    volumetric_fog: vec4<f32>,
+    // The view's viewport in target pixels: x, y, width, height.
+    viewport: vec4<f32>,
     // Clustered lighting (`light_clusters.wgsl`): xyz: tiles across, tiles
     // down, depth slices; w: 1 when this pass's lights are read from the
     // clusters, 0 when they are looped over.

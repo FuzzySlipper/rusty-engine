@@ -33,7 +33,7 @@ use crate::distance_fields::{world_box, FieldEntry};
 use crate::effects::EffectsPass;
 use crate::finish::{FinishPost, HDR_FORMAT};
 use crate::light_clusters::{ClusterUniform, CLUSTER_CAPACITY};
-use crate::pipelines::CastFaces;
+use crate::pipelines::{reads_marks, CastFaces};
 use crate::shaders::Features;
 use crate::shadow_area::Stale;
 use crate::shadows::{self, Casts, ShadowMaps};
@@ -93,7 +93,9 @@ pub(crate) mod frame_float {
     pub const WATER: usize = SNOW_COLOR + 4;
     pub const BACKDROP: usize = WATER + 4;
     pub const SEA: usize = BACKDROP + 4;
-    pub const CLUSTER_GRID: usize = SEA + 4;
+    pub const VOLUMETRIC_FOG: usize = SEA + 4;
+    pub const VIEWPORT: usize = VOLUMETRIC_FOG + 4;
+    pub const CLUSTER_GRID: usize = VIEWPORT + 4;
     pub const CLUSTER_DEPTH: usize = CLUSTER_GRID + 4;
     pub const GROUND_MARKS: usize = CLUSTER_DEPTH + 4;
     pub const GROUND_GRID: usize = GROUND_MARKS + 4;
@@ -1920,9 +1922,9 @@ impl Renderer {
         if let Some(shadows) = &mut self.ray_shadows {
             shadows.rebind();
         }
-        self.frame_bind_group = frame_bind_group(
+        [self.frame_bind_group, self.marks_bind_group] = frame_bind_groups(
             &self.gpu.device,
-            &self.layouts.frame,
+            &self.layouts,
             FrameBindings {
                 frame: &self.frame_buffer,
                 parts: &self.parts_buffer,
@@ -1936,6 +1938,7 @@ impl Renderer {
                 copies: self.scatter_copies.buffer(),
                 temporal: &self.temporal,
                 terrain: self.terrain_pages.view(),
+                fog: self.volumetric_fog.frame_view(),
             },
         );
         self.caster_bind_group = caster_bind_group(
@@ -2169,6 +2172,7 @@ impl Renderer {
         let mut buffers_bound: Option<crate::arena::Buffers> = None;
         let mut encoded = Encoded::default();
         let mut multi_draws = 0;
+        let mut marks = false;
         // The run being gathered: its batches, and how it binds.
         let mut gathered: Option<Range<usize>> = None;
         let mut flush = |pass: &mut wgpu::RenderPass<'_>,
@@ -2222,6 +2226,9 @@ impl Renderer {
             if current.is_none_or(|current| current != selected) {
                 pass.set_pipeline(selected);
                 current = Some(selected);
+                if !depth_only {
+                    self.bind_marks(pass, &mut marks, reads_marks(draw.pass, features));
+                }
                 bind(pass, features);
                 material_bound = None;
                 encoded.pipeline_binds += 1;
@@ -2250,6 +2257,7 @@ impl Renderer {
             gathered = Some(run.clone());
         }
         flush(pass, &mut gathered, &mut encoded);
+        self.bind_marks(pass, &mut marks, false);
         (encoded, multi_draws)
     }
 
@@ -2696,6 +2704,33 @@ impl Renderer {
         encoded
     }
 
+    /// `draw_ground_patches` in a pass that shades them.
+    fn draw_lit_patches<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: impl Fn(batch::Pass, Features) -> Option<&'a wgpu::RenderPipeline>,
+    ) -> Encoded {
+        let mut marks = false;
+        self.bind_marks(pass, &mut marks, self.ground_marks.grids().is_some());
+        let encoded = self.draw_ground_patches(pass, pipeline);
+        self.bind_marks(pass, &mut marks, false);
+        encoded
+    }
+
+    /// Bind the frame for a pipeline that reads the marks in the ground, or
+    /// for one that does not, when the pass has the other (`bound`).
+    fn bind_marks(&self, pass: &mut wgpu::RenderPass<'_>, bound: &mut bool, reads: bool) {
+        if *bound != reads {
+            let frame = if reads {
+                &self.marks_bind_group
+            } else {
+                &self.frame_bind_group
+            };
+            pass.set_bind_group(0, frame, &[]);
+            *bound = reads;
+        }
+    }
+
     /// Encode a draw list's batches with the pipeline each pass and material
     /// feature set selects.
     fn draw_batches<'a>(
@@ -2774,6 +2809,7 @@ impl Renderer {
             buffers: mut buffers_bound,
         } = *bound;
         let mut encoded = Encoded::default();
+        let mut marks = false;
         let mut runs = Runs::default();
         // The last batch's kind and its pipeline: most of a level's chunks are
         // of one kind, and a pipeline is looked up by hash.
@@ -2789,6 +2825,9 @@ impl Renderer {
                 runs.end(self, pass, batches.len(), &mut encoded);
                 pass.set_pipeline(selected);
                 current = Some(selected);
+                if !depth_only {
+                    self.bind_marks(pass, &mut marks, reads_marks(draw.pass, features));
+                }
                 bind(pass, features);
                 material_bound = None;
                 encoded.pipeline_binds += 1;
@@ -2841,6 +2880,11 @@ impl Renderer {
         }
         runs.end(self, pass, batches.len(), &mut encoded);
         runs.write(self);
+        if marks {
+            self.bind_marks(pass, &mut marks, false);
+            // The next list binds them again with its pipeline.
+            current = None;
+        }
         *bound = Bound {
             pipeline: current,
             material: material_bound,
@@ -4107,91 +4151,106 @@ pub(crate) struct FrameBindings<'a> {
     pub temporal: &'a crate::motion::Temporal,
     /// The heightfield pages (`terrain_pages.rs`).
     pub terrain: &'a wgpu::TextureView,
+    /// The volumetric fog's integrated grid (`volumetric_fog.rs`).
+    pub fog: &'a wgpu::TextureView,
 }
 
-pub(crate) fn frame_bind_group(
+/// The frame's bindings for `Layouts::frame` and for `Layouts::frame_marks`,
+/// which has all but the fog's grid.
+pub(crate) fn frame_bind_groups(
     device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
+    layouts: &crate::pipelines::Layouts,
     bindings: FrameBindings<'_>,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("render-wgpu frame"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: bindings.frame.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: bindings.parts.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: bindings.lights.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: bindings.instances.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::TextureView(&bindings.shadows.array_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: wgpu::BindingResource::Sampler(&bindings.shadows.sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: bindings.shadows.views_buffer.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 7,
-                resource: bindings.clusters.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 8,
-                resource: wgpu::BindingResource::TextureView(bindings.sky_light.cube()),
-            },
-            wgpu::BindGroupEntry {
-                binding: 9,
-                resource: wgpu::BindingResource::Sampler(&bindings.sky_light.sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 10,
-                resource: bindings.sky_light.irradiance().as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 11,
-                resource: wgpu::BindingResource::TextureView(bindings.probes.view()),
-            },
-            wgpu::BindGroupEntry {
-                binding: 12,
-                resource: wgpu::BindingResource::Sampler(&bindings.probes.sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 13,
-                resource: bindings.cloud_regions.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 14,
-                resource: bindings.copies.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 15,
-                resource: bindings.temporal.uniform().as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 16,
-                resource: bindings.temporal.previous_models().as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 17,
-                resource: wgpu::BindingResource::TextureView(bindings.terrain),
-            },
-        ],
-    })
+) -> [wgpu::BindGroup; 2] {
+    let entries = [
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: bindings.frame.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: bindings.parts.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 2,
+            resource: bindings.lights.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 3,
+            resource: bindings.instances.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 4,
+            resource: wgpu::BindingResource::TextureView(&bindings.shadows.array_view),
+        },
+        wgpu::BindGroupEntry {
+            binding: 5,
+            resource: wgpu::BindingResource::Sampler(&bindings.shadows.sampler),
+        },
+        wgpu::BindGroupEntry {
+            binding: 6,
+            resource: bindings.shadows.views_buffer.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 7,
+            resource: bindings.clusters.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 8,
+            resource: wgpu::BindingResource::TextureView(bindings.sky_light.cube()),
+        },
+        wgpu::BindGroupEntry {
+            binding: 9,
+            resource: wgpu::BindingResource::Sampler(&bindings.sky_light.sampler),
+        },
+        wgpu::BindGroupEntry {
+            binding: 10,
+            resource: bindings.sky_light.irradiance().as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 11,
+            resource: wgpu::BindingResource::TextureView(bindings.probes.view()),
+        },
+        wgpu::BindGroupEntry {
+            binding: 12,
+            resource: wgpu::BindingResource::Sampler(&bindings.probes.sampler),
+        },
+        wgpu::BindGroupEntry {
+            binding: 13,
+            resource: bindings.cloud_regions.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 14,
+            resource: bindings.copies.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 15,
+            resource: bindings.temporal.uniform().as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 16,
+            resource: bindings.temporal.previous_models().as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 17,
+            resource: wgpu::BindingResource::TextureView(bindings.terrain),
+        },
+        wgpu::BindGroupEntry {
+            binding: crate::pipelines::FOG_GRID_BINDING,
+            resource: wgpu::BindingResource::TextureView(bindings.fog),
+        },
+    ];
+    let group = |layout, entries| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu frame"),
+            layout,
+            entries,
+        })
+    };
+    [
+        group(&layouts.frame, &entries),
+        group(&layouts.frame_marks, &entries[..entries.len() - 1]),
+    ]
 }
 
 #[allow(clippy::too_many_arguments, reason = "one bind group's resources")]

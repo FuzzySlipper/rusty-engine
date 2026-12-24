@@ -195,10 +195,21 @@ engine.CameraView.RemoveFogVolume(new(1));
 - **How it draws.** A froxel grid over each world view (`Low` 96×54×48 cells,
   `High` 160×90×64, spaced quadratically in distance out to `Distance`) is
   lit and integrated front to back in two compute dispatches, timed as
-  `volumetric-fog`; the finish pass dims each surface by the fog in front of
-  it and adds the light it scatters, before exposure, and the background is
-  seen through the grid's whole depth. A surface reads the grid a cell nearer
-  than itself, so fog behind it does not leak through.
+  `volumetric-fog`, once the solid surfaces are drawn. A full-screen pass
+  then dims each solid surface by the fog in front of it and adds the light
+  the fog scatters, and the background is seen through the grid's whole
+  depth. A surface reads the grid a cell nearer than itself, so fog behind it
+  does not leak through. Bloom, auto exposure and sun shafts read the picture
+  with its fog.
+- **What light goes through.** Particles, flames, sprites, parts rigs, splats,
+  glass and other blended materials, water, blended voxels, powder smoke, rain
+  and snow draw over the fogged picture, and each takes only the fog between
+  it and the eye, whatever is behind it: a flame a metre off in a smoky room
+  is as bright as a metre of smoke leaves it. Glow that adds to the picture is
+  only dimmed. Each fragment reads the grid once at its own distance. The fog
+  *behind* a flame is in the picture it draws over, but the grid holds no
+  light from the flame itself: give a flame a lamp to light its smoke.
+  Labels, the overlay's lines and ghost plates take no fog.
 - **Temporal filtering.** Each world view (by camera and viewport) keeps the
   last frame's grid. Every frame each cell is sampled at a jittered point
   within it (a 16-point Halton cycle) and blended with its centre
@@ -213,8 +224,8 @@ engine.CameraView.RemoveFogVolume(new(1));
   - The history adds one grid-sized copy a frame.
 - It is timed as the `volumetric-fog` pass. The grid does not follow the
   resolution, so it costs the same at any output size; more lights in reach
-  cost more, and `High` more than `Low`. The finish pass reads the grid once
-  a pixel.
+  cost more, and `High` more than `Low`. Laying it over the picture follows
+  the resolution, and at edges under multisampling each depth is fogged apart.
 - It needs compute shaders on a GPU: a device without them, or a software
   adapter, refuses the setting (`NoComputeShaders`, `SoftwareAdapter`) and
   draws the analytic fog alone. Off, or on with no medium, volumes or

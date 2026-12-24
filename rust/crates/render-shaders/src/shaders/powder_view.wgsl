@@ -8,6 +8,7 @@
 #import rusty::view::{frame, lights}
 #import rusty::lighting::{light_reaching, sky_reaching, probe_light}
 #import rusty::depth::depth_empty
+#import rusty::fog_reach::fogged_premultiplied_at
 #import rusty::powder::{powder, LEVELS, CELLS, BRICK, BRICKS, BOX_BRICKS, box_of, box_place, cells, smoke_toward, smooth_sampler, texel}
 #ifdef MOTION
 #import rusty::motion::{previous_pixel, marked_motion_output}
@@ -376,7 +377,8 @@ fn over(position: vec4<f32>, depth: f32) -> Over {
         discard;
     }
     var out: Over;
-    out.color = color;
+    // Its shade alone lies on the world.
+    out.color = fogged_premultiplied_at(color, position.xy, min(stands / weights, own));
 #ifdef MOTION
     let way = normalize(world_at(share, 0.001) - frame.camera.xyz);
     let p = frame.camera.xyz + way * stands / weights;

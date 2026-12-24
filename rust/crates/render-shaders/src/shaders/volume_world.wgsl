@@ -61,6 +61,8 @@
 #endif
 #ifdef SUBMERGED
 #import rusty::submerged::{submerged_surface, submerged_light}
+#else
+#import rusty::fog_reach::fogged
 #endif
 
 // The opaque world's depth, as a water material binds it
@@ -387,6 +389,8 @@ fn blended_faces(in: VolumeFragment, rays: PixelRays, behind: f32) -> Blended {
         var light = shaded(shown);
 #ifdef SUBMERGED
         light *= submerged_light(shown.surface.world_position - frame.camera.xyz);
+#else
+        light = fogged(vec4<f32>(light, 1.0), vec3<f32>(in.clip.xy, depth_of(in, place))).rgb;
 #endif
         out.light += light * (through * alpha);
         through *= 1.0 - alpha;

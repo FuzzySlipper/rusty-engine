@@ -671,7 +671,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 43] = [
+const MODULES: [(&str, &str); 44] = [
     ("shaders/depth.wgsl", DEPTH),
     (
         "shaders/powder_common.wgsl",
@@ -697,6 +697,10 @@ const MODULES: [(&str, &str); 43] = [
     (
         "shaders/submerged.wgsl",
         include_str!("shaders/submerged.wgsl"),
+    ),
+    (
+        "shaders/fog_reach.wgsl",
+        include_str!("shaders/fog_reach.wgsl"),
     ),
     ("shaders/motion.wgsl", include_str!("shaders/motion.wgsl")),
     ("shaders/clouds.wgsl", include_str!("shaders/clouds.wgsl")),
@@ -874,6 +878,7 @@ pub enum Entry {
     /// Volumetric fog: a view's froxel grid lit and integrated
     /// (`volumetric_fog.wgsl`, compute).
     VolumetricFog,
+    FogPass,
     /// Fog regions' cells moved one step by their flow and stirrers
     /// (`fog_region.wgsl`, compute).
     FogRegion,
@@ -1038,6 +1043,10 @@ impl Entry {
             Self::VolumetricFog => (
                 "shaders/volumetric_fog.wgsl",
                 include_str!("shaders/volumetric_fog.wgsl"),
+            ),
+            Self::FogPass => (
+                "shaders/fog_pass.wgsl",
+                include_str!("shaders/fog_pass.wgsl"),
             ),
             Self::FogRegion => (
                 "shaders/fog_region.wgsl",
@@ -1809,6 +1818,7 @@ mod tests {
             Entry::PowderCells,
             Entry::PowderView,
             Entry::VolumetricFog,
+            Entry::FogPass,
             Entry::FogRegion,
             Entry::ScatterSelect,
             Entry::ImpostorBake,

@@ -64,7 +64,8 @@ runs has a wake that closes behind them. It changes the picture and not what is
 hidden.
 
 It draws after the world, its water and its blended surfaces, and before soft
-billboards, rain and fog. So flames and sparks in it show as far as it lets them;
+billboards and rain. [Volumetric fog](weather.md#volumetric-fog) stands before it as far
+as the smoke is off. So flames and sparks in it show as far as it lets them;
 a blended surface or a hard billboard in front of smoke is covered as if it stood
 behind. It gives motion vectors and a part of the reactive mask, so the temporal
 stages follow it.

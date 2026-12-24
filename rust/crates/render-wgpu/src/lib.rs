@@ -531,6 +531,8 @@ pub struct Renderer {
     /// captured now is all that is drawn.
     undrawn: bool,
     frame_bind_group: wgpu::BindGroup,
+    /// As it, for what reads the marks in the ground (`pipelines::reads_marks`).
+    marks_bind_group: wgpu::BindGroup,
     caster_bind_group: wgpu::BindGroup,
     /// As it, for the selected scatter copies in the shadow maps
     /// (`bind_cast_copies`).
@@ -802,9 +804,16 @@ impl Renderer {
                 Features::default(),
             ))
         });
-        let frame_bind_group = frame::frame_bind_group(
-            device,
+        let volumetric_fog = volumetric_fog::VolumetricFog::new(
+            gpu,
+            [Entry::VolumetricFog, Entry::FogPass, Entry::FogRegion].map(|entry| {
+                pipelines::standard(layouts.shaders.module(device, entry, Features::default()))
+            }),
             &layouts.frame,
+        );
+        let [frame_bind_group, marks_bind_group] = frame::frame_bind_groups(
+            device,
+            &layouts,
             frame::FrameBindings {
                 frame: &frame_buffer,
                 parts: &parts_buffer,
@@ -818,6 +827,7 @@ impl Renderer {
                 copies: scatter_copies.buffer(),
                 temporal: &temporal,
                 terrain: terrain_pages.view(),
+                fog: volumetric_fog.frame_view(),
             },
         );
         let [caster_bind_group, cast_copies_bind_group] =
@@ -877,20 +887,6 @@ impl Renderer {
             pipelines::standard(layouts.shaders.module(
                 device,
                 Entry::SplatBase,
-                Features::default(),
-            )),
-            &layouts.frame,
-        );
-        let volumetric_fog = volumetric_fog::VolumetricFog::new(
-            gpu,
-            pipelines::standard(layouts.shaders.module(
-                device,
-                Entry::VolumetricFog,
-                Features::default(),
-            )),
-            pipelines::standard(layouts.shaders.module(
-                device,
-                Entry::FogRegion,
                 Features::default(),
             )),
             &layouts.frame,
@@ -982,6 +978,7 @@ impl Renderer {
             still: false,
             undrawn: true,
             frame_bind_group,
+            marks_bind_group,
             caster_bind_group,
             cast_copies_bind_group,
             sky_bind_group: None,

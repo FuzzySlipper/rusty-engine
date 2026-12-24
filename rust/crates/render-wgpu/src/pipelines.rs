@@ -151,6 +151,11 @@ pub(crate) fn standard(module: Result<wgpu::ShaderModule, String>) -> wgpu::Shad
 
 pub(crate) struct Layouts {
     pub frame: wgpu::BindGroupLayout,
+    /// The frame's for what reads the marks in the ground where it shades
+    /// (`reads_marks`): the terrain pages in place of the fog's grid, which
+    /// opaque ground does not read, so that a world pass stays within the
+    /// textures WebGPU guarantees (`decals::WORLD_SAMPLED_TEXTURES`).
+    pub frame_marks: wgpu::BindGroupLayout,
     pub material: wgpu::BindGroupLayout,
     pub sky: wgpu::BindGroupLayout,
     /// A moon's texture (`sky.wgsl` `moon_texture`).
@@ -574,6 +579,16 @@ fn texture_array_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// Whether a world pipeline reads the marks in the ground (`ground_marks.rs`)
+/// where it shades: it binds `Layouts::frame_marks` for the frame. What blends
+/// shows none.
+pub(crate) fn reads_marks(pass: Pass, features: Features) -> bool {
+    features.contains(Features::SOFT_GROUND) && !pass.blends()
+}
+
+/// `rusty::view` `fog_grid`.
+pub(crate) const FOG_GRID_BINDING: u32 = 18;
+
 fn probe_texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -645,21 +660,24 @@ impl Layouts {
             // (`sky.wgsl` `fs_sky_motion`), which reads the uniform.
             uniform_entry(15),
             storage_entry(16),
-            // The heightfield pages (`terrain_pages.rs`), which vertex stages
-            // read, and fragments the marks in them (`ground_marks.rs`).
+            // The heightfield pages (`terrain_pages.rs`), which only vertex
+            // stages read, but for the marks in them (`frame_marks`).
             terrain_entry(17),
+            // The view's volumetric fog (`volumetric_fog.rs`), which what
+            // blends over the world reads.
+            probe_texture_entry(FOG_GRID_BINDING),
         ]
         .map(|mut entry| {
             entry.visibility |= wgpu::ShaderStages::COMPUTE;
             if entry.binding >= 14 {
                 entry.visibility = wgpu::ShaderStages::VERTEX;
             }
+            if entry.binding == FOG_GRID_BINDING {
+                entry.visibility = wgpu::ShaderStages::FRAGMENT;
+            }
             // Paths place what they reflect where it stood (`ray_gi.wgsl`).
             if entry.binding == 15 {
                 entry.visibility |= wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE;
-            }
-            if entry.binding == 17 {
-                entry.visibility |= wgpu::ShaderStages::FRAGMENT;
             }
             // The sky's irradiance lights fragments and the fog's froxels:
             // its storage leaves the vertex stage room for the previous
@@ -678,6 +696,19 @@ impl Layouts {
         let frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu frame"),
             entries: &frame_entries,
+        });
+        let marks_entries: Vec<_> = (frame_entries.into_iter())
+            .filter(|entry| entry.binding != FOG_GRID_BINDING)
+            .map(|mut entry| {
+                if entry.binding == 17 {
+                    entry.visibility |= wgpu::ShaderStages::FRAGMENT;
+                }
+                entry
+            })
+            .collect();
+        let frame_marks = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("render-wgpu frame with marks"),
+            entries: &marks_entries,
         });
         let casters = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu casters"),
@@ -744,16 +775,6 @@ impl Layouts {
         let volumes = crate::volumes::layout(device);
         let ambient_occlusion = crate::ambient_occlusion::apply_layout(device);
         let decals = crate::decals::layout(device);
-        let world = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("render-wgpu world"),
-            bind_group_layouts: &[
-                Some(&frame),
-                Some(&material),
-                Some(&ambient_occlusion),
-                Some(&decals),
-            ],
-            immediate_size: 0,
-        });
         let water_depth = device.create_bind_group_layout(&crate::water::layout_descriptor());
         let water = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu water"),
@@ -770,15 +791,25 @@ impl Layouts {
                 })
             })
         };
-        let world_ray = with_ray(
-            "render-wgpu world ray",
-            [
-                Some(&frame),
+        let pair = |label, traced, groups: [Option<&wgpu::BindGroupLayout>; 4]| RayPair {
+            plain: Some(
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &groups,
+                    immediate_size: 0,
+                }),
+            ),
+            traced: with_ray(traced, groups),
+        };
+        let world = [&frame, &frame_marks].map(|frame| {
+            let groups = [
+                Some(frame),
                 Some(&material),
                 Some(&ambient_occlusion),
                 Some(&decals),
-            ],
-        );
+            ];
+            pair("render-wgpu world", "render-wgpu world ray", groups)
+        });
         let volume = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu volume"),
             bind_group_layouts: &[
@@ -796,17 +827,14 @@ impl Layouts {
         let reflect = reflect
             .then(|| device.create_bind_group_layout(&crate::water::reflect_layout_descriptor()));
         let reflecting = reflect.as_ref().map(|reflect| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render-wgpu reflecting"),
-                bind_group_layouts: &[Some(&frame), Some(&material), Some(reflect), Some(&decals)],
-                immediate_size: 0,
+            [&frame, &frame_marks].map(|frame| {
+                let groups = [Some(frame), Some(&material), Some(reflect), Some(&decals)];
+                pair(
+                    "render-wgpu reflecting",
+                    "render-wgpu reflecting ray",
+                    groups,
+                )
             })
-        });
-        let reflecting_ray = reflect.as_ref().and_then(|reflect| {
-            with_ray(
-                "render-wgpu reflecting ray",
-                [Some(&frame), Some(&material), Some(reflect), Some(&decals)],
-            )
         });
         let volume_faces = FacesLayouts::new(device, reflect.is_some(), false);
         let volume_keeping = KeepingLayouts::new(device);
@@ -1020,6 +1048,7 @@ impl Layouts {
         });
         Self {
             frame,
+            frame_marks,
             material,
             sky,
             casters,
@@ -1027,10 +1056,8 @@ impl Layouts {
             variant_layouts: VariantLayouts {
                 world,
                 water,
-                world_ray,
                 water_ray,
                 reflecting,
-                reflecting_ray,
                 shadow: shadow_pipeline,
                 volume,
                 faces,
@@ -1539,7 +1566,8 @@ impl Layouts {
 
 /// What `features` compiles as in `pass` on `target`: beside a motion target
 /// the variant writes motion too, and an opaque one the guides beside guide
-/// targets; without one, skinned vertices compile as any others.
+/// targets; without one, skinned vertices compile as any others. What blends
+/// is no soft ground (`reads_marks`).
 pub(crate) fn compiled(
     target: ColorTarget,
     features: Features,
@@ -1553,6 +1581,11 @@ pub(crate) fn compiled(
         features
     } else {
         features.without(Features::SCREEN_REFLECTION)
+    };
+    let features = if pass.blends() {
+        features.without(Features::SOFT_GROUND)
+    } else {
+        features
     };
     let opaque_guides = target.guides && !pass.blends();
     // What keeps faces draws no colour.
@@ -1586,19 +1619,19 @@ pub(crate) fn compiled(
 /// workers making a product shader's variants (`variants.rs`).
 #[derive(Clone)]
 pub(crate) struct VariantLayouts {
-    world: wgpu::PipelineLayout,
+    /// The world's, and the same for what reads the marks in the ground
+    /// (`reads_marks`).
+    world: [RayPair; 2],
     /// The world layout for a water material: its group 2 is the opaque
     /// scene's copy (`water.rs`) rather than the view's occlusion.
     water: wgpu::PipelineLayout,
-    /// The world and water layouts with the ray scene in group 4; none on a
-    /// device without ray queries.
-    world_ray: Option<wgpu::PipelineLayout>,
+    /// The water layout with the ray scene in group 4; none on a device
+    /// without ray queries.
     water_ray: Option<wgpu::PipelineLayout>,
     /// The world layouts for a reflecting opaque material
     /// (`SCREEN_REFLECTION`): group 2 its occlusion and the scene's copies.
     /// None on a device that cannot bind them.
-    reflecting: Option<wgpu::PipelineLayout>,
-    reflecting_ray: Option<wgpu::PipelineLayout>,
+    reflecting: Option<[RayPair; 2]>,
     /// Shadow casters and the pre-pass: parts, instances, shadow views.
     shadow: wgpu::PipelineLayout,
     /// The world's with a voxel volume's group in place of the material
@@ -1752,17 +1785,18 @@ impl VariantLayouts {
                     }
                     _ if features.contains(Features::VOLUME) => &self.volume,
                     (true, _, false) => &self.water,
-                    (false, false, false) => &self.world,
-                    (false, true, false) => self
-                        .reflecting
-                        .as_ref()
-                        .expect("a reflecting device's layout"),
                     (true, _, true) => self.water_ray.as_ref().expect("a ray device's layout"),
-                    (false, false, true) => self.world_ray.as_ref().expect("a ray device's layout"),
-                    (false, true, true) => self
-                        .reflecting_ray
-                        .as_ref()
-                        .expect("a reflecting ray device's layout"),
+                    (false, reflects, ray) => {
+                        let layouts = if reflects {
+                            self.reflecting.as_ref().expect("a reflecting device's")
+                        } else {
+                            &self.world
+                        };
+                        let pair = &layouts[usize::from(reads_marks(pass, features))];
+                        (if ray { &pair.traced } else { &pair.plain })
+                            .as_ref()
+                            .expect("the device's layout")
+                    }
                 },
             ),
             vertex: wgpu::VertexState {

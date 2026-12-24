@@ -140,6 +140,8 @@ mod tests {
             ("water", frame_float::WATER),
             ("backdrop", frame_float::BACKDROP),
             ("sea", frame_float::SEA),
+            ("volumetric_fog", frame_float::VOLUMETRIC_FOG),
+            ("viewport", frame_float::VIEWPORT),
             ("cluster_grid", frame_float::CLUSTER_GRID),
             ("cluster_depth", frame_float::CLUSTER_DEPTH),
             ("ground_marks", frame_float::GROUND_MARKS),

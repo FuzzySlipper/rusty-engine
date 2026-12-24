@@ -198,8 +198,8 @@ impl Harness {
         Self::on(gpu(), options)
     }
 
-    /// The world's linear light from `camera`, before fog, exposure and tone
-    /// mapping, and without the background.
+    /// The world's linear light from `camera`, before the analytic fog,
+    /// exposure and tone mapping, and without the background.
     pub fn world_light(&mut self, camera: &RendererCompositionCamera) -> Vec<[f32; 3]> {
         self.renderer.set_linear_tap(true);
         self.render(camera);
@@ -471,6 +471,9 @@ fn undone(op: RenderDiff) -> Option<RenderDiff> {
             }
             EnvironmentOp::SetSunShafts { .. } => EnvironmentOp::SetSunShafts { sun_shafts: None },
             EnvironmentOp::SetWind { .. } => EnvironmentOp::SetWind { wind: None },
+            EnvironmentOp::SetVolumetricFog { .. } => EnvironmentOp::SetVolumetricFog {
+                fog: VolumetricFogDescriptor::DEFAULT,
+            },
             // Add what a test that clears its scene sets.
             other => panic!("no way back from {other:?}"),
         }),

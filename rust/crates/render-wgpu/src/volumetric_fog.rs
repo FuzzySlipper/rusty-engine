@@ -1,9 +1,12 @@
-//! Volumetric fog (`volumetric_fog.wgsl`): before a world view's finish, two
-//! compute dispatches light a froxel grid over the view (the medium and the
-//! fog volumes, lit by the pass's lights through their shadows, the cloud
-//! layer and the sky) and integrate it front to back; the finish pass reads
-//! the scattered light and transmittance at each pixel's distance
-//! (`finish_pass.wgsl`). The grid's resolution follows the
+//! Volumetric fog (`volumetric_fog.wgsl`): once a world view's solid surfaces
+//! are drawn, two compute dispatches light a froxel grid over the view (the
+//! medium and the fog volumes, lit by the pass's lights through their
+//! shadows, the cloud layer and the sky) and integrate it front to back; a
+//! pass of its own then lays the scattered light and transmittance at each
+//! sample's distance over them and the background (`fog_pass.wgsl`), after
+//! the copies that water and reflections read of them are taken. What blends
+//! over them reads the grid at its own distance as it draws
+//! (`rusty::fog_reach`). The grid's resolution follows the
 //! `volumetric_fog` setting; a device without compute shaders, or a
 //! software one, refuses it and draws the analytic fog alone.
 //!
@@ -111,13 +114,19 @@ impl<'a> FogScene<'a> {
     }
 }
 
-/// What the finish pass needs to read a view's fog.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct FogLookup {
-    /// The grid's reach, metres.
-    pub distance: f32,
-    /// Its depth in cells.
-    pub slices: u32,
+/// `fog_pass.wgsl` `TURNS`.
+const PASS_TURNS: u32 = 3;
+
+/// The view `VolumetricFog::lay` lays its fog over.
+pub(crate) struct LaidView<'a> {
+    pub color: &'a wgpu::TextureView,
+    pub samples: u32,
+    pub area: crate::frame::PixelRect,
+    /// The view's frame, and its depth as a texture (`bind_scene_depth`).
+    pub frame: &'a wgpu::BindGroup,
+    pub frame_layout: &'a wgpu::BindGroupLayout,
+    pub depth: &'a wgpu::BindGroup,
+    pub depth_layout: &'a wgpu::BindGroupLayout,
 }
 
 /// The volumetric fog the last world view drew, for diagnostics.
@@ -195,10 +204,12 @@ pub(crate) struct VolumetricFog {
     histories: Vec<History>,
     /// Fogged views drawn, for dropping unused histories.
     views_drawn: u64,
-    /// What the finish pass binds when a view draws no fog: no light, all
-    /// transmitted.
+    /// What a frame binds until a view draws fog.
     clear: wgpu::TextureView,
-    pub sampler: wgpu::Sampler,
+    sampler: wgpu::Sampler,
+    /// `fog_pass.wgsl`, and its pipelines by the world's samples.
+    pass_shader: wgpu::ShaderModule,
+    passes: Vec<(u32, wgpu::RenderPipeline)>,
     timer: Option<PassTimer>,
     last_grid: Option<[u32; 3]>,
     last_volumes: u32,
@@ -261,12 +272,11 @@ fn pipeline(
 }
 
 impl VolumetricFog {
-    /// `shader` lights and integrates the grid; `region_shader` moves the
-    /// fog regions' cells.
+    /// `shader` lights and integrates the grid, `pass_shader` lays it over
+    /// the world; `region_shader` moves the fog regions' cells.
     pub fn new(
         gpu: &Gpu,
-        shader: wgpu::ShaderModule,
-        region_shader: wgpu::ShaderModule,
+        [shader, pass_shader, region_shader]: [wgpu::ShaderModule; 3],
         frame_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let device = &gpu.device;
@@ -335,23 +345,20 @@ impl VolumetricFog {
                 .or_else(|| gpu.compute_refusal(INTEGRATE_WORKGROUP, 0))
         };
         let pipelines = refused.is_none().then(|| {
-            let pipeline = |label, layout, entry_point| {
-                pipeline(
-                    device,
-                    label,
-                    &shader,
-                    entry_point,
-                    &[Some(frame_layout), Some(layout)],
-                )
+            let pipeline = |label, frame, layout, entry_point| {
+                pipeline(device, label, &shader, entry_point, &[frame, Some(layout)])
             };
             (
                 pipeline(
                     "render-wgpu volumetric fog light",
+                    Some(frame_layout),
                     &light_layout,
                     "cs_light",
                 ),
                 pipeline(
                     "render-wgpu volumetric fog integrate",
+                    // The frame binds the grid this writes.
+                    None,
                     &integrate_layout,
                     "cs_integrate",
                 ),
@@ -361,23 +368,7 @@ impl VolumetricFog {
             device,
             "render-wgpu volumetric fog clear",
             [1, 1, 1],
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        );
-        // Half floats: 0, 0, 0, 1.
-        let clear_texel: [u16; 4] = [0, 0, 0, 0x3C00];
-        gpu.queue.write_texture(
-            clear_texture.as_image_copy(),
-            bytemuck::cast_slice(&clear_texel),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(8),
-                rows_per_image: Some(1),
-            },
-            wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
+            wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let regions = FogRegions::new(gpu, region_shader, refused.is_some());
         let buffer = |label, size, usage| {
@@ -415,6 +406,8 @@ impl VolumetricFog {
                 address_mode_w: wgpu::AddressMode::ClampToEdge,
                 ..Default::default()
             }),
+            pass_shader,
+            passes: Vec::new(),
             timer: PassTimer::new(gpu, PASS),
             last_grid: None,
             last_volumes: 0,
@@ -457,7 +450,12 @@ impl VolumetricFog {
         self.refused.as_deref()
     }
 
-    fn grid_for(&mut self, gpu: &Gpu, size: [u32; 3]) -> &Grid {
+    /// Make the grid that views at `quality` light. Whether the frame has
+    /// another to bind ([`Self::frame_view`]).
+    pub fn prepare(&mut self, gpu: &Gpu, quality: VolumetricFogQuality) -> bool {
+        let Some(size) = grid(quality) else {
+            return false;
+        };
         if self.grid.as_ref().is_none_or(|grid| grid.size != size) {
             // The histories bind the old grid's scatter texture.
             self.histories.clear();
@@ -498,8 +496,9 @@ impl VolumetricFog {
                 integrated_view,
                 integrate_group,
             });
+            return true;
         }
-        self.grid.as_ref().expect("made above")
+        false
     }
 
     /// The history of the view drawn by `camera` in `viewport`, made (empty)
@@ -598,7 +597,7 @@ impl VolumetricFog {
             && self.pipelines.is_some()
             && (scene.medium.density > 0.0
                 || !scene.volumes.is_empty()
-                || !scene.regions.is_empty())
+                || (!scene.regions.is_empty() && self.regions.available()))
     }
 
     /// Lays the scene's regions out in the row buffer, growing it (and
@@ -684,10 +683,16 @@ impl VolumetricFog {
             .collect()
     }
 
-    /// Lights and integrates a world view's fog into the grid before its
-    /// finish, with the view's frame bind group, and returns what the finish
-    /// pass needs to read it; `None` when the view draws none (off, refused,
-    /// or no medium and no volumes).
+    /// A world view draws no fog.
+    pub fn skipped(&mut self) {
+        self.last_grid = None;
+        self.last_volumes = 0;
+        self.last_regions = (0, 0, 0);
+    }
+
+    /// Lights and integrates the fog of a world view that draws some
+    /// (`would_draw`) into the grid made for it (`prepare`), with the view's
+    /// frame bind group; `lay` then lays it over the view.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
@@ -699,13 +704,8 @@ impl VolumetricFog {
         quality: VolumetricFogQuality,
         scene: FogScene<'_>,
         time_seconds: f64,
-        timed: bool,
-    ) -> Option<FogLookup> {
-        self.last_grid = None;
-        self.last_volumes = 0;
-        self.last_regions = (0, 0, 0);
-        let size = grid(quality)?;
-        self.pipelines.as_ref()?;
+    ) {
+        let size = self.grid.as_ref().expect("the view prepared it").size;
         let medium = scene.medium;
         let rows: Vec<[f32; 24]> = scene
             .volumes
@@ -750,17 +750,13 @@ impl VolumetricFog {
             })
             .collect();
         let region_rows = self.lay_out_regions(gpu, scene.regions, scene.fields);
-        if medium.density <= 0.0 && rows.is_empty() && region_rows.is_empty() {
-            return None;
-        }
         if let Some(timer) = &mut self.timer {
             timer.collect(gpu);
         }
-        let (light, integrate) = self.pipelines.as_ref().expect("checked above");
+        let (light, integrate) = self.pipelines.as_ref().expect("fog this device draws");
         let rays = rays.zip(self.traced_light.as_ref());
         let light = rays.map_or(light, |(_, traced)| traced).clone();
         let (rays, integrate) = (rays.map(|(rays, _)| rays), integrate.clone());
-        self.grid_for(gpu, size);
         let (index, frames) = self.history_for(
             gpu,
             view.camera,
@@ -836,7 +832,7 @@ impl VolumetricFog {
                     &self.rows,
                     scene.stirrers.values(),
                     time_seconds,
-                    timed,
+                    true,
                 );
             }
         }
@@ -847,7 +843,6 @@ impl VolumetricFog {
             let writes = self
                 .timer
                 .as_ref()
-                .filter(|_| timed)
                 .and_then(|timer| timer.compute_writes_between(true, false));
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("render-wgpu volumetric fog light"),
@@ -879,16 +874,10 @@ impl VolumetricFog {
             );
         }
         {
-            let writes = self
-                .timer
-                .as_ref()
-                .filter(|_| timed)
-                .and_then(|timer| timer.compute_writes_between(false, true));
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("render-wgpu volumetric fog integrate"),
-                timestamp_writes: writes,
+                timestamp_writes: None,
             });
-            pass.set_bind_group(0, frame_group, &[]);
             pass.set_pipeline(&integrate);
             pass.set_bind_group(1, &integrate_group, &[]);
             pass.dispatch_workgroups(
@@ -902,11 +891,6 @@ impl VolumetricFog {
             history.view_proj = view.matrices.view_proj;
             history.eye = view.matrices.eye;
             history.frames = history.frames.saturating_add(1);
-        }
-        if timed {
-            if let Some(timer) = &mut self.timer {
-                timer.resolve(encoder);
-            }
         }
         self.last_grid = Some(size);
         self.last_volumes = rows.len() as u32;
@@ -923,19 +907,102 @@ impl VolumetricFog {
                 scene.stirrers.len().min(FogStirrerDescriptor::MAX_STIRRERS) as u32
             },
         );
-        Some(FogLookup {
-            distance: medium.distance,
-            slices: size[2],
-        })
     }
 
-    /// What the finish pass binds: the integrated grid while a view drew
-    /// fog, else no fog at all.
-    pub fn lookup_view(&self, drawn: bool) -> &wgpu::TextureView {
-        match (&self.grid, drawn) {
-            (Some(grid), true) => &grid.integrated_view,
-            _ => &self.clear,
+    /// Lay the fog `encode` integrated over the solid surfaces and the
+    /// background of a view's linear HDR `color`, by its depth.
+    pub fn lay(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: LaidView<'_>) {
+        let index = match (self.passes.iter()).position(|(samples, _)| *samples == view.samples) {
+            Some(index) => index,
+            None => {
+                let pipeline = self.pass_pipeline(gpu, &view);
+                self.passes.push((view.samples, pipeline));
+                self.passes.len() - 1
+            }
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("render-wgpu volumetric fog"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: view.color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: self
+                .timer
+                .as_ref()
+                .and_then(|timer| timer.render_writes_between(false, true)),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        view.area.set_on(&mut pass);
+        pass.set_pipeline(&self.passes[index].1);
+        pass.set_bind_group(0, view.frame, &[]);
+        pass.set_bind_group(2, view.depth, &[]);
+        let turns = if view.samples > 1 { PASS_TURNS } else { 1 };
+        pass.draw(0..3, 0..turns);
+        drop(pass);
+        if let Some(timer) = &mut self.timer {
+            timer.resolve(encoder);
         }
+    }
+
+    fn pass_pipeline(&self, gpu: &Gpu, view: &LaidView<'_>) -> wgpu::RenderPipeline {
+        let label = Some("render-wgpu volumetric fog");
+        let layout = gpu
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label,
+                bind_group_layouts: &[Some(view.frame_layout), None, Some(view.depth_layout)],
+                immediate_size: 0,
+            });
+        gpu.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label,
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &self.pass_shader,
+                    entry_point: Some("vs_fog"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: view.samples,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.pass_shader,
+                    entry_point: Some(if view.samples > 1 {
+                        "fs_fog_multisampled"
+                    } else {
+                        "fs_fog"
+                    }),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: crate::finish::HDR_FORMAT,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    /// What the frame binds for its views' passes to read their fog from.
+    pub fn frame_view(&self) -> &wgpu::TextureView {
+        (self.grid.as_ref()).map_or(&self.clear, |grid| &grid.integrated_view)
+    }
+
+    /// The grid's depth in cells at a quality.
+    pub fn slices(quality: VolumetricFogQuality) -> u32 {
+        grid(quality).map_or(0, |[_, _, slices]| slices)
     }
 
     /// After the frame that drew fog is submitted.
@@ -958,7 +1025,8 @@ impl VolumetricFog {
         self.regions.seed(field);
     }
 
-    /// The light and integrate passes', and the fog regions' step.
+    /// The light and integrate passes' with that over the world, and the fog
+    /// regions' step.
     pub fn timings(&self) -> [GpuPassTiming; 2] {
         [
             self.timer

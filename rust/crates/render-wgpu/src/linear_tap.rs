@@ -1,5 +1,6 @@
 //! A frame's linear light, read back for tools: the HDR picture its finish
-//! pass reads, before fog, bloom, exposure and tone mapping. Under Ray
+//! pass reads, before the analytic fog, bloom, exposure and tone mapping, and
+//! with the volumetric fog. Under Ray
 //! Reconstruction that is its result, at the output's size; otherwise what
 //! the world drew at render size, jittered under a temporal stage. The
 //! background is not in it: it draws into the output.

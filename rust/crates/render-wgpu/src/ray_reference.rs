@@ -215,9 +215,11 @@ pub struct ReferenceGaps {
     pub ghost_plates: u32,
     pub viewmodel_parts: u32,
     pub backdrop_parts: u32,
-    /// Fog and the volumetric fog's light, which the finish pass and the
-    /// blended surfaces take after the light compared here.
+    /// Analytic fog, which the finish pass and the blended surfaces take
+    /// after the light compared here.
     pub fog: bool,
+    /// Volumetric fog, which the light compared here has in it when the
+    /// frame is drawn with it, and the reference has not.
     pub volumetric_fog: bool,
     /// World parts no path meets after its first surface: blended parts,
     /// water among them, and opaque ones that cast no shadow.

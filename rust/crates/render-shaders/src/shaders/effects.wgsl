@@ -7,6 +7,7 @@
 #import rusty::lighting::{standard_radiance, irradiance_round}
 #import rusty::types::PI
 #import rusty::finish::finish
+#import rusty::fog_reach::{fogged, fogged_added, fogged_premultiplied, fogged_multiplied}
 #import rusty::types::{REACTIVE_OVERLAY, REACTIVE_JITTERED}
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #ifdef SUBMERGED
@@ -361,8 +362,18 @@ fn faded_sprite(in: SpriteOut, front: bool, fade: f32) -> vec4<f32> {
     return color;
 }
 
+// A blended sprite's `color` behind the fog in front of it: its own or, added
+// to the frame, that of what it adds to.
+fn fogged_sprite(in: SpriteOut, color: vec4<f32>) -> vec4<f32> {
+    if in.soft.y > 0.5 {
+        return fogged_added(color, in.clip.xyz);
+    }
+    return fogged(color, in.clip.xyz);
+}
+
 // A blended sprite's or piece's colour, and in the sea's submerged layer
-// where it stands.
+// where it stands. `fog`: the colour behind the volumetric fog in front of
+// it, which the layer's own surface takes in its place.
 struct SpriteColor {
     @location(0) color: vec4<f32>,
 #ifdef SUBMERGED
@@ -370,12 +381,13 @@ struct SpriteColor {
 #endif
 };
 
-fn sprite_out(color: vec4<f32>, z: f32, place: vec3<f32>) -> SpriteColor {
+fn sprite_out(color: vec4<f32>, fog: vec4<f32>, z: f32, place: vec3<f32>) -> SpriteColor {
     var out: SpriteColor;
-    out.color = color;
 #ifdef SUBMERGED
     out.color = vec4<f32>(color.rgb * submerged_light(place - frame.camera.xyz), color.a);
     out.surface = submerged_surface(z, color.a);
+#else
+    out.color = fog;
 #endif
     return out;
 }
@@ -383,7 +395,8 @@ fn sprite_out(color: vec4<f32>, z: f32, place: vec3<f32>) -> SpriteColor {
 // Blended sprites: the colour and its alpha, blended over (or added to) the world.
 @fragment
 fn fs_sprite(in: SpriteOut, @builtin(front_facing) front: bool) -> SpriteColor {
-    return sprite_out(faded_sprite(in, front, 1.0), in.clip.z, in.world_position);
+    let color = faded_sprite(in, front, 1.0);
+    return sprite_out(color, fogged_sprite(in, color), in.clip.z, in.world_position);
 }
 
 struct OpaqueSpriteOut {
@@ -394,12 +407,13 @@ struct OpaqueSpriteOut {
     @builtin(sample_mask) mask: u32,
 };
 
-fn opaque_sprite_out(color: vec3<f32>, z: f32, place: vec3<f32>, mask: u32) -> OpaqueSpriteOut {
+fn opaque_sprite_out(color: vec3<f32>, clip: vec4<f32>, place: vec3<f32>, mask: u32) -> OpaqueSpriteOut {
     var out: OpaqueSpriteOut;
-    out.color = vec4<f32>(color, 1.0);
 #ifdef SUBMERGED
     out.color = vec4<f32>(color * submerged_light(place - frame.camera.xyz), 1.0);
-    out.surface = submerged_surface(z, 1.0);
+    out.surface = submerged_surface(clip.z, 1.0);
+#else
+    out.color = fogged(vec4<f32>(color, 1.0), clip.xyz);
 #endif
     out.mask = mask;
     return out;
@@ -416,7 +430,7 @@ fn fs_sprite_opaque(in: SpriteOut, @builtin(front_facing) front: bool) -> Opaque
     if cutoff > 0.0 {
         mask = mask_coverage(color.a, cutoff);
     }
-    return opaque_sprite_out(color.rgb, in.clip.z, in.world_position, mask);
+    return opaque_sprite_out(color.rgb, in.clip, in.world_position, mask);
 }
 
 // Parts rig: a posed figure's pieces on one plane, placed per view by a
@@ -568,17 +582,46 @@ fn shaded_parts_rig(in: PartsRigOut, masked: bool) -> vec4<f32> {
 
 // Blended pieces, premultiplied: each slot blend mode is a blend state over
 // this (`parts_rigs.rs`).
+fn blended_parts_rig(in: PartsRigOut) -> vec4<f32> {
+    let color = shaded_parts_rig(in, true);
+    return vec4<f32>(color.rgb * color.a, color.a);
+}
+
 @fragment
 fn fs_parts_rig(in: PartsRigOut) -> SpriteColor {
-    let color = shaded_parts_rig(in, true);
-    return sprite_out(vec4<f32>(color.rgb * color.a, color.a), in.clip.z, in.world_position);
+    let color = blended_parts_rig(in);
+    return sprite_out(color, fogged_premultiplied(color, in.clip.xyz), in.clip.z, in.world_position);
+}
+
+// The pieces that add to the frame, or screen it.
+@fragment
+fn fs_parts_rig_added(in: PartsRigOut) -> SpriteColor {
+    let color = blended_parts_rig(in);
+    return sprite_out(color, fogged_added(color, in.clip.xyz), in.clip.z, in.world_position);
+}
+
+@fragment
+fn fs_parts_rig_multiplied(in: PartsRigOut) -> SpriteColor {
+    let color = blended_parts_rig(in);
+    return sprite_out(color, fogged_multiplied(color, in.clip.xyz), in.clip.z, in.world_position);
+}
+
+// A grid rig's pieces in its scratch image: its blocks take the fog
+// (`fs_parts_rig_grid`).
+@fragment
+fn fs_parts_rig_scratch(in: PartsRigOut) -> @location(0) vec4<f32> {
+    return blended_parts_rig(in);
 }
 
 // Solid pieces, as solid sprites are drawn. A texel-snapped rig's alpha
 // steps at its cells' edges, so its cutoff is hard: smoothed by the alpha's
 // screen derivative, a pixel beside a cell edge would take part coverage.
-@fragment
-fn fs_parts_rig_opaque(in: PartsRigOut) -> OpaqueSpriteOut {
+struct SolidRig {
+    color: vec3<f32>,
+    mask: u32,
+};
+
+fn solid_parts_rig(in: PartsRigOut) -> SolidRig {
     let cutoff = in.params.y;
     let color = shaded_parts_rig(in, false);
     let edge = mask_coverage(color.a, cutoff);
@@ -586,7 +629,24 @@ fn fs_parts_rig_opaque(in: PartsRigOut) -> OpaqueSpriteOut {
     if cutoff > 0.0 {
         mask = select(edge, select(0u, 0xffffffffu, color.a >= cutoff), in.snap.x > 0.0);
     }
-    return opaque_sprite_out(color.rgb, in.clip.z, in.world_position, mask);
+    return SolidRig(color.rgb, mask);
+}
+
+@fragment
+fn fs_parts_rig_opaque(in: PartsRigOut) -> OpaqueSpriteOut {
+    let solid = solid_parts_rig(in);
+    return opaque_sprite_out(solid.color, in.clip, in.world_position, solid.mask);
+}
+
+struct ScratchRig {
+    @location(0) color: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+};
+
+@fragment
+fn fs_parts_rig_scratch_opaque(in: PartsRigOut) -> ScratchRig {
+    let solid = solid_parts_rig(in);
+    return ScratchRig(vec4<f32>(solid.color, 1.0), solid.mask);
 }
 
 // A rig placed in the viewport draws after its view's finish, into the
@@ -727,14 +787,14 @@ fn grid_block(in: PartsRigGridOut) -> vec3<f32> {
 
 @fragment
 fn fs_parts_rig_grid(in: PartsRigGridOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(grid_block(in), 1.0);
+    return fogged(vec4<f32>(grid_block(in), 1.0), in.clip.xyz);
 }
 
 // Beside a temporal stage's motion target its blocks mark the reactive
 // mask, as labels do: the stage keeps none of its history there.
 @fragment
 fn fs_parts_rig_grid_reactive(in: PartsRigGridOut) -> ReactivePartsRig {
-    return ReactivePartsRig(vec4<f32>(grid_block(in), 1.0), vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, 1.0));
+    return ReactivePartsRig(fogged(vec4<f32>(grid_block(in), 1.0), in.clip.xyz), vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, 1.0));
 }
 
 // Shadow casters: a sprite or a parts rig whose material casts, drawn into
@@ -1046,17 +1106,29 @@ struct ParticleColor {
 #endif
 };
 
+// A billboard's colour, finished, behind the volumetric fog in front of it.
+fn particle_seen(in: ParticleOut, color: vec4<f32>) -> vec4<f32> {
+    let seen = finish(color, in.world_position);
+#ifdef SUBMERGED
+    return vec4<f32>(seen.rgb * submerged_light(in.world_position - frame.camera.xyz), seen.a);
+#else
+    if in.params.y > 0.5 {
+        return fogged_added(seen, in.clip.xyz);
+    }
+    return fogged(seen, in.clip.xyz);
+#endif
+}
+
 fn particle_output(in: ParticleOut, color: vec4<f32>) -> ParticleColor {
     if color.a <= 0.001 {
         discard;
     }
     var out: ParticleColor;
-    out.color = finish(color, in.world_position);
+    out.color = particle_seen(in, color);
 #ifdef MOTION
     out.motion = marked_motion_output(in.clip, in.previous, color.a, in.passing);
 #endif
 #ifdef SUBMERGED
-    out.color = vec4<f32>(out.color.rgb * submerged_light(in.world_position - frame.camera.xyz), out.color.a);
     out.surface = submerged_surface(in.clip.z, color.a);
 #endif
     return out;
@@ -1277,7 +1349,7 @@ fn soft_multisampled_output(in: ParticleOut, mask: u32, color: vec4<f32>) -> Sof
         discard;
     }
     var out: SoftParticleMultisampledOut;
-    out.color = finish(color, in.world_position);
+    out.color = particle_seen(in, color);
 #ifdef MOTION
     out.motion = marked_motion_output(in.clip, in.previous, color.a, in.passing);
 #endif
@@ -1306,7 +1378,7 @@ fn fs_sprite_soft(in: SpriteOut, @builtin(front_facing) front: bool) -> SpriteCo
     if fade <= 0.0 || color.a <= 0.001 {
         discard;
     }
-    return sprite_out(color, in.clip.z, in.world_position);
+    return sprite_out(color, fogged_sprite(in, color), in.clip.z, in.world_position);
 }
 
 @fragment
@@ -1331,7 +1403,7 @@ fn fs_sprite_soft_multisampled(in: SpriteOut, @builtin(front_facing) front: bool
         discard;
     }
     var out: SoftMultisampledOut;
-    out.color = color;
+    out.color = fogged_sprite(in, color);
     out.mask = mask;
     return out;
 }
@@ -1423,6 +1495,8 @@ fn cube_output(cube: CubeParticleOut, color: vec3<f32>) -> ParticleColor {
 #ifdef SUBMERGED
     out.color = vec4<f32>(out.color.rgb * submerged_light(cube.world_position - frame.camera.xyz), out.color.a);
     out.surface = submerged_surface(cube.clip.z, cube.color.a);
+#else
+    out.color = fogged(out.color, cube.clip.xyz);
 #endif
     return out;
 }

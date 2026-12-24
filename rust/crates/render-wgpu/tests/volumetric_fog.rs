@@ -1,6 +1,7 @@
-//! Volumetric fog (`volumetric_fog.wgsl`, `finish_pass.wgsl`): off, or on
+//! Volumetric fog (`volumetric_fog.wgsl`, `fog_pass.wgsl`): off, or on
 //! with nothing to light, draws exactly as without it; a medium hazes the
-//! view and the sky; fog in the shadow of a wall scatters less of the sun
+//! view and the sky; what blends over the world stands in it at its own
+//! distance; fog in the shadow of a wall scatters less of the sun
 //! than fog in the open (light shafts); a glowing fog volume brightens where
 //! it stands and goes when removed; the pass is timed and reported. Same
 //! harness as `tests/screenshots.rs`.
@@ -9,7 +10,12 @@ mod support;
 
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
-use render_wgpu::RendererOptions;
+use render_presentation::{
+    ParticleAnchor, ParticleBlendMode, ParticleColorKey, ParticleEmitterDescriptor,
+    ParticleProjectionOp, ParticleScalarKey, ParticleSpriteRef, ParticleVisual,
+    PresentationFrameDiff, PresentationOp, PresentationOpMeta,
+};
+use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
 
 fn options(quality: VolumetricFogQuality) -> RendererOptions {
@@ -520,4 +526,241 @@ fn shafts_through_a_slatted_wall_hold_under_camera_motion() {
         spread > 2.0,
         "the shafts stand out from the shadowed fog between them: spread {spread:.2} about {mean:.2}"
     );
+}
+
+/// How much a metre of the fog that things blend in takes.
+const DENSE: f32 = 0.4;
+/// What each kind of thing sends out.
+const GLOW: [f32; 4] = [0.6, 0.5, 0.4, 1.0];
+
+/// What blends over the world.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Blends {
+    /// A particle's billboard, and the same fading where it meets the world.
+    Particle {
+        additive: bool,
+        soft: bool,
+    },
+    ParticleCube,
+    Sprite,
+    Pane,
+}
+
+/// `kind` stood `far` metres ahead of the eye in the dark, in fog lit from
+/// all round, before a wall 20 m off or before nothing: the linear light in
+/// the middle of the view.
+fn blended_in_fog(
+    harness: &mut Harness,
+    kind: Option<Blends>,
+    far: f32,
+    [walled, foggy]: [bool; 2],
+    samples: u32,
+) -> [f32; 3] {
+    harness.clear();
+    // Past the last one's life.
+    harness.renderer.advance_effects(20.0, NO_ENTITIES);
+    harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+    let mut ops = vec![
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.0, 0.0, 0.0, 1.0],
+        }),
+        RenderDiff::CreateLight {
+            handle: RenderHandle::new(11),
+            parent: None,
+            light: LightDescriptor::Ambient {
+                color: [0.4, 0.45, 0.55],
+                intensity: 0.3,
+                enabled: true,
+                range: None,
+                shadow_intent: LightShadowIntent::Disabled,
+                shadow: Default::default(),
+            },
+        },
+    ];
+    if walled {
+        ops.extend(coloured_mesh(
+            "wall",
+            box_mesh([-60.0, -60.0, -21.0], [60.0, 60.0, -20.0], |_| 0),
+            [0.05, 0.05, 0.05, 1.0],
+        ));
+        let place = transform([0.0; 3], 0.0, [1.0; 3]);
+        ops.push(instance(30, None, "mesh/wall", place));
+    }
+    if foggy {
+        ops.push(medium(DENSE));
+    }
+    let (white, identity) =
+        harness
+            .resources
+            .define_texture("texture/white", 1, 1, &[255; 4], TextureFilter::Nearest);
+    ops.push(white);
+    let mut particle = None;
+    match kind {
+        None => {}
+        Some(Blends::Particle { additive, soft }) => {
+            let sprite = ParticleSpriteRef {
+                asset: "texture/white".to_owned(),
+                identity,
+                frame_count: 1,
+            };
+            particle = Some((
+                ParticleVisual::Billboard { sprite },
+                additive,
+                f32::from(u8::from(soft)) * 0.1,
+            ));
+        }
+        Some(Blends::ParticleCube) => particle = Some((ParticleVisual::Cube, false, 0.0)),
+        Some(Blends::Sprite) => {
+            ops.push(RenderDiff::DefineSpriteAtlas {
+                atlas: SpriteAtlasDescriptor {
+                    id: "sprite/white".to_owned(),
+                    texture: "texture/white".to_owned(),
+                    frames: vec![SpriteFrameRect {
+                        frame: 0,
+                        uv_min: [0.0; 2],
+                        uv_max: [1.0; 2],
+                        size: None,
+                    }],
+                },
+            });
+            ops.push(RenderDiff::CreateSprite {
+                handle: RenderHandle::new(40),
+                parent: None,
+                sprite: SpriteInstanceDescriptor {
+                    asset: "sprite/white".to_owned(),
+                    frame: 0,
+                    pivot: [0.5; 2],
+                    size: [0.6; 2],
+                    size_mode: SpriteSizeMode::World,
+                    billboard: BillboardMode::Spherical,
+                    tint: GLOW,
+                    render_order: 0,
+                    depth: SpriteDepthPolicy::Default,
+                    layer: RenderLayer::Scene,
+                    viewport_placement: None,
+                    shading: SpriteShading::Unlit,
+                    material: SpriteMaterialDescriptor::default(),
+                    visible: true,
+                    transform: transform([0.0, 0.0, -far], 0.0, [1.0; 3]),
+                    attachment: SpriteAttachment::default(),
+                    metadata: RenderMetadata::default(),
+                },
+            });
+        }
+        Some(Blends::Pane) => {
+            ops.push(RenderDiff::DefineMaterial {
+                material: RenderMaterialDescriptor {
+                    unlit: true,
+                    ..material("material/pane", [GLOW[0], GLOW[1], GLOW[2], 0.99], None)
+                },
+            });
+            ops.push(static_mesh(
+                "mesh/pane",
+                box_mesh([-0.3, -0.3, -0.01], [0.3, 0.3, 0.0], |_| 0),
+                "material/pane",
+            ));
+            let place = transform([0.0, 0.0, -far], 0.0, [1.0; 3]);
+            ops.push(instance(41, None, "mesh/pane", place));
+        }
+    }
+    harness.apply(ops);
+    if let Some((visual, additive, softness_metres)) = particle {
+        // A billboard a metre off is large enough on the screen to draw into
+        // the picture of broad ones (`effects/broad.rs`).
+        let size = if visual == ParticleVisual::Cube {
+            0.02
+        } else {
+            1.0
+        };
+        let descriptor = ParticleEmitterDescriptor {
+            anchor: ParticleAnchor::World {
+                position: [0.0, 0.0, -far],
+            },
+            visual,
+            size_mode: Default::default(),
+            blend: if additive {
+                ParticleBlendMode::Additive
+            } else {
+                ParticleBlendMode::Alpha
+            },
+            softness_metres,
+            lit: false,
+            rate_per_second: 0.0,
+            burst_count: 1,
+            lifetime_seconds: [10.0; 2],
+            velocity_min: [0.0; 3],
+            velocity_max: [0.0; 3],
+            acceleration: [0.0; 3],
+            size_curve: vec![ParticleScalarKey {
+                age: 0.0,
+                value: size,
+            }],
+            color_curve: vec![ParticleColorKey {
+                age: 0.0,
+                color: GLOW,
+            }],
+            flipbook_frames_per_second: 0.0,
+            seed: 1,
+            max_particles: 1,
+            visible: true,
+            collision: None,
+            motion: Default::default(),
+            backdrop: false,
+        };
+        let frame = PresentationFrameDiff::from_ops(vec![PresentationOp::Particle {
+            meta: PresentationOpMeta::new(0),
+            op: ParticleProjectionOp::Emit {
+                signal_id: "flame".to_owned(),
+                descriptor,
+            },
+        }]);
+        let issues = (harness.renderer).apply_presentation(&frame, &harness.resources, NO_ENTITIES);
+        assert!(issues.is_empty(), "{issues:?}");
+        harness.renderer.advance_effects(1.0 / 60.0, NO_ENTITIES);
+    }
+    let seen = harness.render(&camera([0.0; 3], 0.0, 0.0)).1;
+    keep(&format!("{kind:?}-{far}-{walled}-{foggy}-{samples}"), &seen);
+    let middle = pixel(&seen, WIDTH, WIDTH / 2, HEIGHT / 2);
+    [0, 1, 2].map(|channel| srgb_linear(middle[channel]))
+}
+
+#[test]
+fn what_blends_over_the_world_stands_in_the_fog_at_its_own_distance() {
+    if refused_on_software(&mut scene(VolumetricFogQuality::Low), vec![medium(DENSE)]) {
+        return;
+    }
+    let mut harness = Harness::new(options(VolumetricFogQuality::High));
+    let kinds = [(true, false), (true, true), (false, false), (false, true)]
+        .map(|(additive, soft)| Blends::Particle { additive, soft })
+        .into_iter()
+        .chain([Blends::ParticleCube, Blends::Sprite, Blends::Pane]);
+    for (kind, samples) in kinds.flat_map(|kind| [(kind, 1), (kind, 4)]) {
+        for far in [1.0, 3.0] {
+            let mut look =
+                |kind, place: [bool; 2]| blended_in_fog(&mut harness, kind, far, place, samples);
+            let bare = look(Some(kind), [false, false]);
+            let over_wall = look(Some(kind), [true, true]);
+            let over_nothing = look(Some(kind), [false, true]);
+            let fog = look(None, [false, true]);
+            // An added light leaves the fog behind it as it is; the rest
+            // stand in place of it, before the fog between.
+            let through = (-DENSE * far).exp();
+            let before = match kind {
+                Blends::Particle { additive: true, .. } => 1.0,
+                _ => 1.0 - through,
+            };
+            for channel in 0..3 {
+                let (wall, nothing) = (over_wall[channel], over_nothing[channel]);
+                assert!(
+                    (wall - nothing).abs() < 0.012,
+                    "{kind:?} {far} m off, {samples} samples: {over_wall:?} over a wall, {over_nothing:?} over nothing"
+                );
+                let expected = bare[channel] * through + fog[channel] * before;
+                assert!(
+                    (nothing - expected).abs() < 0.03,
+                    "{kind:?} {far} m off, {samples} samples: {over_nothing:?} and not {expected} in channel {channel}; bare {bare:?}, the fog {fog:?}"
+                );
+            }
+        }
+    }
 }

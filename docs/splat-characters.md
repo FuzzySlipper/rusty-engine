@@ -814,7 +814,7 @@ engine.Animation.SetSplatAppearance(look with { Transparency = 0.5f });
   previous palette), weighted by its share of the pixel. Where the layer
   covers at least half a pixel, the composite writes that depth into the
   view's depth and that motion into the motion target. So:
-  - the finish fogs a figure at its own distance;
+  - fog, analytic and volumetric, takes a figure at its own distance;
   - blended parts, sprites, particles and soft particles drawn after it
     meet it;
   - under temporal upscaling a figure's history follows it as it walks or
