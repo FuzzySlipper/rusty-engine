@@ -11,6 +11,7 @@ on:
       - 'render/packages/*/src/generated/**'
       - 'scripts/audit-standalone.sh'
       - 'scripts/dependency_boundary_check.py'
+      - 'scripts/run_tests.py'
       - 'scripts/test_architecture_checks.py'
       - 'scripts/verify.sh'
       - '.github/workflows/verify.yml'
@@ -23,6 +24,7 @@ on:
       - 'render/packages/*/src/generated/**'
       - 'scripts/audit-standalone.sh'
       - 'scripts/dependency_boundary_check.py'
+      - 'scripts/run_tests.py'
       - 'scripts/test_architecture_checks.py'
       - 'scripts/verify.sh'
       - '.github/workflows/verify.yml'
@@ -35,9 +37,16 @@ concurrency:
 permissions:
   contents: read
 
+# GitHub runs 20 jobs at once for the whole account. Three shares of the tests
+# fit in that at busy times; more would wait for a machine.
 jobs:
-  verify-rust:
+  part:
+    name: ${{ matrix.part }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint, tests 1/3, tests 2/3, tests 3/3]
     steps:
       - name: Check out Rusty Engine
         uses: actions/checkout@v4
@@ -52,11 +61,14 @@ jobs:
           toolchain: ${{ steps.rust.outputs.channel }}
           components: rustfmt, clippy
 
+      # The first share holds every crate's own tests, so it builds all the
+      # libraries the others need, and it alone saves them.
       - name: Restore Rust build cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: engine-ci-complete
+          shared-key: ${{ matrix.part == 'lint' && 'engine-ci-lint' || 'engine-ci-complete' }}
           workspaces: . -> target
+          save-if: ${{ matrix.part == 'lint' || matrix.part == 'tests 1/3' }}
 
       - name: Install architecture audit dependency
         # mesa-vulkan-drivers supplies llvmpipe (lavapipe), the software Vulkan
@@ -66,4 +78,18 @@ jobs:
       - name: Verify
         env:
           WGPU_BACKEND: vulkan
-        run: ./scripts/verify.sh
+        run: ./scripts/verify.sh ${{ matrix.part }}
+
+  # The check reviews gate on. Without the condition a failed part would skip
+  # it, and a skipped check passes the gate.
+  verify-rust:
+    needs: part
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every part
+        env:
+          PARTS: ${{ needs.part.result }}
+        run: |
+          echo "parts: $PARTS"
+          [[ "$PARTS" == success ]]
