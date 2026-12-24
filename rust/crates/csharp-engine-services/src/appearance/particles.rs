@@ -207,6 +207,15 @@ impl RuntimeAppearanceBridge {
         Ok(())
     }
 
+    pub(crate) fn presentation_shift_particles(
+        &mut self,
+        offset: NativeVec3,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.stage_particle(ParticleProjectionOp::Shift {
+            offset: native_vec3_array(offset),
+        })
+    }
+
     fn presentation_particle_descriptor(
         &self,
         request: &NativePresentationParticleDescriptor,
@@ -415,7 +424,7 @@ fn native_presentation_particle_anchor(value: NativePresentationAnchor) -> Parti
 
 fn particle_operation_handle(operation: &ParticleProjectionOp) -> Option<ParticleEmitterHandle> {
     match operation {
-        ParticleProjectionOp::Emit { .. } => None,
+        ParticleProjectionOp::Emit { .. } | ParticleProjectionOp::Shift { .. } => None,
         ParticleProjectionOp::Create { handle, .. }
         | ParticleProjectionOp::Update { handle, .. }
         | ParticleProjectionOp::Destroy { handle } => Some(*handle),

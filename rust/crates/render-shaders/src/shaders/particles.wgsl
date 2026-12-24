@@ -73,6 +73,8 @@ struct Step {
     // x: the step's first word in `tables`; its blocks' pairs (block,
     // segment) start there.
     first: vec4<u32>,
+    // xyz: what the world's origin moved every place by before it.
+    shift: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> step: Step;
@@ -638,6 +640,9 @@ fn cs_step(
     var particle = pool[index];
     var alive = particle.owner == serial && particle.age < particle.lifetime;
     if alive {
+        particle.position += step.shift.xyz;
+        particle.previous += step.shift.xyz;
+        particle.origin += step.shift.xyz;
         if step.time.y > 0.5 {
             particle.previous = particle.position;
         }

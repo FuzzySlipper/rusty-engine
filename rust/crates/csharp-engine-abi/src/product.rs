@@ -1146,6 +1146,11 @@ pub type NativeDestroyPresentationEmitter = unsafe extern "C" fn(
     NativePresentationEmitterHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeShiftPresentationParticles = unsafe extern "C" fn(
+    *mut c_void,
+    crate::NativeVec3,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadPresentationFacts = unsafe extern "C" fn(
     *mut c_void,
     *mut NativePresentationFactsResult,
@@ -2001,6 +2006,10 @@ pub struct NativePresentationApi {
     pub create_emitter: NativeCreatePresentationEmitter,
     pub update_emitter: NativeUpdatePresentationEmitter,
     pub destroy_emitter: NativeDestroyPresentationEmitter,
+    /// Moves every living particle, as the product does with what it owns
+    /// when it moves the world's origin. Emitters anchored in the world stay
+    /// where they were put: the product anchors them anew.
+    pub shift_particles: NativeShiftPresentationParticles,
     pub read: NativeReadPresentationFacts,
     pub create_ghost_plate: NativeCreateGhostPlatePresentation,
     pub update_ghost_plate: NativeUpdateGhostPlatePresentation,

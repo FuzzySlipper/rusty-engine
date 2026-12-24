@@ -215,6 +215,8 @@ struct Step {
     follows_frame: bool,
     first: u32,
     blocks: u32,
+    /// What every place moves by before it.
+    shift: Vec3,
 }
 
 #[derive(Default)]
@@ -236,6 +238,12 @@ pub(crate) struct Particles {
     /// from there.
     frame_drew: bool,
     stepped: bool,
+    /// What the next step moves every place by.
+    shift: Vec3,
+    /// What the world's places have moved by since this renderer was made,
+    /// and since the last frame's shadow maps were drawn.
+    shifted: Vec3,
+    pub unseen_shift: Vec3,
     /// Whether they moved between the last two frames drawn.
     pub moved: bool,
     /// Emitters and descriptions holding each texture slot.
@@ -419,6 +427,8 @@ impl Particles {
                 }
                 Ok(())
             }
+            // The renderer's own (`Particles::shift`).
+            ParticleProjectionOp::Shift { .. } => Ok(()),
             ParticleProjectionOp::Destroy { handle } => {
                 if self.remove_emitter(EmitterKey::Retained(handle.raw())) {
                     Ok(())
@@ -697,6 +707,7 @@ impl Particles {
     /// Queue one step of `seconds`, which gives birth to what waits for it.
     fn queue_step(&mut self, seconds: f32) {
         let first = self.words.len() as u32;
+        let shift = std::mem::take(&mut self.shift);
         let blocks: u32 = (self.emitters.values())
             .flat_map(|emitter| &emitter.segments)
             .map(|segment| segment.blocks.len() as u32)
@@ -747,8 +758,35 @@ impl Particles {
             follows_frame: std::mem::take(&mut self.frame_drew),
             first,
             blocks,
+            shift,
         });
         self.stepped = true;
+    }
+
+    /// The world's origin moved: every place in it is `offset` further on.
+    /// Moves the living, and what they met the scene by last frame; an
+    /// emitter's own place its product or its entity moves.
+    pub fn shift(&mut self, gpu: &crate::Gpu, offset: Vec3) {
+        // What waits happens where things stood.
+        self.flush(gpu);
+        for emitter in self.emitters.values_mut() {
+            if let Some(at) = &mut emitter.trail {
+                *at += offset;
+            }
+            for look in &mut emitter.looks {
+                (look.low, look.high) = (look.low + offset, look.high + offset);
+            }
+        }
+        if let Some(card) = &mut self.card {
+            card.shift_seen(offset);
+        }
+        for map in &mut self.air.shadows {
+            map.shift(offset);
+        }
+        self.unseen_shift += offset;
+        self.shifted += offset;
+        self.shift = offset;
+        self.queue_step(0.0);
     }
 
     /// Whether so many steps wait that they should be taken before more

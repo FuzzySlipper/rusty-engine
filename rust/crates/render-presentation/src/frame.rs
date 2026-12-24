@@ -114,7 +114,8 @@ impl PresentationFrameDiff {
                     });
                 }
                 PresentationOp::Particle {
-                    op: op @ ParticleProjectionOp::Emit { .. },
+                    op:
+                        op @ (ParticleProjectionOp::Emit { .. } | ParticleProjectionOp::Shift { .. }),
                     ..
                 } => {
                     ops.push(PresentationOp::Particle {
@@ -141,7 +142,7 @@ impl PresentationFrameDiff {
                 ParticleProjectionOp::Emit { descriptor, .. }
                 | ParticleProjectionOp::Create { descriptor, .. } => descriptor.anchor.entity(),
                 ParticleProjectionOp::Update { patch, .. } => patch.anchor.as_ref()?.entity(),
-                ParticleProjectionOp::Destroy { .. } => None,
+                ParticleProjectionOp::Destroy { .. } | ParticleProjectionOp::Shift { .. } => None,
             },
             _ => None,
         })

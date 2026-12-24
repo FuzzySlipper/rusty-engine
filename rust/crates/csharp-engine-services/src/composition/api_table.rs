@@ -175,6 +175,7 @@ pub(super) fn engine_api(
             create_emitter: crate::presentation::create_emitter,
             update_emitter: crate::presentation::update_emitter,
             destroy_emitter: crate::presentation::destroy_emitter,
+            shift_particles: crate::presentation::shift_particles,
             read: crate::presentation::read,
             create_ghost_plate: crate::presentation::create_ghost_plate,
             update_ghost_plate: crate::presentation::update_ghost_plate,

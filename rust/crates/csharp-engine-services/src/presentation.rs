@@ -140,6 +140,19 @@ pub(crate) unsafe extern "C" fn destroy_emitter(
     )
 }
 
+pub(crate) unsafe extern "C" fn shift_particles(
+    context: *mut c_void,
+    offset: NativeVec3,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_shift_particles(offset),
+    )
+}
+
 pub(crate) unsafe extern "C" fn read(
     context: *mut c_void,
     result: *mut NativePresentationFactsResult,

@@ -23,6 +23,8 @@ pub(super) const AGE: usize = 3;
 pub(super) const LIFETIME: usize = 7;
 pub(super) const OWNER: usize = 11;
 pub(super) const ROW: usize = 15;
+/// Where its three places start: where it is, was drawn, and was born.
+const PLACES: [usize; 3] = [0, 8, 12];
 
 /// The living particles of a renderer, and what their emitters had got to
 /// ([`crate::Renderer::read_living_particles`]), to give a fresh renderer
@@ -183,6 +185,8 @@ impl Particles {
         } else {
             MAX_BLOCKS
         };
+        // They were read before what this renderer has moved the world by.
+        let moved = |at: [f32; 3]| Vec3::from(at) + self.shifted;
         let mut particles = living.particles.as_chunks::<WORDS>().0.iter();
         for old in living.emitters {
             let own: Vec<&[u32; WORDS]> = (particles.by_ref())
@@ -222,8 +226,8 @@ impl Particles {
                     first: self.clock + look.first,
                     ends: self.clock + look.ends,
                     count: look.count,
-                    low: Vec3::from(look.low),
-                    high: Vec3::from(look.high),
+                    low: moved(look.low),
+                    high: moved(look.high),
                 });
             }
             let mut segments = Vec::new();
@@ -243,6 +247,11 @@ impl Particles {
                     let place = &mut words[particle[OWNER] as usize * WORDS..][..WORDS];
                     place.copy_from_slice(particle);
                     (place[OWNER], place[ROW]) = (self.next_serial, *row);
+                    for first in PLACES {
+                        let at = [0, 1, 2].map(|axis| f32::from_bits(place[first + axis]));
+                        let at = moved(at).to_array().map(f32::to_bits);
+                        place[first..first + 3].copy_from_slice(&at);
+                    }
                 }
                 self.adopted.push((blocks.start, words));
                 segments.push(Segment {
@@ -269,7 +278,7 @@ impl Particles {
             }
             emitter.carry = old.carry;
             emitter.born = old.born;
-            emitter.trail = old.trail.map(Vec3::from);
+            emitter.trail = old.trail.map(moved);
             emitter.described = old.described
                 && looks.last().is_some_and(|look: &Look| {
                     same_row(&look.descriptor, &emitter.descriptor)

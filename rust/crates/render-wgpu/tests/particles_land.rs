@@ -116,11 +116,24 @@ fn eye() -> RendererCompositionCamera {
 
 /// Where each is `seconds` after `from`.
 fn later(harness: &mut Harness, from: f64, seconds: f64) -> Vec<[f32; 3]> {
+    later_by(harness, &eye(), from, seconds)
+}
+
+fn later_by(
+    harness: &mut Harness,
+    camera: &RendererCompositionCamera,
+    from: f64,
+    seconds: f64,
+) -> Vec<[f32; 3]> {
     for frame in 1..=(seconds * 60.0) as u32 {
         harness.at(from + f64::from(frame) / 60.0);
         harness.renderer.advance_effects(1.0 / 60.0, NO_ENTITIES);
-        harness.render(&eye());
+        harness.render(camera);
     }
+    places(harness)
+}
+
+fn places(harness: &mut Harness) -> Vec<[f32; 3]> {
     // As `Particle` in `particles.wgsl`: 20 words, the place first.
     let living = harness.renderer.read_living_particles();
     (living.particles.as_chunks::<20>().0.iter())
@@ -236,4 +249,61 @@ fn light_ones_ride_the_sea() {
     let moved = first.iter().zip(&next);
     let moved = moved.filter(|(a, b)| (a[1] - b[1]).abs() > 0.004).count();
     assert!(moved > 50, "{moved} rose or fell with the waves");
+}
+
+/// The world's origin moves under leaves in the air: the picture is as if it
+/// had not, and they land on the yard where it now is.
+#[test]
+fn a_moved_origin_takes_the_living_along() {
+    let offset = [64.0, 8.0, -128.0];
+    let moved = |at: [f32; 3]| std::array::from_fn(|axis| at[axis] + offset[axis]);
+    let fall = |at: [f32; 3], moves: bool| {
+        let mut harness = yard(true, 1);
+        let_go(&mut harness, at, 3.0);
+        let before = later(&mut harness, 0.0, 0.25);
+        let mut camera = eye();
+        if moves {
+            let stand = |node, at, size| RenderDiff::Update {
+                handle: RenderHandle::new(node),
+                transform: Some(transform(moved(at), 0.0, size)),
+                material: None,
+                visible: None,
+                metadata: None,
+            };
+            harness.apply(vec![
+                stand(1, [0.0; 3], [1.0; 3]),
+                stand(2, [0.0, 0.5, -6.0], [2.0, 1.0, 2.0]),
+            ]);
+            camera = named_camera("eye", moved([0.0, 1.6, 0.0]).map(f64::from), 0.0, -10.0);
+            let shift = PresentationFrameDiff::from_ops(vec![PresentationOp::Particle {
+                meta: PresentationOpMeta::new(0),
+                op: ParticleProjectionOp::Shift { offset },
+            }]);
+            (harness.renderer).apply_presentation(&shift, &harness.resources, NO_ENTITIES);
+        }
+        let (_, picture) = harness.render(&camera);
+        let at_once = places(&mut harness);
+        let after = later_by(&mut harness, &camera, 0.25, 3.0);
+        (before, picture, at_once, after)
+    };
+    let near = |a: &[[f32; 3]], b: &[[f32; 3]]| {
+        for (a, b) in a.iter().zip(b) {
+            let off = [0, 1, 2].map(|axis| (a[axis] + offset[axis] - b[axis]).abs());
+            assert!(off.iter().all(|off| *off < 1e-3), "{a:?} came to {b:?}");
+        }
+    };
+    // In view, and behind the eye, where the sun's map sees.
+    for at in [[2.5, 2.0, -5.0], [0.5, 2.0, 3.0]] {
+        let (stood, moves) = (fall(at, false), fall(at, true));
+        assert_eq!(stood.0, moves.0);
+        near(&stood.2, &moves.2);
+        // The half the leaves are in: the crate's shadow, in the other, lies
+        // a part of a texel off.
+        let differ = (stood.1.iter().zip(&moves.1).enumerate())
+            .filter(|(byte, (a, b))| byte / 4 % 640 >= 320 && a.abs_diff(**b) > 8)
+            .count();
+        assert!(differ < 20, "{differ} bytes differ");
+        lie_at(&stood.3, 0.0);
+        lie_at(&moves.3, offset[1]);
+    }
 }

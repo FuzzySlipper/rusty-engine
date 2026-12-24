@@ -74,7 +74,8 @@ stages follow it.
 
 It is committed state: a snapshot, a capture and an observer's view show the same
 smoke. `Read` gives its clouds, for a save, and `Restore` puts them back as they
-were. A product that moves the world's origin calls `Shift` with the same offset.
+were. A product that moves the world's origin calls `Shift` with the same offset, and
+[`Presentation.ShiftParticles`](csharp-lifecycle.md#particle-bursts) for particles.
 `Clear()` takes it all away.
 
 ## What it costs

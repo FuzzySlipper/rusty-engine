@@ -311,6 +311,12 @@ burst on what is there. The smoke of black powder is
 [a service of its own](powder-smoke.md). The
 [skirmish demo](../fixtures/csharp-skirmish/README.md) shows each with what causes it.
 
+A product that moves its world's origin calls `Presentation.ShiftParticles` with
+the offset everything it draws moves by, in the same update: what is in the air goes
+along, still lands on what the view shows, and leaves no streak in the temporal
+stages. An emitter with a world anchor stays where it was put, so give it its new
+one with `UpdateEmitter`; one attached to an entity follows it.
+
 The zero-initialized descriptor anchors in the world at the origin and draws
 billboards, but it is incomplete: lifetime and capacity are zero, and curves
 are empty. Every value must be finite: a NaN or infinity anywhere in the

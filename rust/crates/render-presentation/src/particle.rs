@@ -441,6 +441,11 @@ pub enum ParticleProjectionOp {
     Destroy {
         handle: ParticleEmitterHandle,
     },
+    /// Every place in the world is `offset` further on: living particles move
+    /// with it. Emitters' own anchors stay as they were given.
+    Shift {
+        offset: [f32; 3],
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -763,6 +768,7 @@ impl ParticleProjector {
                 self.reserved_particles -= removed.max_particles;
                 None
             }
+            ParticleProjectionOp::Shift { .. } => None,
         };
         Ok(perceived)
     }
@@ -1081,7 +1087,7 @@ fn asset_diagnostic(error: PresentationAssetError) -> ParticleProjectionDiagnost
 
 fn operation_handle(op: &ParticleProjectionOp) -> Option<ParticleEmitterHandle> {
     match op {
-        ParticleProjectionOp::Emit { .. } => None,
+        ParticleProjectionOp::Emit { .. } | ParticleProjectionOp::Shift { .. } => None,
         ParticleProjectionOp::Create { handle, .. }
         | ParticleProjectionOp::Update { handle, .. }
         | ParticleProjectionOp::Destroy { handle } => Some(*handle),

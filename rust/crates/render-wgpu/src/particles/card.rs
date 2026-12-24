@@ -17,7 +17,7 @@ use crate::timing::PassTimer;
 
 /// Bytes of `Particle`, `Step` and `List` in `particles.wgsl`.
 pub(super) const PARTICLE_BYTES: u64 = 80;
-const STEP_BYTES: u64 = 32;
+const STEP_BYTES: u64 = 48;
 const LIST_BYTES: u64 = 64 + 5 * 16;
 const AIR_BYTES: u64 = 2 * 16 + 96 * 16;
 /// The most views of the scene particles meet it by, and a view's bytes.
@@ -103,6 +103,11 @@ pub(crate) struct Surface {
 }
 
 impl Surface {
+    /// The same map in a world whose places have all moved by `offset`.
+    pub fn shift(&mut self, offset: Vec3) {
+        self.view_proj *= Mat4::from_translation(-offset);
+    }
+
     fn uniform(&self) -> impl Iterator<Item = f32> {
         let ([x, y], [width, height]) = (self.first, self.size);
         let own = f32::from(self.page.is_none());
@@ -465,6 +470,21 @@ impl Card {
         });
     }
 
+    /// What was kept of the last view, in a world whose places have all
+    /// moved by `offset`.
+    pub fn shift_seen(&mut self, offset: Vec3) {
+        if let Some(surface) = &mut self.seen.surface {
+            surface.shift(offset);
+        }
+        let Waters { sheets, sea } = &mut self.seen.waters;
+        for sheet in sheets {
+            (sheet.min, sheet.max) = (sheet.min + offset, sheet.max + offset);
+        }
+        for height in sea.iter_mut().flatten() {
+            *height += offset.y;
+        }
+    }
+
     /// Encode a view's list prepared by [`Particles::prepare_list`]: before
     /// anything that draws it. `timed` for one view of a frame.
     pub fn encode_list(
@@ -606,6 +626,7 @@ impl Particles {
                 let time = [step.seconds, follows, left.max(0.0)];
                 slot[..12].copy_from_slice(bytemuck::cast_slice(&time));
                 slot[16..20].copy_from_slice(&step.first.to_ne_bytes());
+                slot[32..44].copy_from_slice(bytemuck::bytes_of(&step.shift.to_array()));
             }
             gpu.queue.write_buffer(&card.steps, 0, &uniforms);
             let air = self.air.uniform();

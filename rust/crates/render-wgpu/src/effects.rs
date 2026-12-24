@@ -2443,6 +2443,13 @@ impl Renderer {
         let mut issues = Vec::new();
         for op in &frame.ops {
             let issue = match op {
+                PresentationOp::Particle {
+                    op: render_presentation::ParticleProjectionOp::Shift { offset },
+                    ..
+                } => {
+                    self.particles.shift(&self.gpu, Vec3::from(*offset));
+                    None
+                }
                 PresentationOp::Particle { op, .. } => {
                     if let Err(detail) = self.ready_particles() {
                         issues.push(ApplyIssue {
@@ -2459,7 +2466,8 @@ impl Renderer {
                         render_presentation::ParticleProjectionOp::Update { patch, .. } => {
                             patch.visual.as_ref()
                         }
-                        render_presentation::ParticleProjectionOp::Destroy { .. } => None,
+                        render_presentation::ParticleProjectionOp::Destroy { .. }
+                        | render_presentation::ParticleProjectionOp::Shift { .. } => None,
                     };
                     let loaded = match visual {
                         None | Some(ParticleVisual::Cube) => Ok(None),

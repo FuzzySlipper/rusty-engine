@@ -774,13 +774,19 @@ impl Renderer {
         if let Some(card) = &mut self.particles.card {
             card.begin_frame(&self.gpu);
         }
+        let shift = std::mem::take(&mut self.particles.unseen_shift);
         if !self.particles.is_empty() {
             let environment = &self.tables.environment;
+            // As the last frame drew them.
+            let mut shadows = self.shadows.surfaces();
+            for map in &mut shadows {
+                map.shift(shift);
+            }
             self.particles.air = crate::particles::Air {
                 wind: wind_uniform(environment.wind),
                 seconds: self.presentation_time as f32,
                 stirrers: environment.fog_stirrers.values().copied().collect(),
-                shadows: self.shadows.surfaces(),
+                shadows,
                 pages: Some(self.shadows.array_view.clone()),
             };
         }
