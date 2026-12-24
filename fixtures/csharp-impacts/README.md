@@ -38,7 +38,8 @@ server and beside an update that does not listen, of which the solver takes 1.2 
 | | Usual step | Worst step |
 | --- | --- | --- |
 | Update: finding the touches, making places of them (701 touches at the worst) | 0.11 ms | 0.35 ms |
-| Mixer, for each 16.7 ms of brick (601 touches at the worst) | 0.03 ms | 0.21 ms |
-| Mixer, for each 16.7 ms of metal, the dearest | 0.04 ms | 0.44 ms |
+| Mixer, for each 16.7 ms of brick (601 touches at the worst) | 0.04 ms | 0.35 ms |
+| Mixer, for each 16.7 ms of metal, the dearest | 0.05 ms | 0.64 ms |
 
-The sounds made once take 2.0 MB for brick and 12.3 MB, the most, for metal.
+The sounds made once take 2.0 MB and 30 ms for brick, 12.3 MB and 160 ms, the most, for
+metal.
