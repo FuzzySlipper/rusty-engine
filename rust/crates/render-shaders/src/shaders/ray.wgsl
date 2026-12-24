@@ -24,6 +24,7 @@ enable wgpu_binding_array;
 #endif
 #ifdef RAY_TRACE
 #import rusty::types::wind_lean_at
+#import rusty::cubes_ray::ray_cube_hit
 #import rusty::ray_sea::ray_sea_distance
 #import rusty::terrain_ray::{terrain_alpha, terrain_block_hit, terrain_uv}
 #import rusty::volume::{volume_grid, volume_trace, PixelRays, VolumeHit}
@@ -39,8 +40,9 @@ struct RayPart {
     // (`NO_TEXTURE`: none); w: `PART_MASKED` when its material is masked,
     // and `PART_VOXEL` when a voxel surface, which tiles by `tile` and
     // `sample_rect`, `PART_PAGE` when a heightfield tile's page, which has
-    // no place in the pools, and `PART_WHOLE` when its vertices' alpha is not
-    // coverage.
+    // no place in the pools, `PART_WHOLE` when its vertices' alpha is not
+    // coverage, and `PART_CUBES` when a mesh of cubes, which has no place in
+    // the pools either: x is the first of its faces (`rusty::cubes_ray`).
     slots: vec4<u32>,
     // The base uv transform's rows (`rusty::surface::transform_uv`), then
     // the alpha cutoff (u.w) and the part's colour alpha (v.w), which
@@ -117,6 +119,7 @@ const PART_MASKED: u32 = 1u;
 const PART_VOXEL: u32 = 2u;
 const PART_PAGE: u32 = 4u;
 const PART_WHOLE: u32 = 8u;
+const PART_CUBES: u32 = 16u;
 // The table offset a voxel volume's instance carries, which nothing else
 // does (`ray_scene::VOLUME_OFFSET`): its box is a volume's, not a page's.
 const RAY_VOLUME: u32 = 1u;
@@ -142,6 +145,10 @@ fn ray_hit_opaque(candidate: RayIntersection) -> bool {
     let part = ray_parts[candidate.instance_custom_data];
     if (part.slots.w & PART_MASKED) == 0u {
         return true;
+    }
+    if (part.slots.w & PART_CUBES) != 0u {
+        let met = ray_cube_hit(candidate.instance_custom_data, part.slots.x, candidate.primitive_index, candidate.barycentrics);
+        return ray_covered(part, met.tile, met.light);
     }
     let first = part.slots.x + candidate.primitive_index * 3u;
     let b = candidate.barycentrics;

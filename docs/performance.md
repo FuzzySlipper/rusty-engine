@@ -84,7 +84,8 @@ CPU draw list is cheap, which it is up to a few thousand parts in view.
 A draw list's cost follows its materials, not its meshes. Meshes share
 vertex and index buffers of 4 to 64 MiB: static meshes, voxel chunks and
 bodies, heightfield and primitive meshes and an animated mesh's rigid parts
-alike. Opaque batches are ordered by material within a pipeline, then by
+alike. Chunks and bodies of cubes alone draw from their faces, eight bytes
+each in a texture, and share one index buffer. Opaque batches are ordered by material within a pipeline, then by
 buffer, so a run of batches sharing a pipeline, material and buffer binds
 nothing between them and draws as one multi-draw whatever their meshes.
 Shadow casters and the depth pre-passes run across materials too, where the
@@ -167,7 +168,9 @@ patches drawn, the bytes held, or why the device draws none.
 `gpu.terrainPages` is the [heightfield tiles](heightfield-terrain.md#drawing)
 held on the GPU: the pages and their bytes of the texture's, the pages derived
 and sample bytes sent since the renderer was made, the tiles no page had room
-for, and the pages turned into triangles for rays and baked probes.
+for, and the pages turned into triangles for rays and baked probes. The faces of
+[meshes of cubes](voxel-budgets.md) lie in the same texture; `--cube-triangles`
+draws them from vertex and index streams instead, for comparing the two.
 `gpu.groundMarks`, once any are drawn, is the [marks in soft
 ground](ground-marks.md): their tiles and bytes in that texture, the bytes
 written since the renderer was made, the cells of heightfields they are in, and

@@ -69,12 +69,12 @@ const PREVIOUS_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array!
 /// bed (WATER_BED) at `WATER_BED_SLOT` (`GpuMesh::bind_streams`). The
 /// shadow and pre-pass pipelines take tangents never, nor product data,
 /// weights or a bed, which casters drop. A heightfield page's parts
-/// (TERRAIN_PAGE) bind none.
+/// (TERRAIN_PAGE) and a mesh of cubes' (CUBE_FACES) bind none.
 pub(crate) fn mesh_buffers(
     features: Features,
     tangents: bool,
 ) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
-    if features.contains(Features::TERRAIN_PAGE) {
+    if features.contains(Features::TERRAIN_PAGE) || features.contains(Features::CUBE_FACES) {
         return Vec::new();
     }
     let mut buffers = vec![Some(wgpu::VertexBufferLayout {

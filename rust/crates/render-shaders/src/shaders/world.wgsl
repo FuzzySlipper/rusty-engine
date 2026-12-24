@@ -30,6 +30,9 @@
 #ifdef TERRAIN_PAGE
 #import rusty::terrain::{terrain_vertex, terrain_color, terrain_weights, terrain_bed, terrain_data}
 #endif
+#ifdef CUBE_FACES
+#import rusty::cubes::cube_vertex
+#endif
 #ifdef SCATTER
 #import rusty::ground_marks::trodden
 #endif
@@ -251,6 +254,8 @@ fn slot_uv(in: VsOut, uv_set: u32) -> vec2<f32> {
 fn vs_world(
 #ifdef TERRAIN_PAGE
     @builtin(vertex_index) vertex_index: u32,
+#else ifdef CUBE_FACES
+    @builtin(vertex_index) vertex_index: u32,
 #else
     @location(0) mesh_position: vec3<f32>,
     @location(1) mesh_normal: vec3<f32>,
@@ -341,6 +346,12 @@ fn vs_world(
     let layer_weights_2 = unpack4x8unorm(weights.z);
     let layer_weights_3 = unpack4x8unorm(weights.w);
 #endif
+#else ifdef CUBE_FACES
+    let cube = cube_vertex(row, vertex_index);
+    let mesh_position = cube.position;
+    let mesh_normal = cube.normal;
+    let uv = cube.tile;
+    let color = cube.color;
 #endif
 #ifdef BILLBOARD
     var quad_position = mesh_position;

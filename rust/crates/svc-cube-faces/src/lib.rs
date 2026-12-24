@@ -14,7 +14,7 @@ pub mod texture_mapping;
 
 use core_space::{Direction6, WorldVec};
 use serde::{Deserialize, Serialize};
-use texture_mapping::project_voxel_surface_tile_point;
+use texture_mapping::{project_voxel_surface_tile_point, voxel_tile_offset};
 
 /// A [`CubeFace`] as it is kept, sent and uploaded: its first cell and its
 /// first side less one, a byte each, lowest first; then its second side less
@@ -162,8 +162,7 @@ pub struct CubeShape {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 3],
-    /// Where it is on its picture, in the picture's cells from the grid's
-    /// origin.
+    /// Where it is on its picture, in the picture's cells.
     pub tile: [f32; 2],
     /// Its light, 1 in a mesh that does not shade corners.
     pub light: f32,
@@ -185,19 +184,23 @@ impl CubeShape {
             .map(|corner| self.position(corner))
     }
 
+    /// The corners of a face, whose picture is placed from the grid point
+    /// `tile_origin` of its cells before the grid's own origin.
     #[inline]
-    pub fn vertices(&self, face: PackedFace) -> [Vertex; 4] {
+    pub fn vertices(&self, face: PackedFace, tile_origin: [f64; 3]) -> [Vertex; 4] {
         let face = CubeFace::unpack(face);
         let corners = face.corners();
+        let turns = u16::from(face.turns);
+        let direction = state_direction(face.direction, turns);
         std::array::from_fn(|at| {
             let corner = corners[at];
             let point = std::array::from_fn(|axis| {
                 let cell = i64::from(self.base[axis]) + i64::from(corner[axis]);
-                cell * i64::from(self.tile_scale)
+                (cell * i64::from(self.tile_scale)) as f64 + tile_origin[axis]
             });
             Vertex {
                 position: self.position(corner),
-                tile: state_tile_point(face.direction, point, u16::from(face.turns)),
+                tile: voxel_tile_offset(direction, turns, point).map(|at| at as f32),
                 light: self
                     .corner_light
                     .map_or(1.0, |light| light[usize::from(face.levels[at])]),
@@ -257,7 +260,7 @@ impl CubeMesh<'_> {
         };
         let lit = self.shape.corner_light.is_some();
         for face in self.faces {
-            for vertex in self.shape.vertices(*face) {
+            for vertex in self.shape.vertices(*face, [0.0; 3]) {
                 streams.positions.extend_from_slice(&vertex.position);
                 streams.tiles.extend_from_slice(&vertex.tile);
                 streams.light.extend(lit.then_some(vertex.light));
@@ -321,7 +324,7 @@ mod tests {
             let whole = 0.25 * f64::from(face.sides[0]) * f64::from(face.sides[1]);
             assert_eq!(area, normal(packed).map(|along| f64::from(along) * whole));
             // Its split joins the brighter pair of corners.
-            let [a, b, c, d] = shape.vertices(packed).map(|vertex| vertex.light);
+            let [a, b, c, d] = shape.vertices(packed, [0.0; 3]).map(|vertex| vertex.light);
             assert_eq!(triangles == [0, 1, 3, 1, 2, 3], b + d > a + c, "{face:?}");
         }
     }

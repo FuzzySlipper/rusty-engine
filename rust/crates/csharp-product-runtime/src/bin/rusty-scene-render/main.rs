@@ -6,7 +6,7 @@
 //! rusty-scene-render <snapshot> <out.png> [--width W] [--height H] [--frames N]
 //!                    [--walk M] [--turn D] [--advance S] [--still N] [--ambient-occlusion off|compute|raster|field] [--ambient-occlusion-strength S] [--ambient-occlusion-radius R]
 //!                    [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S]
-//!                    [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--ray-terrain-triangles] [--gi-without-denoiser] [--choose ID=VALUE]...
+//!                    [--rerender-shadows] [--heightfield-triangles] [--cube-triangles] [--ray-scene] [--ray-reach M] [--ray-terrain-triangles] [--gi-without-denoiser] [--choose ID=VALUE]...
 //! rusty-scene-render <snapshot> --gallery DIR [--width W] [--height H] [--frames N]
 //! rusty-scene-render --settings
 //! ```
@@ -73,7 +73,7 @@ use serde_json::json;
 
 const USAGE: &str = "usage: rusty-scene-render <snapshot> <out.png> [--width W] [--height H] \
      [--frames N] [--walk M] [--turn D] [--advance S] [--still N] [--ambient-occlusion off|compute|raster|field] [--ambient-occlusion-strength S] [--ambient-occlusion-radius R] \
-     [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S] [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--ray-terrain-triangles] [--gi-without-denoiser] \
+     [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S] [--rerender-shadows] [--heightfield-triangles] [--cube-triangles] [--ray-scene] [--ray-reach M] [--ray-terrain-triangles] [--gi-without-denoiser] \
      [--indirect-light cx,cy,cz,ex,ey,ez,spacing,bounces[,floor]] [--choose ID=VALUE]... \
      [--volumetric-fog-medium DENSITY[,ANISOTROPY]] [--motion OUT.png] [--guide diffuse|specular|normal|roughness OUT.png] [--last-frame OUT.png] \
      [--reference OUT.exr] [--reference-spp N] [--reference-batches N] [--reference-seed N] [--reference-direct] \
@@ -115,6 +115,7 @@ struct Arguments {
     indirect_light: Option<IndirectLightDescriptor>,
     rerender_shadows: bool,
     heightfield_triangles: bool,
+    cube_triangles: bool,
     ray_terrain_triangles: bool,
     /// Video options chosen over the snapshot's settings.
     choices: Vec<(String, serde_json::Value)>,
@@ -161,6 +162,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
     // would otherwise reuse them all: the uncached shadow cost.
     let mut rerender_shadows = false;
     let mut heightfield_triangles = false;
+    let mut cube_triangles = false;
     let mut ray_terrain_triangles = false;
     let mut render_scale: Option<f32> = None;
     let mut indirect_light: Option<IndirectLightDescriptor> = None;
@@ -242,6 +244,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
             }
             "--rerender-shadows" => rerender_shadows = true,
             "--heightfield-triangles" => heightfield_triangles = true,
+            "--cube-triangles" => cube_triangles = true,
             "--ray-scene" => ray_scene = true,
             "--ray-terrain-triangles" => ray_terrain_triangles = true,
             "--ray-reach" => {
@@ -403,6 +406,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
         indirect_light,
         rerender_shadows,
         heightfield_triangles,
+        cube_triangles,
         ray_terrain_triangles,
         choices,
         motion,
@@ -442,6 +446,7 @@ fn run() -> Result<(), String> {
         indirect_light,
         rerender_shadows,
         heightfield_triangles,
+        cube_triangles,
         ray_terrain_triangles,
         choices,
         motion,
@@ -482,6 +487,7 @@ fn run() -> Result<(), String> {
     let options = RendererOptions {
         compute_occlusion: ambient_occlusion == Some(AmbientOcclusionPath::Compute),
         heightfield_triangles,
+        cube_triangles,
         ..snapshot.metadata.options.into()
     };
     // The snapshot's player choices, and the flags as choices over them, so

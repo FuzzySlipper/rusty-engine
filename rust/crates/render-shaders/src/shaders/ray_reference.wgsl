@@ -20,8 +20,8 @@
 #import rusty::depth::depth_empty
 #import rusty::lighting::{brdf_ggx, distance_attenuation}
 #import rusty::random::random_unit
-#import rusty::ray::{ray_clear, ray_closest, ray_closest_part, ray_drawn_at, ray_indices, ray_open, ray_parts, RayHit, PART_MASKED, PART_PAGE}
-#import rusty::ray_hit::{bent_down, pooled_vec3, resolve_over, SurfaceHit, REFLECTANCE}
+#import rusty::ray::{ray_clear, ray_closest, ray_closest_part, ray_drawn_at, ray_open, ray_parts, RayHit, PART_MASKED, PART_PAGE}
+#import rusty::ray_hit::{bent_down, part_corner, resolve_over, SurfaceHit, REFLECTANCE}
 #import rusty::ray_sea::{ray_sea, ray_sea_surface}
 #import rusty::types::{REFERENCE_SURFACE, REFERENCE_THROUGH}
 #import rusty::view::{frame, lights, sky_sampler, sky_specular, world_equivalent}
@@ -199,8 +199,7 @@ fn ray_start(hit: RayHit, position: vec3<f32>, along: f32) -> f32 {
     let part = ray_parts[hit.part];
     if !hit.in_volume && (part.slots.w & PART_PAGE) == 0u {
         for (var corner = 0u; corner < 3u; corner++) {
-            let vertex = part.slots.y + ray_indices[part.slots.x + hit.primitive * 3u + corner];
-            let placed = hit.object_to_world * vec4<f32>(pooled_vec3(vertex, 0u), 1.0);
+            let placed = hit.object_to_world * vec4<f32>(part_corner(hit.part, part, hit.primitive, corner), 1.0);
             reach = max(reach, largest(abs(placed - position)));
         }
     }
@@ -694,11 +693,12 @@ fn list_area_lights(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_w
         return;
     }
     let listed = area_lights[index];
-    let part = ray_parts[bitcast<u32>(listed.emission.x)];
-    let first = part.slots.x + bitcast<u32>(listed.emission.y) * 3u;
+    let owner = bitcast<u32>(listed.emission.x);
+    let part = ray_parts[owner];
+    let triangle = bitcast<u32>(listed.emission.y);
     var corners: array<vec3<f32>, 3>;
     for (var corner = 0u; corner < 3u; corner++) {
-        let local = vec4<f32>(pooled_vec3(part.slots.y + ray_indices[first + corner], 0u), 1.0);
+        let local = vec4<f32>(part_corner(owner, part, triangle, corner), 1.0);
         corners[corner] = vec3<f32>(dot(listed.corner, local), dot(listed.edge_a, local), dot(listed.edge_b, local));
     }
     area_lights[index] = AreaLight(

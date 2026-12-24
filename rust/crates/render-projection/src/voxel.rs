@@ -371,7 +371,7 @@ impl VoxelRenderProjector {
             .keys()
             .any(|slot| !materials.contains_key(slot));
         // Chunks' tile coordinates start where their materials' tile repeats
-        // allow (`tile_offset`): a material whose repeats changed
+        // allow (`tile_origin`): a material whose repeats changed
         // redraws every chunk.
         let periods: BTreeMap<u16, f64> = materials
             .iter()
@@ -1110,30 +1110,24 @@ pub(crate) struct TiledGroup {
     pub count: u32,
 }
 
-/// Where a voxel mesh group's tiles start: its offset of `origin`, the
-/// mesh's origin voxel (`voxel_tile_offset`), moved back by whole repeats of
-/// its material's tiles, which `periods` has by renderer slot. Far from the
-/// world origin absolute cells are too large for f32 to place a texel (it
-/// steps 0.0078 cells at 110 km); the moved origin is below one repeat, so
-/// the pattern is the same, runs on across chunks whose origins moved by
-/// other whole repeats, and resolves as finely as at the origin. A material
-/// without a period keeps absolute cells.
-fn tile_offset(
-    group: &TiledGroup,
-    direction: Direction6,
-    origin: [i64; 3],
-    periods: &BTreeMap<u16, f64>,
-) -> [f64; 2] {
+/// Where the tiles of a voxel mesh's groups in `slot` start: `origin`, the
+/// mesh's origin voxel, moved back by whole repeats of their material's
+/// tiles, which `periods` has by renderer slot. Far from the world origin
+/// absolute cells are too large for f32 to place a texel (it steps 0.0078
+/// cells at 110 km); the moved origin is below one repeat, so the pattern is
+/// the same, runs on across chunks whose origins moved by other whole
+/// repeats, and resolves as finely as at the origin. A material without a
+/// period keeps absolute cells.
+fn tile_origin(slot: u16, origin: [i64; 3], periods: &BTreeMap<u16, f64>) -> [f64; 3] {
     let origin = origin.map(|cell| cell as f64);
-    let start = periods.get(&group.slot).map_or(origin, |period| {
+    periods.get(&slot).map_or(origin, |period| {
         origin.map(|cell| wrap_by_period(cell, *period))
-    });
-    voxel_tile_offset(direction, group.state, start)
+    })
 }
 
-/// `relative` tile coordinates with each group's offset of `origin` added
-/// ([`tile_offset`]). A reconstructed surface has none to add, and keeps the
-/// stream it came with.
+/// `relative` tile coordinates with each group's offset of its origin added
+/// ([`tile_origin`], `voxel_tile_offset`). A reconstructed surface has none
+/// to add, and keeps the stream it came with.
 pub(crate) fn placed_tile_coordinates(
     relative: MeshStream<f32>,
     indices: &[u32],
@@ -1149,7 +1143,8 @@ pub(crate) fn placed_tile_coordinates(
     let mut drawn = relative.to_vec();
     let mut placed = vec![false; relative.len() / 2];
     for (group, direction) in groups {
-        let offset = tile_offset(&group, direction, origin, periods);
+        let start = tile_origin(group.slot, origin, periods);
+        let offset = voxel_tile_offset(direction, group.state, start);
         for &index in &indices[group.start as usize..][..group.count as usize] {
             let vertex = index as usize;
             if std::mem::replace(&mut placed[vertex], true) {
@@ -1164,7 +1159,7 @@ pub(crate) fn placed_tile_coordinates(
     drawn.into()
 }
 
-/// A mesh of cubes with its groups' tiles placed ([`tile_offset`]). It shares
+/// A mesh of cubes with its groups' tiles placed ([`tile_origin`]). It shares
 /// the faces with whoever keeps them.
 pub(crate) fn cube_faces_source(
     faces: Arc<Vec<PackedFace>>,
@@ -1173,16 +1168,19 @@ pub(crate) fn cube_faces_source(
     origin: [i64; 3],
     periods: &BTreeMap<u16, f64>,
 ) -> MeshPayloadSource {
-    let run = |group: TiledGroup| CubeFaceRun {
-        faces: group.count / FACE_INDICES as u32,
-        tile_offset: group.direction.map_or([0.0; 2], |direction| {
-            tile_offset(&group, direction, origin, periods)
-        }),
-    };
+    let mut runs: Vec<CubeFaceRun> = Vec::new();
+    for group in groups {
+        let faces = group.count / FACE_INDICES as u32;
+        let tile_origin = tile_origin(group.slot, origin, periods);
+        match runs.last_mut() {
+            Some(last) if last.tile_origin == tile_origin => last.faces += faces,
+            _ => runs.push(CubeFaceRun { faces, tile_origin }),
+        }
+    }
     MeshPayloadSource::CubeFaces(Box::new(CubeFacesPayload {
         faces: faces.into(),
         shape,
-        runs: groups.into_iter().map(run).collect(),
+        runs,
     }))
 }
 
@@ -2061,7 +2059,7 @@ mod tests {
             })
             .expect("the chunk's payload");
         // The payload holds the scene's own faces, and its groups' offsets
-        // place their tiles (`tile_offset`): at the world origin, nowhere else.
+        // place their tiles (`tile_origin`): at the world origin, nowhere else.
         let MeshPayloadSource::CubeFaces(cubes) = &payload.source else {
             panic!("a chunk of cubes is drawn from its faces");
         };

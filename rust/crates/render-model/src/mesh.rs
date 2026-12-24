@@ -274,7 +274,8 @@ pub struct CubeFacesPayload {
     #[serde(with = "crate::packed::faces")]
     pub faces: MeshStream<PackedFace>,
     pub shape: CubeShape,
-    /// Its faces in runs whose pictures start at one place, in order.
+    /// Its faces in runs whose pictures are placed from one grid point, in
+    /// order. The faces of one draw group are of one run.
     pub runs: Vec<CubeFaceRun>,
 }
 
@@ -282,24 +283,19 @@ pub struct CubeFacesPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CubeFaceRun {
     pub faces: u32,
-    /// What texture coordinates add to a corner's place in the grid, in
-    /// cells.
-    pub tile_offset: [f64; 2],
+    /// How far before the grid's origin that point is, in the picture's cells
+    /// (`CubeShape::tile_scale`): what a corner's place in the grid adds
+    /// before it is laid on the picture.
+    pub tile_origin: [f64; 3],
 }
 
 impl CubeFacesPayload {
     /// Each face's corners with the texture coordinates they are drawn with.
     pub fn vertices(&self) -> impl Iterator<Item = [Vertex; FACE_VERTICES]> + '_ {
-        let offsets = (self.runs.iter())
-            .flat_map(|run| std::iter::repeat_n(run.tile_offset, run.faces as usize));
-        self.faces.iter().zip(offsets).map(|(face, offset)| {
-            self.shape.vertices(*face).map(|vertex| Vertex {
-                tile: std::array::from_fn(|axis| {
-                    (f64::from(vertex.tile[axis]) + offset[axis]) as f32
-                }),
-                ..vertex
-            })
-        })
+        let origins = (self.runs.iter())
+            .flat_map(|run| std::iter::repeat_n(run.tile_origin, run.faces as usize));
+        let faces = self.faces.iter().zip(origins);
+        faces.map(|(face, origin)| self.shape.vertices(*face, origin))
     }
 
     /// The mesh as an inline payload's streams, its corners' light as colours

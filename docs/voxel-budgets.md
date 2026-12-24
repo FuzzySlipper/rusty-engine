@@ -217,8 +217,9 @@ Mesh cost depends on the surface, not the solid count. A solid 16³ chunk makes
 six quads; a checker chunk makes 12,288. The stateful sample makes 1,536 quads,
 because orientation and variant diversity stops greedy merging. In a chunk of
 cubes alone each quad is eight bytes, held once for the voxel scene and the
-renderer together. It becomes four vertices and six indices, 216 bytes, only as
-it is uploaded, which is what it takes on the GPU. Chunks with a reconstructed
+renderer together, and eight bytes more on the GPU, which draws from them: the
+vertex shader makes each corner of the quad, and a ray reads there what it hit.
+Four vertices and six indices would be 216 bytes. Chunks with a reconstructed
 surface or terrain layers keep their indices and their vertices, 32 bytes each, 4
 more with corner shade and more with layers.
 

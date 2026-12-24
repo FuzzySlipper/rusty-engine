@@ -4,10 +4,11 @@
 // paths of global illumination (`ray_gi.wgsl`) and of the offline reference
 // (`ray_reference.wgsl`) read it: the part's rows and pooled vertices
 // (render-wgpu `ray_shadows.rs` `pooled_rows`), which hold less than the
-// world pass draws, a heightfield tile's page, a voxel volume's cell or the
-// sea (`rusty::ray_sea`).
+// world pass draws, a cube's face, a heightfield tile's page, a voxel volume's
+// cell or the sea (`rusty::ray_sea`).
 
-#import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, RayPart, NO_TEXTURE, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
+#import rusty::cubes_ray::{ray_cube_corner, ray_cube_hit}
+#import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, RayPart, NO_TEXTURE, PART_CUBES, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
 #import rusty::ray_sea::{ray_sea, ray_sea_surface, SeaSurface}
 #import rusty::terrain_ray::{terrain_point, terrain_uv}
 #import rusty::volume::{volume_grid, NO_AXIS}
@@ -63,6 +64,55 @@ fn aimed_at(part: RayPart, emission: vec3<f32>) -> f32 {
 fn pooled_vec3(vertex: u32, float: u32) -> vec3<f32> {
     let at = vertex * VERTEX_FLOATS + float;
     return vec3<f32>(ray_vertices[at], ray_vertices[at + 1u], ray_vertices[at + 2u]);
+}
+
+// Where a corner of `triangle` of `part`, which is `id`, is in its own space.
+fn part_corner(id: u32, part: RayPart, triangle: u32, corner: u32) -> vec3<f32> {
+    if (part.slots.w & PART_CUBES) != 0u {
+        return ray_cube_corner(id, part.slots.x, triangle, corner);
+    }
+    return pooled_vec3(part.slots.y + ray_indices[part.slots.x + triangle * 3u + corner], 0u);
+}
+
+// The surface of a triangle a ray met.
+struct TriangleHit {
+    // In the world, and the vertices' own between them, in the part's space.
+    geometric: vec3<f32>,
+    normal: vec3<f32>,
+    color: vec3<f32>,
+    uv: vec2<f32>,
+};
+
+fn cube_triangle(hit: RayHit, part: RayPart, from_world: mat3x3<f32>) -> TriangleHit {
+    let met = ray_cube_hit(hit.part, part.slots.x, hit.primitive, hit.barycentrics);
+    return TriangleHit(normalize(met.normal * from_world), met.normal, vec3<f32>(1.0), met.tile);
+}
+
+fn pooled_triangle(hit: RayHit, part: RayPart) -> TriangleHit {
+    let first = part.slots.x + hit.primitive * 3u;
+    let a = part.slots.y + ray_indices[first];
+    let b = part.slots.y + ray_indices[first + 1u];
+    let c = part.slots.y + ray_indices[first + 2u];
+    let weights = vec3<f32>(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
+    let to_world = mat3x3<f32>(hit.object_to_world[0], hit.object_to_world[1], hit.object_to_world[2]);
+    let pa = pooled_vec3(a, 0u);
+    let edges = cross(to_world * (pooled_vec3(b, 0u) - pa), to_world * (pooled_vec3(c, 0u) - pa));
+    let normal = weights.x * pooled_vec3(a, NORMAL_FLOAT)
+        + weights.y * pooled_vec3(b, NORMAL_FLOAT)
+        + weights.z * pooled_vec3(c, NORMAL_FLOAT);
+    let color = weights.x * pooled_vec3(a, COLOR_FLOAT)
+        + weights.y * pooled_vec3(b, COLOR_FLOAT)
+        + weights.z * pooled_vec3(c, COLOR_FLOAT);
+    var uv = vec2<f32>(0.0);
+    if part.slots.z != NO_TEXTURE {
+        let va = a * VERTEX_FLOATS + UV_FLOAT;
+        let vb = b * VERTEX_FLOATS + UV_FLOAT;
+        let vc = c * VERTEX_FLOATS + UV_FLOAT;
+        uv = weights.x * vec2<f32>(ray_vertices[va], ray_vertices[va + 1u])
+            + weights.y * vec2<f32>(ray_vertices[vb], ray_vertices[vb + 1u])
+            + weights.z * vec2<f32>(ray_vertices[vc], ray_vertices[vc + 1u]);
+    }
+    return TriangleHit(edges / max(length(edges), 1e-12), normal, color, uv);
 }
 
 // The same of a heightfield page.
@@ -133,34 +183,19 @@ fn resolve_part(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surface
     if (part.slots.w & PART_PAGE) != 0u {
         return resolve_page_hit(hit, origin, direction);
     }
-    let first = part.slots.x + hit.primitive * 3u;
-    let a = part.slots.y + ray_indices[first];
-    let b = part.slots.y + ray_indices[first + 1u];
-    let c = part.slots.y + ray_indices[first + 2u];
-    let weights = vec3<f32>(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
-    let to_world = mat3x3<f32>(hit.object_to_world[0], hit.object_to_world[1], hit.object_to_world[2]);
     let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
-    let pa = pooled_vec3(a, 0u);
-    let edges = cross(to_world * (pooled_vec3(b, 0u) - pa), to_world * (pooled_vec3(c, 0u) - pa));
-    var geometric = edges / max(length(edges), 1e-12);
-    geometric = select(geometric, -geometric, dot(geometric, direction) > 0.0);
-    let local_normal = weights.x * pooled_vec3(a, NORMAL_FLOAT)
-        + weights.y * pooled_vec3(b, NORMAL_FLOAT)
-        + weights.z * pooled_vec3(c, NORMAL_FLOAT);
-    var normal = normalize(local_normal * from_world);
+    var found: TriangleHit;
+    if (part.slots.w & PART_CUBES) != 0u {
+        found = cube_triangle(hit, part, from_world);
+    } else {
+        found = pooled_triangle(hit, part);
+    }
+    let geometric = select(found.geometric, -found.geometric, dot(found.geometric, direction) > 0.0);
+    var normal = normalize(found.normal * from_world);
     normal = select(normal, -normal, dot(normal, direction) > 0.0);
-    let color = weights.x * pooled_vec3(a, COLOR_FLOAT)
-        + weights.y * pooled_vec3(b, COLOR_FLOAT)
-        + weights.z * pooled_vec3(c, COLOR_FLOAT);
-    var base = part.surface.rgb * color;
+    var base = part.surface.rgb * found.color;
     if part.slots.z != NO_TEXTURE {
-        let va = a * VERTEX_FLOATS + UV_FLOAT;
-        let vb = b * VERTEX_FLOATS + UV_FLOAT;
-        let vc = c * VERTEX_FLOATS + UV_FLOAT;
-        let uv = weights.x * vec2<f32>(ray_vertices[va], ray_vertices[va + 1u])
-            + weights.y * vec2<f32>(ray_vertices[vb], ray_vertices[vb + 1u])
-            + weights.z * vec2<f32>(ray_vertices[vc], ray_vertices[vc + 1u]);
-        let at = ray_voxel_uv(part, uv);
+        let at = ray_voxel_uv(part, found.uv);
         base *= textureSampleLevel(ray_textures[part.slots.z], ray_samplers[part.slots.z], at, 0.0).rgb;
     }
     let roughness = part.surface.w;

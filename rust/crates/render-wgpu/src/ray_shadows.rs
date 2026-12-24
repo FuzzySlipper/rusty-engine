@@ -42,6 +42,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
+use svc_cube_faces::FACE_INDICES;
+
 use crate::ocean::rays::{SeaMap, LIVE, REFERENCE};
 use crate::ray_glow::{EmissivePart, Lamp, RayGlow};
 use crate::shaders::Features;
@@ -87,6 +89,7 @@ const PART_MASKED: u32 = 1;
 const PART_VOXEL: u32 = 2;
 const PART_PAGE: u32 = 4;
 const PART_WHOLE: u32 = 8;
+const PART_CUBES: u32 = 16;
 /// The ray's start off the surface along its normal at the camera, and how
 /// much it grows a metre away, metres: past self-intersection with the
 /// surface's own triangles at the depths the world pass draws. Farther off, a
@@ -119,19 +122,35 @@ pub(crate) enum Pooled {
     Range { first_index: u32, index_count: u32 },
     /// A heightfield page's part, which rays meet in the page.
     Page,
+    /// Cubes, which rays read in their faces (`cube_pages.rs`).
+    Cubes { first_index: u32, index_count: u32 },
     /// Nothing, and of the row only how it sways.
     Sway,
 }
 
 impl Masked {
-    /// The range of its mesh it has in the pool.
+    /// The range of its mesh that rays meet as triangles.
     fn range(&self) -> Option<(DrawnMesh, u32, u32)> {
         match self.geometry {
             Pooled::Range {
                 first_index,
                 index_count,
+            }
+            | Pooled::Cubes {
+                first_index,
+                index_count,
             } => Some((self.mesh.clone(), first_index, index_count)),
             Pooled::Page | Pooled::Sway => None,
+        }
+    }
+
+    /// Where its row says its geometry is, when that is not in the pool: of
+    /// cubes, their first face.
+    fn unpooled(&self) -> Option<(u32, u32)> {
+        match self.geometry {
+            Pooled::Range { .. } => None,
+            Pooled::Page | Pooled::Sway => Some((0, 0)),
+            Pooled::Cubes { first_index, .. } => Some((first_index / FACE_INDICES as u32, 0)),
         }
     }
 }
@@ -891,17 +910,18 @@ impl Renderer {
         let Some(masked) = scene.pooled(part) else {
             return Some((None, None));
         };
-        let place = if masked.range().is_none() {
-            (0, 0)
-        } else {
-            let Some(mesh) = self.masked_mesh(masked) else {
-                return Some((None, None));
-            };
-            match shadows.pool.held(masked, mesh) {
-                Some(place) => place,
-                None => {
-                    let encoder = encoder.get_or_insert_with(|| pool_encoder(&self.gpu));
-                    shadows.pool.place(encoder, masked, mesh)?
+        let place = match masked.unpooled() {
+            Some(place) => place,
+            None => {
+                let Some(mesh) = self.masked_mesh(masked) else {
+                    return Some((None, None));
+                };
+                match shadows.pool.held(masked, mesh) {
+                    Some(place) => place,
+                    None => {
+                        let encoder = encoder.get_or_insert_with(|| pool_encoder(&self.gpu));
+                        shadows.pool.place(encoder, masked, mesh)?
+                    }
                 }
             }
         };
@@ -934,11 +954,13 @@ impl Renderer {
         let device = &self.gpu.device;
         // Meshes and ranges no pooled part draws any more are stale; lay
         // the pool out again once they outnumber the live.
-        let drawn: HashSet<(DrawnMesh, u32, u32)> =
-            masked.iter().filter_map(|masked| masked.range()).collect();
+        let drawn: HashSet<(DrawnMesh, u32, u32)> = (masked.iter())
+            .filter(|masked| masked.unpooled().is_none())
+            .filter_map(|masked| masked.range())
+            .collect();
         let meshes: HashMap<&DrawnMesh, &Masked> = masked
             .iter()
-            .filter(|masked| masked.range().is_some())
+            .filter(|masked| masked.unpooled().is_none())
             .map(|masked| (&masked.mesh, *masked))
             .collect();
         let pool = &mut shadows.pool;
@@ -1018,8 +1040,8 @@ impl Renderer {
     ) -> Option<Vec<(&'a Masked, (u32, u32))>> {
         let mut placed = Vec::with_capacity(masked.len());
         for &entry in masked {
-            if entry.range().is_none() {
-                placed.push((entry, (0, 0)));
+            if let Some(place) = entry.unpooled() {
+                placed.push((entry, place));
                 continue;
             }
             let Some(mesh) = self.masked_mesh(entry) else {
@@ -1146,7 +1168,11 @@ impl Renderer {
                 (row_words, [1.0; 3])
             }
         };
-        row[3] |= u32::from(entry.geometry == Pooled::Page) * PART_PAGE;
+        row[3] |= match entry.geometry {
+            Pooled::Range { .. } | Pooled::Sway => 0,
+            Pooled::Page => PART_PAGE,
+            Pooled::Cubes { .. } => PART_CUBES,
+        };
         row[SWAY].copy_from_slice(&sway);
         row[11] = colour[3].to_bits();
         for channel in 0..3 {

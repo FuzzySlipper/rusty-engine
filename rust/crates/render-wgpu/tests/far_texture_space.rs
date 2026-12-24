@@ -4,7 +4,7 @@
 //! a large share of a texel, so texture edges combed. Triplanar materials
 //! keep each part's texture origin below their period (render-wgpu
 //! `texture_period`); a chunk's mesh tile coordinates start at its origin
-//! moved back by whole repeats (render-projection `tile_offset`);
+//! moved back by whole repeats (render-projection `tile_origin`);
 //! a heightfield tile draws its uvs from its texture-space origin
 //! (`PLANE_UVS`). So parts over 100 km out draw as the same parts near zero
 //! with the same tile phase, and the pattern runs on across their borders.

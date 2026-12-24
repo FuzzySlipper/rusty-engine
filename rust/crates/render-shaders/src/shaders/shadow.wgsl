@@ -19,6 +19,9 @@
 #import rusty::ground_patch::{ground_patched, patch_vertex, PATCH_UNDER}
 #endif
 #endif
+#ifdef CUBE_FACES
+#import rusty::cubes::cube_vertex
+#endif
 #import rusty::material::{material, albedo, albedo_sampler}
 #import rusty::surface::{transform_uv, voxel_uv, triplanar_uvs, triplanar_weights, hex_tiles, hex_texture}
 #ifdef IMPOSTOR
@@ -77,6 +80,8 @@ struct VsOut {
 fn vs_shadow(
 #ifdef TERRAIN_PAGE
     @builtin(vertex_index) vertex_index: u32,
+#else ifdef CUBE_FACES
+    @builtin(vertex_index) vertex_index: u32,
 #else
     @location(0) mesh_position: vec3<f32>,
     @location(1) mesh_normal: vec3<f32>,
@@ -118,6 +123,12 @@ fn vs_shadow(
     let mesh_normal = tile.normal;
     let uv = vec2<f32>(0.0);
     let color = terrain_color(tile);
+#else ifdef CUBE_FACES
+    let cube = cube_vertex(row, vertex_index);
+    let mesh_position = cube.position;
+    let mesh_normal = cube.normal;
+    let uv = cube.tile;
+    let color = cube.color;
 #endif
 #ifdef BILLBOARD
     // As the world pass places it, so the depth is the picture's.

@@ -198,6 +198,9 @@ pub(crate) struct GpuMesh {
     /// its size draws, and each group draws the triangles of its own
     /// material out of all of them.
     pub terrain: Option<Arc<crate::terrain_pages::TerrainPage>>,
+    /// The faces it draws (CUBE_FACES, `cube_pages.rs`): then it has no
+    /// vertex stream, and its indices are those every such mesh draws.
+    pub cubes: Option<crate::cube_pages::CubePage>,
 }
 
 /// A skinned mesh's vertices as the last frame with motion drew them
@@ -228,6 +231,40 @@ pub(crate) struct MorphStream {
 }
 
 impl GpuMesh {
+    /// Triangles in no group, which draw by themselves.
+    pub fn plain(
+        vertices: BufferRange,
+        indices: BufferRange,
+        cpu: Arc<CpuGeometry>,
+        bounds: Aabb,
+    ) -> Self {
+        Self {
+            vertices,
+            indices,
+            place: None,
+            topology: Topology::Triangles,
+            groups: Vec::new(),
+            slots: BTreeMap::new(),
+            bounds,
+            cpu,
+            edges: Default::default(),
+            extra: None,
+            texture_space: None,
+            layer_weights: None,
+            billboard: false,
+            layer_palette: IDENTITY_PALETTE,
+            vertex_occlusion: false,
+            morph: None,
+            product_data: None,
+            water_bed: None,
+            skinned: None,
+            deformed_from: Default::default(),
+            revision: 0,
+            terrain: None,
+            cubes: None,
+        }
+    }
+
     /// The standard shader features the mesh's vertex streams need.
     pub fn features(&self) -> crate::shaders::Features {
         self.terrain
@@ -246,6 +283,7 @@ impl GpuMesh {
                 self.vertex_occlusion,
             )
             .with(crate::shaders::Features::MORPH, self.morph.is_some())
+            .with(crate::shaders::Features::CUBE_FACES, self.cubes.is_some())
             .with(
                 crate::shaders::Features::PRODUCT_DATA,
                 self.product_data.is_some(),
@@ -308,8 +346,34 @@ impl GpuMesh {
         })
     }
 
-    /// The mesh as triangles with a vertex stream: itself, or its page
-    /// expanded.
+    /// What a part that draws it from its index `first` on has for a palette
+    /// (`PartRow::palette`).
+    pub fn palette(&self, first: u32) -> [u32; 4] {
+        (self.cubes.as_ref()).map_or(self.layer_palette, |cubes| cubes.palette(first))
+    }
+
+    /// The triangles its parts' indices are, for a line along each of their
+    /// edges.
+    pub fn drawn_indices(&self) -> Cow<'_, [u32]> {
+        match &self.cubes {
+            Some(cubes) => Cow::Owned(crate::cube_pages::quads(cubes.faces).collect()),
+            None => self.cpu.indices(),
+        }
+    }
+
+    /// The bytes on the GPU that are its own.
+    pub fn gpu_bytes(&self) -> u64 {
+        match (&self.cubes, &self.terrain) {
+            (Some(cubes), _) => cubes.bytes(),
+            // A page's texels and the patch it shares are the pages' own
+            // (`GpuReadout::terrain_pages`).
+            (None, Some(_)) => 0,
+            (None, None) => self.vertices.size + self.indices.size,
+        }
+    }
+
+    /// The mesh with triangles of its own to read: itself, or its page
+    /// expanded. A mesh of cubes is itself, whose readers read its faces.
     pub fn as_triangles(&self, gpu: &crate::Gpu) -> Option<&Self> {
         match &self.terrain {
             Some(page) => page.triangles(gpu).map(|mesh| &**mesh),
@@ -337,7 +401,9 @@ impl GpuMesh {
     /// Bind the arena's buffers it shares, to draw it by its place there
     /// ([`Self::shared`]).
     pub fn bind_shared(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
+        if self.cubes.is_none() {
+            pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
+        }
         if let Some(weights) = &self.layer_weights {
             pass.set_vertex_buffer(
                 crate::pipelines::LAYER_WEIGHTS_SLOT,
@@ -349,7 +415,7 @@ impl GpuMesh {
 
     /// Bind its vertex streams at their slots (`pipelines::mesh_buffers`).
     pub fn bind_streams(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.terrain.is_some() {
+        if self.terrain.is_some() || self.cubes.is_some() {
             return;
         }
         pass.set_vertex_buffer(0, self.vertex_slice());
@@ -1357,8 +1423,9 @@ pub(crate) struct PartRow {
     /// measured by (`scatter::CopyMeasure`), or before a volume's blended
     /// faces its opaque part's id; zero for any other part.
     pub instance: [f32; 4],
-    /// Its layered mesh's palette (`GpuMesh::layer_palette`), set from its
-    /// mesh, or its volume's place (`volumes::VolumePart`).
+    /// Its layered mesh's palette (`GpuMesh::layer_palette`) or where its
+    /// cubes' faces are (`CubePage::palette`), set from its mesh, or its
+    /// volume's place (`volumes::VolumePart`).
     pub palette: [u32; 4],
 }
 
@@ -2110,7 +2177,7 @@ mod tests {
             },
             runs: vec![render_model::CubeFaceRun {
                 faces: faces.len() as u32,
-                tile_offset: [0.0; 2],
+                tile_origin: [0.0; 3],
             }],
             faces: faces.into(),
         };

@@ -34,6 +34,8 @@ mod clouds;
 mod compose;
 mod composition;
 mod convert;
+mod cube_corners;
+mod cube_pages;
 mod culling;
 mod decals;
 mod depth;
@@ -388,6 +390,11 @@ pub struct RendererOptions {
     /// (`terrain_pages.rs`): for comparing the two. Not a product setting.
     /// Tiles defined before it changes keep the way they were defined.
     pub heightfield_triangles: bool,
+    /// Draw meshes of cubes from vertex and index streams instead of from
+    /// their faces (`cube_pages.rs`): for comparing the two. Not a product
+    /// setting. Meshes defined before it changes keep the way they were
+    /// defined.
+    pub cube_triangles: bool,
 }
 
 impl Default for RendererOptions {
@@ -399,6 +406,7 @@ impl Default for RendererOptions {
             compute_occlusion: false,
             cpu_skinning: false,
             heightfield_triangles: false,
+            cube_triangles: false,
         }
     }
 }
@@ -626,6 +634,7 @@ pub struct Renderer {
     distance_fields: distance_fields::DistanceFields,
     volumes: volumes::Volumes,
     terrain_pages: terrain_pages::TerrainPages,
+    cube_pages: cube_pages::CubePages,
     ground_marks: ground_marks::GroundMarks,
     /// The ground's shadow past the sun's cascades, brought up to date once
     /// a frame, by its first world view.
@@ -1045,6 +1054,7 @@ impl Renderer {
             distance_fields,
             volumes,
             terrain_pages,
+            cube_pages: Default::default(),
             ground_marks: Default::default(),
             terrain_horizon: Default::default(),
             volume_faces,
@@ -1996,11 +2006,7 @@ impl Renderer {
         let mut seen = std::collections::HashSet::new();
         let mut count = |mesh: &tables::GpuMesh| {
             memory.meshes += 1;
-            // A page's texels and the patch it shares are the pages' own
-            // (`GpuReadout::terrain_pages`).
-            if mesh.terrain.is_none() {
-                memory.gpu_bytes += mesh.vertices.size + mesh.indices.size;
-            }
+            memory.gpu_bytes += mesh.gpu_bytes();
             if seen.insert(std::sync::Arc::as_ptr(&mesh.cpu)) {
                 memory.cpu_geometry_bytes += mesh.cpu.bytes();
             }
@@ -2100,7 +2106,8 @@ pub struct MeshMemory {
     pub gpu_bytes: u64,
     /// The buffers the device's meshes share (`arena.rs`), every renderer's
     /// on it, with the room free in them. `gpu_bytes` lie in them but for
-    /// skinned meshes', which have their own.
+    /// skinned meshes', which have their own, and cubes' faces, which lie in
+    /// the heightfield pages' texture (`GpuReadout::terrain_pages`).
     pub shared_buffer_bytes: u64,
 }
 

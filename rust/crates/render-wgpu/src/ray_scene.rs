@@ -14,6 +14,9 @@
 //!   compacted once built. Builds and compactions are budgeted per frame; a
 //!   range waiting for its first build is not in the TLAS yet. Two
 //!   definitions of one mesh drawn together have a BLAS each.
+//! - **Meshes of cubes** (`cube_pages.rs`) have no vertex buffer: a compute
+//!   pass makes their faces' corners for the build, and they are gone after it
+//!   (`cube_corners.rs`).
 //! - **Heightfield pages** (`terrain_pages.rs`) have no triangles: their BLAS
 //!   holds a box for each block of 4×4 cells, from the least to the greatest
 //!   height its vertices morph through, which a compute pass reads from the
@@ -71,6 +74,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
+use svc_cube_faces::{FACE_INDICES, FACE_VERTICES};
+
+use crate::cube_corners::{CornerKernel, Faces, CORNER_BYTES};
 use crate::ray_shadows::{Masked, Pooled};
 use crate::readback::CounterReadback;
 use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
@@ -645,6 +651,14 @@ enum Compaction {
 /// A range to build: its mesh, and whether as a heightfield page's boxes.
 type Build<'a> = (BlasKey, &'a GpuMesh, bool);
 
+/// Where the triangles of a BLAS come from.
+enum Triangles {
+    /// The mesh's own streams, from this index on.
+    Streams(u32),
+    /// The corners made of a range of its faces, by its place among those.
+    Corners(usize),
+}
+
 /// What an instance is made of.
 enum Shape {
     Range(BlasKey),
@@ -753,6 +767,7 @@ pub(crate) struct RayScene {
     /// Heightfield pages are expanded to triangles, not met as boxes.
     terrain_triangles: bool,
     boxes: Option<crate::terrain_boxes::BoxKernel>,
+    corners: Option<crate::cube_corners::CornerKernel>,
     /// Since which frame each range waiting for a build has waited.
     waiting_since: HashMap<BlasKey, u64>,
     frames: u64,
@@ -825,6 +840,7 @@ impl RayScene {
             probe: None,
             terrain_triangles: false,
             boxes: None,
+            corners: None,
             waiting_since: HashMap::new(),
             frames: 0,
             blas_builds: 0,
@@ -1198,6 +1214,14 @@ impl Renderer {
                 .expect("the terrain boxes compose");
             scene.boxes = Some(crate::terrain_boxes::BoxKernel::new(&self.gpu, &module));
         }
+        if scene.corners.is_none() && self.cube_pages.any() {
+            let shaders = &mut self.layouts.shaders;
+            let entry = crate::shaders::Entry::CubeCorners;
+            let module = shaders
+                .module(&self.gpu.device, entry, crate::shaders::Features::default())
+                .expect("the cube corners compose");
+            scene.corners = Some(CornerKernel::new(&self.gpu, &module));
+        }
         scene.listed = (!std::mem::take(&mut scene.stale)).then_some(changed);
         let builds = self.list_parts(&mut scene);
         compact(&self.gpu, &mut scene);
@@ -1353,6 +1377,7 @@ impl Renderer {
         let range = match pooled {
             false => None,
             true if boxes => Some((0, 0)),
+            true if mesh.cubes.is_some() => Some((part.first_index, part.index_count)),
             true => {
                 (mesh.as_triangles(&self.gpu)).map(|triangles| mesh.triangle_range(part, triangles))
             }
@@ -1360,6 +1385,12 @@ impl Renderer {
         let bowed = self.sway(id).is_some();
         let geometry = match (range, boxes) {
             (Some(_), true) => Some(Pooled::Page),
+            (Some((first_index, index_count)), false) if mesh.cubes.is_some() => {
+                Some(Pooled::Cubes {
+                    first_index,
+                    index_count,
+                })
+            }
             (Some((first_index, index_count)), false) => Some(Pooled::Range {
                 first_index,
                 index_count,
@@ -1439,6 +1470,8 @@ impl Renderer {
             .filter(|(.., boxes)| *boxes)
             .map(|(key, mesh, _)| (key, *mesh))
             .collect();
+        // The faces to make corners of.
+        let mut faces: Vec<Faces> = Vec::new();
         for (key, drawn, _) in builds.iter().filter(|(.., boxes)| !boxes) {
             // A heightfield page's triangles, expanded for this.
             let Some(mesh) = drawn.as_triangles(gpu) else {
@@ -1448,9 +1481,25 @@ impl Renderer {
                 Some(_) => drawn.owned_range(key.owner, mesh),
                 None => (key.first_index, key.index_count),
             };
+            let (from, vertex_count) = match &mesh.cubes {
+                Some(cubes) => {
+                    let range = Faces {
+                        mesh: cubes.first(),
+                        first: first_index / FACE_INDICES as u32,
+                        count: index_count / FACE_INDICES as u32,
+                    };
+                    faces.push(range);
+                    let from = Triangles::Corners(faces.len() - 1);
+                    (from, range.count * FACE_VERTICES as u32)
+                }
+                None => {
+                    let vertices = (mesh.vertices.size / VERTEX_BYTES) as u32;
+                    (Triangles::Streams(first_index), vertices)
+                }
+            };
             let size = wgpu::BlasTriangleGeometrySizeDescriptor {
                 vertex_format: wgpu::VertexFormat::Float32x3,
-                vertex_count: (mesh.vertices.size / VERTEX_BYTES) as u32,
+                vertex_count,
                 index_format: Some(wgpu::IndexFormat::Uint32),
                 index_count: Some(index_count),
                 flags: if key.opaque {
@@ -1481,36 +1530,8 @@ impl Renderer {
                 continue;
             };
             let bytes = built_bytes(device, &size, flags).unwrap_or(0);
-            made.push((
-                key,
-                *drawn,
-                (mesh, first_index),
-                size,
-                blas,
-                bytes,
-                compactable,
-            ));
+            made.push((key, *drawn, (mesh, from), size, blas, bytes, compactable));
         }
-        let entries: Vec<wgpu::BlasBuildEntry<'_>> = made
-            .iter()
-            .map(
-                |(_, _, (mesh, first_index), size, blas, ..)| wgpu::BlasBuildEntry {
-                    blas,
-                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
-                        wgpu::BlasTriangleGeometry {
-                            size,
-                            vertex_buffer: &mesh.vertices.buffer,
-                            first_vertex: (mesh.vertices.offset / VERTEX_BYTES) as u32,
-                            vertex_stride: VERTEX_BYTES,
-                            index_buffer: Some(&mesh.indices.buffer),
-                            first_index: Some((mesh.indices.offset / 4) as u32 + first_index),
-                            transform_buffer: None,
-                            transform_buffer_offset: None,
-                        },
-                    ]),
-                },
-            )
-            .collect();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("render-wgpu ray scene blas"),
         });
@@ -1521,6 +1542,48 @@ impl Renderer {
                 timestamp_writes: timer.compute_writes_between(true, false),
             }));
         }
+        let corners = scene
+            .corners
+            .as_ref()
+            .filter(|_| !faces.is_empty())
+            .and_then(|kernel| {
+                kernel.corners(gpu, &mut encoder, self.terrain_pages.view(), &faces)
+            });
+        if corners.is_none() {
+            made.retain(|(_, _, (_, from), ..)| matches!(from, Triangles::Streams(_)));
+        }
+        let entries: Vec<wgpu::BlasBuildEntry<'_>> = made
+            .iter()
+            .map(|(_, _, (mesh, from), size, blas, ..)| {
+                let geometry = match (from, &corners) {
+                    (Triangles::Corners(range), Some(corners)) => wgpu::BlasTriangleGeometry {
+                        size,
+                        vertex_buffer: &corners.buffer,
+                        first_vertex: corners.first[*range],
+                        vertex_stride: CORNER_BYTES,
+                        index_buffer: Some(&mesh.indices.buffer),
+                        first_index: Some(0),
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    },
+                    (Triangles::Corners(_), None) => unreachable!("left out above"),
+                    (Triangles::Streams(first_index), _) => wgpu::BlasTriangleGeometry {
+                        size,
+                        vertex_buffer: &mesh.vertices.buffer,
+                        first_vertex: (mesh.vertices.offset / VERTEX_BYTES) as u32,
+                        vertex_stride: VERTEX_BYTES,
+                        index_buffer: Some(&mesh.indices.buffer),
+                        first_index: Some((mesh.indices.offset / 4) as u32 + first_index),
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    },
+                };
+                wgpu::BlasBuildEntry {
+                    blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![geometry]),
+                }
+            })
+            .collect();
         let boxes = self.page_boxes(scene, &mut encoder, &pages);
         let boxed: Vec<wgpu::BlasBuildEntry<'_>> = boxes
             .iter()

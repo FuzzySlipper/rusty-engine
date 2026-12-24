@@ -36,7 +36,7 @@ const DATA: u32 = 0x40000;
 /// The texture's lines with the first page in it, and at most: 512 MiB.
 const FIRST_LINES: u32 = 64;
 const MOST_LINES: u32 = 8192;
-const TEXEL_BYTES: u64 = 16;
+pub(crate) const TEXEL_BYTES: u64 = 16;
 /// The materials a page tells apart (`rusty::terrain`: 12 bits).
 const MOST_MATERIALS: usize = 4096;
 /// Bytes of jobs staged in one buffer.
@@ -93,27 +93,33 @@ pub(crate) struct TerrainPages {
     expanded: Arc<std::sync::atomic::AtomicU64>,
 }
 
-/// One tile's ground or water in the texture.
-pub(crate) struct TerrainPage {
-    /// Its header's texel.
-    pub base: u32,
-    texels: u32,
-    /// Its cells, and its `TERRAIN_*` flags.
-    pub shape: u32,
-    stride: u32,
-    asset: Arc<StaticMeshAsset>,
+/// A run of the texture's texels, free again once dropped.
+pub(crate) struct Texels {
+    pub first: u32,
+    pub count: u32,
     free: Arc<Mutex<Ranges>>,
-    triangles: OnceLock<Option<Arc<GpuMesh>>>,
-    expanded: Arc<std::sync::atomic::AtomicU64>,
 }
 
-impl Drop for TerrainPage {
+impl Drop for Texels {
     fn drop(&mut self) {
         self.free
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .give(self.base, self.texels);
+            .give(self.first, self.count);
     }
+}
+
+/// One tile's ground or water in the texture.
+pub(crate) struct TerrainPage {
+    /// Its header's texel.
+    pub base: u32,
+    texels: Texels,
+    /// Its cells, and its `TERRAIN_*` flags.
+    pub shape: u32,
+    stride: u32,
+    asset: Arc<StaticMeshAsset>,
+    triangles: OnceLock<Option<Arc<GpuMesh>>>,
+    expanded: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl TerrainPage {
@@ -141,7 +147,7 @@ impl TerrainPage {
     /// Its last texel, past its vertices': where its cells that patches draw
     /// are named (`ground_marks.rs`).
     pub fn end(&self) -> u32 {
-        self.base + self.texels - 1
+        self.base + self.texels.count - 1
     }
 
     /// Its cells a side, and one's width in its own units.
@@ -379,19 +385,17 @@ impl TerrainPages {
         };
         let stride = 1 + u32::from(source.water) + flags.count_ones();
         let side = source.cells + 1;
-        let texels = 1 + side * side * stride + 1;
-        let Some(base) = self.take(gpu, texels) else {
+        let Some(texels) = self.texels(gpu, 1 + side * side * stride + 1) else {
             self.overflowed += 1;
             return None;
         };
         let asset = Arc::new(asset.clone());
         let page = Arc::new(TerrainPage {
-            base,
+            base: texels.first,
             texels,
             shape: source.cells | flags,
             stride,
             asset: asset.clone(),
-            free: self.free.clone(),
             triangles: OnceLock::new(),
             expanded: self.expanded.clone(),
         });
@@ -407,7 +411,7 @@ impl TerrainPages {
             .as_ref()
             .map_or((0.0, 0.0), |coarser| (coarser.start, coarser.end));
         Some(GpuMesh {
-            vertices: BufferRange::own(self.nothing.clone()),
+            vertices: self.no_vertices(),
             indices: BufferRange::own(patch),
             place: None,
             topology: Topology::Triangles,
@@ -448,7 +452,20 @@ impl TerrainPages {
             deformed_from: Default::default(),
             revision: 0,
             terrain: Some(page),
+            cubes: None,
         })
+    }
+
+    /// What a mesh without a vertex stream has for one.
+    pub fn no_vertices(&self) -> BufferRange {
+        BufferRange::own(self.nothing.clone())
+    }
+
+    /// [`Self::take`], given back once dropped.
+    pub fn texels(&mut self, gpu: &Gpu, count: u32) -> Option<Texels> {
+        let first = self.take(gpu, count)?;
+        let free = self.free.clone();
+        Some(Texels { first, count, free })
     }
 
     /// `texels` one after another, in a larger texture where this one is
@@ -650,7 +667,7 @@ impl TerrainPages {
     pub fn readout(&self) -> TerrainPageReadout {
         let pages = self.held.iter().filter_map(Weak::upgrade);
         let (pages, texels) = pages.fold((0, 0), |(pages, texels), page| {
-            (pages + 1, texels + u64::from(page.texels))
+            (pages + 1, texels + u64::from(page.texels.count))
         });
         TerrainPageReadout {
             refusal: self.refusal.clone(),

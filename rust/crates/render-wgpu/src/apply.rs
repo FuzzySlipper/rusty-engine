@@ -705,17 +705,23 @@ impl Renderer {
                         resources::MeshData::Streams(streams) => streams.colors.is_some(),
                         resources::MeshData::Cubes(_) => true,
                     };
-                let mut mesh = upload_mesh(
-                    &self.gpu,
-                    &format!("payload {}", handle.raw()),
-                    data,
-                    payload
-                        .groups
-                        .iter()
-                        .map(|group| (group.material_slot, group.start, group.count))
-                        .collect(),
-                    BTreeMap::new(),
-                )?;
+                // A cut voxel body has other vertices, not moved ones.
+                let deformed = payload.provenance != MeshProvenance::VoxelChunk
+                    && matches!(
+                        self.tables.nodes.get(handle).map(|node| &node.kind),
+                        Some(NodeKind::StaticMesh { .. })
+                    );
+                let cubes = (!deformed).then(|| self.cube_mesh(payload)).flatten();
+                let mut mesh = match cubes {
+                    Some(mesh) => mesh,
+                    None => upload_mesh(
+                        &self.gpu,
+                        &format!("payload {}", handle.raw()),
+                        data,
+                        drawn_groups(payload),
+                        BTreeMap::new(),
+                    )?,
+                };
                 mesh.texture_space = payload.texture_space;
                 attach_morph(
                     &self.gpu,
@@ -734,12 +740,6 @@ impl Renderer {
                     .distance_field
                     .as_ref()
                     .map(|field| self.mesh_field(field));
-                // A cut voxel body has other vertices, not moved ones.
-                let deformed = payload.provenance != MeshProvenance::VoxelChunk
-                    && matches!(
-                        self.tables.nodes.get(handle).map(|node| &node.kind),
-                        Some(NodeKind::StaticMesh { .. })
-                    );
                 let previous = self.tables.payload_meshes.remove(handle);
                 if deformed {
                     // The parts take its next shape in place, in lists that
@@ -1728,7 +1728,7 @@ impl Renderer {
                 row.instance = self.morph_instance(handle, mesh, part.owner);
             }
             if volume_bounds.is_none() {
-                row.palette = mesh.layer_palette;
+                row.palette = mesh.palette(part.first_index);
             }
             let bounds = match &scattered {
                 Some((copies, _, _)) => {
@@ -1755,7 +1755,7 @@ impl Renderer {
             // draws its triangles.
             if part.wireframe && mesh.edges.get().is_none() {
                 match crate::gpu::allocating(&self.gpu.device, || {
-                    edge_buffer(&self.gpu.device, &mesh.cpu.indices())
+                    edge_buffer(&self.gpu.device, &mesh.drawn_indices())
                 }) {
                     Ok(edges) => {
                         let _ = mesh.edges.set(edges);
@@ -2959,6 +2959,36 @@ impl Renderer {
         self.install_static_mesh(asset, mesh)
     }
 
+    /// A payload of cubes as a mesh that draws from its faces; none where it
+    /// is to draw from streams (`cube_pages.rs`).
+    fn cube_mesh(&mut self, payload: &render_model::MeshPayloadDescriptor) -> Option<GpuMesh> {
+        let render_model::MeshPayloadSource::CubeFaces(cubes) = &payload.source else {
+            return None;
+        };
+        let more = payload.layer_weights.is_some()
+            || payload.morph.is_some()
+            || payload.product_data.is_some()
+            || payload.water_bed.is_some()
+            || payload.billboard;
+        if more || self.options.cube_triangles {
+            return None;
+        }
+        let ranges = (self.cube_pages).mesh(&self.gpu, &mut self.terrain_pages, cubes)?;
+        let bounds = Aabb {
+            min: payload.bounds.min.into(),
+            max: payload.bounds.max.into(),
+        };
+        let geometry = Arc::new(CpuGeometry::Cubes((**cubes).clone()));
+        Some(GpuMesh {
+            groups: drawn_groups(payload),
+            texture_space: payload.texture_space,
+            vertex_occlusion: payload.vertex_occlusion,
+            place: Some(ranges.place),
+            cubes: Some(ranges.page),
+            ..GpuMesh::plain(ranges.vertices, ranges.indices, geometry, bounds)
+        })
+    }
+
     /// Take in an uploaded static mesh: its instances and scatter patches
     /// draw it, including those that arrived before it.
     fn install_static_mesh(
@@ -3103,12 +3133,7 @@ pub(crate) fn upload_static_mesh(
         gpu,
         &asset.asset,
         data,
-        asset
-            .payload
-            .groups
-            .iter()
-            .map(|group| (group.material_slot, group.start, group.count))
-            .collect(),
+        drawn_groups(&asset.payload),
         asset
             .material_slots
             .iter()
@@ -3351,29 +3376,16 @@ fn upload_geometry(
         bounds.include(Vec3::new(vertex[0], vertex[1], vertex[2]));
     }
     Ok(GpuMesh {
-        bounds,
-        cpu: std::sync::Arc::new(geometry),
-        edges: Default::default(),
-        extra: None,
-        texture_space: None,
-        layer_weights: None,
-        layer_palette: crate::tables::IDENTITY_PALETTE,
-        billboard: false,
-        vertex_occlusion: false,
-        morph: None,
-        product_data: None,
-        water_bed: None,
-        skinned: None,
-        deformed_from: Default::default(),
-        revision: 0,
-        terrain: None,
-        vertices: ranges.vertices,
-        indices: ranges.indices,
         place: ranges.place,
-        topology: Topology::Triangles,
-        groups: Vec::new(),
-        slots: BTreeMap::new(),
+        ..GpuMesh::plain(ranges.vertices, ranges.indices, Arc::new(geometry), bounds)
     })
+}
+
+/// The groups a payload draws: material slot, first index and count.
+fn drawn_groups(payload: &render_model::MeshPayloadDescriptor) -> Vec<(u16, u32, u32)> {
+    (payload.groups.iter())
+        .map(|group| (group.material_slot, group.start, group.count))
+        .collect()
 }
 
 /// Upload RGBA8 pixels (sRGB or linear) with nearest or linear magnification

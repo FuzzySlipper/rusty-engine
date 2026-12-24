@@ -2579,32 +2579,17 @@ impl Renderer {
             )
         })
         .map_err(|error| format!("{label} could not be uploaded: {error}"))?;
+        let geometry =
+            crate::tables::CpuGeometry::new(vertex_positions(vertices), indices.to_vec());
         Ok(GpuMesh {
-            bounds: vertex_bounds(vertices),
-            cpu: std::sync::Arc::new(crate::tables::CpuGeometry::new(
-                vertex_positions(vertices),
-                indices.to_vec(),
-            )),
-            edges: Default::default(),
-            extra: None,
-            texture_space: None,
-            layer_weights: None,
-            layer_palette: crate::tables::IDENTITY_PALETTE,
-            billboard: false,
-            vertex_occlusion: false,
-            morph: None,
-            product_data: None,
-            water_bed: None,
             skinned: Some(SkinnedHistory::default()),
-            deformed_from: Default::default(),
-            revision: 0,
-            terrain: None,
-            vertices: crate::arena::BufferRange::own(vertex_buffer),
-            indices: crate::arena::BufferRange::own(index_buffer),
-            place: None,
-            topology: Topology::Triangles,
             groups: vec![(0, 0, indices.len() as u32)],
-            slots: BTreeMap::new(),
+            ..GpuMesh::plain(
+                crate::arena::BufferRange::own(vertex_buffer),
+                crate::arena::BufferRange::own(index_buffer),
+                std::sync::Arc::new(geometry),
+                vertex_bounds(vertices),
+            )
         })
     }
 
@@ -2646,29 +2631,17 @@ impl Renderer {
         })
         .map_err(|error| format!("{label} could not be uploaded: {error}"))?;
         let groups = vec![(0, 0, indices.len() as u32)];
+        let geometry = crate::tables::CpuGeometry::new(positions, indices);
         Ok(GpuMesh {
-            bounds,
-            cpu: std::sync::Arc::new(crate::tables::CpuGeometry::new(positions, indices)),
-            edges: Default::default(),
             extra,
-            texture_space: None,
-            layer_weights: None,
-            layer_palette: crate::tables::IDENTITY_PALETTE,
-            billboard: false,
-            vertex_occlusion: false,
-            morph: None,
-            product_data: None,
-            water_bed: None,
             skinned: Some(SkinnedHistory::default()),
-            deformed_from: Default::default(),
-            revision: 0,
-            terrain: None,
-            vertices,
-            indices: crate::arena::BufferRange::own(index_buffer),
-            place: None,
-            topology: Topology::Triangles,
             groups,
-            slots: BTreeMap::new(),
+            ..GpuMesh::plain(
+                vertices,
+                crate::arena::BufferRange::own(index_buffer),
+                std::sync::Arc::new(geometry),
+                bounds,
+            )
         })
     }
 

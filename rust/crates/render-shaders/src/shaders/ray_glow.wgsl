@@ -5,8 +5,8 @@
 // its candidates from one tile (`rusty::ray_lights` `glow_sample`), so finding
 // them in the list costs the frame once.
 
-#import rusty::ray::{glow_words, ray_indices, ray_params, ray_parts}
-#import rusty::ray_hit::{aimed_at, pooled_vec3}
+#import rusty::ray::{glow_words, ray_params, ray_parts}
+#import rusty::ray_hit::{aimed_at, part_corner}
 #import rusty::ray_lights::{glow_place, glow_sources, rand_f, rand_vec2f, GlowSample, GlowSource, GLOW_CLOSED, GLOW_FACE, GLOW_SHEET, GLOW_TILE_SAMPLES}
 #import rusty::volume::{unpack_cell, volume_grid, VolumeHit}
 #import rusty::volume_material::volume_surface
@@ -82,10 +82,9 @@ fn pick_glow(@builtin(global_invocation_id) id: vec3<u32>) {
 // over it, the triangle picked by `chance`.
 fn pick_triangle(source: GlowSource, triangle: u32, chance: f32, numbers: vec2<f32>, kind: u32) -> GlowSample {
     let part = ray_parts[source.kind.x];
-    let first = part.slots.x + triangle * 3u;
     var corners: array<vec3<f32>, 3>;
     for (var corner = 0u; corner < 3u; corner++) {
-        let local = vec4<f32>(pooled_vec3(part.slots.y + ray_indices[first + corner], 0u), 1.0);
+        let local = vec4<f32>(part_corner(source.kind.x, part, triangle, corner), 1.0);
         corners[corner] = vec3<f32>(dot(source.row_x, local), dot(source.row_y, local), dot(source.row_z, local));
     }
     var random = numbers;

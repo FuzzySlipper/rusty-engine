@@ -270,6 +270,10 @@ impl Features {
     /// what it is fogged by, in targets of its own (`rusty::distance_fog`
     /// `Apart`). A target's feature, as MOTION, on what blends.
     pub const FOG_APART: Self = Self::bit(1 << 48);
+    /// The part is a mesh of cubes drawn from its faces (`rusty::cubes`,
+    /// render-wgpu `cube_pages.rs`): it binds no vertex stream, and the
+    /// vertex stages read each vertex from its face.
+    pub const CUBE_FACES: Self = Self::bit(1 << 49);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
     /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART, PRODUCT_CELLS,
@@ -277,7 +281,7 @@ impl Features {
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 49] = [
+    const DEFS: [(Self, &'static str); 50] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -327,6 +331,7 @@ impl Features {
         (Self::BLENDED_GROUND, "BLENDED_GROUND"),
         (Self::GROUND_PATCH, "GROUND_PATCH"),
         (Self::FOG_APART, "FOG_APART"),
+        (Self::CUBE_FACES, "CUBE_FACES"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -417,6 +422,7 @@ impl Features {
                     | Self::TERRAIN_PAGE.bits
                     | Self::SOFT_GROUND.bits
                     | Self::GROUND_PATCH.bits
+                    | Self::CUBE_FACES.bits
                     // Its pre-pass passes through the leaves its light does.
                     | if self.contains(Self::VOLUME) {
                         Self::FOLIAGE.bits
@@ -562,6 +568,20 @@ impl Features {
             self.contains(Self::PLANE_UVS | Self::PRODUCT_DATA) && !self.contains(Self::WATER_BED),
             // A page is a morphing heightfield tile's.
             self.contains(Self::TERRAIN_PAGE) && !self.contains(Self::MORPH | Self::PLANE_UVS),
+            // A mesh of cubes has its faces and no other stream.
+            excluded(
+                Self::CUBE_FACES,
+                Self::TERRAIN_PAGE
+                    | Self::MORPH
+                    | Self::SKINNED
+                    | Self::VERTEX_TANGENTS
+                    | Self::LAYER_WEIGHTS
+                    | Self::PRODUCT_DATA
+                    | Self::WATER_BED
+                    | Self::PLANE_UVS
+                    | Self::SCATTER
+                    | Self::VOLUME,
+            ),
             // Soft ground is lit, dry land, and its patches a page's.
             excluded(
                 Self::SOFT_GROUND,
@@ -694,7 +714,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 45] = [
+const MODULES: [(&str, &str); 47] = [
     ("shaders/depth.wgsl", DEPTH),
     (
         "shaders/powder_common.wgsl",
@@ -716,6 +736,7 @@ const MODULES: [(&str, &str); 45] = [
         include_str!("shaders/hiz_test.wgsl"),
     ),
     ("shaders/terrain.wgsl", include_str!("shaders/terrain.wgsl")),
+    ("shaders/cubes.wgsl", include_str!("shaders/cubes.wgsl")),
     ("shaders/view.wgsl", include_str!("shaders/view.wgsl")),
     (
         "shaders/submerged.wgsl",
@@ -749,6 +770,10 @@ const MODULES: [(&str, &str); 45] = [
     (
         "shaders/terrain_ray.wgsl",
         include_str!("shaders/terrain_ray.wgsl"),
+    ),
+    (
+        "shaders/cubes_ray.wgsl",
+        include_str!("shaders/cubes_ray.wgsl"),
     ),
     ("shaders/eye.wgsl", include_str!("shaders/eye.wgsl")),
     ("shaders/volume.wgsl", include_str!("shaders/volume.wgsl")),
@@ -991,6 +1016,9 @@ pub enum Entry {
     TerrainDerive,
     /// The boxes a page is to the ray scene (`terrain_boxes.wgsl`, compute).
     TerrainBoxes,
+    /// The corners of a mesh of cubes' faces, which the ray scene is built
+    /// of (`cube_corners.wgsl`, compute).
+    CubeCorners,
     /// How high the ground's shadow stands under a low sun
     /// (`terrain_horizon.wgsl`).
     TerrainHorizon,
@@ -1159,6 +1187,10 @@ impl Entry {
             Self::TerrainBoxes => (
                 "shaders/terrain_boxes.wgsl",
                 include_str!("shaders/terrain_boxes.wgsl"),
+            ),
+            Self::CubeCorners => (
+                "shaders/cube_corners.wgsl",
+                include_str!("shaders/cube_corners.wgsl"),
             ),
             Self::TerrainDerive => (
                 "shaders/terrain_derive.wgsl",
@@ -1546,6 +1578,32 @@ mod tests {
                 }
             }
         }
+        // Meshes of cubes past the bits above, under the materials blocks
+        // draw with, shaded at their corners or not.
+        for material in [
+            Features::default(),
+            Features::UNLIT,
+            Features::MASK,
+            Features::WATER,
+            Features::VOXEL_SURFACE,
+            Features::VOXEL_SURFACE | Features::MASK,
+            Features::VOXEL_SURFACE | Features::MASK | Features::WIND,
+            Features::VOXEL_SURFACE | Features::NORMAL_MAP | Features::ORM_MAP,
+            Features::VOXEL_SURFACE | Features::TERRAIN_LAYERS,
+            Features::VOXEL_SURFACE | Features::SOFT_GROUND,
+            Features::VOXEL_SURFACE | Features::SCREEN_REFLECTION,
+            Features::TRIPLANAR | Features::NORMAL_MAP,
+            Features::STOCHASTIC_TILING | Features::NORMAL_MAP,
+        ] {
+            for shaded in [Features::default(), Features::VERTEX_OCCLUSION] {
+                let features = material | shaded | Features::CUBE_FACES;
+                assert!(features.occurs(), "{features:?}");
+                cases.push(FeatureCase::Material(features));
+                if include_casters && casters.insert(features.caster()) {
+                    cases.push(FeatureCase::Caster(features.caster()));
+                }
+            }
+        }
         // Water channels past the bits above: a heightfield tile's water,
         // morphing or not, with the scene behind or without.
         for material in [Features::WATER, Features::WATER | Features::WATER_SCENE] {
@@ -1768,6 +1826,9 @@ mod tests {
             SOFT_PAGE | Features::GROUND_PATCH,
             SOFT_PAGE | LAYERED | Features::GROUND_PATCH,
             SOFT_PAGE | LAYERED | Features::GROUND_PATCH | Features::SCREEN_REFLECTION,
+            Features::CUBE_FACES,
+            Features::CUBE_FACES | Features::VOXEL_SURFACE | Features::MASK | Features::WIND,
+            Features::CUBE_FACES | Features::VERTEX_OCCLUSION | Features::TRIPLANAR,
         ] {
             compose_case(&mut shaders, Entry::World, features);
             compose_case(&mut shaders, Entry::World, features | Features::MOTION);
@@ -1879,6 +1940,7 @@ mod tests {
             Entry::OceanRays,
             Entry::TerrainDerive,
             Entry::TerrainBoxes,
+            Entry::CubeCorners,
             Entry::TerrainHorizon,
             Entry::OceanUnder,
             Entry::OceanPattern,
