@@ -442,6 +442,13 @@ pub struct MaterialTerrainLayerDescriptor {
     pub voxel_surface: VoxelSurfaceDescriptor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_map: Option<MaterialNormalMapDescriptor>,
+    /// The layer's own colour, linear RGB over its texture; None draws it in
+    /// the base material's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 3]>,
+    /// The layer's own roughness; None gives it the base material's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f32>,
 }
 
 /// How a material moves in the wind: `bend` is how far each metre of a
@@ -2122,6 +2129,8 @@ mod tests {
                         MaterialTerrainLayerDescriptor {
                             voxel_surface: surface.clone(),
                             normal_map: None,
+                            color: None,
+                            roughness: None
                         };
                         count
                     ],

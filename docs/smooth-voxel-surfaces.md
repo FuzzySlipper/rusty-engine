@@ -165,8 +165,11 @@ or noise); the Engine only blends what it chose:
   is refused and the previous layers stay. No slots removes the weights.
 - **Material.** `CreateTerrainLayerMaterial` takes the base material as layer 0
   and 1 to 31 more (`Layers`), all voxel surface materials. Each layer keeps
-  its own texture, repeat or atlas tiling and normal map, as they are when the
-  material is made; the base gives the rest, triplanar sharpness included. The
+  its own texture, repeat or atlas tiling, normal map, colour and roughness, as
+  they are when the material is made, so wet sand can be the sand's own picture,
+  darker and shining, on a layer beside the dry. The base gives the rest,
+  triplanar sharpness and emission included. An instance's own colour takes the
+  base's place, and the other layers' colours change by as much. The
   material keeps copies of those textures while it lives, all at the largest
   one's size (a texture array each for the base textures and, if any layer
   has one, the normal maps), so give its layers textures of one size. `Contrast` (1 or more) raises

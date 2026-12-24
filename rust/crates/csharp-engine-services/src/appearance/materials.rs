@@ -322,6 +322,10 @@ impl RuntimeAppearanceBridge {
                     render_model::MaterialTerrainLayerDescriptor {
                         voxel_surface: layer.voxel_surface.expect("checked above"),
                         normal_map: layer.normal_map,
+                        color: Some(std::array::from_fn(|channel| {
+                            layer.color[channel] * layer.texture_tint[channel]
+                        })),
+                        roughness: Some(layer.roughness),
                     }
                 })
             })

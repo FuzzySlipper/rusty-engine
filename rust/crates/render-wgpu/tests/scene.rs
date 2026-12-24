@@ -796,6 +796,8 @@ fn layered_material(
             .map(|layer| MaterialTerrainLayerDescriptor {
                 voxel_surface: layer.voxel_surface.unwrap(),
                 normal_map: None,
+                color: None,
+                roughness: None,
             })
             .collect(),
         contrast: 1.0,
@@ -1068,6 +1070,8 @@ fn static_mesh_layer_weights_blend_a_terrain_layer_material_across_the_mesh() {
         layers: vec![MaterialTerrainLayerDescriptor {
             voxel_surface: rock_layer.voxel_surface.unwrap(),
             normal_map: None,
+            color: None,
+            roughness: None,
         }],
         contrast: 1.0,
     });
@@ -2015,6 +2019,8 @@ fn terrain_layers_blend_sand_into_rock_over_the_chosen_width() {
                 let rock_layer = MaterialTerrainLayerDescriptor {
                     voxel_surface: materials[&2].voxel_surface.clone().unwrap(),
                     normal_map: flat_map.clone(),
+                    color: None,
+                    roughness: None,
                 };
                 for slot in [1, 2, 4, 5] {
                     let mut blend = surface(slot, &sand);
@@ -2204,6 +2210,8 @@ fn a_terrain_layer_normal_map_shades_its_layer_as_its_own_material_does() {
                     layers: vec![MaterialTerrainLayerDescriptor {
                         voxel_surface: blend.voxel_surface.clone().unwrap(),
                         normal_map: Some(tilt.clone()),
+                        color: None,
+                        roughness: None,
                     }],
                     contrast: 8.0,
                 });
@@ -2245,6 +2253,107 @@ fn a_terrain_layer_normal_map_shades_its_layer_as_its_own_material_does() {
 }
 
 #[test]
+fn a_terrain_layer_keeps_its_materials_own_colour_and_roughness() {
+    // One white picture for both grounds; the sun stands ahead, so ground as
+    // glossy as wet sand throws it back at the camera. The dry ground, the
+    // base, has no blue at all; the wet one does.
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let (dry, wet) = (([0.8, 0.5, 0.0], 0.9), ([0.2, 0.3, 0.1], 0.25));
+    let mut render = |layered: bool, named: bool| {
+        harness.clear();
+        let white = harness.resources.texture(
+            "texture/white",
+            4,
+            4,
+            &image(4, 4, |_, _| [255; 4]),
+            TextureWrap::Repeat,
+        );
+        let repeat = VoxelSurfaceMappingDescriptor::Repeat {
+            texture: white.id.clone(),
+            texture_version: white.version,
+            texture_identity: white.identity.clone().unwrap(),
+            tile_scale_cells: [2.0, 2.0],
+            tile_origin_cells: [0.0, 0.0],
+        };
+        let surface = |slot: u16, (color, roughness): ([f32; 3], f32)| {
+            let [r, g, b] = color;
+            let mut material =
+                voxel_material(slot, [r, g, b, 1.0], Some(&white), Some(repeat.clone()));
+            material.roughness = roughness;
+            material
+        };
+        let mut materials = BTreeMap::from([
+            (1, surface(1, dry)),
+            (2, surface(2, wet)),
+            (3, surface(3, dry)),
+        ]);
+        if layered {
+            for slot in [1, 2] {
+                let mut blend = surface(slot, dry);
+                blend.terrain_layers = Some(MaterialTerrainLayersDescriptor {
+                    layers: vec![MaterialTerrainLayerDescriptor {
+                        voxel_surface: blend.voxel_surface.clone().unwrap(),
+                        normal_map: None,
+                        color: named.then_some(wet.0),
+                        roughness: named.then_some(wet.1),
+                    }],
+                    contrast: 8.0,
+                });
+                materials.insert(slot, blend);
+            }
+        }
+        let mut ops = vec![
+            RenderDiff::DefineTexture { texture: white },
+            sun([0.0, -0.8, 0.6]),
+        ];
+        let mut projector = VoxelRenderProjector::new();
+        ops.extend(project(
+            &mut projector,
+            &sand_and_rock(layered.then_some(1)),
+            &materials,
+        ));
+        harness.apply(ops);
+        harness.render(&camera([0.0, 9.0, 1.0], 0.0, -55.0)).1
+    };
+    let (separate, layered, unnamed) =
+        (render(false, true), render(true, true), render(true, false));
+    let (dry_x, wet_x) = (WIDTH / 10, WIDTH * 9 / 10);
+    let column = |rgba: &[u8], x: u32| -> Vec<u8> {
+        (HEIGHT / 4..HEIGHT * 3 / 4)
+            .flat_map(|y| {
+                let at = ((y * WIDTH + x) * 4) as usize;
+                rgba[at..at + 3].to_vec()
+            })
+            .collect()
+    };
+    let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    for x in [dry_x, wet_x] {
+        let off = apart(&column(&separate, x), &column(&layered, x));
+        assert!(
+            off <= 3,
+            "the layers at {x} are {off} levels off their materials"
+        );
+    }
+    // A layer that names neither draws in the base's.
+    let off = apart(&column(&unnamed, wet_x), &column(&separate, wet_x));
+    assert!(off > 60, "wet ground shows no colour of its own: {off}");
+    let spread = |rgba: &[u8], x: u32| {
+        let column = column(rgba, x);
+        column.iter().skip(1).step_by(3).max().unwrap()
+            - column.iter().skip(1).step_by(3).min().unwrap()
+    };
+    assert!(
+        spread(&layered, wet_x) > spread(&layered, dry_x) + 20,
+        "wet ground glistens: {} against {}",
+        spread(&layered, wet_x),
+        spread(&layered, dry_x)
+    );
+}
+
+#[test]
 fn a_high_contrast_keeps_a_blend_between_non_base_layers() {
     // Layer 0 is a red slot no voxel uses; sand and rock are layers 1 and 2.
     const SAND: [u8; 4] = [230, 200, 80, 255];
@@ -2278,6 +2387,8 @@ fn a_high_contrast_keeps_a_blend_between_non_base_layers() {
                 .voxel_surface
                 .unwrap(),
             normal_map: None,
+            color: None,
+            roughness: None,
         };
         let mut materials = BTreeMap::new();
         for slot in [1, 2, 3] {
@@ -2409,6 +2520,8 @@ fn a_session_of_six_terrain_layers_draws_each_chunk_as_the_layers_it_weighs() {
             layer: Box::new(move |index| MaterialTerrainLayerDescriptor {
                 voxel_surface: layers[index].voxel_surface.clone().unwrap(),
                 normal_map: None,
+                color: None,
+                roughness: None,
             }),
             base: Box::new(move |slot, index| RenderMaterialDescriptor {
                 id: render_projection::voxel_material_id(slot),
@@ -2710,6 +2823,8 @@ fn six_ground_materials_blend_on_one_dual_contoured_session() {
                     .map(|surface| MaterialTerrainLayerDescriptor {
                         voxel_surface: surface.clone(),
                         normal_map: None,
+                        color: None,
+                        roughness: None,
                     })
                     .collect(),
                 contrast: 2.0,

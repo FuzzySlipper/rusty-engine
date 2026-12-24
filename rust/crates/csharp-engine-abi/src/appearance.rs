@@ -1009,10 +1009,11 @@ pub struct NativeAuthoredMaterialAppearanceRequest {
 /// layer weights (`Voxel.ConfigureTerrainLayers`): `base` is layer 0 and
 /// `layers` (1 to 31) the next ones. Each pixel draws the four layers it
 /// weighs most. The layers' textures are drawn at the largest one's size.
-/// Each layer takes its material's texture,
-/// tiling and normal map as they are now; the new material keeps them while
-/// it lives. Every material must be a voxel surface material; `base` gives
-/// the rest, triplanar sharpness included.
+/// Each layer takes its material's texture, tiling, normal map, colour and
+/// roughness as they are now; the new material keeps them while it lives.
+/// Every material must be a voxel surface material; `base` gives the rest,
+/// triplanar sharpness and emission included. An instance's own colour takes
+/// the base's place, and the other layers' colours change by as much.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeTerrainLayerMaterialRequest {

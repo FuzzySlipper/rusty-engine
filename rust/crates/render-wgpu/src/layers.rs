@@ -11,11 +11,12 @@
 use crate::apply::MaterialParams;
 use crate::tables::GpuTexture;
 
-/// The floats of `rusty::types::TerrainLayerUniform`: each layer's tile and
-/// sample rect, the normal scales four to a vec4, and the settings.
-const UNIFORM_FLOATS: usize = (render_model::MAX_TERRAIN_LAYERS * 2 + 8 + 1) * 4;
+/// The floats of `rusty::types::TerrainLayerUniform`: each layer's tile,
+/// sample rect and look, the normal scales four to a vec4, and the settings.
+const UNIFORM_FLOATS: usize = (render_model::MAX_TERRAIN_LAYERS * 3 + 8 + 1) * 4;
 const RECT_START: usize = render_model::MAX_TERRAIN_LAYERS * 4;
-const SCALE_START: usize = RECT_START * 2;
+const LOOK_START: usize = RECT_START * 2;
+const SCALE_START: usize = RECT_START * 3;
 const SETTINGS_START: usize = SCALE_START + 32;
 
 const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -27,6 +28,9 @@ const FLAT_NORMAL: wgpu::Color = wgpu::Color {
     b: 1.0,
     a: 1.0,
 };
+
+/// The look of a layer that draws in the material's own colour and roughness.
+const AS_THE_BASE: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
 
 /// What a material binds at its layer bindings.
 pub(crate) struct LayerArrays {
@@ -454,6 +458,7 @@ fn uniform(params: Option<&MaterialParams>) -> [f32; UNIFORM_FLOATS] {
     for layer in 0..render_model::MAX_TERRAIN_LAYERS {
         floats[layer * 4..layer * 4 + 2].copy_from_slice(&[1.0, 1.0]);
         floats[RECT_START + layer * 4 + 2..RECT_START + layer * 4 + 4].copy_from_slice(&[1.0, 1.0]);
+        floats[LOOK_START + layer * 4..LOOK_START + layer * 4 + 4].copy_from_slice(&AS_THE_BASE);
     }
     floats[SETTINGS_START] = 1.0;
     floats[SETTINGS_START + 1] = 1.0;
@@ -464,6 +469,7 @@ fn uniform(params: Option<&MaterialParams>) -> [f32; UNIFORM_FLOATS] {
         (
             surface,
             params.maps.normal.as_ref().map_or(0.0, |(_, scale)| *scale),
+            AS_THE_BASE,
         )
     });
     let layers = params.terrain_layers.iter().flat_map(|layers| {
@@ -471,11 +477,12 @@ fn uniform(params: Option<&MaterialParams>) -> [f32; UNIFORM_FLOATS] {
             (
                 layer.surface,
                 layer.normal.as_ref().map_or(0.0, |(_, scale)| *scale),
+                layer.look,
             )
         })
     });
     let mut count = 0;
-    for (index, (surface, scale)) in own
+    for (index, (surface, scale, look)) in own
         .into_iter()
         .chain(layers)
         .take(render_model::MAX_TERRAIN_LAYERS)
@@ -488,6 +495,7 @@ fn uniform(params: Option<&MaterialParams>) -> [f32; UNIFORM_FLOATS] {
         let rect = RECT_START + index * 4;
         floats[rect..rect + 2].copy_from_slice(&surface.uv_min);
         floats[rect + 2..rect + 4].copy_from_slice(&surface.uv_max);
+        floats[LOOK_START + index * 4..LOOK_START + index * 4 + 4].copy_from_slice(&look);
         floats[SCALE_START + index] = scale;
     }
     if let Some(layers) = &params.terrain_layers {

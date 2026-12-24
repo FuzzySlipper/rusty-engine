@@ -1283,14 +1283,10 @@ impl Renderer {
                             used.push(id);
                             let slot_row = drawn_material(materials, &mut waits, id);
                             let (material_ref, color, emission) = match slot_row {
-                                Some(row) => (
-                                    MaterialRef::Retained(id, row.clone()),
-                                    mul(row.descriptor.color, row.descriptor.texture_tint),
-                                    emission(
-                                        row.descriptor.emission_color,
-                                        row.descriptor.emission_intensity,
-                                    ),
-                                ),
+                                Some(row) => {
+                                    let (color, emission) = instance_colors(&row.descriptor, None);
+                                    (MaterialRef::Retained(id, row.clone()), color, emission)
+                                }
                                 None => (MaterialRef::LitFallback, slot_color(*slot), [0.0; 3]),
                             };
                             parts.push((
@@ -2324,7 +2320,7 @@ impl Renderer {
             .and_then(|id| self.tables.textures.get(id));
         let mut params = MaterialParams::of(&descriptor, texture.map(|texture| texture.size));
         params.terrain_layers = descriptor.terrain_layers.as_ref().map(|layers| {
-            TerrainLayerParams::of(layers, |id| {
+            TerrainLayerParams::of(&descriptor, layers, |id| {
                 self.tables.textures.get(id).map(|texture| texture.size)
             })
         });
@@ -3388,13 +3384,18 @@ pub(crate) struct TerrainLayerParams {
 pub(crate) struct TerrainLayerSlot {
     pub texture: String,
     pub surface: VoxelSurfaceUniform,
+    /// Its colour as a share of the material's own, which its parts' rows
+    /// carry, and how much rougher than the material it is.
+    pub look: [f32; 4],
     /// The normal map's texture and scale.
     pub normal: Option<(String, f32)>,
 }
 
 impl TerrainLayerParams {
-    /// Each layer's tiling resolved against its texture's size, if retained.
+    /// `material`'s layers, each one's tiling resolved against its texture's
+    /// size, if retained.
     pub(crate) fn of(
+        material: &RenderMaterialDescriptor,
         layers: &render_model::MaterialTerrainLayersDescriptor,
         texture_size: impl Fn(&str) -> Option<(u32, u32)>,
     ) -> Self {
@@ -3408,6 +3409,15 @@ impl TerrainLayerParams {
                         &layer.voxel_surface,
                         texture_size(layer.voxel_surface.texture()),
                     ),
+                    look: {
+                        let (own, _) = instance_colors(material, None);
+                        let color = layer.color;
+                        let [r, g, b] = std::array::from_fn(|channel| {
+                            color.map_or(1.0, |color| color[channel] / own[channel])
+                        });
+                        let roughness = layer.roughness.unwrap_or(material.roughness);
+                        [r, g, b, roughness - material.roughness]
+                    },
                     normal: layer
                         .normal_map
                         .as_ref()
@@ -4097,8 +4107,18 @@ pub(crate) fn instance_colors(
         (descriptor.emission_color, descriptor.emission_intensity),
         |emission| (emission.color, emission.intensity),
     );
-    (mul(base, tint), emission(color, intensity))
+    let mut color_shown = mul(base, tint);
+    if descriptor.terrain_layers.is_some() {
+        // Its layers' colours are shares of this one, so none of it is 0.
+        for channel in &mut color_shown[..3] {
+            *channel = channel.max(LEAST_LAYERED_COLOR);
+        }
+    }
+    (color_shown, emission(color, intensity))
 }
+
+/// The least a layered part's colour is in each channel: too dark to see.
+const LEAST_LAYERED_COLOR: f32 = 1e-4;
 
 /// The deterministic fallback hue for an unbound slot (golden angle,
 /// HSL saturation 0.7, lightness 0.5), in linear RGB.

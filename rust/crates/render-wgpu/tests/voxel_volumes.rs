@@ -548,6 +548,8 @@ fn read_as(harness: &mut Harness, how: &str) {
             layers: vec![MaterialTerrainLayerDescriptor {
                 voxel_surface: other,
                 normal_map: None,
+                color: None,
+                roughness: None,
             }],
             contrast: 2.0,
         });

@@ -325,12 +325,14 @@ struct ShadowView {
 
 // A layered material's terrain layers (TERRAIN_LAYERS, `rusty::material`
 // layer_params): layer 0 is the material's own maps. Each layer's `tile` and
-// `sample_rect` in its slice of the layer arrays, its normal scale (four to
-// a vec4), and of `settings` x the weight contrast, y how many layers the
-// arrays hold.
+// `sample_rect` in its slice of the layer arrays, its look beside the
+// material's own (rgb its colour as a share of the material's, w how much
+// rougher it is), its normal scale (four to a vec4), and of `settings` x the
+// weight contrast, y how many layers the arrays hold.
 struct TerrainLayerUniform {
     tile: array<vec4<f32>, 32>,
     rect: array<vec4<f32>, 32>,
+    look: array<vec4<f32>, 32>,
     normal_scale: array<vec4<f32>, 8>,
     settings: vec4<f32>,
 };

@@ -583,11 +583,13 @@ fn tiled_normal(tiled: Tiled) -> vec3<f32> {
 
 // The four terrain layers drawn at a fragment of a layered mesh
 // (LAYER_WEIGHTS): the heaviest four of its sixteen interpolated weights,
-// each palette slot's layer read from the part's palette, and their shares
-// through the material's contrast.
+// each palette slot's layer read from the part's palette, their shares
+// through the material's contrast, and how much rougher than the material
+// they are together.
 struct TerrainPick {
     layers: vec4<u32>,
     shares: vec4<f32>,
+    rougher: f32,
 }
 
 #ifdef LAYER_WEIGHTS
@@ -637,6 +639,9 @@ fn terrain_pick(in: VsOut, palette: vec4<u32>) -> TerrainPick {
     pick.layers = vec4<u32>(palette_layer(palette, top.k.x, count), palette_layer(palette, top.k.y, count),
         palette_layer(palette, top.k.z, count), palette_layer(palette, top.k.w, count));
     pick.shares = layer_shares(top.v, layer_params.settings.x);
+    pick.rougher = dot(pick.shares, vec4<f32>(layer_params.look[pick.layers.x].w,
+        layer_params.look[pick.layers.y].w, layer_params.look[pick.layers.z].w,
+        layer_params.look[pick.layers.w].w));
     return pick;
 }
 #endif
@@ -688,12 +693,17 @@ fn layer_planes(layer: u32, planes: array<vec2<f32>, 3>, dx: array<vec2<f32>, 3>
         layer_at(layer, planes[2], dx[2], dy[2]));
 }
 
+// A layer's colour beside the material's own, which the part's row carries.
+fn layer_tint(layer: u32) -> vec4<f32> {
+    return vec4<f32>(layer_params.look[layer].rgb, 1.0);
+}
+
 // A layer's share of the colour: nothing sampled without a share.
 fn layer_color(layer: u32, at: LayerAt, share: f32) -> vec4<f32> {
     if share <= 0.0 {
         return vec4<f32>(0.0);
     }
-    return layer_texture(layer, at) * share;
+    return layer_texture(layer, at) * layer_tint(layer) * share;
 }
 
 fn layer_planes_color(layer: u32, at: LayerPlanes, weights: vec3<f32>, share: f32) -> vec4<f32> {
@@ -701,7 +711,7 @@ fn layer_planes_color(layer: u32, at: LayerPlanes, weights: vec3<f32>, share: f3
         return vec4<f32>(0.0);
     }
     return (layer_texture(layer, at.x) * weights.x + layer_texture(layer, at.y) * weights.y
-        + layer_texture(layer, at.z) * weights.z) * share;
+        + layer_texture(layer, at.z) * weights.z) * layer_tint(layer) * share;
 }
 
 fn layer_planes_normal(n: vec3<f32>, layer: u32, at: LayerPlanes, weights: vec3<f32>, share: f32)
@@ -966,7 +976,12 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
     let normal_change = max(abs(dpdx(facing)), abs(dpdy(facing)));
     let geometry_roughness = max(max(normal_change.x, normal_change.y), normal_change.z);
 #endif
-    surface.roughness = min(max(material.roughness * map_roughness, 0.0525) + geometry_roughness, 1.0);
+#ifdef LAYER_WEIGHTS
+    let own_roughness = material.roughness + pick.rougher;
+#else
+    let own_roughness = material.roughness;
+#endif
+    surface.roughness = min(max(own_roughness * map_roughness, 0.0525) + geometry_roughness, 1.0);
     surface.metalness = material.metalness * map_metalness;
 #endif
     return surface;

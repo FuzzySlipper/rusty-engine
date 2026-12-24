@@ -1051,7 +1051,7 @@ colour atlas texel for texel. `TriplanarSharpness` blends the material's
 texture from three planes on smooth surfaces
 ([textures on reconstructed surfaces](smooth-voxel-surfaces.md#textures-on-reconstructed-surfaces)).
 `Graphics.CreateTerrainLayerMaterial` blends up to 32 such materials, the
-four heaviest at each pixel, by
+four heaviest at each pixel, each in its own colour and roughness, by
 `Voxel.ConfigureTerrainLayers` weights, which can map several slots to one
 layer
 ([blending terrain layers](smooth-voxel-surfaces.md#blending-terrain-layers)).

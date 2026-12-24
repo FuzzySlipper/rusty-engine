@@ -117,6 +117,8 @@ fn harness(heightfield_triangles: bool) -> Harness {
             .map(|voxel_surface| MaterialTerrainLayerDescriptor {
                 voxel_surface,
                 normal_map: None,
+                color: None,
+                roughness: None,
             })
             .collect(),
         contrast: 1.0,
