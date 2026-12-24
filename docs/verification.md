@@ -84,6 +84,13 @@ only for a change to what nothing else proves:
 Every other change reaches `pair` on `main` after its own checks. When `pair`
 fails there, whoever broke it fixes it forward.
 
+A new task's "Done when" does not ask for a published pair either. The change is
+done when it is on `main` and reviewed; whoever landed it tells the requester
+the version once the pair with it is out. Only a task whose proof itself needs a
+published pair asks for one: it is submitted after that pair is out, with the
+version in the summary. A "Done when" that a requester already wrote stays as
+written.
+
 ### Routing lanes off den-agents
 
 The headless lanes can run on a den build worker at a commit instead of on
