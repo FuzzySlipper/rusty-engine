@@ -1128,6 +1128,99 @@ fn a_part_moving_between_bricks_rebakes_where_it_left_and_where_it_went() {
     assert_eq!(moved.last_batch_bricks, 16, "{moved:?}");
 }
 
+/// A coarser crate in a finer one's place leaves the light as it is, and
+/// takes the bricks' reading over: once it goes for good, they rebake.
+#[test]
+fn another_level_of_detail_rebakes_nothing_until_what_it_draws_is_gone() {
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    let at = |x| transform([x, 0.0, 20.0], 0.0, [1.0; 3]);
+    let mesh = |high| box_mesh([-1.0, 0.0, -1.0], [1.0, high, 1.0], |_| 0);
+    harness.apply(vec![
+        static_mesh("mesh/fine", mesh(2.0), "material/ground"),
+        instance(31, None, "mesh/fine", at(20.0)),
+    ]);
+    bake(&mut harness);
+    let [fine, coarse] = [31, 32].map(RenderHandle::new);
+    let rebakes = |harness: &mut Harness, changes| {
+        harness.apply(changes);
+        harness.render(&over_the_ground());
+        harness.renderer.indirect_light_readout().pending
+    };
+    let coarser = || {
+        vec![
+            RenderDiff::ChangeDetail {
+                handles: vec![fine, coarse],
+                coarse: Vec::new(),
+            },
+            // As a scene's chunks are made: a node, and then its mesh.
+            RenderDiff::Create {
+                handle: coarse,
+                parent: None,
+                node: RenderNode {
+                    transform: at(20.0),
+                    ..RenderNode::new(Geometry::Cube)
+                },
+            },
+            RenderDiff::ReplaceMeshPayload {
+                handle: coarse,
+                payload: mesh(2.25),
+            },
+            RenderDiff::Destroy { handle: fine },
+        ]
+    };
+    assert!(!rebakes(&mut harness, coarser()));
+    assert!(!rebakes(&mut harness, Vec::new()));
+    assert!(rebakes(
+        &mut harness,
+        vec![RenderDiff::Destroy { handle: coarse }]
+    ));
+    let gone = bake(&mut harness);
+    assert_eq!(gone.last_batch_bricks, 8, "{gone:?}");
+    // Drawn finer again it changes nothing, while the light is from before
+    // the coarse one came, and bakes again once the light is from that.
+    let finer = |handle: u64| {
+        vec![
+            RenderDiff::ChangeDetail {
+                handles: vec![coarse, RenderHandle::new(handle)],
+                coarse: vec![coarse],
+            },
+            instance(handle, None, "mesh/fine", at(20.0)),
+            RenderDiff::Destroy { handle: coarse },
+        ]
+    };
+    assert!(rebakes(
+        &mut harness,
+        vec![instance(31, None, "mesh/fine", at(20.0))]
+    ));
+    bake(&mut harness);
+    assert!(!rebakes(&mut harness, coarser()));
+    assert!(!rebakes(&mut harness, finer(31)));
+    assert!(!rebakes(&mut harness, coarser()));
+    assert!(rebakes(
+        &mut harness,
+        vec![instance(33, None, "mesh/fine", at(20.0))]
+    ));
+    bake(&mut harness);
+    assert!(rebakes(&mut harness, finer(31)));
+    let finer = bake(&mut harness);
+    assert_eq!(finer.last_batch_bricks, 8, "{finer:?}");
+    harness.apply(
+        [31, 33]
+            .map(|one| RenderDiff::Destroy {
+                handle: RenderHandle::new(one),
+            })
+            .into(),
+    );
+    harness.render(&over_the_ground());
+    bake(&mut harness);
+    // One that came, and changed its level before a frame drew it.
+    harness.apply(vec![instance(31, None, "mesh/fine", at(20.0))]);
+    assert!(rebakes(&mut harness, coarser()));
+    let came = bake(&mut harness);
+    assert_eq!(came.last_batch_bricks, 8, "{came:?}");
+}
+
 /// A crate in one corner of the ground, drawn with its own material.
 fn crate_of(harness: &mut Harness, color: [f32; 4]) {
     let mut paint = material("material/crate", color, None);

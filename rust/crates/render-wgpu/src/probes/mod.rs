@@ -117,6 +117,9 @@ const LIGHT_ROW: usize = 16;
 const TOGETHER: usize = if cfg!(test) { 3 } else { 8 };
 /// How long the render thread goes on taking bricks in a frame.
 const SHARE: Duration = Duration::from_micros(400);
+/// How wide cubes may be, in the probes' spacing, for light baked from them to
+/// be as good as from finer ones. From wider ones it leaks into rooms.
+const FINE: f32 = 0.2;
 /// How far around it a change rebakes what is there, in metres.
 pub(crate) const BRICK: f32 = 16.0;
 /// The faintest irradiance from a part's own glow that a change to the part
@@ -928,6 +931,12 @@ impl ProbeVolume {
             .is_some_and(|volume| volume.mark_bounds(min, max, beyond))
     }
 
+    fn mark_refined(&mut self, min: Vec3, max: Vec3, since: u64) -> bool {
+        self.volume
+            .as_mut()
+            .is_some_and(|volume| volume.mark_refined(min, max, since))
+    }
+
     /// When what a light of the sky drifted to is baked, if one did.
     pub fn drift_due(&self) -> Option<Instant> {
         self.schedule.drifted.map(|last| last + DRIFT_OVER)
@@ -1385,7 +1394,7 @@ impl Renderer {
             bounces: descriptor.bounces.max(1),
             sources,
             volumes: self.volumes.held(),
-            work: volume.take_work()?,
+            work: volume.take_work(self.tables.parts.readings)?,
             rows,
             sky,
             compact: self.probes.compact,
@@ -1456,6 +1465,8 @@ impl Renderer {
         let relit = std::mem::take(&mut parts.relit);
         let posed = std::mem::take(&mut parts.posed);
         let carved = std::mem::take(&mut parts.carved);
+        parts.redetailed.clear();
+        let refined = std::mem::take(&mut parts.refined);
         if !self.probes.stale(self.scene_generation) {
             return false;
         }
@@ -1483,6 +1494,12 @@ impl Renderer {
         for reading in former.symmetric_difference(&now).chain(&posed) {
             let (reach, glow) = (reading.reach, glow_reach(glow_of(reading)));
             marked |= !reach.is_empty() && self.probes.mark_bounds(reach.min, reach.max, glow);
+        }
+        let spacing = (self.tables.environment.indirect_light).map_or(0.0, |light| light.spacing);
+        for (at, since, wide) in refined {
+            if wide > FINE * spacing {
+                marked |= self.probes.mark_refined(at.min, at.max, since);
+            }
         }
         for (at, glow) in carved.into_iter().chain(around.into_values()) {
             marked |= self.probes.mark_bounds(at.min, at.max, glow_reach(glow));

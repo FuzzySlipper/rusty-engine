@@ -3,7 +3,7 @@
 //! values were validated where they entered the Engine, so nothing here
 //! re-validates them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use glam::{Mat4, Vec3};
@@ -50,6 +50,9 @@ struct Gone {
     /// derived again at the end alone: a node made meanwhile in place of it
     /// keeps its parts, which hold what they draw.
     released: Vec<u32>,
+    /// The nodes it draws at another level of detail
+    /// (`RenderDiff::ChangeDetail`).
+    redetailed: HashSet<RenderHandle>,
 }
 
 /// What was where a new node now is.
@@ -161,6 +164,9 @@ impl Renderer {
                     detail,
                 });
             }
+        }
+        for handle in &gone.redetailed {
+            self.tables.keep_light(*handle, true);
         }
         // Parts held for an entity whose node the call did not make again.
         for part in gone.drawn.into_values().flatten() {
@@ -406,6 +412,10 @@ impl Renderer {
                     },
                     kind,
                 );
+                // It draws its bare geometry until its mesh comes.
+                if gone.redetailed.contains(handle) {
+                    self.tables.keep_light(*handle, true);
+                }
             }
             RenderDiff::CreateStaticMeshInstance {
                 handle,
@@ -684,6 +694,15 @@ impl Renderer {
             RenderDiff::SetMorphFloors { handle, floors } => {
                 self.node_mut(*handle)?.morph_floors = *floors;
                 self.refresh_morph(*handle);
+            }
+            RenderDiff::ChangeDetail { handles, coarse } => {
+                for handle in coarse {
+                    self.tables.refine(*handle);
+                }
+                for handle in handles {
+                    self.tables.keep_light(*handle, false);
+                }
+                gone.redetailed.extend(handles);
             }
             RenderDiff::SetParentJoint { handle, joint } => {
                 // The child follows the named joint of its animated parent.
@@ -4505,6 +4524,7 @@ fn op_name(op: &RenderDiff) -> &'static str {
         RenderDiff::Destroy { .. } => "destroy",
         RenderDiff::ReplaceMeshPayload { .. } => "replaceMeshPayload",
         RenderDiff::ReplaceMeshDistanceField { .. } => "replaceMeshDistanceField",
+        RenderDiff::ChangeDetail { .. } => "changeDetail",
         RenderDiff::CreateLight { .. } => "createLight",
         RenderDiff::UpdateLight { .. } => "updateLight",
         RenderDiff::DefineMaterial { .. } => "defineMaterial",

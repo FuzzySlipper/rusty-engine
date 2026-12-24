@@ -973,6 +973,8 @@ impl PresentationWorld {
             RenderDiff::SetMorphFloors { handle, floors } => {
                 self.node_mut(*handle)?.morph_floors = *floors;
             }
+            // It says how this frame is drawn, and leaves nothing to retain.
+            RenderDiff::ChangeDetail { .. } => {}
             RenderDiff::Create {
                 handle,
                 parent,

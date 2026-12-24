@@ -1834,6 +1834,15 @@ pub enum RenderDiff {
         handle: RenderHandle,
         floors: [u32; 4],
     },
+    /// What the rest of this frame makes, replaces and destroys of `handles`
+    /// is one surface at another level of detail: nothing in the scene
+    /// changed, so the light baked around it stays, but for what was baked
+    /// while `coarse` stood there, which finer ones among them replace. Comes
+    /// before them.
+    ChangeDetail {
+        handles: Vec<RenderHandle>,
+        coarse: Vec<RenderHandle>,
+    },
     /// Many copies of a static mesh drawn as one node (`scatter`): grass,
     /// stones and flowers the Engine placed over a piece of ground.
     CreateScatterPatch {
@@ -1961,6 +1970,7 @@ impl RenderFrameDiff {
                 RenderDiff::SetParentJoint { .. }
                 | RenderDiff::SetMorphFocus { .. }
                 | RenderDiff::SetMorphFloors { .. }
+                | RenderDiff::ChangeDetail { .. }
                 | RenderDiff::ReplaceMeshDistanceField { .. }
                 | RenderDiff::Create { .. }
                 | RenderDiff::Update { .. }

@@ -805,7 +805,7 @@ mod tests {
             origin: [0; 3],
         });
         let work = loop {
-            let work = volume.take_work().expect("a new volume");
+            let work = volume.take_work(1).expect("a new volume");
             if !work.bake.is_empty() {
                 break Work {
                     survey: vec![IVec2::ZERO, IVec2::new(0, -1)],

@@ -1574,6 +1574,16 @@ pub(crate) struct Parts {
     /// reading does not show it.
     pub relit: HashSet<PartId>,
     pub posed: HashSet<PartId>,
+    /// Parts that come or go as another level of detail of what is there
+    /// (`RenderDiff::ChangeDetail`), which is no change to the bricks.
+    pub redetailed: HashSet<PartId>,
+    /// Where such a part gave way to finer ones, the last reading before it
+    /// came, and how wide its cubes are, in metres.
+    pub refined: Vec<(Aabb, u64, f32)>,
+    /// How often a bake has read the parts, and how often it had when each
+    /// came.
+    pub readings: u64,
+    since: Vec<u64>,
     /// The voxel volume each part of one draws.
     pub volumes: HashMap<PartId, String>,
     /// The copies the bake reads of each scatter run's parts that have any.
@@ -1665,10 +1675,12 @@ impl Parts {
             self.state.push(state);
             self.surfaces.push(None);
             self.marked.push(None);
+            self.since.push(0);
             self.gpu.resize(self.meta.len() * PART_ROW_FLOATS, 0.0);
             self.grown = true;
             (self.meta.len() - 1) as PartId
         };
+        self.since[id as usize] = self.readings;
         if class
             .features
             .contains(crate::shaders::Features::TERRAIN_PAGE)
@@ -1691,7 +1703,10 @@ impl Parts {
     }
 
     pub fn remove(&mut self, id: PartId) {
-        self.former.extend(self.marked[id as usize].take());
+        let marked = self.marked[id as usize].take();
+        if !self.redetailed.remove(&id) {
+            self.former.extend(marked);
+        }
         self.surfaces[id as usize] = None;
         if self.lighting {
             self.written.insert(id);
@@ -1754,6 +1769,37 @@ impl Parts {
         self.relit.clear();
         self.posed.clear();
         self.carved.clear();
+        self.redetailed.clear();
+        self.refined.clear();
+        self.readings += 1;
+    }
+
+    /// The part goes with this frame, or it `came` with it, as another level
+    /// of detail of what is there: the bricks stay as they are. One that
+    /// goes before they were marked for it still marks them.
+    pub fn keep_light(&mut self, id: PartId, came: bool) {
+        if self.lighting && (came || !self.relit.contains(&id)) {
+            self.relit.remove(&id);
+            self.redetailed.insert(id);
+        }
+    }
+
+    /// The part gives way to finer ones with this frame.
+    pub fn refine(&mut self, id: PartId) {
+        let Some(marked) = &self.marked[id as usize] else {
+            return;
+        };
+        let Shape::Mesh { geometry, .. } = &marked.shape else {
+            return;
+        };
+        let wide = match &**geometry {
+            CpuGeometry::Cubes(cubes) => {
+                cubes.shape.cell_size as f32 * marked.model.determinant().abs().cbrt()
+            }
+            _ => f32::INFINITY,
+        };
+        let since = self.since[id as usize];
+        self.refined.push((marked.reach, since, wide));
     }
 
     /// What a part is made of, for the indirect light's bake.
@@ -1788,6 +1834,10 @@ impl Parts {
         self.written.insert(id);
         let now = self.reading(id);
         let marked = &mut self.marked[id as usize];
+        if self.redetailed.contains(&id) {
+            *marked = now;
+            return;
+        }
         match (&mut *marked, now) {
             (Some(marked), Some(now)) if marked.still(&now) => {
                 marked.reach = marked.reach.union(&now.bounds);
@@ -2179,6 +2229,22 @@ pub(crate) struct ScatterRun {
 }
 
 impl Tables {
+    /// See [`Parts::keep_light`].
+    pub fn keep_light(&mut self, handle: RenderHandle, came: bool) {
+        let node = self.nodes.get(&handle);
+        for part in node.into_iter().flat_map(|node| &node.parts) {
+            self.parts.keep_light(*part, came);
+        }
+    }
+
+    /// See [`Parts::refine`].
+    pub fn refine(&mut self, handle: RenderHandle) {
+        let node = self.nodes.get(&handle);
+        for part in node.into_iter().flat_map(|node| &node.parts) {
+            self.parts.refine(*part);
+        }
+    }
+
     /// Forget a node's scatter run and give its copies' rows back.
     pub fn drop_run(&mut self, handle: RenderHandle) {
         if let Some(run) = self.scatter_runs.remove(&handle) {

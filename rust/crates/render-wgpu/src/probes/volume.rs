@@ -64,6 +64,10 @@ pub(super) struct Kept {
     due: Option<(Turn, u32)>,
     baking: bool,
     baked: bool,
+    /// Which reading of the scene ([`Parts::readings`]) it last baked from.
+    ///
+    /// [`Parts::readings`]: crate::tables::Parts::readings
+    read: u64,
     invalid: u32,
 }
 
@@ -205,6 +209,7 @@ impl Volume {
                 due: Some((Turn::New, self.release)),
                 baking: false,
                 baked: false,
+                read: 0,
                 invalid: 0,
             });
             state.boxed = boxed.contains(&brick);
@@ -299,6 +304,18 @@ impl Volume {
         any || self.changed.len() > before
     }
 
+    /// What stood within `min..=max` since the reading `since` is drawn finer:
+    /// the bricks around that were baked from it rebake.
+    pub fn mark_refined(&mut self, min: Vec3, max: Vec3, since: u64) -> bool {
+        let around = Vec3::splat(BRICK);
+        let mut bricks = self.touching(min - around, max + around);
+        bricks.retain(|brick| self.bricks.get(brick).is_some_and(|kept| kept.read > since));
+        self.changed.extend(bricks.iter().map(|brick| brick.xz()));
+        let any = !bricks.is_empty();
+        self.mark(bricks, Change::Here);
+        any
+    }
+
     /// The bricks a light row reaches: those within its range and one
     /// around, or every brick for an unbounded or global light.
     fn lit_by(&self, row: &[f32; LIGHT_ROW]) -> Vec<IVec3> {
@@ -386,7 +403,7 @@ impl Volume {
     }
 
     /// The next batch's work; `None` without any.
-    pub fn take_work(&mut self) -> Option<Work> {
+    pub fn take_work(&mut self, reading: u64) -> Option<Work> {
         let middle = self.window + WINDOW / 2;
         let mut survey: Vec<IVec2> = self.unsurveyed.iter().copied().collect();
         survey.sort_unstable_by_key(|at| ((*at - middle.xz()).length_squared(), at.to_array()));
@@ -416,6 +433,7 @@ impl Volume {
             let kept = self.bricks.get_mut(brick).expect("a kept brick");
             kept.due = None;
             kept.baking = true;
+            kept.read = reading;
         }
         let boxed = bake.iter().any(|brick| self.bricks[brick].boxed);
         let rest = match first {
@@ -509,7 +527,7 @@ pub(super) mod tests {
     /// every column surveyed finds what `sheltered` says.
     fn finish(volume: &mut Volume, sheltered: impl Fn(IVec2) -> Vec<IVec3>) -> Vec<Work> {
         let mut done = Vec::new();
-        while let Some(work) = volume.take_work() {
+        while let Some(work) = volume.take_work(1) {
             let found = work.survey.iter().map(|at| (*at, sheltered(*at)));
             volume.surveyed(found.collect());
             for brick in &work.bake {
@@ -561,7 +579,7 @@ pub(super) mod tests {
         let far = Vec3::new(300.0, 0.0, 1.0);
         assert!(volume.mark_bounds(far, far + 1.0, 0.0));
         volume.release(true);
-        let work = volume.take_work().expect("a column to survey");
+        let work = volume.take_work(1).expect("a column to survey");
         assert_eq!(
             (&work.survey[..], work.bake.len()),
             (&[IVec2::new(18, 0)][..], 0)
@@ -620,7 +638,7 @@ pub(super) mod tests {
             };
             assert!(volume.same_light(&moved));
             volume.place(moved);
-            assert!(volume.take_work().is_none(), "nothing to bake");
+            assert!(volume.take_work(1).is_none(), "nothing to bake");
             assert_eq!(volume.window, window);
             let by = Vec3::from(by.map(|cell| cell as f32));
             assert_eq!(volume.lattice.position(place), before - by);
@@ -684,7 +702,7 @@ pub(super) mod tests {
     #[test]
     fn a_new_boxs_bricks_bake_before_the_shelter_around_it() {
         let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [60.0, 4.0, 8.0]));
-        while let Some(work) = volume.take_work() {
+        while let Some(work) = volume.take_work(1) {
             let found = (work.survey.iter()).map(|at| (*at, vec![at.extend(1).xzy()]));
             volume.surveyed(found.collect());
             if work.bake.is_empty() {
@@ -715,10 +733,10 @@ pub(super) mod tests {
         // The sun moved: the box's bricks, and then the far one.
         volume.mark_all();
         volume.release(true);
-        let work = volume.take_work().expect("work");
+        let work = volume.take_work(1).expect("work");
         assert_eq!((work.bake.len(), work.rest), (32, 0.0));
         assert!(!volume.busy() && volume.waiting());
-        let work = volume.take_work().expect("work");
+        let work = volume.take_work(1).expect("work");
         assert_eq!((&work.bake[..], work.rest), (&[far][..], REST_LATER));
         for brick in work.bake.iter().copied().chain(cells(volume.boxed)) {
             volume.arrived(brick, &Report::default());
@@ -728,16 +746,16 @@ pub(super) mod tests {
         volume.mark_bounds(there, there, 0.0);
         volume.release(true);
         assert!(volume.busy());
-        assert_eq!(volume.take_work().expect("work").bake, [far]);
+        assert_eq!(volume.take_work(1).expect("work").bake, [far]);
         // Given up, it is still to do.
         volume.recall(&[]);
-        assert_eq!(volume.take_work().expect("work").bake, [far]);
+        assert_eq!(volume.take_work(1).expect("work").bake, [far]);
         volume.arrived(far, &Report::default());
         // Something that keeps moving there does.
         finish(&mut volume, sheltered);
         volume.mark_bounds(there, there, 0.0);
         volume.release(false);
-        let work = volume.take_work().expect("the column");
+        let work = volume.take_work(1).expect("the column");
         assert_eq!(work.survey.len(), 1);
         assert_eq!(
             (&work.bake[..], volume.brick(far).is_some()),
@@ -751,7 +769,7 @@ pub(super) mod tests {
         let brick = IVec3::ZERO;
         volume.mark_light(&torch([8.0, 2.0, 8.0], 0.1));
         volume.release(true);
-        let work = volume.take_work().expect("work");
+        let work = volume.take_work(1).expect("work");
         assert!(work.bake.contains(&brick));
         for baked in work.bake {
             let unlit = if baked == brick { 4000 } else { 3000 };
@@ -761,6 +779,6 @@ pub(super) mod tests {
             };
             assert!(volume.arrived(baked, &report));
         }
-        assert_eq!(volume.take_work().expect("work").bake, [brick]);
+        assert_eq!(volume.take_work(1).expect("work").bake, [brick]);
     }
 }
