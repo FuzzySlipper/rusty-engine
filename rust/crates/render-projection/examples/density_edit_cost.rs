@@ -17,7 +17,7 @@ use core_space::{ChunkCoord, WorldPos, WorldVec};
 use engine_spatial::{
     CharacterCapsule, DynamicsSolver, VoxelCollisionScene, VoxelDensityEditService,
 };
-use render_model::{MeshPayloadSource, RenderDiff, RenderMaterialDescriptor, Transform};
+use render_model::{RenderDiff, RenderMaterialDescriptor, Transform};
 use render_projection::{voxel_material_id, VoxelProjectionInstance, VoxelRenderProjector};
 use svc_mesh::{
     mesh_chunk_in_world_with_options, reached_chunks, remesh_chunk_in_world, ChunkMesh, VoxelChange,
@@ -36,11 +36,10 @@ fn payload_bytes(frame: &render_model::RenderFrameDiff) -> (usize, usize) {
         .iter()
         .fold((0, 0), |(bytes, meshes), op| match op {
             RenderDiff::ReplaceMeshPayload { payload, .. } => {
-                let MeshPayloadSource::Inline { indices, .. } = &payload.source else {
-                    return (bytes, meshes);
-                };
+                let layout = &payload.layout;
+                let vertices = layout.vertex_count as usize * VERTEX_BYTES;
                 (
-                    bytes + payload.layout.vertex_count as usize * VERTEX_BYTES + indices.len() * 4,
+                    bytes + vertices + layout.index_count as usize * 4,
                     meshes + 1,
                 )
             }
@@ -234,7 +233,7 @@ fn main() {
     let base = scene();
     let triangles: usize = base
         .mesh_chunks()
-        .map(|chunk| chunk.indices.len() / 3)
+        .map(|chunk| chunk.index_count() as usize / 3)
         .sum();
     println!(
         "scene: {} chunks, {triangles} triangles, {} voxels",

@@ -8,12 +8,14 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Mat4, Vec3};
 use render_model::{
-    EnvironmentOp, Geometry, InPlaceOf, LightDescriptor, MaterialAlphaModeDescriptor,
-    MeshProvenance, RenderDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor,
-    SceneBackground, SceneEnvironment, ShadowCasting, StaticMeshAsset, TextureColorSpace,
-    TextureDescriptor, TextureFilter, TextureWrap, VoxelSurfaceAlphaModeDescriptor,
-    MAX_SCATTER_CASTERS, MAX_SCATTER_LODS, PAYLOAD_SLOT_MATERIAL_PREFIX,
+    CubeFacesPayload, EnvironmentOp, Geometry, InPlaceOf, LightDescriptor,
+    MaterialAlphaModeDescriptor, MeshProvenance, RenderDiff, RenderHandle, RenderLayer,
+    RenderMaterialDescriptor, SceneBackground, SceneEnvironment, ShadowCasting, StaticMeshAsset,
+    TextureColorSpace, TextureDescriptor, TextureFilter, TextureWrap,
+    VoxelSurfaceAlphaModeDescriptor, MAX_SCATTER_CASTERS, MAX_SCATTER_LODS,
+    PAYLOAD_SLOT_MATERIAL_PREFIX,
 };
+use svc_cube_faces::FACE_VERTICES;
 use wgpu::util::DeviceExt;
 
 use crate::animated::AnimatedMaterial;
@@ -25,9 +27,9 @@ use crate::resources::{self, ResourceSource};
 use crate::scatter::{CopyMeasure, CopyRange, CopyRow};
 use crate::shaders::Features;
 use crate::tables::{
-    Aabb, Builtin, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshField, MeshRef, NodeKind,
-    NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, Surface, Topology,
-    VolumeDraw, VolumeSurface, CASTER_LEVELS,
+    Aabb, Builtin, CpuGeometry, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshField, MeshRef,
+    NodeKind, NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, Surface,
+    Topology, VolumeDraw, VolumeSurface, CASTER_LEVELS,
 };
 use crate::volume_materials::ProductCells;
 use crate::volumes::Sees;
@@ -695,14 +697,18 @@ impl Renderer {
                 self.tables.dirty_nodes.insert(*handle);
             }
             RenderDiff::ReplaceMeshPayload { handle, payload } => {
-                let streams = resources::mesh_streams(payload, resources)?;
+                let data = resources::mesh_data(payload, resources)?;
                 // Vertex colours tint the mesh whether or not their alpha is
                 // its baked occlusion.
-                let vertex_occlusion = payload.vertex_occlusion && streams.colors.is_some();
-                let mut mesh = self.upload_mesh(
+                let vertex_occlusion = payload.vertex_occlusion
+                    && match &data {
+                        resources::MeshData::Streams(streams) => streams.colors.is_some(),
+                        resources::MeshData::Cubes(_) => true,
+                    };
+                let mut mesh = upload_mesh(
+                    &self.gpu,
                     &format!("payload {}", handle.raw()),
-                    &streams,
-                    Topology::Triangles,
+                    data,
                     payload
                         .groups
                         .iter()
@@ -1749,7 +1755,7 @@ impl Renderer {
             // draws its triangles.
             if part.wireframe && mesh.edges.get().is_none() {
                 match crate::gpu::allocating(&self.gpu.device, || {
-                    edge_buffer(&self.gpu.device, &mesh.cpu.indices)
+                    edge_buffer(&self.gpu.device, &mesh.cpu.indices())
                 }) {
                     Ok(edges) => {
                         let _ = mesh.edges.set(edges);
@@ -2903,7 +2909,7 @@ impl Renderer {
                 {
                     Some(shared) => resources::Held::Shared(shared),
                     None => {
-                        resources::Held::Copied(resources::mesh_streams(&asset.payload, resources)?)
+                        resources::Held::Copied(resources::mesh_data(&asset.payload, resources)?)
                     }
                 };
             let gpu = self.gpu.clone();
@@ -2912,13 +2918,13 @@ impl Renderer {
                 asset.asset.clone(),
                 crate::prepare::Definition::Mesh(Box::new(asset.clone())),
                 Box::new(move || {
-                    let streams = match held {
+                    let data = match held {
                         resources::Held::Shared(shared) => {
-                            resources::mesh_streams(&prepared.payload, &shared)?
+                            resources::mesh_data(&prepared.payload, &shared)?
                         }
-                        resources::Held::Copied(streams) => streams,
+                        resources::Held::Copied(data) => data,
                     };
-                    upload_static_mesh(&gpu, &prepared, &streams)
+                    upload_static_mesh(&gpu, &prepared, data)
                         .map(|mesh| crate::prepare::Prepared::Mesh(Box::new(mesh)))
                 }),
             );
@@ -2933,8 +2939,8 @@ impl Renderer {
             }),
         };
         let asset = expanded.as_ref().unwrap_or(asset);
-        let streams = resources::mesh_streams(&asset.payload, resources)?;
-        let mesh = upload_static_mesh(&self.gpu, asset, &streams)?;
+        let data = resources::mesh_data(&asset.payload, resources)?;
+        let mesh = upload_static_mesh(&self.gpu, asset, data)?;
         self.install_static_mesh(asset, mesh)
     }
 
@@ -3021,17 +3027,6 @@ impl Renderer {
         }
     }
 
-    pub(crate) fn upload_mesh(
-        &self,
-        label: &str,
-        streams: &resources::MeshStreams,
-        topology: Topology,
-        groups: Vec<(u16, u32, u32)>,
-        slots: BTreeMap<u16, String>,
-    ) -> Result<GpuMesh, String> {
-        upload_mesh(&self.gpu, label, streams, topology, groups, slots)
-    }
-
     pub(crate) fn upload_vertices(
         &self,
         label: &str,
@@ -3087,13 +3082,12 @@ fn thumb_of(texture: &TextureDescriptor, image: &resources::DecodedImage) -> cra
 pub(crate) fn upload_static_mesh(
     gpu: &crate::Gpu,
     asset: &StaticMeshAsset,
-    streams: &resources::MeshStreams,
+    data: resources::MeshData,
 ) -> Result<GpuMesh, String> {
     let mut mesh = upload_mesh(
         gpu,
         &asset.asset,
-        streams,
-        Topology::Triangles,
+        data,
         asset
             .payload
             .groups
@@ -3140,7 +3134,7 @@ fn attach_morph(
     .map_err(|error| format!("{label}'s morph targets could not be uploaded: {error}"))?;
     for (position, target) in mesh
         .cpu
-        .positions
+        .positions()
         .iter()
         .zip(morph.targets.as_chunks::<3>().0)
     {
@@ -3244,16 +3238,33 @@ fn attach_product_data(
     Ok(())
 }
 
-pub(crate) fn upload_mesh(
+/// Upload a payload's triangles.
+fn upload_mesh(
     gpu: &crate::Gpu,
     label: &str,
-    streams: &resources::MeshStreams,
-    topology: Topology,
+    data: resources::MeshData,
     groups: Vec<(u16, u32, u32)>,
     slots: BTreeMap<u16, String>,
 ) -> Result<GpuMesh, String> {
-    // A stream the mesh lacks, or that ends early, leaves these: a normal
-    // up, no texture coordinates and white.
+    let (vertices, geometry) = match data {
+        resources::MeshData::Streams(streams) => {
+            let vertices = stream_vertices(&streams);
+            let geometry = CpuGeometry::Shared(streams.positions, streams.indices);
+            (vertices, geometry)
+        }
+        resources::MeshData::Cubes(cubes) => {
+            let vertices = cube_vertices(&cubes);
+            (vertices, CpuGeometry::Cubes(cubes))
+        }
+    };
+    let mut mesh = upload_geometry(gpu, label, vertices.as_flattened(), geometry)?;
+    (mesh.groups, mesh.slots) = (groups, slots);
+    Ok(mesh)
+}
+
+/// A stream the mesh lacks, or that ends early, leaves these: a normal up, no
+/// texture coordinates and white.
+fn stream_vertices(streams: &resources::MeshStreams) -> Vec<[f32; VERTEX_FLOATS]> {
     let mut vertices: Vec<[f32; VERTEX_FLOATS]> = streams
         .positions
         .as_chunks::<3>()
@@ -3278,15 +3289,19 @@ pub(crate) fn upload_mesh(
     ) {
         vertex[8..12].copy_from_slice(color);
     }
-    upload_vertices(
-        gpu,
-        label,
-        vertices.as_flattened(),
-        &streams.indices,
-        topology,
-        groups,
-        slots,
-    )
+    vertices
+}
+
+fn cube_vertices(cubes: &CubeFacesPayload) -> Vec<[f32; VERTEX_FLOATS]> {
+    let mut vertices = Vec::with_capacity(cubes.faces.len() * FACE_VERTICES);
+    for (face, corners) in cubes.faces.iter().zip(cubes.vertices()) {
+        let [nx, ny, nz] = svc_cube_faces::normal(*face);
+        vertices.extend(corners.map(|corner| {
+            let ([x, y, z], [u, v]) = (corner.position, corner.tile);
+            [x, y, z, nx, ny, nz, u, v, 1.0, 1.0, 1.0, corner.light]
+        }));
+    }
+    vertices
 }
 
 pub(crate) fn upload_vertices(
@@ -3298,19 +3313,31 @@ pub(crate) fn upload_vertices(
     groups: Vec<(u16, u32, u32)>,
     slots: BTreeMap<u16, String>,
 ) -> Result<GpuMesh, String> {
+    let positions = vertices.as_chunks::<VERTEX_FLOATS>().0.iter();
+    let positions = positions.map(|vertex| Vec3::new(vertex[0], vertex[1], vertex[2]));
+    let geometry = CpuGeometry::new(positions.collect(), indices.to_vec());
+    let mut mesh = upload_geometry(gpu, label, vertices, geometry)?;
+    (mesh.topology, mesh.groups, mesh.slots) = (topology, groups, slots);
+    Ok(mesh)
+}
+
+/// Upload `vertices` and the geometry's indices, as triangles in no group.
+fn upload_geometry(
+    gpu: &crate::Gpu,
+    label: &str,
+    vertices: &[f32],
+    geometry: CpuGeometry,
+) -> Result<GpuMesh, String> {
     // A mesh the device has no room for is refused, and what draws it draws
     // nothing.
-    let ranges = crate::arena::upload(gpu, label, vertices, indices)?;
+    let ranges = crate::arena::upload(gpu, label, vertices, &geometry.indices())?;
     let mut bounds = Aabb::EMPTY;
-    let mut positions = Vec::with_capacity(vertices.len() / VERTEX_FLOATS);
     for vertex in vertices.as_chunks::<VERTEX_FLOATS>().0 {
-        let position = Vec3::new(vertex[0], vertex[1], vertex[2]);
-        bounds.include(position);
-        positions.push(position);
+        bounds.include(Vec3::new(vertex[0], vertex[1], vertex[2]));
     }
     Ok(GpuMesh {
         bounds,
-        cpu: std::sync::Arc::new(crate::tables::CpuGeometry::new(positions, indices.to_vec())),
+        cpu: std::sync::Arc::new(geometry),
         edges: Default::default(),
         extra: None,
         texture_space: None,
@@ -3328,9 +3355,9 @@ pub(crate) fn upload_vertices(
         vertices: ranges.vertices,
         indices: ranges.indices,
         place: ranges.place,
-        topology,
-        groups,
-        slots,
+        topology: Topology::Triangles,
+        groups: Vec::new(),
+        slots: BTreeMap::new(),
     })
 }
 
@@ -4447,7 +4474,7 @@ impl Renderer {
         let (mesh, parts) = (&row.mesh, &mut tables.parts);
         // The lists hold where a shared mesh lies.
         let alike = drawn.place.is_none()
-            && mesh.cpu.positions.len() == drawn.cpu.positions.len()
+            && mesh.cpu.vertex_count() == drawn.cpu.vertex_count()
             && mesh.groups == drawn.groups
             && mesh.features() == drawn.features()
             && mesh.texture_space == drawn.texture_space
@@ -4486,7 +4513,7 @@ impl Renderer {
         }
         let frames = self.temporal.motion_frames();
         let previous = replaced
-            .filter(|replaced| replaced.cpu.positions.len() == mesh.cpu.positions.len())
+            .filter(|replaced| replaced.cpu.vertex_count() == mesh.cpu.vertex_count())
             .and_then(|replaced| {
                 let drawn = self
                     .deformed_settling

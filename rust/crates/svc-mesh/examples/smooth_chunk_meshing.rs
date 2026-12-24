@@ -198,7 +198,8 @@ fn main() {
                 let mesh = mesh_chunk_coarse_in_world(&world, *coord, &options)
                     .expect("resident, reconstructed and even")
                     .expect("meshes");
-                triangles += mesh.indices.len() / 3;
+                let groups = mesh.groups().iter();
+                triangles += groups.map(|group| group.count as usize / 3).sum::<usize>();
             }
             best = best.min(started.elapsed());
         }

@@ -2851,6 +2851,7 @@ dependencies = [
  "serde",
  "serde_json",
  "svc-collision",
+ "svc-cube-faces",
  "svc-implicit",
  "svc-mesh",
  "svc-rng",
@@ -8595,12 +8596,14 @@ dependencies = [
 name = "render-model"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "image-webp",
  "jpeg-decoder",
  "png",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "svc-cube-faces",
  "svc-ground-marks",
  "svc-ocean",
 ]
@@ -8627,6 +8630,7 @@ dependencies = [
  "render-model",
  "serde",
  "serde_json",
+ "svc-cube-faces",
  "svc-mesh",
  "voxel-bodies-fixture",
 ]
@@ -8709,6 +8713,7 @@ dependencies = [
  "serde_json",
  "servo",
  "surfman",
+ "svc-cube-faces",
  "svc-ground-marks",
  "svc-heightfield",
  "svc-mesh",
@@ -11583,6 +11588,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "svc-cube-faces"
+version = "0.1.0"
+dependencies = [
+ "core-space",
+ "serde",
+]
+
+[[package]]
 name = "svc-ground-marks"
 version = "0.1.0"
 dependencies = [
@@ -11627,6 +11640,7 @@ dependencies = [
  "core-space",
  "core-voxel",
  "rayon",
+ "svc-cube-faces",
  "svc-heightfield",
  "svc-spatial",
  "svc-volume",

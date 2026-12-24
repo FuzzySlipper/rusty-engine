@@ -329,12 +329,13 @@ pub(crate) fn collider_surface(
     // The part each vertex was last put in and its place there: a part's
     // triangles share their vertices, but for the odd one two parts use
     // in turn.
-    let mut placed = vec![(u32::MAX, 0_u32); mesh.positions.len() / 3];
+    let surface = mesh.reconstructed();
+    let mut placed = vec![(u32::MAX, 0_u32); surface.positions.len() / 3];
     for group in mesh.groups.iter().filter(|group| {
         group.surface_mode.is_reconstructed() && !noncollidable.contains(&group.material_slot)
     }) {
         for triangle in (group.start / 3) as usize..((group.start + group.count) / 3) as usize {
-            let owner = mesh.triangle_owners[triangle];
+            let owner = surface.triangle_owners[triangle];
             let local = [
                 owner % size[0],
                 owner / size[0] % size[1],
@@ -344,16 +345,16 @@ pub(crate) fn collider_surface(
             if !wanted[part as usize] {
                 continue;
             }
-            let surface = &mut parts[part as usize];
-            surface.triangles.push(std::array::from_fn(|corner| {
-                let vertex = mesh.indices[triangle * 3 + corner] as usize;
+            let collider = &mut parts[part as usize];
+            collider.triangles.push(std::array::from_fn(|corner| {
+                let vertex = surface.indices[triangle * 3 + corner] as usize;
                 if placed[vertex].0 != part {
-                    placed[vertex] = (part, surface.positions.len() as u32);
+                    placed[vertex] = (part, collider.positions.len() as u32);
                     let at = vertex * 3;
-                    surface.positions.push([
-                        base.x + f64::from(mesh.positions[at]),
-                        base.y + f64::from(mesh.positions[at + 1]),
-                        base.z + f64::from(mesh.positions[at + 2]),
+                    collider.positions.push([
+                        base.x + f64::from(surface.positions[at]),
+                        base.y + f64::from(surface.positions[at + 1]),
+                        base.z + f64::from(surface.positions[at + 2]),
                     ]);
                 }
                 placed[vertex].1
@@ -363,11 +364,11 @@ pub(crate) fn collider_surface(
                 origin.y + i64::from(local[1]),
                 origin.z + i64::from(local[2]),
             );
-            let span = mesh
+            let span = surface
                 .triangle_owner_spans
                 .get(triangle)
                 .map_or([0; 3], |span| span.map(|cells| i64::from(cells) - 1));
-            surface.owners.push(VoxelBox {
+            collider.owners.push(VoxelBox {
                 min: owner,
                 max: VoxelCoord::new(owner.x + span[0], owner.y + span[1], owner.z + span[2]),
             });

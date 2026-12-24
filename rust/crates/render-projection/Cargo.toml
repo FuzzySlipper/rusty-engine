@@ -14,6 +14,7 @@ core-voxel.workspace = true
 engine-spatial = { path = "../engine-spatial" }
 render-model.workspace = true
 serde = { workspace = true, features = ["rc"] }
+svc-cube-faces.workspace = true
 svc-mesh.workspace = true
 
 [dev-dependencies]

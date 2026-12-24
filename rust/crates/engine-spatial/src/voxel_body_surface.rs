@@ -63,8 +63,10 @@ fn blocks_of(
             body.texture_origin(),
             &options,
         )?;
-        let (positions, indices) =
-            mesh.map_or_else(Default::default, |mesh| (mesh.positions, mesh.indices));
+        let (positions, indices) = mesh.map_or_else(Default::default, |mesh| {
+            let mesh = mesh.into_payload();
+            (mesh.positions, mesh.indices)
+        });
         Ok(VoxelBodyBlock::new(block, &positions, &indices, ends))
     };
     in_parallel_by(BLOCKS_PER_THREAD, &blocks, build)

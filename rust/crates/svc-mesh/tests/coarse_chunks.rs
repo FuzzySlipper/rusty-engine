@@ -46,7 +46,8 @@ fn a_coarse_floor_lies_inside_the_fine_one_with_skirts_below_its_borders() {
         .unwrap();
     let coarse = mesh_chunk_coarse_in_world(&world, middle, &options)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .into_payload();
     let heights = |mesh: &svc_mesh::MeshPayload| {
         mesh.positions
             .chunks(3)

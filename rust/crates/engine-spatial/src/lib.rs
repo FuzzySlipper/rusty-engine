@@ -168,6 +168,7 @@ pub use world_origin::{
     WorldOriginRebaseService, WorldOriginState, DEFAULT_LOCAL_COORDINATE_ENVELOPE,
 };
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
@@ -182,7 +183,8 @@ use core_voxel::{VoxelMaterialId, VoxelValue};
 use svc_collision::{
     ChunkSurfaceParts, CollisionHit, CollisionProjection, PreparedChunkParts, Ray,
 };
-use svc_mesh::{mesh_chunk_in_world_with_options, ChunkReach, MeshError, VoxelChange};
+use svc_cube_faces::{CubeFace, CubeMesh, CubeShape, PackedFace};
+use svc_mesh::{ChunkReach, MeshError, VoxelChange, VoxelMesh};
 use svc_spatial::VoxelWorld;
 use svc_volume::{VolumeError, VoxelChunk};
 
@@ -227,14 +229,10 @@ pub struct VoxelMeshChunk {
     /// Voxels per axis: the chunk's box is `size * voxel_size` from its
     /// origin.
     pub size: [u32; 3],
-    /// The vertex and index streams, and every other stream, are shared, so
-    /// a presentation's mesh payload holds them without copying and a
-    /// world-origin rebase moves the chunk without copying them.
-    pub positions: Arc<Vec<f32>>,
-    pub normals: Arc<Vec<f32>>,
-    /// From `origin_voxel`: each group's absolute tile coordinates add
-    /// `svc_mesh::texture_mapping::voxel_tile_offset` of it.
-    pub tile_coordinates: Arc<Vec<f32>>,
+    /// What it draws. This, and every other list here, is shared, so a
+    /// presentation's mesh payload holds it without copying and a
+    /// world-origin rebase moves the chunk without copying it.
+    pub surface: VoxelSurface,
     /// Sixteen unorm8 terrain layer weights per vertex when the session has
     /// terrain layers (`svc_mesh::MeshPayload::layer_weights`); empty
     /// otherwise.
@@ -242,9 +240,6 @@ pub struct VoxelMeshChunk {
     /// The layer each weight stands for when the session has terrain layers
     /// (`svc_mesh::MeshPayload::layer_palette`); empty otherwise.
     pub layer_palette: Arc<Vec<u8>>,
-    /// One occlusion per vertex when the session has vertex occlusion
-    /// (`svc_mesh::MeshPayload::occlusion`); empty otherwise.
-    pub occlusion: Arc<Vec<f32>>,
     /// The chunk's coarse signed distance field over its box
     /// (`svc_mesh::distance_field`, `FIELD_CELLS`³ bytes, x fastest); empty
     /// when the mesher made none.
@@ -253,8 +248,41 @@ pub struct VoxelMeshChunk {
     /// reach changes it without `content_hash`, and republishes the field
     /// alone.
     pub field_hash: u64,
-    pub indices: Arc<Vec<u32>>,
+    /// Ranges of the surface's indices, which they cover.
     pub groups: Arc<Vec<VoxelMeshGroup>>,
+    pub bounds_min: [f32; 3],
+    pub bounds_max: [f32; 3],
+    pub vertices: u32,
+    pub quads: u32,
+    pub faces_culled: u32,
+    /// Owned dual-contouring cells the surface passes through more than
+    /// once, pinched to one vertex (#9507), by absolute coordinate.
+    pub multi_loop_cells: Arc<Vec<[i64; 3]>>,
+}
+
+/// The triangles of a chunk's mesh, as the chunk keeps them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VoxelSurface {
+    /// Cubes alone, by their faces.
+    Cubes {
+        faces: Arc<Vec<PackedFace>>,
+        shape: CubeShape,
+    },
+    /// A reconstructed surface, or cubes that carry terrain layers.
+    Triangles(VoxelTriangles),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VoxelTriangles {
+    pub positions: Arc<Vec<f32>>,
+    pub normals: Arc<Vec<f32>>,
+    /// From the chunk's `origin_voxel`: each group's absolute tile
+    /// coordinates add `svc_mesh::texture_mapping::voxel_tile_offset` of it.
+    pub tile_coordinates: Arc<Vec<f32>>,
+    /// One occlusion per vertex when the session has vertex occlusion
+    /// (`svc_mesh::MeshPayload::occlusion`); empty otherwise.
+    pub occlusion: Arc<Vec<f32>>,
+    pub indices: Arc<Vec<u32>>,
     /// The chunk-local storage index (x-fastest) of the voxel owning each
     /// triangle. Collision maps a reconstructed triangle to its voxel.
     pub triangle_owners: Arc<Vec<u32>>,
@@ -266,14 +294,73 @@ pub struct VoxelMeshChunk {
     /// chunk it reaches (`svc_mesh::remesh_chunk_in_world`). Empty for a
     /// surface of cubes alone.
     pub triangle_sources: Arc<Vec<svc_mesh::TriangleSource>>,
-    pub bounds_min: [f32; 3],
-    pub bounds_max: [f32; 3],
-    pub vertices: u32,
-    pub quads: u32,
-    pub faces_culled: u32,
-    /// Owned dual-contouring cells the surface passes through more than
-    /// once, pinched to one vertex (#9507), by absolute coordinate.
-    pub multi_loop_cells: Arc<Vec<[i64; 3]>>,
+}
+
+impl VoxelTriangles {
+    /// Those of `mesh` in a chunk of `size` voxels from `origin`.
+    fn of(mesh: &mut svc_mesh::MeshPayload, origin: [i64; 3], size: [u32; 3]) -> Self {
+        let size = size.map(i64::from);
+        let owner = |owner: &[i64; 3]| {
+            let local: [i64; 3] = std::array::from_fn(|axis| owner[axis] - origin[axis]);
+            debug_assert!((0..3).all(|axis| (0..size[axis]).contains(&local[axis])));
+            ((local[2] * size[1] + local[1]) * size[0] + local[0]) as u32
+        };
+        Self {
+            triangle_owners: Arc::new(mesh.triangle_owners.iter().map(owner).collect()),
+            positions: Arc::new(std::mem::take(&mut mesh.positions)),
+            normals: Arc::new(std::mem::take(&mut mesh.normals)),
+            tile_coordinates: Arc::new(std::mem::take(&mut mesh.tile_coordinates)),
+            occlusion: Arc::new(std::mem::take(&mut mesh.occlusion)),
+            indices: Arc::new(std::mem::take(&mut mesh.indices)),
+            triangle_owner_spans: Arc::new(std::mem::take(&mut mesh.triangle_owner_spans)),
+            triangle_sources: Arc::new(std::mem::take(&mut mesh.triangle_sources)),
+        }
+    }
+}
+
+impl VoxelMeshChunk {
+    /// Its surface as triangles: a mesh of cubes is expanded to them.
+    pub fn triangles(&self) -> Cow<'_, VoxelTriangles> {
+        match &self.surface {
+            VoxelSurface::Triangles(triangles) => Cow::Borrowed(triangles),
+            VoxelSurface::Cubes { faces, shape } => {
+                let cubes = CubeMesh {
+                    faces,
+                    shape: *shape,
+                };
+                let streams = cubes.streams();
+                let owner = |face: &PackedFace| {
+                    let [x, y, z] = CubeFace::unpack(*face).cell.map(u32::from);
+                    [(z * self.size[1] + y) * self.size[0] + x; 2]
+                };
+                Cow::Owned(VoxelTriangles {
+                    positions: Arc::new(streams.positions),
+                    normals: Arc::new(streams.normals),
+                    tile_coordinates: Arc::new(streams.tiles),
+                    occlusion: Arc::new(streams.light),
+                    indices: Arc::new(streams.indices),
+                    triangle_owners: Arc::new(faces.iter().flat_map(owner).collect()),
+                    ..VoxelTriangles::default()
+                })
+            }
+        }
+    }
+
+    /// The triangles its reconstructed surface is among. A mesh of cubes
+    /// alone has none.
+    fn reconstructed(&self) -> Cow<'_, VoxelTriangles> {
+        match &self.surface {
+            VoxelSurface::Triangles(triangles) => Cow::Borrowed(triangles),
+            VoxelSurface::Cubes { .. } => Cow::Owned(VoxelTriangles::default()),
+        }
+    }
+
+    /// How many indices its groups cover.
+    pub fn index_count(&self) -> u32 {
+        self.groups
+            .last()
+            .map_or(0, |group| group.start + group.count)
+    }
 }
 
 /// Coarse meshes built together ([`VoxelCollisionScene::coarse_mesh_chunks`]).
@@ -863,14 +950,7 @@ impl VoxelCollisionScene {
                 &self.mesh_options,
             )?;
             Some(mesh.map_err(CollisionSceneError::Mesh).map(|mesh| {
-                let mesh = voxel_mesh_chunk(
-                    coordinate,
-                    grid.voxel_min_world(grid.chunk_origin_voxel(coordinate)),
-                    grid.chunk_origin_voxel(coordinate).to_array(),
-                    grid.chunk_dims().to_array(),
-                    grid.voxel_size() as f32,
-                    mesh,
-                );
+                let mesh = place_mesh(grid, coordinate, mesh);
                 (mesh, started.elapsed().as_micros() as u64)
             }))
         });
@@ -2143,17 +2223,18 @@ impl RebuildSource<'_> {
                 count: group.count,
             })
             .collect();
+        let surface = before.reconstructed();
         let mesh = svc_mesh::ChunkMesh {
-            positions: &before.positions,
-            normals: &before.normals,
-            tile_coordinates: &before.tile_coordinates,
+            positions: &surface.positions,
+            normals: &surface.normals,
+            tile_coordinates: &surface.tile_coordinates,
             layer_weights: &before.layer_weights,
             layer_palette: &before.layer_palette,
-            occlusion: &before.occlusion,
-            indices: &before.indices,
+            occlusion: &surface.occlusion,
+            indices: &surface.indices,
             groups: &groups,
-            triangle_owners: &before.triangle_owners,
-            triangle_sources: &before.triangle_sources,
+            triangle_owners: &surface.triangle_owners,
+            triangle_sources: &surface.triangle_sources,
             multi_loop_cells: &before.multi_loop_cells,
         };
         let remeshed =
@@ -2164,7 +2245,7 @@ impl RebuildSource<'_> {
                 .map(|remeshed| match remeshed {
                     svc_mesh::Remesh::Same => RebuiltMesh::Same,
                     svc_mesh::Remesh::Mesh(mesh) => {
-                        let mut chunk = place_mesh(self.world.grid(), coordinate, *mesh);
+                        let mut chunk = place_mesh(self.world.grid(), coordinate, mesh);
                         // The field depends on which voxels are solid alone.
                         if field_dirty.contains(&coordinate) {
                             chunk.distance_field = Arc::new(
@@ -2243,8 +2324,8 @@ impl RebuildSource<'_> {
                 match part {
                     Some((before, reach))
                         if installed == Some(before.content_hash ^ participation)
-                            && before.triangle_owner_spans.is_empty()
-                            && mesh.triangle_owner_spans.is_empty() =>
+                            && (before.reconstructed().triangle_owner_spans).is_empty()
+                            && (mesh.reconstructed().triangle_owner_spans).is_empty() =>
                     {
                         let replaced =
                             surface_collision::moved_parts(self.world, coordinate, reach);
@@ -2365,26 +2446,84 @@ pub(crate) fn build_mesh_chunk(
     options: &SurfaceMeshOptions,
 ) -> Result<VoxelMeshChunk, CollisionSceneError> {
     let grid = world.grid();
-    let mesh = mesh_chunk_in_world_with_options(world, coordinate, options)
+    let mesh = svc_mesh::mesh_voxel_chunk(world, coordinate, options)
         .expect("resident coordinate")
         .map_err(CollisionSceneError::Mesh)?;
     Ok(place_mesh(grid, coordinate, mesh))
 }
 
-fn place_mesh(
-    grid: VoxelGridSpec,
-    coordinate: ChunkCoord,
-    mesh: svc_mesh::MeshPayload,
-) -> VoxelMeshChunk {
-    let origin = grid.chunk_origin_voxel(coordinate);
-    voxel_mesh_chunk(
-        coordinate,
-        grid.voxel_min_world(origin),
-        origin.to_array(),
-        grid.chunk_dims().to_array(),
-        grid.voxel_size() as f32,
-        mesh,
-    )
+fn place_mesh(grid: VoxelGridSpec, coordinate: ChunkCoord, mesh: VoxelMesh) -> VoxelMeshChunk {
+    let first = grid.chunk_origin_voxel(coordinate);
+    let origin = grid.voxel_min_world(first);
+    let (origin_voxel, size) = (first.to_array(), grid.chunk_dims().to_array());
+    let (mut layer_weights, mut layer_palette) = (Vec::new(), Vec::new());
+    let mut multi_loop_cells = Vec::new();
+    let (content_hash, surface);
+    let (surface_mode, groups, bounds, stats, field) = match mesh {
+        VoxelMesh::Cubes(cubes) => {
+            content_hash = cube_faces_hash(&cubes);
+            surface = VoxelSurface::Cubes {
+                faces: Arc::new(cubes.faces),
+                shape: cubes.shape,
+            };
+            let field = cubes.distance_field;
+            (
+                cubes.surface_mode,
+                cubes.groups,
+                cubes.bounds,
+                cubes.stats,
+                field,
+            )
+        }
+        VoxelMesh::Triangles(mut mesh) => {
+            content_hash = mesh_payload_hash(&mesh);
+            surface = VoxelSurface::Triangles(VoxelTriangles::of(&mut mesh, origin_voxel, size));
+            (layer_weights, layer_palette) = (mesh.layer_weights, mesh.layer_palette);
+            multi_loop_cells = mesh.multi_loop_cells;
+            let field = mesh.distance_field;
+            (
+                mesh.surface_mode,
+                mesh.groups,
+                mesh.bounds,
+                mesh.stats,
+                field,
+            )
+        }
+    };
+    let distance_field = field.map_or_else(Vec::new, |field| field.data);
+    VoxelMeshChunk {
+        chunk: coordinate.to_array(),
+        content_hash,
+        field_hash: field_hash(&distance_field),
+        surface_mode,
+        translation: [origin.x as f32, origin.y as f32, origin.z as f32],
+        origin_voxel,
+        voxel_size: grid.voxel_size() as f32,
+        size,
+        surface,
+        layer_weights: Arc::new(layer_weights),
+        layer_palette: Arc::new(layer_palette),
+        distance_field: Arc::new(distance_field),
+        groups: Arc::new(
+            groups
+                .into_iter()
+                .map(|group| VoxelMeshGroup {
+                    state: group.state,
+                    material_slot: group.material_slot,
+                    direction: group.direction,
+                    surface_mode: group.surface_mode,
+                    start: group.start,
+                    count: group.count,
+                })
+                .collect(),
+        ),
+        bounds_min: bounds.min,
+        bounds_max: bounds.max,
+        vertices: stats.vertices,
+        quads: stats.quads,
+        faces_culled: stats.faces_culled,
+        multi_loop_cells: Arc::new(multi_loop_cells),
+    }
 }
 
 /// The chunks whose coarse meshes a change to `changed` reaches: a coarse
@@ -2425,72 +2564,6 @@ fn material_voxel_at(
         address: grid.chunk_local_to_voxel(coordinate, local).to_array(),
         material_slot: material.raw(),
     })
-}
-
-fn voxel_mesh_chunk(
-    coordinate: ChunkCoord,
-    origin: WorldPos,
-    origin_voxel: [i64; 3],
-    size: [u32; 3],
-    voxel_size: f32,
-    mesh: svc_mesh::MeshPayload,
-) -> VoxelMeshChunk {
-    let voxels = size;
-    let size = size.map(i64::from);
-    let content_hash = mesh_payload_hash(&mesh);
-    let triangle_owners = mesh
-        .triangle_owners
-        .iter()
-        .map(|owner| {
-            let local: [i64; 3] = std::array::from_fn(|axis| owner[axis] - origin_voxel[axis]);
-            debug_assert!((0..3).all(|axis| (0..size[axis]).contains(&local[axis])));
-            ((local[2] * size[1] + local[1]) * size[0] + local[0]) as u32
-        })
-        .collect();
-    let distance_field = mesh
-        .distance_field
-        .map_or_else(Vec::new, |field| field.data);
-    let field_hash = field_hash(&distance_field);
-    VoxelMeshChunk {
-        chunk: coordinate.to_array(),
-        content_hash,
-        field_hash,
-        surface_mode: mesh.surface_mode,
-        translation: [origin.x as f32, origin.y as f32, origin.z as f32],
-        origin_voxel,
-        voxel_size,
-        size: voxels,
-        positions: Arc::new(mesh.positions),
-        normals: Arc::new(mesh.normals),
-        tile_coordinates: Arc::new(mesh.tile_coordinates),
-        layer_weights: Arc::new(mesh.layer_weights),
-        layer_palette: Arc::new(mesh.layer_palette),
-        occlusion: Arc::new(mesh.occlusion),
-        distance_field: Arc::new(distance_field),
-        indices: Arc::new(mesh.indices),
-        groups: Arc::new(
-            mesh.groups
-                .into_iter()
-                .map(|group| VoxelMeshGroup {
-                    state: group.state,
-                    material_slot: group.material_slot,
-                    direction: group.direction,
-                    surface_mode: group.surface_mode,
-                    start: group.start,
-                    count: group.count,
-                })
-                .collect(),
-        ),
-        triangle_owners: Arc::new(triangle_owners),
-        triangle_owner_spans: Arc::new(mesh.triangle_owner_spans),
-        triangle_sources: Arc::new(mesh.triangle_sources),
-        bounds_min: mesh.bounds.min,
-        bounds_max: mesh.bounds.max,
-        vertices: mesh.stats.vertices,
-        quads: mesh.stats.quads,
-        faces_culled: mesh.stats.faces_culled,
-        multi_loop_cells: Arc::new(mesh.multi_loop_cells),
-    }
 }
 
 /// A retained chunk with its distance field rebuilt from the world as it is
@@ -2557,18 +2630,7 @@ fn mesh_payload_hash(mesh: &svc_mesh::MeshPayload) -> u64 {
     hash.words(mesh.layer_palette.iter().copied().map(u32::from));
     hash.words([mesh.indices.len() as u32]);
     hash.words(mesh.indices.iter().copied());
-    for group in &mesh.groups {
-        hash.words([
-            u32::from(group.material_slot),
-            u32::from(group.state),
-            group
-                .direction
-                .map_or(u32::MAX, |direction| direction as u32),
-            group.start,
-            group.count,
-        ]);
-        hash.words(group.surface_mode.as_str().bytes().map(u32::from));
-    }
+    hash.groups(&mesh.groups);
     hash.words(
         mesh.bounds
             .min
@@ -2576,6 +2638,19 @@ fn mesh_payload_hash(mesh: &svc_mesh::MeshPayload) -> u64 {
             .chain(mesh.bounds.max)
             .map(f32::to_bits),
     );
+    hash.finish()
+}
+
+/// As [`mesh_payload_hash`], of what a mesh of cubes is expanded from. Its
+/// chunk's place and cell size are its session's.
+fn cube_faces_hash(cubes: &svc_mesh::CubeFaces) -> u64 {
+    let mut hash = WordHash::default();
+    hash.words(cubes.surface_mode.as_str().bytes().map(u32::from));
+    let light = cubes.shape.corner_light;
+    hash.words(light.into_iter().flatten().map(f32::to_bits));
+    hash.words([cubes.faces.len() as u32]);
+    hash.words(cubes.faces.iter().flatten().copied());
+    hash.groups(&cubes.groups);
     hash.finish()
 }
 
@@ -2612,6 +2687,21 @@ impl WordHash {
                 .wrapping_mul(0x9e37_79b9_7f4a_7c15)
                 .rotate_left(31);
             self.words += 1;
+        }
+    }
+
+    fn groups(&mut self, groups: &[svc_mesh::MeshGroup]) {
+        for group in groups {
+            self.words([
+                u32::from(group.material_slot),
+                u32::from(group.state),
+                group
+                    .direction
+                    .map_or(u32::MAX, |direction| direction as u32),
+                group.start,
+                group.count,
+            ]);
+            self.words(group.surface_mode.as_str().bytes().map(u32::from));
         }
     }
 

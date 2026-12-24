@@ -11,6 +11,7 @@ use core_voxel::VoxelValue;
 use svc_mesh::{
     mesh_chunk_in_world_with_options, mesh_surface_region, MaterialSurface, MeshPayload,
     SurfaceCharacter, SurfaceMaterials, SurfaceMeshOptions, SurfaceMode, VertexPlacement,
+    VoxelMesh,
 };
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
@@ -116,7 +117,8 @@ fn a_grid_draws_what_a_scene_draws_of_its_voxels_whole_or_in_regions() {
                 &options,
             )
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .into_payload();
             assert_eq!(whole.positions, scene.positions);
             assert_eq!(whole.normals, scene.normals);
             assert_eq!(whole.indices, scene.indices);
@@ -138,7 +140,7 @@ fn a_grid_draws_what_a_scene_draws_of_its_voxels_whole_or_in_regions() {
                             VoxelCoord::ORIGIN,
                             &options,
                         );
-                        parts.extend(part.unwrap());
+                        parts.extend(part.unwrap().map(VoxelMesh::into_payload));
                     }
                 }
             }

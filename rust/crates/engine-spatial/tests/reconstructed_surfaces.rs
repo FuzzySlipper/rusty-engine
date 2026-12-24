@@ -633,7 +633,7 @@ fn a_merged_blocky_floor_names_the_voxel_under_each_hit() {
     .unwrap();
     // The middle chunk's top is one 6 × 6 rectangle inside the 28 faces
     // that touch its border: 58 triangles, not 128.
-    let middle = scene.mesh_chunk([1, 0, 1]).unwrap();
+    let middle = scene.mesh_chunk([1, 0, 1]).unwrap().triangles();
     let top = middle
         .indices
         .chunks(3)

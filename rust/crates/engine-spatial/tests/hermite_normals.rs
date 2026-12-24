@@ -79,7 +79,11 @@ fn crossing_count(scene: &VoxelCollisionScene) -> usize {
 fn mesh_positions(scene: &VoxelCollisionScene) -> Vec<u32> {
     scene
         .mesh_chunks()
-        .flat_map(|chunk| chunk.positions.iter().map(|value| value.to_bits()))
+        .flat_map(|chunk| {
+            let positions = chunk.triangles().positions.clone();
+            let bits = positions.iter().map(|value| value.to_bits());
+            bits.collect::<Vec<_>>()
+        })
         .collect()
 }
 
@@ -101,7 +105,7 @@ fn edge_error(scene: &VoxelCollisionScene) -> (f64, f64) {
     let mut sum = 0.0;
     let mut count = 0;
     for chunk in scene.mesh_chunks() {
-        for vertex in chunk.positions.as_chunks::<3>().0 {
+        for vertex in chunk.triangles().positions.as_chunks::<3>().0 {
             let point: [f64; 3] = std::array::from_fn(|axis| {
                 f64::from(chunk.translation[axis]) + f64::from(vertex[axis])
             });
@@ -147,6 +151,7 @@ fn both_chunks_at_a_seam_place_the_same_vertices() {
     let world = |coord: [i64; 3]| -> Vec<[u32; 3]> {
         let chunk = scene.mesh_chunk(coord).expect("resident");
         chunk
+            .triangles()
             .positions
             .as_chunks::<3>()
             .0
@@ -282,7 +287,7 @@ fn a_crater_rim_keeps_the_walls_it_meets() {
         let largest = |scene: &VoxelCollisionScene| -> f64 {
             let mut largest: f64 = 0.0;
             for chunk in scene.mesh_chunks() {
-                for vertex in chunk.positions.as_chunks::<3>().0 {
+                for vertex in chunk.triangles().positions.as_chunks::<3>().0 {
                     let point: [f64; 3] = std::array::from_fn(|axis| {
                         f64::from(chunk.translation[axis]) + f64::from(vertex[axis])
                     });
@@ -333,7 +338,7 @@ fn a_refused_rebuild_leaves_the_crossings_as_they_were() {
     let mut limited = options(false);
     limited.limits.max_indices = scene
         .mesh_chunks()
-        .map(|chunk| chunk.indices.len() as u32)
+        .map(|chunk| chunk.index_count())
         .max()
         .unwrap();
     scene.set_mesh_options(limited).unwrap();

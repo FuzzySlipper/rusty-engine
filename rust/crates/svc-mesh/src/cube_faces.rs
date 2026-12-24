@@ -1,0 +1,184 @@
+//! A mesh of cubes alone, kept as its faces (`svc_cube_faces`) with the
+//! groups, bounds and counts a [`MeshPayload`] has.
+
+use std::collections::BTreeSet;
+
+use svc_cube_faces::{
+    state_direction, CubeFace, CubeMesh, CubeShape, PackedFace, FACE_INDICES, FACE_VERTICES,
+};
+
+use crate::{
+    cube_layer_weights, distance_field, MeshBounds, MeshError, MeshGroup, MeshPayload, MeshStats,
+    Quad, SurfaceMeshLimits, SurfaceMeshOptions, SurfaceMode, VoxelMesh,
+};
+
+/// A mesh of cubes alone. Its groups' ranges are of the indices its faces
+/// expand to, [`FACE_INDICES`] each.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CubeFaces {
+    pub surface_mode: SurfaceMode,
+    pub faces: Vec<PackedFace>,
+    pub shape: CubeShape,
+    /// The absolute cell its grid starts at.
+    pub origin: [i64; 3],
+    pub groups: Vec<MeshGroup>,
+    pub bounds: MeshBounds,
+    pub stats: MeshStats,
+    /// [`MeshPayload::distance_field`].
+    pub distance_field: Option<distance_field::DistanceField>,
+}
+
+impl CubeFaces {
+    /// The faces of `quads`, which are in cells from the shape's base and
+    /// ordered by slot, state and direction. `seen` is how many cell faces
+    /// they merge and how many were hidden.
+    pub(crate) fn of(
+        quads: &[Quad],
+        shape: CubeShape,
+        origin: [i64; 3],
+        [source_faces, faces_culled]: [u32; 2],
+        limits: SurfaceMeshLimits,
+    ) -> Result<Self, MeshError> {
+        let vertices = quads.len() as u64 * FACE_VERTICES as u64;
+        if vertices > u64::from(limits.max_vertices) {
+            return Err(MeshError::TooManyVertices { vertices });
+        }
+        let indices = quads.len() as u64 * FACE_INDICES as u64;
+        if indices > u64::from(limits.max_indices) {
+            return Err(MeshError::TooManyIndices {
+                indices,
+                limit: limits.max_indices,
+            });
+        }
+        let slots: BTreeSet<_> = quads.iter().map(|quad| quad.slot).collect();
+        if slots.len() as u64 > u64::from(limits.max_material_partitions) {
+            return Err(MeshError::TooManyMaterialPartitions {
+                partitions: slots.len() as u64,
+                limit: limits.max_material_partitions,
+            });
+        }
+
+        let mut faces = Vec::with_capacity(quads.len());
+        let mut groups: Vec<MeshGroup> = Vec::new();
+        let (mut low, mut high) = ([u16::MAX; 3], [0; 3]);
+        for quad in quads {
+            let direction = Some(state_direction(quad.dir, quad.state));
+            match groups.last_mut() {
+                Some(last)
+                    if (last.material_slot, last.state, last.direction)
+                        == (quad.slot, quad.state, direction) =>
+                {
+                    last.count += FACE_INDICES as u32;
+                }
+                _ => groups.push(MeshGroup {
+                    state: quad.state,
+                    material_slot: quad.slot,
+                    direction,
+                    surface_mode: SurfaceMode::GreedyCubes,
+                    start: (faces.len() * FACE_INDICES) as u32,
+                    count: FACE_INDICES as u32,
+                }),
+            }
+            let edges = quad
+                .coordinate
+                .into_iter()
+                .chain([quad.u_length, quad.v_length].map(|side| i64::from(side) - 1));
+            if edges.into_iter().any(|edge| u8::try_from(edge).is_err()) {
+                return Err(MeshError::CoordinateRangeTooLarge);
+            }
+            let face = CubeFace {
+                cell: quad.coordinate.map(|cell| cell as u8),
+                sides: [quad.u_length as u16, quad.v_length as u16],
+                direction: quad.dir,
+                turns: (quad.state & 3) as u8,
+                levels: quad.occlusion,
+            };
+            let [first, _, last, _] = face.corners();
+            for axis in 0..3 {
+                low[axis] = low[axis].min(first[axis]);
+                high[axis] = high[axis].max(last[axis]);
+            }
+            faces.push(face.pack());
+        }
+        let bounds = if faces.is_empty() {
+            MeshBounds {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            }
+        } else {
+            MeshBounds {
+                min: shape.position(low),
+                max: shape.position(high),
+            }
+        };
+        Ok(Self {
+            surface_mode: SurfaceMode::GreedyCubes,
+            stats: MeshStats {
+                surface_mode: SurfaceMode::GreedyCubes,
+                vertices: vertices as u32,
+                indices: indices as u32,
+                triangles: quads.len() as u32 * 2,
+                quads: quads.len() as u32,
+                faces_emitted: quads.len() as u32,
+                source_faces,
+                faces_culled,
+                sampled_cells: 0,
+                qef_rank_deficient: 0,
+                qef_fallbacks: 0,
+                multi_loop_cells: 0,
+            },
+            faces,
+            shape,
+            origin,
+            groups,
+            bounds,
+            distance_field: None,
+        })
+    }
+
+    /// Its faces with their layers' weights at their corners, when `options`
+    /// has terrain layers: those are kept by the vertex.
+    pub(crate) fn layered(self, options: &SurfaceMeshOptions) -> VoxelMesh {
+        let Some(layers) = &options.terrain_layers else {
+            return VoxelMesh::Cubes(Box::new(self));
+        };
+        let mut payload = self.into_payload();
+        cube_layer_weights(&mut payload, layers);
+        VoxelMesh::Triangles(Box::new(payload))
+    }
+
+    /// The mesh as triangles.
+    pub fn into_payload(self) -> MeshPayload {
+        let streams = CubeMesh {
+            faces: &self.faces,
+            shape: self.shape,
+        }
+        .streams();
+        let owner = |face: &PackedFace| {
+            let cell = CubeFace::unpack(*face).cell;
+            let owner = std::array::from_fn(|axis| {
+                self.origin[axis] + i64::from(self.shape.base[axis]) + i64::from(cell[axis])
+            });
+            [owner; 2]
+        };
+        MeshPayload {
+            surface_mode: self.surface_mode,
+            positions: streams.positions,
+            normals: streams.normals,
+            tile_coordinates: streams.tiles,
+            layer_weights: Vec::new(),
+            layer_palette: Vec::new(),
+            wide_weights: Vec::new(),
+            occlusion: streams.light,
+            indices: streams.indices,
+            groups: self.groups,
+            triangle_owners: self.faces.iter().flat_map(owner).collect(),
+            triangle_owner_spans: Vec::new(),
+            triangle_sources: Vec::new(),
+            multi_loop_cells: Vec::new(),
+            bounds: self.bounds,
+            stats: self.stats,
+            distance_field: self.distance_field,
+        }
+    }
+}

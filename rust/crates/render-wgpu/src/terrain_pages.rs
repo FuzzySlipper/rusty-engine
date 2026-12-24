@@ -128,10 +128,10 @@ impl TerrainPage {
                     payload: crate::heightfield_mesh::expanded(&self.asset.payload).into_owned(),
                     ..(*self.asset).clone()
                 };
-                let streams =
-                    crate::resources::mesh_streams(&asset.payload, &crate::resources::NoResources)
+                let data =
+                    crate::resources::mesh_data(&asset.payload, &crate::resources::NoResources)
                         .ok()?;
-                crate::apply::upload_static_mesh(gpu, &asset, &streams)
+                crate::apply::upload_static_mesh(gpu, &asset, data)
                     .ok()
                     .map(Arc::new)
             })

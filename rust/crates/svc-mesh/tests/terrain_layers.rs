@@ -118,7 +118,8 @@ fn a_coarse_chunk_weighs_every_vertex_its_skirts_add() {
         let coarse =
             mesh_chunk_coarse_in_world(&world, ChunkCoord::new(cx, 0, 0), &options(Some(2)))
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .into_payload();
         assert!(!coarse.positions.is_empty());
         assert_eq!(
             coarse.layer_weights.len(),

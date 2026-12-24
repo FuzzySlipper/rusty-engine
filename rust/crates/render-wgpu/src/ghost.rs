@@ -530,8 +530,8 @@ impl Renderer {
                     &self.tables.parts.gpu[*part as usize * crate::tables::PART_ROW_FLOATS..][..16],
                 );
                 let range = cpu.range(meta.first_index + meta.owner, meta.index_count);
-                for index in &cpu.indices[range] {
-                    bounds.include(world.transform_point3(cpu.positions[*index as usize]));
+                for corner in cpu.corners(range).iter().flatten() {
+                    bounds.include(world.transform_point3(corner));
                 }
             }
         }

@@ -144,6 +144,7 @@ fn body_mesh(body: &VoxelBody, roughness: f32) -> MeshPayload {
     )
     .unwrap()
     .unwrap()
+    .into_payload()
 }
 
 fn body_triangles(body: &VoxelBody, roughness: f32) -> Vec<Triangle> {

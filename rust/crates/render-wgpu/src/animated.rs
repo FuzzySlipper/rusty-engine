@@ -1253,7 +1253,7 @@ impl Renderer {
                         .map(Drawn::Positions),
                     };
                     let Some(drawn_as) = drawn_as else { continue };
-                    let own = mesh.cpu.positions.len();
+                    let own = mesh.cpu.vertex_count();
                     let copies = instance
                         .split
                         .as_ref()
@@ -1447,7 +1447,7 @@ impl Renderer {
                         mesh.bounds = vertex_bounds(&vertices);
                         mesh.cpu = std::sync::Arc::new(crate::tables::CpuGeometry::new(
                             vertex_positions(&vertices),
-                            mesh.cpu.indices.clone(),
+                            mesh.cpu.indices().into_owned(),
                         ));
                     }
                     Skinned::Gpu {
@@ -1587,7 +1587,8 @@ impl Renderer {
                         });
                     match (&before.drawn, target.as_mut()) {
                         (Drawn::Positions(drawn), None) => {
-                            let current = mesh.cpu.positions.clone();
+                            let current = mesh.cpu.positions().into_owned();
+                            let drawn = drawn.positions();
                             let positions: Vec<Vec3> = (0..current.len())
                                 .map(|output| {
                                     let index = match output.checked_sub(own) {
@@ -1600,11 +1601,7 @@ impl Renderer {
                                                 .map_or(vertex as usize, |(index, _)| *index)
                                         }
                                     };
-                                    drawn
-                                        .positions
-                                        .get(index)
-                                        .copied()
-                                        .unwrap_or(current[output])
+                                    drawn.get(index).copied().unwrap_or(current[output])
                                 })
                                 .collect();
                             let mut previous = vec![0.0; positions.len() * VERTEX_FLOATS];
@@ -2478,7 +2475,7 @@ impl Renderer {
                     crate::tables::MeshRef::AnimatedSkinned(_, node, primitive) => instance
                         .skinned
                         .get(&(*node, *primitive))
-                        .map_or(0, |mesh| mesh.cpu.indices.len()),
+                        .map_or(0, |mesh| mesh.cpu.index_count()),
                     _ => primitive.indices.len(),
                 };
                 parts.push((
@@ -2688,7 +2685,7 @@ impl Renderer {
         };
         Some(std::sync::Arc::new(crate::tables::CpuGeometry::new(
             pose.positions(),
-            mesh.cpu.indices.clone(),
+            mesh.cpu.indices().into_owned(),
         )))
     }
 

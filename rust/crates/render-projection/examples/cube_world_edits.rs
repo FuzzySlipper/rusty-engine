@@ -19,7 +19,7 @@ use engine_spatial::{
     SurfaceMeshOptions, VoxelChunkIdentity, VoxelChunkPayload, VoxelChunkResidencyOperation,
     VoxelChunkResidencyService, VoxelCollisionScene, VoxelEdit, VoxelEditService,
 };
-use render_model::{MeshPayloadSource, RenderDiff, RenderMaterialDescriptor, Transform};
+use render_model::{RenderDiff, RenderMaterialDescriptor, Transform};
 use render_projection::{VoxelProjectionInstance, VoxelRenderProjector};
 
 const WORLD: [i64; 3] = [128, 64, 128];
@@ -255,11 +255,9 @@ fn payload_bytes(op: &RenderDiff) -> usize {
     let RenderDiff::ReplaceMeshPayload { payload, .. } = op else {
         return 0;
     };
-    let MeshPayloadSource::Inline { indices, .. } = &payload.source else {
-        return 0;
-    };
     // As the renderer uploads it: 12 floats a vertex, and the indices.
-    payload.layout.vertex_count as usize * 48 + indices.len() * 4
+    let layout = &payload.layout;
+    layout.vertex_count as usize * 48 + layout.index_count as usize * 4
 }
 
 fn report(name: &str, mut samples: Vec<Sample>) {

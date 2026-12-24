@@ -376,7 +376,7 @@ pub fn decode_mesh_resource_payload(
                 bytes,
                 offset,
                 vertex_count,
-                4,
+                payload.layout.color_components(),
                 MeshResourceStreamKind::Colors,
                 *byte_length,
             )
@@ -502,7 +502,9 @@ fn mesh_stream_bytes(payload: &MeshPayloadDescriptor) -> Option<usize> {
                 0
             })?
             .checked_add(if colors.is_some() {
-                vertices.checked_mul(4)?.checked_mul(4)?
+                vertices
+                    .checked_mul(payload.layout.color_components())?
+                    .checked_mul(4)?
             } else {
                 0
             }),

@@ -13,8 +13,8 @@ use voxel_bodies_fixture::{
 
 use super::*;
 
-/// A drawn block: its vertices, its indices and its groups' ranges.
-type Block = (Vec<u32>, Vec<u32>, Vec<(u32, u32)>);
+/// A drawn block: its faces, where it is and its groups' ranges.
+type Block = (Vec<[u32; 2]>, [i32; 3], Vec<(u32, u32)>);
 
 /// The blocks a list of operations leaves on the screen, in a stable order.
 fn blocks(operations: &[RenderDiff]) -> Vec<Block> {
@@ -25,15 +25,12 @@ fn blocks(operations: &[RenderDiff]) -> Vec<Block> {
             _ => None,
         })
         .map(|payload| {
-            let MeshPayloadSource::Inline {
-                positions, indices, ..
-            } = &payload.source
-            else {
-                panic!("inline streams")
+            let MeshPayloadSource::CubeFaces(cubes) = &payload.source else {
+                panic!("a mesh of cubes")
             };
             (
-                positions.iter().map(|at| at.to_bits()).collect(),
-                indices.to_vec(),
+                cubes.faces.to_vec(),
+                cubes.shape.base,
                 payload
                     .groups
                     .iter()

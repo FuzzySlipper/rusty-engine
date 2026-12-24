@@ -44,6 +44,7 @@ RENDER_WGPU_WORKSPACE_DEPENDENCIES = frozenset(
         "render-presentation",
         "render-shaders",
         "render-video",
+        "svc-cube-faces",
         "svc-ground-marks",
         "svc-heightfield",
         "svc-ocean",

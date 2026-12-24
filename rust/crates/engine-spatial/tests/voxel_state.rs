@@ -73,7 +73,7 @@ fn differing_states_do_not_greedily_merge_and_rotation_selects_local_face() {
     .unwrap();
     let chunk = &scene.mesh_chunks().cloned().collect::<Vec<_>>()[0];
     assert_eq!(
-        chunk.indices.len(),
+        chunk.index_count(),
         60,
         "ten exposed faces separated by state"
     );
@@ -82,17 +82,16 @@ fn differing_states_do_not_greedily_merge_and_rotation_selects_local_face() {
         .iter()
         .find(|g| g.state == 5 && g.direction == Some(Direction6::PosZ))
         .unwrap();
-    let index = chunk.indices[rotated_right.start as usize] as usize;
+    let triangles = chunk.triangles();
+    let index = triangles.indices[rotated_right.start as usize] as usize;
     assert_eq!(
-        &chunk.normals[index * 3..index * 3 + 3],
+        &triangles.normals[index * 3..index * 3 + 3],
         &[1.0, 0.0, 0.0],
         "world +X uses authored +Z after a quarter turn"
     );
     let standard = VoxelCollisionScene::from_solid_voxels(1.0, 8, [[0, 0, 0], [1, 0, 0]]).unwrap();
     assert_eq!(
-        standard.mesh_chunks().cloned().collect::<Vec<_>>()[0]
-            .indices
-            .len(),
+        standard.mesh_chunks().cloned().collect::<Vec<_>>()[0].index_count(),
         36
     );
 }

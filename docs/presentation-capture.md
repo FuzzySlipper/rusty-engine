@@ -129,7 +129,8 @@ held; the answer reports the file's size, entry count and write time.
 The file is a [Product container](csharp-product-project.md#release-container):
 `scene.json` holds the metadata, `call.json` the baseline with its state, as
 the value a renderer is handed, and `resources/<identity>` each resource. Inline
-mesh streams are stored as packed binary mesh resources.
+mesh streams are stored as packed binary mesh resources; a mesh of cubes stays in
+the call as its faces.
 
 `rusty-scene-render <snapshot> <out.png> [--width W] [--height H] [--frames
 N] [--walk M] [--turn D]` (in the runtime pack's `bin/`) applies the snapshot to a fresh renderer on

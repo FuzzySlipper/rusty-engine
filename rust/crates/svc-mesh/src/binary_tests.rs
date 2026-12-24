@@ -8,8 +8,8 @@ use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
 use crate::{
-    mesh_chunk_in_world_with_options, mesh_cube_region, mesh_greedy_chunk_by_cell, MeshPayload,
-    Neighbourhood, SurfaceMeshOptions,
+    mesh_chunk_in_world_with_options, mesh_cube_region, mesh_greedy_chunk_by_cell, CubeFaces,
+    MeshPayload, Neighbourhood, SurfaceMeshOptions,
 };
 
 const WATER: u16 = 7;
@@ -48,7 +48,9 @@ fn by_cell(world: &VoxelWorld, options: &SurfaceMeshOptions) -> MeshPayload {
     let (spec, coord) = (world.grid(), ChunkCoord::ORIGIN);
     let around = Neighbourhood::around(world, &spec, coord);
     let chunk = world.get(coord).unwrap();
-    mesh_greedy_chunk_by_cell(world, &spec, coord, chunk, &around, options).unwrap()
+    mesh_greedy_chunk_by_cell(world, &spec, coord, chunk, &around, options)
+        .unwrap()
+        .into_payload()
 }
 
 /// The origin chunk's payload is the one made cell by cell, with vertex
@@ -318,6 +320,7 @@ fn a_body_in_regions_shows_the_faces_of_the_same_scene_chunk() {
                             ),
                         );
                         let mesh = mesh_cube_region(&cells, region, CELL, &options).unwrap();
+                        let mesh = mesh.map(CubeFaces::into_payload);
                         for face in mesh.iter().flat_map(|mesh| unit_faces(mesh, CELL)) {
                             assert!(drawn.insert(face), "{face:?} is in two regions");
                         }
@@ -344,7 +347,8 @@ fn a_body_splits_its_faces_along_the_brighter_diagonal() {
     );
     let mesh = mesh_cube_region(&cells, whole, 0.125, &body_options(0.42))
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .into_payload();
     let point = |vertex: u32| -> [f32; 3] {
         std::array::from_fn(|axis| mesh.positions[vertex as usize * 3 + axis])
     };

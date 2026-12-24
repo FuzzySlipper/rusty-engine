@@ -11,5 +11,6 @@ core-space  = { path = "../core-space" }
 core-voxel  = { path = "../core-voxel" }
 svc-volume  = { path = "../svc-volume" }
 svc-spatial = { path = "../svc-spatial" }
+svc-cube-faces.workspace = true
 svc-heightfield.workspace = true
 rayon       = "1.10"

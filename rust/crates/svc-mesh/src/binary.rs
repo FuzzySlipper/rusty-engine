@@ -17,9 +17,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use core_space::Direction6;
 use core_voxel::VoxelValue;
+use svc_cube_faces::in_plane_axes;
 use svc_volume::CellRow;
 
-use crate::{in_plane_axes, Quad, OPEN_CORNERS};
+use crate::{Quad, OPEN_CORNERS};
 
 /// The longest edge of a box of cells whose rows fit a word with their halo.
 pub(crate) const MAX_EDGE: usize = 62;
@@ -28,7 +29,7 @@ pub(crate) const MAX_EDGE: usize = 62;
 const WORD: usize = 64;
 
 /// The visible faces of a box of cells, merged.
-pub(crate) struct CubeFaces {
+pub(crate) struct MergedFaces {
     /// Ordered by slot, state, direction, plane, corner levels and place.
     pub quads: Vec<Quad>,
     /// Visible unit faces before merging.
@@ -197,7 +198,7 @@ impl Boards {
 
     /// The merged visible faces of the cells put in. With `occluded` faces
     /// carry their corners' levels and merge only with equal ones.
-    pub(crate) fn faces(&mut self, occluded: bool) -> CubeFaces {
+    pub(crate) fn faces(&mut self, occluded: bool) -> MergedFaces {
         let padded = self.padded;
         for board in std::iter::once(&mut self.occluding)
             .chain(self.any_see_through.then_some(&mut self.see_through))
@@ -242,7 +243,7 @@ impl Boards {
         }
         self.by_kind = by_kind;
         self.plane = plane_quads;
-        CubeFaces {
+        MergedFaces {
             quads,
             source_faces,
             faces_culled: self.solid_cells() * 6 - source_faces,

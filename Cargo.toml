@@ -55,6 +55,7 @@ members = [
     "rust/crates/svc-collision",
     "rust/crates/svc-mesh",
     "rust/crates/svc-implicit",
+    "rust/crates/svc-cube-faces",
     "rust/crates/svc-ground-marks",
     "rust/crates/svc-heightfield",
     "rust/crates/svc-ocean",
@@ -116,6 +117,7 @@ svc-pathfinding = { path = "rust/crates/svc-pathfinding" }
 svc-rng = { path = "rust/crates/svc-rng" }
 svc-mesh = { path = "rust/crates/svc-mesh" }
 svc-implicit = { path = "rust/crates/svc-implicit" }
+svc-cube-faces = { path = "rust/crates/svc-cube-faces" }
 svc-ground-marks = { path = "rust/crates/svc-ground-marks" }
 svc-heightfield = { path = "rust/crates/svc-heightfield" }
 svc-ocean = { path = "rust/crates/svc-ocean" }
@@ -190,6 +192,10 @@ opt-level = 3
 
 # Every sample of a heightfield tile passes through it.
 [profile.dev.package.svc-heightfield]
+opt-level = 3
+
+# As every face of a cube mesh does through this.
+[profile.dev.package.svc-cube-faces]
 opt-level = 3
 
 # Their tests step minutes of fire, smoke, heat and water through small places.

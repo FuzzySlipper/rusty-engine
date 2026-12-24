@@ -183,7 +183,7 @@ struct Extent {
 impl Extent {
     fn of(mesh: &GpuMesh) -> Self {
         let middle = (mesh.bounds.min + mesh.bounds.max) * 0.5;
-        let radius = (mesh.cpu.positions.iter())
+        let radius = (mesh.cpu.positions().iter())
             .map(|point| (point.x - middle.x).hypot(point.z - middle.z))
             .fold(0.0, f32::max);
         Self {

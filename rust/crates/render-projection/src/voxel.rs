@@ -2,14 +2,15 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use core_space::Direction6;
-use engine_spatial::{VoxelCollisionScene, VoxelMeshChunk};
+use engine_spatial::{VoxelCollisionScene, VoxelMeshChunk, VoxelSurface};
 use render_model::{
-    wrap_by_period, Geometry, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName,
-    MeshBoundsDescriptor, MeshBufferLayout, MeshDistanceField, MeshGroupDescriptor, MeshIndexWidth,
-    MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, MeshTextureSpace, RenderDiff,
-    RenderFrameDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor, RenderMetadata,
-    RenderNode, Transform,
+    wrap_by_period, CubeFaceRun, CubeFacesPayload, Geometry, Material, MeshAttribute,
+    MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor, MeshBufferLayout,
+    MeshDistanceField, MeshGroupDescriptor, MeshIndexWidth, MeshPayloadDescriptor,
+    MeshPayloadSource, MeshProvenance, MeshStream, MeshTextureSpace, RenderDiff, RenderFrameDiff,
+    RenderHandle, RenderLayer, RenderMaterialDescriptor, RenderMetadata, RenderNode, Transform,
 };
+use svc_cube_faces::{CubeShape, PackedFace, FACE_INDICES};
 use svc_mesh::texture_mapping::voxel_tile_offset;
 
 use crate::voxel_scatter::{scatter_changed, ScatterProjection, ScatterSnapshot};
@@ -370,7 +371,7 @@ impl VoxelRenderProjector {
             .keys()
             .any(|slot| !materials.contains_key(slot));
         // Chunks' tile coordinates start where their materials' tile repeats
-        // allow (`chunk_tile_coordinates`): a material whose repeats changed
+        // allow (`tile_offset`): a material whose repeats changed
         // redraws every chunk.
         let periods: BTreeMap<u16, f64> = materials
             .iter()
@@ -1001,49 +1002,47 @@ fn voxel_mesh_payload_with_material_slots(
     periods: &BTreeMap<u16, f64>,
     mut unbound: Option<&mut BTreeSet<u16>>,
 ) -> MeshPayloadDescriptor {
-    let mut attributes = vec![
-        MeshAttribute {
-            name: MeshAttributeName::Position,
-            components: 3,
-            kind: MeshAttributeKind::F32,
-        },
-        MeshAttribute {
-            name: MeshAttributeName::Normal,
-            components: 3,
-            kind: MeshAttributeKind::F32,
-        },
-    ];
-    // Cube faces carry face tile coordinates and reconstructed surfaces
-    // box-projected ones, so every chunk carries uvs.
-    attributes.push(MeshAttribute {
-        name: MeshAttributeName::Uv,
-        components: 2,
-        kind: MeshAttributeKind::F32,
-    });
-    // Vertex occlusion travels as the chunk's vertex colours' alpha; the
-    // terrain layer weights are their own stream, shared with the chunk.
+    // Vertex occlusion is the chunk's vertex colours; the terrain layer
+    // weights are their own stream.
     let layered = !chunk.layer_weights.is_empty();
-    let occluded = !chunk.occlusion.is_empty();
-    let colors: Option<Vec<f32>> = occluded.then(|| {
-        chunk
-            .occlusion
-            .iter()
-            .flat_map(|occlusion| [1.0, 1.0, 1.0, *occlusion])
-            .collect()
+    let groups = chunk.groups.iter().map(|group| TiledGroup {
+        slot: material_slots.renderer_slot(group.material_slot, group.state, group.direction),
+        state: group.state,
+        direction: group.direction,
+        start: group.start,
+        count: group.count,
     });
-    if colors.is_some() {
-        attributes.push(MeshAttribute {
-            name: MeshAttributeName::Color,
-            components: 4,
-            kind: MeshAttributeKind::F32,
-        });
-    }
+    let origin = chunk.origin_voxel;
+    let (source, occluded) = match &chunk.surface {
+        VoxelSurface::Cubes { faces, shape } => (
+            cube_faces_source(faces.clone(), *shape, groups, origin, periods),
+            shape.corner_light.is_some(),
+        ),
+        VoxelSurface::Triangles(triangles) => {
+            let occluded = !triangles.occlusion.is_empty();
+            let uvs = placed_tile_coordinates(
+                triangles.tile_coordinates.clone().into(),
+                &triangles.indices,
+                groups,
+                origin,
+                periods,
+            );
+            let source = MeshPayloadSource::Inline {
+                positions: triangles.positions.clone().into(),
+                normals: triangles.normals.clone().into(),
+                uvs: Some(uvs),
+                colors: occluded.then(|| triangles.occlusion.clone().into()),
+                indices: triangles.indices.clone().into(),
+            };
+            (source, occluded)
+        }
+    };
     MeshPayloadDescriptor {
         layout: MeshBufferLayout {
             vertex_count: chunk.vertices,
-            index_count: chunk.indices.len() as u32,
+            index_count: chunk.index_count(),
             index_width: MeshIndexWidth::U32,
-            attributes,
+            attributes: voxel_attributes(occluded),
         },
         groups: draw_groups(chunk.groups.iter().map(|group| {
             MeshGroupDescriptor {
@@ -1063,13 +1062,7 @@ fn voxel_mesh_payload_with_material_slots(
             min: chunk.bounds_min,
             max: chunk.bounds_max,
         },
-        source: MeshPayloadSource::Inline {
-            positions: chunk.positions.clone().into(),
-            normals: chunk.normals.clone().into(),
-            uvs: Some(chunk_tile_coordinates(chunk, material_slots, periods).into()),
-            colors: colors.map(Into::into),
-            indices: chunk.indices.clone().into(),
-        },
+        source,
         provenance: MeshProvenance::VoxelChunk,
         layer_weights: layered.then(|| chunk.layer_weights.clone().into()),
         layer_palette: chunk.layer_palette.to_vec(),
@@ -1087,58 +1080,77 @@ fn voxel_mesh_payload_with_material_slots(
     }
 }
 
-/// A chunk's tile coordinates as its groups draw them. The mesher's start at
-/// the chunk's origin voxel; each group adds its offset of that origin
-/// (`voxel_tile_offset`), moved back by whole repeats of its material's
-/// tiles. Far from the world origin absolute cells are too large for f32 to
-/// place a texel (it steps 0.0078 cells at 110 km); the moved origin is
-/// below one repeat, so the pattern is the same, runs on across chunks whose
-/// origins moved by other whole repeats, and resolves as finely as at the
-/// origin. A material without a period keeps absolute cells.
-fn chunk_tile_coordinates(
-    chunk: &VoxelMeshChunk,
-    material_slots: &VoxelMaterialSlotMapping,
-    periods: &BTreeMap<u16, f64>,
-) -> Vec<f32> {
-    let groups = chunk.groups.iter().map(|group| TiledGroup {
-        slot: material_slots.renderer_slot(group.material_slot, group.state, group.direction),
-        state: group.state,
-        direction: group.direction,
-        indices: &chunk.indices[group.start as usize..][..group.count as usize],
-    });
-    placed_tile_coordinates(&chunk.tile_coordinates, groups, chunk.origin_voxel, periods)
+/// The attributes of a voxel mesh. Cube faces carry face tile coordinates and
+/// reconstructed surfaces box-projected ones, so every one has uvs; its
+/// colours are its occlusion alone.
+pub(crate) fn voxel_attributes(occluded: bool) -> Vec<MeshAttribute> {
+    [
+        (MeshAttributeName::Position, 3),
+        (MeshAttributeName::Normal, 3),
+        (MeshAttributeName::Uv, 2),
+    ]
+    .into_iter()
+    .chain(occluded.then_some((MeshAttributeName::Color, 1)))
+    .map(|(name, components)| MeshAttribute {
+        name,
+        components,
+        kind: MeshAttributeKind::F32,
+    })
+    .collect()
 }
 
 /// The faces of one mesh group, for placing their tiles.
-pub(crate) struct TiledGroup<'a> {
+pub(crate) struct TiledGroup {
     /// The renderer slot the group draws with.
     pub slot: u16,
     pub state: u16,
     pub direction: Option<Direction6>,
-    pub indices: &'a [u32],
+    /// Its indices.
+    pub start: u32,
+    pub count: u32,
+}
+
+/// Where a voxel mesh group's tiles start: its offset of `origin`, the
+/// mesh's origin voxel (`voxel_tile_offset`), moved back by whole repeats of
+/// its material's tiles, which `periods` has by renderer slot. Far from the
+/// world origin absolute cells are too large for f32 to place a texel (it
+/// steps 0.0078 cells at 110 km); the moved origin is below one repeat, so
+/// the pattern is the same, runs on across chunks whose origins moved by
+/// other whole repeats, and resolves as finely as at the origin. A material
+/// without a period keeps absolute cells.
+fn tile_offset(
+    group: &TiledGroup,
+    direction: Direction6,
+    origin: [i64; 3],
+    periods: &BTreeMap<u16, f64>,
+) -> [f64; 2] {
+    let origin = origin.map(|cell| cell as f64);
+    let start = periods.get(&group.slot).map_or(origin, |period| {
+        origin.map(|cell| wrap_by_period(cell, *period))
+    });
+    voxel_tile_offset(direction, group.state, start)
 }
 
 /// `relative` tile coordinates with each group's offset of `origin` added
-/// ([`chunk_tile_coordinates`]). `periods` has each renderer slot's tile
-/// repeat.
-pub(crate) fn placed_tile_coordinates<'a>(
-    relative: &[f32],
-    groups: impl IntoIterator<Item = TiledGroup<'a>>,
+/// ([`tile_offset`]). A reconstructed surface has none to add, and keeps the
+/// stream it came with.
+pub(crate) fn placed_tile_coordinates(
+    relative: MeshStream<f32>,
+    indices: &[u32],
+    groups: impl IntoIterator<Item = TiledGroup>,
     origin: [i64; 3],
     periods: &BTreeMap<u16, f64>,
-) -> Vec<f32> {
+) -> MeshStream<f32> {
+    let directed = |group: TiledGroup| group.direction.map(|direction| (group, direction));
+    let mut groups = groups.into_iter().filter_map(directed).peekable();
+    if groups.peek().is_none() {
+        return relative;
+    }
     let mut drawn = relative.to_vec();
-    let origin = origin.map(|cell| cell as f64);
     let mut placed = vec![false; relative.len() / 2];
-    for group in groups {
-        let Some(direction) = group.direction else {
-            continue;
-        };
-        let start = periods.get(&group.slot).map_or(origin, |period| {
-            origin.map(|cell| wrap_by_period(cell, *period))
-        });
-        let offset = voxel_tile_offset(direction, group.state, start);
-        for &index in group.indices {
+    for (group, direction) in groups {
+        let offset = tile_offset(&group, direction, origin, periods);
+        for &index in &indices[group.start as usize..][..group.count as usize] {
             let vertex = index as usize;
             if std::mem::replace(&mut placed[vertex], true) {
                 continue;
@@ -1149,7 +1161,29 @@ pub(crate) fn placed_tile_coordinates<'a>(
             }
         }
     }
-    drawn
+    drawn.into()
+}
+
+/// A mesh of cubes with its groups' tiles placed ([`tile_offset`]). It shares
+/// the faces with whoever keeps them.
+pub(crate) fn cube_faces_source(
+    faces: Arc<Vec<PackedFace>>,
+    shape: CubeShape,
+    groups: impl IntoIterator<Item = TiledGroup>,
+    origin: [i64; 3],
+    periods: &BTreeMap<u16, f64>,
+) -> MeshPayloadSource {
+    let run = |group: TiledGroup| CubeFaceRun {
+        faces: group.count / FACE_INDICES as u32,
+        tile_offset: group.direction.map_or([0.0; 2], |direction| {
+            tile_offset(&group, direction, origin, periods)
+        }),
+    };
+    MeshPayloadSource::CubeFaces(Box::new(CubeFacesPayload {
+        faces: faces.into(),
+        shape,
+        runs: groups.into_iter().map(run).collect(),
+    }))
 }
 
 /// Groups as the renderer draws them. A voxel mesh keeps a group per
@@ -1255,8 +1289,9 @@ mod tests {
             .iter()
             .position(|g| g.direction == Some(Direction6::PosZ))
             .unwrap();
-        let vertex = chunk.indices[chunk.groups[rotated].start as usize] as usize;
-        assert_eq!(&chunk.normals[vertex * 3..vertex * 3 + 3], &[1.0, 0.0, 0.0]);
+        let triangles = chunk.triangles();
+        let vertex = triangles.indices[chunk.groups[rotated].start as usize] as usize;
+        assert_eq!(triangles.normals[vertex * 3..][..3], [1.0, 0.0, 0.0]);
     }
 
     #[test]
@@ -1284,7 +1319,7 @@ mod tests {
             [MeshGroupDescriptor {
                 material_slot: 10,
                 start: 0,
-                count: chunk.indices.len() as u32,
+                count: chunk.index_count(),
             }]
         );
     }
@@ -1334,16 +1369,22 @@ mod tests {
         let scene = far_cubes();
         let periods = BTreeMap::from([(1, 24.0)]);
         for chunk in scene.mesh_chunks() {
-            let drawn =
-                chunk_tile_coordinates(chunk, &VoxelMaterialSlotMapping::default(), &periods);
+            let slots = VoxelMaterialSlotMapping::default();
+            let payload = voxel_mesh_payload_with_material_slots(chunk, &slots, &periods, None);
+            let MeshPayloadSource::CubeFaces(cubes) = payload.source else {
+                panic!("a chunk of cubes is drawn from its faces");
+            };
+            let drawn: Vec<_> = cubes.vertices().flatten().map(|at| at.tile).collect();
+            let triangles = chunk.triangles();
             let origin = chunk.origin_voxel.map(|cell| cell as f64);
             for group in chunk.groups.iter() {
                 let offset = voxel_tile_offset(group.direction.unwrap(), group.state, origin);
-                for &index in &chunk.indices[group.start as usize..][..group.count as usize] {
+                for &index in &triangles.indices[group.start as usize..][..group.count as usize] {
                     for (axis, offset) in offset.iter().enumerate() {
-                        let at = index as usize * 2 + axis;
-                        let absolute = f64::from(chunk.tile_coordinates[at]) + offset;
-                        let kept = f64::from(drawn[at]);
+                        let at = index as usize;
+                        let relative = triangles.tile_coordinates[at * 2 + axis];
+                        let absolute = f64::from(relative) + offset;
+                        let kept = f64::from(drawn[at][axis]);
                         // Below a repeat and a chunk, and moved by whole repeats.
                         assert!(kept.abs() <= 24.0 + 8.0, "{kept}");
                         let moved = (absolute - kept) / 24.0;
@@ -2019,25 +2060,18 @@ mod tests {
                 _ => None,
             })
             .expect("the chunk's payload");
-        let MeshPayloadSource::Inline {
-            positions,
-            normals,
-            uvs,
-            indices,
-            ..
-        } = &payload.source
-        else {
-            panic!("a voxel chunk's payload is inline");
+        // The payload holds the scene's own faces, and its groups' offsets
+        // place their tiles (`tile_offset`): at the world origin, nowhere else.
+        let MeshPayloadSource::CubeFaces(cubes) = &payload.source else {
+            panic!("a chunk of cubes is drawn from its faces");
         };
-        // A refresh copies no positions, normals or indices: the payload holds
-        // the scene's own streams. Its uvs are the chunk's tile coordinates
-        // moved to its groups' origins (`chunk_tile_coordinates`): at the
-        // world origin, the same values.
         let chunk = scene.mesh_chunk([0, 0, 0]).unwrap();
-        assert_eq!(positions.as_ptr(), chunk.positions.as_ptr());
-        assert_eq!(normals.as_ptr(), chunk.normals.as_ptr());
-        assert_eq!(uvs.as_ref().unwrap().as_ref(), &chunk.tile_coordinates[..]);
-        assert_eq!(indices.as_ptr(), chunk.indices.as_ptr());
+        let VoxelSurface::Cubes { faces, .. } = &chunk.surface else {
+            panic!("a chunk of cubes holds its faces");
+        };
+        assert_eq!(cubes.faces.as_ptr(), faces.as_ptr());
+        let drawn: Vec<_> = cubes.vertices().flatten().flat_map(|at| at.tile).collect();
+        assert_eq!(drawn, *chunk.triangles().tile_coordinates);
     }
 
     #[test]
@@ -2771,19 +2805,19 @@ mod vertex_occlusion_tests {
             VoxelCollisionScene::from_material_voxels_with_mesh_options(1.0, 8, voxels, options)
                 .unwrap();
         let chunk = scene.mesh_chunks().next().expect("one chunk");
-        assert_eq!(
-            chunk.occlusion.len(),
-            chunk.positions.len() / 3,
-            "one per vertex"
-        );
         let payload = voxel_mesh_payload(chunk);
         assert!(payload.vertex_occlusion && payload.layer_weights.is_none());
-        let MeshPayloadSource::Inline { colors, .. } = &payload.source else {
+        let MeshPayloadSource::CubeFaces(cubes) = &payload.source else {
             unreachable!()
         };
+        let MeshPayloadSource::Inline { colors, .. } = cubes.inline() else {
+            unreachable!()
+        };
+        let shades: Vec<_> = colors.unwrap().to_vec();
+        assert_eq!(shades.len(), chunk.vertices as usize, "one per vertex");
         assert_eq!(
-            colors.as_ref().map(|colors| colors.len()),
-            Some(chunk.occlusion.len() * 4),
+            shades,
+            *chunk.triangles().occlusion,
             "the colours carry the occlusion"
         );
     }

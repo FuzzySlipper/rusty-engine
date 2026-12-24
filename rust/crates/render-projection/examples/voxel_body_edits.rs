@@ -161,18 +161,10 @@ fn hold(held: &mut BTreeMap<RenderHandle, (usize, usize)>, operation: RenderDiff
 }
 
 fn bytes(payload: &MeshPayloadDescriptor) -> usize {
-    let MeshPayloadSource::Inline {
-        positions,
-        normals,
-        uvs,
-        colors,
-        indices,
-    } = &payload.source
-    else {
+    let MeshPayloadSource::CubeFaces(cubes) = &payload.source else {
         return 0;
     };
-    let optional = [uvs, colors].map(|stream| stream.as_ref().map_or(0, |stream| stream.len()));
-    4 * (positions.len() + normals.len() + indices.len() + optional.iter().sum::<usize>())
+    size_of_val(&cubes.faces[..])
 }
 
 fn options() -> SurfaceMeshOptions {

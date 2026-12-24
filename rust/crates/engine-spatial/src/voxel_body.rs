@@ -679,11 +679,12 @@ mod tests {
                 })
                 .collect();
             let [x, y, z] = chunk.translation.map(f64::from);
+            let triangles = chunk.triangles();
             drawn.extend(corners(
                 &groups,
-                &chunk.indices,
-                &chunk.positions,
-                &chunk.tile_coordinates,
+                &triangles.indices,
+                &triangles.positions,
+                &triangles.tile_coordinates,
                 chunk.origin_voxel,
                 WorldPos::new(x, y, z),
             ));

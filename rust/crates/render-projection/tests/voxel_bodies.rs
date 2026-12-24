@@ -307,22 +307,18 @@ fn a_moved_body_moves_its_root_alone() {
 
 /// Every corner a body draws, as the parent's cells, with its tile coordinates.
 fn placed(mesh: &MeshPayloadDescriptor, offset: [f32; 3]) -> Vec<([i32; 6], [f32; 2])> {
-    let MeshPayloadSource::Inline {
-        positions,
-        normals,
-        uvs: Some(uvs),
-        ..
-    } = &mesh.source
-    else {
-        panic!("inline streams with uvs")
+    let MeshPayloadSource::CubeFaces(cubes) = &mesh.source else {
+        panic!("a mesh of cubes")
     };
-    (0..positions.len() / 3)
-        .map(|vertex| {
+    let faces = cubes.faces.iter().zip(cubes.vertices());
+    faces
+        .flat_map(|(face, vertices)| vertices.map(|vertex| (svc_cube_faces::normal(*face), vertex)))
+        .map(|(normal, vertex)| {
             let key = std::array::from_fn(|part| match part {
-                0..3 => (positions[vertex * 3 + part] / 0.25 + offset[part]).round() as i32,
-                _ => normals[vertex * 3 + part - 3].round() as i32,
+                0..3 => (vertex.position[part] / 0.25 + offset[part]).round() as i32,
+                _ => normal[part - 3].round() as i32,
             });
-            (key, [uvs[vertex * 2], uvs[vertex * 2 + 1]])
+            (key, vertex.tile)
         })
         .collect()
 }
@@ -411,11 +407,12 @@ fn the_corners_are_as_dark_as_the_look_says() {
             RenderDiff::ReplaceMeshPayload { payload, .. } => Some(payload),
             _ => None,
         });
-        let MeshPayloadSource::Inline { colors, .. } = &payload.unwrap().source else {
-            panic!("inline streams")
+        let MeshPayloadSource::CubeFaces(cubes) = &payload.unwrap().source else {
+            panic!("a mesh of cubes")
         };
-        let colors = colors.as_ref()?;
-        colors.chunks(4).map(|color| color[3]).reduce(f32::min)
+        cubes.shape.corner_light?;
+        let vertices = cubes.vertices().flatten();
+        vertices.map(|vertex| vertex.light).reduce(f32::min)
     };
     assert_eq!(darkest(0.0), None);
     let (half, full) = (darkest(0.5).unwrap(), darkest(1.0).unwrap());

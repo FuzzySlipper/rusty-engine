@@ -134,12 +134,13 @@ fn assert_matches_reconstruction(scene: &VoxelCollisionScene, context: &str) {
     );
     for (mesh, whole) in scene.mesh_chunks().zip(fresh.mesh_chunks()) {
         let context = format!("{context}: chunk {:?}", mesh.chunk);
-        assert_eq!(bits(&mesh.positions), bits(&whole.positions), "{context}");
-        assert_eq!(bits(&mesh.normals), bits(&whole.normals), "{context}");
-        assert_eq!(bits(&mesh.occlusion), bits(&whole.occlusion), "{context}");
-        assert_eq!(mesh.indices, whole.indices, "{context}");
+        let [of, all] = [mesh, whole].map(|chunk| chunk.triangles());
+        assert_eq!(bits(&of.positions), bits(&all.positions), "{context}");
+        assert_eq!(bits(&of.normals), bits(&all.normals), "{context}");
+        assert_eq!(bits(&of.occlusion), bits(&all.occlusion), "{context}");
+        assert_eq!(of.indices, all.indices, "{context}");
         assert_eq!(mesh.groups, whole.groups, "{context}");
-        assert_eq!(mesh.triangle_owners, whole.triangle_owners, "{context}");
+        assert_eq!(of.triangle_owners, all.triangle_owners, "{context}");
         assert_eq!(mesh.multi_loop_cells, whole.multi_loop_cells, "{context}");
         assert_eq!(mesh.distance_field, whole.distance_field, "{context}");
         // The rest: texture coordinates, bounds and hashes.
@@ -480,7 +481,7 @@ fn face_two_chunks_from_empty() -> VoxelCollisionScene {
 fn shade_of_first_chunk(scene: &VoxelCollisionScene) -> Vec<u32> {
     let mesh = scene.mesh_chunks().next().unwrap();
     assert_eq!(mesh.chunk, [0; 3]);
-    bits(&mesh.occlusion)
+    bits(&mesh.triangles().occlusion)
 }
 
 #[test]

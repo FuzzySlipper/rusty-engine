@@ -1750,12 +1750,12 @@ mod tests {
         assert_eq!(configure(&[1, 2], 2), ABI_OK);
         let layered = meshes(&mut bridge);
         for (plain, layered) in plain.iter().zip(&layered) {
-            assert_eq!(plain.positions, layered.positions);
-            assert_eq!(plain.indices, layered.indices);
+            assert_eq!(plain.triangles().positions, layered.triangles().positions);
+            assert_eq!(plain.triangles().indices, layered.triangles().indices);
             assert_eq!(plain.groups, layered.groups);
             assert_eq!(
                 layered.layer_weights.len(),
-                layered.positions.len() / 3 * render_model::LAYER_WEIGHTS_PER_VERTEX
+                layered.vertices as usize * render_model::LAYER_WEIGHTS_PER_VERTEX
             );
         }
         assert!(layered
@@ -1771,7 +1771,7 @@ mod tests {
         assert_eq!(configure_mapped(&[1, 3, 2], &[1, 1, 3], 2), ABI_OK);
         let mapped = meshes(&mut bridge);
         for (layered, mapped) in layered.iter().zip(&mapped) {
-            assert_eq!(layered.positions, mapped.positions);
+            assert_eq!(layered.triangles().positions, mapped.triangles().positions);
             assert_eq!(layered.groups, mapped.groups);
             assert_eq!(layered.layer_weights, mapped.layer_weights);
             let renamed: Vec<u8> = layered

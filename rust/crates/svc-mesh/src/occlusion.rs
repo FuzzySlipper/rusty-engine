@@ -173,7 +173,7 @@ impl OcclusionField {
     }
 
     /// The occlusion levels (0 closed to 3 open) of a cube face's four
-    /// corners, in the order `quad_corners` emits them: for each corner the
+    /// corners, in the order of `CubeFace::corners`: for each corner the
     /// two voxels beside it across the face's plane and the one diagonal
     /// (the classic rule: both sides solid closes the corner).
     pub(crate) fn cube_corner_levels(&self, voxel: VoxelCoord, dir: Direction6) -> [u8; 4] {
@@ -183,7 +183,7 @@ impl OcclusionField {
             voxel.y + i64::from(offset[1]),
             voxel.z + i64::from(offset[2]),
         ];
-        let (u_axis, v_axis) = crate::in_plane_axes(dir);
+        let (u_axis, v_axis) = svc_cube_faces::in_plane_axes(dir);
         let level = |su: i64, sv: i64| {
             let mut side_u = above;
             side_u[u_axis] += su;
@@ -216,13 +216,15 @@ impl OcclusionField {
     }
 }
 
-/// A cube corner's occlusion from its level (0 closed to 3 open), baked with
+/// A cube corner's occlusion at each level (0 closed to 3 open), baked with
 /// `strength`.
-pub(crate) fn cube_occlusion(strength: f32, level: u8) -> f32 {
-    bake(
-        strength,
-        CUBE_CLOSED_VISIBILITY + (1.0 - CUBE_CLOSED_VISIBILITY) * f32::from(level) / 3.0,
-    )
+pub(crate) fn corner_light(strength: f32) -> [f32; 4] {
+    [0.0, 1.0, 2.0, 3.0].map(|level| {
+        bake(
+            strength,
+            CUBE_CLOSED_VISIBILITY + (1.0 - CUBE_CLOSED_VISIBILITY) * level / 3.0,
+        )
+    })
 }
 
 fn bake(strength: f32, visibility: f32) -> f32 {
@@ -412,7 +414,8 @@ mod tests {
         // loop order (-z,-x), (+z,-x), (+z,+x), (-z,+x).
         let levels = field.cube_corner_levels(VoxelCoord::new(3, 0, 3), Direction6::PosY);
         assert_eq!(levels, [2, 3, 2, 2]);
-        assert!(cube_occlusion(1.0, 0) < cube_occlusion(1.0, 3));
-        assert_eq!(cube_occlusion(1.0, 3), 1.0);
+        let light = corner_light(1.0);
+        assert!(light[0] < light[3]);
+        assert_eq!(light[3], 1.0);
     }
 }

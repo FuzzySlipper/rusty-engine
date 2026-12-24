@@ -612,10 +612,11 @@ pub(crate) fn place(
         .iter()
         .filter(|exclusion| exclusion.overlaps(bounds))
         .collect();
+    let triangles = chunk.triangles();
     let points = surface_points(
         &ChunkSurface {
-            positions: &chunk.positions,
-            indices: &chunk.indices,
+            positions: &triangles.positions,
+            indices: &triangles.indices,
             groups: &groups,
             origin,
             band: size,

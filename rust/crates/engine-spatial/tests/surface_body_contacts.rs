@@ -58,7 +58,8 @@ fn lowest(body: &VoxelBody, options: &SurfaceMeshOptions, pose: VoxelBodyPose) -
     let mesh =
         svc_mesh::mesh_surface_region(body.cells(), whole, VOXEL, body.texture_origin(), options)
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .into_payload();
     let heights = mesh
         .positions
         .chunks(3)

@@ -19,6 +19,7 @@ use crate::terrain_layers::{self, CHUNK_TERRAIN_LAYERS};
 use crate::{
     occlusion_field, reconstructed_box, with_cube_faces, ChunkReach, MeshBounds, MeshError,
     MeshGroup, MeshPayload, MeshStats, OwnedBox, SurfaceMeshOptions, SurfaceMode, TriangleSource,
+    VoxelMesh,
 };
 
 /// A chunk's mesh as it stood before an edit, from the voxels before it.
@@ -45,7 +46,7 @@ pub enum Remesh {
     Same,
     /// The chunk's mesh, without a distance field: the field depends on
     /// other voxels than the surface, so its owner keeps or rebuilds it.
-    Mesh(Box<MeshPayload>),
+    Mesh(VoxelMesh),
 }
 
 /// The mesh of `coord` after an edit that reached `reach` of it, from its
@@ -96,12 +97,11 @@ pub fn remesh_chunk_in_world(
     if exact_blocks(&patch.groups) {
         return None;
     }
-    let smooth = match splice(&spec, coord, options, before, patch, reach, cubes)? {
-        Remesh::Mesh(smooth) => smooth,
-        same => return Some(Ok(same)),
+    let Some(smooth) = splice(&spec, coord, options, before, patch, reach, cubes)? else {
+        return Some(Ok(Remesh::Same));
     };
     if !cubes {
-        return Some(Ok(Remesh::Mesh(smooth)));
+        return Some(Ok(Remesh::Mesh(VoxelMesh::Triangles(Box::new(smooth)))));
     }
     let field = occlusion_field(
         world,
@@ -111,8 +111,8 @@ pub fn remesh_chunk_in_world(
         spec.chunk_dims().to_array().map(i64::from),
     );
     let cubes = (coord, chunk.iter());
-    let mesh = with_cube_faces(world, cubes, options, *smooth, field.as_ref());
-    Some(mesh.map(|mesh| Remesh::Mesh(Box::new(mesh))))
+    let mesh = with_cube_faces(world, cubes, [0; 3], options, smooth, field.as_ref());
+    Some(mesh.map(Remesh::Mesh))
 }
 
 /// The reconstructed surface of the voxels `reach` reaches, as the whole
@@ -141,7 +141,7 @@ const GONE: u8 = 1;
 /// A triangle of this voxel may share a vertex with a new one.
 const BESIDE: u8 = 2;
 
-/// `patch` in place of the triangles of `before` that `reach` reaches; `Same`
+/// `patch` in place of the triangles of `before` that `reach` reaches; no mesh
 /// when neither holds any, unless `anyway`. `None` when only the whole chunk
 /// tells which layers it weighs, or the mesh is past a limit.
 fn splice(
@@ -152,7 +152,7 @@ fn splice(
     patch: MeshPayload,
     reach: &ChunkReach,
     anyway: bool,
-) -> Option<Remesh> {
+) -> Option<Option<MeshPayload>> {
     let origin = spec.chunk_origin_voxel(coord).to_array();
     let size = spec.chunk_dims().to_array().map(|extent| extent as usize);
     let storage = |voxel: [i64; 3]| {
@@ -220,7 +220,7 @@ fn splice(
         && patch.indices.is_empty()
         && !lanes.values().any(|[old, _]| triangles(*old).any(gone))
     {
-        return Some(Remesh::Same);
+        return Some(None);
     }
 
     // The new vertices by the cell each lies in, as lists through `next`: an
@@ -468,5 +468,5 @@ fn splice(
         // What this meshing sampled and solved, not the chunk.
         ..patch.stats
     };
-    Some(Remesh::Mesh(Box::new(mesh)))
+    Some(Some(mesh))
 }

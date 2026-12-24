@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+use svc_cube_faces::{CubeMesh, CubeShape, PackedFace, Vertex, FACE_INDICES, FACE_VERTICES};
 
 use crate::{validate_asset_id, RenderAssetError, RenderAssetKind, RenderMetadata, Transform};
 
@@ -58,6 +59,20 @@ pub struct MeshBufferLayout {
     pub index_count: u32,
     pub index_width: MeshIndexWidth,
     pub attributes: Vec<MeshAttribute>,
+}
+
+impl MeshBufferLayout {
+    /// The numbers a vertex colour has: RGBA, or alpha alone, which is as
+    /// good as white with that alpha.
+    pub fn color_components(&self) -> usize {
+        let alone =
+            |own: &MeshAttribute| own.name == MeshAttributeName::Color && own.components == 1;
+        if self.attributes.iter().any(alone) {
+            1
+        } else {
+            4
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +260,81 @@ pub enum MeshPayloadSource {
     /// material out of all of them. Its layer weights and product data are
     /// the payload's, one per grid vertex.
     Heightfield(Box<HeightfieldPayload>),
+    /// A mesh of cubes as its faces, which are expanded as they are read
+    /// (`svc_cube_faces`). The layout and groups count the vertices and
+    /// indices they expand to.
+    CubeFaces(Box<CubeFacesPayload>),
+}
+
+/// The faces of a mesh of cubes: eight bytes for what is 216 as vertices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CubeFacesPayload {
+    /// `svc_cube_faces::CubeFace`s.
+    #[serde(with = "crate::packed::faces")]
+    pub faces: MeshStream<PackedFace>,
+    pub shape: CubeShape,
+    /// Its faces in runs whose pictures start at one place, in order.
+    pub runs: Vec<CubeFaceRun>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CubeFaceRun {
+    pub faces: u32,
+    /// What texture coordinates add to a corner's place in the grid, in
+    /// cells.
+    pub tile_offset: [f64; 2],
+}
+
+impl CubeFacesPayload {
+    /// Each face's corners with the texture coordinates they are drawn with.
+    pub fn vertices(&self) -> impl Iterator<Item = [Vertex; FACE_VERTICES]> + '_ {
+        let offsets = (self.runs.iter())
+            .flat_map(|run| std::iter::repeat_n(run.tile_offset, run.faces as usize));
+        self.faces.iter().zip(offsets).map(|(face, offset)| {
+            self.shape.vertices(*face).map(|vertex| Vertex {
+                tile: std::array::from_fn(|axis| {
+                    (f64::from(vertex.tile[axis]) + offset[axis]) as f32
+                }),
+                ..vertex
+            })
+        })
+    }
+
+    /// The mesh as an inline payload's streams, its corners' light as colours
+    /// of one component.
+    pub fn inline(&self) -> MeshPayloadSource {
+        let streams = CubeMesh {
+            faces: &self.faces,
+            shape: self.shape,
+        }
+        .streams();
+        let uvs: Vec<f32> = self.vertices().flatten().flat_map(|at| at.tile).collect();
+        MeshPayloadSource::Inline {
+            positions: streams.positions.into(),
+            normals: streams.normals.into(),
+            uvs: Some(uvs.into()),
+            colors: self.shape.corner_light.map(|_| streams.light.into()),
+            indices: streams.indices.into(),
+        }
+    }
+
+    /// Its layout counts what its faces expand to, which its runs cover.
+    fn validate(&self, layout: &MeshBufferLayout) -> Result<(), MeshDescriptorError> {
+        let faces = self.faces.len();
+        let covered: usize = self.runs.iter().map(|run| run.faces as usize).sum();
+        for (expected, actual) in [
+            (layout.vertex_count as usize, faces * FACE_VERTICES),
+            (layout.index_count as usize, faces * FACE_INDICES),
+            (faces, covered),
+        ] {
+            if expected != actual {
+                return Err(MeshDescriptorError::CubeFacesLengthMismatch { expected, actual });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The samples of a heightfield tile's ground, or of its water.
@@ -364,8 +454,8 @@ pub struct MeshPayloadDescriptor {
     /// casts no shadow, and ray-traced passes do not see it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub billboard: bool,
-    /// A replaced payload's vertex colours' alpha is ambient occlusion (a
-    /// voxel chunk meshed with vertex occlusion), scaling the ambient,
+    /// A replaced payload's vertex colours' alpha, or their one component, is
+    /// ambient occlusion (a voxel chunk meshed with vertex occlusion), scaling the ambient,
     /// hemisphere and sky light. Without it their alpha is opacity. Their
     /// rgb is a tint either way.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -615,6 +705,7 @@ impl MeshPayloadDescriptor {
             )?,
             // Its groups share the patch.
             MeshPayloadSource::Heightfield(page) => return page.validate(&self.layout),
+            MeshPayloadSource::CubeFaces(cubes) => cubes.validate(&self.layout)?,
         }
 
         let mut cursor = 0_u32;
@@ -710,7 +801,7 @@ fn validate_resource_source(
     let positions_bytes = u64::from(layout.vertex_count) * 3 * 4;
     let normals_bytes = positions_bytes;
     let uvs_bytes = u64::from(layout.vertex_count) * 2 * 4;
-    let colors_bytes = u64::from(layout.vertex_count) * 4 * 4;
+    let colors_bytes = u64::from(layout.vertex_count) * layout.color_components() as u64 * 4;
     let indices_bytes = u64::from(layout.index_count) * 4;
     let positions_end = u64::from(positions_byte_offset) + positions_bytes;
     let normals_end = u64::from(normals_byte_offset) + normals_bytes;
@@ -792,7 +883,8 @@ fn validate_optional_color_stream(
         });
     }
     if let Some(values) = colors {
-        let expected = layout.vertex_count as usize * 4;
+        let components = layout.color_components();
+        let expected = layout.vertex_count as usize * components;
         if values.len() != expected {
             return Err(MeshDescriptorError::AttributeLengthMismatch {
                 name: MeshAttributeName::Color,
@@ -802,12 +894,13 @@ fn validate_optional_color_stream(
         }
         // Colour channels have no upper bound; alpha stays a share, as
         // blending takes `1 - alpha`.
-        if values
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|color| !valid_vertex_color(color))
-        {
+        let share = |alpha: &f32| (0.0..=1.0).contains(alpha);
+        let valid = if components == 1 {
+            values.iter().all(share)
+        } else {
+            values.as_chunks::<4>().0.iter().all(valid_vertex_color)
+        };
+        if !valid {
             return Err(MeshDescriptorError::ColorOutOfRange);
         }
     }
@@ -845,7 +938,7 @@ fn validate_attributes(layout: &MeshBufferLayout) -> Result<(), MeshDescriptorEr
         let expected = match attribute.name {
             MeshAttributeName::Position | MeshAttributeName::Normal => 3,
             MeshAttributeName::Uv => 2,
-            MeshAttributeName::Color => 4,
+            MeshAttributeName::Color => layout.color_components() as u8,
         };
         if attribute.components != expected {
             return Err(MeshDescriptorError::InvalidAttributeComponents {
@@ -916,6 +1009,11 @@ pub enum MeshDescriptorError {
     InvalidMorph,
     /// A heightfield tile's stream of another length than its cells ask for.
     HeightfieldLengthMismatch {
+        expected: usize,
+        actual: usize,
+    },
+    /// A cube mesh's layout or runs count other than its faces.
+    CubeFacesLengthMismatch {
         expected: usize,
         actual: usize,
     },

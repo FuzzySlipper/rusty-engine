@@ -4,8 +4,8 @@
 use std::borrow::Cow;
 
 use render_model::{
-    MeshPayloadDescriptor, MeshPayloadSource, MeshStream, TextureDescriptor, TextureEncoding,
-    TexturePayloadSource,
+    CubeFacesPayload, MeshBufferLayout, MeshPayloadDescriptor, MeshPayloadSource, MeshStream,
+    TextureDescriptor, TextureEncoding, TexturePayloadSource,
 };
 
 /// Where the renderer reads resource bytes named by retained descriptors
@@ -92,7 +92,9 @@ pub(crate) fn texture_resource(texture: &TextureDescriptor) -> Option<&str> {
 pub(crate) fn mesh_resource(payload: &MeshPayloadDescriptor) -> Option<&str> {
     match &payload.source {
         MeshPayloadSource::Resource { resource, .. } => Some(resource),
-        MeshPayloadSource::Inline { .. } | MeshPayloadSource::Heightfield(_) => None,
+        MeshPayloadSource::Inline { .. }
+        | MeshPayloadSource::Heightfield(_)
+        | MeshPayloadSource::CubeFaces(_) => None,
     }
 }
 
@@ -338,7 +340,7 @@ pub fn mesh_streams(
             positions: positions.clone(),
             normals: normals.clone(),
             uvs: uvs.clone(),
-            colors: colors.clone(),
+            colors: (colors.clone()).map(|colors| rgba(colors, &payload.layout)),
             indices: indices.clone(),
         }),
         MeshPayloadSource::Resource {
@@ -361,7 +363,11 @@ pub fn mesh_streams(
                     .map(|offset| f32_stream(&bytes, offset, vertices * 2).map(Into::into))
                     .transpose()?,
                 colors: colors_byte_offset
-                    .map(|offset| f32_stream(&bytes, offset, vertices * 4).map(Into::into))
+                    .map(|offset| {
+                        let count = vertices * payload.layout.color_components();
+                        let colors = f32_stream(&bytes, offset, count)?;
+                        Ok::<_, String>(rgba(colors.into(), &payload.layout))
+                    })
                     .transpose()?,
                 indices: u32_stream(
                     &bytes,
@@ -374,6 +380,40 @@ pub fn mesh_streams(
         MeshPayloadSource::Heightfield(_) => {
             mesh_streams(&crate::heightfield_mesh::expanded(payload), resources)
         }
+        MeshPayloadSource::CubeFaces(cubes) => mesh_streams(
+            &MeshPayloadDescriptor {
+                source: cubes.inline(),
+                ..payload.clone()
+            },
+            resources,
+        ),
+    }
+}
+
+/// Colours that are alpha alone, as white with it.
+fn rgba(colors: MeshStream<f32>, layout: &MeshBufferLayout) -> MeshStream<f32> {
+    if layout.color_components() == 4 {
+        return colors;
+    }
+    let colors = colors.iter().flat_map(|alpha| [1.0, 1.0, 1.0, *alpha]);
+    colors.collect::<Vec<_>>().into()
+}
+
+/// What a mesh is uploaded from.
+pub(crate) enum MeshData {
+    Streams(MeshStreams),
+    /// A mesh of cubes, which becomes vertices as it is uploaded and is kept
+    /// as its faces.
+    Cubes(CubeFacesPayload),
+}
+
+pub(crate) fn mesh_data(
+    payload: &MeshPayloadDescriptor,
+    resources: &dyn ResourceSource,
+) -> Result<MeshData, String> {
+    match &payload.source {
+        MeshPayloadSource::CubeFaces(cubes) => Ok(MeshData::Cubes((**cubes).clone())),
+        _ => mesh_streams(payload, resources).map(MeshData::Streams),
     }
 }
 

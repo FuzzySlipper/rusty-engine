@@ -2007,7 +2007,8 @@ mod tests {
             },
         )
         .expect("a mesh")
-        .expect("solid");
+        .expect("solid")
+        .into_payload();
         let vector = |values: &[f32], at: u32| -> [f32; 3] {
             std::array::from_fn(|axis| values[at as usize * 3 + axis])
         };

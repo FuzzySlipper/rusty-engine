@@ -1472,7 +1472,7 @@ impl Splats {
                     out.meshes.push((
                         mesh.mesh.vertices.clone(),
                         mesh.mesh.indices.clone(),
-                        mesh.mesh.cpu.indices.len() as u32,
+                        mesh.mesh.cpu.index_count() as u32,
                         row,
                     ));
                 }
@@ -2582,7 +2582,7 @@ impl Splats {
                     pass.set_bind_group(0, group, &[]);
                     pass.set_vertex_buffer(0, base.mesh.vertex_slice());
                     pass.set_index_buffer(base.mesh.indices.slice(), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..base.mesh.cpu.indices.len() as u32, 0, 0..1);
+                    pass.draw_indexed(0..base.mesh.cpu.index_count() as u32, 0, 0..1);
                 }
             }
             pass.set_pipeline(draw);

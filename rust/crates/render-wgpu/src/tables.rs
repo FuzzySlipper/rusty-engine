@@ -46,15 +46,19 @@
 //! redefining or releasing an asset or material re-derives the nodes naming
 //! it (`users`). Nothing is re-derived for unchanged nodes.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use glam::{Mat4, Vec3};
 use render_model::{
-    AnimatedMeshInstanceDescriptor, Geometry, LightDescriptor, Material,
-    MaterialInstanceParameters, RenderHandle, RenderLayer, RenderMaterialDescriptor,
+    AnimatedMeshInstanceDescriptor, CubeFacesPayload, Geometry, LightDescriptor, Material,
+    MaterialInstanceParameters, MeshStream, RenderHandle, RenderLayer, RenderMaterialDescriptor,
     SceneEnvironment, ShadowCasting, SpriteAtlasDescriptor, SpriteInstanceDescriptor,
+    StaticMeshAsset,
 };
+
+use svc_cube_faces::{CubeMesh, FACE_INDICES, FACE_VERTICES};
 
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
 use crate::arena::BufferRange;
@@ -374,75 +378,179 @@ impl GpuMesh {
     }
 }
 
-/// A mesh's triangles on the CPU. A heightfield page's are expanded from its
-/// samples when they are first read.
-#[derive(Default)]
-pub(crate) struct CpuGeometry {
-    page: Option<Arc<render_model::StaticMeshAsset>>,
-    triangles: std::sync::OnceLock<Triangles>,
+/// A mesh's triangles on the CPU.
+pub(crate) enum CpuGeometry {
+    Held(Triangles),
+    /// Shared with the payload they came in, and so with the scene they are
+    /// of where that keeps them.
+    Shared(MeshStream<f32>, MeshStream<u32>),
+    /// A heightfield page's, expanded from its samples when they are first
+    /// read.
+    Page(Arc<StaticMeshAsset>, OnceLock<Triangles>),
+    /// A mesh of cubes', expanded from its faces at every reading.
+    Cubes(CubeFacesPayload),
 }
 
-#[derive(Default)]
 pub(crate) struct Triangles {
-    pub positions: Vec<Vec3>,
-    pub indices: Vec<u32>,
+    positions: Vec<Vec3>,
+    indices: Vec<u32>,
     /// A page's index range for each of its materials (`Part::owner`).
     owned: Vec<(u32, u32)>,
 }
 
 impl CpuGeometry {
     pub fn new(positions: Vec<Vec3>, indices: Vec<u32>) -> Self {
-        Self {
-            page: None,
-            triangles: std::sync::OnceLock::from(Triangles {
-                positions,
-                indices,
-                owned: Vec::new(),
+        Self::Held(Triangles {
+            positions,
+            indices,
+            owned: Vec::new(),
+        })
+    }
+
+    pub fn page(asset: Arc<StaticMeshAsset>) -> Self {
+        Self::Page(asset, OnceLock::new())
+    }
+
+    /// Its triangles as they lie in memory; none of a mesh of cubes, whose
+    /// faces come back instead.
+    fn held(&self) -> Result<(&[Vec3], &[u32]), CubeMesh<'_>> {
+        match self {
+            Self::Held(held) => Ok((&held.positions, &held.indices)),
+            Self::Shared(positions, indices) => Ok((bytemuck::cast_slice(positions), indices)),
+            Self::Page(asset, held) => {
+                let held = Self::expanded(asset, held);
+                Ok((&held.positions, &held.indices))
+            }
+            Self::Cubes(cubes) => Err(CubeMesh {
+                faces: &cubes.faces,
+                shape: cubes.shape,
             }),
         }
     }
 
-    pub fn page(asset: Arc<render_model::StaticMeshAsset>) -> Self {
-        Self {
-            page: Some(asset),
-            triangles: std::sync::OnceLock::new(),
+    fn expanded<'a>(asset: &StaticMeshAsset, held: &'a OnceLock<Triangles>) -> &'a Triangles {
+        held.get_or_init(|| {
+            let (positions, indices, owned) = crate::heightfield_mesh::triangles(&asset.payload);
+            Triangles {
+                positions,
+                indices,
+                owned,
+            }
+        })
+    }
+
+    pub fn positions(&self) -> Cow<'_, [Vec3]> {
+        match self.held() {
+            Ok((positions, _)) => Cow::Borrowed(positions),
+            Err(mesh) => {
+                let corners = mesh
+                    .faces
+                    .iter()
+                    .flat_map(|face| mesh.shape.positions(*face));
+                Cow::Owned(corners.map(Vec3::from_array).collect())
+            }
         }
     }
 
-    /// Bytes it holds now.
+    pub fn indices(&self) -> Cow<'_, [u32]> {
+        match self.held() {
+            Ok((_, indices)) => Cow::Borrowed(indices),
+            Err(mesh) => Cow::Owned(mesh.indices()),
+        }
+    }
+
+    pub fn vertex_count(&self) -> usize {
+        match self.held() {
+            Ok((positions, _)) => positions.len(),
+            Err(mesh) => mesh.faces.len() * FACE_VERTICES,
+        }
+    }
+
+    pub fn index_count(&self) -> usize {
+        match self.held() {
+            Ok((_, indices)) => indices.len(),
+            Err(mesh) => mesh.faces.len() * FACE_INDICES,
+        }
+    }
+
+    /// Bytes it holds now, those it shares with a payload included.
     pub fn bytes(&self) -> u64 {
-        self.triangles.get().map_or(0, |held| {
-            (held.positions.len() * 12 + held.indices.len() * 4) as u64
-        })
+        let bytes = |held: &Triangles| size_of_val(&held.positions[..]) + held.indices.len() * 4;
+        (match self {
+            Self::Held(held) => bytes(held),
+            Self::Shared(positions, indices) => (positions.len() + indices.len()) * 4,
+            Self::Page(_, held) => held.get().map_or(0, bytes),
+            Self::Cubes(cubes) => size_of_val(&cubes.faces[..]),
+        }) as u64
     }
 
     /// The indices a part draws: `count` from `first`, or on a page those of
     /// the material `first` places (`Reading::first`).
     pub fn range(&self, first: u32, count: u32) -> std::ops::Range<usize> {
-        let (first, count) = match &self.page {
-            Some(_) => self.owned.get(first as usize).copied().unwrap_or((0, 0)),
-            None => (first, count),
+        let (first, count) = match self {
+            Self::Page(asset, held) => {
+                let owned = &Self::expanded(asset, held).owned;
+                owned.get(first as usize).copied().unwrap_or((0, 0))
+            }
+            _ => (first, count),
         };
-        let end = self.indices.len();
+        let end = self.index_count();
         (first as usize).min(end)..((first + count) as usize).min(end)
+    }
+
+    /// The corners of the triangles of a range of its indices, reading no
+    /// more than those. A mesh of cubes' starts and ends with a face.
+    pub fn corners(&self, range: std::ops::Range<usize>) -> Corners<'_> {
+        match self.held() {
+            Ok((positions, indices)) => Corners::Held {
+                positions,
+                indices: &indices[range],
+            },
+            Err(mesh) => Corners::Cubes(CubeMesh {
+                faces: &mesh.faces[range.start / FACE_INDICES..range.end / FACE_INDICES],
+                shape: mesh.shape,
+            }),
+        }
     }
 }
 
-impl std::ops::Deref for CpuGeometry {
-    type Target = Triangles;
+/// The corners of some triangles of a mesh, read as often as is asked.
+#[derive(Clone, Copy)]
+pub(crate) enum Corners<'a> {
+    Held {
+        positions: &'a [Vec3],
+        indices: &'a [u32],
+    },
+    Cubes(CubeMesh<'a>),
+}
 
-    fn deref(&self) -> &Triangles {
-        self.triangles.get_or_init(|| {
-            self.page.as_ref().map_or_else(Triangles::default, |asset| {
-                let (positions, indices, owned) =
-                    crate::heightfield_mesh::triangles(&asset.payload);
-                Triangles {
-                    positions,
-                    indices,
-                    owned,
-                }
+impl<'a> Corners<'a> {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Held { indices, .. } => indices.len() / 3,
+            Self::Cubes(mesh) => mesh.faces.len() * FACE_INDICES / 3,
+        }
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = [Vec3; 3]> + 'a {
+        let (held, cubes) = match self {
+            Self::Held { positions, indices } => (Some((positions, indices)), None),
+            Self::Cubes(mesh) => (None, Some(mesh)),
+        };
+        let held = held.into_iter().flat_map(|(positions, indices)| {
+            let triangles = indices.as_chunks::<3>().0.iter();
+            triangles.map(|corners| corners.map(|index| positions[index as usize]))
+        });
+        let cubes = cubes.into_iter().flat_map(|CubeMesh { faces, shape }| {
+            faces.iter().flat_map(move |face| {
+                let corners = shape.positions(*face).map(Vec3::from_array);
+                let [a, b, c, d, e, f] = shape
+                    .triangles(*face)
+                    .map(|corner| corners[corner as usize]);
+                [[a, b, c], [d, e, f]]
             })
-        })
+        });
+        held.chain(cubes)
     }
 }
 
@@ -1972,5 +2080,60 @@ impl Tables {
             scatter_runs_changed: false,
             environment_dirty: true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mesh_of_cubes_reads_as_the_triangles_it_stands_for() {
+        let face = |at: u8, direction| svc_cube_faces::CubeFace {
+            cell: [at, 2, 7],
+            sides: [1 + u16::from(at), 3],
+            direction,
+            turns: 0,
+            levels: [at % 4, 3, 1, 3],
+        };
+        let directions = core_space::Direction6::ALL.into_iter();
+        let faces: Vec<_> = (directions.zip(0..))
+            .map(|(direction, at)| face(at, direction).pack())
+            .collect();
+        let cubes = CubeFacesPayload {
+            shape: svc_cube_faces::CubeShape {
+                base: [-4, 9, 100],
+                cell_size: 0.25,
+                corner_light: Some([0.4, 0.6, 0.8, 1.0]),
+                brighter_diagonal: true,
+            },
+            runs: vec![render_model::CubeFaceRun {
+                faces: faces.len() as u32,
+                tile_offset: [0.0; 2],
+            }],
+            faces: faces.into(),
+        };
+        let render_model::MeshPayloadSource::Inline {
+            positions, indices, ..
+        } = cubes.inline()
+        else {
+            unreachable!()
+        };
+        let [cubes, streams] = [
+            CpuGeometry::Cubes(cubes),
+            CpuGeometry::Shared(positions, indices),
+        ];
+        assert_eq!(cubes.positions(), streams.positions());
+        assert_eq!(cubes.indices(), streams.indices());
+        assert_eq!(cubes.vertex_count(), streams.vertex_count());
+        // Two faces of the six, as a group is.
+        let corners = |geometry: &CpuGeometry| {
+            let corners = geometry.corners(geometry.range(12, 12));
+            let read: Vec<_> = corners.iter().collect();
+            assert_eq!(read.len(), corners.len());
+            read
+        };
+        assert_eq!(corners(&cubes), corners(&streams));
+        assert_eq!(corners(&cubes).len(), 4);
     }
 }

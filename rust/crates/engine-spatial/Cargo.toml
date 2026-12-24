@@ -13,6 +13,7 @@ core-space.workspace = true
 core-time.workspace = true
 core-voxel.workspace = true
 svc-collision.workspace = true
+svc-cube-faces.workspace = true
 svc-mesh.workspace = true
 svc-spatial.workspace = true
 svc-volume.workspace = true

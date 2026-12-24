@@ -17,11 +17,12 @@ use core_space::{
     ChunkCoord, Direction6, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, VoxelGridSpec,
 };
 use core_voxel::VoxelValue;
+use svc_cube_faces::{in_plane_axes, CubeShape};
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
-use texture_mapping::project_voxel_surface_tile_point;
 
 mod binary;
+mod cube_faces;
 pub mod distance_field;
 pub mod heightfield;
 pub mod heightfield_collider;
@@ -33,6 +34,7 @@ mod remesh;
 pub mod scatter;
 mod surface;
 
+pub use cube_faces::CubeFaces;
 pub use reach::{reached_chunks, ChunkReach, VoxelChange};
 pub use remesh::{remesh_chunk_in_world, ChunkMesh, Remesh};
 pub use surface::TriangleSource;
@@ -42,7 +44,8 @@ pub use surface::TriangleSource;
 /// a neighbour remeshes it.
 pub const VERTEX_OCCLUSION_REACH: u32 = occlusion::REACH as u32;
 mod terrain_layers;
-pub mod texture_mapping;
+
+pub use svc_cube_faces::{state_direction, texture_mapping};
 
 pub use terrain_layers::{
     TerrainLayers, CHUNK_TERRAIN_LAYERS, MAX_TERRAIN_LAYERS, MAX_TERRAIN_LAYER_SLOTS,
@@ -414,6 +417,33 @@ pub struct MeshPayload {
     pub distance_field: Option<distance_field::DistanceField>,
 }
 
+/// A chunk's mesh as its session keeps it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VoxelMesh {
+    /// Cubes alone, by their faces.
+    Cubes(Box<CubeFaces>),
+    /// A reconstructed surface, with or without cubes, or cubes that carry
+    /// terrain layers.
+    Triangles(Box<MeshPayload>),
+}
+
+impl VoxelMesh {
+    pub fn groups(&self) -> &[MeshGroup] {
+        match self {
+            Self::Cubes(cubes) => &cubes.groups,
+            Self::Triangles(payload) => &payload.groups,
+        }
+    }
+
+    /// The mesh as triangles.
+    pub fn into_payload(self) -> MeshPayload {
+        match self {
+            Self::Cubes(cubes) => cubes.into_payload(),
+            Self::Triangles(payload) => *payload,
+        }
+    }
+}
+
 /// A meshing failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeshError {
@@ -518,17 +548,6 @@ impl core::fmt::Display for MeshError {
 impl std::error::Error for MeshError {}
 
 // ── Face geometry ──────────────────────────────────────────────────────────────
-
-fn in_plane_axes(dir: Direction6) -> (usize, usize) {
-    let axis = dir.axis().index();
-    // The two in-plane axes ordered so `u × v = +a` (right-handed), making the
-    // CCW loop's normal point along `+a` for positive faces.
-    match axis {
-        0 => (1, 2), // X: Y,Z  (Y×Z = X)
-        1 => (2, 0), // Y: Z,X  (Z×X = Y)
-        _ => (0, 1), // Z: X,Y  (X×Y = Z)
-    }
-}
 
 /// A face's corners' occlusion levels (`occlusion::OcclusionField::cube_corner_levels`)
 /// when faces are occluded; every corner open otherwise, so the lanes merge
@@ -698,32 +717,6 @@ fn sparse_plane_rectangles(mut cells: BTreeSet<(i64, i64)>) -> Result<Vec<[i64; 
         rectangles.push([v_start, u_start, i64::from(u_length), i64::from(v_length)]);
     }
     Ok(rectangles)
-}
-
-/// The four absolute grid points of one greedy quad, wound CCW so the polygon
-/// normal points outward along `quad.dir`.
-fn quad_corners(quad: Quad) -> [[i64; 3]; 4] {
-    let axis = quad.dir.axis().index();
-    let (u_axis, v_axis) = in_plane_axes(quad.dir);
-    let fixed = i64::from(quad.dir.is_positive());
-    let loop_uv = [
-        (0_i64, 0_i64),
-        (i64::from(quad.u_length), 0),
-        (i64::from(quad.u_length), i64::from(quad.v_length)),
-        (0, i64::from(quad.v_length)),
-    ];
-    let mut out = [[0_i64; 3]; 4];
-    for (index, (u_offset, v_offset)) in loop_uv.into_iter().enumerate() {
-        let mut point = quad.coordinate;
-        point[axis] += fixed;
-        point[u_axis] += u_offset;
-        point[v_axis] += v_offset;
-        out[index] = point;
-    }
-    if !quad.dir.is_positive() {
-        out.swap(1, 3);
-    }
-    out
 }
 
 // ── Mesher ─────────────────────────────────────────────────────────────────────
@@ -1062,11 +1055,6 @@ fn merge_payloads(
     mode: SurfaceMode,
     limits: SurfaceMeshLimits,
 ) -> Result<MeshPayload, MeshError> {
-    if second.indices.is_empty() {
-        first.surface_mode = mode;
-        first.stats.surface_mode = mode;
-        return Ok(first);
-    }
     let vertex_base = (first.positions.len() / 3) as u32;
     let index_base = first.indices.len() as u32;
     let (first_triangles, second_triangles) = (first.indices.len() / 3, second.indices.len() / 3);
@@ -1175,31 +1163,40 @@ fn bounds_of(points: impl Iterator<Item = [f32; 3]>) -> MeshBounds {
 /// leave nothing else to see there (`reconstructed_surface_covers`), and so is
 /// a face against a different non-occluding material. Returned positions remain local to `coord`,
 /// matching the existing chunk transform contract.
+pub fn mesh_voxel_chunk(
+    world: &VoxelWorld,
+    coord: ChunkCoord,
+    options: &SurfaceMeshOptions,
+) -> Option<Result<VoxelMesh, MeshError>> {
+    let chunk = world.get(coord)?;
+    let spec = world.grid();
+    let around = Neighbourhood::around(world, &spec, coord);
+    let meshed = if options.all_greedy() {
+        mesh_greedy_chunk(world, &spec, coord, chunk, &around, options)
+            .map(|cubes| cubes.layered(options))
+    } else {
+        mesh_chunk_reconstructed(world, coord, chunk, options)
+    };
+    Some(meshed.map(|mut mesh| {
+        let field = options.distance_fields.then(|| around.distance_field());
+        match &mut mesh {
+            VoxelMesh::Cubes(cubes) => cubes.distance_field = field.flatten(),
+            VoxelMesh::Triangles(payload) => {
+                payload.distance_field = field.flatten();
+                narrow_layer_weights(payload, options);
+            }
+        }
+        mesh
+    }))
+}
+
+/// [`mesh_voxel_chunk`] as triangles.
 pub fn mesh_chunk_in_world_with_options(
     world: &VoxelWorld,
     coord: ChunkCoord,
     options: &SurfaceMeshOptions,
 ) -> Option<Result<MeshPayload, MeshError>> {
-    let chunk = world.get(coord)?;
-    let spec = world.grid();
-    let around = Neighbourhood::around(world, &spec, coord);
-    let meshed = if options.all_greedy() {
-        mesh_greedy_chunk(world, &spec, coord, chunk, &around, options).map(|mut cubes| {
-            if let Some(layers) = &options.terrain_layers {
-                cube_layer_weights(&mut cubes, layers);
-            }
-            cubes
-        })
-    } else {
-        mesh_chunk_reconstructed(world, coord, chunk, options)
-    };
-    Some(meshed.map(|mut payload| {
-        if options.distance_fields {
-            payload.distance_field = around.distance_field();
-        }
-        narrow_layer_weights(&mut payload, options);
-        payload
-    }))
+    Some(mesh_voxel_chunk(world, coord, options)?.map(VoxelMesh::into_payload))
 }
 
 /// Narrows a chunk's terrain layer weights to the palette it draws
@@ -1214,7 +1211,7 @@ fn narrow_layer_weights(payload: &mut MeshPayload, options: &SurfaceMeshOptions)
 }
 
 /// A resident chunk's distance field alone (`distance_field`), from the
-/// chunk and its resident neighbours: what [`mesh_chunk_in_world_with_options`]
+/// chunk and its resident neighbours: what [`mesh_voxel_chunk`]
 /// publishes with the mesh, for a chunk whose neighbour changed within the
 /// field's reach without touching its mesh.
 pub fn chunk_distance_field(
@@ -1349,7 +1346,7 @@ fn mesh_greedy_chunk(
     chunk: &VoxelChunk,
     around: &Neighbourhood<'_>,
     options: &SurfaceMeshOptions,
-) -> Result<MeshPayload, MeshError> {
+) -> Result<CubeFaces, MeshError> {
     let size = around.size.map(|edge| edge as usize);
     if size.iter().any(|edge| *edge > binary::MAX_EDGE) {
         return mesh_greedy_chunk_by_cell(world, spec, coord, chunk, around, options);
@@ -1359,14 +1356,18 @@ fn mesh_greedy_chunk(
         around.put_cells(boards, &options.non_occluding);
         boards.faces(occlusion.is_some())
     });
-    emit_quads(
+    CubeFaces::of(
         &faces.quads,
-        spec.voxel_size(),
+        CubeShape {
+            base: [0; 3],
+            cell_size: spec.voxel_size(),
+            corner_light: occlusion.map(occlusion::corner_light),
+            // A scene's cubes keep one diagonal.
+            brighter_diagonal: false,
+        },
         around.origin,
-        faces.source_faces,
-        faces.faces_culled,
+        [faces.source_faces, faces.faces_culled],
         SurfaceMeshLimits::default(),
-        occlusion.map(CornerShade::of_scene),
     )
 }
 
@@ -1391,7 +1392,7 @@ pub fn mesh_cube_region(
     region: LocalVoxelRegion,
     cell_size: f64,
     options: &SurfaceMeshOptions,
-) -> Result<Option<MeshPayload>, MeshError> {
+) -> Result<Option<CubeFaces>, MeshError> {
     let (low, size) = (region.min.to_array(), region.size());
     if size.contains(&0) {
         return Ok(None);
@@ -1406,7 +1407,7 @@ pub fn mesh_cube_region(
     let end: [u32; 3] = std::array::from_fn(|axis| (low[axis] + size[axis] + 1).min(dims[axis]));
     let padded = |axis: usize, at: u32| (at + 1 - low[axis]) as usize;
     let shaded = options.vertex_occlusion > 0.0;
-    let mut faces = binary::with_boards(size.map(|edge| edge as usize), |boards| {
+    let faces = binary::with_boards(size.map(|edge| edge as usize), |boards| {
         for z in first[2]..end[2] {
             for y in first[1]..end[1] {
                 boards.put_row(
@@ -1421,22 +1422,17 @@ pub fn mesh_cube_region(
     if faces.quads.is_empty() {
         return Ok(None);
     }
-    for quad in &mut faces.quads {
-        for (at, low) in quad.coordinate.iter_mut().zip(low) {
-            *at += i64::from(low);
-        }
-    }
-    emit_quads(
+    CubeFaces::of(
         &faces.quads,
-        cell_size,
+        CubeShape {
+            base: low.map(|edge| edge as i32),
+            cell_size,
+            corner_light: shaded.then(|| occlusion::corner_light(options.vertex_occlusion)),
+            brighter_diagonal: shaded,
+        },
         [0; 3],
-        faces.source_faces,
-        faces.faces_culled,
+        [faces.source_faces, faces.faces_culled],
         options.limits,
-        shaded.then_some(CornerShade {
-            strength: options.vertex_occlusion,
-            brighter_diagonal: true,
-        }),
     )
     .map(Some)
 }
@@ -1449,12 +1445,13 @@ fn mesh_greedy_chunk_by_cell(
     chunk: &VoxelChunk,
     around: &Neighbourhood<'_>,
     options: &SurfaceMeshOptions,
-) -> Result<MeshPayload, MeshError> {
+) -> Result<CubeFaces, MeshError> {
     let field = occlusion_field(world, spec, options, around.origin, around.size);
     mesh_core(
         spec,
         coord,
         chunk.iter(),
+        [0; 3],
         |_| true,
         |slot, voxel, _| around.slot(voxel).is_some_and(|n| options.hides(slot, n)),
         field.as_ref(),
@@ -1466,7 +1463,7 @@ fn mesh_chunk_reconstructed(
     coord: ChunkCoord,
     chunk: &VoxelChunk,
     options: &SurfaceMeshOptions,
-) -> Result<MeshPayload, MeshError> {
+) -> Result<VoxelMesh, MeshError> {
     let spec = world.grid();
     let min = spec.chunk_origin_voxel(coord).to_array();
     let size = spec.chunk_dims().to_array().map(i64::from);
@@ -1480,7 +1477,7 @@ fn mesh_chunk_reconstructed(
     };
     let smooth = reconstructed_box(world, options, owned, occlusion.as_ref())?;
     let cubes = (coord, chunk.iter());
-    with_cube_faces(world, cubes, options, smooth, occlusion.as_ref())
+    with_cube_faces(world, cubes, [0; 3], options, smooth, occlusion.as_ref())
 }
 
 /// Voxels of one chunk whose reconstructed surface is wanted.
@@ -1544,9 +1541,9 @@ fn reconstructed_box(
     )
 }
 
-/// Mesh the cells of one region of a dense grid with nothing beyond it, as
+/// Mesh the cells of one region of a grid with nothing beyond it, as
 /// [`mesh_cube_region`] does, with each material on the surface `options`
-/// gives it: what [`mesh_chunk_in_world_with_options`] draws of the same
+/// gives it: what [`mesh_voxel_chunk`] draws of the same
 /// voxels in a scene. `None` when nothing of it shows.
 ///
 /// A reconstructed surface lies up to a cell outside its solid cells and reads
@@ -1562,9 +1559,10 @@ pub fn mesh_surface_region(
     cell_size: f64,
     address: VoxelCoord,
     options: &SurfaceMeshOptions,
-) -> Result<Option<MeshPayload>, MeshError> {
+) -> Result<Option<VoxelMesh>, MeshError> {
     if options.all_greedy() {
-        return mesh_cube_region(cells, region, cell_size, options);
+        let cubes = mesh_cube_region(cells, region, cell_size, options)?;
+        return Ok(cubes.map(|cubes| VoxelMesh::Cubes(Box::new(cubes))));
     }
     let size = region.size().map(i64::from);
     if size.contains(&0) {
@@ -1593,9 +1591,12 @@ pub fn mesh_surface_region(
             (region.min.x..).map(cell).zip(row.iter())
         })
     });
-    let mut mesh = with_cube_faces(&world, (coord, within), options, smooth, occlusion.as_ref())?;
-    narrow_layer_weights(&mut mesh, options);
-    Ok((!mesh.indices.is_empty()).then_some(mesh))
+    let (cubes, base) = ((coord, within), region.min.to_array());
+    let mut mesh = with_cube_faces(&world, cubes, base, options, smooth, occlusion.as_ref())?;
+    if let VoxelMesh::Triangles(mesh) = &mut mesh {
+        narrow_layer_weights(mesh, options);
+    }
+    Ok((!mesh.groups().is_empty()).then_some(mesh))
 }
 
 /// Mesh one resident chunk's reconstructed materials from a lattice twice as
@@ -1605,14 +1606,14 @@ pub fn mesh_surface_region(
 /// other without seams, as fine ones do; a skirt below every open edge of the
 /// surface hides the gaps against a fine neighbour. Positions, tile
 /// coordinates and terrain layer weights are in the chunk's voxel units, as
-/// for [`mesh_chunk_in_world_with_options`]; cube materials keep their full
+/// for [`mesh_voxel_chunk`]; cube materials keep their full
 /// resolution faces. `None` when the chunk is absent, every material is drawn
 /// as cubes, or the chunk edge is odd.
 pub fn mesh_chunk_coarse_in_world(
     world: &VoxelWorld,
     coord: ChunkCoord,
     options: &SurfaceMeshOptions,
-) -> Option<Result<MeshPayload, MeshError>> {
+) -> Option<Result<VoxelMesh, MeshError>> {
     let chunk = world.get(coord)?;
     let spec = world.grid();
     let size = spec.chunk_dims().to_array().map(i64::from);
@@ -1652,9 +1653,12 @@ pub fn mesh_chunk_coarse_in_world(
             field.as_ref(),
             None,
         )?;
-        let mut payload = with_cube_faces(world, (coord, chunk.iter()), options, smooth, None)?;
-        narrow_layer_weights(&mut payload, options);
-        Ok(payload)
+        let cubes = (coord, chunk.iter());
+        let mut mesh = with_cube_faces(world, cubes, [0; 3], options, smooth, None)?;
+        if let VoxelMesh::Triangles(mesh) = &mut mesh {
+            narrow_layer_weights(mesh, options);
+        }
+        Ok(mesh)
     })())
 }
 
@@ -1759,12 +1763,13 @@ fn with_cube_faces(
         ChunkCoord,
         impl Iterator<Item = (LocalVoxelCoord, VoxelValue)>,
     ),
+    base: [u32; 3],
     options: &SurfaceMeshOptions,
     smooth: MeshPayload,
     occlusion: Option<&occlusion::OcclusionField>,
-) -> Result<MeshPayload, MeshError> {
+) -> Result<VoxelMesh, MeshError> {
     if !options.uses_mode(SurfaceMode::GreedyCubes) {
-        return Ok(smooth);
+        return Ok(VoxelMesh::Triangles(Box::new(smooth)));
     }
     let spec = world.grid();
     let greedy = |slot: u16| options.surface(slot).mode == SurfaceMode::GreedyCubes;
@@ -1773,6 +1778,7 @@ fn with_cube_faces(
         &spec,
         coord,
         voxels,
+        base,
         greedy,
         |slot, voxel, dir| {
             around.slot(voxel).is_some_and(|n| {
@@ -1783,10 +1789,14 @@ fn with_cube_faces(
         },
         occlusion,
     )?;
-    if let Some(layers) = &options.terrain_layers {
-        cube_layer_weights(&mut cubes, layers);
+    if smooth.indices.is_empty() {
+        cubes.surface_mode = options.mode;
+        cubes.stats.surface_mode = options.mode;
+        return Ok(cubes.layered(options));
     }
-    merge_payloads(cubes, smooth, options.mode, options.limits)
+    let cubes = cubes.layered(options).into_payload();
+    let merged = merge_payloads(cubes, smooth, options.mode, options.limits)?;
+    Ok(VoxelMesh::Triangles(Box::new(merged)))
 }
 
 /// Whether a non-occluding cube's face toward a reconstructed solid at
@@ -1861,16 +1871,17 @@ fn cube_layer_weights(cubes: &mut MeshPayload, layers: &TerrainLayers) {
 }
 
 /// Core mesher: `hides(slot, world_voxel, dir)` answers whether a voxel hides
-/// the face a `slot` voxel shows it in direction `dir`. The current chunk's solid voxels of
-/// `include`d materials drive emission.
+/// the face a `slot` voxel shows it in direction `dir`. The chunk's `voxels`
+/// of `include`d materials, none before `base`, drive emission.
 fn mesh_core(
     spec: &VoxelGridSpec,
     coord: ChunkCoord,
     voxels: impl Iterator<Item = (LocalVoxelCoord, VoxelValue)>,
+    base: [u32; 3],
     include: impl Fn(u16) -> bool,
     hides: impl Fn(u16, VoxelCoord, Direction6) -> bool,
     occlusion: Option<&occlusion::OcclusionField>,
-) -> Result<MeshPayload, MeshError> {
+) -> Result<CubeFaces, MeshError> {
     // Collect visible faces in deterministic order, with culling stats.
     let mut faces: Vec<Face> = Vec::new();
     let mut faces_culled = 0u32;
@@ -1882,6 +1893,8 @@ fn mesh_core(
             continue;
         }
         let world_voxel = spec.chunk_local_to_voxel(coord, local);
+        let local = local.to_array();
+        let coordinate = std::array::from_fn(|axis| i64::from(local[axis] - base[axis]));
         for dir in Direction6::ALL {
             if hides(material.raw(), world_voxel.neighbor(dir), dir) {
                 faces_culled += 1;
@@ -1889,7 +1902,7 @@ fn mesh_core(
                 faces.push(Face {
                     state: value.state().raw(),
                     slot: material.raw(),
-                    coordinate: [i64::from(local.x), i64::from(local.y), i64::from(local.z)],
+                    coordinate,
                     dir,
                     occlusion: occlusion.map_or(OPEN_CORNERS, |field| {
                         field.cube_corner_levels(world_voxel, dir)
@@ -1900,219 +1913,18 @@ fn mesh_core(
     }
 
     let source_faces = faces.len() as u32;
-    let quads = greedy_merge_faces(faces)?;
-    emit_quads(
-        &quads,
-        spec.voxel_size(),
-        spec.chunk_origin_voxel(coord).to_array(),
-        source_faces,
-        faces_culled,
-        SurfaceMeshLimits::default(),
-        occlusion.map(|field| CornerShade::of_scene(field.strength())),
-    )
-}
-
-/// The face of an unturned cell that a cell in `state` shows toward `dir`: what
-/// its group's direction, and so its material and texture axes, are looked up
-/// by. Its two low bits are quarter turns about the vertical; the cube itself
-/// and its normals stay as they are.
-pub fn state_direction(mut dir: Direction6, state: u16) -> Direction6 {
-    for _ in 0..(state & 3) {
-        dir = match dir {
-            Direction6::PosX => Direction6::PosZ,
-            Direction6::PosZ => Direction6::NegX,
-            Direction6::NegX => Direction6::NegZ,
-            Direction6::NegZ => Direction6::PosX,
-            other => other,
-        };
-    }
-    dir
-}
-fn state_tile_point(dir: Direction6, mut point: [i64; 3], state: u16) -> [f32; 2] {
-    for _ in 0..(state & 3) {
-        point = [-point[2], point[1], point[0]];
-    }
-    project_voxel_surface_tile_point(state_direction(dir, state), point, [0; 3])
-}
-
-/// How a quad's corner levels are drawn.
-#[derive(Clone, Copy)]
-struct CornerShade {
-    /// How strongly a level darkens its corner.
-    strength: f32,
-    /// Split a quad between its brighter pair of opposing corners, and not
-    /// always between its first and third. When the pairs are equal the shade
-    /// is flat across the quad and either split draws the same.
-    brighter_diagonal: bool,
-}
-
-impl CornerShade {
-    /// A scene's cubes, which keep one diagonal.
-    fn of_scene(strength: f32) -> Self {
-        Self {
-            strength,
+    CubeFaces::of(
+        &greedy_merge_faces(faces)?,
+        CubeShape {
+            base: base.map(|cell| cell as i32),
+            cell_size: spec.voxel_size(),
+            corner_light: occlusion.map(|field| occlusion::corner_light(field.strength())),
             brighter_diagonal: false,
-        }
-    }
-
-    /// The corners of a quad's two triangles, wound as the quad is.
-    fn triangles(self, levels: [u8; 4]) -> [u32; 6] {
-        if self.brighter_diagonal && levels[1] + levels[3] > levels[0] + levels[2] {
-            [0, 1, 3, 1, 2, 3]
-        } else {
-            QUAD_TRIANGLES
-        }
-    }
-}
-
-/// The two triangles of a quad whose shade does not choose.
-const QUAD_TRIANGLES: [u32; 6] = [0, 1, 2, 0, 2, 3];
-
-/// The payload of `quads`, which are in chunk cells and ordered by slot,
-/// state and direction: positions and tile coordinates from the chunk's own
-/// `origin` voxel, and with `shade` the light at their corners.
-fn emit_quads(
-    quads: &[Quad],
-    cell_size: f64,
-    origin: [i64; 3],
-    source_faces: u32,
-    faces_culled: u32,
-    limits: SurfaceMeshLimits,
-    shade: Option<CornerShade>,
-) -> Result<MeshPayload, MeshError> {
-    let vertex_count = quads.len() as u64 * 4;
-    if vertex_count > u64::from(limits.max_vertices) {
-        return Err(MeshError::TooManyVertices {
-            vertices: vertex_count,
-        });
-    }
-    let index_count = quads.len() as u64 * 6;
-    if index_count > u64::from(limits.max_indices) {
-        return Err(MeshError::TooManyIndices {
-            indices: index_count,
-            limit: limits.max_indices,
-        });
-    }
-    let material_partitions = quads
-        .iter()
-        .map(|quad| quad.slot)
-        .collect::<BTreeSet<_>>()
-        .len() as u64;
-    if material_partitions > u64::from(limits.max_material_partitions) {
-        return Err(MeshError::TooManyMaterialPartitions {
-            partitions: material_partitions,
-            limit: limits.max_material_partitions,
-        });
-    }
-
-    let mut positions: Vec<f32> = Vec::with_capacity(quads.len() * 12);
-    let mut normals: Vec<f32> = Vec::with_capacity(quads.len() * 12);
-    let mut tile_coordinates: Vec<f32> = Vec::with_capacity(quads.len() * 8);
-    let mut occlusions: Vec<f32> =
-        Vec::with_capacity(if shade.is_some() { quads.len() * 4 } else { 0 });
-    let mut indices: Vec<u32> = Vec::with_capacity(quads.len() * 6);
-    let mut triangle_owners: Vec<[i64; 3]> = Vec::with_capacity(quads.len() * 2);
-    let mut groups: Vec<MeshGroup> = Vec::new();
-    let mut bmin = [f32::INFINITY; 3];
-    let mut bmax = [f32::NEG_INFINITY; 3];
-    let corner_light = [0, 1, 2, 3]
-        .map(|level| occlusion::cube_occlusion(shade.map_or(0.0, |s| s.strength), level));
-
-    let mut cur_group: Option<(u16, u16, Direction6)> = None;
-    let mut group_start: u32 = 0;
-    for quad in quads {
-        let group = (quad.slot, quad.state, state_direction(quad.dir, quad.state));
-        if cur_group != Some(group) {
-            if let Some((slot, state, direction)) = cur_group {
-                groups.push(MeshGroup {
-                    state,
-                    material_slot: slot,
-                    direction: Some(direction),
-                    surface_mode: SurfaceMode::GreedyCubes,
-                    start: group_start,
-                    count: indices.len() as u32 - group_start,
-                });
-            }
-            cur_group = Some(group);
-            group_start = indices.len() as u32;
-        }
-
-        let base = (positions.len() / 3) as u32;
-        let normal = quad.dir.normal();
-        let [nx, ny, nz] = [normal.x as f32, normal.y as f32, normal.z as f32];
-        for (corner, point) in quad_corners(*quad).into_iter().enumerate() {
-            if shade.is_some() {
-                occlusions.push(corner_light[usize::from(quad.occlusion[corner])]);
-            }
-            let p = point.map(|value| (value as f64 * cell_size) as f32);
-            for axis in 0..3 {
-                bmin[axis] = bmin[axis].min(p[axis]);
-                bmax[axis] = bmax[axis].max(p[axis]);
-            }
-            positions.extend_from_slice(&p);
-            normals.extend_from_slice(&[nx, ny, nz]);
-            tile_coordinates.extend_from_slice(&state_tile_point(quad.dir, point, quad.state));
-        }
-        let triangles = shade.map_or(QUAD_TRIANGLES, |shade| shade.triangles(quad.occlusion));
-        indices.extend_from_slice(&triangles.map(|corner| base + corner));
-        let owner = std::array::from_fn(|axis| quad.coordinate[axis].saturating_add(origin[axis]));
-        triangle_owners.extend_from_slice(&[owner, owner]);
-    }
-    if let Some((slot, state, direction)) = cur_group {
-        groups.push(MeshGroup {
-            state,
-            material_slot: slot,
-            direction: Some(direction),
-            surface_mode: SurfaceMode::GreedyCubes,
-            start: group_start,
-            count: indices.len() as u32 - group_start,
-        });
-    }
-
-    let bounds = if quads.is_empty() {
-        MeshBounds {
-            min: [0.0; 3],
-            max: [0.0; 3],
-        }
-    } else {
-        MeshBounds {
-            min: bmin,
-            max: bmax,
-        }
-    };
-    let stats = MeshStats {
-        surface_mode: SurfaceMode::GreedyCubes,
-        vertices: (positions.len() / 3) as u32,
-        indices: indices.len() as u32,
-        triangles: (indices.len() / 3) as u32,
-        quads: quads.len() as u32,
-        faces_emitted: quads.len() as u32,
-        source_faces,
-        faces_culled,
-        sampled_cells: 0,
-        qef_rank_deficient: 0,
-        qef_fallbacks: 0,
-        multi_loop_cells: 0,
-    };
-    Ok(MeshPayload {
-        surface_mode: SurfaceMode::GreedyCubes,
-        positions,
-        normals,
-        tile_coordinates,
-        layer_weights: Vec::new(),
-        layer_palette: Vec::new(),
-        wide_weights: Vec::new(),
-        occlusion: occlusions,
-        indices,
-        groups,
-        triangle_owners,
-        triangle_owner_spans: Vec::new(),
-        triangle_sources: Vec::new(),
-        multi_loop_cells: Vec::new(),
-        bounds,
-        stats,
-        distance_field: None,
-    })
+        },
+        spec.chunk_origin_voxel(coord).to_array(),
+        [source_faces, faces_culled],
+        SurfaceMeshLimits::default(),
+    )
 }
 
 #[cfg(test)]
@@ -2974,16 +2786,14 @@ mod tests {
     #[test]
     fn wound_greedy_corners_keep_pictures_unmirrored_on_all_six_faces() {
         for dir in Direction6::ALL {
-            let quad = Quad {
-                state: 0,
-                slot: 1,
-                coordinate: [-7, -5, -3],
-                dir,
-                u_length: 5,
-                v_length: 3,
-                occlusion: OPEN_CORNERS,
+            let face = svc_cube_faces::CubeFace {
+                cell: [7, 5, 3],
+                sides: [5, 3],
+                direction: dir,
+                turns: 0,
+                levels: OPEN_CORNERS,
             };
-            let corners = quad_corners(quad);
+            let corners = face.corners().map(|corner| corner.map(i64::from));
             let tiles = project_voxel_surface_tile_corners(dir, corners, [0, 0, 0]);
             let signed_area = tiles
                 .iter()
@@ -3062,13 +2872,13 @@ mod tests {
         let absolute = std::array::from_fn(|axis| point[axis] + origin[axis]);
         for dir in Direction6::ALL {
             for state in 0..4 {
-                let relative = state_tile_point(dir, point, state);
+                let relative = svc_cube_faces::state_tile_point(dir, point, state);
                 let offset = texture_mapping::voxel_tile_offset(
                     state_direction(dir, state),
                     state,
                     origin.map(|value| value as f64),
                 );
-                let expected = state_tile_point(dir, absolute, state);
+                let expected = svc_cube_faces::state_tile_point(dir, absolute, state);
                 for axis in 0..2 {
                     assert_eq!(
                         f64::from(relative[axis]) + offset[axis],

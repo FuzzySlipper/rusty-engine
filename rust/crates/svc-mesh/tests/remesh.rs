@@ -204,7 +204,7 @@ fn remesh(
     Some(
         match remesh_chunk_in_world(world, coord, options, &mesh, reach)?.unwrap() {
             Remesh::Same => before.clone(),
-            Remesh::Mesh(mesh) => *mesh,
+            Remesh::Mesh(mesh) => mesh.into_payload(),
         },
     )
 }

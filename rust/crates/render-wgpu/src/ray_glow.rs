@@ -21,7 +21,7 @@ use std::sync::{Arc, Weak};
 
 use glam::{DMat3, DVec3, Mat3, Vec3};
 
-use crate::tables::{Aabb, CpuGeometry, DrawnMesh, PartId};
+use crate::tables::{Aabb, Corners, CpuGeometry, DrawnMesh, PartId};
 use crate::volumes::{FaceLamp, GlowingFace};
 
 /// `GlowSource` in `ray_lights.wgsl`: seven vectors.
@@ -150,17 +150,16 @@ pub(crate) struct Shares {
 }
 
 impl Shares {
-    fn of(positions: &[Vec3], indices: &[u32], stretch: Stretch) -> Self {
-        let corner = |index: u32| positions[index as usize].as_dvec3();
+    fn of(corners: Corners, stretch: Stretch) -> Self {
         let areas = stretch.areas();
         let (mut area, mut own, mut sum, mut volume) = (0.0, 0.0, DVec3::ZERO, 0.0);
-        let mut ends = Vec::with_capacity(indices.len() / 3);
-        let used = || indices.iter().map(|at| positions[*at as usize]);
+        let mut ends = Vec::with_capacity(corners.len());
+        let used = || corners.iter().flatten();
         let low = used().fold(Vec3::INFINITY, Vec3::min);
         let long = (used().fold(Vec3::NEG_INFINITY, Vec3::max) - low).max_element();
         let step = STEPS / long.max(f32::MIN_POSITIVE);
-        let placed = |index: u32| {
-            let steps = ((positions[index as usize] - low) * step).round();
+        let placed = |corner: Vec3| {
+            let steps = ((corner - low) * step).round();
             mixed(steps.to_array().map(|along| along as u64))
         };
         // What an edge adds, the same edge the other way around takes away.
@@ -168,8 +167,8 @@ impl Shares {
         let edge = |from: [u64; 2], to: [u64; 2]| {
             (from[0].wrapping_mul(to[1])).wrapping_sub(to[0].wrapping_mul(from[1]))
         };
-        for triangle in indices.as_chunks::<3>().0 {
-            let [a, b, c] = triangle.map(corner);
+        for triangle in corners.iter() {
+            let [a, b, c] = triangle.map(|corner| corner.as_dvec3());
             let wide = (b - a).cross(c - a) / 2.0;
             area += (areas * wide).length();
             own += wide.length();
@@ -182,7 +181,7 @@ impl Shares {
             }
         }
         let share = |end: f64| (end / area.max(f64::MIN_POSITIVE) * 2.0f64.powi(32)) as u32;
-        let starts = std::iter::once(0.0).chain(ends).take(indices.len() / 3);
+        let starts = std::iter::once(0.0).chain(ends).take(corners.len());
         Self {
             starts: starts.map(share).collect(),
             area,
@@ -306,20 +305,15 @@ impl RayGlow {
         geometry: &Arc<CpuGeometry>,
     ) -> Arc<Shares> {
         let stretch = Stretch::of(rows);
-        let end = geometry.indices.len();
-        let first = (range.1 as usize).min(end);
-        let last = (first + range.2 as usize).min(end);
+        let drawn = geometry.range(range.1, range.2);
         let key = (range, stretch);
         if let Some((of, shares)) = self.shares.get(&key) {
             if std::ptr::eq(of.as_ptr(), Arc::as_ptr(geometry)) {
                 return shares.clone();
             }
         }
-        let shares = Arc::new(Shares::of(
-            &geometry.positions,
-            &geometry.indices[first..last],
-            stretch,
-        ));
+        let corners = geometry.corners(drawn);
+        let shares = Arc::new(Shares::of(corners, stretch));
         let held = (Arc::downgrade(geometry), shares.clone());
         self.shares.insert(key, held);
         shares
@@ -634,9 +628,13 @@ mod tests {
         })
     }
 
+    fn held<'a>(positions: &'a [Vec3], indices: &'a [u32]) -> Corners<'a> {
+        Corners::Held { positions, indices }
+    }
+
     /// The shares of a mesh in a part of this scale.
-    fn shares_of(corners: &[Vec3], indices: &[u32], scale: [f32; 3]) -> Shares {
-        Shares::of(corners, indices, Stretch::of(&scaled(scale)))
+    fn shares_of(positions: &[Vec3], indices: &[u32], scale: [f32; 3]) -> Shares {
+        Shares::of(held(positions, indices), Stretch::of(&scaled(scale)))
     }
 
     fn part(at: PartId, scale: [f32; 3], lamp: Lamp) -> EmissivePart {
@@ -717,7 +715,7 @@ mod tests {
         let (unit, _) = boxed([1.0; 3]);
         let sheet = [0, 1, 3, 0, 3, 2];
         let strip = scale(4.0, 0.16, 4.0) * turn(0.0, 0.0, std::f32::consts::FRAC_PI_4);
-        let shares = Arc::new(Shares::of(&unit, &sheet, Stretch::of(&rows(strip))));
+        let shares = Arc::new(Shares::of(held(&unit, &sheet), Stretch::of(&rows(strip))));
         let mut shown = part(0, [1.0; 3], Lamp::Triangles(shares, 1.0));
         shown.rows = rows(strip);
         let (words, _, aimed) = listed(&[shown]);
@@ -743,7 +741,7 @@ mod tests {
             });
             let [a, b, c] = corners.map(|corner| askew.as_dmat3() * corner.as_dvec3());
             let real = (b - a).cross(c - a).length() / 2.0;
-            let shares = Shares::of(&corners, &[0, 1, 2], Stretch::of(&rows(askew)));
+            let shares = Shares::of(held(&corners, &[0, 1, 2]), Stretch::of(&rows(askew)));
             let own = shares.area * f64::from(longest(axes(&rows(askew)))).powi(2);
             worst = worst.max((own / real - 1.0).abs());
         }
@@ -752,7 +750,7 @@ mod tests {
         // Laid flat by a parent of no height, the sides that stand still have
         // their area, and what is seen on edge none.
         let flat = scale(1.0, 0.0, 1.0) * turn(0.0, 0.0, std::f32::consts::FRAC_PI_4);
-        let area = |of: &[u32]| Shares::of(&unit, of, Stretch::of(&rows(flat))).area;
+        let area = |of: &[u32]| Shares::of(held(&unit, of), Stretch::of(&rows(flat))).area;
         assert_eq!(area(&sheet), 0.0);
         let side = area(&[0, 4, 6, 0, 6, 2]);
         assert!((side - 0.5f64.sqrt()).abs() < 0.02, "{side}");

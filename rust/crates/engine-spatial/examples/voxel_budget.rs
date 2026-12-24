@@ -2,7 +2,7 @@
 use engine_spatial::{
     MaterialVoxel, SurfaceMeshOptions, VoxelChunkIdentity, VoxelChunkPayload,
     VoxelChunkResidencyOperation, VoxelChunkResidencyService, VoxelCollisionScene, VoxelEdit,
-    VoxelEditService,
+    VoxelEditService, VoxelSurface,
 };
 use std::{mem::size_of, time::Instant};
 
@@ -51,10 +51,11 @@ fn main() {
     let mesh_bytes: usize = scene
         .mesh_chunks()
         .map(|m| {
-            (m.positions.capacity() + m.normals.capacity() + m.tile_coordinates.capacity())
-                * size_of::<f32>()
-                + m.indices.capacity() * size_of::<u32>()
-                + m.groups.capacity() * size_of::<engine_spatial::VoxelMeshGroup>()
+            let surface = match &m.surface {
+                VoxelSurface::Cubes { faces, .. } => faces.capacity() * size_of::<[u32; 2]>(),
+                VoxelSurface::Triangles(_) => unreachable!("only cubes here"),
+            };
+            surface + m.groups.capacity() * size_of::<engine_spatial::VoxelMeshGroup>()
         })
         .sum();
     let quads: u64 = scene.mesh_chunks().map(|m| u64::from(m.quads)).sum();

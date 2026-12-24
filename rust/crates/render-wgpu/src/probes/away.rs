@@ -876,7 +876,7 @@ mod tests {
         let mut batch = room();
         let pose = |batch: &mut Batch, x: f32| {
             let wall = wall_mesh(batch);
-            let corners = [0, 1, 2, 3].map(|at| wall.cpu.positions[at].to_array());
+            let corners = [0, 1, 2, 3].map(|at| wall.cpu.positions()[at].to_array());
             let joint = Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
             wall.pose = Some(Arc::new(SkinnedPose::of_square(corners, joint)));
         };
@@ -1071,8 +1071,11 @@ mod tests {
             );
             assert_eq!(worker.counts(), (sent, 3));
             let wall = wall_mesh(&mut batch);
-            let cpu = &wall.cpu;
-            wall.cpu = Arc::new(CpuGeometry::new(cpu.positions.clone(), cpu.indices.clone()));
+            let cpu = wall.cpu.clone();
+            wall.cpu = Arc::new(CpuGeometry::new(
+                cpu.positions().into_owned(),
+                cpu.indices().into_owned(),
+            ));
         }
         // A batch replaced before its mesh was sent: the next one sends it.
         batch.volume += 1;

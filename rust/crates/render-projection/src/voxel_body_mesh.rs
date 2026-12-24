@@ -20,11 +20,12 @@ use render_model::{
     StaticMeshInstanceDescriptor, Transform,
 };
 use svc_mesh::{
-    mesh_surface_region, MeshError, MeshGroup, MeshPayload, SurfaceMeshOptions,
-    CUBE_REGION_MAX_EDGE,
+    mesh_surface_region, MeshError, MeshGroup, SurfaceMeshOptions, VoxelMesh, CUBE_REGION_MAX_EDGE,
 };
 
-use crate::voxel::{draw_groups, placed_tile_coordinates, TiledGroup};
+use crate::voxel::{
+    cube_faces_source, draw_groups, placed_tile_coordinates, voxel_attributes, TiledGroup,
+};
 use crate::{
     voxel_body_drawing::{transform, Place},
     RenderHandleNamespace, StableHandleRegistry, VoxelBodyLook,
@@ -49,8 +50,6 @@ pub struct VoxelBodyMeshReadout {
     pub published_meshes: u32,
     pub released_meshes: u32,
     pub triangles: u64,
-    /// Vertex and index bytes of the published meshes.
-    pub mesh_bytes: u64,
     /// Material slots the published meshes use that their look has no material
     /// for: they draw in the fallback colour.
     pub unbound_slots: BTreeSet<u16>,
@@ -417,14 +416,6 @@ impl Meshes {
             let payload = region_payload(mesh, body, bound, periods, &mut readout.unbound_slots);
             readout.published_meshes += 1;
             readout.triangles += u64::from(payload.layout.index_count / 3);
-            let floats: u32 = payload
-                .layout
-                .attributes
-                .iter()
-                .map(|attribute| u32::from(attribute.components))
-                .sum();
-            readout.mesh_bytes += 4 * u64::from(payload.layout.vertex_count) * u64::from(floats)
-                + 4 * u64::from(payload.layout.index_count);
             operations.push(RenderDiff::ReplaceMeshPayload { handle, payload });
         }
         let whole = regions.len() == 0;
@@ -481,14 +472,14 @@ fn empty_mesh() -> StaticMeshAsset {
 }
 
 fn region_payload(
-    mesh: MeshPayload,
+    mesh: VoxelMesh,
     body: &VoxelBody,
     look: &BoundLook,
     periods: &Periods,
     unbound: &mut BTreeSet<u16>,
 ) -> MeshPayloadDescriptor {
     let slots: Vec<u16> = mesh
-        .groups
+        .groups()
         .iter()
         .map(|group| {
             look.slot(group).unwrap_or_else(|| {
@@ -497,71 +488,73 @@ fn region_payload(
             })
         })
         .collect();
-    let origin = body.texture_origin();
-    let origin = [origin.x, origin.y, origin.z];
-    let uvs = placed_tile_coordinates(
-        &mesh.tile_coordinates,
-        mesh.groups
-            .iter()
-            .zip(&slots)
+    let drawn = mesh.groups().iter().zip(&slots);
+    let groups = draw_groups(drawn.map(|(group, slot)| MeshGroupDescriptor {
+        material_slot: *slot,
+        start: group.start,
+        count: group.count,
+    }));
+    let tiled = |groups: &[MeshGroup]| -> Vec<TiledGroup> {
+        let groups = groups.iter().zip(&slots);
+        groups
             .map(|(group, slot)| TiledGroup {
                 slot: *slot,
                 state: group.state,
                 direction: group.direction,
-                indices: &mesh.indices[group.start as usize..][..group.count as usize],
-            }),
-        origin,
-        periods,
-    );
-    let attribute = |name, components| MeshAttribute {
-        name,
-        components,
-        kind: MeshAttributeKind::F32,
-    };
-    let mut attributes = vec![
-        attribute(MeshAttributeName::Position, 3),
-        attribute(MeshAttributeName::Normal, 3),
-        attribute(MeshAttributeName::Uv, 2),
-    ];
-    // The corner shade is the vertex colour's alpha, as a scene chunk's is.
-    let shaded = !mesh.occlusion.is_empty();
-    let colors: Option<Vec<f32>> = shaded.then(|| {
-        mesh.occlusion
-            .iter()
-            .flat_map(|shade| [1.0, 1.0, 1.0, *shade])
-            .collect()
-    });
-    if shaded {
-        attributes.push(attribute(MeshAttributeName::Color, 4));
-    }
-    MeshPayloadDescriptor {
-        layout: MeshBufferLayout {
-            vertex_count: (mesh.positions.len() / 3) as u32,
-            index_count: mesh.indices.len() as u32,
-            index_width: MeshIndexWidth::U32,
-            attributes,
-        },
-        groups: draw_groups(mesh.groups.iter().zip(&slots).map(|(group, slot)| {
-            MeshGroupDescriptor {
-                material_slot: *slot,
                 start: group.start,
                 count: group.count,
-            }
-        })),
+            })
+            .collect()
+    };
+    let origin = body.texture_origin().to_array();
+    let (mut layer_weights, mut layer_palette) = (None, Vec::new());
+    // The corner shade is the vertex colour, as a scene chunk's is.
+    let shaded;
+    let (source, bounds, stats) = match mesh {
+        VoxelMesh::Cubes(cubes) => {
+            shaded = cubes.shape.corner_light.is_some();
+            let (faces, groups) = (Arc::new(cubes.faces), tiled(&cubes.groups));
+            let source = cube_faces_source(faces, cubes.shape, groups, origin, periods);
+            (source, cubes.bounds, cubes.stats)
+        }
+        VoxelMesh::Triangles(mesh) => {
+            let mesh = *mesh;
+            shaded = !mesh.occlusion.is_empty();
+            let uvs = placed_tile_coordinates(
+                mesh.tile_coordinates.into(),
+                &mesh.indices,
+                tiled(&mesh.groups),
+                origin,
+                periods,
+            );
+            layer_weights = (!mesh.layer_weights.is_empty()).then(|| mesh.layer_weights.into());
+            layer_palette = mesh.layer_palette;
+            let source = MeshPayloadSource::Inline {
+                positions: mesh.positions.into(),
+                normals: mesh.normals.into(),
+                uvs: Some(uvs),
+                colors: shaded.then(|| mesh.occlusion.into()),
+                indices: mesh.indices.into(),
+            };
+            (source, mesh.bounds, mesh.stats)
+        }
+    };
+    MeshPayloadDescriptor {
+        layout: MeshBufferLayout {
+            vertex_count: stats.vertices,
+            index_count: stats.indices,
+            index_width: MeshIndexWidth::U32,
+            attributes: voxel_attributes(shaded),
+        },
+        groups,
         bounds: MeshBoundsDescriptor {
-            min: mesh.bounds.min,
-            max: mesh.bounds.max,
+            min: bounds.min,
+            max: bounds.max,
         },
-        source: MeshPayloadSource::Inline {
-            positions: mesh.positions.into(),
-            normals: mesh.normals.into(),
-            uvs: Some(uvs.into()),
-            colors: colors.map(Into::into),
-            indices: mesh.indices.into(),
-        },
+        source,
         provenance: MeshProvenance::VoxelChunk,
-        layer_weights: (!mesh.layer_weights.is_empty()).then(|| mesh.layer_weights.into()),
-        layer_palette: mesh.layer_palette,
+        layer_weights,
+        layer_palette,
         billboard: false,
         vertex_occlusion: shaded,
         texture_space: Some(MeshTextureSpace {

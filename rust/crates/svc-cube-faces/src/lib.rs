@@ -1,0 +1,320 @@
+//! A mesh of cubes as its faces, eight bytes each, defined once (#12390):
+//! where a face's corners are, the picture on it, the light at them and the
+//! triangles between them. The mesher makes the faces, a scene keeps them,
+//! and each reader that wants vertices expands them here as it goes: a face
+//! as vertices is 216 bytes.
+//!
+//! A face lies on the cells of a grid, from one [`CubeMesh::base`] cell the
+//! faces of a mesh share. What else they share, its cells' width and how a
+//! corner's openness is lit, is the mesh's.
+
+#![forbid(unsafe_code)]
+
+pub mod texture_mapping;
+
+use core_space::{Direction6, WorldVec};
+use serde::{Deserialize, Serialize};
+use texture_mapping::project_voxel_surface_tile_point;
+
+/// A [`CubeFace`] as it is kept, sent and uploaded: its first cell and its
+/// first side less one, a byte each, lowest first; then its second side less
+/// one, its corners' levels at two bits each, its direction in three bits
+/// ([`Direction6::ALL`]'s order) and its quarter turns in two.
+pub type PackedFace = [u32; 2];
+
+/// The most cells a face is long, and the edge of the box its cells are in.
+pub const MAX_EDGE: u32 = 256;
+
+/// Vertices and indices a face expands to.
+pub const FACE_VERTICES: usize = 4;
+pub const FACE_INDICES: usize = 6;
+
+/// A rectangle of cell faces alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CubeFace {
+    /// Its cell nearest the grid's origin, from the mesh's base.
+    pub cell: [u8; 3],
+    /// Cells along each of [`in_plane_axes`], 1 to [`MAX_EDGE`].
+    pub sides: [u16; 2],
+    pub direction: Direction6,
+    /// Quarter turns of its cells about the vertical, which their pictures
+    /// go with: the low bits of a cell's state.
+    pub turns: u8,
+    /// How open each of its corners is, 0 to 3.
+    pub levels: [u8; 4],
+}
+
+impl CubeFace {
+    pub fn pack(self) -> PackedFace {
+        let [x, y, z] = self.cell;
+        let [first, second] = self.sides.map(|side| (side - 1) as u8);
+        let levels = (0..4).fold(0, |bits, corner| {
+            bits | u32::from(self.levels[corner]) << (2 * corner)
+        });
+        [
+            u32::from_le_bytes([x, y, z, first]),
+            u32::from(second)
+                | levels << 8
+                | (self.direction as u32) << 16
+                | u32::from(self.turns & 3) << 19,
+        ]
+    }
+
+    #[inline]
+    pub fn unpack([low, high]: PackedFace) -> Self {
+        let [x, y, z, first] = low.to_le_bytes();
+        let direction = Direction6::ALL[(high >> 16 & 7) as usize];
+        Self {
+            cell: [x, y, z],
+            sides: [u16::from(first) + 1, (high & 0xff) as u16 + 1],
+            direction,
+            turns: (high >> 19 & 3) as u8,
+            levels: std::array::from_fn(|corner| (high >> (8 + 2 * corner) & 3) as u8),
+        }
+    }
+
+    /// Its corners in the grid, from the mesh's base, wound to face its way.
+    #[inline]
+    pub fn corners(self) -> [[u16; 3]; 4] {
+        let (u_axis, v_axis) = in_plane_axes(self.direction);
+        let mut first = self.cell.map(u16::from);
+        first[self.direction.axis().index()] += u16::from(self.direction.is_positive());
+        let corner = |u: u16, v: u16| {
+            let mut corner = first;
+            corner[u_axis] += u;
+            corner[v_axis] += v;
+            corner
+        };
+        let [u, v] = self.sides;
+        let (beside, over) = (corner(u, 0), corner(0, v));
+        if self.direction.is_positive() {
+            [first, beside, corner(u, v), over]
+        } else {
+            [first, over, corner(u, v), beside]
+        }
+    }
+}
+
+/// The two axes in a face's plane, ordered so that u × v points along the
+/// positive axis across it.
+pub const fn in_plane_axes(direction: Direction6) -> (usize, usize) {
+    match direction.axis().index() {
+        0 => (1, 2),
+        1 => (2, 0),
+        _ => (0, 1),
+    }
+}
+
+/// The face of an unturned cell that a cell in `state` shows toward
+/// `direction`: what its group's direction, and so its material and texture
+/// axes, are looked up by. Its two low bits are quarter turns about the
+/// vertical; the cube itself and its normals stay as they are.
+pub fn state_direction(mut direction: Direction6, state: u16) -> Direction6 {
+    for _ in 0..(state & 3) {
+        direction = match direction {
+            Direction6::PosX => Direction6::PosZ,
+            Direction6::PosZ => Direction6::NegX,
+            Direction6::NegX => Direction6::NegZ,
+            Direction6::NegZ => Direction6::PosX,
+            other => other,
+        };
+    }
+    direction
+}
+
+/// Where on its pictures a cell in `state` has the grid point `point` of its
+/// face toward `direction`.
+pub fn state_tile_point(direction: Direction6, mut point: [i64; 3], state: u16) -> [f32; 2] {
+    for _ in 0..(state & 3) {
+        point = [-point[2], point[1], point[0]];
+    }
+    project_voxel_surface_tile_point(state_direction(direction, state), point, [0; 3])
+}
+
+/// A mesh's faces with what they share.
+#[derive(Debug, Clone, Copy)]
+pub struct CubeMesh<'a> {
+    pub faces: &'a [PackedFace],
+    pub shape: CubeShape,
+}
+
+/// What the faces of one mesh share.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CubeShape {
+    /// The cell their cells count from: positions are from the grid's own
+    /// origin.
+    pub base: [i32; 3],
+    pub cell_size: f64,
+    /// The light at a corner of each level, for a mesh that shades them.
+    pub corner_light: Option<[f32; 4]>,
+    /// Split a face between its brighter pair of opposing corners, and not
+    /// always between its first and third. When the pairs are equal the
+    /// shade is flat across the face and either split draws the same.
+    pub brighter_diagonal: bool,
+}
+
+/// One corner of a face as a vertex.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    /// Where it is on its picture, in cells from the grid's origin.
+    pub tile: [f32; 2],
+    /// Its light, 1 in a mesh that does not shade corners.
+    pub light: f32,
+}
+
+impl CubeShape {
+    /// Where the grid point `corner` cells from the base is.
+    #[inline]
+    pub fn position(&self, corner: [u16; 3]) -> [f32; 3] {
+        std::array::from_fn(|axis| {
+            let cell = i64::from(self.base[axis]) + i64::from(corner[axis]);
+            (cell as f64 * self.cell_size) as f32
+        })
+    }
+
+    pub fn positions(&self, face: PackedFace) -> [[f32; 3]; 4] {
+        CubeFace::unpack(face)
+            .corners()
+            .map(|corner| self.position(corner))
+    }
+
+    #[inline]
+    pub fn vertices(&self, face: PackedFace) -> [Vertex; 4] {
+        let face = CubeFace::unpack(face);
+        let corners = face.corners();
+        std::array::from_fn(|at| {
+            let corner = corners[at];
+            let point =
+                std::array::from_fn(|axis| i64::from(self.base[axis]) + i64::from(corner[axis]));
+            Vertex {
+                position: self.position(corner),
+                tile: state_tile_point(face.direction, point, u16::from(face.turns)),
+                light: self
+                    .corner_light
+                    .map_or(1.0, |light| light[usize::from(face.levels[at])]),
+            }
+        })
+    }
+
+    /// The corners of a face's two triangles, wound as it is.
+    #[inline]
+    pub fn triangles(&self, face: PackedFace) -> [u32; FACE_INDICES] {
+        let level = |corner: u32| face[1] >> (8 + 2 * corner) & 3;
+        if self.brighter_diagonal && level(1) + level(3) > level(0) + level(2) {
+            [0, 1, 3, 1, 2, 3]
+        } else {
+            [0, 1, 2, 0, 2, 3]
+        }
+    }
+}
+
+/// The way a face looks, as its vertices carry it.
+pub fn normal(face: PackedFace) -> [f32; 3] {
+    let WorldVec { x, y, z } = CubeFace::unpack(face).direction.normal();
+    [x as f32, y as f32, z as f32]
+}
+
+/// The faces as vertex and index streams.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Streams {
+    pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
+    /// [`Vertex::tile`].
+    pub tiles: Vec<f32>,
+    /// [`Vertex::light`]; empty in a mesh that does not shade corners.
+    pub light: Vec<f32>,
+    pub indices: Vec<u32>,
+}
+
+impl CubeMesh<'_> {
+    pub fn indices(&self) -> Vec<u32> {
+        let faces = self.faces.iter().enumerate();
+        faces
+            .flat_map(|(at, face)| {
+                let first = (at * FACE_VERTICES) as u32;
+                self.shape.triangles(*face).map(|corner| first + corner)
+            })
+            .collect()
+    }
+
+    pub fn streams(&self) -> Streams {
+        let vertices = self.faces.len() * FACE_VERTICES;
+        let mut streams = Streams {
+            positions: Vec::with_capacity(vertices * 3),
+            normals: Vec::with_capacity(vertices * 3),
+            tiles: Vec::with_capacity(vertices * 2),
+            light: Vec::new(),
+            indices: self.indices(),
+        };
+        let lit = self.shape.corner_light.is_some();
+        for face in self.faces {
+            for vertex in self.shape.vertices(*face) {
+                streams.positions.extend_from_slice(&vertex.position);
+                streams.tiles.extend_from_slice(&vertex.tile);
+                streams.light.extend(lit.then_some(vertex.light));
+            }
+            let normals = [normal(*face); FACE_VERTICES];
+            streams.normals.extend_from_slice(normals.as_flattened());
+        }
+        streams
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn faces() -> impl Iterator<Item = CubeFace> {
+        Direction6::ALL
+            .into_iter()
+            .enumerate()
+            .flat_map(|(at, direction)| {
+                (0..4_u8).map(move |turns| CubeFace {
+                    cell: [0, 255, 7 * at as u8],
+                    sides: [1 + 85 * u16::from(turns), 256 - at as u16],
+                    direction,
+                    turns,
+                    levels: [turns, 3, 0, (at % 4) as u8],
+                })
+            })
+    }
+
+    #[test]
+    fn a_face_is_what_it_was_packed_from() {
+        for face in faces() {
+            assert_eq!(CubeFace::unpack(face.pack()), face);
+        }
+    }
+
+    #[test]
+    fn a_faces_triangles_face_its_way_and_cover_it() {
+        let shape = CubeShape {
+            base: [-3, 40, 0],
+            cell_size: 0.5,
+            corner_light: Some([0.25, 0.5, 0.75, 1.0]),
+            brighter_diagonal: true,
+        };
+        for face in faces() {
+            let packed = face.pack();
+            let corners = shape.positions(packed).map(|at| at.map(f64::from));
+            let mut area = [0.0; 3];
+            let triangles = shape.triangles(packed);
+            for triangle in triangles.as_chunks::<3>().0 {
+                let [a, b, c] = triangle.map(|at| corners[at as usize]);
+                let [ab, ac]: [[f64; 3]; 2] =
+                    [b, c].map(|end| std::array::from_fn(|axis| end[axis] - a[axis]));
+                for (axis, area) in area.iter_mut().enumerate() {
+                    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                    *area += (ab[u] * ac[v] - ab[v] * ac[u]) / 2.0;
+                }
+            }
+            let whole = 0.25 * f64::from(face.sides[0]) * f64::from(face.sides[1]);
+            assert_eq!(area, normal(packed).map(|along| f64::from(along) * whole));
+            // Its split joins the brighter pair of corners.
+            let [a, b, c, d] = shape.vertices(packed).map(|vertex| vertex.light);
+            assert_eq!(triangles == [0, 1, 3, 1, 2, 3], b + d > a + c, "{face:?}");
+        }
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name    = "svc-cube-faces"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+core-space.workspace = true
+serde.workspace = true

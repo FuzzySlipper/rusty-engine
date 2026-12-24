@@ -181,14 +181,20 @@ cargo test --release -p csharp-engine-services --lib world_origin_rebase_cost --
 
 ## Memory
 
-`size_of::<VoxelValue>()` is 6 bytes: material, solid tag and 15 state bits.
-A 16³ dense value array is therefore 24,576 bytes before its container.
-Optional C# state input adds 16,384 bytes per 16³ chunk during admission.
+A cell's value is six bytes: material, solid tag and 15 state bits. A chunk
+whose cells are all alike keeps that value once. One with up to 256 different
+values keeps those and a byte a cell, 4 KB in 16³ cells and 32 KB in 32³. Only a
+chunk with more values keeps all six bytes of each cell. Optional C# state input
+adds 16,384 bytes per 16³ chunk during admission.
 
 Mesh cost depends on the surface, not the solid count. A solid 16³ chunk makes
-six quads; a checker chunk makes 12,288 (about 1.87 MB of vertex capacity). The
-stateful sample makes 1,536 quads, because orientation and variant diversity
-stops greedy merging.
+six quads; a checker chunk makes 12,288. The stateful sample makes 1,536 quads,
+because orientation and variant diversity stops greedy merging. In a chunk of
+cubes alone each quad is eight bytes, held once for the voxel scene and the
+renderer together. It becomes four vertices and six indices, 216 bytes, only as
+it is uploaded, which is what it takes on the GPU. Chunks with a reconstructed
+surface or terrain layers keep their indices and their vertices, 32 bytes each, 4
+more with corner shade and more with layers.
 
 The probes' peak RSS is Engine probe memory only. It excludes the product's own chunk
 data, renderer realizations and GPU memory; measure those separately.

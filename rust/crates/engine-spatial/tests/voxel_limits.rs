@@ -80,8 +80,9 @@ fn scenes_edits_residency_meshes_and_rays_work_at_the_coordinate_bound() {
 
             let mut slots_drawn = Vec::new();
             for mesh in scene.mesh_chunks() {
+                let surface = mesh.triangles();
                 assert!(
-                    mesh.positions.iter().all(|value| value.is_finite()),
+                    surface.positions.iter().all(|value| value.is_finite()),
                     "{mode:?} {sign}"
                 );
                 for group in mesh.groups.iter() {
@@ -97,15 +98,15 @@ fn scenes_edits_residency_meshes_and_rays_work_at_the_coordinate_bound() {
                         group.state,
                         mesh.origin_voxel.map(|cell| cell as f64),
                     );
-                    for &index in &mesh.indices[group.start as usize..][..group.count as usize] {
+                    for &index in &surface.indices[group.start as usize..][..group.count as usize] {
                         let vertex = index as usize * 3;
                         let grid_point: [i64; 3] = std::array::from_fn(|axis| {
-                            mesh.origin_voxel[axis] + mesh.positions[vertex + axis] as i64
+                            mesh.origin_voxel[axis] + surface.positions[vertex + axis] as i64
                         });
                         let basis = voxel_surface_texture_basis(direction);
                         let exact = [basis.u, basis.v]
                             .map(|axis| grid_point[axis.axis().index()] * i64::from(axis.sign()));
-                        let tile = &mesh.tile_coordinates[index as usize * 2..][..2];
+                        let tile = &surface.tile_coordinates[index as usize * 2..][..2];
                         let absolute =
                             [0, 1].map(|axis| (f64::from(tile[axis]) + offset[axis]) as i64);
                         assert_eq!(absolute, exact);

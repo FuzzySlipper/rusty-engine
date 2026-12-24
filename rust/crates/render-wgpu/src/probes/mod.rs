@@ -49,7 +49,6 @@ mod volume;
 
 pub(crate) use bake::{half_bits, luminance_of};
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver};
@@ -395,13 +394,20 @@ impl MeshSource {
 
     /// Its triangles' corners, in its mesh's space.
     fn corners(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
-        let positions = match &self.pose {
-            Some(pose) => Cow::Owned(pose.positions()),
-            None => Cow::Borrowed(&self.cpu.positions[..]),
+        let range = self.cpu.range(self.first, self.count);
+        let (posed, own) = match &self.pose {
+            Some(pose) => {
+                let indices = self.cpu.indices()[range].to_vec();
+                (Some((pose.positions(), indices)), None)
+            }
+            None => (None, Some(self.cpu.corners(range))),
         };
-        let indices = &self.cpu.indices[self.cpu.range(self.first, self.count)];
-        (indices.as_chunks::<3>().0.iter())
-            .map(move |corners| corners.map(|index| positions[index as usize]))
+        let posed = posed.into_iter().flat_map(|(positions, indices)| {
+            let triangles = indices.as_chunks::<3>().0.iter();
+            let triangles = triangles.map(|corners| corners.map(|index| positions[index as usize]));
+            triangles.collect::<Vec<_>>()
+        });
+        posed.chain(own.into_iter().flat_map(|corners| corners.iter()))
     }
 }
 
@@ -1350,7 +1356,7 @@ impl Renderer {
     )]
     pub(crate) fn mark_part_changes(&mut self) -> bool {
         let parts = &mut self.tables.parts;
-        let former: HashSet<Reading> = parts.former.drain(..).collect();
+        let former: HashSet<Reading> = std::mem::take(&mut parts.former).into_iter().collect();
         let relit = std::mem::take(&mut parts.relit);
         let posed = std::mem::take(&mut parts.posed);
         let carved = std::mem::take(&mut parts.carved);
