@@ -188,7 +188,7 @@ The worker's time on a Ryzen AI Max+ 395, in voxels of 12.5 cm:
 | 6 kg there, which breaks 10,700 voxels | 0.5 m | 13,800 | 1.9 s | 304 ms |
 | 1 kg in a house of 12 rooms | 0.5 m | 3,100 | 1.0 s | 30 ms |
 | 10 kg there, which breaks 11,200 voxels | 1 m | 1,500 | 0.2 s | 50 ms |
-| 24 kg in a cellar of a quarter of 48 by 40 m, which breaks 26,000 | 1 m | 11,300 | 1.3 s | 0.8 s in the first 0.1 s |
+| 24 kg in a cellar of a quarter of 48 by 40 m, which breaks 26,000 | 1 m | 11,300 | 1.4 s | 0.8 s in the first 0.1 s |
 | 1 kg on open ground | 0.5 m | 13,600 | 0.5 s | 99 ms |
 | 0.2 kg on open ground | 0.25 m | 27,200 | 1.5 s | 369 ms |
 

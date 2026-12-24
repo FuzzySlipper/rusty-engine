@@ -90,9 +90,10 @@ const FIERCEST: f64 = 2.0e7;
 const NEARLY: usize = 600;
 /// Seconds between two times that walls are taken out, by the metre that a cell
 /// is wide, and at least; and how many times as long until the rooms of the
-/// cells about them are found again.
+/// cells about them are found again. With twice as many a second charge that
+/// follows within a tenth of a second breaks a third more than it should.
 const OPENS: [f64; 2] = [0.002, 0.001];
-const WHOLE: f64 = 10.0;
+const WHOLE: f64 = 5.0;
 
 /// What a material stands, for a wall of it one voxel thick. Twice as thick
 /// stands four times as much.
