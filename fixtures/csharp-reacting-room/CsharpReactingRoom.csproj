@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <RustyEngineProductDefaultWorldLights>disabled</RustyEngineProductDefaultWorldLights>
+    <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <RustyEngineProductVolumetricFog>high</RustyEngineProductVolumetricFog>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpReactingRoom.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-reacting-room</RustyEngineProductId>
+    <RustyEngineProductTitle>Reacting room</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductUiProjectionStream>room</RustyEngineProductUiProjectionStream>
+    <RustyEngineProductUiProjectionContract>room.hud.v1</RustyEngineProductUiProjectionContract>
+    <RustyEngineProductFixedStepHz>60</RustyEngineProductFixedStepHz>
+    <RustyEngineProductFixedStepMaxCatchUpSteps>4</RustyEngineProductFixedStepMaxCatchUpSteps>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)">
+      <ExcludeAssets Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">compile;runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- Pictures of the burning house, the city and the river: copies of them, made here. -->
+  <ItemGroup>
+    <SharedRoomContent Include="../csharp-fire/content/boards.png;../csharp-fire/content/charred.png;../csharp-fire/content/iron.png;../csharp-fire/content/dusk.png" />
+    <SharedRoomContent Include="../csharp-city/content/brick.png" />
+    <SharedRoomContent Include="../csharp-water-field/content/foam.png;../csharp-water-field/content/ripples.png" />
+  </ItemGroup>
+  <Target Name="CopySharedRoomContent" BeforeTargets="StageRustyEngineProductAssets">
+    <Copy SourceFiles="@(SharedRoomContent)" DestinationFolder="$(MSBuildProjectDirectory)/content" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

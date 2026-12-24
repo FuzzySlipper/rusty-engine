@@ -8,6 +8,9 @@ what burns and lights it. How it spreads follows from that: a wall in a corner
 goes up where a flat one goes out, a field burns with the wind and stops at a
 path, and a shut room starves its fire.
 
+How it works together with smoke, water, blasts and weather, with a whole example, is in
+[a world that reacts](reacting-worlds.md).
+
 ```csharp
 Fire fire = engine.Fire.Create(new FireCreateRequest(session));
 engine.Fire.SetMatters(fire,

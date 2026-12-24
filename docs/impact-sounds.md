@@ -6,6 +6,9 @@ clip for any of it: it says what its materials sound like and which Dynamics wor
 heard, and the Engine makes the sounds from the contacts of each step and plays them
 where they happen.
 
+What else happens to things that break, burn and fall is in
+[a world that reacts](reacting-worlds.md).
+
 ```csharp
 engine.Impacts.SetSounds(new ImpactSoundsRequest(
     new ImpactMaterial[] { new(Oak, ImpactSound.Wood), new ImpactMaterial(Iron, ImpactSound.Metal) with { Pitch = .8f } },

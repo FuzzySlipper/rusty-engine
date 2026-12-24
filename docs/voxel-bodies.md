@@ -6,6 +6,8 @@ goes to pieces. The product creates a body and says what its materials resist.
 The Engine keeps the cells, lands batches of hits on them, finds the pieces that
 come loose and gives each its own identity.
 
+What fire, water and blasts do to bodies is in [a world that reacts](reacting-worlds.md).
+
 ```csharp
 VoxelBodyRegion foot = new(default, size with { Y = 1 });
 VoxelBody pillar = engine.VoxelBodies.Create(

@@ -7,6 +7,9 @@ other side of a bend and levels out. The product says what feeds and drains it
 and reads levels, currents and falls. Breath, damage and what floating things
 are worth stay the product's.
 
+How it works together with the rest of what runs in a place, with a whole example, is in
+[a world that reacts](reacting-worlds.md).
+
 ```csharp
 engine.PlaceWater.Fill(house, tankMiddle, tankHalfExtents);     // has long stood there
 engine.PlaceWater.SetSource(house, new PlaceWaterSource(MainId, burst, default, Rate: .2f));

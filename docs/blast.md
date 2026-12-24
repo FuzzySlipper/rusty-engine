@@ -8,6 +8,9 @@ The Engine throws bodies with it, drives smoke and dust ahead of it, blows small
 fires out and shoves water. The product says what goes off, how hard, and what
 its materials stand; what a blast does to anyone is the product's.
 
+How it works together with the rest of what runs in a place, with a whole example, is in
+[a world that reacts](reacting-worlds.md).
+
 ```csharp
 Blast blast = engine.Blast.Create(new BlastCreateRequest(house, dynamicsWorld));
 engine.Blast.SetMatters(blast,

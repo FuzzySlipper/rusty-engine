@@ -6,6 +6,9 @@ whose weather comes and goes over a land lets
 Every colour here is linear; decode an sRGB colour with `Color.FromSrgb`
 ([colours](csharp-lifecycle.md#colours)).
 
+What wind and rain do to fire, smoke and rooms is in
+[a world that reacts](reacting-worlds.md).
+
 ## Precipitation
 
 Rain or snow falls around the camera:

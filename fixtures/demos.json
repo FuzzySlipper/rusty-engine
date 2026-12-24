@@ -1941,6 +1941,43 @@
       ]
     },
     {
+      "name": "reacting-room",
+      "shows": "one small room of brick, glass, wood and iron that burns, floods and blows up: the least a product needs for all of it",
+      "project": "fixtures/csharp-reacting-room/CsharpReactingRoom.csproj",
+      "plays": [
+        {
+          "name": "show",
+          "setup": [
+            "room.play"
+          ],
+          "frameMs": 50,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "oil",
+              "at": 15
+            },
+            {
+              "name": "roof",
+              "at": 45
+            },
+            {
+              "name": "flood",
+              "at": 80
+            },
+            {
+              "name": "bang",
+              "at": 88.5
+            },
+            {
+              "name": "storm",
+              "at": 111
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "quarter",
       "shows": "a town quarter by a canal where fire, smoke, water, a powder blast, weather, loose things and a hundred people act on each other",
       "project": "fixtures/csharp-quarter/CsharpQuarter.csproj",

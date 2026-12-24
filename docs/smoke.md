@@ -12,6 +12,9 @@ source set here burns as it is told and spreads nothing. A
 in the open air, where there is no place, is
 [`engine.PowderSmoke`](powder-smoke.md)'s.
 
+How it works together with the rest of what runs in a place, with a whole example, is in
+[a world that reacts](reacting-worlds.md).
+
 ```csharp
 engine.Smoke.SetMaterials(new SmokeMaterialsRequest(house, new[]
 {

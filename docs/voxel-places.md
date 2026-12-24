@@ -6,6 +6,9 @@ between them, which is what smoke, heat and water go by. The product names a
 place once and runs in it whatever it needs: [smoke and heat](smoke.md),
 [water](place-water.md), [fire](fire.md), [blasts](blast.md).
 
+How all that runs in a place works together, with a whole example, is in
+[a world that reacts](reacting-worlds.md).
+
 ```csharp
 VoxelPlace house = engine.VoxelPlace.Create(
     new VoxelPlaceCreateRequest(session, lowestVoxel, 96, 40, 96));
