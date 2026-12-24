@@ -2629,9 +2629,16 @@ impl Renderer {
         } = *bound;
         let mut encoded = Encoded::default();
         let mut runs = Runs::default();
+        // The last batch's kind and its pipeline: most of a level's chunks are
+        // of one kind, and a pipeline is looked up by hash.
+        let mut kind: Option<((batch::Pass, Features), &wgpu::RenderPipeline)> = None;
         for draw in batches {
             let (part, mesh, material, features) = self.drawn_part(draw.part);
-            let selected = pipeline(draw.pass, features);
+            let selected = match kind {
+                Some((last, selected)) if last == (draw.pass, features) => selected,
+                _ => pipeline(draw.pass, features),
+            };
+            kind = Some(((draw.pass, features), selected));
             if current.is_none_or(|current| current != selected) {
                 runs.end(self, pass, batches.len(), &mut encoded);
                 pass.set_pipeline(selected);
