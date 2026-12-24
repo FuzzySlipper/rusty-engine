@@ -108,6 +108,8 @@ pub(crate) struct Masked {
     /// `Part::drawn_mesh`: two definitions of one mesh are two meshes here.
     pub mesh: DrawnMesh,
     pub geometry: Pooled,
+    /// Light is sampled from it.
+    pub glows: bool,
 }
 
 /// What rays read of a part besides its row.
@@ -134,6 +136,22 @@ impl Masked {
     }
 }
 
+/// A mesh's vertices in the pool.
+struct Placed {
+    /// The geometry they are, and the pose the GPU skinned it in
+    /// (`GpuMesh::revision`).
+    source: Weak<CpuGeometry>,
+    revision: u64,
+    first: u32,
+    count: u64,
+}
+
+impl Placed {
+    fn is(&self, mesh: &GpuMesh) -> bool {
+        std::ptr::eq(self.source.as_ptr(), Arc::as_ptr(&mesh.cpu)) && self.revision == mesh.revision
+    }
+}
+
 /// The pooled vertices and indices of the masked ranges.
 struct Pool {
     vertices: wgpu::Buffer,
@@ -143,8 +161,8 @@ struct Pool {
     index_end: u64,
     /// The live vertices when all was last laid out.
     live: u64,
-    /// Each mesh's geometry it holds: its source, first vertex and count.
-    meshes: HashMap<DrawnMesh, (Weak<CpuGeometry>, u32, u64)>,
+    /// Each mesh's geometry it holds.
+    meshes: HashMap<DrawnMesh, Placed>,
     /// Each masked range's first index, by mesh, first index and count.
     ranges: HashMap<(DrawnMesh, u32, u32), u32>,
 }
@@ -173,12 +191,12 @@ impl Pool {
     /// The first vertex of `masked`'s mesh, if its geometry is held.
     fn vertices(&self, masked: &Masked, mesh: &GpuMesh) -> Option<u32> {
         // A skinned mesh keeps the pose it was placed in: a hit reads its uvs
-        // and colours, which every pose shares.
-        let skinned = matches!(masked.mesh.0, MeshRef::AnimatedSkinned(..));
-        self.meshes
-            .get(&masked.mesh)
-            .filter(|(source, ..)| skinned || std::ptr::eq(source.as_ptr(), Arc::as_ptr(&mesh.cpu)))
-            .map(|(_, first, _)| *first)
+        // and colours, which every pose shares. Where it glows, light is
+        // sampled from where its triangles are.
+        let any_pose = matches!(masked.mesh.0, MeshRef::AnimatedSkinned(..)) && !masked.glows;
+        (self.meshes.get(&masked.mesh))
+            .filter(|placed| any_pose || placed.is(mesh))
+            .map(|placed| placed.first)
     }
 
     /// Where `masked`'s indices and its mesh's vertices are, if both are held.
@@ -199,24 +217,36 @@ impl Pool {
             Some(first) => first,
             None => {
                 let count = mesh.vertices.size / VERTEX_BYTES;
-                if (self.vertex_end + count) * VERTEX_BYTES > self.vertices.size() {
+                // Another pose lies where the last did.
+                let posed = matches!(masked.mesh.0, MeshRef::AnimatedSkinned(..))
+                    .then(|| self.meshes.get(&masked.mesh))
+                    .flatten()
+                    .filter(|placed| placed.count == count)
+                    .map(|placed| placed.first);
+                let first = posed.map_or(self.vertex_end, u64::from);
+                if (first + count) * VERTEX_BYTES > self.vertices.size() {
                     return None;
                 }
                 encoder.copy_buffer_to_buffer(
                     &mesh.vertices.buffer,
                     mesh.vertices.offset,
                     &self.vertices,
-                    self.vertex_end * VERTEX_BYTES,
+                    first * VERTEX_BYTES,
                     count * VERTEX_BYTES,
                 );
-                let first = self.vertex_end as u32;
-                self.vertex_end += count;
-                let former = self.meshes.insert(
-                    masked.mesh.clone(),
-                    (Arc::downgrade(&mesh.cpu), first, count),
-                );
+                let placed = Placed {
+                    source: Arc::downgrade(&mesh.cpu),
+                    revision: mesh.revision,
+                    first: first as u32,
+                    count,
+                };
+                let first = placed.first;
+                let former = self.meshes.insert(masked.mesh.clone(), placed);
+                if posed.is_none() {
+                    self.vertex_end += count;
+                }
                 // The mesh's ranges index its former geometry.
-                if former.is_some() {
+                if former.is_some() && posed.is_none() {
                     self.ranges.retain(|(held, ..), _| *held != masked.mesh);
                 }
                 first
@@ -914,7 +944,7 @@ impl Renderer {
         let pool = &mut shadows.pool;
         pool.ranges.retain(|range, _| drawn.contains(range));
         pool.meshes.retain(|mesh, _| meshes.contains_key(mesh));
-        let live: u64 = pool.meshes.values().map(|(.., count)| count).sum();
+        let live: u64 = pool.meshes.values().map(|placed| placed.count).sum();
         if pool.vertex_end > POOL_VERTICES.max(2 * live) {
             let sizes = (pool.vertices.size() / VERTEX_BYTES, pool.indices.size() / 4);
             *pool = Pool::new(device, sizes.0, sizes.1);
@@ -940,7 +970,7 @@ impl Renderer {
             placed = self.place_masked(&mut shadows.pool, &mut encoder, &masked);
         }
         shadows.pool.live = (shadows.pool.meshes.values())
-            .map(|(.., count)| count)
+            .map(|placed| placed.count)
             .sum();
         let placed = placed.unwrap_or_default();
         let mut rows = HashMap::with_capacity(placed.len());

@@ -1370,6 +1370,7 @@ impl Renderer {
             part: id,
             mesh: part.drawn_mesh(),
             geometry,
+            glows: scene.pools != Pools::Masked && glows(parts, id),
         });
         let mask = mask | if bowed { MASK_BOWED } else { 0 };
         let bend = self.wind_bend(&part.material, state);
@@ -2181,7 +2182,7 @@ fn volume_box(gpu: &Gpu) -> Option<wgpu::Blas> {
 }
 
 /// Whether a part gives off light, by its row.
-fn glows(parts: &crate::tables::Parts, id: PartId) -> bool {
+pub(crate) fn glows(parts: &crate::tables::Parts, id: PartId) -> bool {
     let at = id as usize * crate::tables::PART_ROW_FLOATS;
     parts.gpu[at + 32..at + 35]
         .iter()

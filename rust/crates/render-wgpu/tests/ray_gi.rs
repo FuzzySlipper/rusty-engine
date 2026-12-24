@@ -10,6 +10,7 @@ use render_model::*;
 #[cfg(feature = "dlss")]
 use render_wgpu::OffscreenTarget;
 use render_wgpu::{Gpu, Guide, OverlayShown, RendererOptions, SettingRefusal};
+use serde_json::json;
 use support::*;
 
 const FLOOR: u64 = 1;
@@ -816,6 +817,127 @@ fn a_metal_is_as_light_as_the_reference() {
     assert!(
         off.is_empty(),
         "roughness, metalness, pitch, how far off: {off:?}"
+    );
+}
+
+/// A glowing panel skinned to one joint, which the clip `slide` moves 4 m
+/// along x.
+fn sliding_panel_glb() -> Vec<u8> {
+    let words = |numbers: &[f32]| -> Vec<u8> {
+        (numbers.iter())
+            .flat_map(|number| number.to_le_bytes())
+            .collect()
+    };
+    let corners = [
+        -0.5, 0.0, -0.5, 0.5, 0.0, -0.5, 0.5, 0.0, 0.5, -0.5, 0.0, 0.5,
+    ];
+    let mut bind = [0.0; 16];
+    for diagonal in [0, 5, 10, 15] {
+        bind[diagonal] = 1.0;
+    }
+    let streams = [
+        (words(&corners), 5126, 4, "VEC3"),
+        (words(&[0.0, -1.0, 0.0].repeat(4)), 5126, 4, "VEC3"),
+        (vec![0; 16], 5121, 4, "VEC4"),
+        (words(&[1.0, 0.0, 0.0, 0.0].repeat(4)), 5126, 4, "VEC4"),
+        (
+            [0u32, 1, 2, 0, 2, 3]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            5125,
+            6,
+            "SCALAR",
+        ),
+        (words(&bind), 5126, 1, "MAT4"),
+        (words(&[0.0, 1.0]), 5126, 2, "SCALAR"),
+        (words(&[-4.0, 0.0, 0.0, 0.0, 0.0, 0.0]), 5126, 2, "VEC3"),
+    ];
+    let (mut bin, mut views, mut accessors) = (Vec::new(), Vec::new(), Vec::new());
+    for (view, (bytes, component, count, kind)) in streams.into_iter().enumerate() {
+        views.push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len()}));
+        let mut accessor =
+            json!({"bufferView": view, "componentType": component, "count": count, "type": kind});
+        if view == 0 {
+            accessor["min"] = json!([-0.5, 0.0, -0.5]);
+            accessor["max"] = json!([0.5, 0.0, 0.5]);
+        } else if view == 6 {
+            accessor["min"] = json!([0.0]);
+            accessor["max"] = json!([1.0]);
+        }
+        accessors.push(accessor);
+        bin.extend(bytes);
+    }
+    let document = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [{"mesh": 0, "skin": 0}, {"name": "arm"}],
+        "skins": [{"joints": [1], "inverseBindMatrices": 5}],
+        "materials": [{
+            "name": "lamp",
+            "doubleSided": true,
+            "pbrMetallicRoughness": {"baseColorFactor": [0.0, 0.0, 0.0, 1.0]},
+            "emissiveFactor": [1.0, 1.0, 1.0],
+        }],
+        "animations": [{
+            "name": "slide",
+            "samplers": [{"input": 6, "output": 7, "interpolation": "LINEAR"}],
+            "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}],
+        }],
+        "meshes": [{"primitives": [{
+            "attributes": {"POSITION": 0, "NORMAL": 1, "JOINTS_0": 2, "WEIGHTS_0": 3},
+            "indices": 4,
+            "material": 0,
+        }]}],
+        "accessors": accessors,
+        "bufferViews": views,
+        "buffers": [{"byteLength": bin.len()}],
+    });
+    support::splat_glb::glb(&document, &bin)
+}
+
+/// A glowing mesh that moved within its pose lights the floor as one that was
+/// first placed in that pose does. (The offline reference takes the same
+/// triangles for its light, and cannot say.)
+#[test]
+fn a_skinned_lamp_lights_the_floor_from_the_pose_it_is_in() {
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    let view = camera([0.0, 2.5, 0.0], 0.0, -45.0);
+    let light = |poses: &[f32]| {
+        let mut harness = Harness::on(gpu.clone(), options(GlobalIllumination::RayTraced));
+        harness.renderer.set_ray_gi_without_denoiser(true);
+        let panel = admit_bytes(&mut harness, sliding_panel_glb());
+        let mut scene = floor();
+        scene.push(RenderDiff::DefineAnimatedMesh {
+            asset: panel.clone(),
+        });
+        scene.push(animated(
+            LAMP,
+            None,
+            &panel,
+            transform([0.0, 1.0, -2.5], 0.0, [1.0; 3]),
+        ));
+        harness.apply(scene);
+        for along in poses {
+            harness.play(LAMP, sample("slide", *along));
+            for _ in 0..SETTLING_FRAMES {
+                harness.render(&view);
+            }
+        }
+        const MEASURED_FRAMES: usize = 32;
+        (0..MEASURED_FRAMES)
+            .flat_map(|_| harness.world_light(&view))
+            .map(|light| f64::from(light[1]))
+            .sum::<f64>()
+    };
+    let (placed, moved) = (light(&[1.0]), light(&[0.0, 1.0]));
+    assert!(
+        (moved / placed - 1.0).abs() < 0.03,
+        "moved there {moved:.1}, placed there {placed:.1}"
     );
 }
 
