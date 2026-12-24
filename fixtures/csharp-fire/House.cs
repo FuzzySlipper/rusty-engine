@@ -185,15 +185,16 @@ internal sealed class House : Play
     }
 
     /// <summary>
-    /// The groups of voxels that nothing holds any more. Stone stands; everything else hangs on it by the shortest way
-    /// through wood, and charred wood makes that way longer.
+    /// The groups of voxels that nothing holds any more. Stone stands, and holds what stands on it and the floor
+    /// that is let into the walls; everything else hangs on those by the shortest way through wood, and charred wood
+    /// makes that way longer.
     /// </summary>
     private List<List<VoxelAddress>> Loose()
     {
         Dictionary<VoxelAddress, int> held = [];
         Queue<VoxelAddress>[] waits = [.. Enumerable.Range(0, CharredStep + 1).Select(_ => new Queue<VoxelAddress>())];
         foreach ((VoxelAddress at, Of of) in voxels)
-            if (of != Of.Stone && Beside(at).Any(by => voxels.GetValueOrDefault(by) == Of.Stone)) { held[at] = 0; waits[0].Enqueue(at); }
+            if (of != Of.Stone && (Plan.LetIn(at) ? Beside(at) : [at with { Y = at.Y - 1 }]).Any(by => voxels.GetValueOrDefault(by) == Of.Stone)) { held[at] = 0; waits[0].Enqueue(at); }
         for (int far = 0, empty = 0; far <= Reach && empty <= CharredStep; far++)
         {
             Queue<VoxelAddress> now = waits[far % waits.Length];

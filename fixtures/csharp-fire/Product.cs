@@ -32,6 +32,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public Product(ProductCreateContext context)
     {
         engine = context.Engine;
+        engine.CameraView.SetToneMapping(new(ToneMappingOperator.AcesFilmic, 1));
         engine.CameraView.SetVolumetricFog(new(0, new(0.6f), 0.2f, 0, 0, FogReach, 1));
         flames = new(engine);
         camera = engine.CameraView.CreateCamera(Camera());
@@ -66,7 +67,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             play.Step(seconds);
             burning.Clear();
             play.Gather(burning);
-            flames.Step(burning, play.Wind, play.Blocks, play.Place is null, seconds);
+            flames.Step(burning, play.Blocks, play.Place is null, seconds);
+            foreach (Vector3 at in play.Smoulder()) flames.Coals(at, 0.25f, 2);
         }
         engine.CameraView.UpdateCamera(new(camera, Camera()));
         play.Update();

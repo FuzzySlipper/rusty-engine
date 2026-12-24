@@ -51,6 +51,9 @@ internal static class Plan
 
     private static readonly (Box Box, Of Of)[] Solid = [.. Shell(), .. Beams(), .. Shelves(), .. Furniture()];
 
+    /// <summary>Whether the walls hold what touches them there: the floor's planks, joists and beam. Other things only lean on them.</summary>
+    public static bool LetIn(VoxelAddress at) => at.Y is >= Joists - 2 and < Upstairs;
+
     public static bool Glass(Vector3 at) => Array.Exists(Panes, pane => Vector3.Clamp(at, pane.Low, pane.High) == at);
 
     /// <summary>What is not drawn: the roof, and the walls towards the viewer.</summary>

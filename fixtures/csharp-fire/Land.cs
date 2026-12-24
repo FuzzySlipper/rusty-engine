@@ -24,7 +24,7 @@ internal sealed class Land
     public const float Cell = 0.5f;
     public const int Tile = 16;
     private const int Half = 256;
-    private const float PathHalf = 2.2f, BrookHalf = 5, BrookDeep = 0.9f, BrookFull = 0.45f, Water = 2.4f;
+    private const float PathHalf = 2.7f, BrookHalf = 5, BrookDeep = 0.9f, BrookFull = 0.45f, Water = 2.4f;
 
     private readonly bool[] burnt = new bool[4 * Half * Half];
 

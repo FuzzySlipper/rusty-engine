@@ -93,3 +93,11 @@ A fire takes part in the [places](voxel-places.md) it is given with `SetPlaces`:
   door that opens lets it breathe.
 
 Outside of them it burns in the open air and its smoke is not kept.
+
+## How it looks
+
+The Engine draws nothing of a fire by itself but the smoke in places. The
+[demo](demos.md) `fire` ([csharp-fire](../fixtures/csharp-fire/README.md)) has a
+house and a field, and shows one way to do the rest from `ReadBurning`: flames,
+embers and smoke in the open from [particles](csharp-lifecycle.md#particle-bursts),
+a light where most of the flames are, and charred looks for what is left.

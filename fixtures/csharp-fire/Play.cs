@@ -14,7 +14,6 @@ internal abstract class Play : IDisposable
 
     public abstract Fire Fire { get; }
     public abstract VoxelPlace? Place { get; }
-    public virtual Vector3 Wind => Vector3.Zero;
     public abstract IReadOnlyDictionary<string, (Vector3 Eye, Vector3 Target)> Views { get; }
     public abstract IReadOnlyList<Cue> Show { get; }
 
@@ -26,6 +25,9 @@ internal abstract class Play : IDisposable
 
     /// <summary>Adds everything that burns, and how far flames can rise there.</summary>
     public abstract void Gather(List<Burning> burning);
+
+    /// <summary>What has burnt off since the last step.</summary>
+    public virtual IEnumerable<Vector3> Smoulder() => [];
 
     /// <summary>Whether something is there that flames go round.</summary>
     public virtual bool Blocks(Vector3 at) => false;

@@ -35,6 +35,7 @@ internal sealed class Field : Play
     private readonly HashSet<(int, int)> burntTiles = [];
     private readonly List<AppearanceFact> facts = [];
     private readonly List<VoxelEdit> edits = [];
+    private readonly List<Vector3> smoulders = [];
     private float sinceDrawn;
     private int bared, across;
 
@@ -47,7 +48,6 @@ internal sealed class Field : Play
         Keep(engine.Graphics.CreateLight(new(Sky, false, 0, LightDescriptor.Hemisphere(new(0.36f, 0.42f, 0.62f), new(0.2f, 0.16f, 0.12f), 0.9f))));
         engine.CameraView.SetSkyBackground(Keep(engine.Graphics.OpenResource(new("dusk.png", TextureFilter.Linear, TextureWrap.Clamp)).Handle));
         engine.CameraView.SetFog(new(FogMode.ExponentialSquared, new(0.5f, 0.36f, 0.3f, 1), 0, 0, 0.0022f));
-        engine.CameraView.SetToneMapping(new(ToneMappingOperator.AcesFilmic, 1));
         engine.CameraView.SetWind(new(new(Blows.X, Blows.Z), 0.9f, 0.5f));
 
         session = engine.Spatial.CreateSession(new(Land.Cell, Land.Tile, VoxelSurfaceMode.GreedyCubes));
@@ -77,7 +77,6 @@ internal sealed class Field : Play
 
     public override Fire Fire { get; }
     public override VoxelPlace? Place => null;
-    public override Vector3 Wind => Blows;
 
     public override IReadOnlyDictionary<string, (Vector3 Eye, Vector3 Target)> Views { get; } = new Dictionary<string, (Vector3, Vector3)>
     {
@@ -128,6 +127,8 @@ internal sealed class Field : Play
         foreach (FireSpot spot in engine.Fire.ReadBurning(Fire).Span) burning.Add(new(spot.Position, spot.Watts, 6));
     }
 
+    public override IEnumerable<Vector3> Smoulder() => smoulders;
+
     public override Vector3? Aim(Vector3 from, Vector3 along)
     {
         for (float far = 0.5f; far < 60; far += 0.25f)
@@ -174,6 +175,7 @@ internal sealed class Field : Play
     {
         ReadOnlyMemory<FireChange> changes = engine.Fire.ReadChanges(Fire);
         edits.Clear();
+        smoulders.Clear();
         changes.AddEdits(edits);
         foreach (FireChange change in changes.Span)
         {
@@ -181,6 +183,7 @@ internal sealed class Field : Play
             {
                 (float x, float z) = ((change.Address.X + 0.5f) * Land.Cell, (change.Address.Z + 0.5f) * Land.Cell);
                 land.Burn(x, z);
+                if ((bared & 1) == 0) smoulders.Add(Land.On(x, z, 0.03f));
                 bared++;
                 if (x > Land.PathAt(z)) across++;
                 burntTiles.Add(((int)Math.Floor(change.Address.X / (double)Land.Tile), (int)Math.Floor(change.Address.Z / (double)Land.Tile)));
