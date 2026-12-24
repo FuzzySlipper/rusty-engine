@@ -266,10 +266,13 @@ impl Place {
             heat_removed: accounts.heat.removed,
             cells: readings.cells,
             time: smoke.time,
-            step_microseconds: smoke.step.as_micros() as u64,
-            load: smoke.load,
+            step_microseconds: runtime_replay::value("smoke step", smoke.step.as_micros() as u64),
+            load: runtime_replay::value("smoke load", smoke.load),
             drawn_cells: smoke.picture.cells(),
-            draw_microseconds: smoke.picture.spent.as_micros() as u64,
+            draw_microseconds: runtime_replay::value(
+                "smoke picture",
+                smoke.picture.spent.as_micros() as u64,
+            ),
             ..waits
         }
     }

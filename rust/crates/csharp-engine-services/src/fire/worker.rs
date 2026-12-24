@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Range,
-    sync::{Arc, Condvar, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -18,7 +18,7 @@ use super::{
     refused,
 };
 use crate::{
-    admitted_work::{self, Absorb},
+    admitted_work::{self, Absorb, Bell},
     voxel_place::{Gift, PlaceAir},
     CsharpEngineServicesError,
 };
@@ -63,7 +63,9 @@ pub(super) struct Changes {
     pub(super) revision: Option<u64>,
 }
 
-pub(super) type Pending = admitted_work::Pending<Changes>;
+/// Between the bridge and the worker: what it is to do, and what each batch
+/// of it left and did.
+pub(super) type Lane = admitted_work::Lane<Changes, (Arc<Snapshot>, Done)>;
 type Segment = admitted_work::Segment<Changes>;
 
 impl Absorb for Changes {
@@ -95,7 +97,7 @@ pub(super) struct Event {
     pub(super) ground: bool,
 }
 
-/// What a worker did since the bridge last looked.
+/// What a worker did in a batch.
 #[derive(Debug, Default)]
 pub(super) struct Done {
     pub(super) events: Vec<Event>,
@@ -166,26 +168,11 @@ impl Snapshot {
     }
 }
 
-/// What the bridge and the worker share.
-#[derive(Debug, Default)]
-pub(super) struct Shared {
-    pub(super) pending: Mutex<Pending>,
-    pub(super) published: Mutex<Arc<Snapshot>>,
-    pub(super) done: Mutex<Done>,
-    wake: Mutex<Wake>,
-    signal: Condvar,
-}
-
-#[derive(Debug, Default)]
-struct Wake {
-    called: bool,
-    stop: bool,
-}
-
 /// The worker thread. Dropping it stops the thread without waiting: a step it
 /// is in finishes and is thrown away.
 pub(super) struct Worker {
-    pub(super) shared: Arc<Shared>,
+    pub(super) lane: Arc<Lane>,
+    bell: Arc<Bell>,
 }
 
 impl Worker {
@@ -196,28 +183,27 @@ impl Worker {
         chunk: i64,
         seed: u64,
     ) -> Result<Self, CsharpEngineServicesError> {
-        let shared = Arc::new(Shared::default());
-        let own = shared.clone();
+        let bell = Arc::new(Bell::default());
+        let lane = Arc::new(Lane::new(bell.clone()));
+        let own = (lane.clone(), bell.clone());
         std::thread::Builder::new()
             .name("rusty-fire".to_owned())
             .spawn(move || {
                 crate::worker_priority::below_normal();
-                Held::new(edge, chunk, seed).work(&own);
+                Held::new(edge, chunk, seed).work(&own.0, &own.1);
             })
             .map_err(|error| refused(format!("the fire worker did not start: {error}")))?;
-        Ok(Self { shared })
+        Ok(Self { lane, bell })
     }
 
     pub(super) fn wake(&self) {
-        self.shared.wake.lock().expect("fire wake").called = true;
-        self.shared.signal.notify_one();
+        self.bell.ring();
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.shared.wake.lock().expect("fire wake").stop = true;
-        self.shared.signal.notify_one();
+        self.bell.stop();
     }
 }
 
@@ -260,33 +246,14 @@ impl Held {
         }
     }
 
-    fn work(mut self, shared: &Shared) {
-        loop {
-            let mut wake = shared.wake.lock().expect("fire wake");
-            while !(wake.called || wake.stop) {
-                wake = shared.signal.wait(wake).expect("fire wake");
-            }
-            if wake.stop {
-                return;
-            }
-            wake.called = false;
-            drop(wake);
-            let segments = shared.pending.lock().expect("fire pending").take();
-            if segments.is_empty() {
+    fn work(mut self, lane: &Lane, bell: &Bell) {
+        while bell.wait() {
+            let Some(segments) = lane.take() else {
                 continue;
-            }
+            };
             self.run(segments);
-            let snapshot = Arc::new(self.snapshot());
-            let mut done = shared.done.lock().expect("fire done");
-            let own = std::mem::take(&mut self.done);
-            done.events.extend(own.events);
-            done.forgot.extend(own.forgot);
-            for (place, gifts) in own.gifts {
-                done.gifts.entry(place).or_default().extend(gifts);
-            }
-            // Under the same lock, so that a call never sees a chunk both
-            // wanted and not yet forgotten.
-            *shared.published.lock().expect("fire slot") = snapshot;
+            let done = std::mem::take(&mut self.done);
+            lane.publish((Arc::new(self.snapshot()), done));
         }
     }
 

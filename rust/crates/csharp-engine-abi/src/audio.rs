@@ -388,7 +388,7 @@ pub struct NativeAudioArrivalRequest {
 
 /// The way a sound reaches a point.
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeAudioArrivalPath {
     /// Beyond its range.
     #[default]
@@ -406,7 +406,7 @@ pub enum NativeAudioArrivalPath {
 /// 20000 when unfiltered; `arrives_from` is a point about three metres back
 /// along the path it takes, or the source when it comes straight.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct NativeAudioArrival {
     pub path: NativeAudioArrivalPath,
     pub gain: f32,

@@ -92,7 +92,7 @@ impl Place {
     fn change(&mut self, apply: impl FnOnce(&mut Changes)) {
         self.revision += 1;
         let revision = self.revision;
-        let mut pending = self.shared.pending.lock().expect("voxel place pending");
+        let mut pending = self.shared.lane.queue();
         pending.change(|changes| {
             apply(changes);
             changes.revision = Some(revision);
@@ -133,7 +133,7 @@ impl Place {
     /// Simulated seconds that wait for the worker or are being run, and those
     /// it never will.
     fn owes(&self) -> (f64, f64) {
-        let pending = self.shared.pending.lock().expect("voxel place pending");
+        let pending = self.shared.lane.queue();
         let waits = self.admitted - self.latest.ran - pending.dropped;
         (waits.max(0.0), pending.dropped)
     }
@@ -159,7 +159,7 @@ impl Place {
             pockets: latest.counts.pockets,
             openings: latest.counts.openings,
             cells_read: latest.cells_read,
-            read_microseconds: latest.read_microseconds,
+            read_microseconds: runtime_replay::value("place reading", latest.read_microseconds),
             bytes: latest.counts.bytes,
         }
     }
@@ -247,12 +247,9 @@ impl RuntimeVoxelPlaceBridge {
             facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
         });
         for place in self.places.values_mut() {
-            place.latest = place
-                .shared
-                .published
-                .lock()
-                .expect("voxel place slot")
-                .clone();
+            if let Some(latest) = place.shared.lane.read().pop() {
+                place.latest = latest;
+            }
         }
     }
 
@@ -343,7 +340,8 @@ impl RuntimeVoxelPlaceBridge {
                 let latest = &place.latest;
                 let load = latest.smoke.as_ref().map_or(0.0, |smoke| smoke.load)
                     + latest.water.as_ref().map_or(0.0, |water| water.load);
-                let mut pending = place.shared.pending.lock().expect("voxel place pending");
+                let load = runtime_replay::value("place load", load);
+                let mut pending = place.shared.lane.queue();
                 pending.admit(seconds, load, MAX_BACKLOG_SECONDS);
                 place.admitted += seconds;
             }
@@ -417,8 +415,7 @@ impl RuntimeVoxelPlaceBridge {
         let worker = self.worker.as_ref().expect("spawned above");
         let value = self.next;
         self.next += 1;
-        let shared = Arc::new(Shared::new(area, open));
-        worker.register(value, shared.clone());
+        let shared = worker.register(value, area, open);
         self.places.insert(
             value,
             Place {

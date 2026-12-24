@@ -30,7 +30,10 @@ starts the next one in `FOLDER-2`.
 What a call takes in passes a *door* (`rust/crates/runtime-replay`): finished
 chunks, colliders, navigation grids, meshes cut and bodies built, vegetation
 placed, sampled tiles and `Jobs` in C#, saves written, sound routes, the
-renderer's and the sound device's reports, the page's size. Recording writes
+renderer's and the sound device's reports, the page's size. For
+[fire](fire.md), [voxel places](voxel-places.md) and
+[water fields](water-fields.md) it is where their workers cut the admitted
+time into batches, and which batches a call had. Recording writes
 the answer down. In a replay the door gives the recorded answer, and waits
 for the worker where the recorded run already had its work.
 
@@ -78,7 +81,7 @@ input and the times are still the recorded ones.
   not on the tape.
 - Content edited after the recording is not on it either.
 
-Not yet held to the tape: the simulations that run on workers of their own
-([fire](fire.md), [voxel places](voxel-places.md),
-[water fields](water-fields.md)), the air graph behind sound, answers from the
-network and from tools the product runs.
+Not on the tape: answers from the network, and from folders and tools the
+product asks the desktop for. A session that is recorded or replayed also
+lets a water field finish a batch it would otherwise cut short by the wall
+clock.

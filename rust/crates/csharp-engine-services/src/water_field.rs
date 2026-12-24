@@ -166,7 +166,7 @@ impl Field {
     /// is running or has published since the call began.
     fn readout(&self, placement: [f64; 3]) -> NativeWaterFieldReadout {
         let latest = &self.latest;
-        let pending = self.shared.pending.lock().expect("water field pending");
+        let pending = self.shared.lane.queue();
         let age = (self.admitted - latest.time).max(0.0);
         let dropped = latest.dropped_seconds + pending.dropped;
         NativeWaterFieldReadout {
@@ -194,8 +194,8 @@ impl Field {
             sink_volume: latest.totals.sink,
             wet_cells: latest.wet_cells,
             steps: latest.steps,
-            step_microseconds: latest.step_microseconds,
-            load: latest.load,
+            step_microseconds: runtime_replay::value("water step", latest.step_microseconds),
+            load: runtime_replay::value("water load shown", latest.load),
             drawn_cells: self.drawn.as_ref().map_or(0, |drawn| drawn.drawn_cells),
         }
     }
@@ -325,17 +325,12 @@ impl RuntimeWaterFieldBridge {
         });
         self.projector.begin_call();
         for field in self.fields.values_mut() {
-            let published = field
-                .shared
-                .published
-                .lock()
-                .expect("water field slot")
-                .clone();
+            let Some(published) = field.shared.lane.read().pop() else {
+                continue;
+            };
             // A snapshot finished before the latest bed edit reached the
             // worker is dropped: the field reads the edit from its next one.
-            if published.sequence != field.latest.sequence
-                && published.incarnation == field.incarnation
-            {
+            if published.incarnation == field.incarnation {
                 field.latest = published;
             }
         }
@@ -349,13 +344,9 @@ impl RuntimeWaterFieldBridge {
         for (&handle, field) in &mut self.fields {
             if seconds > 0.0 {
                 field.admitted += seconds;
-                let load = field.shared.load();
-                field
-                    .shared
-                    .pending
-                    .lock()
-                    .expect("water field pending")
-                    .admit(seconds, load, field.policy.max_backlog);
+                let load = runtime_replay::value("water load", field.shared.load());
+                let mut pending = field.shared.lane.queue();
+                pending.admit(seconds, load, field.policy.max_backlog);
             }
             let placement = field.placement(&self.spatial);
             let Some(drawn) = &mut field.drawn else {
@@ -406,12 +397,7 @@ impl RuntimeWaterFieldBridge {
         handle: NativeWaterFieldHandle,
         apply: impl FnOnce(&mut worker::Changes),
     ) -> Result<(), CsharpEngineServicesError> {
-        self.field(handle)?
-            .shared
-            .pending
-            .lock()
-            .expect("water field pending")
-            .change(apply);
+        self.field(handle)?.shared.lane.queue().change(apply);
         if let Some(worker) = &self.worker {
             worker.wake();
         }
@@ -507,7 +493,7 @@ impl RuntimeWaterFieldBridge {
             .is_some()
         {}
         field.pouring.push_back((pours, volume));
-        let mut pending = field.shared.pending.lock().expect("water field pending");
+        let mut pending = field.shared.lane.queue();
         pending.change(|changes| {
             *changes.poured.entry(shore).or_default() += volume;
             changes.pours = pours;
@@ -632,9 +618,8 @@ impl RuntimeWaterFieldBridge {
             load: 0.0,
             surface: None,
         });
-        let shared = Arc::new(FieldShared::new(Box::new(grid), first.clone()));
         let value = self.next;
-        self.worker()?.register(value, shared.clone(), policy);
+        let shared = self.worker()?.register(value, Box::new(grid), policy);
         self.next += 1;
         self.fields.insert(
             value,

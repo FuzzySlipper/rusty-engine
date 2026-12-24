@@ -439,7 +439,7 @@ fn time_the_worker_has_taken_is_still_pending() {
     valley.services.finish_call().unwrap();
     let taken = valley.call(|water, field| {
         let shared = &bridge(water).field(field).unwrap().shared;
-        std::mem::take(&mut shared.pending.lock().unwrap().segments)
+        std::mem::take(&mut shared.lane.queue().segments)
     });
     assert_eq!(taken.len(), 1);
     let readout = valley.read();

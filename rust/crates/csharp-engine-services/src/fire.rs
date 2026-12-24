@@ -113,7 +113,7 @@ impl Burns {
     fn change(&mut self, apply: impl FnOnce(&mut Changes)) {
         self.revision += 1;
         let revision = self.revision;
-        let mut pending = self.worker.shared.pending.lock().expect("fire pending");
+        let mut pending = self.worker.lane.queue();
         pending.change(|changes| {
             apply(changes);
             changes.revision = Some(revision);
@@ -122,15 +122,19 @@ impl Burns {
 
     /// Takes in what the worker did, and says what it gave places.
     fn take(&mut self) -> BTreeMap<u64, Vec<Gift>> {
-        let shared = &self.worker.shared;
-        let mut done = shared.done.lock().expect("fire done");
-        self.latest = shared.published.lock().expect("fire slot").clone();
-        let done = std::mem::take(&mut *done);
-        self.events = done.events;
-        for chunk in done.forgot {
-            self.given.remove(&chunk);
+        self.events.clear();
+        let mut given: BTreeMap<u64, Vec<Gift>> = BTreeMap::new();
+        for (snapshot, done) in self.worker.lane.read() {
+            self.latest = snapshot;
+            self.events.extend(done.events);
+            for chunk in done.forgot {
+                self.given.remove(&chunk);
+            }
+            for (place, gifts) in done.gifts {
+                given.entry(place).or_default().extend(gifts);
+            }
         }
-        done.gifts
+        given
     }
 
     /// The tiles of open ground it waits for.
@@ -222,8 +226,9 @@ impl Burns {
         let waits = self.latest.revision != self.revision;
         let burns = seconds > 0.0 && (waits || !self.latest.rests || self.latest.weathers);
         if burns {
-            let mut pending = self.worker.shared.pending.lock().expect("fire pending");
-            pending.admit(seconds, self.latest.load, MAX_BACKLOG_SECONDS);
+            let load = runtime_replay::value("fire load", self.latest.load);
+            let mut pending = self.worker.lane.queue();
+            pending.admit(seconds, load, MAX_BACKLOG_SECONDS);
             self.admitted += seconds;
         }
         if waits || burns {
@@ -261,7 +266,7 @@ impl Burns {
     fn readout(&self) -> NativeFireReadout {
         let latest = &self.latest;
         let dropped = {
-            let pending = self.worker.shared.pending.lock().expect("fire pending");
+            let pending = self.worker.lane.queue();
             pending.dropped
         };
         let account = &latest.account;
@@ -282,8 +287,8 @@ impl Burns {
             time: latest.ran,
             pending_seconds: (self.admitted - latest.ran - dropped).max(0.0),
             dropped_seconds: dropped,
-            step_microseconds: latest.step.as_micros() as u64,
-            load: latest.load,
+            step_microseconds: runtime_replay::value("fire step", latest.step.as_micros() as u64),
+            load: runtime_replay::value("fire load shown", latest.load),
         }
     }
 }

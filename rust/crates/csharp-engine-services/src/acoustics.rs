@@ -83,7 +83,7 @@ pub struct Arrival {
 }
 
 /// An open path round solid, as an arrival reads it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AroundPath {
     pub metres: f64,
     /// A point about three metres along it from the sound.
@@ -330,10 +330,13 @@ pub struct ListenerAcoustics {
     space: Option<(SceneKey, [i64; 3], Enclosure)>,
 }
 
+/// A sound by its air cell and the bits of its range.
+type RouteSound = ([i64; 3], u32);
+
 /// Routes from the listener, by each occluded sound's air cell and range.
 struct Routes {
     key: RouteKey,
-    around: std::collections::HashMap<([i64; 3], u32), Option<AroundPath>>,
+    around: std::collections::HashMap<RouteSound, Option<AroundPath>>,
 }
 
 /// What a set of listener routes was found from: the scene and graph, and
@@ -343,7 +346,7 @@ struct RouteKey {
     scene: SceneKey,
     air: u64,
     listener: [i64; 3],
-    sounds: Vec<([i64; 3], u32)>,
+    sounds: Vec<RouteSound>,
 }
 
 struct RouteJob {
@@ -449,7 +452,13 @@ impl ListenerAcoustics {
             return;
         };
         // One thread answers in the order it was asked.
-        for routes in runtime_replay::arrivals("routes", &worker.done, &mut Vec::new(), |_| 0) {
+        for mut routes in runtime_replay::arrivals("routes", &worker.done, &mut Vec::new(), |_| 0) {
+            // The air they were found through is built as time allows.
+            if runtime_replay::is_held() {
+                let found = routes.around.into_iter().collect();
+                let found: Vec<(RouteSound, _)> = runtime_replay::value("routes found", found);
+                routes.around = found.into_iter().collect();
+            }
             self.routes = Some(routes);
             self.routing = false;
         }
@@ -516,7 +525,7 @@ impl ListenerAcoustics {
         self.collect_routes();
         let mut around_by_sound = vec![None; sounds.len()];
         if !occluded.is_empty() {
-            let sound_keys: Vec<([i64; 3], u32)> = occluded
+            let sound_keys: Vec<RouteSound> = occluded
                 .iter()
                 .map(|index| {
                     (
@@ -527,7 +536,7 @@ impl ListenerAcoustics {
                 .collect();
             let key = RouteKey {
                 scene: SceneKey::of(scene),
-                air: air.revision(),
+                air: runtime_replay::value("air", air.revision()),
                 listener: air_cell(at),
                 sounds: sound_keys.clone(),
             };

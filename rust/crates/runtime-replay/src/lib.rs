@@ -32,7 +32,7 @@ pub use replay::{Difference, Progress};
 
 /// How long a replay waits for a worker whose answer the recording had: past
 /// it, the run is another one, and its doors answer live.
-const PATIENCE: Duration = Duration::from_secs(20);
+pub const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A line of the tape.
 #[derive(Debug, Serialize, Deserialize)]
@@ -128,6 +128,16 @@ pub fn is_held() -> bool {
     HELD.with_borrow(Option::is_some)
 }
 
+/// Whether doors answer from the tape: a replay that still follows it.
+pub fn answers() -> bool {
+    with(|session| matches!(&session.side, Side::Replay(replay) if !replay.live)).unwrap_or(false)
+}
+
+/// A worker did not give in [`PATIENCE`] what `door` said it had given.
+pub fn gave_up(door: &'static str) {
+    with(|session| session.differs(door));
+}
+
 /// What a door has to do.
 enum Say {
     /// Ask the live world; write the answer down if the flag is set.
@@ -199,7 +209,8 @@ pub fn ready(door: &'static str, finished: impl FnOnce() -> bool) -> bool {
 }
 
 /// The numbered piece of work a caller takes in now: `finished`, the oldest
-/// that has, or 0. In a replay the recorded one, which may still run.
+/// that has, or 0; or how many pieces it does. In a replay the recorded
+/// number, which may still run.
 pub fn take_in(door: &'static str, finished: u64) -> u64 {
     match ask(door) {
         Say::Live(write) => {

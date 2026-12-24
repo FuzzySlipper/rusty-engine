@@ -230,9 +230,12 @@ impl Place {
             moving: water.moving,
             streams: water.readings.streams.len() as u32,
             time: water.time,
-            step_microseconds: water.step.as_micros() as u64,
-            load: water.load,
-            surface_microseconds: water.surface.as_micros() as u64,
+            step_microseconds: runtime_replay::value("flood step", water.step.as_micros() as u64),
+            load: runtime_replay::value("flood load", water.load),
+            surface_microseconds: runtime_replay::value(
+                "flood surface",
+                water.surface.as_micros() as u64,
+            ),
             triangles: water.triangles,
             ..waits
         }
@@ -776,23 +779,21 @@ impl RuntimeVoxelPlaceBridge {
         let mut saved = Vec::new();
         if place.water.is_some() {
             // What was poured in by this call is only the worker's to count.
-            if let Some(worker) = &self.worker {
-                worker.wake();
+            let lane = &place.shared.lane;
+            let revision = place.revision;
+            let settled = |latest: &Snapshot| latest.revision == revision;
+            if !settled(&place.latest) {
+                let read = lane.read_until(SAVE_WAIT, |latest| settled(latest)).pop();
+                // The place is as it was saved from here on, and what crossed
+                // by then is what its fields are owed, should it go now.
+                place.latest = read.unwrap_or_else(|| place.latest.clone());
             }
-            let published = place.shared.published.lock().expect("voxel place slot");
-            let (latest, late) = (place.shared.publishes)
-                .wait_timeout_while(published, SAVE_WAIT, |latest| {
-                    latest.revision != place.revision
-                })
-                .expect("voxel place slot");
-            if late.timed_out() {
+            let latest = &place.latest;
+            if !settled(latest) {
                 return Err(refused(
                     "the voxel place's worker did not finish its changes",
                 ));
             }
-            // The place is as it was saved from here on, and what crossed by
-            // then is what its fields are owed, should it go now.
-            place.latest = latest.clone();
             if let (Some(pockets), Some(water)) = (&latest.pockets, &latest.water) {
                 saved.extend((water.readings.save(pockets).iter()).map(|saved| {
                     let Saved {

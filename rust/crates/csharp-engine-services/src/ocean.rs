@@ -571,7 +571,10 @@ impl RuntimeOceanBridge {
             revision: ocean.revision,
             change: ocean.evaluation.newest().state.blend(time) as f32,
             level: (placement[1] + now.state.level(time)) as f32,
-            significant_height: now.significant_height(time) as f32,
+            significant_height: runtime_replay::value(
+                "sea height",
+                now.significant_height(time) as f32,
+            ),
             keyframes: count(&ocean.costs.keyframes),
             keyframe_microseconds: count(&ocean.costs.keyframe_microseconds),
             waited_keyframes: count(&ocean.costs.waited_keyframes),

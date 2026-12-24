@@ -1140,12 +1140,22 @@ impl RuntimeAudioBridge {
                 },
             })
             .collect();
+        // The air it searched is built as time allows.
+        let (arrivals, cells_searched, rays_cast, truncated) = runtime_replay::value(
+            "arrivals",
+            (
+                arrivals,
+                outcome.cells_searched,
+                outcome.rays_cast,
+                outcome.truncated,
+            ),
+        );
         let result = NativeAudioArrivalResult {
             arrivals: arrivals.as_ptr(),
             arrivals_len: arrivals.len(),
-            cells_searched: outcome.cells_searched,
-            rays_cast: outcome.rays_cast,
-            truncated: outcome.truncated,
+            cells_searched,
+            rays_cast,
+            truncated,
         };
         self.borrowed.hold(arrivals);
         Ok(result)

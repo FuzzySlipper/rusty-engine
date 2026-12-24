@@ -12,10 +12,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
-    },
+    sync::{Arc, Mutex},
     time::Instant,
 };
 
@@ -32,7 +29,7 @@ use super::{
     water::{WaterChanges, WaterHeld, WaterSnapshot},
 };
 use crate::{
-    admitted_work::{self, Absorb},
+    admitted_work::{self, Absorb, Bell},
     CsharpEngineServicesError,
 };
 
@@ -53,7 +50,8 @@ pub(super) struct Changes {
     pub(super) revision: Option<u64>,
 }
 
-pub(super) type Pending = admitted_work::Pending<Changes>;
+/// What a place's worker is to do, and what each batch of it left.
+type Lane = admitted_work::Lane<Changes, Arc<Snapshot>>;
 type Segment = admitted_work::Segment<Changes>;
 
 impl Absorb for Changes {
@@ -119,20 +117,15 @@ impl Counts {
 pub(super) struct Shared {
     area: Area,
     open: BTreeSet<u16>,
-    pub(super) pending: Mutex<Pending>,
-    pub(super) published: Mutex<Arc<Snapshot>>,
-    /// Told each time another is.
-    pub(super) publishes: Condvar,
+    pub(super) lane: Lane,
 }
 
 impl Shared {
-    pub(super) fn new(area: Area, open: BTreeSet<u16>) -> Self {
+    fn new(area: Area, open: BTreeSet<u16>, bell: Arc<Bell>) -> Self {
         Self {
             area,
             open,
-            pending: Mutex::default(),
-            published: Mutex::default(),
-            publishes: Condvar::new(),
+            lane: Lane::new(bell),
         }
     }
 }
@@ -245,9 +238,7 @@ impl Held {
 #[derive(Default)]
 struct Registry {
     places: Mutex<BTreeMap<u64, Arc<Shared>>>,
-    wake: Mutex<bool>,
-    signal: Condvar,
-    stop: AtomicBool,
+    bell: Arc<Bell>,
 }
 
 /// The worker thread. Dropping it stops the thread without waiting: a reading
@@ -270,9 +261,11 @@ impl Worker {
         Ok(Self { registry })
     }
 
-    pub(super) fn register(&self, place: u64, shared: Arc<Shared>) {
+    pub(super) fn register(&self, place: u64, area: Area, open: BTreeSet<u16>) -> Arc<Shared> {
+        let shared = Arc::new(Shared::new(area, open, self.registry.bell.clone()));
         let mut places = self.registry.places.lock().expect("voxel places");
-        places.insert(place, shared);
+        places.insert(place, shared.clone());
+        shared
     }
 
     pub(super) fn retire(&self, place: u64) {
@@ -283,44 +276,31 @@ impl Worker {
     }
 
     pub(super) fn wake(&self) {
-        *self.registry.wake.lock().expect("voxel place wake") = true;
-        self.registry.signal.notify_one();
+        self.registry.bell.ring();
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.registry.stop.store(true, Ordering::Relaxed);
-        self.wake();
+        self.registry.bell.stop();
     }
 }
 
 fn run(registry: &Registry) {
     let mut held: BTreeMap<u64, Held> = BTreeMap::new();
-    loop {
-        let mut wake = registry.wake.lock().expect("voxel place wake");
-        while !*wake {
-            wake = registry.signal.wait(wake).expect("voxel place wake");
-        }
-        *wake = false;
-        drop(wake);
+    while registry.bell.wait() {
         let places = registry.places.lock().expect("voxel places").clone();
         held.retain(|place, _| places.contains_key(place));
         for (place, shared) in places {
-            if registry.stop.load(Ordering::Relaxed) {
+            if registry.bell.stopped() {
                 return;
             }
-            let segments = shared.pending.lock().expect("voxel place pending").take();
-            if segments.is_empty() {
+            let Some(segments) = shared.lane.take() else {
                 continue;
-            }
+            };
             let held = held.entry(place).or_insert_with(|| Held::new(&shared));
             held.run(segments);
-            *shared.published.lock().expect("voxel place slot") = Arc::new(held.snapshot.clone());
-            shared.publishes.notify_all();
-        }
-        if registry.stop.load(Ordering::Relaxed) {
-            return;
+            shared.lane.publish(Arc::new(held.snapshot.clone()));
         }
     }
 }
