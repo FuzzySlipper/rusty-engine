@@ -52,7 +52,8 @@ const CACHE_CELLS: u64 = 1 << 20;
 const CACHE_CELL_BYTES: u64 = 4 + 4 + 16 + 32 + 4 + 16 + 4 + 4;
 const CACHE_BLOCKS: u32 = 1024;
 const CACHE_COUNT_OFFSET: u64 = CACHE_CELLS * CACHE_CELL_BYTES + CACHE_BLOCKS as u64 * 4;
-const CACHE_BYTES: u64 = CACHE_COUNT_OFFSET + 16;
+/// `PATH_CLAIMS` and `CELL_CLAIMS` places after it.
+const CACHE_BYTES: u64 = CACHE_COUNT_OFFSET + 16 + ((1 << 20) + (1 << 18)) * 16;
 /// `GiParams` in `ray_gi.wgsl`.
 const PARAMS_BYTES: u64 = 64 * 2 + 16 * 6;
 const PIXEL_WORKGROUP: u32 = 8;

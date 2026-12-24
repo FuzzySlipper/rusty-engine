@@ -72,19 +72,24 @@ struct Light {
     toward: u32,
 };
 
-// A cell's place, `folded_direction` of its normal, and `Arriving.toward`,
-// which its light's own copy is too coarse to be blended in.
-struct Cell {
+// Where a cell takes its light, and `folded_direction` of the normal there.
+struct Place {
     position: vec3<f32>,
     normal: u32,
+};
+
+// A cell's place, and `Arriving.toward`, which its light's own copy is too
+// coarse to be blended in.
+struct Cell {
+    place: Place,
     toward: vec3<f32>,
 };
 
 // `ray_gi.rs` CACHE_BYTES counts these.
 struct WorldCache {
     checksums: array<atomic<u32>, WORLD_CACHE_SIZE>,
-    // The frames a cell has left above CLAIM_BITS, and below them the highest
-    // number a ray that ended in it has drawn.
+    // The frames a cell has left above LIFE_SHIFT, and below it the highest
+    // claim to its place since it last moved, 0 for none.
     life: array<atomic<u32>, WORLD_CACHE_SIZE>,
     lights: array<Light, WORLD_CACHE_SIZE>,
     cells: array<Cell, WORLD_CACHE_SIZE>,
@@ -94,6 +99,9 @@ struct WorldCache {
     b: array<u32, 1024>,
     active_cell_indices: array<u32, WORLD_CACHE_SIZE>,
     active_cells_count: u32,
+    // Where the rays ended that had the highest claim to their cell when they
+    // came, each claim's own: first the paths', then those of the cells' rays.
+    claimed: array<Place, PATH_CLAIMS + CELL_CLAIMS>,
 };
 
 @group(1) @binding(0) var depth: texture_depth_2d;
@@ -127,6 +135,8 @@ struct WorldCache {
 @group(3) @binding(8) var<uniform> resolve_params: GiParams;
 
 const WORLD_CACHE_SIZE: u32 = 1048576u;
+const PATH_CLAIMS: u32 = 1048576u;
+const CELL_CLAIMS: u32 = 262144u;
 
 const RAY_T_MAX: f32 = 100000.0;
 // The lobe width of the smoothest surface the world pass draws
@@ -159,7 +169,9 @@ const SPECULAR_MOTION_ALPHA: f32 = 0.0625;
 // Frames a cell lives for without being queried, and the attempts to find a
 // cell past a hash collision.
 const WORLD_CACHE_CELL_LIFETIME: u32 = 10u;
-const CLAIM_BITS: u32 = 28u;
+const LIFE_SHIFT: u32 = 28u;
+// A claim's draw stands above which of the frame's claims it is.
+const DRAW_SHIFT: u32 = 20u;
 const WORLD_CACHE_MAX_SEARCH_STEPS: u32 = 3u;
 const WORLD_CACHE_EMPTY_CELL: u32 = 0u;
 const WORLD_CACHE_MAX_TEMPORAL_SAMPLES: f32 = 32.0;
@@ -287,19 +299,47 @@ fn arriving(held: Light) -> Arriving {
     return Arriving(held.light, unpack4x8snorm(held.toward).xyz * luminance(held.light), held.toward != 0u);
 }
 
-fn place_cell(key: u32, position: vec3<f32>, normal: vec3<f32>) {
-    world_cache.cells[key].position = position;
-    world_cache.cells[key].normal = pack2x16snorm(folded_direction(normal));
+// The claim of a frame's ray `at` to the place of the cell it ends in, by how
+// much of the cell's light it carries on: one of them says where the cell takes
+// its next light, whichever draws the highest, each as likely as it carries
+// much. Over the frames the cell holds what they bring back.
+fn claim_of(at: u32, carried: f32, rng: ptr<function, u32>) -> u32 {
+    let drawn = carried / -log(clamp(rand_f(rng), 1e-7, 0.9999999));
+    // A float's bits have its order: eighths of a doubling, from 2^-12 on. Of
+    // two that draw alike the lowest bits of `at` choose, not where it is in
+    // the picture.
+    let draw = clamp(i32(bitcast<u32>(drawn) >> DRAW_SHIFT) - ((127 - 12) << 3u), 1, 255);
+    return (u32(draw) << DRAW_SHIFT) | (reverseBits(at) >> (32u - DRAW_SHIFT));
+}
+
+// That of a path traced for a pixel, 0 for none: a pair of pixels makes one,
+// and in a view of more pairs than there are claims they take turns.
+fn path_claim(pixel: vec2<u32>, carried: f32, rng: ptr<function, u32>) -> u32 {
+    let wide = (params.viewport.z + 1u) / 2u;
+    let pair = pixel.y * wide + pixel.x / 2u;
+    let turns = (wide * params.viewport.w + PATH_CLAIMS - 1u) / PATH_CLAIMS;
+    let turn = params.state.x >> 1u;
+    if ((pixel.x ^ pixel.y ^ turn) & 1u) != 0u || pair % turns != turn % turns || carried <= 0.0 {
+        return 0u;
+    }
+    return claim_of(pair / turns, carried, rng);
+}
+
+// Which of `claimed` the highest claim to a cell is of, by the frames it gave
+// the cell to live: no cell's ray gives as many as a path.
+fn claimed_at(claim: u32, frames: u32) -> u32 {
+    return (reverseBits(claim) >> (32u - DRAW_SHIFT)) + select(PATH_CLAIMS, 0u, frames == WORLD_CACHE_CELL_LIFETIME);
 }
 
 // The light the cache holds around a surface, its cell kept alive for
 // `cell_lifetime` frames; a cell not there yet starts here, not known yet.
-// `carried`: how much of that light the asking ray takes on to the picture.
+// `claim`: the asking ray's, 0 for none. Many may end in a cell at once, so
+// only the cell itself moves, at the start of the next frame.
 fn query_world_cache(
     world_position_in: vec3<f32>,
     world_normal: vec3<f32>,
     cell_lifetime: u32,
-    carried: f32,
+    claim: u32,
     rng: ptr<function, u32>,
 ) -> Arriving {
     let none = Arriving(vec3<f32>(0.0), vec3<f32>(0.0), false);
@@ -315,28 +355,19 @@ fn query_world_cache(
     let normal = bitcast<vec3<u32>>(vec3<i32>(floor(world_normal + 0.0001)));
     var key = compute_key(position, normal);
     let checksum = compute_checksum(position, normal);
-    // One of a frame's rays says where the cell takes its next light, whichever
-    // draws the highest, each as likely as its `carried` is great: over the
-    // frames the cell holds what they bring back. A number has a float's order
-    // by its bits.
-    let drawn = carried / -log(clamp(rand_f(rng), 1e-7, 0.9999999));
-    let claim = (cell_lifetime << CLAIM_BITS) | (bitcast<u32>(drawn) >> (32u - CLAIM_BITS));
+    let life = (cell_lifetime << LIFE_SHIFT) | claim;
+    let place = Place(world_position_in, pack2x16snorm(folded_direction(world_normal)));
     for (var step = 0u; step < WORLD_CACHE_MAX_SEARCH_STEPS; step++) {
         let cas = atomicCompareExchangeWeak(&world_cache.checksums[key], WORLD_CACHE_EMPTY_CELL, checksum);
-        let existing = cas.old_value;
-        var first = false;
-        if existing == checksum || existing == WORLD_CACHE_EMPTY_CELL {
-            first = atomicMax(&world_cache.life[key], claim) < claim;
-        }
-        if existing == checksum {
-            if first {
-                place_cell(key, world_position_in, world_normal);
+        if cas.exchanged || cas.old_value == checksum {
+            if atomicMax(&world_cache.life[key], life) < life && claim != 0u {
+                world_cache.claimed[claimed_at(claim, cell_lifetime)] = place;
+            }
+            if cas.exchanged {
+                world_cache.cells[key].place = place;
+                return none;
             }
             return arriving(world_cache.lights[key]);
-        }
-        if existing == WORLD_CACHE_EMPTY_CELL && cas.exchanged {
-            place_cell(key, world_position_in, world_normal);
-            return none;
         }
         key = (key + 1u) & (WORLD_CACHE_SIZE - 1u);
     }
@@ -348,12 +379,15 @@ var<workgroup> w2: array<u32, 1024>;
 
 @compute @workgroup_size(1024, 1, 1)
 fn decay_world_cache(@builtin(global_invocation_id) id: vec3<u32>) {
-    var life = atomicLoad(&world_cache.life[id.x]);
+    let life = atomicLoad(&world_cache.life[id.x]);
     if life > 0u {
-        life -= 1u << CLAIM_BITS;
-        let left = life >> CLAIM_BITS;
-        atomicStore(&world_cache.life[id.x], select(0u, life, left > 0u));
-        if left == 0u {
+        let frames = life >> LIFE_SHIFT;
+        let claim = life & ((1u << LIFE_SHIFT) - 1u);
+        if claim != 0u {
+            world_cache.cells[id.x].place = world_cache.claimed[claimed_at(claim, frames)];
+        }
+        atomicStore(&world_cache.life[id.x], (frames - 1u) << LIFE_SHIFT);
+        if frames == 1u {
             atomicStore(&world_cache.checksums[id.x], WORLD_CACHE_EMPTY_CELL);
             world_cache.lights[id.x] = Light(vec3<f32>(0.0), 0u);
             world_cache.cells[id.x].toward = vec3<f32>(0.0);
@@ -449,8 +483,9 @@ fn sample_di(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
         return;
     }
     let cell_index = world_cache.active_cell_indices[active_cell_id.x];
-    let position = world_cache.cells[cell_index].position;
-    let normal = unfolded_direction(unpack2x16snorm(world_cache.cells[cell_index].normal));
+    let place = world_cache.cells[cell_index].place;
+    let position = place.position;
+    let normal = unfolded_direction(unpack2x16snorm(place.normal));
     var rng = cell_index + params.state.x;
     if cell_skipped(&rng) {
         return;
@@ -465,8 +500,9 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
         return;
     }
     let cell_index = world_cache.active_cell_indices[active_cell_id.x];
-    let position = world_cache.cells[cell_index].position;
-    let normal = unfolded_direction(unpack2x16snorm(world_cache.cells[cell_index].normal));
+    let place = world_cache.cells[cell_index].place;
+    let position = place.position;
+    let normal = unfolded_direction(unpack2x16snorm(place.normal));
     var rng = cell_index + params.state.x;
     if cell_skipped(&rng) {
         return;
@@ -490,10 +526,12 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
             light += carried * rows_past_leaves(origin, direction);
         }
         if !hit.sea || surface > 0u {
-            // It claims no place from a path: much of what cells see never
-            // comes to the picture.
-            let life = atomicLoad(&world_cache.life[cell_index]) >> CLAIM_BITS;
-            var arrives = query_world_cache(hit.position, hit.geometric_normal, life, 0.0, &rng);
+            let life = atomicLoad(&world_cache.life[cell_index]) >> LIFE_SHIFT;
+            var claim = 0u;
+            if active_cell_id.x < CELL_CLAIMS {
+                claim = claim_of(active_cell_id.x, 1.0, &rng);
+            }
+            var arrives = query_world_cache(hit.position, hit.geometric_normal, life, claim, &rng);
             if !arrives.known {
                 arrives = sample_random_light_ris(hit.position, hit.geometric_normal, workgroup_id.xy, &rng);
             }
@@ -1175,8 +1213,9 @@ fn trace_path(
         // says little of.
         let wide = !hit.sea && 1.0 / pdf >= CACHE_TERMINATION_MIN_SOLID_ANGLE;
         if wide || bounce == MAX_BOUNCES - 1u {
+            let claim = path_claim(pixel - params.viewport.xy, luminance(throughput), rng);
             let cached = query_world_cache(
-                hit.position, hit.geometric_normal, WORLD_CACHE_CELL_LIFETIME, luminance(throughput), rng);
+                hit.position, hit.geometric_normal, WORLD_CACHE_CELL_LIFETIME, claim, rng);
             result.radiance += throughput * reflected(hit, -wi, cached) / PI;
             break;
         }
