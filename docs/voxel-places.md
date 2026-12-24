@@ -129,10 +129,11 @@ carries a shock; what falls farther breaks into drops and does not. Slots in
 along it. Those of a voxel body are not seen, and neither is a body on the move.
 
 The answer is found in the call, from the last reading: ask when something
-strikes, and a few times a second for a cable that stays live. It costs some 3
-to 5 µs for each cell the shock comes to, so `Reach` bounds it. On a Ryzen AI
-Max+ 395 a puddle of 2 by 2 m took 0.04 ms, a wet floor of 20 by 20 m 1.4 ms, a
-pool of that size 4 m deep 6 ms, and one of 32 by 32 by 8 m, all of it, 35 ms.
+strikes, and a few times a second for a cable that stays live. It costs some 4
+to 10 µs for each cell the shock comes to, the more the oftener it has to turn, so
+`Reach` bounds it. On a Ryzen AI Max+ 395 a puddle of 2 by 2 m took 0.04 ms, a wet
+floor of 20 by 20 m 1.7 ms, one of 64 by 64 m among pillars 42 ms, a pool of 20 by
+20 m 4 m deep 8 ms, and one of 32 by 32 by 8 m, all of it, 49 ms.
 `Wire.cs` in the [flood demo](../fixtures/csharp-flood/README.md) is a cable to
 try it with.
 
