@@ -232,8 +232,8 @@ struct FastColliderInfo<'a> {
 
 impl<'a> FastColliderInfo<'a> {
     /// Builds the fast-collider description for a sweep from collider pose `start` to `end`, or
-    /// `None` for never-swept shapes (meshes, heightfields, polylines, voxels — and compounds with
-    /// no point-cloud child). `local_com` makes every sweep rotate about the true center of mass.
+    /// `None` for a compound with no point-cloud child. `local_com` makes every sweep rotate about
+    /// the true center of mass.
     fn new(
         collider: &'a Collider,
         body: &'a RigidBody,
@@ -242,10 +242,6 @@ impl<'a> FastColliderInfo<'a> {
         local_com: Vector,
     ) -> Option<Self> {
         let shape = collider.shape.as_ref();
-        if shape_never_ccd_swept(shape) {
-            return None;
-        }
-
         let kind = if let Some(proxy) = ToiProxy::from_shape(shape) {
             FastShapeKind::Convex(FastSubShape {
                 proxy,
@@ -563,16 +559,19 @@ pub(super) fn sweep_fast_body(
         if pseudo_mode == PseudoHitMode::Ignore && co1.is_sensor() {
             continue; // Sensors never clamp motion, so they can't affect the earliest impact.
         }
+        if shape_never_ccd_swept(co1.shape.as_ref()) {
+            continue; // Mesh, heightfield, polyline, voxels: no CCD.
+        }
 
         let start = rb1.pos.position * parent1.pos_wrt_parent;
         let end = end_body_pose * parent1.pos_wrt_parent;
         let local_com = parent1
             .pos_wrt_parent
             .inverse_transform_point(rb1.mprops.local_mprops.local_com);
-        let Some(fast) = FastColliderInfo::new(co1, rb1, &start, &end, local_com) else {
-            // Never-swept shape (mesh, heightfield, polyline, voxels): no CCD.
-            continue;
-        };
+        // Made for the first thing the swept box meets, most often none: a convex hull's
+        // centroid is an integral over its faces.
+        let mut described = None;
+        let describe = || FastColliderInfo::new(co1, rb1, &start, &end, local_com);
 
         // Swept box: union of the collider's AABBs at the start and end poses.
         let start_aabb = co1.shape.compute_aabb(&start);
@@ -606,9 +605,12 @@ pub(super) fn sweep_fast_body(
             ) {
                 return;
             }
+            let Some(fast) = described.get_or_insert_with(describe) else {
+                return;
+            };
             if let Some(hit_fraction) = cast_collider_pair(
                 dispatcher,
-                &fast,
+                fast,
                 co2,
                 rb2,
                 fraction,

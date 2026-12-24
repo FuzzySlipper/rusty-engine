@@ -49,10 +49,21 @@ the order of `pair_rank`: what has no body first, by where it is, then each
 body's colliders by their place in it
 (`a_pile_goes_the_same_way_whenever_far_ground_comes` in `svc-collision`).
 
+## A sweep described when it meets something (Engine #12294)
+
+In `src/dynamics/ccd/sweeps.rs`. A body is swept when it moves more than half the
+thickness of its thinnest shape in a step, which a ship made of planks does at a
+few metres per second. Rapier worked out each shape's centroid, an integral over
+the faces of a convex hull, before it asked whether anything was in the way. It
+now does so for the first thing the shape's swept box meets. The answers are the
+same. Fifteen ships of 45 hulls under way at sea took 250 microseconds a step and
+take 132.
+
 ## When the copy goes
 
-When a `rapier3d-f64` release does all three: picks from the contacts a step
+When a `rapier3d-f64` release does all four: picks from the contacts a step
 brings, shares out few pairs that are slow or lets the caller say how many to
-take, and orders pairs by nothing that comes from elsewhere. Offering the change
+take, orders pairs by nothing that comes from elsewhere, and describes a sweep
+only when it is needed. Offering the change
 upstream is Patch's call, and has not been done. Keep the version at the one
 `Cargo.lock` names.
