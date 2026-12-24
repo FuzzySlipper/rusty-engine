@@ -104,9 +104,23 @@ jobs:
           path: ~/.cache/rusty-engine/tools/cbindgen-${{ steps.cbindgen.outputs.version }}
           key: cbindgen-${{ runner.os }}-${{ runner.arch }}-${{ steps.cbindgen.outputs.version }}
 
-      - name: Install the binding generator's Clang
+      # Every other build waits for this one, and the image has ClangSharp's
+      # version of Clang under a name with that version: linking it saves a
+      # download.
+      - name: Find the binding generator's Clang
         if: steps.published.outputs.skip != 'true'
-        run: sudo apt-get update && sudo apt-get install --yes clang libclang-dev
+        run: |
+          major=$(sed -n 's/.*"ClangSharp" Version="\([0-9]*\)\..*/\1/p' csharp/Rusty.Engine.BindingGenerator/Rusty.Engine.BindingGenerator.csproj)
+          libclang=$(compgen -G "/usr/lib/*/libclang-$major.so*" | head -n 1)
+          if [[ -x /usr/bin/clang-$major && -n $libclang ]]; then
+            install -d "$RUNNER_TEMP/clang"
+            ln -s "/usr/bin/clang-$major" "$RUNNER_TEMP/clang/clang"
+            ln -s "$libclang" "$RUNNER_TEMP/clang/libclang.so"
+            echo "$RUNNER_TEMP/clang" >> "$GITHUB_PATH"
+            echo "LD_LIBRARY_PATH=$RUNNER_TEMP/clang" >> "$GITHUB_ENV"
+          else
+            sudo apt-get update && sudo apt-get install --yes clang libclang-dev
+          fi
 
       - name: Pack the SDK
         if: steps.published.outputs.skip != 'true'
