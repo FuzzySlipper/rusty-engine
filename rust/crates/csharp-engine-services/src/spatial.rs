@@ -9,6 +9,7 @@ mod contacts;
 mod content_artifacts;
 mod content_residency;
 mod crawler;
+mod crowd_ground;
 mod heightfield_collider;
 mod inspection;
 mod navigation_grids;
@@ -23,6 +24,7 @@ mod vegetation_collider;
 
 pub(crate) use collision_scene::SpatialCollisionSource;
 pub(crate) use content_artifacts::VoxelAssetSpatialPublishFacts;
+pub(crate) use crowd_ground::{CellCosts, CrowdCells, GroundMark};
 pub(crate) use queries::native_array;
 
 use crate::composition::{

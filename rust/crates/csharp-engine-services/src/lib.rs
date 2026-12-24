@@ -11,6 +11,7 @@ mod collision_inspection;
 mod composition;
 mod content;
 mod content_source;
+mod crowd;
 mod diagnostics;
 mod dynamics;
 mod fire;

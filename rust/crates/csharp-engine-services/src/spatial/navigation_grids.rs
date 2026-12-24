@@ -388,7 +388,7 @@ pub(super) struct NavigationState {
 pub(super) struct NavigationEdgeKinds {
     jumps: BTreeSet<(VoxelCoord, VoxelCoord)>,
     /// A support lower than this below the one before is a drop.
-    step_height: f64,
+    pub(super) step_height: f64,
 }
 
 pub(super) struct NavigationVerticalMapping {

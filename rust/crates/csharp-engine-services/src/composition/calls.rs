@@ -151,6 +151,7 @@ impl EngineServiceSet {
         self.vegetation.begin_call();
         self.voxel_place.begin_call(update);
         self.fire.begin_call(update);
+        self.crowd.begin_call(update);
         self.water_field.begin_call(update);
         self.voxel_bodies.begin_call();
         self.ocean.begin_call(
@@ -232,6 +233,8 @@ impl EngineServiceSet {
         // Copies that collide stand in their sessions as their placements
         // land and their tiles come within reach.
         self.vegetation.settle_colliders(&mut self.spatial);
+        // Crowds take the grids that changed and walk until the next call.
+        self.crowd.settle(&self.spatial);
         // Fires give the places they burn in their heat and smoke, and take the
         // time this call admitted.
         self.fire.settle(&mut self.voxel_place);

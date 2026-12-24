@@ -1,0 +1,96 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace Rusty.Engine;
+
+public readonly partial record struct CrowdBody
+{
+    /// <summary>A grown person at a point, walking at 1.4 m a second. Use <c>with</c> for another.</summary>
+    public CrowdBody(ulong Id, Vector3 Position, float YawRadians = 0)
+        : this(Id, Position, YawRadians, Radius: 0.3f, Height: 1.8f, Speed: 1.4f, Weight: 1, Room: 0.2f, GridId: 0, CrowdMover.Crowd)
+    {
+    }
+}
+
+public readonly partial record struct CrowdGoal
+{
+    /// <summary>Stays where it stands, steps aside for who cannot get by, and comes back.</summary>
+    public static CrowdGoal Stand(ulong id) => new() { Id = id, Aim = CrowdAim.Stand };
+
+    /// <summary>Goes to a point, and is there within so many metres of it or as near as others leave room.</summary>
+    public static CrowdGoal Go(ulong id, Vector3 to, float within = 0.3f) =>
+        new() { Id = id, Aim = CrowdAim.Go, Point = to, Distance = within };
+
+    /// <summary>Goes to a point and turns to a yaw there.</summary>
+    public static CrowdGoal GoAndFace(ulong id, Vector3 to, float yawRadians, float within = 0.3f) =>
+        Go(id, to, within) with { Faces = true, YawRadians = yawRadians };
+
+    /// <summary>
+    /// Keeps a place so many metres behind another, along the way that one went, and to the right of it. Rows and files
+    /// of these are a company.
+    /// </summary>
+    public static CrowdGoal Follow(ulong id, ulong whom, float back, float right = 0) =>
+        new() { Id = id, Aim = CrowdAim.Follow, Whom = whom, Distance = back, Right = right };
+
+    /// <summary>Goes where another body of the crowd has at least so many metres to come.</summary>
+    public static CrowdGoal Flee(ulong id, ulong whom, float distance) =>
+        new() { Id = id, Aim = CrowdAim.Flee, Whom = whom, Distance = distance };
+
+    /// <summary>Goes at least so many metres from a point, as one walks.</summary>
+    public static CrowdGoal Flee(ulong id, Vector3 from, float distance) =>
+        new() { Id = id, Aim = CrowdAim.Flee, Point = from, Distance = distance };
+}
+
+public static class CrowdConvenience
+{
+    /// <summary>A crowd over the navigation grids of a session.</summary>
+    public static Crowd Create(this ICrowdService crowds, SpatialSession session) =>
+        crowds.Create(new CrowdCreateRequest(session));
+
+    /// <summary>Adds bodies, or changes those that are there where they stand.</summary>
+    public static void SetBodies(this ICrowdService crowds, Crowd crowd, ReadOnlyMemory<CrowdBody> bodies) =>
+        crowds.SetBodies(new CrowdBodiesRequest(crowd, bodies, default));
+
+    /// <summary>Adds a body, or changes it where it stands.</summary>
+    public static void SetBody(this ICrowdService crowds, Crowd crowd, CrowdBody body) =>
+        crowds.SetBodies(crowd, new[] { body });
+
+    /// <summary>Takes bodies out of the crowd.</summary>
+    public static void Remove(this ICrowdService crowds, Crowd crowd, params ulong[] ids) =>
+        crowds.SetBodies(new CrowdBodiesRequest(crowd, default, ids));
+
+    /// <summary>Says what bodies are after, until it is said again.</summary>
+    public static void SetGoals(this ICrowdService crowds, Crowd crowd, ReadOnlyMemory<CrowdGoal> goals) =>
+        crowds.SetGoals(new CrowdGoalsRequest(crowd, goals));
+
+    /// <summary>Says what one body is after, until it is said again.</summary>
+    public static void SetGoal(this ICrowdService crowds, Crowd crowd, CrowdGoal goal) =>
+        crowds.SetGoals(crowd, new[] { goal });
+
+    /// <summary>Says where a body the product moves is now, each update it moves.</summary>
+    public static void Place(this ICrowdService crowds, Crowd crowd, ulong id, Vector3 position, Vector3 velocity, float yawRadians) =>
+        crowds.Place(new CrowdPlacesRequest(crowd, new[] { new CrowdPlace(id, position, velocity, yawRadians) }));
+
+    /// <summary>
+    /// Says where somebody looks: up to <paramref name="near"/> metres from there everybody thinks each step, beyond
+    /// <paramref name="far"/> every eighth, and there they do not go round one another.
+    /// </summary>
+    public static void SetFocus(this ICrowdService crowds, Crowd crowd, Vector3 point, float near, float far) =>
+        crowds.SetFocus(new CrowdFocusRequest(crowd, new[] { point }, near, far));
+
+    /// <summary>One body as the last step left it, if it is in the crowd.</summary>
+    public static CrowdWalker? Find(this ReadOnlyMemory<CrowdWalker> walkers, ulong id)
+    {
+        ReadOnlySpan<CrowdWalker> all = walkers.Span;
+        int low = 0, high = all.Length - 1;
+        while (low <= high)
+        {
+            int middle = (low + high) >>> 1;
+            if (all[middle].Id == id) return all[middle];
+            if (all[middle].Id < id) low = middle + 1;
+            else high = middle - 1;
+        }
+        return null;
+    }
+}
