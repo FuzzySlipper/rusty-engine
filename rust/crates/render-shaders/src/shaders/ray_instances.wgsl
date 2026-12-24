@@ -9,7 +9,7 @@
 // Rows go after the parts' rows, which the CPU writes; a row past the
 // buffer is counted and dropped.
 
-#import rusty::types::{Part, copy_place, unpack_copy, kept_share, level_arrival, shown_share}
+#import rusty::types::{Part, copy_place, unpack_copy, kept_share, level_arrival, shown_share, wind_lean_at}
 
 struct Params {
     // The eye the reach is measured from (xyz) and the reach (w).
@@ -62,9 +62,6 @@ struct LevelPart {
 // 0: rows written, 1: copies in reach, 2: rows past the buffer.
 @group(0) @binding(7) var<storage, read_write> counters: array<atomic<u32>, 3>;
 
-// `rusty::wind`'s rates and a part's phase by its place.
-const GUST_RATE: f32 = 0.9;
-const GUST_RATE_2: f32 = 2.3;
 // The largest scale-up an entry carries (`rusty::view::SELECTED_MAX_SCALE`).
 const MAX_SCALE: f32 = 4.0;
 // The largest finite f32: a leant column past it is Inf or NaN.
@@ -133,11 +130,7 @@ fn cs_instances(
         }
     }
     level = min(level, run.flags.x);
-    // The lean's share at this place and time (`rusty::wind`).
-    let place = dot(origin.xz, vec2<f32>(0.37, 0.61));
-    let time = params.time.x;
-    let gust = 0.5 + 0.5 * sin(time * GUST_RATE + place) * sin(time * GUST_RATE_2 + place * 1.7);
-    let lean = params.wind.z * mix(1.0, gust, params.wind.w);
+    let lean = wind_lean_at(params.wind, origin, params.time.x);
     let direction = vec3<f32>(params.wind.x, 0.0, params.wind.y);
     let first = run.level_first[level];
     for (var p = 0u; p < run.level_count[level]; p++) {

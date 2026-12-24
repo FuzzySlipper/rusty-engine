@@ -616,12 +616,12 @@ pond, cave and lamp views, but for direct light:
 | Ray Reconstruction | 4 ms at 1080p quality, 6.8 ms at 1440p quality, 7.7 ms at 1080p DLAA, 13.5 ms at 1440p DLAA |
 | [Global illumination](#indirect-light-ray-traced-global-illumination) | 9–15 ms over a TAAU frame at DLSS quality, most among foliage: Ray Reconstruction 6.8 ms, paths 2.4–7.5 ms, world cache 0.6–0.9 ms |
 
-- **Rest geometry:** rays meet parts as they stand, swaying with the wind
-  (a trunk that bows leans straight to where its top is). Per-vertex flutter,
-  morph targets and a product shader's `displace` stage are not seen. A path
-  starts on the surface as drawn, so where the bowed trunk stands inside the
-  straight one it meets that at once: global illumination leaves the trunk
-  black down one side in a strong wind.
+- **Rest geometry:** rays meet parts as they stand, swaying with the wind. A
+  trunk that bows leans straight to where its top is, centimetres from where it
+  is drawn. Rays that start on it start from where the scene has it, which takes
+  one short ray more a pixel, and only while something that bows stands in a
+  wind. Per-vertex flutter, morph targets and a product shader's `displace`
+  stage are not seen.
 - **Reach:** scatter copies stand in the ray scene only within the sun's shadow
   reach of the eye. Past it they neither shadow nor stop a ray.
 - **NVIDIA only for global illumination:** the Engine has no denoiser of its

@@ -23,6 +23,7 @@ enable wgpu_binding_array;
 #import rusty::view::frame
 #endif
 #ifdef RAY_TRACE
+#import rusty::types::wind_lean_at
 #import rusty::ray_sea::ray_sea_distance
 #import rusty::terrain_ray::{terrain_alpha, terrain_block_hit, terrain_uv}
 #import rusty::volume::{volume_grid, volume_trace, PixelRays, VolumeHit}
@@ -57,6 +58,9 @@ struct RayPart {
     // not (`rusty::ray_hit` `aimed_at`); z: 1 for a part drawn in scatter
     // copies, which has no one previous place.
     source: vec4<f32>,
+    // Of a part that bows in the wind (`RAY_MASK_BOWED`): its bend, its bow
+    // and its top, of its mesh's metres.
+    sway: vec4<f32>,
     // A volume's `slots` are its grid (`rusty::volume` `volume_grid`), and
     // its `tile` its texture space's first cell and, in w, its cells' size.
     // It fills nothing else in.
@@ -67,6 +71,11 @@ struct RayParams {
     // sun's centre); y: the frame's noise index; z: the normal offset at
     // the camera, metres; w: how much it grows a metre away.
     shape: vec4<f32>,
+    // The wind (`Frame.wind`).
+    wind: vec4<f32>,
+    // x: the presentation time; y: how far from where it is drawn the scene
+    // may have a surface that bows, metres (0: none does).
+    sway: vec4<f32>,
 };
 
 @group(4) @binding(0) var ray_scene: acceleration_structure;
@@ -101,6 +110,8 @@ const RAY_MASK_SHADOW: u32 = 1u;
 const RAY_MASK_OPAQUE: u32 = 2u;
 const RAY_MASK_PATH: u32 = 4u;
 const RAY_MASK_SOLID: u32 = 8u;
+// And of what bows in the wind (`MASK_BOWED`).
+const RAY_MASK_BOWED: u32 = 16u;
 const NO_TEXTURE: u32 = 0xffffffffu;
 const PART_MASKED: u32 = 1u;
 const PART_VOXEL: u32 = 2u;
@@ -321,6 +332,65 @@ fn ray_sun_visibility(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, 
     let origin = position + normal * lift + direction * along;
     let blocked = ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, origin, direction, RAY_FAR);
     return select(1.0, 0.0, blocked.hit);
+}
+
+// A surface that bows is looked for this far upwind of where it is drawn too,
+// metres: a foot under its part's origin leans the other way.
+const SWAY_BEFORE: f32 = 0.1;
+// How far from its place a surface may be found and be the one looked for,
+// metres and as a share of how far it was moved: leaves flutter as well.
+const SWAY_MATCH: f32 = 0.05;
+const SWAY_MATCH_SHARE: f32 = 0.25;
+// Found this near, no other is looked for.
+const SWAY_FOUND: f32 = 0.01;
+
+// How far downwind of where it is drawn the scene has the point at `position`
+// of what bows there: an instance leans straight to where the bow has its top
+// (`ray_scene.rs`), and the vertex stage bows it (`rusty::wind`).
+fn sway_gap(candidate: RayIntersection, downwind: vec3<f32>, position: vec3<f32>) -> f32 {
+    let sway = ray_parts[candidate.instance_custom_data].sway;
+    let origin = candidate.object_to_world[3];
+    let lean = wind_lean_at(ray_params.wind, origin, ray_params.sway.x) * sway.x;
+    let straight = sway.z / (sway.z + sway.y);
+    let leaning = candidate.object_to_world[1];
+    let bow = sway.y * length(leaning - downwind * lean * straight * leaning.y);
+    let height = position.y - origin.y;
+    let up = max(height, 0.0);
+    return lean * (straight * height - up * up / (up + bow));
+}
+
+// Where the scene has the surface drawn at `position`: there, unless it is of
+// a part that bows in the wind. A ray that started where such a one is drawn
+// would start inside it. The wind moves it along one line, on which the
+// scene's surface and how far it was moved must agree.
+fn ray_drawn_at(position: vec3<f32>) -> vec3<f32> {
+    let reach = ray_params.sway.y;
+    if reach <= 0.0 {
+        return position;
+    }
+    let downwind = vec3<f32>(ray_params.wind.x, 0.0, ray_params.wind.y);
+    var moved = 0.0;
+    var nearest = 1.0;
+    var query: ray_query;
+    rayQueryInitialize(&query, ray_scene, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, RAY_MASK_BOWED,
+        0.0, SWAY_BEFORE + reach, position - downwind * SWAY_BEFORE, downwind));
+    while rayQueryProceed(&query) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind == RAY_QUERY_INTERSECTION_AABB {
+            continue;
+        }
+        let gap = sway_gap(candidate, downwind, position);
+        let off = abs(candidate.t - SWAY_BEFORE - gap);
+        let unlike = off / (SWAY_MATCH + SWAY_MATCH_SHARE * abs(gap));
+        if unlike < nearest {
+            nearest = unlike;
+            moved = gap;
+        }
+        if off < SWAY_FOUND {
+            break;
+        }
+    }
+    return position + downwind * moved;
 }
 
 // How far along `direction` from `origin` the nearest opaque surface lies,

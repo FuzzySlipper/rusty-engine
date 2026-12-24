@@ -23,7 +23,7 @@
 #import rusty::lighting::{distance_attenuation, fragment_cluster, CLUSTER_STRIDE}
 #import rusty::depth::depth_empty
 #import rusty::depth_surface::{depth_pixel_width, depth_surface, DepthSurface}
-#import rusty::ray::{ray_params, ray_clear, ray_lift, ray_noise, ray_sun_visibility, ray_lamp_clear, direct_words, glow_words, DIRECT_EXACT, RAY_FAR}
+#import rusty::ray::{ray_params, ray_clear, ray_drawn_at, ray_lift, ray_noise, ray_sun_visibility, ray_lamp_clear, direct_words, glow_words, DIRECT_EXACT, RAY_FAR}
 #import rusty::ray_hit::luminance
 #import rusty::ray_lights::{glow_contribution, glow_sample, rand_range_u, GLOW_TILES}
 
@@ -235,7 +235,7 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let at = depth_surface(depth, params.inverse_view_proj, params.viewport, pixel, d);
-    let position = params.camera.xyz + at.place;
+    let position = ray_drawn_at(params.camera.xyz + at.place);
     var chosen: Chosen;
     chosen.noise = ray_noise(pixel + DRAW_STEP).x;
 

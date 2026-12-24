@@ -29,7 +29,7 @@
 #import rusty::lighting::{brdf_ggx, environment_brdf}
 #import rusty::motion::{previous_pixel_from, previous_pixel_toward}
 #import rusty::depth::depth_empty
-#import rusty::ray::{folded_direction, ray_clear, ray_closest, ray_lift, ray_past_leaves, ray_parts, unfolded_direction, RayHit}
+#import rusty::ray::{folded_direction, ray_clear, ray_closest, ray_drawn_at, ray_lift, ray_past_leaves, ray_parts, unfolded_direction, RayHit}
 #import rusty::ray_hit::{luminance, resolve_hit, straight_reflectance, HitMaterial, SurfaceHit, REFLECTANCE}
 #import rusty::ray_lights::{glow_contribution, glow_sample, orthonormalize, paths_find, rand_f, rand_range_u, rand_vec2f, row_contribution, CloudShade, LightContribution, CLOUDS_UNASKED, GLOW_TILES, LIGHT_DIRECTION, LIGHT_GLOW}
 #import rusty::view::{frame, sky_specular, sky_sampler}
@@ -1297,7 +1297,7 @@ fn trace_pixel(at: vec2<u32>, traced: bool, workgroup_id: vec2<u32>) {
     let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(params.viewport.zw);
     let clip = params.inverse_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     let place = clip.xyz / clip.w;
-    let position = params.camera.xyz + place;
+    let position = ray_drawn_at(params.camera.xyz + place);
     let wo = normalize(-place);
     // As the world shaded it, not toward the camera: grass and leaves carry
     // normals that face the sky however they are seen.

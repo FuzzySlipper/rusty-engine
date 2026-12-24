@@ -44,8 +44,10 @@
 //!   what they hold of a level part, or a BLAS they name changes.
 //! - **Wind:** a part or copy whose material sways leans as the vertex
 //!   stage leans it, as a shear of its instance by height above its
-//!   origin. The per-vertex flutter, morph targets and product `displace`
-//!   stages are vertex-stage deformations: rays see rest geometry.
+//!   origin. One that bows leans straight to the same top, and rays that
+//!   start on it start from there (`ray.wgsl` `ray_drawn_at`). The per-vertex
+//!   flutter, morph targets and product `displace` stages are vertex-stage
+//!   deformations: rays see rest geometry.
 //!
 //! wgpu does not track what a hal-built TLAS references, so the ray scene
 //! keeps every BLAS, instance buffer and scratch buffer a submitted build
@@ -69,7 +71,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-use crate::ray_shadows::Masked;
+use crate::ray_shadows::{Masked, Pooled};
 use crate::readback::CounterReadback;
 use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
 use crate::{Gpu, Renderer, SettingRefusal};
@@ -397,6 +399,9 @@ pub(crate) const MASK_PATH: u8 = 4;
 /// Instance mask bit: a path's stop that no cut-out opens, so it hides the
 /// sky from a ray a leaf would only hide it from for a moment (`ray_gi.rs`).
 pub(crate) const MASK_SOLID: u8 = 8;
+/// Instance mask bit: the part bows in the wind, which no instance can, so
+/// rays that start on it ask how far off it is (`ray.wgsl` `ray_drawn_at`).
+const MASK_BOWED: u8 = 16;
 
 /// How far from the eye scatter copies are in the TLAS without a shadowing
 /// sun to take the reach from (`shadows.rs`).
@@ -1352,13 +1357,21 @@ impl Renderer {
                 (mesh.as_triangles(&self.gpu)).map(|triangles| mesh.triangle_range(part, triangles))
             }
         };
-        let pooled = range.map(|(first_index, index_count)| Masked {
+        let bowed = self.sway(id).is_some();
+        let geometry = match (range, boxes) {
+            (Some(_), true) => Some(Pooled::Page),
+            (Some((first_index, index_count)), false) => Some(Pooled::Range {
+                first_index,
+                index_count,
+            }),
+            (None, _) => bowed.then_some(Pooled::Sway),
+        };
+        let pooled = geometry.map(|geometry| Masked {
             part: id,
             mesh: part.drawn_mesh(),
-            first_index,
-            index_count,
-            page: boxes,
+            geometry,
         });
+        let mask = mask | if bowed { MASK_BOWED } else { 0 };
         let bend = self.wind_bend(&part.material, state);
         let instance = (!scattered).then(|| Instance {
             shape: Shape::Range(key.clone()),
@@ -1393,6 +1406,24 @@ impl Renderer {
                 .map_or(0.0, |wind| wind.straight(state.local_bounds.max.y)),
             _ => 0.0,
         }
+    }
+
+    /// The bend, bow and top of a part that bows in the wind
+    /// (`rusty::wind`), of its mesh's metres.
+    pub(crate) fn sway(&self, part: PartId) -> Option<[f32; 3]> {
+        let parts = &self.tables.parts;
+        let state = &parts.state[part as usize];
+        let MaterialRef::Retained(_, row) = &parts.meta[part as usize].as_ref()?.material else {
+            return None;
+        };
+        let wind = (row.descriptor.wind).filter(|_| {
+            state
+                .class
+                .features
+                .contains(crate::shaders::Features::WIND)
+        })?;
+        let top = state.local_bounds.max.y;
+        (wind.bend > 0.0 && wind.bow > 0.0 && top > 0.0).then_some([wind.bend, wind.bow, top])
     }
 
     /// Encode and submit this frame's BLAS builds (wgpu's safe path).
@@ -1870,6 +1901,9 @@ impl Renderer {
                     let mut mask = part_mask(state);
                     if !run.casts {
                         mask &= !MASK_SHADOW;
+                    }
+                    if self.sway(id).is_some() {
+                        mask |= MASK_BOWED;
                     }
                     level_parts.extend_from_slice(&[
                         address as u32,

@@ -4,7 +4,7 @@
 // shadow caster pass binds `parts`, `instances`, `shadow_views` and `copies`
 // at the same numbers (`Layouts::casters`).
 
-#import rusty::types::{Frame, Part, Light, ShadowView, CloudGround, ScatterCopy, copy_turn, copy_place, unpack_copy}
+#import rusty::types::{Frame, Part, Light, ShadowView, CloudGround, ScatterCopy, copy_turn, copy_place, unpack_copy, wind_lean_at}
 #import rusty::depth::depth_behind
 #import rusty::terrain::morph_share
 
@@ -211,17 +211,10 @@ fn caster_clip(layer: u32, p: vec3<f32>) -> vec4<f32> {
     return shadow_views[layer].view_proj * vec4<f32>(p - shadow_views[layer].origin.xyz, 1.0);
 }
 
-// How far gusts shift the wind's lean per second.
-const GUST_RATE: f32 = 0.9;
-const GUST_RATE_2: f32 = 2.3;
-
-// The wind's lean at presentation time `time` on what stands at `origin`, per
-// unit of bend and metre of height: a steady share and a gusting share that
-// rises and falls with two slow waves, phased by its place in the world.
+// The wind's lean at presentation time `time` on what stands at `origin`
+// (`rusty::types::wind_lean_at`), by its place in the world.
 fn wind_lean(origin: vec3<f32>, time: f32) -> f32 {
-    let place = dot(world_equivalent(origin).xz, vec2<f32>(0.37, 0.61));
-    let gust = 0.5 + 0.5 * sin(time * GUST_RATE + place) * sin(time * GUST_RATE_2 + place * 1.7);
-    return frame.wind.z * mix(1.0, gust, frame.wind.w);
+    return wind_lean_at(frame.wind, world_equivalent(origin), time);
 }
 
 // Where `p` stands in the world: itself, or in a backdrop pass

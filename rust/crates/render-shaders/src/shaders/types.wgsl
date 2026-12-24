@@ -528,3 +528,16 @@ const REFERENCE_SURFACE: f32 = 1.0;
 const REFERENCE_THROUGH: f32 = 2.0;
 // In place of the roughness of a surface no light changes.
 const REFERENCE_UNLIT: f32 = -1.0;
+
+// How far gusts shift the wind's lean per second.
+const GUST_RATE: f32 = 0.9;
+const GUST_RATE_2: f32 = 2.3;
+
+// How the wind (`Frame.wind`) leans what stands at `origin` at presentation
+// time `time`, per unit of bend and metre of height: a steady share and a
+// gusting share that rises and falls with two slow waves, phased by its place.
+fn wind_lean_at(wind: vec4<f32>, origin: vec3<f32>, time: f32) -> f32 {
+    let place = dot(origin.xz, vec2<f32>(0.37, 0.61));
+    let gust = 0.5 + 0.5 * sin(time * GUST_RATE + place) * sin(time * GUST_RATE_2 + place * 1.7);
+    return wind.z * mix(1.0, gust, wind.w);
+}

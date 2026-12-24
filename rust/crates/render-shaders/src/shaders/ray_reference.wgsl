@@ -20,7 +20,7 @@
 #import rusty::depth::depth_empty
 #import rusty::lighting::{brdf_ggx, distance_attenuation}
 #import rusty::random::random_unit
-#import rusty::ray::{ray_clear, ray_closest, ray_closest_part, ray_indices, ray_open, ray_parts, RayHit, PART_MASKED, PART_PAGE}
+#import rusty::ray::{ray_clear, ray_closest, ray_closest_part, ray_drawn_at, ray_indices, ray_open, ray_parts, RayHit, PART_MASKED, PART_PAGE}
 #import rusty::ray_hit::{bent_down, pooled_vec3, resolve_over, SurfaceHit, REFLECTANCE}
 #import rusty::ray_sea::{ray_sea, ray_sea_surface}
 #import rusty::types::{REFERENCE_SURFACE, REFERENCE_THROUGH}
@@ -555,7 +555,8 @@ fn first_surface(pixel: vec2<u32>) -> First {
     // about there, when it holds the part, says exactly where it is and the
     // plane it lies in.
     let slack = 2e-3 + 2e-3 * distance;
-    let start = params.camera.xyz + direction * max(distance - slack, 0.0);
+    let camera = params.camera.xyz + ray_drawn_at(seen) - seen;
+    let start = camera + direction * max(distance - slack, 0.0);
     var vertex: Vertex;
     vertex.view = -direction;
     vertex.normal = facing_normal(normalize(normal.xyz), vertex.view);
@@ -570,13 +571,13 @@ fn first_surface(pixel: vec2<u32>) -> First {
         vertex.plane = surface.geometric_normal;
         vertex.offset = ray_start(hit, vertex.position, 0.0);
     } else {
-        vertex.position = seen;
+        vertex.position = camera + ray;
         vertex.plane = vertex.normal;
         vertex.offset = LEAST_START + UNCERTAIN * largest(abs(seen)) + 5e-4 * distance;
     }
     // Blended surfaces are not in the ray scene by design.
     first.absent = layer == 0 && !hit.hit;
-    first.covered = distance > slack && !ray_open(params.camera.xyz, direction, distance - slack);
+    first.covered = distance > slack && !ray_open(camera, direction, distance - slack);
     first.vertex = vertex;
     return first;
 }

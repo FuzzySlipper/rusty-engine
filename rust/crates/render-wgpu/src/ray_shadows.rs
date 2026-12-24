@@ -64,11 +64,16 @@ pub(crate) const RAY_TEXTURES: u32 = 256;
 /// A light row's shadow lane for the sun whose shadows are traced as rays
 /// (`rusty::types::RAY_SUN`).
 pub(crate) const RAY_SUN: f32 = 1_048_576.0;
-/// `RayPart` in `ray.wgsl`: eight vectors.
-const PART_WORDS: usize = 32;
+/// `RayPart` in `ray.wgsl`: nine vectors.
+const PART_WORDS: usize = 36;
 /// Where a row says how light sampling aims at the part (`Aimed`), 0 where it
 /// does not.
 const AIMED: std::ops::Range<usize> = 28..30;
+/// Where a row says how the part bows in the wind (`Renderer::sway`).
+const SWAY: std::ops::Range<usize> = 32..35;
+/// How much farther than at its mesh's own size a part that bows is looked
+/// for: a tree is planted, and thinned out, at more.
+const SWAY_SIZE: f32 = 2.0;
 /// `ray_blue_noise` in `ray.wgsl`: a 64×64 tile, two bytes a texel, made by
 /// void and cluster.
 pub(crate) const BLUE_NOISE: &[u8; 8192] = include_bytes!("blue_noise.bin");
@@ -102,11 +107,31 @@ pub(crate) struct Masked {
     pub part: PartId,
     /// `Part::drawn_mesh`: two definitions of one mesh are two meshes here.
     pub mesh: DrawnMesh,
-    pub first_index: u32,
-    pub index_count: u32,
-    /// A heightfield page's part, which rays meet in the page: it has a row
-    /// and no geometry here.
-    pub page: bool,
+    pub geometry: Pooled,
+}
+
+/// What rays read of a part besides its row.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Pooled {
+    /// Its triangles in the pool.
+    Range { first_index: u32, index_count: u32 },
+    /// A heightfield page's part, which rays meet in the page.
+    Page,
+    /// Nothing, and of the row only how it sways.
+    Sway,
+}
+
+impl Masked {
+    /// The range of its mesh it has in the pool.
+    fn range(&self) -> Option<(DrawnMesh, u32, u32)> {
+        match self.geometry {
+            Pooled::Range {
+                first_index,
+                index_count,
+            } => Some((self.mesh.clone(), first_index, index_count)),
+            Pooled::Page | Pooled::Sway => None,
+        }
+    }
 }
 
 /// The pooled vertices and indices of the masked ranges.
@@ -159,8 +184,7 @@ impl Pool {
     /// Where `masked`'s indices and its mesh's vertices are, if both are held.
     fn held(&self, masked: &Masked, mesh: &GpuMesh) -> Option<(u32, u32)> {
         let first_vertex = self.vertices(masked, mesh)?;
-        let range = (masked.mesh.clone(), masked.first_index, masked.index_count);
-        Some((*self.ranges.get(&range)?, first_vertex))
+        Some((*self.ranges.get(&masked.range()?)?, first_vertex))
     }
 
     /// `held`, copying what is not held yet; none when the pool has no room.
@@ -198,17 +222,18 @@ impl Pool {
                 first
             }
         };
-        let range = (masked.mesh.clone(), masked.first_index, masked.index_count);
+        let range = masked.range()?;
+        let (_, first_index, index_count) = range;
         if let Some(first) = self.ranges.get(&range) {
             return Some((*first, first_vertex));
         }
-        let count = u64::from(masked.index_count);
+        let count = u64::from(index_count);
         if (self.index_end + count) * 4 > self.indices.size() {
             return None;
         }
         encoder.copy_buffer_to_buffer(
             &mesh.indices.buffer,
-            mesh.indices.offset + u64::from(masked.first_index) * 4,
+            mesh.indices.offset + u64::from(first_index) * 4,
             &self.indices,
             self.index_end * 4,
             count * 4,
@@ -243,6 +268,8 @@ pub(crate) struct RayShadows {
     parts: wgpu::Buffer,
     /// Each pooled part's row as last written.
     rows: HashMap<PartId, [u32; PART_WORDS]>,
+    /// The most `sway_gap` of them, or of any since all was last laid out.
+    sway_gap: f32,
     /// The parts among them that give off light.
     pub glow: RayGlow,
     /// Each slot's texture id, in slot order.
@@ -313,11 +340,12 @@ impl RayShadows {
             pool: Pool::new(device, POOL_VERTICES, POOL_INDICES),
             parts: parts_buffer(device, 1),
             rows: HashMap::new(),
+            sway_gap: 0.0,
             glow: RayGlow::new(device),
             textures: Vec::new(),
             params: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("render-wgpu ray shadows params"),
-                size: 16,
+                size: 48,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -706,6 +734,17 @@ fn pool_encoder(gpu: &crate::Gpu) -> wgpu::CommandEncoder {
     gpu.device.create_command_encoder(&descriptor)
 }
 
+/// How far a part that sways by `bend`, `bow` and `top` (`Renderer::sway`)
+/// stands at most from where a straight lean has it, at unit strength.
+fn sway_gap([bend, bow, top]: [f32; 3]) -> f32 {
+    bend * bow * (1.0 - (bow / (top + bow).max(1e-6)).sqrt()).powi(2)
+}
+
+fn row_gap(row: &[u32; PART_WORDS]) -> f32 {
+    let [bend, bow, top] = [0, 1, 2].map(|at| f32::from_bits(row[SWAY][at]));
+    sway_gap([bend, bow, top])
+}
+
 impl Renderer {
     /// Bring the pooled parts' geometry, rows and textures up to date with
     /// the parts the ray scene listed again, after `prepare_ray_scene`.
@@ -764,6 +803,7 @@ impl Renderer {
             if row.is_some() && at + PART_BYTES > shadows.parts.size() {
                 return false;
             }
+            shadows.sway_gap = shadows.sway_gap.max(row.map_or(0.0, |row| row_gap(&row)));
             let was = match row {
                 Some(row) => shadows.rows.insert(part, row),
                 None => shadows.rows.remove(&part),
@@ -821,7 +861,7 @@ impl Renderer {
         let Some(masked) = scene.pooled(part) else {
             return Some((None, None));
         };
-        let place = if masked.page {
+        let place = if masked.range().is_none() {
             (0, 0)
         } else {
             let Some(mesh) = self.masked_mesh(masked) else {
@@ -864,14 +904,11 @@ impl Renderer {
         let device = &self.gpu.device;
         // Meshes and ranges no pooled part draws any more are stale; lay
         // the pool out again once they outnumber the live.
-        let drawn: HashSet<(DrawnMesh, u32, u32)> = masked
-            .iter()
-            .filter(|masked| !masked.page)
-            .map(|masked| (masked.mesh.clone(), masked.first_index, masked.index_count))
-            .collect();
+        let drawn: HashSet<(DrawnMesh, u32, u32)> =
+            masked.iter().filter_map(|masked| masked.range()).collect();
         let meshes: HashMap<&DrawnMesh, &Masked> = masked
             .iter()
-            .filter(|masked| !masked.page)
+            .filter(|masked| masked.range().is_some())
             .map(|masked| (&masked.mesh, *masked))
             .collect();
         let pool = &mut shadows.pool;
@@ -951,7 +988,7 @@ impl Renderer {
     ) -> Option<Vec<(&'a Masked, (u32, u32))>> {
         let mut placed = Vec::with_capacity(masked.len());
         for &entry in masked {
-            if entry.page {
+            if entry.range().is_none() {
                 placed.push((entry, (0, 0)));
                 continue;
             }
@@ -974,6 +1011,17 @@ impl Renderer {
     ) -> Option<PooledRow> {
         let parts = &self.tables.parts;
         let part = parts.meta[entry.part as usize].as_ref()?;
+        let sway = self.sway(entry.part).unwrap_or_default().map(f32::to_bits);
+        if entry.geometry == Pooled::Sway {
+            let mut words = [0u32; PART_WORDS];
+            words[SLOT] = NO_TEXTURE;
+            words[SWAY].copy_from_slice(&sway);
+            return Some(PooledRow {
+                words,
+                unslotted: None,
+                emissive: None,
+            });
+        }
         let mut unslotted = None;
         let mut emissive = None;
         // As the raster passes read it: the wind's flutter, or occlusion.
@@ -1068,7 +1116,8 @@ impl Renderer {
                 (row_words, [1.0; 3])
             }
         };
-        row[3] |= u32::from(entry.page) * PART_PAGE;
+        row[3] |= u32::from(entry.geometry == Pooled::Page) * PART_PAGE;
+        row[SWAY].copy_from_slice(&sway);
         row[11] = colour[3].to_bits();
         for channel in 0..3 {
             row[20 + channel] = (colour[channel] * mean[channel]).to_bits();
@@ -1077,11 +1126,10 @@ impl Renderer {
         // A part scattered in copies is found by rays alone: its row has
         // no one transform to sample a light from. A page is too: it has
         // no pooled triangles.
-        if emission.iter().any(|channel| *channel > 0.0)
-            && !entry.page
-            && parts.state[entry.part as usize].scatter_level.is_none()
-        {
-            let range = (entry.mesh.clone(), entry.first_index, entry.index_count);
+        if let Some(range) = entry.range().filter(|_| {
+            emission.iter().any(|channel| *channel > 0.0)
+                && parts.state[entry.part as usize].scatter_level.is_none()
+        }) {
             let luminance = crate::probes::luminance_of(glam::Vec3::from_slice(emission));
             let rows = by_rows(&parts.gpu[at..at + 16], 1.0);
             emissive = self.masked_mesh(entry).map(|mesh| EmissivePart {
@@ -1155,6 +1203,7 @@ impl Renderer {
                 bytemuck::cast_slice(&[0u32; PART_WORDS]),
             );
         }
+        shadows.sway_gap = rows.values().map(row_gap).fold(0.0, f32::max);
         shadows.rows = rows;
     }
 
@@ -1199,12 +1248,17 @@ impl Renderer {
         shadows.frames = (shadows.frames + 1) % (1 << 20);
         // Without a temporal stage to gather it, noise that changes each
         // frame would flicker.
-        let params = [
+        let wind = crate::frame::wind_uniform(self.tables.environment.wind);
+        let mut params = [0.0f32; 12];
+        params[..4].copy_from_slice(&[
             spread,
             if soft { shadows.frames as f32 } else { 0.0 },
             NORMAL_OFFSET,
             NORMAL_OFFSET_PER_METRE,
-        ];
+        ]);
+        params[4..8].copy_from_slice(&wind);
+        params[8] = self.presentation_time as f32;
+        params[9] = wind[2] * shadows.sway_gap * SWAY_SIZE;
         self.gpu
             .queue
             .write_buffer(&shadows.params, 0, bytemuck::cast_slice(&params));

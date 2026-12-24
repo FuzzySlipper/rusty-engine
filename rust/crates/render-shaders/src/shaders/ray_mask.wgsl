@@ -14,7 +14,7 @@
 
 #import rusty::depth::depth_empty
 #import rusty::depth_surface::{depth_pixel_width, depth_surface}
-#import rusty::ray::{ray_distance, ray_lift, ray_noise, ray_sun_visibility}
+#import rusty::ray::{ray_distance, ray_drawn_at, ray_lift, ray_noise, ray_sun_visibility}
 
 struct MaskParams {
     // Places from the camera, by the pre-pass's clip space.
@@ -55,7 +55,7 @@ fn cs_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     let normal = at.normal;
     let lift = ray_lift(length(place));
     let along = lift + depth_pixel_width(params.inverse_view_proj, params.viewport, pixel, d);
-    let visible = ray_sun_visibility(pixel, params.camera.xyz + place, normal, params.toward.xyz, lift, along);
+    let visible = ray_sun_visibility(pixel, ray_drawn_at(params.camera.xyz + place), normal, params.toward.xyz, lift, along);
     let away = length(place);
     textureStore(mask, pixel, vec4<f32>(select(-away, away, visible > 0.5)));
 }
@@ -83,7 +83,7 @@ fn cs_occlusion(@builtin(global_invocation_id) id: vec3<u32>) {
     // half-resolution depth, is rough, and a ray that hits at once counts as
     // full occlusion.
     let offset = max(lift, OCCLUSION_START * radius);
-    let origin = params.camera.xyz + place + normal * offset;
+    let origin = ray_drawn_at(params.camera.xyz + place) + normal * offset;
     var open = 0.0;
     for (var ray = 0u; ray < OCCLUSION_RAYS; ray++) {
         // A cosine-weighted direction: the ambient light a surface sees.
