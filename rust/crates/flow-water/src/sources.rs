@@ -5,7 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use voxel_pockets::Pockets;
 
-use crate::{space::NodeId, water::FILM, Water};
+use crate::{
+    space::{NodeId, Space},
+    water::FILM,
+    Water,
+};
 
 /// The head over a room's ceiling that a feed still gives against, m.
 const FEED_HEAD: f32 = 10.0;
@@ -208,8 +212,26 @@ impl Water {
                 *top = top.max(highest);
             }
         }
+        // What is full is pressed by the highest water it is joined to under
+        // water, whichever box that is in.
+        let full =
+            |space: &Space, id: NodeId, volume: f32| volume >= space.node(id).volume * 0.9999;
+        let mut look: Vec<NodeId> = nodes.keys().copied().collect();
+        while let Some(id) = look.pop() {
+            let top = nodes[&id].1;
+            for &link in self.space.links_of(id) {
+                let link = self.space.link(link);
+                let other = link.nodes[usize::from(link.nodes[0] == id)];
+                if let Some((volume, pressed)) = nodes.get_mut(&other) {
+                    if *pressed < top && link.sill < top && full(&self.space, other, *volume) {
+                        *pressed = top;
+                        look.push(other);
+                    }
+                }
+            }
+        }
         for (node, (volume, highest)) in nodes {
-            let volume = if volume >= self.space.node(node).volume * 0.9999 {
+            let volume = if full(&self.space, node, volume) {
                 self.volume_under(node, highest)
             } else {
                 volume

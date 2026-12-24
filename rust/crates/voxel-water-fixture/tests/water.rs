@@ -269,6 +269,23 @@ fn a_tank_filled_by_many_boxes_is_the_tank_filled_by_one() {
     }
 }
 
+/// Two pits and the flooded tunnel between them, each its own box: the tunnel
+/// is pressed by what stands in the pits, however low its own box ends.
+#[test]
+fn a_flooded_tunnel_filled_box_by_box_is_at_rest() {
+    let open = [
+        ([1, 17, 1], [15, 40, 15]),
+        ([1, 1, 1], [47, 17, 15]),
+        ([33, 17, 1], [47, 40, 15]),
+    ];
+    let mut scene = rock([48, 40, 16], &open, CellBox::new([1, 17, 1], [15, 30, 15]));
+    scene.water.push(CellBox::new(open[1].0, open[1].1));
+    scene.water.push(CellBox::new([33, 17, 1], [47, 30, 15]));
+    let mut run = Run::new(&scene);
+    run.advance(1.0);
+    assert_eq!(run.water.awake(), (0, 0));
+}
+
 #[test]
 fn still_water_sleeps_until_something_is_cut() {
     let mut scene = rock(

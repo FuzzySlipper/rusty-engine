@@ -53,6 +53,9 @@ internal static class Plan
     /// <summary>A hole in the cave's outer wall, above what the tunnel holds.</summary>
     public static readonly Box Outlet = new(End - 2, LowFloor + 2, 18, End, LowFloor + 8, 30);
 
+    /// <summary>All that lies under the lower hall's and the cave's floor: the tunnel, its pits and their steps.</summary>
+    public static readonly Box Under = Tunnel with { X0 = Tunnel.X0 - StairDepth * PitSteps, X1 = Tunnel.X1 + StairDepth * PitSteps, Y1 = LowFloor };
+
     /// <summary>Steps out of the pits, a voxel each: to the left of the one, to the right of the other.</summary>
     private static readonly Box[] Steps = [.. Enumerable.Range(0, PitSteps).SelectMany(step => (Box[])
     [

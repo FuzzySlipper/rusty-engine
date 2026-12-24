@@ -207,7 +207,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             .Select(stream => $"{stream.Flow:F2} m3/s from {stream.From:F1} to {stream.To:F1} at {stream.Speed:F1} m/s{(stream.Strikes ? "" : ", in the air")}"));
         string floats = string.Join("; ", crates.Read().Select(crate => $"{crate.At.Translation:F2} {crate.Moves.Water.SubmergedFraction:P0} under"));
         return string.Join('\n',
-            Room("tank", Plan.Tank), Room("pump hall", Plan.PumpHall), Room("lower hall", Plan.LowHall), Room("tunnel", Plan.Tunnel), Room("cave", Plan.Cave),
+            Room("tank", Plan.Tank), Room("pump hall", Plan.PumpHall), Room("lower hall", Plan.LowHall), Room("tunnel", Plan.Under), Room("cave", Plan.Cave),
             $"falls: {streams}",
             $"person: feet {person.Feet:F2}, {(person.Swims ? "swims" : "walks")}, eye {(here.Wet ? $"{here.Depth:F2} m under" : "in air")}",
             $"crates: {floats}",
@@ -324,7 +324,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         }
         hudValue.Clear();
         uint root = hudValue.Object(
-            ("rooms", hudValue.Array(Room("tank", Plan.Tank), Room("pump hall", Plan.PumpHall), Room("lower hall", Plan.LowHall), Room("cave", Plan.Cave))),
+            ("rooms", hudValue.Array(Room("tank", Plan.Tank), Room("pump hall", Plan.PumpHall), Room("lower hall", Plan.LowHall), Room("tunnel", Plan.Under), Room("cave", Plan.Cave))),
             ("under", hudValue.Number(eye.Wet ? eye.Depth : 0)),
             ("current", hudValue.Number(eye.Wet ? eye.Velocity.Length() : 0)),
             ("volume", hudValue.Number(all.Volume)),
