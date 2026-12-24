@@ -47,6 +47,8 @@ A character from [Parahuman](parahuman-characters.md#bodies) has it all from
   A narrower one rides up, as it would.
 - List garments from the inside out. Each rests on the body and on those before
   it: a cloak on a skirt.
+- Hold the inner garment wherever the one over it is held. Held cloth does not
+  give way, so a loose skirt under a coat's held waist comes out through it.
 - Leave a part cloth would catch on out of `_OUTSIDE`: a cloak winds round
   swinging forearms, and a hem hooks on the lining of a boot.
 
