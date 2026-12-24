@@ -16,6 +16,9 @@ use crate::volume_faces::{FacesLayouts, Keeping};
 use crate::volumes::Volumes;
 use crate::volumetric_fog::{FogLookup, FogView};
 
+/// Water whose surface's box is no higher is flat, metres.
+const FLAT_WATER: f32 = 0.6;
+
 /// What a view pass draws, and what each of its stages reads of the others,
 /// decided before any of it is encoded.
 struct ViewPlan<'a> {
@@ -359,6 +362,7 @@ impl Renderer {
         // The view's pass, and what draws over it.
         let parts = self.encode_parts(&mut encoder, view, &plan, hdr);
         if plan.world && !self.reading && self.particles.meets_world() {
+            let waters = self.waters_seen(view.layer, &plan);
             if let Some(card) = &mut self.particles.card {
                 let area = view.viewport;
                 let seen = crate::particles::SeenView {
@@ -367,8 +371,9 @@ impl Renderer {
                     samples: view.target.samples,
                     first: [area.x, area.y],
                     size: [area.width, area.height],
+                    waters,
                 };
-                card.encode_seen(&self.gpu, &mut encoder, &seen);
+                card.encode_seen(&self.gpu, &mut encoder, seen);
             }
         }
         let powder = self.encode_powder(&mut encoder, view, &plan, hdr);
@@ -431,6 +436,25 @@ impl Renderer {
             pipelines_created: plan.pipelines_created + shadows.pipelines_created,
             overlay_lines,
         }
+    }
+
+    /// The water the view shows, for particles to float on.
+    fn waters_seen(&self, layer: ViewLayer, plan: &ViewPlan<'_>) -> crate::particles::Waters {
+        let list = &self.view_cache(layer).list;
+        let parts = &self.tables.parts;
+        let blended = list.parts_from(parts, plan.blend_start).iter();
+        let sheets = blended
+            .map(|&id| &parts.state[id as usize])
+            .filter(|state| {
+                let bounds = &state.world_bounds;
+                state.class.features.contains(Features::WATER)
+                    && bounds.max.y - bounds.min.y <= FLAT_WATER
+            })
+            .map(|state| state.world_bounds)
+            .collect();
+        let sea = self.ocean.as_ref().filter(|_| plan.ocean);
+        let sea = sea.map(|sea| sea.between(sea.time(self.presentation_time)));
+        crate::particles::Waters { sheets, sea }
     }
 
     /// Tell the shadow layers what of the view reads them, and hold those it

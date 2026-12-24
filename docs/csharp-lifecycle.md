@@ -393,8 +393,14 @@ and how they turn; all zero is a point, no air and no turning:
 restitution, friction and limits of `Collision`, with nothing listed: in view
 by the depth the last frame drew, and out of view by the shadow maps of an
 ambient light's sky and of the sun, where the scene has them. What neither
-sees they fall through. They rest on ground, not on walls. Water, glass and
-other blended surfaces are not met.
+sees they fall through. They rest on ground, not on walls. Glass and other
+blended surfaces are not met.
+
+On water the view shows, the sea or a material's level sheet of it, what falls
+slowly floats (its `Acceleration` over its `Drag` is under 4 m/s: a leaf, dust):
+it rides the waves and drifts a little with the wind. What falls faster goes
+under and is gone. A river that slopes more than 0.6 m from end to end is met
+only in shorter pieces.
 
 A refused descriptor (a value that is not finite, a sprite that is not open)
 raises a named

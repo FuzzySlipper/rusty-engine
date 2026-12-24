@@ -1,9 +1,11 @@
 //! Particles that meet what the scene draws (`particles.wgsl` "What the scene
 //! draws"): in view by the view's own depth, out of it by the sun's shadow
-//! maps, and through the floor where neither sees it.
+//! maps, and through the floor where neither sees it. Light ones float on its water
+//! and heavy ones go under.
 
 mod support;
 
+use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
 use render_presentation::{
     ParticleAnchor, ParticleCollisionDescriptor, ParticleCollisionLimitBehavior, ParticleColorKey,
@@ -12,6 +14,7 @@ use render_presentation::{
 };
 use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
+use svc_ocean::{Sea, SeaConditions, SeaState};
 
 const NO_ENTITIES: &dyn Fn(u64) -> Option<[f32; 3]> = &|_| None;
 
@@ -47,6 +50,12 @@ fn yard(shadows: bool, samples: u32) -> Harness {
 
 /// Leaves let go over `at`, a second and a half later: where each is.
 fn dropped(harness: &mut Harness, at: [f32; 3]) -> Vec<[f32; 3]> {
+    let_go(harness, at, 1.0);
+    later(harness, 0.0, 1.5)
+}
+
+/// A hundred let go over `at`, that the air holds back by `drag`.
+fn let_go(harness: &mut Harness, at: [f32; 3], drag: f32) {
     let descriptor = ParticleEmitterDescriptor {
         anchor: ParticleAnchor::World { position: at },
         visual: ParticleVisual::Cube,
@@ -84,13 +93,12 @@ fn dropped(harness: &mut Harness, at: [f32; 3]) -> Vec<[f32; 3]> {
         }),
         motion: ParticleMotion {
             spawn_half_extents: [0.4, 0.2, 0.4],
-            drag: 1.0,
+            drag,
             ..Default::default()
         },
         backdrop: false,
     };
-    let eye = named_camera("eye", [0.0, 1.6, 0.0], 0.0, -10.0);
-    harness.render(&eye);
+    harness.render(&eye());
     let frame = PresentationFrameDiff::from_ops(vec![PresentationOp::Particle {
         meta: PresentationOpMeta::new(0),
         op: ParticleProjectionOp::Emit {
@@ -100,9 +108,18 @@ fn dropped(harness: &mut Harness, at: [f32; 3]) -> Vec<[f32; 3]> {
     }]);
     let issues = (harness.renderer).apply_presentation(&frame, &harness.resources, NO_ENTITIES);
     assert!(issues.is_empty(), "{issues:?}");
-    for _ in 0..90 {
+}
+
+fn eye() -> RendererCompositionCamera {
+    named_camera("eye", [0.0, 1.6, 0.0], 0.0, -10.0)
+}
+
+/// Where each is `seconds` after `from`.
+fn later(harness: &mut Harness, from: f64, seconds: f64) -> Vec<[f32; 3]> {
+    for frame in 1..=(seconds * 60.0) as u32 {
+        harness.at(from + f64::from(frame) / 60.0);
         harness.renderer.advance_effects(1.0 / 60.0, NO_ENTITIES);
-        harness.render(&eye);
+        harness.render(&eye());
     }
     // As `Particle` in `particles.wgsl`: 20 words, the place first.
     let living = harness.renderer.read_living_particles();
@@ -138,4 +155,85 @@ fn particles_land_behind_the_eye_where_the_sun_sees() {
     assert!(dropped(&mut harness, [0.5, 2.0, 3.0])
         .iter()
         .all(|at| at[1] < -1.0));
+}
+
+#[test]
+fn light_ones_float_on_a_pond_and_heavy_ones_go_under() {
+    let pond = || {
+        let mut harness = yard(false, 1);
+        let mut water = material("material/pond", [0.2, 0.5, 0.6, 0.35], None);
+        water.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+        water.water = Some(MaterialWaterDescriptor {
+            shallow_color: [0.18, 0.55, 0.5],
+            deep_color: [0.01, 0.08, 0.2],
+            depth_scale: 1.8,
+            shoreline_width: 0.01,
+            foam_threshold: 1.0,
+            foam_scroll: [0.0; 2],
+            normal_scroll_a: [0.0; 2],
+            normal_scroll_b: [0.0; 2],
+            wave_scale: 200.0,
+            foam_texture: None,
+            ripple_texture: None,
+            ripple_scale: 1.0,
+            absorption_color: [1.0; 3],
+            absorption_distance: 0.0,
+            refraction: 0.0,
+        });
+        harness.apply(vec![
+            RenderDiff::DefineMaterial { material: water },
+            static_mesh("mesh/pond", floor(2.0), "material/pond"),
+            instance(
+                3,
+                None,
+                "mesh/pond",
+                transform([4.0, 0.5, -6.0], 0.0, [1.0; 3]),
+            ),
+        ]);
+        harness
+    };
+    let mut harness = pond();
+    // At 3.3 m/s, as a leaf or a twig falls.
+    let_go(&mut harness, [4.0, 2.0, -6.0], 3.0);
+    lie_at(&later(&mut harness, 0.0, 3.0), 0.51);
+    // Nothing of the pond is beside it.
+    let mut harness = pond();
+    let_go(&mut harness, [-3.0, 2.0, -6.0], 3.0);
+    lie_at(&later(&mut harness, 0.0, 3.0), 0.0);
+    let mut harness = pond();
+    let_go(&mut harness, [4.0, 2.0, -6.0], 0.2);
+    let left = later(&mut harness, 0.0, 1.5);
+    assert!(left.is_empty(), "{} lie on the water", left.len());
+}
+
+#[test]
+fn light_ones_ride_the_sea() {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetOcean {
+        ocean: Some(OceanDescriptor {
+            sea: SeaState::new(
+                Sea {
+                    seed: 11,
+                    depth: 40.0,
+                },
+                SeaConditions::sheltered_bay(),
+            ),
+            coming: Vec::new(),
+            epoch: 0.0,
+            anchor: [0.0, -0.5, 0.0],
+            look: OceanLook::default(),
+        }),
+    })]);
+    let_go(&mut harness, [0.0, 1.0, -6.0], 3.0);
+    let first = later(&mut harness, 0.0, 3.0);
+    let next = later(&mut harness, 3.0, 1.0);
+    let low = |places: &[[f32; 3]]| places.iter().map(|at| at[1]).fold(f32::MAX, f32::min);
+    assert_eq!((first.len(), next.len()), (100, 100));
+    assert!(low(&first) > -1.5 && low(&next) > -1.5, "{next:?}");
+    let moved = first.iter().zip(&next);
+    let moved = moved.filter(|(a, b)| (a[1] - b[1]).abs() > 0.004).count();
+    assert!(moved > 50, "{moved} rose or fell with the waves");
 }

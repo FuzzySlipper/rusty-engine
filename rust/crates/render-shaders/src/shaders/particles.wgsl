@@ -269,9 +269,13 @@ struct Surface {
 };
 
 struct Surfaces {
-    // x: how many there are.
+    // x: how many views there are; y: how many sheets of water.
     count: vec4<u32>,
+    // The heights the sea's surface is between, where one is shown.
+    sea: vec4<f32>,
     views: array<Surface, 6>,
+    // Each sheet's low x and z and high x and z, then its height.
+    sheets: array<vec4<f32>, 32>,
 };
 
 @group(0) @binding(18) var<uniform> surfaces: Surfaces;
@@ -347,13 +351,15 @@ fn nearer_step(view: u32, texel: vec2<i32>, step: vec2<i32>, surface: vec3<f32>)
 // first view that sees both ends answers.
 fn sweep_scene(begin: vec3<f32>, to: vec3<f32>, radius: f32) -> Hit {
     let way = distance(begin, to);
+    // The sea may have risen over one since, or shown it edge-on.
+    let slack = select(0.05, 0.4, begin.y > surfaces.sea.x && begin.y < surfaces.sea.y);
     for (var view = 0u; view < surfaces.count.x; view += 1u) {
         let last = under(view, to);
         if !last.seen {
             continue;
         }
         let first = under(view, begin);
-        if !first.seen || first.by > 0.05 {
+        if !first.seen || first.by > slack {
             continue;
         }
         if last.by <= 0.0 {
@@ -362,13 +368,50 @@ fn sweep_scene(begin: vec3<f32>, to: vec3<f32>, radius: f32) -> Hit {
         // One that was behind the plane of what now hides it went past its
         // side, where this view does not see.
         let before = last.by - dot(begin - to, last.normal);
-        if before > 0.05 {
+        if before > slack {
             continue;
         }
         let time = clamp(before / min(before - last.by, -1e-6), 0.0, 1.0);
         return Hit(max(time - radius / max(way, 1e-4), 0.0), last.normal);
     }
     return Hit(2.0, vec3<f32>(0.0));
+}
+
+// Where the way first comes down on one of the scene's flat waters.
+fn sweep_waters(begin: vec3<f32>, to: vec3<f32>, radius: f32) -> Hit {
+    var nearest = Hit(2.0, vec3<f32>(0.0));
+    for (var index = 0u; index < surfaces.count.y; index += 1u) {
+        let box = surfaces.sheets[index * 2u];
+        let height = surfaces.sheets[index * 2u + 1u].x + radius;
+        if begin.y < height - 0.05 || to.y >= height || to.y >= begin.y {
+            continue;
+        }
+        let time = clamp((begin.y - height) / (begin.y - to.y), 0.0, 1.0);
+        let at = mix(begin.xz, to.xz, time);
+        if all(at >= box.xy) && all(at <= box.zw) && time < nearest.time {
+            nearest = Hit(time, vec3<f32>(0.0, 1.0, 0.0));
+        }
+    }
+    return nearest;
+}
+
+// The height of the sea's surface where the eye sees it at `place`, or
+// `place`'s own.
+fn sea_height(place: vec3<f32>) -> f32 {
+    let at = under(0u, place);
+    let sees = surfaces.views[0].first.z > 0.5 && at.seen && at.normal.y > 0.5;
+    return select(place.y, at.surface.y, sees && abs(at.surface.y - place.y) < 0.3);
+}
+
+// One the air holds to less than this falls lightly enough to float, metres
+// per second; a heavier one goes under.
+const FLOATS: f32 = 4.0;
+// How the water holds one that floats against the wind, per second.
+const WATER_HOLDS: f32 = 25.0;
+
+fn floats(row: u32) -> bool {
+    let drag = rows[row + 9u].z;
+    return length(rows[row].xyz) < FLOATS * drag;
 }
 
 struct Region {
@@ -411,10 +454,22 @@ fn collided(start: Particle, seconds: f32) -> Particle {
         var nearest = Hit(2.0, vec3<f32>(0.0));
         // Against the scene once: it is not there to a hair.
         var steep = false;
+        var sheet = false;
+        var sea = false;
         if turn == 0u && (flags & MEETS_WORLD) != 0u {
-            nearest = sweep_scene(particle.position, particle.position + particle.velocity * left, radius);
+            let ahead = particle.position + particle.velocity * left;
+            nearest = sweep_scene(particle.position, ahead, radius);
             // What meets a wall does not rest on it.
             steep = nearest.normal.y < 0.5;
+            let height = mix(particle.position.y, ahead.y, nearest.time);
+            sea = !steep && nearest.time <= 1.0 && height > surfaces.sea.x && height < surfaces.sea.y;
+            let water = sweep_waters(particle.position, ahead, radius);
+            if water.time < nearest.time {
+                nearest = water;
+                steep = false;
+                sheet = true;
+                sea = false;
+            }
         }
         for (var index = 0u; index < limits.z; index += 1u) {
             let low = rows[limits.y + index * 2u];
@@ -428,6 +483,8 @@ fn collided(start: Particle, seconds: f32) -> Particle {
             if hit.time < nearest.time {
                 nearest = hit;
                 steep = false;
+                sheet = false;
+                sea = false;
             }
         }
         if nearest.time > 1.0 {
@@ -435,6 +492,18 @@ fn collided(start: Particle, seconds: f32) -> Particle {
         }
         particle.position += particle.velocity * (nearest.time * left) + nearest.normal * 1e-4;
         left *= 1.0 - nearest.time;
+        if sheet || sea {
+            if kills || !floats(particle.row) {
+                particle.age = particle.lifetime;
+                return particle;
+            }
+            particle.velocity = vec3<f32>(particle.velocity.x, 0.0, particle.velocity.z) * exp(-WATER_HOLDS * seconds);
+            particle.position += particle.velocity * left;
+            if sea {
+                particle.position.y = sea_height(particle.position) + radius;
+            }
+            return particle;
+        }
         let into = dot(particle.velocity, nearest.normal);
         if into < 0.0 {
             let part = nearest.normal * into;

@@ -431,6 +431,13 @@ impl Ocean {
         presentation + self.sea.as_ref().map_or(0.0, |sea| sea.epoch)
     }
 
+    /// The heights in the scene no wave goes under or over at sea time `time`.
+    pub fn between(&self, time: f64) -> [f32; 2] {
+        let high = self.crest(time);
+        let level = (self.sea.as_ref()).map_or(0.0, |sea| sea.anchor[1] + sea.sea.level(time));
+        [2.0 * level as f32 - high, high]
+    }
+
     /// The height in the scene no wave stands over at sea time `time`.
     pub fn crest(&self, time: f64) -> f32 {
         let Some(sea) = &self.sea else {

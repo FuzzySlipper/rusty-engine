@@ -93,6 +93,14 @@ impl DrawList {
         self.ids.len() as u32
     }
 
+    /// Its parts of the batches from `first` on.
+    pub fn parts_from<'a>(&'a self, parts: &'a Parts, first: usize) -> &'a [PartId] {
+        let listed = (self.batches[..first].iter())
+            .filter(|batch| parts.state[batch.part as usize].copies.is_none())
+            .map(|batch| batch.instances as usize);
+        &self.ids[listed.sum()..]
+    }
+
     /// The instances its batches draw: parts, and scatter runs' copies.
     pub fn drawn(&self) -> u32 {
         self.batches.iter().map(|batch| batch.instances).sum()

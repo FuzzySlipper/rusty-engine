@@ -11,6 +11,7 @@ use render_model::FogStirrerDescriptor;
 use super::{Particles, BLOCK};
 use crate::gpu::Gpu;
 use crate::splats::{DIGITS, SORT_SHARED_BYTES, TILE};
+use crate::tables::Aabb;
 use crate::timing::PassTimer;
 
 /// Bytes of `Particle`, `Step` and `List` in `particles.wgsl`.
@@ -21,6 +22,9 @@ const AIR_BYTES: u64 = 2 * 16 + 96 * 16;
 /// The most views of the scene particles meet it by, and a view's bytes.
 const SURFACES: usize = 6;
 const SURFACE_BYTES: u64 = 2 * 64 + 2 * 16;
+/// The most flat waters they meet, and a sheet's bytes.
+const SHEETS: usize = 16;
+const SHEET_BYTES: u64 = 2 * 16;
 /// Bytes of one row drawn, and of one bucket's draw.
 pub(crate) const ROW_BYTES: u64 = 96;
 pub(crate) const DRAW_BYTES: u64 = 20;
@@ -95,6 +99,15 @@ impl Surface {
     }
 }
 
+/// The water in a view, which its depth does not hold or tell from ground.
+#[derive(Clone, Default)]
+pub(crate) struct Waters {
+    /// The boxes of the flat ones that blend over what is under them.
+    pub sheets: Vec<Aabb>,
+    /// The heights the sea's surface is between.
+    pub sea: Option<[f32; 2]>,
+}
+
 /// The view's own depth as the last frame drew it, at half its size.
 struct Seen {
     texture: wgpu::TextureView,
@@ -102,6 +115,7 @@ struct Seen {
     region: wgpu::Buffer,
     /// The view it holds, once one was drawn.
     surface: Option<Surface>,
+    waters: Waters,
 }
 
 impl Seen {
@@ -126,6 +140,7 @@ impl Seen {
                 wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             ),
             surface: None,
+            waters: Waters::default(),
         }
     }
 }
@@ -138,6 +153,7 @@ pub(crate) struct SeenView<'a> {
     /// Its first texel and size in the target.
     pub first: [u32; 2],
     pub size: [u32; 2],
+    pub waters: Waters,
 }
 
 impl Air {
@@ -309,7 +325,7 @@ impl Card {
             surfaces: buffer(
                 device,
                 "render-wgpu particle surroundings",
-                16 + SURFACES as u64 * SURFACE_BYTES,
+                2 * 16 + SURFACES as u64 * SURFACE_BYTES + SHEETS as u64 * SHEET_BYTES,
                 uniform,
             ),
             seen: Seen::new(device, [1, 1]),
@@ -393,7 +409,7 @@ impl Card {
     }
 
     /// Encode keeping the view's opaque depth for the next frame's steps.
-    pub fn encode_seen(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &SeenView) {
+    pub fn encode_seen(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: SeenView) {
         let size = view.size.map(|side| side.div_ceil(2).max(1));
         if self.seen.size != size {
             self.seen = Seen::new(&gpu.device, size);
@@ -428,6 +444,7 @@ impl Card {
         pass.set_pipeline(&ways.1);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        self.seen.waters = view.waters;
         self.seen.surface = Some(Surface {
             view_proj: view.view_proj,
             first: [0, 0],
@@ -586,8 +603,18 @@ impl Particles {
                 .chain(self.air.shadows.iter().copied())
                 .take(SURFACES)
                 .collect();
-            let mut words = vec![f32::from_bits(views.len() as u32), 0.0, 0.0, 0.0];
+            let Waters { sheets, sea } = &card.seen.waters;
+            let sheets = &sheets[..sheets.len().min(SHEETS)];
+            let [low, high] = sea.unwrap_or_default();
+            let counts = [views.len(), sheets.len()].map(|count| f32::from_bits(count as u32));
+            let mut words = vec![counts[0], counts[1], 0.0, 0.0, low, high, 0.0, 0.0];
             words.extend(views.iter().flat_map(Surface::uniform));
+            words.resize((32 + SURFACES * SURFACE_BYTES as usize) / 4, 0.0);
+            words.extend(
+                sheets.iter().flat_map(|Aabb { min, max }| {
+                    [min.x, min.z, max.x, max.z, max.y, 0.0, 0.0, 0.0]
+                }),
+            );
             gpu.queue
                 .write_buffer(&card.surfaces, 0, bytemuck::cast_slice(&words));
             let group = {
