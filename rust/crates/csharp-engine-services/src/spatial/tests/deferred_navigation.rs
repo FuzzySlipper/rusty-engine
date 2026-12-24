@@ -467,3 +467,47 @@ fn measure_edit_while_deriving() {
         );
     }
 }
+
+/// Asks for the grid in one call and takes it in with the next, which in a
+/// replay comes before the worker is done. What was installed.
+fn on_tape(mut tape: runtime_replay::Tape, scene: &Arc<VoxelCollisionScene>) -> Option<Held> {
+    let (mut bridge, session) = bridge_with(Arc::clone(scene));
+    let replays = tape.is_replay();
+    for call in 0..2_u64 {
+        if replays {
+            let next = tape.next(std::time::Duration::MAX);
+            assert_eq!(next.map(|(_, call)| call), Some(call));
+        } else {
+            tape.asked(std::time::Duration::from_millis(call), &call, false);
+        }
+        let mut slot = Some(tape);
+        let held = runtime_replay::hold(&mut slot);
+        runtime_replay::begin_call("update", call);
+        bridge.settle_deferred_residency();
+        if call == 0 {
+            bridge
+                .replace_collision_navigation(&request(session, WIDTH, true))
+                .unwrap();
+            let worker = &bridge.sessions[&session.value].derivations[&GRID].worker;
+            while !replays && !worker.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        runtime_replay::end_call();
+        drop(held);
+        tape = slot.expect("given back");
+        tape.done();
+    }
+    installed(&bridge, session)
+}
+
+#[test]
+fn a_replay_waits_for_the_grid_the_recording_had() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("session.jsonl.zst");
+    let scene = terrain();
+    let recorded = on_tape(runtime_replay::Tape::record(&path).unwrap(), &scene);
+    assert!(recorded.is_some());
+    let replayed = on_tape(runtime_replay::Tape::replay(&path).unwrap(), &scene);
+    assert!(replayed == recorded);
+}

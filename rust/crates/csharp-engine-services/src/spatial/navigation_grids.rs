@@ -275,8 +275,10 @@ impl SpatialSession {
             .map(|(grid_id, _)| *grid_id)
             .collect();
         for grid_id in finished {
+            // The cancel is held past the join: a replay may still wait for
+            // the worker here.
             let PendingDerivation {
-                _cancel: _,
+                _cancel,
                 worker,
                 changes,
             } = self.derivations.remove(&grid_id).expect("listed above");
