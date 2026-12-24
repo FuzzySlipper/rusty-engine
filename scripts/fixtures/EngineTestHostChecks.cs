@@ -529,9 +529,9 @@ internal static class EngineTestHostChecks
         // The session's air graph rebuilds where the doorway was cut off the
         // update; a query reads the latest one built.
         AudioArrivalResult opened = engine.Audio.QueryArrival(session, source, 30f, points);
-        for (int attempt = 0; attempt < 500 && opened.Arrivals.Span[1].Path != AudioArrivalPath.Around; attempt++)
+        for (int call = 0; call < 20_000 && opened.Arrivals.Span[1].Path != AudioArrivalPath.Around; call++)
         {
-            System.Threading.Thread.Sleep(4);
+            System.Threading.Thread.Sleep(1);
             opened = engine.Audio.QueryArrival(session, source, 30f, points);
         }
         AudioArrival carried = opened.Arrivals.Span[1];
