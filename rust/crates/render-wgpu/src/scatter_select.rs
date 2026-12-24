@@ -56,8 +56,8 @@ const BACKDROP_PASS: &str = "backdrop-scatter-select";
 const PARAMS_BYTES: u64 = 6 * 16 + 16 + 16 + 64 + 16 + 16 + 16;
 /// `Run`: eleven vectors.
 const RUN_FLOATS: usize = 44;
-/// `ShadowMap`: six planes, the reach and the texels.
-const MAP_FLOATS: usize = 32;
+/// `ShadowMap`: six planes, the two reaches and the texels.
+const MAP_FLOATS: usize = 36;
 /// `wgpu::util::DrawIndexedIndirectArgs`.
 pub(crate) const ARGS_BYTES: u64 = 20;
 /// The counters, before the shadow maps'.
@@ -946,8 +946,11 @@ impl ScatterSelect {
         }
         for (map, (_, view)) in maps.iter().enumerate() {
             let frustum = Frustum::new(&view.view_proj);
+            let reaches = [Some((view.from, view.reach)), view.also];
             let sees = |bounds: &Aabb| {
-                crate::batch::meets(bounds, (view.from, view.reach)) && frustum.intersects(bounds)
+                let mut reaches = reaches.into_iter().flatten();
+                reaches.any(|reach| crate::batch::meets(bounds, reach))
+                    && frustum.intersects(bounds)
             };
             for run in &self.cast_runs {
                 if !run.bounds.as_ref().is_some_and(sees) {
@@ -986,7 +989,10 @@ impl ScatterSelect {
                 // In metres, as the copies' reach is.
                 words.extend_from_slice(&(*plane / plane.truncate().length()).to_array());
             }
-            words.extend_from_slice(&view.from.extend(view.reach).to_array());
+            for reach in reaches {
+                let (from, reach) = reach.unwrap_or((Vec3::ZERO, f32::MIN));
+                words.extend_from_slice(&from.extend(reach).to_array());
+            }
             let spreads = f32::from(u8::from(view.spreads));
             words.extend_from_slice(&[view.texels, spreads, count as f32, view.end]);
         }

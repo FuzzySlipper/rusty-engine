@@ -248,12 +248,15 @@ impl LayerSource {
 
 /// What a shadow layer takes of the selected scatter copies
 /// (`ShadowLayer::copy_view`): those in its view within `reach` of `from`, its
-/// light, or for a cascade the camera.
+/// light, or for a cascade the camera, or within the sphere `also`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CopyView {
     pub view_proj: Mat4,
     pub from: Vec3,
     pub reach: f32,
+    /// A cascade's, about the open sky's view (`ShadowLayer::sky`): a copy
+    /// past the sun's reach casts back into it.
+    pub also: Option<(Vec3, f32)>,
     /// How many texels its map has to a metre: over the distance from its
     /// light when it `spreads`.
     pub texels: f32,
@@ -881,7 +884,7 @@ impl ShadowLayer {
     /// What it takes of the selected scatter copies (`scatter_select.rs`) that
     /// a camera at `eye` sees; `None` for a layer that takes none, or without
     /// a view.
-    pub fn copy_view(&self, eye: Vec3) -> Option<CopyView> {
+    pub fn copy_view(&self, eye: Vec3, sky: Option<(Vec3, f32)>) -> Option<CopyView> {
         if !self.takes_copies() || !self.has_view() {
             return None;
         }
@@ -901,11 +904,21 @@ impl ShadowLayer {
             view_proj: self.view_proj,
             from,
             reach,
+            also: cascade.and(sky),
             texels: self.texels_a_metre(),
             spreads,
             cascade,
             end: cascade.map_or(0.0, |_| self.end),
         })
+    }
+
+    /// The sphere about an ambient light's view of the open sky.
+    pub fn sky(&self) -> Option<(Vec3, f32)> {
+        if !self.is_sky() || !self.has_view() {
+            return None;
+        }
+        let corner = self.view_proj.inverse().project_point3(Vec3::ONE);
+        Some((self.stands(), corner.distance(self.stands())))
     }
 
     /// Where its view is from: of one that does not spread, its middle.

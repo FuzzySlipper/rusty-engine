@@ -390,10 +390,12 @@ multi-draw command.
 
 Each shadow map that is drawn takes the casting copies the same way, for its
 own view: those that stand in it, within the sun's reach (the light's `range`)
-of the camera or a lamp's reach of the lamp. Its shadows so cost what stands
-in it, whatever else the field holds. A light's map that sees no tile whose
-copies cast takes none, and is not drawn again for the wind or a moving eye:
-each side of a lamp counts by itself.
+of the camera or a lamp's reach of the lamp. The sun's maps also take the trees
+past its reach that the open sky's map (an ambient light's) reaches: their
+shadows come back into it. A map's shadows so cost what stands in it, whatever
+else the field holds. A light's map that sees no tile whose copies cast takes
+none, and is not drawn again for the wind or a moving eye: each side of a lamp
+counts by itself.
 Without compute, copies draw at their first level (the readout's
 `scatterSelection.refused` says why).
 
