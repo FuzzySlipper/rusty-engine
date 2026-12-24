@@ -52,7 +52,7 @@ internal sealed class Look : IDisposable
 
     public void Publish(House house, double time)
     {
-        List<AppearanceFact> facts = [Fact(LampId, lamp, Lamp, new(LampSize))];
+        List<AppearanceFact> facts = [Fact(LampId, lamp, Lamp, new(LampSize)) with { ShadowCasting = ShadowCasting.None }];
         VoxelPlaceSolid door = house.Door;
         facts.Add(new(DoorId, false, 0, new Transform(door.Center, door.Rotation, door.HalfExtents * 2), wood, true, RenderLayer.Scene));
         if (!house.VentOpen) facts.Add(Fact(ShutterId, wood, Plan.Vent.Middle, Plan.Vent.Half * 2));
