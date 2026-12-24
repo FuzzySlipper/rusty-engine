@@ -121,6 +121,8 @@ pub(crate) struct RuntimeSpatialBridge {
     /// The latest Spatial or Voxel refusal; both tables share this bridge.
     collision_source: SpatialCollisionSource,
     sibling_appearance: Option<*mut crate::appearance::RuntimeAppearanceBridge>,
+    /// The Dynamics worlds a character step meets the bodies of.
+    sibling_dynamics: Option<*const crate::dynamics::RuntimeDynamicsBridge>,
     /// The ImplicitSurfaces owner a density stamp reads its field from.
     pub(crate) sibling_implicit: Option<*mut crate::implicit_surfaces::RuntimeImplicitBridge>,
     content: Option<*const crate::content::RuntimeContentBridge>,
@@ -247,6 +249,7 @@ impl RuntimeSpatialBridge {
             sessions: BTreeMap::new(),
             collision_source: SpatialCollisionSource::new(),
             sibling_appearance: None,
+            sibling_dynamics: None,
             sibling_implicit: None,
             content: None,
             admitted_content: AdmittedContentCache::default(),
@@ -311,6 +314,11 @@ impl RuntimeSpatialBridge {
         self.edit_scene(handle, |session| {
             Arc::make_mut(&mut session.scene).set_coarse_meshes(keep)
         })
+    }
+
+    pub(crate) fn bind_dynamics(&mut self, dynamics: &crate::dynamics::RuntimeDynamicsBridge) {
+        // As `bind_appearance`.
+        self.sibling_dynamics = Some(dynamics);
     }
 
     pub(crate) fn bind_appearance(

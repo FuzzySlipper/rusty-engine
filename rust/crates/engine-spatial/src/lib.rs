@@ -12,6 +12,7 @@ mod character_motion;
 pub use character_motion::{CharacterMotion, CharacterStance};
 mod character_modes;
 pub use character_modes::{CharacterMovementFact, CharacterMovementMode, CharacterMovementRequest};
+mod character_bodies;
 mod character_controller;
 mod character_tether;
 mod crawler;
@@ -55,6 +56,7 @@ mod voxel_picking;
 mod voxel_residency;
 mod world_origin;
 
+pub use character_bodies::{CharacterBodyTouch, CharacterBodyTouchKind, CharacterDynamics};
 pub use character_controller::{
     character_edge_is_traversable, character_edge_outcome,
     character_edge_outcome_between_clear_supports, character_jump_outcome, character_jump_plan,
@@ -66,9 +68,9 @@ pub use character_controller::{
     CharacterJumpPlan, CharacterMeshInstance, CharacterPlatformConfig, CharacterPlatformFact,
     CharacterRecoveryConfig, CharacterRequestPerception, CharacterShapeConfig,
     CharacterSolverConfig, CharacterStanceFact, CharacterStepFact, CharacterStepSubject,
-    CharacterSurfaceConfig, CharacterSurroundings, CharacterVerticalConfig, FirstPersonLookCommand,
-    FirstPersonLookConfig, FirstPersonLookDiagnostic, FirstPersonLookError, FirstPersonLookReceipt,
-    FirstPersonLookService, FirstPersonLookState,
+    CharacterSupporter, CharacterSurfaceConfig, CharacterSurroundings, CharacterVerticalConfig,
+    FirstPersonLookCommand, FirstPersonLookConfig, FirstPersonLookDiagnostic, FirstPersonLookError,
+    FirstPersonLookReceipt, FirstPersonLookService, FirstPersonLookState,
 };
 pub use core_space::{GlobalPosition, WorldOrigin};
 pub use entity_motion::{

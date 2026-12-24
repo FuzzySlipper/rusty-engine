@@ -1672,6 +1672,34 @@ support entity, the character departs that support. Product persistence keeps
 the instance/entity IDs and pose as ordinary values; no native handle is part
 of the saved state.
 
+Set `CharacterStepRequest.Dynamics` with `CharacterDynamics.In(world)` and the
+character also meets the bodies of that Dynamics world, voxel bodies and
+ragdolls included, by their own shapes and where they stand at the call, moving
+or at rest. A body of at least `SolidMass` (20 kg) stops it, holds it up and
+carries it; it goes through a lighter one. `CollisionMask` and `Ignore` leave
+bodies out, such as the character's own or one it holds.
+`CharacterStepReceipt.BodyTouch` is the body it touched hardest and
+`BodyTouchCount` how many it touched; `ReadCharacterController(...).BodyTouches`
+has them all. Each touch says which body, where, how fast the body moved there
+(`Anchor.PointVelocity`), how fast they came together, and what happened:
+
+- `Met`: the body stopped the character, turned it aside or holds it up.
+- `Pushed`: the body came into the character, which was moved out of its way,
+  though never through the scene.
+- `Crushed`: there was nowhere to move it to. The body goes through it for this
+  step and the character stays where it was. Damage or death is the product's.
+- `Passed`: they went through each other: the body is light, or crossed the
+  character within the step.
+
+The step moves no body. `BodyTouch.Reaction` is what the character would give
+it (enough to stop them coming together, by its `AuthoredMass` and at most
+`MaximumDynamicImpulse`, and its weight where it stands); pass it to
+`Dynamics.StepWithReactions` for the body to feel that, or another impulse in
+its place, or leave it out. Step the world first and the character after it, so
+it meets the bodies where they are drawn. A body reference is not part of a saved
+state: `CaptureCharacterContinuation` leaves the support body out, and the first
+step after a load finds it again. Crawler steps do not meet bodies.
+
 ### Character tethers
 
 Set `CharacterStepRequest.Tether` with `CharacterTetherRequest.AtFixedAnchor`

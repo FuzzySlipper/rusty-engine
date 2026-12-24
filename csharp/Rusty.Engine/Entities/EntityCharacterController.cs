@@ -33,7 +33,8 @@ public sealed class EntityCharacterController
     /// Runs one generated Character proposal and writes its returned Transform and
     /// CharacterMotion. The adapter keeps the managed Transform rotation and scale while
     /// applying the returned translation; optional obstacle values are borrowed by the
-    /// generated proposal only.
+    /// generated proposal only. With <paramref name="dynamics"/> the character meets the
+    /// bodies of that Dynamics world too.
     /// </summary>
     public EntityCharacterControllerReceipt Step(
         EntityId entity,
@@ -42,7 +43,8 @@ public sealed class EntityCharacterController
         CharacterControllerConfig config,
         CharacterControllerCommand command,
         ReadOnlyMemory<CharacterObstacle> obstacles = default,
-        ReadOnlyMemory<CharacterMeshInstance> meshInstances = default)
+        ReadOnlyMemory<CharacterMeshInstance> meshInstances = default,
+        CharacterDynamics dynamics = default)
     {
         ArgumentNullException.ThrowIfNull(session);
         if (_entities.GetLifecycle(entity) != EntityLifecycle.Active)
@@ -61,7 +63,7 @@ public sealed class EntityCharacterController
             obstacles,
             meshInstances,
             config,
-            command));
+            command) with { Dynamics = dynamics });
 
         EntityBatchReceipt managed = _entities.Commit(new EntityBatch()
             .Set(entity, EngineComponentTypes.Transform, native.Transform with

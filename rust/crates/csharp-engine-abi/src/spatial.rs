@@ -1578,6 +1578,8 @@ pub enum NativeCharacterCollisionSourceKind {
     VoxelChunk = 1,
     StaticMesh = 2,
     ActiveEntity = 3,
+    /// A body of the Dynamics world the step was given.
+    DynamicsBody = 4,
 }
 
 /// Bitwise summary of the finite controller block vocabulary. Every combined
@@ -1640,6 +1642,9 @@ pub struct NativeCharacterMotion {
     pub landing_lockout_remaining: f32,
     pub support_entity_present: bool,
     pub support_entity: u64,
+    /// The Dynamics body it stands on, zero for none. It names a body only
+    /// while that lives, so a captured continuation leaves it out.
+    pub support_body: NativeDynamicsBodyReference,
     pub support_local_anchor: NativeVec3,
     pub support_previous_translation: NativeVec3,
     pub support_previous_rotation: NativeQuat,
@@ -1648,6 +1653,59 @@ pub struct NativeCharacterMotion {
     pub peak_y: f32,
     pub last_command_sequence: u64,
     pub collision_world_hash: u64,
+}
+
+/// The bodies of a Dynamics world a character step meets by their own shapes,
+/// where they stand at the call. The default meets none.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeCharacterDynamics {
+    /// Zero for none.
+    pub world: NativeDynamicsWorldReference,
+    /// Bodies in any of these collision groups.
+    pub collision_mask: u32,
+    /// A body the character does not meet, such as one it holds.
+    pub ignore: NativeDynamicsBodyReference,
+    /// In kilograms. A lighter body neither stops the character nor holds it up:
+    /// it goes through it, and the receipt's touch says so.
+    pub solid_mass: f32,
+}
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NativeCharacterBodyTouchKind {
+    /// They went through each other: the body is lighter than the request's
+    /// solid mass, or crossed the character within one step.
+    #[default]
+    Passed = 0,
+    /// The body stopped the character, turned it aside or holds it up.
+    Met = 1,
+    /// The body moved into the character, which was moved out of its way.
+    Pushed = 2,
+    /// The body moved into the character, which had nowhere to go. The body
+    /// does not hold it for this step.
+    Crushed = 3,
+}
+
+/// A Dynamics body a character touched in one step.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeCharacterBodyTouch {
+    pub present: bool,
+    pub kind: NativeCharacterBodyTouchKind,
+    /// Which body, where on it, and how fast it moves there.
+    pub anchor: NativeDynamicsAnchorObservation,
+    /// Out of the body, towards the character.
+    pub normal: NativeVec3,
+    /// How fast they came together along `normal`, in metres a second.
+    pub approach_speed: f32,
+    /// How deep the body was in the character, in metres.
+    pub depth: f32,
+    /// What the character gives the body there, in newton seconds: what stops
+    /// them coming together, by its `authored_mass` and no more than its
+    /// `maximum_dynamic_impulse`, and its weight over the step if it stands
+    /// there. Nothing is applied until the product does.
+    pub impulse: NativeVec3,
 }
 
 /// The current call's support-entity facts. This is deliberately borrowed by
@@ -1890,6 +1948,7 @@ pub struct NativeCharacterStepRequest {
     pub obstacles_len: usize,
     pub mesh_instances: *const NativeCharacterMeshInstance,
     pub mesh_instances_len: usize,
+    pub dynamics: NativeCharacterDynamics,
     pub config: NativeCharacterControllerConfig,
     pub command: NativeCharacterControllerCommand,
 }
@@ -1930,6 +1989,7 @@ pub struct NativeCharacterContact {
     pub time_of_impact: f32,
     pub source_kind: NativeCharacterCollisionSourceKind,
     pub source_entity: u64,
+    pub source_body: NativeDynamicsBodyReference,
     pub source_instance: u64,
     pub source_asset: u64,
     pub source_voxel_x: i64,
@@ -1946,6 +2006,7 @@ pub struct NativeCharacterGround {
     pub snapped_distance: f32,
     pub source_kind: NativeCharacterCollisionSourceKind,
     pub source_entity: u64,
+    pub source_body: NativeDynamicsBodyReference,
     pub source_instance: u64,
     pub source_asset: u64,
     pub source_voxel_x: i64,
@@ -1983,6 +2044,8 @@ pub struct NativeCharacterStep {
 pub struct NativeCharacterPlatform {
     pub present: bool,
     pub entity: u64,
+    /// The Dynamics body that carries it, in place of an entity.
+    pub body: NativeDynamicsBodyReference,
     pub carried_displacement: NativeVec3,
     pub point_velocity: NativeVec3,
     pub departed: bool,
@@ -2005,6 +2068,9 @@ pub struct NativeCharacterControllerReadRequest {
 pub struct NativeCharacterControllerResult {
     pub contacts: *const NativeCharacterContact,
     pub contacts_len: usize,
+    /// The Dynamics bodies the character touched, each once, hardest first.
+    pub body_touches: *const NativeCharacterBodyTouch,
+    pub body_touches_len: usize,
     pub present: bool,
     pub generation: u64,
     pub entity: u64,
@@ -2042,6 +2108,12 @@ pub struct NativeCharacterStepReceipt {
     pub cast_count: u32,
     pub recovery_passes: u32,
     pub recovery_distance: f32,
+    /// The Dynamics body it touched hardest: one it was crushed by before one
+    /// that pushed it, before one it met, before one it passed through, and of
+    /// two such the one that came faster.
+    pub body_touch: NativeCharacterBodyTouch,
+    /// How many bodies it touched. The controller readout tells them all.
+    pub body_touch_count: u32,
 }
 
 /// A surface crawler's body and movement. The ball is its whole collision

@@ -96,6 +96,7 @@ impl Walker {
                 obstacles,
                 mesh_instances,
                 poses: &self.poses,
+                dynamics: None,
             },
         )?;
         self.position = receipt.position_after;

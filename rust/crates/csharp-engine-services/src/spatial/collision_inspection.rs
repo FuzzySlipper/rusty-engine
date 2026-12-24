@@ -208,6 +208,7 @@ mod tests {
         let config = bridge.default_character_controller_config();
         bridge
             .propose_character(NativeCharacterStepRequest {
+                dynamics: NativeCharacterDynamics::default(),
                 tether: NativeCharacterTetherRequest::default(),
                 session,
                 position: vec3(1.0, 2.0, 1.0),

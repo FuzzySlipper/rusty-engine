@@ -93,7 +93,7 @@ pub(super) fn native_contact(value: Option<CrawlerContact>) -> NativeCrawlerCont
             native.source_asset = asset.0;
         }
         // A crawler steps against retained collision only.
-        CharacterCollisionSource::ActiveEntity(_) => {}
+        CharacterCollisionSource::ActiveEntity(_) | CharacterCollisionSource::DynamicsBody(_) => {}
     }
     native
 }

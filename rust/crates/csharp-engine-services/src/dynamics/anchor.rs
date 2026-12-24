@@ -1,4 +1,26 @@
+use engine_spatial::{CharacterDynamics, DynamicsAnchorObservation, DynamicsRayFilter};
+
 use super::*;
+
+pub(crate) fn native_anchor_observation(
+    body: NativeDynamicsBodyReference,
+    local_anchor: NativeVec3,
+    value: DynamicsAnchorObservation,
+) -> NativeDynamicsAnchorObservation {
+    let [response_x, response_y, response_z] =
+        value.response.map(|along| native_vec3(vec3_f32(along)));
+    NativeDynamicsAnchorObservation {
+        valid: true,
+        body,
+        local_anchor,
+        point: native_vec3(vec3_f32(value.point)),
+        point_velocity: native_vec3(vec3_f32(value.point_velocity)),
+        center_of_mass: native_vec3(vec3_f32(value.center_of_mass)),
+        response_x,
+        response_y,
+        response_z,
+    }
+}
 
 impl RuntimeDynamicsBridge {
     pub(super) fn observe_anchor(
@@ -18,28 +40,36 @@ impl RuntimeDynamicsBridge {
                 "a Dynamics anchor observation had a local anchor that is not finite; it read as given".to_owned()
             });
         }
-        let mut observation = NativeDynamicsAnchorObservation {
-            body: NativeDynamicsBodyReference {
-                value: request.body.value,
-            },
-            local_anchor: request.local_anchor,
-            ..Default::default()
+        let body = NativeDynamicsBodyReference {
+            value: request.body.value,
         };
-        let Some(response) = self
+        let observation = self
             .active_world(request.world.value)?
             .solver
-            .observe_anchor(DynamicsBodyId(request.body.value), vec3_f64(local))
-        else {
-            return Ok(observation);
-        };
-        observation.valid = true;
-        observation.point = native_vec3(vec3_f32(response.point));
-        observation.point_velocity = native_vec3(vec3_f32(response.point_velocity));
-        observation.center_of_mass = native_vec3(vec3_f32(response.center_of_mass));
-        observation.response_x = native_vec3(vec3_f32(response.response[0]));
-        observation.response_y = native_vec3(vec3_f32(response.response[1]));
-        observation.response_z = native_vec3(vec3_f32(response.response[2]));
-        Ok(observation)
+            .observe_anchor(DynamicsBodyId(request.body.value), vec3_f64(local));
+        Ok(observation.map_or_else(
+            || NativeDynamicsAnchorObservation {
+                body,
+                local_anchor: request.local_anchor,
+                ..Default::default()
+            },
+            |observation| native_anchor_observation(body, request.local_anchor, observation),
+        ))
+    }
+
+    /// The bodies a character step asked for.
+    pub(crate) fn character_dynamics(
+        &self,
+        request: &NativeCharacterDynamics,
+    ) -> Result<CharacterDynamics<'_>, CsharpEngineServicesError> {
+        Ok(CharacterDynamics {
+            solver: &self.active_world(request.world.value)?.solver,
+            filter: DynamicsRayFilter {
+                collision_mask: request.collision_mask,
+                ignore: (request.ignore.value != 0).then_some(DynamicsBodyId(request.ignore.value)),
+            },
+            solid_mass: f64::from(request.solid_mass),
+        })
     }
 
     /// Step with the product's actions plus each reaction as an impulse at its
@@ -53,9 +83,14 @@ impl RuntimeDynamicsBridge {
         let reactions = unsafe {
             borrowed_slice(request.reactions, request.reactions_len, "anchor reactions")
         }?;
+        let solver = &self.active_world(request.world.value)?.solver;
         let mut actions = Self::step_actions(actions);
         for reaction in reactions.iter().filter(|reaction| reaction.present) {
             let body = reaction.anchor.body.value;
+            // One that is awake falls asleep by how it moves, or a character
+            // that stands on it would keep it up.
+            let id = DynamicsBodyId(body);
+            let asleep = solver.body(id).is_some_and(|body| body.sleeping);
             let impulse = native_vec3_value(reaction.impulse);
             let lever = native_vec3_value(reaction.anchor.point)
                 - native_vec3_value(reaction.anchor.center_of_mass);
@@ -65,7 +100,7 @@ impl RuntimeDynamicsBridge {
                 torque: [0.0; 3],
                 impulse: vec3_f64(impulse),
                 torque_impulse: vec3_f64(lever.cross(impulse)),
-                wake: true,
+                wake: asleep,
             });
         }
         self.execute_step(

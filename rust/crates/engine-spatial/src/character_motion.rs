@@ -1,5 +1,6 @@
 use core_ids::EntityId;
 use core_math::Vec3;
+use svc_collision::DynamicsBodyId;
 
 use crate::Quat;
 
@@ -28,6 +29,8 @@ pub struct CharacterMotion {
     pub coyote_remaining: f32,
     pub landing_lockout_remaining: f32,
     pub support_entity: Option<EntityId>,
+    /// The Dynamics body it stands on, which is no entity.
+    pub support_body: Option<DynamicsBodyId>,
     pub support_local_anchor: Vec3,
     pub support_previous_translation: Vec3,
     pub support_previous_rotation: Quat,
@@ -56,6 +59,7 @@ impl CharacterMotion {
             coyote_remaining: 0.0,
             landing_lockout_remaining: 0.0,
             support_entity: None,
+            support_body: None,
             support_local_anchor: Vec3::ZERO,
             support_previous_translation: Vec3::ZERO,
             support_previous_rotation: Quat::IDENTITY,

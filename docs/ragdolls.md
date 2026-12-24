@@ -112,8 +112,10 @@ spine and the neck, fingers) follow their parent.
   Choose radii that keep unlinked bones apart.
 - Ragdoll bodies collide with the world's bound static environment
   (`BindWorldCollision`).
-- The character controller sees them only through the obstacles the product
-  passes it.
+- A character meets them by their own shapes when its step names the world
+  ([character steps](csharp-lifecycle.md#character-steps)): it stands on or is
+  stopped by a bone of `SolidMass` or more and goes through lighter ones.
+  Without that it sees only the obstacles the product passes it.
 
 ## Lifecycle
 

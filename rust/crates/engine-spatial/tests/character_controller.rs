@@ -5,9 +5,9 @@ use engine_spatial::{
     character_edge_is_traversable, character_jump_outcome, character_jump_plan, CharacterBlockKind,
     CharacterContactKind, CharacterControllerCommand, CharacterControllerConfig,
     CharacterControllerError, CharacterControllerService, CharacterJumpOutcome,
-    CharacterMeshInstance, CharacterStance, Quat, StaticMeshAssetId, StaticMeshColliderAsset,
-    StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshTransform, VoxelCollisionScene,
-    VoxelEdit, VoxelEditService,
+    CharacterMeshInstance, CharacterStance, CharacterSupporter, Quat, StaticMeshAssetId,
+    StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshTransform,
+    VoxelCollisionScene, VoxelEdit, VoxelEditService,
 };
 
 #[path = "support/walker.rs"]
@@ -591,7 +591,7 @@ fn moving_platform_support_is_retained_and_carries_next_step() {
         .step(&mut service, &scene, &config, command(2, Vec2::ZERO))
         .unwrap();
     let platform = second.platform.expect("platform fact");
-    assert_eq!(platform.entity, platform_id);
+    assert_eq!(platform.support, CharacterSupporter::Entity(platform_id));
     assert!(!platform.departed);
     assert!((platform.carried_displacement.x - 0.2).abs() < 1.0e-5);
     assert!(second.displacement.x > 0.19);
@@ -732,7 +732,8 @@ fn collision_resident_mesh_is_one_support_authority_and_carries_without_aabb() {
         .unwrap();
     assert_ne!(third.motion_after.collision_world_hash, world_hash);
     assert!(third.platform.is_some_and(|platform| {
-        platform.entity == mesh_entity && platform.carried_displacement.x.abs() < 0.05
+        platform.support == CharacterSupporter::Entity(mesh_entity)
+            && platform.carried_displacement.x.abs() < 0.05
     }));
 }
 

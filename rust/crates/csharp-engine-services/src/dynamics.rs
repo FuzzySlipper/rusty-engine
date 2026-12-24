@@ -1,4 +1,5 @@
 mod anchor;
+pub(crate) use anchor::native_anchor_observation;
 mod chain;
 mod compound;
 mod ragdoll;

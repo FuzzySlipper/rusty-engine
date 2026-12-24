@@ -1,0 +1,179 @@
+//! A character's capsule against the bodies of a Dynamics world, each by its
+//! own shape where it stands now.
+
+use parry3d_f64::bounding_volume::{Aabb, BoundingVolume};
+use parry3d_f64::math::{Pose, Vector};
+use parry3d_f64::query::{contact, ShapeCastHit, ShapeCastOptions};
+use parry3d_f64::shape::{Capsule, Shape};
+use rapier3d_f64::prelude::InteractionGroups;
+
+use core_space::{WorldPos, WorldVec};
+
+use crate::sweep::cast_capsule;
+use crate::voxel_body::Moving;
+use crate::voxel_sweep::{capsule_in_voxels, cast_capsule_at_voxels};
+use crate::{
+    admit_character_query, keep_deepest_character_overlap, keep_nearest_character_hit,
+    CharacterCapsule, CharacterCapsuleCastHit, CharacterCapsuleOverlap,
+    CharacterCollisionQueryError, CharacterCollisionQueryStats, CharacterCollisionSource,
+    DynamicsBodyId, DynamicsRayFilter, DynamicsSolver,
+};
+
+/// One collider of a body near a character.
+pub struct CharacterBody<'a> {
+    pub id: DynamicsBodyId,
+    pub mass: f64,
+    /// Whether the solver has it at rest and asleep.
+    pub sleeping: bool,
+    /// Whether it is fixed or placed rather than pushed, whatever its mass.
+    pub placed: bool,
+    shape: &'a dyn Shape,
+    pose: Pose,
+    bounds: Aabb,
+    moving: Moving,
+}
+
+impl CharacterBody<'_> {
+    /// How fast its matter at a place in the world is moving, in metres a
+    /// second.
+    pub fn velocity_at(&self, point: WorldPos) -> WorldVec {
+        let at = self.moving.at(Vector::new(point.x, point.y, point.z));
+        WorldVec::new(at.x, at.y, at.z)
+    }
+}
+
+impl DynamicsSolver {
+    /// Every enabled body with a collider that `capsule` may meet within
+    /// `reach` metres, or that came as close in the last `seconds` at the speed
+    /// it has. The static environment is not in it.
+    pub fn character_bodies(
+        &self,
+        capsule: CharacterCapsule,
+        reach: f64,
+        seconds: f64,
+        filter: DynamicsRayFilter,
+    ) -> Vec<CharacterBody<'_>> {
+        let place = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
+        let near = Capsule::new_y(capsule.half_height, capsule.radius)
+            .compute_aabb(&place)
+            .loosened(reach);
+        let mut bodies = Vec::new();
+        for (&id, &handle) in &self.bodies {
+            let body = &self.world.bodies[handle];
+            if !body.is_enabled() || filter.ignore == Some(id) {
+                continue;
+            }
+            let near = near.loosened(body.linvel().length() * seconds);
+            let mut moving = None;
+            for &collider in body.colliders() {
+                let collider = &self.world.colliders[collider];
+                let groups: InteractionGroups = collider.collision_groups();
+                if groups.memberships.bits() & filter.collision_mask == 0 {
+                    continue;
+                }
+                // A collider follows a moved body only in the next step.
+                let pose =
+                    body.position() * collider.position_wrt_parent().unwrap_or(&Pose::IDENTITY);
+                let bounds = collider.shape().compute_aabb(&pose);
+                if !bounds.intersects(&near) {
+                    continue;
+                }
+                bodies.push(CharacterBody {
+                    id,
+                    mass: body.mass(),
+                    sleeping: body.is_sleeping(),
+                    placed: !body.is_dynamic(),
+                    shape: collider.shape(),
+                    pose,
+                    bounds,
+                    moving: *moving.get_or_insert_with(|| Moving::of(body)),
+                });
+            }
+        }
+        bodies
+    }
+}
+
+/// The nearest of `bodies` a capsule meets on its way.
+pub fn cast_character_capsule_against_bodies<'a>(
+    capsule: CharacterCapsule,
+    translation: WorldVec,
+    contact_skin: f64,
+    bodies: impl IntoIterator<Item = &'a CharacterBody<'a>>,
+    stats: &mut CharacterCollisionQueryStats,
+) -> Result<Option<CharacterCapsuleCastHit>, CharacterCollisionQueryError> {
+    let (capsule, skin) = admit_character_query(capsule, translation, contact_skin)?;
+    let start = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
+    let shape = Capsule::new_y(capsule.half_height, capsule.radius);
+    let motion = Vector::new(translation.x, translation.y, translation.z);
+    let end = Pose::from_translation(start.translation + motion);
+    let swept = shape
+        .compute_aabb(&start)
+        .merged(&shape.compute_aabb(&end))
+        .loosened(skin);
+    let options = ShapeCastOptions {
+        max_time_of_impact: 1.0,
+        target_distance: skin,
+        stop_at_penetration: true,
+        compute_impact_geometry_on_penetration: true,
+    };
+    let mut best: Option<CharacterCapsuleCastHit> = None;
+    for body in bodies {
+        stats.active_obstacle_candidates += 1;
+        if !body.bounds.intersects(&swept) {
+            continue;
+        }
+        stats.active_obstacle_narrow_phase_queries += 1;
+        let until = best.map_or(1.0, |hit| hit.time_of_impact);
+        let pose = &body.pose;
+        let hit = match body.shape.as_voxels() {
+            Some(voxels) => {
+                cast_capsule_at_voxels(&start, motion, &shape, pose, voxels, skin, until)
+            }
+            None => cast_capsule(&start, motion, &shape, pose, body.shape, until, options)
+                .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?,
+        };
+        let hit = hit.map(|hit| ShapeCastHit {
+            witness2: pose.transform_point(hit.witness2),
+            normal2: pose.transform_vector(hit.normal2),
+            ..hit
+        });
+        keep_nearest_character_hit(
+            &mut best,
+            CharacterCollisionSource::DynamicsBody(body.id),
+            hit,
+        );
+    }
+    Ok(best)
+}
+
+/// The one of `bodies` a capsule is deepest in, and the way out of it.
+pub fn character_capsule_overlap_bodies<'a>(
+    capsule: CharacterCapsule,
+    bodies: impl IntoIterator<Item = &'a CharacterBody<'a>>,
+    stats: &mut CharacterCollisionQueryStats,
+) -> Result<Option<CharacterCapsuleOverlap>, CharacterCollisionQueryError> {
+    let (capsule, _) = admit_character_query(capsule, WorldVec::ZERO, 0.0)?;
+    let place = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
+    let shape = Capsule::new_y(capsule.half_height, capsule.radius);
+    let bounds = shape.compute_aabb(&place);
+    let mut best = None;
+    for body in bodies {
+        stats.active_obstacle_candidates += 1;
+        if !body.bounds.intersects(&bounds) {
+            continue;
+        }
+        stats.active_obstacle_narrow_phase_queries += 1;
+        let found = match body.shape.as_voxels() {
+            Some(voxels) => capsule_in_voxels(&place, &shape, &body.pose, voxels),
+            None => contact(&place, &shape, &body.pose, body.shape, 0.0)
+                .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?,
+        };
+        keep_deepest_character_overlap(
+            &mut best,
+            CharacterCollisionSource::DynamicsBody(body.id),
+            found,
+        );
+    }
+    Ok(best)
+}

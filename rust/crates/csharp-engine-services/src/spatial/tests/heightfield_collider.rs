@@ -177,6 +177,7 @@ impl Walk {
         let config = self.bridge.default_character_controller_config();
         self.bridge
             .propose_character(NativeCharacterStepRequest {
+                dynamics: NativeCharacterDynamics::default(),
                 tether: NativeCharacterTetherRequest::default(),
                 session: self.session,
                 position,

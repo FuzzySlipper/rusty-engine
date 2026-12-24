@@ -31,8 +31,8 @@ use parry3d_f64::math::{IVector, Matrix, Vector as LocalVector};
 use parry3d_f64::query::{Ray, RayCast};
 use parry3d_f64::shape::Voxels;
 use rapier3d_f64::prelude::{
-    ColliderBuilder, InteractionGroups, MassProperties, PhysicsWorld, Pose, RigidBodyHandle,
-    RigidBodyType, SharedShape, Vector,
+    ColliderBuilder, InteractionGroups, MassProperties, PhysicsWorld, Pose, RigidBody,
+    RigidBodyHandle, RigidBodyType, SharedShape, Vector,
 };
 use svc_volume::{VacatedTo, VoxelBody, VoxelBodyEdit, VoxelBodyMotion, VoxelBodyPose};
 
@@ -387,15 +387,24 @@ impl CellMoments {
 }
 
 /// A body moving as one: where its velocity is measured, and its velocity.
-struct Moving {
+#[derive(Clone, Copy)]
+pub(crate) struct Moving {
     centre: Vector,
     linear: Vector,
     angular: Vector,
 }
 
 impl Moving {
+    pub(crate) fn of(body: &RigidBody) -> Self {
+        Self {
+            centre: body.position().transform_point(body.local_center_of_mass()),
+            linear: body.linvel(),
+            angular: body.angvel(),
+        }
+    }
+
     /// The velocity of its matter at a place in the world.
-    fn at(&self, point: Vector) -> Vector {
+    pub(crate) fn at(&self, point: Vector) -> Vector {
         self.linear + self.angular.cross(point - self.centre)
     }
 }
@@ -629,11 +638,7 @@ impl DynamicsSolver {
 
         let body = &self.world.bodies[handle];
         let pose = *body.position();
-        let before = Moving {
-            centre: pose.transform_point(body.local_center_of_mass()),
-            linear: body.linvel(),
-            angular: body.angvel(),
-        };
+        let before = Moving::of(body);
         let (input, cell_size) = (voxels.input, voxels.cell_size);
 
         let mut pieces = vec![Vec::new(); children.len()];

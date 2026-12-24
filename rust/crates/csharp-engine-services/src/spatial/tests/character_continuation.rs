@@ -8,6 +8,7 @@ fn continuation_step(
     sequence: u64,
 ) -> NativeCharacterStepRequest {
     NativeCharacterStepRequest {
+        dynamics: NativeCharacterDynamics::default(),
         tether: NativeCharacterTetherRequest::default(),
         session,
         position,
@@ -326,6 +327,7 @@ fn character_continuation_checkpoint_resumes_grounded_support_motion() {
     let obstacles = [platform];
     let first = bridge
         .propose_character(NativeCharacterStepRequest {
+            dynamics: NativeCharacterDynamics::default(),
             tether: NativeCharacterTetherRequest::default(),
             session: source,
             position: NativeVec3 {
@@ -373,6 +375,7 @@ fn character_continuation_checkpoint_resumes_grounded_support_motion() {
         transform: platform.transform,
     };
     let next = |session, motion| NativeCharacterStepRequest {
+        dynamics: NativeCharacterDynamics::default(),
         tether: NativeCharacterTetherRequest::default(),
         session,
         position: first.transform.translation,

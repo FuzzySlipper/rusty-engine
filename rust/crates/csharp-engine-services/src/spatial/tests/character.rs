@@ -100,6 +100,7 @@ fn character_step_accepts_empty_borrowed_obstacle_span() {
         .expect("character session creates");
     let receipt = bridge
         .propose_character(NativeCharacterStepRequest {
+            dynamics: NativeCharacterDynamics::default(),
             tether: NativeCharacterTetherRequest::default(),
             session,
             position: NativeVec3 {
@@ -154,6 +155,7 @@ fn a_character_step_goes_on_past_a_perceived_request_and_warns_once_per_code() {
     config.shape.crouched_height = config.shape.standing_height;
     config.solver.maximum_contacts = u32::MAX;
     let request = |config, intent: f32, step_seconds: f32, sequence| NativeCharacterStepRequest {
+        dynamics: NativeCharacterDynamics::default(),
         tether: NativeCharacterTetherRequest::default(),
         session,
         position: NativeVec3 {
@@ -234,6 +236,7 @@ fn embedded_character_failure_has_a_retained_native_reason() {
     bridge.session_mut(session).unwrap().scene =
         Arc::new(VoxelCollisionScene::from_solid_voxels(1.0, 8, solids).unwrap());
     let request = NativeCharacterStepRequest {
+        dynamics: NativeCharacterDynamics::default(),
         tether: NativeCharacterTetherRequest::default(),
         session,
         position: NativeVec3 {
@@ -297,6 +300,7 @@ fn character_step_rejects_a_malformed_obstacle_span_and_admits_scaled_bounds() {
     let config = bridge.default_character_controller_config();
     let request = |obstacles: *const NativeCharacterObstacle, obstacles_len: usize| {
         NativeCharacterStepRequest {
+            dynamics: NativeCharacterDynamics::default(),
             tether: NativeCharacterTetherRequest::default(),
             session,
             position: NativeVec3 {
@@ -385,6 +389,7 @@ fn character_step_rejects_a_malformed_obstacle_span_and_admits_scaled_bounds() {
     let base = request(scaled.as_ptr(), scaled.len());
     let second = bridge
         .propose_character(NativeCharacterStepRequest {
+            dynamics: NativeCharacterDynamics::default(),
             position: first.transform.translation,
             motion: first.motion,
             support: NativeCharacterSupport {
@@ -455,6 +460,7 @@ fn character_mesh_admission_rejects_an_unknown_instance_without_advancing_genera
                 motion: NativeCharacterMotion,
                 position: NativeVec3,
                 sequence: u64| NativeCharacterStepRequest {
+        dynamics: NativeCharacterDynamics::default(),
         tether: NativeCharacterTetherRequest::default(),
         session,
         position,
@@ -622,6 +628,7 @@ fn character_step_carries_with_a_moving_retained_mesh_over_a_same_entity_box() {
     let config = bridge.default_character_controller_config();
     let request = |position: NativeVec3, motion: NativeCharacterMotion, sequence: u64| {
         NativeCharacterStepRequest {
+            dynamics: NativeCharacterDynamics::default(),
             tether: NativeCharacterTetherRequest::default(),
             session,
             position,
@@ -727,6 +734,7 @@ fn character_step_borrows_moving_obstacle_for_support_and_next_call_carry() {
     let first_obstacles = [platform(0.0)];
     let first = bridge
         .propose_character(NativeCharacterStepRequest {
+            dynamics: NativeCharacterDynamics::default(),
             tether: NativeCharacterTetherRequest::default(),
             session,
             position: NativeVec3 {
@@ -783,6 +791,7 @@ fn character_step_borrows_moving_obstacle_for_support_and_next_call_carry() {
     let second_obstacles = [platform(0.2)];
     let second = bridge
         .propose_character(NativeCharacterStepRequest {
+            dynamics: NativeCharacterDynamics::default(),
             tether: NativeCharacterTetherRequest::default(),
             session,
             position: first.transform.translation,
@@ -821,6 +830,7 @@ fn character_step_borrows_moving_obstacle_for_support_and_next_call_carry() {
     // A destroyed support leaves no pose to carry from: the character
     // departs with the support's point velocity instead of failing.
     let destroyed = NativeCharacterStepRequest {
+        dynamics: NativeCharacterDynamics::default(),
         tether: NativeCharacterTetherRequest::default(),
         session,
         position: first.transform.translation,
@@ -862,6 +872,7 @@ fn character_step_borrows_moving_obstacle_for_support_and_next_call_carry() {
     // way.
     let mismatched = bridge
         .propose_character(NativeCharacterStepRequest {
+            dynamics: NativeCharacterDynamics::default(),
             support: NativeCharacterSupport {
                 present: true,
                 lifecycle: NativeCharacterSupportLifecycle::Active,
@@ -935,6 +946,7 @@ fn a_body_with_the_first_entity_identity_blocks_a_proposal() {
         for sequence in 1..=20 {
             let step = bridge
                 .propose_character(NativeCharacterStepRequest {
+                    dynamics: NativeCharacterDynamics::default(),
                     tether: NativeCharacterTetherRequest::default(),
                     session,
                     position,
@@ -1029,6 +1041,7 @@ fn rebased_character_motion_needs_the_origin_delta() {
                 sequence| {
         let obstacles: Vec<_> = obstacle.into_iter().collect();
         bridge.propose_character(NativeCharacterStepRequest {
+            dynamics: NativeCharacterDynamics::default(),
             tether,
             session,
             position,

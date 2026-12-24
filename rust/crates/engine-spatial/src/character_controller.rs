@@ -5,16 +5,19 @@ use core_math::{Vec2, Vec3};
 use core_space::{WorldPos, WorldVec};
 use serde::{Deserialize, Serialize};
 use svc_collision::{
-    cast_character_capsule_against_obstacles_with_stats,
-    character_capsule_overlap_obstacles_with_stats, CharacterCapsule, CharacterCapsuleCastHit,
-    CharacterCapsuleOverlap, CharacterCollisionQueryError, CharacterCollisionQueryStats,
-    CharacterCollisionSource, CharacterObstacle, StaticMeshInstanceId,
+    cast_character_capsule_against_bodies, cast_character_capsule_against_obstacles_with_stats,
+    character_capsule_overlap_bodies, character_capsule_overlap_obstacles_with_stats,
+    CharacterBody, CharacterCapsule, CharacterCapsuleCastHit, CharacterCapsuleOverlap,
+    CharacterCollisionQueryError, CharacterCollisionQueryStats, CharacterCollisionSource,
+    CharacterObstacle, CollisionProjection, DynamicsBodyId, StaticMeshInstanceId,
 };
 
+use crate::character_bodies::{body_of, note_passed, Touches};
 use crate::character_tether::CharacterTetherSolve;
 use crate::{
-    CharacterMotion, CharacterStance, CharacterTetherFact, CharacterTetherRequest, EntityTransform,
-    Quat, VoxelCollisionScene,
+    CharacterBodyTouch, CharacterBodyTouchKind, CharacterDynamics, CharacterMotion,
+    CharacterStance, CharacterTetherFact, CharacterTetherRequest, EntityTransform, Quat,
+    VoxelCollisionScene,
 };
 
 const PITCH_EPSILON: f32 = 0.001;
@@ -29,6 +32,10 @@ const MAXIMUM_STEP_SECONDS: f32 = 1.0;
 /// fraction of the support radius: thin enough to find what lies under the
 /// centre, still a valid capsule however the recovery nudge is set.
 const TREAD_CENTRE_PROBE_FRACTION: f64 = 0.01;
+
+/// How often a character is moved out of the bodies it is in without those it
+/// had no room beside, before none of them holds it.
+const ATTEMPTS_AMONG_BODIES: u32 = 2;
 
 macro_rules! defaulted_config {
     ($name:ident { $($field:ident : $ty:ty = $value:expr),+ $(,)? }) => {
@@ -524,10 +531,17 @@ pub struct CharacterStepFact {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CharacterPlatformFact {
-    pub entity: EntityId,
+    pub support: CharacterSupporter,
     pub carried_displacement: Vec3,
     pub point_velocity: Vec3,
     pub departed: bool,
+}
+
+/// What moves with a character on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharacterSupporter {
+    Entity(EntityId),
+    Body(DynamicsBodyId),
 }
 
 /// One retained collision-resident mesh admitted as a moving character
@@ -554,6 +568,8 @@ pub struct CharacterSurroundings<'a> {
     /// Where every entity that may support the character is now, at unit
     /// scale. A support without a pose is gone, and the character departs it.
     pub poses: &'a [(EntityId, EntityTransform)],
+    /// The bodies of a Dynamics world, where they are now.
+    pub dynamics: Option<CharacterDynamics<'a>>,
 }
 
 impl CharacterSurroundings<'_> {
@@ -572,11 +588,15 @@ impl CharacterSurroundings<'_> {
             .collect()
     }
 
-    fn pose(&self, entity: EntityId) -> Option<EntityTransform> {
-        self.poses
-            .iter()
-            .find(|(candidate, _)| *candidate == entity)
-            .map(|(_, transform)| *transform)
+    fn pose(&self, support: CharacterSupporter) -> Option<EntityTransform> {
+        match support {
+            CharacterSupporter::Entity(entity) => self
+                .poses
+                .iter()
+                .find(|(candidate, _)| *candidate == entity)
+                .map(|(_, transform)| *transform),
+            CharacterSupporter::Body(body) => self.dynamics?.pose(body),
+        }
     }
 }
 
@@ -608,6 +628,8 @@ pub struct CharacterControllerReceipt {
     pub stance: CharacterStanceFact,
     pub step: Option<CharacterStepFact>,
     pub platform: Option<CharacterPlatformFact>,
+    /// The Dynamics bodies it touched, each once, hardest first.
+    pub touches: Vec<CharacterBodyTouch>,
     pub cast_count: u16,
     /// Internal collision fan-out facts for host diagnostics. They are not
     /// copied into the generated product receipt/ABI.
@@ -724,6 +746,7 @@ struct CharacterStepSolution {
     stance: CharacterStanceFact,
     step: Option<CharacterStepFact>,
     platform: Option<CharacterPlatformFact>,
+    touches: Touches,
     cast_count: u16,
     collision_query_stats: CharacterCollisionQueryStats,
     recovery_passes: u8,
@@ -740,6 +763,8 @@ impl CharacterStepSolution {
         contacts.truncate(usize::from(config.solver.maximum_contacts));
         let mut blocks = self.blocks;
         blocks.extend(next.blocks);
+        let mut touches = self.touches;
+        touches.extend(next.touches);
         let stats = |a: CharacterCollisionQueryStats, b: CharacterCollisionQueryStats| {
             CharacterCollisionQueryStats {
                 voxel_candidates: a.voxel_candidates.saturating_add(b.voxel_candidates),
@@ -781,6 +806,7 @@ impl CharacterStepSolution {
             blocks,
             ground: next.ground,
             floor_probe: next.floor_probe,
+            touches,
             stance: next.stance,
             // An accepted climb stays reported when a later sub-step's
             // attempt is refused.
@@ -791,7 +817,7 @@ impl CharacterStepSolution {
                 (earlier, later) => later.or(earlier),
             },
             platform: match (self.platform, next.platform) {
-                (Some(earlier), Some(later)) if earlier.entity == later.entity => {
+                (Some(earlier), Some(later)) if earlier.support == later.support => {
                     Some(CharacterPlatformFact {
                         carried_displacement: earlier.carried_displacement
                             + later.carried_displacement,
@@ -947,10 +973,10 @@ fn edge_outcome(
 
     let mut stats = CharacterCollisionQueryStats::default();
     if test_ends {
-        if overlap_world(&scene.projection, &[], capsule(start), &mut stats)?.is_some() {
+        if overlap_world(Surfaces::of(&scene.projection), capsule(start), &mut stats)?.is_some() {
             return Ok(CharacterEdgeOutcome::StartOverlap);
         }
-        if overlap_world(&scene.projection, &[], capsule(end), &mut stats)?.is_some() {
+        if overlap_world(Surfaces::of(&scene.projection), capsule(end), &mut stats)?.is_some() {
             return Ok(CharacterEdgeOutcome::EndOverlap);
         }
     }
@@ -987,8 +1013,7 @@ fn edge_outcome(
         end_support.y <= start_support.y + tolerance + f64::from(config.shape.contact_skin);
     if level_or_down
         && cast_world(
-            &scene.projection,
-            &[],
+            Surfaces::of(&scene.projection),
             capsule(start),
             WorldVec::new(translation.x, translation.y.max(0.0), translation.z),
             0.0,
@@ -1008,8 +1033,7 @@ fn edge_outcome(
         }
         let horizontal_end = WorldPos::new(end.x, start.y, end.z);
         let landed = cast_world(
-            &scene.projection,
-            &[],
+            Surfaces::of(&scene.projection),
             capsule(horizontal_end),
             descent,
             0.0,
@@ -1029,8 +1053,7 @@ fn edge_outcome(
     // navigation edge cannot claim a step that normal controls cannot take.
     let horizontal = Vec3::new(translation.x as f32, 0.0, translation.z as f32);
     let (landing, _) = try_step(
-        &scene.projection,
-        &[],
+        Surfaces::of(&scene.projection),
         start,
         &capsule,
         horizontal,
@@ -1245,17 +1268,16 @@ pub fn character_jump_plan(
     );
     let end = WorldPos::new(end_support.x, end_support.y + center_offset, end_support.z);
     let mut stats = CharacterCollisionQueryStats::default();
-    if overlap_world(&scene.projection, &[], capsule(start), &mut stats)?.is_some() {
+    if overlap_world(Surfaces::of(&scene.projection), capsule(start), &mut stats)?.is_some() {
         return Ok(CharacterJumpPlan::refused(
             CharacterJumpOutcome::StartOverlap,
         ));
     }
-    if overlap_world(&scene.projection, &[], capsule(end), &mut stats)?.is_some() {
+    if overlap_world(Surfaces::of(&scene.projection), capsule(end), &mut stats)?.is_some() {
         return Ok(CharacterJumpPlan::refused(CharacterJumpOutcome::EndOverlap));
     }
     if cast_world(
-        &scene.projection,
-        &[],
+        Surfaces::of(&scene.projection),
         capsule(start),
         WorldVec::new(0.0, peak, 0.0),
         0.0,
@@ -1318,8 +1340,7 @@ pub fn character_jump_plan(
             let to = if step == segments { landing } else { at(t) };
             let sweep = WorldVec::new(to.x - from.x, to.y - from.y, to.z - from.z);
             if let Some(hit) = cast_world(
-                &scene.projection,
-                &[],
+                Surfaces::of(&scene.projection),
                 capsule(from),
                 sweep,
                 0.0,
@@ -1343,8 +1364,7 @@ pub fn character_jump_plan(
             {
                 let below = WorldPos::new(from.x, from.y - snap_distance, from.z);
                 if let Some(hit) = cast_world(
-                    &scene.projection,
-                    &[],
+                    Surfaces::of(&scene.projection),
                     capsule(below),
                     sweep,
                     skin,
@@ -1365,8 +1385,7 @@ pub fn character_jump_plan(
         // height.
         Ok(
             match cast_world(
-                &scene.projection,
-                &[],
+                Surfaces::of(&scene.projection),
                 capsule(landing),
                 WorldVec::new(0.0, -snap_distance, 0.0),
                 skin,
@@ -1432,7 +1451,7 @@ enum Flight {
 /// ground no farther down than such a slope falls. A riser higher than that
 /// blocks the sweep, and a cliff or gap leaves nothing to land on.
 fn walk_slope(
-    projection: &svc_collision::CollisionProjection,
+    projection: &CollisionProjection,
     capsule: &impl Fn(WorldPos) -> CharacterCapsule,
     start: WorldPos,
     end: WorldPos,
@@ -1458,21 +1477,22 @@ fn walk_slope(
     let allowance =
         run / segments * grade + skin / f64::from(config.surface.maximum_slope_radians).cos();
     let up = WorldVec::new(0.0, allowance, 0.0);
+    let surfaces = Surfaces::of(projection);
     let mut center = start;
     // Each segment rises and moves forward in one sweep, as along a slope at
     // the maximum grade, then lands.
     for _ in 0..segments as u32 {
-        let rise = match cast_world(projection, &[], capsule(center), up, 0.0, stats)? {
+        let rise = match cast_world(surfaces, capsule(center), up, 0.0, stats)? {
             Some(ceiling) => (allowance * ceiling.time_of_impact - skin).max(0.0),
             None => allowance,
         };
         let rise_ahead = WorldVec::new(advance.x, rise, advance.z);
         let down = WorldVec::new(0.0, -rise - allowance, 0.0);
-        if cast_world(projection, &[], capsule(center), rise_ahead, 0.0, stats)?.is_some() {
+        if cast_world(surfaces, capsule(center), rise_ahead, 0.0, stats)?.is_some() {
             return Ok(false);
         }
         let ahead = add_world(center, rise_ahead);
-        let Some(ground) = cast_world(projection, &[], capsule(ahead), down, 0.0, stats)? else {
+        let Some(ground) = cast_world(surfaces, capsule(ahead), down, 0.0, stats)? else {
             return Ok(false);
         };
         if ground.start_solid || !standable(vec3_from_world(ground.normal)?, config) {
@@ -1509,7 +1529,12 @@ impl CharacterControllerService {
         let mut solution = self.solve(scene, config, subject, command, surroundings)?;
         solution.perceived.config = config_perceived;
         solution.perceived.mesh_motion = mesh_motion_perceived(surroundings.mesh_instances);
-        self.finish(solution)
+        let touches = std::mem::take(&mut solution.touches);
+        let mut receipt = self.finish(solution)?;
+        receipt.touches = surroundings
+            .dynamics
+            .map_or_else(Vec::new, |dynamics| touches.told(dynamics.solver, config));
+        Ok(receipt)
     }
 
     /// Admit `config` unless it is the configuration this service already
@@ -1544,14 +1569,33 @@ impl CharacterControllerService {
         surroundings: CharacterSurroundings<'_>,
     ) -> Result<CharacterStepSolution, CharacterControllerError> {
         let (command, perceived) = admit_command(command)?;
+        let (count, seconds) = solver_steps(command.step_seconds);
+        let whole = capsule_at(
+            vec3_f64(subject.position),
+            stance_height(config, subject.motion.stance),
+            config.shape.radius,
+        );
+        // As far as the solver may take it, and as the queries look past that.
+        let reach = config.solver.maximum_displacement_per_step * count as f32
+            + config.surface.maximum_step_height
+            + config.surface.floor_snap_distance
+            + config.recovery.maximum_distance;
+        let bodies = surroundings.dynamics.map_or_else(Vec::new, |dynamics| {
+            dynamics.solver.character_bodies(
+                whole,
+                f64::from(reach),
+                f64::from(command.step_seconds),
+                dynamics.filter,
+            )
+        });
         let environment = StepEnvironment {
+            bodies: &bodies,
             surroundings: CharacterSurroundings {
                 obstacles: &surroundings.effective_obstacles(),
                 ..surroundings
             },
             world_hash: collision_world_hash(scene, surroundings.mesh_instances),
         };
-        let (count, seconds) = solver_steps(command.step_seconds);
         let first = CharacterControllerCommand {
             step_seconds: seconds,
             ..command
@@ -1592,6 +1636,14 @@ impl CharacterControllerService {
             last_tether = next.tether;
             solution = solution.then(next, config);
         }
+        note_passed(
+            &mut solution.touches,
+            &bodies,
+            whole,
+            solution.position_after - solution.position_before,
+            command.step_seconds,
+            &mut solution.collision_query_stats,
+        )?;
         solution.perceived = perceived;
         Ok(solution)
     }
@@ -1608,7 +1660,22 @@ impl CharacterControllerService {
         carry_seconds: Option<f32>,
         environment: &StepEnvironment<'_>,
     ) -> Result<CharacterStepSolution, CharacterControllerError> {
-        let obstacles = environment.surroundings.obstacles;
+        let bodies = environment.bodies;
+        let mut solid = environment
+            .surroundings
+            .dynamics
+            .map_or_else(Vec::new, |dynamics| {
+                bodies.iter().filter(|body| dynamics.stops(body)).collect()
+            });
+        let bodiless = Surfaces {
+            obstacles: environment.surroundings.obstacles,
+            ..Surfaces::of(&scene.projection)
+        };
+        let mut surfaces = Surfaces {
+            bodies: &solid,
+            ..bodiless
+        };
+        let mut touches = Touches::default();
         let world_hash = environment.world_hash;
         let position_before = subject.position;
         let motion_before = subject.motion;
@@ -1632,17 +1699,19 @@ impl CharacterControllerService {
             CharacterStance::Standing
         };
         let mut center = vec3_f64(position_before);
+        let mut query_stats = CharacterCollisionQueryStats::default();
         let mut platform = match carry_seconds {
             Some(seconds) => apply_platform_carry(
                 &environment.surroundings,
+                &scene.projection,
                 &mut motion,
                 &mut center,
                 seconds,
                 config,
+                &mut query_stats,
             )?,
             None => None,
         };
-        let mut query_stats = CharacterCollisionQueryStats::default();
         let mut stance_blocked = false;
         let old_height = stance_height(config, motion.stance);
         if requested_stance != motion.stance {
@@ -1654,8 +1723,7 @@ impl CharacterControllerService {
             );
             let candidate = capsule_at(candidate_center, new_height, config.shape.radius);
             if requested_stance == CharacterStance::Standing
-                && overlap_world(&scene.projection, obstacles, candidate, &mut query_stats)?
-                    .is_some()
+                && overlap_world(surfaces, candidate, &mut query_stats)?.is_some()
             {
                 stance_blocked = true;
             } else {
@@ -1670,38 +1738,43 @@ impl CharacterControllerService {
         let height = stance_height(config, motion.stance);
         let capsule = |center| capsule_at(center, height, config.shape.radius);
         let mut blocks = Vec::new();
-        for _ in 0..config.solver.maximum_recovery_passes {
-            let Some(overlap) = overlap_world(
-                &scene.projection,
-                obstacles,
-                capsule(center),
+        let mut start = Recovery {
+            center,
+            seconds: carry_seconds.unwrap_or(dt).max(dt),
+            velocity: motion.controlled_velocity + motion.external_velocity,
+        };
+        let mut attempts = 0;
+        loop {
+            let recovered = recover(
+                surfaces,
+                bodies,
+                start,
+                &capsule,
+                dt,
+                config,
+                &mut touches,
                 &mut query_stats,
-            )?
-            else {
+            )?;
+            recovery_passes = recovery_passes.saturating_add(recovered.passes);
+            blocks.extend(std::iter::repeat_n(
+                CharacterBlockKind::StartSolid,
+                recovered.passes.into(),
+            ));
+            let Some(depth) = recovered.left else {
+                center = recovered.center;
+                recovery_distance += recovered.distance;
                 break;
             };
-            recovery_passes += 1;
-            blocks.push(CharacterBlockKind::StartSolid);
-            let requested_correction =
-                finite_f32(overlap.penetration_depth)? + config.recovery.normal_nudge;
-            let remaining_distance = config.recovery.maximum_distance - recovery_distance;
-            let correction = requested_correction
-                .min(config.recovery.maximum_speed * dt)
-                .min(remaining_distance);
-            if correction <= 0.0 {
-                break;
-            }
-            center = add_world(center, scale_world(overlap.normal, f64::from(correction)));
-            recovery_distance += correction;
-        }
-        if let Some(overlap) = overlap_world(
-            &scene.projection,
-            obstacles,
-            capsule(center),
-            &mut query_stats,
-        )? {
-            let depth = finite_f32(overlap.penetration_depth)?;
-            if depth > config.recovery.unresolved_tolerance {
+            // There is no room beside the bodies it is in: they go through it
+            // this step, and it stays where it was. In a heap of them all do.
+            let buried = attempts == ATTEMPTS_AMONG_BODIES;
+            attempts += 1;
+            let stuck = solid
+                .iter()
+                .map(|body| body.id)
+                .filter(|&body| buried || touches.has(body))
+                .collect::<Vec<_>>();
+            if stuck.is_empty() {
                 if platform.is_some() && depth > config.platform.crush_tolerance {
                     return Err(CharacterControllerError::PlatformCrush {
                         depth,
@@ -1709,6 +1782,27 @@ impl CharacterControllerService {
                     });
                 }
                 return Err(CharacterControllerError::UnresolvedPenetration { depth });
+            }
+            for &body in &stuck {
+                touches.crush(body);
+            }
+            solid = solid
+                .iter()
+                .filter(|body| !stuck.contains(&body.id))
+                .copied()
+                .collect();
+            surfaces = Surfaces {
+                bodies: &solid,
+                ..bodiless
+            };
+            if let Some(CharacterPlatformFact {
+                support: CharacterSupporter::Body(_),
+                carried_displacement,
+                ..
+            }) = &mut platform
+            {
+                start.center = add_world(start.center, vec3_world(*carried_displacement * -1.0));
+                *carried_displacement = Vec3::ZERO;
             }
         }
 
@@ -1770,7 +1864,7 @@ impl CharacterControllerService {
             let jump_requested = motion.jump_buffer_remaining > 0.0
                 || (config.jump.held_input_retriggers && command.jump_held);
             if jump_available && jump_requested && motion.landing_lockout_remaining <= 0.0 {
-                if config.platform.inherit_departure_velocity && motion.support_entity.is_some() {
+                if config.platform.inherit_departure_velocity && supporter(&motion).is_some() {
                     motion.external_velocity = motion.external_velocity
                         + motion.support_point_velocity * config.platform.departure_velocity_factor;
                     if let Some(fact) = &mut platform {
@@ -1821,9 +1915,12 @@ impl CharacterControllerService {
                 maximum: config.solver.maximum_displacement_per_step,
             });
         }
+        let was_grounded = motion.grounded;
         let solve = move_and_slide(MoveSolveInput {
-            projection: &scene.projection,
-            obstacles,
+            surfaces,
+            bodies,
+            touches: &mut touches,
+            seconds: dt,
             center,
             capsule: &capsule,
             requested,
@@ -1884,8 +1981,7 @@ impl CharacterControllerService {
         {
             cast_count = cast_count.saturating_add(1);
             let broad_hit = cast_world(
-                &scene.projection,
-                obstacles,
+                surfaces,
                 capsule(center),
                 WorldVec::new(0.0, -f64::from(config.surface.floor_snap_distance), 0.0),
                 f64::from(config.shape.contact_skin),
@@ -1922,8 +2018,7 @@ impl CharacterControllerService {
                     if cast_count < config.solver.maximum_queries_per_step {
                         cast_count = cast_count.saturating_add(1);
                         if let Some(support) = cast_world(
-                            &scene.projection,
-                            obstacles,
+                            surfaces,
                             bounded_support_probe(capsule(center), config),
                             WorldVec::new(0.0, -f64::from(config.surface.floor_snap_distance), 0.0),
                             // The support rests a contact skin above the
@@ -1971,8 +2066,7 @@ impl CharacterControllerService {
         {
             cast_count += 1;
             let fraction = cast_world(
-                &scene.projection,
-                obstacles,
+                surfaces,
                 capsule(center),
                 vec3_world(correction),
                 f64::from(config.shape.contact_skin),
@@ -2004,8 +2098,26 @@ impl CharacterControllerService {
                 motion.landing_lockout_remaining = config.jump.landing_lockout_seconds;
             }
         }
+        if let Some((ground, body)) = ground
+            .as_ref()
+            .and_then(|ground| Some((ground, body_of(bodies, ground.source)?)))
+        {
+            // What it lands on within the reach of its floor probe, no move met.
+            if !was_grounded && !touches.has(body.id) {
+                touches.note(
+                    body,
+                    CharacterBodyTouchKind::Met,
+                    vec3_f64(ground.point),
+                    vec3_world(ground.normal),
+                    total_velocity,
+                    0.0,
+                );
+            }
+            touches.stand(body, ground.point, ground.normal, controlled, dt);
+        }
         update_platform_support(
             &environment.surroundings,
+            bodies,
             &mut motion,
             &ground,
             &mut platform,
@@ -2055,6 +2167,7 @@ impl CharacterControllerService {
             },
             step,
             platform,
+            touches,
             cast_count,
             collision_query_stats: query_stats,
             recovery_passes,
@@ -2097,6 +2210,7 @@ impl CharacterControllerService {
             stance: solution.stance,
             step: solution.step,
             platform: solution.platform,
+            touches: Vec::new(),
             cast_count: solution.cast_count,
             collision_query_stats: solution.collision_query_stats,
             recovery_passes: solution.recovery_passes,
@@ -2108,14 +2222,18 @@ impl CharacterControllerService {
 
 /// The world one command's sub-steps all read.
 struct StepEnvironment<'a> {
+    /// The colliders of Dynamics bodies anywhere near.
+    bodies: &'a [CharacterBody<'a>],
     /// With only the obstacles a step collides with.
     surroundings: CharacterSurroundings<'a>,
     world_hash: u64,
 }
 
 struct MoveSolveInput<'a, F> {
-    projection: &'a svc_collision::CollisionProjection,
-    obstacles: &'a [CharacterObstacle],
+    surfaces: Surfaces<'a>,
+    bodies: &'a [CharacterBody<'a>],
+    touches: &'a mut Touches,
+    seconds: f32,
     center: WorldPos,
     capsule: &'a F,
     requested: Vec3,
@@ -2141,8 +2259,10 @@ where
     F: Fn(WorldPos) -> CharacterCapsule,
 {
     let MoveSolveInput {
-        projection,
-        obstacles,
+        surfaces,
+        bodies,
+        touches,
+        seconds,
         mut center,
         capsule,
         requested,
@@ -2152,6 +2272,7 @@ where
         query_stats,
     } = input;
     let mut remaining = requested;
+    let mut moving = requested * (1.0 / seconds);
     let mut contacts: Vec<CharacterContactFact> = Vec::new();
     let mut blocks = Vec::new();
     let mut casts = 0u16;
@@ -2176,8 +2297,7 @@ where
         }
         casts = casts.saturating_add(1);
         let Some(hit) = cast_world(
-            projection,
-            obstacles,
+            surfaces,
             capsule(add_world(center, vec3_world(query_offset))),
             vec3_world(remaining),
             f64::from(config.shape.contact_skin),
@@ -2228,8 +2348,7 @@ where
         {
             step_attempted = true;
             let (landing, step_casts) = try_step(
-                projection,
-                obstacles,
+                surfaces,
                 start_center,
                 &capsule,
                 requested_start,
@@ -2264,6 +2383,23 @@ where
         if contacts.len() < usize::from(config.solver.maximum_contacts) {
             contacts.push(contact_fact(hit, normal, kind)?);
         }
+        if let Some(body) = body_of(bodies, hit.source) {
+            // Walking up a body's slope turns it aside each step anew: that is
+            // no blow.
+            let walks = may_step && kind == CharacterContactKind::Ground;
+            touches.note(
+                body,
+                CharacterBodyTouchKind::Met,
+                hit.point,
+                hit.normal,
+                if walks {
+                    vec3_from_world(body.velocity_at(hit.point))?
+                } else {
+                    moving
+                },
+                0.0,
+            );
+        }
         if planes.len() < usize::from(config.solver.maximum_slide_planes)
             && !planes
                 .iter()
@@ -2274,6 +2410,7 @@ where
         let remainder = remaining * (1.0 - toi);
         remaining = clip_against_planes(remainder, &planes);
         velocity = clip_against_planes(velocity, &planes);
+        moving = clip_against_planes(moving, &planes);
         if hit.start_solid {
             query_offset =
                 query_offset + normal * (config.shape.contact_skin + config.recovery.normal_nudge);
@@ -2303,8 +2440,7 @@ struct StepLanding {
 }
 
 fn try_step(
-    projection: &svc_collision::CollisionProjection,
-    obstacles: &[CharacterObstacle],
+    surfaces: Surfaces<'_>,
     start: WorldPos,
     capsule: &impl Fn(WorldPos) -> CharacterCapsule,
     requested: Vec3,
@@ -2314,14 +2450,7 @@ fn try_step(
     let mut casts = 0;
     let mut cast_step = |capsule, translation, skin| {
         casts += 1;
-        cast_world(
-            projection,
-            obstacles,
-            capsule,
-            translation,
-            skin,
-            query_stats,
-        )
+        cast_world(surfaces, capsule, translation, skin, query_stats)
     };
     let rise = config.surface.maximum_step_height;
     if rise <= 0.0 || requested.x * requested.x + requested.z * requested.z <= 1.0e-8 {
@@ -2869,66 +2998,249 @@ fn mesh_motion_perceived(mesh_instances: &[CharacterMeshInstance]) -> Option<Sta
         .map(|mesh| mesh.instance)
 }
 
+/// All that a capsule is asked against.
+#[derive(Clone, Copy)]
+struct Surfaces<'a> {
+    projection: &'a CollisionProjection,
+    obstacles: &'a [CharacterObstacle],
+    bodies: &'a [&'a CharacterBody<'a>],
+}
+
+impl<'a> Surfaces<'a> {
+    /// The scene alone.
+    fn of(projection: &'a CollisionProjection) -> Self {
+        Self {
+            projection,
+            obstacles: &[],
+            bodies: &[],
+        }
+    }
+}
+
 fn cast_world(
-    projection: &svc_collision::CollisionProjection,
-    obstacles: &[CharacterObstacle],
+    surfaces: Surfaces<'_>,
     capsule: CharacterCapsule,
     translation: WorldVec,
     skin: f64,
     stats: &mut CharacterCollisionQueryStats,
 ) -> Result<Option<CharacterCapsuleCastHit>, CharacterControllerError> {
     let (world, world_stats) =
-        projection.cast_character_capsule_with_stats(capsule, translation, skin)?;
-    let (entities, obstacle_stats) =
-        cast_character_capsule_against_obstacles_with_stats(capsule, translation, skin, obstacles)?;
+        surfaces
+            .projection
+            .cast_character_capsule_with_stats(capsule, translation, skin)?;
+    let (entities, obstacle_stats) = cast_character_capsule_against_obstacles_with_stats(
+        capsule,
+        translation,
+        skin,
+        surfaces.obstacles,
+    )?;
     stats.saturating_add_assign(world_stats);
     stats.saturating_add_assign(obstacle_stats);
-    Ok(match (world, entities) {
-        (Some(world), Some(entity)) if entity.time_of_impact < world.time_of_impact => Some(entity),
-        (Some(world), Some(_)) => Some(world),
-        (Some(hit), None) | (None, Some(hit)) => Some(hit),
-        (None, None) => None,
-    })
+    let bodies = cast_character_capsule_against_bodies(
+        capsule,
+        translation,
+        skin,
+        surfaces.bodies.iter().copied(),
+        stats,
+    )?;
+    // Of two as near, the scene's, then an obstacle's.
+    Ok([world, entities, bodies]
+        .into_iter()
+        .flatten()
+        .reduce(|best, hit| {
+            if hit.time_of_impact < best.time_of_impact {
+                hit
+            } else {
+                best
+            }
+        }))
 }
 
 fn overlap_world(
-    projection: &svc_collision::CollisionProjection,
-    obstacles: &[CharacterObstacle],
+    surfaces: Surfaces<'_>,
     capsule: CharacterCapsule,
     stats: &mut CharacterCollisionQueryStats,
 ) -> Result<Option<CharacterCapsuleOverlap>, CharacterControllerError> {
-    let (world, world_stats) = projection.character_capsule_overlap_with_stats(capsule)?;
+    let (world, world_stats) = surfaces
+        .projection
+        .character_capsule_overlap_with_stats(capsule)?;
     let (entities, obstacle_stats) =
-        character_capsule_overlap_obstacles_with_stats(capsule, obstacles)?;
+        character_capsule_overlap_obstacles_with_stats(capsule, surfaces.obstacles)?;
     stats.saturating_add_assign(world_stats);
     stats.saturating_add_assign(obstacle_stats);
-    Ok(match (world, entities) {
-        (Some(world), Some(entity)) if entity.penetration_depth > world.penetration_depth => {
-            Some(entity)
+    let bodies = character_capsule_overlap_bodies(capsule, surfaces.bodies.iter().copied(), stats)?;
+    Ok([world, entities, bodies]
+        .into_iter()
+        .flatten()
+        .reduce(|best, hit| {
+            if hit.penetration_depth > best.penetration_depth {
+                hit
+            } else {
+                best
+            }
+        }))
+}
+
+/// Where a character is before it is moved out of what it is in, how long ago
+/// that was elsewhere, and how the character was moving.
+#[derive(Clone, Copy)]
+struct Recovery {
+    center: WorldPos,
+    seconds: f32,
+    velocity: Vec3,
+}
+
+struct Recovered {
+    center: WorldPos,
+    passes: u8,
+    distance: f32,
+    /// How deep it still is in something, if that is too deep.
+    left: Option<f32>,
+}
+
+/// Move a character out of what it is in. A body may move it as far as the body
+/// itself came, but not through the scene.
+#[allow(clippy::too_many_arguments)]
+fn recover(
+    surfaces: Surfaces<'_>,
+    bodies: &[CharacterBody<'_>],
+    start: Recovery,
+    capsule: &impl Fn(WorldPos) -> CharacterCapsule,
+    dt: f32,
+    config: &CharacterControllerConfig,
+    touches: &mut Touches,
+    stats: &mut CharacterCollisionQueryStats,
+) -> Result<Recovered, CharacterControllerError> {
+    let limits = &config.recovery;
+    let mut center = start.center;
+    let (mut passes, mut distance) = (0, 0.0);
+    let mut farthest = limits.maximum_distance;
+    for _ in 0..config.solver.maximum_recovery_passes {
+        let Some(overlap) = overlap_world(surfaces, capsule(center), stats)? else {
+            break;
+        };
+        passes += 1;
+        let wanted = finite_f32(overlap.penetration_depth)? + limits.normal_nudge;
+        let mut fastest = limits.maximum_speed * dt;
+        let body = body_of(bodies, overlap.source);
+        if let Some(body) = body {
+            touches.note(
+                body,
+                CharacterBodyTouchKind::Pushed,
+                overlap.point,
+                overlap.normal,
+                start.velocity,
+                overlap.penetration_depth,
+            );
+            let came = dot_world(body.velocity_at(overlap.point), overlap.normal).max(0.0) as f32
+                * start.seconds;
+            fastest += came;
+            farthest += came;
         }
-        (Some(world), Some(_)) => Some(world),
-        (Some(hit), None) | (None, Some(hit)) => Some(hit),
-        (None, None) => None,
+        let correction = wanted.min(fastest).min(farthest - distance);
+        if correction <= 0.0 {
+            break;
+        }
+        if body.is_some() {
+            let moved = pushed_out(surfaces, center, capsule, overlap.normal, correction, stats)?;
+            center = add_world(center, moved);
+            distance += finite_f32(dot_world(moved, moved).sqrt())?;
+        } else {
+            center = add_world(center, scale_world(overlap.normal, f64::from(correction)));
+            distance += correction;
+        }
+    }
+    let left = match overlap_world(surfaces, capsule(center), stats)? {
+        Some(overlap) => Some(finite_f32(overlap.penetration_depth)?)
+            .filter(|&d| d > limits.unresolved_tolerance),
+        None => None,
+    };
+    Ok(Recovered {
+        center,
+        passes,
+        distance,
+        left,
     })
+}
+
+/// How a body moves a character by `depth` along `out`: up to what stands there,
+/// and then along that until it is as far out of the body.
+fn pushed_out(
+    surfaces: Surfaces<'_>,
+    center: WorldPos,
+    capsule: &impl Fn(WorldPos) -> CharacterCapsule,
+    out: WorldVec,
+    depth: f32,
+    stats: &mut CharacterCollisionQueryStats,
+) -> Result<WorldVec, CharacterControllerError> {
+    /// Along a surface this near square to the way out, it would be moved many
+    /// times as far as the body is deep.
+    const LEAST_LEVER: f64 = 0.2;
+    let depth = f64::from(depth);
+    let by = scale_world(out, depth);
+    let (moved, stopped) = moved_in_scene(surfaces.projection, capsule(center), by, stats)?;
+    let Some(wall) = stopped else {
+        return Ok(moved);
+    };
+    let along = out - scale_world(wall, dot_world(out, wall));
+    let lever = dot_world(along, along).sqrt();
+    if lever < LEAST_LEVER {
+        return Ok(moved);
+    }
+    // `along / lever` leads out of the body `lever` as fast as `out` does.
+    let left = depth - dot_world(moved, out);
+    let aside = scale_world(along, left / (lever * lever));
+    let start = capsule(add_world(center, moved));
+    let (aside, _) = moved_in_scene(surfaces.projection, start, aside, stats)?;
+    Ok(moved + aside)
+}
+
+/// How far of `by` a capsule comes in the scene, and the normal of what stops it.
+fn moved_in_scene(
+    projection: &CollisionProjection,
+    capsule: CharacterCapsule,
+    by: WorldVec,
+    stats: &mut CharacterCollisionQueryStats,
+) -> Result<(WorldVec, Option<WorldVec>), CharacterControllerError> {
+    /// How far off what stops it a capsule is left, in metres.
+    const CLEAR: f64 = 1.0e-3;
+    let (hit, cast) = projection.cast_character_capsule_with_stats(capsule, by, 0.0)?;
+    stats.saturating_add_assign(cast);
+    let Some(hit) = hit else {
+        return Ok((by, None));
+    };
+    if hit.start_solid && dot_world(by, hit.normal) >= 0.0 {
+        return Ok((by, None));
+    }
+    let length = dot_world(by, by).sqrt();
+    let share = (hit.time_of_impact - CLEAR / length).max(0.0);
+    Ok((scale_world(by, share), Some(hit.normal)))
+}
+
+fn supporter(motion: &CharacterMotion) -> Option<CharacterSupporter> {
+    let entity = motion.support_entity.map(CharacterSupporter::Entity);
+    entity.or(motion.support_body.map(CharacterSupporter::Body))
 }
 
 fn apply_platform_carry(
     surroundings: &CharacterSurroundings<'_>,
+    projection: &CollisionProjection,
     motion: &mut CharacterMotion,
     center: &mut WorldPos,
     dt: f32,
     config: &CharacterControllerConfig,
+    stats: &mut CharacterCollisionQueryStats,
 ) -> Result<Option<CharacterPlatformFact>, CharacterControllerError> {
-    let Some(entity) = motion.support_entity else {
+    let Some(support) = supporter(motion) else {
         return Ok(None);
     };
-    let Some(current) = surroundings.pose(entity) else {
+    let Some(current) = surroundings.pose(support) else {
         if config.platform.inherit_departure_velocity {
             motion.external_velocity = motion.external_velocity
                 + motion.support_point_velocity * config.platform.departure_velocity_factor;
         }
         let fact = CharacterPlatformFact {
-            entity,
+            support,
             carried_displacement: Vec3::ZERO,
             point_velocity: motion.support_point_velocity,
             departed: true,
@@ -2953,14 +3265,21 @@ fn apply_platform_carry(
     } else {
         Vec3::ZERO
     };
-    let carry = translation_carry + rotation_carry;
+    let mut carry = translation_carry + rotation_carry;
+    // A body goes where physics takes it, past walls its rider does not fit by.
+    if matches!(support, CharacterSupporter::Body(_)) {
+        let height = stance_height(config, motion.stance);
+        let capsule = capsule_at(*center, height, config.shape.radius);
+        let (moved, _) = moved_in_scene(projection, capsule, vec3_world(carry), stats)?;
+        carry = vec3_from_world(moved)?;
+    }
     let physical_point_velocity = (current_point - previous_point) * (1.0 / dt);
     *center = add_world(*center, vec3_world(carry));
     motion.support_point_velocity = physical_point_velocity;
     motion.support_previous_translation = current.translation;
     motion.support_previous_rotation = current.rotation;
     Ok(Some(CharacterPlatformFact {
-        entity,
+        support,
         carried_displacement: carry,
         point_velocity: motion.support_point_velocity,
         departed: false,
@@ -2969,25 +3288,38 @@ fn apply_platform_carry(
 
 fn update_platform_support(
     surroundings: &CharacterSurroundings<'_>,
+    bodies: &[CharacterBody<'_>],
     motion: &mut CharacterMotion,
     ground: &Option<CharacterGroundFact>,
     platform: &mut Option<CharacterPlatformFact>,
     config: &CharacterControllerConfig,
 ) -> Result<(), CharacterControllerError> {
     let next = ground.as_ref().and_then(|ground| match ground.source {
-        CharacterCollisionSource::ActiveEntity(raw) => Some((EntityId::new(raw), ground.point)),
+        CharacterCollisionSource::ActiveEntity(raw) => {
+            Some((CharacterSupporter::Entity(EntityId::new(raw)), ground.point))
+        }
+        CharacterCollisionSource::DynamicsBody(body) => {
+            Some((CharacterSupporter::Body(body), ground.point))
+        }
         CharacterCollisionSource::StaticMesh { instance, .. } => surroundings
             .mesh_instances
             .iter()
             .find(|mesh| mesh.instance == instance)
-            .map(|mesh| (mesh.entity, ground.point)),
+            .map(|mesh| (CharacterSupporter::Entity(mesh.entity), ground.point)),
         _ => None,
     });
-    if let Some((entity, point)) = next {
-        let transform = surroundings
-            .pose(entity)
-            .ok_or(CharacterControllerError::UnknownEntity { entity })?;
-        motion.support_entity = Some(entity);
+    if let Some((support, point)) = next {
+        let (entity, body) = match support {
+            CharacterSupporter::Entity(entity) => (Some(entity), None),
+            CharacterSupporter::Body(body) => (None, Some(body)),
+        };
+        let transform = match (surroundings.pose(support), entity) {
+            (Some(transform), _) => transform,
+            (None, Some(entity)) => return Err(CharacterControllerError::UnknownEntity { entity }),
+            (None, None) => return Ok(()),
+        };
+        motion.support_entity = entity;
+        motion.support_body = body;
         motion.support_local_anchor =
             inverse_rotate(transform.rotation, point - transform.translation);
         motion.support_previous_translation = transform.translation;
@@ -2995,19 +3327,23 @@ fn update_platform_support(
         let linear = surroundings
             .obstacles
             .iter()
-            .find(|obstacle| obstacle.id == entity.raw())
+            .find(|obstacle| Some(obstacle.id) == entity.map(EntityId::raw))
             .and_then(|obstacle| vec3_from_world(obstacle.linear_velocity).ok())
             .or_else(|| {
                 surroundings
                     .mesh_instances
                     .iter()
-                    .find(|mesh| mesh.entity == entity)
+                    .find(|mesh| Some(mesh.entity) == entity)
                     .and_then(|mesh| {
                         let anchor = point - transform.translation;
                         let linear = vec3_from_world(mesh.linear_velocity).ok()?;
                         let angular = vec3_from_world(mesh.angular_velocity).ok()?;
                         Some(linear + angular.cross(anchor))
                     })
+            })
+            .or_else(|| {
+                let body = body_of(bodies, ground.as_ref()?.source)?;
+                vec3_from_world(body.velocity_at(vec3_f64(point))).ok()
             })
             .unwrap_or(Vec3::ZERO);
         motion.support_point_velocity = linear;
@@ -3016,13 +3352,13 @@ fn update_platform_support(
             .max(config.platform.support_loss_grace_seconds);
         if platform.is_none() {
             *platform = Some(CharacterPlatformFact {
-                entity,
+                support,
                 carried_displacement: Vec3::ZERO,
                 point_velocity: linear,
                 departed: false,
             });
         }
-    } else if let Some(entity) = motion.support_entity {
+    } else if let Some(support) = supporter(motion) {
         if config.platform.support_loss_grace_seconds > 0.0 && motion.coyote_remaining > 0.0 {
             return Ok(());
         }
@@ -3031,7 +3367,7 @@ fn update_platform_support(
                 + motion.support_point_velocity * config.platform.departure_velocity_factor;
         }
         *platform = Some(CharacterPlatformFact {
-            entity,
+            support,
             carried_displacement: platform
                 .as_ref()
                 .map_or(Vec3::ZERO, |fact| fact.carried_displacement),
@@ -3051,6 +3387,7 @@ fn inverse_rotate(rotation: Quat, vector: Vec3) -> Vec3 {
 
 fn clear_support(motion: &mut CharacterMotion) {
     motion.support_entity = None;
+    motion.support_body = None;
     motion.support_local_anchor = Vec3::ZERO;
     motion.support_previous_translation = Vec3::ZERO;
     motion.support_previous_rotation = Quat::IDENTITY;
@@ -3068,6 +3405,9 @@ fn vec3_world(value: Vec3) -> WorldVec {
 }
 fn add_world(point: WorldPos, vector: WorldVec) -> WorldPos {
     WorldPos::new(point.x + vector.x, point.y + vector.y, point.z + vector.z)
+}
+fn dot_world(a: WorldVec, b: WorldVec) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
 }
 fn scale_world(value: WorldVec, scalar: f64) -> WorldVec {
     WorldVec::new(value.x * scalar, value.y * scalar, value.z * scalar)

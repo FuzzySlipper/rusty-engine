@@ -170,6 +170,14 @@ pub struct NativeDynamicsBodyReference {
     pub value: u64,
 }
 
+/// A Dynamics world by its handle's value, for a request that may name none
+/// (zero). It does not own the world.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeDynamicsWorldReference {
+    pub value: u64,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeDynamicsWorldConfig {

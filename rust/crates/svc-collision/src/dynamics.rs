@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
-use core_space::ChunkCoord;
+use core_space::{ChunkCoord, WorldPos};
 use parry3d_f64::bounding_volume::BoundingVolume;
 use rapier3d_f64::prelude::{
     ActiveHooks, ColliderBuilder, ColliderHandle, Group, IntegrationParameters, InteractionGroups,
@@ -610,6 +610,13 @@ impl DynamicsSolver {
         })
     }
 
+    /// A place in the world in a body's own frame.
+    pub fn local_anchor(&self, id: DynamicsBodyId, point: WorldPos) -> Option<[f64; 3]> {
+        let body = &self.world.bodies[*self.bodies.get(&id)?];
+        let point = Vector::new(point.x, point.y, point.z);
+        Some(body.position().inverse_transform_point(point).to_array())
+    }
+
     /// Point, point velocity and impulse response of an enabled body at a
     /// body-local anchor. `None` for an absent or disabled body.
     pub fn observe_anchor(
@@ -834,7 +841,11 @@ impl DynamicsSolver {
         if !point.into_iter().chain(impulse).all(f64::is_finite) {
             return Err(DynamicsError::InvalidAction { body: id });
         }
-        self.world.bodies[handle].apply_impulse_at_point(vector(impulse), vector(point), true);
+        let body = &mut self.world.bodies[handle];
+        // One that is awake falls asleep by how it moves, or what presses on it
+        // each step, as a character's weight does, would keep it up.
+        let wake = body.is_sleeping();
+        body.apply_impulse_at_point(vector(impulse), vector(point), wake);
         Ok(())
     }
 

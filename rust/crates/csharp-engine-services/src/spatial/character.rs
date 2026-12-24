@@ -2,9 +2,11 @@ use super::*;
 use crate::composition::native_quat_value;
 use core_math::Vec2;
 use engine_spatial::{
-    CharacterConfigError, CharacterContactFact, CharacterContactKind, CharacterControllerCommand,
-    CharacterGroundFact, CharacterMeshInstance as SpatialCharacterMeshInstance, CharacterMotion,
-    CharacterRequestPerception, CharacterStepSubject, CharacterSurroundings, EntityTransform, Quat,
+    CharacterBodyTouch, CharacterBodyTouchKind, CharacterConfigError, CharacterContactFact,
+    CharacterContactKind, CharacterControllerCommand, CharacterGroundFact,
+    CharacterMeshInstance as SpatialCharacterMeshInstance, CharacterMotion,
+    CharacterRequestPerception, CharacterStepSubject, CharacterSupporter, CharacterSurroundings,
+    DynamicsBodyId, EntityTransform, Quat,
 };
 
 enum SpatialCharacterValidationError {
@@ -82,6 +84,13 @@ impl RuntimeSpatialBridge {
                 "character mesh instances",
             )
         }?;
+        // SAFETY: bind_dynamics points at the sibling owner retained by
+        // EngineServiceSet, which this call only reads.
+        let dynamics = self.sibling_dynamics.map(|bridge| unsafe { &*bridge });
+        let dynamics = match dynamics.filter(|_| request.dynamics.world.value != 0) {
+            Some(bridge) => Some(bridge.character_dynamics(&request.dynamics)?),
+            None => None,
+        };
         let session = self.session_mut(request.session)?;
         let position = native_vec3_value(request.position);
         let motion = character_motion(request.motion)?;
@@ -102,6 +111,7 @@ impl RuntimeSpatialBridge {
             obstacles: &obstacles,
             mesh_instances: &mesh_instances,
             poses: &poses,
+            dynamics,
         };
         let (config, narrowed) = character_config_saturating(request.config);
         let receipt = session
@@ -202,7 +212,10 @@ impl RuntimeSpatialBridge {
             source_session_identity: request.session.value,
             source_generation: receipt.generation,
             config,
-            motion: native_character_motion(receipt.motion_after),
+            motion: NativeCharacterMotion {
+                support_body: NativeDynamicsBodyReference::default(),
+                ..native_character_motion(receipt.motion_after)
+            },
         })
     }
 
@@ -254,9 +267,15 @@ impl RuntimeSpatialBridge {
             })
             .unwrap_or_default()
             .into_boxed_slice();
+        let touches: Box<[_]> = (receipt.iter())
+            .flat_map(|value| &value.touches)
+            .map(native_character_body_touch)
+            .collect();
         let result = NativeCharacterControllerResult {
             contacts: contacts.as_ptr(),
             contacts_len: contacts.len(),
+            body_touches: touches.as_ptr(),
+            body_touches_len: touches.len(),
             present: readout.is_some(),
             generation: readout.map_or(0, |value| value.generation),
             // As in the receipt, the proposal's own identity is not reported.
@@ -267,7 +286,7 @@ impl RuntimeSpatialBridge {
             collision_world_hash: readout.map_or(0, |value| value.collision_world_hash),
             recovery_distance: receipt.map_or(0.0, |value| value.recovery_distance),
         };
-        self.borrowed.hold(contacts);
+        self.borrowed.hold((contacts, touches));
         Ok(result)
     }
 }
@@ -322,9 +341,12 @@ fn character_motion(
         support_entity: value
             .support_entity_present
             .then_some(EntityId::new(value.support_entity)),
+        support_body: (value.support_body.value != 0)
+            .then_some(DynamicsBodyId(value.support_body.value)),
         support_local_anchor: native_vec3_value(value.support_local_anchor),
         support_previous_translation: native_vec3_value(value.support_previous_translation),
-        support_previous_rotation: if !value.support_entity_present {
+        support_previous_rotation: if !value.support_entity_present && value.support_body.value == 0
+        {
             Quat::IDENTITY
         } else {
             native_quat_value(value.support_previous_rotation)
@@ -717,6 +739,7 @@ fn native_character_motion(value: CharacterMotion) -> NativeCharacterMotion {
         landing_lockout_remaining: value.landing_lockout_remaining,
         support_entity_present: value.support_entity.is_some(),
         support_entity: value.support_entity.map_or(0, EntityId::raw),
+        support_body: body_reference(value.support_body),
         support_local_anchor: native_vec3(value.support_local_anchor),
         support_previous_translation: native_vec3(value.support_previous_translation),
         support_previous_rotation: native_quat(value.support_previous_rotation),
@@ -783,6 +806,50 @@ pub(super) fn native_character_source(
             0,
             0,
         ),
+        CharacterCollisionSource::DynamicsBody(_) => (
+            NativeCharacterCollisionSourceKind::DynamicsBody,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ),
+    }
+}
+
+fn body_reference(body: Option<DynamicsBodyId>) -> NativeDynamicsBodyReference {
+    NativeDynamicsBodyReference {
+        value: body.map_or(0, |body| body.0),
+    }
+}
+
+/// The Dynamics body a surface is of, if it is of one.
+fn source_body(source: CharacterCollisionSource) -> NativeDynamicsBodyReference {
+    body_reference(match source {
+        CharacterCollisionSource::DynamicsBody(body) => Some(body),
+        _ => None,
+    })
+}
+
+fn native_character_body_touch(value: &CharacterBodyTouch) -> NativeCharacterBodyTouch {
+    NativeCharacterBodyTouch {
+        present: true,
+        kind: match value.kind {
+            CharacterBodyTouchKind::Passed => NativeCharacterBodyTouchKind::Passed,
+            CharacterBodyTouchKind::Met => NativeCharacterBodyTouchKind::Met,
+            CharacterBodyTouchKind::Pushed => NativeCharacterBodyTouchKind::Pushed,
+            CharacterBodyTouchKind::Crushed => NativeCharacterBodyTouchKind::Crushed,
+        },
+        anchor: crate::dynamics::native_anchor_observation(
+            body_reference(Some(value.body)),
+            native_vec3(value.local_anchor),
+            value.anchor,
+        ),
+        normal: native_vec3(value.normal),
+        approach_speed: value.approach_speed,
+        depth: value.depth,
+        impulse: native_vec3(value.impulse),
     }
 }
 
@@ -851,6 +918,7 @@ fn native_character_contact(
         time_of_impact: value.time_of_impact,
         source_kind,
         source_entity,
+        source_body: source_body(value.source),
         source_instance,
         source_asset,
         source_voxel_x,
@@ -879,6 +947,7 @@ fn native_character_ground(
         snapped_distance: value.snapped_distance,
         source_kind,
         source_entity,
+        source_body: source_body(value.source),
         source_instance,
         source_asset,
         source_voxel_x,
@@ -939,7 +1008,14 @@ fn native_character_receipt(
         .platform
         .map(|value| NativeCharacterPlatform {
             present: true,
-            entity: value.entity.raw(),
+            entity: match value.support {
+                CharacterSupporter::Entity(entity) => entity.raw(),
+                CharacterSupporter::Body(_) => 0,
+            },
+            body: body_reference(match value.support {
+                CharacterSupporter::Entity(_) => None,
+                CharacterSupporter::Body(body) => Some(body),
+            }),
             carried_displacement: native_vec3(value.carried_displacement),
             point_velocity: native_vec3(value.point_velocity),
             departed: value.departed,
@@ -998,6 +1074,10 @@ fn native_character_receipt(
         cast_count: receipt.cast_count as u32,
         recovery_passes: receipt.recovery_passes as u32,
         recovery_distance: receipt.recovery_distance,
+        body_touch: (receipt.touches.first())
+            .map(native_character_body_touch)
+            .unwrap_or_default(),
+        body_touch_count: receipt.touches.len() as u32,
     }
 }
 
@@ -1146,6 +1226,8 @@ pub(super) fn native_character_collision_source(
             entity,
             ..Default::default()
         },
+        // Queries of a session's own collision meet none.
+        engine_spatial::CharacterCollisionSource::DynamicsBody(_) => NativeSpatialHit::default(),
     }
 }
 

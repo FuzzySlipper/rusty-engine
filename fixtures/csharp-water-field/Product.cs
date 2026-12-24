@@ -167,7 +167,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public string Swim(float x, float z)
     {
         position = new(x, water.Sample(new(x, 0, z)).Surface, z);
-        motion = new(false, 0, 0, false, 0, Vector3.Zero, Vector3.Zero, Vector3.Zero, Vector3.Zero, false, CharacterStance.Standing, 0, 0, 0, false, 0, Vector3.Zero, Vector3.Zero, Quaternion.Identity, Vector3.Zero, position.Y, position.Y, 0, 0);
+        motion = new(Vector3.Zero, Vector3.Zero, false, CharacterStance.Standing, 0, 0, 0, false, 0, Vector3.Zero, Vector3.Zero, Quaternion.Identity, Vector3.Zero, position.Y, position.Y, 0, 0);
         return Inspect();
     }
 

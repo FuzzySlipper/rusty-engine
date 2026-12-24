@@ -173,6 +173,7 @@ fn walk(bridge: &mut RuntimeSpatialBridge, session: NativeSpatialSessionHandle) 
     for sequence in 1..=120 {
         let receipt = bridge
             .propose_character(NativeCharacterStepRequest {
+                dynamics: NativeCharacterDynamics::default(),
                 tether: NativeCharacterTetherRequest::default(),
                 session,
                 position,

@@ -145,7 +145,8 @@ internal static class Falling
     private delegate void ContactsReader(ReadOnlySpan<DynamicsContact> contacts);
 
     /// <summary>Ground a metre thick with its top at zero.</summary>
-    private static SpatialSession Ground(IEngineContext engine)
+    /// <summary>Ground with its top at 0.</summary>
+    public static SpatialSession Ground(IEngineContext engine)
     {
         SpatialSession session = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
         VoxelEdit[] slab = (from x in Enumerable.Range(-12, 24)

@@ -34,6 +34,7 @@
 
 #![forbid(unsafe_code)]
 
+mod character_bodies;
 mod contacts;
 mod dynamics;
 mod hull;
@@ -53,9 +54,13 @@ mod tether;
 mod threads;
 mod voxel_body;
 mod voxel_surface;
+mod voxel_sweep;
 mod water;
 mod wind;
 
+pub use character_bodies::{
+    cast_character_capsule_against_bodies, character_capsule_overlap_bodies, CharacterBody,
+};
 pub use contacts::{
     ContactPose, ContactQueryError, ContactShape, ContactSource, ContactTarget, ShapeContact,
 };
@@ -491,6 +496,7 @@ pub enum CharacterCollisionSource {
         asset: StaticMeshAssetId,
     },
     ActiveEntity(u64),
+    DynamicsBody(DynamicsBodyId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
