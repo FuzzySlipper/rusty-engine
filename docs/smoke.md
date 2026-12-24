@@ -5,7 +5,9 @@ Smoke rises, fills a room from its ceiling down, goes out by doors, windows and
 shot holes and up chimneys, and heat goes into walls and comes out of their
 other side. The product says what burns and what its materials do with heat,
 and reads smoke, warmth and draught. What those do to anyone (choking, burns,
-who sees whom, what catches fire next) is the product's.
+who sees whom) is the product's. What catches fire next is
+[`engine.Fire`](fire.md)'s, which puts its heat and smoke in here by itself; a
+source set here burns as it is told and spreads nothing.
 
 ```csharp
 engine.Smoke.SetMaterials(new SmokeMaterialsRequest(house, new[]

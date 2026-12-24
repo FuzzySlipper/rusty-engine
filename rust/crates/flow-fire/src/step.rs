@@ -272,7 +272,7 @@ impl Fire {
     fn warm_air(&mut self, cell: Cell, joules: f32) {
         if joules != 0.0 {
             self.account.to_air += f64::from(joules);
-            self.given.airs.push((cell, [joules, 0.0]));
+            self.given.airs.push((cell, [joules, 0.0, 0.0]));
         }
     }
 
@@ -493,11 +493,10 @@ impl Fire {
             }
             let joules = matter.power * area * fire * SECONDS;
             self.account.released += f64::from(joules);
-            self.account.burnt += f64::from(joules);
             let over = beside(cell, faces[0].0);
             let grams = joules * matter.smoke;
             self.account.smoke += f64::from(grams);
-            self.given.airs.push((over, [0.0, grams]));
+            self.given.airs.push((over, [0.0, grams, joules]));
 
             for (face, to) in &faces {
                 let share = match (faces[0].0 == UP, all > 0.0) {

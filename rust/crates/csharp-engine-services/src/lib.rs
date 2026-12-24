@@ -13,6 +13,7 @@ mod content;
 mod content_source;
 mod diagnostics;
 mod dynamics;
+mod fire;
 mod gameplay_time;
 mod heightfield;
 mod host;

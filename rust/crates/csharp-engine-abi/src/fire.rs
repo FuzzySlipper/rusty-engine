@@ -1,0 +1,476 @@
+use std::ffi::c_void;
+
+use crate::*;
+
+/// Fire in a session: over its voxels, and over open ground the product tells
+/// of. One fire burns in as many places at once as it is lit in.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct NativeFireHandle {
+    pub value: u64,
+}
+
+/// Makes a fire that nothing burns in yet. Its cells are the session's voxels.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireCreateRequest {
+    pub session: NativeSpatialSessionHandle,
+    /// Where its chances come from.
+    pub seed: u64,
+    /// Whether there is ground beside the voxels: the fire then asks for tiles
+    /// of it (`ReadWanted`) and waits at their edge until it is given them.
+    pub open_ground: bool,
+}
+
+/// What is left where something burnt out.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeFireRemains {
+    /// Nothing: what it held up is loose, what it closed off is open.
+    #[default]
+    Nothing = 0,
+    /// Itself, and it burns no more.
+    Same = 1,
+    /// Voxels of `remains_slot`.
+    Slot = 2,
+}
+
+/// How voxels, ground or covers of a material slot burn. Areas are of one
+/// face, and warmth is over the outside. What is never set does not burn.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeFireMatter {
+    pub material_slot: u32,
+    /// Kelvin at which it catches: 330 for wood, 180 for spilt oil.
+    pub ignites: f32,
+    /// Joules that warm a square metre of its skin by a kelvin: how long it
+    /// stands a flame. Blades of grass 100, a curtain 600, a beam 2500.
+    pub skin: f32,
+    /// Watts a square metre loses to the air for each kelvin: 10 off
+    /// something solid, 40 off blades and leaves.
+    pub sheds: f32,
+    /// Watts a square metre gives in full fire: 200,000 for a stack of wood.
+    pub power: f32,
+    /// Seconds it burns in full fire, and from catching to nearly that.
+    pub seconds: f32,
+    pub grows: f32,
+    /// How well it keeps itself alight. At 1 and more it burns to the end by
+    /// itself; much below, only with fire beside it, as logs do.
+    pub sustains: f32,
+    /// Metres a second it eats its way on without wind or flame: smouldering
+    /// thatch 0.001, dry grass 0.02, spilt oil 0.1.
+    pub creeps: f32,
+    /// Grams of smoke in a megajoule: 5 for grass, 1.5 for dry wood, 20 for
+    /// oil.
+    pub smoke: f32,
+    /// The most water it holds, in kilograms a square metre.
+    pub holds: f32,
+    /// The slot it becomes half burnt and goes on burning as, if any.
+    pub chars: bool,
+    pub char_slot: u32,
+    pub remains: NativeFireRemains,
+    pub remains_slot: u32,
+}
+
+/// Sets matters by their slots, and takes others away: those burn no more.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireMattersRequest {
+    pub fire: NativeFireHandle,
+    pub matters: *const NativeFireMatter,
+    pub matters_len: usize,
+    pub removed: *const u32,
+    pub removed_len: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireWeatherRequest {
+    pub fire: NativeFireHandle,
+    /// Metres a second, out in the open. In a voxel place the fire has the
+    /// draught that is there.
+    pub wind: NativeVec3,
+    /// Millimetres an hour, on what lies open to the sky.
+    pub rain: f32,
+}
+
+/// A flame that burns whatever is there: a torch, a brazier, a burner. It
+/// lights what it touches until it is moved or taken away.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireTorch {
+    /// The product's own number for it. Setting it again moves it.
+    pub id: u64,
+    pub position: NativeVec3,
+    /// A torch gives 3,000.
+    pub watts: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireTorchesRequest {
+    pub fire: NativeFireHandle,
+    pub torches: *const NativeFireTorch,
+    pub torches_len: usize,
+    pub removed: *const u64,
+    pub removed_len: usize,
+}
+
+/// Flames that fill a box at once: a fireball, a bottle that breaks.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireFlare {
+    pub center: NativeVec3,
+    pub half_extents: NativeVec3,
+    pub joules: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireFlaresRequest {
+    pub fire: NativeFireHandle,
+    pub flares: *const NativeFireFlare,
+    pub flares_len: usize,
+}
+
+/// Water over a box: it puts out the flames there, and what it wets has to dry
+/// before it catches.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireSplash {
+    pub center: NativeVec3,
+    pub half_extents: NativeVec3,
+    /// Kilograms on each square metre, which is its depth in millimetres.
+    pub water: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireSplashesRequest {
+    pub fire: NativeFireHandle,
+    pub splashes: *const NativeFireSplash,
+    pub splashes_len: usize,
+}
+
+/// A cover laid on what is solid in a box and has air over it: spilt oil,
+/// straw, a carpet. It burns as its slot's matter does, before what is under
+/// it, and the session's voxels know nothing of it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireCover {
+    pub center: NativeVec3,
+    pub half_extents: NativeVec3,
+    pub material_slot: u32,
+    /// How much of it: at 1 it burns for its matter's seconds (0: 1).
+    pub amount: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireCoversRequest {
+    pub fire: NativeFireHandle,
+    pub covers: *const NativeFireCover,
+    pub covers_len: usize,
+}
+
+/// The voxel places its heat and smoke go to, instead of those before: they
+/// show in `engine.Smoke`, and their hot smoke sets things alight. Fire
+/// outside them all burns in the open.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFirePlacesRequest {
+    pub fire: NativeFireHandle,
+    pub places: *const NativeVoxelPlaceHandle,
+    pub places_len: usize,
+}
+
+/// A tile of open ground: 16 by 16 columns, the first at the voxel
+/// (16 `x`, 16 `z`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeFireTile {
+    pub x: i32,
+    pub z: i32,
+}
+
+/// The tiles a fire waits for; borrowed until the next Fire call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireTilesResult {
+    pub tiles: *const NativeFireTile,
+    pub tiles_len: usize,
+}
+
+/// Ground for a tile, for the first time or again. Each list goes x first,
+/// then z.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireGroundRequest {
+    pub fire: NativeFireHandle,
+    pub tile: NativeFireTile,
+    /// Its 256 heights in the session's frame.
+    pub heights: *const f32,
+    pub heights_len: usize,
+    /// The material slots it is of: one for each column, or one for all.
+    pub slots: *const u32,
+    pub slots_len: usize,
+    /// What grows or lies on it, a slot for each column and
+    /// `FireConvenience.Bare` where nothing does; none if it is all bare.
+    pub covers: *const u32,
+    pub covers_len: usize,
+}
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeFireEvent {
+    #[default]
+    Caught = 0,
+    /// It went out with something left to burn.
+    Out = 1,
+    /// Half of it is gone: it is of `material_slot` now.
+    Charred = 2,
+    /// It burnt out: what is left is of `material_slot`, if anything is.
+    Burnt = 3,
+    /// The cover of `material_slot` on it burnt away.
+    Bared = 4,
+}
+
+/// Something that happened to a voxel or a column of ground. The product
+/// makes it so in its world (`FireConvenience.AddEdits`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeFireChange {
+    pub address: NativeVoxelAddress,
+    pub event: NativeFireEvent,
+    pub material_slot: u32,
+    /// Whether anything stands there after it.
+    pub solid: bool,
+    /// Whether it is a column of open ground and no voxel.
+    pub ground: bool,
+}
+
+/// What happened since the last call, in order; borrowed until the next Fire
+/// call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireChangesResult {
+    pub changes: *const NativeFireChange,
+    pub changes_len: usize,
+}
+
+/// A voxel or a column of ground on fire.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireSpot {
+    /// The middle of the voxel, or the top of the ground, in the session's
+    /// frame.
+    pub position: NativeVec3,
+    pub watts: f32,
+    /// Kelvin over the outside, of its skin.
+    pub warmth: f32,
+    /// What burns.
+    pub material_slot: u32,
+}
+
+/// Everything on fire; borrowed until the next Fire call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireSpotsResult {
+    pub spots: *const NativeFireSpot,
+    pub spots_len: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireSampleRequest {
+    pub fire: NativeFireHandle,
+    /// Points in the session's frame.
+    pub points: *const NativeVec3,
+    pub points_len: usize,
+}
+
+/// Fire at a point.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeFireSample {
+    /// Whether what is there burns.
+    pub burning: bool,
+    /// Kelvin over the outside, of the skin of what is there.
+    pub warmth: f32,
+    /// Watts of flame that go through each square metre there: a torch's tip
+    /// 100,000 and more.
+    pub flames: f32,
+    /// Watts of light that fall on a square metre there from everything on
+    /// fire, whatever stands between: 1,000 is a hot day's sun, 2,500 hurts
+    /// within a minute, 10,000 at once.
+    pub glare: f32,
+}
+
+/// One sample per point, in order; borrowed until the next Fire call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireSamplesResult {
+    pub samples: *const NativeFireSample,
+    pub samples_len: usize,
+}
+
+/// A fire as its worker last left it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeFireReadout {
+    /// Whether nothing happens, so that no time is spent on it.
+    pub at_rest: bool,
+    /// Voxels and columns on fire, and all the watts they give.
+    pub burning: u32,
+    pub watts: f64,
+    /// Since it was made: how often something caught, and how often it burnt
+    /// out.
+    pub caught: u64,
+    pub burnt: u64,
+    /// Joules that fire and torches have given, and where those went: to the
+    /// air, into walls and ground, into the skins of what can burn, and past
+    /// the ground known. The rest is in flames.
+    pub released: f64,
+    pub to_air: f64,
+    pub to_solids: f64,
+    pub to_skins: f64,
+    pub away: f64,
+    /// Grams of smoke it has given.
+    pub smoke: f64,
+    /// Chunks of 16 voxels a side it keeps, and those something happens in.
+    pub chunks: u32,
+    pub awake: u32,
+    /// Simulated seconds run, those waiting, and those dropped because the
+    /// worker owed more than a second of work.
+    pub time: f64,
+    pub pending_seconds: f64,
+    pub dropped_seconds: f64,
+    /// The worker's time for the last step of a tenth of a second, and its
+    /// seconds per simulated second.
+    pub step_microseconds: u64,
+    pub load: f64,
+}
+
+pub type NativeCreateFire = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireCreateRequest,
+    result: *mut NativeFireHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeDestroyFire = unsafe extern "C" fn(
+    context: *mut c_void,
+    fire: NativeFireHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeSetFireMatters = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireMattersRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeSetFireWeather = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireWeatherRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeSetFireTorches = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireTorchesRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeSetFirePlaces = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFirePlacesRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeFlareFire = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireFlaresRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeWetFire = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireSplashesRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeCoverFire = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireCoversRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeReadFireWanted = unsafe extern "C" fn(
+    context: *mut c_void,
+    fire: NativeFireHandle,
+    result: *mut NativeFireTilesResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeSetFireGround = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireGroundRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeReadFireChanges = unsafe extern "C" fn(
+    context: *mut c_void,
+    fire: NativeFireHandle,
+    result: *mut NativeFireChangesResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeReadFireBurning = unsafe extern "C" fn(
+    context: *mut c_void,
+    fire: NativeFireHandle,
+    result: *mut NativeFireSpotsResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeSampleFire = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireSampleRequest,
+    result: *mut NativeFireSamplesResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeReadFire = unsafe extern "C" fn(
+    context: *mut c_void,
+    fire: NativeFireHandle,
+    readout: *mut NativeFireReadout,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+/// Fire that spreads: flames rise, lean with the wind and lick along what they
+/// meet, light crosses gaps, and what gets hot enough catches, burns down,
+/// chars and goes out. The product says what burns and lights it, and makes
+/// what burnt away so in its world; what fire does to anyone is the product's.
+/// It runs on a worker of its own in admitted time, near fires only.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireApi {
+    pub context: *mut c_void,
+    pub create: NativeCreateFire,
+    pub destroy: NativeDestroyFire,
+    pub set_matters: NativeSetFireMatters,
+    pub set_weather: NativeSetFireWeather,
+    pub set_torches: NativeSetFireTorches,
+    pub set_places: NativeSetFirePlaces,
+    pub flare: NativeFlareFire,
+    pub wet: NativeWetFire,
+    pub cover: NativeCoverFire,
+    /// The tiles of open ground it waits for.
+    pub read_wanted: NativeReadFireWanted,
+    pub set_ground: NativeSetFireGround,
+    pub read_changes: NativeReadFireChanges,
+    pub read_burning: NativeReadFireBurning,
+    /// Fire at points: how hot it is to stand there.
+    pub sample: NativeSampleFire,
+    pub read: NativeReadFire,
+}

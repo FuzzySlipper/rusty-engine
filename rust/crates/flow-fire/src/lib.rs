@@ -81,8 +81,8 @@ pub struct Change {
 /// named more than once.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Given {
-    /// Joules and grams.
-    pub airs: Vec<(Cell, [f32; 2])>,
+    /// Joules, grams of smoke and joules burnt there, which use the air up.
+    pub airs: Vec<(Cell, [f32; 3])>,
     pub solids: Vec<(Cell, f32)>,
 }
 
@@ -91,8 +91,6 @@ pub struct Given {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Account {
     pub released: f64,
-    /// The part of it that came of what burns, with all the smoke.
-    pub burnt: f64,
     pub to_air: f64,
     pub to_solids: f64,
     /// Into the skin of what can burn.

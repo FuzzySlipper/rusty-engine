@@ -1,0 +1,122 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace Rusty.Engine;
+
+public readonly partial record struct FireCreateRequest
+{
+    /// <summary>A fire over the session's voxels. Use <c>with</c> for open ground beside them or another seed.</summary>
+    public FireCreateRequest(SpatialSession Session)
+        : this(Session, 1, false)
+    {
+    }
+}
+
+/// <summary>
+/// Matters to start from, each a table of numbers to change with <c>with</c>. The burning times are for looking at: a
+/// real beam burns for an hour.
+/// </summary>
+public static class FireMatters
+{
+    /// <summary>Dry grass and stubble, a cover on open ground: a quick front that wind drives.</summary>
+    public static FireMatter Grass(uint slot) => new()
+    {
+        MaterialSlot = slot, Ignites = 300, Skin = 110, Sheds = 40, Power = 350_000, Seconds = 14, Grows = 1,
+        Sustains = 1.2f, Creeps = 0.04f, Smoke = 5, Holds = 0.6f,
+    };
+
+    /// <summary>
+    /// Boards and beams. They char to voxels of <paramref name="charSlot"/>, which <see cref="Char"/> says the rest
+    /// of, and burn away.
+    /// </summary>
+    public static FireMatter Timber(uint slot, uint charSlot) => new()
+    {
+        MaterialSlot = slot, Ignites = 330, Skin = 2_500, Sheds = 10, Power = 200_000, Seconds = 120, Grows = 8,
+        Sustains = 1, Smoke = 1.5f, Holds = 1, Chars = true, CharSlot = charSlot,
+    };
+
+    /// <summary>Timber half burnt: it catches again as soon and leaves nothing.</summary>
+    public static FireMatter Char(uint slot) => Timber(slot, slot) with { Chars = false, CharSlot = 0 };
+
+    /// <summary>Thatch, straw and hay: soon alight, long smouldering, a lot of smoke.</summary>
+    public static FireMatter Thatch(uint slot) => new()
+    {
+        MaterialSlot = slot, Ignites = 280, Skin = 400, Sheds = 25, Power = 300_000, Seconds = 45, Grows = 3,
+        Sustains = 1.2f, Creeps = 0.002f, Smoke = 6, Holds = 2,
+    };
+
+    /// <summary>Curtains, carpets and bedding.</summary>
+    public static FireMatter Cloth(uint slot) => new()
+    {
+        MaterialSlot = slot, Ignites = 310, Skin = 700, Sheds = 15, Power = 250_000, Seconds = 30, Grows = 3,
+        Sustains = 1.1f, Creeps = 0.002f, Smoke = 4, Holds = 1.5f,
+    };
+
+    /// <summary>Spilt oil, a cover: fire runs along it.</summary>
+    public static FireMatter Oil(uint slot) => new()
+    {
+        MaterialSlot = slot, Ignites = 180, Skin = 1_000, Sheds = 10, Power = 900_000, Seconds = 40, Grows = 1,
+        Sustains = 3, Creeps = 0.1f, Smoke = 20,
+    };
+}
+
+public static class FireConvenience
+{
+    /// <summary>The cover of a column of open ground where nothing grows or lies.</summary>
+    public const uint Bare = uint.MaxValue;
+
+    /// <summary>Says how material slots burn.</summary>
+    public static void SetMatters(this IFireService fires, Fire fire, params FireMatter[] matters) =>
+        fires.SetMatters(new FireMattersRequest(fire, matters, default));
+
+    /// <summary>The wind in metres a second, and rain in millimetres an hour.</summary>
+    public static void SetWeather(this IFireService fires, Fire fire, Vector3 wind, float rain = 0) =>
+        fires.SetWeather(new FireWeatherRequest(fire, wind, rain));
+
+    /// <summary>Holds a flame to what is at a point, or moves the one with its id.</summary>
+    public static void SetTorch(this IFireService fires, Fire fire, ulong id, Vector3 position, float watts = 3_000) =>
+        fires.SetTorches(new FireTorchesRequest(fire, new[] { new FireTorch(id, position, watts) }, default));
+
+    /// <summary>Takes the torch with <paramref name="id"/> away. What it lit burns on.</summary>
+    public static void RemoveTorch(this IFireService fires, Fire fire, ulong id) =>
+        fires.SetTorches(new FireTorchesRequest(fire, default, new[] { id }));
+
+    /// <summary>Gives heat and smoke to these voxel places and burns in their air.</summary>
+    public static void SetPlaces(this IFireService fires, Fire fire, params VoxelPlace[] places) =>
+        fires.SetPlaces(new FirePlacesRequest(fire, places));
+
+    /// <summary>Fills a box with flames at once.</summary>
+    public static void Flare(this IFireService fires, Fire fire, Vector3 center, Vector3 halfExtents, float joules) =>
+        fires.Flare(new FireFlaresRequest(fire, new[] { new FireFlare(center, halfExtents, joules) }));
+
+    /// <summary>Puts out the flames in a box and leaves millimetres of <paramref name="water"/> on what is there.</summary>
+    public static void Wet(this IFireService fires, Fire fire, Vector3 center, Vector3 halfExtents, float water) =>
+        fires.Wet(new FireSplashesRequest(fire, new[] { new FireSplash(center, halfExtents, water) }));
+
+    /// <summary>Lays oil, straw or a carpet on what is solid in a box and has air over it.</summary>
+    public static void Cover(this IFireService fires, Fire fire, Vector3 center, Vector3 halfExtents, uint materialSlot, float amount = 1) =>
+        fires.Cover(new FireCoversRequest(fire, new[] { new FireCover(center, halfExtents, materialSlot, amount) }));
+
+    /// <summary>Fire at one point of the session's frame.</summary>
+    public static FireSample Sample(this IFireService fires, Fire fire, Vector3 point)
+    {
+        ReadOnlyMemory<Vector3> points = new[] { point };
+        return fires.Sample(new FireSampleRequest(fire, points)).Span[0];
+    }
+
+    /// <summary>
+    /// Adds the edits that make the session's voxels what the fire says they are: charred ones of their new slot, burnt
+    /// ones gone or of what remains. A product that wants some of them otherwise leaves those out.
+    /// </summary>
+    public static void AddEdits(this ReadOnlyMemory<FireChange> changes, ICollection<VoxelEdit> edits)
+    {
+        foreach (FireChange change in changes.Span)
+        {
+            if (change.Ground || change.Event is not (FireEvent.Charred or FireEvent.Burnt)) continue;
+            edits.Add(change.Solid
+                ? new VoxelEdit(0, VoxelEditKind.Set, change.Address, change.MaterialSlot)
+                : new VoxelEdit(0, VoxelEditKind.Clear, change.Address, 0));
+        }
+    }
+}

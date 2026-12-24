@@ -9,6 +9,7 @@ animation-parts-rig.workspace = true
 asset-import.workspace = true
 asset-catalog.workspace = true
 csharp-engine-abi.workspace = true
+flow-fire.workspace = true
 flow-smoke.workspace = true
 flow-water.workspace = true
 runtime-diagnostics.workspace = true

@@ -9,7 +9,7 @@ use std::{
 };
 
 use csharp_engine_abi::*;
-use flow_smoke::{Puff, Readings, Shaft, Smoke, Source, Thermal};
+use flow_smoke::{Puff, Reading, Readings, Shaft, Smoke, Source, Thermal};
 use voxel_pockets::{Change, Pockets};
 
 use super::{metres, refused, smoke_show, space::Area, Place, RuntimeVoxelPlaceBridge};
@@ -43,6 +43,10 @@ impl SmokeChanges {
         self.drawn_on = later.drawn_on.or(self.drawn_on);
     }
 
+    pub(super) fn puff(&mut self, puffs: impl Iterator<Item = Puff>) {
+        self.puffs.extend(puffs);
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.thermals.is_empty()
             && self.half_life.is_none()
@@ -63,6 +67,12 @@ pub(super) struct SmokeSnapshot {
     /// Worker seconds for a simulated one.
     pub(super) load: f64,
     pub(super) picture: smoke_show::Picture,
+}
+
+impl SmokeSnapshot {
+    pub(super) fn air(&self, pockets: &Pockets, voxel: [usize; 3]) -> Reading {
+        self.readings.air(pockets, voxel)
+    }
 }
 
 /// The same as its worker holds them.

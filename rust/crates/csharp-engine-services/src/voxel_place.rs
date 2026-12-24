@@ -32,6 +32,7 @@ use crate::{
     CsharpEngineServicesError,
 };
 
+mod air;
 mod bodies;
 mod smoke;
 mod smoke_show;
@@ -39,6 +40,7 @@ mod space;
 mod water;
 mod water_calls;
 mod worker;
+pub(crate) use air::{Gift, PlaceAir};
 pub(crate) use smoke::smoke_api;
 use space::{Area, Solid};
 pub(crate) use water_calls::{water_api, PlaceMoment};

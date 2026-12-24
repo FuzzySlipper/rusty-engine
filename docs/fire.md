@@ -1,0 +1,95 @@
+# Fire that spreads
+
+`engine.Fire` burns a session's voxels, and open ground beside them. Flames rise,
+lean with the wind and lick along what they meet, their light crosses gaps, and
+what gets hot enough catches, chars, burns down and goes out. The product says
+what burns and lights it. How it spreads follows from that: a wall in a corner
+goes up where a flat one goes out, a field burns with the wind and stops at a
+path, and a shut room starves its fire.
+
+```csharp
+Fire fire = engine.Fire.Create(new FireCreateRequest(session));
+engine.Fire.SetMatters(fire,
+    FireMatters.Timber(WoodSlot, charSlot: CharSlot), FireMatters.Char(CharSlot),
+    FireMatters.Cloth(CurtainSlot));
+engine.Fire.SetPlaces(fire, house);                 // its heat and smoke go to engine.Smoke
+engine.Fire.SetTorch(fire, TorchId, handPosition);  // each update it is held to something
+
+// Each update: make the world what the fire says it is.
+var edits = new List<VoxelEdit>();
+engine.Fire.ReadChanges(fire).AddEdits(edits);
+engine.Voxel.ApplyEdits(new(session, edits.ToArray()));
+```
+
+Time is the simulation's admitted time, run on a worker of the fire's own, so it
+stops with the game. A call reads what the worker last finished. The same seed,
+world and calls burn the same way.
+
+## What burns
+
+A **matter** is a table of numbers for a material slot: the warmth it catches at,
+how much heat its skin takes, how hard and how long it burns, how well it keeps
+itself alight, how it smokes and how much water it holds. `FireMatters` has
+grass, timber, char, thatch, cloth and oil to start from; change them with
+`with`. A slot without one does not burn, and only takes up heat.
+
+`Chars` turns a voxel into `CharSlot` when half of it is gone, and `Remains` says
+what it leaves in the end: nothing, itself, or `RemainsSlot`.
+
+The burning times are for games. Timber as given burns away in two minutes; a
+real beam of it takes an hour.
+
+A **cover** lies on what is solid and burns before it: oil, straw, a carpet
+(`Cover`), and the grass of open ground. The session's voxels know nothing of it.
+
+## What lights it and puts it out
+
+- **Torches** (`SetTorches`, by id) burn whatever they are held to until they are
+  moved or taken away. A torch gives 3,000 watts.
+- **Flares** (`Flare`) fill a box with flames at once: a fireball, a bottle that
+  breaks.
+- **Splashes** (`Wet`) put out the flames in a box and leave millimetres of water
+  on what is there, up to what it holds. That has to dry before it catches.
+- **Weather** (`SetWeather`): wind in the open, and rain on what lies open to the
+  sky.
+
+## What the product does
+
+`ReadChanges` tells once of everything that caught, went out, charred, burnt away
+or lost its cover. The fire goes on by itself; **the product makes its world so**.
+`AddEdits` turns the changes to voxels into the edits. What those voxels held up is
+the product's to let go of: find what hangs on nothing, take it out with
+[`VoxelBodies.Detach`](voxel-bodies.md#out-of-a-scene-and-back) and it falls. A
+voxel edited by the product, burning or not, is read again by itself.
+
+What fire does to anyone is the product's too. `Sample` says for points whether
+what is there burns, the warmth of its skin, how much flame goes through, and the
+glare: 1,000 watts a square metre is a hot day's sun, 2,500 hurts within a
+minute, 10,000 at once. `ReadBurning` lists everything on fire with its watts, for
+flames, light and sound.
+
+## Open ground
+
+With `OpenGround` the fire also burns on ground that is not voxels: a heightfield,
+a field of grass. It asks for tiles of 16 by 16 columns as it comes near them
+(`ReadWanted`) and waits at their edge until `SetGround` gives them: heights, what
+the ground is of, and what grows on each column (`FireConvenience.Bare` for
+nothing). Ground that changes is given again. A column's side is a voxel's, so a
+session for a wide field has voxels of half a metre or a metre.
+
+`Bared` with `Ground` set says that the grass of a column is burnt off: remove the
+plants there and show the ash.
+
+## In a voxel place
+
+A fire takes part in the [places](voxel-places.md) it is given with `SetPlaces`:
+
+- its heat and smoke go into the place's air and walls, and
+  [`engine.Smoke`](smoke.md) carries, shows and reads them;
+- the warm smoke under a ceiling warms what burns there until it goes up all at
+  once;
+- the draught bends its flames;
+- it uses up the air. It burns lower from 15 % spent and is out at 40 %, and a
+  door that opens lets it breathe.
+
+Outside of them it burns in the open air and its smoke is not kept.
