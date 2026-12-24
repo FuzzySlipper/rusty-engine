@@ -280,7 +280,8 @@ over the game's own: over the manifest at startup and over every
 them, and a choice the player forgets returns to the game's value. `Read()`
 reports `Requested` as the game asked for it, without the player's choices,
 so a game that edits it with `Set(Read().Requested with { ... })` keeps its
-own values and the panel's "Game default" still returns to them. A choice
+own values and the panel's "Game default" still returns to them. A second
+edit before a frame has drawn keeps the first. A choice
 shows in `Effective`, not as a refusal. The choices are kept for
 the install in `engine-video-options.json` under the persistence root, read
 at startup; a game run without a persistence root keeps them for the session

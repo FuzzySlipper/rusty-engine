@@ -29,6 +29,8 @@ pub(crate) struct RuntimeRendererSettingsBridge {
     /// product sets others, and the Engine defaults until the renderer
     /// reports.
     readout: NativeRendererSettingsReadout,
+    /// What the product set last, until the renderer reports it.
+    asked: Option<NativeRendererSettingsRequest>,
     /// The last catalogue described: its value texts and rows, kept until
     /// the next call so the borrowed result stays valid.
     catalogue: DescribedCatalogue,
@@ -85,6 +87,7 @@ impl RuntimeRendererSettingsBridge {
                 voxel_volume_shaders_refusal: NativeRendererSettingRefusal::None,
                 garment_solving_refusal: NativeRendererSettingRefusal::None,
             },
+            asked: None,
             catalogue: DescribedCatalogue::default(),
             warnings: Default::default(),
         }
@@ -204,8 +207,18 @@ impl RuntimeRendererSettingsBridge {
         self.readout.voxel_volume_shaders_refusal == NativeRendererSettingRefusal::None
     }
 
-    /// The renderer's report of what it draws with, between calls.
-    pub(crate) fn ingest(&mut self, readout: NativeRendererSettingsReadout) {
+    /// The renderer's report of what it draws with, between calls. It may be
+    /// of a frame from before the last `Set`: what was asked for stays what
+    /// the product set, or changing two settings one after the other from
+    /// `Read().Requested` would undo the first.
+    pub(crate) fn ingest(&mut self, mut readout: NativeRendererSettingsReadout) {
+        if let Some(asked) = self.asked {
+            let reported = renderer_settings_descriptor(&readout.requested);
+            if reported == renderer_settings_descriptor(&asked) {
+                self.asked = None;
+            }
+            readout.requested = asked;
+        }
         self.readout = readout;
     }
 
@@ -230,6 +243,8 @@ impl RuntimeRendererSettingsBridge {
             ));
         }
         self.selected = Some(settings);
+        self.asked = Some(request);
+        self.readout.requested = request;
         // Requests are trusted: the renderer draws a render scale outside
         // 0.33 to 1 clamped to it, and an occlusion radius as given.
         if !settings.valid() {
@@ -455,6 +470,33 @@ mod tests {
                 antialiasing
             );
         }
+    }
+
+    /// Two settings changed one after the other, each from what was asked for,
+    /// while the renderer still reports a frame from before the first.
+    #[test]
+    fn a_second_change_keeps_the_first_before_a_frame_has_drawn_with_it() {
+        let mut bridge = RuntimeRendererSettingsBridge::new();
+        let before = bridge.readout;
+        let mut request = bridge.readout.requested;
+        request.render_scale = 0.5;
+        bridge.set(request).unwrap();
+        assert_eq!(bridge.readout.requested.render_scale, 0.5);
+        bridge.ingest(before);
+        let mut request = bridge.readout.requested;
+        request.volumetric_fog = NativeVolumetricFogQuality::High;
+        bridge.set(request).unwrap();
+        bridge.ingest(before);
+        let asked = bridge.readout.requested;
+        assert_eq!(asked.render_scale, 0.5);
+        assert_eq!(asked.volumetric_fog, NativeVolumetricFogQuality::High);
+
+        // Once the renderer has it, its reports are taken as they come.
+        let mut after = before;
+        after.requested = asked;
+        bridge.ingest(after);
+        bridge.ingest(before);
+        assert_eq!(bridge.readout.requested.render_scale, 1.0);
     }
 
     #[test]
