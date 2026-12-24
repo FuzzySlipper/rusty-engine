@@ -33,7 +33,7 @@ use std::{
 use render_verify::{
     capture::{self, CaptureRequest, Pair},
     demos::{self, DemosRequest},
-    fit::{fit, settings_of},
+    fit::{fit_at, settings_of},
     lane::{self, RunRequest, Verdict},
 };
 
@@ -216,7 +216,7 @@ fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
             let snapshot = options.require("snapshot")?;
             let settings = settings_of(Path::new(options.require("renderer")?))?;
             let out = Path::new(options.require("out")?);
-            match fit(Path::new(snapshot), &settings, out)? {
+            match fit_at(Path::new(snapshot), &settings, out)? {
                 Some(changes) => {
                     for setting in &changes.added {
                         println!("added {setting}");
@@ -225,11 +225,7 @@ fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
                         println!("left out {setting}");
                     }
                 }
-                None => {
-                    std::fs::copy(snapshot, out)
-                        .map_err(|error| format!("{}: {error}", out.display()))?;
-                    println!("{snapshot} has this renderer's settings: copied as it is");
-                }
+                None => println!("{snapshot} has this renderer's settings: copied as it is"),
             }
             Ok(ExitCode::SUCCESS)
         }

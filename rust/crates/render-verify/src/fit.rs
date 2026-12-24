@@ -9,6 +9,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    fs,
     path::Path,
     process::Command,
 };
@@ -94,6 +95,28 @@ struct Op<'a> {
 struct Environment<'a> {
     #[serde(borrow, default)]
     set_renderer_settings: Option<Block<'a>>,
+}
+
+/// Writes `snapshot` at `out`, which may be `snapshot`, for a renderer with
+/// the settings `settings` names: as it is and `None` where it holds those.
+pub fn fit_at(snapshot: &Path, settings: &Settings, out: &Path) -> Result<Option<Fitted>, String> {
+    let fitted = fit(snapshot, settings, out)?;
+    if fitted.is_none() {
+        copy(snapshot, out)?;
+    }
+    Ok(fitted)
+}
+
+/// Copies `from` to `to`, which appears by rename once complete: the two may
+/// be one file, which `fs::copy` would empty.
+pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let pending = to.with_file_name(format!(".{name}.rusty-pending"));
+    let result = fs::copy(from, &pending).and_then(|_| fs::rename(&pending, to));
+    if result.is_err() {
+        let _ = fs::remove_file(&pending);
+    }
+    result.map_err(|error| format!("{} -> {}: {error}", from.display(), to.display()))
 }
 
 /// Writes `snapshot` at `out` with the renderer settings `settings` names.
@@ -255,5 +278,21 @@ pub(crate) mod tests {
         // It holds them now, so nothing is written.
         assert_eq!(fit(&copy, &newer, &scene), Ok(None));
         assert_eq!(read(&scene, "call.json"), CALL);
+    }
+    #[test]
+    fn a_scene_fitted_where_it_is_stays_a_scene_however_often() {
+        let directory = tempfile::tempdir().unwrap();
+        let scene = directory.path().join("scene.rscene");
+        snapshot(&scene);
+        let newer: Settings = serde_json::from_str(r#"{"madeUp":7,"shadows":false}"#).unwrap();
+        assert!(fit_at(&scene, &newer, &scene).unwrap().is_some());
+        let fitted = fs::read(&scene).unwrap();
+        assert_eq!(fit_at(&scene, &newer, &scene), Ok(None));
+        assert_eq!(fs::read(&scene).unwrap(), fitted);
+        // Elsewhere it is copied.
+        let copy = directory.path().join("copy.rscene");
+        assert_eq!(fit_at(&scene, &newer, &copy), Ok(None));
+        assert_eq!(fs::read(&copy).unwrap(), fitted);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
     }
 }

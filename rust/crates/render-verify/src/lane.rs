@@ -15,7 +15,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    fit::{fit, settings_of, Settings},
+    fit::{copy, fit, settings_of, Settings},
     image::{compare, heat_map, Image, ImageDiff},
 };
 
@@ -189,8 +189,7 @@ pub fn accept(
         .to_string_lossy()
         .into_owned();
     let copied = directory.join(&file_name);
-    fs::copy(renderer, &copied)
-        .map_err(|error| format!("{} -> {}: {error}", renderer.display(), copied.display()))?;
+    copy(renderer, &copied)?;
     let baseline = MachineBaseline {
         machine: machine.to_owned(),
         renderer: file_name,
@@ -1036,6 +1035,17 @@ mod tests {
         assert_eq!(median(&mut [3.0, 1.0, 2.0]), 2.0);
         assert_eq!(median(&mut [4.0, 1.0, 2.0, 3.0]), 2.5);
         assert_eq!(median(&mut []), 0.0);
+    }
+
+    #[test]
+    fn the_baseline_s_own_renderer_is_accepted_again_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let built = root.path().join("rusty-scene-render");
+        fs::write(&built, "a renderer").unwrap();
+        let accept = |renderer: &Path| accept(root.path(), "m", renderer, "base", "test").unwrap();
+        let stored = accept(&built).renderer_path(root.path());
+        assert_eq!(accept(&stored).renderer_path(root.path()), stored);
+        assert_eq!(fs::read(&stored).unwrap(), b"a renderer");
     }
 
     /// Held by each test that writes stub renderers and runs them. A script
