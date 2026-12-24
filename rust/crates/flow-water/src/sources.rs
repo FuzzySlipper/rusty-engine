@@ -66,6 +66,9 @@ pub struct Pool {
     pub area: f64,
     /// What of [`Water::crossed`] its level already counts, m³.
     pub had: f64,
+    /// How much may ever have come in on its account, less what went out, m³:
+    /// others may draw on the same water.
+    pub most: f64,
 }
 
 /// A source and the nodes its box reaches.
@@ -255,9 +258,16 @@ impl Water {
         if was == outside {
             return;
         }
+        let most = |of: Option<Outside>| Some(of?.pool?.most);
+        let more = most(outside) > most(was);
         let past: Vec<NodeId> = self.past.keys().copied().collect();
         for node in past {
             self.read_outside(node);
+            // It may have come to rest for want of any.
+            let starved = self.nodes[node as usize].short > 0.0;
+            if more && starved && self.past[&node] == Some(id) {
+                self.wake(node);
+            }
         }
     }
 
@@ -305,12 +315,14 @@ impl Water {
                 .map(|node| f64::from(self.nodes[node].out))
                 .sum();
             let crossed = self.crossed.get(&outside.account).copied().unwrap_or(0.0);
-            let has = (outside.level - f64::from(pool.bed)) * pool.area + crossed - pool.had;
-            if asked > has.max(0.0) {
-                let short = (1.0 - has.max(0.0) / asked) as f32;
-                for node in nodes.collect::<Vec<_>>() {
-                    self.nodes[node].short = short;
-                }
+            let has = (pool.most + crossed).max(0.0);
+            let short = if asked > has {
+                (1.0 - has / asked) as f32
+            } else {
+                0.0
+            };
+            for node in nodes.collect::<Vec<_>>() {
+                self.nodes[node].short = short;
             }
         }
     }
@@ -327,6 +339,7 @@ impl Water {
         let whose = self.outsides.iter().find(|(_, outside)| {
             (0..3).all(|k| (outside.min[k] - slack..=outside.max[k] + slack).contains(&middle[k]))
         });
+        let pooled = whose.is_some_and(|(_, outside)| outside.pool.is_some());
         let dry = self.space.node(id).floor - 1.0;
         let (head, gives) = whose.map_or((dry, true), |(_, outside)| self.stands(outside));
         let whose = whose.map(|(id, _)| *id);
@@ -334,6 +347,9 @@ impl Water {
         let (changed, was) = (!state.held || state.head != head, state.head);
         state.held = true;
         state.hold(head, gives);
+        if !pooled {
+            state.short = 0.0;
+        }
         let known = self.past.insert(id, whose).flatten();
         let inner = link.nodes[usize::from(link.nodes[0] == id)];
         let meets = was.max(head) > link.sill || self.nodes[inner as usize].volume > 0.0;

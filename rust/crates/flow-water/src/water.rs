@@ -98,7 +98,8 @@ pub(crate) struct NodeState {
     pub(crate) awake: bool,
     /// Kept at its head whatever flows through it: past the place's edge.
     pub(crate) held: bool,
-    /// The share of what is asked of it in a step that it has not, if held.
+    /// The share of what was last asked of it in a step that it had not, if
+    /// held.
     pub(crate) short: f32,
 }
 
@@ -108,7 +109,6 @@ impl NodeState {
     pub(crate) fn hold(&mut self, head: f32, gives: bool) {
         self.head = head;
         self.level = if gives { head } else { f32::NEG_INFINITY };
-        self.short = 0.0;
     }
 
     /// Whether it is held and has nothing to give.

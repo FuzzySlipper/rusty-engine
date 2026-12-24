@@ -161,6 +161,7 @@ impl Run {
         let [width, height, _] = self.grid.dims.map(|edge| edge as f32 * VOXEL);
         for z in 0..beyond.field.length() {
             let cell = beyond.field.index(0, z);
+            let area = f64::from(beyond.field.cell_size().powi(2));
             let outside = Outside {
                 min: [width, 0.0, z as f32],
                 max: [width, height, z as f32 + 0.999],
@@ -168,8 +169,9 @@ impl Run {
                 account: z as u64,
                 pool: Some(Pool {
                     bed: beyond.field.bed()[cell],
-                    area: f64::from(beyond.field.cell_size().powi(2)),
+                    area,
                     had: beyond.took[z],
+                    most: f64::from(beyond.field.depth()[cell]) * area - beyond.took[z],
                 }),
             };
             self.water.set_outside(z as u64, Some(outside));

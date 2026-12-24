@@ -8,7 +8,11 @@
 //! latest one without waiting. Drawn surfaces are projected by
 //! `render_projection::WaterSurfaceProjector`.
 
-use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ffi::c_void,
+    sync::Arc,
+};
 
 use csharp_engine_abi::*;
 use render_model::{RenderDiff, RenderFrameDiff, RenderLayer};
@@ -117,8 +121,10 @@ struct Field {
     origin: [f64; 3],
     incarnation: u64,
     admitted: f64,
-    /// How often other water was poured into it.
+    /// How often other water was poured into it, and those pours that the
+    /// latest snapshot does not show, each by its number, m³.
     pours: u64,
+    pouring: VecDeque<(u64, f64)>,
     /// The policy the latest change selected; its backlog bounds pending work.
     policy: Policy,
     shared: Arc<FieldShared>,
@@ -469,6 +475,22 @@ impl RuntimeWaterFieldBridge {
         })
     }
 
+    /// What a live field has once all that was poured into it and drawn from
+    /// it has reached it, m³.
+    pub(crate) fn has(&self, field: u64) -> f64 {
+        let Some(field) = self.fields.get(&field) else {
+            return 0.0;
+        };
+        let latest = &field.latest;
+        let pouring = field
+            .pouring
+            .iter()
+            .filter(|(pour, _)| *pour > latest.pours);
+        latest.volume
+            + latest.owed.values().sum::<f64>()
+            + pouring.map(|(_, volume)| volume).sum::<f64>()
+    }
+
     /// Water that runs into a live field at a shore, or out of it, m³, in
     /// effect from the next time the field is given. Says which of the field's
     /// pours it is.
@@ -478,6 +500,13 @@ impl RuntimeWaterFieldBridge {
         };
         field.pours += 1;
         let pours = field.pours;
+        let shown = field.latest.pours;
+        while field
+            .pouring
+            .pop_front_if(|(pour, _)| *pour <= shown)
+            .is_some()
+        {}
+        field.pouring.push_back((pours, volume));
         let mut pending = field.shared.pending.lock().expect("water field pending");
         pending.change(|changes| {
             *changes.poured.entry(shore).or_default() += volume;
@@ -619,6 +648,7 @@ impl RuntimeWaterFieldBridge {
                 incarnation: 0,
                 admitted: 0.0,
                 pours: 0,
+                pouring: VecDeque::new(),
                 policy,
                 shared,
                 latest: first,

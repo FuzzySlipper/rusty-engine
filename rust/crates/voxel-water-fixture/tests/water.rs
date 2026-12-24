@@ -227,6 +227,7 @@ fn a_puddle_past_the_edge_gives_what_it_has_and_no_more() {
         bed,
         area,
         had: 0.0,
+        most: has,
     };
     let puddle = flow_water::Outside {
         min: [3.0, 0.0, 0.0],

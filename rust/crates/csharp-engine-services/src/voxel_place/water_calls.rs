@@ -27,13 +27,17 @@ use crate::{
     composition::borrowed_slice,
     ocean::RuntimeOceanBridge,
     operation_diagnostics::serve,
-    water_field::{RuntimeWaterFieldBridge, Shore},
+    water_field::{FieldWater, RuntimeWaterFieldBridge, Shore},
     CsharpEngineServicesError,
 };
 
 /// How far what stands past the edge rises or falls before the worker is told,
 /// metres.
 const LEVEL_STEP: f64 = 1.0e-3;
+/// The share of what a field lets an opening have that this changes by before
+/// the worker is told, and what is too little to tell of, m³.
+const SHARE_STEP: f64 = 0.02;
+const DROP: f64 = 1.0e-6;
 /// How long a save waits for the worker to do what it was given.
 const SAVE_WAIT: Duration = Duration::from_secs(10);
 
@@ -69,6 +73,20 @@ struct Meets {
     /// what was by the last it shows.
     sent: VecDeque<(u64, f64)>,
     had: f64,
+    /// How much the field may ever have lost to it ([`Pool::most`]), by the
+    /// changes that say so: the worker goes by the first until it has the next.
+    most: VecDeque<(u64, f64)>,
+}
+
+/// What a field shares out among all the openings that draw on it, of every
+/// place, m³: together they never have more than it does.
+#[derive(Default)]
+struct Supply {
+    /// What it has, and what of that no opening was promised.
+    has: f64,
+    free: f64,
+    /// What they would draw if each were alone.
+    wants: f64,
 }
 
 /// What a place's water is drawn with: its surface, its side behind what can
@@ -92,47 +110,78 @@ impl Place {
         self.revision != self.latest.revision
     }
 
-    /// Gives the fields past its edge what ran out to them, and the worker the
-    /// heights that fields and seas stand at there.
-    fn meet(
-        &mut self,
-        corner: [f64; 3],
-        fields: &mut RuntimeWaterFieldBridge,
-        oceans: &RuntimeOceanBridge,
-    ) {
+    /// Gives the fields past its edge what ran out to them, and takes from them
+    /// what came in.
+    fn pay(&mut self, corner: [f64; 3], fields: &mut RuntimeWaterFieldBridge) {
         let Some(kept) = &mut self.water else { return };
         let water = self.latest.water.as_deref();
         for owing in (kept.parted.iter_mut()).filter_map(|(_, was)| was.owing(water)) {
             owing.pay(fields);
         }
         (kept.parted).retain(|(last, _)| *last > self.latest.revision);
+        for meets in kept.meets.values_mut().filter(|meets| meets.field != 0) {
+            let [min, max] = meets.reaches(corner);
+            meets.shore = fields.shore(meets.field, min, max).or(meets.shore);
+            if let Some(owing) = meets.owing(water) {
+                meets.sent.push_back((owing.pay(fields), meets.passed));
+            }
+        }
+    }
+
+    /// Adds what its openings may still draw from fields, and what they would.
+    fn ask(&mut self, fields: &RuntimeWaterFieldBridge, supplies: &mut BTreeMap<u64, Supply>) {
+        let Some(kept) = &mut self.water else { return };
+        let parted = kept.parted.iter_mut().map(|(_, was)| (false, was));
+        let all = kept.meets.values_mut().map(|meets| (true, meets));
+        for (stays, meets) in all.chain(parted).filter(|(_, meets)| meets.field != 0) {
+            let supply = supplies.entry(meets.field).or_insert_with(|| {
+                let has = fields.has(meets.field);
+                Supply {
+                    has,
+                    free: has,
+                    wants: 0.0,
+                }
+            });
+            supply.free -= meets.promised(self.latest.revision);
+            let shore = meets.shore.filter(|_| stays);
+            let stands = shore.and_then(|shore| fields.stands_at(meets.field, shore));
+            supply.wants += stands.map_or(0.0, |water| meets.wants(&water));
+        }
+    }
+
+    /// Tells the worker the heights that fields and seas stand at past the
+    /// place's edge, and how much of the fields' water it may have.
+    fn meet(
+        &mut self,
+        corner: [f64; 3],
+        fields: &RuntimeWaterFieldBridge,
+        oceans: &RuntimeOceanBridge,
+        supplies: &mut BTreeMap<u64, Supply>,
+    ) {
+        let Some(kept) = &mut self.water else { return };
         let mut changed = BTreeMap::new();
         for (id, meets) in &mut kept.meets {
-            let centre = [0, 1, 2].map(|axis| corner[axis] + meets.centre[axis]);
-            let [min, max] =
-                [-1.0, 1.0].map(|way| [0, 2].map(|axis| centre[axis] + way * meets.half[axis]));
+            let [min, max] = meets.reaches(corner);
             let stands = if meets.field != 0 {
+                // None where the field is not there.
                 let shore = fields.shore(meets.field, min, max);
-                meets.shore = shore.or(meets.shore);
-                if let Some(owing) = meets.owing(water) {
-                    meets.sent.push_back((owing.pay(fields), meets.passed));
-                }
                 let stands = shore.and_then(|shore| fields.stands_at(meets.field, shore));
                 stands.map(|water| {
-                    while let Some((_, had)) = meets.sent.pop_front_if(|sent| sent.0 <= water.pours)
-                    {
-                        meets.had = had;
-                    }
+                    let wants = meets.wants(&water);
+                    let supply = supplies.entry(meets.field).or_default();
+                    let gets = supply.share(wants, meets.promised(self.latest.revision));
                     let pool = Pool {
                         bed: (water.bed - corner[1]) as f32,
                         area: water.area,
                         had: meets.had,
+                        most: gets - meets.passed,
                     };
                     (water.level, Some(pool))
                 })
             } else {
                 let [_, commits] = oceans.call();
                 let sea = oceans.at(meets.ocean, commits);
+                let centre = [0, 1, 2].map(|axis| corner[axis] + meets.centre[axis]);
                 let across = 2.0 * meets.half[0].max(meets.half[2]);
                 sea.and_then(|sea| sea.wave(centre, across, &mut None))
                     .map(|wave| (wave.surface, None))
@@ -140,12 +189,18 @@ impl Place {
             // None where there is no water, as past the shore of an ocean.
             let stands = stands.map(|(level, pool)| meets.outside(level - corner[1], pool));
             let same = match (&stands, &meets.told) {
-                (Some(stands), Some(told)) => same(stands, told),
+                (Some(stands), Some(told)) => same(stands, told, meets.passed),
                 (None, None) => true,
                 _ => false,
             };
             if !same {
                 meets.told = stands;
+                if meets.field != 0 {
+                    let most = stands.and_then(|stands| Some(stands.pool?.most));
+                    // By the change that this makes.
+                    let most = (self.revision + 1, most.unwrap_or(-meets.passed));
+                    meets.most.push_back(most);
+                }
                 changed.insert(*id, stands);
             }
         }
@@ -199,6 +254,23 @@ impl Owing {
     }
 }
 
+impl Supply {
+    /// What of it an opening may have that would draw so much, and was
+    /// promised so much before. When there is too little for all, each has its
+    /// part, but no more of it than the others were not promised: they may be
+    /// drawing it now.
+    fn share(&mut self, wants: f64, promised: f64) -> f64 {
+        let all = if self.wants > self.has {
+            (self.has / self.wants).max(0.0)
+        } else {
+            1.0
+        };
+        let more = (wants * all - promised).min(self.free.max(0.0));
+        self.free -= more.max(0.0);
+        promised + more
+    }
+}
+
 impl Kept {
     /// What its fields are owed as the place goes.
     pub(super) fn close(self, water: Option<&WaterSnapshot>) -> Vec<Owing> {
@@ -222,7 +294,33 @@ impl Meets {
             passed: 0.0,
             sent: VecDeque::new(),
             had: 0.0,
+            most: VecDeque::new(),
         }
+    }
+
+    /// The box it covers of a field, along x and z.
+    fn reaches(&self, corner: [f64; 3]) -> [[f64; 2]; 2] {
+        [-1.0, 1.0]
+            .map(|way| [0, 2].map(|axis| corner[axis] + self.centre[axis] + way * self.half[axis]))
+    }
+
+    /// What it would draw from a field that stands so, m³: all that is there.
+    fn wants(&mut self, water: &FieldWater) -> f64 {
+        while let Some((_, had)) = self.sent.pop_front_if(|sent| sent.0 <= water.pours) {
+            self.had = had;
+        }
+        let on_its_way = self.passed - self.had;
+        ((water.level - water.bed) * water.area + on_its_way).max(0.0)
+    }
+
+    /// What it may still draw, m³, by all that its worker may go by, which has
+    /// done the changes up to this one.
+    fn promised(&mut self, done: u64) -> f64 {
+        while self.most.get(1).is_some_and(|(change, _)| *change <= done) {
+            self.most.pop_front();
+        }
+        let most = self.most.iter().map(|(_, most)| *most);
+        most.reduce(f64::max).map_or(0.0, |most| most + self.passed)
     }
 
     /// Takes what crossed since the last time as passed on.
@@ -251,11 +349,15 @@ impl Meets {
 }
 
 /// Whether two readings of what stands past the edge say the same of it: what
-/// the later has had more of water from the place, it stands higher by.
-fn same(one: &Outside, other: &Outside) -> bool {
+/// the later has had more of water from the place, it stands higher by. So
+/// much was passed on to it and drawn from it.
+fn same(one: &Outside, other: &Outside, passed: f64) -> bool {
     let still = |of: &Outside| of.level - of.pool.map_or(0.0, |pool| pool.had / pool.area);
     let ground = |of: &Outside| of.pool.map(|pool| (pool.bed, pool.area));
-    (still(one) - still(other)).abs() < LEVEL_STEP && ground(one) == ground(other)
+    let [most, told] = [one, other].map(|of| of.pool.map_or(0.0, |pool| pool.most + passed));
+    (still(one) - still(other)).abs() < LEVEL_STEP
+        && ground(one) == ground(other)
+        && (most - told).abs() <= (SHARE_STEP * most).max(DROP)
 }
 
 /// A place's water as a call finds it, for what floats in it while a world
@@ -329,10 +431,17 @@ impl RuntimeVoxelPlaceBridge {
             .filter(|(_, place)| place.water.is_some())
             .filter_map(|(handle, place)| Some((*handle, self.corner(place).ok()?)))
             .collect();
+        for (handle, corner) in &flooded {
+            (self.places.get_mut(handle).expect("listed above")).pay(*corner, fields);
+        }
+        let mut supplies = BTreeMap::new();
+        for (handle, _) in &flooded {
+            (self.places.get_mut(handle).expect("listed above")).ask(fields, &mut supplies);
+        }
         let mut operations = Vec::new();
         for (handle, corner) in flooded {
             let place = self.places.get_mut(&handle).expect("listed above");
-            place.meet(corner, fields, oceans);
+            place.meet(corner, fields, oceans, &mut supplies);
             let look = place.water.as_mut().and_then(|water| water.look.as_mut());
             let Some(look) = look else { continue };
             let placement = WaterSurfacePlacement {

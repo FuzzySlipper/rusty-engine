@@ -246,6 +246,25 @@ fn house_on_the_shore() -> House {
     house
 }
 
+/// A field past the place's edge, up to so far out of it and between two
+/// heights.
+fn outside(
+    id: u64,
+    field: NativeWaterFieldHandle,
+    out: f32,
+    [low, high]: [f32; 2],
+) -> NativePlaceWaterOutside {
+    /// Just within the edge: beside the house the place is open below.
+    const NEAR: f32 = 3.3;
+    NativePlaceWaterOutside {
+        id,
+        center: at((NEAR + 3.5 + out) / 2.0, (low + high) / 2.0, 0.0),
+        half_extents: at((3.5 + out - NEAR) / 2.0, (high - low) / 2.0, 2.2),
+        field: NativeOptionalWaterField { field },
+        ..NativePlaceWaterOutside::default()
+    }
+}
+
 impl House {
     /// A field at the place's edge, 5 m out and 4 along it, whose rows along
     /// the edge have these heights and depths.
@@ -278,24 +297,37 @@ impl House {
     /// of one id, or parts it from any.
     fn join(&mut self, field: Option<(NativeWaterFieldHandle, f32)>) {
         const ID: u64 = 7;
-        /// Just within the edge: beside the house the place is open below.
-        const NEAR: f32 = 3.3;
-        let outside = field.map(|(field, out)| NativePlaceWaterOutside {
-            id: ID,
-            center: at((NEAR + 3.5 + out) / 2.0, 1.0, 0.0),
-            half_extents: at((3.5 + out - NEAR) / 2.0, 2.0, 2.2),
-            field: NativeOptionalWaterField { field },
-            ..NativePlaceWaterOutside::default()
-        });
+        let outside = field.map(|(field, out)| outside(ID, field, out, [-1.0, 3.0]));
+        self.set_outsides(outside.as_slice(), &[ID][usize::from(outside.is_some())..]);
+    }
+
+    fn set_outsides(&mut self, outsides: &[NativePlaceWaterOutside], removed: &[u64]) {
         self.wet(|water, place| {
             let request = NativePlaceWaterOutsidesRequest {
                 place,
-                outsides: outside.as_slice().as_ptr(),
-                outsides_len: outside.as_slice().len(),
-                removed: &ID,
-                removed_len: usize::from(outside.is_none()),
+                outsides: outsides.as_ptr(),
+                outsides_len: outsides.len(),
+                removed: removed.as_ptr(),
+                removed_len: removed.len(),
             };
             unsafe { (water.set_outsides)(water.context, &request, std::ptr::null_mut()) }
+        });
+    }
+
+    /// Rains on a field for so many metres of depth a second.
+    fn rain(&mut self, field: NativeWaterFieldHandle, rate: f32) {
+        self.call(|_, api| {
+            let request = NativeWaterFieldSourcesRequest {
+                field,
+                uniform_rate: rate,
+                cells: std::ptr::null(),
+                cells_len: 0,
+            };
+            let (water, error) = (&api.water_field, std::ptr::null_mut());
+            let mut readout = NativeWaterFieldReadout::default();
+            let status =
+                unsafe { (water.set_sources)(water.context, &request, &mut readout, error) };
+            assert_eq!(status, ABI_OK);
         });
     }
 
@@ -424,6 +456,38 @@ fn a_place_that_unloads_as_it_floods_leaves_the_field_what_it_did_not_save() {
         let saved = house.unload(within);
         let sum = saved + house.beyond(field).volume;
         assert!(saved > 0.0 && (sum - 20.0).abs() < EXACT, "{sum} {saved}");
+    }
+}
+
+/// The opening's lower half and its upper one, each an outside of its own over
+/// the same cells of a field that stands above both, and is nearly empty.
+#[test]
+fn openings_over_the_same_water_share_it() {
+    const HIGH: f32 = 2.0;
+    for (depth, rate) in [(0.01, 0.0), (0.05, 0.0), (0.4, 0.0), (0.01, 0.1)] {
+        let mut house = house_on_the_shore();
+        let field = house.field([HIGH; 5], [depth, 0.0, 0.0, 0.0, 0.0]);
+        let halves = [(1, [0.0, 1.0]), (2, [1.0, 2.0])];
+        let outsides = halves.map(|(id, heights)| outside(id, field, 0.6, heights));
+        house.set_outsides(&outsides, &[]);
+        // Before it rains, both have come to rest for want of water.
+        for rate in [0.0, rate, 0.0] {
+            house.rain(field, rate);
+            for _ in 0..60 {
+                house.run_calls(1, 5);
+                house.beyond(field);
+            }
+        }
+        let came = house.water().volume;
+        let saved = house.unload(true);
+        let beyond = house.beyond(field);
+        let all = 4.0 * f64::from(depth) + beyond.source_volume;
+        assert!(came > 0.8 * all, "{came} of {all}");
+        let sum = saved + beyond.volume;
+        assert!(
+            (sum - all).abs() < EXACT,
+            "{sum} of {all}: {saved} {beyond:?}"
+        );
     }
 }
 
