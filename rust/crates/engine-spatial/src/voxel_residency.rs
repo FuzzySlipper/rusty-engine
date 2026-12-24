@@ -302,7 +302,7 @@ impl VoxelChunkResidencyService {
         scene.source_revision = scene.source_revision.next();
         // The coarse meshes the change reaches build with its meshes, with
         // any a synchronous change left to build.
-        let coarse = scene.keeps_coarse_meshes().then(|| {
+        let coarse = scene.coarse_chunks.is_some().then(|| {
             let mut coarse = crate::coarse_reach(&scene.voxel_world, &written.changed);
             coarse.extend(scene.take_stale_coarse());
             coarse
@@ -477,6 +477,9 @@ impl DeferredChunkRebuild {
             }
             Err(error) if scene.source_revision != self.accepted => Err(error),
             Err(error) => {
+                if let Some(levels) = &mut scene.cube_levels {
+                    levels.changed(self.previous.keys().copied());
+                }
                 for (coordinate, before) in self.previous {
                     scene.account_chunk(coordinate, None, false);
                     match before {

@@ -22,6 +22,7 @@ pub use crawler::{
     CrawlerStepReceipt, CrawlerSurface, CrawlerTransition,
 };
 mod acoustics;
+mod cube_levels;
 mod density_batch;
 mod entity_motion;
 pub use acoustics::{Enclosure, ENCLOSURE_METRES};
@@ -121,6 +122,7 @@ pub use trigger::{
     TriggerVolumeDiagnosticCode, TriggerVolumeError, TriggerVolumeSystem,
 };
 
+pub use cube_levels::{CubeLevels, CubeLevelsRebuild, CUBE_LEVELS};
 pub use svc_collision::{
     cast_character_capsule_against_obstacles, character_capsule_overlap_obstacles,
     CharacterCapsule, CharacterCapsuleCastHit, CharacterCapsuleOverlap,
@@ -436,6 +438,8 @@ pub struct VoxelCollisionScene {
     /// Chunks whose coarse mesh a synchronous change dropped, to be built on
     /// a worker thread ([`DeferredChunkRebuild::coarse`]).
     stale_coarse: BTreeSet<ChunkCoord>,
+    /// What a scene of cubes keeps for that instead.
+    cube_levels: Option<cube_levels::KeptLevels>,
     /// Each resident chunk's share of `solid_voxel_count`, so a chunk that
     /// leaves is accounted without walking its voxels.
     chunk_accounts: BTreeMap<ChunkCoord, usize>,
@@ -751,6 +755,7 @@ impl VoxelCollisionScene {
             mesh_history_chunks: 0,
             coarse_chunks: None,
             stale_coarse: BTreeSet::new(),
+            cube_levels: None,
             chunk_accounts,
             source_revision: revisions.source,
             projected_revision: None,
@@ -857,6 +862,12 @@ impl VoxelCollisionScene {
             return;
         }
         self.mesh_options.distance_fields = enabled;
+        if self.cube_levels.is_some() {
+            self.cube_levels = Some(cube_levels::KeptLevels::build(
+                &self.voxel_world,
+                &self.mesh_options,
+            ));
+        }
         let coordinates: Vec<ChunkCoord> = self.mesh_chunks.keys().copied().collect();
         let refreshed: Vec<(ChunkCoord, VoxelMeshChunk)> =
             surface_collision::in_parallel(&coordinates, |coordinate| {
@@ -923,10 +934,16 @@ impl VoxelCollisionScene {
         Ok(())
     }
 
-    /// Whether a distant chunk can be drawn coarse: some material is
-    /// reconstructed and the chunk edge is even.
+    /// Whether a distant chunk can be drawn coarse: the chunk edge is even.
+    /// A scene of cubes alone is drawn from its levels
+    /// ([`Self::cube_levels`]), any other from its chunks' coarse meshes.
     pub fn has_coarse_meshes(&self) -> bool {
-        !self.mesh_options.all_greedy() && self.chunk_size.is_multiple_of(2)
+        self.chunk_size.is_multiple_of(2)
+    }
+
+    /// Whether its distant chunks have coarse meshes of their own.
+    fn coarse_chunk_by_chunk(&self) -> bool {
+        self.has_coarse_meshes() && !self.mesh_options.all_greedy()
     }
 
     /// The meshes distant chunks are drawn with, in input order: their
@@ -934,14 +951,14 @@ impl VoxelCollisionScene {
     /// (`svc_mesh::mesh_chunk_coarse_in_world`), built in parallel, and the
     /// time spent meshing them. Drawing only: collision and picking keep
     /// each chunk's own mesh. `None` for a chunk without a mesh, or for
-    /// every chunk when the scene has no coarse meshes.
+    /// every chunk of a scene of cubes alone.
     pub fn coarse_mesh_chunks(&self, chunks: &[[i64; 3]]) -> CoarseMeshes {
         let coordinates: Vec<_> = chunks
             .iter()
             .map(|chunk| ChunkCoord::new(chunk[0], chunk[1], chunk[2]))
             .collect();
         let built = surface_collision::in_parallel(&coordinates, |coordinate| {
-            if !self.has_coarse_meshes() || !self.mesh_chunks.contains_key(&coordinate) {
+            if !self.coarse_chunk_by_chunk() || !self.mesh_chunks.contains_key(&coordinate) {
                 return None;
             }
             let started = Instant::now();
@@ -990,14 +1007,21 @@ impl VoxelCollisionScene {
     /// deferred residency change with its meshes, a synchronous change in a
     /// follow-up ([`DeferredChunkRebuild::coarse`]), and until then the
     /// chunks it reached have none. Either way consumers compare every chunk
-    /// once. A scene without coarse meshes ([`Self::has_coarse_meshes`])
-    /// keeps none.
+    /// once. A scene that has none ([`Self::has_coarse_meshes`]) keeps none.
+    /// A scene of cubes alone keeps its levels, which every change leaves as
+    /// they were until a worker has taken it in
+    /// ([`Self::rebuild_cube_levels`]).
     pub fn set_coarse_meshes(&mut self, keep: bool) {
         let keep = keep && self.has_coarse_meshes();
-        if keep == self.coarse_chunks.is_some() {
+        if keep == self.keeps_coarse_meshes() {
             return;
         }
+        if !keep || self.mesh_options.all_greedy() {
+            self.cube_levels =
+                keep.then(|| cube_levels::KeptLevels::build(&self.voxel_world, &self.mesh_options));
+        }
         self.stale_coarse.clear();
+        let keep = keep && self.coarse_chunk_by_chunk();
         self.coarse_chunks = keep.then(|| {
             let coordinates: Vec<_> = self.mesh_chunks.keys().copied().collect();
             let source = self.rebuild_source();
@@ -1012,9 +1036,9 @@ impl VoxelCollisionScene {
         self.mesh_history_chunks = 0;
     }
 
-    /// Whether the scene keeps its chunks' coarse meshes.
+    /// Whether the scene keeps what its distant chunks are drawn from.
     pub fn keeps_coarse_meshes(&self) -> bool {
-        self.coarse_chunks.is_some()
+        self.coarse_chunks.is_some() || self.cube_levels.is_some()
     }
 
     /// A chunk's kept coarse mesh: `None` when the scene keeps none, or the
@@ -1036,6 +1060,12 @@ impl VoxelCollisionScene {
         self.mesh_chunks
             .get(&ChunkCoord::new(chunk[0], chunk[1], chunk[2]))
             .map(|chunk| chunk.as_ref())
+    }
+
+    /// [`Self::mesh_chunk`] as the scene shares it.
+    pub fn shared_mesh_chunk(&self, chunk: [i64; 3]) -> Option<&Arc<VoxelMeshChunk>> {
+        self.mesh_chunks
+            .get(&ChunkCoord::new(chunk[0], chunk[1], chunk[2]))
     }
 
     pub fn mesh_update(&self) -> &VoxelChunkMeshUpdate {
@@ -1132,6 +1162,7 @@ impl VoxelCollisionScene {
                     .collect(),
             );
         }
+        candidate.cube_levels = self.cube_levels.as_ref().map(|kept| kept.rebased(grid));
         // Every mesh moved: readers compare them all, as after a build.
         candidate.mesh_update = VoxelChunkMeshUpdate {
             source_revision: self.source_revision,
@@ -1883,6 +1914,10 @@ impl VoxelCollisionScene {
         reach: BTreeSet<ChunkCoord>,
         built: Option<BTreeMap<ChunkCoord, Option<Arc<VoxelMeshChunk>>>>,
     ) -> BTreeSet<ChunkCoord> {
+        if let Some(levels) = &mut self.cube_levels {
+            levels.changed(reach);
+            return BTreeSet::new();
+        }
         let Some(kept) = self.coarse_chunks.as_mut() else {
             return BTreeSet::new();
         };
@@ -2140,7 +2175,11 @@ impl RebuildSource<'_> {
             meshes: BTreeMap::new(),
             fields: Vec::new(),
             colliders: Vec::new(),
-            coarse_reach: coarse_reach(self.world, changed),
+            coarse_reach: if greedy {
+                changed.clone()
+            } else {
+                coarse_reach(self.world, changed)
+            },
             coarse: None,
             microseconds: 0,
             collider_microseconds: 0,
@@ -2396,8 +2435,8 @@ pub(crate) struct ChunkRebuild {
     meshes: BTreeMap<ChunkCoord, Option<Arc<VoxelMeshChunk>>>,
     fields: Vec<(ChunkCoord, Vec<u8>)>,
     colliders: Vec<(ChunkCoord, Option<PreparedChunkParts>)>,
-    /// The chunks whose coarse meshes the change reaches, and those built,
-    /// if any were.
+    /// The chunks whose coarse meshes the change reaches, of a scene of cubes
+    /// those that changed; and the coarse meshes built, if any were.
     coarse_reach: BTreeSet<ChunkCoord>,
     coarse: Option<BTreeMap<ChunkCoord, Option<Arc<VoxelMeshChunk>>>>,
     microseconds: u64,

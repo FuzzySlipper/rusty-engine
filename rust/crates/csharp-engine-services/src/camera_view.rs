@@ -21,6 +21,9 @@ use render_model::{
     ToneMappingOperator, WetnessDescriptor, WindDescriptor,
 };
 
+use render_projection::Zoom;
+
+use crate::voxel_scene_presentation::Sight;
 use crate::{
     appearance::RuntimeAppearanceCall, composition::borrowed_slice, CsharpEngineServicesError,
 };
@@ -66,6 +69,14 @@ struct RetainedComposition {
     views: Vec<RendererCompositionView>,
     presentations: Vec<RendererCompositionPresentation>,
 }
+
+/// The height a view is taken to have while no page reports its surface, as
+/// headless.
+const UNREPORTED_HEIGHT: f64 = 1080.0;
+const UNREPORTED_WIDTH: f64 = 1920.0;
+
+/// The vertical field of view a view narrower than is zoomed in, in degrees.
+const ZOOMED_BELOW: f64 = 50.0;
 
 struct CameraEntry {
     descriptor: NativeCameraDescriptor,
@@ -618,17 +629,48 @@ impl RuntimeCameraViewBridge {
         perspective.then(|| (0.5 * projection.fov_y_degrees.to_radians()).tan())
     }
 
+    /// The lowest-ordered primary view.
+    fn primary_view(&self) -> Option<&NativeCameraCompositionView> {
+        (self.state.views.iter().enumerate())
+            .filter(|(_, view)| view.target.value == 0)
+            .min_by_key(|(index, view)| (view.order, *index))
+            .map(|(_, view)| view)
+    }
+
     /// The camera of the lowest-ordered primary view and where it stands.
     pub(crate) fn primary_camera(&self) -> Option<(u64, [f64; 3])> {
-        let (_, view) = self
-            .state
-            .views
-            .iter()
-            .enumerate()
-            .filter(|(_, view)| view.target.value == 0)
-            .min_by_key(|(index, view)| (view.order, *index))?;
-        let camera = view.camera.value;
+        let camera = self.primary_view()?.camera.value;
         Some((camera, self.camera_position(camera)?))
+    }
+
+    /// How large that view draws things, at `render_scale`.
+    pub(crate) fn primary_sight(&self, render_scale: f64) -> Option<Sight> {
+        let view = self.primary_view()?;
+        let entry = self.state.cameras.get(&view.camera.value)?;
+        let projection = entry.descriptor.projection;
+        let camera = composition_camera(String::new(), entry);
+        let [wide, high] = if self.surface.reported {
+            [self.surface.device_width, self.surface.device_height]
+        } else {
+            [UNREPORTED_WIDTH, UNREPORTED_HEIGHT]
+        };
+        let [wide, high] = [wide * view.viewport.width, high * view.viewport.height];
+        let half_height = self.half_height(view.camera.value);
+        let ordinary = (0.5 * ZOOMED_BELOW.to_radians()).tan();
+        let zoom = half_height
+            .filter(|half| *half < ordinary)
+            .map(|half| Zoom {
+                toward: camera.axes()[2],
+                half_angle: (half * (wide / high).hypot(1.0)).atan(),
+                times: ordinary / half,
+            });
+        let seen = half_height.map_or(projection.vertical_size, |half| 2.0 * half.max(ordinary));
+        Some(Sight {
+            pixels_a_metre: high / seen,
+            orthographic: half_height.is_none(),
+            drawn_pixel: 1.0 / render_scale,
+            zoom,
+        })
     }
 
     /// Sets one of the settings that draw with textures, or takes it away.
@@ -3367,6 +3409,33 @@ mod tests {
             viewport,
             viewmodel_fov_y_degrees: 0.0,
         }
+    }
+
+    #[test]
+    fn a_narrow_view_is_an_ordinary_one_that_sees_its_middle_larger() {
+        let mut bridge = RuntimeCameraViewBridge::new();
+        bridge.begin_call();
+        let mut looking = camera_descriptor(FULL);
+        looking.pose.yaw_degrees = 90.0;
+        looking.projection.fov_y_degrees = 60.0;
+        let camera = bridge.create(looking).unwrap();
+        bridge.set_active(camera).unwrap();
+        let ordinary = bridge.primary_sight(1.0).unwrap();
+        assert_eq!(ordinary.zoom, None);
+        looking.projection.fov_y_degrees = 10.0;
+        bridge
+            .update(NativeCameraUpdateRequest {
+                camera,
+                descriptor: looking,
+            })
+            .unwrap();
+        let narrow = bridge.primary_sight(1.0).unwrap();
+        let zoom = narrow.zoom.unwrap();
+        // Together they are as large as the view draws.
+        let drawn = UNREPORTED_HEIGHT / (2.0 * 5.0_f64.to_radians().tan());
+        assert!((narrow.pixels_a_metre * zoom.times - drawn).abs() < 1e-6 * drawn);
+        assert!(zoom.toward[0] > 0.999, "{:?}", zoom.toward);
+        assert!((zoom.half_angle.to_degrees() - 10.1).abs() < 0.1);
     }
 
     fn target_descriptor() -> NativeCameraTargetDescriptor {

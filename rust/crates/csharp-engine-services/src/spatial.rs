@@ -179,6 +179,9 @@ pub(crate) struct SpatialSession {
     /// Deferred residency changes' meshes and colliders, oldest first,
     /// building on worker threads until they install.
     pub(crate) deferred: std::collections::VecDeque<engine_spatial::DeferredChunkRebuild>,
+    /// The scene's levels taking in its changes on a worker thread. Nothing
+    /// waits for it: what is far shows a change a little later.
+    cube_levels: Option<engine_spatial::CubeLevelsRebuild>,
     /// Deferred static collision and spatial content batches, prepared one
     /// at a time.
     static_deferred: static_deferred::StaticDeferred,
@@ -303,14 +306,21 @@ impl RuntimeSpatialBridge {
     }
 
     /// Keep a session's coarse meshes while a presentation draws its distant
-    /// chunks coarse, or drop them (`VoxelCollisionScene::set_coarse_meshes`).
-    /// Nothing happens when they are already so.
+    /// chunks coarse, or drop them (`VoxelCollisionScene::set_coarse_meshes`):
+    /// `smooth` for a scene with reconstructed materials, `cubes` for one of
+    /// cubes alone. Nothing happens when they are already so.
     pub(crate) fn keep_coarse_meshes(
         &mut self,
         handle: NativeSpatialSessionHandle,
-        keep: bool,
+        smooth: bool,
+        cubes: bool,
     ) -> Result<(), CsharpEngineServicesError> {
         let scene = &self.session_mut(handle)?.scene;
+        let keep = if scene.mesh_options().all_greedy() {
+            cubes
+        } else {
+            smooth
+        };
         if scene.keeps_coarse_meshes() == (keep && scene.has_coarse_meshes()) {
             return Ok(());
         }
@@ -381,6 +391,7 @@ impl RuntimeSpatialBridge {
             })
             .map(|(value, _)| NativeSpatialSessionHandle { value: *value })
             .collect();
+        self.install_cube_levels();
         for handle in handles {
             let started = std::time::Instant::now();
             let _ = self.edit_scene_deferring(handle, |session| {
@@ -470,6 +481,7 @@ impl RuntimeSpatialBridge {
                 last_character_obstacles: Vec::new(),
                 triggers: TriggerVolumeSystem::default(),
                 deferred: Default::default(),
+                cube_levels: None,
                 static_deferred: Default::default(),
                 heightfield_colliders: Default::default(),
                 vegetation_colliders: Default::default(),

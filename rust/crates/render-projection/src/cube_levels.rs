@@ -1,0 +1,880 @@
+//! Which pieces a scene of cubes is drawn in: its chunks near the viewer, and
+//! farther out sections of its levels (`engine_spatial::CubeLevels`), each
+//! level from twice the distance of the one before. Where pieces of two
+//! levels meet, a seam, a mesh of the faces neither has
+//! (`VoxelCollisionScene::level_seam`), goes with the finer.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use core_space::Direction6;
+use engine_spatial::{VoxelCollisionScene, VoxelMeshChunk, CUBE_LEVELS};
+
+use crate::voxel::{VoxelLevelOfDetail, Zoom, COARSE_HYSTERESIS};
+
+/// A chunk of the scene at level 0, or a section of a level.
+pub(crate) type Piece = (u32, [i64; 3]);
+
+/// How far the viewer goes before pieces are chosen again, in widths of a
+/// chunk: well within what the hysteresis leaves between two choices.
+const CHOOSE_AGAIN_AFTER: f64 = 0.25;
+
+/// By what share the distance the levels go by may change before pieces are
+/// chosen again: a field of view that eases over a second moves it every
+/// update.
+const EASES_BY: f64 = 0.04;
+
+/// How far it may go before they are chosen and drawn at once, in widths of a
+/// chunk: it jumped, and what it sees now is drawn for elsewhere.
+const JUMPED: f64 = 4.0;
+
+/// How many pieces are drawn in finer ones at a time, those that look the
+/// coarsest first, and how many in wider ones: a view that zooms in sharpens
+/// over some updates, and none of them takes long.
+const SPLITS: usize = 16;
+const JOINS: usize = 32;
+
+/// For how many updates what a view zoomed in on stays as fine: it may look
+/// again.
+const ZOOM_HOLDS: u32 = 150;
+
+/// By what share of its angle a zoomed view turns before pieces are chosen
+/// again, and how much wider than it is what it sees is taken to be, and what
+/// it saw.
+const TURNS_BY: f64 = 0.1;
+const SEES: f64 = 1.15;
+const SAW: f64 = 1.4;
+
+/// Over how many updates the seams of pieces chosen again are made.
+const SHARES: usize = 4;
+
+type Pieces = BTreeMap<Piece, Option<Arc<VoxelMeshChunk>>>;
+
+/// The pieces an instance is drawn in.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DrawnPieces {
+    /// Those chosen, with their meshes: `None` where one shows no face.
+    pieces: Pieces,
+    /// The seams on the finer piece's sides.
+    seams: BTreeMap<(Piece, Direction6), VoxelMeshChunk>,
+    /// What they were chosen by; `None` before anything was.
+    chosen: Option<Chosen>,
+    /// Some are still finer or wider than they should be ([`SPLITS`]).
+    unfinished: bool,
+    /// Those chosen since, drawn once their seams are made.
+    next: Option<Next>,
+    /// The closest of late a view zoomed in, and how many updates ago.
+    zoom: Option<(Zoom, u32)>,
+}
+
+/// Whether what is chosen for a view zoomed by one is right for the other.
+fn zooms_alike(one: Option<Zoom>, other: Option<Zoom>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => {
+            let along: f64 = (0..3)
+                .map(|axis| one.toward[axis] * other.toward[axis])
+                .sum();
+            (one.times / other.times - 1.0).abs() <= EASES_BY
+                && along >= (TURNS_BY * one.half_angle).cos()
+        }
+        (one, other) => one.is_none() && other.is_none(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Chosen {
+    level: VoxelLevelOfDetail,
+    levels_state: u64,
+    mesh_state: u64,
+}
+
+impl Chosen {
+    fn now(scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> Self {
+        Self {
+            level: *level,
+            levels_state: scene.cube_levels_state(),
+            mesh_state: scene.mesh_state(),
+        }
+    }
+
+    /// Whether the scene is as it was then.
+    fn holds(&self, scene: &VoxelCollisionScene) -> bool {
+        (self.levels_state, self.mesh_state) == (scene.cube_levels_state(), scene.mesh_state())
+    }
+
+    /// Whether the viewer went `far` widths of a chunk since.
+    fn left(&self, scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail, far: f64) -> bool {
+        let apart = (0..3)
+            .map(|axis| (level.viewer[axis] - self.level.viewer[axis]).powi(2))
+            .sum::<f64>();
+        // Not a number, and so not far, from nobody's place to the same.
+        apart.sqrt() > far * extent(scene, 0)
+    }
+}
+
+/// Pieces chosen again, and what is left to make before they are drawn.
+#[derive(Debug, Clone)]
+struct Next {
+    chosen: Chosen,
+    pieces: Pieces,
+    unfinished: bool,
+    changes: PieceChanges,
+    /// The sides that may have another seam than now.
+    sides: Vec<(Piece, Direction6)>,
+    /// The seams of the first of them.
+    seams: Vec<Option<VoxelMeshChunk>>,
+}
+
+/// What an update changed: pieces and seams to draw anew, move or remove.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PieceChanges {
+    pub pieces: BTreeSet<Piece>,
+    pub seams: BTreeSet<(Piece, Direction6)>,
+    /// The scene is as it was, seen from elsewhere.
+    pub detail_alone: bool,
+    /// Those that give way to finer ones.
+    pub refined: BTreeSet<Piece>,
+}
+
+/// What a check found of the pieces drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PieceCheck {
+    /// They are right, or the next ones are not ready.
+    Stay,
+    /// They were chosen again, and the next ones wait for their seams.
+    Chosen,
+    /// An update changes them.
+    Change,
+}
+
+impl Next {
+    fn new(drawn: &DrawnPieces, scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> Self {
+        // A viewer that jumped sees everything anew, and at once.
+        let some = (drawn.chosen).is_some_and(|chosen| !chosen.left(scene, level, JUMPED));
+        let Choice {
+            pieces, unfinished, ..
+        } = Choice::of(scene, level, &drawn.pieces, some);
+        let mut changed = BTreeSet::new();
+        for (piece, mesh) in &pieces {
+            let same = match (drawn.pieces.get(piece), mesh) {
+                (Some(Some(held)), Some(mesh)) => Arc::ptr_eq(held, mesh),
+                (Some(None), None) => true,
+                _ => false,
+            };
+            if !same {
+                changed.insert(*piece);
+            }
+        }
+        let gone = (drawn.pieces.keys()).filter(|piece| !pieces.contains_key(piece));
+        let gone: BTreeSet<Piece> = gone.copied().collect();
+        changed.extend(&gone);
+        let mut refined = gone;
+        refined.retain(|(level, coord)| {
+            let mut wider = (level + 1)..=CUBE_LEVELS;
+            *level > 0
+                && !wider.any(|over| {
+                    pieces.contains_key(&(over, coord.map(|edge| edge >> (over - level))))
+                })
+        });
+
+        // A piece that changed may meet others anew on each side, and finer
+        // ones beside it meet it.
+        let mut sides = BTreeSet::new();
+        for piece in &changed {
+            for side in Direction6::ALL {
+                sides.insert((*piece, side));
+                finer_beside(&pieces, scene, *piece, side, &mut sides);
+            }
+        }
+        Self {
+            chosen: Chosen::now(scene, level),
+            pieces,
+            unfinished,
+            changes: PieceChanges {
+                pieces: changed,
+                seams: BTreeSet::new(),
+                refined,
+                detail_alone: drawn.chosen.is_some_and(|chosen| chosen.holds(scene)),
+            },
+            sides: sides.into_iter().collect(),
+            seams: Vec::new(),
+        }
+    }
+
+    /// Make at most `count` more seams. Returns whether all are made.
+    fn make(&mut self, scene: &VoxelCollisionScene, count: usize) -> bool {
+        for (piece, side) in self.sides.iter().skip(self.seams.len()).take(count) {
+            let beside = (self.pieces.contains_key(piece))
+                .then(|| wider_beside(&self.pieces, *piece, *side))
+                .flatten();
+            let seam = beside.and_then(|beside| scene.level_seam(*piece, *side, beside));
+            self.seams.push(seam);
+        }
+        self.seams.len() == self.sides.len()
+    }
+}
+
+impl DrawnPieces {
+    pub fn is_chosen(&self) -> bool {
+        self.chosen.is_some()
+    }
+
+    pub fn mesh(&self, piece: Piece) -> Option<&VoxelMeshChunk> {
+        self.pieces.get(&piece)?.as_deref()
+    }
+
+    pub fn seam(&self, seam: (Piece, Direction6)) -> Option<&VoxelMeshChunk> {
+        self.seams.get(&seam)
+    }
+
+    /// How many sections it is drawn in.
+    pub fn section_count(&self) -> usize {
+        let sections = self.pieces.range((1, [i64::MIN; 3])..);
+        sections.filter(|(_, mesh)| mesh.is_some()).count()
+    }
+
+    /// Whether the pieces may no longer be those `level` draws: the viewer
+    /// went some way, or the levels took in a change. A change of the scene's
+    /// own chunks is drawn when it is projected.
+    fn may_change(&self, scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> bool {
+        self.chosen.is_none_or(|chosen| {
+            chosen.levels_state != scene.cube_levels_state()
+                || self.unfinished
+                || !zooms_alike(chosen.level.zoom, level.zoom)
+                || (chosen.level.coarse_distance / level.coarse_distance - 1.0).abs() > EASES_BY
+                || chosen.left(scene, level, CHOOSE_AGAIN_AFTER)
+        })
+    }
+
+    /// `level` as the pieces are chosen by it: with what a view saw closer of
+    /// late.
+    fn held(&self, level: &VoxelLevelOfDetail) -> VoxelLevelOfDetail {
+        let closer = |held: &Zoom| level.zoom.is_none_or(|zoom| zoom.times < held.times);
+        VoxelLevelOfDetail {
+            zoom: (self.zoom.map(|(held, _)| held).filter(closer)).or(level.zoom),
+            ..*level
+        }
+    }
+
+    /// An update went by with the view at `zoom`.
+    fn hold(&mut self, zoom: Option<Zoom>) {
+        match (&mut self.zoom, zoom) {
+            (Some((held, since)), zoom)
+                if *since < ZOOM_HOLDS
+                    && zoom.is_none_or(|zoom| zoom.times < held.times * (1.0 - EASES_BY)) =>
+            {
+                *since += 1;
+            }
+            (held, zoom) => *held = zoom.map(|zoom| (zoom, 0)),
+        }
+    }
+
+    /// Drop the next pieces when they are for a scene or a place long gone.
+    fn forget_next(&mut self, scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) {
+        self.next
+            .take_if(|next| !next.chosen.holds(scene) || next.chosen.left(scene, level, JUMPED));
+    }
+
+    /// Whether [`Self::update`] would change the pieces, for a product's
+    /// every update. Those that change as the viewer goes about are chosen
+    /// here, if it `may_choose`, and their seams made over some updates.
+    pub fn check(
+        &mut self,
+        scene: &VoxelCollisionScene,
+        level: &VoxelLevelOfDetail,
+        may_choose: bool,
+    ) -> PieceCheck {
+        self.hold(level.zoom);
+        let level = &self.held(level);
+        self.forget_next(scene, level);
+        if let Some(next) = &mut self.next {
+            let share = next.sides.len().div_ceil(SHARES);
+            return match next.make(scene, share) {
+                true => PieceCheck::Change,
+                false => PieceCheck::Stay,
+            };
+        }
+        if !self.may_change(scene, level) {
+            return PieceCheck::Stay;
+        }
+        if (self.chosen).is_none_or(|chosen| chosen.left(scene, level, JUMPED)) {
+            return PieceCheck::Change;
+        }
+        if !may_choose {
+            return PieceCheck::Stay;
+        }
+        let next = Next::new(self, scene, level);
+        if next.changes.pieces.is_empty() {
+            self.chosen = Some(next.chosen);
+            self.unfinished = next.unfinished;
+        } else {
+            self.next = Some(next);
+        }
+        PieceCheck::Chosen
+    }
+
+    /// Bring the pieces to `level` and the scene as it is. Those that wait
+    /// for their seams stay as they are meanwhile.
+    pub fn update(
+        &mut self,
+        scene: &VoxelCollisionScene,
+        level: &VoxelLevelOfDetail,
+    ) -> PieceChanges {
+        let level = &self.held(level);
+        self.forget_next(scene, level);
+        let mut next = match self.next.take() {
+            Some(next) if next.seams.len() < next.sides.len() => {
+                self.next = Some(next);
+                return PieceChanges::default();
+            }
+            Some(next) => next,
+            None => {
+                let right = self.chosen.is_some_and(|chosen| chosen.holds(scene));
+                if right && !self.may_change(scene, level) {
+                    return PieceChanges::default();
+                }
+                Next::new(self, scene, level)
+            }
+        };
+        next.make(scene, usize::MAX);
+        for (side, seam) in next.sides.into_iter().zip(next.seams) {
+            let held = match seam {
+                Some(seam) => {
+                    self.seams.insert(side, seam);
+                    true
+                }
+                None => self.seams.remove(&side).is_some(),
+            };
+            if held {
+                next.changes.seams.insert(side);
+            }
+        }
+        self.pieces = next.pieces;
+        self.unfinished = next.unfinished;
+        self.chosen = Some(next.chosen);
+        next.changes
+    }
+}
+
+/// The level of the piece that lies on `side` of `piece` when it is wider.
+fn wider_beside(pieces: &Pieces, (level, coord): Piece, side: Direction6) -> Option<u32> {
+    let mut at = beside(coord, side);
+    for wider in level..=CUBE_LEVELS {
+        if pieces.contains_key(&(wider, at)) {
+            return (wider > level).then_some(wider);
+        }
+        at = at.map(|edge| edge >> 1);
+    }
+    None
+}
+
+/// The finer pieces on `side` of `piece`, each with its side toward it.
+fn finer_beside(
+    pieces: &Pieces,
+    scene: &VoxelCollisionScene,
+    (level, coord): Piece,
+    side: Direction6,
+    found: &mut BTreeSet<(Piece, Direction6)>,
+) {
+    let at = beside(coord, side);
+    if level == 0 || pieces.contains_key(&(level, at)) {
+        return;
+    }
+    if wider_beside(pieces, (level, coord), side).is_none() {
+        finer_within(pieces, scene, (level, at), opposite(side), found);
+    }
+}
+
+fn finer_within(
+    pieces: &Pieces,
+    scene: &VoxelCollisionScene,
+    (level, coord): Piece,
+    side: Direction6,
+    found: &mut BTreeSet<(Piece, Direction6)>,
+) {
+    if !scene
+        .cube_levels()
+        .is_some_and(|levels| levels.has_section(level, coord))
+    {
+        return;
+    }
+    let axis = side.axis().index();
+    let last = i64::from(side.is_positive());
+    for child in children(coord) {
+        if child[axis] & 1 != last {
+            continue;
+        }
+        let child = (level - 1, child);
+        if pieces.contains_key(&child) {
+            found.insert((child, side));
+        } else if child.0 > 0 {
+            finer_within(pieces, scene, child, side, found);
+        }
+    }
+}
+
+fn beside(coord: [i64; 3], side: Direction6) -> [i64; 3] {
+    let step = side.offset();
+    std::array::from_fn(|axis| coord[axis] + i64::from(step[axis]))
+}
+
+fn opposite(side: Direction6) -> Direction6 {
+    let at = Direction6::ALL.iter().position(|other| *other == side);
+    Direction6::ALL[at.expect("one of the six") ^ 1]
+}
+
+fn children(coord: [i64; 3]) -> impl Iterator<Item = [i64; 3]> {
+    (0..8).map(move |part| std::array::from_fn(|axis| coord[axis] * 2 + (part >> axis & 1)))
+}
+
+/// How wide a piece of `level` is.
+fn extent(scene: &VoxelCollisionScene, level: u32) -> f64 {
+    f64::from(scene.chunk_size() << level) * scene.voxel_size()
+}
+
+/// Choosing the pieces, from the widest sections down.
+struct Choice<'a> {
+    scene: &'a VoxelCollisionScene,
+    level: &'a VoxelLevelOfDetail,
+    held: &'a Pieces,
+    /// The sections over chunks that changed since the levels were built,
+    /// which may not have them yet: a chunk near the viewer is drawn at once.
+    ahead: BTreeSet<Piece>,
+    pieces: Pieces,
+    /// Whether only some of the held pieces are to change.
+    some: bool,
+    /// Those held that should be finer, with how coarse each looks: the share
+    /// of the distance it is finer to that it is at.
+    splits: Vec<(f64, Piece)>,
+    joins: usize,
+    unfinished: bool,
+}
+
+impl<'a> Choice<'a> {
+    fn of(
+        scene: &'a VoxelCollisionScene,
+        level: &'a VoxelLevelOfDetail,
+        held: &'a Pieces,
+        some: bool,
+    ) -> Self {
+        let mut ahead = BTreeSet::new();
+        for chunk in scene.chunks_ahead_of_levels() {
+            for over in 1..=CUBE_LEVELS {
+                ahead.insert((over, chunk.map(|edge| edge >> over)));
+            }
+        }
+        let mut choice = Self {
+            scene,
+            level,
+            held,
+            ahead,
+            pieces: BTreeMap::new(),
+            some,
+            splits: Vec::new(),
+            joins: 0,
+            unfinished: false,
+        };
+        let widest = scene.cube_levels().into_iter();
+        let widest = widest.flat_map(|levels| levels.sections(CUBE_LEVELS));
+        let ahead = choice.ahead.range((CUBE_LEVELS, [i64::MIN; 3])..);
+        let widest: BTreeSet<_> = widest.chain(ahead.map(|(_, section)| *section)).collect();
+        for section in widest {
+            choice.choose((CUBE_LEVELS, section));
+        }
+        choice.split();
+        choice
+    }
+
+    /// Draw the coarsest of the held pieces that should be finer in the next
+    /// finer level.
+    fn split(&mut self) {
+        let mut splits = std::mem::take(&mut self.splits);
+        splits.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        self.unfinished |= splits.len() > SPLITS;
+        for (_, (level, coord)) in splits.into_iter().take(SPLITS) {
+            self.pieces.remove(&(level, coord));
+            for child in children(coord) {
+                let child = (level - 1, child);
+                match self.section_mesh(child) {
+                    Some(mesh) => {
+                        self.pieces.insert(child, mesh);
+                        self.unfinished |= self.nearness(child) <= 1.0;
+                    }
+                    None => self.choose(child),
+                }
+            }
+        }
+    }
+
+    /// The mesh of a section its level has.
+    fn section_mesh(&self, (level, coord): Piece) -> Option<Option<Arc<VoxelMeshChunk>>> {
+        let levels = self.scene.cube_levels().filter(|_| level > 0)?;
+        (levels.has_section(level, coord)).then(|| levels.section_mesh(level, coord).cloned())
+    }
+
+    fn choose(&mut self, piece: Piece) {
+        let (level, coord) = piece;
+        if level == 0 {
+            if let Some(mesh) = self.scene.shared_mesh_chunk(coord) {
+                let mesh = (mesh.index_count() > 0).then(|| Arc::clone(mesh));
+                self.pieces.insert(piece, mesh);
+            }
+            return;
+        }
+        let built = self.section_mesh(piece);
+        let ahead = self.ahead.contains(&piece);
+        if built.is_none() && !ahead {
+            return;
+        }
+        let held = self.held.contains_key(&piece);
+        let nearness = self.nearness(piece);
+        if nearness > 1.0 {
+            // Enough others turn wider: this one's pieces stay.
+            if !(self.some && !held && !ahead && self.joins == JOINS) {
+                self.joins += usize::from(!held);
+                self.pieces.extend(built.map(|mesh| (piece, mesh)));
+                return;
+            }
+            self.unfinished = true;
+        } else if let (true, true, false, Some(mesh)) = (self.some, held, ahead, built) {
+            self.pieces.insert(piece, mesh);
+            self.splits.push((nearness, piece));
+            return;
+        }
+        for child in children(coord) {
+            self.choose((level - 1, child));
+        }
+    }
+
+    /// How far a section is, in the distance from which it is drawn. Each
+    /// level is from twice the distance of the one before, and a section turns
+    /// wider somewhat farther out than it turns back.
+    fn nearness(&self, piece: Piece) -> f64 {
+        let held = self.held.contains_key(&piece);
+        let from = self.level.coarse_distance * f64::from(1 << (piece.0 - 1));
+        let times = (self.level.zoom)
+            .filter(|zoom| self.sees(zoom, piece, if held { SEES } else { SAW }))
+            .map_or(1.0, |zoom| zoom.times);
+        let hysteresis = if held { 1.0 } else { COARSE_HYSTERESIS };
+        self.distance(piece) / (from * times * hysteresis)
+    }
+
+    /// Whether any of a piece is within `margin` times the angle of a zoomed
+    /// view.
+    fn sees(&self, zoom: &Zoom, (level, coord): Piece, margin: f64) -> bool {
+        let extent = extent(self.scene, level);
+        let origin = self.scene.voxel_world().grid().origin_world();
+        let origin = [origin.x, origin.y, origin.z];
+        let to: [f64; 3] = std::array::from_fn(|axis| {
+            origin[axis] + (coord[axis] as f64 + 0.5) * extent - self.level.viewer[axis]
+        });
+        let far = to.iter().map(|to| to * to).sum::<f64>().sqrt();
+        let radius = extent * 0.75_f64.sqrt();
+        if far <= radius {
+            return true;
+        }
+        let along: f64 = (0..3).map(|axis| to[axis] * zoom.toward[axis]).sum();
+        let off = (along / far).clamp(-1.0, 1.0).acos();
+        off <= zoom.half_angle * margin + (radius / far).asin()
+    }
+
+    /// From the viewer to the piece's box.
+    fn distance(&self, (level, coord): Piece) -> f64 {
+        let extent = extent(self.scene, level);
+        let origin = self.scene.voxel_world().grid().origin_world();
+        let origin = [origin.x, origin.y, origin.z];
+        (0..3)
+            .map(|axis| {
+                let low = origin[axis] + coord[axis] as f64 * extent;
+                let viewer = self.level.viewer[axis];
+                let outside = (low - viewer).max(viewer - (low + extent)).max(0.0);
+                outside * outside
+            })
+            .sum::<f64>()
+            .sqrt()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use engine_spatial::{MaterialVoxel, VoxelEdit, VoxelEditService};
+    use render_model::{RenderDiff, Transform};
+
+    use super::*;
+    use crate::{VoxelProjectionInstance, VoxelRenderProjector};
+
+    const EDGE: u32 = 4;
+    const NEAR: f64 = 9.0;
+
+    fn hills() -> VoxelCollisionScene {
+        let voxels = (-48..48).flat_map(|x: i64| {
+            (-48..48).flat_map(move |z: i64| {
+                let high = 5 + (x / 6 + z / 9).rem_euclid(5) + (x * z).rem_euclid(3);
+                (0..high).map(move |y| MaterialVoxel {
+                    state: 0,
+                    address: [x, y, z],
+                    material_slot: 1 + (y == high - 1) as u16,
+                })
+            })
+        });
+        let mut scene = VoxelCollisionScene::from_material_voxels(0.5, EDGE, voxels).unwrap();
+        scene.set_coarse_meshes(true);
+        scene
+    }
+
+    fn at(x: f64, z: f64) -> VoxelLevelOfDetail {
+        VoxelLevelOfDetail {
+            viewer: [x, 6.0, z],
+            coarse_distance: NEAR,
+            zoom: None,
+        }
+    }
+
+    /// That the pieces cover every chunk once, none coarser or finer than its
+    /// distance allows, and that every place where two levels meet has its
+    /// seam and no other place one.
+    fn assert_whole(drawn: &DrawnPieces, scene: &VoxelCollisionScene) {
+        let covering = |chunk: [i64; 3]| {
+            (0..=CUBE_LEVELS)
+                .map(|level| (level, chunk.map(|edge| edge >> level)))
+                .filter(|piece| drawn.pieces.contains_key(piece))
+                .collect::<Vec<_>>()
+        };
+        for chunk in scene.mesh_chunks() {
+            assert_eq!(covering(chunk.chunk).len(), 1, "{:?}", chunk.chunk);
+        }
+        let mut seams = BTreeMap::new();
+        for piece in drawn.pieces.keys() {
+            for side in Direction6::ALL {
+                let (level, coord) = *piece;
+                // The first chunk of what lies beyond that side.
+                let beyond = beside(coord, side).map(|edge| edge << level);
+                if let [(wider, _)] = covering(beyond)[..] {
+                    if wider > level {
+                        let seam = scene.level_seam(*piece, side, wider);
+                        seams.extend(seam.map(|seam| ((*piece, side), seam)));
+                    }
+                }
+            }
+        }
+        assert!(!seams.is_empty());
+        assert!(drawn.seams == seams);
+    }
+
+    #[test]
+    fn pieces_and_seams_follow_the_viewer_and_the_scene() {
+        let mut scene = hills();
+        let mut drawn = DrawnPieces::default();
+        let first = drawn.update(&scene, &at(0.0, 0.0));
+        assert_eq!(first.pieces.len(), drawn.pieces.len());
+        assert_whole(&drawn, &scene);
+        let levels: BTreeSet<_> = drawn.pieces.keys().map(|(level, _)| *level).collect();
+        assert_eq!(levels, BTreeSet::from([0, 1, 2]));
+
+        for step in 1..40 {
+            let level = at(0.45 * f64::from(step), -0.3 * f64::from(step));
+            if drawn.may_change(&scene, &level) {
+                let changed = drawn.update(&scene, &level).pieces.len();
+                assert!(changed < drawn.pieces.len() / 2);
+            }
+            assert_whole(&drawn, &scene);
+        }
+        // As an update asks: chosen in one, made over the next, drawn at once.
+        let start = drawn.chosen.unwrap().level;
+        let mut level = start;
+        let mut waited = Vec::new();
+        while level.viewer[2] < 12.0 {
+            level.viewer[2] += 0.05;
+            let mut updates = 1;
+            while drawn.check(&scene, &level, true) != PieceCheck::Change && updates < 20 {
+                let before = drawn.pieces.clone();
+                assert!(drawn.update(&scene, &level).pieces.is_empty());
+                assert!(drawn.pieces == before);
+                updates += 1;
+                level.viewer[2] += 0.05;
+            }
+            drawn.update(&scene, &level);
+            waited.push(updates);
+            assert_whole(&drawn, &scene);
+        }
+        assert!(waited.iter().any(|updates| (SHARES..20).contains(updates)));
+        drawn.update(&scene, &start);
+        // A step to and fro at a border changes nothing twice.
+        let level = drawn.chosen.unwrap().level;
+        let mut away = level;
+        away.viewer[0] += 0.6;
+        drawn.update(&scene, &away);
+        drawn.update(&scene, &level);
+        assert!(drawn.update(&scene, &away).pieces.is_empty());
+
+        // A hole goes into what is near at once, and later into its levels.
+        let hole: Vec<_> = (30..36)
+            .flat_map(|x| {
+                (3..12).map(move |y| VoxelEdit::Clear {
+                    address: [x, y, -20],
+                })
+            })
+            .collect();
+        VoxelEditService::apply(&mut scene, &hole).unwrap();
+        assert!(!drawn.may_change(&scene, &away));
+        assert!(!drawn.update(&scene, &away).pieces.is_empty());
+        assert_whole(&drawn, &scene);
+        let rebuild = scene.rebuild_cube_levels().unwrap();
+        rebuild.install(&mut scene);
+        assert!(drawn.may_change(&scene, &away));
+        drawn.update(&scene, &away);
+        assert_whole(&drawn, &scene);
+    }
+
+    /// Checks and updates until nothing is left to change. Returns the most
+    /// pieces one update changed, and after how many checks the last did.
+    fn settle(
+        drawn: &mut DrawnPieces,
+        scene: &VoxelCollisionScene,
+        level: &VoxelLevelOfDetail,
+    ) -> (usize, u32) {
+        let (mut most, mut last) = (0, 0);
+        for check in 1..=2 * ZOOM_HOLDS {
+            if drawn.check(scene, level, true) == PieceCheck::Change {
+                most = most.max(drawn.update(scene, level).pieces.len());
+                last = check;
+                assert_whole(drawn, scene);
+            }
+        }
+        (most, last)
+    }
+
+    #[test]
+    fn a_zoomed_view_sharpens_what_it_looks_at_in_steps_and_for_a_while() {
+        let scene = hills();
+        let mut drawn = DrawnPieces::default();
+        let ordinary = at(-20.0, 0.0);
+        drawn.update(&scene, &ordinary);
+        settle(&mut drawn, &scene, &ordinary);
+        let before = drawn.pieces.clone();
+        let zoomed = VoxelLevelOfDetail {
+            zoom: Some(Zoom {
+                toward: [1.0, 0.0, 0.0],
+                half_angle: 0.2,
+                times: 8.0,
+            }),
+            ..ordinary
+        };
+        let (most, _) = settle(&mut drawn, &scene, &zoomed);
+        assert!(most > 0 && most <= SPLITS * 9, "{most}");
+        // Whole chunks to the far edge ahead, and the rest as it was.
+        let sharp = drawn.pieces.clone();
+        assert!(sharp.contains_key(&(0, [11, 1, 0])));
+        assert!(!before.contains_key(&(0, [11, 1, 0])));
+        let aside = |pieces: &Pieces| {
+            let aside = pieces.keys().filter(|(level, coord)| coord[2] << level > 6);
+            aside.copied().collect::<Vec<_>>()
+        };
+        assert!(!aside(&before).is_empty());
+        assert_eq!(aside(&sharp), aside(&before));
+
+        // It looks up and in again: nothing changes, until it stays away.
+        for look in [ordinary, zoomed, ordinary] {
+            for _ in 1..ZOOM_HOLDS {
+                assert_eq!(drawn.check(&scene, &look, true), PieceCheck::Stay);
+            }
+        }
+        let (most, last) = settle(&mut drawn, &scene, &ordinary);
+        assert!(most > 0 && last > 0);
+        assert!(drawn.pieces == before);
+    }
+
+    #[test]
+    fn a_change_of_level_says_so_and_a_change_of_the_scene_does_not() {
+        let mut scene = hills();
+        let mut projector = VoxelRenderProjector::new();
+        let mut project = |scene: &VoxelCollisionScene, level| {
+            projector.set_level_of_detail("land", Some(level));
+            let instances = [VoxelProjectionInstance {
+                instance_id: "land".into(),
+                asset_id: "land".into(),
+                transform: Transform::IDENTITY,
+                scene,
+            }];
+            let ops = projector.project(&instances, &BTreeMap::new()).frame.ops;
+            let mut named = None;
+            let mut changed = BTreeSet::new();
+            for operation in &ops {
+                match operation {
+                    RenderDiff::ChangeDetail { handles, coarse } => {
+                        assert!(changed.is_empty(), "it comes first");
+                        named = Some(handles.iter().copied().collect::<BTreeSet<_>>());
+                        let gone = |handle| {
+                            let gone = RenderDiff::Destroy { handle };
+                            handles.contains(&handle) && ops.contains(&gone)
+                        };
+                        assert!(!coarse.is_empty() && coarse.iter().all(|one| gone(*one)));
+                    }
+                    RenderDiff::Create { handle, .. }
+                    | RenderDiff::Destroy { handle }
+                    | RenderDiff::ReplaceMeshPayload { handle, .. } => {
+                        changed.insert(*handle);
+                    }
+                    _ => {}
+                }
+            }
+            (named, changed)
+        };
+        assert_eq!(project(&scene, at(0.0, 0.0)).0, None);
+        let (named, changed) = project(&scene, at(6.0, 0.0));
+        assert!(!changed.is_empty());
+        assert_eq!(named, Some(changed));
+        let hole = [VoxelEdit::Clear {
+            address: [12, 5, 0],
+        }];
+        VoxelEditService::apply(&mut scene, &hole).unwrap();
+        let (named, changed) = project(&scene, at(6.0, 0.0));
+        assert!(named.is_none() && !changed.is_empty());
+    }
+
+    #[test]
+    fn a_projection_draws_the_pieces_and_drops_them_with_the_level_of_detail() {
+        let scene = hills();
+        let instances = [VoxelProjectionInstance {
+            instance_id: "land".into(),
+            asset_id: "land".into(),
+            transform: Transform::IDENTITY,
+            scene: &scene,
+        }];
+        let materials = BTreeMap::new();
+        let mut projector = VoxelRenderProjector::new();
+        let mut live = BTreeSet::new();
+        let mut project = |projector: &mut VoxelRenderProjector| {
+            let frame = projector.project(&instances, &materials).frame;
+            for operation in &frame.ops {
+                match operation {
+                    RenderDiff::Create { handle, .. } => assert!(live.insert(*handle)),
+                    RenderDiff::Destroy { handle } => assert!(live.remove(handle)),
+                    _ => {}
+                }
+            }
+            live.len()
+        };
+        let set = |projector: &mut VoxelRenderProjector, level| {
+            projector.set_level_of_detail("land", level);
+        };
+        // Nobody has looked yet: all of it far.
+        set(&mut projector, Some(VoxelLevelOfDetail::FAR));
+        let far = project(&mut projector);
+        assert!(!projector.level_of_detail_changed(&instances));
+        set(&mut projector, Some(at(0.0, 0.0)));
+        assert!(projector.level_of_detail_changed(&instances));
+        let near = project(&mut projector);
+        let sections = projector.coarse_chunk_count("land");
+        assert!(far < near && sections > 0);
+        assert!(!projector.level_of_detail_changed(&instances));
+        set(&mut projector, None);
+        assert!(projector.level_of_detail_changed(&instances));
+        // The root and every chunk.
+        assert_eq!(project(&mut projector), 1 + scene.mesh_chunks().len());
+        assert!(near < 1 + scene.mesh_chunks().len());
+        assert!(!projector.level_of_detail_changed(&instances));
+        set(&mut projector, Some(at(0.0, 0.0)));
+        assert_eq!(project(&mut projector), near);
+    }
+}

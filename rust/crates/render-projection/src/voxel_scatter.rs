@@ -271,7 +271,7 @@ fn select<'a>(
     scene: &'a VoxelCollisionScene,
     field: &VoxelScatterField,
     scatter: usize,
-    coarse: &BTreeMap<[i64; 3], std::sync::Arc<VoxelMeshChunk>>,
+    coarse: &impl Fn([i64; 3]) -> bool,
     held: &impl Fn(&[i64; 3]) -> bool,
     mut count: impl FnMut(&'a VoxelMeshChunk) -> Option<u64>,
 ) -> Option<Selection<'a>> {
@@ -334,13 +334,13 @@ fn reached<'a>(
     scene: &'a VoxelCollisionScene,
     field: &VoxelScatterField,
     scatter: usize,
-    coarse: &BTreeMap<[i64; 3], std::sync::Arc<VoxelMeshChunk>>,
+    coarse: &impl Fn([i64; 3]) -> bool,
     placed: &impl Fn(&[i64; 3]) -> bool,
 ) -> Vec<(f64, &'a VoxelMeshChunk)> {
     let radius = f64::from(field.scatters[scatter].radius);
     let mut chunks: Vec<_> = chunks_within(scene, field.viewer, radius * SCATTER_HYSTERESIS)
         .into_iter()
-        .filter(|chunk| !coarse.contains_key(&chunk.chunk))
+        .filter(|chunk| !coarse(chunk.chunk))
         .map(|chunk| (chunk_distance(chunk, field.viewer), chunk))
         .filter(|(distance, chunk)| {
             *distance <= radius
@@ -388,7 +388,7 @@ pub(crate) fn scatter_changed(
     snapshot: &ScatterSnapshot,
     scene: &VoxelCollisionScene,
     field: Option<&VoxelScatterField>,
-    coarse: &BTreeMap<[i64; 3], std::sync::Arc<VoxelMeshChunk>>,
+    coarse: &impl Fn([i64; 3]) -> bool,
 ) -> bool {
     let Some(field) = field else {
         return !snapshot.patches.is_empty();
@@ -435,7 +435,7 @@ impl ScatterProjection<'_> {
         &mut self,
         scene: &VoxelCollisionScene,
         field: Option<&VoxelScatterField>,
-        coarse: &BTreeMap<[i64; 3], std::sync::Arc<VoxelMeshChunk>>,
+        coarse: &impl Fn([i64; 3]) -> bool,
     ) {
         let scatters = field.map_or(&[][..], |field| &field.scatters[..]);
         let rebuilt = scatters != self.snapshot.scatters;
@@ -574,10 +574,8 @@ impl ScatterProjection<'_> {
     }
 
     fn chunk(&self, chunk: [i64; 3]) -> Option<RenderHandle> {
-        self.registry.handle_of(&VoxelRenderKey::Chunk {
-            instance: self.instance_id.to_owned(),
-            chunk,
-        })
+        self.registry
+            .handle_of(&VoxelRenderKey::chunk(self.instance_id, chunk))
     }
 }
 

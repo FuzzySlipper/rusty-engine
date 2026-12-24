@@ -212,12 +212,17 @@ impl EngineServiceSet {
         }
         // Backdrop presentations measure from where the camera stands in
         // the backdrop, under the links resolved above.
-        let viewer = self.camera_view.primary_camera().map(|(camera, world)| {
-            crate::voxel_scene_presentation::PresentationViewer {
-                world,
-                backdrop: self.camera_view.backdrop_eye(camera, world),
-            }
-        });
+        let render_scale = self.renderer_settings.render_scale();
+        let viewer = self
+            .camera_view
+            .primary_camera()
+            .and_then(|(camera, world)| {
+                Some(crate::voxel_scene_presentation::PresentationViewer {
+                    world,
+                    backdrop: self.camera_view.backdrop_eye(camera, world),
+                    sight: self.camera_view.primary_sight(render_scale)?,
+                })
+            });
         self.voxel_scene_presentation
             .settle_level_of_detail(viewer)?;
         // Heightfields and vegetation fields focused on a camera measure

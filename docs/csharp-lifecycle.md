@@ -1130,6 +1130,8 @@ checks nothing while the camera and meshes stay put, and otherwise reads
 chunks until one changes level. A product may change the distance whenever
 its view changes
 ([distance level of detail](smooth-voxel-surfaces.md#distance-level-of-detail)).
+`SetSmallestCube` does it for scenes of cubes, by how small a cube may get on
+the screen ([scenes of cubes](smooth-voxel-surfaces.md#scenes-of-cubes)).
 `SpatialSessionConfig.VoxelSurfaceMode` selects how the session's voxels are
 drawn; `Voxel.ConfigureMaterialSurfaces` changes it, and each material's own
 mode and character, later. See

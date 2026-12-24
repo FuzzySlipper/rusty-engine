@@ -12,7 +12,7 @@ use engine_spatial::{MaterialVoxel, SurfaceMeshOptions, VoxelCollisionScene};
 use render_model::*;
 use render_projection::{
     cube_mesh, voxel_material_id, CubeMeshCells, VoxelBodyDrawing, VoxelBodyDrawings,
-    VoxelBodyLook, VoxelProjectionInstance, VoxelRenderProjector,
+    VoxelBodyLook, VoxelLevelOfDetail, VoxelProjectionInstance, VoxelRenderProjector,
 };
 use render_wgpu::{Gpu, OffscreenTarget, RendererOptions};
 use support::*;
@@ -66,6 +66,8 @@ struct Case {
     /// The cells of its pictures a cell covers along a side.
     tile_scale: u32,
     wireframe: bool,
+    /// The far ones are drawn from wider cubes.
+    levels: bool,
     /// Frames before the picture.
     frames: u32,
 }
@@ -77,6 +79,7 @@ const CASE: Case = Case {
     brighter: false,
     tile_scale: 1,
     wireframe: false,
+    levels: false,
     frames: 0,
 };
 
@@ -141,13 +144,23 @@ fn pictures(gpu: &Gpu, case: &Case, drawn: Drawn) -> [Vec<u8>; 2] {
         },
     ]);
     let mut projector = VoxelRenderProjector::new();
+    if case.levels {
+        let level = VoxelLevelOfDetail {
+            viewer: [0, 1, 2].map(|axis| CORNER[axis] as f64),
+            coarse_distance: 10.0,
+            zoom: None,
+        };
+        projector.set_level_of_detail("hills", Some(level));
+    }
     [false, true].map(|dug| {
+        let mut scene = hills(dug);
+        scene.set_coarse_meshes(case.levels);
         let mut frame = projector.project(
             &[VoxelProjectionInstance {
                 instance_id: "hills".to_owned(),
                 asset_id: "hills".to_owned(),
                 transform: transform([-110_264.0, -14.0, 36_880.0], 0.0, [1.0; 3]),
-                scene: &hills(dug),
+                scene: &scene,
             }],
             &materials,
         );
@@ -158,13 +171,16 @@ fn pictures(gpu: &Gpu, case: &Case, drawn: Drawn) -> [Vec<u8>; 2] {
             };
             meshes += 1;
             cubes.shape.brighter_diagonal = case.brighter;
-            cubes.shape.tile_scale = case.tile_scale;
+            cubes.shape.tile_scale *= case.tile_scale;
             if drawn == Drawn::Streams {
                 payload.source = cubes.inline();
             }
             payload.validate().expect("either form of it is whole");
         }
-        assert!(if dug {
+        assert_eq!(projector.coarse_chunk_count("hills") > 0, case.levels);
+        assert!(if case.levels {
+            meshes > 1
+        } else if dug {
             (1..CHUNKS).contains(&meshes)
         } else {
             meshes == CHUNKS
@@ -239,6 +255,12 @@ fn a_mesh_of_cubes_draws_from_its_faces_as_from_its_streams() {
         Case {
             name: "wide",
             tile_scale: 8,
+            ..CASE
+        },
+        Case {
+            name: "levels",
+            settings: shadows,
+            levels: true,
             ..CASE
         },
         Case {
@@ -318,6 +340,13 @@ fn rays_meet_a_mesh_of_cubes_in_its_faces_as_in_its_streams() {
         Case {
             name: "ray-sun",
             settings: sun,
+            frames: 3,
+            ..CASE
+        },
+        Case {
+            name: "ray-levels",
+            settings: sun,
+            levels: true,
             frames: 3,
             ..CASE
         },

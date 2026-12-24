@@ -202,6 +202,11 @@ impl RuntimeRendererSettingsBridge {
         self.readout.effective.voxel_volumes
     }
 
+    /// The share of the surface's pixels, along a side, that it draws.
+    pub(crate) fn render_scale(&self) -> f64 {
+        f64::from(self.readout.effective.render_scale)
+    }
+
     /// Whether it draws their cells with product shaders.
     pub(crate) fn shades_volumes(&self) -> bool {
         self.readout.voxel_volume_shaders_refusal == NativeRendererSettingRefusal::None

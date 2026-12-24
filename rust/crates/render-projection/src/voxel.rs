@@ -13,6 +13,7 @@ use render_model::{
 use svc_cube_faces::{CubeShape, PackedFace, FACE_INDICES};
 use svc_mesh::texture_mapping::voxel_tile_offset;
 
+use crate::cube_levels::{DrawnPieces, Piece, PieceCheck};
 use crate::voxel_scatter::{scatter_changed, ScatterProjection, ScatterSnapshot};
 use crate::{RenderHandleNamespace, StableHandleRegistry, VoxelScatterField, VoxelScatterReadout};
 
@@ -26,16 +27,42 @@ pub struct VoxelProjectionInstance<'a> {
     pub scene: &'a VoxelCollisionScene,
 }
 
-/// Draw an instance's distant reconstructed chunks from their coarse meshes
-/// ([`VoxelCollisionScene::coarse_mesh_chunk`]).
+/// Draw an instance's distant chunks coarse: reconstructed ones from their
+/// coarse meshes ([`VoxelCollisionScene::coarse_mesh_chunk`]), those of a
+/// scene of cubes alone from its levels ([`VoxelCollisionScene::cube_levels`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VoxelLevelOfDetail {
     /// The viewer, in the instance's scene space.
     pub viewer: [f64; 3],
     /// A chunk farther than this from the viewer is drawn coarse. It switches
     /// to coarse at [`COARSE_HYSTERESIS`] times the distance and back within
-    /// the distance, so a viewer at the boundary does not flip it.
+    /// the distance, so a viewer at the boundary does not flip it. Each
+    /// further level of cubes is drawn from twice the distance of the last.
     pub coarse_distance: f64,
+    /// What a narrow view sees larger. Cubes alone heed it.
+    pub zoom: Option<Zoom>,
+}
+
+/// A view narrower than an ordinary one, which sees what it looks at as if
+/// it were nearer: the levels there go by a longer distance, and those
+/// around it stay as they are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Zoom {
+    /// The way it looks, of length 1.
+    pub toward: [f64; 3],
+    /// From there to its corners, in radians.
+    pub half_angle: f64,
+    /// How many times larger than an ordinary view it draws.
+    pub times: f64,
+}
+
+impl VoxelLevelOfDetail {
+    /// For a viewer nobody has seen yet, from whose place everything is far.
+    pub const FAR: Self = Self {
+        viewer: [f64::INFINITY; 3],
+        coarse_distance: 1.0,
+        zoom: None,
+    };
 }
 
 /// How much farther than its coarse distance a chunk must be to turn coarse.
@@ -90,7 +117,10 @@ struct InstanceSnapshot {
     /// Whether the caller mapped the instance's slots: an empty mapping
     /// leaves every slot unbound, where no mapping draws each as its own.
     mapped: bool,
-    chunks: BTreeMap<[i64; 3], ChunkSnapshot>,
+    chunks: BTreeMap<DrawnMesh, ChunkSnapshot>,
+    /// The pieces a scene of cubes is drawn in while it has a level of
+    /// detail.
+    pieces: DrawnPieces,
     /// The scene's coarse meshes of the chunks drawn coarse.
     coarse: BTreeMap<[i64; 3], Arc<VoxelMeshChunk>>,
     /// The level the chunks drawn coarse were chosen at: a projection at
@@ -112,7 +142,7 @@ pub(crate) enum VoxelRenderKey {
     Root(String),
     Chunk {
         instance: String,
-        chunk: [i64; 3],
+        drawn: DrawnMesh,
     },
     /// A chunk's patch of one scatter (`voxel_scatter`).
     Scatter {
@@ -120,6 +150,19 @@ pub(crate) enum VoxelRenderKey {
         chunk: [i64; 3],
         scatter: usize,
     },
+}
+
+/// One mesh an instance is drawn with: a chunk, a section of a level, or the
+/// seam on one side of either.
+pub(crate) type DrawnMesh = (Piece, Option<Direction6>);
+
+impl VoxelRenderKey {
+    pub(crate) fn chunk(instance: &str, chunk: [i64; 3]) -> Self {
+        Self::Chunk {
+            instance: instance.to_owned(),
+            drawn: ((0, chunk), None),
+        }
+    }
 }
 
 /// Which of an instance's chunks a projection visits.
@@ -255,7 +298,7 @@ impl VoxelRenderProjector {
                     &previous.scatter,
                     instance.scene,
                     self.scatter_fields.get(&instance.instance_id),
-                    &previous.coarse,
+                    &previous.drawn_coarse(),
                 )
             })
         })
@@ -275,7 +318,10 @@ impl VoxelRenderProjector {
     /// projection chose at, or a check since found nothing to change at,
     /// no chunk is read; otherwise the chunks are read until one would
     /// change.
+    ///
+    /// The pieces of a scene of cubes are chosen here, one scene's a call.
     pub fn level_of_detail_changed(&mut self, instances: &[VoxelProjectionInstance<'_>]) -> bool {
+        let (mut chosen, mut changed) = (false, false);
         for instance in instances {
             let scene = instance.scene;
             let level = self
@@ -293,6 +339,16 @@ impl VoxelRenderProjector {
             else {
                 continue;
             };
+            if scene.cube_levels().is_some() || previous.pieces.is_chosen() {
+                let check = match &level {
+                    Some(level) => previous.pieces.check(scene, level, !chosen),
+                    None if previous.pieces.is_chosen() => PieceCheck::Change,
+                    None => PieceCheck::Stay,
+                };
+                chosen |= check == PieceCheck::Chosen;
+                changed |= check == PieceCheck::Change;
+                continue;
+            }
             let at = (level, scene.mesh_state());
             if (previous.coarse_level, previous.mesh_state) == at
                 || previous.unchanged_at == Some(at)
@@ -303,11 +359,12 @@ impl VoxelRenderProjector {
             let (differs, read) = coarse_differs(&previous.coarse, scene, level.as_ref());
             previous.checked_chunks = read;
             if differs {
-                return true;
+                changed = true;
+                continue;
             }
             previous.unchanged_at = Some(at);
         }
-        false
+        changed
     }
 
     /// The chunks the last level-of-detail check read for an instance.
@@ -460,10 +517,10 @@ impl VoxelRenderProjector {
                 .last_instances
                 .remove(&instance_id)
                 .expect("retired voxel instance is retained");
-            for chunk in previous.chunks.keys() {
+            for drawn in previous.chunks.keys() {
                 self.registry.remove(&VoxelRenderKey::Chunk {
                     instance: instance_id.clone(),
-                    chunk: *chunk,
+                    drawn: *drawn,
                 });
             }
             for (chunk, scatter) in previous.scatter.patches.keys() {
@@ -525,6 +582,7 @@ impl VoxelRenderProjector {
                         material_slots: plan.slots.clone(),
                         mapped: plan.mapped,
                         chunks: BTreeMap::new(),
+                        pieces: DrawnPieces::default(),
                         coarse: BTreeMap::new(),
                         coarse_level: None,
                         unchanged_at: None,
@@ -571,7 +629,57 @@ impl VoxelRenderProjector {
                 published: 0,
                 unbound: BTreeSet::new(),
             };
-            match &plan.visit {
+            // A scene of cubes with a level of detail is drawn in the pieces
+            // chosen for it, whichever of its chunks changed.
+            let pieces = &mut snapshot.pieces;
+            let level = self
+                .levels
+                .get(&instance.instance_id)
+                .filter(|_| scene.cube_levels().is_some());
+            let mut visit = &plan.visit;
+            if let Some(level) = level {
+                visit = &ChunkVisit::None;
+                let every_mesh = plan.replace_all || !pieces.is_chosen();
+                let first = chunks.operations.len();
+                let changes = pieces.update(scene, level);
+                let coarse = (changes.refined.iter())
+                    .filter_map(|piece| chunks.handle_of((*piece, None)))
+                    .collect();
+                let mut changed: BTreeSet<DrawnMesh> = changes
+                    .pieces
+                    .iter()
+                    .map(|piece| (*piece, None))
+                    .chain(
+                        changes
+                            .seams
+                            .iter()
+                            .map(|(piece, side)| (*piece, Some(*side))),
+                    )
+                    .collect();
+                if every_mesh {
+                    changed.extend(chunks.retained.keys());
+                }
+                for drawn in changed {
+                    let mesh = match drawn {
+                        (piece, None) => pieces.mesh(piece),
+                        (piece, Some(side)) => pieces.seam((piece, side)),
+                    };
+                    chunks.project_mesh(drawn, mesh);
+                }
+                if changes.detail_alone && !every_mesh {
+                    chunks.keep_light(first, coarse);
+                }
+            } else if pieces.is_chosen() {
+                *pieces = DrawnPieces::default();
+                let far: Vec<_> = chunks.retained.keys().copied().collect();
+                for drawn in far {
+                    if drawn.0 .0 > 0 || drawn.1.is_some() {
+                        chunks.project_mesh(drawn, None);
+                    }
+                }
+                visit = &ChunkVisit::All;
+            }
+            match visit {
                 ChunkVisit::None => {}
                 ChunkVisit::Dirty(coords) => {
                     for coord in coords {
@@ -584,8 +692,8 @@ impl VoxelRenderProjector {
                     let gone: Vec<_> = chunks
                         .retained
                         .keys()
-                        .filter(|coord| scene.mesh_chunk(**coord).is_none())
-                        .copied()
+                        .map(|((_, coord), _)| *coord)
+                        .filter(|coord| scene.mesh_chunk(*coord).is_none())
                         .collect();
                     for coord in gone {
                         chunks.project(coord, None);
@@ -605,7 +713,7 @@ impl VoxelRenderProjector {
                 );
             }
             snapshot.last_projection = VoxelInstanceProjectionReadout {
-                compared_every_chunk: every_chunk || matches!(plan.visit, ChunkVisit::All),
+                compared_every_chunk: every_chunk || matches!(visit, ChunkVisit::All),
                 visited_chunks: chunks.visited,
                 published_meshes: chunks.published,
                 coarse_planned: planned,
@@ -621,7 +729,7 @@ impl VoxelRenderProjector {
             .project(
                 scene,
                 self.scatter_fields.get(&instance.instance_id),
-                &snapshot.coarse,
+                &drawn_coarse(&snapshot.coarse, &snapshot.pieces),
             );
             snapshot.last_projection.scatter_microseconds =
                 started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
@@ -651,9 +759,9 @@ impl VoxelRenderProjector {
 
     /// How many of an instance's projected chunks are drawn coarse.
     pub fn coarse_chunk_count(&self, instance_id: &str) -> usize {
-        self.last_instances
-            .get(instance_id)
-            .map_or(0, |instance| instance.coarse.len())
+        self.last_instances.get(instance_id).map_or(0, |instance| {
+            instance.coarse.len() + instance.pieces.section_count()
+        })
     }
 
     /// What the last projection did for an instance.
@@ -669,10 +777,22 @@ impl VoxelRenderProjector {
     }
 
     pub fn chunk_handle(&self, instance_id: &str, chunk: [i64; 3]) -> Option<RenderHandle> {
-        self.registry.handle_of(&VoxelRenderKey::Chunk {
-            instance: instance_id.to_string(),
-            chunk,
-        })
+        self.registry
+            .handle_of(&VoxelRenderKey::chunk(instance_id, chunk))
+    }
+}
+
+/// Whether a chunk is drawn otherwise than from its own mesh.
+fn drawn_coarse<'a>(
+    coarse: &'a BTreeMap<[i64; 3], Arc<VoxelMeshChunk>>,
+    pieces: &'a DrawnPieces,
+) -> impl Fn([i64; 3]) -> bool + 'a {
+    |chunk| coarse.contains_key(&chunk) || pieces.is_chosen() && pieces.mesh((0, chunk)).is_none()
+}
+
+impl InstanceSnapshot {
+    fn drawn_coarse(&self) -> impl Fn([i64; 3]) -> bool + '_ {
+        drawn_coarse(&self.coarse, &self.pieces)
     }
 }
 
@@ -703,7 +823,7 @@ struct ChunkProjection<'a> {
     operations: &'a mut Vec<RenderDiff>,
     instance_id: &'a str,
     root: RenderHandle,
-    retained: &'a mut BTreeMap<[i64; 3], ChunkSnapshot>,
+    retained: &'a mut BTreeMap<DrawnMesh, ChunkSnapshot>,
     slots: &'a VoxelMaterialSlotMapping,
     /// Each renderer slot's tile repeat (`voxel_tile_period`).
     periods: &'a BTreeMap<u16, f64>,
@@ -720,15 +840,45 @@ struct ChunkProjection<'a> {
 }
 
 impl ChunkProjection<'_> {
+    fn handle_of(&self, drawn: DrawnMesh) -> Option<RenderHandle> {
+        self.registry.handle_of(&VoxelRenderKey::Chunk {
+            instance: self.instance_id.to_string(),
+            drawn,
+        })
+    }
+
+    /// The operations from the `first` on draw what was drawn at other
+    /// levels of detail, and finer than `coarse`.
+    fn keep_light(&mut self, first: usize, coarse: Vec<RenderHandle>) {
+        let handles: Vec<_> = (self.operations[first..].iter())
+            .filter_map(|operation| match operation {
+                RenderDiff::Create { handle, .. }
+                | RenderDiff::Destroy { handle }
+                | RenderDiff::ReplaceMeshPayload { handle, .. } => Some(*handle),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !handles.is_empty() {
+            let change = RenderDiff::ChangeDetail { handles, coarse };
+            self.operations.insert(first, change);
+        }
+    }
+
     /// Bring one chunk to the scene's mesh: create, replace, move or destroy.
     fn project(&mut self, coord: [i64; 3], chunk: Option<&VoxelMeshChunk>) {
+        self.project_mesh(((0, coord), None), chunk);
+    }
+
+    fn project_mesh(&mut self, drawn: DrawnMesh, chunk: Option<&VoxelMeshChunk>) {
         self.visited += 1;
         let key = VoxelRenderKey::Chunk {
             instance: self.instance_id.to_string(),
-            chunk: coord,
+            drawn,
         };
         let Some(chunk) = chunk else {
-            if self.retained.remove(&coord).is_some() {
+            if self.retained.remove(&drawn).is_some() {
                 let handle = self
                     .registry
                     .remove(&key)
@@ -738,7 +888,7 @@ impl ChunkProjection<'_> {
             return;
         };
         let previous = self.retained.insert(
-            coord,
+            drawn,
             ChunkSnapshot {
                 content_hash: chunk.content_hash,
                 field_hash: chunk.field_hash,
@@ -755,7 +905,7 @@ impl ChunkProjection<'_> {
                 self.operations.push(RenderDiff::Create {
                     handle,
                     parent: Some(self.root),
-                    node: chunk_node(self.instance_id, chunk),
+                    node: chunk_node(self.instance_id, drawn, chunk),
                 });
                 handle
             }
@@ -866,7 +1016,8 @@ fn plan_coarse(
     level: Option<&VoxelLevelOfDetail>,
     visit: &ChunkVisit,
 ) -> CoarsePlan {
-    let level = level.filter(|_| scene.keeps_coarse_meshes()).copied();
+    let kept = scene.keeps_coarse_meshes() && scene.cube_levels().is_none();
+    let level = level.filter(|_| kept).copied();
     let empty = BTreeMap::new();
     let current = previous.map_or(&empty, |previous| &previous.coarse);
     let mut plan = CoarsePlan {
@@ -957,7 +1108,18 @@ fn root_node(instance: &VoxelProjectionInstance<'_>, layer: RenderLayer) -> Rend
     }
 }
 
-fn chunk_node(instance_id: &str, chunk: &VoxelMeshChunk) -> RenderNode {
+fn chunk_node(
+    instance_id: &str,
+    ((level, [x, y, z]), side): DrawnMesh,
+    chunk: &VoxelMeshChunk,
+) -> RenderNode {
+    let mut label = format!("{instance_id} [{x}, {y}, {z}]");
+    if level > 0 {
+        label += &format!(" level {level}");
+    }
+    if let Some(side) = side {
+        label += &format!(" seam {side:?}");
+    }
     RenderNode {
         geometry: Geometry::Cube,
         material: Material::DEFAULT,
@@ -975,10 +1137,7 @@ fn chunk_node(instance_id: &str, chunk: &VoxelMeshChunk) -> RenderNode {
                 "voxel-chunk".to_string(),
                 format!("voxel-instance:{instance_id}"),
             ],
-            label: Some(format!(
-                "{instance_id} [{}, {}, {}]",
-                chunk.chunk[0], chunk.chunk[1], chunk.chunk[2]
-            )),
+            label: Some(label),
         },
         in_place_of: None,
     }
@@ -1506,6 +1665,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                zoom: None,
             }),
         );
         fn instances(scene: &VoxelCollisionScene) -> [VoxelProjectionInstance<'_>; 1] {
@@ -1557,6 +1717,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                zoom: None,
             }),
         );
         fine.project(&land(&plain), &BTreeMap::from([(1, material(1))]));
@@ -1573,6 +1734,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [x, 4.0, 4.0],
                 coarse_distance: 10.0,
+                zoom: None,
             })
         };
         projector.set_level_of_detail("land", at(0.0));
@@ -1628,6 +1790,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                zoom: None,
             }),
         );
         fn instances(scene: &VoxelCollisionScene) -> [VoxelProjectionInstance<'_>; 1] {
@@ -1676,6 +1839,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                zoom: None,
             }),
         );
         fn instances(scene: &VoxelCollisionScene) -> [VoxelProjectionInstance<'_>; 1] {
@@ -1755,6 +1919,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                zoom: None,
             }),
         );
         fn instances(scene: &VoxelCollisionScene) -> [VoxelProjectionInstance<'_>; 1] {
@@ -1822,6 +1987,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [20.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                zoom: None,
             }),
         );
         projector.project(&instances(&scene), &materials);
@@ -1877,6 +2043,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                zoom: None,
             }),
         );
         // Chunk 2 lies beyond 10 × 1.1 and is drawn coarse.
@@ -1938,6 +2105,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                zoom: None,
             }),
         );
         projector.project(&land(&scene), &materials);

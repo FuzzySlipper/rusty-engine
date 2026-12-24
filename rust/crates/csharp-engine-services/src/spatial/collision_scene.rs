@@ -220,8 +220,30 @@ impl RuntimeSpatialBridge {
                     &mut session.scene,
                 )));
         }
+        if session.cube_levels.is_none() {
+            session.cube_levels = Arc::make_mut(&mut session.scene).rebuild_cube_levels();
+        }
         let scene = Arc::clone(&session.scene);
         self.publish_scene(handle, scene);
         Ok(result)
+    }
+
+    /// Install the levels rebuilt so far, and begin on what changed since.
+    /// Only what is drawn far away changes, so the scene is published under
+    /// the identity it had.
+    pub(super) fn install_cube_levels(&mut self) {
+        let source = self.collision_source.clone();
+        for (value, session) in &mut self.sessions {
+            let built = |rebuild: &mut engine_spatial::CubeLevelsRebuild| rebuild.is_built();
+            let Some(rebuild) = session.cube_levels.take_if(built) else {
+                continue;
+            };
+            let handle = NativeSpatialSessionHandle { value: *value };
+            let published = source.detach(handle);
+            let scene = Arc::make_mut(&mut session.scene);
+            rebuild.install(scene);
+            session.cube_levels = scene.rebuild_cube_levels();
+            source.restore(handle, Arc::clone(&session.scene), published);
+        }
     }
 }

@@ -22,7 +22,7 @@ use render_model::{
 };
 use render_projection::{
     voxel_material_id, VoxelLevelOfDetail, VoxelMaterialSlotMapping, VoxelProjectionInstance,
-    VoxelRenderProjector, VoxelScatter, VoxelScatterExclusion, VoxelScatterField,
+    VoxelRenderProjector, VoxelScatter, VoxelScatterExclusion, VoxelScatterField, Zoom,
 };
 
 use crate::{
@@ -49,6 +49,9 @@ struct RetainedVoxelScenePresentation {
     /// Chunks farther than this from the viewer are drawn coarse; zero or
     /// less draws every chunk at full resolution.
     coarse_distance: f64,
+    /// How small its cubes may get on the screen, in pixels, where its
+    /// materials are all cubes; zero or less draws every one.
+    smallest_cube: f64,
     /// What grows on the ground around the viewer, by the product's key.
     scatters: BTreeMap<u32, RetainedScatter>,
     /// Boxes none of the scatters grow in, rebase-stable
@@ -109,6 +112,47 @@ fn next_materials_revision() -> u64 {
 pub(crate) struct PresentationViewer {
     pub world: [f64; 3],
     pub backdrop: Option<[f64; 3]>,
+    pub sight: Sight,
+}
+
+/// How large that view draws things.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Sight {
+    /// The pixels of the surface that a metre takes: a metre away, or for an
+    /// orthographic camera anywhere.
+    pub pixels_a_metre: f64,
+    pub orthographic: bool,
+    /// The pixels of the surface that one drawn at the render scale takes.
+    pub drawn_pixel: f64,
+    /// What it sees larger than an ordinary view, which is what
+    /// `pixels_a_metre` is of then.
+    pub zoom: Option<Zoom>,
+}
+
+impl Sight {
+    /// How far off an orthographic camera is taken to stand: from there a
+    /// perspective one draws all of a scene as large as it does.
+    const STANDS_OFF: f64 = 1.0e6;
+
+    /// From where, and from what distance, cubes of `size` seen from `viewer`
+    /// are drawn wider to stay `pixels` across.
+    fn cubes(&self, viewer: [f64; 3], size: f64, pixels: f64) -> VoxelLevelOfDetail {
+        let distance = size * self.pixels_a_metre / pixels.max(self.drawn_pixel);
+        let [x, y, z] = viewer;
+        if self.orthographic {
+            VoxelLevelOfDetail {
+                viewer: [x, y + Self::STANDS_OFF, z],
+                coarse_distance: distance * Self::STANDS_OFF,
+                zoom: None,
+            }
+        } else {
+            VoxelLevelOfDetail {
+                viewer,
+                coarse_distance: distance,
+                zoom: self.zoom,
+            }
+        }
+    }
 }
 
 /// The Engine retains only presentation identity and copied material
@@ -174,15 +218,18 @@ impl RuntimeVoxelScenePresentationBridge {
         &mut self,
         session: NativeSpatialSessionHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let keep = self.state.presentations.values().any(|presentation| {
-            presentation.session.value == session.value && presentation.coarse_distance > 0.0
-        });
+        let of_session = || {
+            (self.state.presentations.values())
+                .filter(|presentation| presentation.session.value == session.value)
+        };
+        let smooth = of_session().any(|presentation| presentation.coarse_distance > 0.0);
+        let cubes = of_session().any(|presentation| presentation.smallest_cube > 0.0);
         let Some(spatial) = self.spatial_owner else {
             return Ok(());
         };
         // SAFETY: bind_spatial points at the sibling owner retained by
         // EngineServiceSet. Callbacks do not retain it beyond this call.
-        unsafe { &mut *spatial }.keep_coarse_meshes(session, keep)
+        unsafe { &mut *spatial }.keep_coarse_meshes(session, smooth, cubes)
     }
 
     pub(crate) fn reset_update_attribution(&mut self) {
@@ -289,6 +336,7 @@ impl RuntimeVoxelScenePresentationBridge {
                 base_material_count: resolved.base_material_count,
                 materials_revision: next_materials_revision(),
                 coarse_distance: 0.0,
+                smallest_cube: 0.0,
                 scatters: BTreeMap::new(),
                 scatter_exclusions: Arc::default(),
                 layer: render_model::RenderLayer::Scene,
@@ -339,6 +387,24 @@ impl RuntimeVoxelScenePresentationBridge {
         // A product may set the distance whenever its view changes, even every
         // update: only chunks that change level are projected again.
         presentation.coarse_distance = request.coarse_distance;
+        self.keep_coarse_meshes(session)?;
+        if let Some(frame) = project_level_changes(&mut self.state, &spatial)? {
+            self.frames.push(frame);
+        }
+        presentation_readout(request.presentation, session, &self.state, &spatial)
+    }
+
+    /// Keep a presentation's cubes from getting smaller on the screen.
+    fn set_smallest_cube(
+        &mut self,
+        request: NativeVoxelSceneSmallestCubeRequest,
+    ) -> Result<NativeVoxelScenePresentationReadout, CsharpEngineServicesError> {
+        let spatial = self.spatial.clone();
+        let session = self.retained_session(request.presentation)?;
+        let presentation = (self.state.presentations)
+            .get_mut(&request.presentation.value)
+            .expect("retained");
+        presentation.smallest_cube = request.pixels;
         self.keep_coarse_meshes(session)?;
         if let Some(frame) = project_level_changes(&mut self.state, &spatial)? {
             self.frames.push(frame);
@@ -412,7 +478,9 @@ impl RuntimeVoxelScenePresentationBridge {
             state.viewer = viewer;
         }
         if !state.presentations.values().any(|presentation| {
-            presentation.coarse_distance > 0.0 || !presentation.scatters.is_empty()
+            presentation.coarse_distance > 0.0
+                || presentation.smallest_cube > 0.0
+                || !presentation.scatters.is_empty()
         }) {
             return Ok(());
         }
@@ -1063,7 +1131,7 @@ fn presentation_instances(scenes: &[PresentationScene]) -> Vec<VoxelProjectionIn
 
 /// Give the projector each presentation's level of detail at the last
 /// known viewer.
-fn set_levels_of_detail(state: &mut VoxelScenePresentationState) {
+fn set_levels_of_detail(state: &mut VoxelScenePresentationState, spatial: &SpatialCollisionSource) {
     for (handle, presentation) in &state.presentations {
         state
             .projector
@@ -1074,12 +1142,31 @@ fn set_levels_of_detail(state: &mut VoxelScenePresentationState) {
             render_model::RenderLayer::Backdrop => viewer.backdrop,
             _ => Some(viewer.world),
         });
-        let level = viewer
-            .filter(|_| presentation.coarse_distance > 0.0)
-            .map(|viewer| VoxelLevelOfDetail {
-                viewer,
-                coarse_distance: presentation.coarse_distance,
-            });
+        let cubes = (spatial.scene(presentation.session).ok())
+            .filter(|scene| scene.cube_levels().is_some())
+            .map(|scene| scene.voxel_size());
+        let level = if let Some(size) = cubes.filter(|_| presentation.smallest_cube > 0.0) {
+            match (viewer, state.viewer) {
+                (Some(viewer), Some(PresentationViewer { sight, .. })) => {
+                    Some(sight.cubes(viewer, size, presentation.smallest_cube))
+                }
+                // Cubes nobody looks at yet are drawn from their widest
+                // level: projected in full, a wide scene of small ones is
+                // gigabytes.
+                (_, None) if presentation.layer != render_model::RenderLayer::Backdrop => {
+                    Some(VoxelLevelOfDetail::FAR)
+                }
+                _ => None,
+            }
+        } else {
+            viewer
+                .filter(|_| cubes.is_none() && presentation.coarse_distance > 0.0)
+                .map(|viewer| VoxelLevelOfDetail {
+                    viewer,
+                    coarse_distance: presentation.coarse_distance,
+                    zoom: None,
+                })
+        };
         state
             .projector
             .set_level_of_detail(&presentation_instance_id(*handle), level);
@@ -1106,7 +1193,7 @@ fn project_level_changes(
     state: &mut VoxelScenePresentationState,
     spatial: &SpatialCollisionSource,
 ) -> Result<Option<RenderFrameDiff>, CsharpEngineServicesError> {
-    set_levels_of_detail(state);
+    set_levels_of_detail(state, spatial);
     let scenes = presentation_scenes(state, spatial)?;
     let instances = presentation_instances(&scenes);
     if !state.projector.level_of_detail_changed(&instances)
@@ -1131,7 +1218,7 @@ fn project_presentations(
     state: &mut VoxelScenePresentationState,
     spatial: &SpatialCollisionSource,
 ) -> Result<RenderFrameDiff, CsharpEngineServicesError> {
-    set_levels_of_detail(state);
+    set_levels_of_detail(state, spatial);
     let scenes = presentation_scenes(state, spatial)?;
     let instances = presentation_instances(&scenes);
     let material_slots = state
@@ -1402,6 +1489,7 @@ pub(crate) fn api(
         remove_scatter,
         set_scatter_exclusions,
         set_layer,
+        set_smallest_cube,
     }
 }
 
@@ -1483,6 +1571,17 @@ unsafe extern "C" fn set_level_of_detail(
 ) -> i32 {
     timed(context, output, error, |bridge| {
         bridge.set_level_of_detail(*request)
+    })
+}
+
+unsafe extern "C" fn set_smallest_cube(
+    context: *mut c_void,
+    request: *const NativeVoxelSceneSmallestCubeRequest,
+    output: *mut NativeVoxelScenePresentationReadout,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    timed(context, output, error, |bridge| {
+        bridge.set_smallest_cube(*request)
     })
 }
 
@@ -1703,7 +1802,12 @@ mod tests {
     /// along x.
     fn four_chunk_floor(spatial: &mut RuntimeSpatialBridge) -> NativeSpatialSessionHandle {
         let session = session_with_voxel_mode(spatial, NativeVoxelSurfaceMode::DualContouring);
-        // A floor across four chunks of 8 along x.
+        lay_floor(spatial, session);
+        session
+    }
+
+    /// A floor across four chunks of 8 along x.
+    fn lay_floor(spatial: &mut RuntimeSpatialBridge, session: NativeSpatialSessionHandle) {
         let edits: Vec<_> = (0..32)
             .flat_map(|x| {
                 (0..8).flat_map(move |z| {
@@ -1716,6 +1820,14 @@ mod tests {
                 })
             })
             .collect();
+        apply_edits(spatial, session, &edits);
+    }
+
+    fn apply_edits(
+        spatial: &mut RuntimeSpatialBridge,
+        session: NativeSpatialSessionHandle,
+        edits: &[NativeVoxelEdit],
+    ) {
         let voxel = crate::voxel::api(spatial);
         let mut receipt = NativeVoxelEditReceipt::default();
         let mut error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
@@ -1734,7 +1846,106 @@ mod tests {
             },
             ABI_OK
         );
-        session
+    }
+
+    #[test]
+    fn far_cubes_draw_from_their_levels_which_follow_an_edit_by_themselves() {
+        let mut spatial = RuntimeSpatialBridge::new();
+        let session = session_with_voxel_mode(&mut spatial, NativeVoxelSurfaceMode::GreedyCubes);
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
+        appearance.begin_call();
+        let stone = material(&mut appearance);
+        let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
+        bridge.bind_appearance(&mut appearance);
+        bridge.bind_spatial(&mut spatial);
+        bridge.begin_call();
+        let bindings = [NativeVoxelSceneMaterialBinding {
+            material_slot: 1,
+            material: stone,
+        }];
+        let presentation = bridge
+            .project_scene(NativeProjectVoxelSceneRequest {
+                session,
+                materials: bindings.as_ptr(),
+                materials_len: bindings.len(),
+            })
+            .unwrap();
+        // Set before the world is there, and before anyone looks at it.
+        bridge
+            .set_smallest_cube(NativeVoxelSceneSmallestCubeRequest {
+                presentation,
+                pixels: 1.0,
+            })
+            .unwrap();
+        lay_floor(&mut spatial, session);
+        let source = spatial.collision_source();
+        let settled = |spatial: &mut RuntimeSpatialBridge| {
+            for _ in 0..2_000 {
+                spatial.settle_deferred_residency();
+                let scene = source.scene(session).unwrap();
+                if scene.chunks_ahead_of_levels().count() == 0 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("the levels never took the floor in");
+        };
+        settled(&mut spatial);
+        bridge.begin_call();
+        bridge.settle_level_of_detail(None).unwrap();
+        // Nobody looks yet, and no chunk is sent in full.
+        let in_full = |bridge: &RuntimeVoxelScenePresentationBridge, chunk| {
+            let instance = presentation_instance_id(presentation.value);
+            let projector = &bridge.state.projector;
+            projector.chunk_handle(&instance, [chunk, 0, 0]).is_some()
+        };
+        assert!((0..4).all(|chunk| !in_full(&bridge, chunk)));
+
+        // A cube a metre wide takes a pixel at 10 m: chunks 0 and 1 are near,
+        // and the section over 2 and 3 beyond 10 x 1.1.
+        bridge.begin_call();
+        bridge
+            .settle_level_of_detail(standing([0.0, 4.0, 4.0]))
+            .unwrap();
+        assert!(!bridge.frames.is_empty());
+        assert_eq!(
+            [0, 1, 2, 3].map(|chunk| in_full(&bridge, chunk)),
+            [true, true, false, false]
+        );
+        assert_eq!(bridge.refresh(presentation).unwrap().coarse_chunk_count, 1);
+        bridge.begin_call();
+        bridge
+            .settle_level_of_detail(standing([0.0, 4.0, 4.0]))
+            .unwrap();
+        assert!(bridge.frames.is_empty());
+
+        // The far half goes; nobody refreshes, and it is drawn no longer.
+        let edits: Vec<_> = (16..32)
+            .flat_map(|x| (0..8).flat_map(move |z| (0..2).map(move |y| [x, y, z])))
+            .map(|[x, y, z]| NativeVoxelEdit {
+                state: 0,
+                kind: NativeVoxelEditKind::Clear,
+                address: NativeVoxelAddress { x, y, z },
+                material_slot: 0,
+            })
+            .collect();
+        apply_edits(&mut spatial, session, &edits);
+        settled(&mut spatial);
+        // Its seams are made over some updates.
+        for _ in 0..20 {
+            bridge.begin_call();
+            bridge
+                .settle_level_of_detail(standing([0.0, 4.0, 4.0]))
+                .unwrap();
+            if !bridge.frames.is_empty() {
+                break;
+            }
+        }
+        assert!(!bridge.frames.is_empty());
+        assert_eq!(bridge.refresh(presentation).unwrap().coarse_chunk_count, 0);
     }
 
     #[test]
@@ -1900,7 +2111,45 @@ mod tests {
         Some(PresentationViewer {
             world,
             backdrop: None,
+            sight: SIGHT,
         })
+    }
+
+    /// A metre takes a pixel 10 m away.
+    const SIGHT: Sight = Sight {
+        pixels_a_metre: 10.0,
+        orthographic: false,
+        drawn_pixel: 1.0,
+        zoom: None,
+    };
+
+    #[test]
+    fn cubes_keep_their_size_on_the_screen_at_any_angle_and_scale() {
+        let eye = [3.0, 4.0, 5.0];
+        let near = SIGHT.cubes(eye, 0.5, 2.0);
+        assert_eq!((near.viewer, near.coarse_distance), (eye, 2.5));
+        // None smaller than a pixel drawn, and no change to larger ones.
+        let coarse = Sight {
+            drawn_pixel: 4.0,
+            ..SIGHT
+        };
+        assert_eq!(coarse.cubes(eye, 0.5, 2.0).coarse_distance, 1.25);
+        assert_eq!(
+            coarse.cubes(eye, 0.5, 5.0),
+            SIGHT.cubes(eye, 0.5, 5.0),
+            "larger than that"
+        );
+        // Seen without perspective, a cube takes 5 pixels wherever it is: all
+        // of a scene is near, or none is.
+        let flat = Sight {
+            orthographic: true,
+            ..SIGHT
+        };
+        let far_corner = |level: VoxelLevelOfDetail| level.viewer[1] - 1000.0;
+        let wide = flat.cubes(eye, 0.5, 6.0);
+        assert!(far_corner(wide) > wide.coarse_distance * 1.1);
+        let full = flat.cubes(eye, 0.5, 4.0);
+        assert!(full.viewer[1] + 1000.0 < full.coarse_distance);
     }
 
     #[test]
@@ -1963,6 +2212,7 @@ mod tests {
             Some(PresentationViewer {
                 world: [5000.0, 4.0, 4.0],
                 backdrop: Some(eye),
+                sight: SIGHT,
             })
         };
         assert_eq!(settle(&mut bridge, linked([0.0, 4.0, 4.0])), (2, 2));

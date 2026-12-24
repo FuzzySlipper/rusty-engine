@@ -426,9 +426,43 @@ mesh.
   update; until then those chunks are drawn from their full meshes. Their
   meshing time is counted in the transaction's `MeshMicroseconds` when it is
   synchronous.
-- Sessions whose materials are all cubes, and chunks with an odd edge, are
-  always drawn at full resolution. `VoxelScenePresentationReadout.
-  CoarseChunkCount` reports how many chunks are drawn coarse.
+- Chunks with an odd edge are always drawn at full resolution.
+  `VoxelScenePresentationReadout.CoarseChunkCount` reports how many coarse
+  meshes are drawn.
+
+### Scenes of cubes
+
+A session whose materials are all cubes has five levels instead, its cubes 2,
+4, 8, 16 and 32 times as wide, and is told how small a cube may get on the
+screen: `VoxelScenePresentation.SetSmallestCube(new(presentation, pixels))`.
+Where its cubes would be smaller it draws them twice as wide, twice as far away
+twice as wide again, and so on, each level in sections as many cubes wide as a
+chunk: 32 times as far costs no more meshes than near by. Only the meshes drawn
+are on the GPU. Zero, the default, draws every cube. `SetLevelOfDetail` does
+nothing to such a session.
+
+- The size is in pixels of the surface, so a larger window or a 4K screen shows
+  more of the small cubes. At a render scale under 1 no cube is drawn smaller
+  than a pixel drawn. Cubes of 6.25 cm take a pixel 58 m away at 1080p and 60
+  degrees, and two at 29 m.
+- A view narrower than 50 degrees is a zoom: only what it sees is drawn from
+  smaller cubes, sharpening over a few frames, and that is kept for 150 updates
+  after it, so looking through a scope again costs nothing more.
+- A wide cube stands where at least four of the eight under it do, so walls
+  and floors one cube thick stay, and posts and blades of grass go. It has the
+  material that shows the most of its open sides, the upper ones first.
+- Where two levels meet, a small mesh of the faces neither has closes the step.
+- Pictures are as large on wide cubes as on narrow ones. Tone and relief drawn
+  by a product's shader from tile coordinates carry on through a change of
+  level.
+- Levels take in a change on a worker thread, one batch at a time. What is
+  near shows it at once, and what is far when its level has it.
+- A change of level is no change to the baked indirect light. What was baked
+  from cubes wider than a fifth of the probes' spacing bakes again when smaller
+  ones take their place: light leaks through walls that wide.
+- Until a camera is seen, the whole scene is drawn from its widest level, so
+  a scene made before its first view does not send all its chunks first. Set
+  the size before admitting the world.
 
 ## Scatter
 

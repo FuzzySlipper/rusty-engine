@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod appearance;
+mod cube_levels;
 mod cube_mesh;
 mod heightfield;
 mod material;
