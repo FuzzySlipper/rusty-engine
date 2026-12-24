@@ -255,6 +255,45 @@ fn a_wave_runs_out_of_a_canal_that_goes_on() {
     assert!(left < 0.25 * back, "{left} of {back}");
 }
 
+/// A canal of 24 m from edge to edge, still, and after a wave of 2 m3 was let in.
+#[test]
+fn a_canal_between_two_outsides_rests_with_the_water_it_was_given() {
+    const LEVEL: f32 = 1.5;
+    for goes_on in [false, true] {
+        let canal = CellBox::new([0, 1, 1], [192, 12, 15]);
+        let open = [([0, 1, 1], [192, 24, 15])];
+        let mut run = Run::new(&rock([192, 24, 16], &open, canal));
+        for (id, x) in [(1, 0.0), (2, 24.0)] {
+            let end = flow_water::Outside {
+                min: [x, 0.0, 0.0],
+                max: [x, 3.0, 2.0],
+                level: LEVEL.into(),
+                account: 0,
+                pool: None,
+                goes_on,
+            };
+            run.water.set_outside(id, Some(end));
+        }
+        let given = run.water.volume();
+        run.advance(10.0);
+        assert_eq!(run.water.awake().0, 0, "still, goes on: {goes_on}");
+        assert!((run.water.volume() - given).abs() < 1.0e-3 * given);
+
+        let wave = flow_water::Tank {
+            min: [88, 1, 1],
+            max: [104, 16, 15],
+            level: 2.0,
+        };
+        run.water.fill(&run.pockets, &[wave]);
+        assert!(run.water.volume() > given + 1.0);
+        run.advance(180.0);
+        assert_eq!(run.water.awake().0, 0, "after a wave, goes on: {goes_on}");
+        let left = run.water.volume();
+        assert!((left - given).abs() < 0.01 * given, "{given} {left}");
+        assert!(run.balance().abs() < 1.0e-6);
+    }
+}
+
 #[test]
 fn a_puddle_past_the_edge_gives_what_it_has_and_no_more() {
     let scene = rock(
