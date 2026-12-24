@@ -4,7 +4,7 @@
 use svc_water::WaterGrid;
 
 /// What is not worth moving yet, m³: depths are f32 and never take quite all.
-const DROP: f64 = 1.0e-6;
+pub(super) const DROP: f64 = 1.0e-6;
 /// Heights this near each other are one, metres.
 const EVEN: f64 = 1.0e-6;
 

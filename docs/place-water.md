@@ -52,7 +52,9 @@ One outside has one level, so give a long shore several boxes. A field's is
 where its water in the box would come to stand, so a bank above it may lie in
 the box too. A field that has run dry there gives nothing, and openings onto one
 field, of however many places, share what it has. What crosses is the field's a
-call later, also when the outside or the place has gone by then.
+call later, also when the outside or the place has gone by then. Water that a
+place drew just as the field's own drain or open edge took the last of it is the
+place's, and comes off the field's `SinkVolume` or outflow.
 
 A point inside a place has the place's water and no other: a dry cellar below
 the sea's level is dry to swimmers and to what floats, though the ocean or a

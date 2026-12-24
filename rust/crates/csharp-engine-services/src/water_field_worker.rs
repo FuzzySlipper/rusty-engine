@@ -150,6 +150,8 @@ pub(super) struct WorkerField {
     /// What of the water poured into a shore it has yet to take, m³, or to
     /// give when below 0.
     owed: BTreeMap<Shore, f64>,
+    /// What of the outflow ran over its own edges, m³.
+    spilt: f64,
     pours: u64,
     sequence: u64,
     drawn_depth: Option<f32>,
@@ -167,6 +169,7 @@ impl WorkerField {
             dropped: 0.0,
             totals: Totals::default(),
             owed: BTreeMap::new(),
+            spilt: 0.0,
             pours: 0,
             sequence: 0,
             drawn_depth: None,
@@ -208,6 +211,18 @@ impl WorkerField {
             let gained = shore::settle(&mut self.grid, shore, owed);
             self.totals.inflow += gained.max(0.0);
             self.totals.outflow += (-gained).max(0.0);
+            // The whole field is dry and still owes: a drain or an edge took
+            // water that a shore had given already. The shore was first, so
+            // they had that much less.
+            let owes = -*owed;
+            if owes > shore::DROP {
+                let drained = owes.min(self.totals.sink);
+                self.totals.sink -= drained;
+                self.totals.outflow += drained;
+                let spilt = (owes - drained).min(self.spilt);
+                self.spilt -= spilt;
+                *owed += drained + spilt;
+            }
         }
     }
 
@@ -233,7 +248,9 @@ impl WorkerField {
                     .min(owed as f32);
                 let report = self.grid.step(dt, self.policy.threads);
                 self.totals.inflow += report.boundary_inflow.iter().sum::<f64>();
-                self.totals.outflow += report.boundary_outflow.iter().sum::<f64>();
+                let spilt = report.boundary_outflow.iter().sum::<f64>();
+                self.totals.outflow += spilt;
+                self.spilt += spilt;
                 self.totals.source += report.source_volume;
                 self.totals.sink += report.sink_volume;
                 owed -= f64::from(dt);
@@ -507,5 +524,43 @@ mod tests {
             snapshot.dropped_seconds
         );
         assert_eq!(field.grid.sources_mut()[0], 0.5);
+    }
+
+    /// A place draws water that it was promised while the field's own drain, or
+    /// an edge it runs over, takes the same.
+    #[test]
+    fn what_a_shore_gave_first_neither_drain_nor_edge_had() {
+        const SHORE: Shore = Shore {
+            first: [0, 0],
+            past: [1, 1],
+        };
+        for (depth, edge, drawn) in [
+            (0.01, Boundary::Wall, 0.025),
+            (0.5, Boundary::Stage(-1.0), 1.9),
+        ] {
+            let mut grid = WaterGrid::new(4, 1, 1.0, vec![0.0; 4]);
+            grid.depth_mut().fill(depth);
+            let had = grid.total_volume();
+            let mut field = WorkerField::new(Box::new(grid), policy());
+            let mut pending = Pending::default();
+            let east = Side::ALL
+                .iter()
+                .position(|side| matches!(side, Side::XMax))
+                .expect("a side");
+            pending.change(|changes| {
+                changes.boundaries.insert((east, 0), edge);
+            });
+            pending.admit(2.0, 0.0, 1.0);
+            pending.change(|changes| changes.sources = Some(vec![-1.0; 4]));
+            pending.admit(2.0, 0.0, 1.0);
+            pending.change(|changes| {
+                changes.poured.insert(SHORE, -drawn);
+            });
+            let left = field.run(std::mem::take(&mut pending.segments));
+            let Totals { outflow, sink, .. } = left.totals;
+            assert!(left.volume == 0.0 && left.owed[&SHORE].abs() < shore::DROP);
+            assert!((outflow + sink - had).abs() < 1.0e-6, "{outflow} {sink}");
+            assert!(outflow > drawn - 1.0e-6 && sink >= 0.0, "{outflow} {sink}");
+        }
     }
 }

@@ -493,6 +493,31 @@ fn openings_over_the_same_water_share_it() {
     }
 }
 
+/// A field that drains away while a place fills from it: what the place has, the
+/// drain has not had.
+#[test]
+fn an_opening_and_a_drain_do_not_take_the_same_water() {
+    for (depth, rate) in [(0.01, -1.0), (0.1, -0.05), (0.4, -0.2)] {
+        let mut house = house_on_the_shore();
+        let field = house.field([1.25; 5], [depth, 0.0, 0.0, 0.0, 0.0]);
+        house.join(Some((field, 0.6)));
+        house.run_calls(1, 5);
+        house.rain(field, rate);
+        for _ in 0..30 {
+            house.run_calls(1, 5);
+        }
+        let saved = house.unload(true);
+        let beyond = house.beyond(field);
+        let sum = saved + beyond.volume + beyond.sink_volume;
+        let all = 4.0 * f64::from(depth);
+        assert!(saved > 0.0, "{saved} {beyond:?}");
+        assert!(
+            (sum - all).abs() < EXACT,
+            "{sum} of {all}: {saved} {beyond:?}"
+        );
+    }
+}
+
 /// One field's place is taken by another's while the worker runs, and then by
 /// none.
 #[test]
