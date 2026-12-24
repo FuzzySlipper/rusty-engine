@@ -36,7 +36,7 @@ internal sealed class Field : Play
     private readonly HashSet<(int, int)> burntTiles = [];
     private readonly List<AppearanceFact> facts = [];
     private readonly List<VoxelEdit> edits = [];
-    private readonly List<Vector3> smoulders = [];
+    private readonly FirePresentation flames;
     private float sinceDrawn;
     private int bared, across;
 
@@ -78,6 +78,7 @@ internal sealed class Field : Play
             FireMatters.Grass(Leaves) with { Skin = 260, Seconds = 18, Creeps = 0.02f, Smoke = 8 },
             FireMatters.Timber(Trunk, Burnt) with { Remains = FireRemains.Same });
         engine.Fire.SetWeather(Fire, Blows);
+        flames = new(engine, Fire, new FireLook { Open = true });
     }
 
     public override Fire Fire { get; }
@@ -108,8 +109,9 @@ internal sealed class Field : Play
         sinceDrawn += seconds;
     }
 
-    public override void Update()
+    public override void Update(float seconds)
     {
+        flames.Update(seconds);
         if (sinceDrawn >= RedrawEvery)
         {
             // Every tile of the ground is one of the fire's, and only those that lost grass are made again.
@@ -127,13 +129,6 @@ internal sealed class Field : Play
         woodStreamer.Update();
         engine.Graphics.PublishSnapshot(facts.ToArray());
     }
-
-    public override void Gather(List<Burning> burning)
-    {
-        foreach (FireSpot spot in engine.Fire.ReadBurning(Fire).Span) burning.Add(new(spot.Position, spot.Watts));
-    }
-
-    public override IEnumerable<Vector3> Smoulder() => smoulders;
 
     public override Vector3? Aim(Vector3 from, Vector3 along)
     {
@@ -158,6 +153,7 @@ internal sealed class Field : Play
         engine.CameraView.ClearSkyBackground(default);
         engine.CameraView.SetWind(default);
         engine.CameraView.SetFog(default);
+        flames.Dispose();
         Fire.Dispose();
         for (int at = owned.Count - 1; at >= 0; at--) owned[at].Dispose();
         session.Dispose();
@@ -181,7 +177,6 @@ internal sealed class Field : Play
     {
         ReadOnlyMemory<FireChange> changes = engine.Fire.ReadChanges(Fire);
         edits.Clear();
-        smoulders.Clear();
         changes.AddEdits(edits);
         foreach (FireChange change in changes.Span)
         {
@@ -189,7 +184,7 @@ internal sealed class Field : Play
             {
                 (float x, float z) = ((change.Address.X + 0.5f) * Land.Cell, (change.Address.Z + 0.5f) * Land.Cell);
                 land.Burn(x, z);
-                if ((bared & 1) == 0) smoulders.Add(Land.On(x, z, 0.03f));
+                if ((bared & 1) == 0) flames.Smoulder(Land.On(x, z, 0.03f));
                 bared++;
                 if (x > Land.PathAt(z)) across++;
                 burntTiles.Add(((int)Math.Floor(change.Address.X / (double)Land.Tile), (int)Math.Floor(change.Address.Z / (double)Land.Tile)));

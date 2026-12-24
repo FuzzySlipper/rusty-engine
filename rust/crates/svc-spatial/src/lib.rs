@@ -90,6 +90,28 @@ impl VoxelWorld {
         self.chunks.get_mut(&coord).map(Arc::make_mut)
     }
 
+    /// The resident chunks from `lowest` up in its column, lowest first.
+    pub fn resident_above(
+        &self,
+        lowest: ChunkCoord,
+    ) -> impl Iterator<Item = (ChunkCoord, &Arc<VoxelChunk>)> {
+        let mut next = Some(lowest);
+        std::iter::from_fn(move || loop {
+            // Chunks are in order of x, then y, then z: a look for each height
+            // that has any chunks.
+            let (at, chunk) = self.chunks.range(next?..).next()?;
+            if at.x != lowest.x {
+                return None;
+            }
+            let found = at.z == lowest.z;
+            let y = at.y + i64::from(at.z >= lowest.z);
+            next = Some(ChunkCoord::new(lowest.x, y, lowest.z));
+            if found {
+                return Some((*at, chunk));
+            }
+        })
+    }
+
     /// Every resident `(coord, &chunk)`, coordinate-ascending.
     pub fn resident_chunks(&self) -> impl Iterator<Item = (ChunkCoord, &VoxelChunk)> {
         self.chunks
@@ -129,6 +151,21 @@ mod tests {
         assert!(w.get(c).is_none());
         assert!(w.remove(c).is_none());
         assert_eq!(w.resident_len(), 0);
+    }
+
+    #[test]
+    fn a_column_is_read_from_a_chunk_up_whatever_stands_beside_it() {
+        let mut w = VoxelWorld::new(grid());
+        for y in [-2, 0, 1, 5] {
+            w.insert(cc(3, y, 2), chunk(&w));
+        }
+        for beside in [cc(3, 0, 1), cc(3, 2, 1), cc(3, 3, 7), cc(4, 1, 2)] {
+            w.insert(beside, chunk(&w));
+        }
+        let above = |y| w.resident_above(cc(3, y, 2)).map(|(at, _)| at.y);
+        assert_eq!(above(0).collect::<Vec<_>>(), [0, 1, 5]);
+        assert_eq!(above(2).collect::<Vec<_>>(), [5]);
+        assert_eq!(w.resident_above(cc(3, 0, 9)).count(), 0);
     }
 
     #[test]

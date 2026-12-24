@@ -68,7 +68,18 @@ pub(crate) struct RuntimeVoxelBodiesBridge {
     /// The sibling Spatial bridge (`bind_spatial`).
     spatial: Option<*mut RuntimeSpatialBridge>,
     presentations: presentation::Presentations,
+    /// The bodies that came of others or of a session in this call.
+    parted: Vec<(VoxelBodyId, Parent)>,
     result: BorrowedResult,
+}
+
+/// What a body was a part of before it was one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Parent {
+    /// A session's voxels; its first cell was this one.
+    Session(NativeSpatialSessionHandle, [i64; 3]),
+    /// A body, of which its first cell was this one.
+    Body(VoxelBodyId, [u32; 3]),
 }
 
 impl RuntimeVoxelBodiesBridge {
@@ -93,6 +104,18 @@ impl RuntimeVoxelBodiesBridge {
             self.bound.remove(&id);
         }
         live.map(|_| handle)
+    }
+
+    /// The bodies that came of others or of a session since this was last
+    /// asked, in order.
+    pub(crate) fn take_parted(&mut self) -> Vec<(VoxelBodyId, Parent)> {
+        std::mem::take(&mut self.parted)
+    }
+
+    /// A body where the solver has it now.
+    pub(crate) fn body_now(&mut self, id: VoxelBodyId) -> Option<&VoxelBody> {
+        self.follow(id);
+        self.bodies.get(id)
     }
 
     pub(crate) fn body(&self, id: VoxelBodyId) -> Option<&VoxelBody> {
@@ -434,8 +457,9 @@ impl RuntimeVoxelBodiesBridge {
         request: &NativeVoxelBodyEditRequest,
     ) -> Result<NativeVoxelBodyEditResult, CsharpEngineServicesError> {
         // SAFETY: the generated caller keeps the request's arrays for the call.
-        let (brushes, resistances, scorches, impulses) = unsafe {
+        let (cells, brushes, resistances, scorches, impulses) = unsafe {
             (
+                borrowed_slice(request.cells, request.cells_len, "voxel body cells")?,
                 borrowed_slice(request.brushes, request.brushes_len, "voxel body brushes")?,
                 borrowed_slice(
                     request.resistances,
@@ -480,11 +504,16 @@ impl RuntimeVoxelBodiesBridge {
                 })
             })
             .collect::<Result<Vec<_>, CsharpEngineServicesError>>()?;
+        let cells = cells
+            .iter()
+            .map(|row| Ok((cell(row.cell), value(row.material_slot, row.state)?)))
+            .collect::<Result<Vec<_>, CsharpEngineServicesError>>()?;
         let started = Instant::now();
         let brushes: Vec<_> = brushes.iter().map(|row| brush(row, stands)).collect();
         let edit = self.bodies.edit(
             id,
             &VoxelBodyBatch {
+                cells: &cells,
                 brushes: &brushes,
                 resistances: &resistances,
                 scorches: &scorches,
@@ -551,6 +580,10 @@ impl RuntimeVoxelBodiesBridge {
             ..self.receipt(rows)
         };
         if let Some(edit) = edit {
+            let children = edit.children.iter();
+            self.parted.extend(
+                children.map(|child| (child.id, Parent::Body(id, child.offset.to_array()))),
+            );
             self.presentations.edited(edit);
         }
         Ok(result)

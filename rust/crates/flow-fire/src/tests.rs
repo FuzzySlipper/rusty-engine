@@ -525,3 +525,282 @@ fn a_gust_puts_out_what_has_just_caught_and_only_lays_what_burns_high() {
     let (lit, still) = after(young + 3.0);
     assert!(still >= lit, "{still} of {lit}");
 }
+
+/// A roof that goes lets the rain in from then on, and one that comes keeps
+/// off what falls after it, whether or not anything happens there.
+#[test]
+fn rain_falls_past_a_roof_only_while_it_is_not_there() {
+    let wet = |awake: bool, roofs: [u16; 2]| {
+        let mut world = World::new(1.0, 1, meadow(|_, _| None));
+        let torch = Torch {
+            at: [8.5, 5.5, 8.5],
+            watts: 1.0,
+        };
+        let mut ground = Ground::air();
+        for index in 0..CELLS {
+            ground.kinds[index] = (world.ground)(cell_of([0, 0, 0], index));
+        }
+        world.fire.ground([0, 0, 0], ground);
+        world.fire.set_rain(0.01);
+        for roof in roofs {
+            world.fire.roof([0, 0, 0], [roof; SIDE]);
+            for _ in 0..100 {
+                if awake {
+                    world.fire.set_torch(1, Some(torch));
+                }
+                world.fire.run(STEP, &|_| Air::OUTSIDE);
+            }
+        }
+        let slot = world.fire.chunks.slot([0, 0, 0]).expect("known");
+        world.fire.catch_up(slot);
+        world.fire.chunks.get(slot).wet[index_of([3, 0, 3])]
+    };
+    for awake in [false, true] {
+        let wet = |roofs| wet(awake, roofs);
+        assert!(wet([u16::MAX; 2]) < 1e-4);
+        for half in [wet([u16::MAX, 0]), wet([0, u16::MAX])] {
+            assert!((half - 0.1).abs() < 0.01, "{half}");
+        }
+        assert!((wet([0; 2]) - 0.2).abs() < 0.01);
+    }
+}
+
+/// Standing as a scene's cells do, with its first cell at `corner`.
+fn upright(corner: [f64; 3]) -> Stance {
+    Stance {
+        corner,
+        axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    }
+}
+
+/// Turned by an angle round z.
+fn leaning(corner: [f64; 3], turn: f64) -> Stance {
+    let (sin, cos) = turn.sin_cos();
+    Stance {
+        corner,
+        axes: [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]],
+    }
+}
+
+fn of_body(log: &[(u64, Change)], id: u64, what: What) -> Vec<[u32; 3]> {
+    let all = log.iter().filter(|(_, change)| change.what == what);
+    all.filter_map(|(_, change)| change.body.filter(|(body, _)| *body == id))
+        .map(|(_, own)| own)
+        .collect()
+}
+
+/// A post that leans is no part of the ground, and chars and burns away over
+/// the torch at its foot as a wall does. Each of its cells does so once.
+#[test]
+fn a_leaning_body_chars_and_burns_away() {
+    let mut world = World::new(0.125, 3, |[_, y, _]| if y < 0 { STONE } else { 0 });
+    let size = [3, 14, 3];
+    let count = size.iter().product::<u32>() as usize;
+    world
+        .fire
+        .set_body(9, size, vec![TIMBER; count], Origin::New);
+    world.fire.stand(9, leaning([4.0, 0.4, 4.0], 0.35));
+    world.light(&[[3, 0, 5], [4, 0, 3], [6, 0, 5]], 30_000.0, 100.0);
+    world.run(120.0);
+    let [charred, burnt] = [What::Charred, What::Burnt].map(|what| of_body(&world.log, 9, what));
+    println!(
+        "{} charred, {} burnt of {count}",
+        charred.len(),
+        burnt.len()
+    );
+    assert!(burnt.len() > count / 2 && charred.len() >= burnt.len());
+    for mut cells in [charred, burnt] {
+        cells.sort_unstable();
+        assert!(cells.windows(2).all(|pair| pair[0] != pair[1]));
+        assert!(cells.iter().any(|own| own[1] > 6) && cells.iter().any(|own| own[1] < 3));
+    }
+    // It was never in the ground, and leaves no trace there.
+    assert!(world.log.iter().all(|(_, change)| change.body.is_some()));
+    world.fire.remove_body(9);
+    let kinds = (0..14).flat_map(|y| (0..12).map(move |x| [x, y, 5]));
+    assert!(kinds
+        .into_iter()
+        .all(|cell| world.fire.kind(cell) == Some([0, 0])));
+}
+
+/// A burning log that rolls away goes on burning where it is, leaves the ground
+/// where it was as it lay, and lights the grass it comes to.
+#[test]
+fn a_burning_body_takes_its_fire_with_it() {
+    let mut world = World::new(0.25, 4, |[x, y, _]| match y {
+        -1 if x > 30 => GRASS,
+        ..0 => STONE,
+        _ => 0,
+    });
+    let size = [2, 2, 6];
+    let from = Matter {
+        seconds: 300.0,
+        power: 600_000.0,
+        sustains: 1.0,
+        ..timber()
+    };
+    world.fire.set_matter(TIMBER, Some(from));
+    world.fire.set_body(1, size, vec![TIMBER; 24], Origin::New);
+    world.fire.stand(1, upright([0.0, 0.0, 0.0]));
+    world.light(&[[2, 0, 1], [2, 0, 3], [2, 0, 5]], 60_000.0, 25.0);
+    let burns = |fire: &Fire| {
+        let burning = fire.all_burning();
+        burning.iter().filter(|cell| cell.body.is_some()).count()
+    };
+    let lit = burns(&world.fire);
+    assert!(lit > 3, "{lit}");
+    // Past what the fire knows of, in steps as a call each second would.
+    for far in 1..=10 {
+        // It ends as it began.
+        let turn = f64::from(far) * 0.4 * std::f64::consts::PI;
+        // As high as it takes for its lowest edge to lie on the ground.
+        let (sin, cos) = turn.sin_cos();
+        let up = 0.05 - 2.0 * (sin.min(0.0) + cos.min(0.0));
+        world
+            .fire
+            .stand(1, leaning([f64::from(far) * 4.0, up, 0.0], turn));
+        world.run(1.0);
+        assert!(burns(&world.fire) > 0, "it went out at {far}");
+    }
+    assert_eq!(world.fire.kind([0, 0, 0]).unwrap_or_default(), [0, 0]);
+    world.run(10.0);
+    let grass = world.log.iter().filter(|(_, change)| change.body.is_none());
+    let lit: Vec<Cell> = grass.map(|(_, change)| change.cell).collect();
+    println!("{} of grass", lit.len());
+    assert!(!lit.is_empty() && lit.iter().all(|[x, ..]| *x > 30));
+}
+
+/// A wall that burns is taken out of the ground as a body, and then falls in
+/// two: every cell goes on from where it was, and what the fire did to one that
+/// nobody had heard of yet is told of its new owner.
+#[test]
+fn what_breaks_off_goes_on_burning_as_it_was() {
+    let wall = |[x, y, z]: Cell| match (x, y, z) {
+        (_, ..0, _) => STONE,
+        (0..12, 0..12, 4) => TIMBER,
+        _ => 0,
+    };
+    let mut world = World::new(0.125, 5, wall);
+    // Thin boards.
+    for (kind, chars) in [(TIMBER, Some(CHAR)), (CHAR, None)] {
+        let boards = Matter {
+            seconds: 40.0,
+            chars,
+            ..timber()
+        };
+        world.fire.set_matter(kind, Some(boards));
+    }
+    world.light(
+        &[[5, 0, 5], [6, 0, 5], [4, 0, 5], [7, 0, 5]],
+        25_000.0,
+        75.0,
+    );
+    // The product heard of nothing yet: it takes out sound timber.
+    let state = |fire: &Fire, cell| {
+        (
+            fire.kind(cell),
+            fire.warmth(cell),
+            fire.left(cell),
+            fire.burning(cell),
+        )
+    };
+    let cells: Vec<Cell> = (0..12)
+        .flat_map(|y| (0..12).map(move |x| [x, y, 4]))
+        .collect();
+    let before: Vec<_> = cells.iter().map(|cell| state(&world.fire, *cell)).collect();
+    let is = |kind| {
+        before
+            .iter()
+            .filter(|(is, ..)| *is == Some([kind, 0]))
+            .count()
+    };
+    let (charred, burnt) = (is(CHAR), is(0));
+    println!("{charred} charred, {burnt} burnt");
+    assert!(charred > 5 && burnt > 0);
+    world.log.clear();
+    world
+        .fire
+        .set_body(1, [12, 12, 1], vec![TIMBER; 144], Origin::Ground([0, 0, 4]));
+    world.fire.ground([0, 0, 0], Ground::air());
+    assert!(cells
+        .iter()
+        .all(|cell| world.fire.kind(*cell) == Some([0, 0])));
+    world.fire.stand(1, upright([0.0, 0.0, 4.0]));
+    world.fire.stand_bodies();
+    let after: Vec<_> = cells.iter().map(|cell| state(&world.fire, *cell)).collect();
+    assert_eq!(before, after);
+    // Its upper half breaks off and falls to one side.
+    let half = |rows: std::ops::Range<u32>| {
+        let row = |y| vec![if rows.contains(&y) { TIMBER } else { 0 }; 12];
+        (0..12).flat_map(row).collect::<Vec<u8>>()
+    };
+    let upper = Origin::Body(1, [0, 6, 0]);
+    world.fire.set_body(2, [12, 6, 1], vec![TIMBER; 72], upper);
+    world.fire.set_body(1, [12, 12, 1], half(0..6), Origin::New);
+    world.fire.stand(2, upright([0.0, 0.0, 8.0]));
+    world.fire.stand_bodies();
+    for (cell, was) in cells.iter().zip(&before) {
+        let [x, y, _] = *cell;
+        let now = if y < 6 { *cell } else { [x, y - 6, 8] };
+        if was.0 != Some([0, 0]) {
+            assert_eq!(state(&world.fire, now), *was, "{cell:?}");
+        }
+    }
+    let told = world.fire.take_changes();
+    let told = |id, what| {
+        let all = told.iter().filter(|change| change.what == what);
+        all.filter(|change| change.body.is_some_and(|(body, _)| body == id))
+            .count()
+    };
+    assert_eq!(
+        [told(1, What::Charred), told(1, What::Burnt)],
+        [charred, burnt]
+    );
+    assert!(told(2, What::Charred) <= charred);
+    let burning = world.fire.all_burning();
+    assert!(burning
+        .iter()
+        .any(|cell| cell.body.is_some_and(|(id, _)| id == 1)));
+    world.run(5.0);
+}
+
+/// Something put down where it lay, as cells of the ground, burns on as ground.
+#[test]
+fn a_body_put_back_into_the_ground_stays_as_burnt_as_it_was() {
+    let mut world = World::new(0.125, 6, |[_, y, _]| if y < 0 { STONE } else { 0 });
+    world
+        .fire
+        .set_body(1, [4, 4, 4], vec![TIMBER; 64], Origin::New);
+    world.fire.stand(1, upright([4.0, 0.0, 4.0]));
+    world.light(&[[3, 0, 5], [8, 0, 5], [5, 0, 3]], 25_000.0, 70.0);
+    let state = |fire: &Fire| {
+        let cells = (0..64).map(|at| [4 + at % 4, at / 4 % 4, 4 + at / 16]);
+        cells
+            .map(|cell| (fire.kind(cell), fire.warmth(cell), fire.left(cell)))
+            .collect::<Vec<_>>()
+    };
+    let before = state(&world.fire);
+    let mut ground = Ground::air();
+    for index in 0..CELLS {
+        let cell = cell_of([0, 0, 0], index);
+        ground.kinds[index] = world.fire.kind(cell).expect("known")[0];
+    }
+    world.fire.ground([0, 0, 0], ground);
+    world.fire.remove_body(1);
+    assert_eq!(state(&world.fire), before);
+    let burning = world.fire.all_burning();
+    assert!(!burning.is_empty() && burning.iter().all(|cell| cell.body.is_none()));
+}
+
+#[test]
+fn a_body_that_nothing_happens_to_costs_nothing() {
+    let mut world = World::new(0.125, 6, |_| 0);
+    world
+        .fire
+        .set_body(1, [4, 4, 4], vec![TIMBER; 64], Origin::New);
+    for far in 0..10 {
+        world.fire.stand(1, upright([f64::from(far), 0.0, 4.0]));
+        assert_eq!(world.fire.run(STEP, &|_| Air::OUTSIDE), 0);
+    }
+    assert!(world.fire.rests() && world.fire.known() == 0);
+}

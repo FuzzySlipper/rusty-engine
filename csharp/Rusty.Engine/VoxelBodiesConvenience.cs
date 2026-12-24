@@ -203,7 +203,13 @@ public readonly partial record struct VoxelBodyEditRequest
     /// to return small pieces as rubble.
     /// </summary>
     public VoxelBodyEditRequest(VoxelBodyReference Body, ReadOnlyMemory<VoxelBodyBrush> Brushes)
-        : this(Body, Brushes, default, default, default, true, 0)
+        : this(Body, Brushes, default, default, default, default, true, 0)
+    {
+    }
+
+    /// <summary>Makes cells what the product says and sets loose the pieces that come of it.</summary>
+    public VoxelBodyEditRequest(VoxelBodyReference Body, ReadOnlyMemory<VoxelBodyCellEdit> Cells)
+        : this(Body, default, default, default, default, Cells, true, 0)
     {
     }
 

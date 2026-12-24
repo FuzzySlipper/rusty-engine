@@ -514,6 +514,8 @@ impl House {
                 scorches_len: 0,
                 impulses: std::ptr::null(),
                 impulses_len: 0,
+                cells: std::ptr::null(),
+                cells_len: 0,
                 split: true,
                 rubble_below: 0,
             };

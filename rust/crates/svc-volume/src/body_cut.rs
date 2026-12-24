@@ -1,8 +1,8 @@
 //! Deciding an edit: which cells a batch of brushes removes and scorches, and
 //! which pieces come loose.
 //!
-//! The whole batch is decided against the body as it was before it. Every
-//! brush cuts first, each cell against the resistance its material had, so the
+//! The whole batch is decided against the body as it was before it. The cells it
+//! names come first, and become what it says. Every brush cuts then, each cell against the resistance its material had, so the
 //! order of the brushes does not matter. The cells left within a brush's
 //! scorch are repainted next, once each. Connectivity is resolved last, for the
 //! whole batch at once.
@@ -119,6 +119,10 @@ pub enum VoxelPieces {
 /// for them.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VoxelBodyBatch<'a> {
+    /// Solid cells and what each becomes, nothing or another value, whatever
+    /// it resists and whether or not it is protected. No brush changes them
+    /// after that.
+    pub cells: &'a [(LocalVoxelCoord, VoxelValue)],
     pub brushes: &'a [VoxelBrush],
     /// How hard each material slot is to remove. A slot not listed has none
     /// and gives way to any brush that cuts.
@@ -260,6 +264,28 @@ impl CutScratch {
 
         // What each cut takes, and the box about it.
         let mut holes: Vec<LocalVoxelRegion> = Vec::new();
+        let mut painted = Vec::new();
+        let mut hole: Option<LocalVoxelRegion> = None;
+        for &(cell, value) in batch.cells {
+            if !solid.contains(cell) {
+                continue;
+            }
+            let (word, bit) = solid.at(cell);
+            if self.taken[word] & bit != 0 {
+                continue;
+            }
+            self.taken[word] |= bit;
+            if value.is_solid() {
+                painted.push(cell);
+                if value != body.value(cell) {
+                    plan.repainted.push((cell, value));
+                }
+            } else {
+                plan.destroyed.push(cell);
+                hole = Some(hole.map_or(LocalVoxelRegion::of(cell), |hole| hole.including(cell)));
+            }
+        }
+        holes.extend(hole);
         for (brush, stamp) in batch.brushes.iter().zip(&stamps) {
             let Some(power) = brush.power else { continue };
             let mut known: Option<(u16, bool)> = None;
@@ -282,7 +308,6 @@ impl CutScratch {
             holes.extend(hole);
         }
 
-        let mut painted = Vec::new();
         for (brush, stamp) in batch.brushes.iter().zip(&stamps) {
             let Some(scorch) = brush.scorch.filter(|&scorch| scorch >= 0.0) else {
                 continue;

@@ -250,7 +250,8 @@ impl EngineServiceSet {
         self.blast.settle(&mut self.voxel_place, &mut self.fire);
         // Fires give the places they burn in their heat and smoke, and take the
         // time this call admitted.
-        self.fire.settle(&mut self.voxel_place);
+        self.fire
+            .settle(&mut self.voxel_place, &mut self.voxel_bodies);
         // Places take the voxels that changed and the bodies that stand still,
         // and what flows in them the time this call admitted.
         self.voxel_place.settle(&mut self.water_field, &self.ocean);

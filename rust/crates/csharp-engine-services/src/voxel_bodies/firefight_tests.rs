@@ -181,6 +181,8 @@ impl Game {
             scorches_len: scorches.len(),
             impulses: null(),
             impulses_len: 0,
+            cells: std::ptr::null(),
+            cells_len: 0,
             split: true,
             rubble_below: RUBBLE as u32,
         };

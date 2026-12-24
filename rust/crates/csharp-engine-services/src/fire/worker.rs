@@ -9,12 +9,14 @@ use std::{
 };
 
 use csharp_engine_abi::NativeFireMatter;
-use flow_fire::{chunk_of, index_of, Air, Cell, Fire, Torch, What, CELLS, SIDE, STEP};
+use flow_fire::{
+    chunk_of, index_of, Air, Cell, Fire, Origin, Stance, Torch, What, CELLS, SIDE, STEP,
+};
 use flow_smoke::BREATH;
 use svc_volume::VoxelChunk;
 
 use super::{
-    ground::{Kinds, Land, Tile},
+    ground::{self, Kinds, Land, Tile},
     refused,
 };
 use crate::{
@@ -59,6 +61,13 @@ pub(super) struct Changes {
     /// The fire's chunks it asked for, now that their voxels and tiles are
     /// here.
     pub(super) answers: BTreeSet<Cell>,
+    /// Bodies that came to it, with what their cells were before, and what the
+    /// cells of those it has are now, in order.
+    pub(super) bodies: Vec<(u64, Arc<VoxelChunk>, Origin)>,
+    /// Where bodies stand now.
+    pub(super) stances: BTreeMap<u64, Stance>,
+    /// Bodies that are gone.
+    pub(super) left: BTreeSet<u64>,
     /// The air of the places it burns in, each with its number.
     pub(super) airs: Option<Vec<(u64, PlaceAir)>>,
     /// The number of the latest change among them.
@@ -80,6 +89,12 @@ impl Absorb for Changes {
         self.chunks.extend(later.chunks);
         self.tiles.extend(later.tiles);
         self.answers.extend(later.answers);
+        for (id, ..) in &later.bodies {
+            self.left.remove(id);
+        }
+        self.bodies.extend(later.bodies);
+        self.stances.extend(later.stances);
+        self.left.extend(later.left);
         self.airs = later.airs.or(self.airs.take());
         self.revision = later.revision.or(self.revision);
     }
@@ -93,6 +108,8 @@ impl Absorb for Changes {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Event {
     pub(super) cell: Cell,
+    /// The body whose cell it is, and which of its own.
+    pub(super) body: Option<(u64, [u32; 3])>,
     pub(super) what: What,
     pub(super) slot: Option<u16>,
     /// Whether it stands on after it, and is open ground.
@@ -115,6 +132,8 @@ pub(super) struct Done {
 pub(super) struct Spot {
     /// The middle of its voxel or the top of the ground, in cells.
     pub(super) at: [f32; 3],
+    /// The body whose cell it is, and which of its own.
+    pub(super) body: Option<(u64, [u32; 3])>,
     pub(super) watts: f32,
     pub(super) warmth: f32,
     pub(super) slot: u16,
@@ -216,6 +235,8 @@ struct Held {
     land: Land,
     kinds: Kinds,
     known: BTreeSet<Cell>,
+    /// The cells of the bodies in it, as last told.
+    bodies: BTreeMap<u64, Arc<VoxelChunk>>,
     weather: Weather,
     airs: Vec<(u64, PlaceAir)>,
     done: Done,
@@ -231,12 +252,10 @@ impl Held {
     fn new(edge: f64, chunk: i64, seed: u64) -> Self {
         Self {
             fire: Fire::new(edge, seed),
-            land: Land {
-                chunk,
-                ..Land::default()
-            },
+            land: Land::new(chunk),
             kinds: Kinds::default(),
             known: BTreeSet::new(),
+            bodies: BTreeMap::new(),
             weather: Weather::default(),
             airs: Vec::new(),
             done: Done::default(),
@@ -290,24 +309,51 @@ impl Held {
         }
         self.airs = changes.airs.unwrap_or(std::mem::take(&mut self.airs));
 
+        // Bodies take over what the ground they are of was like before it is
+        // told that they are gone from it.
+        for (id, cells, origin) in changes.bodies {
+            self.set_body(id, &cells, origin);
+            self.bodies.insert(id, cells);
+        }
+
         // What has to be read again: what lies on changed ground, or all of it
         // once more slots are told apart.
         let side = self.land.chunk;
         let touched = |chunk: &Cell| {
-            let one = BTreeSet::from([*chunk]);
             changes.tiles.contains_key(&[chunk[0], chunk[2]])
-                || (changes.chunks.keys()).any(|lowest| super::ground::meets(*lowest, side, &one))
+                || (changes.chunks.keys()).any(|lowest| ground::meets(*lowest, side, *chunk))
         };
         let all = self.kinds.len() != told_apart;
+        if all {
+            for (id, cells) in std::mem::take(&mut self.bodies) {
+                self.set_body(id, &cells, Origin::New);
+                self.bodies.insert(id, cells);
+            }
+        }
         let mut read = changes.answers;
         read.extend(self.known.iter().filter(|chunk| all || touched(chunk)));
-        self.land.chunks.extend(changes.chunks);
         self.land.tiles.extend(changes.tiles);
-        for chunk in read {
-            self.fire
-                .ground(chunk, self.land.ground(chunk, &self.kinds));
-            self.known.insert(chunk);
+        let other_tops = self.land.take(changes.chunks);
+        for chunk in &read {
+            (self.fire).ground(*chunk, self.land.ground(*chunk, &self.kinds));
         }
+        self.known.extend(&read);
+        for chunk in &self.known {
+            let over = |lowest: &[i64; 3]| ground::over(*lowest, side, *chunk);
+            if read.contains(chunk) || other_tops.iter().any(over) {
+                self.fire.roof(*chunk, self.land.roof(*chunk));
+            }
+        }
+
+        for id in changes.left {
+            self.fire.remove_body(id);
+            self.bodies.remove(&id);
+        }
+        for (id, stance) in changes.stances {
+            self.fire.stand(id, stance);
+        }
+        // Of what the fire did before.
+        self.tell();
 
         for (id, torch) in changes.torches {
             self.fire.set_torch(id, torch);
@@ -323,6 +369,36 @@ impl Held {
             }
         }
         self.fire.gust(changes.gusts);
+    }
+
+    fn set_body(&mut self, id: u64, cells: &VoxelChunk, origin: Origin) {
+        let [wide, high, deep] = cells.dims().to_array();
+        let rows = (0..deep).flat_map(|z| (0..high).map(move |y| cells.row(y, z)));
+        let mut kinds = Vec::with_capacity((wide * high * deep) as usize);
+        for (value, count) in rows.flat_map(|row| row.runs()) {
+            let slot = value.material().map(|slot| slot.raw());
+            let kind = slot.map_or(0, |slot| self.kinds.known(slot));
+            kinds.extend(std::iter::repeat_n(kind, count));
+        }
+        self.fire.set_body(id, [wide, high, deep], kinds, origin);
+    }
+
+    /// Passes on what happened. Returns how much of it caught and burnt out.
+    fn tell(&mut self) -> [u64; 2] {
+        let (mut caught, mut burnt) = (0, 0);
+        for change in self.fire.take_changes() {
+            caught += u64::from(change.what == What::Caught);
+            burnt += u64::from(matches!(change.what, What::Burnt | What::Bared));
+            self.done.events.push(Event {
+                cell: change.cell,
+                body: change.body,
+                what: change.what,
+                slot: self.kinds.slot(change.kind),
+                solid: change.what != What::Burnt || change.kind != 0,
+                ground: change.body.is_none() && self.land.voxel(change.cell).is_none(),
+            });
+        }
+        [caught, burnt]
     }
 
     /// Runs time, and says how many steps of it were due.
@@ -347,18 +423,9 @@ impl Held {
         };
         let steps = self.fire.run(seconds, &air);
         self.give();
-        for change in self.fire.take_changes() {
-            self.caught += u64::from(change.what == What::Caught);
-            self.burnt += u64::from(matches!(change.what, What::Burnt | What::Bared));
-            let kind = self.fire.kind(change.cell).map_or(0, |[kind, _]| kind);
-            self.done.events.push(Event {
-                cell: change.cell,
-                what: change.what,
-                slot: self.kinds.slot(change.kind),
-                solid: kind != 0,
-                ground: self.land.voxel(change.cell).is_none(),
-            });
-        }
+        let [caught, burnt] = self.tell();
+        self.caught += caught;
+        self.burnt += burnt;
         if steps > 0 {
             let fire = &self.fire;
             let forgot = &mut self.done.forgot;
@@ -413,12 +480,15 @@ impl Held {
         for burning in self.fire.all_burning() {
             let [x, y, z] = burning.cell;
             let height = || self.land.height(x, z);
-            let top = match self.land.voxel(burning.cell) {
-                None => height().unwrap_or(y as f32 + 1.0),
-                Some(_) => y as f32 + 0.5,
+            let is_voxel = || self.land.voxel(burning.cell).is_some();
+            let top = if burning.body.is_some() || is_voxel() {
+                y as f32 + 0.5
+            } else {
+                height().unwrap_or(y as f32 + 1.0)
             };
             let spot = Spot {
                 at: [x as f32 + 0.5, top, z as f32 + 0.5],
+                body: burning.body,
                 watts: burning.watts,
                 warmth: burning.warmth,
                 slot: self.kinds.slot(burning.kind).unwrap_or_default(),

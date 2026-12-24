@@ -57,7 +57,7 @@ const CHOKES: f32 = 2.0;
 const UNLIKE: f32 = 0.16;
 /// What counts as warm and as wet (too wet for a front to eat into), and steps
 /// before a chunk where nothing is goes to sleep.
-const WARM: f32 = 1.0;
+pub(crate) const WARM: f32 = 1.0;
 const WET: f32 = 1e-4;
 const DOZE: u32 = 10;
 /// Kilograms a square metre and second that open ground dries by, and the most
@@ -113,6 +113,7 @@ impl Fire {
     }
 
     pub(crate) fn step(&mut self, air: &impl Fn(Cell) -> Air) {
+        self.stand_bodies();
         self.settle_puts();
         self.move_flames(air);
         self.light_torches();
@@ -125,17 +126,21 @@ impl Fire {
 
     /// Makes a chunk ready for something to happen in it, with the rain it
     /// missed.
-    fn wake(&mut self, slot: u32) {
-        let damp = self.damp;
-        let plot = self.chunks.get(slot);
+    pub(crate) fn wake(&mut self, slot: u32) {
+        self.catch_up(slot);
+        self.chunks.get_mut(slot).hot();
+    }
+
+    /// Gives a chunk that sleeps the rain it missed.
+    pub(crate) fn catch_up(&mut self, slot: u32) {
+        let plot = self.chunks.get_mut(slot);
         if plot.hot.is_some() {
             return;
         }
-        let more = damp - plot.damp;
+        let more = self.damp - std::mem::replace(&mut plot.damp, self.damp);
         if more != 0.0 {
             self.rain_on(slot, more);
         }
-        self.chunks.get_mut(slot).hot();
     }
 
     /// Wets, or dries, what is open to the sky in a chunk.
@@ -152,8 +157,9 @@ impl Fire {
             })
             .collect();
         let plot = self.chunks.get_mut(slot);
+        let further_up = plot.roofed.unwrap_or_default();
         for (column, roofed) in roofed.into_iter().enumerate() {
-            if roofed {
+            if roofed || further_up[column / side] >> (column % side) & 1 != 0 {
                 continue;
             }
             let index = |y| column % side + side * (y + side * (column / side));
@@ -211,7 +217,7 @@ impl Fire {
                         let has = plot.covers[index] == kind;
                         plot.coat[index] = amount + if has { plot.coat[index] } else { 0.0 };
                         plot.covers[index] = kind;
-                        plot.touched = true;
+                        plot.touched |= !plot.bodies.contains_key(&spot.index);
                     }
                 }
             }
@@ -629,7 +635,7 @@ impl Fire {
         let index = usize::from(spot.index);
         let cell = self.chunks.cell(spot);
         let plot = self.chunks.get_mut(spot.slot);
-        plot.touched = true;
+        plot.touched |= !plot.bodies.contains_key(&spot.index);
         let cover = plot.covers[index];
         if cover != 0 {
             plot.coat[index] -= share;
@@ -662,11 +668,20 @@ impl Fire {
             };
             plot.kinds[index] = kind;
             self.happens(cell, What::Burnt, kind);
+            if kind == 0 {
+                self.part(spot);
+            }
         }
     }
 
     fn happens(&mut self, cell: Cell, what: What, kind: u8) {
-        self.changes.push(Change { cell, what, kind });
+        let body = self.chunks.spot(cell).and_then(|spot| self.body_at(spot));
+        self.changes.push(Change {
+            cell,
+            body,
+            what,
+            kind,
+        });
     }
 
     /// Skins warm by what struck them and the air by them, dry, catch and
@@ -736,7 +751,13 @@ impl Fire {
                 }
                 let spent = plot.left[index] <= 0.0 && plot.covers[index] == 0;
                 let cell = self.chunks.cell(spot);
-                let unlike = Draws::of(self.seed, 0, cell).draw() - 0.5;
+                // A body's cells stay what they are wherever it goes.
+                let unlike = match self.body_at(spot) {
+                    Some((id, own)) => {
+                        Draws::of(self.seed ^ id, 0, own.map(|along| along as i32)).draw()
+                    }
+                    None => Draws::of(self.seed, 0, cell).draw(),
+                } - 0.5;
                 let ignites = matter.ignites * (1.0 + UNLIKE * unlike);
                 let kind = plot.kinds[index];
                 let plot = self.chunks.get_mut(slot);
@@ -778,8 +799,16 @@ impl Fire {
             }
             plot.hot = None;
             plot.damp = damp;
-            let wetted = |wet: &f32| (*wet - damp).abs() > WET && *wet > WET;
-            if !plot.touched && !plot.wet.iter().any(wetted) {
+            // Water on a body goes along with it.
+            let wetted = |(index, wet): (usize, &f32)| {
+                (*wet - damp).abs() > WET
+                    && *wet > WET
+                    && !plot.bodies.contains_key(&(index as u16))
+            };
+            if !plot.touched && !plot.wet.iter().enumerate().any(wetted) {
+                for id in self.bodies_in(slot) {
+                    self.lift(id);
+                }
                 self.chunks.take(slot);
             }
         }

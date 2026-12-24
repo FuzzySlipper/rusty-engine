@@ -14,18 +14,23 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod bodies;
 mod cells;
 mod matter;
 mod step;
 #[cfg(test)]
 mod tests;
 
+pub use bodies::{Origin, Stance};
 use cells::{beside, Chunks, Spot, UP};
 pub use cells::{cell_of, chunk_of, index_of, Cell, CELLS, SIDE};
 pub use matter::{Air, Matter, Remains, AMBIENT};
 
 /// Seconds of one step.
 pub const STEP: f64 = 0.1;
+
+/// Columns of a chunk, a row for each z with a bit for each x, the lowest first.
+pub type Columns = [u16; SIDE];
 
 /// Kinds of a chunk's cells, x fastest, then y, then z. Nothing is 0.
 pub type Kinds = Box<[u8; CELLS]>;
@@ -72,6 +77,9 @@ pub enum What {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Change {
     pub cell: Cell,
+    /// The body whose cell it is, and which of its own; `cell` says nothing
+    /// then.
+    pub body: Option<(u64, [u32; 3])>,
     pub what: What,
     /// The cell's kind after it, or for [`What::Bared`] the cover's before.
     pub kind: u8,
@@ -105,6 +113,8 @@ pub struct Account {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Burning {
     pub cell: Cell,
+    /// The body whose cell stands there, and which of its own it is.
+    pub body: Option<(u64, [u32; 3])>,
     pub watts: f32,
     /// Of its skin.
     pub warmth: f32,
@@ -156,6 +166,11 @@ struct Plot {
     /// Kilograms of water a square metre.
     wet: Box<[f32; CELLS]>,
     hot: Option<Box<Hot>>,
+    /// Cells that are bodies': whose, and which of its own.
+    bodies: BTreeMap<u16, (u64, u32)>,
+    /// Columns that something stands over above the chunk, out of the rain;
+    /// none before anyone said.
+    roofed: Option<Columns>,
     /// Anything here is not as the ground was given.
     touched: bool,
     /// The water rain had left on open ground when this last looked.
@@ -174,6 +189,8 @@ impl Plot {
             coat: Box::new([1.0; CELLS]),
             wet: Box::new([0.0; CELLS]),
             hot: None,
+            bodies: BTreeMap::new(),
+            roofed: None,
             touched: false,
             damp: 0.0,
             calm: 0,
@@ -232,6 +249,7 @@ pub struct Fire {
     /// Joules of flame, water and covers for ground that is not known yet.
     waits: Vec<(Cell, Put)>,
     chunks: Chunks<Plot>,
+    bodies: BTreeMap<u64, bodies::Body>,
     wants: BTreeSet<Cell>,
     given: Given,
     changes: Vec<Change>,
@@ -263,6 +281,7 @@ impl Fire {
             torches: BTreeMap::new(),
             waits: Vec::new(),
             chunks: Chunks::default(),
+            bodies: BTreeMap::new(),
             wants: BTreeSet::new(),
             given: Given::default(),
             changes: Vec::new(),
@@ -350,17 +369,20 @@ impl Fire {
             let mut plot = Plot::new(ground);
             plot.damp = 0.0;
             self.chunks.put(chunk, plot);
+            self.let_in();
             return;
         };
         let plot = self.chunks.get_mut(slot);
         if plot.given == ground {
             return;
         }
+        let mut ousted = Vec::new();
         let cover = |ground: &Ground, index| ground.covers.as_ref().map_or(0, |all| all[index]);
         for index in 0..CELLS {
             let was = (plot.given.kinds[index], cover(&plot.given, index));
             let is = (ground.kinds[index], cover(&ground, index));
-            if was == is || is == (plot.kinds[index], plot.covers[index]) {
+            let has = (plot.kinds[index], plot.covers[index]);
+            if was == is || is == has && !plot.bodies.contains_key(&(index as u16)) {
                 continue;
             }
             // Only the cell is another: what was laid on it by hand stays.
@@ -369,9 +391,31 @@ impl Fire {
             } else {
                 is.1
             };
-            plot.renew(index, is.0, laid);
+            if !plot.bodies.contains_key(&(index as u16)) {
+                plot.renew(index, is.0, laid);
+            } else if is.0 != 0 {
+                ousted.push((index as u16, is));
+            }
         }
         plot.given = ground;
+        for (index, (kind, cover)) in ousted {
+            self.oust(Spot { slot, index }, kind, cover);
+        }
+        self.let_in();
+    }
+
+    /// Says over which columns of a chunk it knows something stands, however far
+    /// above the chunk: no rain gets there.
+    pub fn roof(&mut self, chunk: Cell, roofed: Columns) {
+        let Some(slot) = self.chunks.slot(chunk) else {
+            return;
+        };
+        let was = self.chunks.get(slot).roofed;
+        if was.is_some_and(|was| was != roofed) {
+            // The rain it slept through fell past the roof there was.
+            self.catch_up(slot);
+        }
+        self.chunks.get_mut(slot).roofed = Some(roofed);
     }
 
     /// Runs time, in whole steps, and says how many; what is less than one
@@ -395,6 +439,7 @@ impl Fire {
     pub fn rests(&self) -> bool {
         self.torches.is_empty()
             && self.waits.is_empty()
+            && !self.bodies.values().any(|body| body.waits_hot)
             && !(self.chunks.slots().iter()).any(|slot| self.chunks.get(*slot).hot.is_some())
     }
 
@@ -479,8 +524,13 @@ impl Fire {
                 let Some(matter) = self.matter[usize::from(kind)] else {
                     continue;
                 };
+                let spot = Spot {
+                    slot,
+                    index: index as u16,
+                };
                 burning.push(Burning {
-                    cell: cell_of(self.chunks.at(slot), index),
+                    cell: self.chunks.cell(spot),
+                    body: self.body_at(spot),
                     watts: matter.power * hot.fire[index] * self.edge * self.edge,
                     warmth: hot.warm[index],
                     kind,

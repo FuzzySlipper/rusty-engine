@@ -1,7 +1,7 @@
 //! The pictures of the shapes particles have without a sprite of their own
 //! (`ParticleShape`): drawn here once a process, before a world's first
 //! particles come (`effects/maker.rs`), as frames side by side, of which each
-//! particle shows one.
+//! particle shows one, or all in turn where they play.
 
 use std::sync::OnceLock;
 
@@ -9,9 +9,16 @@ use render_presentation::{ParticleShape, ParticleSpriteRef};
 
 use crate::resources::DecodedImage;
 
-/// The frames of every shape, and a frame's side in pixels.
-pub(super) const FRAMES: u16 = 4;
+/// A frame's side in pixels.
 const SIDE: usize = 128;
+
+pub(super) fn frames(shape: ParticleShape) -> u16 {
+    if shape.plays() {
+        8
+    } else {
+        4
+    }
+}
 
 /// `shape` as the sprite it is drawn by.
 pub(crate) fn sprite(shape: ParticleShape) -> ParticleSpriteRef {
@@ -20,19 +27,21 @@ pub(crate) fn sprite(shape: ParticleShape) -> ParticleSpriteRef {
         ParticleShape::Glow => "engine/particle-glow",
         ParticleShape::Flash => "engine/particle-flash",
         ParticleShape::Leaf => "engine/particle-leaf",
+        ParticleShape::Flame => "engine/particle-flame",
     };
     ParticleSpriteRef {
         asset: name.to_owned(),
         identity: name.to_owned(),
-        frame_count: FRAMES,
+        frame_count: frames(shape),
     }
 }
 
-pub(crate) const ALL: [ParticleShape; 4] = [
+pub(crate) const ALL: [ParticleShape; 5] = [
     ParticleShape::Puff,
     ParticleShape::Glow,
     ParticleShape::Flash,
     ParticleShape::Leaf,
+    ParticleShape::Flame,
 ];
 
 /// Drawn at the first call, which takes some milliseconds.
@@ -42,7 +51,7 @@ pub(crate) fn picture(shape: ParticleShape) -> &'static DecodedImage {
 }
 
 fn draw(shape: ParticleShape) -> DecodedImage {
-    let width = SIDE * usize::from(FRAMES);
+    let width = SIDE * usize::from(frames(shape));
     let mut rgba = Vec::with_capacity(width * SIDE * 4);
     for y in 0..SIDE {
         for x in 0..width {
@@ -55,6 +64,7 @@ fn draw(shape: ParticleShape) -> DecodedImage {
                 ParticleShape::Glow => glow(across, up),
                 ParticleShape::Flash => flash(frame, across, up),
                 ParticleShape::Leaf => leaf(frame, across, up),
+                ParticleShape::Flame => flame(frame, across, up),
             };
             let shade = to_byte(shade.powf(1.0 / 2.2));
             rgba.extend([shade, shade, shade, to_byte(alpha)]);
@@ -87,10 +97,16 @@ fn corner(x: i32, y: i32, salt: u32) -> f32 {
 }
 
 fn noise(x: f32, y: f32, salt: u32) -> f32 {
+    // Farther than any picture goes.
+    looping(x, y, 1 << 20, salt)
+}
+
+/// Noise that comes again every `rows` along y.
+fn looping(x: f32, y: f32, rows: i32, salt: u32) -> f32 {
     let (left, low) = (x.floor(), y.floor());
     let ease = |share: f32| share * share * (3.0 - 2.0 * share);
     let (along, over) = (ease(x - left), ease(y - low));
-    let at = |dx: i32, dy: i32| corner(left as i32 + dx, low as i32 + dy, salt);
+    let at = |dx: i32, dy: i32| corner(left as i32 + dx, (low as i32 + dy).rem_euclid(rows), salt);
     let bottom = at(0, 0) + (at(1, 0) - at(0, 0)) * along;
     let top = at(0, 1) + (at(1, 1) - at(0, 1)) * along;
     bottom + (top - bottom) * over
@@ -136,6 +152,30 @@ fn flash(frame: u32, across: f32, up: f32) -> (f32, f32) {
     (1.0, smooth(0.0, 0.6, heat) * smooth(1.0, 0.85, out))
 }
 
+/// A flame with tongues that go up through it, once in all its frames.
+fn flame(frame: u32, across: f32, up: f32) -> (f32, f32) {
+    let (x, height) = ((across + 1.0) * 0.5, (up + 1.0) * 0.5);
+    // Its noise repeats at twice the picture's height.
+    let down = 1.0 - height + 2.0 * frame as f32 / f32::from(frames(ParticleShape::Flame));
+    let (mut swirl, mut weight, mut all) = (0.0, 1.0, 0.0);
+    for octave in 0..4 {
+        let fine = (1 << octave) as f32;
+        swirl += weight * looping(x * 5.0 * fine, down * 3.0 * fine, 6 << octave, 80 + octave);
+        all += weight;
+        weight *= 0.55;
+    }
+    // What stands out of the noise's middle, as it would over its whole range.
+    let swirl = ((swirl / all - 0.5) * 1.6 + 0.5).clamp(0.0, 1.0);
+    let middle = 0.5 + (swirl - 0.5) * 0.55 * height;
+    let half = 0.57 * (height + 0.02).sqrt() * (1.0 - height).powf(0.75);
+    let body = (1.0 - (x - middle).abs() / half.max(1e-3)).clamp(0.0, 1.0);
+    // None is left in the last pixels, which would draw as a line.
+    let within = x.min(1.0 - x).min(height).min(1.0 - height);
+    let edge = (within - 1.0 / SIDE as f32) / 0.08;
+    let alpha = body.powf(0.8) * (0.35 + 0.9 * swirl) * edge.clamp(0.0, 1.0);
+    (1.0, alpha.clamp(0.0, 1.0))
+}
+
 /// A leaf lying flat, its tip up, lighter along its veins.
 fn leaf(frame: u32, across: f32, up: f32) -> (f32, f32) {
     let wide = [0.44, 0.56, 0.36, 0.62][frame as usize % 4];
@@ -165,19 +205,15 @@ mod tests {
 
     #[test]
     fn shapes_fade_before_the_sides_of_their_frames() {
-        for shape in [
-            ParticleShape::Puff,
-            ParticleShape::Glow,
-            ParticleShape::Flash,
-            ParticleShape::Leaf,
-        ] {
+        for shape in ALL {
             let picture = picture(shape);
             let alpha = |frame: usize, x: usize, y: usize| {
                 picture.rgba[(y * picture.width as usize + frame * SIDE + x) * 4 + 3]
             };
-            for frame in 0..usize::from(FRAMES) {
+            for frame in 0..usize::from(frames(shape)) {
                 let middle = alpha(frame, SIDE / 2, SIDE / 2);
-                assert!(middle > 150, "{shape:?} {frame}: {middle}");
+                let least = if shape.plays() { 60 } else { 150 };
+                assert!(middle > least, "{shape:?} {frame}: {middle}");
                 for at in 0..SIDE {
                     for edge in [
                         alpha(frame, at, 0),

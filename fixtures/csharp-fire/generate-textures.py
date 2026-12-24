@@ -1,4 +1,4 @@
-"""Deterministic tileable textures for the house and the field, and the sprites of flames and embers.
+"""Deterministic tileable textures for the house and the field.
 Run from this directory (numpy and Pillow): python3 generate-textures.py"""
 from pathlib import Path
 
@@ -84,31 +84,6 @@ save("books.png", cover * (round_ * band * (0.8 + 0.3 * noise(60, 20, 3)))[..., 
 weave = 0.5 + 0.25 * np.sin(x * np.pi * 128) + 0.25 * np.sin(y * np.pi * 128)
 save("cloth.png", ramp(0.5 * weave + 0.5 * (0.5 + 0.5 * np.sin(x * np.pi * 16)), (96, 20, 22), (150, 38, 34), (190, 70, 54)))
 save("iron.png", ramp(0.7 * noise(30, 30, 4) + 0.3 * noise(4, 4), (28, 29, 32), (52, 53, 57), (74, 74, 78)))
-
-# Flames in eight frames: tongues that rise through a soft shape.
-FRAME, FRAMES = 128, 8
-swirl = noise(5, 6, 4, (FRAME * 2, FRAME))
-fy, fx = np.mgrid[0:FRAME, 0:FRAME] / FRAME
-frames = []
-for frame in range(FRAMES):
-    up = np.roll(swirl, -frame * FRAME * 2 // FRAMES, axis=0)[:FRAME]
-    height = 1 - fy
-    middle = 0.5 + (up - 0.5) * 0.55 * height
-    half = 0.30 * np.sqrt(height.clip(0, 1) + 0.02) * (1 - height).clip(0, 1) ** 0.75 * 1.9
-    body = (1 - np.abs(fx - middle) / np.maximum(half, 1e-3)).clip(0, 1)
-    rim = np.minimum(np.minimum(fx, 1 - fx), np.minimum(fy, 1 - fy)) / 0.08
-    frames.append((body ** 0.8 * (0.35 + 0.9 * up) * rim.clip(0, 1)).clip(0, 1))
-alpha = np.concatenate(frames, axis=1)
-save("flame.png", np.full((*alpha.shape, 3), 255.0), alpha)
-
-SPARK = 32
-sy, sx = (np.mgrid[0:SPARK, 0:SPARK] + 0.5) / SPARK - 0.5
-save("ember.png", np.full((SPARK, SPARK, 3), 255.0), (1 - np.hypot(sx, sy) * 2).clip(0, 1) ** 1.5)
-
-# Smoke: a soft puff with holes in it.
-PUFF = 128
-py, px = (np.mgrid[0:PUFF, 0:PUFF] + 0.5) / PUFF - 0.5
-save("smoke.png", np.full((PUFF, PUFF, 3), 255.0), (1 - np.hypot(px, py) * 2.05).clip(0, 1) ** 0.8 * (0.2 + 0.9 * noise(4, 4, 5, (PUFF, PUFF))))
 
 # Blades of grass, white to be tinted, darker at the root.
 BLADES = 256

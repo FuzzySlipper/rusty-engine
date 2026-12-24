@@ -462,6 +462,7 @@ fn power_leaves_what_resists_it_and_scorch_does_not_weaken_it() {
         resistances: &[(2, 3.0)],
         scorches: Box::leak(Box::new(scorches)),
         pieces: SPLIT,
+        cells: &[],
     };
     let weak = batch(Box::leak(Box::new([hit(2.0), hit(2.0)])));
     let edit = bodies.edit(id, &weak).unwrap();
@@ -531,4 +532,41 @@ fn a_second_cut_lands_on_a_turned_piece_where_it_stands() {
     assert_eq!(child.pose.rotation, pose.rotation);
     let end = bodies.get(top).unwrap().cell_min(child.offset);
     assert_eq!(child.pose.translation, pose.to_world(end));
+}
+
+/// Cells named one by one become what is said of them, protected or not and
+/// whatever a brush over them does, and a layer of them cuts as a brush would.
+#[test]
+fn named_cells_become_what_is_said_of_them() {
+    let mut bodies = VoxelBodies::default();
+    let plain = anchored(&PILLAR);
+    let layer: Vec<_> = (plain.solid().iter().filter(|cell| cell.y == 8)).collect();
+    let above = l([layer[0].x, 9, layer[0].z]);
+    let id = bodies.insert(plain.clone().with_protected([layer[0]]));
+    let charred = VoxelValue::solid_raw(9);
+    let nowhere = l([400, 8, 0]);
+    let mut cells: Vec<_> = (layer.iter().chain([&nowhere]))
+        .map(|cell| (*cell, VoxelValue::EMPTY))
+        .collect();
+    cells.push((above, charred));
+    let edit = (bodies.edit(
+        id,
+        &VoxelBodyBatch {
+            cells: &cells,
+            brushes: &[cut_box(CellBox {
+                min: above.to_array(),
+                max: above.to_array().map(|at| at + 1),
+            })],
+            pieces: SPLIT,
+            ..Default::default()
+        },
+    ))
+    .expect("changed");
+    let named: BTreeSet<_> = layer.iter().map(|cell| cell.to_array()).collect();
+    assert_eq!(went(&edit, VacatedTo::Destroyed), named);
+    assert_eq!(edit.painted_count, 1);
+    let child = &edit.children[0];
+    let offset = child.offset.to_array();
+    let moved = l([0, 1, 2].map(|axis| above.to_array()[axis] - offset[axis]));
+    assert_eq!(bodies.get(child.id).unwrap().value(moved), charred);
 }

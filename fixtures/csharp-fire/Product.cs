@@ -15,26 +15,24 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private const ulong Hand = 1;
 
     private readonly IEngineContext engine;
-    private readonly Flames flames;
     private readonly Camera camera;
     private readonly UiStream hud;
     private readonly UiProjectionPublisher hudPublisher;
     private readonly UiValueBuilder hudValue = new();
     private readonly FpsInput input = new(FpsInputConfig.Standard);
-    private readonly List<Burning> burning = [];
 
     private Play play;
     private string playing = FirstPlay;
     private Vector3 eye;
     private LookState aim;
     private double showAt = -1;
+    private bool torchLit;
 
     public Product(ProductCreateContext context)
     {
         engine = context.Engine;
         engine.CameraView.SetToneMapping(new(ToneMappingOperator.AcesFilmic, 1));
         engine.CameraView.SetVolumetricFog(new(0, new(0.6f), 0.2f, 0, 0, FogReach, 1));
-        flames = new(engine);
         camera = engine.CameraView.CreateCamera(Camera());
         engine.CameraView.SetActiveCamera(camera);
         play = Make(playing);
@@ -50,9 +48,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         PhysicalInputState keys = input.Physical;
         // A tap that came and went between two updates counts too.
         bool Down(KeyboardControl key) => keys.Held(key) || keys.Pressed(key);
-        // The torch is lit while the button is down, on whatever is ahead.
-        if (keys.Held(PointerButton.Primary) && play.Aim(eye, Forward) is { } point) engine.Fire.SetTorch(play.Fire, Hand, point, TorchWatts);
-        else if (keys.Released(PointerButton.Primary)) engine.Fire.RemoveTorch(play.Fire, Hand);
+        // The torch is held to whatever is ahead while the button is down, and to nothing where nothing is near.
+        Vector3? held = keys.Held(PointerButton.Primary) ? play.Aim(eye, Forward) : null;
+        if (held is { } point) engine.Fire.SetTorch(play.Fire, Hand, point, TorchWatts);
+        else if (torchLit) engine.Fire.RemoveTorch(play.Fire, Hand);
+        torchLit = held is not null;
         if (Down(KeyboardControl.KeyG) && play.Aim(eye, Forward) is { } wet) play.Splash(wet);
         if (Down(KeyboardControl.KeyO) && play.Aim(eye, Forward) is { } oil) play.Pour(oil);
         if (keys.Pressed(KeyboardControl.KeyH)) Show(playing);
@@ -67,13 +67,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             eye += (Forward * frame.Movement.Y + Right * frame.Movement.X) * speed * seconds;
             Prompt(seconds);
             play.Step(seconds);
-            burning.Clear();
-            play.Gather(burning);
-            flames.Step(burning, play.Blocks, play.Place is null, seconds);
-            foreach (Vector3 at in play.Smoulder()) flames.Smoulder(at);
         }
         engine.CameraView.UpdateCamera(new(camera, Camera()));
-        play.Update();
+        play.Update((float)(update.Facts.AdmittedStepCount * update.Facts.FixedDeltaSeconds));
         PublishHud();
         return ProductUpdateResult.None;
     }
@@ -88,7 +84,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         hud.Dispose();
         play.Dispose();
-        flames.Dispose();
         camera.Dispose();
     }
 
@@ -108,6 +103,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (name is not ("house" or "field")) return $"no play {name}: house or field";
         play.Dispose();
         play = Make(name);
+        torchLit = false;
         if (name != playing) View(play.Views.Keys.First());
         playing = name;
         showAt = -1;
@@ -155,7 +151,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         FireReadout fire = engine.Fire.Read(play.Fire);
         return string.Join('\n',
-            $"fire: {fire.Burning} burning, {fire.Watts / 1e6:F2} MW, {fire.Released / 1e6:F0} MJ so far; caught {fire.Caught}, burnt {fire.Burnt}",
+            $"fire: {fire.Burning} burning, {fire.Watts / 1e6:F2} MW, {fire.Released / 1e6:F2} MJ so far; caught {fire.Caught}, burnt {fire.Burnt}",
             play.Inspect(),
             $"cost: {fire.StepMicroseconds} us a step, load {fire.Load:P2}, {fire.Awake} of {fire.Chunks} chunks awake; {fire.PendingSeconds:F1} s behind, {fire.DroppedSeconds:F1} s dropped; at rest {fire.AtRest}");
     }

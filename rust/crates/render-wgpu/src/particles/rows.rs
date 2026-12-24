@@ -146,7 +146,8 @@ fn encoded(descriptor: &ParticleEmitterDescriptor, place: &Place) -> Vec<Vector>
         | flag(motion.facing == ParticleFacing::World, FACES_WORLD)
         | flag(motion.turned, TURNED)
         | flag(
-            motion.any_frame || matches!(descriptor.visual, ParticleVisual::Shape { .. }),
+            motion.any_frame
+                || matches!(descriptor.visual, ParticleVisual::Shape { shape } if !shape.plays()),
             ANY_FRAME,
         )
         | flag(motion.spawn_ball, BALL)
@@ -158,7 +159,7 @@ fn encoded(descriptor: &ParticleEmitterDescriptor, place: &Place) -> Vec<Vector>
     let frames = match &descriptor.visual {
         ParticleVisual::Billboard { sprite } => f32::from(sprite.frame_count.max(1)),
         ParticleVisual::Cube => 1.0,
-        ParticleVisual::Shape { .. } => f32::from(super::shapes::FRAMES),
+        ParticleVisual::Shape { shape } => f32::from(super::shapes::frames(*shape)),
     };
     let sizes = descriptor.size_curve.len() as u32;
     let colors = descriptor.color_curve.len() as u32;

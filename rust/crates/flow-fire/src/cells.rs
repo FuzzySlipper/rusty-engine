@@ -131,6 +131,10 @@ impl<T> Chunks<T> {
         self.slots[slot as usize].as_mut().expect("a chunk's slot")
     }
 
+    pub fn has(&self, slot: u32) -> bool {
+        self.slots[slot as usize].is_some()
+    }
+
     pub fn at(&self, slot: u32) -> Cell {
         self.chunk(slot).at
     }

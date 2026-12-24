@@ -27,9 +27,9 @@
     </PackageReference>
   </ItemGroup>
 
-  <!-- The stone, the boards and the smoke are the fire's pictures, the water is the river's: copies of them, made here. -->
+  <!-- The stone and the boards are the fire's pictures, the water is the river's: copies of them, made here. -->
   <ItemGroup>
-    <SharedWeatherContent Include="../csharp-fire/content/stone.png;../csharp-fire/content/boards.png;../csharp-fire/content/smoke.png;../csharp-fire/content/dusk.png" />
+    <SharedWeatherContent Include="../csharp-fire/content/stone.png;../csharp-fire/content/boards.png;../csharp-fire/content/dusk.png" />
     <SharedWeatherContent Include="../csharp-water-field/content/ripples.png" />
   </ItemGroup>
   <Target Name="CopySharedWeatherContent" BeforeTargets="StageRustyEngineProductAssets">

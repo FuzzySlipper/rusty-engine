@@ -247,6 +247,9 @@ pub enum NativePresentationParticleVisual {
     Flash = 4,
     /// A leaf.
     Leaf = 5,
+    /// A flame that licks upward: its eight pictures play at the flipbook's
+    /// rate, one after another.
+    Flame = 6,
 }
 
 /// What a billboard particle's size curve measures: a fixed screen size

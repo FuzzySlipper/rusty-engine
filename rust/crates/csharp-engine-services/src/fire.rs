@@ -11,24 +11,25 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use core_space::{ChunkCoord, VoxelCoord};
+use core_space::{ChunkCoord, LocalVoxelCoord, VoxelCoord};
 use csharp_engine_abi::*;
-use engine_spatial::VoxelCollisionScene;
-use flow_fire::{Cell, Torch, What, SIDE};
+use engine_spatial::{VoxelBody, VoxelBodyId, VoxelBodyRevisions, VoxelCollisionScene};
+use flow_fire::{Cell, Origin, Stance, Torch, What, SIDE};
 use svc_volume::VoxelChunk;
 
 use crate::{
     composition::borrowed_slice,
     operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
+    voxel_bodies::{Parent, RuntimeVoxelBodiesBridge},
     voxel_place::{Gift, PlaceAir, RuntimeVoxelPlaceBridge},
     CsharpEngineServicesError,
 };
 
 mod ground;
 mod worker;
-use ground::Tile;
-use worker::{Changes, Event, Put, Snapshot, Weather, Worker, COLUMNS};
+use ground::{Tile, Under};
+use worker::{Changes, Event, Put, Snapshot, Spot, Weather, Worker, COLUMNS};
 
 /// Worker seconds a fire may owe before admitted time is dropped.
 const MAX_BACKLOG_SECONDS: f64 = 1.0;
@@ -52,6 +53,14 @@ struct Frame {
 }
 
 impl Frame {
+    fn of(scene: &VoxelCollisionScene) -> Self {
+        let corner = (scene.voxel_world().grid()).voxel_min_world(VoxelCoord::new(0, 0, 0));
+        Self {
+            corner: [corner.x, corner.y, corner.z],
+            edge: scene.voxel_size(),
+        }
+    }
+
     fn cells(&self, point: NativeVec3) -> [f64; 3] {
         let point = [point.x, point.y, point.z].map(f64::from);
         [0, 1, 2].map(|axis| (point[axis] - self.corner[axis]) / self.edge)
@@ -65,6 +74,26 @@ impl Frame {
 
     fn cell(&self, point: NativeVec3) -> Cell {
         self.cells(point).map(|along| along.floor() as i32)
+    }
+
+    /// Where a body of cells as large as these stands.
+    fn stance(&self, body: &VoxelBody) -> Stance {
+        let pose = body.pose();
+        let from = pose.translation.to_array();
+        let way = |along: [f64; 3]| (pose.to_world(along) - pose.to_world([0.0; 3])).to_array();
+        Stance {
+            corner: [0, 1, 2].map(|axis| (from[axis] - self.corner[axis]) / self.edge),
+            axes: [
+                way([1.0, 0.0, 0.0]),
+                way([0.0, 1.0, 0.0]),
+                way([0.0, 0.0, 1.0]),
+            ],
+        }
+    }
+
+    /// Whether a body's cells are as large as these.
+    fn fits(&self, body: &VoxelBody) -> bool {
+        (body.cell_size() / self.edge - 1.0).abs() < 1e-6
     }
 
     /// The cells whose middles a box holds, or the one its middle is in.
@@ -89,7 +118,7 @@ struct Burns {
     session: NativeSpatialSessionHandle,
     worker: Worker,
     latest: Arc<Snapshot>,
-    /// What happened since the last call.
+    /// What happened and the product has not read.
     events: Vec<Event>,
     /// The number of the latest change handed over.
     revision: u64,
@@ -104,6 +133,9 @@ struct Burns {
     /// The voxel places it burns in, and their air as it was last told of it.
     places: Vec<u64>,
     airs: Vec<(u64, PlaceAir)>,
+    /// The bodies in it as they were last told of, and where they stood; none
+    /// before that is known.
+    bodies: BTreeMap<u64, (VoxelBodyRevisions, Option<Stance>)>,
     /// Simulated seconds it was ever given to run.
     admitted: f64,
 }
@@ -122,7 +154,6 @@ impl Burns {
 
     /// Takes in what the worker did, and says what it gave places.
     fn take(&mut self) -> BTreeMap<u64, Vec<Gift>> {
-        self.events.clear();
         let mut given: BTreeMap<u64, Vec<Gift>> = BTreeMap::new();
         for (snapshot, done) in self.worker.lane.read() {
             self.latest = snapshot;
@@ -160,12 +191,18 @@ impl Burns {
             return;
         }
         self.given.extend(&answers);
-        // Session chunks under those it was given before, and under the new.
+        // Session chunks that those it was given lie in, and what stands over
+        // them, which keeps the rain off.
+        let under = Under::new(&self.given);
         self.seen.retain(|at, _| {
             let lowest = world.grid().chunk_origin_voxel(*at).to_array();
-            ground::meets(lowest, side, &self.given)
+            under.meets(lowest, side)
         });
         let mut looks: BTreeSet<ChunkCoord> = self.seen.keys().copied().collect();
+        for ([x, z], y) in under.columns(side) {
+            let lowest = world.grid().voxel_to_chunk(VoxelCoord::new(x, y, z));
+            looks.extend(world.resident_above(lowest).map(|(at, _)| at));
+        }
         let mut asked = BTreeSet::new();
         for chunk in &answers {
             let corner = |past: i64| {
@@ -205,9 +242,95 @@ impl Burns {
         }
     }
 
+    /// Whether nothing happens in it, nor is about to.
+    fn rests(&self) -> bool {
+        self.latest.rests && self.latest.revision == self.revision
+    }
+
+    /// Takes in the bodies that came of its session or of the bodies it has.
+    fn part(
+        &mut self,
+        bodies: &RuntimeVoxelBodiesBridge,
+        parted: &[(VoxelBodyId, Parent)],
+        frame: &Frame,
+    ) {
+        // What came of what came in the same call was the first's.
+        let mut origins: BTreeMap<VoxelBodyId, Origin> = BTreeMap::new();
+        for (id, parent) in parted {
+            let origin = match *parent {
+                Parent::Session(session, _) if session != self.session => continue,
+                Parent::Session(_, first) => Origin::Ground(first.map(|along| along as i32)),
+                Parent::Body(parent, first) => match origins.get(&parent) {
+                    Some(Origin::Ground(from)) => {
+                        Origin::Ground([0, 1, 2].map(|axis| from[axis] + first[axis] as i32))
+                    }
+                    Some(Origin::Body(of, from)) => {
+                        Origin::Body(*of, [0, 1, 2].map(|axis| from[axis] + first[axis]))
+                    }
+                    Some(Origin::New) => Origin::New,
+                    None if self.bodies.contains_key(&parent.0) => Origin::Body(parent.0, first),
+                    None => continue,
+                },
+            };
+            origins.insert(*id, origin);
+        }
+        for (id, origin) in origins {
+            if let Some(body) = bodies.body(id).filter(|body| frame.fits(body)) {
+                self.join(id, body, origin);
+            }
+        }
+    }
+
+    fn join(&mut self, id: VoxelBodyId, body: &VoxelBody, origin: Origin) {
+        self.bodies.insert(id.0, (body.revisions(), None));
+        let cells = body.cells().clone();
+        self.change(|changes| {
+            changes.left.remove(&id.0);
+            changes.bodies.push((id.0, cells, origin));
+        });
+    }
+
+    fn leave(&mut self, id: u64) {
+        if self.bodies.remove(&id).is_some() {
+            self.change(|changes| {
+                changes.left.insert(id);
+            });
+        }
+    }
+
+    /// Hands over what became of its bodies, while it burns.
+    fn hand_over_bodies(&mut self, bodies: &mut RuntimeVoxelBodiesBridge, frame: &Frame) {
+        if self.rests() {
+            return;
+        }
+        let mut told = std::mem::take(&mut self.bodies);
+        told.retain(|id, (revisions, stance)| {
+            let Some(body) = bodies.body_now(VoxelBodyId(*id)) else {
+                self.change(|changes| {
+                    changes.left.insert(*id);
+                });
+                return false;
+            };
+            let is = body.revisions();
+            if (is.occupancy, is.material) != (revisions.occupancy, revisions.material) {
+                let cells = body.cells().clone();
+                self.change(|changes| changes.bodies.push((*id, cells, Origin::New)));
+            }
+            *revisions = is;
+            let stands = frame.stance(body);
+            if stance.replace(stands) != Some(stands) {
+                self.change(|changes| {
+                    changes.stances.insert(*id, stands);
+                });
+            }
+            true
+        });
+        self.bodies = told;
+    }
+
     /// Hands over the air of its places, where that is another than before.
     fn hand_over_air(&mut self, places: &RuntimeVoxelPlaceBridge) {
-        if self.latest.rests && self.latest.revision == self.revision {
+        if self.rests() {
             return;
         }
         let airs: Vec<(u64, PlaceAir)> = (self.places.iter())
@@ -271,7 +394,7 @@ impl Burns {
         };
         let account = &latest.account;
         NativeFireReadout {
-            at_rest: latest.rests && latest.revision == self.revision,
+            at_rest: self.rests(),
             burning: latest.spots.len() as u32,
             watts: latest.clusters.iter().map(|of| f64::from(of.watts)).sum(),
             caught: latest.caught,
@@ -295,6 +418,8 @@ impl Burns {
 
 pub(crate) struct RuntimeFireBridge {
     spatial: SpatialCollisionSource,
+    /// The sibling voxel bodies (`bind_bodies`).
+    bodies: Option<*mut RuntimeVoxelBodiesBridge>,
     fires: BTreeMap<u64, Burns>,
     next: u64,
     /// Simulated seconds this call admitted.
@@ -308,12 +433,26 @@ impl RuntimeFireBridge {
     pub(crate) fn new(spatial: SpatialCollisionSource) -> Self {
         Self {
             spatial,
+            bodies: None,
             fires: BTreeMap::new(),
             next: 1,
             admitted: 0.0,
             gifts: BTreeMap::new(),
             borrowed: BorrowedResult::default(),
         }
+    }
+
+    pub(crate) fn bind_bodies(&mut self, bodies: &mut RuntimeVoxelBodiesBridge) {
+        // The sibling bridge is retained by EngineServiceSet; the pointer is
+        // refreshed while assembling the call table and used only by the calls
+        // made through it.
+        self.bodies = Some(bodies as *mut RuntimeVoxelBodiesBridge);
+    }
+
+    fn bodies<'a>(&self) -> Result<&'a mut RuntimeVoxelBodiesBridge, CsharpEngineServicesError> {
+        // SAFETY: as `bind_bodies` says; nothing else uses the bodies meanwhile.
+        (self.bodies.map(|bodies| unsafe { &mut *bodies }))
+            .ok_or_else(|| refused("the host has no voxel bodies"))
     }
 
     /// A call begins: it admits `update`'s steps (none without an update), and
@@ -331,11 +470,16 @@ impl RuntimeFireBridge {
 
     /// As a call finishes: hands over the ground and air the fires need and the
     /// time it admitted, and gives places what burning gave them.
-    pub(crate) fn settle(&mut self, places: &mut RuntimeVoxelPlaceBridge) {
+    pub(crate) fn settle(
+        &mut self,
+        places: &mut RuntimeVoxelPlaceBridge,
+        bodies: &mut RuntimeVoxelBodiesBridge,
+    ) {
         let seconds = std::mem::take(&mut self.admitted);
         for (place, gifts) in std::mem::take(&mut self.gifts) {
             places.give(place, &gifts);
         }
+        let parted = bodies.take_parted();
         for fire in self.fires.values_mut() {
             // A session that went leaves its fire the ground it knew.
             let session = fire.session;
@@ -343,6 +487,9 @@ impl RuntimeFireBridge {
                 self.spatial.scene(session),
                 self.spatial.cursor_identity(session),
             ) {
+                let frame = Frame::of(&scene);
+                fire.part(bodies, &parted, &frame);
+                fire.hand_over_bodies(bodies, &frame);
                 fire.hand_over_ground(&scene, publication);
             }
             fire.hand_over_air(places);
@@ -391,12 +538,7 @@ impl RuntimeFireBridge {
     }
 
     fn frame(&self, fire: &Burns) -> Result<Frame, CsharpEngineServicesError> {
-        let scene = self.spatial.scene(fire.session)?;
-        let corner = (scene.voxel_world().grid()).voxel_min_world(VoxelCoord::new(0, 0, 0));
-        Ok(Frame {
-            corner: [corner.x, corner.y, corner.z],
-            edge: scene.voxel_size(),
-        })
+        Ok(Frame::of(&*self.spatial.scene(fire.session)?))
     }
 
     /// Hands a fire's worker a change, in effect from the next admitted time.
@@ -432,6 +574,7 @@ impl RuntimeFireBridge {
             publication: None,
             places: Vec::new(),
             airs: Vec::new(),
+            bodies: BTreeMap::new(),
             admitted: 0.0,
         };
         self.fires.insert(value, fire);
@@ -499,6 +642,37 @@ impl RuntimeFireBridge {
         let places = unsafe { borrowed_slice(request.places, request.places_len, "fire places")? };
         let fire = self.change(request.fire, |_, _| ())?;
         fire.places = places.iter().map(|place| place.value).collect();
+        Ok(())
+    }
+
+    fn set_bodies(
+        &mut self,
+        request: &NativeFireBodiesRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let bodies = unsafe { borrowed_slice(request.bodies, request.bodies_len, "fire bodies")? };
+        let removed =
+            unsafe { borrowed_slice(request.removed, request.removed_len, "removed bodies")? };
+        let frame = self.frame(self.fire(request.fire)?)?;
+        let all = self.bodies()?;
+        let fire = (self.fires.get_mut(&request.fire.value)).expect("found above");
+        for body in removed {
+            fire.leave(body.value);
+        }
+        for named in bodies {
+            // One that is gone burns no more.
+            let id = VoxelBodyId(named.value);
+            let Some(body) = all.body(id) else { continue };
+            if !frame.fits(body) {
+                return Err(refused(format!(
+                    "a body of {} m cells does not burn in a fire of {} m voxels",
+                    body.cell_size(),
+                    frame.edge
+                )));
+            }
+            if !fire.bodies.contains_key(&id.0) {
+                fire.join(id, body, Origin::New);
+            }
+        }
         Ok(())
     }
 
@@ -606,12 +780,43 @@ impl RuntimeFireBridge {
         &mut self,
         fire: NativeFireHandle,
     ) -> Result<NativeFireChangesResult, CsharpEngineServicesError> {
-        let events = self.fire(fire)?.events.iter();
+        let session = self.fire(fire)?.session;
+        let scene = self.spatial.scene(session)?;
+        let world = scene.voxel_world();
+        let bodies = self.bodies().ok();
+        let fire = self.fires.get_mut(&fire.value).expect("found above");
+        // Each is told of once. The product may have taken a voxel away since
+        // it burnt, and it is not to come back charred.
+        let stands = |event: &Event| {
+            if let Some((id, own)) = event.body {
+                let body = bodies.as_ref().and_then(|all| all.body(VoxelBodyId(id)));
+                let [x, y, z] = own;
+                let cell = LocalVoxelCoord::new(x, y, z);
+                return body.is_some_and(|body| body.solid().contains(cell));
+            }
+            let [x, y, z] = event.cell.map(i64::from);
+            let (chunk, local) = (world.grid()).voxel_to_chunk_local(VoxelCoord::new(x, y, z));
+            let voxel = || world.get(chunk)?.get(local);
+            event.ground || voxel().is_some_and(|voxel| voxel.is_solid())
+        };
+        let events = std::mem::take(&mut fire.events).into_iter();
         let changes: Vec<_> = events
+            .filter(stands)
             .map(|event| {
+                let (body, [cx, cy, cz]) = event.body.unwrap_or_default();
                 let [x, y, z] = event.cell.map(i64::from);
                 NativeFireChange {
-                    address: NativeVoxelAddress { x, y, z },
+                    address: if event.body.is_some() {
+                        NativeVoxelAddress::default()
+                    } else {
+                        NativeVoxelAddress { x, y, z }
+                    },
+                    body: NativeVoxelBodyReference { value: body },
+                    body_cell: NativeVoxelBodyCell {
+                        x: cx,
+                        y: cy,
+                        z: cz,
+                    },
                     event: match event.what {
                         What::Caught => NativeFireEvent::Caught,
                         What::Out => NativeFireEvent::Out,
@@ -639,14 +844,31 @@ impl RuntimeFireBridge {
     ) -> Result<NativeFireSpotsResult, CsharpEngineServicesError> {
         let fire = self.fire(fire)?;
         let frame = self.frame(fire)?;
-        let spots: Vec<_> = (fire.latest.spots.iter())
-            .map(|spot| NativeFireSpot {
-                position: frame.point(spot.at),
+        let mut bodies = self.bodies().ok();
+        let mut read = |spot: &Spot| {
+            let (id, own) = spot.body.unwrap_or_default();
+            let position = if spot.body.is_some() {
+                // Where it is by now.
+                let body = bodies.as_mut()?.body_now(VoxelBodyId(id))?;
+                let middle = own.map(|along| (f64::from(along) + 0.5) * body.cell_size());
+                let at = body.pose().to_world(middle);
+                NativeVec3 {
+                    x: at.x as f32,
+                    y: at.y as f32,
+                    z: at.z as f32,
+                }
+            } else {
+                frame.point(spot.at)
+            };
+            Some(NativeFireSpot {
+                position,
+                body: NativeVoxelBodyReference { value: id },
                 watts: spot.watts,
                 warmth: spot.warmth,
                 material_slot: spot.slot.into(),
             })
-            .collect();
+        };
+        let spots: Vec<_> = fire.latest.spots.iter().filter_map(&mut read).collect();
         let result = NativeFireSpotsResult {
             spots: spots.as_ptr(),
             spots_len: spots.len(),
@@ -692,6 +914,7 @@ pub(crate) fn api(bridge: &mut RuntimeFireBridge) -> NativeFireApi {
         set_weather,
         set_torches,
         set_places,
+        set_bodies,
         flare,
         wet,
         cover,
@@ -730,6 +953,7 @@ calls! {
     set_weather(NativeFireWeatherRequest);
     set_torches(NativeFireTorchesRequest);
     set_places(NativeFirePlacesRequest);
+    set_bodies(NativeFireBodiesRequest);
     flare(NativeFireFlaresRequest);
     wet(NativeFireSplashesRequest);
     cover(NativeFireCoversRequest);

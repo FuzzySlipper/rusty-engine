@@ -377,7 +377,9 @@ nothing more.
 
 `Visual` may be one of the Engine's own pictures, with no `Sprite` to open:
 `Puff` (dust, smoke), `Glow` (a soft round light, a drop, a mote), `Flash`
-(burning gas) and `Leaf`. Each particle takes one of four of its kind.
+(burning gas) and `Leaf`. Each particle takes one of four of its kind. `Flame`
+licks upward in eight frames, which play at `FlipbookFramesPerSecond` (14 looks
+right); [`FirePresentation`](fire.md#how-it-looks) draws whole fires with it.
 
 For a picture of the product's, use an admitted `Graphics.OpenResource` image handle as
 `Sprite`; a `SpriteFrameCount` of 0 or 1 draws one frame. More frames play at

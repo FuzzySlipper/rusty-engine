@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 
 namespace Rusty.Engine;
@@ -86,6 +87,12 @@ public static class FireConvenience
     public static void SetPlaces(this IFireService fires, Fire fire, params VoxelPlace[] places) =>
         fires.SetPlaces(new FirePlacesRequest(fire, places));
 
+    /// <summary>
+    /// Lets voxel bodies burn. Those detached from the fire's session, and the pieces of those it has, need no saying.
+    /// </summary>
+    public static void SetBodies(this IFireService fires, Fire fire, params VoxelBodyReference[] bodies) =>
+        fires.SetBodies(new FireBodiesRequest(fire, bodies, default));
+
     /// <summary>Fills a box with flames at once.</summary>
     public static void Flare(this IFireService fires, Fire fire, Vector3 center, Vector3 halfExtents, float joules) =>
         fires.Flare(new FireFlaresRequest(fire, new[] { new FireFlare(center, halfExtents, joules) }));
@@ -107,16 +114,43 @@ public static class FireConvenience
 
     /// <summary>
     /// Adds the edits that make the session's voxels what the fire says they are: charred ones of their new slot, burnt
-    /// ones gone or of what remains. A product that wants some of them otherwise leaves those out.
+    /// ones gone or of what remains. A product that wants some of them otherwise leaves those out. What happened to
+    /// bodies is not among them (<see cref="BurnBodies"/>).
     /// </summary>
     public static void AddEdits(this ReadOnlyMemory<FireChange> changes, ICollection<VoxelEdit> edits)
     {
         foreach (FireChange change in changes.Span)
         {
-            if (change.Ground || change.Event is not (FireEvent.Charred or FireEvent.Burnt)) continue;
+            if (change.Ground || change.Body.Value != 0 || change.Event is not (FireEvent.Charred or FireEvent.Burnt)) continue;
             edits.Add(change.Solid
                 ? new VoxelEdit(0, VoxelEditKind.Set, change.Address, change.MaterialSlot)
                 : new VoxelEdit(0, VoxelEditKind.Clear, change.Address, 0));
+        }
+    }
+
+    /// <summary>
+    /// Makes voxel bodies what the fire says they are, as <see cref="AddEdits"/> does the session's voxels: one edit for
+    /// each that changed, which breaks it where it burnt through. <paramref name="then"/> is shown what each edit did, to
+    /// take and draw the pieces, which burn on by themselves; pieces of fewer than <paramref name="rubbleBelow"/> cells
+    /// are gone.
+    /// </summary>
+    public static void BurnBodies(this ReadOnlyMemory<FireChange> changes, IVoxelBodiesService bodies, Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0)
+    {
+        Dictionary<VoxelBodyReference, Dictionary<VoxelBodyCell, uint>>? burnt = null;
+        foreach (FireChange change in changes.Span)
+        {
+            if (change.Body.Value == 0 || change.Event is not (FireEvent.Charred or FireEvent.Burnt)) continue;
+            burnt ??= [];
+            if (!burnt.TryGetValue(change.Body, out Dictionary<VoxelBodyCell, uint>? cells)) burnt[change.Body] = cells = [];
+            // Of what happened to a cell the last holds.
+            cells[change.BodyCell] = change.Solid ? change.MaterialSlot : 0;
+        }
+        if (burnt is null) return;
+        foreach ((VoxelBodyReference body, Dictionary<VoxelBodyCell, uint> cells) in burnt)
+        {
+            VoxelBodyCellEdit[] edits = [.. cells.Select(cell => new VoxelBodyCellEdit(cell.Key, cell.Value, 0))];
+            VoxelBodyEditResult result = bodies.Edit(new VoxelBodyEditRequest(body, edits) with { RubbleBelow = rubbleBelow });
+            then?.Invoke(result);
         }
     }
 }

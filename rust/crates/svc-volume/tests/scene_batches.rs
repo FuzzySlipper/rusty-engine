@@ -58,6 +58,7 @@ fn agree(mut grid: Grid, batches: &[Vec<Impact>]) {
                 resistances: &resistances,
                 scorches: &scorches,
                 pieces: VoxelPieces::Keep,
+                cells: &[],
             },
         );
         let expected = strike(&mut grid, batch, &[]);

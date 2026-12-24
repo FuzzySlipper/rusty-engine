@@ -107,6 +107,9 @@ impl RuntimeVoxelBodiesBridge {
         let id = self.bodies.insert(body);
         self.surfaces.extend(surface.map(|surface| (id, surface)));
         self.presentations.detached(id);
+        let first = [origin.x, origin.y, origin.z];
+        self.parted
+            .push((id, Parent::Session(request.session, first)));
         Ok(NativeVoxelBodyDetachReceipt {
             body: NativeVoxelBodyReference { value: id.0 },
             state,

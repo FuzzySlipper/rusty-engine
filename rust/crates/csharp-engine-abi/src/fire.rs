@@ -184,6 +184,20 @@ pub struct NativeFirePlacesRequest {
     pub places_len: usize,
 }
 
+/// Voxel bodies that can burn, beside those the fire has, and those it is to
+/// let go of. Their cells are as large as the session's voxels. Bodies detached
+/// from the fire's session, and the pieces of those it has, need not be named:
+/// they are in it, and go on burning as they were.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireBodiesRequest {
+    pub fire: NativeFireHandle,
+    pub bodies: *const NativeVoxelBodyReference,
+    pub bodies_len: usize,
+    pub removed: *const NativeVoxelBodyReference,
+    pub removed_len: usize,
+}
+
 /// A tile of open ground: 16 by 16 columns, the first at the voxel
 /// (16 `x`, 16 `z`).
 #[repr(C)]
@@ -235,12 +249,17 @@ pub enum NativeFireEvent {
     Bared = 4,
 }
 
-/// Something that happened to a voxel or a column of ground. The product
-/// makes it so in its world (`FireConvenience.AddEdits`).
+/// Something that happened to a voxel, a column of ground or a cell of a voxel
+/// body. The product makes it so in its world (`FireConvenience.AddEdits` and
+/// `BurnBodies`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NativeFireChange {
+    /// The voxel, or the column's top; nothing for a body.
     pub address: NativeVoxelAddress,
+    /// The body whose cell `body_cell` it is, if any.
+    pub body: NativeVoxelBodyReference,
+    pub body_cell: NativeVoxelBodyCell,
     pub event: NativeFireEvent,
     pub material_slot: u32,
     /// Whether anything stands there after it.
@@ -249,8 +268,9 @@ pub struct NativeFireChange {
     pub ground: bool,
 }
 
-/// What happened since the last call, in order; borrowed until the next Fire
-/// call.
+/// What happened that was not read yet, in order: each change is told of once.
+/// Changes to voxels and cells that are gone by now are left out. Borrowed until
+/// the next Fire call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeFireChangesResult {
@@ -258,13 +278,15 @@ pub struct NativeFireChangesResult {
     pub changes_len: usize,
 }
 
-/// A voxel or a column of ground on fire.
+/// A voxel, a column of ground or a cell of a body on fire.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeFireSpot {
-    /// The middle of the voxel, or the top of the ground, in the session's
-    /// frame.
+    /// The middle of the voxel or cell, or the top of the ground, in the
+    /// session's frame.
     pub position: NativeVec3,
+    /// The body it is a cell of, if any.
+    pub body: NativeVoxelBodyReference,
     pub watts: f32,
     /// Kelvin over the outside, of its skin.
     pub warmth: f32,
@@ -388,6 +410,12 @@ pub type NativeSetFirePlaces = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeSetFireBodies = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireBodiesRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeFlareFire = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeFireFlaresRequest,
@@ -462,6 +490,7 @@ pub struct NativeFireApi {
     pub set_weather: NativeSetFireWeather,
     pub set_torches: NativeSetFireTorches,
     pub set_places: NativeSetFirePlaces,
+    pub set_bodies: NativeSetFireBodies,
     pub flare: NativeFlareFire,
     pub wet: NativeWetFire,
     pub cover: NativeCoverFire,

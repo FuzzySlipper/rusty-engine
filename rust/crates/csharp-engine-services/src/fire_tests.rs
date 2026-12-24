@@ -75,6 +75,8 @@ struct World {
     tile: fn(NativeFireTile) -> [Vec<u32>; 2],
     /// Tiles given.
     tiles: usize,
+    /// What broke off bodies.
+    pieces: Vec<u64>,
 }
 
 fn at(x: f32, y: f32, z: f32) -> NativeVec3 {
@@ -112,6 +114,7 @@ impl World {
             changes: Vec::new(),
             tile: |_| unreachable!("no open ground"),
             tiles: 0,
+            pieces: Vec::new(),
         };
         world.call(|world, api| {
             let config = NativeSpatialSessionConfig {
@@ -197,22 +200,94 @@ impl World {
             ask!(api.fire, set_ground, &request);
             self.tiles += 1;
         }
-        let mut changes = NativeFireChangesResult {
-            changes: std::ptr::null(),
-            changes_len: 0,
-        };
-        ask!(api.fire, read_changes, self.fire, &mut changes);
-        let changes = unsafe { borrowed_slice(changes.changes, changes.changes_len, "changes") };
-        let changes = changes.unwrap().to_vec();
+        let changes = self.read_changes(api);
         let edits: Vec<_> = (changes.iter())
             .filter(|change| {
                 let turned = [NativeFireEvent::Charred, NativeFireEvent::Burnt];
-                turned.contains(&change.event) && !change.ground
+                turned.contains(&change.event) && !change.ground && change.body.value == 0
             })
             .map(|change| (change.address, change.solid.then_some(change.material_slot)))
             .collect();
         self.edit(api, &edits);
+        let mut burnt: BTreeMap<u64, Vec<NativeVoxelBodyCellEdit>> = BTreeMap::new();
+        for change in &changes {
+            let turned = [NativeFireEvent::Charred, NativeFireEvent::Burnt];
+            if change.body.value != 0 && turned.contains(&change.event) {
+                let cells = burnt.entry(change.body.value).or_default();
+                cells.push(NativeVoxelBodyCellEdit {
+                    cell: change.body_cell,
+                    material_slot: if change.solid {
+                        change.material_slot
+                    } else {
+                        0
+                    },
+                    state: 0,
+                });
+            }
+        }
+        for (body, cells) in burnt {
+            self.burn_body(api, body, &cells);
+        }
         self.changes.extend(changes);
+    }
+
+    fn burn_body(&mut self, api: &NativeEngineApi, body: u64, cells: &[NativeVoxelBodyCellEdit]) {
+        // SAFETY: a zeroed request or result is one of null arrays and no body.
+        let (mut request, mut result): (NativeVoxelBodyEditRequest, NativeVoxelBodyEditResult) =
+            unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+        request.body.value = body;
+        request.cells = cells.as_ptr();
+        request.cells_len = cells.len();
+        request.split = true;
+        ask!(api.voxel_bodies, edit, &request, &mut result);
+        let pieces = unsafe { borrowed_slice(result.pieces, result.pieces_len, "pieces") };
+        self.pieces
+            .extend(pieces.unwrap().iter().map(|piece| piece.body.value));
+    }
+
+    /// A body of timber.
+    fn beam(&mut self, size: [u32; 3], edge: f64, transform: NativeTransform) -> u64 {
+        self.call(|_, api| {
+            let slots = vec![TIMBER; size.iter().product::<u32>() as usize];
+            // SAFETY: as above.
+            let mut request: NativeVoxelBodyCreateRequest = unsafe { std::mem::zeroed() };
+            let [x, y, z] = size;
+            request.size = NativeVoxelBodyCell { x, y, z };
+            request.cell_size = edge;
+            request.transform = transform;
+            request.material_slots = slots.as_ptr();
+            request.material_slots_len = slots.len();
+            let mut body = NativeVoxelBodyHandle::default();
+            ask!(api.voxel_bodies, create, &request, &mut body);
+            body.value
+        })
+    }
+
+    fn set_bodies(&mut self, body: u64) -> i32 {
+        self.call(|world, api| {
+            let body = NativeVoxelBodyReference { value: body };
+            let request = NativeFireBodiesRequest {
+                fire: world.fire,
+                bodies: &body,
+                bodies_len: 1,
+                removed: std::ptr::null(),
+                removed_len: 0,
+            };
+            unsafe { (api.fire.set_bodies)(api.fire.context, &request, null_mut()) }
+        })
+    }
+
+    /// Where everything on fire is, and of what body.
+    fn burning(&mut self) -> Vec<NativeFireSpot> {
+        self.call(|world, api| {
+            let mut burning = NativeFireSpotsResult {
+                spots: std::ptr::null(),
+                spots_len: 0,
+            };
+            ask!(api.fire, read_burning, world.fire, &mut burning);
+            let spots = unsafe { borrowed_slice(burning.spots, burning.spots_len, "spots") };
+            spots.unwrap().to_vec()
+        })
     }
 
     fn edit(&self, api: &NativeEngineApi, voxels: &[(NativeVoxelAddress, Option<u32>)]) {
@@ -244,10 +319,18 @@ impl World {
         self.call(|world, api| {
             let mut readout = NativeFireReadout::default();
             ask!(api.fire, read, world.fire, &mut readout);
-            // What happened is told of once, in whichever call comes next.
-            world.follow(api);
             readout
         })
+    }
+
+    fn read_changes(&self, api: &NativeEngineApi) -> Vec<NativeFireChange> {
+        let mut changes = NativeFireChangesResult {
+            changes: std::ptr::null(),
+            changes_len: 0,
+        };
+        ask!(api.fire, read_changes, self.fire, &mut changes);
+        let changes = unsafe { borrowed_slice(changes.changes, changes.changes_len, "changes") };
+        changes.unwrap().to_vec()
     }
 
     /// A flame at a point, or none.
@@ -552,4 +635,234 @@ fn a_blast_blows_out_what_has_just_caught() {
     };
     let (still, blown) = (went_out(false), went_out(true));
     assert!(still.1 > 0 && blown.0 > still.0, "{still:?} {blown:?}");
+}
+
+/// Calls that only look come between the worker's news and the product's
+/// update, and an update may take several steps: the product hears of each
+/// change, and hears of it once.
+#[test]
+fn every_change_is_told_of_once_whatever_calls_come_between() {
+    let (mut world, _) = house(true);
+    world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+    let mut lit = world.read();
+    for _ in 0..600 {
+        lit = world.run(0.1);
+        if lit.caught > 0 {
+            break;
+        }
+    }
+    // `run` reads the fire after its last update, as a debug command does.
+    for _ in 0..3 {
+        world.read();
+    }
+    let told = world.call(|world, api| [world.read_changes(api), world.read_changes(api)]);
+    let caught = |changes: &[NativeFireChange]| {
+        let all = changes.iter();
+        all.filter(|change| change.event == NativeFireEvent::Caught)
+            .count() as u64
+    };
+    assert!(lit.caught > 0);
+    assert_eq!(caught(&world.changes) + caught(&told[0]), lit.caught);
+    assert_eq!(told[1], []);
+}
+
+/// A voxel the product took away after it charred, and before the product
+/// heard of that, does not come back.
+#[test]
+fn a_change_to_a_voxel_that_is_gone_is_not_told_of() {
+    let (mut world, _) = house(true);
+    world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+    while world.run(0.1).caught == 0 {}
+    let told = world.call(|world, api| {
+        let mut wall = Vec::new();
+        for y in 0..14 {
+            for x in 0..22 {
+                wall.extend((0..18).map(|z| (NativeVoxelAddress { x, y, z }, None)));
+            }
+        }
+        world.edit(api, &wall);
+        world.read_changes(api)
+    });
+    assert_eq!(told, []);
+}
+
+/// Rain on grass in the open and on the same under a roof more than a chunk of
+/// the fire's above it, which is made or gone before the fire is lit.
+#[test]
+fn rain_wets_what_is_in_the_open_and_not_what_is_under_a_high_roof() {
+    let caught = |[roof, later]: [bool; 2]| {
+        let mut world = World::new(0.125, false, &[grass()]);
+        world.call(|world, api| {
+            let mut voxels = Vec::new();
+            for z in 0..12 {
+                for x in 0..12 {
+                    let mut stands = |y, slot| {
+                        voxels.push((NativeVoxelAddress { x, y, z }, Some(slot)));
+                    };
+                    (0..14).for_each(|y| stands(y, STONE));
+                    stands(14, GRASS);
+                    if roof {
+                        stands(70, STONE);
+                    }
+                }
+            }
+            world.edit(api, &voxels);
+        });
+        // Something keeps it awake while it rains, and nothing before.
+        let fire = |watts| (at(0.75, 1.94, 0.75), watts);
+        if later {
+            let (point, _) = fire(0.0);
+            world.torch(point, Some(1.0));
+            world.run(1.0);
+        }
+        world.weather(at(0.0, 0.0, 0.0), 60.0);
+        for _ in 0..12 {
+            world.step += 600;
+            let facts = crate::ocean::tests::update(world.step, 600);
+            world.services.begin_update_call(binding(), facts);
+            world.services.finish_call().expect("a call");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (point, watts) = fire(12_000.0);
+        world.torch(point, Some(watts));
+        let after = world.run(8.0);
+        println!("roof {roof}, awake {later}: {after:?}");
+        after.caught
+    };
+    for later in [false, true] {
+        assert_eq!(caught([false, later]), 0, "in the open");
+        assert!(caught([true, later]) > 0, "under a roof");
+    }
+}
+
+fn turned(position: NativeVec3, degrees: f32) -> NativeTransform {
+    let (sin, cos) = (degrees.to_radians() / 2.0).sin_cos();
+    NativeTransform {
+        translation: position,
+        rotation: NativeQuat {
+            x: 0.0,
+            y: 0.0,
+            z: sin,
+            w: cos,
+        },
+        scale: at(1.0, 1.0, 1.0),
+    }
+}
+
+fn quick_timber() -> [NativeFireMatter; 2] {
+    let quick = NativeFireMatter {
+        seconds: 25.0,
+        ..timber()
+    };
+    let char = NativeFireMatter {
+        material_slot: CHAR,
+        chars: false,
+        ..quick
+    };
+    [quick, char]
+}
+
+/// A beam that is a body and leans, with a torch to its middle: it chars there,
+/// burns through and is two, and both go on burning where they are.
+#[test]
+fn a_body_burns_through_and_its_pieces_burn_on() {
+    let mut world = World::new(0.125, false, &quick_timber());
+    let beam = world.beam([24, 2, 2], 0.125, turned(at(5.0, 3.0, 5.0), 40.0));
+    assert_eq!(world.set_bodies(beam), ABI_OK);
+    // The middle of it, from its corner.
+    let middle = at(5.0 + 0.766 * 1.5, 3.0 + 0.643 * 1.5, 5.12);
+    world.torch(middle, Some(60_000.0));
+    for _ in 0..1200 {
+        world.run(0.1);
+        if !world.pieces.is_empty() {
+            break;
+        }
+    }
+    assert!(world.count(NativeFireEvent::Charred) > 0);
+    let piece = *world.pieces.first().expect("it burns through");
+    world.torch(middle, None);
+    world.changes.clear();
+    world.run(1.0);
+    let burning = world.burning();
+    let of = |body| {
+        burning
+            .iter()
+            .filter(|spot| spot.body.value == body)
+            .count()
+    };
+    println!(
+        "{} of the beam burn and {} of the piece",
+        of(beam),
+        of(piece)
+    );
+    assert!(of(beam) > 0 && of(piece) > 0);
+    // On the line it leans along.
+    for spot in &burning {
+        let (along, up) = (spot.position.x - 5.0, spot.position.y - 3.0);
+        let off = up * 0.766 - along * 0.643;
+        assert!((0.0..0.25).contains(&off), "{spot:?}");
+    }
+    assert!(world.changes.iter().all(|change| change.body.value != 0));
+    // Moved, its fire goes along.
+    world.call(|_, api| {
+        let request = NativeVoxelBodyPoseRequest {
+            body: NativeVoxelBodyReference { value: piece },
+            transform: turned(at(40.0, 3.0, 5.0), 0.0),
+        };
+        let mut readout = NativeVoxelBodyReadout::default();
+        ask!(api.voxel_bodies, set_pose, request, &mut readout);
+    });
+    world.run(1.0);
+    let burning = world.burning();
+    let mut there = burning.iter().filter(|spot| spot.body.value == piece);
+    assert!(there.clone().count() > 0 && there.all(|spot| spot.position.x > 39.0));
+}
+
+/// Burning timber cut out of the house burns on as the body it now is, and the
+/// house has none of it.
+#[test]
+fn what_is_detached_burns_on() {
+    let (mut world, _) = house(true);
+    world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+    for _ in 0..600 {
+        if world.run(0.1).burning > 20 {
+            break;
+        }
+    }
+    world.torch(at(0.0, 0.0, 0.0), None);
+    let before = world.run(0.2).burning;
+    assert!(before > 20);
+    let body = world.call(|world, api| {
+        // SAFETY: as in `burn_body`.
+        let mut request: NativeVoxelBodyDetachRequest = unsafe { std::mem::zeroed() };
+        let region = NativeVoxelBodySceneRegion {
+            min: NativeVoxelAddress { x: 0, y: 1, z: 0 },
+            max: NativeVoxelAddress { x: 8, y: 13, z: 17 },
+        };
+        request.session = world.session;
+        request.regions = &region;
+        request.regions_len = 1;
+        let slots = [TIMBER, CHAR];
+        request.material_slots = slots.as_ptr();
+        request.material_slots_len = slots.len();
+        let mut receipt = NativeVoxelBodyDetachReceipt::default();
+        ask!(api.voxel_bodies, detach, &request, &mut receipt);
+        receipt.body.value
+    });
+    let after = world.run(0.2).burning;
+    println!("{before} burnt, and {after} after it came loose");
+    assert!(after * 10 > before * 7);
+    assert!((world.burning().iter()).all(|spot| spot.body.value == body));
+}
+
+/// Bodies that nothing burns cost nothing, and one of other cells is refused.
+#[test]
+fn bodies_at_rest_cost_nothing() {
+    let mut world = World::new(0.125, false, &quick_timber());
+    let beam = world.beam([8, 2, 2], 0.125, turned(at(5.0, 3.0, 5.0), 20.0));
+    assert_eq!(world.set_bodies(beam), ABI_OK);
+    let coarse = world.beam([8, 2, 2], 0.25, turned(at(9.0, 3.0, 5.0), 20.0));
+    assert_ne!(world.set_bodies(coarse), ABI_OK);
+    let rests = world.run(3.0);
+    assert!(rests.at_rest && rests.chunks == 0, "{rests:?}");
 }

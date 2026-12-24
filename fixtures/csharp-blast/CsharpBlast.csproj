@@ -29,7 +29,7 @@
 
   <!-- Pictures of the burning house, the city and the voyage: copies of them, made here. -->
   <ItemGroup>
-    <SharedBlastContent Include="../csharp-fire/content/stone.png;../csharp-fire/content/boards.png;../csharp-fire/content/cloth.png;../csharp-fire/content/flame.png" />
+    <SharedBlastContent Include="../csharp-fire/content/stone.png;../csharp-fire/content/boards.png;../csharp-fire/content/cloth.png" />
     <SharedBlastContent Include="../csharp-voyage/content/planks.png;../csharp-voyage/content/ground.png;../csharp-voyage/content/sunset.png" />
     <SharedBlastContent Include="../csharp-city/content/brick.png" />
   </ItemGroup>

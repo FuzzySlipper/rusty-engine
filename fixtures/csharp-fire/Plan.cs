@@ -42,6 +42,7 @@ internal static class Plan
     public static readonly Box Stove = new(22, Upstairs, 14, 29, Upstairs + 8, 21);
     public static readonly Box Library = new(2, Ground, 2, Right, Joists, Front);
     public static readonly Box Bedroom = new(2, Upstairs, 2, Right, Top, Front);
+    public static readonly Box TableStands = new(30, Ground, 14, 44, Ground + 8, 24);
     /// <summary>The way in, on the right, which is open.</summary>
     private static readonly Box Doorway = new(Right, Ground, 16, Width, 18, 26);
     /// <summary>A window upstairs without glass.</summary>
@@ -106,12 +107,7 @@ internal static class Plan
 
     private static IEnumerable<(Box, Of)> Furniture()
     {
-        // A table with its four legs, and a curtain.
-        Box table = new(30, 7, 14, 44, 8, 24);
-        yield return (table, Of.Timber);
-        foreach ((int x, int z) in ((int, int)[])[(table.X0, table.Z0), (table.X1 - 1, table.Z0), (table.X0, table.Z1 - 1), (table.X1 - 1, table.Z1 - 1)])
-            yield return (new(x, Ground, z, x + 1, table.Y0, z + 1), Of.Timber);
-        yield return (new(33, 8, 16, 36, 10, 19), Of.Books);
+        // A curtain.
         yield return (new(30, 5, 2, 42, Joists, 3), Of.Cloth);
         // Upstairs, the stove and a bed.
         yield return (Stove, Of.Iron);
@@ -119,6 +115,26 @@ internal static class Plan
         yield return (new(36, Upstairs + 3, 20, 52, Upstairs + 5, 32), Of.Cloth);
         yield return (new(51, Upstairs, 20, 52, Upstairs + 8, 32), Of.Timber);
         yield return (new(6, Upstairs, 2, 16, Upstairs + 14, 6), Of.Timber);
+    }
+
+    /// <summary>
+    /// A table with its four legs and books on it, which stands there by itself: what it is of, cell by cell.
+    /// </summary>
+    public static (VoxelBodyCell Size, uint[] Slots) Table()
+    {
+        (int wide, int high, int deep) = (TableStands.X1 - TableStands.X0, TableStands.Y1 - TableStands.Y0, TableStands.Z1 - TableStands.Z0);
+        const int top = 5;
+        Box books = new(3, top + 1, 2, 6, high, 5);
+        uint[] slots = new uint[wide * high * deep];
+        for (int z = 0; z < deep; z++)
+            for (int y = 0; y < high; y++)
+                for (int x = 0; x < wide; x++)
+                {
+                    bool leg = y < top && (x == 0 || x == wide - 1) && (z == 0 || z == deep - 1);
+                    bool book = x >= books.X0 && x < books.X1 && y >= books.Y0 && z >= books.Z0 && z < books.Z1;
+                    slots[(z * high + y) * wide + x] = leg || y == top ? (uint)Of.Timber : book ? (uint)Of.Books : 0;
+                }
+        return (new((uint)wide, (uint)high, (uint)deep), slots);
     }
 
     /// <summary>What each does with the heat of the smoke.</summary>

@@ -93,7 +93,7 @@ pub enum ParticleVisual {
     },
 }
 
-/// A picture the Engine has for particles, in four variants.
+/// A picture the Engine has for particles, in four variants; a flame's plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ParticleShape {
@@ -101,6 +101,14 @@ pub enum ParticleShape {
     Glow,
     Flash,
     Leaf,
+    Flame,
+}
+
+impl ParticleShape {
+    /// Whether its frames follow one another; else each particle shows one.
+    pub fn plays(self) -> bool {
+        self == Self::Flame
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

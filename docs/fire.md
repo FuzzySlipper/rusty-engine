@@ -1,6 +1,7 @@
 # Fire that spreads
 
-`engine.Fire` burns a session's voxels, and open ground beside them. Flames rise,
+`engine.Fire` burns a session's voxels, open ground beside them and
+[voxel bodies](voxel-bodies.md). Flames rise,
 lean with the wind and lick along what they meet, their light crosses gaps, and
 what gets hot enough catches, chars, burns down and goes out. The product says
 what burns and lights it. How it spreads follows from that: a wall in a corner
@@ -19,6 +20,7 @@ engine.Fire.SetTorch(fire, TorchId, handPosition);  // each update it is held to
 var edits = new List<VoxelEdit>();
 engine.Fire.ReadChanges(fire).AddEdits(edits);
 engine.Voxel.ApplyEdits(new(session, edits.ToArray()));
+flames.Update(seconds);                             // a FirePresentation: flames, sparks, light
 ```
 
 Time is the simulation's admitted time, run on a worker of the fire's own, so it
@@ -53,13 +55,14 @@ A **cover** lies on what is solid and burns before it: oil, straw, a carpet
 - **Splashes** (`Wet`) put out the flames in a box and leave millimetres of water
   on what is there, up to what it holds. That has to dry before it catches.
 - **Weather** (`SetWeather`): wind in the open, and rain on what lies open to the
-  sky. Give a [voxel place](voxel-places.md#the-weather-outside) it burns in the
+  sky, however high the session's roof over it is. Give a [voxel place](voxel-places.md#the-weather-outside) it burns in the
   same, for the draught in its rooms and what becomes of its smoke.
 
 ## What the product does
 
-`ReadChanges` tells once of everything that caught, went out, charred, burnt away
-or lost its cover. The fire goes on by itself; **the product makes its world so**.
+`ReadChanges` tells of everything that caught, went out, charred, burnt away or
+lost its cover, and of each once: a second read before anything new is empty.
+Changes to voxels that are gone by then are left out. The fire goes on by itself; **the product makes its world so**.
 `AddEdits` turns the changes to voxels into the edits. What those voxels held up is
 the product's to let go of: find what hangs on nothing, take it out with
 [`VoxelBodies.Detach`](voxel-bodies.md#out-of-a-scene-and-back) and it falls. A
@@ -70,6 +73,34 @@ what is there burns, the warmth of its skin, how much flame goes through, and th
 glare: 1,000 watts a square metre is a hot day's sun, 2,500 hurts within a
 minute, 10,000 at once. `ReadBurning` lists everything on fire with its watts, for
 flames, light and sound.
+
+## Bodies
+
+A voxel body burns like the ground it came from, wherever it lies or falls, when
+its cells are as large as the session's voxels:
+
+- one that is detached from the fire's session is in the fire by itself, as warm,
+  wet and burnt as its voxels were, and so is every piece that comes off a body
+  that is in it;
+- `SetBodies` lets any other burn: a table, a cart. It also takes one out.
+
+Its changes come with the others, with `Body` and `BodyCell` in place of an
+address. `BurnBodies` makes them so, one edit for each body, which breaks it where
+it burnt through:
+
+```csharp
+engine.Fire.SetBodies(fire, table);
+...
+ReadOnlyMemory<FireChange> changes = engine.Fire.ReadChanges(fire);
+changes.AddEdits(edits);
+changes.BurnBodies(engine.VoxelBodies, result =>
+{
+    foreach (VoxelBodyPiece piece in result.Pieces.ToArray()) mine.Add(engine.VoxelBodies.Take(piece.Body));
+}, rubbleBelow: 8);
+```
+
+Each cell of a body counts as the voxel its middle is in. Where two share one, or
+the ground is there, one of them waits its turn and does not burn meanwhile.
 
 ## Open ground
 
@@ -99,11 +130,32 @@ Outside of them it burns in the open air and its smoke is not kept.
 
 ## How it looks
 
-The Engine draws nothing of a fire by itself but the smoke in places. The
-[demo](demos.md) `fire` ([csharp-fire](../fixtures/csharp-fire/README.md)) has a
-house and a field, and shows one way to do the rest from `ReadBurning`: flames,
-embers and smoke in the open from [particles](csharp-lifecycle.md#particle-bursts),
-a light where most of the flames are, and charred looks for what is left.
+A `FirePresentation` draws it, and needs nothing from the game's content: flames,
+sparks, coals, the smoke of a fire in the open and firelight.
+
+```csharp
+var flames = new FirePresentation(engine, fire, new FireLook { Session = session, VoxelSize = 0.125f });
+flames.Update(seconds);          // once an update, with the game time it took
+```
+
+`FireLook` says how: `Open` for a field, where flames lean on each other and there is
+smoke over them; the colours and amounts; how high flames stand; how many lamps, how
+bright, how far they reach and which cast shadows. `Session` and `Blocks` are what
+flames go round, so they run along under a ceiling. `Vary` has the last word on all
+the particles, for a game's own sprites.
+`Smoulder` lets ground glow that has just burnt off. A game with a look of its own
+altogether makes it from `ReadBurning`.
+
+It stays affordable however much burns: indoors at most 24 bursts of many flames
+each at a step, in the open one emitter over a
+[list of places](csharp-lifecycle.md#particle-bursts), and a lamp for each patch of
+1.6 metres up to 8. A look of your own wants the same: every living burst costs the
+renderer's thread time at each step, and thousands of single sprites took a wide
+front to 20 frames a second.
+
+The smoke in places is `engine.Smoke`'s. What has charred looks as the material of
+its slot does. The [demo](demos.md) `fire`
+([csharp-fire](../fixtures/csharp-fire/README.md)) has a house and a field.
 
 ## What it costs
 
@@ -130,9 +182,3 @@ ground that is drawn again where it burnt. The table counts a frame that draws
 ground again, and most don't: that is 3.3 ms of the RTX 3080's last two rows.
 In a window of that size on a Ryzen 7 3700X and an RTX 3080 the field keeps 60 frames
 a second with 4,300 cells on fire.
-
-Give the flames of a wide fire one emitter over a
-[list of places](csharp-lifecycle.md#particle-bursts), as the demo's field does:
-`ReadBurning` is the list, and each place says how high its flames are. Every
-living burst costs the renderer's thread time at each step, and thousands of single
-sprites took a wide front to 20 frames a second.

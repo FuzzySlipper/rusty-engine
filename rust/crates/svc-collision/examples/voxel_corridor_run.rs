@@ -317,6 +317,7 @@ impl Run {
             pieces: VoxelPieces::Split {
                 rubble_below: RUBBLE as u32,
             },
+            cells: &[],
         };
         let Some(edit) = self.bodies.edit(cells, &batch) else {
             return false;

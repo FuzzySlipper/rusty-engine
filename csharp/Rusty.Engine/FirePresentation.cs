@@ -1,0 +1,455 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+
+namespace Rusty.Engine;
+
+/// <summary>What <see cref="FirePresentation"/> draws a fire with.</summary>
+public enum FirePart
+{
+    Flames,
+    /// <summary>Sparks that fly up.</summary>
+    Sparks,
+    /// <summary>Glowing bits on what burns or has just burnt.</summary>
+    Coals,
+    /// <summary>The smoke over a fire in the open.</summary>
+    Smoke,
+}
+
+/// <summary>
+/// How a fire is to look: change what the game wants otherwise with <c>with</c>. The colours of what shines are linear, and
+/// over 1 where bloom is to take them up.
+/// </summary>
+public sealed record FireLook
+{
+    /// <summary>
+    /// Whether it burns under the sky: flames of a front lean on each other and stay by the ground, and its smoke is drawn.
+    /// Else its smoke is the place's (<c>engine.Smoke</c>), and it burns in single flames.
+    /// </summary>
+    public bool Open { get; init; }
+
+    /// <summary>What flames are: the share of light they hide is their alpha.</summary>
+    public PresentationParticleColorKey[] Flames { get; init; } =
+    [
+        new(0, new(2, 0.8f, 0.2f, 0)), new(0.1f, new(2.5f, 0.85f, 0.14f, 0.75f)), new(0.5f, new(1.9f, 0.42f, 0.04f, 0.6f)), new(1, new(0.6f, 0.05f, 0.005f, 0)),
+    ];
+
+    public PresentationParticleColorKey[] Sparks { get; init; } = [new(0, new(7, 2.6f, 0.6f, 1)), new(0.6f, new(4, 0.9f, 0.1f, 1)), new(1, new(1, 0.1f, 0, 0))];
+
+    public PresentationParticleColorKey[] Coals { get; init; } =
+        [new(0, new(5, 1.3f, 0.15f, 1)), new(0.3f, new(2.4f, 0.4f, 0.03f, 1)), new(0.6f, new(3, 0.6f, 0.05f, 1)), new(1, new(0.3f, 0.02f, 0, 0))];
+
+    /// <summary>The smoke in the open, lit by the scene.</summary>
+    public PresentationParticleColorKey[] Smoke { get; init; } =
+        [new(0, new(0.2f, 0.18f, 0.17f, 0)), new(0.25f, new(0.17f, 0.16f, 0.15f, 0.26f)), new(0.5f, new(0.24f, 0.23f, 0.23f, 0.18f)), new(1, new(0.34f, 0.33f, 0.33f, 0))];
+
+    /// <summary>How high flames stand and how many there are, against a wood or grass fire's; the same for sparks and smoke.</summary>
+    public float Height { get; init; } = 1;
+    public float FlameAmount { get; init; } = 1;
+    public float SparkAmount { get; init; } = 1;
+    public float SmokeAmount { get; init; } = 1;
+
+    /// <summary>
+    /// Has the last word on all that is given off: a sprite of the game's own in place of the Engine's flame, another size,
+    /// a signal.
+    /// </summary>
+    public Func<FirePart, PresentationParticleDescriptor, PresentationParticleDescriptor>? Vary { get; init; }
+
+    /// <summary>
+    /// The light of the fire: a lamp for what burns in each cell of a grid 1.6 metres wide, for the
+    /// brightest <see cref="Lamps"/> of them, of which <see cref="ShadowedLamps"/> cast shadows. However much burns, there
+    /// are no more. With none, it lights nothing.
+    /// </summary>
+    public int Lamps { get; init; } = 8;
+    public int ShadowedLamps { get; init; } = 3;
+    public Vector3 LampColour { get; init; } = new(1, 0.42f, 0.13f);
+    /// <summary>What a lamp shines with at 60 kW of fire, which goes by the root of that, and the most it does.</summary>
+    public float LampIntensity { get; init; } = 7;
+    public float MostLampIntensity { get; init; } = 28;
+    public float LampReach { get; init; } = 9;
+    /// <summary>
+    /// Its lamps, emitters and lists of particles' places take ids from here up, which the game's own are to stay below. Two
+    /// fires drawn at once want ranges of their own.
+    /// </summary>
+    public ulong FirstId { get; init; } = 1UL << 40;
+
+    /// <summary>
+    /// The voxels flames go round: those of a session, which are <see cref="VoxelSize"/> metres wide. None, and they rise
+    /// through what is over them.
+    /// </summary>
+    public SpatialSession? Session { get; init; }
+    public float VoxelSize { get; init; }
+
+    /// <summary>Whether something else is at a point that flames go round: glass, a hull.</summary>
+    public Func<Vector3, bool>? Blocks { get; init; }
+}
+
+/// <summary>
+/// Draws an <c>engine.Fire</c> from what burns in it: flames, sparks, coals and firelight, and smoke in the open. What it
+/// costs the renderer's thread grows with the fire only so far: indoors a few bursts hold many flames each, in the open one
+/// emitter gives flames to all that burns, and there are as many lamps for a field as for a room. Call
+/// <see cref="Update"/> once an update.
+/// </summary>
+public sealed class FirePresentation : IDisposable
+{
+    /// <summary>Metres within which what burns makes flames together, and has one lamp.</summary>
+    private const float Hearth = 1.6f;
+    private const float Step = 1f / 60, FlameSeconds = 0.8f;
+    private const int MostSteps = 6, MostFed = 24, FlamesEach = 3, MostTongues = 64, CoalSteps = 30, PlaceSteps = 6;
+    private const float Fades = 5, LampWatts = 60_000, LeastLamp = 200, FlamesPerSecond = 14;
+    // In the open, by two lists of places: one that gives everything as many flames, and one that goes by the watts.
+    private const ulong ByCount = 0, ByWatts = 1, JustBurnt = 2, FirstOwn = 3;
+    private const uint MostFlames = 60_000, MostSparks = 8_000, MostPuffs = 16_000, CoalsEach = 2;
+    private const float OpenFlames = 2.5f, FewestFlames = 120, SmallFireFlames = 30, MostSmallFireFlames = 2_400;
+    private const float SparksAWatt = 1 / 5_000f, MostSparksASecond = 2_400, PuffsAWatt = 1 / 420_000f, MostPuffsASecond = 1_800;
+    private static readonly PresentationParticleCollision Lands = new(0.01f, 0.2f, 0.3f, 8, 0.1f, PresentationParticleCollisionLimitBehavior.Kill);
+
+    private readonly IEngineContext engine;
+    private readonly Dictionary<(int, int, int), Lamp> lamps = [];
+    private readonly Dictionary<(int, int, int), (Vector3 Sum, float Watts)> hearths = [];
+    private readonly List<PresentationParticlePlace> byCount = [], byWatts = [], ashes = [];
+    private readonly Emitter flames, sparks, puffs;
+    private readonly ulong firstId;
+    private readonly Random chance;
+    private float sparksOwed, coalsOwed, waits;
+    private int step;
+    private ulong seed, own = FirstOwn;
+    private double time;
+
+    /// <summary>Draws a fire until it is disposed. The same <paramref name="seed"/> and the same fire look the same.</summary>
+    public FirePresentation(IEngineContext engine, Fire fire, FireLook? look = null, int seed = 1)
+    {
+        this.engine = engine;
+        Fire = fire;
+        Look = look ?? new();
+        chance = new(seed);
+        this.seed = (ulong)seed << 32;
+        firstId = Look.FirstId;
+        flames = new(engine, firstId);
+        sparks = new(engine, firstId + 1);
+        puffs = new(engine, firstId + 2);
+    }
+
+    public Fire Fire { get; }
+
+    /// <summary>Changed at any time, it holds for what comes after.</summary>
+    public FireLook Look { get; set; }
+
+    /// <summary>Goes on by <paramref name="seconds"/> of game time and draws what burns now.</summary>
+    public void Update(float seconds)
+    {
+        waits += seconds;
+        int steps = Math.Min((int)(waits / Step + 0.01f), MostSteps);
+        if (steps == 0) return;
+        waits = Math.Clamp(waits - steps * Step, 0, Step);
+        ReadOnlySpan<FireSpot> fires = engine.Fire.ReadBurning(Fire).Span;
+        hearths.Clear();
+        float all = 0;
+        foreach (FireSpot fire in fires)
+        {
+            (int, int, int) cell = Cell(fire.Position);
+            (Vector3 sum, float watts) = hearths.GetValueOrDefault(cell);
+            hearths[cell] = (sum + fire.Position * fire.Watts, watts + fire.Watts);
+            all += fire.Watts;
+        }
+        time += steps * Step;
+        Shine(steps * Step);
+        // Reading voxels in between leaves the list alone, and another call of the fire's would not.
+        FireSpot[] burning = fires.ToArray();
+        for (int at = 0; at < steps; at++) Burn(burning, all);
+    }
+
+    /// <summary>Ground that has just burnt off glows for a while: say where it bared (<c>FireEvent.Bared</c>).</summary>
+    public void Smoulder(Vector3 at) => ashes.Add(new() { Position = at, HalfWidth = 0.25f, Weight = 1 });
+
+    /// <summary>Takes its lamps and emitters away. The fire is the product's.</summary>
+    public void Dispose()
+    {
+        foreach (Emitter emitter in (Emitter[])[flames, sparks, puffs]) emitter.Dispose();
+        foreach (ulong list in (ulong[])[ByCount, ByWatts, JustBurnt]) engine.Presentation.SetParticlePlaces(new(firstId + list, default));
+        foreach (Lamp light in lamps.Values) light.Light.Dispose();
+        lamps.Clear();
+    }
+
+    private void Burn(FireSpot[] fires, float all)
+    {
+        step++;
+        if (step % CoalSteps == 0 && ashes.Count > 0)
+        {
+            // One burst for all of it: what it has given birth to does not need the list any more.
+            engine.Presentation.SetParticlePlaces(new(firstId + JustBurnt, ashes.ToArray()));
+            Emit(FirePart.Coals, Coals(default, 0, (uint)ashes.Count * CoalsEach) with { Places = firstId + JustBurnt });
+            ashes.Clear();
+        }
+        if (step % PlaceSteps == 0) Spread(Look.Open ? fires : [], Look.Open ? all : 0);
+        if (Look.Open || all <= 0) return;
+        // A few flames on everything that burns, and more on a small fire.
+        float births = Look.FlameAmount * Math.Max(fires.Length * FlamesEach * Step / FlameSeconds, Math.Min(40, 2 + fires.Length / 2));
+        if (births > 0)
+        {
+            int fed = Math.Min(MostFed, 2 + fires.Length / 2);
+            uint tongues = (uint)Math.Clamp(births / fed, 1, MostTongues);
+            float wide = Math.Min(0.2f, 0.05f + 0.05f * (tongues - 1));
+            for (int at = 0; at < fed; at++)
+            {
+                FireSpot fire = Draw(fires, all);
+                Rise(fire.Position, Height(hearths[Cell(fire.Position)].Watts), tongues, new(wide, 0.04f, wide));
+            }
+        }
+        Often(ref sparksOwed, Look.SparkAmount * all / 300_000, 1, 1, count => Emit(FirePart.Sparks, Sparks(Draw(fires, all).Position, count)));
+        Often(ref coalsOwed, fires.Length / 1200f, 6, 2, count => Emit(FirePart.Coals, Coals(Draw(fires, all).Position, 0.07f + 0.02f * count, count)));
+    }
+
+    /// <summary>Flames, sparks and smoke for a fire in the open, however wide it is.</summary>
+    private void Spread(FireSpot[] fires, float all)
+    {
+        if (fires.Length == 0 && byCount.Count == 0) return;
+        const float half = 0.3f;
+        byCount.Clear();
+        byWatts.Clear();
+        foreach (FireSpot fire in fires)
+        {
+            // Flames stand as high as what burns about them makes them; sparks and smoke are as large everywhere.
+            byCount.Add(new() { Position = fire.Position, HalfWidth = half, Weight = 1, Scale = Height(hearths[Cell(fire.Position)].Watts) });
+            byWatts.Add(new() { Position = fire.Position, HalfWidth = half, Weight = fire.Watts });
+        }
+        engine.Presentation.SetParticlePlaces(new(firstId + ByCount, byCount.ToArray()));
+        engine.Presentation.SetParticlePlaces(new(firstId + ByWatts, byWatts.ToArray()));
+        flames.Give(Look, Look.FlameAmount * Math.Max(fires.Length * OpenFlames, fires.Length == 0 ? 0 : Math.Min(MostSmallFireFlames, FewestFlames + fires.Length * SmallFireFlames)),
+            () => Vary(FirePart.Flames, Sheet()));
+        sparks.Give(Look, Look.SparkAmount * Math.Min(MostSparksASecond, all * SparksAWatt),
+            () => Vary(FirePart.Sparks, Sparks(default, 0) with { Places = firstId + ByWatts, MaxParticles = MostSparks }));
+        puffs.Give(Look, Look.SmokeAmount * Math.Min(MostPuffsASecond, all * PuffsAWatt),
+            () => Vary(FirePart.Smoke, Puffs() with { Places = firstId + ByWatts, MaxParticles = MostPuffs }));
+    }
+
+    /// <summary>An emitter whose rate follows the fire.</summary>
+    private sealed class Emitter(IEngineContext engine, ulong id) : IDisposable
+    {
+        private const float RateChange = 0.1f;
+        private PresentationParticleDescriptor given;
+        private PresentationEmitter? emitter;
+        private FireLook? look;
+
+        public void Give(FireLook wanted, float rate, Func<PresentationParticleDescriptor> make)
+        {
+            // Little changes are not worth a new description.
+            bool same = ReferenceEquals(look, wanted);
+            if (same && Math.Abs(rate - given.RatePerSecond) <= RateChange * given.RatePerSecond) return;
+            given = (same ? given : make() with { LogicalId = id, BurstCount = 0 }) with { RatePerSecond = rate };
+            look = wanted;
+            if (emitter is null) emitter = engine.Presentation.CreateEmitter(given);
+            else engine.Presentation.UpdateEmitter(emitter, given);
+        }
+
+        public void Dispose() => emitter?.Dispose();
+    }
+
+    private static (int, int, int) Cell(Vector3 at) => ((int)MathF.Floor(at.X / Hearth), (int)MathF.Floor(at.Y / Hearth), (int)MathF.Floor(at.Z / Hearth));
+
+    /// <summary>Adds up a share of one a step, and every few steps hands out what came together in a few lots.</summary>
+    private void Often(ref float came, float share, int every, int most, Action<uint> how)
+    {
+        const float mostShare = 40, mostLot = 64;
+        came += Math.Min(share, mostShare);
+        if (step % every != 0) return;
+        int lots = Math.Min((int)came, most);
+        if (lots == 0) return;
+        uint each = (uint)Math.Min(came / lots, mostLot);
+        for (int at = 0; at < lots; at++) how(each);
+        came = Math.Min(came - lots * each, 1);
+    }
+
+    private FireSpot Draw(FireSpot[] fires, float all)
+    {
+        float left = chance.NextSingle() * all;
+        foreach (FireSpot fire in fires)
+            if ((left -= fire.Watts) <= 0) return fire;
+        return fires[^1];
+    }
+
+    /// <summary>Flames stand as high as what burns about them together makes them.</summary>
+    private float Height(float watts) => Look.Height * Math.Clamp(0.235f * MathF.Pow(watts / 1000, 0.4f), 0.3f, 2.6f);
+
+    /// <summary>How far it is free from a point along a way, up to a distance.</summary>
+    private float Free(Vector3 from, Vector3 way, float far)
+    {
+        if (Look.Session is { } session)
+        {
+            SpatialHit hit = engine.Spatial.PickVoxel(new(session, from, way, far));
+            if (hit.Present) far = Math.Min(far, (float)hit.Distance);
+        }
+        const float look = 0.1f;
+        if (Look.Blocks is { } blocks)
+            for (float at = look; at < far; at += look)
+                if (blocks(from + way * at)) return at;
+        return far;
+    }
+
+    private void Rise(Vector3 from, float height, uint tongues, Vector3 half)
+    {
+        // Out of what burns itself.
+        Vector3 over = from + new Vector3(0, Look.VoxelSize * 0.51f, 0);
+        float free = Math.Max(0.15f, Free(over, Vector3.UnitY, height));
+        float life = 0.35f + 0.22f * height, speed = free / life, size = 0.16f + 0.2f * height;
+        // What a ceiling keeps from rising runs along under it, as far as the walls.
+        Vector3 aside = default;
+        float along = chance.NextSingle() * MathF.Tau, reach = (height - free) * 0.7f * chance.NextSingle();
+        if (reach > 0)
+        {
+            Vector3 way = new(MathF.Cos(along), 0, MathF.Sin(along));
+            float clear = Free(over + new Vector3(0, free * 0.8f, 0), way, reach + size / 2);
+            aside = way * (Math.Clamp(clear - size / 2, 0, reach) / life);
+        }
+        const float sway = 0.12f;
+        Emit(FirePart.Flames, Flames("engine.fire.flames", from, tongues) with
+        {
+            LifetimeMinSeconds = life * 0.7f,
+            LifetimeMaxSeconds = life * 1.3f,
+            VelocityMin = aside + new Vector3(-sway, speed * 0.7f, -sway),
+            VelocityMax = aside + new Vector3(sway, speed * 1.2f, sway),
+            Acceleration = new(0, speed, 0),
+            SoftnessMetres = 0.12f,
+            SizeCurve = new PresentationParticleScalarKey[] { new(0, size * 0.7f), new(0.35f, size * 1.3f), new(1, size * 0.6f) },
+            Motion = new()
+            {
+                SpawnHalfExtents = half, Drag = 1, Wind = 0.75f, Turbulence = 0.35f + 0.25f * height, TurbulenceMetres = 0.5f + 0.4f * height,
+                SizeSpread = 0.45f, ShadeSpread = 0.3f,
+            },
+        });
+    }
+
+    private PresentationParticleDescriptor Flames(string name, Vector3 at, uint count) => Burst(name, at, PresentationParticleVisual.Flame, count) with
+    {
+        Blend = PresentationParticleBlendMode.Alpha,
+        FlipbookFramesPerSecond = FlamesPerSecond,
+        ColorCurve = Look.Flames,
+    };
+
+    /// <summary>
+    /// Grass burns in a sheet: large flames that lean on each other and hardly leave the ground. These are a metre high, and
+    /// each place says how much more or less its own are.
+    /// </summary>
+    private PresentationParticleDescriptor Sheet()
+    {
+        const float life = 0.57f, speed = 0.44f, size = 0.75f, sway = 0.12f;
+        return Flames("engine.fire.sheet", default, 0) with
+        {
+            Anchor = new() { Kind = PresentationAnchorKind.World, Offset = new(0, size * 0.25f, 0) },
+            Places = firstId + ByCount,
+            ScaledByPlaces = true,
+            MaxParticles = MostFlames,
+            LifetimeMinSeconds = life * 0.7f,
+            LifetimeMaxSeconds = life * 1.3f,
+            VelocityMin = new(-sway, speed * 0.7f, -sway),
+            VelocityMax = new(sway, speed * 1.2f, sway),
+            Acceleration = new(0, speed, 0),
+            SoftnessMetres = 0.3f,
+            SizeCurve = new PresentationParticleScalarKey[] { new(0, size * 0.7f), new(0.35f, size * 1.3f), new(1, size * 0.6f) },
+            Motion = new()
+            {
+                SpawnHalfExtents = new(0.1f, 0.04f, 0.1f), Drag = 1, Wind = 0.75f, Turbulence = 0.6f, TurbulenceMetres = 0.9f,
+                SizeSpread = 0.55f, ShadeSpread = 0.3f,
+            },
+        };
+    }
+
+    private PresentationParticleDescriptor Coals(Vector3 at, float half, uint count) => Burst("engine.fire.coals", at, PresentationParticleVisual.Glow, count) with
+    {
+        LifetimeMinSeconds = 2,
+        LifetimeMaxSeconds = 9,
+        SizeCurve = new PresentationParticleScalarKey[] { new(0, 0.05f), new(1, 0.02f) },
+        ColorCurve = Look.Coals,
+        Motion = new() { SpawnHalfExtents = new(half, 0.02f, half), SizeSpread = 0.6f, ShadeSpread = 0.7f },
+    };
+
+    private PresentationParticleDescriptor Puffs() => Burst("engine.fire.smoke", default, PresentationParticleVisual.Puff, 0) with
+    {
+        Anchor = new() { Kind = PresentationAnchorKind.World, Offset = new(0, 1.6f, 0) },
+        Blend = PresentationParticleBlendMode.Alpha,
+        Lit = true,
+        LifetimeMinSeconds = 5,
+        LifetimeMaxSeconds = 12,
+        VelocityMin = new(-0.3f, 1.5f, -0.3f),
+        VelocityMax = new(0.3f, 3, 0.3f),
+        Acceleration = new(0, 1.4f, 0),
+        SoftnessMetres = 1,
+        SizeCurve = new PresentationParticleScalarKey[] { new(0, 1.4f), new(0.3f, 4.5f), new(1, 11) },
+        ColorCurve = Look.Smoke,
+        Motion = new()
+        {
+            SpawnHalfExtents = new(0.8f, 0.3f, 0.8f), Drag = 0.8f, Wind = 1, Turbulence = 0.9f, TurbulenceMetres = 4, Turned = true,
+            SpinMinDegreesPerSecond = -14, SpinMaxDegreesPerSecond = 14, SizeSpread = 0.4f, ShadeSpread = 0.4f,
+        },
+    };
+
+    private PresentationParticleDescriptor Sparks(Vector3 at, uint count) => Burst("engine.fire.sparks", at, PresentationParticleVisual.Glow, count) with
+    {
+        LifetimeMinSeconds = 1,
+        LifetimeMaxSeconds = 4.5f,
+        VelocityMin = new(-0.6f, 0.8f, -0.6f),
+        VelocityMax = new(0.6f, 3.4f, 0.6f),
+        Acceleration = new(0, 2.6f, 0),
+        SizeCurve = new PresentationParticleScalarKey[] { new(0, 0.034f), new(0.7f, 0.024f), new(1, 0.008f) },
+        ColorCurve = Look.Sparks,
+        MeetsWorld = true,
+        Collision = Lands,
+        Motion = new()
+        {
+            SpawnHalfExtents = new(0.2f + 0.03f * count, 0.1f, 0.2f + 0.03f * count), Drag = 1.6f, Wind = 0.9f, Turbulence = 1.5f, TurbulenceMetres = 0.8f,
+            Facing = PresentationParticleFacing.Velocity, StretchSeconds = 0.014f, SizeSpread = 0.6f, ShadeSpread = 0.7f,
+        },
+    };
+
+    private PresentationParticleDescriptor Burst(string name, Vector3 at, PresentationParticleVisual visual, uint count) => new()
+    {
+        SignalId = name,
+        Visible = true,
+        Anchor = new() { Kind = PresentationAnchorKind.World, Position = at },
+        Visual = visual,
+        SizeMode = PresentationParticleSizeMode.World,
+        Blend = PresentationParticleBlendMode.Additive,
+        BurstCount = count,
+        MaxParticles = count,
+        Seed = seed++,
+    };
+
+    private void Emit(FirePart part, PresentationParticleDescriptor burst) =>
+        engine.Presentation.EmitParticles(Vary(part, burst));
+
+    private PresentationParticleDescriptor Vary(FirePart part, PresentationParticleDescriptor what) => Look.Vary?.Invoke(part, what) ?? what;
+
+    private readonly record struct Lamp(ulong Id, Light Light, Vector3 At, float Watts);
+
+    /// <summary>One lamp for what burns in each cell of a coarse grid, the brightest of them, which follow it smoothly.</summary>
+    private void Shine(float seconds)
+    {
+        float follow = 1 - MathF.Exp(-Fades * seconds);
+        HashSet<(int, int, int)> lit = [.. hearths.OrderByDescending(hearth => hearth.Value.Watts).Take(Look.Lamps).Select(hearth => hearth.Key)];
+        foreach ((int, int, int) cell in lit)
+            if (!lamps.ContainsKey(cell))
+            {
+                ulong id = firstId + own++;
+                Vector3 at = hearths[cell].Sum / hearths[cell].Watts;
+                lamps[cell] = new(id, engine.Graphics.CreateLight(new(id, false, 0, Shining(at, 0, 0, false))), at, 0);
+            }
+        (int, int, int)[] shadowed = [.. lamps.OrderByDescending(light => light.Value.Watts).Take(Look.ShadowedLamps).Select(light => light.Key)];
+        foreach (((int, int, int) cell, Lamp was) in lamps.ToArray())
+        {
+            (Vector3 sum, float wanted) = lit.Contains(cell) ? hearths[cell] : default;
+            float now = was.Watts + (wanted - was.Watts) * follow;
+            if (wanted == 0 && now < LeastLamp) { was.Light.Dispose(); lamps.Remove(cell); continue; }
+            Vector3 there = wanted > 0 ? Vector3.Lerp(was.At, sum / wanted, follow) : was.At;
+            lamps[cell] = was with { At = there, Watts = now };
+            engine.Graphics.UpdateLight(new(was.Light, new(was.Id, false, 0, Shining(there, now, (was.Id - firstId) * 1.7, shadowed.Contains(cell)))));
+        }
+    }
+
+    private LightDescriptor Shining(Vector3 at, float watts, double phase, bool shadows)
+    {
+        float flicker = 1 + 0.16f * (float)(Math.Sin(time * 11 + phase) + 0.6 * Math.Sin(time * 27 + phase * 3)) / 1.6f;
+        return new(LightKind.Point, Look.LampColour, Math.Min(Look.MostLampIntensity, Look.LampIntensity * MathF.Sqrt(watts / LampWatts)) * flicker, watts > 0, at + new Vector3(0, 0.25f, 0), -Vector3.UnitY,
+            true, Look.LampReach, 2, 0, 0, shadows ? LightShadowIntent.Requested : LightShadowIntent.Disabled);
+    }
+}

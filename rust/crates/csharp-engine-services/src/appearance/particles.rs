@@ -255,6 +255,7 @@ impl RuntimeAppearanceBridge {
             NativePresentationParticleVisual::Glow => shape(ParticleShape::Glow),
             NativePresentationParticleVisual::Flash => shape(ParticleShape::Flash),
             NativePresentationParticleVisual::Leaf => shape(ParticleShape::Leaf),
+            NativePresentationParticleVisual::Flame => shape(ParticleShape::Flame),
         };
         let size_curve = unsafe {
             borrowed_slice(

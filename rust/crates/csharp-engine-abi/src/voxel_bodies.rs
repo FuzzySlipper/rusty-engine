@@ -338,7 +338,19 @@ pub struct NativeVoxelBodyImpulse {
     pub impulse: NativeVec3,
 }
 
+/// A cell and the material slot and state it is to have; none at slot 0.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeVoxelBodyCellEdit {
+    pub cell: NativeVoxelBodyCell,
+    pub material_slot: u32,
+    pub state: u32,
+}
+
 /// Every hit that lands on a body at once, with the product's rules for them.
+///
+/// The solid cells among `cells` become what the product says, whatever they
+/// resist and whether or not they are protected, and no brush changes them.
 ///
 /// All the brushes cut against the body as it was, so their order does not
 /// matter. What is left is scorched next. With `split`, the pieces are found
@@ -364,6 +376,8 @@ pub struct NativeVoxelBodyEditRequest {
     pub scorches_len: usize,
     pub impulses: *const NativeVoxelBodyImpulse,
     pub impulses_len: usize,
+    pub cells: *const NativeVoxelBodyCellEdit,
+    pub cells_len: usize,
     pub split: bool,
     pub rubble_below: u32,
 }

@@ -40,7 +40,7 @@ each. The person who walks about is pushed by one too, in `Person.cs`, and sees
 white for a while. The lamps go out where the wind was strong enough (`Sample`).
 
 The readout gives what came to each person, the pressure in the rooms, and what
-the blast costs. The pictures are copied from the [burning
+the blast costs. The pictures but the flame are copied from the [burning
 house](../csharp-fire/README.md), the [city](../csharp-city/README.md) and the
 [voyage](../csharp-voyage/README.md) as the demo is built.
 

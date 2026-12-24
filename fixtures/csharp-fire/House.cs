@@ -3,23 +3,17 @@ using Rusty.Engine;
 
 namespace CsharpFire;
 
-/// <summary>A piece of the house that came down, with the places on it that burnt as it broke off.</summary>
-internal sealed record Piece(ulong Id, VoxelBody Body, DynamicsBody Moving, (Vector3 At, float Watts)[] Fires)
-{
-    public float Age { get; set; }
-}
-
 /// <summary>
 /// The house with fire, smoke and gravity in it. The Engine burns it; what is here is what the house does about that:
-/// it takes the voxels away that burnt, and lets go of what they held up.
+/// it takes away what burnt, voxels and cells of bodies alike, and lets go of what the voxels held up.
 /// </summary>
 internal sealed class House : Play
 {
     /// <summary>How far sound wood reaches out from what holds it, in voxels of its length. Charred, it reaches less than half of that.</summary>
     private const int Reach = 60, SoundStep = 2, CharredStep = 5;
     private const int FewestToFall = 8;
-    private const float Density = 500, PieceBurns = 9, TimberSeconds = 45;
-    private const ulong FirstPane = 1, FirstPieceTorch = 1000;
+    private const float Density = 500, TimberSeconds = 45;
+    private const ulong FirstPane = 1;
     private const uint FogRegion = 1;
     // A game's smoke hides an eighth of what real smoke does, or there is no fire to see.
     private static readonly SmokeLook Look = new() { Hides = 1.1f, Albedo = new(0.3f, 0.29f, 0.28f) };
@@ -31,10 +25,11 @@ internal sealed class House : Play
     private readonly VoxelBodyPresentation debris;
     private readonly DynamicsWorld world;
     private readonly Dictionary<VoxelAddress, Of> voxels = Plan.Build();
-    private readonly List<Piece> pieces = [];
+    /// <summary>The table, and what came down.</summary>
+    private readonly Dictionary<VoxelBodyReference, VoxelBody> bodies = [];
     private readonly List<VoxelEdit> edits = [];
     private readonly VoxelPlace place;
-    private ulong named;
+    private readonly FirePresentation flames;
     private int charred, gone;
 
     public House(IEngineContext engine)
@@ -62,6 +57,12 @@ internal sealed class House : Play
             FireMatters.Char((uint)Of.Char) with { Seconds = TimberSeconds, Grows = 4, Skin = 1_700 },
             FireMatters.Thatch((uint)Of.Books) with { Seconds = 60 }, FireMatters.Cloth((uint)Of.Cloth), FireMatters.Oil((uint)Of.Oil));
         engine.Fire.SetPlaces(Fire, place);
+        flames = new(engine, Fire, new FireLook { Session = session, VoxelSize = Plan.Voxel, Blocks = Plan.Glass });
+
+        (VoxelBodyCell size, uint[] slots) = Plan.Table();
+        VoxelBody table = engine.VoxelBodies.Create(new VoxelBodyCreateRequest(size, Plan.Voxel, Plan.TableStands.Low, slots));
+        Hold(table);
+        engine.Fire.SetBodies(Fire, table);
     }
 
     public override Fire Fire { get; }
@@ -81,38 +82,15 @@ internal sealed class House : Play
     {
         Follow();
         engine.Dynamics.Step(new(world, seconds, 1, default));
-        foreach (Piece piece in pieces.ToArray())
-        {
-            piece.Age += seconds;
-            // It goes on burning as it falls, and lights what it falls on.
-            if (piece.Fires.Length > 0 && piece.Age < PieceBurns)
-                engine.Fire.SetTorch(Fire, FirstPieceTorch + piece.Id, On(piece, piece.Fires[0].At), 20_000 * (1 - piece.Age / PieceBurns));
-            else if (piece.Fires.Length > 0 && piece.Age - seconds < PieceBurns)
-                engine.Fire.RemoveTorch(Fire, FirstPieceTorch + piece.Id);
-        }
     }
 
-    public override void Gather(List<Burning> burning)
-    {
-        foreach (FireSpot spot in engine.Fire.ReadBurning(Fire).Span) burning.Add(new(spot.Position, spot.Watts));
-        foreach (Piece piece in pieces.Where(piece => piece.Age < PieceBurns))
-            foreach ((Vector3 at, float watts) in piece.Fires) burning.Add(new(On(piece, at), watts * (1 - piece.Age / PieceBurns)));
-    }
-
-    /// <summary>Where a point of a piece is now.</summary>
-    private Vector3 On(Piece piece, Vector3 at)
-    {
-        Transform now = engine.VoxelBodies.Read(piece.Body).Transform;
-        return now.Translation + Vector3.Transform(at, now.Rotation);
-    }
+    public override void Update(float seconds) => flames.Update(seconds);
 
     public override Vector3? Aim(Vector3 from, Vector3 along)
     {
         SpatialHit hit = engine.Spatial.PickVoxel(new(session, from, along, 30));
         return hit.Present ? from + along * ((float)hit.Distance - Plan.Voxel / 2) : null;
     }
-
-    public override bool Blocks(Vector3 at) => voxels.ContainsKey(Address(at)) || Plan.Glass(at);
 
     public override void Splash(Vector3 at) => engine.Fire.Wet(Fire, at, new(0.7f, 0.5f, 0.7f), 1.5f);
 
@@ -123,7 +101,7 @@ internal sealed class House : Play
         SmokeRoom library = engine.Smoke.ReadRoom(new(place, Plan.Library.Low, Plan.Library.High));
         SmokeRoom bedroom = engine.Smoke.ReadRoom(new(place, Plan.Bedroom.Low, Plan.Bedroom.High));
         return string.Join('\n',
-            $"house: {charred} charred, {gone} gone, {pieces.Count} pieces down",
+            $"house: {charred} charred, {gone} gone, {bodies.Count} bodies",
             $"library: {library.Smoke:F1} g, {library.Warmth:F0} K at the mean, {library.Warmest:F0} at most",
             $"bedroom: {bedroom.Smoke:F1} g, {bedroom.Warmth:F0} K at the mean, {bedroom.Warmest:F0} at most",
             $"smoke: load {engine.Smoke.Read(place).Load:P2}");
@@ -131,7 +109,8 @@ internal sealed class House : Play
 
     public override void Dispose()
     {
-        foreach (Piece piece in pieces) piece.Body.Dispose();
+        flames.Dispose();
+        foreach (VoxelBody body in bodies.Values) body.Dispose();
         Fire.Dispose();
         place.Dispose();
         debris.Dispose();
@@ -144,7 +123,9 @@ internal sealed class House : Play
     /// <summary>Makes the house what the fire says it is.</summary>
     private void Follow()
     {
+        // Bodies are edited as this is gone through, which the list does not mind: only the fire's calls take it back.
         ReadOnlyMemory<FireChange> changes = engine.Fire.ReadChanges(Fire);
+        changes.BurnBodies(engine.VoxelBodies, Broke, FewestToFall);
         edits.Clear();
         changes.AddEdits(edits);
         if (edits.Count == 0) return;
@@ -169,14 +150,22 @@ internal sealed class House : Play
             gone += loose.Count;
             return;
         }
-        HashSet<VoxelAddress> own = [.. loose];
-        (Vector3 At, float Watts)[] fires = [.. engine.Fire.ReadBurning(Fire).ToArray().Where(spot => own.Contains(Address(spot.Position))).Select(spot => (spot.Position, spot.Watts))];
-        VoxelBodyDetachReceipt taken = engine.VoxelBodies.Detach(new(session, loose.ToArray()));
-        VoxelBody body = engine.VoxelBodies.Take(taken.Body);
-        Vector3 corner = engine.VoxelBodies.Read(body).Transform.Translation;
-        DynamicsBody moving = engine.VoxelBodies.Bind(new(body, world, Density));
+        // What of it burns goes on burning.
+        Hold(engine.VoxelBodies.Take(engine.VoxelBodies.Detach(new(session, loose.ToArray())).Body));
+    }
+
+    private void Hold(VoxelBody body)
+    {
+        engine.VoxelBodies.Bind(new(body, world, Density));
         engine.VoxelBodies.Show(new(debris, body));
-        pieces.Add(new(named++, body, moving, [.. fires.Select(fire => (fire.At - corner, fire.Watts))]));
+        bodies.Add(body, body);
+    }
+
+    /// <summary>A body lost cells to the fire: what broke off it falls by itself, and burns on.</summary>
+    private void Broke(VoxelBodyEditResult what)
+    {
+        foreach (VoxelBodyPiece piece in what.Pieces.ToArray()) bodies.Add(piece.Body, engine.VoxelBodies.Take(piece.Body));
+        if (!what.After.Present && bodies.Remove(what.Body, out VoxelBody? gone)) gone.Dispose();
     }
 
     /// <summary>

@@ -3,11 +3,12 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::RangeInclusive,
     sync::Arc,
 };
 
 use csharp_engine_abi::{NativeFireMatter, NativeFireRemains};
-use flow_fire::{cell_of, Cell, Ground, Matter, Remains, CELLS, SIDE};
+use flow_fire::{cell_of, Cell, Columns, Ground, Matter, Remains, CELLS, SIDE};
 use svc_volume::VoxelChunk;
 
 /// The kind of what never burns, whatever its slot.
@@ -22,6 +23,10 @@ pub(super) struct Tile {
     pub(super) covers: Vec<Option<u16>>,
 }
 
+/// For the chunks of a column, by their lowest, how high something stands over
+/// each of its columns of voxels.
+type Tops = BTreeMap<i64, Vec<i64>>;
+
 /// The material slots a fire tells apart, each with its kind.
 #[derive(Debug, Default)]
 pub(super) struct Kinds {
@@ -31,7 +36,7 @@ pub(super) struct Kinds {
 
 impl Kinds {
     /// The kind of a slot; plain for one nobody said anything of.
-    fn known(&self, slot: u16) -> u8 {
+    pub(super) fn known(&self, slot: u16) -> u8 {
         let at = self.slots.iter().position(|known| *known == slot);
         at.map_or(PLAIN, |at| at as u8 + PLAIN + 1)
     }
@@ -89,11 +94,70 @@ pub(super) struct Land {
     /// Voxels along a side of the session's chunks.
     pub(super) chunk: i64,
     /// By their lowest voxels.
-    pub(super) chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
+    chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
+    /// The highest solid voxel of each column of those that have any, x first,
+    /// by where the columns stand and then by the chunk's lowest voxel.
+    tops: BTreeMap<[i64; 2], Tops>,
     pub(super) tiles: BTreeMap<[i32; 2], Arc<Tile>>,
 }
 
 impl Land {
+    pub(super) fn new(chunk: i64) -> Self {
+        Self {
+            chunk,
+            ..Self::default()
+        }
+    }
+
+    /// Takes in chunks of the session. Says which of them have another top than
+    /// before: what lies under those may be out of the rain now, or in it.
+    pub(super) fn take(
+        &mut self,
+        chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
+    ) -> Vec<[i64; 3]> {
+        let mut others = Vec::new();
+        for (lowest, chunk) in chunks {
+            let [x, y, z] = lowest;
+            let top = chunk.as_deref().and_then(|chunk| tops(chunk, y));
+            let column = self.tops.entry([x, z]).or_default();
+            if column.get(&y) != top.as_ref() {
+                others.push(lowest);
+            }
+            match top {
+                Some(top) => column.insert(y, top),
+                None => column.remove(&y),
+            };
+            self.chunks.insert(lowest, chunk);
+        }
+        others
+    }
+
+    /// The columns of a chunk of the fire's that something stands over above
+    /// it.
+    pub(super) fn roof(&self, at: Cell) -> Columns {
+        let over = (i64::from(at[1]) + 1) * SIDE as i64;
+        let tile = self.tiles.get(&[at[0], at[2]]);
+        let mut roofed = Columns::default();
+        // The columns of the session's chunks looked at last: they come in runs.
+        let mut last: Option<([i64; 2], Option<&Tops>)> = None;
+        for column in 0..SIDE * SIDE {
+            let (x, z) = (column % SIDE, column / SIDE);
+            let cell = [(at[0], x), (at[2], z)]
+                .map(|(chunk, along)| i64::from(chunk) * SIDE as i64 + along as i64);
+            let lowest = cell.map(|along| along.div_euclid(self.chunk) * self.chunk);
+            let tops = match last {
+                Some((at, tops)) if at == lowest => tops,
+                _ => self.tops.get(&lowest),
+            };
+            last = Some((lowest, tops));
+            let within = (cell[0] - lowest[0] + self.chunk * (cell[1] - lowest[1])) as usize;
+            let stands = tops.is_some_and(|tops| tops.values().any(|top| top[within] >= over))
+                || tile.is_some_and(|tile| i64::from(top_of(tile.heights[column])) >= over);
+            roofed[z] |= u16::from(stands) << x;
+        }
+        roofed
+    }
+
     /// The slot of the voxel at a cell, if there is one.
     pub(super) fn voxel(&self, cell: Cell) -> Option<u16> {
         let at = cell.map(i64::from);
@@ -122,8 +186,7 @@ impl Land {
         for index in 0..CELLS {
             let cell = cell_of(at, index);
             let column = index % SIDE + SIDE * (index / (SIDE * SIDE));
-            // The cells whose middles are under the ground are of it.
-            let top = tile.map(|tile| (tile.heights[column] - 0.5).ceil() as i32 - 1);
+            let top = tile.map(|tile| top_of(tile.heights[column]));
             let voxel = self.voxel(cell);
             let slot =
                 voxel.or_else(|| tile.filter(|_| Some(cell[1]) <= top)?.slots[column].into());
@@ -144,21 +207,102 @@ impl Land {
         ground
     }
 
-    /// Lets go of session chunks that none of the fire's `known` lies in.
+    /// Lets go of session chunks that lie neither in nor over any of the fire's
+    /// `known`.
     pub(super) fn keep(&mut self, known: &BTreeSet<Cell>) {
-        let chunk = self.chunk;
-        self.chunks.retain(|lowest, _| meets(*lowest, chunk, known));
+        let (side, under) = (self.chunk, Under::new(known));
+        self.chunks.retain(|lowest, _| under.meets(*lowest, side));
+        self.tops.retain(|[x, z], tops| {
+            tops.retain(|y, _| under.meets([*x, *y, *z], side));
+            !tops.is_empty()
+        });
     }
 }
 
-/// Whether a chunk of a session, `side` voxels along each axis, has cells of
-/// any of the fire's chunks.
-pub(super) fn meets(lowest: [i64; 3], side: i64, of: &BTreeSet<Cell>) -> bool {
-    let own = SIDE as i64;
-    let first = lowest.map(|along| along.div_euclid(own));
-    let last = lowest.map(|along| (along + side - 1).div_euclid(own));
-    (first[0]..=last[0]).any(|x| {
-        (first[1]..=last[1])
-            .any(|y| (first[2]..=last[2]).any(|z| of.contains(&[x as i32, y as i32, z as i32])))
+/// The highest cell of ground this high, in cells: those whose middles are
+/// under it are of it.
+fn top_of(height: f32) -> i32 {
+    (height - 0.5).ceil() as i32 - 1
+}
+
+/// The highest solid voxel of each column of a chunk whose lowest is at
+/// `lowest`, if it has any.
+fn tops(chunk: &VoxelChunk, lowest: i64) -> Option<Vec<i64>> {
+    let [wide, high, deep] = chunk.dims().to_array();
+    let mut tops = vec![i64::MIN; (wide * deep) as usize];
+    for z in 0..deep {
+        let row = &mut tops[(wide * z) as usize..][..wide as usize];
+        for y in 0..high {
+            for (top, voxel) in row.iter_mut().zip(chunk.row(y, z).iter()) {
+                if voxel.is_solid() {
+                    *top = lowest + i64::from(y);
+                }
+            }
+        }
+    }
+    tops.iter().any(|top| *top != i64::MIN).then_some(tops)
+}
+
+/// Where the fire's chunks begin, by their columns: ground and what is over
+/// it matters from there up.
+pub(super) struct Under(BTreeMap<[i32; 2], i32>);
+
+impl Under {
+    pub(super) fn new<'a>(chunks: impl IntoIterator<Item = &'a Cell>) -> Self {
+        let mut lowest = BTreeMap::new();
+        for [x, y, z] in chunks {
+            let least = lowest.entry([*x, *z]).or_insert(*y);
+            *least = (*least).min(*y);
+        }
+        Self(lowest)
+    }
+
+    /// Whether a chunk of a session, `side` voxels along each axis, has cells
+    /// in any of the fire's chunks or over one.
+    pub(super) fn meets(&self, lowest: [i64; 3], side: i64) -> bool {
+        let [xs, ys, zs] = spans(lowest, side);
+        xs.into_iter().any(|x| {
+            zs.clone()
+                .any(|z| self.0.get(&[x, z]).is_some_and(|y| *y <= *ys.end()))
+        })
+    }
+
+    /// The lowest voxel of the fire's in each column of a session's chunks, by
+    /// where those stand.
+    pub(super) fn columns(&self, side: i64) -> BTreeMap<[i64; 2], i64> {
+        let own = SIDE as i64;
+        let mut columns = BTreeMap::new();
+        for ([x, z], y) in &self.0 {
+            let first = [*x, *z].map(|along| i64::from(along) * own);
+            let chunks = |from: i64| from.div_euclid(side)..=(from + own - 1).div_euclid(side);
+            for x in chunks(first[0]) {
+                for z in chunks(first[1]) {
+                    let y = i64::from(*y) * own;
+                    let least = columns.entry([x * side, z * side]).or_insert(y);
+                    *least = y.min(*least);
+                }
+            }
+        }
+        columns
+    }
+}
+
+/// The fire's chunks along each axis that a session's chunk has cells in.
+fn spans(lowest: [i64; 3], side: i64) -> [RangeInclusive<i32>; 3] {
+    lowest.map(|along| {
+        let of = |voxel: i64| voxel.div_euclid(SIDE as i64) as i32;
+        of(along)..=of(along + side - 1)
     })
+}
+
+/// Whether a chunk of a session has cells in one of the fire's.
+pub(super) fn meets(lowest: [i64; 3], side: i64, at: Cell) -> bool {
+    let spans = spans(lowest, side);
+    (0..3).all(|axis| spans[axis].contains(&at[axis]))
+}
+
+/// Whether a chunk of a session has cells over one of the fire's.
+pub(super) fn over(lowest: [i64; 3], side: i64, at: Cell) -> bool {
+    let [xs, ys, zs] = spans(lowest, side);
+    xs.contains(&at[0]) && zs.contains(&at[2]) && at[1] < *ys.end()
 }
