@@ -58,7 +58,8 @@ Live-debug commands:
 - `coastline.journey`, `coastline.restart`.
 - `coastline.feature <name> true|false` switches one feature: Sea, Ground,
   Trees, Ship, Tower, Flags, Rain, Clouds, Mist, Shadows, Reflections,
-  Occlusion, Rays, Mirrors or Bounces.
+  Occlusion, Rays, Mirrors or Bounces. The last four start off unless the
+  game is staged with them, and `coastline.inspect` lists what is off.
 - The last three need a GPU that
   [can trace rays](../../docs/lighting.md#ray-traced-direct-light), and one of
   their settings in the environment when the game is staged:

@@ -80,6 +80,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         engine = context.Engine;
         RendererSettingsRequest staged = engine.RendererSettings.Read().Requested;
+        if (staged.AmbientOcclusion == AmbientOcclusionMode.Disabled) off.Add(Feature.Occlusion);
         if (!staged.RayTracedDirectLight) off.Add(Feature.Rays);
         if (!staged.RayTracedReflections) off.Add(Feature.Mirrors);
         if (staged.GlobalIllumination == GlobalIllumination.Off) off.Add(Feature.Bounces);
