@@ -81,6 +81,25 @@ product trusts its content and decodes them without checking it again.
 
 Edit, residency, scene-building and primitive calls have no count caps.
 
+## Smaller cells
+
+A scene's own voxels are drawn as meshes, however small they are. Smaller cells
+cost the GPU little: a flat wall merges into as few faces as before, and only what
+is shot up has more. They cost the CPU, since every chunk in view is a draw call of
+its own. A hall with 150 holes in it, in a level of 56 × 44 m in chunks of 32 cells,
+at 1920×1080:
+
+| Cells | Draw calls | RTX 3080: GPU, CPU | Radeon 8060S: GPU, CPU |
+| ---: | ---: | ---: | ---: |
+| 12.5 cm | 473 | 1.7 ms, 2.4 ms | 2.5 ms, 0.7 ms |
+| 6.25 cm | 1,288 | 2.0 ms, 4.1 ms | 2.6 ms, 1.4 ms |
+| 3.1 cm | 3,336 | 1.9 ms, 9.8 ms | 3.9 ms, 3.3 ms |
+
+Larger chunks make fewer calls: chunks of 60 cells halve the CPU's time at 3.1 cm,
+and an edit then meshes more cells. Tracing the level instead, as `Volume` does a
+[voxel body](voxel-bodies.md#on-the-screen), costs the GPU about twice as much at
+each of these sizes and at 1.6 cm.
+
 ## Measuring
 
 ```sh

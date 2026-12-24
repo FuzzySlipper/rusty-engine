@@ -204,6 +204,8 @@ and an edit costs it a fraction of the CPU time and almost no upload. It costs t
 GPU by the pixels its bodies cover, once in the view and again in every shadow map
 redrawn for them, so a body that is edited all the time wants few shadowed lights
 around it. A lamp with a cell within half a metre of it draws that body twice.
+The scene's own voxels are always meshes, and [smaller
+cells](voxel-budgets.md#smaller-cells) do not make tracing them cheaper.
 
 `CornerOcclusion` darkens the corners between the cells, either way. With the
 strength the scene has from `Voxel.ConfigureVertexOcclusion`, a section taken out
