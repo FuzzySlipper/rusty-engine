@@ -45,7 +45,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly Look look;
     private readonly Shown shown;
     private readonly Sky sky;
-    private readonly Flames flames;
     private readonly Effects effects;
     private readonly Sounds sounds;
     private readonly Appearance waterBeyond;
@@ -74,7 +73,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         look = new(engine);
         shown = new(engine);
         sky = new(engine, look);
-        flames = new(engine, look);
         effects = new(engine, look);
         sounds = new(engine);
         waterBeyond = look.WaterBeyond();
@@ -98,7 +96,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (passed > 0)
         {
             time += passed;
-            int fell = quarter.FallenCount;
+            ulong fell = quarter.Fell;
             ReadOnlyMemory<BlastBreak> breaks = clock.Time("follow", quarter.Follow);
             if (!breaks.IsEmpty)
                 clock.Time("scatter", () =>
@@ -106,7 +104,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
                     things.Scatter(breaks.Span);
                     effects.Shatter(breaks.Span);
                 });
-            if (quarter.FallenCount != fell) things.Refloat();
+            if (quarter.Fell != fell) things.Refloat();
             clock.Time("quarter", () => quarter.Step(passed));
             uint steps = update.Facts.AdmittedStepCount;
             clock.Time("things", () => SetOff(things.Step(step, steps)));
@@ -119,10 +117,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
                 folk.Meet(outside is null ? visitor.Feet : null, aim.YawRadians);
                 folk.Step(passed);
             });
-            Pass();
             burning.Clear();
             clock.Time("gather", () => quarter.Gather(burning));
-            clock.Time("flames", () => flames.Step(without.HasFlag(Without.Flames) ? [] : burning, quarter.Cells, passed));
+            clock.Time("flames", () => quarter.Flames.Update(passed));
             clock.Time("sounds", () => sounds.Step(burning, quarter.Rain, passed));
             clock.Time("effects", () => effects.Step(quarter, passed));
             clock.Time("sky", () => sky.Step(quarter, passed));
@@ -163,7 +160,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         quarter.Dispose();
         effects.Dispose();
         sounds.Dispose();
-        flames.Dispose();
         sky.Dispose();
         camera.Dispose();
         look.Dispose();
@@ -341,7 +337,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             water: {water.Volume:0.0} m3, given {water.Given:0.0}, {water.Moving} cells move, {water.Streams} streams, step {water.StepMicroseconds / 1000.0:0.0} ms, surface {water.SurfaceMicroseconds / 1000.0:0.0} ms, load {water.Load:P1}, dropped {water.DroppedSeconds:0.00}
             tavern cellar {Room(Plan.TavernCellar).Volume:0.0} m3, powder cellar {Room(Plan.PowderCellar).Volume:0.0} m3, dock {Room(Plan.Dock).Volume:0.0} m3
             blast: {blast.Charges} charges, {quarter.Broken} broke, {blast.Awake} cells awake, behind {blast.PendingSeconds:0.00} s, dropped {blast.DroppedSeconds:0.00}, work {blast.WorkMicroseconds / 1000.0:0} ms
-            things: {things.Count}, {things.KegsLeft} kegs, {quarter.FallenCount} pieces fell, barge {things.BargeAt.Translation}
+            things: {things.Count}, {things.KegsLeft} kegs, {quarter.FallenCount} pieces fell, barge {things.BargeAt?.ToString() ?? "gone"}
             people: {folk.How(Mood.Calm)} calm, {folk.How(Mood.Flees)} flee, {folk.How(Mood.Thrown) + folk.How(Mood.Lies)} down, {folk.How(Mood.Swims)} swim, {folk.How(Mood.Out)} out ({string.Join(", ", Plan.Exits.Select((exit, at) => $"{exit.Name} {folk.By[at]}"))}), {crowd.NoWay} no way, step {crowd.StepMicroseconds / 1000.0:0.00} ms, {folk.Danger.Cells} cells dear
             show: {show?.Name ?? "none"}
             ways: {ways.WalkableCellCount} cells in {ways.DerivationMicroseconds / 1000.0:0} ms
@@ -355,7 +351,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         bool over = ((left ^ without) & (Without.People | Without.Water)) != 0;
         without = left;
         if (over) Reset();
-        else quarter.ShowSmoke(!without.HasFlag(Without.Smoke));
+        else quarter.Draw(without);
         return $"without {without}";
     }
 
@@ -382,7 +378,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private (Quarter, Things, Folk, Visitor) Build()
     {
         Quarter built = new(engine, look, clock, without) { Wind = Breezy * Breeze };
-        Things lying = new(engine, built, look);
+        Things lying = new(engine, built);
         return (built, lying, new(engine, built, shown, clock, without.HasFlag(Without.People) ? 0 : Population), new(engine, Entrance));
     }
 
@@ -398,11 +394,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         effects.Flash(middle, all);
         folk.Hear(middle, all);
         sounds.Bang(middle, all, EyeAt);
-    }
-
-    /// <summary>What one system does to another that neither does by itself.</summary>
-    private void Pass()
-    {
     }
 
     /// <summary>The torch in the visitor's hand is held to what is ahead of it.</summary>
@@ -550,7 +541,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         hudValue.Clear();
         uint root = hudValue.Object(
             ("calm", hudValue.Number(folk.How(Mood.Calm))), ("flee", hudValue.Number(folk.How(Mood.Flees))), ("down", hudValue.Number(folk.How(Mood.Thrown) + folk.How(Mood.Lies))),
-            ("out", hudValue.Number(folk.How(Mood.Out))), ("burning", hudValue.Number(flames.Burning)), ("megawatts", hudValue.Number(flames.Watts / 1e6)), ("smoke", hudValue.Number(smoke.Smoke)),
+            ("out", hudValue.Number(folk.How(Mood.Out))), ("burning", hudValue.Number(burning.Count)), ("megawatts", hudValue.Number(burning.Sum(one => one.Watts) / 1e6)), ("smoke", hudValue.Number(smoke.Smoke)),
             ("cellar", hudValue.Number(engine.PlaceWater.ReadRoom(new(quarter.Place, Plan.TavernCellar.Low, Plan.TavernCellar.High)).Volume)), ("kegs", hudValue.Number(things.KegsLeft)),
             ("rain", hudValue.Number(quarter.Rain)), ("wind", hudValue.Number(quarter.Wind.Length())), ("behind", hudValue.Number(Math.Max(blast.PendingSeconds, Math.Max(fire.PendingSeconds, smoke.PendingSeconds)))),
             ("update", hudValue.Number(updateMs)));

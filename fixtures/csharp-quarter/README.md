@@ -45,13 +45,13 @@ gust of it blows flames out; wind carries smoke, and water floats what is loose.
 the product passes on is in these files:
 
 - `Quarter.cs`: burnt and broken voxels into the session as one edit, what hangs on
-  nothing into bodies, the doors as solids of the place, and the wind and rain to
+  nothing into bodies, which burn on and break by themselves, the doors as solids of the place, and the wind and rain to
   place and fire.
 - `Things.cs`: powder that goes off by fire or by a blast, and not under water.
 - `Folk.cs`: what people notice (smoke, glare, water, a bang) and do about it: which
   way out, what ways cost where it is bad, being thrown, swimming.
-- `Flames.cs`, `Effects.cs`, `Sky.cs`: flames, sparks and firelight, the flash and
-  dust of a blast, spray, smoke that has left the place, rain, wetness and clouds.
+- `Effects.cs`, `Sky.cs`: the flash and dust of a blast, spray, smoke that has left the
+  place, rain, wetness and clouds. The Engine's `FirePresentation` draws the fire.
 - `Sounds.cs`: which voxels sound as what, and then `engine.Impacts` makes the sound of
   all that falls and breaks. The bang, the fire and the rain are clips of its own
   (`generate-sounds.py` computes them).

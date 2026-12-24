@@ -43,22 +43,18 @@ internal sealed class Things : IDisposable
     private readonly List<(Vector3 At, float Kilograms)> due = [];
     private readonly DynamicsBody gate;
     private readonly VoxelBody barge;
-    private readonly VoxelBodyPresentation drawn;
-    private readonly DynamicsBody bargeBody;
     private ulong named = FirstThing;
     private float sinceKegs;
     private bool floats = true, drowned;
 
-    public Things(IEngineContext engine, Quarter quarter, Look look)
+    public Things(IEngineContext engine, Quarter quarter)
     {
         (this.engine, this.quarter) = (engine, quarter);
         VoxelPlaceSolid leaf = quarter.Gate;
         gate = Box(new(leaf.Center, leaf.Rotation, Vector3.One), leaf.HalfExtents, 1);
         engine.Dynamics.MoveBodyKinematic(new(gate, new(leaf.Center, leaf.Rotation, Vector3.One)));
-        drawn = engine.VoxelBodies.CreatePresentation(new VoxelBodyPresentationCreateRequest(look.Walls) with { Drawing = VoxelBodyDrawing.Automatic });
         barge = Barge();
-        bargeBody = engine.VoxelBodies.Bind(new(barge, quarter.World, BargeDensity));
-        engine.VoxelBodies.Show(new(drawn, barge));
+        quarter.Take(barge, engine.VoxelBodies.Bind(new(barge, quarter.World, BargeDensity)));
         foreach ((Kind kind, Vector3 at, Vector3 half, float turn) in Lying())
             Add(kind, at, Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn), half, CargoDensity);
         for (int at = 0; at < Kegs; at++)
@@ -70,7 +66,8 @@ internal sealed class Things : IDisposable
     public IEnumerable<Thing> All => loose.Concat(pieces).Concat(grenades.Select(grenade => grenade.Thing));
     /// <summary>How far along the trail it burns, in metres, or below 0.</summary>
     public float Burnt { get; private set; } = -1;
-    public Transform BargeAt => engine.VoxelBodies.Read(barge).Transform;
+    /// <summary>Where the barge lies, if it has not burnt.</summary>
+    public Vector3? BargeAt => quarter.Holds(barge) ? engine.VoxelBodies.Read(barge).Transform.Translation : null;
 
     /// <summary>Steps them, and says what goes off now and how hard.</summary>
     public List<(Vector3 At, float Kilograms)> Step(float seconds, uint steps)
@@ -83,7 +80,7 @@ internal sealed class Things : IDisposable
         if (floats)
         {
             floats = false;
-            engine.Dynamics.SetWater(new DynamicsWaterRequest(quarter.World, quarter.Place, all.Select(thing => thing.Body).Append(bargeBody).Concat(quarter.FallenBodies).ToArray()));
+            engine.Dynamics.SetWater(new DynamicsWaterRequest(quarter.World, quarter.Place, all.Select(thing => thing.Body).Concat(quarter.FallenBodies).ToArray()));
         }
         ReadOnlySpan<DynamicsBodyFact> read = engine.Dynamics.StepAndRead(new(quarter.World, seconds, steps, default, all.Select(thing => thing.Body).ToArray())).Bodies.Span;
         for (int at = 0; at < read.Length; at++) all[at].At = read[at].Readout.Transform with { Scale = all[at].Size };
@@ -201,8 +198,6 @@ internal sealed class Things : IDisposable
     {
         foreach (Thing thing in All) thing.Body.Dispose();
         gate.Dispose();
-        barge.Dispose();
-        drawn.Dispose();
     }
 
     /// <summary>Fire at the trail lights it, fire or a blast at a keg sets it off, and water keeps both from it.</summary>

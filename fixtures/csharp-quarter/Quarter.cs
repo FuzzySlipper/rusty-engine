@@ -4,12 +4,6 @@ using Rusty.Engine;
 
 namespace CsharpQuarter;
 
-/// <summary>What fell, with the places on it that burnt as it broke off.</summary>
-internal sealed record Fallen(ulong Id, VoxelBody Body, DynamicsBody Moving, (Vector3 At, float Watts)[] Fires)
-{
-    public float Age { get; set; }
-}
-
 /// <summary>
 /// The quarter with fire, smoke, water, blasts and gravity in it. The Engine runs each of them in one voxel place, where most
 /// of what they do to one another needs nobody. What is here is what is left for a game: it makes the voxels what fire and
@@ -19,25 +13,23 @@ internal sealed class Quarter : IDisposable
 {
     private const uint FogRegion = 1, FewestToFall = 10, MostToFall = 60_000;
     private const int ChunksAtOnce = 128;
-    private const float FallDensity = 550, TimberSeconds = 60, PieceBurns = 14, PieceWatts = 30_000, Reach = 80, Shade = 0.7f;
-    private const ulong FirstDoor = 1, GateSolid = 50, FirstPieceTorch = 1_000;
+    private const float FallDensity = 550, TimberSeconds = 60, Reach = 80, Shade = 0.7f;
+    private const ulong FirstDoor = 1, GateSolid = 50;
     private const ulong WestWater = 1, EastWater = 2;
     /// <summary>Loose things fly this many times as far as they would: as one is used to from films.</summary>
     private const float Throws = 2.5f, BlastCell = 1, LathPressure = 8_000, BoardPressure = 20_000, WallDust = 0.4f, LittleDust = 0.1f;
     private const float GateSeconds = 6, DoorSeconds = 0.7f, WeatherEvery = 0.5f, Gusts = 0.25f;
-    /// <summary>Only so many pieces keep a torch: what else burns on the ground lights little.</summary>
-    private const int MostTorches = 14;
     private static readonly SmokeLook Smoky = new() { Hides = 0.42f, Albedo = new(0.3f, 0.29f, 0.28f), NoiseScale = 0.5f, NoiseStrength = 0.8f };
 
     private readonly IEngineContext engine;
     private readonly Clock clock;
     private readonly VoxelScenePresentation scene;
     private readonly VoxelBodyPresentation debris;
-    private readonly List<Fallen> fallen = [];
+    /// <summary>What fell, and the pieces that broke off it since.</summary>
+    private readonly Dictionary<VoxelBodyReference, (VoxelBody Body, DynamicsBody? Moving)> fallen = [];
     private readonly List<VoxelEdit> edits = [];
     private readonly float[] open = new float[Plan.Doors.Length];
     private float gate, time, told = -WeatherEvery;
-    private ulong named;
 
     public Quarter(IEngineContext engine, Look look, Clock clock, Without without)
     {
@@ -61,7 +53,6 @@ internal sealed class Quarter : IDisposable
         }
         engine.VoxelPlace.SetSolids(new(Place, Enumerable.Range(0, Plan.Doors.Length).Select(Leaf).Append(Gate).ToArray(), default));
         engine.Smoke.SetMaterials(new(Place, Heats));
-        ShowSmoke(!without.HasFlag(Without.Smoke));
         if (!without.HasFlag(Without.Water)) Flood(look);
 
         Fire = engine.Fire.Create(new FireCreateRequest(Session));
@@ -71,6 +62,8 @@ internal sealed class Quarter : IDisposable
             FireMatters.Char((uint)Stuff.Char) with { Seconds = TimberSeconds, Grows = 4, Skin = 1_700 }, straw, straw with { MaterialSlot = (uint)Stuff.Thatch },
             FireMatters.Cloth((uint)Stuff.Cloth) with { Seconds = 40 }, FireMatters.Cloth((uint)Stuff.Red) with { Seconds = 40 }, FireMatters.Oil((uint)Stuff.Oil));
         engine.Fire.SetPlaces(Fire, Place);
+        Flames = new(engine, Fire, Burning);
+        Draw(without);
 
         Blast = engine.Blast.Create(new BlastCreateRequest(Place, World) with { Throws = Throws, CellSize = BlastCell });
         // Walls of plaster on laths stand no more than boards. So much falls at once here that dust as thick as of one wall would hide all of it.
@@ -86,13 +79,17 @@ internal sealed class Quarter : IDisposable
     public SpatialSession Session { get; }
     public DynamicsWorld World { get; }
     public VoxelPlace Place { get; }
+    public FirePresentation Flames { get; }
     public Fire Fire { get; }
     public Blast Blast { get; }
     public double BuiltMilliseconds { get; }
     public int Broken { get; private set; }
     public int Burnt { get; private set; }
+    /// <summary>Counts up whenever a body came or went that may float.</summary>
+    public ulong Fell { get; private set; }
+    /// <summary>What has fallen, and what was given to it.</summary>
     public int FallenCount => fallen.Count;
-    public IEnumerable<DynamicsBody> FallenBodies => fallen.Select(piece => piece.Moving);
+    public IEnumerable<DynamicsBody> FallenBodies => fallen.Values.Where(piece => piece.Moving is not null).Select(piece => piece.Moving!);
     /// <summary>Counts up whenever voxels went, for whoever keeps something made of them.</summary>
     public ulong Changed { get; private set; }
 
@@ -110,11 +107,26 @@ internal sealed class Quarter : IDisposable
     /// <summary>The sluice gate, which goes up out of the water.</summary>
     public VoxelPlaceSolid Gate => new(GateSolid, Plan.Gate.Middle + new Vector3(0, gate * Plan.Gate.Half.Y * 2, 0), Quaternion.Identity, Plan.Gate.Half, (uint)Stuff.Boards);
 
-    public void ShowSmoke(bool shown)
+    /// <summary>Shows smoke and flames, or leaves them out.</summary>
+    public void Draw(Without without)
     {
-        if (shown) engine.Smoke.Show(Place, FogRegion, Smoky);
-        else engine.Smoke.Hide(Place);
+        if (without.HasFlag(Without.Smoke)) engine.Smoke.Hide(Place);
+        else engine.Smoke.Show(Place, FogRegion, Smoky);
+        Flames.Look = without.HasFlag(Without.Flames) ? Burning with { FlameAmount = 0, SparkAmount = 0, Lamps = 0 } : Burning;
     }
+
+    /// <summary>A body that is not of the session's voxels burns with the rest from here on, and goes with the quarter.</summary>
+    public void Take(VoxelBody body, DynamicsBody moving)
+    {
+        engine.VoxelBodies.Show(new(debris, body));
+        fallen.Add(body, (body, moving));
+        engine.Fire.SetBodies(Fire, body);
+    }
+
+    public bool Holds(VoxelBody body) => fallen.ContainsKey(body);
+
+    /// <summary>In single flames, as in a house; the smoke is the place's.</summary>
+    private FireLook Burning => new() { SmokeAmount = 0, Lamps = 9, LampReach = 13, Session = Session, VoxelSize = Plan.Voxel };
 
     /// <summary>The canal, which goes on past both edges and gives what runs out of it here.</summary>
     private void Flood(Look look)
@@ -151,14 +163,16 @@ internal sealed class Quarter : IDisposable
         for (int door = 0; door < open.Length; door++)
             if (!Gone[door] && Moves(ref open[door], Wanted[door], seconds / DoorSeconds)) engine.VoxelPlace.SetSolid(Place, Leaf(door));
         if (Moves(ref gate, GateWanted, seconds / GateSeconds)) engine.VoxelPlace.SetSolid(Place, Gate);
-        Smoulder(seconds);
     }
 
     /// <summary>Makes the quarter what fire and blast say it is, and gives what the blast broke.</summary>
     public ReadOnlyMemory<BlastBreak> Follow()
     {
         edits.Clear();
-        engine.Fire.ReadChanges(Fire).AddEdits(edits);
+        // Bodies are edited as this is gone through, which the list does not mind: only the fire's calls take it back.
+        ReadOnlyMemory<FireChange> changes = engine.Fire.ReadChanges(Fire);
+        changes.BurnBodies(engine.VoxelBodies, Broke, FewestToFall);
+        changes.AddEdits(edits);
         Burnt += edits.Count(edit => edit.Kind == VoxelEditKind.Clear);
         ReadOnlyMemory<BlastBreak> breaks = engine.Blast.ReadBreaks(Blast);
         breaks.AddEdits(edits);
@@ -201,17 +215,12 @@ internal sealed class Quarter : IDisposable
     public void Gather(List<(Vector3 At, float Watts)> burning)
     {
         foreach (FireSpot spot in engine.Fire.ReadBurning(Fire).Span) burning.Add((spot.Position, spot.Watts));
-        foreach (Fallen piece in fallen)
-            if (piece.Fires.Length > 0 && piece.Age < PieceBurns)
-            {
-                Transform now = engine.VoxelBodies.Read(piece.Body).Transform;
-                foreach ((Vector3 at, float watts) in piece.Fires) burning.Add((On(now, at), watts * (1 - piece.Age / PieceBurns)));
-            }
     }
 
     public void Dispose()
     {
-        foreach (Fallen piece in fallen) piece.Body.Dispose();
+        foreach ((VoxelBody body, _) in fallen.Values) body.Dispose();
+        Flames.Dispose();
         Blast.Dispose();
         Fire.Dispose();
         engine.PlaceWater.Hide(Place);
@@ -225,8 +234,6 @@ internal sealed class Quarter : IDisposable
     private static SmokeMaterial[] Heats =>
         [.. new[] { Stuff.Timber, Stuff.Boards, Stuff.Shingle, Stuff.Thatch, Stuff.Straw, Stuff.Cloth, Stuff.Red, Stuff.Char }.Select(wood => new SmokeMaterial((uint)wood, 0.15f, 800_000))];
 
-    private static Vector3 On(Transform now, Vector3 at) => now.Translation + Vector3.Transform(at, now.Rotation);
-
     private static bool Moves(ref float at, bool wanted, float most)
     {
         float to = wanted ? 1 : 0;
@@ -235,19 +242,12 @@ internal sealed class Quarter : IDisposable
         return true;
     }
 
-    /// <summary>What fell goes on burning for a while, and lights what it lies on.</summary>
-    private void Smoulder(float seconds)
+    /// <summary>A body lost cells to the fire: what broke off it falls by itself, and burns on.</summary>
+    private void Broke(VoxelBodyEditResult what)
     {
-        int torches = 0;
-        foreach (Fallen piece in fallen)
-        {
-            if (piece.Fires.Length == 0) continue;
-            bool burnt = piece.Age < PieceBurns;
-            piece.Age += seconds;
-            if (piece.Age < PieceBurns && torches++ < MostTorches)
-                engine.Fire.SetTorch(Fire, FirstPieceTorch + piece.Id, On(engine.VoxelBodies.Read(piece.Body).Transform, piece.Fires[0].At), PieceWatts * (1 - piece.Age / PieceBurns));
-            else if (burnt) engine.Fire.RemoveTorch(Fire, FirstPieceTorch + piece.Id);
-        }
+        Fell++;
+        foreach (VoxelBodyPiece piece in what.Pieces.ToArray()) fallen.Add(piece.Body, (engine.VoxelBodies.Take(piece.Body), null));
+        if (!what.After.Present && fallen.Remove(what.Body, out (VoxelBody Body, DynamicsBody? Moving) gone)) gone.Body.Dispose();
     }
 
     private void Apply()
@@ -258,9 +258,7 @@ internal sealed class Quarter : IDisposable
         clock.Time("- edit", () => engine.Voxel.ApplyEdits(new(Session, edits.ToArray())));
         if (falls.Count > 0)
         {
-            Dictionary<VoxelAddress, float> burning = [];
-            foreach (FireSpot spot in engine.Fire.ReadBurning(Fire).Span) burning[Address(spot.Position)] = spot.Watts;
-            clock.Time("- fall", () => { foreach (VoxelAddress[] piece in falls) Fall(piece, burning); });
+            clock.Time("- fall", () => { foreach (VoxelAddress[] piece in falls) Fall(piece); });
         }
         clock.Time("- collision", () => engine.Dynamics.BindWorldCollision(new(World, Session)));
         clock.Time("- mesh", () => engine.VoxelScenePresentation.RefreshScene(scene));
@@ -282,21 +280,16 @@ internal sealed class Quarter : IDisposable
         return falls;
     }
 
-    private void Fall(VoxelAddress[] piece, Dictionary<VoxelAddress, float> burning)
+    private void Fall(VoxelAddress[] piece)
     {
-        const int mostFires = 24;
-        (Vector3 At, float Watts)[] fires = [.. piece.Where(burning.ContainsKey).Take(mostFires).Select(at => (Middle(at), burning[at]))];
+        // What of it burns goes on burning.
         foreach (VoxelAddress at in piece) Cells[at] = Stuff.None;
         VoxelBody body = engine.VoxelBodies.Take(engine.VoxelBodies.Detach(new(Session, piece)).Body);
-        Vector3 corner = engine.VoxelBodies.Read(body).Transform.Translation;
         DynamicsBody moving = engine.VoxelBodies.Bind(new(body, World, FallDensity));
         engine.VoxelBodies.Show(new(debris, body));
-        fallen.Add(new(named++, body, moving, [.. fires.Select(fire => (fire.At - corner, fire.Watts))]));
+        fallen.Add(body, (body, moving));
+        Fell++;
     }
-
-    private static VoxelAddress Address(Vector3 at) => new((long)MathF.Floor(at.X / Plan.Voxel), (long)MathF.Floor(at.Y / Plan.Voxel), (long)MathF.Floor(at.Z / Plan.Voxel));
-
-    private static Vector3 Middle(VoxelAddress at) => (new Vector3(at.X, at.Y, at.Z) + new Vector3(0.5f)) * Plan.Voxel;
 
     /// <summary>Gives the Engine every chunk that holds a voxel.</summary>
     private SpatialSession Load(Cells cells)
