@@ -1481,3 +1481,111 @@ fn a_card_takes_light_as_the_world_pass_lights_it() {
     let apart = light_apart(&light, &reference, 0..support::WIDTH, 0..support::HEIGHT);
     assert!(apart.abs() < 0.03, "a card is {apart} apart");
 }
+
+/// Meshes that take several of the buffers rays read them from are lit as
+/// they are out of one: by their places, normals, uvs and cut-outs, and by
+/// the lamp among them. What no buffer has room for is met all the same,
+/// said once, and lit as before when room falls free for it.
+#[test]
+fn a_scene_past_one_buffer_is_lit_as_in_one_and_past_them_all_goes_on() {
+    let (_turn, gpu) = ray_gpu();
+    const BALLS: std::ops::Range<u64> = 10..14;
+    let gone = || {
+        BALLS.map(|ball| RenderDiff::Destroy {
+            handle: RenderHandle::new(ball),
+        })
+    };
+    let view = camera([0.0, 1.5, 2.0], 0.0, -20.0);
+    // A page's bytes; `None` for the device's own limit.
+    let harness = |page: Option<u64>| {
+        let mut harness = tracing(&gpu)?;
+        if let Some(page) = page {
+            harness.renderer.set_ray_pool_page(page);
+        }
+        let texels: Vec<u8> = (0..64 * 64)
+            .flat_map(|at| {
+                [
+                    255,
+                    (at % 64 * 4) as u8,
+                    80,
+                    if at / 4 % 2 == 0 { 255 } else { 0 },
+                ]
+            })
+            .collect();
+        let (stripes, _) = harness.resources.define_texture(
+            "texture/stripes",
+            64,
+            64,
+            &texels,
+            TextureFilter::Nearest,
+        );
+        let cut_out = RenderMaterialDescriptor {
+            alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
+            ..material(
+                "material/stripes",
+                [0.8, 0.8, 0.8, 1.0],
+                Some("texture/stripes"),
+            )
+        };
+        let mut scene = under_a_lamp(surface("material/floor", FLOOR_ALBEDO, 0.9, 0.0));
+        scene.extend([
+            stripes,
+            RenderDiff::DefineMaterial { material: cut_out },
+            static_mesh(
+                "mesh/board",
+                box_mesh([-0.5, 0.0, -0.02], [0.5, 1.0, 0.02], |_| 0),
+                "material/stripes",
+            ),
+            instance(
+                3,
+                None,
+                "mesh/board",
+                transform([1.2, 0.0, -2.0], 20.0, [1.0; 3]),
+            ),
+        ]);
+        for ball in BALLS {
+            let asset = format!("mesh/ball-{ball}");
+            let x = (ball - BALLS.start) as f32 * 0.7 - 1.2;
+            scene.extend([
+                static_mesh(&asset, ball_at(0.0, 12, ball % 2 == 0), "material/floor"),
+                instance(ball, None, &asset, transform([x, 0.3, -2.5], 0.0, [0.3; 3])),
+            ]);
+        }
+        harness.apply(scene);
+        Some(harness)
+    };
+    let lit = |harness: &mut Harness| {
+        let asked = request(ReferenceLobes::Material, 4);
+        let light = reference_of(harness, &view, asked).light(ReferencePart::Total);
+        (light, ray_scene_readout(&harness.renderer))
+    };
+
+    let Some(mut one) = harness(None) else {
+        return;
+    };
+    let (whole, _) = lit(&mut one);
+    // The balls take 285 KB of vertices.
+    let (split, readout) = lit(&mut harness(Some(120_000)).expect("the device traced before"));
+    assert_eq!(readout.bare_parts, 0, "{readout:?}");
+    assert!(readout.pooled_bytes > 3 * 119_000, "{readout:?}");
+    assert!(whole == split, "the split scene is lit otherwise");
+
+    let mut full = harness(Some(48_000)).expect("the device traced before");
+    let (_, readout) = lit(&mut full);
+    assert!((1..4).contains(&readout.bare_parts), "{readout:?}");
+    let said = full.renderer.take_late_issues();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].detail.contains("has no room"), "{said:?}");
+    let layouts = readout.full_layouts;
+    let (_, still) = lit(&mut full);
+    assert_eq!(
+        still.full_layouts, layouts,
+        "a still scene is not laid out again"
+    );
+    assert!(full.renderer.take_late_issues().is_empty());
+    full.apply(gone().take(3).collect());
+    one.apply(gone().take(3).collect());
+    let (left, readout) = lit(&mut full);
+    assert_eq!(readout.bare_parts, 0, "{readout:?}");
+    assert!(left == lit(&mut one).0, "what is left is lit otherwise");
+}

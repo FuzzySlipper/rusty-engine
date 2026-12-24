@@ -248,8 +248,10 @@ reports their BLAS, triangles and built bytes, the parts' instances, the
 scatter copies within the reach and their instances, the parts the last frame
 listed again (`partsListed`: only those that changed) and how often the
 scatter runs' tables were made (`runTables`) and what rays read of the parts
-was laid out for all of them at once (`fullLayouts`), and the builds' CPU
-time, and the `ray-blas` and `ray-scene` passes the GPU time of the BLAS
+was laid out for all of them at once (`fullLayouts`), the bytes of the
+buffers that hold it (`pooledBytes`) and the parts they had no room for
+(`bareParts`, [ray-traced lighting](lighting.md#ray-traced-lighting-cost-and-limits)),
+and the builds' CPU time, and the `ray-blas` and `ray-scene` passes the GPU time of the BLAS
 builds (the first frame's) and of each frame's TLAS build. `--ray-reach M`
 takes scatter copies within M metres of the camera into the TLAS instead
 of the sun's shadow reach, and `--ray-terrain-triangles` has rays meet

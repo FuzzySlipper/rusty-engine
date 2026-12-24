@@ -694,6 +694,11 @@ pub struct Renderer {
     /// What the world pipelines bind to trace the sun's shadows, while
     /// they do (`ray_shadows.rs`).
     ray_shadows: Option<ray_shadows::RayShadows>,
+    /// The most bytes of one of the buffers rays read the meshes from, below
+    /// the device's own limit where a test sets it.
+    ray_pool_page: u64,
+    /// What a frame found that the scene's next change reports.
+    late_issues: Vec<ApplyIssue>,
     /// What tracing the opaque world's direct light binds while it is drawn
     /// so (`ray_direct.rs`), and whether this frame's world views may.
     ray_direct: Option<ray_direct::RayDirect>,
@@ -1011,6 +1016,8 @@ impl Renderer {
             ray_reference_wanted: false,
             ray_reference: None,
             ray_shadows: None,
+            ray_pool_page: u64::MAX,
+            late_issues: Vec::new(),
             ray_direct: None,
             traces_direct: false,
             traces_reflections: false,
@@ -1478,6 +1485,18 @@ impl Renderer {
         {
             self.name_world_targets();
         }
+    }
+
+    /// Hold the scene's meshes for rays in buffers of at most `bytes`, as a
+    /// device with that limit would: for tests, before the first frame.
+    #[doc(hidden)]
+    pub fn set_ray_pool_page(&mut self, bytes: u64) {
+        self.ray_pool_page = bytes;
+    }
+
+    /// What the frames drawn since the last call could not do.
+    pub fn take_late_issues(&mut self) -> Vec<ApplyIssue> {
+        std::mem::take(&mut self.late_issues)
     }
 
     /// Trace global illumination but leave it out of the picture, which then

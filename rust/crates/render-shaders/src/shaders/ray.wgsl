@@ -41,8 +41,10 @@ struct RayPart {
     // and `PART_VOXEL` when a voxel surface, which tiles by `tile` and
     // `sample_rect`, `PART_PAGE` when a heightfield tile's page, which has
     // no place in the pools, `PART_WHOLE` when its vertices' alpha is not
-    // coverage, and `PART_CUBES` when a mesh of cubes, which has no place in
-    // the pools either: x is the first of its faces (`rusty::cubes_ray`).
+    // coverage, `PART_CUBES` when a mesh of cubes, which has no place in the
+    // pools either: x is the first of its faces (`rusty::cubes_ray`), and
+    // `PART_BARE` alone when the pools had no room for it: a ray knows of it
+    // only what this row says.
     slots: vec4<u32>,
     // The base uv transform's rows (`rusty::surface::transform_uv`), then
     // the alpha cutoff (u.w) and the part's colour alpha (v.w), which
@@ -84,6 +86,12 @@ struct RayParams {
 @group(4) @binding(1) var<storage, read> ray_parts: array<RayPart>;
 @group(4) @binding(2) var<storage, read> ray_vertices: array<f32>;
 @group(4) @binding(3) var<storage, read> ray_indices: array<u32>;
+// Where a scene's meshes take more than one buffer holds, the next ones: a
+// place past the end of one is that much into the next. `ray_vertex_vec3` and
+// the like step through them.
+@group(4) @binding(24) var<storage, read> ray_vertices_1: array<f32>;
+@group(4) @binding(25) var<storage, read> ray_vertices_2: array<f32>;
+@group(4) @binding(26) var<storage, read> ray_indices_1: array<u32>;
 @group(4) @binding(4) var ray_textures: binding_array<texture_2d<f32>, 256>;
 // Each texture's own sampler, as its material binds it.
 @group(4) @binding(5) var ray_samplers: binding_array<sampler, 256>;
@@ -120,6 +128,7 @@ const PART_VOXEL: u32 = 2u;
 const PART_PAGE: u32 = 4u;
 const PART_WHOLE: u32 = 8u;
 const PART_CUBES: u32 = 16u;
+const PART_BARE: u32 = 32u;
 // The table offset a voxel volume's instance carries, which nothing else
 // does (`ray_scene::VOLUME_OFFSET`): its box is a volume's, not a page's.
 const RAY_VOLUME: u32 = 1u;
@@ -130,6 +139,51 @@ const UV_FLOAT: u32 = 6u;
 const ALPHA_FLOAT: u32 = 11u;
 const RAY_FAR: f32 = 10000.0;
 const BLUE_NOISE_SIZE: u32 = 64u;
+
+// Three floats of the pooled `vertex`, from its `float`th on. No vertex lies
+// across two buffers.
+fn ray_vertex_vec3(vertex: u32, float: u32) -> vec3<f32> {
+    var at = vertex * VERTEX_FLOATS + float;
+    var size = arrayLength(&ray_vertices);
+    if at < size {
+        return vec3<f32>(ray_vertices[at], ray_vertices[at + 1u], ray_vertices[at + 2u]);
+    }
+    at -= size;
+    size = arrayLength(&ray_vertices_1);
+    if at < size {
+        return vec3<f32>(ray_vertices_1[at], ray_vertices_1[at + 1u], ray_vertices_1[at + 2u]);
+    }
+    at -= size;
+    return vec3<f32>(ray_vertices_2[at], ray_vertices_2[at + 1u], ray_vertices_2[at + 2u]);
+}
+
+// The pooled `vertex`'s uv, and its colour's alpha.
+fn ray_vertex_uv_alpha(vertex: u32) -> vec3<f32> {
+    var at = vertex * VERTEX_FLOATS;
+    var size = arrayLength(&ray_vertices);
+    if at < size {
+        return vec3<f32>(ray_vertices[at + UV_FLOAT], ray_vertices[at + UV_FLOAT + 1u], ray_vertices[at + ALPHA_FLOAT]);
+    }
+    at -= size;
+    size = arrayLength(&ray_vertices_1);
+    if at < size {
+        return vec3<f32>(ray_vertices_1[at + UV_FLOAT], ray_vertices_1[at + UV_FLOAT + 1u], ray_vertices_1[at + ALPHA_FLOAT]);
+    }
+    at -= size;
+    return vec3<f32>(ray_vertices_2[at + UV_FLOAT], ray_vertices_2[at + UV_FLOAT + 1u], ray_vertices_2[at + ALPHA_FLOAT]);
+}
+
+// The pooled vertices of a part's `triangle`; no triangle's indices lie
+// across two buffers.
+fn ray_corners(part: RayPart, triangle: u32) -> vec3<u32> {
+    var at = part.slots.x + triangle * 3u;
+    let size = arrayLength(&ray_indices);
+    if at < size {
+        return part.slots.y + vec3<u32>(ray_indices[at], ray_indices[at + 1u], ray_indices[at + 2u]);
+    }
+    at -= size;
+    return part.slots.y + vec3<u32>(ray_indices_1[at], ray_indices_1[at + 1u], ray_indices_1[at + 2u]);
+}
 
 // Where `part`'s base texture is read at the mesh's `uv`.
 fn ray_voxel_uv(part: RayPart, uv: vec2<f32>) -> vec2<f32> {
@@ -150,17 +204,14 @@ fn ray_hit_opaque(candidate: RayIntersection) -> bool {
         let met = ray_cube_hit(candidate.instance_custom_data, part.slots.x, candidate.primitive_index, candidate.barycentrics);
         return ray_covered(part, met.tile, met.light);
     }
-    let first = part.slots.x + candidate.primitive_index * 3u;
+    let corners = ray_corners(part, candidate.primitive_index);
     let b = candidate.barycentrics;
     let weights = vec3<f32>(1.0 - b.x - b.y, b.x, b.y);
-    var uv = vec2<f32>(0.0);
-    var alpha = 0.0;
+    var met = vec3<f32>(0.0);
     for (var corner = 0u; corner < 3u; corner++) {
-        let at = (part.slots.y + ray_indices[first + corner]) * VERTEX_FLOATS;
-        uv += weights[corner] * vec2<f32>(ray_vertices[at + UV_FLOAT], ray_vertices[at + UV_FLOAT + 1u]);
-        alpha += weights[corner] * ray_vertices[at + ALPHA_FLOAT];
+        met += weights[corner] * ray_vertex_uv_alpha(corners[corner]);
     }
-    return ray_covered(part, uv, alpha);
+    return ray_covered(part, met.xy, met.z);
 }
 
 // Whether a masked part covers its base texture's `uv`, where its vertices'

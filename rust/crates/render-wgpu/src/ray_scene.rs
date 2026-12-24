@@ -468,14 +468,14 @@ pub(crate) fn request(adapter: &wgpu::Adapter, descriptor: &mut wgpu::DeviceDesc
         .required_limits
         .max_binding_array_elements_per_shader_stage =
         granted.max_binding_array_elements_per_shader_stage;
-    // The traced shadows bind a fifth group, of seven more storage buffers,
+    // The traced shadows bind a fifth group, of ten more storage buffers,
     // the mask's texture, the terrain pages', the voxel volumes' seven and a
     // sampler, the direct light's two and the sea's two (`ray_shadows.rs`); global
     // illumination's passes five more buffers and four textures (`ray_gi.rs`).
     let limits = &mut descriptor.required_limits;
     limits.max_bind_groups = limits.max_bind_groups.max(5).min(granted.max_bind_groups);
     limits.max_storage_buffers_per_shader_stage = (limits.max_storage_buffers_per_shader_stage
-        + 12)
+        + 15)
         .min(granted.max_storage_buffers_per_shader_stage);
     limits.max_sampled_textures_per_shader_stage = (limits.max_sampled_textures_per_shader_stage
         + 17)
@@ -606,6 +606,10 @@ pub struct RaySceneReadout {
     /// How often the rows, geometry and textures rays read were laid out
     /// for all parts at once, not only for those listed again.
     pub full_layouts: u64,
+    /// The bytes of the buffers that hold that geometry, and the parts it
+    /// had no room for on this device, which rays meet without it.
+    pub pooled_bytes: u64,
+    pub bare_parts: u32,
     /// CPU milliseconds the last BLAS builds and the last TLAS build took
     /// to encode and submit, and all builds together since it was made.
     pub blas_cpu_ms: f64,
@@ -1001,6 +1005,8 @@ impl RayScene {
                 .map_or(self.parts.len(), |listed| listed.len()) as u32,
             run_tables: self.run_tables,
             full_layouts: 0,
+            pooled_bytes: 0,
+            bare_parts: 0,
             blas_cpu_ms: self.blas_cpu_ms,
             tlas_cpu_ms: self.tlas_cpu_ms,
             build_cpu_ms_total: self.build_cpu_ms_total,
@@ -1092,7 +1098,10 @@ impl Renderer {
         if !traced || self.ray_scene.is_none() {
             self.ray_shadows = None;
         } else if self.ray_shadows.is_none() {
-            self.ray_shadows = Some(crate::ray_shadows::RayShadows::new(&self.gpu));
+            self.ray_shadows = Some(crate::ray_shadows::RayShadows::new(
+                &self.gpu,
+                self.ray_pool_page,
+            ));
         }
         if !direct || self.ray_shadows.is_none() {
             self.ray_direct = None;
@@ -1151,6 +1160,8 @@ impl Renderer {
         Some(match (&self.ray_scene, refusal(&self.gpu)) {
             (Some(scene), _) => RaySceneReadout {
                 full_layouts: self.ray_shadows.as_ref().map_or(0, |held| held.layouts),
+                bare_parts: (self.ray_shadows.as_ref()).map_or(0, |held| held.pooled().0),
+                pooled_bytes: (self.ray_shadows.as_ref()).map_or(0, |held| held.pooled().1),
                 ..scene.readout()
             },
             (None, refused) => RaySceneReadout {
@@ -1174,6 +1185,8 @@ impl Renderer {
                 parts_listed: 0,
                 run_tables: 0,
                 full_layouts: 0,
+                pooled_bytes: 0,
+                bare_parts: 0,
                 blas_cpu_ms: 0.0,
                 tlas_cpu_ms: 0.0,
                 build_cpu_ms_total: 0.0,

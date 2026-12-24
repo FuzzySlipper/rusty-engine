@@ -632,6 +632,16 @@ pond, cave and lamp views, but for direct light:
   stage are not seen.
 - **Reach:** scatter copies stand in the ray scene only within the sun's shadow
   reach of the eye. Past it they neither shadow nor stop a ray.
+- **The size of a scene:** to know what a hit looks like, rays read the
+  scene's meshes from one copy of them, 48 bytes a vertex and 4 an index: all
+  that light can meet for global illumination and the reference, the cut-out
+  ones alone for shadows and occlusion. It takes up to three buffers of
+  vertices and two of indices, each as large as the device binds and at most
+  2 GiB: 130 million vertices and a billion indices on a desktop GPU. What does
+  not fit still stops rays, uncut, in its material's mean colour, and lights
+  nothing it is not met by. One warning says so, and `bareParts` in the
+  [ray scene's report](performance.md#renderer-statistics) counts the parts. They
+  come back once enough of the scene has gone.
 - **NVIDIA only for global illumination:** the Engine has no denoiser of its
   own and no vendor-neutral one, so global illumination needs Ray
   Reconstruction. Ray-traced shadows and occlusion draw on any hardware Vulkan

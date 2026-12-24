@@ -8,7 +8,7 @@
 // cell or the sea (`rusty::ray_sea`).
 
 #import rusty::cubes_ray::{ray_cube_corner, ray_cube_hit}
-#import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, RayPart, NO_TEXTURE, PART_CUBES, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
+#import rusty::ray::{ray_corners, ray_parts, ray_samplers, ray_textures, ray_vertex_uv_alpha, ray_vertex_vec3, ray_voxel_uv, RayHit, RayPart, NO_TEXTURE, PART_BARE, PART_CUBES, PART_MASKED, PART_PAGE}
 #import rusty::ray_sea::{ray_sea, ray_sea_surface, SeaSurface}
 #import rusty::terrain_ray::{terrain_point, terrain_uv}
 #import rusty::volume::{volume_grid, NO_AXIS}
@@ -61,9 +61,19 @@ fn aimed_at(part: RayPart, emission: vec3<f32>) -> f32 {
     return part.source.x + part.source.y * luminance(emission);
 }
 
-fn pooled_vec3(vertex: u32, float: u32) -> vec3<f32> {
-    let at = vertex * VERTEX_FLOATS + float;
-    return vec3<f32>(ray_vertices[at], ray_vertices[at + 1u], ray_vertices[at + 2u]);
+// What a ray hit of a part whose triangles it cannot read: facing it.
+fn resolve_bare(part: RayPart, hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
+    let roughness = part.surface.w;
+    return SurfaceHit(
+        origin + direction * hit.t,
+        -direction,
+        -direction,
+        part.emission.rgb,
+        HitMaterial(part.surface.rgb, part.emission.w, roughness, roughness * roughness, REFLECTANCE),
+        false,
+        0.0,
+        false,
+    );
 }
 
 // Where a corner of `triangle` of `part`, which is `id`, is in its own space.
@@ -71,7 +81,7 @@ fn part_corner(id: u32, part: RayPart, triangle: u32, corner: u32) -> vec3<f32> 
     if (part.slots.w & PART_CUBES) != 0u {
         return ray_cube_corner(id, part.slots.x, triangle, corner);
     }
-    return pooled_vec3(part.slots.y + ray_indices[part.slots.x + triangle * 3u + corner], 0u);
+    return ray_vertex_vec3(ray_corners(part, triangle)[corner], 0u);
 }
 
 // The surface of a triangle a ray met.
@@ -89,28 +99,23 @@ fn cube_triangle(hit: RayHit, part: RayPart, from_world: mat3x3<f32>) -> Triangl
 }
 
 fn pooled_triangle(hit: RayHit, part: RayPart) -> TriangleHit {
-    let first = part.slots.x + hit.primitive * 3u;
-    let a = part.slots.y + ray_indices[first];
-    let b = part.slots.y + ray_indices[first + 1u];
-    let c = part.slots.y + ray_indices[first + 2u];
+    let corners = ray_corners(part, hit.primitive);
+    let a = corners.x;
+    let b = corners.y;
+    let c = corners.z;
     let weights = vec3<f32>(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
     let to_world = mat3x3<f32>(hit.object_to_world[0], hit.object_to_world[1], hit.object_to_world[2]);
-    let pa = pooled_vec3(a, 0u);
-    let edges = cross(to_world * (pooled_vec3(b, 0u) - pa), to_world * (pooled_vec3(c, 0u) - pa));
-    let normal = weights.x * pooled_vec3(a, NORMAL_FLOAT)
-        + weights.y * pooled_vec3(b, NORMAL_FLOAT)
-        + weights.z * pooled_vec3(c, NORMAL_FLOAT);
-    let color = weights.x * pooled_vec3(a, COLOR_FLOAT)
-        + weights.y * pooled_vec3(b, COLOR_FLOAT)
-        + weights.z * pooled_vec3(c, COLOR_FLOAT);
+    let pa = ray_vertex_vec3(a, 0u);
+    let edges = cross(to_world * (ray_vertex_vec3(b, 0u) - pa), to_world * (ray_vertex_vec3(c, 0u) - pa));
+    let normal = weights.x * ray_vertex_vec3(a, NORMAL_FLOAT)
+        + weights.y * ray_vertex_vec3(b, NORMAL_FLOAT)
+        + weights.z * ray_vertex_vec3(c, NORMAL_FLOAT);
+    let color = weights.x * ray_vertex_vec3(a, COLOR_FLOAT)
+        + weights.y * ray_vertex_vec3(b, COLOR_FLOAT)
+        + weights.z * ray_vertex_vec3(c, COLOR_FLOAT);
     var uv = vec2<f32>(0.0);
     if part.slots.z != NO_TEXTURE {
-        let va = a * VERTEX_FLOATS + UV_FLOAT;
-        let vb = b * VERTEX_FLOATS + UV_FLOAT;
-        let vc = c * VERTEX_FLOATS + UV_FLOAT;
-        uv = weights.x * vec2<f32>(ray_vertices[va], ray_vertices[va + 1u])
-            + weights.y * vec2<f32>(ray_vertices[vb], ray_vertices[vb + 1u])
-            + weights.z * vec2<f32>(ray_vertices[vc], ray_vertices[vc + 1u]);
+        uv = weights.x * ray_vertex_uv_alpha(a).xy + weights.y * ray_vertex_uv_alpha(b).xy + weights.z * ray_vertex_uv_alpha(c).xy;
     }
     return TriangleHit(edges / max(length(edges), 1e-12), normal, color, uv);
 }
@@ -182,6 +187,9 @@ fn resolve_part(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surface
     let part = ray_parts[hit.part];
     if (part.slots.w & PART_PAGE) != 0u {
         return resolve_page_hit(hit, origin, direction);
+    }
+    if (part.slots.w & PART_BARE) != 0u {
+        return resolve_bare(part, hit, origin, direction);
     }
     let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
     var found: TriangleHit;

@@ -1021,6 +1021,8 @@ impl Scene {
         // pipeline on them.
         self.renderer.name_world_targets();
         self.renderer.set_preparation_batch(state.preparation_batch);
+        let late = self.renderer.take_late_issues();
+        self.record_issues(late);
         let mut applied = false;
         for change in changes {
             let issues = match change {

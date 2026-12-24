@@ -20,7 +20,11 @@
 //!   does. The hit triangle's uvs come from a pool holding each masked
 //!   mesh's vertices and each masked range's indices, copied on the GPU
 //!   once per mesh geometry; the pool is laid out again when it would
-//!   overflow or holds more stale vertices than live.
+//!   overflow or holds more stale vertices than live. It takes several
+//!   buffers where a scene's meshes pass what the device binds in one
+//!   (`Store`). What passes them all is bare: rays meet its triangles, and
+//!   read its material's mean of it (`PART_BARE`); the ray scene's readout
+//!   counts it (`RaySceneReadout::bare_parts`) and a warning says so.
 //! - **Parts:** a row per part id with its range's first index and its
 //!   mesh's first vertex in the pool, its base texture's slot, its uv
 //!   transform, cutoff and colour alpha. A row is written when it changes;
@@ -60,6 +64,13 @@ const VOLUMES_BINDING: u32 = 11;
 const DIRECT_BINDING: u32 = VOLUMES_BINDING + 8;
 /// Where it binds the sea's rows, its map and its coast (`ray_sea.wgsl`).
 const SEA_BINDING: u32 = DIRECT_BINDING + 2;
+/// Where it binds the pool's buffers past the first of each: the vertices',
+/// then the indices' (`ray.wgsl` `ray_vertices_1`).
+const POOL_BINDING: u32 = SEA_BINDING + 3;
+const POOL_LATER: u32 = (VERTEX_PAGES + INDEX_PAGES - 2) as u32;
+/// The first of each.
+const FIRST_VERTICES: u32 = 2;
+const FIRST_INDICES: u32 = 3;
 /// Base textures a ray reads masks from, at most (`ray.wgsl`
 /// `ray_textures`).
 pub(crate) const RAY_TEXTURES: u32 = 256;
@@ -90,6 +101,7 @@ const PART_VOXEL: u32 = 2;
 const PART_PAGE: u32 = 4;
 const PART_WHOLE: u32 = 8;
 const PART_CUBES: u32 = 16;
+const PART_BARE: u32 = 32;
 /// The ray's start off the surface along its normal at the camera, and how
 /// much it grows a metre away, metres: past self-intersection with the
 /// surface's own triangles at the depths the world pass draws. Farther off, a
@@ -102,6 +114,15 @@ const SUN_RADIUS_DEGREES: f32 = 0.27;
 const POOL_VERTICES: u64 = 1 << 14;
 const POOL_INDICES: u64 = 1 << 16;
 const VERTEX_BYTES: u64 = (crate::pipelines::VERTEX_FLOATS * 4) as u64;
+const INDEX_BYTES: u64 = 4;
+/// The buffers the pool's vertices and its indices take at most.
+const VERTEX_PAGES: usize = 3;
+const INDEX_PAGES: usize = 2;
+/// The most bytes of one of them, where the device holds more: a float's
+/// place in them all fits 32 bits.
+const PAGE_BYTES: u64 = 1 << 31;
+/// The room past what is needed that the pool is made with, at most.
+const SPARE_BYTES: u64 = 256 << 20;
 
 /// A shown part whose geometry and row rays read, as the ray scene lists it:
 /// a masked one, or one its `Pools` ask for.
@@ -155,6 +176,10 @@ impl Masked {
     }
 }
 
+/// Where a part's indices and its mesh's vertices are in the pool; none for a
+/// bare one.
+type Place = Option<(u32, u32)>;
+
 /// A mesh's vertices in the pool.
 struct Placed {
     /// The geometry they are, and the pose the GPU skinned it in
@@ -171,10 +196,64 @@ impl Placed {
     }
 }
 
+/// One flat run of bytes over up to `PAGES` buffers, each but the last as
+/// large as a buffer gets; the shader steps from one to the next by their
+/// sizes (`ray.wgsl` `ray_floats`).
+struct Store<const PAGES: usize> {
+    pages: [wgpu::Buffer; PAGES],
+    /// The bytes of each but the last.
+    page: u64,
+    bytes: u64,
+}
+
+impl<const PAGES: usize> Store<PAGES> {
+    /// Room for `bytes`, or for as many as buffers of at most `page` hold.
+    /// What is read together, `unit` bytes, lies in one of them.
+    fn new(device: &wgpu::Device, label: &str, bytes: u64, unit: u64, page: u64) -> Self {
+        let page = page / unit * unit;
+        let bytes = bytes.clamp(unit, page * PAGES as u64);
+        Self {
+            pages: std::array::from_fn(|at| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: bytes.saturating_sub(page * at as u64).clamp(16, page),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            }),
+            page,
+            bytes,
+        }
+    }
+
+    /// Whether no store holds more.
+    fn is_largest(&self) -> bool {
+        self.bytes == self.page * PAGES as u64
+    }
+
+    /// Copy `from` to the `bytes` at `at`, which it holds.
+    fn copy(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        (from, offset): (&wgpu::Buffer, u64),
+        at: u64,
+        bytes: u64,
+    ) {
+        let mut done = 0;
+        while done < bytes {
+            let (page, within) = ((at + done) / self.page, (at + done) % self.page);
+            let count = (bytes - done).min(self.page - within);
+            let to = &self.pages[page as usize];
+            encoder.copy_buffer_to_buffer(from, offset + done, to, within, count);
+            done += count;
+        }
+    }
+}
+
 /// The pooled vertices and indices of the masked ranges.
 struct Pool {
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
+    vertices: Store<VERTEX_PAGES>,
+    indices: Store<INDEX_PAGES>,
     /// Vertices and indices placed, live or stale.
     vertex_end: u64,
     index_end: u64,
@@ -187,24 +266,40 @@ struct Pool {
 }
 
 impl Pool {
-    fn new(device: &wgpu::Device, vertices: u64, indices: u64) -> Self {
-        let buffer = |label, size: u64| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: size.max(16),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
+    fn new(device: &wgpu::Device, vertices: u64, indices: u64, page: u64) -> Self {
+        let vertices = vertices * VERTEX_BYTES;
+        let indices = indices * INDEX_BYTES;
         Self {
-            vertices: buffer("render-wgpu ray vertices", vertices * VERTEX_BYTES),
-            indices: buffer("render-wgpu ray indices", indices * 4),
+            vertices: Store::new(
+                device,
+                "render-wgpu ray vertices",
+                vertices,
+                VERTEX_BYTES,
+                page,
+            ),
+            indices: Store::new(
+                device,
+                "render-wgpu ray indices",
+                indices,
+                3 * INDEX_BYTES,
+                page,
+            ),
             vertex_end: 0,
             index_end: 0,
             live: 0,
             meshes: HashMap::new(),
             ranges: HashMap::new(),
         }
+    }
+
+    /// Room for what is needed, and to spare.
+    fn roomy(device: &wgpu::Device, vertices: u64, indices: u64, page: u64) -> Self {
+        Self::new(
+            device,
+            (vertices + vertices.min(SPARE_BYTES / VERTEX_BYTES)).max(POOL_VERTICES),
+            (indices + indices.min(SPARE_BYTES / INDEX_BYTES)).max(POOL_INDICES),
+            page,
+        )
     }
 
     /// The first vertex of `masked`'s mesh, if its geometry is held.
@@ -224,13 +319,14 @@ impl Pool {
         Some((*self.ranges.get(&masked.range()?)?, first_vertex))
     }
 
-    /// `held`, copying what is not held yet; none when the pool has no room.
+    /// `held`, copying what is not held yet. Without room, whether no pool of
+    /// this device has more.
     fn place(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         masked: &Masked,
         mesh: &GpuMesh,
-    ) -> Option<(u32, u32)> {
+    ) -> Result<(u32, u32), bool> {
         let held = self.vertices(masked, mesh);
         let first_vertex = match held {
             Some(first) => first,
@@ -243,13 +339,12 @@ impl Pool {
                     .filter(|placed| placed.count == count)
                     .map(|placed| placed.first);
                 let first = posed.map_or(self.vertex_end, u64::from);
-                if (first + count) * VERTEX_BYTES > self.vertices.size() {
-                    return None;
+                if (first + count) * VERTEX_BYTES > self.vertices.bytes {
+                    return Err(self.vertices.is_largest());
                 }
-                encoder.copy_buffer_to_buffer(
-                    &mesh.vertices.buffer,
-                    mesh.vertices.offset,
-                    &self.vertices,
+                self.vertices.copy(
+                    encoder,
+                    (&mesh.vertices.buffer, mesh.vertices.offset),
                     first * VERTEX_BYTES,
                     count * VERTEX_BYTES,
                 );
@@ -271,26 +366,26 @@ impl Pool {
                 first
             }
         };
-        let range = masked.range()?;
+        let range = masked.range().expect("only a range has a place");
         let (_, first_index, index_count) = range;
         if let Some(first) = self.ranges.get(&range) {
-            return Some((*first, first_vertex));
+            return Ok((*first, first_vertex));
         }
         let count = u64::from(index_count);
-        if (self.index_end + count) * 4 > self.indices.size() {
-            return None;
+        if (self.index_end + count) * INDEX_BYTES > self.indices.bytes {
+            return Err(self.indices.is_largest());
         }
-        encoder.copy_buffer_to_buffer(
-            &mesh.indices.buffer,
-            mesh.indices.offset + u64::from(first_index) * 4,
-            &self.indices,
-            self.index_end * 4,
-            count * 4,
+        let from = mesh.indices.offset + u64::from(first_index) * INDEX_BYTES;
+        self.indices.copy(
+            encoder,
+            (&mesh.indices.buffer, from),
+            self.index_end * INDEX_BYTES,
+            count * INDEX_BYTES,
         );
         let first = self.index_end as u32;
         self.index_end += count;
         self.ranges.insert(range, first);
-        Some((first, first_vertex))
+        Ok((first, first_vertex))
     }
 }
 
@@ -314,6 +409,8 @@ pub(crate) type Bound = (u64, u64, u64);
 
 pub(crate) struct RayShadows {
     pool: Pool,
+    /// The most bytes of one of its buffers.
+    page: u64,
     parts: wgpu::Buffer,
     /// Each pooled part's row as last written.
     rows: HashMap<PartId, [u32; PART_WORDS]>,
@@ -329,6 +426,10 @@ pub(crate) struct RayShadows {
     prepared: Option<u64>,
     /// The pooled parts whose texture has no slot, with what each asked for.
     unslotted: HashMap<PartId, Unslotted>,
+    /// The parts whose geometry the pool has no room for (`PART_BARE`).
+    bare: HashSet<PartId>,
+    /// Whether a warning has said so.
+    warned: bool,
     /// How often all pooled parts were laid out at once.
     pub layouts: u64,
     /// Counts the changes to what the groups bind but the TLAS.
@@ -367,8 +468,10 @@ fn by_rows(model: &[f32], scale: f32) -> [[f32; 4]; 3] {
 }
 
 impl RayShadows {
-    pub fn new(gpu: &crate::Gpu) -> Self {
+    /// `page`: the most bytes of one of the pool's buffers.
+    pub fn new(gpu: &crate::Gpu, page: u64) -> Self {
         let device = &gpu.device;
+        let page = page.min(gpu.storage_binding_bytes()).min(PAGE_BYTES);
         let unbound_mask = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("render-wgpu ray mask unbound"),
@@ -386,7 +489,8 @@ impl RayShadows {
             })
             .create_view(&Default::default());
         Self {
-            pool: Pool::new(device, POOL_VERTICES, POOL_INDICES),
+            pool: Pool::new(device, POOL_VERTICES, POOL_INDICES, page),
+            page,
             parts: parts_buffer(device, 1),
             rows: HashMap::new(),
             sway_gap: 0.0,
@@ -408,6 +512,8 @@ impl RayShadows {
             ),
             prepared: None,
             unslotted: HashMap::new(),
+            bare: HashSet::new(),
+            warned: false,
             layouts: 0,
             changes: 0,
             bound: None,
@@ -436,6 +542,26 @@ impl RayShadows {
     /// The parts' rows or the terrain pages lie elsewhere now.
     pub fn rebind(&mut self) {
         self.changes += 1;
+    }
+
+    /// The parts whose geometry the pool has no room for, and the bytes of
+    /// the pool.
+    pub fn pooled(&self) -> (u32, u64) {
+        let bytes = self.pool.vertices.bytes + self.pool.indices.bytes;
+        (self.bare.len() as u32, bytes)
+    }
+
+    /// What there is to say of parts left bare, once.
+    fn warning(&mut self) -> Option<String> {
+        if self.bare.is_empty() || self.warned {
+            return None;
+        }
+        self.warned = true;
+        let (parts, bytes) = self.pooled();
+        Some(format!(
+            "the ray-traced lighting holds {} MiB of the scene's meshes on this device and has no room for those of {parts} parts: rays meet them in their materials' mean colours, uncut, and take no light from them",
+            bytes >> 20
+        ))
     }
 
     /// Whether a TLAS is built for this frame's rays.
@@ -681,8 +807,8 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 count: None,
             },
             storage(1),
-            storage(2),
-            storage(3),
+            storage(FIRST_VERTICES),
+            storage(FIRST_INDICES),
             wgpu::BindGroupLayoutEntry {
                 binding: 4,
                 visibility: fragment,
@@ -761,6 +887,7 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 count: None,
             },
         ])
+        .chain((POOL_BINDING..POOL_BINDING + POOL_LATER).map(storage))
         .collect::<Vec<_>>(),
     })
 }
@@ -822,6 +949,11 @@ impl Renderer {
             if !laid_out {
                 self.lay_out_all(&mut shadows, scene);
             }
+            self.late_issues
+                .extend(shadows.warning().map(|detail| crate::ApplyIssue {
+                    op: "ray-traced lighting",
+                    detail,
+                }));
             shadows.prepared = Some(self.scene_generation);
         }
         self.ray_shadows = Some(shadows);
@@ -889,6 +1021,34 @@ impl Renderer {
             }
         }
         shadows.pool.vertex_end <= POOL_VERTICES.max(2 * shadows.pool.live)
+            && (parts.is_empty() || shadows.bare.is_empty() || !self.bare_fit(shadows, scene))
+    }
+
+    /// Whether laying all out again would find room for an eighth of the
+    /// pool or more of what is bare: scenes that pass it are laid out, all of
+    /// it, no more often than they change by as much.
+    fn bare_fit(&self, shadows: &RayShadows, scene: &crate::ray_scene::RayScene) -> bool {
+        let pool = &shadows.pool;
+        let (mut meshes, mut ranges) = (HashSet::new(), HashSet::new());
+        let (mut vertices, mut indices) = (0, 0);
+        for masked in scene.all_pooled() {
+            let (Some(range), Some(mesh)) = (masked.range(), self.masked_mesh(masked)) else {
+                continue;
+            };
+            if pool.vertices(masked, mesh).is_some() && meshes.insert(range.0.clone()) {
+                vertices += mesh.vertices.size;
+            }
+            if pool.ranges.contains_key(&range) {
+                let count = u64::from(range.2);
+                indices += u64::from(ranges.insert(range)) * count * INDEX_BYTES;
+            }
+        }
+        let stale = |end: u64, live: u64, bytes: u64| end.saturating_sub(live) > bytes / 8;
+        stale(
+            pool.vertex_end * VERTEX_BYTES,
+            vertices,
+            pool.vertices.bytes,
+        ) || stale(pool.index_end * INDEX_BYTES, indices, pool.indices.bytes)
     }
 
     /// A part's row, if rays read one of it, its geometry placed and its
@@ -903,6 +1063,7 @@ impl Renderer {
         encoder: &mut Option<wgpu::CommandEncoder>,
     ) -> Option<(Option<[u32; PART_WORDS]>, Option<EmissivePart>)> {
         let without = shadows.unslotted.remove(&part);
+        shadows.bare.remove(&part);
         if scene.is_volume(part) {
             let (row, emissive) = self.volume_row(part);
             return Some((Some(row), emissive));
@@ -911,20 +1072,27 @@ impl Renderer {
             return Some((None, None));
         };
         let place = match masked.unpooled() {
-            Some(place) => place,
+            Some(place) => Some(place),
             None => {
                 let Some(mesh) = self.masked_mesh(masked) else {
                     return Some((None, None));
                 };
                 match shadows.pool.held(masked, mesh) {
-                    Some(place) => place,
+                    Some(place) => Some(place),
                     None => {
                         let encoder = encoder.get_or_insert_with(|| pool_encoder(&self.gpu));
-                        shadows.pool.place(encoder, masked, mesh)?
+                        match shadows.pool.place(encoder, masked, mesh) {
+                            Ok(place) => Some(place),
+                            Err(true) => None,
+                            Err(false) => return None,
+                        }
                     }
                 }
             }
         };
+        if place.is_none() {
+            shadows.bare.insert(part);
+        }
         let Some(row) = self.pooled_row(&mut shadows.textures, &mut shadows.glow, masked, place)
         else {
             return Some((None, None));
@@ -968,28 +1136,29 @@ impl Renderer {
         pool.meshes.retain(|mesh, _| meshes.contains_key(mesh));
         let live: u64 = pool.meshes.values().map(|placed| placed.count).sum();
         if pool.vertex_end > POOL_VERTICES.max(2 * live) {
-            let sizes = (pool.vertices.size() / VERTEX_BYTES, pool.indices.size() / 4);
-            *pool = Pool::new(device, sizes.0, sizes.1);
+            *pool = Pool::new(
+                device,
+                pool.vertices.bytes / VERTEX_BYTES,
+                pool.indices.bytes / INDEX_BYTES,
+                shadows.page,
+            );
             shadows.changes += 1;
         }
         let mut encoder = pool_encoder(&self.gpu);
-        let mut placed = self.place_masked(&mut shadows.pool, &mut encoder, &masked);
+        let mut placed = self.place_masked(&mut shadows.pool, &mut encoder, &masked, false);
         if placed.is_none() {
-            // Out of room: lay it all out again in twice what it needs.
+            // Out of room: lay it all out again in more than it needs, and
+            // what no pool holds goes without.
             let vertices: u64 = meshes
                 .values()
                 .filter_map(|masked| self.masked_mesh(masked))
                 .map(|mesh| mesh.vertices.size / VERTEX_BYTES)
                 .sum();
             let indices: u64 = drawn.iter().map(|(_, _, count)| u64::from(*count)).sum();
-            shadows.pool = Pool::new(
-                device,
-                (vertices * 2).max(POOL_VERTICES),
-                (indices * 2).max(POOL_INDICES),
-            );
+            shadows.pool = Pool::roomy(device, vertices, indices, shadows.page);
             shadows.changes += 1;
             encoder = pool_encoder(&self.gpu);
-            placed = self.place_masked(&mut shadows.pool, &mut encoder, &masked);
+            placed = self.place_masked(&mut shadows.pool, &mut encoder, &masked, true);
         }
         shadows.pool.live = (shadows.pool.meshes.values())
             .map(|placed| placed.count)
@@ -999,6 +1168,10 @@ impl Renderer {
         let mut textures = Vec::new();
         shadows.unslotted.clear();
         shadows.glow.parts.clear();
+        shadows.bare = (placed.iter())
+            .filter(|(_, place)| place.is_none())
+            .map(|(masked, _)| masked.part)
+            .collect();
         for (masked, place) in placed {
             let Some(row) = self.pooled_row(&mut textures, &mut shadows.glow, masked, place) else {
                 continue;
@@ -1031,36 +1204,44 @@ impl Renderer {
     }
 
     /// Each masked part's place in `pool`; none when the pool has no room
-    /// for them all.
+    /// for them all, but where `bare` lets those it has none for go without.
     fn place_masked<'a>(
         &self,
         pool: &mut Pool,
         encoder: &mut wgpu::CommandEncoder,
         masked: &[&'a Masked],
-    ) -> Option<Vec<(&'a Masked, (u32, u32))>> {
+        bare: bool,
+    ) -> Option<Vec<(&'a Masked, Place)>> {
         let mut placed = Vec::with_capacity(masked.len());
         for &entry in masked {
             if let Some(place) = entry.unpooled() {
-                placed.push((entry, place));
+                placed.push((entry, Some(place)));
                 continue;
             }
             let Some(mesh) = self.masked_mesh(entry) else {
                 continue;
             };
-            placed.push((entry, pool.place(encoder, entry, mesh)?));
+            let place = pool.place(encoder, entry, mesh).ok();
+            if place.is_none() && !bare {
+                return None;
+            }
+            placed.push((entry, place));
         }
         Some(placed)
     }
 
-    /// A pooled part's row, its geometry placed at a first index and vertex.
-    /// Its texture takes a slot of `textures`, if it has none there yet.
+    /// A pooled part's row, its geometry placed at a first index and vertex,
+    /// or bare without a place. Its texture takes a slot of `textures`, if it
+    /// has none there yet.
     fn pooled_row(
         &self,
         textures: &mut Vec<String>,
         glow: &mut RayGlow,
         entry: &Masked,
-        (first_index, first_vertex): (u32, u32),
+        place: Place,
     ) -> Option<PooledRow> {
+        let bare = place.is_none();
+        let (first_index, first_vertex) = place.unwrap_or_default();
         let parts = &self.tables.parts;
         let part = parts.meta[entry.part as usize].as_ref()?;
         let sway = self.sway(entry.part).unwrap_or_default().map(f32::to_bits);
@@ -1094,7 +1275,7 @@ impl Renderer {
                     .map(|texture| texture.size);
                 let params = crate::apply::MaterialParams::of(&row.descriptor, size);
                 let slot = match &row.descriptor.texture {
-                    Some(texture) if self.tables.textures.contains_key(texture) => {
+                    Some(texture) if !bare && self.tables.textures.contains_key(texture) => {
                         match textures.iter().position(|held| held == texture) {
                             Some(slot) => slot as u32,
                             None if textures.len() < RAY_TEXTURES as usize => {
@@ -1173,6 +1354,9 @@ impl Renderer {
             Pooled::Page => PART_PAGE,
             Pooled::Cubes { .. } => PART_CUBES,
         };
+        if bare {
+            row[3] = PART_BARE;
+        }
         row[SWAY].copy_from_slice(&sway);
         row[11] = colour[3].to_bits();
         for channel in 0..3 {
@@ -1181,9 +1365,10 @@ impl Renderer {
         }
         // A part scattered in copies is found by rays alone: its row has
         // no one transform to sample a light from. A page is too: it has
-        // no pooled triangles.
+        // no pooled triangles, and neither has a bare part.
         if let Some(range) = entry.range().filter(|_| {
-            emission.iter().any(|channel| *channel > 0.0)
+            !bare
+                && emission.iter().any(|channel| *channel > 0.0)
                 && parts.state[entry.part as usize].scatter_level.is_none()
         }) {
             let luminance = crate::probes::luminance_of(glam::Vec3::from_slice(emission));
@@ -1384,8 +1569,8 @@ impl Renderer {
                             resource: tlas.as_binding(),
                         },
                         entry(1, &shadows.parts),
-                        entry(2, &shadows.pool.vertices),
-                        entry(3, &shadows.pool.indices),
+                        entry(FIRST_VERTICES, &shadows.pool.vertices.pages[0]),
+                        entry(FIRST_INDICES, &shadows.pool.indices.pages[0]),
                         wgpu::BindGroupEntry {
                             binding: 4,
                             resource: wgpu::BindingResource::TextureViewArray(&views),
@@ -1425,6 +1610,14 @@ impl Renderer {
                             resource: wgpu::BindingResource::TextureView(coast),
                         },
                     ])
+                    .chain(
+                        (POOL_BINDING..)
+                            .zip(
+                                (shadows.pool.vertices.pages[1..].iter())
+                                    .chain(&shadows.pool.indices.pages[1..]),
+                            )
+                            .map(|(binding, page)| entry(binding, page)),
+                    )
                     .collect::<Vec<_>>(),
                 }),
         )
