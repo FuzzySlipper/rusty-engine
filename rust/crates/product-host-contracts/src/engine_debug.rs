@@ -788,9 +788,9 @@ pub struct ProductHostWindowStatistics {
     pub ui: Option<String>,
     pub recent_frames: usize,
     pub frames_per_second: f64,
-    pub median_ms: ProductHostWindowMedians,
-    /// When each recent frame was presented, the step it showed and the
-    /// presentation time it drew at.
+    pub median_ms: ProductHostWindowStages,
+    /// When each recent frame was presented, the step it showed, the
+    /// presentation time it drew at and what its stages took.
     pub shown: Vec<ProductHostPresentedFrame>,
     /// When recent key and mouse button events reached the window, in Unix
     /// milliseconds.
@@ -813,12 +813,12 @@ pub struct ProductHostUiRepaints {
     pub shown_at_unix_ms: Vec<f64>,
 }
 
-/// Median milliseconds per frame for each stage of presenting it: waiting
+/// Milliseconds of each stage of presenting a frame: waiting
 /// for the swapchain image, waiting for the scene, encoding and submitting
 /// the frame, and presenting it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct ProductHostWindowMedians {
+pub struct ProductHostWindowStages {
     pub acquire: f64,
     pub lock: f64,
     pub draw: f64,
@@ -845,6 +845,7 @@ pub struct ProductHostPresentedFrame {
     #[ts(type = "number")]
     pub step: u64,
     pub presentation_seconds: f64,
+    pub stages_ms: ProductHostWindowStages,
 }
 
 /// Median milliseconds per frame for each stage of streaming it.

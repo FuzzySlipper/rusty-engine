@@ -52,7 +52,7 @@ use product_host_contracts::{
     ProductHostSnowStatistics, ProductHostStreamMedians, ProductHostStreamStatistics,
     ProductHostTerrainPageStatistics, ProductHostTerrainShadowStatistics, ProductHostTimedStep,
     ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics,
-    ProductHostWeatherMapStatistics, ProductHostWetnessStatistics, ProductHostWindowMedians,
+    ProductHostWeatherMapStatistics, ProductHostWetnessStatistics, ProductHostWindowStages,
     ProductHostWindowStatistics,
 };
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewTarget};
@@ -248,7 +248,7 @@ impl WindowTiming {
             } else {
                 0.0
             },
-            median_ms: ProductHostWindowMedians {
+            median_ms: ProductHostWindowStages {
                 acquire: median(|frame| frame.acquire),
                 lock: median(|frame| frame.lock),
                 draw: median(|frame| frame.draw),
@@ -260,6 +260,12 @@ impl WindowTiming {
                     at_unix_ms: unix_ms(frame.presented_at),
                     step: frame.step,
                     presentation_seconds: frame.presentation_seconds,
+                    stages_ms: ProductHostWindowStages {
+                        acquire: ms(frame.acquire),
+                        lock: ms(frame.lock),
+                        draw: ms(frame.draw),
+                        present: ms(frame.present),
+                    },
                 })
                 .collect(),
             inputs_received_at_unix_ms: record.inputs.iter().copied().map(unix_ms).collect(),

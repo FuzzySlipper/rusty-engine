@@ -917,6 +917,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         atUnixMs: number;
         step: number;
         presentationSeconds: number;
+        stagesMs: ProductHostWindowStages;
     };
     /**
      * Where the runtime presents the frames it renders.
@@ -1470,11 +1471,11 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         frozen: number;
     };
     /**
-     * Median milliseconds per frame for each stage of presenting it: waiting
+     * Milliseconds of each stage of presenting a frame: waiting
      * for the swapchain image, waiting for the scene, encoding and submitting
      * the frame, and presenting it.
      */
-    export type ProductHostWindowMedians = {
+    export type ProductHostWindowStages = {
         acquire: number;
         lock: number;
         draw: number;
@@ -1492,10 +1493,10 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         ui: string | null;
         recentFrames: number;
         framesPerSecond: number;
-        medianMs: ProductHostWindowMedians;
+        medianMs: ProductHostWindowStages;
         /**
-         * When each recent frame was presented, the step it showed and the
-         * presentation time it drew at.
+         * When each recent frame was presented, the step it showed, the
+         * presentation time it drew at and what its stages took.
          */
         shown: Array<ProductHostPresentedFrame>;
         /**

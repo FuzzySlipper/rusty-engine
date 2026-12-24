@@ -489,7 +489,7 @@ bytes: number, };
  * simulation step it showed, and the presentation time it drew at, which
  * runs on between steps while the world runs.
  */
-export type ProductHostPresentedFrame = { atUnixMs: number, step: number, presentationSeconds: number, };
+export type ProductHostPresentedFrame = { atUnixMs: number, step: number, presentationSeconds: number, stagesMs: ProductHostWindowStages, };
 
 /**
  * Where the runtime presents the frames it renders.
@@ -948,11 +948,11 @@ puddles: number,
 frozen: number, };
 
 /**
- * Median milliseconds per frame for each stage of presenting it: waiting
+ * Milliseconds of each stage of presenting a frame: waiting
  * for the swapchain image, waiting for the scene, encoding and submitting
  * the frame, and presenting it.
  */
-export type ProductHostWindowMedians = { acquire: number, lock: number, draw: number, present: number, };
+export type ProductHostWindowStages = { acquire: number, lock: number, draw: number, present: number, };
 
 /**
  * What the recent frames the desktop window presented cost, and when they
@@ -963,10 +963,10 @@ export type ProductHostWindowStatistics = {
  * The web engine drawing the UI page: `chromium`, or Servo's version and
  * the GL renderer it draws with.
  */
-ui: string | null, recentFrames: number, framesPerSecond: number, medianMs: ProductHostWindowMedians, 
+ui: string | null, recentFrames: number, framesPerSecond: number, medianMs: ProductHostWindowStages, 
 /**
- * When each recent frame was presented, the step it showed and the
- * presentation time it drew at.
+ * When each recent frame was presented, the step it showed, the
+ * presentation time it drew at and what its stages took.
  */
 shown: Array<ProductHostPresentedFrame>, 
 /**
