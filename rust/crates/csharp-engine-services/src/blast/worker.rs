@@ -643,11 +643,15 @@ fn cell_side(side: usize, fine: f64, metres: f64) -> usize {
         .unwrap_or(side)
 }
 
-/// The nearest voxel of air to a place, some voxels away at most: a charge that
-/// lies on a floor is often said to be in it.
+/// The nearest voxel of air to a point, some voxels away at most: a charge that
+/// lies on a floor is often said to be in it. None to a point outside, whatever
+/// air there is past the edge.
 fn nearest_air(voxels: &Voxels, at: [f64; 3], reach: i64) -> Option<[usize; 3]> {
-    let own = at.map(|along| along.floor() as i64);
     let size = voxels.size();
+    if (0..3).any(|axis| !(0.0..size[axis] as f64).contains(&at[axis])) {
+        return None;
+    }
+    let own = at.map(|along| along.floor() as i64);
     let mut best: Option<(f64, [usize; 3])> = None;
     for z in -reach..=reach {
         for y in -reach..=reach {

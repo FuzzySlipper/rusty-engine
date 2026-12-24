@@ -76,14 +76,7 @@ impl Struck {
             };
             ask!(api.blast, set_matters, &request);
         });
-        let door = NativeVoxelPlaceSolid {
-            id: DOOR,
-            center: DOORWAY,
-            rotation: UNTURNED,
-            half_extents: at(0.05, 1.0, 0.5),
-            material_slot: TIMBER,
-        };
-        house.set_solids(&[door], &[]);
+        house.set_solids(&[Self::door()], &[]);
         house.read();
         Self {
             house,
@@ -93,6 +86,16 @@ impl Struck {
             yields: true,
             point,
             came: None,
+        }
+    }
+
+    fn door() -> NativeVoxelPlaceSolid {
+        NativeVoxelPlaceSolid {
+            id: DOOR,
+            center: DOORWAY,
+            rotation: UNTURNED,
+            half_extents: at(0.05, 1.0, 0.5),
+            material_slot: TIMBER,
         }
     }
 
@@ -127,6 +130,30 @@ impl Struck {
             .call(|_, api| ask!(api.blast, detonate, &request));
     }
 
+    fn sample(&self, api: &NativeEngineApi) -> NativeBlastSample {
+        let request = NativeBlastSampleRequest {
+            blast: self.blast,
+            points: &self.point,
+            points_len: 1,
+        };
+        let mut samples = NativeBlastSamplesResult {
+            samples: std::ptr::null(),
+            samples_len: 0,
+        };
+        ask!(api.blast, sample, &request, &mut samples);
+        unsafe { *samples.samples }
+    }
+
+    /// Whether there is air where it looks, once the place is read.
+    fn open(&mut self) -> bool {
+        self.house.read();
+        self.house.services.begin_call(binding());
+        let api = self.house.services.api();
+        let open = self.sample(&api).open;
+        self.house.finish();
+        open
+    }
+
     /// What the product does in every call.
     fn follow(&mut self) -> NativeBlastReadout {
         let api = self.house.services.api();
@@ -159,17 +186,7 @@ impl Struck {
             ask!(api.voxel_place, set_solids, &request);
         }
         self.breaks.extend(broken);
-        let request = NativeBlastSampleRequest {
-            blast: self.blast,
-            points: &self.point,
-            points_len: 1,
-        };
-        let mut samples = NativeBlastSamplesResult {
-            samples: std::ptr::null(),
-            samples_len: 0,
-        };
-        ask!(api.blast, sample, &request, &mut samples);
-        let sample = unsafe { *samples.samples };
+        let sample = self.sample(&api);
         if sample.came {
             let came = self.came.get_or_insert(sample);
             came.peak = came.peak.max(sample.peak);
@@ -294,6 +311,38 @@ fn what_a_product_leaves_standing_stands_again_and_a_weak_charge_breaks_nothing(
     assert_eq!((readout.charges, readout.duds), (4, 0), "outside is air");
     struck.charge(at(-3.0, -5.0, 0.0), 1.0e5);
     assert_eq!(struck.run(0.1).duds, 1);
+}
+
+/// A door that is shut or opened between two blasts is so for whoever asks,
+/// though the worker last read the place with its doorway open.
+#[test]
+fn a_door_between_blasts_is_open_or_shut_as_it_stands() {
+    let mut struck = Struck::new(DOORWAY);
+    struck.house.set_solids(&[], &[DOOR]);
+    struck.house.read();
+    struck.charge(at(-1.5, 1.0, 0.0), 0.2 * flow_blast::TNT);
+    assert!(struck.run(20.0).at_rest);
+    let came = struck.came.expect("it came through the doorway");
+    assert!(came.open, "{came:?}");
+    for _ in 0..2 {
+        assert!(struck.open(), "taken out");
+        struck.house.set_solids(&[Struck::door()], &[]);
+        assert!(!struck.open(), "shut");
+        struck.house.set_solids(&[], &[DOOR]);
+    }
+}
+
+/// The place's edge is at -3.5 m, and there is air on both sides of it.
+#[test]
+fn a_charge_goes_off_only_inside_its_place() {
+    let mut struck = Struck::new(at(1.5, 1.0, 0.0));
+    struck.charge(at(-3.51, 1.0, 0.0), 1.0e5);
+    let readout = struck.run(0.1);
+    assert_eq!((readout.charges, readout.duds), (0, 1), "{readout:?}");
+    assert_eq!(readout.joules, 0.0);
+    struck.charge(at(-3.49, 1.0, 0.0), 1.0e5);
+    let readout = struck.run(0.1);
+    assert_eq!((readout.charges, readout.duds), (1, 1), "{readout:?}");
 }
 
 /// A wall that is a voxel body of its own breaks in pieces with its name on.

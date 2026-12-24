@@ -166,7 +166,9 @@ impl Blasts {
             round: self.latest.round,
             ..NativeBlastSample::default()
         };
+        // At rest the worker isn't told of what changes in the place.
         let readings = self.latest.readings.as_ref();
+        let readings = readings.filter(|_| !self.latest.rests);
         let Some((readings, reading)) =
             readings.and_then(|readings| Some((readings, readings.at(voxel)?)))
         else {
