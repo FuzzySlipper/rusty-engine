@@ -1073,13 +1073,13 @@ impl Renderer {
         {
             let range = (entry.mesh.clone(), entry.first_index, entry.index_count);
             let luminance = crate::probes::luminance_of(glam::Vec3::from_slice(emission));
-            let model = &parts.gpu[at..at + 16];
+            let rows = by_rows(&parts.gpu[at..at + 16], 1.0);
             emissive = self.masked_mesh(entry).map(|mesh| EmissivePart {
                 part: entry.part,
-                rows: by_rows(model, 1.0),
+                rows,
                 bounds: parts.state[entry.part as usize].world_bounds,
                 cut_out: row[3] & PART_MASKED != 0,
-                lamp: Lamp::Triangles(glow.shares(range, &mesh.cpu), luminance),
+                lamp: Lamp::Triangles(glow.shares(range, &rows, &mesh.cpu), luminance),
             });
         }
         if parts.state[entry.part as usize].scatter_level.is_some() {

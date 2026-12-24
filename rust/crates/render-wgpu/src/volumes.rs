@@ -479,10 +479,10 @@ struct Stored {
     glowing: Vec<u8>,
     /// The faces that do and are open to it, by the tile their cells are in,
     /// in their numbers' order; and all of them by material, for whoever
-    /// lights by them, with how many each material has.
+    /// lights by them, then by the axis they face along, with how many each has.
     lit: BTreeMap<u32, Vec<GlowingFace>>,
     faces: Arc<[GlowingFace]>,
-    faces_of: Vec<(u16, u32)>,
+    faces_of: Vec<((u16, usize), u32)>,
 }
 
 /// An open face of a voxel volume that gives off light, as `ray_glow.wgsl`
@@ -491,12 +491,14 @@ struct Stored {
 pub(crate) type GlowingFace = [u32; 2];
 const FACE_BITS: u32 = 3;
 
-/// The faces of one material among a volume's glowing ones: those from
-/// `first`, `count` of them.
+/// The faces of one material that face along one axis, among a volume's glowing
+/// ones: those from `first`, `count` of them. A part may stretch its cells, so
+/// that faces of one axis are larger than another's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FaceLamp {
     pub first: u32,
     pub count: u32,
+    pub axis: usize,
     /// Of the material's mean emission.
     pub luminance: f32,
 }
@@ -601,14 +603,16 @@ impl Stored {
         self.gather();
     }
 
-    /// Put the faces that give off light in one list, by material.
+    /// Put the faces that give off light in one list, by material and axis.
     fn gather(&mut self) {
-        let mut faces: BTreeMap<u16, Vec<GlowingFace>> = BTreeMap::new();
+        let mut faces: BTreeMap<(u16, usize), Vec<GlowingFace>> = BTreeMap::new();
         for &face in self.lit.values().flatten() {
-            faces.entry(self.material_of(face)).or_default().push(face);
+            let axis = (face[1] & ((1 << FACE_BITS) - 1)) as usize / 2;
+            let of = (self.material_of(face), axis);
+            faces.entry(of).or_default().push(face);
         }
         self.faces_of = (faces.iter())
-            .map(|(&material, faces)| (material, faces.len() as u32))
+            .map(|(&of, faces)| (of, faces.len() as u32))
             .collect();
         self.faces = faces.into_values().flatten().collect();
     }
@@ -1337,10 +1341,11 @@ impl Volumes {
         let stored = self.volumes.get(id)?;
         let mut first = 0;
         let lamps: Arc<[FaceLamp]> = (stored.faces_of.iter())
-            .map(|&(material, count)| {
+            .map(|&((material, axis), count)| {
                 let lamp = FaceLamp {
                     first,
                     count,
+                    axis,
                     luminance: stored.luminance(material),
                 };
                 first += count;

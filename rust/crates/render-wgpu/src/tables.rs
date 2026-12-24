@@ -1034,7 +1034,7 @@ pub(crate) struct VolumeSurface {
     pub number: u64,
     /// Its materials', in its order. An edit adds to them at the end.
     pub looks: std::sync::Arc<[CellLook]>,
-    /// The open faces of its cells that give off light, by material.
+    /// The open faces of its cells that give off light, by material and axis.
     pub faces: std::sync::Arc<[GlowingFace]>,
     pub lamps: std::sync::Arc<[FaceLamp]>,
     /// The luminance of those, times their area in the volume's own space.

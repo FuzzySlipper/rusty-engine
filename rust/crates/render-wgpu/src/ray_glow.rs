@@ -6,11 +6,12 @@
 //! ([`RayGlow::pick`]), and each path and pixel chooses among a few of a
 //! tile's. It picks:
 //!
-//! - **A source**, a mesh or a volume's faces of one material, half by the
+//! - **A source**, a mesh or a volume's faces of one material and axis, half by the
 //!   light it gives off and half by its part being one of so many: a candle
 //!   beside a lake of lava is still found.
-//! - **A piece of it** by its area: a triangle by where its share of the
-//!   mesh's area starts ([`Shares`]), a face as any other, all being one size.
+//! - **A piece of it** by its area in the world: a triangle by where its share
+//!   of the mesh's area starts ([`Shares`]), a face as any other, all being one
+//!   size.
 //!
 //! A path that meets a glowing face weighs it by how likely this list aims at
 //! it, which its part's row says ([`Aimed`]).
@@ -18,7 +19,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use glam::{DVec3, Mat3, Vec3};
+use glam::{DMat3, DVec3, Mat3, Vec3};
 
 use crate::tables::{Aabb, CpuGeometry, DrawnMesh, PartId};
 use crate::volumes::{FaceLamp, GlowingFace};
@@ -57,15 +58,66 @@ pub(crate) struct EmissivePart {
 pub(crate) enum Lamp {
     /// Its triangles, and the luminance they leave with.
     Triangles(Arc<Shares>, f32),
-    /// The faces of a voxel volume's cells, by material.
+    /// The faces of a voxel volume's cells, by material and axis.
     Faces(Arc<[GlowingFace]>, Arc<[FaceLamp]>),
 }
 
-/// How a mesh's triangles share its area.
+/// How a part stretches its own space, however it is turned and as large as it
+/// is: its axes' lengths over the longest one's, and the cosines between them.
+/// Both are rounded to about a hundredth, so that a part that turns or slowly
+/// changes keeps the shares it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Stretch {
+    /// In doublings.
+    lengths: [i16; 3],
+    /// Between the first and second axis, the first and third, the second and
+    /// third.
+    cosines: [i16; 3],
+}
+
+impl Stretch {
+    const STEPS: f32 = 64.0;
+
+    /// Of a part's `rows`, with its longest axis' length.
+    fn of(rows: &[[f32; 4]; 3]) -> (Self, f32) {
+        let axes = axes(rows);
+        let longest = axes.map(Vec3::length).into_iter().fold(0.0, f32::max);
+        let [a, b, c] = axes.map(Vec3::normalize_or_zero);
+        let stretch = Self {
+            lengths: axes
+                .map(|axis| ((axis.length() / longest).log2() * Self::STEPS).round() as i16),
+            cosines: [a.dot(b), a.dot(c), b.dot(c)]
+                .map(|cosine| (cosine * Self::STEPS).round() as i16),
+        };
+        (stretch, longest)
+    }
+
+    /// What an area, as a vector, becomes.
+    fn areas(self) -> DMat3 {
+        let steps = f64::from(Self::STEPS);
+        let [along, wide, deep] = self
+            .lengths
+            .map(|length| (f64::from(length) / steps).exp2());
+        let [ab, ac, bc] = self.cosines.map(|cosine| f64::from(cosine) / steps);
+        let sine = (1.0 - ab * ab).max(0.0).sqrt();
+        let up = (bc - ab * ac) / sine.max(f64::MIN_POSITIVE);
+        let a = DVec3::X * along;
+        let b = DVec3::new(ab, sine, 0.0) * wide;
+        let c = DVec3::new(ac, up, (1.0 - ac * ac - up * up).max(0.0).sqrt()) * deep;
+        DMat3::from_cols(b.cross(c), c.cross(a), a.cross(b))
+    }
+}
+
+/// What `rows` makes of a space's own three axes.
+fn axes(rows: &[[f32; 4]; 3]) -> [Vec3; 3] {
+    std::array::from_fn(|axis| Vec3::from(rows.map(|row| row[axis])))
+}
+
+/// How a mesh's triangles share its area, in parts of one [`Stretch`].
 pub(crate) struct Shares {
     /// Where each triangle's share starts, of 2^32.
     starts: Arc<[u32]>,
-    /// The area of them all, in the mesh's own space.
+    /// The area of them all, in a part whose longest axis is 1 long.
     area: f64,
     /// Where the triangles of a mesh that closes on itself face, as they are
     /// wound: 1 out of it, -1 into it. 0 for one that does not close, which
@@ -77,9 +129,10 @@ pub(crate) struct Shares {
 }
 
 impl Shares {
-    pub fn of(positions: &[Vec3], indices: &[u32]) -> Self {
+    fn of(positions: &[Vec3], indices: &[u32], stretch: Stretch) -> Self {
         let corner = |index: u32| positions[index as usize].as_dvec3();
-        let (mut area, mut sum, mut volume) = (0.0, DVec3::ZERO, 0.0);
+        let areas = stretch.areas();
+        let (mut area, mut own, mut sum, mut volume) = (0.0, 0.0, DVec3::ZERO, 0.0);
         let mut ends = Vec::with_capacity(indices.len() / 3);
         let used = || indices.iter().map(|at| positions[*at as usize]);
         let low = used().fold(Vec3::INFINITY, Vec3::min);
@@ -97,7 +150,8 @@ impl Shares {
         for triangle in indices.as_chunks::<3>().0 {
             let [a, b, c] = triangle.map(corner);
             let wide = (b - a).cross(c - a) / 2.0;
-            area += wide.length();
+            area += (areas * wide).length();
+            own += wide.length();
             sum += wide;
             volume += a.dot(wide);
             ends.push(area);
@@ -111,7 +165,7 @@ impl Shares {
         Self {
             starts: starts.map(share).collect(),
             area,
-            facing: if sum.length() <= CLOSED * area {
+            facing: if sum.length() <= CLOSED * own {
                 volume.signum() as f32
             } else {
                 0.0
@@ -196,7 +250,7 @@ pub(crate) struct RayGlow {
     group: Option<(u64, wgpu::BindGroup)>,
     pipeline: Option<wgpu::ComputePipeline>,
     /// The shares of the meshes that glow, with whose geometry they are of.
-    shares: HashMap<Range, (Weak<CpuGeometry>, Arc<Shares>)>,
+    shares: HashMap<(Range, Stretch), (Weak<CpuGeometry>, Arc<Shares>)>,
 }
 
 impl RayGlow {
@@ -223,22 +277,30 @@ impl RayGlow {
     }
 
     /// How the triangles of `range`, a range of indices of `geometry`, share
-    /// their area.
-    pub fn shares(&mut self, range: Range, geometry: &Arc<CpuGeometry>) -> Arc<Shares> {
-        if let Some((of, shares)) = self.shares.get(&range) {
+    /// their area in a part of these `rows`.
+    pub fn shares(
+        &mut self,
+        range: Range,
+        rows: &[[f32; 4]; 3],
+        geometry: &Arc<CpuGeometry>,
+    ) -> Arc<Shares> {
+        let (stretch, _) = Stretch::of(rows);
+        let end = geometry.indices.len();
+        let first = (range.1 as usize).min(end);
+        let last = (first + range.2 as usize).min(end);
+        let key = (range, stretch);
+        if let Some((of, shares)) = self.shares.get(&key) {
             if std::ptr::eq(of.as_ptr(), Arc::as_ptr(geometry)) {
                 return shares.clone();
             }
         }
-        let end = geometry.indices.len();
-        let first = (range.1 as usize).min(end);
-        let last = (first + range.2 as usize).min(end);
         let shares = Arc::new(Shares::of(
             &geometry.positions,
             &geometry.indices[first..last],
+            stretch,
         ));
         let held = (Arc::downgrade(geometry), shares.clone());
-        self.shares.insert(range, held);
+        self.shares.insert(key, held);
         shares
     }
 
@@ -404,13 +466,6 @@ impl crate::Renderer {
     }
 }
 
-/// How much wider an area gets by `rows`, in the mean of the three axes'
-/// planes.
-fn widened(rows: &[[f32; 4]; 3]) -> f64 {
-    let [x, y, z] = rows.map(|row| Vec3::new(row[0], row[1], row[2]));
-    f64::from(x.cross(y).length() + y.cross(z).length() + z.cross(x).length()) / 3.0
-}
-
 /// The sources of `parts` (`GlowSource`), their pieces, and how likely each
 /// part is aimed at.
 fn listed(parts: &[EmissivePart]) -> (Vec<u32>, Vec<Pieces>, Vec<(PartId, Aimed)>) {
@@ -429,16 +484,16 @@ fn listed(parts: &[EmissivePart]) -> (Vec<u32>, Vec<Pieces>, Vec<(PartId, Aimed)
     let mut held = Vec::new();
     let mut first = 0u32;
     for (at, part) in parts.iter().enumerate() {
-        let widened = widened(&part.rows);
         let pieces = match &part.lamp {
             Lamp::Triangles(shares, luminance) => {
-                let [x, y, z] = part.rows.map(|row| Vec3::new(row[0], row[1], row[2]));
+                let (_, longest) = Stretch::of(&part.rows);
+                let [x, y, z] = axes(&part.rows);
                 sources.push(Source {
                     part: at,
                     count: shares.triangles(),
                     first,
                     luminance: f64::from(*luminance),
-                    area: shares.area * widened,
+                    area: shares.area * f64::from(longest).powi(2),
                     // A mirrored part's triangles are wound the other way.
                     facing: shares.facing * Mat3::from_cols(x, y, z).determinant().signum(),
                     sealed: shares.sealed && !part.cut_out,
@@ -446,12 +501,14 @@ fn listed(parts: &[EmissivePart]) -> (Vec<u32>, Vec<Pieces>, Vec<(PartId, Aimed)
                 Pieces::Triangles(shares.starts.clone())
             }
             Lamp::Faces(faces, lamps) => {
+                let [x, y, z] = axes(&part.rows);
+                let face = [y.cross(z), z.cross(x), x.cross(y)].map(Vec3::length);
                 sources.extend(lamps.iter().map(|lamp| Source {
                     part: at,
                     count: lamp.count,
                     first: first + lamp.first * 2,
                     luminance: f64::from(lamp.luminance),
-                    area: f64::from(lamp.count) * widened,
+                    area: f64::from(lamp.count) * f64::from(face[lamp.axis]),
                     facing: 1.0,
                     sealed: true,
                 }));
@@ -548,15 +605,23 @@ mod tests {
         (corners.collect(), indices.collect())
     }
 
-    fn part(at: PartId, scale: [f32; 3], lamp: Lamp) -> EmissivePart {
-        let rows = std::array::from_fn(|row| {
+    fn scaled(scale: [f32; 3]) -> [[f32; 4]; 3] {
+        std::array::from_fn(|row| {
             let mut own = [0.0; 4];
             own[row] = scale[row];
             own
-        });
+        })
+    }
+
+    /// The shares of a mesh in a part of this scale.
+    fn shares_of(corners: &[Vec3], indices: &[u32], scale: [f32; 3]) -> Shares {
+        Shares::of(corners, indices, Stretch::of(&scaled(scale)).0)
+    }
+
+    fn part(at: PartId, scale: [f32; 3], lamp: Lamp) -> EmissivePart {
         EmissivePart {
             part: at,
-            rows,
+            rows: scaled(scale),
             bounds: Aabb {
                 min: -Vec3::ONE,
                 max: Vec3::ONE,
@@ -569,7 +634,7 @@ mod tests {
     #[test]
     fn a_triangle_is_picked_by_its_area() {
         let (corners, indices) = boxed([4.0, 2.0, 1.0]);
-        let shares = Shares::of(&corners, &indices);
+        let shares = shares_of(&corners, &indices, [1.0; 3]);
         assert_eq!(shares.area, 28.0);
         let ends = (shares.starts.iter().skip(1).copied()).chain([0]);
         let picked: Vec<f64> = (shares.starts.iter().zip(ends))
@@ -581,18 +646,70 @@ mod tests {
         }
     }
 
+    /// A cube stretched to a thin panel, or a sheet to a long strip, shares its
+    /// aim as the same shape modelled at that size does, however it is turned.
+    #[test]
+    fn a_stretched_mesh_shares_its_area_as_it_stands_in_the_world() {
+        let (unit, indices) = boxed([1.0; 3]);
+        let cube = shares_of(&unit, &indices, [1.0; 3]);
+        for size in [[4.0, 0.04, 4.0], [0.5, 8.0, 2.0], [-3.0, 3.0, 3.0]] {
+            let stretched = Arc::new(shares_of(&unit, &indices, size));
+            let (corners, _) = boxed(size.map(f32::abs));
+            let modelled = Arc::new(shares_of(&corners, &indices, [1.0; 3]));
+            for (own, other) in stretched.starts.iter().zip(modelled.starts.iter()) {
+                let apart = (f64::from(*own) - f64::from(*other)) / 2.0f64.powi(32);
+                assert!(apart.abs() < 0.01, "{size:?}: {apart}");
+            }
+            assert!(stretched.facing == cube.facing && stretched.sealed);
+
+            let area = |scale, shares: Arc<Shares>| {
+                let lamp = part(0, scale, Lamp::Triangles(shares, 1.0));
+                let (_, _, aimed) = listed(&[lamp]);
+                1.0 / (aimed[0].1.even + aimed[0].1.by_light)
+            };
+            let [x, y, z] = size.map(f32::abs);
+            let all = 2.0 * (x * y + y * z + z * x);
+            for shown in [area(size, stretched), area([1.0; 3], modelled)] {
+                assert!((shown / all - 1.0).abs() < 0.02, "{shown} of {all}");
+            }
+        }
+        // The broad faces of the panel, those along y, are nearly all of it.
+        let panel = shares_of(&unit, &indices, [4.0, 0.04, 4.0]);
+        let broad = f64::from(panel.starts[8] - panel.starts[4]) / 2.0f64.powi(32);
+        assert!((broad - 32.0 / 32.64).abs() < 1e-3, "{broad}");
+
+        // Turned about, it is stretched alike.
+        let turn = Mat3::from_axis_angle(Vec3::new(0.6, 0.0, 0.8), 1.1);
+        let long = turn * Mat3::from_diagonal(Vec3::new(4.0, 0.04, 4.0));
+        let rows = std::array::from_fn(|row| long.row(row).extend(0.0).to_array());
+        assert_eq!(
+            Stretch::of(&rows).0,
+            Stretch::of(&scaled([4.0, 0.04, 4.0])).0
+        );
+        // One whose parent stretched it askew: a sheet's area is by its sides.
+        let askew = [
+            [1.0, 1.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let (stretch, longest) = Stretch::of(&askew);
+        let sheet = Shares::of(&unit, &[0, 1, 3, 0, 3, 2], stretch);
+        let area = sheet.area * f64::from(longest).powi(2);
+        assert!((area - 2.0).abs() < 0.03, "{area}");
+    }
+
     #[test]
     fn a_closed_mesh_faces_out_however_it_is_wound() {
         let (corners, mut indices) = boxed([4.0, 2.0, 1.0]);
-        let shares = Arc::new(Shares::of(&corners, &indices));
+        let shares = Arc::new(shares_of(&corners, &indices, [1.0; 3]));
         assert!(shares.facing == 1.0 && shares.sealed);
-        let open = Shares::of(&corners, &indices[..30]);
+        let open = shares_of(&corners, &indices[..30], [1.0; 3]);
         assert!(open.facing == 0.0 && !open.sealed);
         indices.reverse();
-        let turned = Shares::of(&corners, &indices);
+        let turned = shares_of(&corners, &indices, [1.0; 3]);
         assert!(turned.facing == -1.0 && turned.sealed);
         // A sleeve's areas cancel, and its inside shows at both ends.
-        let sleeve = Shares::of(&corners, &indices[12..]);
+        let sleeve = shares_of(&corners, &indices[12..], [1.0; 3]);
         assert!(sleeve.facing == -1.0 && !sleeve.sealed);
         // A corner given again for each triangle, to a rounding, is one corner.
         let near = |at: usize| Vec3::splat((at % 3) as f32 * 2e-7);
@@ -600,7 +717,7 @@ mod tests {
             .map(|(at, corner)| corners[*corner as usize] + near(at))
             .collect();
         let each: Vec<u32> = (0..apart.len() as u32).collect();
-        assert!(Shares::of(&apart, &each).sealed);
+        assert!(shares_of(&apart, &each, [1.0; 3]).sealed);
 
         let scales = [[1.0; 3], [-1.0, 1.0, 1.0], [-1.0, 2.0, -1.0]];
         let parts: Vec<EmissivePart> = (scales.into_iter().enumerate())
@@ -617,18 +734,19 @@ mod tests {
     #[test]
     fn each_source_takes_the_share_its_light_and_its_part_are_due() {
         let (corners, indices) = boxed([1.0, 1.0, 1.0]);
-        let cube = Arc::new(Shares::of(&corners, &indices));
+        let cube = Arc::new(shares_of(&corners, &indices, [1.0; 3]));
         let faces: Arc<[GlowingFace]> = vec![[0, 0]; 10].into();
-        let lamp = |first, count, luminance| FaceLamp {
+        let lamp = |first, count, axis, luminance| FaceLamp {
             first,
             count,
+            axis,
             luminance,
         };
-        let lamps = [lamp(0, 4, 8.0), lamp(4, 6, 0.5)];
+        let lamps = [lamp(0, 4, 0, 8.0), lamp(4, 6, 1, 0.5)];
         let parts = [
             part(7, [0.1; 3], Lamp::Triangles(cube.clone(), 100.0)),
             part(3, [10.0; 3], Lamp::Triangles(cube, 0.1)),
-            part(9, [0.5; 3], Lamp::Faces(faces, lamps.into())),
+            part(9, [2.0, 0.5, 0.25], Lamp::Faces(faces, lamps.into())),
         ];
         let (words, held, aimed) = listed(&parts);
         let rows: Vec<&[u32]> = words.chunks(SOURCE_WORDS).collect();
@@ -641,9 +759,9 @@ mod tests {
         let first = [[7, 12, 0, 0], [3, 12, 12, 0], [9, 4, 24, 1], [9, 6, 32, 1]];
         assert_eq!(kinds, first);
 
-        let areas = [0.06, 600.0, 1.0, 1.5];
+        let areas = [0.06, 600.0, 0.5, 3.0];
         let luminances = [100.0, 0.1, 8.0, 0.5];
-        let of_part = [0.06, 600.0, 2.5, 2.5];
+        let of_part = [0.06, 600.0, 3.5, 3.5];
         let light: f64 = (areas.iter().zip(luminances))
             .map(|(area, luminance)| area * luminance)
             .sum();
