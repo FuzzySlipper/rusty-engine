@@ -338,6 +338,23 @@ struct Taau {
     sampler: wgpu::Sampler,
     history: Option<History>,
     gather: Option<Gather>,
+    /// How each pass begins, all of whose pixels it paints (`cheapest_start`).
+    start: wgpu::LoadOp<wgpu::Color>,
+}
+
+/// AMD's PCI vendor id.
+const AMD: u32 = 0x1002;
+
+/// What costs a pass that paints every pixel least at its start. An Intel
+/// HD 630 and graphics cards gain by not clearing (0.4 ms of 8 at 1080p, a
+/// tenth on an RX 9070 XT); integrated Radeons lose by it (0.3 ms of 2.4 at
+/// 1440p on a 780M).
+fn cheapest_start(info: &wgpu::AdapterInfo) -> wgpu::LoadOp<wgpu::Color> {
+    if info.vendor == AMD && info.device_type == wgpu::DeviceType::IntegratedGpu {
+        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+    } else {
+        wgpu::LoadOp::Load
+    }
 }
 
 impl Taau {
@@ -405,6 +422,7 @@ impl Taau {
             }),
             history: None,
             gather: None,
+            start: cheapest_start(&gpu.adapter.get_info()),
         }
     }
 
@@ -741,15 +759,13 @@ impl Upscale {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("render-wgpu upscale taau"),
             });
-        // Each pass paints every pixel, so nothing is cleared first: on an Intel
-        // HD 630 that took 0.4 ms at 1080p.
         let attachment = |view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load: taau.start,
                     store: wgpu::StoreOp::Store,
                 },
             })
