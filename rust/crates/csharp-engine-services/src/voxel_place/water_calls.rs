@@ -1,0 +1,870 @@
+//! The calls of `engine.PlaceWater`, what the bridge keeps of a place's water
+//! between them (what stands past the edge, what it is drawn with), and what
+//! Dynamics asks. The water itself is the worker's ([`super::water`]).
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ffi::c_void,
+    sync::Arc,
+    time::Duration,
+};
+
+use csharp_engine_abi::*;
+use engine_spatial::DynamicsWave;
+use flow_water::{Outside, Pool, Sample, Saved, Source, Tank};
+use render_model::{RenderDiff, RenderFrameDiff, RenderLayer, StaticMeshAsset};
+use render_projection::WaterSurfacePlacement;
+
+use super::{
+    metres, refused,
+    smoke::voxels,
+    space::Area,
+    water::{Put, WaterChanges},
+    worker::Snapshot,
+    Place, RuntimeVoxelPlaceBridge,
+};
+use crate::{
+    composition::borrowed_slice, ocean::RuntimeOceanBridge, operation_diagnostics::serve,
+    water_field::RuntimeWaterFieldBridge, CsharpEngineServicesError,
+};
+
+/// How far what stands past the edge rises or falls before the worker is told,
+/// metres.
+const LEVEL_STEP: f64 = 1.0e-3;
+/// How long a save waits for the worker to do what it was given.
+const SAVE_WAIT: Duration = Duration::from_secs(10);
+
+/// What the bridge looks after of a place's water.
+#[derive(Default)]
+pub(super) struct Kept {
+    /// Outsides whose water is a field's or an ocean's.
+    meets: BTreeMap<u64, Meets>,
+    pub(super) look: Option<Look>,
+}
+
+/// An outside with a water field or an ocean in it.
+struct Meets {
+    /// In metres from the place's corner.
+    centre: [f64; 3],
+    half: [f64; 3],
+    field: u64,
+    ocean: u64,
+    /// What was last handed to the worker.
+    told: Option<Outside>,
+    /// What of the water that crossed was poured into the field, m³.
+    passed: f64,
+    /// The pours it has yet to show, each with what was passed by then, and
+    /// what was by the last it shows.
+    sent: VecDeque<(u64, f64)>,
+    had: f64,
+}
+
+/// What a place's water is drawn with.
+pub(super) struct Look {
+    materials: [u64; 2],
+    ids: [String; 2],
+    /// The snapshot drawn last.
+    drawn: Option<u64>,
+}
+
+impl Place {
+    /// Whether its water needs time; `waits` if a change is on its way.
+    pub(super) fn floods(&self, waits: bool) -> bool {
+        self.water.is_some()
+            && (waits || self.latest.water.as_ref().is_some_and(|water| !water.rests))
+    }
+
+    /// Whether the worker has yet to do something it was given.
+    fn waits(&self) -> bool {
+        self.revision != self.latest.revision
+    }
+
+    /// Gives the fields past its edge what ran out to them, and the worker the
+    /// heights that fields and seas stand at there.
+    fn meet(
+        &mut self,
+        corner: [f64; 3],
+        fields: &mut RuntimeWaterFieldBridge,
+        oceans: &RuntimeOceanBridge,
+    ) {
+        let Some(kept) = &mut self.water else { return };
+        let mut changed = BTreeMap::new();
+        for (id, meets) in &mut kept.meets {
+            let centre = [0, 1, 2].map(|axis| corner[axis] + meets.centre[axis]);
+            let [min, max] =
+                [-1.0, 1.0].map(|way| [0, 2].map(|axis| centre[axis] + way * meets.half[axis]));
+            let stands = if meets.field != 0 {
+                let crossed = self.latest.water.as_ref();
+                let crossed = crossed.and_then(|water| water.crossed.get(id).copied());
+                let owed = crossed.map_or(0.0, |crossed| crossed - meets.passed);
+                if owed != 0.0 {
+                    meets.passed += owed;
+                    let pour = fields.pour(meets.field, min, max, owed);
+                    meets.sent.push_back((pour, meets.passed));
+                }
+                fields.stands_in(meets.field, min, max).map(|water| {
+                    while let Some((_, had)) = meets.sent.pop_front_if(|sent| sent.0 <= water.pours)
+                    {
+                        meets.had = had;
+                    }
+                    let pool = Pool {
+                        bed: (water.bed - corner[1]) as f32,
+                        area: water.area,
+                        had: meets.had,
+                    };
+                    (water.level, Some(pool))
+                })
+            } else {
+                let [_, commits] = oceans.call();
+                let sea = oceans.at(meets.ocean, commits);
+                let across = 2.0 * meets.half[0].max(meets.half[2]);
+                sea.and_then(|sea| sea.wave(centre, across, &mut None))
+                    .map(|wave| (wave.surface, None))
+            };
+            // None where there is no water, as past the shore of an ocean.
+            let stands = stands.map(|(level, pool)| meets.outside(level - corner[1], pool));
+            let same = match (&stands, &meets.told) {
+                (Some(stands), Some(told)) => same(stands, told),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                meets.told = stands;
+                changed.insert(*id, stands);
+            }
+        }
+        if !changed.is_empty() {
+            self.change(|changes| changes.water.outsides.extend(changed));
+        }
+    }
+
+    fn water_readout(&self) -> NativePlaceWaterReadout {
+        let (pending_seconds, dropped_seconds) = self.owes();
+        let waits = NativePlaceWaterReadout {
+            at_rest: !self.floods(self.waits()),
+            pending_seconds,
+            dropped_seconds,
+            ..NativePlaceWaterReadout::default()
+        };
+        let Some(water) = &self.latest.water else {
+            return waits;
+        };
+        let account = &water.account;
+        NativePlaceWaterReadout {
+            volume: water.volume,
+            given: account.given,
+            taken: account.taken,
+            left: account.left,
+            lost: account.lost,
+            moving: water.moving,
+            streams: water.readings.streams.len() as u32,
+            time: water.time,
+            step_microseconds: water.step.as_micros() as u64,
+            load: water.load,
+            surface_microseconds: water.surface.as_micros() as u64,
+            triangles: water.triangles,
+            ..waits
+        }
+    }
+}
+
+impl Meets {
+    /// Nothing yet, after so much had crossed there.
+    fn new(passed: f64) -> Self {
+        Self {
+            centre: [0.0; 3],
+            half: [0.0; 3],
+            field: 0,
+            ocean: 0,
+            told: None,
+            passed,
+            sent: VecDeque::new(),
+            had: passed,
+        }
+    }
+
+    fn outside(&self, level: f64, pool: Option<Pool>) -> Outside {
+        let corner =
+            |way: f64| [0, 1, 2].map(|axis| (self.centre[axis] + way * self.half[axis]) as f32);
+        Outside {
+            min: corner(-1.0),
+            max: corner(1.0),
+            level,
+            pool,
+        }
+    }
+}
+
+/// Whether two readings of what stands past the edge say the same of it: what
+/// the later has had more of water from the place, it stands higher by.
+fn same(one: &Outside, other: &Outside) -> bool {
+    let still = |of: &Outside| of.level - of.pool.map_or(0.0, |pool| pool.had / pool.area);
+    let ground = |of: &Outside| of.pool.map(|pool| (pool.bed, pool.area));
+    (still(one) - still(other)).abs() < LEVEL_STEP && ground(one) == ground(other)
+}
+
+/// A place's water as a call finds it, for what floats in it while a world
+/// steps.
+pub(crate) struct PlaceMoment {
+    area: Area,
+    corner: [f64; 3],
+    latest: Arc<Snapshot>,
+}
+
+impl PlaceMoment {
+    /// Whether a point of the scene is in the place, whose water is then all
+    /// there is.
+    pub(crate) fn holds(&self, at: [f64; 3]) -> bool {
+        (0..3).all(|axis| {
+            let along = self.area.size[axis] as f64 * self.area.voxel;
+            (0.0..along).contains(&(at[axis] - self.corner[axis]))
+        })
+    }
+
+    /// The water at a point or under it, none over dry ground.
+    pub(crate) fn wave(&self, at: [f64; 3]) -> Option<DynamicsWave> {
+        let (pockets, water) = (self.latest.pockets.as_ref()?, self.latest.water.as_ref()?);
+        if !self.holds(at) {
+            return None;
+        }
+        let point = [0, 1, 2].map(|axis| (at[axis] - self.corner[axis]) as f32);
+        let Sample {
+            wet,
+            surface,
+            pressure,
+            velocity,
+            ..
+        } = water.readings.under(pockets, point)?;
+        let (height, normal) = surface?;
+        // Under a ceiling it lifts as water that deep does.
+        let height = if wet { point[1] + pressure } else { height };
+        Some(DynamicsWave {
+            surface: self.corner[1] + f64::from(height),
+            normal: normal.map(f64::from),
+            velocity: velocity.map(f64::from),
+            surface_speed: 0.0,
+        })
+    }
+}
+
+impl RuntimeVoxelPlaceBridge {
+    /// A place as it stands, for what floats in it.
+    pub(crate) fn at(&self, place: u64) -> Option<PlaceMoment> {
+        let place = self.places.get(&place)?;
+        Some(PlaceMoment {
+            area: place.area,
+            corner: self.corner(place).ok()?,
+            latest: place.latest.clone(),
+        })
+    }
+
+    /// Whether a place lives, for Dynamics water.
+    pub(crate) fn lives(&self, place: u64) -> bool {
+        self.places.contains_key(&place)
+    }
+
+    /// As a call finishes: what stands past the edges of flooded places is
+    /// told their worker, and what of their water is not drawn yet is.
+    pub(super) fn settle_water(
+        &mut self,
+        fields: &mut RuntimeWaterFieldBridge,
+        oceans: &RuntimeOceanBridge,
+    ) {
+        let flooded: Vec<(u64, [f64; 3])> = (self.places.iter())
+            .filter(|(_, place)| place.water.is_some())
+            .filter_map(|(handle, place)| Some((*handle, self.corner(place).ok()?)))
+            .collect();
+        let mut operations = Vec::new();
+        for (handle, corner) in flooded {
+            let place = self.places.get_mut(&handle).expect("listed above");
+            place.meet(corner, fields, oceans);
+            let look = place.water.as_mut().and_then(|water| water.look.as_mut());
+            let Some(look) = look else { continue };
+            let placement = WaterSurfacePlacement {
+                origin: corner.map(|along| along as f32),
+                layer: RenderLayer::Scene,
+            };
+            let water = place.latest.water.as_ref();
+            let sequence = water.map(|water| water.sequence);
+            if look.drawn == sequence {
+                operations.extend(self.projector.place(handle, placement));
+                continue;
+            }
+            look.drawn = sequence;
+            let mesh = water.and_then(|water| water.mesh.clone());
+            let mesh = mesh.map(|mut mesh: StaticMeshAsset| {
+                for part in &mut mesh.material_slots {
+                    part.material.clone_from(&look.ids[part.slot as usize]);
+                }
+                mesh
+            });
+            operations.extend(self.projector.draw(handle, placement, mesh));
+        }
+        self.push_frame(operations);
+    }
+
+    fn push_frame(&mut self, operations: Vec<RenderDiff>) {
+        if !operations.is_empty() {
+            self.frames.push(RenderFrameDiff::from_ops(operations));
+        }
+    }
+
+    /// Takes a place's water out of the picture.
+    pub(super) fn stop_drawing_water(
+        &mut self,
+        handle: u64,
+        look: Look,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let removals = self.projector.remove(handle);
+        self.early.extend(removals.early);
+        self.push_frame(removals.late);
+        self.release(&look)
+    }
+
+    fn release(&mut self, look: &Look) -> Result<(), CsharpEngineServicesError> {
+        let appearance = self.appearance_mut()?;
+        for material in look.materials {
+            appearance.release_for_engine_surface(material)?;
+        }
+        Ok(())
+    }
+
+    /// Hands a place's worker what `apply` makes of a request, with where the
+    /// place's corner is.
+    fn water(
+        &mut self,
+        place: NativeVoxelPlaceHandle,
+        apply: impl FnOnce(&Area, [f64; 3], &mut Kept, &mut WaterChanges) -> Result<(), String>,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let corner = self.corner(self.place(place)?)?;
+        let place = self.places.get_mut(&place.value).expect("found above");
+        let mut changes = WaterChanges::default();
+        let kept = place.water.get_or_insert_default();
+        apply(&place.area, corner, kept, &mut changes).map_err(refused)?;
+        place.change(|pending| pending.water.absorb(changes));
+        Ok(())
+    }
+
+    fn set_water_sources(
+        &mut self,
+        request: &NativePlaceWaterSourcesRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let sources =
+            unsafe { borrowed_slice(request.sources, request.sources_len, "water sources")? };
+        let removed =
+            unsafe { borrowed_slice(request.removed, request.removed_len, "removed sources")? };
+        self.water(request.place, |area, corner, _, changes| {
+            changes.sources.extend(removed.iter().map(|id| (*id, None)));
+            for source in sources {
+                finite(
+                    "source",
+                    source.id,
+                    source.center,
+                    source.half_extents,
+                    source.rate,
+                )?;
+                let [min, max] = voxels(area, corner, source.center, source.half_extents);
+                let rate = source.rate.into();
+                changes
+                    .sources
+                    .insert(source.id, Some(Source { min, max, rate }));
+            }
+            Ok(())
+        })
+    }
+
+    fn set_water_outsides(
+        &mut self,
+        request: &NativePlaceWaterOutsidesRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let outsides =
+            unsafe { borrowed_slice(request.outsides, request.outsides_len, "water outsides")? };
+        let removed =
+            unsafe { borrowed_slice(request.removed, request.removed_len, "removed outsides")? };
+        let crossed = self.place(request.place)?.latest.water.clone();
+        self.water(request.place, |_, corner, kept, changes| {
+            for id in removed {
+                kept.meets.remove(id);
+                changes.outsides.insert(*id, None);
+            }
+            for outside in outsides {
+                finite(
+                    "outside",
+                    outside.id,
+                    outside.center,
+                    outside.half_extents,
+                    outside.level,
+                )?;
+                let centre = metres(outside.center);
+                let field = outside.field.field.value;
+                let was = kept.meets.remove(&outside.id);
+                let was = was.filter(|was| was.field == field);
+                let passed = || crossed.as_ref()?.crossed.get(&outside.id).copied();
+                let was = was.unwrap_or_else(|| Meets::new(passed().unwrap_or(0.0)));
+                let meets = Meets {
+                    centre: [0, 1, 2].map(|axis| centre[axis] - corner[axis]),
+                    half: metres(outside.half_extents),
+                    field,
+                    ocean: outside.ocean.ocean.value,
+                    told: None,
+                    ..was
+                };
+                if meets.field != 0 || meets.ocean != 0 {
+                    // Its height is read as the call finishes.
+                    changes.outsides.insert(outside.id, None);
+                    kept.meets.insert(outside.id, meets);
+                } else {
+                    let still = meets.outside(f64::from(outside.level) - corner[1], None);
+                    changes.outsides.insert(outside.id, Some(still));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn fill_water(
+        &mut self,
+        request: &NativePlaceWaterFillRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let boxes = unsafe { borrowed_slice(request.boxes, request.boxes_len, "water boxes")? };
+        self.water(request.place, |area, corner, _, changes| {
+            let mut tanks = Vec::with_capacity(boxes.len());
+            for (index, tank) in boxes.iter().enumerate() {
+                let (center, half) = (tank.center, tank.half_extents);
+                finite("box", index as u64, center, half, 0.0)?;
+                let [min, mut max] = voxels(area, corner, center, half);
+                let level = f64::from(center.y) + f64::from(half.y) - corner[1];
+                // The voxel its surface is in is filled so far.
+                let top = (level / area.fine()).ceil().max(0.0) as usize;
+                max[1] = max[1].max(top).min(area.size[1] * area.subdivide);
+                let level = level as f32;
+                tanks.push(Tank { min, max, level });
+            }
+            changes.puts.push(Put::Fill(tanks));
+            Ok(())
+        })
+    }
+
+    fn pour_water(
+        &mut self,
+        request: &NativePlaceWaterPourRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let pours = unsafe { borrowed_slice(request.pours, request.pours_len, "water pours")? };
+        self.water(request.place, |area, corner, _, changes| {
+            for (index, pour) in pours.iter().enumerate() {
+                finite(
+                    "pour",
+                    index as u64,
+                    pour.center,
+                    pour.half_extents,
+                    pour.volume,
+                )?;
+                let [min, max] = voxels(area, corner, pour.center, pour.half_extents);
+                let volume = pour.volume.into();
+                changes.puts.push(Put::Pour { min, max, volume });
+            }
+            Ok(())
+        })
+    }
+
+    fn present_water(
+        &mut self,
+        request: &NativePlaceWaterPresentRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let clear =
+            unsafe { borrowed_slice(request.clear_slots, request.clear_slots_len, "clear slots")? };
+        let handle = request.place.value;
+        self.place(request.place)?;
+        let mut look = None;
+        if request.material.material.value != 0 {
+            let falls = match request.falls_material.material.value {
+                0 => request.material.material.value,
+                falls => falls,
+            };
+            let materials = [request.material.material.value, falls];
+            let appearance = self.appearance_mut()?;
+            let surface = appearance.hold_for_engine_surface(materials[0])?;
+            let ids = match appearance.hold_for_engine_surface(materials[1]) {
+                Ok(falls) => [surface, falls],
+                Err(error) => {
+                    appearance.release_for_engine_surface(materials[0])?;
+                    return Err(error);
+                }
+            };
+            look = Some(Look {
+                materials,
+                ids,
+                drawn: None,
+            });
+        }
+        let clear = look
+            .is_some()
+            .then(|| clear.iter().map(|slot| *slot as u16).collect());
+        let mut was = None;
+        self.water(request.place, |_, _, kept, changes| {
+            changes.drawn = Some(clear);
+            was = std::mem::replace(&mut kept.look, look);
+            Ok(())
+        })?;
+        let Some(was) = was else { return Ok(()) };
+        if request.material.material.value == 0 {
+            self.stop_drawing_water(handle, was)
+        } else {
+            self.release(&was)
+        }
+    }
+
+    fn sample_water(
+        &mut self,
+        request: &NativePlaceWaterSampleRequest,
+    ) -> Result<NativePlaceWaterSamplesResult, CsharpEngineServicesError> {
+        let points =
+            unsafe { borrowed_slice(request.points, request.points_len, "water sample points")? };
+        let place = self
+            .at(request.place.value)
+            .ok_or_else(|| refused("the voxel place does not live"))?;
+        let samples: Vec<_> = (points.iter())
+            .map(|point| place.sample(metres(*point)))
+            .collect();
+        let result = NativePlaceWaterSamplesResult {
+            samples: samples.as_ptr(),
+            samples_len: samples.len(),
+        };
+        self.borrowed.hold(samples);
+        Ok(result)
+    }
+
+    fn read_water_room(
+        &self,
+        request: &NativePlaceWaterRoomRequest,
+    ) -> Result<NativePlaceWaterRoom, CsharpEngineServicesError> {
+        let place = self.place(request.place)?;
+        let corner = self.corner(place)?;
+        let (Some(pockets), Some(water)) = (&place.latest.pockets, &place.latest.water) else {
+            return Ok(NativePlaceWaterRoom::default());
+        };
+        let from = |at: NativeVec3| {
+            let at = metres(at);
+            [0, 1, 2].map(|axis| (at[axis] - corner[axis]) as f32)
+        };
+        let room = (water.readings).room(pockets, from(request.min), from(request.max));
+        Ok(NativePlaceWaterRoom {
+            volume: room.volume as f32,
+            stands: room.level.is_some(),
+            surface: room
+                .level
+                .map_or(0.0, |level| (corner[1] + f64::from(level)) as f32),
+        })
+    }
+
+    fn read_water_streams(
+        &mut self,
+        place: NativeVoxelPlaceHandle,
+    ) -> Result<NativePlaceWaterStreamsResult, CsharpEngineServicesError> {
+        let place = self.place(place)?;
+        let corner = self.corner(place)?;
+        let to = |at: [f32; 3]| {
+            let [x, y, z] = [0, 1, 2].map(|axis| (corner[axis] + f64::from(at[axis])) as f32);
+            NativeVec3 { x, y, z }
+        };
+        let water = place.latest.water.iter();
+        let streams: Vec<_> = water
+            .flat_map(|water| &water.readings.streams)
+            .map(|stream| NativePlaceWaterStream {
+                from: to(stream.from),
+                to: to(stream.to),
+                flow: stream.flow,
+                speed: stream.speed,
+                strikes: stream.strikes,
+            })
+            .collect();
+        let result = NativePlaceWaterStreamsResult {
+            streams: streams.as_ptr(),
+            streams_len: streams.len(),
+        };
+        self.borrowed.hold(streams);
+        Ok(result)
+    }
+
+    fn save_water(
+        &mut self,
+        handle: NativeVoxelPlaceHandle,
+    ) -> Result<NativePlaceWaterSavedResult, CsharpEngineServicesError> {
+        self.place(handle)?;
+        self.hand_over_voxels(handle.value);
+        let place = self.place(handle)?;
+        let mut saved = Vec::new();
+        if place.water.is_some() {
+            // What was poured in by this call is only the worker's to count.
+            if let Some(worker) = &self.worker {
+                worker.wake();
+            }
+            let published = place.shared.published.lock().expect("voxel place slot");
+            let (latest, late) = (place.shared.publishes)
+                .wait_timeout_while(published, SAVE_WAIT, |latest| {
+                    latest.revision != place.revision
+                })
+                .expect("voxel place slot");
+            if late.timed_out() {
+                return Err(refused(
+                    "the voxel place's worker did not finish its changes",
+                ));
+            }
+            if let (Some(pockets), Some(water)) = (&latest.pockets, &latest.water) {
+                saved.extend((water.readings.save(pockets).iter()).map(|saved| {
+                    let Saved {
+                        cell,
+                        voxel,
+                        volume,
+                    } = *saved;
+                    NativePlaceWaterSaved {
+                        cell,
+                        voxel,
+                        volume,
+                    }
+                }));
+            }
+        }
+        let result = NativePlaceWaterSavedResult {
+            saved: saved.as_ptr(),
+            saved_len: saved.len(),
+        };
+        self.borrowed.hold(saved);
+        Ok(result)
+    }
+
+    fn restore_water(
+        &mut self,
+        request: &NativePlaceWaterRestoreRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let saved = unsafe { borrowed_slice(request.saved, request.saved_len, "saved water")? };
+        self.water(request.place, |_, _, _, changes| {
+            let saved = saved.iter().map(|saved| Saved {
+                cell: saved.cell,
+                voxel: saved.voxel,
+                volume: saved.volume,
+            });
+            changes.puts.push(Put::Saved(saved.collect()));
+            Ok(())
+        })
+    }
+}
+
+impl PlaceMoment {
+    fn sample(&self, at: [f64; 3]) -> NativePlaceWaterSample {
+        let mut sample = NativePlaceWaterSample {
+            inside: self.holds(at),
+            ..NativePlaceWaterSample::default()
+        };
+        let Some(pockets) = self.latest.pockets.as_ref().filter(|_| sample.inside) else {
+            return sample;
+        };
+        let point = [0, 1, 2].map(|axis| at[axis] - self.corner[axis]);
+        let voxel = point.map(|along| (along / self.area.fine()) as usize);
+        sample.solid = pockets.part_at(voxel).is_some();
+        let point = point.map(|along| along as f32);
+        let water = self.latest.water.as_ref();
+        let Some(water) = water.and_then(|water| water.readings.sample(pockets, point)) else {
+            return sample;
+        };
+        let vec3 = |[x, y, z]: [f32; 3]| NativeVec3 { x, y, z };
+        let (height, normal) = water.surface.unwrap_or_default();
+        let stands = water.surface.is_some();
+        NativePlaceWaterSample {
+            wet: water.wet,
+            stands,
+            surface: if stands {
+                (self.corner[1] + f64::from(height)) as f32
+            } else {
+                0.0
+            },
+            normal: vec3(normal),
+            depth: if water.wet { height - point[1] } else { 0.0 },
+            pressure: water.pressure,
+            falling: water.falling,
+            velocity: vec3(water.velocity),
+            ..sample
+        }
+    }
+}
+
+/// Numbers that are none would spread to all the water they meet.
+fn finite(
+    what: &str,
+    id: u64,
+    center: NativeVec3,
+    half: NativeVec3,
+    given: f32,
+) -> Result<(), String> {
+    let all = [center.x, center.y, center.z, half.x, half.y, half.z, given];
+    if all.iter().all(|value| value.is_finite()) {
+        Ok(())
+    } else {
+        Err(format!("place water {what} {id} is not finite"))
+    }
+}
+
+pub(crate) fn water_api(bridge: &mut RuntimeVoxelPlaceBridge) -> NativePlaceWaterApi {
+    NativePlaceWaterApi {
+        context: (bridge as *mut RuntimeVoxelPlaceBridge).cast(),
+        set_sources,
+        set_outsides,
+        fill,
+        pour,
+        present,
+        sample,
+        read_room,
+        read_streams,
+        save,
+        restore,
+        read,
+    }
+}
+
+unsafe extern "C" fn set_sources(
+    context: *mut c_void,
+    request: *const NativePlaceWaterSourcesRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.set_water_sources(&*request),
+    )
+}
+
+unsafe extern "C" fn set_outsides(
+    context: *mut c_void,
+    request: *const NativePlaceWaterOutsidesRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.set_water_outsides(&*request),
+    )
+}
+
+unsafe extern "C" fn fill(
+    context: *mut c_void,
+    request: *const NativePlaceWaterFillRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.fill_water(&*request),
+    )
+}
+
+unsafe extern "C" fn pour(
+    context: *mut c_void,
+    request: *const NativePlaceWaterPourRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.pour_water(&*request),
+    )
+}
+
+unsafe extern "C" fn present(
+    context: *mut c_void,
+    request: *const NativePlaceWaterPresentRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.present_water(&*request),
+    )
+}
+
+unsafe extern "C" fn sample(
+    context: *mut c_void,
+    request: *const NativePlaceWaterSampleRequest,
+    result: *mut NativePlaceWaterSamplesResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.sample_water(&*request),
+    )
+}
+
+unsafe extern "C" fn read_room(
+    context: *mut c_void,
+    request: *const NativePlaceWaterRoomRequest,
+    result: *mut NativePlaceWaterRoom,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.read_water_room(&*request),
+    )
+}
+
+unsafe extern "C" fn read_streams(
+    context: *mut c_void,
+    place: NativeVoxelPlaceHandle,
+    result: *mut NativePlaceWaterStreamsResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.read_water_streams(place),
+    )
+}
+
+unsafe extern "C" fn save(
+    context: *mut c_void,
+    place: NativeVoxelPlaceHandle,
+    result: *mut NativePlaceWaterSavedResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.save_water(place),
+    )
+}
+
+unsafe extern "C" fn restore(
+    context: *mut c_void,
+    request: *const NativePlaceWaterRestoreRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.restore_water(&*request),
+    )
+}
+
+unsafe extern "C" fn read(
+    context: *mut c_void,
+    place: NativeVoxelPlaceHandle,
+    result: *mut NativePlaceWaterReadout,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.place(place).map(Place::water_readout),
+    )
+}

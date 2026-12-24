@@ -1,0 +1,135 @@
+# Water in places
+
+`engine.PlaceWater` runs water through a [voxel place](voxel-places.md): a tank
+shot open over a cellar, a flooded tunnel, a cave with a sump. It stands, falls
+through holes from floor to floor, fills rooms to the ceiling, presses up the
+other side of a bend and levels out. The product says what feeds and drains it
+and reads levels, currents and falls. Breath, damage and what floating things
+are worth stay the product's.
+
+```csharp
+engine.PlaceWater.Fill(house, tankMiddle, tankHalfExtents);     // has long stood there
+engine.PlaceWater.SetSource(house, new PlaceWaterSource(MainId, burst, default, Rate: .2f));
+engine.PlaceWater.Present(house, waterMaterial, fallsMaterial);
+
+PlaceWaterSample here = engine.PlaceWater.Sample(house, eyes);  // here.Wet, here.Depth, here.Velocity
+engine.Dynamics.SetWater(new DynamicsWaterRequest(world, house, crates));
+```
+
+Use it where water stacks, falls or goes through holes. A river, a lake or a
+flood over open ground is a [water field](water-fields.md) and the sea an
+[ocean](ocean.md): both cost less over large areas, and [a place joins
+them](#the-edge).
+
+The first call for a place starts its water. Time is the simulation's admitted
+time, run on the places' worker, so it stops with the game; a call reads what
+the worker last finished.
+
+## What goes in and out
+
+- **`Fill`**: boxes of water that has long stood there, each as high as its
+  box. Nothing stirs until something opens. Two tanks that stand at different
+  heights take two boxes, and a tank with a corner in it takes two in one call.
+- **Sources** (`SetSources`, by id): a spring, a burst main, a pump, or with a
+  rate below nothing a drain, which takes what stands over the foot of its box.
+  One goes on until it is changed or taken away.
+- **`Pour`**: cubic metres put into a box at once, or taken out of it.
+
+Holes, doors and built walls are the [place's](voxel-places.md#edits-doors-and-what-lets-things-through),
+and take effect as it is read again. What is set down in water pushes it aside.
+
+## The edge
+
+Past the place's box is lower ground: water that flows out there is gone, and
+counted. `SetOutsides` names what stands past the openings in a box instead:
+
+- still water at a `Level`;
+- a **water field**, which takes what runs out and floods the place when it
+  stands higher. What the one gives the other gets, to rounding;
+- an **ocean**, whose waves come in.
+
+One outside has one level, so give a long shore several boxes. A field that has
+run dry there gives nothing.
+
+A point inside a place has the place's water and no other: a dry cellar below
+the sea's level is dry to swimmers and to what floats, though the ocean or a
+field covers it. What draws the sea does not know that; keep it out with the
+ocean's [dry volumes](ocean.md#dry-spaces).
+
+## What comes out
+
+`Sample` reads points: whether one is under water, how deep, the surface over
+it and its slope, the current, the head it is pressed with, and how much of the
+air there is falling water. `ReadRoom` gives the water in a box and how high it
+stands. `ReadStreams` lists what falls through the air, from the opening to
+where it strikes, with its flow and speed: where to put the sound and spray.
+
+`Read` is the account: cubic metres in the place, given since it was made,
+taken out, gone past the edge, and lost because solid shut them in. What is in
+it is what was given less the rest, to rounding.
+
+`Save` gives the water of every cell and `Restore` puts it into a place of the
+same box and cells. `Save` first waits for the worker to do what it was given,
+so nothing poured a moment ago is missing. What was flowing starts again from
+rest.
+
+## Floating and swimming
+
+A place is water for a [Dynamics world](rope-physics.md#floating-bodies) beside
+planes, fields and oceans, and the first asked: where a body's centre is inside
+the place, it floats in the place's water or in none. Bodies are pushed by
+their shapes and [hulls](rope-physics.md#hulls) and carried by the current. The
+water does not feel them.
+
+For a swimmer, sample at the feet and the eyes. `sample.Swimming(feet, ...)` is
+the step's [movement request](world-streaming-contract.md) and
+`sample.Velocity` its external velocity, for the current to carry them. `Wet`
+at the eyes is the view under water.
+
+## Seeing it
+
+`Present` draws the surface with a [water material](materials-and-shaders.md#water).
+The surface is the worker's: a patch in each cell that lies as the water does,
+cut by the walls to the voxel, and skirts where it goes over an edge. It is
+drawn again when it has moved. What falls, and water seen through the voxels of
+`ClearSlots` (glass), is drawn with `FallsMaterial`, best rougher and with no
+foam. Water thinner than 4 mm is not drawn.
+
+The surface has no splash, foam trail or spray of its own; `ReadStreams` says
+where a product's particles belong.
+
+## What it costs
+
+Water at rest (`AtRest`) takes no time at all, and only the bodies of air whose
+water moves are stepped. Two rooms joined by a hole come to rest some two
+minutes after their levels meet. `Read` gives how many those are, the worker's time for
+a step and for a surface, and its load, seconds of work per simulated second. A
+worker more than a second behind drops time and counts it.
+
+As a scale: a cistern of 17 by 11 by 4 m emptying through four floors, in cells
+of a metre, took 5 ms of a worker for a simulated second and half a
+millisecond for its largest surface, on a busy machine. Cells of half a metre
+took thirteen times as much. The game's thread does nothing but hand over a
+finished surface.
+
+## How near it is
+
+Checked against particles of water a voxel across and against textbook
+orifices, weirs and channels, on voxels of 12.5 cm in cells of a metre:
+
+- **Holes in floors** pass 0.61 to 0.82 of what an ideal one would, by how thick
+  the floor is, as real ones do. Holes in walls pass 0.54 to 0.67, and doorways
+  0.72 to 0.83 of what the particles did.
+- **Where a hole lies in its cell matters a little too much**: the same hole
+  read from places that begin elsewhere passed 0.44 now and then. A story of
+  five edits ended with 9.5 to 15 m³ in its tank over twelve such shifts. The
+  same place always gives the same story.
+- **Tunnels** pass 0.65 to 0.8 of the textbook's flow, so a flooded passage
+  drains a little late. Dense rubble and gratings are within a tenth of the
+  book's, and loose rubble passes a third too little.
+- Water has no waves, splash or swirl of its own; a cell's water moves as a
+  whole. A flood's front is as sharp as a cell.
+- Cells of half a metre or less follow a flood's front and a narrow room better,
+  not a hole's flow.
+
+The transport is `rust/crates/flow-water`.

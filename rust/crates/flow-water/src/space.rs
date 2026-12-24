@@ -231,6 +231,29 @@ impl Space {
         self.side
     }
 
+    /// Whether an opening between two nodes side by side ends under solid, and
+    /// does not go on in the cells above.
+    pub(crate) fn roofed(&self, link: &Link) -> bool {
+        let past = 0.5 * self.edge();
+        let top = ((link.sill + past) / self.cell()).floor() + 1.0;
+        if link.lintel < top * self.cell() - past {
+            return true;
+        }
+        let (along, across) = (link.axis as usize, 2 - link.axis as usize);
+        let goes_on = |other: &Link| {
+            other.axis == link.axis
+                && (other.min[along] - link.min[along]).abs() < past
+                && (other.sill - link.lintel).abs() < past
+                && other.min[across] < link.max[across] - past
+                && link.min[across] < other.max[across] - past
+        };
+        let linked = |node: NodeId| self.links_of(node).iter().map(|&id| self.link(id));
+        !link.nodes.iter().any(|&node| {
+            let above = linked(node).filter(|up| up.axis == 1 && up.nodes[0] == node);
+            above.into_iter().any(|up| linked(up.nodes[1]).any(goes_on))
+        })
+    }
+
     /// Metres along a cell's side.
     pub fn cell(&self) -> f32 {
         self.edge * self.side as f32

@@ -181,8 +181,11 @@ Dynamics itself.
 replaces both each time and holds until replaced. Water is flat planes
 (`DynamicsWaterPlane`: a horizontal surface over a rectangle of x and z, a
 horizontal current, a density, and linear and angular drag rates),
-[water fields](water-fields.md) (`DynamicsWaterFieldEntry`) and
-[oceans](ocean.md) (`DynamicsOceanEntry`). A floating body takes the first
+[water fields](water-fields.md) (`DynamicsWaterFieldEntry`),
+[oceans](ocean.md) (`DynamicsOceanEntry`) and
+[voxel places](place-water.md) (`DynamicsPlaceWaterEntry`). A body whose centre
+is inside a place floats in that place's water or, where it is dry there, in
+none. Elsewhere a floating body takes the first
 field whose wet cells lie under its centre (the surface and current that
 field's latest snapshot reports there, read as each step begins), else the
 first plane whose rectangle holds its centre, else the first ocean with water

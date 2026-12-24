@@ -16,21 +16,29 @@ use core_math::Vec3;
 use core_space::{ChunkCoord, VoxelCoord};
 use csharp_engine_abi::*;
 use engine_spatial::{EntityTransform, VoxelCollisionScene};
+use render_model::{RenderDiff, RenderFrameDiff};
+use render_projection::WaterSurfaceProjector;
 use svc_volume::VoxelChunk;
 
 use crate::{
+    appearance::RuntimeAppearanceBridge,
     composition::{borrowed_slice, native_quat_value},
+    ocean::RuntimeOceanBridge,
     operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
+    water_field::RuntimeWaterFieldBridge,
     CsharpEngineServicesError,
 };
 
 mod smoke;
 mod smoke_show;
 mod space;
+mod water;
+mod water_calls;
 mod worker;
 pub(crate) use smoke::smoke_api;
 use space::{Area, Solid};
+pub(crate) use water_calls::{water_api, PlaceMoment};
 use worker::{Changes, Shared, Snapshot, Worker};
 
 /// The cell size aimed for where the product names none, in metres.
@@ -55,10 +63,14 @@ struct Place {
     /// chunk is another once it is written to, for as long as this looks on.
     publication: Option<u64>,
     seen: BTreeMap<ChunkCoord, Weak<VoxelChunk>>,
+    /// Simulated seconds it was ever given to run.
+    admitted: f64,
     /// Whether the product has put any smoke or heat in it.
     smokes: bool,
     /// The fog region its smoke shows in.
     shown: Option<smoke_show::Shown>,
+    /// None until the product has named any water in it.
+    water: Option<water_calls::Kept>,
 }
 
 impl Place {
@@ -111,6 +123,14 @@ impl Place {
         changed
     }
 
+    /// Simulated seconds that wait for the worker or are being run, and those
+    /// it never will.
+    fn owes(&self) -> (f64, f64) {
+        let pending = self.shared.pending.lock().expect("voxel place pending");
+        let waits = self.admitted - self.latest.ran - pending.dropped;
+        (waits.max(0.0), pending.dropped)
+    }
+
     fn readout(&self) -> NativeVoxelPlaceReadout {
         let Self { area, latest, .. } = self;
         let [cells_x, cells_y, cells_z] = area.cells().map(|along| along as u32);
@@ -148,6 +168,13 @@ pub(crate) struct RuntimeVoxelPlaceBridge {
     borrowed: BorrowedResult,
     /// Fog regions in the picture whose places went or are hidden.
     gone: Vec<u32>,
+    /// The drawn surfaces of the places' water, and the call's work on them:
+    /// removals of what was made before the call go ahead of its Graphics
+    /// work (`early`), the rest after.
+    projector: WaterSurfaceProjector,
+    pub(crate) frames: Vec<RenderFrameDiff>,
+    pub(crate) early: Vec<RenderDiff>,
+    appearance: Option<*mut RuntimeAppearanceBridge>,
 }
 
 impl RuntimeVoxelPlaceBridge {
@@ -160,12 +187,36 @@ impl RuntimeVoxelPlaceBridge {
             admitted: 0.0,
             borrowed: BorrowedResult::default(),
             gone: Vec::new(),
+            projector: WaterSurfaceProjector::of_places(),
+            frames: Vec::new(),
+            early: Vec::new(),
+            appearance: None,
         }
+    }
+
+    pub(crate) fn bind_appearance(&mut self, appearance: &mut RuntimeAppearanceBridge) {
+        // The sibling bridge is retained by EngineServiceSet; the pointer is
+        // refreshed while assembling the call table and used only during a
+        // synchronous callback.
+        self.appearance = Some(appearance as *mut RuntimeAppearanceBridge);
+    }
+
+    fn appearance_mut(
+        &mut self,
+    ) -> Result<&mut RuntimeAppearanceBridge, CsharpEngineServicesError> {
+        let appearance = self
+            .appearance
+            .ok_or_else(|| refused("voxel places have no Engine appearance owner"))?;
+        // SAFETY: as `bind_appearance` says; callbacks do not retain it.
+        Ok(unsafe { &mut *appearance })
     }
 
     /// A call begins: it admits `update`'s steps (none without an update), and
     /// reads what the worker has published since the last.
     pub(crate) fn begin_call(&mut self, update: Option<NativeProductUpdateFacts>) {
+        self.frames.clear();
+        self.early.clear();
+        self.projector.begin_call();
         self.admitted = update.map_or(0.0, |facts| {
             facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
         });
@@ -179,30 +230,51 @@ impl RuntimeVoxelPlaceBridge {
         }
     }
 
+    /// Hands a place's worker the chunks of its session that changed.
+    fn hand_over_voxels(&mut self, place: u64) {
+        let Some(place) = self.places.get_mut(&place) else {
+            return;
+        };
+        // A session that went leaves its places as they were last read.
+        let Ok(publication) = self.spatial.cursor_identity(place.session) else {
+            return;
+        };
+        if place.publication == Some(publication) {
+            return;
+        }
+        if let Ok(scene) = self.spatial.scene(place.session) {
+            place.publication = Some(publication);
+            let chunks = place.look(&scene);
+            if !chunks.is_empty() || place.revision == 0 {
+                place.change(|changes| changes.chunks.extend(chunks));
+            }
+        }
+    }
+
     /// As a call finishes: hand over the chunks it or a worker changed, and
     /// the time it admitted where something flows.
-    pub(crate) fn settle(&mut self) {
+    pub(crate) fn settle(
+        &mut self,
+        fields: &mut RuntimeWaterFieldBridge,
+        oceans: &RuntimeOceanBridge,
+    ) {
         let seconds = std::mem::take(&mut self.admitted);
         let mut wake = false;
+        let handles: Vec<u64> = self.places.keys().copied().collect();
+        for handle in handles {
+            self.hand_over_voxels(handle);
+        }
+        self.settle_water(fields, oceans);
         for place in self.places.values_mut() {
-            // A session that went leaves its places as they were last read.
-            if let Ok(publication) = self.spatial.cursor_identity(place.session) {
-                if place.publication != Some(publication) {
-                    if let Ok(scene) = self.spatial.scene(place.session) {
-                        place.publication = Some(publication);
-                        let chunks = place.look(&scene);
-                        if !chunks.is_empty() || place.revision == 0 {
-                            place.change(|changes| changes.chunks.extend(chunks));
-                        }
-                    }
-                }
-            }
             let waits = place.revision != place.latest.revision;
-            let flows = seconds > 0.0 && place.smokes(waits);
+            let flows = seconds > 0.0 && (place.smokes(waits) || place.floods(waits));
             if flows {
-                let load = place.latest.smoke.as_ref().map_or(0.0, |smoke| smoke.load);
+                let latest = &place.latest;
+                let load = latest.smoke.as_ref().map_or(0.0, |smoke| smoke.load)
+                    + latest.water.as_ref().map_or(0.0, |water| water.load);
                 let mut pending = place.shared.pending.lock().expect("voxel place pending");
                 pending.admit(seconds, load, MAX_BACKLOG_SECONDS);
+                place.admitted += seconds;
             }
             wake |= waits || flows;
         }
@@ -286,8 +358,10 @@ impl RuntimeVoxelPlaceBridge {
                 revision: 0,
                 publication: None,
                 seen: BTreeMap::new(),
+                admitted: 0.0,
                 smokes: false,
                 shown: None,
+                water: None,
             },
         );
         Ok(NativeVoxelPlaceHandle { value })
@@ -297,6 +371,9 @@ impl RuntimeVoxelPlaceBridge {
         if let Some(place) = self.places.remove(&handle.value) {
             self.gone
                 .extend(place.shown.and_then(|shown| shown.taken()));
+            if let Some(look) = place.water.and_then(|water| water.look) {
+                self.stop_drawing_water(handle.value, look)?;
+            }
         }
         if let Some(worker) = &self.worker {
             worker.retire(handle.value);

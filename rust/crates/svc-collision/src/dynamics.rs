@@ -246,10 +246,10 @@ pub struct DynamicsSolver {
     /// Those that are still in what they broke from.
     pub(crate) nested: Arc<RwLock<NestedBodies>>,
     water: Vec<DynamicsWaterPlane>,
-    /// The water that moves while the solver steps: first what comes before
-    /// the planes, `ahead` of them, then what comes after.
+    /// The water that moves while the solver steps, and where in it the first
+    /// ends and that ahead of the planes does ([`Self::set_moving_water`]).
     moving: Vec<DynamicsFluid>,
-    ahead: usize,
+    ahead: [usize; 2],
     /// The bodies the water acts on.
     floating: BTreeMap<DynamicsBodyId, Floating>,
     /// The hulls some of them float by.
@@ -297,7 +297,7 @@ impl DynamicsSolver {
             nested,
             water: Vec::new(),
             moving: Vec::new(),
-            ahead: 0,
+            ahead: [0; 2],
             hulls: BTreeMap::new(),
             floating: BTreeMap::new(),
             blown: BTreeMap::new(),
@@ -899,13 +899,18 @@ impl DynamicsSolver {
     }
 
     /// Replace the water that moves while the solver steps, which
-    /// [`Self::step_on`] is given to ask, `ahead` first and `after` next.
-    /// `after` is where no plane is. `ahead` is water a body's own plane is
-    /// taken from: a hull asks it cell by cell instead. The rates are the
-    /// caller's, finite and not negative.
-    pub fn set_moving_water(&mut self, ahead: &[DynamicsFluid], after: &[DynamicsFluid]) {
-        self.moving = [ahead, after].concat();
-        self.ahead = ahead.len();
+    /// [`Self::step_on`] is given to ask, by these in order. `first` goes
+    /// before all else. `ahead` is water a body's own plane is taken from: a
+    /// hull asks it cell by cell instead. `after` is where no plane is. The
+    /// rates are the caller's, finite and not negative.
+    pub fn set_moving_water(
+        &mut self,
+        first: &[DynamicsFluid],
+        ahead: &[DynamicsFluid],
+        after: &[DynamicsFluid],
+    ) {
+        self.moving = [first, ahead, after].concat();
+        self.ahead = [first.len(), first.len() + ahead.len()];
     }
 
     /// Float a body by a hull instead of by its shape from the next step on,
@@ -1041,18 +1046,14 @@ impl DynamicsSolver {
             // Moving water a body stands in, by its index: any at its centre.
             let stands = |mut among: std::ops::Range<usize>| {
                 let waves = waves?;
-                among.find(|&index| {
-                    let place = centre.to_array();
-                    waves
-                        .water(index, place, f64::INFINITY, &mut None)
-                        .is_some()
-                })
+                among.find(|&index| waves.decides(index, centre.to_array()))
             };
-            let ahead = self.ahead.min(self.moving.len());
+            let [first, ahead] = self.ahead;
             let moving = |index: usize| Water::Moving(index, self.moving[index]);
             if since == 0.0 {
-                let cells = hull.as_ref().and_then(|_| stands(0..ahead));
-                floating.water = cells
+                let cells = || hull.as_ref().and_then(|_| stands(first..ahead));
+                floating.water = stands(0..first)
+                    .or_else(cells)
                     .map(moving)
                     .or_else(|| floating.local.map(Water::Flat))
                     .or_else(|| {

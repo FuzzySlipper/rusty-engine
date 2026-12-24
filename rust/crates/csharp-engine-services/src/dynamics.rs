@@ -58,6 +58,8 @@ pub(crate) struct RuntimeDynamicsBridge {
     water_fields: Option<*mut crate::water_field::RuntimeWaterFieldBridge>,
     /// The sibling Ocean bridge ocean entries ask (`bind_oceans`).
     oceans: Option<*mut crate::ocean::RuntimeOceanBridge>,
+    /// The sibling VoxelPlace bridge place entries ask (`bind_places`).
+    places: Option<*mut crate::voxel_place::RuntimeVoxelPlaceBridge>,
     /// Where each voxel body last stood that left its world on the Dynamics
     /// side, until the VoxelBodies bridge takes it.
     parted_voxel_bodies: BTreeMap<VoxelBodyId, VoxelBodyPose>,
@@ -142,6 +144,7 @@ struct DynamicsWorld {
     water_planes: Vec<DynamicsWaterPlane>,
     water_fields: Vec<NativeDynamicsWaterFieldEntry>,
     oceans: Vec<NativeDynamicsOceanEntry>,
+    places: Vec<NativeDynamicsPlaceWaterEntry>,
     floating: Vec<u64>,
     /// The time of its waves, and the call that last set it by.
     water_clock: water::WaterClock,
@@ -324,6 +327,7 @@ impl RuntimeDynamicsBridge {
             appearance: None,
             water_fields: None,
             oceans: None,
+            places: None,
             parted_voxel_bodies: BTreeMap::new(),
             warnings: Default::default(),
         }
@@ -379,6 +383,7 @@ impl RuntimeDynamicsBridge {
                 water_planes: Vec::new(),
                 water_fields: Vec::new(),
                 oceans: Vec::new(),
+                places: Vec::new(),
                 floating: Vec::new(),
                 water_clock: Default::default(),
             },

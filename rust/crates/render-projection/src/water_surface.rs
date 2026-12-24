@@ -1,5 +1,5 @@
-//! Water field surfaces as renderer nodes (#9884): one static mesh instance
-//! per drawn field, its mesh redefined from each new snapshot.
+//! Water surfaces as renderer nodes (#9884): one static mesh instance per
+//! drawn water field or voxel place, its mesh redefined from each new snapshot.
 //!
 //! [`water_surface_mesh`] builds the mesh from a snapshot's cells: each wet
 //! cell's two triangles over corners at the mean surface of the wet cells
@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use render_model::{
     MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor, MeshBufferLayout,
     MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
-    MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, RenderDiff, RenderLayer,
+    MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, MeshStream, RenderDiff, RenderLayer,
     RenderMetadata, ShadowCasting, StaticMeshAsset, StaticMeshInstanceDescriptor, Transform,
 };
 
@@ -229,53 +229,65 @@ struct Projected {
     visible: bool,
 }
 
-/// The drawn surfaces of every presented water field.
+/// The drawn surfaces of every presented water field, or of every voxel
+/// place's water.
 #[derive(Debug, Clone)]
 pub struct WaterSurfaceProjector {
+    /// What its meshes are named after.
+    name: &'static str,
     registry: StableHandleRegistry<u64>,
     fields: BTreeMap<u64, Projected>,
     /// Fields whose node was made since [`Self::begin_call`].
     fresh: BTreeSet<u64>,
 }
 
-impl Default for WaterSurfaceProjector {
-    fn default() -> Self {
+impl WaterSurfaceProjector {
+    pub fn of_fields() -> Self {
+        Self::new("water-field", RenderHandleNamespace::WATER_SURFACE)
+    }
+
+    pub fn of_places() -> Self {
+        Self::new("place-water", RenderHandleNamespace::PLACE_WATER)
+    }
+
+    fn new(name: &'static str, namespace: RenderHandleNamespace) -> Self {
         Self {
-            registry: StableHandleRegistry::new(RenderHandleNamespace::WATER_SURFACE),
+            name,
+            registry: StableHandleRegistry::new(namespace),
             fields: BTreeMap::new(),
             fresh: BTreeSet::new(),
         }
     }
-}
 
-/// The static mesh a field's surface draws as.
-pub fn water_surface_asset(field: u64) -> String {
-    format!("mesh/water-field-{field}")
-}
+    /// The static mesh a field's surface draws as.
+    pub fn asset(&self, field: u64) -> String {
+        format!("mesh/{}-{field}", self.name)
+    }
 
-impl WaterSurfaceProjector {
     /// A product call begins: what it makes is fresh until the next.
     pub fn begin_call(&mut self) {
         self.fresh.clear();
     }
 
-    /// Draw `mesh` for the field with the material `material` (a catalog
-    /// id), or hide its surface when there is none.
+    /// Draw `mesh` for the field, whatever its own name, or hide its surface
+    /// when there is none.
     pub fn draw(
         &mut self,
         field: u64,
         placement: WaterSurfacePlacement,
-        mesh: Option<&WaterSurfaceMesh>,
-        material: &str,
+        mesh: Option<StaticMeshAsset>,
     ) -> Vec<RenderDiff> {
         let mut operations = Vec::new();
         let Some(mesh) = mesh else {
             operations.extend(self.show(field, false));
             return operations;
         };
-        let asset = water_surface_asset(field);
+        let asset = self.asset(field);
         operations.push(RenderDiff::DefineStaticMesh {
-            asset: surface_asset(&asset, mesh, material),
+            asset: StaticMeshAsset {
+                asset: asset.clone(),
+                ..mesh
+            },
         });
         match self.fields.get_mut(&field) {
             Some(_) => {
@@ -363,7 +375,7 @@ impl WaterSurfaceProjector {
             let operations = [
                 RenderDiff::Destroy { handle },
                 RenderDiff::ReleaseStaticMesh {
-                    asset: water_surface_asset(field),
+                    asset: self.asset(field),
                 },
             ];
             if self.fresh.remove(&field) {
@@ -383,18 +395,56 @@ fn transform(placement: WaterSurfacePlacement) -> Transform {
     }
 }
 
-fn surface_asset(asset: &str, mesh: &WaterSurfaceMesh, material: &str) -> StaticMeshAsset {
+/// A field's surface as a mesh with a catalog material.
+pub fn water_field_asset(mesh: &WaterSurfaceMesh, material: &str) -> StaticMeshAsset {
+    water_asset(
+        [&mesh.positions, &mesh.normals, &mesh.uvs].map(|stream| stream.clone().into()),
+        mesh.indices.clone().into(),
+        MeshBoundsDescriptor {
+            min: mesh.min,
+            max: mesh.max,
+        },
+        &[(mesh.indices.len(), material)],
+    )
+}
+
+/// A mesh for [`WaterSurfaceProjector::draw`] to name: its positions, normals
+/// and texture coordinates, and its indices, so many for each material in
+/// turn.
+pub fn water_asset(
+    [positions, normals, uvs]: [MeshStream<f32>; 3],
+    indices: MeshStream<u32>,
+    bounds: MeshBoundsDescriptor,
+    parts: &[(usize, &str)],
+) -> StaticMeshAsset {
     let attribute = |name, components| MeshAttribute {
         name,
         components,
         kind: MeshAttributeKind::F32,
     };
+    let mut start = 0;
+    let parts = (0..).zip(parts).filter(|(_, (count, _))| *count > 0);
+    let (groups, material_slots) = parts
+        .map(|(slot, &(count, material))| {
+            let group = MeshGroupDescriptor {
+                material_slot: slot,
+                start,
+                count: count as u32,
+            };
+            start += count as u32;
+            let slot = MeshMaterialSlot {
+                slot,
+                material: material.to_owned(),
+            };
+            (group, slot)
+        })
+        .unzip();
     StaticMeshAsset {
-        asset: asset.to_owned(),
+        asset: String::new(),
         payload: MeshPayloadDescriptor {
             layout: MeshBufferLayout {
-                vertex_count: (mesh.positions.len() / 3) as u32,
-                index_count: mesh.indices.len() as u32,
+                vertex_count: (positions.len() / 3) as u32,
+                index_count: indices.len() as u32,
                 index_width: MeshIndexWidth::U32,
                 attributes: vec![
                     attribute(MeshAttributeName::Position, 3),
@@ -402,21 +452,14 @@ fn surface_asset(asset: &str, mesh: &WaterSurfaceMesh, material: &str) -> Static
                     attribute(MeshAttributeName::Uv, 2),
                 ],
             },
-            groups: vec![MeshGroupDescriptor {
-                material_slot: 0,
-                start: 0,
-                count: mesh.indices.len() as u32,
-            }],
-            bounds: MeshBoundsDescriptor {
-                min: mesh.min,
-                max: mesh.max,
-            },
+            groups,
+            bounds,
             source: MeshPayloadSource::Inline {
-                positions: mesh.positions.clone().into(),
-                normals: mesh.normals.clone().into(),
-                uvs: Some(mesh.uvs.clone().into()),
+                positions,
+                normals,
+                uvs: Some(uvs),
                 colors: None,
-                indices: mesh.indices.clone().into(),
+                indices,
             },
             provenance: MeshProvenance::Generated,
             layer_weights: None,
@@ -429,10 +472,7 @@ fn surface_asset(asset: &str, mesh: &WaterSurfaceMesh, material: &str) -> Static
             product_data: None,
             water_bed: None,
         },
-        material_slots: vec![MeshMaterialSlot {
-            slot: 0,
-            material: material.to_owned(),
-        }],
+        material_slots,
         collision: MeshCollisionPolicy::VisualOnly,
         deferred: false,
     }

@@ -197,6 +197,7 @@ fn a_sea_past_the_edge_comes_in_to_its_own_height_and_goes_out_again() {
         min: [3.0, 0.0, 0.0],
         max: [3.0, 2.0, 2.0],
         level,
+        pool: None,
     };
     run.water.set_outside(7, Some(sea(1.2)));
     run.advance(120.0);
@@ -241,6 +242,31 @@ fn a_pump_fills_a_pit_and_a_drain_empties_it_and_both_are_counted() {
     assert!((run.water.account().taken - 2.0 + left).abs() < 1.0e-3);
     run.advance(60.0);
     assert!(run.water.rests());
+}
+
+/// A tank 2 m deep, filled in one piece, in slices, and by two boxes that
+/// overlap.
+#[test]
+fn a_tank_filled_by_many_boxes_is_the_tank_filled_by_one() {
+    let whole = CellBox::new([1, 1, 1], [23, 17, 23]);
+    let mut scene = rock([24, 24, 24], &[([1, 1, 1], [23, 24, 23])], whole);
+    let slices = (1..23).map(|z| CellBox::new([1, 1, z], [23, 17, z + 1]));
+    let lapped = [[1, 15], [9, 23]].map(|[from, to]| CellBox::new([from, 1, 1], [to, 17, 23]));
+    let fills = [vec![whole], slices.collect(), lapped.to_vec()];
+    let mut stood = Vec::new();
+    for water in fills {
+        scene.water = water;
+        let mut run = Run::new(&scene);
+        run.advance(1.0);
+        assert!(run.water.rests(), "stirs");
+        stood.push(run.water.volume());
+    }
+    let open = 22.0 * 22.0 * 16.0 * 0.125_f64.powi(3);
+    println!("{stood:?} of {open}");
+    assert!((stood[0] / open - 1.0).abs() < 0.01, "{stood:?}");
+    for other in &stood[1..] {
+        assert!((other - stood[0]).abs() < 1.0e-3, "{stood:?}");
+    }
 }
 
 #[test]

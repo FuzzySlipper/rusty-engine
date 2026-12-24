@@ -1,11 +1,11 @@
 //! What the product puts in and takes out, and what stands past the place's
 //! edge.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use voxel_pockets::Pockets;
 
-use crate::{space::NodeId, Water};
+use crate::{space::NodeId, water::FILM, Water};
 
 /// The head over a room's ceiling that a feed still gives against, m.
 const FEED_HEAD: f32 = 10.0;
@@ -20,13 +20,46 @@ pub struct Source {
     pub rate: f64,
 }
 
+/// A box of voxels with water in it up to a height, m.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tank {
+    pub min: [usize; 3],
+    pub max: [usize; 3],
+    pub level: f32,
+}
+
+impl Tank {
+    fn contains(&self, voxel: [usize; 3]) -> bool {
+        (0..3).all(|k| (self.min[k]..self.max[k]).contains(&voxel[k]))
+    }
+
+    /// The share of a layer of voxels that is under its water.
+    fn under(&self, layer: usize, edge: f32) -> f32 {
+        (self.level / edge - layer as f32).clamp(0.0, 1.0)
+    }
+}
+
 /// Water that stands past the place's edge, at the openings whose middles are
 /// in the box: a sea, a river, a sewer. Elsewhere is open air.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Outside {
     pub min: [f32; 3],
     pub max: [f32; 3],
-    pub level: f32,
+    pub level: f64,
+    /// None for water that nothing raises or lowers, as a sea.
+    pub pool: Option<Pool>,
+}
+
+/// Water past the edge that what crosses raises and lowers, so that neither
+/// side runs on after the other by a reading that is already old.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pool {
+    /// How high its ground lies: a dry one gives nothing.
+    pub bed: f32,
+    /// m².
+    pub area: f64,
+    /// What of [`Water::crossed`] its level already counts, m³.
+    pub had: f64,
 }
 
 /// A source and the nodes its box reaches.
@@ -142,25 +175,40 @@ impl Water {
         }
     }
 
-    /// Fills what is open in a box up to a height, as water that has long
-    /// stood there: what is under it already presses as it will.
-    pub fn fill(&mut self, pockets: &Pockets, min: [usize; 3], max: [usize; 3], level: f32) {
+    /// Fills what is open in the boxes, as water that has long stood there:
+    /// what is under it already presses as it will. Boxes that share a room
+    /// fill it together, and what already stands there counts for them.
+    pub fn fill(&mut self, pockets: &Pockets, tanks: &[Tank]) {
         let edge = self.space.edge();
-        let mut nodes: BTreeMap<NodeId, f32> = BTreeMap::new();
-        let mut highest = 0.0_f32;
-        for y in min[1]..max[1] {
-            let under = (level / edge - y as f32).clamp(0.0, 1.0);
-            for z in min[2]..max[2] {
-                for x in min[0]..max[0] {
-                    let Some(pocket) = pockets.pocket_at([x, y, z]).filter(|_| under > 0.0) else {
-                        continue;
-                    };
-                    *nodes.entry(self.space.id(pocket)).or_default() += under * edge.powi(3);
-                    highest = highest.max((y as f32 + under) * edge);
+        // Each node's water, and the top of what stands over it.
+        let mut nodes: BTreeMap<NodeId, (f32, f32)> = BTreeMap::new();
+        for (index, tank) in tanks.iter().enumerate() {
+            let mut filled: BTreeSet<NodeId> = BTreeSet::new();
+            let mut highest = 0.0_f32;
+            for y in tank.min[1]..tank.max[1] {
+                let under = tank.under(y, edge);
+                for z in tank.min[2]..tank.max[2] {
+                    for x in tank.min[0]..tank.max[0] {
+                        let before = (tanks[..index].iter())
+                            .filter(|tank| tank.contains([x, y, z]))
+                            .fold(0.0, |most: f32, tank| most.max(tank.under(y, edge)));
+                        let Some(pocket) = pockets.pocket_at([x, y, z]).filter(|_| under > before)
+                        else {
+                            continue;
+                        };
+                        let id = self.space.id(pocket);
+                        filled.insert(id);
+                        nodes.entry(id).or_default().0 += (under - before) * edge.powi(3);
+                        highest = highest.max((y as f32 + under) * edge);
+                    }
                 }
             }
+            for id in filled {
+                let top = &mut nodes.get_mut(&id).expect("filled").1;
+                *top = top.max(highest);
+            }
         }
-        for (node, volume) in nodes {
+        for (node, (volume, highest)) in nodes {
             let volume = if volume >= self.space.node(node).volume * 0.9999 {
                 self.volume_under(node, highest)
             } else {
@@ -189,10 +237,36 @@ impl Water {
         }
     }
 
-    /// What has gone out to an outside since this was last asked, m³, less
-    /// what came in from it.
-    pub fn crossed(&mut self) -> BTreeMap<u64, f64> {
-        std::mem::take(&mut self.crossed)
+    /// What has ever gone out to each outside, m³, less what came in from it.
+    pub fn crossed(&self) -> &BTreeMap<u64, f64> {
+        &self.crossed
+    }
+
+    /// The height an outside presses at now, and whether it has any water to
+    /// give.
+    fn stands(&self, id: u64, outside: &Outside) -> (f32, bool) {
+        let Some(pool) = outside.pool else {
+            return (outside.level as f32, true);
+        };
+        let crossed = self.crossed.get(&id).copied().unwrap_or(0.0);
+        let level = (outside.level + (crossed - pool.had) / pool.area) as f32;
+        (level.max(pool.bed), level > pool.bed + FILM)
+    }
+
+    /// Raises and lowers the pools past the edge by what crossed.
+    pub(crate) fn move_pools(&mut self) {
+        if self.outsides.values().all(|outside| outside.pool.is_none()) {
+            return;
+        }
+        let stands: BTreeMap<u64, (f32, bool)> = (self.outsides.iter())
+            .filter(|(_, outside)| outside.pool.is_some())
+            .map(|(id, outside)| (*id, self.stands(*id, outside)))
+            .collect();
+        for (node, whose) in &self.past {
+            if let Some((head, gives)) = whose.and_then(|id| stands.get(&id)) {
+                self.nodes[*node as usize].hold(*head, *gives);
+            }
+        }
     }
 
     /// Holds a node past the edge at the water that stands there, or below
@@ -208,12 +282,12 @@ impl Water {
             (0..3).all(|k| (outside.min[k] - slack..=outside.max[k] + slack).contains(&middle[k]))
         });
         let dry = self.space.node(id).floor - 1.0;
-        let head = whose.map_or(dry, |(_, outside)| outside.level);
+        let (head, gives) = whose.map_or((dry, true), |(id, outside)| self.stands(*id, outside));
         let whose = whose.map(|(id, _)| *id);
         let state = &mut self.nodes[id as usize];
         let (changed, was) = (!state.held || state.head != head, state.head);
         state.held = true;
-        (state.head, state.level) = (head, head);
+        state.hold(head, gives);
         let known = self.past.insert(id, whose).flatten();
         let inner = link.nodes[usize::from(link.nodes[0] == id)];
         let meets = was.max(head) > link.sill || self.nodes[inner as usize].volume > 0.0;

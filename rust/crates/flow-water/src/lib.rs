@@ -41,7 +41,7 @@ mod water;
 pub use edit::Displaced;
 pub use readings::{Readings, Room, Sample, Wet};
 pub use sheet::{Mesh, Sheet, Stream};
-pub use sources::{Outside, Source};
+pub use sources::{Outside, Pool, Source, Tank};
 pub use water::{Account, Saved, Water};
 
 const GRAVITY: f32 = 9.81;

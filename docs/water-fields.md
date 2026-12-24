@@ -25,8 +25,8 @@ channel, dams it, and lets a swimmer swim in the flood.
 A field is a grid of square cells with one bed height and one water depth each:
 column water, one surface over any point. It covers rivers, lakes, floods,
 currents and drains. It does not model stacked water (a river over a cave),
-pouring, spray or splashing. `rust/crates/flow-water` does the first two inside
-voxel buildings and caves; products cannot use it yet.
+pouring, spray or splashing. [Water in places](place-water.md) does the first
+two inside voxel buildings and caves, and runs out into a field.
 
 Water moves between neighbouring cells by the difference in their surfaces,
 slowed by bed roughness (Manning's `n`, `WaterFieldPolicy.Roughness`, 0.03 by
@@ -168,7 +168,8 @@ read cells and draw its own surface.
 
 ## Limits
 
-- One surface per point; no stacked water, falling water or spray.
+- One surface per point; no stacked water, falling water or spray
+  ([water in places](place-water.md) has the first two).
 - The worker is one thread for all fields, stepping each field in turn;
   `Threads` splits one field's step across threads by rows, worthwhile above
   about 128 × 128 cells.

@@ -543,6 +543,18 @@ pub struct NativeDynamicsWaterFieldEntry {
     pub angular_drag: f32,
 }
 
+/// A voxel place's water as Dynamics water: what floats in the place floats in
+/// that alone, and in none where the place is dry. A flooded tunnel lifts it
+/// against the ceiling, and a current takes it along.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeDynamicsPlaceWaterEntry {
+    pub place: NativeVoxelPlaceHandle,
+    pub density: f32,
+    pub linear_drag: f32,
+    pub angular_drag: f32,
+}
+
 /// An ocean as Dynamics water: every solver substep, everything that floats
 /// takes the waves that stand where it is at that moment. The drags are for
 /// bodies that float by their own shape; a hull has its own.
@@ -557,10 +569,10 @@ pub struct NativeDynamicsOceanEntry {
 }
 
 /// Replaces a world's water and the bodies it acts on. A floating body takes
-/// the first water field whose wet cells lie under its centre, else the
-/// first plane whose rectangle holds its centre, else the first ocean with
-/// water there. It floats in that one alone. The water does not feel the
-/// body.
+/// the first place its centre is in, else the first water field whose wet
+/// cells lie under it, else the first plane whose rectangle holds it, else the
+/// first ocean with water there. It floats in that one alone. The water does
+/// not feel the body.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeDynamicsWaterRequest {
@@ -571,6 +583,8 @@ pub struct NativeDynamicsWaterRequest {
     pub fields_len: usize,
     pub oceans: *const NativeDynamicsOceanEntry,
     pub oceans_len: usize,
+    pub places: *const NativeDynamicsPlaceWaterEntry,
+    pub places_len: usize,
     pub bodies: *const NativeDynamicsBodyHandle,
     pub bodies_len: usize,
 }
@@ -581,6 +595,7 @@ pub struct NativeDynamicsWaterReceipt {
     pub planes: u32,
     pub fields: u32,
     pub oceans: u32,
+    pub places: u32,
     pub bodies: u32,
 }
 

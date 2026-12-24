@@ -167,7 +167,12 @@ fn half_life(seconds: f32) -> Option<f64> {
 
 /// The fine voxels whose middles a box in the session's frame holds, or the
 /// one its middle is in; none of them past the area's edge.
-fn voxels(area: &Area, corner: [f64; 3], centre: NativeVec3, half: NativeVec3) -> [[usize; 3]; 2] {
+pub(super) fn voxels(
+    area: &Area,
+    corner: [f64; 3],
+    centre: NativeVec3,
+    half: NativeVec3,
+) -> [[usize; 3]; 2] {
     let (centre, half) = (metres(centre), metres(half));
     let mut corners = [[0; 3]; 2];
     for axis in 0..3 {
@@ -228,11 +233,11 @@ impl Place {
     }
 
     fn smoke_readout(&self) -> NativeSmokeReadout {
-        let pending = self.shared.pending.lock().expect("voxel place pending");
+        let (pending_seconds, dropped_seconds) = self.owes();
         let waits = NativeSmokeReadout {
             at_rest: !self.smokes(self.revision != self.latest.revision),
-            pending_seconds: pending.seconds(),
-            dropped_seconds: pending.dropped,
+            pending_seconds,
+            dropped_seconds,
             ..NativeSmokeReadout::default()
         };
         let Some(smoke) = &self.latest.smoke else {

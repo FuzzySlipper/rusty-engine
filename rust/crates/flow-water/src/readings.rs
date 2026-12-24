@@ -3,7 +3,10 @@
 
 use voxel_pockets::{Node, Pockets};
 
-use crate::sheet::{Patch, Stream};
+use crate::{
+    sheet::{Patch, Stream},
+    Saved,
+};
 
 /// One node with water in it, or right above some.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,6 +65,29 @@ impl Readings {
         &self.wet
     }
 
+    /// What to keep of the water while its place is not there: for each node
+    /// that holds some, its lowest voxel and the volume. What flows stops.
+    pub fn save(&self, pockets: &Pockets) -> Vec<Saved> {
+        let side = pockets.side();
+        let at = |voxel: usize| [voxel % side, voxel / side % side, voxel / (side * side)];
+        let held = self.wet.iter().filter(|wet| wet.volume > 0.0);
+        held.filter_map(|wet| {
+            let corner = pockets.cell_place(wet.node.cell).map(|along| along * side);
+            let voxel = (0..side.pow(3))
+                .filter(|&voxel| {
+                    let at = at(voxel);
+                    pockets.pocket_at([0, 1, 2].map(|k| corner[k] + at[k])) == Some(wet.node)
+                })
+                .min_by_key(|&voxel| at(voxel)[1])?;
+            Some(Saved {
+                cell: wet.node.cell,
+                voxel: voxel as u32,
+                volume: wet.volume,
+            })
+        })
+        .collect()
+    }
+
     /// The water at a point of the reading of the place that these were taken
     /// with; none in solid and past the edge.
     pub fn sample(&self, pockets: &Pockets, point: [f32; 3]) -> Option<Sample> {
@@ -94,6 +120,26 @@ impl Readings {
             falling: wet.share * wet.falling,
             velocity: wet.velocity,
         })
+    }
+
+    /// The first water that stands at a point or below it, down to what is
+    /// solid: what a body at the point floats in, or would fall into.
+    pub fn under(&self, pockets: &Pockets, point: [f32; 3]) -> Option<Sample> {
+        let mut at = point;
+        loop {
+            let sample = self.sample(pockets, at)?;
+            if sample.surface.is_some() {
+                return Some(sample);
+            }
+            // On through the floor of the cell, if that is open here.
+            let floor = (at[1] / self.cell).floor() * self.cell;
+            let foot = [at[0], floor + 0.5 * self.edge, at[2]];
+            let voxel = |at: [f32; 3]| at.map(|along| (along / self.edge) as usize);
+            if pockets.pocket_at(voxel(foot)) != pockets.pocket_at(voxel(at)) {
+                return None;
+            }
+            at[1] = floor - 0.5 * self.edge;
+        }
     }
 
     /// The water of a box of the place, in metres.

@@ -57,6 +57,8 @@ pub(super) fn engine_api(
     dynamics_bridge.bind_appearance(appearance_bridge);
     dynamics_bridge.bind_water_fields(water_field_bridge);
     dynamics_bridge.bind_oceans(ocean_bridge);
+    dynamics_bridge.bind_places(voxel_place_bridge);
+    voxel_place_bridge.bind_appearance(appearance_bridge);
     ocean_bridge.bind_appearance(appearance_bridge);
     voxel_bodies_bridge.bind_dynamics(dynamics_bridge);
     voxel_bodies_bridge.bind_spatial(spatial_bridge);
@@ -84,6 +86,7 @@ pub(super) fn engine_api(
         vegetation: crate::vegetation::api(vegetation_bridge, appearance_bridge),
         voxel_place: crate::voxel_place::api(voxel_place_bridge),
         smoke: crate::voxel_place::smoke_api(voxel_place_bridge),
+        place_water: crate::voxel_place::water_api(voxel_place_bridge),
         water_field: crate::water_field::api(water_field_bridge, appearance_bridge),
         ocean: crate::ocean::api(ocean_bridge),
         voxel_bodies: crate::voxel_bodies::api(voxel_bodies_bridge),

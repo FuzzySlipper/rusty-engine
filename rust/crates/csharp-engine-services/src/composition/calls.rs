@@ -233,7 +233,7 @@ impl EngineServiceSet {
         self.vegetation.settle_colliders(&mut self.spatial);
         // Places take the voxels that changed, and what flows in them the time
         // this call admitted.
-        self.voxel_place.settle();
+        self.voxel_place.settle(&mut self.water_field, &self.ocean);
         // Water fields take the time this call admitted and draw what their
         // workers last published.
         self.water_field.settle()?;
@@ -263,6 +263,7 @@ impl EngineServiceSet {
         // ahead of its Graphics work, which may release a material they drew
         // with.
         let mut early = std::mem::take(&mut self.water_field.early);
+        early.append(&mut self.voxel_place.early);
         let (mut gone, mut bodies) = self.voxel_bodies.take_drawing();
         early.append(&mut gone);
         if !early.is_empty() {
@@ -272,6 +273,7 @@ impl EngineServiceSet {
             );
         }
         output.frames.append(&mut self.water_field.frames);
+        output.frames.append(&mut self.voxel_place.frames);
         output.frames.append(&mut bodies);
         // Terrain, vegetation and water stage what they draw as the call
         // settles, a tile a worker placed among it in the call that takes

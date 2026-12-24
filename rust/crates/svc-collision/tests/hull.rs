@@ -145,7 +145,7 @@ impl Barge {
             density: SEA,
             ..Default::default()
         };
-        self.solver.set_moving_water(&[], &[sea]);
+        self.solver.set_moving_water(&[], &[], &[sea]);
         self
     }
 
@@ -660,6 +660,7 @@ fn a_buoy_and_a_raft_ride_every_crest_at_their_own_draft() {
         .set_water(Vec::new(), (0..3).map(DynamicsBodyId))
         .unwrap();
     solver.set_moving_water(
+        &[],
         &[],
         &[DynamicsFluid {
             density: SEA,

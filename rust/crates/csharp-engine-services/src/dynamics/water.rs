@@ -1,5 +1,6 @@
 //! What a Dynamics world's bodies float in: the product's planes, water
-//! fields and oceans asked as each step begins, and the hulls bodies float by.
+//! fields, voxel places and oceans asked as each step begins, and the hulls
+//! bodies float by.
 
 use engine_spatial::{
     DynamicsFluid, DynamicsHull, DynamicsHullCell, DynamicsHullDrag, DynamicsWave, DynamicsWaves,
@@ -8,6 +9,7 @@ use engine_spatial::{
 use super::*;
 use crate::{
     ocean::{OceanMoment, RuntimeOceanBridge},
+    voxel_place::{PlaceMoment, RuntimeVoxelPlaceBridge},
     water_field::RuntimeWaterFieldBridge,
 };
 
@@ -47,9 +49,11 @@ impl WaterClock {
     }
 }
 
-/// The moving water of one step: water fields for the hulls over them, held
-/// as they were when it began, then oceans at each step's own time.
+/// The moving water of one step: places, then water fields for the hulls over
+/// them, each held as it was when it began, then oceans at each step's own
+/// time.
 pub(super) struct StepWaves {
+    places: Vec<Option<PlaceMoment>>,
     fields: Vec<u64>,
     oceans: Vec<u64>,
     water_fields: Option<&'static RuntimeWaterFieldBridge>,
@@ -76,6 +80,10 @@ impl DynamicsWaves for StepWaves {
         span: f64,
         rest: &mut Option<[f64; 2]>,
     ) -> Option<DynamicsWave> {
+        if let Some(held) = self.places.get(index) {
+            return held.as_ref()?.wave(place);
+        }
+        let index = index - self.places.len();
         let Some(&field) = self.fields.get(index) else {
             let moment = self.moments.get(index - self.fields.len())?;
             return moment.as_ref()?.wave(place, span, rest);
@@ -93,9 +101,21 @@ impl DynamicsWaves for StepWaves {
             surface_speed: 0.0,
         })
     }
+
+    fn decides(&self, index: usize, place: [f64; 3]) -> bool {
+        match self.places.get(index) {
+            Some(held) => held.as_ref().is_some_and(|held| held.holds(place)),
+            None => self.water(index, place, f64::INFINITY, &mut None).is_some(),
+        }
+    }
 }
 
 impl RuntimeDynamicsBridge {
+    pub(crate) fn bind_places(&mut self, places: &mut RuntimeVoxelPlaceBridge) {
+        // As `bind_water_fields`.
+        self.places = Some(places as *mut RuntimeVoxelPlaceBridge);
+    }
+
     pub(crate) fn bind_water_fields(&mut self, water_fields: &mut RuntimeWaterFieldBridge) {
         // The sibling bridge is retained by EngineServiceSet; the pointer is
         // refreshed while assembling the call table and used only during a
@@ -121,6 +141,8 @@ impl RuntimeDynamicsBridge {
             unsafe { borrowed_slice(request.fields, request.fields_len, "Dynamics water fields")? };
         let oceans =
             unsafe { borrowed_slice(request.oceans, request.oceans_len, "Dynamics oceans")? };
+        let places =
+            unsafe { borrowed_slice(request.places, request.places_len, "Dynamics voxel places")? };
         let bodies = unsafe {
             borrowed_slice(
                 request.bodies,
@@ -133,6 +155,8 @@ impl RuntimeDynamicsBridge {
         }
         let water_fields = self.water_fields();
         let living = self.oceans();
+        // SAFETY: as `water_fields`, for `bind_places`.
+        let standing = self.places.map(|bridge| unsafe { &*bridge });
         // An entry's density and drags act on every body it floats, every
         // step: not finite, they would spread a NaN impulse; negative, they
         // count as zero.
@@ -141,7 +165,7 @@ impl RuntimeDynamicsBridge {
             let values = [density, linear_drag, angular_drag];
             if !values.iter().all(|value| value.is_finite()) {
                 return Err(refused(
-                    "a water field or ocean entry's density and drags are finite",
+                    "a voxel place, water field or ocean entry's density and drags are finite",
                 ));
             }
             negative_entry |= values.iter().any(|value| *value < 0.0);
@@ -179,12 +203,32 @@ impl RuntimeDynamicsBridge {
                 ..*entry
             });
         }
+        let mut flooded = Vec::with_capacity(places.len());
+        for entry in places {
+            if !standing.is_some_and(|bridge| bridge.lives(entry.place.value)) {
+                return Err(refused(
+                    "a Dynamics place water entry names a voxel place that does not live",
+                ));
+            }
+            let [density, linear_drag, angular_drag] =
+                rates(entry.density, entry.linear_drag, entry.angular_drag)?;
+            flooded.push(NativeDynamicsPlaceWaterEntry {
+                density,
+                linear_drag,
+                angular_drag,
+                ..*entry
+            });
+        }
         let fluid = |density: f32, linear_drag: f32, angular_drag: f32| DynamicsFluid {
             density: f64::from(density),
             linear_drag: f64::from(linear_drag),
             angular_drag: f64::from(angular_drag),
         };
         let moving_fields: Vec<_> = entries
+            .iter()
+            .map(|entry| fluid(entry.density, entry.linear_drag, entry.angular_drag))
+            .collect();
+        let moving_places: Vec<_> = flooded
             .iter()
             .map(|entry| fluid(entry.density, entry.linear_drag, entry.angular_drag))
             .collect();
@@ -217,10 +261,13 @@ impl RuntimeDynamicsBridge {
                 }
                 other => solver_error("CSHARP_DYNAMICS_WATER")(other),
             })?;
-        world.solver.set_moving_water(&moving_fields, &moving_seas);
+        world
+            .solver
+            .set_moving_water(&moving_places, &moving_fields, &moving_seas);
         world.water_planes = planes;
         world.water_fields = entries;
         world.oceans = seas;
+        world.places = flooded;
         world.floating = bodies.iter().map(|body| body.value).collect();
         self.warn(
             "CSHARP_DYNAMICS_WATER",
@@ -230,6 +277,7 @@ impl RuntimeDynamicsBridge {
             planes: request.planes_len as u32,
             fields: request.fields_len as u32,
             oceans: request.oceans_len as u32,
+            places: request.places_len as u32,
             bodies: request.bodies_len as u32,
         })
     }
@@ -299,12 +347,16 @@ impl RuntimeDynamicsBridge {
         // within the synchronous call.
         let water_fields = self.water_fields.map(|bridge| unsafe { &*bridge });
         let ocean_bridge = self.oceans.map(|bridge| unsafe { &*bridge });
+        let place_bridge = self.places.map(|bridge| unsafe { &*bridge });
         let world = self.active_world_mut(world_handle)?;
-        if world.water_fields.is_empty() && world.oceans.is_empty() {
+        if world.water_fields.is_empty() && world.oceans.is_empty() && world.places.is_empty() {
             return Ok(None);
         }
         let [began, commits] = ocean_bridge.map_or([0.0; 2], RuntimeOceanBridge::call);
         Ok(Some(StepWaves {
+            places: (world.places.iter())
+                .map(|entry| place_bridge?.at(entry.place.value))
+                .collect(),
             fields: world
                 .water_fields
                 .iter()

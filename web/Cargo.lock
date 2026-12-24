@@ -843,6 +843,7 @@ dependencies = [
  "csharp-engine-abi",
  "engine-spatial",
  "flow-smoke",
+ "flow-water",
  "parahuman-core",
  "product-container",
  "render-host-contracts",
@@ -1448,6 +1449,13 @@ dependencies = [
 
 [[package]]
 name = "flow-smoke"
+version = "0.1.0"
+dependencies = [
+ "voxel-pockets",
+]
+
+[[package]]
+name = "flow-water"
 version = "0.1.0"
 dependencies = [
  "voxel-pockets",

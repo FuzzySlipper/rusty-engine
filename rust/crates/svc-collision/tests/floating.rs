@@ -449,7 +449,7 @@ impl Floats {
                 linear_drag: drag,
                 angular_drag: drag,
             };
-            solver.set_moving_water(&[], &[sea]);
+            solver.set_moving_water(&[], &[], &[sea]);
         }
         Self {
             solver,

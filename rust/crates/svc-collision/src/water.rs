@@ -234,6 +234,12 @@ pub trait DynamicsWaves {
         span: f64,
         rest: &mut Option<[f64; 2]>,
     ) -> Option<DynamicsWave>;
+
+    /// Whether the moving water `index` decides what a body at `place` floats
+    /// in: wherever it has water, unless it also says where there is none.
+    fn decides(&self, index: usize, place: [f64; 3]) -> bool {
+        self.water(index, place, f64::INFINITY, &mut None).is_some()
+    }
 }
 
 /// What the water did to one body over the latest step, averaged over its

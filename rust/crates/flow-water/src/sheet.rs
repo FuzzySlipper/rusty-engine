@@ -429,6 +429,10 @@ impl Sheet {
             return None;
         }
         let space = water.space();
+        // A hole that is under water on one side is no way for a surface.
+        if link.lintel < here - FILM && space.roofed(link) {
+            return None;
+        }
         let brink = link.sill + BRINK * (here - link.sill);
         let state = &water.nodes[there as usize];
         let height = match state.held {
@@ -440,7 +444,9 @@ impl Sheet {
             let drops = space.node(there).floor < link.sill - 0.5 * space.edge();
             return Some(if drops { brink } else { link.sill });
         }
-        if link.lintel < here.min(height) - FILM {
+        if link.lintel < here.min(height) - FILM
+            || link.lintel < height - FILM && space.roofed(link)
+        {
             return None;
         }
         Some(height.max(brink.min(link.sill)))
@@ -756,7 +762,15 @@ fn ends_in_air(water: &Water, id: LinkId) -> bool {
     let link = space.link(id);
     let to = link.nodes[usize::from(water.flow(id).1 > 0.0)];
     let below = water.level(to).max(space.node(to).floor);
-    below <= link.sill - 0.5 * space.edge()
+    let from = link.nodes[usize::from(water.flow(id).1 < 0.0)];
+    let hole = link.axis != 1 && water.head(from) > link.lintel && space.roofed(link);
+    // What shoots out of a hole does so over water that reaches into it.
+    let foot = if hole {
+        0.5 * (link.sill + link.lintel)
+    } else {
+        link.sill - 0.5 * space.edge()
+    };
+    below <= foot
 }
 
 /// Whether what falls through a node came into it as a stream, which goes on

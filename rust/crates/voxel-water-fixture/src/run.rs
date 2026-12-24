@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use flow_water::{space::NodeId, Displaced, Mesh, Outside, Readings, Sheet, Water};
+use flow_water::{space::NodeId, Displaced, Mesh, Outside, Pool, Readings, Sheet, Tank, Water};
 use svc_water::WaterGrid;
 use voxel_bodies_fixture::Grid;
 use voxel_pockets::{Pockets, Voxels};
@@ -23,9 +23,9 @@ struct Beyond {
     field: WaterGrid,
     /// Water that crossed into the field, less what came back, m³.
     crossed: f64,
-    /// What each row still owes its cell: the field keeps depths in f32, so
-    /// it never takes quite what crossed.
-    rest: Vec<f64>,
+    /// What each row's cell took of what crossed there: the field keeps
+    /// depths in f32, so never quite all.
+    took: Vec<f64>,
     owed: f64,
 }
 
@@ -75,15 +75,14 @@ impl Run {
         }
         let pockets = Pockets::read(&voxels, side);
         let mut water = Water::new(&pockets, f64::from(VOXEL));
-        for body in &scene.water {
-            let level = body.max[1] as f32 * VOXEL;
-            water.fill(
-                &pockets,
-                body.min.map(to_usize),
-                body.max.map(to_usize),
-                level,
-            );
-        }
+        let tanks: Vec<Tank> = (scene.water.iter())
+            .map(|body| Tank {
+                min: body.min.map(to_usize),
+                max: body.max.map(to_usize),
+                level: body.max[1] as f32 * VOXEL,
+            })
+            .collect();
+        water.fill(&pockets, &tanks);
         let room = (0..grid.cells.len())
             .map(|index| {
                 let at = grid.cell(index);
@@ -112,7 +111,7 @@ impl Run {
     /// the place's metre of that `z`; its beds are in the place's heights.
     pub fn join(&mut self, field: WaterGrid) {
         self.beyond = Some(Beyond {
-            rest: vec![0.0; field.length()],
+            took: vec![0.0; field.length()],
             field,
             crossed: 0.0,
             owed: 0.0,
@@ -165,7 +164,12 @@ impl Run {
             let outside = Outside {
                 min: [width, 0.0, z as f32],
                 max: [width, height, z as f32 + 0.999],
-                level: beyond.field.surface(cell),
+                level: beyond.field.surface(cell).into(),
+                pool: Some(Pool {
+                    bed: beyond.field.bed()[cell],
+                    area: f64::from(beyond.field.cell_size().powi(2)),
+                    had: beyond.took[z],
+                }),
             };
             self.water.set_outside(z as u64, Some(outside));
         }
@@ -177,16 +181,15 @@ impl Run {
             return;
         };
         let area = f64::from(beyond.field.cell_size().powi(2));
-        for (z, moved) in self.water.crossed() {
-            beyond.rest[z as usize] += moved;
-        }
-        for z in 0..beyond.field.length() {
+        for (&z, crossed) in self.water.crossed() {
+            let z = z as usize;
             let cell = beyond.field.index(0, z);
             let before = beyond.field.depth()[cell];
-            let after = (before + (beyond.rest[z] / area) as f32).max(0.0);
+            let rest = crossed - beyond.took[z];
+            let after = (before + (rest / area) as f32).max(0.0);
             beyond.field.depth_mut()[cell] = after;
             let took = (f64::from(after) - f64::from(before)) * area;
-            beyond.rest[z] -= took;
+            beyond.took[z] += took;
             beyond.crossed += took;
         }
         beyond.owed += TICK;
@@ -208,8 +211,15 @@ impl Run {
     /// voxels and what was saved, as when the area is unloaded and returns.
     /// The field beyond keeps what it holds and stays joined.
     pub fn unload_and_return(&mut self) {
-        let saved = self.water.save(&self.pockets);
+        let (_, readings) = self.sheet.read(&self.pockets, &self.water);
+        let saved = readings.save(&self.pockets);
         self.pockets = Pockets::read(&self.voxels, self.pockets.side());
+        if let Some(beyond) = &mut self.beyond {
+            // New water counts what crosses from nothing.
+            for (&z, crossed) in self.water.crossed() {
+                beyond.took[z as usize] -= crossed;
+            }
+        }
         self.water = Water::new(&self.pockets, f64::from(VOXEL));
         self.water.restore(&self.pockets, &saved);
         self.sheet = Sheet::new(&self.pockets, &self.water, clear());

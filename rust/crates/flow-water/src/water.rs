@@ -19,7 +19,7 @@ const FALL_LIMIT: f32 = 12.0;
 /// block pushed into water shoves it aside instead of blowing it up.
 const PRESS_LIMIT: f32 = 20.0;
 /// A sheet thinner than this over a sill does not flow, m.
-const FILM: f32 = 1.0e-3;
+pub(crate) const FILM: f32 = 1.0e-3;
 /// A node holding less than this share of its volume counts as dry.
 const DRY: f64 = 1.0e-6;
 /// The share of a head difference that one link may undo in a step.
@@ -100,6 +100,20 @@ pub(crate) struct NodeState {
     pub(crate) held: bool,
 }
 
+impl NodeState {
+    /// Sets a held node's water; one that has none to give stands below what
+    /// it presses at.
+    pub(crate) fn hold(&mut self, head: f32, gives: bool) {
+        self.head = head;
+        self.level = if gives { head } else { f32::NEG_INFINITY };
+    }
+
+    /// Whether it is held and has nothing to give.
+    fn spent(&self) -> bool {
+        self.held && self.level < self.head
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct LinkState {
     /// From the first node to the second, m/s and m³/s.
@@ -118,7 +132,7 @@ pub struct Water {
     pub(crate) awake_nodes: Vec<NodeId>,
     pub(crate) springs: BTreeMap<u64, Spring>,
     pub(crate) outsides: BTreeMap<u64, Outside>,
-    /// What each outside of the product's took in since it was asked, m³.
+    /// What each outside of the product's ever took in, m³.
     pub(crate) crossed: BTreeMap<u64, f64>,
     /// The nodes past the edge, and whose outside each is.
     pub(crate) past: BTreeMap<NodeId, Option<u64>>,
@@ -250,35 +264,6 @@ impl Water {
         let taken = volume.min(self.nodes[node as usize].volume);
         self.add(node, -taken);
         taken
-    }
-
-    /// What to keep of the water while its place is not there: for each node
-    /// that holds some, its lowest voxel and the volume. What flows stops.
-    pub fn save(&self, pockets: &Pockets) -> Vec<Saved> {
-        let side = self.space.side();
-        let mut saved = Vec::new();
-        for (node, state) in self.space.nodes().iter().zip(&self.nodes) {
-            let Some(pocket) = node.as_ref().and_then(|node| node.pocket) else {
-                continue;
-            };
-            if state.volume <= 0.0 {
-                continue;
-            }
-            let corner = self.space.cell_place(pocket.cell).map(|along| along * side);
-            let at = |voxel: usize| [voxel % side, voxel / side % side, voxel / (side * side)];
-            let voxel = (0..side.pow(3))
-                .filter(|&voxel| {
-                    let at = at(voxel);
-                    pockets.pocket_at([0, 1, 2].map(|k| corner[k] + at[k])) == Some(pocket)
-                })
-                .min_by_key(|&voxel| at(voxel)[1]);
-            saved.extend(voxel.map(|voxel| Saved {
-                cell: pocket.cell,
-                voxel: voxel as u32,
-                volume: state.volume,
-            }));
-        }
-        saved
     }
 
     /// Pours back what was saved. What finds its cell filled in meanwhile is
@@ -420,6 +405,7 @@ impl Water {
             self.rest(dt);
         }
         self.steps = self.steps.wrapping_add(1);
+        self.move_pools();
         for at in 0..self.awake_links.len() {
             for node in self.space.link(self.awake_links[at]).nodes {
                 let state = &mut self.nodes[node as usize];
@@ -578,7 +564,7 @@ impl Water {
             let drive = below.head - height.max(above.head);
             let up = drive > 0.0 || speed > 0.0;
             let from = if up { below } else { above };
-            if depth <= 0.0 && drive <= 0.0 {
+            if depth <= 0.0 && drive <= 0.0 || from.spent() {
                 return (0.0, 0.0);
             }
             let over = self.answer(link.area, link.length, below, above, dt) / link.length;
@@ -589,7 +575,7 @@ impl Water {
         }
         let held = match above.held {
             // A sea over the place never runs out.
-            true if depth > 0.0 => f32::MAX,
+            true if depth > 0.0 && !above.spent() => f32::MAX,
             true => 0.0,
             false => (above.volume as f32 - high.volume_below(height)).max(0.0),
         };
@@ -646,7 +632,7 @@ impl Water {
             (ends[1], ends[0])
         };
         let upper = from.head;
-        if upper - link.sill <= FILM {
+        if upper - link.sill <= FILM || from.spent() {
             return (0.0, 0.0);
         }
         // What falls past the opening does not press back through it, and

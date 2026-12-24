@@ -45,6 +45,10 @@ pub(super) struct Snapshot {
     pub(super) velocity: Vec<[f32; 2]>,
     pub(super) volume: f64,
     pub(super) totals: Totals,
+    /// What cells have yet to take or give of what was poured, m³, and how
+    /// many pours that counts.
+    pub(super) owed: BTreeMap<usize, f64>,
+    pub(super) pours: u64,
     pub(super) wet_cells: u32,
     /// Admitted seconds the worker dropped past its wall-time budget.
     pub(super) dropped_seconds: f64,
@@ -63,6 +67,10 @@ pub(super) struct Changes {
     pub(super) sources: Option<Vec<f32>>,
     pub(super) boundaries: BTreeMap<(usize, usize), Boundary>,
     pub(super) bed: BTreeMap<usize, f32>,
+    /// Water put into cells at once, or taken out, m³.
+    pub(super) poured: BTreeMap<usize, f64>,
+    /// How many pours the bridge has made, with the last of these.
+    pub(super) pours: u64,
     pub(super) incarnation: Option<u64>,
     pub(super) policy: Option<Policy>,
     pub(super) draw: Option<Option<f32>>,
@@ -79,6 +87,10 @@ impl Absorb for Changes {
         }
         self.boundaries.extend(later.boundaries);
         self.bed.extend(later.bed);
+        for (cell, volume) in later.poured {
+            *self.poured.entry(cell).or_default() += volume;
+        }
+        self.pours = self.pours.max(later.pours);
         self.incarnation = later.incarnation.or(self.incarnation);
         self.policy = later.policy.or(self.policy);
         self.draw = later.draw.or(self.draw);
@@ -88,6 +100,7 @@ impl Absorb for Changes {
         self.sources.is_none()
             && self.boundaries.is_empty()
             && self.bed.is_empty()
+            && self.poured.is_empty()
             && self.incarnation.is_none()
             && self.policy.is_none()
             && self.draw.is_none()
@@ -130,6 +143,10 @@ pub(super) struct WorkerField {
     load: f64,
     dropped: f64,
     totals: Totals,
+    /// What of the water poured into a cell it has yet to take, m³: depths
+    /// are f32, so it never takes quite all, and a dry one gives none back.
+    owed: BTreeMap<usize, f64>,
+    pours: u64,
     sequence: u64,
     drawn_depth: Option<f32>,
 }
@@ -145,6 +162,8 @@ impl WorkerField {
             load: 0.0,
             dropped: 0.0,
             totals: Totals::default(),
+            owed: BTreeMap::new(),
+            pours: 0,
             sequence: 0,
             drawn_depth: None,
         }
@@ -162,6 +181,11 @@ impl WorkerField {
             self.grid.edit_bed(changes.bed);
             self.bed = self.grid.bed().into();
         }
+        for (cell, volume) in changes.poured {
+            *self.owed.entry(cell).or_default() += volume;
+        }
+        self.pours = self.pours.max(changes.pours);
+        self.settle_owed();
         if let Some(incarnation) = changes.incarnation {
             self.incarnation = incarnation;
         }
@@ -171,6 +195,21 @@ impl WorkerField {
         }
         if let Some(draw) = changes.draw {
             self.drawn_depth = draw;
+        }
+    }
+
+    /// Gives cells the water they are owed, and takes back what they owe as
+    /// far as they have it.
+    fn settle_owed(&mut self) {
+        let area = f64::from(self.grid.cell_size()).powi(2);
+        for (&cell, owed) in &mut self.owed {
+            let depth = &mut self.grid.depth_mut()[cell];
+            let before = f64::from(*depth);
+            *depth = ((before + *owed / area) as f32).max(0.0);
+            let took = (f64::from(*depth) - before) * area;
+            *owed -= took;
+            self.totals.inflow += took.max(0.0);
+            self.totals.outflow += (-took).max(0.0);
         }
     }
 
@@ -240,6 +279,8 @@ impl WorkerField {
             velocity,
             volume: grid.total_volume(),
             totals: self.totals,
+            owed: self.owed.clone(),
+            pours: self.pours,
             wet_cells: (0..grid.cell_count()).filter(|&i| grid.is_wet(i)).count() as u32,
             dropped_seconds: self.dropped,
             steps,

@@ -174,6 +174,8 @@ impl Voyage {
             fields_len: 0,
             oceans: oceans.as_ptr(),
             oceans_len: oceans.len(),
+            places: std::ptr::null(),
+            places_len: 0,
             bodies: bodies.as_ptr(),
             bodies_len: bodies.len(),
         };
@@ -741,6 +743,7 @@ fn a_moored_buoy_follows_the_analytic_crest() {
         .unwrap();
     solver.set_water(Vec::new(), [buoy]).unwrap();
     solver.set_moving_water(
+        &[],
         &[],
         &[DynamicsFluid {
             density: 1025.0,

@@ -13,7 +13,8 @@ use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
 use csharp_engine_abi::*;
 use render_model::{RenderDiff, RenderFrameDiff, RenderLayer};
 use render_projection::{
-    water_surface_mesh, WaterSurfaceCells, WaterSurfacePlacement, WaterSurfaceProjector,
+    water_field_asset, water_surface_mesh, WaterSurfaceCells, WaterSurfacePlacement,
+    WaterSurfaceProjector,
 };
 use svc_water::{Boundary, FlowParams, Side, WaterGrid};
 
@@ -113,6 +114,8 @@ struct Field {
     origin: [f64; 3],
     incarnation: u64,
     admitted: f64,
+    /// How often other water was poured into it.
+    pours: u64,
     /// The policy the latest change selected; its backlog bounds pending work.
     policy: Policy,
     shared: Arc<FieldShared>,
@@ -253,6 +256,18 @@ impl Field {
     }
 }
 
+/// A field's water in a box, as other water meets it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FieldWater {
+    /// The mean height it stands at, and that of its bed.
+    pub(crate) level: f64,
+    pub(crate) bed: f64,
+    /// m².
+    pub(crate) area: f64,
+    /// The last of the pours into the field that this counts.
+    pub(crate) pours: u64,
+}
+
 pub(crate) struct RuntimeWaterFieldBridge {
     spatial: SpatialCollisionSource,
     fields: BTreeMap<u64, Field>,
@@ -275,7 +290,7 @@ impl RuntimeWaterFieldBridge {
             fields: BTreeMap::new(),
             next: 1,
             worker: None,
-            projector: WaterSurfaceProjector::default(),
+            projector: WaterSurfaceProjector::of_fields(),
             admitted_seconds: 0.0,
             frames: Vec::new(),
             early: Vec::new(),
@@ -363,10 +378,8 @@ impl RuntimeWaterFieldBridge {
                 }
             };
             drawn.drawn_cells = mesh.map_or(0, |mesh| mesh.drawn_cells);
-            operations.extend(
-                self.projector
-                    .draw(handle, placement, mesh, &drawn.material_id),
-            );
+            let mesh = mesh.map(|mesh| water_field_asset(mesh, &drawn.material_id));
+            operations.extend(self.projector.draw(handle, placement, mesh));
             drawn.drawn = Some(key);
         }
         if seconds > 0.0 {
@@ -408,6 +421,76 @@ impl RuntimeWaterFieldBridge {
         let placement = field.placement(&self.spatial).map(|value| value as f32);
         let sample = field.sample(x - placement[0], z - placement[2], placement[1]);
         sample.inside.then_some(sample)
+    }
+
+    /// A live field's cells with their middles in a box of the scene (x and
+    /// z), or the one the middle of the box is in.
+    fn cells_in(&self, field: u64, min: [f64; 2], max: [f64; 2]) -> Vec<usize> {
+        let Some(field) = self.fields.get(&field) else {
+            return Vec::new();
+        };
+        let [x, _, z] = field.placement(&self.spatial);
+        let size = f64::from(field.cell_size);
+        let along = |axis: usize, corner: f64, cells: usize| {
+            let at = |place: f64| (place - corner) / size;
+            let first = (at(min[axis]) - 0.5).ceil().max(0.0) as usize;
+            let past = ((at(max[axis]) - 0.5).floor() + 1.0).clamp(0.0, cells as f64) as usize;
+            if first < past {
+                return first..past;
+            }
+            let middle = at(0.5 * (min[axis] + max[axis])).floor();
+            if (0.0..cells as f64).contains(&middle) {
+                middle as usize..middle as usize + 1
+            } else {
+                0..0
+            }
+        };
+        let columns = along(0, x, field.width);
+        along(1, z, field.length)
+            .flat_map(|z| columns.clone().map(move |x| (x, z)))
+            .map(|(x, z)| z * field.width + x)
+            .collect()
+    }
+
+    /// The water of a live field in a box of the scene; `None` outside it.
+    pub(crate) fn stands_in(&self, field: u64, min: [f64; 2], max: [f64; 2]) -> Option<FieldWater> {
+        let cells = self.cells_in(field, min, max);
+        let field = self.fields.get(&field)?;
+        let latest = &field.latest;
+        let mean = |of: &dyn Fn(usize) -> f64| {
+            cells.iter().map(|&cell| of(cell)).sum::<f64>() / cells.len() as f64
+        };
+        let size = f64::from(field.cell_size).powi(2);
+        let bed = field.placement(&self.spatial)[1] + mean(&|cell| latest.bed[cell].into());
+        let owed = |cell| latest.owed.get(&cell).copied().unwrap_or(0.0);
+        let depth = mean(&|cell| f64::from(latest.depth[cell]) + owed(cell) / size);
+        (!cells.is_empty()).then(|| FieldWater {
+            level: bed + depth,
+            bed,
+            area: size * cells.len() as f64,
+            pours: latest.pours,
+        })
+    }
+
+    /// Water that runs into a live field in a box of the scene, or out of it,
+    /// m³, in effect from the next time the field is given. Says which of the
+    /// field's pours it is.
+    pub(crate) fn pour(&mut self, field: u64, min: [f64; 2], max: [f64; 2], volume: f64) -> u64 {
+        let cells = self.cells_in(field, min, max);
+        let Some(field) = self.fields.get_mut(&field) else {
+            return 0;
+        };
+        field.pours += 1;
+        let pours = field.pours;
+        let share = volume / cells.len() as f64;
+        let mut pending = field.shared.pending.lock().expect("water field pending");
+        pending.change(|changes| {
+            for cell in cells {
+                *changes.poured.entry(cell).or_default() += share;
+            }
+            changes.pours = pours;
+        });
+        pours
     }
 
     fn appearance_mut(
@@ -518,6 +601,8 @@ impl RuntimeWaterFieldBridge {
             velocity: grid.velocity().to_vec(),
             volume: grid.total_volume(),
             totals: Totals::default(),
+            owed: BTreeMap::new(),
+            pours: 0,
             wet_cells: (0..cells).filter(|&i| grid.is_wet(i)).count() as u32,
             dropped_seconds: 0.0,
             steps: 0,
@@ -540,6 +625,7 @@ impl RuntimeWaterFieldBridge {
                 origin,
                 incarnation: 0,
                 admitted: 0.0,
+                pours: 0,
                 policy,
                 shared,
                 latest: first,
@@ -967,4 +1053,4 @@ unsafe extern "C" fn read(
 
 #[cfg(test)]
 #[path = "water_field_tests.rs"]
-mod tests;
+pub(crate) mod tests;

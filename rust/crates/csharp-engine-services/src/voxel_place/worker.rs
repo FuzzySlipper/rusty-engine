@@ -8,7 +8,7 @@
 //!
 //! What flows is a field of [`Held`] beside `space`, its changes one of
 //! [`Changes`], and what calls read of it one of [`Snapshot`]: `smoke` of
-//! each ([`super::smoke`]).
+//! each ([`super::smoke`]), and `water` ([`super::water`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -26,6 +26,7 @@ use super::{
     refused,
     smoke::{SmokeChanges, SmokeHeld, SmokeSnapshot},
     space::{Area, Read, Solid, Space},
+    water::{WaterChanges, WaterHeld, WaterSnapshot},
 };
 use crate::{
     admitted_work::{self, Absorb},
@@ -40,6 +41,7 @@ pub(super) struct Changes {
     /// Solids by the product's id; none for one taken away.
     pub(super) solids: BTreeMap<u64, Option<Solid>>,
     pub(super) smoke: SmokeChanges,
+    pub(super) water: WaterChanges,
     /// The number of the latest change among them.
     pub(super) revision: Option<u64>,
 }
@@ -52,6 +54,7 @@ impl Absorb for Changes {
         self.chunks.extend(later.chunks);
         self.solids.extend(later.solids);
         self.smoke.absorb(later.smoke);
+        self.water.absorb(later.water);
         self.revision = later.revision.or(self.revision);
     }
 
@@ -68,8 +71,10 @@ pub(super) struct Snapshot {
     pub(super) counts: Counts,
     /// None until there was any in it.
     pub(super) smoke: Option<Arc<SmokeSnapshot>>,
-    /// The latest change it has.
+    pub(super) water: Option<Arc<WaterSnapshot>>,
+    /// The latest change it has, and the simulated seconds run.
     pub(super) revision: u64,
+    pub(super) ran: f64,
     /// How often its voxels were read, the first time counted.
     pub(super) reads: u64,
     /// The cells the last reading took, and its time.
@@ -103,6 +108,8 @@ pub(super) struct Shared {
     open: BTreeSet<u16>,
     pub(super) pending: Mutex<Pending>,
     pub(super) published: Mutex<Arc<Snapshot>>,
+    /// Told each time another is.
+    pub(super) publishes: Condvar,
 }
 
 impl Shared {
@@ -112,6 +119,7 @@ impl Shared {
             open,
             pending: Mutex::default(),
             published: Mutex::default(),
+            publishes: Condvar::new(),
         }
     }
 }
@@ -120,6 +128,7 @@ impl Shared {
 struct Held {
     space: Space,
     smoke: Option<SmokeHeld>,
+    water: Option<WaterHeld>,
     snapshot: Snapshot,
 }
 
@@ -128,29 +137,37 @@ impl Held {
         Self {
             space: Space::new(shared.area, shared.open.clone()),
             smoke: None,
+            water: None,
             snapshot: Snapshot::default(),
         }
     }
 
-    /// Runs what waited, and says whether anything is not as it was.
-    fn run(&mut self, segments: VecDeque<Segment>) -> bool {
+    /// Runs what waited.
+    fn run(&mut self, segments: VecDeque<Segment>) {
         let mut changed = false;
-        let mut ran = false;
+        let (mut smoked, mut flowed) = (false, false);
         for segment in segments {
             if !segment.changes.is_empty() {
                 self.change(segment.changes);
                 changed = true;
             }
+            self.snapshot.ran += segment.seconds;
             if let (Some(smoke), Some(pockets)) = (&mut self.smoke, &self.snapshot.pockets) {
-                ran |= smoke.run(pockets, segment.seconds);
+                smoked |= smoke.run(pockets, segment.seconds);
+            }
+            if let Some(water) = &mut self.water {
+                flowed |= water.run(segment.seconds);
             }
         }
-        if changed || ran {
-            if let (Some(smoke), Some(pockets)) = (&mut self.smoke, &self.snapshot.pockets) {
-                self.snapshot.smoke = Some(Arc::new(smoke.snapshot(pockets)));
-            }
+        let Some(pockets) = &self.snapshot.pockets else {
+            return;
+        };
+        if let (Some(smoke), true) = (&mut self.smoke, changed || smoked) {
+            self.snapshot.smoke = Some(Arc::new(smoke.snapshot(pockets)));
         }
-        changed || ran
+        if let (Some(water), true) = (&mut self.water, changed || flowed) {
+            self.snapshot.water = Some(Arc::new(water.snapshot(pockets)));
+        }
     }
 
     fn change(&mut self, changes: Changes) {
@@ -164,6 +181,12 @@ impl Held {
         }
         if let Some(smoke) = &mut self.smoke {
             smoke.change(pockets, self.space.materials(), changes.smoke);
+        }
+        if !changes.water.is_empty() && self.water.is_none() {
+            self.water = Some(WaterHeld::new(pockets, self.space.area().fine()));
+        }
+        if let Some(water) = &mut self.water {
+            water.change(pockets, self.space.materials(), changes.water);
         }
     }
 
@@ -182,8 +205,13 @@ impl Held {
             Read::Changed(change) => change.cells.len(),
         };
         let was = self.snapshot.pockets.replace(pockets.clone());
-        if let (Some(smoke), Some(was), Read::Changed(change)) = (&mut self.smoke, was, &read) {
-            smoke.edit(&was, &pockets, change);
+        if let (Some(was), Read::Changed(change)) = (was, &read) {
+            if let Some(smoke) = &mut self.smoke {
+                smoke.edit(&was, &pockets, change);
+            }
+            if let Some(water) = &mut self.water {
+                water.edit(&was, &pockets, change);
+            }
         }
         let snapshot = &mut self.snapshot;
         snapshot.counts = Counts::of(&pockets);
@@ -266,10 +294,9 @@ fn run(registry: &Registry) {
                 continue;
             }
             let held = held.entry(place).or_insert_with(|| Held::new(&shared));
-            if !held.run(segments) {
-                continue;
-            }
+            held.run(segments);
             *shared.published.lock().expect("voxel place slot") = Arc::new(held.snapshot.clone());
+            shared.publishes.notify_all();
         }
         if registry.stop.load(Ordering::Relaxed) {
             return;

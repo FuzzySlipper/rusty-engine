@@ -490,7 +490,7 @@ fn a_presented_field_draws_its_wet_cells_and_holds_its_material() {
     let defined = defined.expect("the surface mesh is defined");
     assert_eq!(
         defined.asset,
-        render_projection::water_surface_asset(valley.field.value)
+        format!("mesh/water-field-{}", valley.field.value)
     );
     assert!(defined.payload.layout.index_count > 0);
     assert!(ops.iter().any(|op| matches!(
@@ -585,7 +585,7 @@ fn malformed_fields_and_calls_outside_a_product_call_are_refused() {
     assert_eq!(receipt_codes(&receipt), ["CSHARP_WATER_FIELD"]);
 }
 
-fn material(api: &NativeEngineApi) -> NativeMaterialHandle {
+pub(crate) fn material(api: &NativeEngineApi) -> NativeMaterialHandle {
     let white = NativeColor {
         r: 1.0,
         g: 1.0,
@@ -638,6 +638,57 @@ fn material(api: &NativeEngineApi) -> NativeMaterialHandle {
     handle
 }
 
+/// A cube for a Dynamics world, let go at a place.
+pub(crate) fn floating_box(
+    world: NativeDynamicsWorldHandle,
+    place: NativeVec3,
+    half: f32,
+    mass: f32,
+) -> NativeDynamicsCreateBodyRequest {
+    NativeDynamicsCreateBodyRequest {
+        world,
+        body: NativeDynamicsBodyConfig {
+            transform: NativeTransform {
+                translation: place,
+                rotation: NativeQuat {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    w: 1.0,
+                },
+                scale: NativeVec3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            },
+            half_extents: NativeVec3 {
+                x: half,
+                y: half,
+                z: half,
+            },
+            properties: NativeDynamicsBodyProperties {
+                mass,
+                mass_policy: NativeDynamicsMassPolicy::default(),
+                linear_velocity: NativeVec3::default(),
+                angular_velocity: NativeVec3::default(),
+                axis_locks: NativeAxisLocks::default(),
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+                gravity_scale: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                collision_groups: u32::MAX,
+                collision_mask: u32::MAX,
+                enabled: true,
+                sleeping: false,
+                continuous_collision: false,
+                sleep: Default::default(),
+            },
+        },
+    }
+}
+
 /// A box named as floating in a Dynamics world whose water is this field
 /// floats on the river at its Archimedes draft and drifts downstream.
 #[test]
@@ -668,52 +719,12 @@ fn dynamics_bodies_float_on_a_water_field() {
         },
         ABI_OK
     );
-    let request = NativeDynamicsCreateBodyRequest {
-        world,
-        body: NativeDynamicsBodyConfig {
-            transform: NativeTransform {
-                translation: NativeVec3 {
-                    x: start.x,
-                    y: river.surface + 0.5,
-                    z: start.z,
-                },
-                rotation: NativeQuat {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                    w: 1.0,
-                },
-                scale: NativeVec3 {
-                    x: 1.0,
-                    y: 1.0,
-                    z: 1.0,
-                },
-            },
-            half_extents: NativeVec3 {
-                x: HALF,
-                y: HALF,
-                z: HALF,
-            },
-            properties: NativeDynamicsBodyProperties {
-                mass: MASS,
-                mass_policy: NativeDynamicsMassPolicy::default(),
-                linear_velocity: NativeVec3::default(),
-                angular_velocity: NativeVec3::default(),
-                axis_locks: NativeAxisLocks::default(),
-                linear_damping: 0.0,
-                angular_damping: 0.0,
-                gravity_scale: 1.0,
-                friction: 0.5,
-                restitution: 0.0,
-                collision_groups: u32::MAX,
-                collision_mask: u32::MAX,
-                enabled: true,
-                sleeping: false,
-                continuous_collision: false,
-                sleep: Default::default(),
-            },
-        },
+    let place = NativeVec3 {
+        x: start.x,
+        y: river.surface + 0.5,
+        z: start.z,
     };
+    let request = floating_box(world, place, HALF, MASS);
     let mut body = NativeDynamicsBodyHandle::default();
     assert_eq!(
         unsafe {
@@ -736,6 +747,8 @@ fn dynamics_bodies_float_on_a_water_field() {
         fields_len: fields.len(),
         oceans: std::ptr::null(),
         oceans_len: 0,
+        places: std::ptr::null(),
+        places_len: 0,
         bodies: bodies.as_ptr(),
         bodies_len: bodies.len(),
     };
