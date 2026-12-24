@@ -109,8 +109,11 @@ public sealed class VoxelUpkeepResult
 /// </code>
 /// It keeps the bodies, and disposes them with itself. The rest stays the product's, which may leave out or change any of it.
 /// </summary>
-public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, DynamicsWorld world) : IDisposable
+public sealed class VoxelUpkeep : IDisposable
 {
+    private readonly IEngineContext _engine;
+    private readonly SpatialSession _session;
+    private readonly DynamicsWorld _world;
     private readonly Dictionary<VoxelBodyReference, LooseVoxelBody> _loose = [];
     private readonly List<VoxelEdit> _edits = [];
     /// <summary>Edits that were made, and not yet looked at for what they left loose.</summary>
@@ -123,11 +126,12 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     private readonly HashSet<VoxelAddress> _cut = [], _stay = [];
     /// <summary>How many of the edits the session has.</summary>
     private int _applied;
-    /// <summary>
-    /// A search for nothing, so that the runtime compiles the call while the product loads and not in the update in which the
-    /// first voxel burns through: that took longer than any search does.
-    /// </summary>
-    private readonly VoxelLooseResult _first = engine.Voxel.FindLoose(new(session, default, default, default, default, default, default, 0));
+
+    public VoxelUpkeep(IEngineContext engine, SpatialSession session, DynamicsWorld world)
+    {
+        (_engine, _session, _world) = (engine, session, world);
+        Rehearse();
+    }
 
     /// <summary>What draws the session. A new one draws it as it is.</summary>
     public VoxelScenePresentation? Scene { get; set; }
@@ -155,13 +159,13 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     /// </summary>
     public VoxelUpkeepResult Follow()
     {
-        ReadOnlyMemory<FireChange> burnt = Fire is null ? default : engine.Fire.ReadChanges(Fire);
-        ReadOnlyMemory<BlastBreak> broken = Blast is null ? default : engine.Blast.ReadBreaks(Blast);
+        ReadOnlyMemory<FireChange> burnt = Fire is null ? default : _engine.Fire.ReadChanges(Fire);
+        ReadOnlyMemory<BlastBreak> broken = Blast is null ? default : _engine.Blast.ReadBreaks(Blast);
         if (burnt.IsEmpty && broken.IsEmpty && _made.Count == 0 && _late.Count == 0) return VoxelUpkeepResult.Nothing;
         Begin();
         VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken };
         long began = Stopwatch.GetTimestamp();
-        broken.BreakBodies(engine.VoxelBodies, burnt, Break, Rules.SmallestBody);
+        broken.BreakBodies(_engine.VoxelBodies, burnt, Break, Rules.SmallestBody);
         TimeSpan bodies = Lap(ref began);
         if (Place is not null)
         {
@@ -170,7 +174,7 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
                 if (change.Panel.Place == Place.Handle.Value && !change.Solid) solids.Add(change.Panel.Id);
             foreach (BlastBreak solid in broken.Span)
                 if (solid.Kind == BlastBreakKind.Solid) solids.Add(solid.Id);
-            foreach (ulong solid in solids) engine.VoxelPlace.RemoveSolid(Place, solid);
+            foreach (ulong solid in solids) _engine.VoxelPlace.RemoveSolid(Place, solid);
             done.Solids = [.. solids];
         }
         List<VoxelEdit> told = [];
@@ -237,7 +241,7 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     /// <summary>As <see cref="Keep(VoxelBody, bool)"/>, for a body that is in the Dynamics world already.</summary>
     public LooseVoxelBody Keep(VoxelBody body, DynamicsBody moving, bool burns = true)
     {
-        if (burns && Fire is not null) engine.Fire.SetBodies(Fire, body);
+        if (burns && Fire is not null) _engine.Fire.SetBodies(Fire, body);
         return Add(body, moving);
     }
 
@@ -274,8 +278,8 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
         foreach (VoxelBodyPiece piece in edited.Pieces.Span)
         {
             // It burns, is drawn and moves as its parent does, except that nothing holds it up any more.
-            VoxelBody body = engine.VoxelBodies.Take(piece.Body);
-            DynamicsBody moving = piece.DynamicsBody.Value != 0 ? engine.VoxelBodies.TakeDynamicsBody(piece.Body)
+            VoxelBody body = _engine.VoxelBodies.Take(piece.Body);
+            DynamicsBody moving = piece.DynamicsBody.Value != 0 ? _engine.VoxelBodies.TakeDynamicsBody(piece.Body)
                 : Bind(body);
             _came.Add(_loose[body] = new(body, moving));
         }
@@ -285,11 +289,11 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     }
 
     private DynamicsBody Bind(VoxelBody body) =>
-        engine.VoxelBodies.Bind(new VoxelBodyBindRequest(body, world, Rules.Body) with { Weights = Rules.Weights });
+        _engine.VoxelBodies.Bind(new VoxelBodyBindRequest(body, _world, Rules.Body) with { Weights = Rules.Weights });
 
     private LooseVoxelBody Add(VoxelBody body, DynamicsBody moving)
     {
-        if (Drawn is not null) engine.VoxelBodies.Show(new(Drawn, body));
+        if (Drawn is not null) _engine.VoxelBodies.Show(new(Drawn, body));
         return _loose[body] = new(body, moving);
     }
 
@@ -329,16 +333,38 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
         edit += Lap(ref began);
         foreach (ReadOnlyMemory<VoxelAddress> piece in _falls)
         {
-            VoxelBodyDetachReceipt left = engine.VoxelBodies.Detach(new(session, piece));
+            VoxelBodyDetachReceipt left = _engine.VoxelBodies.Detach(new(_session, piece));
             Widen(done, left.Scene);
             Clear(piece);
-            VoxelBody body = engine.VoxelBodies.Take(left.Body);
+            VoxelBody body = _engine.VoxelBodies.Take(left.Body);
             _came.Add(Add(body, Bind(body)));
         }
         if (_falls.Count > 0) done.Edits = _edits.ToArray();
         _falls.Clear();
         _crumbs.Clear();
         done.Times = new(default, loosen, edit, Lap(ref began), default);
+    }
+
+    /// <summary>
+    /// Goes once over what an update does as something comes loose, with nothing in it. The runtime compiles that at its first
+    /// use, which takes longer than any search, and so does it while the product loads and not as the first voxel burns through.
+    /// </summary>
+    private void Rehearse()
+    {
+        VoxelAddress[] none = [default];
+        Builds();
+        Search(new(), null);
+        _late.Add(new(VoxelEditKind.Clear, default, 0));
+        AddCut(_late, null);
+        _cut.CopyTo(none);
+        Sort(none);
+        TakeAlong();
+        Clear(none);
+        _engine.Voxel.FindLoose(new(_session, default, default, default, default, default, default, 0));
+        _cut.Clear();
+        _falls.Clear();
+        _crumbs.Clear();
+        _edits.Clear();
     }
 
     /// <summary>Late edits of what falls are made with it.</summary>
@@ -373,7 +399,7 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     {
         if (_applied == _edits.Count) return;
         done.Edits = _edits.ToArray();
-        VoxelEditReceipt receipt = engine.Voxel.ApplyEdits(new(session, done.Edits[_applied..]));
+        VoxelEditReceipt receipt = _engine.Voxel.ApplyEdits(new(_session, done.Edits[_applied..]));
         _applied = _edits.Count;
         if (receipt.Status == VoxelEditStatus.Accepted) Widen(done, receipt);
     }
@@ -383,8 +409,8 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
         long began = Stopwatch.GetTimestamp();
         if (done.Changed)
         {
-            engine.Dynamics.BindWorldCollision(new(world, session));
-            if (Scene is not null) engine.VoxelScenePresentation.RefreshScene(Scene);
+            _engine.Dynamics.BindWorldCollision(new(_world, _session));
+            if (Scene is not null) _engine.VoxelScenePresentation.RefreshScene(Scene);
         }
         if (_came.Count > 0) done.Came = _came.ToArray();
         if (_went.Count > 0) done.Went = _went.ToArray();
@@ -407,7 +433,7 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
         if (!rules.HasGround || (_cut.Count == 0 && changed is null)) return;
         VoxelAddress[] cut = new VoxelAddress[_cut.Count];
         _cut.CopyTo(cut);
-        VoxelLooseResult loose = engine.Voxel.FindLoose(new(session, cut, changed is { } region ? new[] { region } : default,
+        VoxelLooseResult loose = _engine.Voxel.FindLoose(new(_session, cut, changed is { } region ? new[] { region } : default,
             rules.Ground, rules.GroundSlots, rules.IgnoredRegions, rules.IgnoredSlots, rules.MostVoxels));
         done.TooLarge = loose.TooLargeCount;
         foreach (VoxelLoosePiece piece in loose.Pieces.Span) Sort(loose.VoxelsOf(piece));
