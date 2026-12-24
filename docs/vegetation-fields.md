@@ -404,6 +404,20 @@ courses: joints and sides go first, never below three sides, then the
 smallest twigs, and no surface strays more than about a five-hundredth of the
 plant's height, so a trunk keeps its girth and more triangles than asked may
 stay. `Leaves`, `Branches` and `Cover` can be set apart from these.
+
+A conifer whose needles are modelled one by one changes hue a little where its
+cards take over from a lighter mesh, and the card is the one that is right.
+Needles thinner than a pixel take some of the colour beside them in the
+leaves' texture, in a lighter mesh as in the plant's own; a card is baked from
+many samples a texel and does not. The forest demo's fir, 200 pixels high in
+sun and sky, is 0.3 bluer than the tree as its lighter mesh (OKLab b, times
+100) and within 0.1 as its card, a step of 0.23. A card made to match the mesh
+would be that far from the tree at every distance past the switch. The step
+shrinks with fewer needles, which grow wider to cover for the rest: a twelfth
+of them are 0.3 off, a quarter 0.6 and all of them 1.0. A map of the needles'
+own, or a wide green border around them, takes away its cause. The Engine
+could read the map finer than the pixels, which mends the hue, but a moving
+mesh then shimmers.
 Making one takes 0.1 to 0.5 ms for each thousand of the plant's triangles, most
 where the branches have many: up to two seconds for a film tree of four
 million. Making a lighter one still from the lighter mesh is several times as
