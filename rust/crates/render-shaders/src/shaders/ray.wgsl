@@ -232,8 +232,10 @@ struct RayHit {
     // It is this hit of a voxel volume, which has no triangle.
     in_volume: bool,
     volume: VolumeHit,
-    // It is the sea, which is no part.
+    // It is the sea, which is no part. The rest is of the part the ray would
+    // have met without it, this far on; negative for none.
     in_sea: bool,
+    under: f32,
 };
 
 // The nearest thing within `reach` of `origin` along `direction` that `sees`
@@ -281,6 +283,7 @@ fn ray_trace(flags: u32, sees: u32, origin: vec3<f32>, direction: vec3<f32>, rea
         hit.kind == RAY_QUERY_INTERSECTION_GENERATED && hit.sbt_record_offset == RAY_VOLUME,
         volume,
         false,
+        -1.0,
     );
 }
 
@@ -337,9 +340,9 @@ fn ray_closest(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> RayHit {
     var met = ray_closest_part(origin, direction, reach);
     let sea = ray_sea_distance(origin, direction, select(reach, met.t, met.hit));
     if sea >= 0.0 {
+        met.under = select(-1.0, met.t, met.hit);
         met.hit = true;
         met.t = sea;
-        met.in_volume = false;
         met.in_sea = true;
     }
     return met;

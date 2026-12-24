@@ -21,7 +21,8 @@
 #import rusty::lighting::{brdf_ggx, distance_attenuation}
 #import rusty::random::random_unit
 #import rusty::ray::{ray_clear, ray_closest, ray_closest_part, ray_indices, ray_open, ray_parts, RayHit, PART_MASKED, PART_PAGE}
-#import rusty::ray_hit::{pooled_vec3, resolve_hit, SurfaceHit, REFLECTANCE}
+#import rusty::ray_hit::{bent_down, pooled_vec3, resolve_over, SurfaceHit, REFLECTANCE}
+#import rusty::ray_sea::{ray_sea, ray_sea_surface}
 #import rusty::types::{REFERENCE_SURFACE, REFERENCE_THROUGH}
 #import rusty::view::{frame, lights, sky_sampler, sky_specular, world_equivalent}
 
@@ -162,6 +163,23 @@ struct Vertex {
     // How far a ray starts off it, metres.
     offset: f32,
 };
+
+// Past this much of the clearest channel's extinction, there and back,
+// nothing of the bed or a hull comes out of the water.
+const UNSEEN: f32 = 5.0;
+
+// `resolve_hit`, but a ray that meets the sea bends as it goes on in it.
+fn resolve_bent(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
+    if !hit.in_sea {
+        return resolve_over(hit, origin, direction, hit, origin, direction);
+    }
+    let position = origin + direction * hit.t;
+    let toward = bent_down(direction, ray_sea_surface(position, direction));
+    let absorption = ray_sea.absorption.rgb;
+    let least = max(min(absorption.r, min(absorption.g, absorption.b)), 1e-3);
+    let below = ray_closest_part(position, toward, UNSEEN / (least * (1.0 - toward.y)));
+    return resolve_over(hit, origin, direction, below, position, toward);
+}
 
 // The share of a length that 24 bits leave uncertain, a few roundings on, and
 // the least a ray starts off a surface, in metres.
@@ -519,7 +537,7 @@ fn first_surface(pixel: vec2<u32>) -> First {
     let water = ray_closest(params.camera.xyz, direction, select(distance, FAR, empty));
     if water.in_sea {
         first.met = true;
-        let found = resolve_hit(water, params.camera.xyz, direction);
+        let found = resolve_bent(water, params.camera.xyz, direction);
         first.vertex = vertex_of(found, direction, ray_start(water, found.position, water.t));
         return first;
     }
@@ -545,7 +563,7 @@ fn first_surface(pixel: vec2<u32>) -> First {
     vertex.reflectance = REFLECTANCE;
     let hit = ray_closest_part(start, direction, 2.0 * slack);
     if hit.hit {
-        let surface = resolve_hit(hit, start, direction);
+        let surface = resolve_bent(hit, start, direction);
         vertex.position = surface.position;
         vertex.plane = surface.geometric_normal;
         vertex.offset = ray_start(hit, vertex.position, 0.0);
@@ -609,7 +627,7 @@ fn trace(start: Vertex, random: ptr<function, Random>) -> Gathered {
             let weight = power_heuristic(chance, sky_direction_chance(toward));
             met = rows_radiance(toward) + sky_radiance(toward) * weight;
         } else {
-            let found = resolve_hit(hit, origin, toward);
+            let found = resolve_bent(hit, origin, toward);
             if any(found.emission > vec3<f32>(0.0)) {
                 var weight = 1.0;
                 // Its lights are triangles: a volume's cells are none of them.

@@ -7,8 +7,8 @@
 // world pass draws, a heightfield tile's page, a voxel volume's cell or the
 // sea (`rusty::ray_sea`).
 
-#import rusty::ray::{ray_closest_part, ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, RayPart, NO_TEXTURE, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
-#import rusty::ray_sea::{ray_sea, ray_sea_surface}
+#import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, RayPart, NO_TEXTURE, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
+#import rusty::ray_sea::{ray_sea, ray_sea_surface, SeaSurface}
 #import rusty::terrain_ray::{terrain_point, terrain_uv}
 #import rusty::volume::{volume_grid, NO_AXIS}
 #import rusty::volume_material::volume_surface
@@ -176,64 +176,71 @@ fn resolve_part(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surface
     );
 }
 
-// Past this much of the clearest channel's extinction, there and back,
-// nothing of the bed or a hull comes out of the water.
-const BED_UNSEEN: f32 = 5.0;
 // Broken water between the threads of its lace, and the share of the light
 // they send back (`ocean_surface.wgsl` `foam_lace`, from far off).
 const FOAM_WHOLE: f32 = 0.895;
 const FOAM_THICK: f32 = 0.85;
 const WATER_REFLECTANCE: f32 = 0.02;
 
-// What a ray from `origin` along `direction` hit, facing it. The sea is a
-// smooth surface over what the water sends back: its own colour, and the
-// bed's or a hull's below it where the light still gets there, both as if
-// the same light fell on them as on the surface.
+// Which way a ray goes on in the water below `sea`.
+fn bent_down(direction: vec3<f32>, sea: SeaSurface) -> vec3<f32> {
+    return refract(direction, sea.normal, 1.0 / 1.333);
+}
+
+// What a ray from `origin` along `direction` hit, facing it. Under the sea it
+// sees what stands straight on: a second trace in the paths' loop cost half
+// as much again, in scenes without a sea too.
 fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
-    var met = hit;
-    var start = origin;
-    var toward = direction;
-    var surface: SurfaceHit;
-    var base = vec3<f32>(0.0);
+    var below = hit;
     if hit.in_sea {
-        let position = origin + direction * hit.t;
-        let sea = ray_sea_surface(position, direction);
-        let past = 1.0 - max(dot(sea.normal, -direction), 0.0);
-        let mirrored = WATER_REFLECTANCE + (1.0 - WATER_REFLECTANCE) * past * past * past * past * past;
-        let foam = FOAM_WHOLE * sea.foam;
-        let white = FOAM_THICK * vec3<f32>(ray_sea.water.w, ray_sea.absorption.w, ray_sea.foam.x);
-        let roughness = mix(sea.roughness, 1.0, foam);
-        // What the water under the foam sends on is added below.
-        surface = SurfaceHit(
-            position,
-            sea.normal,
-            vec3<f32>(0.0, 1.0, 0.0),
-            vec3<f32>(0.0),
-            HitMaterial(foam * white, 0.0, roughness, roughness * roughness, WATER_REFLECTANCE * (1.0 - foam)),
-            false,
-            0.0,
-            true,
-        );
-        base = vec3<f32>((1.0 - foam) * (1.0 - mirrored));
-        start = position;
-        toward = refract(direction, sea.normal, 1.0 / 1.333);
-        let absorption = ray_sea.absorption.rgb;
-        let least = max(min(absorption.r, min(absorption.g, absorption.b)), 1e-3);
-        // However deep the sea is: a hull may lie in it.
-        met = ray_closest_part(start, toward, BED_UNSEEN / (least * (1.0 - toward.y)));
-        if !met.hit {
-            surface.material.base_color += base * ray_sea.water.rgb;
-            return surface;
-        }
+        below.hit = hit.under >= 0.0;
+        below.t = hit.under;
     }
-    let part = resolve_part(met, start, toward);
+    return resolve_over(hit, origin, direction, below, origin, direction);
+}
+
+// The same, where a ray from `start` along `toward` met `below` under the
+// sea; `below` is the hit itself where that is a part. The sea is a smooth
+// surface over what the water sends back: its own colour, and the bed's or a
+// hull's below it, both as if the same light fell on them as on the surface.
+fn resolve_over(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>, below: RayHit, start: vec3<f32>, toward: vec3<f32>) -> SurfaceHit {
+    var part: SurfaceHit;
+    if below.hit {
+        part = resolve_part(below, start, toward);
+    }
     if !hit.in_sea {
         return part;
     }
-    let absorption = ray_sea.absorption.rgb;
-    let below = met.t * -toward.y;
-    let kept = exp(-absorption * (met.t + below));
-    let water = ray_sea.water.rgb * (1.0 - exp(-1.6 * absorption * met.t));
-    surface.material.base_color += base * (water + kept * part.material.base_color * (1.0 - part.material.metallic));
-    return surface;
+    let position = origin + direction * hit.t;
+    let sea = ray_sea_surface(position, direction);
+    let past = 1.0 - max(dot(sea.normal, -direction), 0.0);
+    let mirrored = WATER_REFLECTANCE + (1.0 - WATER_REFLECTANCE) * past * past * past * past * past;
+    let foam = FOAM_WHOLE * sea.foam;
+    let white = FOAM_THICK * vec3<f32>(ray_sea.water.w, ray_sea.absorption.w, ray_sea.foam.x);
+    let roughness = mix(sea.roughness, 1.0, foam);
+    var water = ray_sea.water.rgb;
+    if below.hit {
+        let absorption = ray_sea.absorption.rgb;
+        let depth = max(position.y - part.position.y, 0.0);
+        let through = depth / max(-bent_down(direction, sea).y, 0.1);
+        let kept = exp(-absorption * (through + depth));
+        water = water * (1.0 - exp(-1.6 * absorption * through))
+            + kept * part.material.base_color * (1.0 - part.material.metallic);
+    }
+    return SurfaceHit(
+        position,
+        sea.normal,
+        vec3<f32>(0.0, 1.0, 0.0),
+        vec3<f32>(0.0),
+        HitMaterial(
+            foam * white + (1.0 - foam) * (1.0 - mirrored) * water,
+            0.0,
+            roughness,
+            roughness * roughness,
+            WATER_REFLECTANCE * (1.0 - foam),
+        ),
+        false,
+        0.0,
+        true,
+    );
 }
