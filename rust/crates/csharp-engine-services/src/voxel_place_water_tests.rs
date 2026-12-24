@@ -229,10 +229,13 @@ fn a_flooded_room_shot_open_levels_out_with_the_next_and_comes_back_saved() {
 
 /// A house in whose wall a hole was shot between two readings, a tenth of a
 /// second apart, and where `put` was called in the same update for that hole.
+/// All workers look for something to do before the update goes on with `then`.
 fn put_in_a_new_hole(
     put: impl FnOnce(&NativeEngineApi, NativeVoxelPlaceHandle, [NativeVec3; 2]) -> i32,
+    then: impl FnOnce(&NativeEngineApi, NativeVoxelPlaceHandle),
 ) -> House {
     let mut house = House::new();
+    let other = house.call(|house, api| house.place_of(api));
     house.run(1);
     // A change that is read at once: the next is not due for a while.
     house.call(|house, api| house.edit(api, &[address(-5, 5, 5)], STONE));
@@ -247,40 +250,70 @@ fn put_in_a_new_hole(
     house.edit(&api, &hole, 0);
     let within = [at(0.125, 0.75, 0.25), at(0.1, 0.2, 0.2)];
     assert_eq!(put(&api, house.place, within), ABI_OK);
+    // A place that goes wakes them.
+    let places = &api.voxel_place;
+    let status = unsafe { (places.destroy)(places.context, other, std::ptr::null_mut()) };
+    assert_eq!(status, ABI_OK);
+    std::thread::sleep(Duration::from_millis(20));
+    then(&api, house.place);
     house.finish();
     house.run(4);
     house
 }
 
+/// What a hole a voxel deep and two wide and high takes of it.
+const POURED: f32 = 0.0625;
+
+fn pour(
+    api: &NativeEngineApi,
+    place: NativeVoxelPlaceHandle,
+    [center, half_extents]: [NativeVec3; 2],
+) -> i32 {
+    let pour = NativePlaceWaterPour {
+        center,
+        half_extents,
+        volume: POURED,
+    };
+    let request = NativePlaceWaterPourRequest {
+        place,
+        pours: &pour,
+        pours_len: 1,
+    };
+    let water = &api.place_water;
+    unsafe { (water.pour)(water.context, &request, std::ptr::null_mut()) }
+}
+
 #[test]
 fn water_poured_where_a_wall_just_went_is_not_lost() {
-    const VOLUME: f32 = 0.0625;
-    let mut house = put_in_a_new_hole(|api, place, [center, half_extents]| {
-        let pour = NativePlaceWaterPour {
-            center,
-            half_extents,
-            volume: VOLUME,
-        };
-        let request = NativePlaceWaterPourRequest {
-            place,
-            pours: &pour,
-            pours_len: 1,
-        };
-        let water = &api.place_water;
-        unsafe { (water.pour)(water.context, &request, std::ptr::null_mut()) }
-    });
+    let mut house = put_in_a_new_hole(pour, |_, _| {});
     let water = house.water();
     assert_eq!(water.lost, 0.0, "{water:?}");
-    assert!(
-        (water.volume - f64::from(VOLUME)).abs() < 1.0e-9,
-        "{water:?}"
-    );
+    let volume = f64::from(POURED);
+    assert!((water.volume - volume).abs() < 1.0e-9, "{water:?}");
+}
+
+#[test]
+fn water_poured_where_a_wall_just_went_is_saved_by_the_same_update() {
+    let mut kept = 0.0;
+    put_in_a_new_hole(pour, |api, place| {
+        let mut result = NativePlaceWaterSavedResult {
+            saved: std::ptr::null(),
+            saved_len: 0,
+        };
+        let water = &api.place_water;
+        let status =
+            unsafe { (water.save)(water.context, place, &mut result, std::ptr::null_mut()) };
+        assert_eq!(status, ABI_OK);
+        let saved = unsafe { std::slice::from_raw_parts(result.saved, result.saved_len) };
+        kept = saved.iter().map(|part| part.volume).sum();
+    });
+    assert!((kept - f64::from(POURED)).abs() < 1.0e-9, "{kept}");
 }
 
 #[test]
 fn smoke_puffed_where_a_wall_just_went_is_not_lost() {
     const GRAMS: f32 = 20.0;
-    let mut house = put_in_a_new_hole(|api, place, [center, half_extents]| {
+    let puff = |api: &NativeEngineApi, place, [center, half_extents]: [NativeVec3; 2]| {
         let puff = NativeSmokePuff {
             center,
             half_extents,
@@ -294,7 +327,8 @@ fn smoke_puffed_where_a_wall_just_went_is_not_lost() {
         };
         let smoke = &api.smoke;
         unsafe { (smoke.puff)(smoke.context, &request, std::ptr::null_mut()) }
-    });
+    };
+    let mut house = put_in_a_new_hole(puff, |_, _| {});
     let smoke = house.smoke();
     assert!(close(smoke.smoke_added as f32, GRAMS, 0.01), "{smoke:?}");
 }

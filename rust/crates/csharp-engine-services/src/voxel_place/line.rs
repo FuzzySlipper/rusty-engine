@@ -6,6 +6,7 @@ use std::{sync::Arc, time::Duration};
 use voxel_pockets::Pockets;
 
 use super::worker::{Changes, Flows, Moment, Stream};
+use crate::admitted_work::Absorb;
 
 /// Worker seconds a place's smoke may owe, or its water, before admitted time
 /// is dropped.
@@ -15,8 +16,10 @@ pub(super) struct Line<F: Flows> {
     stream: Arc<Stream<F>>,
     /// None until the place has been read.
     pub(super) latest: Option<Arc<Moment<F::Snapshot>>>,
-    /// The number of the latest change handed over.
+    /// The number of the latest change.
     pub(super) revision: u64,
+    /// What was changed since the worker was last handed anything.
+    own: Changes<F::Changes>,
     /// The reading that changes are made on.
     reading: u64,
     /// Simulated seconds it was ever given to run.
@@ -29,20 +32,27 @@ impl<F: Flows> Line<F> {
             stream,
             latest: None,
             revision: 0,
+            own: Changes::default(),
             reading: 1,
             admitted: 0.0,
         }
     }
 
-    /// Hands the worker a change, in effect from the next admitted time.
+    /// Makes a change, in effect from the next admitted time.
     pub(super) fn change(&mut self, apply: impl FnOnce(&mut Changes<F::Changes>)) {
         self.revision += 1;
-        let mut pending = self.stream.lane.queue();
-        pending.change(|changes| {
-            apply(changes);
-            changes.reading = self.reading;
-            changes.revision = Some(self.revision);
-        });
+        apply(&mut self.own);
+        self.own.revision = Some(self.revision);
+    }
+
+    /// Hands the worker what was changed. Before it is known which reading that
+    /// goes by, the worker would do it on the one it has.
+    fn hand_over(&mut self) {
+        let mut own = std::mem::take(&mut self.own);
+        if !own.is_empty() {
+            own.reading = self.reading;
+            (self.stream.lane.queue()).change(|changes| changes.absorb(own));
+        }
     }
 
     /// Has it go by the reading of a number from here on.
@@ -58,6 +68,7 @@ impl<F: Flows> Line<F> {
 
     /// Waits until the worker has every change, and says whether it does.
     pub(super) fn catch_up(&mut self, patience: Duration) -> bool {
+        self.hand_over();
         if self.waits() {
             let last = self.revision;
             let read = (self.stream.lane).read_until(patience, |moment| moment.revision == last);
@@ -86,10 +97,11 @@ impl<F: Flows> Line<F> {
         Some((&latest.reading.pockets, latest.of.as_ref()?))
     }
 
-    /// As a call finishes: gives it the time the call admitted at so many
-    /// worker seconds for a simulated one, and has the worker look if there is
-    /// anything to do.
+    /// As a call finishes: gives it what the call changed, and the time it
+    /// admitted at so many worker seconds for a simulated one, and has the
+    /// worker look if there is anything to do.
     pub(super) fn settle(&mut self, seconds: Option<f64>, load: f64) {
+        self.hand_over();
         if let Some(seconds) = seconds {
             let mut pending = self.stream.lane.queue();
             pending.admit(seconds, load, MAX_BACKLOG_SECONDS);

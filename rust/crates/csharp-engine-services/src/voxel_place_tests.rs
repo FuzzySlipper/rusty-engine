@@ -91,23 +91,29 @@ impl House {
                 }
             }
             house.edit(api, &walls, STONE);
-            let request = NativeVoxelPlaceCreateRequest {
-                session: house.session,
-                min: address(-14, 0, -10),
-                size_x: 27,
-                size_y: 14,
-                size_z: 20,
-                cell: 0,
-                subdivide: 0,
-                open_slots: &GRATING,
-                open_slots_len: 1,
-            };
-            let place = &api.voxel_place;
-            let status =
-                unsafe { (place.create)(place.context, &request, &mut house.place, error) };
-            assert_eq!(status, ABI_OK);
+            house.place = house.place_of(api);
         });
         house
+    }
+
+    /// Another place of the same voxels.
+    fn place_of(&self, api: &NativeEngineApi) -> NativeVoxelPlaceHandle {
+        let request = NativeVoxelPlaceCreateRequest {
+            session: self.session,
+            min: address(-14, 0, -10),
+            size_x: 27,
+            size_y: 14,
+            size_z: 20,
+            cell: 0,
+            subdivide: 0,
+            open_slots: &GRATING,
+            open_slots_len: 1,
+        };
+        let (places, mut place) = (&api.voxel_place, NativeVoxelPlaceHandle::default());
+        let status =
+            unsafe { (places.create)(places.context, &request, &mut place, std::ptr::null_mut()) };
+        assert_eq!(status, ABI_OK);
+        place
     }
 
     fn call<R>(&mut self, calls: impl FnOnce(&mut Self, &NativeEngineApi) -> R) -> R {
