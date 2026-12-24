@@ -187,7 +187,7 @@ impl Worker {
         seed: u64,
     ) -> Result<Self, CsharpEngineServicesError> {
         let bell = Arc::new(Bell::default());
-        let lane = Arc::new(Lane::new(bell.clone()));
+        let lane = Arc::new(Lane::new(bell.clone(), STEP));
         let own = (lane.clone(), bell.clone());
         std::thread::Builder::new()
             .name("rusty-fire".to_owned())

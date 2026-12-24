@@ -2,10 +2,13 @@
 //!
 //! What waits is an ordered queue of segments, each a set of changes followed
 //! by the admitted time that runs under them. A bridge appends to it as a call
-//! makes changes and as it finishes; its worker takes the whole queue and runs
+//! makes changes and as it finishes; its worker takes it from the front and runs
 //! it in order, so a change always takes effect at the admitted boundary it
-//! was made at, however late the worker gets to it. One whose results are wanted
-//! on the way takes it in pieces of some seconds each ([`Lane::in_pieces`]).
+//! was made at, however late the worker gets to it.
+//!
+//! A worker that keeps up takes all that waits. One that is behind takes a
+//! batch of [`BATCH_WORK`], so that what it publishes comes evenly and does not
+//! stand still for as long as all of its backlog takes.
 //!
 //! The queue is bounded two ways. Time whose work would pass the backlog (owed
 //! seconds at the measured cost of a simulated second) is dropped from the
@@ -32,6 +35,12 @@ pub(crate) const MAX_PENDING_SEGMENTS: usize = 16;
 /// Admitted time that may be left unadvanced at the end of a batch: the last
 /// step lands on the admitted boundary to within this.
 pub(crate) const TIME_EPSILON: f64 = 1.0e-9;
+
+/// Worker seconds of a batch, at the measured cost of a simulated second. Less
+/// would have a worker that just keeps up fall behind over what it publishes.
+const BATCH_WORK: f64 = 0.1;
+/// Seconds of the shortest batch, for a simulation whose steps are no longer.
+pub(crate) const FRAME: f64 = 1.0 / 60.0;
 
 /// Changes that keep only the latest value of each thing they change, so
 /// merging two never grows past one of everything.
@@ -215,8 +224,9 @@ pub(crate) struct Lane<C, S> {
 #[derive(Debug)]
 pub(crate) struct Queue<C> {
     pending: Pending<C>,
-    /// Seconds in a batch at most.
-    most: f64,
+    /// The seconds a batch may be held to, and those it is held to now.
+    bounds: [f64; 2],
+    batch: f64,
     /// Batches the worker took that the update has yet to tell the tape of.
     taken: u64,
     /// In a replay the update cuts the batches, and the worker takes those.
@@ -243,20 +253,33 @@ impl<C> std::ops::DerefMut for Queue<C> {
 }
 
 impl<C: Absorb> Queue<C> {
+    /// As [`Pending::admit`], and holds batches to their work at this load.
+    pub(crate) fn admit(&mut self, seconds: f64, load: f64, max_backlog: f64) {
+        self.pending.admit(seconds, load, max_backlog);
+        let [least, most] = self.bounds;
+        self.batch = (BATCH_WORK / load).clamp(least, most);
+    }
+
     fn cut(&mut self) {
         self.unread += 1;
-        self.batches.push_back(self.pending.take(self.most));
+        self.batches.push_back(self.pending.take(self.batch));
     }
 }
 
 impl<C: Absorb, S> Lane<C, S> {
-    pub(crate) fn new(bell: Arc<Bell>) -> Self {
-        Self::in_pieces(bell, f64::INFINITY)
+    /// One whose batches are of so much work, and no shorter than `least`
+    /// seconds: a step of its simulation, without which it has nothing new.
+    pub(crate) fn new(bell: Arc<Bell>, least: f64) -> Self {
+        Self::held_to(bell, [least, f64::INFINITY])
     }
 
-    /// One whose worker takes no more than `most` seconds at a time, so that
-    /// what it publishes comes evenly even while it is behind.
-    pub(crate) fn in_pieces(bell: Arc<Bell>, most: f64) -> Self {
+    /// One whose batches are `seconds` whatever they cost, for a load that
+    /// changes faster than it is measured.
+    pub(crate) fn in_pieces(bell: Arc<Bell>, seconds: f64) -> Self {
+        Self::held_to(bell, [seconds; 2])
+    }
+
+    fn held_to(bell: Arc<Bell>, bounds: [f64; 2]) -> Self {
         Self {
             bell,
             queue: Mutex::new(Queue {
@@ -265,7 +288,8 @@ impl<C: Absorb, S> Lane<C, S> {
                     dropped: 0.0,
                     coalesced: 0,
                 },
-                most,
+                bounds,
+                batch: bounds[1],
                 taken: 0,
                 cut_by_tape: false,
                 batches: VecDeque::new(),
@@ -354,7 +378,7 @@ impl<C: Absorb, S> Lane<C, S> {
         published.drain(..count).collect()
     }
 
-    /// What waits, or the first piece of it, for the worker to run in order;
+    /// What waits, or the first batch of it, for the worker to run in order;
     /// nothing when there is none.
     pub(crate) fn take(&self) -> Option<VecDeque<Segment<C>>> {
         let mut queue = self.queue.lock().expect("a worker's queue");
@@ -368,8 +392,8 @@ impl<C: Absorb, S> Lane<C, S> {
             return None;
         }
         queue.taken += 1;
-        let most = queue.most;
-        let batch = queue.pending.take(most);
+        let seconds = queue.batch;
+        let batch = queue.pending.take(seconds);
         if queue.pending.waits() {
             self.bell.ring();
         }
@@ -408,11 +432,15 @@ mod tests {
     const CALLS: u64 = 120;
 
     /// Calls that note something and admit time, over a worker that takes
-    /// `slow(batch)` for each batch of up to `most` seconds. What each call
+    /// `slow(batch)` for each batch, held to `bounds` at `load`. What each call
     /// read: the notes up to the end of each batch, and its time.
-    fn run(mut tape: Tape, most: f64, slow: fn(usize) -> u64) -> Vec<Vec<(usize, u64)>> {
+    fn run(
+        mut tape: Tape,
+        (bounds, load): ([f64; 2], f64),
+        slow: fn(usize) -> u64,
+    ) -> Vec<Vec<(usize, u64)>> {
         let bell = Arc::new(Bell::default());
-        let lane = Arc::new(Lane::<Notes, (usize, u64)>::in_pieces(bell.clone(), most));
+        let lane = Arc::new(Lane::<Notes, (usize, u64)>::held_to(bell.clone(), bounds));
         let worker = std::thread::spawn({
             let (lane, bell) = (lane.clone(), bell.clone());
             move || {
@@ -452,7 +480,7 @@ mod tests {
             publish("read", &read);
             reads.push(read);
             lane.queue().change(|notes| notes.0.push(call as u32));
-            lane.queue().admit(0.016, 0.0, 1.0);
+            lane.queue().admit(0.016, load, 1.0);
             bell.ring();
             end_call();
             drop(held);
@@ -470,22 +498,24 @@ mod tests {
 
     #[test]
     fn a_replayed_worker_gets_the_recorded_batches_and_each_call_reads_what_it_did() {
-        // All that waits at a time, and pieces that are less than a call admits.
-        for most in [f64::INFINITY, 0.006] {
+        // All that waits, as nothing is measured; pieces that are less than a
+        // call admits; and batches of a worker that drops time.
+        let whole = [0.001, f64::INFINITY];
+        for (held, most) in [
+            ((whole, 0.0), None),
+            (([0.006; 2], 0.0), Some(6)),
+            ((whole, 20.0), Some(5)),
+        ] {
             let directory = tempfile::tempdir().unwrap();
             let path: &Path = &directory.path().join("session.jsonl.zst");
-            let recorded = run(Tape::record(path).unwrap(), most, |batch| {
+            let recorded = run(Tape::record(path).unwrap(), held, |batch| {
                 [100, 2500, 0, 700][batch % 4]
             });
             let batches: Vec<_> = recorded.iter().flatten().collect();
             let longest = batches.iter().map(|(_, time)| *time).max().unwrap();
-            assert!(if most > 1.0 {
-                longest > 16
-            } else {
-                longest == 6
-            });
+            assert!(most.map_or(longest > 16, |most| longest == most));
             for slow in [|_| 0, |batch: usize| [900, 0][batch % 2]] {
-                assert_eq!(run(Tape::replay(path).unwrap(), most, slow), recorded);
+                assert_eq!(run(Tape::replay(path).unwrap(), held, slow), recorded);
             }
         }
     }

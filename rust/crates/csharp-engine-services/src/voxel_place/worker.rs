@@ -30,7 +30,7 @@ use super::{
     water::{WaterChanges, WaterHeld, WaterSnapshot},
 };
 use crate::{
-    admitted_work::{self, Absorb, Bell},
+    admitted_work::{self, Absorb, Bell, FRAME},
     CsharpEngineServicesError,
 };
 
@@ -137,7 +137,7 @@ impl Shared {
         Self {
             area,
             open,
-            lane: Lane::new(bell),
+            lane: Lane::new(bell, FRAME),
         }
     }
 }

@@ -25,7 +25,7 @@ use super::{
     shore::{self, Shore},
     Policy,
 };
-use crate::admitted_work::{self, Absorb, Bell, TIME_EPSILON};
+use crate::admitted_work::{self, Absorb, Bell, FRAME, TIME_EPSILON};
 use crate::CsharpEngineServicesError;
 
 /// Volumes since creation, m³.
@@ -130,7 +130,7 @@ impl FieldShared {
     fn new(grid: Box<WaterGrid>, bell: Arc<Bell>) -> Self {
         Self {
             grid: Mutex::new(Some(grid)),
-            lane: Lane::new(bell),
+            lane: Lane::new(bell, FRAME),
             taped: runtime_replay::is_held(),
             load: AtomicU64::new(0f64.to_bits()),
         }
