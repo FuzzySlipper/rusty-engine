@@ -857,6 +857,22 @@ fn a_kinematic_capsule_walks_through_a_hanging_banner() {
     assert!(back < 0.05, "the banner is still {back} m from rest");
 }
 
+/// Two metres of rope from (20, 2, 0) to body 9.
+fn rope_at_20() -> DynamicsTether {
+    DynamicsTether {
+        id: 7,
+        first: DynamicsTetherEndpoint::Fixed([20.0, 2.0, 0.0]),
+        second: DynamicsTetherEndpoint::Body {
+            body: DynamicsBodyId(9),
+            local_anchor: [0.0; 3],
+        },
+        maximum_length: 2.0,
+        target_length: 2.0,
+        reel_speed: 0.0,
+        contacts_enabled: true,
+    }
+}
+
 /// A rope elsewhere in the world leaves a flag's solve as it was: the finer
 /// steps are for the rope's bodies and what they touch (#12293).
 #[test]
@@ -874,19 +890,7 @@ fn a_rope_that_touches_no_cloth_leaves_it_as_it_was() {
             .insert_body(ball(9, [20.0, 0.0, 0.0], 0.4, false))
             .unwrap();
         if roped {
-            let tether = DynamicsTether {
-                id: 7,
-                first: DynamicsTetherEndpoint::Fixed([20.0, 2.0, 0.0]),
-                second: DynamicsTetherEndpoint::Body {
-                    body: DynamicsBodyId(9),
-                    local_anchor: [0.0; 3],
-                },
-                maximum_length: 2.0,
-                target_length: 2.0,
-                reel_speed: 0.0,
-                contacts_enabled: true,
-            };
-            solver.set_tether(tether).unwrap();
+            solver.set_tether(rope_at_20()).unwrap();
         }
         steps(&mut solver, 120);
         if roped {
@@ -900,4 +904,43 @@ fn a_rope_that_touches_no_cloth_leaves_it_as_it_was() {
         .flat_map(|(alone, beside)| (0..3).map(move |axis| (alone[axis] - beside[axis]).abs()))
         .fold(0.0, f64::max);
     assert!(apart < 1.0e-9, "{apart} m apart");
+}
+
+/// The receipt counts the small steps the solver takes, which are not always
+/// the two settings multiplied (#12293).
+#[test]
+fn a_step_reports_the_small_steps_its_ropes_were_solved_in() {
+    // Settings, cloth's substeps, small steps a step.
+    for (substeps, iterations, cloth, expected) in [
+        (4, 8, None, 32),
+        (1, 1, None, 4),
+        (4, 8, Some(3), 33),
+        (1, 1, Some(3), 12),
+    ] {
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        solver
+            .insert_body(ball(9, [20.0, 0.0, 0.0], 0.4, false))
+            .unwrap();
+        solver.set_tether(rope_at_20()).unwrap();
+        let config = crate::DynamicsRopeSolverConfig {
+            substeps,
+            iterations,
+        };
+        solver.configure_rope_solver(config).unwrap();
+        if let Some(substeps) = cloth {
+            solver.insert_soft_body(banner()).unwrap();
+            let settings = DynamicsSoftBodySettings {
+                substeps,
+                ..solver.soft_body_settings()
+            };
+            solver.configure_soft_bodies(settings).unwrap();
+        }
+        let receipt = solver.step(TICK, 1, &[]).unwrap();
+        assert_eq!(receipt.rope_solver_steps, expected);
+
+        let handle = solver.bodies[&DynamicsBodyId(9)];
+        let extra = solver.world.bodies[handle].additional_solver_iterations();
+        let each = solver.world.integration_parameters.num_solver_iterations + extra;
+        assert_eq!(cloth.unwrap_or(1) as usize * each, expected);
+    }
 }

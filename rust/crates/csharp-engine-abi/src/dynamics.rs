@@ -416,7 +416,10 @@ pub struct NativeDynamicsStepReceipt {
     pub rope_substeps: u32,
     pub rope_iterations: u32,
     pub rope_link_count: u32,
-    /// Link/substep/iteration work for all requested ticks (zero without ropes).
+    /// The small steps the ropes were solved in, over all requested ticks and
+    /// links (zero without ropes): a tick takes `rope_substeps` ×
+    /// `rope_iterations`, but no fewer than the world's own four, and as many
+    /// in each of cloth's substeps.
     pub rope_solver_link_steps: u32,
     pub generation: u64,
     pub body_count: u32,

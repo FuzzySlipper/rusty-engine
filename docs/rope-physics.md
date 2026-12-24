@@ -85,10 +85,13 @@ The bodies on ropes and limited joints, and everything they touch in turn, are
 solved in 32 small steps a step: four substeps of eight iterations.
 `ConfigureRopes` changes the two; each must be at least one, and their product
 counts. The rest of the world takes its own four, so a rope costs nothing it
-does not touch. Collisions are found once a step for all; a product that wants
-them oftener takes shorter steps. The small steps subdivide the caller's
-update; they are not another clock. Nothing caps rope, bead or body counts, or
-reel speed. The product chooses its own work and rates.
+does not touch, and gains nothing from fewer than four. In a world with cloth
+each of cloth's substeps solves the same number, so 32 over three of them are
+33. The step's `RopeSolverLinkSteps` counts the small steps taken. Collisions
+are found once a step for all; a product that wants them oftener takes shorter
+steps. The small steps subdivide the caller's update; they are not another
+clock. Nothing caps rope, bead or body counts, or reel speed. The product
+chooses its own work and rates.
 
 `maximum_length` is the current effective length. Each step it moves toward
 `target_length` by at most `reel_speed` × step. Re-authoring a tether with the

@@ -670,13 +670,11 @@ impl RuntimeDynamicsBridge {
         self.place_severed_parts_of(world_handle)?;
         self.draw_soft_bodies_of(world_handle)?;
         let links = receipt.rope_link_count as u32;
-        let substeps = receipt.rope_substeps as u32;
-        let iterations = receipt.rope_iterations as u32;
         Ok(NativeDynamicsStepReceipt {
-            rope_substeps: substeps,
-            rope_iterations: iterations,
+            rope_substeps: receipt.rope_substeps as u32,
+            rope_iterations: receipt.rope_iterations as u32,
             rope_link_count: links,
-            rope_solver_link_steps: steps * substeps * iterations * links,
+            rope_solver_link_steps: steps * receipt.rope_solver_steps as u32 * links,
             generation: receipt.generation,
             body_count: receipt.body_count as u32,
             contact_count: receipt.contact_count as u32,
@@ -2058,6 +2056,22 @@ mod tests {
             lowest = lowest.min(swung[4].y);
         }
         assert!(lowest < -1.5, "{lowest}");
+
+        // Four links over two ticks, in the small steps they were solved in.
+        let two = NativeDynamicsStepRequest { steps: 2, ..step };
+        let work = |bridge: &mut RuntimeDynamicsBridge| {
+            let receipt = bridge.step(&two).unwrap();
+            assert_eq!(receipt.rope_link_count, 4);
+            receipt.rope_solver_link_steps
+        };
+        assert_eq!(work(&mut bridge), 2 * 32 * 4);
+        let coarse = engine_spatial::DynamicsRopeSolverConfig {
+            substeps: 1,
+            iterations: 1,
+        };
+        let solver = &mut bridge.active_world_mut(world.value).unwrap().solver;
+        solver.configure_rope_solver(coarse).unwrap();
+        assert_eq!(work(&mut bridge), 2 * 4 * 4);
     }
 
     #[test]

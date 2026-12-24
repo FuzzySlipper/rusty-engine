@@ -153,6 +153,10 @@ pub struct DynamicsStepReceipt {
     pub rope_link_count: usize,
     pub rope_substeps: usize,
     pub rope_iterations: usize,
+    /// The small steps a step solves the bodies on ropes in: `rope_substeps` ×
+    /// `rope_iterations`, but no fewer than the world's own, and as many in
+    /// each of cloth's substeps.
+    pub rope_solver_steps: usize,
 }
 
 /// What a static-environment rebind changed.
@@ -1236,7 +1240,7 @@ impl DynamicsSolver {
             soft_bodies: self.soft_settings.rapier(),
             ..IntegrationParameters::default()
         };
-        self.refine_held_bodies(subdivisions);
+        let held_steps = self.refine_held_bodies(subdivisions);
         #[cfg(not(target_family = "wasm"))]
         {
             let awake = self.bodies.iter().filter_map(|(id, handle)| {
@@ -1400,6 +1404,7 @@ impl DynamicsSolver {
             } else {
                 0
             },
+            rope_solver_steps: if roped { held_steps } else { 0 },
         })
     }
 
@@ -1409,7 +1414,8 @@ impl DynamicsSolver {
     ///
     /// Rapier gives the extra steps to each group of bodies that joints and
     /// contacts connect, so a rope costs nothing it does not touch (#12293).
-    fn refine_held_bodies(&mut self, subdivisions: usize) {
+    /// Returns the small steps that makes, a step.
+    fn refine_held_bodies(&mut self, subdivisions: usize) -> usize {
         let joints = self.joints.values().map(|joint| joint.definition);
         let mut held = (joints.flat_map(|joint| [joint.first, joint.second]))
             .map(|body| self.bodies[&body])
@@ -1421,9 +1427,9 @@ impl DynamicsSolver {
             substeps,
             iterations,
         } = self.rope_solver;
-        let extra = (substeps * iterations)
-            .div_ceil(subdivisions)
-            .saturating_sub(self.world.integration_parameters.num_solver_iterations);
+        let own = self.world.integration_parameters.num_solver_iterations;
+        let each = (substeps * iterations).div_ceil(subdivisions).max(own);
+        let extra = each - own;
         let released = std::mem::take(&mut self.held);
         let released = (released.iter())
             .filter(|body| {
@@ -1440,6 +1446,7 @@ impl DynamicsSolver {
             }
         }
         self.held = held;
+        subdivisions * each
     }
 
     /// Have what the last step swept looked at in full in the next one.
