@@ -402,6 +402,59 @@
       ]
     },
     {
+      "name": "flood",
+      "shows": "water that stacks, falls and goes through holes: a tank shot open over halls, a gate, a flooded tunnel, crates afloat",
+      "project": "fixtures/csharp-flood/CsharpFlood.csproj",
+      "plays": [
+        {
+          "name": "show",
+          "setup": [
+            "flood.play"
+          ],
+          "frameMs": 100,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "whole",
+              "at": 1.5
+            },
+            {
+              "name": "breach",
+              "at": 4
+            },
+            {
+              "name": "two-holes",
+              "at": 10
+            },
+            {
+              "name": "swim",
+              "at": 14.6
+            },
+            {
+              "name": "wall",
+              "at": 18
+            },
+            {
+              "name": "gate",
+              "at": 26
+            },
+            {
+              "name": "level",
+              "at": 46
+            },
+            {
+              "name": "outlet",
+              "at": 56
+            },
+            {
+              "name": "drained",
+              "at": 80
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "city",
       "shows": "a town of 47,000 parts under 1,200 lamps, by day and by lamplight",
       "project": "fixtures/csharp-city/CsharpCity.csproj",

@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <RustyEngineProductDefaultWorldLights>disabled</RustyEngineProductDefaultWorldLights>
+    <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpFlood.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-flood</RustyEngineProductId>
+    <RustyEngineProductTitle>Flood</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductUiProjectionStream>flood</RustyEngineProductUiProjectionStream>
+    <RustyEngineProductUiProjectionContract>flood.hud.v1</RustyEngineProductUiProjectionContract>
+    <RustyEngineProductFixedStepHz>60</RustyEngineProductFixedStepHz>
+    <RustyEngineProductFixedStepMaxCatchUpSteps>4</RustyEngineProductFixedStepMaxCatchUpSteps>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)">
+      <ExcludeAssets Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">compile;runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- The walls are the corridor's pictures and the water is the river's: copies of them, made here. -->
+  <ItemGroup>
+    <SharedFloodContent Include="../csharp-voxel-bodies/content/textures/*.png" Exclude="../csharp-voxel-bodies/content/textures/sky.png" />
+    <SharedFloodContent Include="../csharp-water-field/content/foam.png;../csharp-water-field/content/ripples.png" />
+    <SharedFloodContent Include="../csharp-voyage/content/noon.png" />
+  </ItemGroup>
+  <Target Name="CopySharedFloodContent" BeforeTargets="StageRustyEngineProductAssets">
+    <Copy SourceFiles="@(SharedFloodContent)" DestinationFolder="$(MSBuildProjectDirectory)/content" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

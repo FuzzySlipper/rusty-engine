@@ -25,6 +25,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `corridor` | voxel bodies breaking and falling, as meshes or volumes | [csharp-voxel-bodies](../fixtures/csharp-voxel-bodies/README.md) |
 | `rockfall` | boulders blown out of a smooth voxel cliff: they fall, crack and settle with its surface | [csharp-rockfall](../fixtures/csharp-rockfall/README.md) |
 | `smoke` | smoke and heat that keep to rooms, doors and holes, drawn in fog; a wall warm on one half and cold on the other | [csharp-smoke-house](../fixtures/csharp-smoke-house/README.md) |
+| `flood` | water that stacks, falls and goes through holes; crates afloat, someone who swims, a tank kept and built again | [csharp-flood](../fixtures/csharp-flood/README.md) |
 | `city` | 47,000 parts in few materials, 1,200 lamps by day and lit, a sun that turns, things that move without a shadow | [csharp-city](../fixtures/csharp-city/README.md) |
 | `townsfolk` | splat characters: many at once, on a pixel grid, lit, close up and far, coming and going | [csharp-townsfolk](../fixtures/csharp-townsfolk/README.md) |
 | `garments` | a skirt and a cloak moved as cloth: walking, turning, running, sitting, on stairs | [csharp-garments](../fixtures/csharp-garments/README.md) |
